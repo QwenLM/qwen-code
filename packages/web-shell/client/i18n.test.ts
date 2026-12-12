@@ -27,6 +27,8 @@ import * as ruRemainderStub from './i18n-ru-remainder.transcript-stub';
 import * as archivedSessionsStub from './components/sidebar/archived-sessions-messages.transcript-stub';
 import * as prAttentionStub from './components/sidebar/pr-attention-messages.transcript-stub';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages';
+import * as daemonStatusControlsStub from './components/dialogs/daemon-status-controls-messages.transcript-stub';
+import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages';
 import * as daemonStatusStub from './components/dialogs/daemon-status-messages.transcript-stub';
 import * as daemonStatusReal from './components/dialogs/daemon-status-messages';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages';
@@ -222,6 +224,26 @@ describe('web-shell i18n catalog', () => {
     expect(en).toBe('Preview unavailable: transcript too large');
     for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
       expect(getTranslator(language)('activity.previewTooLarge')).not.toBe(en);
+    }
+  });
+
+  it('localizes the AI rename affordance and failure notices in every catalog', () => {
+    // Compare against the EN string, not the raw key: the translator falls
+    // back to EN for a missing entry, so renaming/deleting a locale key would
+    // otherwise pass a raw-key comparison while stranding English mid-surface.
+    const keys = [
+      'sidebar.renameAiSuggest',
+      'sidebar.renameAiSuggesting',
+      'sidebar.renameAiSuggestEmpty',
+      'sidebar.renameAiSuggestTooLarge',
+      'sidebar.renameAiSuggestFailed',
+    ] as const;
+    for (const key of keys) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        expect(getTranslator(language)(key)).not.toBe(en);
+      }
     }
   });
 
@@ -1635,8 +1657,11 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 16 parameterized PR attention keys were exercised.
-    expect(interpolatedKeyCount).toBe(16);
+    // Non-vacuity floor: all 17 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(17);
+    expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
+      'Human 2',
+    );
     expect(
       getTranslator('en')('sidebar.sessionPrUnresolvedThreads', { count: 1 }),
     ).toBe('1 unresolved review thread');
@@ -2074,6 +2099,70 @@ describe('background rounds catalog parity', () => {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
+    }
+  });
+});
+
+// Derived from the module so a newly added key is visited by every locale
+// assertion instead of silently falling back to English.
+const DAEMON_STATUS_CONTROLS_KEYS = Object.keys(
+  DAEMON_STATUS_CONTROLS_MESSAGES_EN,
+);
+
+const DAEMON_STATUS_CONTROLS_VARS: Record<
+  string,
+  Record<string, string | number> | undefined
+> = {
+  'sidebar.daemonStatusSummary': { status: 'Warning', count: 2 },
+  'sidebar.daemonStatusLevelOnly': { status: 'Warning' },
+};
+
+describe('daemon status controls and sidebar health indicator catalog parity', () => {
+  it('ships all daemon refresh/copy and sidebar health keys in every locale without simplified-only glyphs in zh-TW and keeps the transcript stub empty', () => {
+    expect(daemonStatusControlsStub.DAEMON_STATUS_CONTROLS_MESSAGES_EN).toEqual(
+      {},
+    );
+    expect(daemonStatusControlsStub.DAEMON_STATUS_CONTROLS_MESSAGES_ZH).toEqual(
+      {},
+    );
+    expect(daemonStatusControlsStub.DAEMON_STATUS_CONTROLS_MESSAGES_RU).toEqual(
+      {},
+    );
+    expect(DAEMON_STATUS_CONTROLS_KEYS.length).toBeGreaterThan(0);
+    expect(
+      getTranslator('en')('sidebar.daemonStatusSummary', {
+        status: 'Warning',
+        count: 1,
+      }),
+    ).toBe('Daemon Status — Warning (1 issue)');
+    expect(
+      getTranslator('en')('sidebar.daemonStatusSummary', {
+        status: 'Warning',
+        count: 2,
+      }),
+    ).toBe('Daemon Status — Warning (2 issues)');
+    for (const key of DAEMON_STATUS_CONTROLS_KEYS) {
+      const vars = DAEMON_STATUS_CONTROLS_VARS[key];
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+    // Count 3 renders numerically in every shipped locale (Arabic uses a dual
+    // noun without digits for 2), pinning count interpolation across all five.
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      expect(
+        getTranslator(language)('sidebar.daemonStatusSummary', {
+          status: 'Warning',
+          count: 3,
+        }),
+      ).toContain('3');
     }
   });
 });

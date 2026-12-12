@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -473,6 +473,108 @@ test('archive management remains reachable without a local workspace @smoke', as
   await expect(archive.getByText('Standalone page 2 archived')).toBeVisible();
   await searchInput.fill('not in either page');
   await expect(noMatches).toBeVisible();
+});
+
+test('generates and persists an archived title through the row AI action @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd: primary,
+    capabilities: {
+      features: [
+        'session_events',
+        'workspace_settings',
+        'session_archive',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+        'session_title_suggestion',
+      ],
+      workspaces: [
+        { id: 'primary', cwd: primary, primary: true, trusted: true },
+      ],
+    },
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  let displayName = 'Archived title draft';
+  await page.route(/\/workspaces?\/[^/]+\/sessions(?:\?|$)/, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('archiveState') !== 'archived') {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({
+      json: {
+        sessions: [
+          {
+            sessionId: 'archived-ai',
+            workspaceCwd: primary,
+            displayName,
+            sourceType: 'default',
+            isArchived: true,
+            updatedAt: '2026-10-25T00:00:00Z',
+          },
+        ],
+      },
+    });
+  });
+  const titleRequests: string[] = [];
+  await page.route(/\/session\/archived-ai\/title\/suggest$/, async (route) => {
+    titleRequests.push(new URL(route.request().url()).pathname);
+    await route.fulfill({
+      json: { sessionId: 'archived-ai', title: 'AI recovered title' },
+    });
+  });
+  const metadataRequests: Array<{ path: string; body: unknown }> = [];
+  await page.route(/\/session\/archived-ai\/metadata$/, async (route) => {
+    const request = route.request();
+    const body = request.postDataJSON() as { displayName: string };
+    displayName = body.displayName;
+    metadataRequests.push({
+      path: new URL(request.url()).pathname,
+      body,
+    });
+    await route.fulfill({ json: { displayName } });
+  });
+
+  const navigate = async () => {
+    await page.goto('/settings?language=en&theme=light');
+    await page
+      .getByRole('navigation', { name: 'Settings', exact: true })
+      .getByRole('button', { name: 'Archived conversations', exact: true })
+      .click();
+  };
+  await navigate();
+  const archive = page.locator('[data-web-shell-archived-sessions]');
+  const row = archive
+    .locator('[class*="archivedRow"]')
+    .filter({ hasText: 'Archived title draft' });
+  await row.getByRole('button', { name: 'More actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+  const input = page.locator('input[aria-label^="Rename:"]');
+  await expect(input).toBeVisible();
+  await page
+    .getByRole('button', { name: 'Generate title with AI', exact: true })
+    .click();
+  await expect(input).toHaveValue('AI recovered title');
+  await input.press('Enter');
+  await expect(archive.getByText('AI recovered title')).toBeVisible();
+
+  expect(titleRequests).toEqual([
+    `/workspaces/${encodeURIComponent(primary)}/session/archived-ai/title/suggest`,
+  ]);
+  expect(metadataRequests).toEqual([
+    {
+      path: `/workspaces/${encodeURIComponent(primary)}/session/archived-ai/metadata`,
+      body: { displayName: 'AI recovered title' },
+    },
+  ]);
+
+  await navigate();
+  await expect(archive.getByText('AI recovered title')).toBeVisible();
+  await expect(archive.getByText('Archived title draft')).toHaveCount(0);
 });
 
 test('hides archive management when the daemon has no archive capability @smoke', async ({

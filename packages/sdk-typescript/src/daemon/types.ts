@@ -33,6 +33,12 @@ export type { DaemonStatusReportIssue } from './status-report-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
+import type { DaemonHookEntry } from './hook-status-types.js';
+export type {
+  DaemonHookEntry,
+  DaemonHookHealthStatus,
+  DaemonHookSource,
+} from './hook-status-types.js';
 import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
 
@@ -57,6 +63,7 @@ export type {
   DaemonSessionPrInfo,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
+  DaemonSessionPrRole,
 } from './session-pr-types.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
@@ -1148,6 +1155,11 @@ export interface DaemonStatusReport {
     maxChannelControlWorkspaces?: number;
     maxSessions: number | null;
     maxTotalSessions: number | null;
+    /**
+     * Per-ACP-child session cap for single-factory sharding; `null` when
+     * sharding is disabled (the single-channel rollback lever).
+     */
+    maxSessionsPerChild?: number | null;
     maxPendingPromptsPerSession: number | null;
     listenerMaxConnections: number | null;
     /**
@@ -1519,6 +1531,8 @@ export interface DaemonStatusReport {
     acpMounts?: Array<{
       workspaceId: string | null;
       primary: boolean;
+      /** Additive: live ACP children backing this mount under sharding. */
+      activeAcpChildren?: number;
       connectionCount: number;
       wsStreams: number;
       preAttachGuardFailures: number;
@@ -2207,39 +2221,14 @@ export interface DaemonSessionListPage {
   truncated?: boolean;
 }
 
-export interface DaemonSessionCatalogWorkspace {
-  /** Registered workspace id or absolute cwd. */
-  workspace: string;
-  /** This workspace's opaque cursor from a previous catalog batch. */
-  cursor?: string;
-}
-
-export interface DaemonSessionCatalogRequest {
-  /** 1–20 entries; `all` excludes internal workspaces. */
-  workspaces: 'all' | DaemonSessionCatalogWorkspace[];
-  /** Shared filters; pageSize is 1–100, default 20. `liveOnly` is not shared. */
-  options?: Omit<DaemonSessionListPageOptions, 'cursor' | 'liveOnly'>;
-  includeGroups?: boolean;
-}
-
-export interface DaemonSessionCatalogPage extends DaemonSessionListPage {
-  workspace: string;
-  workspaceId: string;
-  cwd: string;
-  groups?: DaemonSessionGroupCatalog;
-}
-
-export interface DaemonSessionCatalogError {
-  workspace: string;
-  workspaceId?: string;
-  cwd?: string;
-  error: { code: string; message: string; status: number };
-}
-
-export interface DaemonSessionCatalogResult {
-  /** One page or explicit error per selected workspace, in selection order. */
-  workspaces: Array<DaemonSessionCatalogPage | DaemonSessionCatalogError>;
-}
+export type {
+  DaemonSessionCatalogWorkspace,
+  DaemonSessionCatalogRequest,
+  DaemonSessionCatalogPage,
+  DaemonSessionCatalogNotModified,
+  DaemonSessionCatalogError,
+  DaemonSessionCatalogResult,
+} from './session-catalog.js';
 
 /** One content-search hit: the matching session plus an excerpt of the match. */
 export interface DaemonSessionSearchMatch {
@@ -6447,27 +6436,6 @@ export type DaemonHookConfig =
   | DaemonFunctionHookConfig
   | DaemonPromptHookConfig
   | DaemonUnknownHookConfig;
-
-export type DaemonHookSource =
-  | 'project'
-  | 'user'
-  | 'system'
-  | 'extensions'
-  | 'session';
-
-export interface DaemonHookEntry {
-  kind: 'hook';
-  eventName: DaemonHookEventName;
-  config: DaemonHookConfig;
-  source: DaemonHookSource;
-  matcher?: string;
-  sequential?: boolean;
-  enabled: boolean;
-  /** Why a disabled hook is off (e.g. 'untrusted'); absent when enabled. */
-  disabledReason?: string;
-  hookId?: string;
-  skillRoot?: string;
-}
 
 export interface DaemonWorkspaceHooksStatus {
   v: 1;

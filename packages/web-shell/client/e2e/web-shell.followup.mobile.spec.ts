@@ -15,7 +15,7 @@
 // the direct empty/prefix Send path; a model-completed slash command is first
 // filled for review and requires a second deliberate Send to submit.
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -554,42 +554,33 @@ test('@smoke mobile right key label and accept stay in sync on a typed prefix', 
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile right key steps whole graphemes and slash keeps emoji intact', async ({
-  page,
-}, testInfo) => {
-  const scenario = createWebShellDaemonScenario();
-  const daemon = await installScenario(page, scenario, testInfo);
-  await gotoHarness(page, scenario, daemon, 'default');
-  const textarea = page.locator(COMPOSER_TEXTAREA);
-  const caret = () =>
-    textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
-  await textarea.fill('A😀B');
-  await textarea.evaluate((el: HTMLTextAreaElement) =>
-    el.setSelectionRange(1, 1),
-  );
-  await page.locator('[data-web-shell-mobile-caret-right]').tap();
-  expect(await caret()).toBe(3);
-  await page.locator('[data-web-shell-mobile-insert-slash]').tap();
-  await expect(textarea).toHaveValue('A😀/B');
-  const family = '👨‍👩‍👧‍👦';
-  await textarea.fill(`A${family}B`);
-  await textarea.evaluate((el: HTMLTextAreaElement) =>
-    el.setSelectionRange(1, 1),
-  );
-  await page.locator('[data-web-shell-mobile-caret-right]').tap();
-  expect(await caret()).toBe(12);
-  await page.locator('[data-web-shell-mobile-insert-slash]').tap();
-  await expect(textarea).toHaveValue(`A${family}/B`);
-  // Native parity: ArrowRight from the same caret also lands after the pair.
-  await textarea.fill('A😀B');
-  await textarea.evaluate((el: HTMLTextAreaElement) =>
-    el.setSelectionRange(1, 1),
-  );
-  await textarea.focus();
-  await page.keyboard.press('ArrowRight');
-  expect(await caret()).toBe(3);
-  expect(daemon.promptRequests()).toHaveLength(0);
-});
+// Give each emoji a fresh page: refilling after a slash tap can disturb WebKit's caret.
+for (const emoji of ['😀', '👨‍👩‍👧‍👦']) {
+  test(`@smoke mobile right key steps whole graphemes and slash keeps emoji intact: ${emoji}`, async ({
+    page,
+  }, testInfo) => {
+    const scenario = createWebShellDaemonScenario();
+    const daemon = await installScenario(page, scenario, testInfo);
+    await gotoHarness(page, scenario, daemon, 'default');
+    const textarea = page.locator(COMPOSER_TEXTAREA);
+    const caret = () =>
+      textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
+    const resetCaret = () =>
+      textarea.evaluate((el: HTMLTextAreaElement) =>
+        el.setSelectionRange(1, 1),
+      );
+    await textarea.fill(`A${emoji}B`);
+    await resetCaret();
+    await textarea.press('ArrowRight');
+    expect(await caret()).toBe(1 + emoji.length);
+    await resetCaret();
+    await page.locator('[data-web-shell-mobile-caret-right]').tap();
+    expect(await caret()).toBe(1 + emoji.length);
+    await page.locator('[data-web-shell-mobile-insert-slash]').tap();
+    await expect(textarea).toHaveValue(`A${emoji}/B`);
+    expect(daemon.promptRequests()).toHaveLength(0);
+  });
+}
 
 test('@smoke mobile vertical keys follow soft-wrapped lines like the native arrows', async ({
   page,
@@ -632,6 +623,15 @@ test('@smoke mobile up-move to a wrapped line end keeps the emoji whole', async 
   const textarea = page.locator(COMPOSER_TEXTAREA);
   const draft = '😀' + 'a'.repeat(60);
   await textarea.fill(draft);
+  // WebKit can move the caret after slash insertion, even across a refill.
+  // Compare both moves on the same draft before editing it.
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(6, 6),
+  );
+  await textarea.press('ArrowUp');
+  expect(
+    await textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart),
+  ).toBe(2);
   await textarea.evaluate((el: HTMLTextAreaElement) =>
     el.setSelectionRange(6, 6),
   );
@@ -646,16 +646,6 @@ test('@smoke mobile up-move to a wrapped line end keeps the emoji whole', async 
   expect(value).toBe('😀/' + 'a'.repeat(60));
   expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(value)).toBe(false);
   expect(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value)).toBe(false);
-  // Native parity for the same up-move.
-  await textarea.fill(draft);
-  await textarea.evaluate((el: HTMLTextAreaElement) =>
-    el.setSelectionRange(6, 6),
-  );
-  await textarea.focus();
-  await page.keyboard.press('ArrowUp');
-  expect(
-    await textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart),
-  ).toBe(2);
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 

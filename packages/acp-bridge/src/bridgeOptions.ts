@@ -333,7 +333,7 @@ export interface BridgeOptions {
    * Cap on concurrent live sessions. `spawnOrAttach` calls that would
    * cross this throw `SessionLimitExceededError`; attaches to an
    * existing session (same workspace under `single` scope) are not
-   * counted. `0` / `Infinity` disable the cap. Defaults to 32 — see
+   * counted. `0` / `Infinity` disable the cap. Defaults to 128 — see
    * `ServeOptions.maxSessions` for the rationale.
    */
   maxSessions?: number;
@@ -721,6 +721,28 @@ export interface BridgeOptions {
    * the hold for detached-retained entries.
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum number of concurrent live sessions (including in-flight spawns and
+   * cold restores) hosted by a single ACP child process for this workspace.
+   *
+   * When set to a positive integer in single-factory mode (i.e. when
+   * `executionEngines` is omitted), fresh sessions and cold restores route to
+   * the least-loaded healthy shard and automatically overflow into a new ACP
+   * child process once existing shards reach this cap, exceed
+   * `shardMemoryHighWaterBytes`, or become quarantined/draining.
+   *
+   * `undefined` (the default for direct bridge embedders), `0`, or `Infinity`
+   * disables sharding and keeps the legacy single-channel model. `qwen serve`
+   * defaults this to `8`; pass `--max-sessions-per-child 0` to revert.
+   */
+  maxSessionsPerChild?: number;
+  /**
+   * Optional per-child RSS high-water mark (bytes) for single-factory session
+   * sharding. Once a live shard with at least one active session reaches this
+   * sampled RSS, fresh sessions overflow to another shard. `undefined`, `0`,
+   * or `Infinity` disables RSS-based overflow.
+   */
+  shardMemoryHighWaterBytes?: number;
   /**
    * Reverse tool channel (issue #5626, Phase 2). Looks up the
    * `sendSdkMcpMessage`-shaped sender for a client-hosted MCP server by its

@@ -1791,7 +1791,7 @@ export function SettingsMessage({
         {showScopeTabs && (
           <div className="flex flex-col gap-2 border-b border-border px-3 py-2 max-md:gap-y-1.5 max-md:py-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2 max-md:gap-x-2 max-md:gap-y-1.5">
-              <div className="flex flex-wrap items-center gap-3 max-md:gap-2">
+              <div className="flex flex-wrap items-center gap-3 max-md:contents">
                 <TabsList className="shrink-0 p-0">
                   <TabsTrigger
                     value="workspace"
@@ -1806,9 +1806,7 @@ export function SettingsMessage({
                     {t('settings.scope.user')}
                   </TabsTrigger>
                 </TabsList>
-                {/* The full path is useful on desktop but wraps the scope
-                    tabs away from the workspace picker on narrow screens. */}
-                <span className="max-md:hidden text-xs text-muted-foreground">
+                <span className="text-xs text-muted-foreground max-md:order-last max-md:basis-full">
                   {t(
                     scope === 'workspace'
                       ? 'settings.scope.workspaceFileHint'

@@ -5894,7 +5894,7 @@ describe('serve.maxSessions boot resolution', () => {
   });
 
   it('keeps the built-in default for an invalid setting', async () => {
-    await expect(bootAndAdvertise(undefined, -1)).resolves.toBe(32);
+    await expect(bootAndAdvertise(undefined, -1)).resolves.toBe(128);
   });
 });
 
@@ -6840,9 +6840,12 @@ exec ${JSON.stringify(realGit)} "$@"
           createBridge.mock.results[bridgeIndex]!.value,
           'shutdown',
         );
+        // Snapshotting, both ownership checks, and detached-ref anchoring
+        // involve real Git work that can cross a three-second deadline under load;
+        // keep the wait below the package's 15-second non-ECS test ceiling.
         await vi.waitFor(
           () => expect(fs.existsSync(removalEntered)).toBe(true),
-          { timeout: 3_000 },
+          { timeout: 10_000 },
         );
 
         deletion = fetch(
@@ -7729,6 +7732,8 @@ describe('runQwenServe paired execution engines', () => {
     }
     for (const option of plain.options) {
       expect(option.executionEngines).toBeUndefined();
+      expect(option.maxSessionsPerChild).toBe(8);
+      expect(option.shardMemoryHighWaterBytes).toBeGreaterThan(0);
       expect(option.sessionShellCommandEnabled).toBe(true);
       expect(plain.factoryStorage.get(option.channelFactory)).toBe(
         option.artifactSnapshotRuntimeBaseDir,
@@ -7752,6 +7757,8 @@ describe('runQwenServe paired execution engines', () => {
     );
     for (const option of paired.options) {
       expect(option.channelFactory).toBeUndefined();
+      expect(option.maxSessionsPerChild).toBeUndefined();
+      expect(option.shardMemoryHighWaterBytes).toBeUndefined();
       const engines = option.executionEngines!;
       expect(paired.factoryStorage.get(engines.legacy)).toBe(
         option.artifactSnapshotRuntimeBaseDir,
@@ -15699,6 +15706,23 @@ describe('runQwenServe runtime startup failures', () => {
           limits: { eventRingMaxBytes: resolved },
           runtime: { loading: true },
         });
+        const lightweightBootstrap = await fetch(
+          `${handle.url}/daemon/status?metrics=0`,
+          {
+            headers: { Authorization: 'Bearer secret-token' },
+          },
+        );
+        expect(lightweightBootstrap.status).toBe(200);
+        const invalidBootstrap = await fetch(
+          `${handle.url}/daemon/status?metrics=bogus`,
+          {
+            headers: { Authorization: 'Bearer secret-token' },
+          },
+        );
+        expect(invalidBootstrap.status).toBe(400);
+        expect(await invalidBootstrap.json()).toMatchObject({
+          code: 'invalid_metrics',
+        });
         await fetch(`${handle.url}/health`);
         await handle.runtimeReady;
         expect(createBridge.mock.calls[0]?.[0].eventRingMaxBytes).toBe(
@@ -15882,6 +15906,7 @@ describe('runQwenServe runtime startup failures', () => {
           channelIdleTimeoutMs: 0,
           sessionIdleTimeoutMs: 1_800_000,
           sessionPromptSettledCloseGraceMs: 90_000,
+          maxSessionsPerChild: 8,
           acpConnectionCap: null,
           memory: expect.objectContaining({ enforced: false }),
         },
@@ -19695,33 +19720,37 @@ describe('runQwenServe channel worker supervisor', () => {
             headers: { Authorization: 'Bearer secret' },
           })
         ).json()) as {
-          issues: Array<{ code: string }>;
+          issues: Array<{ code: string; message: string }>;
           runtime: {
             nativeScanner: {
               available: boolean;
               disabled: boolean;
               sessionScanShipped: boolean;
               expectedPackage: string;
+              unavailableReason?: string;
             };
           };
         };
       try {
+        const expectedPackage = `@qwen-code/native-${process.platform}-${process.arch}`;
         const degraded = await poll();
         expect(
           degraded.issues.some(
             (issue) => issue.code === 'daemon_runtime_starting',
           ),
         ).toBe(true);
-        expect(
-          degraded.issues.filter(
-            (issue) => issue.code === 'native_scanner_unavailable',
-          ),
-        ).toHaveLength(1);
+        const scannerIssues = degraded.issues.filter(
+          (issue) => issue.code === 'native_scanner_unavailable',
+        );
+        expect(scannerIssues).toHaveLength(1);
+        expect(scannerIssues[0]!.message).toContain('QWEN_SESSION_SCAN_BIN');
+        expect(scannerIssues[0]!.message).not.toContain(expectedPackage);
         expect(degraded.runtime.nativeScanner).toEqual({
           available: false,
           disabled: false,
           sessionScanShipped: true,
-          expectedPackage: `@qwen-code/native-${process.platform}-${process.arch}`,
+          expectedPackage,
+          unavailableReason: 'env_override',
         });
         expect(JSON.stringify(degraded)).not.toContain(helper);
 
@@ -19737,6 +19766,9 @@ describe('runQwenServe channel worker supervisor', () => {
           disabled: true,
           sessionScanShipped: true,
         });
+        expect(disabled.runtime.nativeScanner).not.toHaveProperty(
+          'unavailableReason',
+        );
       } finally {
         await handle.close();
         vi.unstubAllEnvs();

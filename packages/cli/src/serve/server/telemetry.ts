@@ -507,6 +507,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/title/suggest',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/title/suggest',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/mod-row',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/mod-row',
@@ -1025,6 +1031,30 @@ function computeDaemonTelemetryRoute(
   if (method === 'GET' && path === '/daemon/status') {
     return { route: 'GET /daemon/status' };
   }
+  if (method === 'GET' && path === '/events/multiplex') {
+    // The physical stream is process-global and may carry subscriptions for
+    // several workspaces, so it keeps request-derived attribution; only the
+    // per-subscription routes resolve a single owning runtime.
+    return { route: 'GET /events/multiplex' };
+  }
+  if (
+    method === 'POST' &&
+    /^\/events\/multiplex\/[^/]+\/subscriptions$/.test(path)
+  ) {
+    return {
+      route: 'POST /events/multiplex/:streamId/subscriptions',
+      attribution: 'handler_resolved',
+    };
+  }
+  if (
+    method === 'DELETE' &&
+    /^\/events\/multiplex\/[^/]+\/subscriptions\/[^/]+$/.test(path)
+  ) {
+    return {
+      route: 'DELETE /events/multiplex/:streamId/subscriptions/:subscriptionId',
+      attribution: 'handler_resolved',
+    };
+  }
   if (method === 'GET' && /^\/workspace\/[^/]+\/sessions$/.test(path)) {
     return { route: 'GET /workspace/:id/sessions' };
   }
@@ -1081,6 +1111,15 @@ function computeDaemonTelemetryRoute(
     return {
       route: 'GET /workspaces/:workspace/session/:id/transcript',
       sessionId: decodePathSegment(workspaceTranscript[1]),
+    };
+  }
+  const workspaceTitleSuggest = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/title\/suggest$/,
+  );
+  if (workspaceTitleSuggest?.[1] && method === 'POST') {
+    return {
+      route: 'POST /workspaces/:workspace/session/:id/title/suggest',
+      sessionId: decodePathSegment(workspaceTitleSuggest[1]),
     };
   }
   const workspaceTurnIndex = path.match(
@@ -1521,7 +1560,8 @@ export function daemonTelemetryMiddleware(
             // such as `GET /workspaces/:workspace/artifact-library` from the
             // request chart and slow-route hotspots).
             const successfulLongLivedSse =
-              route.route === 'GET /session/:id/events' &&
+              (route.route === 'GET /session/:id/events' ||
+                route.route === 'GET /events/multiplex') &&
               res.statusCode === 200 &&
               res.headersSent;
             if (!successfulLongLivedSse) {

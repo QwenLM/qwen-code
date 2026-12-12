@@ -64,8 +64,44 @@ stash 条目按归属与 SHA 识别，绝不按位置：push 前后各取一次�
 对比，选中的是 subject 以 auto-stash 标签加每请求 nonce 结尾的新条目
 ——因此即使本请求自己的 push 是空操作，也绝不会认领并发请求的条目；
 多候选时 fail closed（期间落地的终端 push 排在它上面、原样不动；若
-那次重新列表失败，拒绝消息按带标签的 subject 点名条目）；恢复是
-`git stash apply <sha>`；drop 点名紧挨着它之前解析出的槽位，然后核对
+那次重新列表失败，拒绝消息按带标签的 subject 点名条目）。
+
+使用 `git -c stash.index=false stash apply --quiet <sha>` 恢复工作区。
+禁用 `--index` 后，Git 不会执行内部的 reset，从而保留 pull 留下的
+`ORIG_HEAD`，也不会在 HEAD 的 reflog 中追加重置记录。`--quiet`
+可以防止过长的状态列表在恢复暂存区之前导致输出缓冲区溢出。如果 Git
+发生冲突但没有输出诊断信息，则从暂存区读取未合并的路径，写入恢复提示。
+
+若 stash 含有已暂存的修改，先锁定暂存区。若钩子或其他进程在创建
+stash 后暂存了新修改，停止恢复。
+使用 `git merge-tree --write-tree` 对 stash 的基准提交（`<sha>^1`）、
+更新后的 HEAD 和原暂存区（`<sha>^2`）做三方合并，得到预期的目录树。
+若 Git 不支持 `--merge-base`，就在暂存区副本上用
+`git read-tree -i -m --trivial --aggressive` 合并相同的三个输入。
+这样可以接受一方删除、另一方未修改的文件。若需要合并同一文件内的
+不同编辑，则停止恢复。
+
+应用 stash 前再次检查是否有进行中的操作。即使暂存区与 HEAD 一致，
+也可能有已解决冲突、尚未提交的合并。工作区恢复成功后，使用
+`git read-tree -i -m <tree>` 将合并结果写入锁定的暂存区副本，保持工作
+文件不变。若 Git 写入了冲突标记，则保留未合并条目，让「全部提交」
+继续拒绝暂存冲突标记。恢复失败时，保留 stash 并报告 SHA。
+
+假设你把 `draft.txt` 中的一行改为 `ONLY IN INDEX` 并暂存，然后只把
+工作区文件恢复原样，而上游把同一行改成了 `UPSTREAM`。此时只有暂存区
+的修改与上游冲突，`git ls-files -u` 可能没有输出。即使
+`git stash apply <sha>` 执行成功，暂存区和工作区里的这一行也可能
+仍是 `UPSTREAM`。删除 stash 前，先用警告中的 SHA 和文件相对于
+仓库根目录的路径查看保存的版本。
+
+```sh
+git show '<sha>^2:draft.txt'
+```
+
+这条命令从 stash 的第二个父提交（`^2`）读取原来的暂存区快照，显示
+`ONLY IN INDEX`，不会改动暂存区、工作区或 stash。
+
+恢复成功后，drop 使用刚刚解析出的槽位，然后核对
 git 报告为已 drop 的 SHA——git 没有按身份寻址的 drop——若槽位在其间
 移动了，另一个条目会被 `git stash store` 回去，我们的条目报告为保留；
 万一连那次 store 也失败，被挤位条目的 SHA 与把它找回的命令都在 output
@@ -88,7 +124,7 @@ git 报告为已 drop 的 SHA——git 没有按身份寻址的 drop——若槽
 
 这些是功能的边界；每一条都是决定，不是遗漏：
 
-- **尊重环境 git 配置，不覆盖。** pull 就是终端执行的那条 `git pull`，
+- **pull 尊重环境中的 Git 配置。** pull 就是终端执行的那条 `git pull`，
   因此 `pull.rebase`、`pull.ff`、`merge.ff`、autostash 与签名设置完全
   按终端里的方式生效。策略让分叉的裸 pull 致命的主机，在这里得到同样
   的致命结果（已恢复，作为 `pull_failed`），附 git 自己的提示。
