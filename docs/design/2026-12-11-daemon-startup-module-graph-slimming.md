@@ -509,3 +509,33 @@ The timing methodology is unchanged: the actual production and base builds, Node
 | Docker spawn → actual ACP ready | 6,219.5 ms (5,120–10,984) | 4,461.5 ms (3,983–6,900) | **−1,758 ms (−28.27%)** |
 
 Both arms' full ranges remain visible because the extreme spawn/readiness samples do not have equal wakes. The inner serve entry remains an individually disclosed cost, and the ACP lower-layer chunks increased again. There is no assertion of a uniform improvement. The true ACP-ready interval in this round decreased with overlapping ranges, unlike the previous round's small increase; neither direction is erased. The exact-head real harness independently returned `REAL_BUNDLE_VERIFICATION_OK`, including 25 low-frequency handlers, cold Voice 1009+RSV1 survival, Hosted 400→409→200, the compiled agents loader, usages `[11,20,40]` plus the committed-turn cancellation `[40]`, and 8/8 clean SIGTERM exits.
+
+### Final merged tree and compatibility closure (`a951a7a12a7`, base `c1fe73cca83`)
+
+Main now includes both the sidebar fix (#20204) and the sub-session readiness fix (#20225), so this snapshot no longer claims those workstreams are outstanding. The isolated-launch assignment here matches #20225: the worktree predicate is assigned to the target's declared readiness name, not an undefined alias. The full 210-case create-sub-session set passes, including real temporary Git worktree creation, marker checking, dispatch, and relocation rejection/cleanup. This is an exact minimal assignment correction, not a removed guard or a no-op fallback.
+
+The additional merge conflicts are resolved per semantic ownership: the sanitizer comes from its actual path utility, configuration errors and the IDE context use their defining modules, the atomic write mock stays isolated, and the default bridge keeps all three named imports. The final allowlist contains 131 unique, ordered legacy exceptions. The real 85-case mock/default-bridge group and 48 review path tests pass as well.
+
+A full-tree build, the complete workspace/integration typecheck, startup closure, 58/58 serve boundary, and production ratchet (4,251 files) all pass on this merged tree. The new `.worktree` isolation case is a real filesystem subprocess cohort, not a mocked parent-checkout claim. Actual head bundle hash is `43da30114dc595897c8a0ee6266a203cf793218dc40f3f11137667fb6b35ef45`; the independently rebuilt base hash is `773ac28f2e6fb6896a1b4a96dcff14f460af33ee9886721e7bb919ba0aa82e4f`.
+
+| Static surface    |                        Base `c1fe...` |          Current `a951...` |                                          Delta |
+| ----------------- | ------------------------------------: | -------------------------: | ---------------------------------------------: |
+| Pre-listen        | 4,270,844 B / 132 chunks / 649 inputs |    1,961,742 B / 108 / 358 |                         −2,309,102 B (−54.07%) |
+| `run-qwen-serve`  |               4,253,015 B / 130 / 647 |    1,943,913 B / 106 / 356 |                         −2,309,102 B (−54.29%) |
+| `core-runtime`    |            11,305,116 B / 214 / 1,586 |        382,942 B / 28 / 99 |                        −10,922,174 B (−96.61%) |
+| `server`          |            23,185,768 B / 431 / 3,053 | 11,482,882 B / 382 / 1,544 |                        −11,702,886 B (−50.47%) |
+| Batched ACP agent |            14,953,846 B / 342 / 2,154 | 14,973,820 B / 422 / 2,158 | **+19,974 B (+0.13%; +80 chunks, +4 sources)** |
+
+The timing baseline is the actual merge parent `c1fe73cca83a96a9791fd9a72951c1d65ae44ead`, not an older snapshot. Six alternating AB/BA rounds were executed under Node `22.23.5`; `serve --port 0` uses isolated home/workspace, and readiness requires `channelLive: true`. All 12 runs exit with code 0 and no process is force-killed. The complete sample is at `.qwen/tmp/pr19907/ab-c1fe73-a951a7-startup.json`, with matching `arms[].source` values.
+
+| Median                          |                     Base |                  Current |                  Delta |
+| ------------------------------- | -----------------------: | -----------------------: | ---------------------: |
+| `processToListenMs`             |       501.5 ms (455–624) |       415.5 ms (350–477) |   **−86 ms (−17.15%)** |
+| `runQwenServeToListenMs`        |           83 ms (69–117) |         113 ms (101–148) |   **+30 ms (+36.14%)** |
+| Docker spawn → listen           |       741 ms (667–5,786) |       659.5 ms (529–818) |     −81.5 ms (−11.00%) |
+| Listen → actual ACP ready       |   3,355 ms (3,134–3,898) | 3,387.5 ms (2,848–3,775) |  **+32.5 ms (+0.97%)** |
+| Docker spawn → actual ACP ready | 4,245.5 ms (3,992–8,920) |   4,061 ms (3,500–4,472) | **−184.5 ms (−4.35%)** |
+
+The ACP-ready ranges overlap, so the measured +0.97% is retained as observed data rather than a claimed deterministic stage regression. The inner serve entry's +30 ms and +80 ACP chunks remain the explicit trade. Spawn→listen and total spawn→ACP ready show larger gains in this sample. As in previous rounds, older scenarios show both directions and are not rewritten to create a universal acceleration narrative.
+
+The exact `a951...` bundle also returned `REAL_BUNDLE_VERIFICATION_OK`: 5 cold daemon/ACP starts; 25 reached low-frequency handlers without default Express 404; cold Voice error + 1009/RSV1 survival with `/health` 200; Web Shell and sandbox CSP; Hosted 400→409→200 `ACCEPTING`; compiled lazy agents returning a real manager and identical reused runtime; Realtime usages `[11,20,40]`; the committed-turn late cancellation where `[40]`, `[resp-cancel-a,resp-cancel-b]`, B's output, and one expected stale ignore are all preserved; and 8/8 SIGTERM exits with code 0. A prior sandbox run was `cancelled` when the head advanced and is not represented as passed; a fresh report is required for the final head. The local WebSocket scenarios are real local transports and business implementations, not assertions of a live external model or remote hosted control plane.

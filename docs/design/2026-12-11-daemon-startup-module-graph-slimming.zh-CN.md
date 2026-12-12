@@ -308,3 +308,33 @@ listen→ACP-ready 的区间重叠明显，因此保留实测 +1.01%，但不据
 | Docker spawn → 真实 ACP ready | 6,219.5 ms（5,120–10,984） | 4,461.5 ms（3,983–6,900） | **−1,758 ms（−28.27%）** |
 
 两臂完整范围均保留，因为极端 spawn/readiness 唤醒点并不相等。内层 serve 入口仍单列成本，ACP 底层 chunks 也再次增加，不能宣称 uniform win。本轮真实 ACP-ready 区间在重叠范围下缩短，而上一轮小幅增加；两个方向都没有被改写。精确 head 的真实 harness 再次返回 `REAL_BUNDLE_VERIFICATION_OK`，包括 25 条低频路由、冷 Voice 1009+RSV1 后健康、Hosted 400→409→200、编译后的 agents loader、Realtime `[11,20,40]` 与新增取消后 `[40]`，以及 8/8 SIGTERM code 0。
+
+### 最终合并树与兼容收口（`a951a7a12a7`，基线 `c1fe73cca83`）
+
+上游已包含 Sidebar 修复（#20204）与 sub-session readiness 修复（#20225），因此不再将两项工作表述为未完成。此处 isolated-launch 的赋值与 #20225 一致：worktree 谓词赋给当前目标已声明的 readiness 名称，而不是未定义的旧别名。完整 210 个 create-sub-session 用例通过，包含真实临时 Git worktree 的创建、marker 校验、调度与 relocation 拒绝后的清理。这里只做最小赋值修正，不删除 guard，也不增设 no-op 旁路。
+
+其余合并冲突按语义归属处理：sanitizer 来自实际的 path utility，配置错误与 IDE context 来自各自的定义模块，原子写 mock 保持隔离，默认 bridge 保留全部三个具名 import。最终 allowlist 含 **131 个唯一、有序的遗留例外**。与其相关的 mock/default-bridge 85 个用例，以及 review 路径 48 个用例也全部通过。
+
+合并树通过全量 build、全 workspace/integration typecheck、启动闭包、58/58 serve 边界、全部生产棘轮（4,251 个文件）。新增 isolated-worktree 场景使用真实文件系统与子进程群，不把主 checkout 假装成隔离工作区。当前 bundle SHA-256 为 `43da30114dc595897c8a0ee6266a203cf793218dc40f3f11137667fb6b35ef45`；独立重建的 base 为 `773ac28f2e6fb6896a1b4a96dcff14f460af33ee9886721e7bb919ba0aa82e4f`。
+
+| 静态面           |                        Base `c1fe...` |             当前 `a951...` |                                                差值 |
+| ---------------- | ------------------------------------: | -------------------------: | --------------------------------------------------: |
+| 监听前           | 4,270,844 B / 132 chunks / 649 inputs |    1,961,742 B / 108 / 358 |                             −2,309,102 B（−54.07%） |
+| `run-qwen-serve` |               4,253,015 B / 130 / 647 |    1,943,913 B / 106 / 356 |                             −2,309,102 B（−54.29%） |
+| `core-runtime`   |            11,305,116 B / 214 / 1,586 |        382,942 B / 28 / 99 |                            −10,922,174 B（−96.61%） |
+| `server`         |            23,185,768 B / 431 / 3,053 | 11,482,882 B / 382 / 1,544 |                            −11,702,886 B（−50.47%） |
+| 批量 ACP agent   |            14,953,846 B / 342 / 2,154 | 14,973,820 B / 422 / 2,158 | **+19,974 B（+0.13%；+80 chunks、+4 sources）\*\*** |
+
+计时基线是本 head 的实际 merge parent `c1fe73cca83a96a9791fd9a72951c1d65ae44ead`，而非旧 snapshot。以 Node `22.23.5` 执行六轮 AB/BA 交错启动，`serve --port 0` 配独立 home/workspace，仅在实际返回 `channelLive: true` 时判 ready。12 次运行均正常退出，没使用强杀；完整数据在 `.qwen/tmp/pr19907/ab-c1fe73-a951a7-startup.json`，`arms[].source` 与上述提交完全对应。
+
+| 中位数                        |                      Base |                      当前 |                    差值 |
+| ----------------------------- | ------------------------: | ------------------------: | ----------------------: |
+| `processToListenMs`           |       501.5 ms（455–624） |       415.5 ms（350–477） |   **−86 ms（−17.15%）** |
+| `runQwenServeToListenMs`      |           83 ms（69–117） |         113 ms（101–148） |   **+30 ms（+36.14%）** |
+| Docker spawn → listen         |       741 ms（667–5,786） |       659.5 ms（529–818） |     −81.5 ms（−11.00%） |
+| listen → 真实 ACP ready       |   3,355 ms（3,134–3,898） | 3,387.5 ms（2,848–3,775） |  **+32.5 ms（+0.97%）** |
+| Docker spawn → 真实 ACP ready | 4,245.5 ms（3,992–8,920） |   4,061 ms（3,500–4,472） | **−184.5 ms（−4.35%）** |
+
+ACP-ready 区间存在重叠样本，所以保留实测的 +0.97%，不把它写成确定性的阶段回退。内层 serve 入口的 +30ms 和 +80 个 ACP chunks 仍是明确的代价；spawn→listen 与整体 spawn→ACP-ready 在本样本中有更明显收益。历史各轮本来就存在两个方向，均不抹成单一「全面加速」叙事。
+
+精确 `a951...` bundle 的真实 harness 再次返回 `REAL_BUNDLE_VERIFICATION_OK`：5 次冷 daemon/ACP；25 个低频处理器均真实回答而无 Express 默认 404；冷 Voice 异常加 1009/RSV1 后 `/health` 为 200；Web Shell 与 sandbox CSP；Hosted 400→409→200 `ACCEPTING`；编译产物 lazy agents 返回真实 manager 与相同复用 runtime；Realtime usages `[11,20,40]`；commit 后旧取消终帧下 `[40]`、`[resp-cancel-a,resp-cancel-b]`、B 的输出及唯一预期 stale ignore 均保留；SIGTERM 8/8 为 0。前一份 sandbox run 在 head 前进后为 `cancelled`，不表示通过，当前 head 仍需新报告。以上本地 WS 是实际传输与业务实现，不声称已连接外部模型或远端 Hosted 控制面。
