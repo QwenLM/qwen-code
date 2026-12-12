@@ -2723,7 +2723,14 @@ export class Session implements SessionContext {
     this.toolCallEmitter = new ToolCallEmitter(this);
     this.planEmitter = new PlanEmitter(this);
     this.historyReplayer = new HistoryReplayer(this);
-    this.messageEmitter = new MessageEmitter(this);
+    this.messageEmitter = new MessageEmitter(this, {
+      deliver: (update) => this.#sendUpdateDirect(update, true),
+      getContextMeta: () =>
+        MessageEmitter.backgroundTurnMeta(
+          this.sessionId,
+          backgroundTurnContext.getStore(),
+        ),
+    });
     this.unsubscribeHookBusChange = this.config.onMessageBusChange?.((bus) => {
       this.unsubscribeHookProgress?.();
       const listener = (message: HookProgress) => {
@@ -5323,6 +5330,7 @@ export class Session implements SessionContext {
   dispose(): void {
     this.disposed = true;
     this.closing = true;
+    this.messageEmitter.dispose();
     this.modsClosed ??= this.mods?.close();
     this.#dropDeferredExternalRecords();
     this.cancelMcpAppCalls();
@@ -5918,6 +5926,7 @@ export class Session implements SessionContext {
       }
     }
     this.#activeWorkChanged();
+    await this.messageEmitter.flushBestEffort();
 
     // Stop scheduler and emit exit summary
     const scheduler = this.config.isCronEnabled()
@@ -6649,6 +6658,7 @@ export class Session implements SessionContext {
       }
       throw error;
     } finally {
+      await this.messageEmitter.flushBestEffort();
       const proposalTurn = responseCapture.goalProposalTurn;
       if (proposalTurn) {
         this.config.takePendingGoalProposal(proposalTurn.turnKey);
@@ -9274,6 +9284,7 @@ export class Session implements SessionContext {
                 if (event.value.reason === FinishReason.MAX_TOKENS) {
                   attempt.outputTruncated = true;
                 }
+                await this.messageEmitter.flushBestEffort();
                 break;
               case LlmEventType.Retry:
               case LlmEventType.ModelFallback: {
@@ -9331,6 +9342,7 @@ export class Session implements SessionContext {
                   await this.messageEmitter.emitStopHookNotice(event.value);
                 } else {
                   await this.messageEmitter.emitAgentMessage(event.value);
+                  await this.messageEmitter.flushBestEffort();
                 }
                 break;
               case LlmEventType.StopHookLoop:
@@ -11051,8 +11063,14 @@ export class Session implements SessionContext {
     return this.messageEmitter.emitMessage(text, 'assistant', thought);
   }
 
-  async sendUpdate(update: SessionUpdate): Promise<void> {
-    const execution = backgroundTurnContext.getStore();
+  sendUpdate(update: SessionUpdate): Promise<void> {
+    return this.messageEmitter.runNonCoalesced(() =>
+      this.#sendUpdateDirect(update),
+    );
+  }
+
+  async #sendUpdateDirect(update: SessionUpdate, raw = false): Promise<void> {
+    const execution = raw ? undefined : backgroundTurnContext.getStore();
     const deferredToolUpdate =
       update.sessionUpdate === 'tool_call_update' &&
       deferredToolUpdateContext.getStore();
@@ -13872,6 +13890,7 @@ export class Session implements SessionContext {
                 `[${item.source} error] ${msg}`,
               );
             } finally {
+              await this.messageEmitter.flushBestEffort();
               await this.#keepUnsentEarlyMidTurnInput(ac.signal);
               this.config.endAutomaticActiveTodoWorkChain(promptId);
               if (this.cronAbortController === ac) {
@@ -15407,6 +15426,7 @@ export class Session implements SessionContext {
             await finishBackgroundNotificationTurn('end_turn', true);
           }
         } finally {
+          await this.messageEmitter.flushBestEffort();
           this.config.endAutomaticActiveTodoWorkChain(promptId);
           if (admitted && !channelTask)
             this.finishedBackgroundTurnId = promptId;
