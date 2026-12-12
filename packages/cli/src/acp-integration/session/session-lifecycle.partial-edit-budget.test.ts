@@ -10,6 +10,7 @@ import {
   mockChat,
   mockConfig,
   mockToolRegistry,
+  pinLegacyLoop,
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
@@ -25,6 +26,9 @@ import { partialEditRefusalMessage } from './partial-edit-refusal.js';
 
 // The daemon refuses an Edit-kind call from a response the output limit cut
 // off, as the scheduler does, and the refusal names the budget the cut spent.
+// That is the session's own executor, which runs a turn only on ACP's legacy
+// loop; the shared loop's batch guard is the scheduler's, and is covered by
+// session-shared-loop.truncation-budget.test.ts.
 describe('Session partial edit refusal output budget', () => {
   setupSessionTests();
 
@@ -88,6 +92,7 @@ describe('Session partial edit refusal output budget', () => {
   }
 
   it('names the output budget the cut spent (#17306)', async () => {
+    pinLegacyLoop();
     const execute = useTool(core.Kind.Edit, 'write_file');
     Object.assign(mockChat, {
       getLastRequestMaxOutputTokens: vi.fn().mockReturnValue(8192),
@@ -103,6 +108,7 @@ describe('Session partial edit refusal output budget', () => {
   });
 
   it('leaves the budget out when the cut reports only zeroed counts', async () => {
+    pinLegacyLoop();
     const execute = useTool(core.Kind.Edit, 'write_file');
     Object.assign(mockChat, {
       getLastRequestMaxOutputTokens: vi.fn().mockReturnValue(8192),
