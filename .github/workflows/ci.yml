@@ -769,6 +769,14 @@ jobs:
             echo "key=qwen-build-v2-$RUNNER_OS-$key" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: 'Restore large workspace outputs'
+        if: "${{ steps.build_key.outputs.parts != '' }}"
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: './.github/actions/cache-workspace-outputs'
+        with:
+          keys: '${{ steps.build_key.outputs.parts }}'
+
       # Pushes seed clean full trees. Keep the path relative for reuse
       # across hosts. The mixed-arch fleet shares JS outputs and recopies
       # the native OpenTUI library on each host that consumes a CLI bundle.
@@ -793,11 +801,8 @@ jobs:
           DEV: 'true'
         run: 'node scripts/ci-build-cache.mjs build .qwen-build-cache'
 
-      # These checks read the built tree. They used to run in Lint & Static,
-      # which built and bundled the CLI a second time for them (~9 minutes);
-      # here they read the tree every other lane tests, in seconds. They stay
-      # required: `Test (ubuntu-latest, Node 22.x)` passes only when this job
-      # does. Linux-only on purpose — macOS/Windows run `test:ci` alone.
+      # Full Linux runs check the same bundle the shards use, avoiding a
+      # second CLI build in lint. The required Test verdict includes this job.
       - name: 'Check serve fast-path bundle closure'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && env.QWEN_CI_WORKSPACE == '' }}"
         timeout-minutes: 5
@@ -848,8 +853,8 @@ jobs:
           path: '.qwen-build-cache'
           key: '${{ steps.build_key.outputs.key }}'
 
-      # Only a pack in this job contains the current build. A restored cache
-      # can predate workspace rebuilds and the host-specific bundle refresh.
+      # Split caches omit the large outputs and bundle. Only copy an
+      # archive if this job just packed the entire selected tree.
       - name: 'Archive the built tree'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         timeout-minutes: 8
@@ -857,7 +862,7 @@ jobs:
           PACK_OUTCOME: '${{ steps.pack_build_cache.outcome }}'
         run: |-
           artifact="${RUNNER_TEMP}/unit-test-tree.tgz"
-          if [ "$PACK_OUTCOME" = success ]; then
+          if [ "$PACK_OUTCOME" = success ] && [ -z "${QWEN_CI_DIST_HITS+x}" ]; then
             cp .qwen-build-cache/tree.tgz "$artifact"
           else
             node scripts/ci-build-cache.mjs paths |
@@ -1562,10 +1567,8 @@ jobs:
           if-no-files-found: 'ignore'
           retention-days: 14
 
-      # Release guard for the Chrome extension: build, package, and scan real
-      # artifacts for forbidden adapter signatures instead of leaving
-      # `scan:artifacts` manual-only. Linux leg only — packaging shells out to
-      # the POSIX `zip`; skip (not fail) where it is missing.
+      # Reuse the production extension from this build. The Linux zip
+      # scan still runs on shard one whenever the tool is available.
       - name: 'Package and scan Chrome extension artifacts'
         if: "${{ needs.test_build.result == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && needs.classify_pr.outputs.isolated_workspace == '' }}"
         run: |-
@@ -1573,7 +1576,11 @@ jobs:
             echo "::warning::zip is not installed; skipping the Chrome extension artifact scan"
             exit 0
           fi
-          npm -w packages/chrome-extension run package
+          if [[ -f packages/chrome-extension/dist/extension/manifest.json && -f packages/chrome-extension/dist/esbuild.json ]]; then
+            node packages/chrome-extension/scripts/package-extension.js
+          else
+            npm -w packages/chrome-extension run package
+          fi
           npm -w packages/chrome-extension run scan:artifacts
 
       - name: 'Publish Test Report (for non-forks)'

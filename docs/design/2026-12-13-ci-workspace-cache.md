@@ -14,6 +14,8 @@ PR heads behind the event base, missing classifiers, API failures, empty or pote
 
 ## Cache and acceptance
 
-Full builds first try the base key and then only trees with identical global inputs. A channel has an exact content key including transitive dependencies. Its archive contains outputs under the selected directories. Full runs retain a shared tree and continue to rebuild changed workspaces. The new key version starts cold.
+Full builds first try the base key and then only trees with identical global inputs. A channel has an exact content key including transitive dependencies. Its archive contains outputs under the selected directories. Core, CLI and Web Shell each restore their own exact output directory by the same transitive hash. A core edit changes the keys of dependent packages. A missing fallback tree leaves any independently restored outputs available. Only a reported hit with an extracted directory counts. A PR build reports the three hit flags after checking the restored directories. Pushes perform lookups without restoring and build from scratch. The new key version starts cold.
+
+The smaller fallback archive excludes those three outputs and the CLI bundle, which is always rebuilt. Shards receive a complete, freshly assembled test archive under the original artifact name. The VS Code development bundles still build for validation but are unused by the tests and stay out of both archives. Schema generation runs once in the workflow before its drift check. The Chrome scan packages the built production extension and retains a build fallback for older checkouts.
 
 Verify cold builds, warm restores, changed inputs, reverse dependencies and cross-package renames. After rollout compare actual transfer time, rebuilt workspace counts and total required time with the full path. Remove a channel from the trusted list if any untracked consumer appears. Restoring the previous cache key scheme is independent of disabling selection.

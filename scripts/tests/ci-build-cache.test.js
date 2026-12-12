@@ -371,7 +371,7 @@ const scriptPath = join(import.meta.dirname, '..', 'ci-build-cache.mjs');
 const patchedChokidarHandler =
   'if (closer && !initialAdd && !target && !tracked) {}\n';
 
-function makeFixture() {
+function makeFixture(workspaceNames = ['a', 'a-live']) {
   const fixtureDir = mkdtempSync(join(tmpdir(), 'ci-build-cache-fixture-'));
   const repo = join(fixtureDir, 'repo');
   const shims = join(repo, '.shims');
@@ -379,7 +379,6 @@ function makeFixture() {
   const calls = join(fixtureDir, '.calls');
   const workspacesJson = join(repo, '.workspaces.json');
 
-  const workspaceNames = ['a', 'a-live'];
   for (const name of workspaceNames) {
     const workspace = join(repo, 'packages', name);
     mkdirSync(join(workspace, 'src'), { recursive: true });
@@ -511,6 +510,134 @@ describe('ci-build-cache CLI', () => {
       fixture.cleanup();
     }
   });
+
+  it('keeps exact workspace hits independent from the fallback tree', () => {
+    const fixture = makeFixture(['core', 'cli', 'web-shell', 'other']);
+    const { repo, env, run } = fixture;
+    const cache = join(repo, '.cache');
+    try {
+      const keysFile = join(dirname(repo), 'parts');
+      env.QWEN_CI_KEYS_OUTPUT = keysFile;
+      writeFileSync(
+        join(repo, 'packages/cli/package.json'),
+        JSON.stringify({ name: 'cli', dependencies: { core: 'workspace:*' } }),
+      );
+      execFileSync('git', ['add', 'packages/cli/package.json'], { cwd: repo });
+      const keys = () => {
+        writeFileSync(keysFile, '');
+        run('key');
+        return JSON.parse(readFileSync(keysFile, 'utf8').split('=')[1]);
+      };
+      const first = keys();
+      writeFileSync(
+        join(repo, 'packages/core/src/index.ts'),
+        '// new implementation',
+      );
+      execFileSync('git', ['add', 'packages/core/src/index.ts'], { cwd: repo });
+      const next = keys();
+      expect(next.core).not.toBe(first.core);
+      expect(next.cli).not.toBe(first.cli);
+      expect(next['web-shell']).toBe(first['web-shell']);
+      writeFileSync(
+        join(repo, 'packages/core/src/index.test.ts'),
+        '// changed test',
+      );
+      execFileSync('git', ['add', 'packages/core/src/index.test.ts'], {
+        cwd: repo,
+      });
+      const testsOnly = keys();
+      expect(testsOnly.core).not.toBe(next.core);
+      expect(testsOnly.cli).toBe(next.cli);
+      for (const dir of ['dist', 'packages/vscode-ide-companion/dist']) {
+        mkdirSync(join(repo, dir), { recursive: true });
+        writeFileSync(join(repo, dir, 'bundle.js'), 'bundle');
+      }
+      // A tracked manifest keeps Git from folding the entire parent into
+      // a single ignored directory entry when listing build outputs.
+      const companion = 'packages/vscode-ide-companion/package.json';
+      writeFileSync(join(repo, companion), '{}');
+      execFileSync('git', ['add', companion], { cwd: repo });
+      env.QWEN_CI_DIST_HITS = 'none';
+      run('pack', cache);
+      const archive = execFileSync('tar', ['-tzf', join(cache, 'tree.tgz')], {
+        encoding: 'utf8',
+      });
+      expect(archive).toContain('packages/other/dist/out.js');
+      expect(archive).not.toMatch(
+        /packages\/(core|cli|web-shell|vscode-ide-companion)\/|^dist\//m,
+      );
+      const shard = run('paths').stdout.split('\0');
+      expect(shard).toEqual(
+        expect.arrayContaining([
+          'dist/',
+          'packages/cli/dist/',
+          'packages/core/dist/',
+          'packages/web-shell/dist/',
+        ]),
+      );
+      expect(shard).not.toContain('packages/vscode-ide-companion/dist/');
+      // An exact hit with no extracted output cannot suppress a rebuild.
+      rmSync(join(repo, 'packages/cli/dist'), { recursive: true });
+      env.QWEN_CI_DIST_HITS = 'core cli web-shell';
+      env.GITHUB_JOB = 'test_build';
+      env.GITHUB_EVENT_NAME = 'pull_request';
+      const { calls: warm, stdout } = run('build', cache);
+      expect(stdout).toContain(
+        '::notice title=CI workspace cache::core=1 cli=0 web-shell=1',
+      );
+      expect(warm).toContain('pnpm -r --filter {./packages/cli} run build');
+      expect(warm).not.toContain('generate-settings-schema');
+      expect(warm).toContain('npm run bundle');
+      const partial = run('build', join(repo, '.missing')).calls;
+      expect(partial).toContain(
+        'pnpm -r --filter {./packages/cli} --filter {./packages/other} run build',
+      );
+      expect(partial).not.toContain('npm run build');
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'uses only exact dist hits and keeps main pushes clean',
+    () => {
+      const action = parse(
+        readFileSync(
+          '.github/actions/cache-workspace-outputs/action.yml',
+          'utf8',
+        ),
+      );
+      const steps = action.runs.steps;
+      expect(steps.slice(0, -1).map(({ with: args }) => args.path)).toEqual([
+        'packages/core/dist',
+        'packages/cli/dist',
+        'packages/web-shell/dist',
+      ]);
+      for (const { with: args } of steps.slice(0, -1)) {
+        expect(args['lookup-only']).toContain("github.event_name == 'push'");
+        expect(args['restore-keys']).toBeUndefined();
+      }
+      const dir = mkdtempSync(join(tmpdir(), 'workspace-cache-'));
+      try {
+        for (const event of ['pull_request', 'push']) {
+          const output = join(dir, event);
+          execFileSync('bash', ['-eu', '-c', steps.at(-1).run], {
+            env: {
+              ...process.env,
+              GITHUB_EVENT_NAME: event,
+              GITHUB_ENV: output,
+              HITS: 'core cli',
+            },
+          });
+          expect(readFileSync(output, 'utf8').trim()).toBe(
+            'QWEN_CI_DIST_HITS=' + (event === 'push' ? 'none' : 'core cli'),
+          );
+        }
+      } finally {
+        rmSync(dir, { force: true, recursive: true });
+      }
+    },
+  );
 
   it('reuses only a freshly packed tree for the shard artifact', () => {
     const fixture = makeFixture();

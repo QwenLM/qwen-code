@@ -17,13 +17,19 @@
 //   host-assets   after unpacking a tree built on another host, recopy the
 //                 bundle's platform-specific assets for this host
 //
-// A workspace's hash covers its tracked files (tests excluded: no build
-// reads them), the global inputs every build shares, and the hashes of the
+// A workspace's shared hash covers its tracked production files, the
+// global inputs every build shares, and the hashes of the
 // workspaces it depends on, so a change rebuilds its dependents too.
 
 import { execFileSync, execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -35,6 +41,7 @@ const root = resolve(
 );
 const TREE = 'tree.tgz';
 const HASHES = 'hashes.json';
+const splitOutputs = ['core', 'cli', 'web-shell'];
 
 // Not built by the root build, as in scripts/build.js.
 const UNBUILT = new Set(['@qwen-code/mobile-mcp']);
@@ -232,9 +239,25 @@ function selectedWorkspaces(scope) {
   return [...selected];
 }
 
+// The shards always consume a complete current tree. The fallback cache
+// omits the CLI bundle (rebuilt every time) and independently keyed outputs.
+// The companion's development bundles are validated but never run in CI.
+function archivePaths(dirs, split = false) {
+  return builtPaths(dirs).filter(
+    (path) =>
+      !path.startsWith('packages/vscode-ide-companion/dist/') &&
+      !(
+        split &&
+        (path.startsWith('dist/') ||
+          splitOutputs.some((dir) => path.startsWith(`packages/${dir}/dist/`)))
+      ),
+  );
+}
+
 export async function main(argv) {
   const [mode, dir] = argv;
   const scope = process.env.QWEN_CI_WORKSPACE;
+  const hits = scope ? undefined : process.env.QWEN_CI_DIST_HITS?.split(' ');
   if (mode === 'family') {
     const family = globalInputHash(trackedFiles());
     console.log(
@@ -249,7 +272,27 @@ export async function main(argv) {
     // The workspace graph comes from the worktree either way; a commit whose
     // graph differed changed a package.json, which its own hash covers.
     const workspaces = selectedWorkspaces(scope);
-    const hashes = hashWorkspaces(workspaces, trackedFiles(argv[2]));
+    const files = trackedFiles(argv[2]);
+    const hashes = hashWorkspaces(workspaces, files);
+    if (!scope && !argv[2] && process.env.QWEN_CI_KEYS_OUTPUT) {
+      // Core and CLI compile tests. Include those inputs in the workspace's
+      // exact output key without forcing a rebuild of every dependent.
+      const keys = Object.fromEntries(
+        splitOutputs.map((dir) => {
+          const name = workspaceName(workspaces, `packages/${dir}`);
+          const hash = createHash('sha256').update(hashes[name]);
+          for (const { path, blob } of files) {
+            if (path.startsWith(`packages/${dir}/`) && isTestFile(path))
+              hash.update(`${path}\0${blob}\n`);
+          }
+          return [dir, hash.digest('hex')];
+        }),
+      );
+      appendFileSync(
+        process.env.QWEN_CI_KEYS_OUTPUT,
+        `parts=${JSON.stringify(keys)}\n`,
+      );
+    }
     // A leaf's digest already includes the hashes of its transitive dependencies.
     console.log(
       scope ? hashes[workspaceName(workspaces, scope)] : combinedKey(hashes),
@@ -267,7 +310,7 @@ export async function main(argv) {
   }
   if (mode === 'paths') {
     process.stdout.write(
-      builtPaths(scope ? selectedWorkspaces(scope).map((w) => w.dir) : [])
+      archivePaths(scope ? selectedWorkspaces(scope).map((w) => w.dir) : [])
         .map((path) => `${path}\0`)
         .join(''),
     );
@@ -284,7 +327,15 @@ export async function main(argv) {
 
   if (mode === 'pack') {
     mkdirSync(cacheDir, { recursive: true });
-    const paths = builtPaths(scope ? workspaces.map((w) => w.dir) : []);
+    const paths = archivePaths(
+      scope ? workspaces.map((w) => w.dir) : [],
+      Boolean(hits),
+    );
+    if (hits) {
+      // A fallback can never prove that a separately cached dist exists.
+      for (const dir of splitOutputs)
+        delete hashes[workspaceName(workspaces, `packages/${dir}`)];
+    }
     execFileSync('tar', ['-czf', join(cacheDir, TREE), '--null', '-T', '-'], {
       cwd: root,
       input: paths.join('\0'),
@@ -334,17 +385,36 @@ export async function main(argv) {
     }
     return;
   }
-  if (!hasCache) {
+  const stored = hasCache ? JSON.parse(readFileSync(hashFile, 'utf8')) : {};
+  if (hasCache) run(`tar -xzf "${join(cacheDir, TREE)}"`);
+  if (hits) {
+    const outcomes = [];
+    for (const dir of splitOutputs) {
+      const name = workspaceName(workspaces, `packages/${dir}`);
+      if (
+        hits.includes(dir) &&
+        existsSync(join(root, 'packages', dir, 'dist'))
+      ) {
+        stored[name] = hashes[name];
+      } else {
+        delete stored[name];
+      }
+      outcomes.push(`${dir}=${Number(Object.hasOwn(stored, name))}`);
+    }
+    if (
+      process.env.GITHUB_JOB === 'test_build' &&
+      process.env.GITHUB_EVENT_NAME === 'pull_request'
+    ) {
+      console.log(`::notice title=CI workspace cache::${outcomes.join(' ')}`);
+    }
+  }
+  if (!Object.keys(stored).length) {
     console.log('No cached build; building every workspace.');
     run('npm run build', testTreeEnv);
     run('npm run bundle');
     return;
   }
-  run(`tar -xzf "${join(cacheDir, TREE)}"`);
-  const changed = changedWorkspaces(
-    hashes,
-    JSON.parse(readFileSync(hashFile, 'utf8')),
-  );
+  const changed = changedWorkspaces(hashes, stored);
   console.log(
     `Cached build restored; ${changed.length} of ${workspaces.length} workspaces changed${changed.length ? `: ${changed.join(', ')}` : ''}.`,
   );
@@ -368,7 +438,6 @@ export async function main(argv) {
       NODE_OPTIONS: '--max-old-space-size=6144',
     });
   }
-  run('node --import tsx/esm scripts/generate-settings-schema.ts');
   run('npm run bundle');
 }
 
