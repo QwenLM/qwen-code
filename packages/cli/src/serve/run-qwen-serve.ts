@@ -9,7 +9,7 @@ import {
   readOperatorSandboxSettings,
   InvalidExecutionSandboxConfigError,
 } from '../config/execution-sandbox-settings.js';
-import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
+import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
@@ -30,7 +30,7 @@ import express, {
   type Response,
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
-import { isContainedRelative } from '../utils/path-containment.js';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
 import {
   isHostedHarnessPullMode,
@@ -74,6 +74,10 @@ import {
   type BridgeEvent,
 } from '@qwen-code/acp-bridge/eventBus';
 import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
+import {
+  DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD,
+  deriveShardRssHighWaterBytes,
+} from '@qwen-code/acp-bridge/channelSharding';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
@@ -95,6 +99,7 @@ import {
   resolveWorkspaceInputs,
 } from './workspace-inputs.js';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import {
   formatMemoryBudgetStderr,
   resolveDaemonMemoryBudget,
@@ -140,7 +145,10 @@ import {
 } from './server/self-origin.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import { resolveRemoteServeToken } from './serve-token.js';
-import { createDaemonUpdateRestarter } from './daemon-update-restart.js';
+import {
+  closeDaemonForUpdateRestart,
+  createDaemonUpdateRestarter,
+} from './daemon-update-restart.js';
 import {
   printRemoteQuickstart,
   tokenQrNoEffectReason,
@@ -286,15 +294,11 @@ import { DaemonInFlightTracker } from './server/in-flight-tracker.js';
 import { computeCpuPercent } from '@qwen-code/serve/support/runtime/cpu-percent.js';
 import { createLargePipeFrameObserver } from './large-pipe-frame-observer.js';
 import type {
-  ChannelStartupAttemptFailure,
   ChannelWorkerSupervisor,
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
 } from './channel-worker-supervisor.js';
-import {
-  ExtraCaInspectionError,
-  loadableCertificates,
-} from './pem-certificate-blocks.js';
+import { loadableCertificates } from './pem-certificate-blocks.js';
 import { QWEN_SERVER_TOKEN_ENV } from './channel-worker-env.js';
 import { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
 import {
@@ -312,8 +316,17 @@ import { channelSelectionNames } from './channel-selection.js';
 import {
   createChannelRestoreFailures,
   type ChannelRestoreFailure,
-  type ChannelRestoreFailureInput,
 } from './channel-restore-failures.js';
+import {
+  buildLateChannelRestoreFailures,
+  buildPendingChannelWorkerControl,
+  buildPendingChannelWorkerSnapshot,
+  buildPendingChannelWorkerSnapshots,
+  createBackgroundChannelStarter,
+  projectPendingChannelWorkerSnapshots,
+  runChannelWorkerTlsTrustCheck,
+  type BackgroundChannelStarter,
+} from './channel-startup.js';
 import {
   resolveChannelWorkspaceGroups,
   type ChannelWorkspaceGroup,
@@ -2095,6 +2108,15 @@ function sessionPromptSettledCloseGraceMs(value: number | undefined): number {
     : DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS;
 }
 
+function resolvedServeMaxSessionsPerChild(
+  opts: Pick<ServeOptions, 'maxSessionsPerChild' | 'experimentalPairedEngines'>,
+): number | undefined {
+  if (opts.experimentalPairedEngines) return undefined;
+  const raw = opts.maxSessionsPerChild;
+  if (raw === undefined) return DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD;
+  return raw === 0 || raw === Infinity ? undefined : raw;
+}
+
 function currentServeFeaturesForRunQwenServe(
   opts: ServeOptions,
   sessionShellCommandEnabled: boolean,
@@ -2608,6 +2630,7 @@ function createBootstrapServeApp(input: {
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        maxSessionsPerChild: resolvedServeMaxSessionsPerChild(opts) ?? null,
         acpConnectionCap: null,
         acpPreAttachMaxFramesPerStream: null,
         acpPreAttachMaxFramesPerConnection: null,
@@ -4309,6 +4332,17 @@ async function runQwenServeImpl(
       );
     }
   }
+  if (opts.maxSessionsPerChild !== undefined) {
+    if (
+      opts.maxSessionsPerChild !== Infinity &&
+      (!Number.isSafeInteger(opts.maxSessionsPerChild) ||
+        opts.maxSessionsPerChild < 0)
+    ) {
+      throw new TypeError(
+        `Invalid maxSessionsPerChild: ${opts.maxSessionsPerChild}. Must be a non-negative integer (0 = disabled).`,
+      );
+    }
+  }
   if (opts.initializeTimeoutMs !== undefined) {
     if (!isPositiveIntegerMs(opts.initializeTimeoutMs)) {
       throw new TypeError(
@@ -4496,7 +4530,17 @@ async function runQwenServeImpl(
         managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
         managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
         getPort: () => actualPort,
-        close: () => serveAppLifecycle.close(),
+        close: () =>
+          closeDaemonForUpdateRestart({
+            lifecycle: serveAppLifecycle,
+            hasBlockingShutdownState: () =>
+              channelWorkerManager?.state().enabled === true,
+            getCleanupTargets: () => [
+              managedProcessRegistry,
+              ...getRuntimeBridgesForCleanup(),
+            ],
+            logWarning: writeStderrLine,
+          }),
       })
     : undefined;
   const liveDiscoveryStableBaseDir = path.resolve(
@@ -4526,12 +4570,7 @@ async function runQwenServeImpl(
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
   let bridgeRef: AcpSessionBridge | undefined = deps.bridge;
-  let managedProcessRegistry:
-    | {
-        shutdown(): Promise<void>;
-        killAllSync(): void;
-      }
-    | undefined;
+  let managedProcessRegistry: ProcessRegistry | undefined;
   // Held for daemon status: `observe` mode's whole product is the would-be
   // refusal count, which is useless unless it can be read back out.
   let managedChildHeapPolicy: ChildHeapPolicy | undefined;
@@ -4622,6 +4661,7 @@ async function runQwenServeImpl(
   };
   let channelWorkerManager: ChannelWorkerManager | undefined;
   let channelWorkerManagerStarting: Promise<ChannelWorkerManager> | undefined;
+  let backgroundChannelStarter: BackgroundChannelStarter | undefined;
   let channelControlDraining = false;
   let channelWorkspaceGroups: readonly ChannelWorkspaceGroup[] | undefined;
   const channelWebhookEnvByWorkspace = new Map<
@@ -4666,21 +4706,58 @@ async function runQwenServeImpl(
     };
   };
   let closeServerAfterChannelWorkerStartupFailure = false;
-  const getChannelWorkerSnapshot = (): ChannelWorkerSnapshot =>
-    channelWorkerManager?.primarySnapshot() ?? {
-      enabled: false,
-      state: 'disabled',
-      channels: [],
-    };
-  const getChannelWorkerSnapshots = (): ChannelWorkerGroupSnapshot[] =>
-    channelWorkerManager?.snapshots() ?? [];
-  const getChannelWorkerControl = (): ChannelWorkerControlState =>
-    channelWorkerManager?.state() ?? {
-      enabled: false,
-      selection: null,
-      transition: 'idle',
-      workers: [],
-    };
+  const getChannelWorkerSnapshot = (): ChannelWorkerSnapshot => {
+    const live = channelWorkerManager?.primarySnapshot();
+    if (live && live.state !== 'disabled') return live;
+    const pendingSelection = backgroundChannelStarter?.activeSelection();
+    if (pendingSelection) {
+      const pending = buildPendingChannelWorkerSnapshot(
+        pendingSelection,
+        channelWorkspaceGroups,
+        boundWorkspace,
+      );
+      if (pending) return pending;
+    }
+    return live ?? { enabled: false, state: 'disabled', channels: [] };
+  };
+  const getChannelWorkerSnapshots = (): ChannelWorkerGroupSnapshot[] => {
+    const live = channelWorkerManager?.snapshots() ?? [];
+    const pendingSelection = backgroundChannelStarter?.activeSelection();
+    if (live.length > 0) {
+      return pendingSelection
+        ? projectPendingChannelWorkerSnapshots(live)
+        : live;
+    }
+    if (pendingSelection) {
+      const registry = (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
+        'workspaceRegistry'
+      ] as WorkspaceRegistry | undefined;
+      return buildPendingChannelWorkerSnapshots(
+        pendingSelection,
+        channelWorkspaceGroups,
+        boundWorkspace,
+        registry,
+      );
+    }
+    return [];
+  };
+  const getChannelWorkerControl = (): ChannelWorkerControlState => {
+    const pendingSelection = backgroundChannelStarter?.activeSelection();
+    if (channelWorkerManager) {
+      const state = channelWorkerManager.state();
+      if (state.transition === 'starting' && pendingSelection) {
+        return { ...state, workers: getChannelWorkerSnapshots() };
+      }
+      return state;
+    }
+    if (pendingSelection) {
+      return buildPendingChannelWorkerControl(
+        pendingSelection,
+        getChannelWorkerSnapshots(),
+      );
+    }
+    return { enabled: false, selection: null, transition: 'idle', workers: [] };
+  };
   const daemonDrainingError = () =>
     Object.assign(new Error('Daemon is shutting down.'), {
       code: 'daemon_draining',
@@ -4704,44 +4781,6 @@ async function runQwenServeImpl(
     // is no longer the state anyone needs to act on.
     channelRestoreFailures.clearAll();
     return result;
-  };
-  // What a failed late restore left unhosted. A name the worker itself
-  // reported gets its own error; every other requested name was rolled back
-  // with it (or never started) and carries the restore's error. A name that
-  // is committed anyway — hosted before this restore — did not fail.
-  // The adapter's own error for each channel a failed startup reported, by
-  // channel name. Read structurally: the manager module is loaded lazily, and
-  // these run for errors raised before it exists too.
-  const channelStartupMessages = (err: unknown): Map<string, string> => {
-    const startupFailures = (err as { startupFailures?: unknown } | null)
-      ?.startupFailures;
-    // Keyed by channel alone. The failures belong to one startup attempt, and
-    // the supervisor stamps each with the workspace whose settings define the
-    // channel — which is not the workspace that listed it when a workspace
-    // lists a name another one configures, so matching on that would throw
-    // away exactly the adapter error this record exists to carry.
-    return new Map(
-      (Array.isArray(startupFailures)
-        ? (startupFailures as ChannelStartupAttemptFailure[])
-        : []
-      ).map((failure) => [failure.channel, failure.message] as const),
-    );
-  };
-  const lateRestoreFailures = (
-    workspaceCwd: string,
-    requested: readonly string[],
-    err: unknown,
-  ): ChannelRestoreFailureInput[] => {
-    const committed = new Set(channelWorkerManager?.committedChannelNames());
-    const reported = channelStartupMessages(err);
-    const message = err instanceof Error ? err.message : String(err);
-    return requested
-      .filter((channel) => !committed.has(channel))
-      .map((channel) => ({
-        workspaceCwd,
-        channel,
-        message: reported.get(channel) ?? message,
-      }));
   };
   // The same entry checks as `setChannelWorkerSelection` plus the boot-conflict
   // gate, for a change that adds names instead of replacing the selection: the
@@ -5603,6 +5642,16 @@ async function runQwenServeImpl(
     // (which registers a per-connection `ClientMcpRegistrar`'s sender on
     // `mcp_register`). Inert unless `opts.clientMcpOverWs` is on.
     const clientMcpSenderRegistry = new ClientMcpSenderRegistry();
+    const resolvedMaxPerChild = resolvedServeMaxSessionsPerChild(opts);
+    const shardingBridgeOpts =
+      resolvedMaxPerChild !== undefined
+        ? {
+            maxSessionsPerChild: resolvedMaxPerChild,
+            shardMemoryHighWaterBytes: deriveShardRssHighWaterBytes(
+              childHeapPolicy?.snapshot().perChildCeilingMb,
+            ),
+          }
+        : {};
     const runtimeBridges: AcpSessionBridge[] = [];
     // Epoch sources are deliberately never evicted: a removed workspace
     // that is re-registered under the same cwd must continue from its
@@ -6340,6 +6389,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        ...shardingBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -6995,6 +7045,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        ...shardingBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -8056,6 +8107,7 @@ async function runQwenServeImpl(
           sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
             opts.sessionPromptSettledCloseGraceMs,
           ),
+          ...shardingBridgeOpts,
           ...(opts.permissionResponseTimeoutMs !== undefined
             ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
             : {}),
@@ -8534,7 +8586,12 @@ async function runQwenServeImpl(
             // Shutting down is not a restore failure to report.
             if (channelControlDraining) return;
             channelRestoreFailures.record(
-              lateRestoreFailures(workspaceCwd, requested, err),
+              buildLateChannelRestoreFailures(
+                workspaceCwd,
+                requested,
+                channelWorkerManager?.committedChannelNames() ?? [],
+                err,
+              ),
             );
           })
           .finally(() => {
@@ -8673,42 +8730,48 @@ async function runQwenServeImpl(
           }
           if (
             reason !== 'daemon_shutdown' &&
-            channelWorkerManager &&
             runtimeToDrain.provenance !== 'live-conversation'
           ) {
-            await channelWorkerManager
-              .removeWorkspace(runtimeToDrain.workspaceCwd, {
-                permanent: reason === 'workspace_removed',
-              })
-              .catch((err) => {
+            const managerForRemoval =
+              channelWorkerManager ??
+              (channelWorkerManagerStarting
+                ? await channelWorkerManagerStarting.catch(() => undefined)
+                : undefined);
+            if (managerForRemoval) {
+              await managerForRemoval
+                .removeWorkspace(runtimeToDrain.workspaceCwd, {
+                  permanent: reason === 'workspace_removed',
+                })
+                .catch((err) => {
+                  daemonLog.error(
+                    'workspace channel worker cleanup error',
+                    err instanceof Error ? err : null,
+                  );
+                });
+              try {
+                await managerForRemoval.refreshWorkspaces();
+              } catch (err) {
+                channelWorkspaceGroups = (channelWorkspaceGroups ?? []).filter(
+                  (group) => group.workspaceCwd !== runtimeToDrain.workspaceCwd,
+                );
+                channelWebhookConfigVersion += 1;
+                refreshChannelWebhookConfigs?.();
                 daemonLog.error(
-                  'workspace channel worker cleanup error',
+                  'workspace channel worker topology refresh error',
                   err instanceof Error ? err : null,
                 );
-              });
-            try {
-              await channelWorkerManager.refreshWorkspaces();
-            } catch (err) {
-              channelWorkspaceGroups = (channelWorkspaceGroups ?? []).filter(
-                (group) => group.workspaceCwd !== runtimeToDrain.workspaceCwd,
-              );
-              channelWebhookConfigVersion += 1;
-              refreshChannelWebhookConfigs?.();
-              daemonLog.error(
-                'workspace channel worker topology refresh error',
-                err instanceof Error ? err : null,
-              );
-            }
-            writeChannelWorkerPidfile();
-            if (
-              reason === 'trust_reconfigured' &&
-              channelWorkerManager.workspaceActivity(
-                runtimeToDrain.workspaceCwd,
-              ) > 0
-            ) {
-              containmentErrors.push(
-                new Error('Workspace channel workers are still active.'),
-              );
+              }
+              writeChannelWorkerPidfile();
+              if (
+                reason === 'trust_reconfigured' &&
+                managerForRemoval.workspaceActivity(
+                  runtimeToDrain.workspaceCwd,
+                ) > 0
+              ) {
+                containmentErrors.push(
+                  new Error('Workspace channel workers are still active.'),
+                );
+              }
             }
           }
           if (reason !== 'daemon_shutdown') {
@@ -8783,6 +8846,7 @@ async function runQwenServeImpl(
                     'Workspace bridge shutdown could not be confirmed.',
                   );
                 }
+                if (reason !== 'daemon_shutdown') throw shutdownError;
               }
             }
             bridgeStopped = true;
@@ -10107,17 +10171,23 @@ async function runQwenServeImpl(
       };
       const stopChannelWorkerAfterFailedStartup =
         async (): Promise<boolean> => {
-          if (!channelWorkerManager) return true;
-          try {
-            await channelWorkerManager.shutdown();
-            return true;
-          } catch (stopErr) {
-            daemonLog.error(
-              'channel worker stop after runtime startup error failed',
-              stopErr instanceof Error ? stopErr : null,
-            );
-            return false;
+          if (channelWorkerManagerStarting) {
+            await channelWorkerManagerStarting.catch(() => undefined);
           }
+          let stopped = true;
+          if (channelWorkerManager) {
+            try {
+              await channelWorkerManager.shutdown();
+            } catch (stopErr) {
+              daemonLog.error(
+                'channel worker stop after runtime startup error failed',
+                stopErr instanceof Error ? stopErr : null,
+              );
+              stopped = false;
+            }
+          }
+          await backgroundChannelStarter?.waitForSettlement();
+          return stopped;
         };
       const failRuntimeStartup = async (
         err: unknown,
@@ -10277,6 +10347,13 @@ async function runQwenServeImpl(
             );
           }
           const workerRuntime = await ensureChannelRuntime();
+          if (
+            shuttingDown ||
+            channelControlDraining ||
+            runtimeStartupError !== undefined
+          ) {
+            throw daemonDrainingError();
+          }
           // TLS needs the operator spelling for SNI/SAN matching; plain HTTP
           // keeps the DNS-pinned bind address so workers do not resolve again.
           const workerHostname = tlsOptions ? optsIn.hostname : opts.hostname;
@@ -10290,91 +10367,23 @@ async function runQwenServeImpl(
             deps.channelWorkerUrlCertifier ??
             assertChannelWorkerDaemonUrlIsLocal
           )(workerDaemonUrl, workerHostname);
-          if (
-            tlsOptions &&
-            tlsCertPath &&
-            process.env['NODE_TLS_REJECT_UNAUTHORIZED'] === '0'
-          ) {
-            // Workers inherit this variable unscrubbed and dial via fetch,
-            // which honors it — but the handshake probe hardcodes strict
-            // verification, so under ='0' it would fail while every worker
-            // connects fine: a certain-outage log for an outage that never
-            // happens.
-            daemonLog.warn(
-              `NODE_TLS_REJECT_UNAUTHORIZED=0 disables certificate ` +
-                `verification for channel workers; skipping the worker TLS ` +
-                `trust check.`,
-            );
-          } else if (tlsOptions && tlsCertPath) {
-            const operatorCaCertPath = process.env['NODE_EXTRA_CA_CERTS'];
-            let operatorCaCert: Buffer | undefined;
-            let operatorCaCertReadError: string | undefined;
-            if (operatorCaCertPath) {
-              try {
-                operatorCaCert = fs.readFileSync(operatorCaCertPath);
-              } catch (error) {
-                // Unreadable anchors nothing — but WHY it anchors nothing is
-                // not something the contents can say. Swallowing the error
-                // sent the operator after a file that already holds exactly
-                // the issuing CA and is only unreadable (root-owned, mode
-                // 600), with a remedy they had already applied.
-                operatorCaCertReadError =
-                  (error as NodeJS.ErrnoException)?.code ?? 'read failed';
-              }
-            }
-            let predictedGaps: string[] = [];
-            try {
-              predictedGaps = describeWorkerTlsTrustGaps({
-                cert: tlsOptions.cert,
-                certPath: tlsCertPath,
-                certSourcePath: tlsCertPath,
-                daemonUrl: workerDaemonUrl,
-                ...(operatorCaCertPath ? { operatorCaCertPath } : {}),
-                ...(operatorCaCert
-                  ? {
-                      operatorCaCert,
-                      operatorCaCertSourcePath: operatorCaCertPath,
-                    }
-                  : {}),
-                ...(operatorCaCertReadError ? { operatorCaCertReadError } : {}),
-              });
-            } catch (error) {
-              if (!(error instanceof ExtraCaInspectionError)) throw error;
-              // A verdict the inspection cannot reach must not become a boot
-              // failure: the live handshake probe below and the supervisor's
-              // warned fallback still run; only the static prediction is lost.
-              daemonLog.warn(
-                `Channel worker TLS trust-gap inspection could not run: ` +
-                  `${error.message} Continuing with the live handshake ` +
-                  `probe only.`,
-              );
-            }
-            const workerCaCertPath = workerRuntime.resolveWorkerCaCertPath(
+          if (tlsOptions && tlsCertPath) {
+            await runChannelWorkerTlsTrustCheck({
+              tlsCert: tlsOptions.cert,
               tlsCertPath,
-              operatorCaCertPath,
-            );
-            const trustFailure = await (
-              deps.workerTlsTrustVerifier ?? verifyWorkerTlsTrust
-            )({
-              daemonUrl: workerDaemonUrl,
-              caCertPath: workerCaCertPath,
+              workerDaemonUrl,
+              tlsVerificationDisabled:
+                process.env['NODE_TLS_REJECT_UNAUTHORIZED'] === '0',
+              operatorCaCertPath: process.env['NODE_EXTRA_CA_CERTS'],
+              resolveWorkerCaCertPath: workerRuntime.resolveWorkerCaCertPath,
+              describeGaps: describeWorkerTlsTrustGaps,
+              verifyTrust: deps.workerTlsTrustVerifier ?? verifyWorkerTlsTrust,
+              isAborted: () =>
+                shuttingDown ||
+                channelControlDraining ||
+                runtimeStartupError !== undefined,
+              warn: (message) => daemonLog.warn(message),
             });
-            if (shuttingDown || runtimeStartupError !== undefined) {
-              throw new Error(
-                'Daemon stopped while the channel worker TLS trust check was running.',
-              );
-            }
-            if (trustFailure) {
-              if (predictedGaps.length > 0) {
-                for (const gap of predictedGaps) daemonLog.warn(gap);
-              } else {
-                daemonLog.warn(
-                  `Channel worker TLS verification failed against the exact ` +
-                    `CA bundle workers receive (${sanitizeLogText(normalizeWorkerDiagnostic(trustFailure.code), 80)}): ` +
-                    `${sanitizeLogText(normalizeWorkerDiagnostic(trustFailure.message), 300)}`,
-                );
-              }
-            }
           }
           const createSupervisor =
             deps.channelWorkerSupervisorFactory ??
@@ -10430,17 +10439,19 @@ async function runQwenServeImpl(
                 else daemonLog.info(message);
               },
             });
+          if (
+            shuttingDown ||
+            channelControlDraining ||
+            runtimeStartupError !== undefined
+          ) {
+            throw daemonDrainingError();
+          }
           channelWorkerManager = workerRuntime.createChannelWorkerManager({
             resolveGroups: (selection, operation) =>
               resolveRuntimeChannelGroups(selection, candidateApp, operation),
             createGroup,
             reserveLease: reserveChannelServicePidfile,
-            releaseLease: () => {
-              removeCurrentServePidfile();
-              if (channelPidfileReserved) {
-                throw new Error('Failed to release the channel service lease.');
-              }
-            },
+            releaseLease: releaseUnownedChannelLease,
             initialLeaseReserved: channelPidfileReserved,
             onCommittedSelection: (_selection, groups) => {
               channelWorkspaceGroups = groups;
@@ -10464,6 +10475,10 @@ async function runQwenServeImpl(
               if (runtimeStartupSettled) writeChannelWorkerPidfile();
             },
           });
+          // Enqueue deferred `serve.channels` startup synchronously before any
+          // concurrent control request awaiting `ensureChannelWorkerManager`
+          // receives the manager, preserving FIFO ordering on the control lane.
+          backgroundChannelStarter?.attachPending(channelWorkerManager);
           return channelWorkerManager;
         })();
         channelWorkerManagerStarting = starting;
@@ -10481,6 +10496,29 @@ async function runQwenServeImpl(
         );
         return starting;
       };
+      const releaseUnownedChannelLease = (): void => {
+        removeCurrentServePidfile();
+        if (channelPidfileReserved) {
+          throw new Error('Failed to release the channel service lease.');
+        }
+      };
+      backgroundChannelStarter = createBackgroundChannelStarter({
+        ensureManager: () => ensureChannelWorkerManager!(),
+        isDraining: () =>
+          shuttingDown ||
+          channelControlDraining ||
+          runtimeStartupError !== undefined,
+        bootChannelClaimants,
+        boundWorkspace,
+        recordRestoreFailures: (failures) =>
+          channelRestoreFailures.record(failures),
+        clearChannelSelection: () => {
+          opts.channelSelection = undefined;
+        },
+        reportFailure: reportConfiguredChannelStartupFailure,
+        releaseUnownedLease: releaseUnownedChannelLease,
+        onReady: () => writeChannelWorkerPidfile(),
+      });
       const completeRuntimeStartup = async (
         candidateApp: Application,
       ): Promise<void> => {
@@ -10491,62 +10529,30 @@ async function runQwenServeImpl(
           | AcpHttpHandle
           | undefined;
         attachAcpWsTransport(acpHandle);
-        if (opts.channelSelection) {
+        const backgroundChannelSelection =
+          opts.channelSelection && channelSelectionFromSettings
+            ? opts.channelSelection
+            : undefined;
+        if (opts.channelSelection && !channelSelectionFromSettings) {
           closeServerAfterChannelWorkerStartupFailure = true;
-          let manager: ChannelWorkerManager | undefined;
-          try {
-            manager = await ensureChannelWorkerManager!();
-            await manager.startInitial(opts.channelSelection);
-          } catch (error) {
-            if (!channelSelectionFromSettings || runtimeStartupSettled) {
-              throw error;
-            }
-            closeServerAfterChannelWorkerStartupFailure = false;
-            // Recorded before the names are discarded on the next line. This
-            // branch keeps the daemon serving without the channels it was
-            // configured to host, which is the shape a single-workspace
-            // daemon fails in, so leaving it to the log alone is the gap this
-            // record exists to close. An `all` selection carries no names to
-            // attribute and stays log-only.
-            if (opts.channelSelection?.mode === 'names') {
-              const reported = channelStartupMessages(error);
-              const message =
-                error instanceof Error ? error.message : String(error);
-              channelRestoreFailures.record(
-                opts.channelSelection.names.flatMap((channel) => {
-                  const owners = bootChannelClaimants.get(channel) ?? [
-                    boundWorkspace,
-                  ];
-                  return owners.map((workspaceCwd) => ({
-                    workspaceCwd,
-                    channel,
-                    message: reported.get(channel) ?? message,
-                  }));
-                }),
-              );
-            }
-            opts.channelSelection = undefined;
-            reportConfiguredChannelStartupFailure(error);
-            try {
-              if (manager) {
-                await manager.stopSelection();
-              } else {
-                removeCurrentServePidfile();
-                if (channelPidfileReserved) {
-                  throw new Error(
-                    'Failed to release the channel service lease.',
-                  );
-                }
-              }
-            } catch (cleanupError) {
-              reportConfiguredChannelStartupFailure(cleanupError);
-            }
-          }
+          const manager = await ensureChannelWorkerManager!();
+          await manager.startInitial(opts.channelSelection);
           if (runtimeStartupSettled) return;
         }
         if (runtimeStartupSettled) return;
+        // Launch deferred `serve.channels` startup before mounting the runtime
+        // app so no request arriving during `publishLiveDiscovery` can observe
+        // `disabled` or create the manager ahead of the initial restore.
+        if (
+          backgroundChannelSelection &&
+          !shuttingDown &&
+          !channelControlDraining
+        ) {
+          backgroundChannelStarter?.launch(backgroundChannelSelection);
+        }
         markServeAppStartupReady();
         await publishLiveDiscovery(candidateApp);
+        if (runtimeStartupSettled) return;
         runtimeStartupSettled = true;
         clearRuntimeStartupTimer();
         markRuntimeReady();
@@ -11042,6 +11048,9 @@ async function runQwenServeImpl(
                 disposeDaemonEventLoopMonitor();
                 // Writer terminals are already in flight. Stop the worker
                 // before tearing down the bridge state it is attached to.
+                if (channelWorkerManagerStarting) {
+                  await channelWorkerManagerStarting.catch(() => undefined);
+                }
                 if (channelWorkerManager) {
                   await channelWorkerManager.shutdown().catch((err) => {
                     daemonLog.error(
@@ -11054,6 +11063,7 @@ async function runQwenServeImpl(
                 } else {
                   removeCurrentServePidfile();
                 }
+                await backgroundChannelStarter?.waitForSettlement();
                 const runtimeRemoval = appForCleanup?.locals?.[
                   'workspaceRuntimeRemoval'
                 ] as WorkspaceRuntimeRemovalController | undefined;

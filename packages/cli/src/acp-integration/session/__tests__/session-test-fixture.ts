@@ -590,10 +590,16 @@ function makeExtension(overrides: Partial<Extension> = {}): Extension {
   } as Extension;
 }
 
+/**
+ * The first message sent to the model, without the date reminder the
+ * LlmClient adds because the mocked history has no startup context.
+ */
 function firstSentMessage(): Part[] {
   const call = vi.mocked(mockChat.sendMessageStream).mock.calls[0];
   const request = call?.[1] as { message?: Part[] } | undefined;
-  return request?.message ?? [];
+  return (request?.message ?? []).filter(
+    (part) => part.partMetadata?.[core.DATE_REMINDER_METADATA] === undefined,
+  );
 }
 
 function textParts(parts: Part[]): string[] {
@@ -1124,6 +1130,9 @@ export function setupSessionTests() {
         terminalHeight: 24,
         showColor: false,
       }),
+      getTruncateToolOutputThreshold: vi
+        .fn()
+        .mockReturnValue(Number.POSITIVE_INFINITY),
       onApprovalModeChange: vi.fn(
         (
           listener: (
@@ -1137,6 +1146,15 @@ export function setupSessionTests() {
       ),
       switchModel: switchModelSpy,
       getModel: vi.fn().mockImplementation(() => currentModel),
+      getModelRouteIdentity: vi.fn((model?: string) => model ?? currentModel),
+      getBaseLlmClient: vi.fn().mockReturnValue({
+        resolveForModel: vi.fn(async (model: string) => ({
+          contentGenerator: {},
+          contentGeneratorConfig: { model },
+          model,
+        })),
+      }),
+      getConditionalRulesRegistry: vi.fn().mockReturnValue(undefined),
       getSessionId: vi.fn().mockReturnValue('test-session-id'),
       getSessionSourceType: vi.fn().mockReturnValue(undefined),
       isProvisionalWorkspace: vi.fn().mockReturnValue(false),
@@ -1250,11 +1268,16 @@ export function setupSessionTests() {
       getClearContextOnIdle: vi.fn(),
       getCliVersion: vi.fn(),
       getCwd: vi.fn(),
-      getDebugLogger: vi.fn(),
+      getDebugLogger: vi.fn().mockReturnValue({
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      }),
       getDisableAllHooks: vi.fn(),
       getEffectiveInputModalities: vi.fn(),
       getExecutionEnvironment: vi.fn(),
-      getExperimentalZedIntegration: vi.fn(),
+      getExperimentalZedIntegration: vi.fn().mockReturnValue(true),
       getHookSystem: vi.fn(),
       getIdeMode: vi.fn(),
       getInputFormat: vi.fn(),

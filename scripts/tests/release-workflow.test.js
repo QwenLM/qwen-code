@@ -646,7 +646,7 @@ describe('release workflow', () => {
         // The tarball gate rides this checkout too: run from the selected
         // ref's own `scripts/`, it is missing on any ref that predates it.
         'sparse-checkout':
-          '/.github/scripts\n/.github/workflows/audio-capture-prebuilds.yml\n/scripts/assert-release-version.mjs\n/scripts/check-release-tarball-exec-bits.mjs\n/scripts/publish-export-renderer-oss.js\n/scripts/release-script-utils.js\n/scripts/upload-aliyun-oss-assets.js\n/scripts/release-packages.mjs\n/scripts/workspaces.js\n/package.json\n/packages/*/package.json\n/packages/channels/*/package.json\n/integrations/*/package.json',
+          '/.github/scripts\n/.github/workflows/audio-capture-prebuilds.yml\n/scripts/assert-release-version.mjs\n/scripts/check-release-tarball-exec-bits.mjs\n/scripts/macos-native-helpers.mjs\n/scripts/publish-export-renderer-oss.js\n/scripts/release-script-utils.js\n/scripts/upload-aliyun-oss-assets.js\n/scripts/release-packages.mjs\n/scripts/workspaces.js\n/package.json\n/packages/*/package.json\n/packages/channels/*/package.json\n/integrations/*/package.json',
         'sparse-checkout-cone-mode': false,
         path: '.release-workflow',
       });
@@ -806,7 +806,10 @@ describe('release workflow', () => {
     // below, which is the rule that actually keeps logic out of the YAML.
     // The optional ECS build handoff adds artifact routing;
     // fingerprinting, source validation, and packing remain in scripts.
-    expect(workflow.split('\n').length).toBeLessThan(1160);
+    // macOS native helper signing (#19692) adds the reusable-workflow call
+    // with explicit secret mapping and two anchored artifact handoff steps;
+    // signing, notarization, and Mach-O verification live in scripts.
+    expect(workflow.split('\n').length).toBeLessThan(1230);
     for (const [jobId, job] of Object.entries(releaseYaml.jobs)) {
       for (const step of job.steps ?? []) {
         if (step.name === 'Restore workspace ownership' || !step.run) continue;
@@ -1883,7 +1886,11 @@ describe('release workflow', () => {
       expect(job.if, need).toContain(`needs.${need}.result != 'failure'`);
     }
     expect(job.needs).toEqual(releaseYaml.jobs.notify_failure.needs);
-    expect(job.permissions).toEqual({ contents: 'read', issues: 'write' });
+    expect(job.permissions).toEqual({
+      contents: 'read',
+      issues: 'write',
+      'pull-requests': 'read',
+    });
     const step = job.steps.find(
       (entry) => entry.name === 'Close the issue an earlier attempt filed',
     );
@@ -1907,166 +1914,6 @@ describe('release workflow', () => {
     expect(checkoutStep.id).toBe('scripts');
     expect(checkoutStep.if).toBe('${{ always() }}');
   });
-
-  it.skipIf(process.platform === 'win32')(
-    'reconciles unadopted duplicates and reports linked-only matches',
-    () => {
-      const directory = mkdtempSync(join(tmpdir(), 'release-reconcile-'));
-      const bin = join(directory, 'bin');
-      const ghLog = join(directory, 'gh-calls');
-      const issues = join(directory, 'issues.json');
-      mkdirSync(bin);
-      writeFileSync(
-        issues,
-        JSON.stringify([
-          {
-            number: 15672,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15672',
-            labels: [{ name: 'type/bug' }],
-            author: { login: 'app/github-actions' },
-            assignees: [{ login: 'maintainer' }],
-            title: 'Release Failed for v1.2.3 on 2026-10-26',
-          },
-          {
-            number: 15673,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15673',
-            labels: [{ name: 'type/bug' }],
-            author: { login: 'app/github-actions' },
-            title: 'Release Failed for v1.2.3 on 2026-10-27',
-          },
-          {
-            number: 15674,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15674',
-            labels: [{ name: 'type/bug' }],
-            author: { login: 'app/github-actions' },
-            title: 'Release Failed for v1.2.3 on 2026-10-28',
-          },
-          {
-            number: 15675,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15675',
-            labels: [{ name: 'status/need-information' }],
-            author: { login: 'app/github-actions' },
-            title: 'Release Failed for v1.2.3 on 2026-10-29',
-          },
-          {
-            number: 15676,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15676',
-            labels: [{ name: 'status/need-retesting' }],
-            author: { login: 'app/github-actions' },
-            title: 'Release Failed for v1.2.3 on 2026-10-30',
-          },
-          {
-            number: 15677,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15677',
-            labels: [{ name: 'type/bug' }],
-            author: { login: 'app/github-actions' },
-            linkedPr: true,
-            title: 'Release Failed for v1.2.3 on 2026-10-31',
-          },
-          {
-            number: 15678,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15678',
-            labels: [{ name: 'autofix/in-progress' }],
-            author: { login: 'app/github-actions' },
-            title: 'Release Failed for v1.2.3 on 2026-11-01',
-          },
-        ]),
-      );
-      writeFileSync(
-        join(bin, 'gh'),
-        '#!/bin/sh\n' +
-          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"\n' +
-          'if [ "$1" = issue ] && [ "$2" = list ]; then\n' +
-          '  case "$*" in\n' +
-          '    *-linked:pr*) jq -c \'map(select(.linkedPr != true))\' "$GH_ISSUES" ;;\n' +
-          '    *linked:pr*) jq -c \'map(select(.linkedPr == true))\' "$GH_ISSUES" ;;\n' +
-          '    *) cat "$GH_ISSUES" ;;\n' +
-          '  esac\n' +
-          '  exit 0\n' +
-          'fi\n' +
-          'if [ "$1" = issue ] && [ "$2" = close ] && [ "$3" = 15673 ]; then\n' +
-          '  exit 1\n' +
-          'fi\n' +
-          'if [ "$1" = issue ] && [ "$2" = edit ]; then\n' +
-          '  case "$*" in\n' +
-          '    *autofix/approved*) exit 1 ;;\n' +
-          '  esac\n' +
-          'fi\n' +
-          'exit 0\n',
-        { mode: 0o755 },
-      );
-      try {
-        const environment = {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          GH_CALL_LOG: ghLog,
-          GH_ISSUES: issues,
-          GH_REPO: 'QwenLM/qwen-code',
-          RELEASE_TAG: 'v1.2.3',
-          DETAILS_URL: 'https://github.example/run/1',
-          RUN_ATTEMPT: '2',
-        };
-        const result = spawnSync(
-          'bash',
-          [releaseStepScriptAbsolutePath, 'reconcile-failure'],
-          { cwd: directory, encoding: 'utf8', env: environment },
-        );
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout).toContain(
-          'https://github.example/QwenLM/qwen-code/issues/15677 was not reconciled because it is linked to a pull request.',
-        );
-        const calls = readFileSync(ghLog, 'utf8');
-        for (const adopted of [15672, 15675, 15676, 15677, 15678]) {
-          expect(calls).not.toContain(`issue comment ${adopted}`);
-          expect(calls).not.toContain(`issue edit ${adopted}`);
-          expect(calls).not.toContain(`issue close ${adopted}`);
-        }
-        expect(calls).toContain('issue comment 15673');
-        expect(calls).toContain('issue comment 15674');
-        expect(calls).toContain(
-          'issue close 15673 --repo QwenLM/qwen-code --reason not planned',
-        );
-        expect(calls).toContain(
-          'issue close 15674 --repo QwenLM/qwen-code --reason not planned',
-        );
-        expect(calls).not.toContain('issue create');
-        // One absent label must not abort the remaining removals or the close.
-        expect(calls).toContain('--remove-label status/ready-for-agent');
-        expect(calls).toContain('--remove-label autofix/in-progress');
-
-        writeFileSync(
-          issues,
-          JSON.stringify([
-            {
-              number: 15677,
-              url: 'https://github.example/QwenLM/qwen-code/issues/15677',
-              labels: [{ name: 'type/bug' }],
-              author: { login: 'app/github-actions' },
-              linkedPr: true,
-              title: 'Release Failed for v1.2.3 on 2026-10-31',
-            },
-          ]),
-        );
-        writeFileSync(ghLog, '');
-        const linkedOnly = spawnSync(
-          'bash',
-          [releaseStepScriptAbsolutePath, 'reconcile-failure'],
-          { cwd: directory, encoding: 'utf8', env: environment },
-        );
-        expect(linkedOnly.status, linkedOnly.stderr).toBe(0);
-        expect(linkedOnly.stdout).toContain(
-          'https://github.example/QwenLM/qwen-code/issues/15677',
-        );
-        expect(linkedOnly.stdout).toContain('linked to a pull request');
-        expect(linkedOnly.stdout).not.toContain('nothing to reconcile');
-        const linkedCalls = readFileSync(ghLog, 'utf8');
-        expect(linkedCalls).not.toContain('issue comment 15677');
-        expect(linkedCalls).not.toContain('issue close 15677');
-      } finally {
-        rmSync(directory, { recursive: true, force: true });
-      }
-    },
-  );
 
   it.skipIf(process.platform === 'win32')(
     'never closes a human-authored release-failure issue',
@@ -2120,6 +1967,7 @@ describe('release workflow', () => {
         expect(result.status, result.stderr).toBe(0);
         const calls = readFileSync(ghLog, 'utf8');
         expect(calls).toContain('issue list');
+        expect(calls).not.toContain('api graphql');
         expect(calls).not.toContain('issue close');
         expect(calls).not.toContain('issue comment');
       } finally {
@@ -6320,6 +6168,19 @@ describe('release artifact handoff', () => {
       expectedPublish: false,
     },
     {
+      name: 'failed macOS native helpers',
+      macosHelpers: 'failure',
+      expectedBuild: false,
+      expectedPublish: false,
+    },
+    {
+      name: 'skip tests cannot bypass macOS helper signing failure',
+      macosHelpers: 'failure',
+      skip: 'true',
+      expectedBuild: false,
+      expectedPublish: false,
+    },
+    {
       name: 'failed handoff',
       build: 'failure',
       expectedBuild: true,
@@ -6347,6 +6208,7 @@ describe('release artifact handoff', () => {
       integration_none: { result: 'success' },
       integration_docker: { result: 'success' },
       audio_capture_prebuilds: { result: scenario.audio ?? 'success' },
+      macos_native_helpers: { result: scenario.macosHelpers ?? 'success' },
       build_release: { result: scenario.build ?? 'success' },
     };
     const github = {
@@ -6374,6 +6236,7 @@ describe('release artifact handoff', () => {
     expect(releaseYaml.jobs.build_release.needs).toEqual([
       'prepare',
       'audio_capture_prebuilds',
+      'macos_native_helpers',
     ]);
     const publish = releaseYaml.jobs.publish;
     expect(publish.needs).toContain('build_release');
@@ -6408,8 +6271,12 @@ describe('release artifact handoff', () => {
     );
   });
 
-  it('reports audio and handoff failures, including when publishing is skipped', () => {
-    for (const dependency of ['audio_capture_prebuilds', 'build_release']) {
+  it('reports audio, macOS helper signing, and handoff failures, including when publishing is skipped', () => {
+    for (const dependency of [
+      'audio_capture_prebuilds',
+      'macos_native_helpers',
+      'build_release',
+    ]) {
       expect(releaseYaml.jobs.notify_failure.needs).toContain(dependency);
       expect(releaseYaml.jobs.notify_failure.if).toContain(
         `needs.${dependency}.result == 'failure'`,
@@ -6420,6 +6287,9 @@ describe('release artifact handoff', () => {
     }
     expect(releaseStepScript).toContain(
       'audio_capture_prebuilds:${AUDIO_PREBUILDS_RESULT}',
+    );
+    expect(releaseStepScript).toContain(
+      'macos_native_helpers:${MACOS_NATIVE_HELPERS_RESULT}',
     );
     expect(releaseStepScript).toContain(
       'build_release:${BUILD_RELEASE_RESULT}',

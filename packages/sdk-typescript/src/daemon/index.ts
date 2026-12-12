@@ -9,6 +9,11 @@ export type {
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
 } from './managed-extension-package-types.js';
+export type {
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionReason,
+  DaemonSessionTitleSuggestionResult,
+} from './titleSuggestionTypes.js';
 export { DaemonAttachmentUploadError } from './DaemonAttachmentUploadError.js';
 export { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 export {
@@ -986,17 +991,21 @@ export type {
   KnownDaemonSessionArtifactSource,
   KnownDaemonSessionArtifactStatus,
   KnownDaemonSessionArtifactStorage,
+  KnownDaemonSessionArtifactTurnAction,
   DaemonSessionArtifact,
   DaemonSessionArtifactChange,
   DaemonSessionArtifactChangeAction,
   DaemonSessionArtifactInput,
   DaemonSessionArtifactKind,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactPersistenceWarning,
   DaemonSessionArtifactRemovalReason,
   DaemonSessionArtifactRestoreState,
   DaemonSessionArtifactRetention,
   DaemonSessionArtifactsEnvelope,
+  DaemonSessionArtifactTurnAction,
+  DaemonSessionArtifactTurnAttribution,
   DaemonArtifactLibraryMemberError,
   DaemonArtifactLibrarySessionEnvelope,
   DaemonArtifactLibrarySessionMetadata,
@@ -1102,3 +1111,5 @@ export type {
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
 } from './disk-space-types.js';
+
+export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

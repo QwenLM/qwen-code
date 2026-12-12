@@ -124,6 +124,7 @@ describe('HookSystem', () => {
     mockHookRunner = {
       executeHooksSequential: vi.fn(),
       executeHooksParallel: vi.fn(),
+      resetMissingCommandWarnings: vi.fn(),
     } as unknown as HookRunner;
 
     mockHookAggregator = {
@@ -806,16 +807,18 @@ describe('HookSystem', () => {
   });
 
   describe('initialize', () => {
-    it('should initialize hook registry', async () => {
+    it('should initialize hook registry and reset missing command warnings', async () => {
       await hookSystem.initialize();
       expect(mockHookRegistry.initialize).toHaveBeenCalled();
+      expect(mockHookRunner.resetMissingCommandWarnings).toHaveBeenCalled();
     });
   });
 
   describe('reload', () => {
-    it('should reload configured hooks', async () => {
+    it('should reload configured hooks and reset missing command warnings', async () => {
       await hookSystem.reload();
       expect(mockHookRegistry.reloadConfiguredHooks).toHaveBeenCalled();
+      expect(mockHookRunner.resetMissingCommandWarnings).toHaveBeenCalled();
     });
 
     it('keeps only the configuration warnings of the latest load', async () => {
@@ -848,20 +851,22 @@ describe('HookSystem', () => {
   });
 
   describe('setHookEnabled', () => {
-    it('should enable a hook', () => {
+    it('should enable a hook and reset missing command warnings', () => {
       hookSystem.setHookEnabled('test-hook', true);
       expect(mockHookRegistry.setHookEnabled).toHaveBeenCalledWith(
         'test-hook',
         true,
       );
+      expect(mockHookRunner.resetMissingCommandWarnings).toHaveBeenCalled();
     });
 
-    it('should disable a hook', () => {
+    it('should disable a hook without resetting missing command warnings', () => {
       hookSystem.setHookEnabled('test-hook', false);
       expect(mockHookRegistry.setHookEnabled).toHaveBeenCalledWith(
         'test-hook',
         false,
       );
+      expect(mockHookRunner.resetMissingCommandWarnings).not.toHaveBeenCalled();
     });
   });
 
