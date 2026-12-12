@@ -14,7 +14,7 @@ import {
   type Page,
   type Route,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
