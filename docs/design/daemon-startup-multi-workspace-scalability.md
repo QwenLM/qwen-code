@@ -533,6 +533,17 @@ At executable head `fa8d175fc3eb` (merge-base `c1fe73cca83a`):
 - The four counter-grid cells each completed five runs with every expected workspace registered, live FS/git counters, and identical deterministic counters across repetitions. Zero-mock bundled-daemon probes passed 14/14 checks.
 - A real 23-workspace `packages/cli/dist` capabilities probe reduced global settings stat calls and home realpath calls from 46 to 2 while retaining 46 workspace stat calls. A global settings edit was visible on the immediately following request through 23 enabled workspaces and a changed ETag.
 
+### Follow-up CI and Lifecycle Verification
+
+At executable head `e42f3a8e39bf2fd631abbf2d662dc8ca9b3d2f2c` (the same exact `c1fe73cca83a` A/B base):
+
+- The live process-environment guard caught the pass factory reading the collaboration override twice instead of once per server instance. Construction now reads that process-scoped override once and shares it between the direct predicate and the pass factory; ordinary workspace settings remain hot-read. The focused environment and capabilities suites, then the complete 31-file CLI regression run, passed **3231/3231** tests. Shared-reaper tests passed **10/10** and tracker tests **11/11** (the tracker file is also part of the 31 files).
+- New witnesses cover shared-timer interval rescaling, local interval shutdown before and after a reap, reactivation after tick eviction, invocation of the supplied generation assertion, and forwarding of the resolved worktree root into both service construction and recovery. The design now describes the actual barrier callback rather than a nonexistent `waitForSettled()` method.
+- After correcting a filter that had skipped every case, all **7/7** directed production variants were killed by their target assertions. Only a real target-case assertion counts as a kill, and each source file was restored and checked by its original SHA-256.
+- Five-run A/B grids remained deterministic: the three global settings layers totaled **771→102** at N=23, all settings files **939→200**, and home `.env` **260→176** (not O(1)). A real zero-mock 23-workspace, configuration-driven capabilities run reduced global setting stats and home realpaths **46→2**, retained **46** workspace stats, and observed the next request enable all 23 workspaces with a changed ETag. With no workspace opt-in, the explicit environment override independently enabled all 23 trusted workspaces. All **14/14** zero-mock daemon scenarios passed (startup backoff **30.029 s / 33.109 s**, dynamic registration **44.7 ms**).
+- The one observed CI-only bun+ink dialog-layout failure was not reproduced locally with Bun 1.4.4: exact base passed **3/3**, head passed **4/4**. No unrelated UI code or assertions were weakened; this is a recorded reproduction boundary, not a claim that CI has gone green.
+- The preflight metadata failure is inherited independently of this PR. Exact main base run `49011588846`, job `150759876608`, has the same repeated literal-call assertion as the PR's shard and its retry. Neither the base assertion nor its history is hidden or weakened here. The old broker-review blocker is covered by upstream #20056 and a fresh **10/10** execution of its gate in this head.
+
 ## Acceptance Criteria
 
 - Global settings reads during 23-workspace boot drop from `O(3N)` to `O(1)`
