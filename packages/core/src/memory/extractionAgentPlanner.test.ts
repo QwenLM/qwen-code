@@ -17,6 +17,7 @@ import { runForkedAgent, getCacheSafeParams } from '../agents/forkedAgent.js';
 import { slimCompactionInput } from '../services/compactionInputSlimming.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { formatDateForContext } from '../core/environmentContext.js';
+import { wrapAsyncHookContext } from '../hooks/async-hook-context.js';
 import { AUTO_MEMORY_TREE_CATEGORIES } from './types.js';
 
 vi.mock('./structured-scan.js', async (importOriginal) => {
@@ -166,13 +167,14 @@ describe('runAutoMemoryExtractionByAgent', () => {
     );
   });
 
-  it('strips runtime reminders and hidden reasoning from inherited history', async () => {
+  it('strips reminders, async hook output and reasoning from inherited history', async () => {
     vi.mocked(getCacheSafeParams).mockReturnValue({
       generationConfig: {},
       history: [
         {
           role: 'user',
           parts: [
+            { text: wrapAsyncHookContext('background output') },
             {
               text: '<system-reminder>skill catalog</system-reminder>\n\nRemember that I prefer concise replies.',
             },
@@ -197,6 +199,10 @@ describe('runAutoMemoryExtractionByAgent', () => {
           ],
         },
         { role: 'model', parts: [{ text: 'Understood.' }] },
+        {
+          role: 'user',
+          parts: [{ text: wrapAsyncHookContext('late output') }],
+        },
       ],
       model: 'qwen3-coder-plus',
       version: 1,
