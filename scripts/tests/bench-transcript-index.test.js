@@ -252,8 +252,10 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
       errStderr = String(err?.stderr ?? '');
     }
     expect(failed).toBe(true);
-    expect(errStderr).toContain(
-      'base cache admission: rust=admitted js=admitted',
+    // A compact-cold Rust base has no dense admission record, so the loud
+    // failure may report rust=undefined instead of rust=admitted.
+    expect(errStderr).toMatch(
+      /base cache admission: rust=(admitted|undefined) js=admitted/,
     );
   }, 120_000);
 
@@ -267,7 +269,9 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
       [scriptPath, '--file', file, '--rounds', '2'],
       { encoding: 'utf8', timeout: 120_000 },
     );
-    expect(res.stdout).toContain('| 100% (incr: skipped-oversized) |');
+    expect(res.stdout).toMatch(
+      /\| 100% \(incr: (skipped-oversized|compact-cold)\) \|/,
+    );
   }, 120_000);
 
   it('fails loudly when the base index misses cache due to a transient pre-cache stat EIO instead of reporting skipped-oversized', async () => {
@@ -442,7 +446,9 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
       [scriptPath, '--file', file, '--rounds', '2'],
       { encoding: 'utf8', timeout: 180_000 },
     );
-    expect(res.stdout).toContain('| 100% (incr: skipped-oversized) |');
+    expect(res.stdout).toMatch(
+      /\| 100% \(incr: (skipped-oversized|compact-cold)\) \|/,
+    );
   }, 180_000);
 
   it('exercises the synthetic --size-mb workload and verifies non-empty turn parity (R3-8)', async () => {
