@@ -232,10 +232,13 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenCalledWith('Japanese');
 
-      // A lowercased full label: the only draft that reaches the exact branch
-      // through normalization. Kept for input-shape coverage, not as a witness —
-      // the unique-prefix fallback resolves it too, so deleting this arm loses
-      // no mutant kill; the prefix drafts below red the same mutations.
+      // A lowercased full value: the only draft that reaches the exact branch
+      // through normalization, via its value comparison (the option's label is
+      // 中文 (Chinese), which no casing of this draft equals). Kept for
+      // input-shape coverage, not as a witness — the unique-prefix fallback
+      // resolves it too, so deleting this arm loses no mutant kill; the pinned
+      // prefix-normalization mutants are red by the IME case above and `engl`
+      // below.
       typeDraft(input, 'chinese');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('Chinese');
@@ -246,10 +249,14 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('Japanese');
 
-      // A prefix differing in case reaches the same branch through its value
-      // comparison, so normalization inside that branch is pinned too — the
-      // CJK prefix above survives it because case does not apply there. The
-      // target differs from every earlier commit so dedup cannot answer for it.
+      // For this draft alone, a casing-differing prefix is a pair-only witness
+      // for the unique-prefix branch's normalization: dropping toLowerCase()
+      // from both comparisons reds it, while either single side leaves this
+      // draft matching because the English option's value and label are the
+      // same text. The suite is not pair-only: the IME case's `Chi` draft
+      // independently pins the value side (a value-only drop reds that case),
+      // and dropping both reds two cases. The target differs from every earlier
+      // commit so dedup cannot answer for it.
       typeDraft(input, 'engl');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('English');
