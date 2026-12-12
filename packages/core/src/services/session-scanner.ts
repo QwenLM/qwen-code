@@ -26,7 +26,10 @@ import {
   clearSessionScanGateForBinary,
   resetSessionScanGateForTesting,
 } from './session-scan-gate.js';
-import type { SessionTitleSidecarSource } from './session-title-sidecar.js';
+import {
+  firstPromptLabelText,
+  type SessionTitleSidecarSource,
+} from './session-title-sidecar.js';
 import type { ChatRecord, TitleSource } from './chatRecordingService.js';
 
 const debugLogger = createDebugLogger('SESSION_SCANNER');
@@ -283,6 +286,8 @@ export type RustCatalogEntry =
       startTime: string;
       gitBranch?: string;
       promptText?: string;
+      promptInputAnnotations?: unknown[];
+      recencyAt?: string;
       parentSessionId?: string;
       sourceType?: string;
       sourceId?: string;
@@ -290,6 +295,18 @@ export type RustCatalogEntry =
       titleSource?: TitleSource;
       titleSidecar?: RustCatalogTitleSidecar;
     };
+
+export function catalogPromptText(
+  entry: Extract<RustCatalogEntry, { status: 'ok' }>,
+): string {
+  if (!entry.promptInputAnnotations) return entry.promptText ?? '';
+  return firstPromptLabelText({
+    systemPayload: {
+      displayText: entry.promptText ?? '',
+      inputAnnotations: entry.promptInputAnnotations,
+    },
+  } as ChatRecord);
+}
 
 export interface RustCatalogScanResult {
   truncated: boolean;
@@ -449,6 +466,11 @@ export function resolveSessionScanner(
   return resolved;
 }
 
+export type SessionScannerUnavailableReason =
+  | 'missing_package'
+  | 'env_override'
+  | 'retired';
+
 export interface SessionScannerHealth {
   available: boolean;
   disabled: boolean;
@@ -461,6 +483,7 @@ export interface SessionScannerHealth {
   expectedPackage?: string;
   expectedPath?: string;
   resolvedPath?: string;
+  unavailableReason?: SessionScannerUnavailableReason;
   retired?: true;
   retiredReason?: string;
 }
@@ -516,12 +539,25 @@ export function inspectSessionScannerHealth(
   const resolvedPath = candidate ? resolveSessionScanner(candidate) : undefined;
   const retiredReason =
     resolvedPath === undefined ? lookupRetiredReason(candidate) : undefined;
+  // An unshipped target still reports an override failure for diagnosis,
+  // without raising the shipped-helper rollup warning.
+  const unavailableReason: SessionScannerUnavailableReason | undefined =
+    resolvedPath !== undefined
+      ? undefined
+      : retiredReason !== undefined
+        ? 'retired'
+        : envOverride !== undefined
+          ? 'env_override'
+          : sessionScanShipped
+            ? 'missing_package'
+            : undefined;
   return {
     available: resolvedPath !== undefined,
     disabled: false,
     ...shipped,
     ...(expectedPath ? { expectedPath } : {}),
     ...(resolvedPath ? { resolvedPath } : {}),
+    ...(unavailableReason ? { unavailableReason } : {}),
     ...(retiredReason !== undefined ? { retired: true, retiredReason } : {}),
   };
 }
@@ -810,6 +846,12 @@ function parseCatalogEntry(raw: unknown): RustCatalogEntry | undefined {
       : {}),
     ...(typeof obj['promptText'] === 'string'
       ? { promptText: obj['promptText'] }
+      : {}),
+    ...(Array.isArray(obj['promptInputAnnotations'])
+      ? { promptInputAnnotations: obj['promptInputAnnotations'] as unknown[] }
+      : {}),
+    ...(typeof obj['recencyAt'] === 'string'
+      ? { recencyAt: obj['recencyAt'] }
       : {}),
     ...(typeof obj['parentSessionId'] === 'string'
       ? { parentSessionId: obj['parentSessionId'] }

@@ -40,7 +40,6 @@ import {
   getModelsForProviderProtocol,
   clearCachedCredentialFile,
   createDebugLogger,
-  generateSessionRecap,
   findProviderById,
   getAllMemoryFilenames,
   getAutoMemoryRoot,
@@ -192,6 +191,10 @@ import {
   type InboundPolicy,
   SessionSourceService,
   SessionSourceError,
+  prepareTurnSkillSnapshot,
+  hasTurnResourceWork,
+  UnsupportedTurnExtensionComponentError,
+  runWithTurnSkillSnapshot,
 } from '@qwen-code/qwen-code-core';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
@@ -280,6 +283,12 @@ import {
   UserFeedbackRating,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { formatBtwToolCallNotice } from '../ui/utils/btw-view.js';
+import { handleSessionRecap } from './session-recap-ext.js';
+import {
+  abortControllerMaps,
+  cancelSessionTitleSuggestion,
+  handleSessionTitleSuggest,
+} from './session-title-suggestion.js';
 import { persistSessionUsageOnClose } from '../utils/usage-persistence.js';
 import type { Stats } from 'node:fs';
 import { realpathSync } from 'node:fs';
@@ -382,12 +391,6 @@ import { applyRestoredSessionApprovalMode } from './session-approval-mode-persis
 import { HistoryReplayer } from './session/history-replayer.js';
 import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
 import { TurnSkillLeases } from './session/turn-skill-leases.js';
-import {
-  prepareTurnSkillSnapshot,
-  hasTurnResourceWork,
-  UnsupportedTurnExtensionComponentError,
-  runWithTurnSkillSnapshot,
-} from '@qwen-code/qwen-code-core';
 import { ActiveWorkReporter } from './active-work-reporter.js';
 import {
   shouldProbeChildHeap,
@@ -420,6 +423,8 @@ import {
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NAMES,
   REASONING_EFFORT_NONE,
+  applyHotReloadModelSwitch,
+  resolveHotReloadModelSwitch,
   type ModelReasoningConfiguration,
   type ReasoningSelection,
 } from './model-configuration.js';
@@ -4205,6 +4210,10 @@ class QwenAgent implements Agent {
     string,
     AbortController
   >();
+  private readonly sessionTitleSuggestionControllers = new Map<
+    string,
+    AbortController
+  >();
   private readonly transcriptReplayConfigCache = new Map<
     string,
     TranscriptReplayConfigCacheEntry
@@ -4428,10 +4437,10 @@ class QwenAgent implements Agent {
       generation.controller.abort();
     }
     this.generationControllers.clear();
-    for (const controller of this.workspaceGenerationControllers.values()) {
-      controller.abort();
-    }
-    this.workspaceGenerationControllers.clear();
+    abortControllerMaps(
+      this.workspaceGenerationControllers,
+      this.sessionTitleSuggestionControllers,
+    );
 
     const configs = new Set<Config>([this.config, ...this.initializingConfigs]);
     for (const session of this.sessions.values()) {
@@ -5721,10 +5730,10 @@ class QwenAgent implements Agent {
       generation.controller.abort();
     }
     this.generationControllers.clear();
-    for (const controller of this.workspaceGenerationControllers.values()) {
-      controller.abort();
-    }
-    this.workspaceGenerationControllers.clear();
+    abortControllerMaps(
+      this.workspaceGenerationControllers,
+      this.sessionTitleSuggestionControllers,
+    );
     // After the aborts, so a slow inbox drain cannot keep a running turn
     // executing tools after the client is gone; ahead of the record
     // teardown below, because the close's address clear is a patch the
@@ -13502,9 +13511,7 @@ class QwenAgent implements Agent {
         return { sessionId, persisted: transcript.length };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionModelUsage:
-        return handleSessionModelUsage(params, (sessionId) =>
-          this.sessionOrThrow(sessionId).getConfig(),
-        );
+        return handleSessionModelUsage(params, this.sessionOrThrow.bind(this));
       case SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification: {
         const sessionId = params['sessionId'];
         const displayText = params['displayText'];
@@ -14529,38 +14536,28 @@ class QwenAgent implements Agent {
 
         return { language: resolvedLanguage, sessions, failed };
       }
-      case SERVE_CONTROL_EXT_METHODS.sessionRecap: {
-        // Generate a one-sentence "where did I leave off" summary.
-        // Best-effort: returns `null` on short history or model failure.
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        debugLogger.debug(`recap ext-method received for session=${sessionId}`);
-        const session = this.sessionOrThrow(sessionId);
-        session.assertHistoryContextAvailable();
-        const config = session.getConfig();
-        // v1: no cross-process abort plumbing. The bridge does not listen
-        // for HTTP client disconnect and no AbortSignal is threaded through
-        // the ext-method, so the LLM call in this child always runs to
-        // completion. The only ceilings are the bridge's 60s
-        // `SESSION_RECAP_TIMEOUT_MS` backstop and the transport-closed race
-        // against ACP channel death. Acceptable because recap is short
-        // (single-attempt side-query, `maxOutputTokens: 300`). A future
-        // request-id-based cancel ext-method can plumb a real signal
-        // end-to-end if the bandwidth cost ever becomes an issue.
-        const recap = await generateSessionRecap(
-          config,
-          new AbortController().signal,
+      case SERVE_CONTROL_EXT_METHODS.sessionRecap:
+        return await handleSessionRecap(
+          { sessionOrThrow: (id) => this.sessionOrThrow(id) },
+          params,
         );
-        debugLogger.debug(
-          `recap ext-method completed for session=${sessionId} result=${recap ? `len=${recap.length}` : 'null'}`,
+      case SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest:
+        return (await handleSessionTitleSuggest(
+          {
+            workspaceConfig: this.config,
+            hostExecutionEngine: this.hostExecutionEngine,
+            controllers: this.sessionTitleSuggestionControllers,
+            getLiveSession: (id) => this.sessions.get(id),
+            runWithPinnedRuntimeBaseDir: (c, f) =>
+              this.runWithPinnedRuntimeBaseDirForRequest(c, f),
+          },
+          params,
+        )) as unknown as Record<string, unknown>;
+      case SERVE_CONTROL_EXT_METHODS.sessionTitleSuggestCancel:
+        return cancelSessionTitleSuggestion(
+          this.sessionTitleSuggestionControllers,
+          params,
         );
-        return { sessionId, recap };
-      }
       case SERVE_CONTROL_EXT_METHODS.sessionGenerationStart: {
         const sessionId = params['sessionId'];
         const requestId = params['requestId'];
@@ -16984,15 +16981,14 @@ class QwenAgent implements Agent {
               );
             }
 
-            const newModelName = newMerged.model?.name;
-            if (
-              changed.has('model') &&
-              newModelName &&
-              newModelName !== config.getModel() &&
-              authType
-            ) {
+            const reloadSwitch = resolveHotReloadModelSwitch(
+              changed,
+              newMerged,
+              config,
+            );
+            if (reloadSwitch) {
               try {
-                await config.switchModel(authType, newModelName);
+                await applyHotReloadModelSwitch(config, reloadSwitch);
                 session.reloadReasoningSelection();
               } catch (err) {
                 debugLogger.warn(
