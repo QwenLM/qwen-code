@@ -66,6 +66,8 @@ import {
   EVENT_MEMORY_MIGRATION,
   EVENT_MEMORY_RECALL_MODE_TRANSITION,
   EVENT_TOOL_OUTPUT_TRUNCATED,
+  MODEL_FAILURE_REASON_ATTRIBUTE,
+  sanitizeModelFailureReason,
 } from './constants.js';
 import {
   recordApiErrorMetrics,
@@ -681,6 +683,11 @@ export function logApiError(
   if (typeof event.status_code === 'number') {
     attributes[SemanticAttributes.HTTP_STATUS_CODE] = event.status_code;
   }
+  if (event.failure_reason !== undefined) {
+    attributes[MODEL_FAILURE_REASON_ATTRIBUTE] = sanitizeModelFailureReason(
+      event.failure_reason,
+    );
+  }
 
   const logger = logs.getLogger(SERVICE_NAME);
   const logRecord: LogRecord = {
@@ -1084,6 +1091,9 @@ export function logApiRetry(config: Config, event: ApiRetryEvent): void {
     ...getCommonAttributes(config),
     ...event,
     'event.name': EVENT_API_RETRY,
+    [MODEL_FAILURE_REASON_ATTRIBUTE]: sanitizeModelFailureReason(
+      event.failure_reason,
+    ),
   };
 
   const logger = logs.getLogger(SERVICE_NAME);

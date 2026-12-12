@@ -3,7 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { deriveConfig, type Config } from '../config/config.js';
 import { runWithChatRecordingSuppressed } from '../utils/chat-recording-suppression-context.js';
 import { subagentIdentityContext } from '../utils/subagentNameContext.js';
@@ -150,4 +150,34 @@ it('preserves overlaps and counts only exact turn matches', () => {
       0,
     ),
   ).toBe(3);
+});
+
+it('beginWait captures entry-time agent and history, recording on finish', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1000);
+  const config = { getSessionId: () => 's' } as Config;
+  const h = new UsageHistory(config, 's');
+  let finish!: () => void;
+  subagentIdentityContext.run({ type: 'Explore', id: 'a' }, () => {
+    finish = h.beginWait();
+  });
+  // A new history replaces the registry entry and the ambient agent changes
+  // after entry; the captured callback must still attribute to the entry-time
+  // history instance and agent.
+  new UsageHistory(config, 's');
+  vi.setSystemTime(1500);
+  subagentIdentityContext.run({ type: 'Explore', id: 'b' }, () => finish());
+  expect(h.snapshot().executionSpans).toMatchObject([
+    { kind: 'wait', startMs: 1000, endMs: 1500, agentId: 'a' },
+  ]);
+  const finishExplicit = h.beginWait('explicit');
+  vi.setSystemTime(1600);
+  finishExplicit();
+  expect(h.snapshot().executionSpans.at(-1)).toMatchObject({
+    kind: 'wait',
+    startMs: 1500,
+    endMs: 1600,
+    agentId: 'explicit',
+  });
+  vi.useRealTimers();
 });

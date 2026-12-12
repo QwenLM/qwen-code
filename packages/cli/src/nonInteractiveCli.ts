@@ -2106,6 +2106,9 @@ export async function runNonInteractive(
       // Once a provider id reaches this set, seeing it again is terminal for
       // the current tool batch so we do not send partial tool responses.
       const duplicateProviderToolCallResponseIds = new Set<string>();
+      // The main turn runs each round as its own loop call, so the run keeps
+      // the validation retry counts a retry loop builds across rounds.
+      const validationRetryCounts = new Map<string, number>();
 
       logAgentLoopEntry(config, 'headless');
       type SharedLoopScope = {
@@ -2237,6 +2240,7 @@ export async function runNonInteractive(
           },
           scheduler: {
             onToolResultFullTurnModel,
+            validationRetryCounts,
             ...(toolCallUpdateCallback && {
               onToolCallsUpdate: toolCallUpdateCallback,
             }),

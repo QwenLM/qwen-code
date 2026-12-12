@@ -5,7 +5,6 @@
  */
 
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
-import { subagentIdentityContext } from '@qwen-code/qwen-code-core/utils/subagentNameContext.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -624,6 +623,7 @@ import {
 import { SubAgentTracker } from './SubAgentTracker.js';
 import {
   deferredToolUpdateContext,
+  resetAcpToolRetryCounts,
   runAcpToolBatch,
   startAcpSharedLoopRound,
   type AcpToolBatchHost,
@@ -2873,11 +2873,9 @@ export class Session implements SessionContext {
    */
   rebindGoalRuntimeForNewSession(): void {
     if (this.disposed || this.closing) return;
-    this.requestLifecycleSessionId = this.config.getSessionId();
-    this.usageHistory = new UsageHistory(
-      this.config,
-      this.requestLifecycleSessionId,
-    );
+    const sessionId = this.config.getSessionId();
+    this.requestLifecycleSessionId = sessionId;
+    this.usageHistory = new UsageHistory(this.config, sessionId);
     this.goalRuntimeUnsubscribe?.();
     this.goalRuntimeUnsubscribe = undefined;
     this.goalHostUnbind?.();
@@ -4199,6 +4197,9 @@ export class Session implements SessionContext {
         }
         return {
           sessionId: resp['sessionId'],
+          ...(typeof resp['worktreePath'] === 'string'
+            ? { worktreePath: resp['worktreePath'] }
+            : {}),
           ...(typeof resp['workspaceCwd'] === 'string'
             ? { workspaceCwd: resp['workspaceCwd'] }
             : {}),
@@ -5597,10 +5598,9 @@ export class Session implements SessionContext {
     if (!recorder) this.mods?.rewindLiveTranslationRows(promptId);
     chat.stripThoughtsFromHistory();
     this.clearActiveTodoPlanRevision();
-    // Rewinding discards the timeline the active-todo reminder described:
-    // clear the chain head so the next turn starts fresh instead of
-    // continuing work that was rewound away.
+    // The todo chain head and retry counts belong to the rewound-away turns.
     this.activeTodoWorkChainPromptId = undefined;
+    resetAcpToolRetryCounts(this);
     const preserveQueuedPromptPriority = this.todoStopGuardQueuedPromptPriority;
     const shouldDrainAutomaticQueues =
       (this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
@@ -5720,6 +5720,7 @@ export class Session implements SessionContext {
     const prelude = current.slice(0, getStartupContextLength(current));
     const llmClient = this.config.getLlmClient()!;
     llmClient.setHistory([...prelude, ...restored.apiHistory]);
+    resetAcpToolRetryCounts(this);
     llmClient.getChat().setCompletedToolCallIds(restored.completedToolCallIds);
     const fileHistory = this.config.getFileHistoryService();
     fileHistory.restoreFromSnapshots(
@@ -5791,6 +5792,7 @@ export class Session implements SessionContext {
       );
     }
     this.config.getLlmClient()!.setHistory(restored);
+    resetAcpToolRetryCounts(this);
     this.clearActiveTodoPlanRevision();
     // Restoring history discards the timeline the active-todo reminder
     // described: clear the chain head so the next turn starts fresh instead
@@ -15728,9 +15730,7 @@ export class Session implements SessionContext {
     agentId?: string,
   ): Promise<RequestPermissionResponse> {
     params = this.#withPermissionTurn(params);
-    const history = this.usageHistory;
-    const waitAgentId = agentId ?? subagentIdentityContext.getStore()?.id;
-    const waitStart = Date.now();
+    const finishWait = this.usageHistory.beginWait(agentId);
     const prior = this.permissionRequestTail;
     const transportRequest = prior.then(() =>
       signal.aborted
@@ -15751,7 +15751,7 @@ export class Session implements SessionContext {
         signal.addEventListener('abort', abortListener, { once: true });
       }),
     ]).finally(() => {
-      history.span('wait', waitStart, Date.now(), undefined, waitAgentId);
+      finishWait();
       if (abortListener) signal.removeEventListener('abort', abortListener);
     });
     this.permissionRequestTail = tail;

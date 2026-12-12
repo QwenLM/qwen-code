@@ -13,7 +13,11 @@ import request from 'supertest';
 import type { WorkspaceSettingsWrite } from '../workspace-service/types.js';
 import { registerWorkspaceModelsRoutes } from './workspace-models.js';
 import { updateModelContextWindow } from '../model-configuration.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+  SETTINGS_VERSION,
+} from '../../config/settings.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import {
   WorkspaceGenerationClosedError,
@@ -24,7 +28,7 @@ import {
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { getQwenOAuthConfig } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
-import * as jsoncEditor from '../../utils/jsonc-editor.js';
+import * as jsoncEditor from '@qwen-code/settings/utils/jsonc-editor.js';
 
 // The DELETE route resolves the User-scope selection env from the real home
 // (`~/.env`, plus the legacy `~/.qwen/.env` whenever `QWEN_HOME` points
@@ -415,6 +419,10 @@ describe('DELETE /workspace/models', () => {
           : 'https://two:secret@api.example/v1?token=two',
       };
       writeUserSettings({
+        // Already at the current version: a GET no longer normalizes version
+        // metadata on disk, so the byte-exact "a 409 changed nothing" assertion
+        // below must not be satisfied by a migration write instead.
+        $version: SETTINGS_VERSION,
         providerProtocol: { alternate: 'openai' },
         modelProviders: separateProviders
           ? { openai: [first], alternate: [second] }

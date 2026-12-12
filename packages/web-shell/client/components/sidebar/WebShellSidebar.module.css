@@ -218,6 +218,13 @@
   color: var(--sidebar-accent-foreground);
 }
 
+@media (hover: none) and (pointer: coarse) {
+  .newChatButton {
+    height: auto;
+    min-height: 44px;
+  }
+}
+
 .pluginButton {
   flex: 0 0 auto;
 }
@@ -2923,6 +2930,12 @@ button.livePendingSession:hover {
   width: 32px;
   justify-content: center;
   padding: 0;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .collapsed .newChatButton {
+    width: 44px;
+  }
 }
 
 .collapsed .overloadStrip {

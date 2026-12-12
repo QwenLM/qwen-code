@@ -1426,21 +1426,23 @@ describe('DaemonClient', () => {
     });
   });
 
-  describe.each(['lastUserPromptAt', 'recencyAt'] as const)(
-    '%s sorting',
-    (sortBy) => {
+  const sessionSortCases = [
+    ['updatedAt', 'session_last_user_prompt_sort'],
+    ['lastUserPromptAt', 'session_last_user_prompt_sort'],
+    ['recencyAt', 'session_recency_sort'],
+    ['createdAt', 'session_created_at_sort'],
+  ] as const;
+
+  describe.each(sessionSortCases)(
+    '%s sorting with the %s capability',
+    (sortBy, capability) => {
       it('forwards sorting to legacy, qualified and batch routes after capability discovery', async () => {
         const { fetch, calls } = recordingFetch(({ url }) =>
           jsonResponse(
             200,
             url.endsWith('/capabilities')
               ? {
-                  features: [
-                    sortBy === 'recencyAt'
-                      ? 'session_recency_sort'
-                      : 'session_last_user_prompt_sort',
-                    'standalone_sessions_v1',
-                  ],
+                  features: [capability, 'standalone_sessions_v1'],
                 }
               : { sessions: [], workspaces: [] },
           ),
@@ -1468,22 +1470,15 @@ describe('DaemonClient', () => {
           sortBy,
         );
       });
-      it('rejects unsupported sorting before sending a request to an older daemon', async () => {
+      it('rejects unsupported sorting on all routes before sending a list request', async () => {
+        const features = sessionSortCases
+          .map(([, feature]) => feature)
+          .filter((feature) => feature !== capability);
         const { fetch, calls } = recordingFetch(() =>
-          jsonResponse(200, { features: [] }),
+          jsonResponse(200, { features }),
         );
         const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-        await expect(
-          client.listWorkspaceSessionsPage('/a', { sortBy }),
-        ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
-        expect(calls).toHaveLength(1);
-      });
-      it('rejects the default sort value too, because older daemons reject the parameter', async () => {
-        const { fetch, calls } = recordingFetch(() =>
-          jsonResponse(200, { features: [] }),
-        );
-        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-        const options = { sortBy: 'updatedAt' as const };
+        const options = { sortBy };
         await expect(
           client.listWorkspaceSessionsPage('/a', options),
         ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
@@ -2216,6 +2211,18 @@ describe('DaemonClient', () => {
       expect(calls.map((call) => call.url)).toEqual([
         'http://daemon/workspace/image-models',
         'http://daemon/workspaces/secondary/image-models',
+      ]);
+    });
+    it('requests configured-model catalogs for the selected workspace without primary fallback', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { models: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.modelConfigurations();
+      await client.workspaceById('secondary').modelConfigurations();
+      expect(calls.map((call) => call.url)).toEqual([
+        'http://daemon/workspace/models',
+        'http://daemon/workspaces/secondary/models',
       ]);
     });
     it('loads configured models and patches a window reset as null', async () => {
@@ -8343,19 +8350,15 @@ describe('DaemonClient', () => {
       ]);
     });
 
-    it.each(['lastUserPromptAt', 'recencyAt'] as const)(
+    it.each(sessionSortCases)(
       'routes %s through native REST when an ACP transport is configured',
-      async (sortBy) => {
+      async (sortBy, capability) => {
         const { fetch, calls } = recordingFetch((request) =>
           request.url.endsWith('/capabilities')
             ? jsonResponse(200, {
                 v: 1,
                 mode: 'http-bridge',
-                features: [
-                  sortBy === 'recencyAt'
-                    ? 'session_recency_sort'
-                    : 'session_last_user_prompt_sort',
-                ],
+                features: [capability],
                 modelServices: [],
               })
             : jsonResponse(200, { sessions: [] }),

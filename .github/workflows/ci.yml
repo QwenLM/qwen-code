@@ -842,18 +842,22 @@ jobs:
           path: '.qwen-build-cache'
           key: 'qwen-build-v2-${{ runner.os }}-${{ steps.build_key.outputs.key }}'
 
-      # Everything the build wrote: the ignored, untracked paths outside
-      # node_modules, which each shard's own install recreates. The
-      # checkout's clean leaves nothing else ignored in the workspace. The
-      # path list comes from `ci-build-cache.mjs` so `pack` and this archive
-      # cannot disagree about what the build produces.
+      # Only a pack in this job contains the current build. A restored cache
+      # can predate workspace rebuilds and the host-specific bundle refresh.
       - name: 'Archive the built tree'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         timeout-minutes: 8
+        env:
+          PACK_OUTCOME: '${{ steps.pack_build_cache.outcome }}'
         run: |-
-          node scripts/ci-build-cache.mjs paths |
-            tar --null -T - -czf "${RUNNER_TEMP}/unit-test-tree.tgz"
-          du -h "${RUNNER_TEMP}/unit-test-tree.tgz"
+          artifact="${RUNNER_TEMP}/unit-test-tree.tgz"
+          if [ "$PACK_OUTCOME" = success ]; then
+            cp .qwen-build-cache/tree.tgz "$artifact"
+          else
+            node scripts/ci-build-cache.mjs paths |
+              tar --null -T - -czf "$artifact"
+          fi
+          du -h "$artifact"
 
       - name: 'Upload the built tree'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
@@ -3560,6 +3564,8 @@ jobs:
               ecs-qwen-*) typecheck_heap=('NODE_OPTIONS=--max-old-space-size=4096') ;;
             esac
             env "${typecheck_heap[@]}" npm run typecheck:integration
+          else
+            node docs/verification/batch-api/workflow-e2e.mjs "$PWD/dist/cli.js"
           fi
           npm run test:integration:no-ak:sandbox:none -- --shard=${{ matrix.shard }}/2
 

@@ -62,6 +62,8 @@ import {
   areSensitiveSpanAttributesEnabled,
   isTelemetrySdkInitialized,
 } from '../../telemetry/index.js';
+import { MODEL_FAILURE_REASON_TIMEOUT } from '../../telemetry/constants.js';
+import { classifyModelFailureReason } from '../../telemetry/model-failure-reason.js';
 import { startLLMRequestSpanWithContext } from '../../telemetry/session-tracing.js';
 import type { ContextUsageV1 } from '../../telemetry/context-usage.js';
 import { createContextUsageSnapshot } from './context-usage-snapshot.js';
@@ -323,6 +325,9 @@ export class LoggingContentGenerator implements ContentGenerator {
       (error as { requestID?: string; request_id?: string })?.request_id ||
       responseId;
     const errorStatus = getErrorStatus(error);
+    const failureReason = classifyModelFailureReason(error, {
+      authType: this.generatorAuthType,
+    });
 
     const identity = subagentIdentityContext.getStore();
     logApiError(
@@ -337,6 +342,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         errorMessage,
         errorType,
         statusCode: errorStatus,
+        failureReason,
         subagentName: subagentNameContext.getStore(),
       }),
       sessionId,
@@ -593,6 +599,11 @@ export class LoggingContentGenerator implements ContentGenerator {
           : API_CALL_FAILED_SPAN_STATUS_MESSAGE,
         errorType: cancelled ? undefined : getErrorType(error),
         errorStatusCode: cancelled ? undefined : getErrorStatus(error),
+        failureReason: cancelled
+          ? undefined
+          : classifyModelFailureReason(error, {
+              authType: this.generatorAuthType,
+            }),
         finishReasons: observedFinishReasons,
         subagentName: subagentNameContext.getStore() || undefined,
         ...retrySnapshot,
@@ -759,6 +770,11 @@ export class LoggingContentGenerator implements ContentGenerator {
           : API_CALL_FAILED_SPAN_STATUS_MESSAGE,
         errorType: cancelled ? undefined : getErrorType(error),
         errorStatusCode: cancelled ? undefined : getErrorStatus(error),
+        failureReason: cancelled
+          ? undefined
+          : classifyModelFailureReason(error, {
+              authType: this.generatorAuthType,
+            }),
         finishReasons: observedFinishReasons,
         subagentName: subagentNameContext.getStore() || undefined,
         ...retrySnapshot,
@@ -1008,6 +1024,13 @@ export class LoggingContentGenerator implements ContentGenerator {
                 lastError !== undefined && !cancelled
                   ? getErrorStatus(lastError)
                   : undefined,
+              failureReason: cancelled
+                ? undefined
+                : lastError !== undefined
+                  ? classifyModelFailureReason(lastError, {
+                      authType: this.generatorAuthType,
+                    })
+                  : MODEL_FAILURE_REASON_TIMEOUT,
               responseId: firstResponseId || undefined,
               responseModel: firstModelVersion || undefined,
               finishReasons:
@@ -1283,6 +1306,12 @@ export class LoggingContentGenerator implements ContentGenerator {
             lastError && !cancelled ? getErrorType(lastError) : undefined,
           errorStatusCode:
             lastError && !cancelled ? getErrorStatus(lastError) : undefined,
+          failureReason:
+            errorOccurred && !cancelled
+              ? classifyModelFailureReason(lastError, {
+                  authType: this.generatorAuthType,
+                })
+              : undefined,
           ...retrySnapshot,
           config: this.config,
         });

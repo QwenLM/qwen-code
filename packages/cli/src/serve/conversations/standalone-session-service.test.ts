@@ -2964,6 +2964,20 @@ describe('StandaloneSessionService', () => {
     }
   });
 
+  it('passes creation order and its cursor to the shared catalog before paging', async () => {
+    const page = { sessions: [], nextCursor: 'page3' };
+    listWorkspaceSessionsForResponse.mockResolvedValueOnce(page);
+    const harness = createHarness();
+    const options = { sortBy: 'createdAt', cursor: 'page2', size: 1 } as const;
+    await expect(harness.service.list(options)).resolves.toEqual(page);
+    expect(listWorkspaceSessionsForResponse).toHaveBeenCalledWith(
+      harness.bridge,
+      root.canonicalRoot,
+      { conversationKind: 'standalone-top-level', ...options },
+      expect.anything(),
+    );
+  });
+
   it('drops both spellings when the standalone catalog has a case conflict', async () => {
     const uniqueSessionId = '22222222-2222-4222-8222-222222222222';
     listWorkspaceSessionsForResponse.mockResolvedValueOnce({

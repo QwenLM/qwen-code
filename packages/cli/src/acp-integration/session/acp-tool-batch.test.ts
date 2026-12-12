@@ -4,8 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LlmClient, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
+import {
+  FileReadCache,
+  ToolNames,
+  ToolRegistry,
+  type LlmClient,
+  type ToolCallRequestInfo,
+} from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
@@ -16,12 +25,17 @@ import type {
   ToolBatchResult,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import {
+  CountingReadTool,
+  makeStreamingDispatchConfig,
+} from '../../test-utils/streaming-dispatch-read-tool.js';
+import {
   startSharedLoopRound,
   type SharedLoopBatch,
 } from '../../ui/hooks/shared-loop-round.js';
 import {
   deferredToolUpdateContext,
   runAcpToolBatch,
+  startAcpSharedLoopRound,
   type AcpToolBatchHost,
 } from './acp-tool-batch.js';
 import { ToolCallEmitter } from './emitters/tool-call-emitter.js';
@@ -1210,5 +1224,129 @@ describe('runAcpToolBatch', () => {
     expect(batch.options.readOnlyRefusalMessage).toBe(
       'read-only host refusal for __name__',
     );
+  });
+});
+
+describe('startAcpSharedLoopRound streaming tool dispatch gates', () => {
+  it.each([
+    {
+      label: 'local engine without Mod tool hooks dispatches early',
+      hasModToolHooks: false,
+      managed: false,
+      expectEarly: true,
+    },
+    {
+      label: 'active Mod tool hooks disable early dispatch on ACP',
+      hasModToolHooks: true,
+      managed: false,
+      expectEarly: false,
+    },
+    {
+      label: 'managed remote execution engine disables early dispatch on ACP',
+      hasModToolHooks: false,
+      managed: true,
+      expectEarly: false,
+    },
+  ])('$label', async ({ hasModToolHooks, managed, expectEarly }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-acp-round-stream-'));
+    try {
+      const fileA = join(dir, 'a.txt');
+      writeFileSync(fileA, 'acp-body', 'utf8');
+      const cache = new FileReadCache();
+      const realConfig = makeStreamingDispatchConfig(
+        dir,
+        cache,
+        'acp-round-stream-test',
+      );
+      if (managed) {
+        vi.spyOn(realConfig, 'getSessionExecutionEngine').mockReturnValue(
+          'managed',
+        );
+      }
+
+      let execCount = 0;
+      let streamDone = false;
+      let startedBeforeStreamDone = false;
+      const registry = new ToolRegistry(realConfig);
+      registry.registerTool(
+        new CountingReadTool(realConfig, async () => {
+          execCount++;
+          if (!streamDone) startedBeforeStreamDone = true;
+          return { llmContent: 'acp-early-ok', returnDisplay: 'ok' };
+        }),
+      );
+      vi.spyOn(realConfig, 'getToolRegistry').mockReturnValue(registry);
+
+      const client = {
+        sendMessageStream: vi.fn(async function* () {
+          yield {
+            type: 'tool_call_request',
+            value: {
+              callId: 'acp-c1',
+              providerCallId: 'acp-c1',
+              name: ToolNames.READ_FILE,
+              args: { file_path: fileA },
+              isClientInitiated: false,
+              prompt_id: 'p1',
+              streamingReady: true,
+            },
+          };
+          if (expectEarly) {
+            await vi.waitFor(() => {
+              expect(execCount).toBe(1);
+            });
+          } else {
+            await new Promise((r) => setTimeout(r, 30));
+          }
+          streamDone = true;
+        }),
+        getHistoryToolCallFingerprints: () => new Map<string, string>(),
+        recordCompletedToolCall: vi.fn(),
+      } as unknown as LlmClient;
+      vi.spyOn(realConfig, 'getLlmClient').mockReturnValue(client);
+
+      const { LoopEventBus } = await import(
+        '@qwen-code/qwen-code-core/event-bus/bus.js'
+      );
+      const publishSpy = vi.spyOn(LoopEventBus.prototype, 'publish');
+
+      const round = startAcpSharedLoopRound({
+        config: realConfig,
+        request: {
+          parts: [{ text: 'hi' }],
+          promptId: 'p1',
+          options: { type: SendMessageType.UserQuery },
+        },
+        signal: new AbortController().signal,
+        hasModToolHooks,
+        onModelEvent: () => {},
+      });
+
+      await round.model;
+      expect(startedBeforeStreamDone).toBe(expectEarly);
+      const publishedToolCalls = publishSpy.mock.calls.filter(
+        ([ev]) => ev.type === 'llm.tool_call',
+      );
+      expect(publishedToolCalls).toHaveLength(expectEarly ? 1 : 0);
+
+      if (managed) {
+        expect(execCount).toBe(0);
+        await round.close();
+      } else {
+        const actualAgentLoop = await vi.importActual<
+          typeof import('@qwen-code/qwen-code-core/core/agent-loop.js')
+        >('@qwen-code/qwen-code-core/core/agent-loop.js');
+        const settled = await round.runBatch({
+          executor: actualAgentLoop.createSchedulerExecutor(realConfig, {}),
+          handled: new Map(),
+          responded: new Set(),
+          onToolResult: () => {},
+        });
+        expect(execCount).toBe(1);
+        expect(JSON.stringify(settled.parts)).toContain('acp-early-ok');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

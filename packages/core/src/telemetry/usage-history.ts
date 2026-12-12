@@ -119,6 +119,14 @@ export class UsageHistory {
     this.minute(Date.now())[kind]++;
   }
 
+  beginWait(agentId?: string): () => void {
+    const startMs = Date.now();
+    const id = agentId ?? subagentIdentityContext.getStore()?.id;
+    return () => {
+      this.span('wait', startMs, Date.now(), undefined, id);
+    };
+  }
+
   span(
     kind: Span['kind'],
     startMs: number,
