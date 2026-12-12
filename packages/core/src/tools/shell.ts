@@ -42,10 +42,7 @@ import {
   getCurrentToolCallSource,
   shellReceipt,
 } from '../code-mode/tool-call-runtime.js';
-import {
-  CommitAttributionService,
-  type StagedFileInfo,
-} from '../services/commitAttribution.js';
+import type { StagedFileInfo } from '../services/commitAttribution.js';
 import { buildGitNotesCommand } from '../services/attributionTrailer.js';
 import { SshExecutionEnvironment } from '../services/ssh-execution-environment.js';
 import {
@@ -3223,11 +3220,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
       if (!userModifiedSedContent) {
         try {
-          CommitAttributionService.getInstance().recordEdit(
-            edit.filePath,
-            edit.originalContent,
-            edit.newContent,
-          );
+          this.config
+            .getCommitAttributionService()
+            .recordEdit(edit.filePath, edit.originalContent, edit.newContent);
         } catch (err) {
           debugLogger.warn(
             `commit attribution recordEdit failed for sed edit ${edit.filePath}: ${getErrorMessage(err)}`,
@@ -6068,7 +6063,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     const postHead = await this.getGitHead(cwd);
     const commitCreated = postHead !== null && postHead !== preHead;
-    const attributionService = CommitAttributionService.getInstance();
+    const attributionService = this.config.getCommitAttributionService();
 
     if (!commitCreated) {
       // HEAD didn't move in this cwd. Possible causes:
@@ -6880,7 +6875,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       return command;
     }
 
-    const attributionService = CommitAttributionService.getInstance();
+    const attributionService = this.config.getCommitAttributionService();
     const shots = attributionService.getPromptsSinceLastCommit();
     const generator = gitCoAuthorSettings.name ?? 'Qwen-Coder';
 

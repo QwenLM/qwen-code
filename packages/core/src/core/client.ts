@@ -122,7 +122,7 @@ import {
 
 // Services
 import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
+import type { AttributionSnapshot } from '../services/commitAttribution.js';
 import type {
   NotificationRecordPayload,
   UserPromptRecordPayload,
@@ -1038,9 +1038,9 @@ export class LlmClient {
     }
     if (lastSnapshot && typeof lastSnapshot === 'object') {
       try {
-        CommitAttributionService.getInstance().restoreFromSnapshot(
-          lastSnapshot as import('../services/commitAttribution.js').AttributionSnapshot,
-        );
+        this.config
+          .getCommitAttributionService()
+          .restoreFromSnapshot(lastSnapshot as AttributionSnapshot);
         debugLogger.debug('Restored attribution state from session snapshot');
       } catch {
         debugLogger.warn('Failed to restore attribution snapshot');
@@ -4952,7 +4952,7 @@ export class LlmClient {
         // turn. Counting them inflates the "N-shotted" label in the PR
         // attribution trailer (one user message becomes "10-shotted" when it
         // triggered ten tool calls).
-        const attributionService = CommitAttributionService.getInstance();
+        const attributionService = this.config.getCommitAttributionService();
         // A prompt a Mod submitted is not one the user typed either.
         if (
           messageType === SendMessageType.UserQuery &&
@@ -5030,7 +5030,7 @@ export class LlmClient {
         this.config
           .getChatRecordingService()
           ?.recordAttributionSnapshot(
-            CommitAttributionService.getInstance().toSnapshot(),
+            this.config.getCommitAttributionService().toSnapshot(),
           );
 
         this.sessionTurnCount++;
@@ -6055,7 +6055,7 @@ export class LlmClient {
         const contextUsage = buildContextUsage(
           this.config.getContentGeneratorConfig()?.contextWindowSize ??
             DEFAULT_TOKEN_LIMIT,
-          uiTelemetryService.getLastPromptTokenCount(),
+          this.getChat().peekLastPromptTokenCount?.() ?? 0,
         );
 
         const response = await messageBus.request<
