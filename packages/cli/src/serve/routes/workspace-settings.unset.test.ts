@@ -347,6 +347,25 @@ describe('DELETE /workspace/settings', () => {
     expect(order).toEqual(['release-delete', 'post']);
   });
 
+  it('fires onArrive even when the caller supplies its own mutate middleware', async () => {
+    const onArrive = vi.fn();
+    const { app, strictMutateHits } = makeApp({
+      mutate: (opts) => (req, _res, next) => {
+        if (opts?.strict) strictMutateHits.push(`${req.method} ${req.path}`);
+        next();
+      },
+      onArrive,
+    });
+
+    const res = await request(app)
+      .post('/workspace/settings')
+      .send({ scope: 'user', key: 'ui.theme', value: 'Qwen Dark' });
+    expect(res.status).toBe(200);
+    expect(onArrive).toHaveBeenCalledTimes(1);
+    expect(onArrive).toHaveBeenCalledWith('POST', '/workspace/settings');
+    expect(strictMutateHits).toEqual(['POST /workspace/settings']);
+  });
+
   it('reloads live Generated UI on unset and reflects restart status', async () => {
     const invokeWorkspaceCommand = vi
       .fn()

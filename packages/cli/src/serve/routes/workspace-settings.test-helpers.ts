@@ -92,7 +92,7 @@ export function makeApp(
   const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
 
   const strictMutateHits: string[] = [];
-  const mutate =
+  const baseMutate =
     overrides.mutate ??
     vi.fn(
       (opts?: { strict?: boolean }) =>
@@ -101,13 +101,26 @@ export function makeApp(
           _res: express.Response,
           next: express.NextFunction,
         ) => {
-          overrides.onArrive?.(req.method, req.path);
           if (opts?.strict) {
             strictMutateHits.push(`${req.method} ${req.path}`);
           }
           next();
         },
     );
+  // Compose the arrival hook around whichever mutate handler a caller picks:
+  // wiring it only into the default one silently dropped it when a test also
+  // supplied its own `mutate`, and makeQualifiedApp already composes it here.
+  const mutate = (opts?: { strict?: boolean }) => {
+    const inner = baseMutate(opts);
+    return (
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      overrides.onArrive?.(req.method, req.path);
+      inner(req, res, next);
+    };
+  };
 
   registerWorkspaceSettingsRoutes(app, {
     boundWorkspace: '/workspace',

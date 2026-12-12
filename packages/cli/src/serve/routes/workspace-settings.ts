@@ -15,6 +15,7 @@ import {
 } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import {
   getSettingsSchema,
+  type SettingDefinition,
   type SettingEnumOption,
   type SettingsType,
   type SettingsValue,
@@ -421,9 +422,11 @@ function parseMcpServerMutation(
 
 // Shared by the primary and workspace-qualified mutation handlers: both SDK
 // clients send the same DELETE contract, so target resolution lives in one
-// place. Each field is read from a body own-property when present, otherwise
-// from the query, so a mixed body/query request behaves identically on both
-// routes. A present-but-null value is returned as-is and refused downstream.
+// place. In unset mode each field is read from a body own-property when
+// present, otherwise from the query, so a mixed body/query DELETE behaves
+// identically on both routes; set mode reads scope, key and value from the
+// body only. A present-but-null value is returned as-is and refused
+// downstream.
 function parseSettingMutationTarget(
   req: Request,
   body: Record<string, unknown>,
@@ -457,23 +460,31 @@ function settingUpdateResponse(params: {
   scope: string;
   mode: 'set' | 'unset';
   publicValue: unknown;
-  requiresRestart: boolean;
-  restartCheckCoversAllWorkspaces?: boolean;
+  def: SettingDefinition;
+  generatedUiReload?: {
+    requiresRestart: boolean;
+    restartCheckCoversAllWorkspaces?: boolean;
+  };
+  imageSyncFailed: boolean;
 }) {
   const {
     key,
     scope,
     mode,
     publicValue,
-    requiresRestart,
-    restartCheckCoversAllWorkspaces,
+    def,
+    generatedUiReload,
+    imageSyncFailed,
   } = params;
   return {
     key,
     scope,
     ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
-    requiresRestart,
-    restartCheckCoversAllWorkspaces,
+    requiresRestart:
+      (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+      imageSyncFailed,
+    restartCheckCoversAllWorkspaces:
+      generatedUiReload?.restartCheckCoversAllWorkspaces,
   };
 }
 
@@ -1009,11 +1020,9 @@ export function registerWorkspaceSettingsRoutes(
         scope,
         mode,
         publicValue,
-        requiresRestart:
-          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
-          imageSyncFailed,
-        restartCheckCoversAllWorkspaces:
-          generatedUiReload?.restartCheckCoversAllWorkspaces,
+        def,
+        generatedUiReload,
+        imageSyncFailed,
       }),
     );
   };
@@ -1347,11 +1356,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         scope,
         mode,
         publicValue,
-        requiresRestart:
-          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
-          imageSyncFailed,
-        restartCheckCoversAllWorkspaces:
-          generatedUiReload?.restartCheckCoversAllWorkspaces,
+        def,
+        generatedUiReload,
+        imageSyncFailed,
       }),
     );
   };
