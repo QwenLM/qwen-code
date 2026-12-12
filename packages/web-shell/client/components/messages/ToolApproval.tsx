@@ -45,6 +45,17 @@ import {
 import { MachineText } from '../ui/machine-text';
 import { useLocalOnlyApproval } from '../../utils/local-only-approvals';
 
+function revealFirstChange(region: HTMLDivElement | null) {
+  const change = region?.querySelector('[data-diff-change]');
+  if (!region || !change) return;
+
+  const viewport = region.getBoundingClientRect();
+  const offset = change.getBoundingClientRect().top - viewport.top;
+  if (offset > viewport.height / 2) {
+    region.scrollTop += offset - viewport.height / 4;
+  }
+}
+
 interface ToolApprovalProps {
   request: PermissionRequest;
   onConfirm: (id: string, selectedOption: string) => void | Promise<void>;
@@ -919,7 +930,12 @@ export function ToolApproval({
         // panel's handleKeyDown already recognises: it lets Arrow/j/k/Home/End
         // reach the focused diff row for native scroll instead of moving the
         // approval selection, while Escape still bubbles up and rejects.
-        <div className={styles.content} data-plan-interactive>
+        <div
+          key={request.id}
+          ref={variant === 'floating' ? revealFirstChange : undefined}
+          className={styles.content}
+          data-plan-interactive
+        >
           {diffs.map((block, index) => (
             <div key={index}>
               <div>{sanitizeControlChars(block.path ?? '')}</div>

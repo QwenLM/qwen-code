@@ -2247,6 +2247,41 @@ describe('floating variant scroll layout', () => {
     );
   }
 
+  it.each(['add', 'delete'])(
+    'reveals the first %s in the floating diff',
+    (kind) => {
+      const rect = vi
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          if (this.hasAttribute('data-plan-interactive')) {
+            return new DOMRect(0, 100, 500, 150);
+          }
+          const top =
+            this.lastElementChild?.textContent === 'first change' ? 600 : 120;
+          return new DOMRect(0, top, 500, 18);
+        });
+      try {
+        const before = 'context\n';
+        const after = before + 'first change\nsecond change';
+        renderVariant('floating', [
+          {
+            type: 'diff',
+            path: 'first.txt',
+            oldText: kind === 'add' ? before : after,
+            newText: kind === 'add' ? after : before,
+          },
+        ]);
+        const region = container!.querySelector<HTMLElement>(
+          '[data-plan-interactive]',
+        )!;
+        expect(region.scrollTop).toBeGreaterThan(350);
+        expect(region.scrollTop).toBeLessThanOrEqual(500);
+      } finally {
+        rect.mockRestore();
+      }
+    },
+  );
+
   it('lets the diff lines fill the card content region', () => {
     renderVariant('floating');
     const dialog = container!.querySelector('[role="alertdialog"]')!;
