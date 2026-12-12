@@ -129,6 +129,40 @@ describe('CreateSubSessionTool on a linked daemon', () => {
 });
 
 describe('CreateSubSessionTool', () => {
+  it.each(['first-turn', 'sent'] as const)(
+    'reports the local checkout for %s',
+    async (completion) => {
+      const spawner = vi.fn(async () => ({
+        sessionId: 'child',
+        workspaceCwd: '/repo',
+        worktreePath: '/repo/.qwen/worktrees/task',
+      }));
+      const tool = new CreateSubSessionTool(makeConfig(spawner));
+      const params = {
+        prompt: 'edit',
+        isolation: 'worktree' as const,
+        completion,
+      };
+      expect(() => tool.build({ ...params, workspace: '/other' })).toThrow(
+        /workspace/,
+      );
+      expect(() => tool.build({ ...params, sessionId: 'existing' })).toThrow(
+        /sessionId/,
+      );
+      expect(tool.toAutoClassifierInput(params)).toMatchObject({
+        isolation: 'worktree',
+      });
+      const result = await tool
+        .build(params)
+        .execute(new AbortController().signal);
+      expect(spawner).toHaveBeenCalledWith(params);
+      expect(result.llmContent).toContain(
+        'qwen-session://child?workspace=%2Frepo',
+      );
+      expect(result.llmContent).toContain('/repo/.qwen/worktrees/task');
+    },
+  );
+
   it('has the correct name', () => {
     expect(new CreateSubSessionTool(makeConfig()).name).toBe(
       'create_sub_session',
