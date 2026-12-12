@@ -119,8 +119,10 @@ function classifyCatalogSidecarFilename(filename: string | null):
     if (filename.endsWith(suffix)) {
       // Snapshot archives carry `<sessionId>.<ts>.<pid>.worktree-snapshot.*`.
       const prefix = filename.slice(0, -suffix.length);
-      const dot = prefix.indexOf('.');
-      const sessionId = dot === -1 ? prefix : prefix.slice(0, dot);
+      const sessionId =
+        suffix === '.worktree.json'
+          ? prefix
+          : prefix.replace(/\.\d+\.\d+$/, '');
       return sessionId ? { sessionId, kind: 'worktree_sidecar' } : undefined;
     }
   }

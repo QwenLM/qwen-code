@@ -581,7 +581,10 @@ describe('session-list sidecarMask optimization & consistency invariants', () =>
         },
       );
       // Wait for ensureWatcherAsync to mount before loader finishes.
-      await vi.waitFor(() => expect(emitWatch).toBeDefined());
+      await vi.waitFor(() => {
+        expect(emitWatch).toBeDefined();
+        expect(resolveLoader).toBeDefined();
+      });
 
       // Mid-scan sidecar writes arrive while the cold scan is still in flight.
       emitWatch?.('sid-mid-pr.pr.json');
@@ -600,6 +603,8 @@ describe('session-list sidecarMask optimization & consistency invariants', () =>
       emitWatch?.('sid-wt.worktree.json');
       expect(onSidecarDirty).not.toHaveBeenCalled();
       expect(onSidecarMaskDirty).toHaveBeenCalledWith(snap, 'sid-wt');
+      emitWatch?.('sid.with.dots.1700000000000.42.worktree-snapshot.json');
+      expect(onSidecarMaskDirty).toHaveBeenCalledWith(snap, 'sid.with.dots');
 
       // Reconcile without sessionIds invalidates every mask on the snapshot.
       onSidecarMaskDirty.mockClear();

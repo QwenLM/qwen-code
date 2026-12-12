@@ -158,16 +158,14 @@ const persistedSessionListCache = new PersistedSessionListCache(
         }
         return;
       }
-      const matches = getLowerSummaryIndex(snapshot)?.get(
-        sessionId.toLowerCase(),
-      );
-      if (matches) {
-        for (const summary of matches) {
+      const lower = sessionId.toLowerCase();
+      const index = getLowerSummaryIndex(snapshot);
+      if (index) {
+        for (const summary of index.get(lower) ?? []) {
           persistedSidecarMasks.delete(summary);
         }
         return;
       }
-      const lower = sessionId.toLowerCase();
       for (const summary of snapshot.sessions) {
         if (summary.sessionId.toLowerCase() === lower) {
           persistedSidecarMasks.delete(summary);
