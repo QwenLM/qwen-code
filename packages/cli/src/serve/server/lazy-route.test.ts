@@ -513,6 +513,80 @@ describe('lazy-route lifecycle and safety primitives', () => {
       await new Promise((r) => setTimeout(r, 20));
       expect(acquireVoiceLease).not.toHaveBeenCalled();
     });
+
+    it('keeps absorbing socket errors until close completes on 1009, 1011, and pre-closing sockets', async () => {
+      const makeClosingSocket = () => {
+        const ws = new FakeSocket();
+        ws.close = vi.fn(() => {
+          // Real ws enters CLOSING (2) and emits close only after handshake finishes.
+          ws.readyState = 2;
+        });
+        return ws;
+      };
+
+      // 1) 1011 load failure while socket stays in CLOSING: multiple errors do not throw,
+      //    and close cleans up the error listener.
+      mockState.voiceImportError = new Error('load failed');
+      const onConnection1011 = createLazyVoiceWsConnectionHandler(
+        '/ws',
+        {} as never,
+      );
+      const ws1011 = makeClosingSocket();
+      onConnection1011(ws1011 as never, {} as never);
+      await vi.waitFor(() =>
+        expect(ws1011.close).toHaveBeenCalledWith(
+          1011,
+          'Voice handler unavailable.',
+        ),
+      );
+      expect(ws1011.listenerCount('error')).toBeGreaterThan(0);
+      expect(() => ws1011.emit('error', new Error('rsv1 frame'))).not.toThrow();
+      expect(() =>
+        ws1011.emit('error', new Error('second closing error')),
+      ).not.toThrow();
+      ws1011.readyState = ws1011.CLOSED;
+      ws1011.emit('close');
+      expect(ws1011.listenerCount('error')).toBe(0);
+
+      // 2) 1009 buffer overflow during in-flight import: load settles without attaching
+      //    while socket stays CLOSING, errors remain absorbed until close.
+      mockState.voiceImportError = undefined;
+      const gate = deferred();
+      mockState.voiceImportGate = gate.promise;
+      const attachSpy = vi.fn();
+      mockState.voiceCreateHandler.mockReturnValue(attachSpy);
+      const onConnection1009 = createLazyVoiceWsConnectionHandler(
+        '/ws',
+        {} as never,
+      );
+      const ws1009 = makeClosingSocket();
+      onConnection1009(ws1009 as never, {} as never);
+      ws1009.emit('message', Buffer.alloc(1024 * 1024 + 1), true);
+      expect(ws1009.close).toHaveBeenCalledWith(1009, 'Message too big.');
+      gate.resolve();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(attachSpy).not.toHaveBeenCalled();
+      expect(ws1009.listenerCount('error')).toBeGreaterThan(0);
+      expect(() =>
+        ws1009.emit('error', new Error('closing frame error')),
+      ).not.toThrow();
+      ws1009.readyState = ws1009.CLOSED;
+      ws1009.emit('close');
+      expect(ws1009.listenerCount('error')).toBe(0);
+
+      // 3) Socket already in CLOSING upon arrival absorbs errors until close.
+      mockState.voiceImportGate = undefined;
+      const wsClosing = makeClosingSocket();
+      wsClosing.readyState = 2;
+      onConnection1009(wsClosing as never, {} as never);
+      expect(wsClosing.listenerCount('error')).toBeGreaterThan(0);
+      expect(() =>
+        wsClosing.emit('error', new Error('pre-closing error')),
+      ).not.toThrow();
+      wsClosing.readyState = wsClosing.CLOSED;
+      wsClosing.emit('close');
+      expect(wsClosing.listenerCount('error')).toBe(0);
+    });
   });
 
   describe('createLazyWorkspaceSkillsStatusProvider', () => {

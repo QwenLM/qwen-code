@@ -554,7 +554,19 @@ export function createLazyVoiceWsConnectionHandler(
 
   return (ws, req) => {
     const openState = ws.OPEN ?? 1;
-    if (ws.readyState !== openState) return;
+    const closedState = ws.CLOSED ?? 3;
+    const absorbUntilClose = () => {
+      if (ws.readyState === closedState) return;
+      const noopError = () => {};
+      ws.on('error', noopError);
+      ws.once('close', () => {
+        ws.off('error', noopError);
+      });
+    };
+    if (ws.readyState !== openState) {
+      absorbUntilClose();
+      return;
+    }
     const buffered: Array<[RawData, boolean]> = [];
     let bufferedBytes = 0;
     let closedBeforeAttach = false;
@@ -575,24 +587,45 @@ export function createLazyVoiceWsConnectionHandler(
       }
       buffered.push([data, isBinary]);
     };
-    const onClosed = () => {
+    const onError = () => {
       closedBeforeAttach = true;
       buffered.length = 0;
     };
+    const onClosed = () => {
+      closedBeforeAttach = true;
+      buffered.length = 0;
+      ws.off('error', onError);
+    };
     ws.on('message', onMessage);
     ws.once('close', onClosed);
-    ws.once('error', onClosed);
+    ws.on('error', onError);
 
     void loadHandler()
       .then((handler) => {
         ws.off('message', onMessage);
-        ws.off('close', onClosed);
-        ws.off('error', onClosed);
         if (closedBeforeAttach || ws.readyState !== openState) {
           buffered.length = 0;
+          if (ws.readyState === closedState) {
+            ws.off('close', onClosed);
+            ws.off('error', onError);
+          }
           return;
         }
-        handler(ws, req);
+        try {
+          handler(ws, req);
+        } finally {
+          ws.off('close', onClosed);
+          if (
+            Number(ws.readyState) === closedState ||
+            ws.listenerCount('error') > 1
+          ) {
+            ws.off('error', onError);
+          } else {
+            ws.once('close', () => {
+              ws.off('error', onError);
+            });
+          }
+        }
         const queued = buffered.splice(0);
         for (const [data, isBinary] of queued) {
           if (ws.readyState !== openState) break;
@@ -601,8 +634,6 @@ export function createLazyVoiceWsConnectionHandler(
       })
       .catch(() => {
         ws.off('message', onMessage);
-        ws.off('close', onClosed);
-        ws.off('error', onClosed);
         buffered.length = 0;
         if (ws.readyState === openState) {
           try {
@@ -610,6 +641,10 @@ export function createLazyVoiceWsConnectionHandler(
           } catch {
             // Socket already closed.
           }
+        }
+        if (ws.readyState === closedState) {
+          ws.off('close', onClosed);
+          ws.off('error', onError);
         }
       });
   };
