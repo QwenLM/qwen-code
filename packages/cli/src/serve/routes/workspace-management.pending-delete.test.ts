@@ -207,4 +207,124 @@ describe('pending-forget delete retry', () => {
     ).toBeUndefined();
     await handle.flushPersistedForgetClaims?.();
   });
+
+  it('keeps the pending-forget marker when beginDrain refuses the retry', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    const owned = makeRetentionRepo(root, 'dynamic');
+    const runtime = {
+      ...owned.runtime,
+      primary: false,
+      removable: true,
+      registrationIds: [workspaceRegistrationId(owned.repo)],
+    } as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([primary.runtime, runtime]);
+    await makeRetainedSession(owned, {
+      slug: 'pending-begin-refused',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const app = express();
+    app.use(express.json());
+    const handle = registerWorkspaceManagementRoutes(app, {
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: {
+        removeById: vi.fn().mockResolvedValue(true),
+        removeByIds: vi.fn().mockResolvedValue(1),
+      } as unknown as WorkspaceRegistrationStore,
+      runtimeRemoval: {
+        beginDrain: vi.fn(),
+        cancelDrain: vi.fn(),
+        completeDrain: vi.fn(),
+        disposeRuntime: vi.fn().mockResolvedValue(undefined),
+        getActivity: vi.fn(() => ({
+          pendingSessionStarts: 0,
+          channelWorkers: 0,
+          voiceSessions: 0,
+        })),
+      },
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+    const id = workspaceRegistrationId(runtime.workspaceCwd);
+    expect(
+      (await request(app).delete(`/workspace-registrations/${id}`)).status,
+    ).toBe(200);
+    const beginDrain = vi
+      .spyOn(registry, 'beginDrain')
+      .mockReturnValueOnce(false);
+    const route = `/workspaces/${encodeURIComponent(runtime.workspaceId)}`;
+
+    const refused = await request(app).delete(route).send({ force: false });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('workspace_removal_in_progress');
+    expect(handle.hasPendingForgetClaims?.()).toBe(true);
+
+    const retried = await request(app).delete(route).send({ force: false });
+    expect(retried.status).toBe(200);
+    expect(beginDrain).toHaveBeenCalledTimes(2);
+    expect(handle.hasPendingForgetClaims?.()).toBe(false);
+    await handle.flushPersistedForgetClaims?.();
+  });
+
+  it('retries a pending forget after the registration store rejects once', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    const owned = makeRetentionRepo(root, 'dynamic');
+    const runtime = {
+      ...owned.runtime,
+      primary: false,
+      removable: true,
+      registrationIds: [workspaceRegistrationId(owned.repo)],
+    } as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([primary.runtime, runtime]);
+    await makeRetainedSession(owned, {
+      slug: 'pending-store-retry',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const removeByIds = vi
+      .fn()
+      .mockResolvedValue(1)
+      .mockRejectedValueOnce(new Error('store refused'));
+    const app = express();
+    app.use(express.json());
+    const handle = registerWorkspaceManagementRoutes(app, {
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: {
+        removeById: vi.fn().mockResolvedValue(true),
+        removeByIds,
+      } as unknown as WorkspaceRegistrationStore,
+      runtimeRemoval: {
+        beginDrain: vi.fn(),
+        cancelDrain: vi.fn(),
+        completeDrain: vi.fn(),
+        disposeRuntime: vi.fn().mockResolvedValue(undefined),
+        getActivity: vi.fn(() => ({
+          pendingSessionStarts: 0,
+          channelWorkers: 0,
+          voiceSessions: 0,
+        })),
+      },
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+    const id = workspaceRegistrationId(runtime.workspaceCwd);
+    expect(
+      (await request(app).delete(`/workspace-registrations/${id}`)).status,
+    ).toBe(200);
+    const route = `/workspaces/${encodeURIComponent(runtime.workspaceId)}`;
+
+    const failed = await request(app).delete(route).send({ force: false });
+    expect(failed.status).toBe(500);
+    expect(failed.body.code).toBe('workspace_persist_failed');
+    expect(handle.hasPendingForgetClaims?.()).toBe(true);
+
+    const retried = await request(app).delete(route).send({ force: false });
+    expect(retried.status).toBe(200);
+    expect(retried.body.removed).toBe(true);
+    expect(removeByIds).toHaveBeenCalledTimes(2);
+    expect(
+      registry.getManagedByWorkspaceId(runtime.workspaceId),
+    ).toBeUndefined();
+    await handle.flushPersistedForgetClaims?.();
+  });
 });

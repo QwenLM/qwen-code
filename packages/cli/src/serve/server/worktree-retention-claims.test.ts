@@ -366,7 +366,7 @@ describe('removed workspace retention claims', () => {
           registry.getByWorkspaceCwd(cwd) !== undefined,
       });
       expect(result.removed).toEqual([old.id]);
-      expect(fs.existsSync(old.worktreePath)).toBe(state === 'removed');
+      expect(fs.existsSync(old.worktreePath)).toBe(false);
       const deleted = await worktreeSessions.readWorktreeSessionStrict(
         old.sidecarPath,
       );
@@ -601,5 +601,104 @@ describe('removed workspace retention claims', () => {
     });
     expect(secondResult.removed).toEqual([second.id]);
     expect(fs.existsSync(second.worktreePath)).toBe(false);
+  }, 60_000);
+
+  it('preserves a claim when a record moves between the reader scans', async () => {
+    const { appA, appB, old, keep, siblingSidecar } =
+      await makeClaimScenario(root);
+    const archived = appB.service.getWorktreeSessionPathForArchiveState(
+      'removed-workspace-claim',
+      'archived',
+    );
+    fs.mkdirSync(path.dirname(archived), { recursive: true });
+    fs.renameSync(siblingSidecar, archived);
+    await persistRemovedWorkspaceRetentionClaims(appB.runtime);
+    const probe = appB.service.getWorktreeSessionPathForArchiveState(
+      'a-reader-probe',
+      'active',
+    );
+    await worktreeSessions.writeWorktreeSession(probe, {
+      ...keep.sidecar,
+      workspaceCwd: appB.repo,
+    });
+    const readStrict = worktreeSessions.readWorktreeSessionStrict;
+    let moved = false;
+    vi.spyOn(worktreeSessions, 'readWorktreeSessionStrict').mockImplementation(
+      async (...args) => {
+        const [candidate] = args;
+        if (candidate === probe && !moved) {
+          moved = true;
+          fs.renameSync(archived, siblingSidecar);
+        }
+        return readStrict(...args);
+      },
+    );
+
+    const reason = await evaluateRemovedWorkspaceRetentionClaim(
+      old.worktreePath,
+      () => false,
+      appA.repo,
+    );
+    expect(moved).toBe(true);
+    expect(reason).toContain('changed during verification');
+    expect(claimFiles(old.worktreePath)).toHaveLength(1);
+    expect(fs.existsSync(siblingSidecar)).toBe(true);
+  }, 60_000);
+
+  it('clears the attempt binding when retention is disabled after capture', async () => {
+    const base = makeRetentionRepo(root, 'disabled-binding');
+    configureRetention(base);
+    const old = await makeRetainedSession(base, {
+      slug: 'disabled-binding-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(base, {
+      slug: 'disabled-binding-keep',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const capture = vi.spyOn(snapshotService, 'captureWorktreeSnapshot');
+    const writeSession = worktreeSessions.writeWorktreeSession;
+    let disabled = false;
+    vi.spyOn(worktreeSessions, 'writeWorktreeSession').mockImplementation(
+      async (filePath, session) => {
+        await writeSession(filePath, session);
+        if (
+          !disabled &&
+          filePath === old.sidecarPath &&
+          session.worktreeRemoved
+        ) {
+          disabled = true;
+          fs.writeFileSync(
+            path.join(base.repo, '.qwen', 'settings.json'),
+            JSON.stringify({ $version: 4, worktree: { maxRetained: 0 } }),
+          );
+        }
+      },
+    );
+    const runtime = { ...base.runtime, primary: true } as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([runtime]);
+
+    const first = await runWithWorkspaceRuntimeStorage(runtime, () =>
+      sweepWorktreeRetentionOnce(runtime, registry, coordinator),
+    );
+    expect(disabled).toBe(true);
+    expect(capture).toHaveBeenCalledOnce();
+    expect(first.removed).not.toContain(old.id);
+    expect(fs.existsSync(old.worktreePath)).toBe(true);
+    const bound = await worktreeSessions.readWorktreeSessionStrict(
+      old.sidecarPath,
+    );
+    expect(bound.state).toBe('valid');
+    if (bound.state === 'valid') {
+      expect(bound.session.worktreeRemoved).toBeUndefined();
+    }
+
+    configureRetention(base);
+    const second = await runWithWorkspaceRuntimeStorage(runtime, () =>
+      sweepWorktreeRetentionOnce(runtime, registry, coordinator),
+    );
+    expect(second.removed).toContain(old.id);
+    expect(fs.existsSync(old.worktreePath)).toBe(false);
   }, 60_000);
 });

@@ -29,6 +29,7 @@ import { getWorkspaceRuntimeCoordinatorIfSupported } from '../workspace-runtime-
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { AcpHttpHandle } from '../acp-http/index.js';
 import {
+  clearRemovedWorkspaceRetentionClaimsForWorkspace,
   persistRemovedWorkspaceRetentionClaims,
   type RemovedWorkspaceRetentionDrain,
 } from '../server/worktree-retention-claims.js';
@@ -237,6 +238,29 @@ import { withWorkspaceRegistrationContainment } from '../server/worktree-registr
 // Committed forgets stay usable until restart. Their final claims are written
 // after bridge shutdown, and must survive any intervening failed removal.
 const persistedForgetAwaitingRestart = new Set<WorkspaceRuntime>();
+
+function cancelPendingForgetForWorkspace(workspaceCwd: string): void {
+  for (const pending of [...persistedForgetAwaitingRestart]) {
+    if (pending.workspaceCwd === workspaceCwd) {
+      persistedForgetAwaitingRestart.delete(pending);
+    }
+  }
+}
+
+async function retireForgottenWorkspaceClaims(
+  runtime: WorkspaceRuntime,
+): Promise<void> {
+  cancelPendingForgetForWorkspace(runtime.workspaceCwd);
+  try {
+    await clearRemovedWorkspaceRetentionClaimsForWorkspace(runtime);
+  } catch (err) {
+    writeStderrLine(
+      `qwen serve: failed to retire re-registered workspace retention claims: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+}
 
 export interface WorkspaceRuntimeRemovalController {
   runtimeAdded?(runtime: WorkspaceRuntime): Promise<void>;
@@ -604,6 +628,7 @@ export function registerWorkspaceManagementRoutes(
           workspaceRegistry.add(runtime!),
         );
         registered = true;
+        await retireForgottenWorkspaceClaims(runtime!);
         try {
           await runtimeRemoval.runtimeAdded?.(runtime!);
         } catch (error) {
@@ -665,6 +690,7 @@ export function registerWorkspaceManagementRoutes(
     inFlight.set(runtime.workspaceCwd, 'removal');
     operationStarted();
     let disposed = false;
+    let registryDraining = false;
     const failures: unknown[] = [];
     let removedWorkspaceClaims: RemovedWorkspaceRetentionDrain | undefined;
     let claimsCommitted = false;
@@ -672,6 +698,7 @@ export function registerWorkspaceManagementRoutes(
       if (!workspaceRegistry.beginDrain(runtime)) {
         throw new Error('Workspace runtime is no longer active');
       }
+      registryDraining = true;
       removedWorkspaceClaims =
         await persistRemovedWorkspaceRetentionClaims(runtime);
       try {
@@ -706,6 +733,13 @@ export function registerWorkspaceManagementRoutes(
         }
       }
     } finally {
+      if (!claimsCommitted && registryDraining) {
+        try {
+          workspaceRegistry.cancelDrain(runtime);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
       if (!claimsCommitted && removedWorkspaceClaims) {
         try {
           await removedWorkspaceClaims.rollback();
@@ -835,6 +869,7 @@ export function registerWorkspaceManagementRoutes(
         workspaceRegistry.add(runtime!),
       );
       registered = true;
+      await retireForgottenWorkspaceClaims(runtime!);
       try {
         await runtimeRemoval.runtimeAdded?.(runtime);
       } catch (err) {
@@ -1662,6 +1697,7 @@ export function registerWorkspaceManagementRoutes(
             }
           }
           workspaceRegistry.syncRuntimeMetadata(existingRuntime);
+          await retireForgottenWorkspaceClaims(existingRuntime);
           res.status(200).json({
             id: existingRuntime.workspaceId,
             cwd: existingRuntime.workspaceCwd,
@@ -1788,6 +1824,7 @@ export function registerWorkspaceManagementRoutes(
               runtime.workspaceCwd,
               () => workspaceRegistry.add(runtime),
             );
+            await retireForgottenWorkspaceClaims(runtime);
             try {
               await runtimeRemoval?.runtimeAdded?.(runtime);
             } catch (err) {

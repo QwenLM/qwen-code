@@ -117,4 +117,77 @@ describe('managed quarantine retention-claim commit', () => {
       ),
     ).toMatchObject({ workspaceCwd: owned.runtime.workspaceCwd });
   }, 20_000);
+
+  it('cancels the registry drain when claim capture fails before commit', async () => {
+    const makeRuntime = (name: string, primary: boolean) => {
+      const target = makeRetentionRepo(root, name);
+      const runtime = {
+        ...target.runtime,
+        primary,
+        provenance: primary ? 'existing' : 'live-conversation',
+        removable: !primary,
+      } as WorkspaceRuntime;
+      return { target, runtime };
+    };
+    const primary = makeRuntime('primary', true);
+    const owned = makeRuntime('owned-conversations', false);
+    owned.runtime = {
+      ...owned.runtime,
+      removable: false,
+    } as WorkspaceRuntime;
+    const retained = await makeRetainedSession(owned.target, {
+      slug: 'capture-failure',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const registry = createWorkspaceRegistry([primary.runtime, owned.runtime]);
+    const cancelDrain = vi.spyOn(registry, 'cancelDrain');
+    const removal = {
+      beginDrain: vi.fn(),
+      cancelDrain: vi.fn(),
+      completeDrain: vi.fn(),
+      getActivity: vi.fn(() => ({
+        pendingSessionStarts: 0,
+        channelWorkers: 0,
+        voiceSessions: 0,
+      })),
+      disposeRuntime: vi.fn().mockResolvedValue(undefined),
+    };
+    const handle = registerWorkspaceManagementRoutes(express(), {
+      workspaceRegistry: registry,
+      runtimeRemoval: removal,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+    const capture = vi
+      .spyOn(claims, 'persistRemovedWorkspaceRetentionClaims')
+      .mockImplementationOnce(async () => {
+        throw new Error('capture refused');
+      });
+
+    const failure = await handle.quarantineOwnedRuntime(owned.runtime).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect((failure as Error).message).toBe('capture refused');
+    expect(cancelDrain).toHaveBeenCalledOnce();
+    expect(
+      registry.getManagedEntryByWorkspaceCwd(owned.runtime.workspaceCwd)?.state,
+    ).toBe('active');
+
+    const retried = await handle.quarantineOwnedRuntime(owned.runtime).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(retried).toBeUndefined();
+    expect(capture).toHaveBeenCalledTimes(2);
+    const admin = execFileSync(
+      'git',
+      ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+      { encoding: 'utf8' },
+    ).trim();
+    expect(
+      fs.readdirSync(path.join(admin, claims.REMOVED_WORKSPACE_CLAIM_DIR)),
+    ).toHaveLength(1);
+  }, 20_000);
 });

@@ -834,7 +834,8 @@ async function removeRetainedCheckout(
   const expectedWorktreeRoot = scope.worktreeRoot.normalized;
   const expectedLimit = scope.limit;
   let fresh: UniqueSiblingSidecars | undefined;
-  let scopeDiscovery: 'unread' | 'uncertain' | 'complete' = 'unread';
+  let scopeDiscovery: 'unread' | 'uncertain' | 'complete' | 'disabled' =
+    'unread';
   const effectiveHolders: readonly RetentionScopeDescriptor[] = coordinated
     ? coordinated.repoSiblings
     : [scope];
@@ -871,6 +872,13 @@ async function removeRetainedCheckout(
       const locked = readRetentionSettings(runtime);
       if (locked.limit === 0) {
         return 'disabled';
+      }
+      const admissionWorkspaceIds = new Set<string>();
+      for (const entry of registry.listEntries()) {
+        const current = entry.current;
+        if (entry.state === 'active' && current !== undefined) {
+          admissionWorkspaceIds.add(current.runtime.workspaceId);
+        }
       }
       if (locked.worktreeRoot.normalized !== expectedWorktreeRoot) {
         return 'root-changed';
@@ -964,7 +972,22 @@ async function removeRetainedCheckout(
             const scopes = await loadScopes(runtime, registry, {
               silent: true,
             });
-            if (!scopes) return false;
+            if (!scopes) {
+              // loadScopes returns undefined only for maxRetained: 0. That is
+              // a deterministic opt-out only while no rival workspace joined
+              // since admission; a new registration keeps discovery uncertain
+              // so the contested attempt pair and binding stay protected.
+              const rivalJoined = registry.listEntries().some((entry) => {
+                const current = entry.current;
+                return (
+                  entry.state === 'active' &&
+                  current !== undefined &&
+                  !admissionWorkspaceIds.has(current.runtime.workspaceId)
+                );
+              });
+              scopeDiscovery = rivalJoined ? 'uncertain' : 'disabled';
+              return false;
+            }
             scopeDiscovery = 'complete';
             fresh = freshUniqueSiblingSidecars(coordinated, scope, scopes);
             siblingSidecarDirs = mergeRepoSiblingDirs(
@@ -1121,6 +1144,19 @@ async function removeRetainedCheckout(
       }
       if (outcome.removed) {
         return outcome.snapshot !== undefined ? 'removed' : 'skipped';
+      }
+      if (scopeDiscovery === 'disabled') {
+        if (attemptSnapshot) {
+          await clearRejectedAttemptBinding(
+            plan,
+            attemptSnapshot,
+            outcome.removal !== undefined,
+            isSessionLive,
+            siblingSidecarDirs,
+            isClaimWorkspaceLive.bind(undefined, registry),
+          ).catch(() => undefined);
+        }
+        return outcome.failed === true ? 'failed' : 'skipped';
       }
       if (scopeDiscovery === 'uncertain') {
         return outcome.failed === true ? 'failed' : 'skipped';

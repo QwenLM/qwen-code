@@ -633,12 +633,19 @@ export async function verifyWorktreeCleanupOwnership(
       }
     }
   }
+  const ownSidecarPaths = [plan.sidecarPath];
+  if (plan.otherStateSidecarDir !== undefined) {
+    ownSidecarPaths.push(
+      path.join(plan.otherStateSidecarDir, path.basename(plan.sidecarPath)),
+    );
+  }
   const removedWorkspaceClaim = await evaluateRemovedWorkspaceRetentionClaim(
     plan.lockKey,
     (workspaceCwd) => isClaimWorkspaceActive?.(workspaceCwd) === true,
     plan.sidecar.workspaceCwd === undefined
       ? undefined
       : canonicalPath(plan.sidecar.workspaceCwd),
+    ownSidecarPaths,
   );
   if (removedWorkspaceClaim !== undefined) {
     return { ok: false, reason: removedWorkspaceClaim };

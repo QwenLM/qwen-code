@@ -105,7 +105,9 @@ describe('registration forget claim rollback', () => {
       }
       expect(claimPersisted).toBe(true);
       expect(markerFiles(retained.worktreePath)).toEqual([]);
-      expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
+      expect(
+        registry.getManagedEntryByWorkspaceCwd(runtime.workspaceCwd)?.state,
+      ).toBe('active');
       expect(fs.existsSync(retained.worktreePath)).toBe(true);
     },
   );
@@ -182,7 +184,9 @@ describe('registration forget claim rollback', () => {
       expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
 
       await handle.flushPersistedForgetClaims?.();
-      expect(committedNonces()).toContain(nonce);
+      const flushed = committedNonces();
+      expect(flushed).toHaveLength(2);
+      expect(flushed).toContain(nonce);
       expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
     },
   );
@@ -232,5 +236,51 @@ describe('registration forget claim rollback', () => {
     expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
     await handle.flushPersistedForgetClaims?.();
     expect(claimsForRuntime()).toEqual([]);
+  });
+
+  it('retires forget claims when the workspace is registered again before restart', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    const owned = makeRetentionRepo(root, 'dynamic');
+    const runtime = {
+      ...owned.runtime,
+      primary: false,
+      removable: true,
+      registrationIds: [workspaceRegistrationId(owned.repo)],
+    } as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([primary.runtime, runtime]);
+    const retained = await makeRetainedSession(owned, {
+      slug: 'reregister-forget',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const id = workspaceRegistrationId(runtime.workspaceCwd);
+    const app = express();
+    app.use(express.json());
+    const handle = registerWorkspaceManagementRoutes(app, {
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: {
+        removeById: vi.fn().mockResolvedValue(true),
+        read: vi.fn().mockResolvedValue({
+          workspaces: [runtime.workspaceCwd],
+          displayNames: {},
+        }),
+        add: vi.fn().mockResolvedValue(true),
+      } as unknown as WorkspaceRegistrationStore,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+
+    expect(
+      (await request(app).delete(`/workspace-registrations/${id}`)).status,
+    ).toBe(200);
+    expect(markerFiles(retained.worktreePath)).toHaveLength(1);
+
+    const reregistered = await request(app)
+      .post('/workspaces')
+      .send({ cwd: runtime.workspaceCwd, persist: true });
+    expect(reregistered.status).toBe(200);
+    expect(markerFiles(retained.worktreePath)).toEqual([]);
+
+    await handle.flushPersistedForgetClaims?.();
+    expect(markerFiles(retained.worktreePath)).toEqual([]);
   });
 });

@@ -78,7 +78,7 @@
 ### 3.3 Daemon 全局保留调度器与 `O(S)` 所有权索引（`worktree-retention.ts`）
 
 - **按 `WorkspaceRegistry` 共享单一调度器：**
-  - 保持 `startWorktreeRetention(runtime, registry, coordinator, intervalMs?)` 导出签名与 `WorktreeRetentionController` 契约不变，使 `server.ts`（行数卡在棘轮上限 `5001`）与既有生命周期测试无需改签且零增长。
+  - 保持 `startWorktreeRetention(runtime, registry, coordinator, intervalMs?)` 导出签名与 `WorktreeRetentionController` 契约不变，使 `server.ts`（行数卡在棘轮上限 `4962`）与既有生命周期测试无需改签且零增长。
   - 内部通过 `WeakMap<WorkspaceRegistry, SharedRetentionScheduler>` 归口：每个 registry 仅维护 **1 个**定时器、每轮仅执行 **1 次**全局 scope 发现（`O(W)` 而非 `O(W²)`）、跨工作区清扫全局串行执行（`concurrency = 1`），最后一个工作区停止时自动销毁定时器。
   - 对 `qwen serve: retention scopes=...` 日志做签名去重，仅在 scope 摘要发生变化时输出。
 - **`collectEligible` 内的 `O(S)` 预检：**
@@ -147,7 +147,7 @@
 - **每次删除只建一个 pinned checker：** `removeRetainedCheckout` 只构造一次 `createPinnedAcrossHoldersChecker(effectiveHolders)`，并在入口、`beforeRemoval`、`beforePhysicalRemoval` 三处复用；一次性包装 `isSessionPinnedAcrossHolders` 已移除。新鲜度不变，因为 `isSessionPinnedStrict` 每次调用都会重读状态。
 - **调度器符号单一导入路径：** 从 `worktree-retention.ts` 移除 `getActiveRetentionSchedulerCountForTesting` / `triggerWorktreeRetentionSweep` 的 re-export 块；测试改从 `worktree-retention-scheduler.js` 导入，与生产归档路径一致。
 - **探针契约由测试钉住：** 未超限用例现在对 `readSessionPrsDetailed` 与 `worktreeHasWork` 埋 spy 并断言两者均未被调用（§3.5.2 的零探针契约）；另新增一条用例让脏检测探针对干净终态 PR 候选抛错，钉住 fail-closed 分区：该候选留在活跃层级、清扫以 `issues: []` 继续、更早的活跃会话仍被淘汰。
-- **修掉已合入切片带来的棘轮回归：** 已合入切片把 `sessionService.ts` 推过它此前恰好达标的上限两行，使 `main` 上的 `ts-file-size-ratchet` 门禁转红。现把两态 worktree sidecar 清理体搬入本就负责快照生命周期回收的 `worktree-snapshot-prune.ts`，导出 `removeWorktreeSidecarsAndSnapshotsSync`，会话服务只留一次委托调用。行为保持不变（缺失 sidecar 静默、其它 unlink 失败仅告警不中止、仍按每态清理快照对）。同一跟进把 `sessionService.ts` 的上限从 `7339` 下调到实测的 `7324` 行，避免刚回收的余量被静默重新吃掉。把它临时增长一行到 `7325` 的变异会让 `node scripts/ts-file-size-ratchet.mjs` 失败；按字节还原后，当前树通过门禁，共测量 `4125` 个生产文件、`35` 个 pin。
+- **修掉已合入切片带来的棘轮回归：** 已合入切片把 `sessionService.ts` 推过它此前恰好达标的上限两行，使 `main` 上的 `ts-file-size-ratchet` 门禁转红。现把两态 worktree sidecar 清理体搬入本就负责快照生命周期回收的 `worktree-snapshot-prune.ts`，导出 `removeWorktreeSidecarsAndSnapshotsSync`，会话服务只留一次委托调用。行为保持不变（缺失 sidecar 静默、其它 unlink 失败仅告警不中止、仍按每态清理快照对）。同一跟进把 `sessionService.ts` 的上限从 `7339` 下调到 `7324`，避免刚回收的余量被静默重新吃掉；当前树实测 `7322` 行，低于该 pin。把它临时增长一行到 `7325` 的变异会让 `node scripts/ts-file-size-ratchet.mjs` 失败；按字节还原后，当前树通过门禁，共测量 `4168` 个生产文件、`35` 个 pin。
 
 ### 3.5.6 工作区移除后的持久所有权
 
@@ -176,19 +176,29 @@
 
 claim 载荷模式与配置的保留层级保持不变；claim 文件名现在额外绑定有序 sidecar 目录列表。严格读取器接受本分支已写出的合法带版本、nonce claim；writer 从未合法产生的畸形数据会被保留而非静默丢弃。在持久化 claim 存在之前就已移除 workspace 的旧安装仍需显式归属审查，不会收到虚构 tombstone。
 
+### 3.5.8 R3 评审闭合
+
+持久所有权评审留下五个可达缺口，本轮在不放松 fail-closed 方向的前提下闭合：
+
+1. **quarantine 采集失败在提交前可回退。** managed quarantine 在 `commitDrain` 之前采集 claim 失败时取消 registry drain；只有已提交的代际才会在后续 dispose 失败时继续保留其 claim。
+2. **显式删除不会被自己的 sidecar 自钉。** claim 读取端豁免正在删除的确切 sidecar 路径；stale claim 只有在第二次确认扫描后才退役，因此两次目录读取之间的归档移动会保留而非清除归属。
+3. **重新注册会退役被 forget 的 claim。** 发布或提升 workspace 会取消其 pending-forget 标记并移除其自身的 removed-workspace claim，因此 forget 后在重启前重新注册不会锁存保护。
+4. **确定性 opt-out 清除被拒绑定。** 绑定后 `maxRetained` 变为 0 且准入后没有新兄弟 workspace 加入时，清除被拒尝试绑定但保留快照对；有新注册则 discovery 保持 uncertain 并保护竞争快照对。
+5. **pending-forget 重试保留标记。** `beginDrain` 被拒或存储写入失败会保留 pending 标记并在重试时重放 admission 门，workspace 不会陷入永久 409。
+
 ## 4. 约束、风险与缓解
 
-| 风险                                                                                            | 缓解措施                                                                                                                                                                                               |
-| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 降级到旧版二进制后遇到 v3 增量快照                                                              | Schema 版本升至 `3`，旧版本显式拒绝未知版本而非误校验；新版本同时支持 v2 与 v3。                                                                                                                       |
-| 增量快照依赖的 detached 提交被 `git gc` 回收                                                    | 删 checkout 前为不可达 detached `headCommit` 写入 `refs/qwen-worktree-snapshots/<sessionId>` 锚点，删会话/修剪快照时同步移除。                                                                         |
-| 强制 `git add -f` 的忽略文件（如 `dist/forced.txt`）恢复后重新被忽略                            | 增量校验除 `git status` 外，还会直接按磁盘核对 `known.files` 与 `known.directories` 内全部路径。                                                                                                       |
-| 快照修剪误删刚创建的孤儿文件或进行中抓包                                                        | 以文件 `mtimeMs`（非文件名时间戳）结合 10 分钟安全宽限窗过滤，保护测试夹具与并发抓包。                                                                                                                 |
-| `ts-file-size-ratchet` 对 `gitWorktreeService.ts`（`6079`）与 `server.ts`（`5001`）的上限       | 可再生路径判定独立成 `worktree-disposable-paths.ts`，共享调度封装在 `worktree-retention.ts`，确保 `gitWorktreeService.ts <= 6079`、`server.ts <= 5001`、`sessionService.ts <= 7324`。                  |
-| 归档触发回收与 `SessionArchiveCoordinator` / worktree 锁产生锁序死锁（切片 2）                  | 仅在 `archiveDaemonSessions` 释放全部归档锁与 worktree 锁后异步唤醒共享调度器（`coordinatorLockHeld` 时以 `setImmediate` 延后），完全复用调度器既有 `worktree -> coordinator` 锁序。                   |
-| 损坏 `.pr.json` 或含未提交改动的已合并 PR 破坏活跃池淘汰（切片 2）                              | `.pr.json` 读取 fail-open（畸形/不可读视为无 PR），`worktreeHasWork` 检测 fail-closed（报错或脏区保留在标准活跃层级 `1`），且仅在 `active.length > limit` 时触发。                                     |
-| 协调共享根清扫期间发生兄弟退出、opt-out 或跨区所有权竞态（切片 2）                              | 要求同根全部持有者以 `limit > 0` 注册在共享调度器、同仓全兄弟 `active`/`trusted`/配置合法且 `chats/` 互不重叠，结合合并预检与加锁新鲜全盘复核以及 `verifyCoordinatedSharedRootUnchanged`。             |
-| `ts-file-size-ratchet` 对 `worktree-retention.ts` 与 `session-archive.ts` 1500 行上限（切片 2） | 将切片 2 核心逻辑抽离至 `worktree-retention-priority.ts` 与 `worktree-retention-shared-root.ts`，确保 `worktree-retention.ts` 与 `session-archive.ts` 均低于 `1500` 行，且不修改 `routes/session.ts`。 |
+| 风险                                                                                       | 缓解措施                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 降级到旧版二进制后遇到 v3 增量快照                                                         | Schema 版本升至 `3`，旧版本显式拒绝未知版本而非误校验；新版本同时支持 v2 与 v3。                                                                                                                                                        |
+| 增量快照依赖的 detached 提交被 `git gc` 回收                                               | 删 checkout 前为不可达 detached `headCommit` 写入 `refs/qwen-worktree-snapshots/<sessionId>` 锚点，删会话/修剪快照时同步移除。                                                                                                          |
+| 强制 `git add -f` 的忽略文件（如 `dist/forced.txt`）恢复后重新被忽略                       | 增量校验除 `git status` 外，还会直接按磁盘核对 `known.files` 与 `known.directories` 内全部路径。                                                                                                                                        |
+| 快照修剪误删刚创建的孤儿文件或进行中抓包                                                   | 以文件 `mtimeMs`（非文件名时间戳）结合 10 分钟安全宽限窗过滤，保护测试夹具与并发抓包。                                                                                                                                                  |
+| `ts-file-size-ratchet` 对 `gitWorktreeService.ts`（`6079`）与 `server.ts`（`4962`）的上限  | 可再生路径判定独立成 `worktree-disposable-paths.ts`，共享调度封装在 `worktree-retention.ts`，确保 `gitWorktreeService.ts <= 6079`、`server.ts <= 4962`、`sessionService.ts <= 7324`。                                                   |
+| 归档触发回收与 `SessionArchiveCoordinator` / worktree 锁产生锁序死锁（切片 2）             | 仅在 `archiveDaemonSessions` 释放全部归档锁与 worktree 锁后异步唤醒共享调度器（`coordinatorLockHeld` 时以 `setImmediate` 延后），完全复用调度器既有 `worktree -> coordinator` 锁序。                                                    |
+| 损坏 `.pr.json` 或含未提交改动的已合并 PR 破坏活跃池淘汰（切片 2）                         | `.pr.json` 读取 fail-open（畸形/不可读视为无 PR），`worktreeHasWork` 检测 fail-closed（报错或脏区保留在标准活跃层级 `1`），且仅在 `active.length > limit` 时触发。                                                                      |
+| 协调共享根清扫期间发生兄弟退出、opt-out 或跨区所有权竞态（切片 2）                         | 要求同根全部持有者以 `limit > 0` 注册在共享调度器、同仓全兄弟 `active`/`trusted`/配置合法且 `chats/` 互不重叠，结合合并预检与加锁新鲜全盘复核以及 `verifyCoordinatedSharedRootUnchanged`。                                              |
+| `ts-file-size-ratchet` 对 `worktree-retention.ts` 与 `session-archive.ts` 的增长（切片 2） | 将切片 2 核心逻辑抽离至 `worktree-retention-priority.ts` 与 `worktree-retention-shared-root.ts`；当前树实测 `worktree-retention.ts` 为 `1506` 行、`session-archive.ts` 为 `1609` 行，均低于全局棘轮阈值，且不修改 `routes/session.ts`。 |
 
 ## 5. 验证计划与验收标准
 
@@ -233,16 +243,16 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 1. **最初判别用例（4 条）：** 同仓兄弟失去信任后独享自定义根被拒绝；准入之后兄弟失去信任时在抓包前否决协调删除；未超限清扫零 PR sidecar 与 git 状态探针；脏检测探针抛错时干净终态 PR 候选留在活跃层级且清扫继续。`worktree-retention-priority.test.ts` 保持 15/15。
 2. **补充共享根判别用例（10 条，使 `worktree-retention-shared-root.test.ts` 达到 24 条执行用例）：** 准入后兄弟配置畸形时产生干净的 `report.skipped` 记录，`report.issues` 为空且不抓包；不持有该根的同仓兄弟失去信任；独享根兄弟在抓包中失去信任且其 sidecar 仍指向该 checkout；受信任兄弟在抓包中改指向其它根且其 sidecar 仍指向该 checkout；独享根兄弟在抓包中失去信任且无任何兄弟记录指向该 checkout；以及三条独立准入后持有者用例，分别让兄弟转为非活跃、把上限调为 0、或在替换 runtime 的同时 opt-out；另有两种 `completeDrain` 在抓包前移除已准入兄弟的形态，分别覆盖仍有兄弟记录指向 checkout 与无任何此类记录。
 3. **变异见证（逐条还原并校验哈希）：** 最初四条保留为其早前验证点的记录——撤回独享根信任否决会淘汰 checkout；把抓包前复核退回仅查持有者 `limit === 0` 的旧形态会抓包 1 次；把层级排序提到未超限早退之前会调用 `readSessionPrsDetailed` 2 次；把脏探针 catch 改为重抛会产出非空 `issues`。本轮八条变异也全部击杀：删除配置刷新 catch 会把干净跳过变成 issue；用准入描述符替代 live 兄弟否决后会在兄弟转非活跃时抓包；删除持有者上限分支后会在 opt-out 时抓包；把持有者 workspaceId 匹配换成 runtime 对象身份后会在「替换并 opt-out」时抓包；屏蔽独享根物理信任门后，即使没有兄弟记录指向 checkout 也会将其删除；切断 fresh 目录向清理阶段的传递后，checkout 虽保留但竞争快照对被误删；删除准入 workspaceId 集合检查后，无兄弟记录的 `completeDrain` 会放行删除；把 `sessionService.ts` 从 7324 行 pin 增长到 7325 行会使棘轮失败。
-4. **套件与门禁：** `worktree-retention-priority.test.ts` 15/15、`worktree-retention-shared-root.test.ts` 24/24 全绿，另加完整九套件保留/归档/恢复集合、`npm run build`、`npm run typecheck`、ESLint、Prettier 及 TS 行数棘轮。当前棘轮测量 4125 个生产文件、35 个 pin，零违规。
+4. **套件与门禁（历史快照）：** 在该跟进点 `worktree-retention-priority.test.ts` 15/15、`worktree-retention-shared-root.test.ts` 24/24 全绿，另加完整九套件保留/归档/恢复集合、`npm run build`、`npm run typecheck`、ESLint、Prettier 及 TS 行数棘轮（4125 个生产文件、35 个 pin）。共享根套件现在执行 34 条用例；当前测量另记于 §5.6。
 
 ### 5.4 工作区移除持久 claim 验证
 
 覆盖 §3.5.6，不重复改写先前的持久化前总数。
 
-1. **持久生命周期用例（`worktree-retention-claims.test.ts`，7/7）：** 对已有外部 sidecar 的工作区执行移除后，checkout 在重启前得到保留，换用新建 registry 后仍得到保留；删除来源记录会 unlink stale claim，使后续清扫可以正常回收，同时保住最新 checkout。另有独立用例证明：claim JSON 损坏时保持 fail-closed；即便 claim 目录是指向完全有效内容的 symlink 也保持 fail-closed；连续两个写者只回滚各自的 nonce；不安全的 claim 目录会在写入穿透前使 drain 失败。跨 workspace 的 supersession tombstone 也持续受保护，不按 predecessor 折价；枚举中真实发生 archived→active 的 sidecar 移动时，则重读快照直到 claim 写入与复读一致。
-2. **早退清理用例（`worktree-retention-shared-root.test.ts`，29/29）：** `completeDrain` 有遗留记录、`completeDrain` 无遗留记录、抓包中 `beginDrain` 是三组独立场景。两条携带记录的场景都保留两份快照文件；无记录场景仍拒绝准入 id 集合漂移，但丢弃无竞争的快照对。后加入兄弟再遇上 fresh discovery 失败，也会保留其竞争快照对。
+1. **持久生命周期用例（`worktree-retention-claims.test.ts`，历史 7/7；当前 15/15 见 §5.6）：** 对已有外部 sidecar 的工作区执行移除后，checkout 在重启前得到保留，换用新建 registry 后仍得到保留；删除来源记录会 unlink stale claim，使后续清扫可以正常回收，同时保住最新 checkout。另有独立用例证明：claim JSON 损坏时保持 fail-closed；即便 claim 目录是指向完全有效内容的 symlink 也保持 fail-closed；连续两个写者只回滚各自的 nonce；不安全的 claim 目录会在写入穿透前使 drain 失败。跨 workspace 的 supersession tombstone 也持续受保护，不按 predecessor 折价；枚举中真实发生 archived→active 的 sidecar 移动时，则重读快照直到 claim 写入与复读一致。
+2. **早退清理用例（`worktree-retention-shared-root.test.ts`，历史 29/29；当前 34/34 见 §5.6）：** `completeDrain` 有遗留记录、`completeDrain` 无遗留记录、抓包中 `beginDrain` 是三组独立场景。两条携带记录的场景都保留两份快照文件；无记录场景仍拒绝准入 id 集合漂移，但丢弃无竞争的快照对。后加入兄弟再遇上 fresh discovery 失败，也会保留其竞争快照对。
 3. **变异见证（持久化各增量共 14/14 全部击杀，按字节恢复并校验 SHA-256）：** 前四条分别删除 claim ownership 检查、强制非 stale 结果、失效 nonce 匹配、切断未匹配快照清理。后五条证明：折价跨区 tombstone 会删除 checkout；跳过快照复读会漏掉被移动目标的 claim 而保留无关 probe 的 claim；忽略 fresh discovery 不可用会丢弃竞争快照对；直接传播 rollback 失败会让 `sealAndWait` 超时；跳过 registration-forget rollback 会在 404 与存储抛错两种情况下都遗留 claim。最后的兼容性变异还证明：从 marker 文件名删除 nonce 会覆盖前代 claim；把第二次失败 discovery 当作完成会清掉竞争快照对；将 discovery 异常降为纯跳过会丢掉 backoff；截断 quarantine 输入错误会丢掉 rollback 成员；在 forget 时 drain 活跃 runtime 会破坏 active-until-restart 公开契约。
-4. **相关套件与门禁：** 合并树上十四组保留/优先级/调度器/共享根/持久 claim/恢复/归档/注册/ownership/workspace-management 套件共 592/592 全绿，包含 registration-forget 回滚与 managed quarantine 生命周期见证。合并后的 core sessionService/search 两套件共 356/356；没有独立的 `worktree-snapshot-prune.test.ts`，因此不虚称另有单独的 prune 套件。当前棘轮测量 4151 个生产文件、35 个 pin，零违规；`sessionService.ts` 为 7319 行，低于 7324 上限；`worktree-retention.ts` 为 1497 行。
+4. **相关套件与门禁（历史快照）：** 该合并树上十四组保留/优先级/调度器/共享根/持久 claim/恢复/归档/注册/ownership/workspace-management 套件共 592/592 全绿，包含 registration-forget 回滚与 managed quarantine 生命周期见证；合并后的 core sessionService/search 两套件当时共 356/356。当前棘轮测量 4168 个生产文件、35 个 pin，零违规；`sessionService.ts` 为 7322 行，低于 7324 上限；`worktree-retention.ts` 为 1506 行。当前扩展 CLI 矩阵与 core prune 计数另记于 §5.6。
 
 ### 5.5 跟进闭合验证（§3.5.7）
 
@@ -254,6 +264,18 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - `npm run lint`、workspace `typecheck` 与 TypeScript 文件大小棘轮均通过。
 
 平台边界：基于描述符的 claim I/O 在 Linux 上实测。macOS/BSD 使用 `/dev/fd` 但此处未做真机验证；其他平台回退到身份检查，不声称具备相同竞态覆盖。
+
+### 5.6 R3 闭合验证
+
+在合并 `origin/main` `f197feea` 后的当前树上测量：
+
+- 扩展 CLI daemon/retention 矩阵：20 个文件，606 通过，0 失败（shared-root 34/34、持久 claim 15/15、quarantine 2/2、pending-delete 4/4、registration-forget 6/6、drain-rollback 4/4、flush-isolation 3/3）。
+- core 快照 prune 套件：17 通过，含当前绑定保留与不可读 sidecar 中止。
+- 变异见证：5/5 击杀，逐条按字节还原并校验 SHA-256（quarantine cancelDrain、自身 sidecar 豁免、读取端确认扫描、确定性禁用清绑定、重新注册退役 claim）。
+- 真实隔离 daemon rig：默认持久化链与 `--retry-signal` 链均以 0 退出；恢复链证明第一次 SIGTERM 在捕获被阻断时保留 listener/checkout，修复后第二次 SIGTERM 持久化 claim，重启后仍保留 checkout。
+- `npm run build`、`npm run typecheck`、ESLint、Prettier 与 TS 行数棘轮均通过（4168 个生产文件、35 个 pin）。`server.ts` 4957 行低于 4962 pin；`sessionService.ts` 7322 行低于 7324；`worktree-retention.ts` 1506 行、`session-archive.ts` 1609 行。
+
+平台边界与 §5.5 相同。
 
 ## 6. 合入后的回归加固
 

@@ -347,6 +347,68 @@ export async function persistRemovedWorkspaceRetentionClaims(
 }
 
 /**
+ * Re-registering a forgotten workspace retires its own removal claims: the
+ * live workspace again owns its sidecars, so the claims must not outlatch it.
+ */
+export async function clearRemovedWorkspaceRetentionClaimsForWorkspace(
+  runtime: WorkspaceRuntime,
+): Promise<void> {
+  const service = new SessionService(runtime.workspaceCwd, {
+    runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+  });
+  const sidecarDirs = (['active', 'archived'] as const).map((archiveState) =>
+    path.dirname(
+      service.getWorktreeSessionPathForArchiveState('', archiveState),
+    ),
+  );
+  const snapshot = await readStableSnapshotCandidates(sidecarDirs);
+  const failures: unknown[] = [];
+  const workspaceKey = canonicalPath(runtime.workspaceCwd);
+  for (const session of snapshot.values()) {
+    let gitDir: string;
+    try {
+      gitDir = await resolveCheckoutGitDir(session.worktreePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      failures.push(error);
+      continue;
+    }
+    const directoryPath = path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR);
+    let directory: RetentionClaimDirectory;
+    try {
+      directory = await RetentionClaimDirectory.open(directoryPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      failures.push(error);
+      continue;
+    }
+    try {
+      for (const entry of await directory.entries()) {
+        if (!entry.endsWith('.json')) continue;
+        const filePath = path.join(directoryPath, entry);
+        try {
+          const claim = await readClaim(filePath, directory);
+          if (canonicalPath(claim.workspaceCwd) !== workspaceKey) continue;
+          await directory.assertIntact();
+          await fs.unlink(directory.file(filePath));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          failures.push(error);
+        }
+      }
+    } finally {
+      await directory.close().catch((error: unknown) => failures.push(error));
+    }
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures,
+      'failed to retire re-registered workspace retention claims',
+    );
+  }
+}
+
+/**
  * A fully stale claim is collectible. Every source directory is foreign, so
  * even a supersession tombstone continues to protect rather than being
  * discounted as a direct predecessor of the current workspace.
@@ -355,6 +417,7 @@ export async function evaluateRemovedWorkspaceRetentionClaim(
   worktreePath: string,
   isClaimWorkspaceActive: (workspaceCwd: string) => boolean = () => false,
   currentWorkspaceCwd?: string,
+  exemptSidecarPaths?: readonly string[],
 ): Promise<string | undefined> {
   let gitDir: string;
   try {
@@ -397,14 +460,32 @@ export async function evaluateRemovedWorkspaceRetentionClaim(
       ) {
         continue;
       }
+      const exempt = new Set(
+        (exemptSidecarPaths ?? []).map((sidecarPath) =>
+          path.resolve(sidecarPath),
+        ),
+      );
+      const referencesCheckout = (
+        index: Awaited<ReturnType<typeof buildWorktreeSidecarIndex>>,
+      ): boolean =>
+        (index.byLockKey.get(canonicalPath(claim.worktreePath)) ?? []).some(
+          (entry) => !exempt.has(entry.resolvedPath),
+        );
       const index = await buildWorktreeSidecarIndex(claim.sidecarDirs);
       if (index.scanErrors.size > 0 || index.invalidFiles.size > 0) {
         return `removed-workspace claim has unreadable sidecars`;
       }
-      const others =
-        index.byLockKey.get(canonicalPath(claim.worktreePath)) ?? [];
-      if (others.length > 0) {
+      if (referencesCheckout(index)) {
         return `checkout retained by removed workspace ${claim.workspaceCwd}`;
+      }
+      // A record moving between active/ and archived/ can be missed by one
+      // sequential scan. Only a confirming second scan may retire the claim.
+      const confirmed = await buildWorktreeSidecarIndex(claim.sidecarDirs);
+      if (confirmed.scanErrors.size > 0 || confirmed.invalidFiles.size > 0) {
+        return `removed-workspace claim has unreadable sidecars`;
+      }
+      if (referencesCheckout(confirmed)) {
+        return `removed-workspace claim references changed during verification`;
       }
       try {
         await claimDirectory.assertIntact();
