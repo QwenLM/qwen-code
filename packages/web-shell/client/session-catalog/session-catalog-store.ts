@@ -507,6 +507,37 @@ export class SessionCatalogStore {
     return kind;
   }
 
+  /**
+   * Non-consuming peek used by the poll loop to notice a refresh request that
+   * was recorded after the in-flight poll already consumed its request — the
+   * wake that carried it was dropped because a poll was in flight, so without
+   * this the request would wait a full periodic tick to be served.
+   */
+  hasWorkspaceLiveStateRefreshRequest(workspaceCwd: string): boolean {
+    return this.liveStateWorkspaceRefreshRequests.has(workspaceCwd);
+  }
+
+  /**
+   * Whether any live subscriber of this workspace still lacks a fresh page.
+   * Used to decide if a surviving refresh request is worth a re-poll: a
+   * full workspace re-stage re-fetches every subscribed entry, so re-polling
+   * for a request whose pages already landed would redundantly re-fetch them.
+   */
+  workspaceNeedsCatalogRefresh(workspaceCwd: string): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      if (entry.subscribers.size === 0 && entry.waiters.length === 0) continue;
+      if (
+        entry.snapshot.page === undefined ||
+        entry.snapshot.stale ||
+        entry.invalidated
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   onLiveStateWake(
     handler: (workspaceCwd: string, bypassRetry?: boolean) => void,
   ): () => void {
@@ -605,6 +636,14 @@ export class SessionCatalogStore {
         entry.snapshot.stale ||
         retainedPageExpired)
     ) {
+      if (retainedPageExpired) {
+        // A subscribe can arrive after stageWorkspaceRefresh snapshots its
+        // entries. Supersede that read instead of consuming the refresh as
+        // moot after it commits the page this subscriber already rejected.
+        entry.desiredRevision += 1;
+        entry.invalidated = true;
+        this.setSnapshot(entry, { ...entry.snapshot, stale: true });
+      }
       this.requestLiveStateRefresh(query.workspaceCwd, 'interactive');
     }
     this.updateVisibilityListener();

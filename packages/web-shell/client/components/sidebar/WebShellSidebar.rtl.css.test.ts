@@ -124,7 +124,10 @@ describe('mobile and narrow drawer session layout in RTL', () => {
     )[0];
     expect(compactToggle, 'ultra-narrow compact toggle').toBeDefined();
     expect(compactToggle?.decls.get('padding-inline')).toBe('6px 4px');
-    expect(compactToggle?.decls.get('min-height')).toBe('24px');
+    const target = collectRules(
+      atRoot(`${ACTION_SHEET} ${ROW} .sessionTreeToggle`),
+    )[0];
+    expect(target?.decls.get('min-height')).toBe('var(--sidebar-touch-target)');
   });
 
   it('keeps every touch-layout rule free of physical direction, shorthands included', () => {

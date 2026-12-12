@@ -2,6 +2,19 @@ import { ListFilterIcon } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { workspaceLabel } from '../../utils/workspace';
+
+export type {
+  SessionGroupBy,
+  SessionSort,
+  WorkspaceFilter,
+} from './session-display-options';
+import { restoreSessionDisplayDefaults } from './session-display-options';
+import type {
+  SessionGroupBy,
+  SessionSort,
+  WorkspaceFilter,
+} from './session-display-options';
+import { SessionSortSheet } from './SessionSortSheet';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -14,10 +27,6 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
-
-export type SessionSort = 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
-export type SessionGroupBy = 'workspace' | 'activityDate';
-export type WorkspaceFilter = 'all' | 'standalone' | `workspace:${string}`;
 
 export function readSessionSort(
   host: string,
@@ -116,6 +125,7 @@ export function SessionSortMenu({
   sortEnabled = true,
   recencyEnabled = false,
   questionEnabled = true,
+  touchFriendly = false,
   triggerClassName = 'rounded-lg p-2 hover:bg-accent',
 }: {
   value: SessionSort;
@@ -129,6 +139,7 @@ export function SessionSortMenu({
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
   questionEnabled?: boolean;
+  touchFriendly?: boolean;
   triggerClassName?: string;
 }) {
   const { t } = useI18n();
@@ -160,6 +171,26 @@ export function SessionSortMenu({
             ? t('sidebar.liveSessions')
             : workspaceLabel(selectedWorkspace)
           : (selectedWorkspaceCwd ?? t('sidebar.filterAll'));
+
+  if (touchFriendly) {
+    return (
+      <SessionSortSheet
+        value={value}
+        onChange={onChange}
+        workspaceValue={workspaceValue}
+        onWorkspaceChange={onWorkspaceChange}
+        groupValue={groupValue}
+        onGroupChange={onGroupChange}
+        groupEnabled={groupEnabled}
+        workspaces={workspaces}
+        sortEnabled={sortEnabled}
+        recencyEnabled={recencyEnabled}
+        questionEnabled={questionEnabled}
+        currentWorkspaceLabel={currentWorkspaceLabel}
+        triggerClassName={triggerClassName}
+      />
+    );
+  }
 
   return (
     <DropdownMenu>
@@ -293,11 +324,14 @@ export function SessionSortMenu({
         </DropdownMenuSub>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          onSelect={() => {
-            onGroupChange('workspace');
-            onWorkspaceChange('all');
-            onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');
-          }}
+          onSelect={() =>
+            restoreSessionDisplayDefaults({
+              onGroupChange,
+              onWorkspaceChange,
+              onChange,
+              recencyEnabled,
+            })
+          }
         >
           {t('sidebar.restoreDefaults')}
         </DropdownMenuItem>

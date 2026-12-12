@@ -129,6 +129,18 @@ function groupCatalogsEqual(
   );
 }
 
+function buildPriorityOrderMap(
+  workspaceCwds: readonly string[],
+): ReadonlyMap<string, number> {
+  const order = new Map<string, number>();
+  for (const cwd of workspaceCwds) {
+    if (cwd && !order.has(cwd)) {
+      order.set(cwd, order.size);
+    }
+  }
+  return order;
+}
+
 export function useWorkspaceSessionLiveState(
   client: DaemonClient,
   {
@@ -148,6 +160,10 @@ export function useWorkspaceSessionLiveState(
   batchEnabledRef.current = batchEnabled;
   const onCatalogVersionChangeRef = useRef(onCatalogVersionChange);
   onCatalogVersionChangeRef.current = onCatalogVersionChange;
+  const preferredOrderRef = useRef<ReadonlyMap<string, number>>(
+    buildPriorityOrderMap(workspaceCwds),
+  );
+  preferredOrderRef.current = buildPriorityOrderMap(workspaceCwds);
   const catalogStore = useMemo(() => getSessionCatalogStore(client), [client]);
   const pollIntervalMs = resolveSessionLiveStatePollInterval(
     configuredPollIntervalMs,
@@ -167,12 +183,18 @@ export function useWorkspaceSessionLiveState(
   useEffect(() => {
     groupTargetsRef.current = groupTargets;
   }, [groupTargets]);
+  const previousGroupTargetsRef = useRef<ReadonlySet<string> | null>(null);
+  // Attempts belong to the current expanded coverage, not the mounted hook.
+  const groupFetchAttemptedRef = useRef(new Set<string>());
   const [groupCatalogs, setGroupCatalogs] = useState<
     ReadonlyMap<string, DaemonSessionGroupCatalog>
   >(() => new Map());
 
   useEffect(() => {
     const activeTargets = new Set(targets);
+    for (const cwd of groupFetchAttemptedRef.current) {
+      if (!groupTargets.has(cwd)) groupFetchAttemptedRef.current.delete(cwd);
+    }
     setGroupCatalogs((current) => {
       if (!enabled) {
         return current.size === 0 ? current : new Map();
@@ -192,12 +214,15 @@ export function useWorkspaceSessionLiveState(
       }
       return next;
     });
-    // Group-membership growth (e.g. toggling the session source back to
-    // Tasks) must fetch groups for newly covered workspaces; the polling
-    // loop below intentionally does not restart on groupTargets changes.
+    // Group-membership growth (e.g. expanding a collapsed workspace or
+    // toggling the session source back to Tasks) must fetch groups for newly
+    // covered workspaces without re-refreshing already-loaded workspaces.
     if (!enabled) return;
+    const previous = previousGroupTargetsRef.current;
+    previousGroupTargetsRef.current = groupTargets;
+    if (!previous) return;
     for (const cwd of groupTargets) {
-      if (activeTargets.has(cwd)) {
+      if (activeTargets.has(cwd) && !previous.has(cwd)) {
         catalogStore.requestWorkspaceLiveStateRefresh(cwd);
       }
     }
@@ -222,11 +247,15 @@ export function useWorkspaceSessionLiveState(
       invalidationReconcileAt: Number.NEGATIVE_INFINITY,
     }));
 
+    const groupFetchAttempted = groupFetchAttemptedRef.current;
+
     const publishGroups = (
       workspaceCwd: string,
       catalog: DaemonSessionGroupCatalog | undefined,
     ) => {
-      if (!catalog || disposed) return;
+      if (!catalog || disposed || !groupTargetsRef.current.has(workspaceCwd)) {
+        return;
+      }
       setGroupCatalogs((current) => {
         const previous = current.get(workspaceCwd);
         if (previous && groupCatalogsEqual(previous, catalog)) {
@@ -253,7 +282,9 @@ export function useWorkspaceSessionLiveState(
     > => {
       // Groups and sessions are independent failure domains: a failing
       // groups endpoint must not discard a committable staged catalog.
-      const groupRequest = groupTargetsRef.current.has(state.workspaceCwd)
+      const isGroupTarget = groupTargetsRef.current.has(state.workspaceCwd);
+      if (isGroupTarget) groupFetchAttempted.add(state.workspaceCwd);
+      const groupRequest = isGroupTarget
         ? client
             .workspaceByCwd(state.workspaceCwd)
             .listSessionGroups()
@@ -375,7 +406,39 @@ export function useWorkspaceSessionLiveState(
 
     const finishPoll = (state: WorkspacePollState): void => {
       state.inFlight = false;
-      if (state.interactiveRefreshRequested) void pollStates([state]);
+      if (state.interactiveRefreshRequested) {
+        void pollStates([state]);
+        return;
+      }
+      // A wake that arrived while this poll was in flight could not start a
+      // new one (beginPollContext refuses to overlap). If it recorded a
+      // refresh request after this poll had already consumed its request,
+      // the flag is gone but the request survives. Serve it now instead of
+      // leaving it for the next periodic tick — but only when something still
+      // needs loading: a full re-stage of already-fresh pages would re-fetch
+      // pinned pages that just landed, undoing the dedup this hook exists for.
+      // "Needs loading" covers both session entries and group coverage: a
+      // newly covered workspace whose groups were never attempted must not be
+      // consumed as moot just because its session pages are fresh. A request
+      // with nothing left to load is moot; consume it so it cannot drive a
+      // redundant reconcile later.
+      if (
+        catalogStore.hasWorkspaceLiveStateRefreshRequest(state.workspaceCwd)
+      ) {
+        const needsGroupFetch =
+          groupTargetsRef.current.has(state.workspaceCwd) &&
+          !groupFetchAttempted.has(state.workspaceCwd);
+        if (
+          catalogStore.workspaceNeedsCatalogRefresh(state.workspaceCwd) ||
+          needsGroupFetch
+        ) {
+          void pollStates([state]);
+        } else {
+          catalogStore.consumeWorkspaceLiveStateRefreshRequest(
+            state.workspaceCwd,
+          );
+        }
+      }
     };
 
     const handleLiveStateFailure = async (
@@ -651,6 +714,17 @@ export function useWorkspaceSessionLiveState(
         if (ctx) contexts.push(ctx);
       }
       if (contexts.length === 0) return;
+
+      const priorityOrder = preferredOrderRef.current;
+      if (contexts.length > 1 && priorityOrder.size > 0) {
+        contexts.sort(
+          (left, right) =>
+            (priorityOrder.get(left.state.workspaceCwd) ??
+              Number.MAX_SAFE_INTEGER) -
+            (priorityOrder.get(right.state.workspaceCwd) ??
+              Number.MAX_SAFE_INTEGER),
+        );
+      }
 
       const useBatch =
         contexts.length > 1 &&

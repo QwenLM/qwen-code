@@ -488,7 +488,7 @@ export function SessionDetailsContent({
                 worktreeRemoved:
                   session.worktree?.worktreeRemoved !== undefined,
               }}
-              compact
+              compact={!isSheet}
               tabIndex={actionTabIndex}
               onTriggered={onActionTriggered}
             />
@@ -522,9 +522,10 @@ export function SessionDetailsContent({
   return (
     <div
       data-web-shell-session-details-scroll={isSheet ? undefined : ''}
+      data-web-shell-session-details-sheet={isSheet ? '' : undefined}
       className={
         isSheet
-          ? 'flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground'
+          ? `${styles.sessionDetailsSheet} flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground`
           : 'flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain [&>*]:shrink-0'
       }
     >

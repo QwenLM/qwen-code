@@ -955,6 +955,73 @@ describe('useWorkspaceSessionLiveState', () => {
     expect(listSessions).toHaveBeenCalledTimes(catalogRequests + 1);
   });
 
+  it('serves a late pinned subscription recorded mid-reconcile without waiting for the next periodic tick', async () => {
+    // A pinned subscription that lands while a reconcile is in flight records
+    // its refresh request after the poll already consumed its own request.
+    // The wake is dropped because a poll is in flight, so the request must be
+    // picked up by an immediate re-poll at finishPoll rather than sitting idle
+    // until the next periodic tick (verify finding S1).
+    getLiveState.mockImplementation(async () => liveState(1));
+    // A long interval keeps a single periodic poll in the window, and the
+    // first tick lands past the initial reconcile's cooldown so the poll
+    // actually enters reconcile instead of being deferred.
+    await renderProbe(false, undefined, 60_000);
+    const store = getSessionCatalogStore(client);
+
+    // The next periodic poll sees a new revision and enters reconcile; hold
+    // the staged active-page fetch so the poll stays in flight past its
+    // consumeRefreshRequest — the exact window a late subscription lands in.
+    getLiveState.mockImplementation(async () => liveState(2));
+    let resolveStaged!: (page: DaemonSessionListPage) => void;
+    listSessions.mockImplementationOnce(
+      () =>
+        new Promise<DaemonSessionListPage>((resolve) => {
+          resolveStaged = resolve;
+        }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    // Subscribe a pinned page mid-reconcile. Its wake cannot start a poll
+    // (one is in flight), so only the surviving store request can drive the
+    // re-poll. The pinned entry has no page, so the re-poll is worth running.
+    const pinnedQuery: SessionCatalogQuery = {
+      routeKind: 'qualified',
+      workspaceCwd: '/work',
+      options: {
+        pageSize: 100,
+        archiveState: 'active',
+        view: 'organized',
+        group: 'pinned',
+      },
+    };
+    let unsubscribe!: () => void;
+    act(() => {
+      unsubscribe = store.subscribe(pinnedQuery, () => undefined, {
+        autoLoad: true,
+      });
+    });
+    const pinnedCalls = () =>
+      listSessions.mock.calls.filter((call) => call[0]?.group === 'pinned')
+        .length;
+    const pinnedBeforeResolve = pinnedCalls();
+
+    await act(async () => {
+      resolveStaged(sessionPage());
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // No periodic interval was advanced: the pinned fetch can only come from
+    // the finishPoll re-poll serving the surviving request.
+    expect(pinnedCalls()).toBeGreaterThan(pinnedBeforeResolve);
+    unsubscribe();
+  });
+
   it('keeps polling volatile state while catalog reconciliation is backed off', async () => {
     let revision = 1;
     let active = false;

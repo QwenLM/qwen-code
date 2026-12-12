@@ -378,9 +378,13 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(touchMedia).toMatch(
       /\.sessionRow\s+\.sessionStatusSlot\s*\{[^}]*pointer-events:\s*none;/,
     );
-    const toggle = declsOf(`${WIDE} ${ROW} .sessionTreeToggle`);
-    expect(toggle.get('min-height')).toBe('28px');
-    expect(toggle.get('min-width')).toBe('38px');
+    const toggle = declsOf(`${ACTION_SHEET} ${ROW} .sessionTreeToggle`);
+    expect(toggle.get('min-height')).toBe('var(--sidebar-touch-target)');
+    expect(toggle.get('min-width')).toBe('var(--sidebar-touch-target)');
+    const more = declsOf('.sidebar.mobileOpen .showAllSessions');
+    expect(more.get('width')).toBe('calc(100% - 30px)');
+    expect(more.get('padding')).toBe('8px 0');
+    expect(more.has('margin')).toBe(false);
     expect(
       declsOf(`${ACTION_SHEET} ${ROW} .sessionMetaSlot`).get(
         'padding-inline-end',
@@ -594,7 +598,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 430px drawer',
@@ -605,7 +609,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 390px drawer (narrow, not ultra-narrow)',
@@ -616,7 +620,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 320px drawer (narrow, not ultra-narrow)',
@@ -627,7 +631,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'fine-pointer 1280px docked',
@@ -649,7 +653,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 260px ultra-narrow drawer',
@@ -660,7 +664,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: true,
         actionSheet: true,
       },
-      '24px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 260px ultra-narrow docked',
@@ -671,7 +675,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: true,
         actionSheet: true,
       },
-      undefined,
+      'var(--sidebar-touch-target)',
     ],
   ];
 
@@ -690,7 +694,7 @@ describe('session tree toggle cascade', () => {
       Object.fromEntries(states.map(([name, , expected]) => [name, expected])),
     );
     // Both bands must actually be exercised, or the table proves nothing.
-    expect(Object.values(resolved)).toContain('24px');
-    expect(Object.values(resolved)).toContain('28px');
+    expect(Object.values(resolved)).toContain(undefined);
+    expect(Object.values(resolved)).toContain('var(--sidebar-touch-target)');
   });
 });

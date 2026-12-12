@@ -15,26 +15,41 @@ import {
   useActivityCatalog,
 } from './use-activity-catalog';
 import { ActivityPreviewTooLargeError } from './activity-preview';
+import { useClosedActivityAttention } from './use-closed-activity-attention';
 
 const fixtures = vi.hoisted(() => ({
   snapshots: [] as SessionCatalogSnapshot[],
   queries: [] as readonly SessionCatalogQuery[],
+  lastOptions: undefined as
+    | {
+        enabled?: boolean;
+        autoLoad?: boolean;
+        pollIntervalMs?: number;
+        pollQueries?: (query: SessionCatalogQuery, index: number) => boolean;
+      }
+    | undefined,
   pollIntervals: [] as Array<number | undefined>,
   byCursor: undefined as Map<string, SessionCatalogSnapshot> | undefined,
   patch: vi.fn(),
   invalidate: vi.fn(),
   reload: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock('./use-closed-activity-attention', () => ({
+  useClosedActivityAttention: vi.fn(() => []),
+}));
 vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogQueries: (
     _client: unknown,
     queries: readonly SessionCatalogQuery[],
     options?: {
+      enabled?: boolean;
+      autoLoad?: boolean;
       pollIntervalMs?: number;
       pollQueries?: (query: SessionCatalogQuery, index: number) => boolean;
     },
   ) => {
     fixtures.queries = queries;
+    fixtures.lastOptions = options;
     fixtures.pollIntervals = queries.map((query, index) =>
       options?.pollQueries?.(query, index) === false
         ? undefined
@@ -242,8 +257,83 @@ describe('activity controller', () => {
     ]);
     open = false;
     await render();
-    expect(fixtures.queries).toHaveLength(1);
+    expect(fixtures.queries).toHaveLength(0);
   });
+
+  it('subscribes zero catalog queries while closed and loads on demand when opened', async () => {
+    const client = { workspaceByCwd: vi.fn() } as unknown as DaemonClient;
+    let open = false;
+    function Probe() {
+      useActivityCatalog({
+        client,
+        workspaceCwds: ['/w1', '/w2'],
+        enabled: true,
+        open,
+        liveStateEnabled: true,
+        recencySortSupported: true,
+        onArchivedCurrent: vi.fn(),
+      });
+      return null;
+    }
+
+    const render = async () => {
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+      });
+    };
+
+    await render();
+    expect(fixtures.queries).toHaveLength(0);
+    expect(fixtures.lastOptions).toEqual(
+      expect.objectContaining({ enabled: false, autoLoad: false }),
+    );
+
+    open = true;
+    await render();
+    expect(fixtures.queries).toHaveLength(2);
+    expect(fixtures.lastOptions).toEqual(
+      expect.objectContaining({ enabled: true, autoLoad: true }),
+    );
+  });
+  it('forwards changes to the source filter while Activity is closed', async () => {
+    let sourceFiltered = false;
+    const attention = vi.mocked(useClosedActivityAttention);
+    attention.mockClear();
+    const client = { workspaceByCwd: vi.fn() } as unknown as DaemonClient;
+    function Probe() {
+      useActivityCatalog({
+        client,
+        workspaceCwds: ['/work'],
+        enabled: true,
+        open: false,
+        closedAttention: sourceFiltered,
+        liveStateEnabled: true,
+      });
+      return null;
+    }
+    const render = async () => {
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+      });
+    };
+    await render();
+    expect(attention).toHaveBeenCalled();
+    expect(
+      attention.mock.calls.every(([input]) => input.sourceFiltered === false),
+    ).toBe(true);
+    sourceFiltered = true;
+    await render();
+    expect(attention.mock.lastCall?.[0]).toEqual(
+      expect.objectContaining({
+        activityOpen: false,
+        liveStateEnabled: true,
+        sourceFiltered: true,
+      }),
+    );
+  });
+
   it('polls root queries without polling healthy historical pages', async () => {
     liveStateEnabled = false;
     fixtures.byCursor = new Map([

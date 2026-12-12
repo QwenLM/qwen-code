@@ -264,6 +264,36 @@ describe('WorkspaceMenu', () => {
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
   });
 
+  it('signals close when the renderer swaps to touch while open', async () => {
+    const onOpenChange = vi.fn();
+    const actions = { copyPath: vi.fn() };
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={actions}
+        onOpenChange={onOpenChange}
+      />,
+    );
+    await open();
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    // The dropdown unmounts but WorkspaceMenu stays mounted, so the
+    // empty-deps unmount cleanup never runs; the swap itself must emit the
+    // close signal or the sidebar's menu-open state latches true.
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceMenu
+            workspace={workspace}
+            actions={actions}
+            onOpenChange={onOpenChange}
+            touchFriendly
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
   it('renders the management section as one flat group', async () => {
     await render(
       <WorkspaceMenu
@@ -404,8 +434,99 @@ describe('WorkspaceMenu', () => {
     );
     expect(gitSummary?.textContent).toBe('2 modified');
     expect(gitSummary?.getAttribute('title')).toBe('2 modified');
+    expect(gitSummary?.classList.contains('ps-5')).toBe(true);
+    expect(gitSummary?.classList.contains('pl-5')).toBe(false);
     expect(items.every((item) => item.className.includes('min-h-11'))).toBe(
       true,
     );
+    const sheet = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-workspace-menu-sheet]',
+    );
+    expect(sheet).not.toBeNull();
+    expect(sheet?.hasAttribute('data-web-shell-session-action-sheet')).toBe(
+      true,
+    );
+    expect(sheet?.style.touchAction).toBe('pan-y');
+    const pathSpan = summary?.querySelector<HTMLElement>(
+      'span[title="/repo/demo"]',
+    );
+    expect(pathSpan).not.toBeNull();
+    expect(pathSpan?.className).toContain('truncate');
+    expect(pathSpan?.className).not.toContain('break-all');
+  });
+
+  it('truncates long workspace paths without break-all on desktop and closes touch sheet cleanly on action or unmount', async () => {
+    const rename = vi.fn();
+    const onOpenChange = vi.fn();
+    const longPath = '/home/shaojin.wensj/git/qwen-code';
+
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={{ rename }}
+        summary={{ path: longPath }}
+      />,
+    );
+    await open();
+    const desktopPath = document.body.querySelector<HTMLElement>(
+      `[data-web-shell-workspace-menu-summary] span[title="${longPath}"]`,
+    );
+    expect(desktopPath).not.toBeNull();
+    expect(desktopPath?.className).toContain('truncate');
+    expect(desktopPath?.className).not.toContain('break-all');
+
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={{ rename, copyPath: vi.fn(), remove: vi.fn() }}
+        summary={{ path: longPath, branch: 'main' }}
+        touchFriendly
+        onOpenChange={onOpenChange}
+      />,
+    );
+    const touchItems = await open();
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    const renameBtn = touchItems.find((item) =>
+      item.textContent?.includes('Rename…'),
+    );
+    expect(renameBtn).toBeDefined();
+    await act(async () => {
+      renameBtn!.click();
+      await Promise.resolve();
+    });
+    expect(rename).toHaveBeenCalledOnce();
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+
+    // Reopen and unmount directly to verify dismissal guard cleanup.
+    await open();
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    await act(async () => {
+      root.render(null);
+      await Promise.resolve();
+    });
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('restores focus to the touch-sheet trigger after Escape', async () => {
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={{ copyPath: vi.fn() }}
+        touchFriendly
+      />,
+    );
+    await open();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Workspace actions"]',
+    )!;
+    await act(async () => {
+      document
+        .querySelector<HTMLElement>('[data-web-shell-workspace-menu-sheet]')
+        ?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(trigger);
   });
 });

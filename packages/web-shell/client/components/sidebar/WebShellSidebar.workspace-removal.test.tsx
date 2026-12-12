@@ -1515,10 +1515,23 @@ describe('WebShellSidebar workspace removal', () => {
           : options?.sourceType === 'default',
       ),
     ).toBe(true);
+    const closedActivityCalls = listSecondarySessions.mock.calls.filter(
+      ([options]) => options?.pageSize === 100,
+    );
+    expect(closedActivityCalls).toHaveLength(1);
+    const activityButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View activity"]',
+    );
+    expect(activityButton).not.toBeNull();
+    await act(async () => {
+      click(activityButton!);
+      await Promise.resolve();
+    });
     const activityCalls = listSecondarySessions.mock.calls.filter(
       ([options]) => options?.pageSize === 100,
     );
-    expect(activityCalls.length).toBeGreaterThan(0);
+    // This mock records each subscription without the shared store's cache.
+    expect(activityCalls).toHaveLength(closedActivityCalls.length + 1);
     for (const [options] of activityCalls) {
       expect(options).toEqual({
         pageSize: 100,

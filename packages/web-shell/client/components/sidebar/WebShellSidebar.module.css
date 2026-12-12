@@ -1,3 +1,12 @@
+/* Shared touch sizes for the sidebar and the portal root sheets mount into.
+   This block carries only custom properties; the portal root must never
+   inherit the sidebar's layout box. */
+.sidebar,
+[data-web-shell-portal-root] {
+  --sidebar-touch-target: 40px;
+  --sidebar-touch-target-lg: 44px;
+}
+
 .sidebar {
   position: relative;
   width: min(
@@ -2225,15 +2234,11 @@ button.livePendingSession:hover {
     pointer-events: none;
   }
 
-  /* Complementary to the wide `[data-action-sheet]:not([data-ultra-narrow])`
-     toggle rule below, which owns every roomier drawer at 28px. Keying both on
-     the same attribute keeps them mutually exclusive: a `data-narrow` key here
-     would tie on specificity and lose to that later rule on 320/390px phones,
-     leaving this declaration shadowed exactly where it reads as applicable. */
+  /* Keep this complementary to the wide action-sheet rule so its padding
+     cannot override the tighter spacing on ultra-narrow drawers. */
   .sidebar.mobileOpen[data-ultra-narrow]
     .sessionRow:not(.archivedRow)
     .sessionTreeToggle {
-    min-height: 24px;
     padding-inline: 6px 4px;
   }
 
@@ -2301,11 +2306,14 @@ button.livePendingSession:hover {
   user-select: none;
 }
 
+.sidebar[data-action-sheet] .sessionRow:not(.archivedRow) .sessionTreeToggle {
+  min-height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
+}
+
 .sidebar[data-action-sheet]:not([data-ultra-narrow])
   .sessionRow:not(.archivedRow)
   .sessionTreeToggle {
-  min-height: 28px;
-  min-width: 38px;
   padding-inline: 8px 6px;
   gap: 4px;
   font-size: 12px;
@@ -3617,4 +3625,138 @@ button.livePendingSession:hover {
 .workspaceHeaderAction:disabled:focus-visible {
   background: none;
   color: inherit;
+}
+
+.sessionDetailsSheet .sessionDetailsRow a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 4px;
+  margin: -4px -4px;
+  border-radius: 6px;
+}
+
+.sessionDetailsSheet .sessionDetailsRowActions {
+  gap: 6px;
+}
+
+.sessionDetailsSheet
+  .sessionDetailsRow
+  button:not(.sessionDetailsCopyButtonSheet) {
+  min-width: var(--sidebar-touch-target-lg, 44px);
+  min-height: var(--sidebar-touch-target-lg, 44px);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.sidebar.mobileOpen .projectsHeader {
+  height: auto;
+  min-height: var(--sidebar-touch-target);
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.sidebar.mobileOpen .projectsHeaderToggle {
+  min-height: var(--sidebar-touch-target);
+  flex: 1 0 auto;
+  white-space: nowrap;
+}
+
+.sidebar.mobileOpen .projectsHeaderActions {
+  flex: 0 0 auto;
+  gap: 4px;
+  opacity: 1;
+}
+
+.sidebar.mobileOpen .projectsHeaderAction,
+.sidebar.mobileOpen .projectsHeaderActions .workspaceHeaderAction {
+  width: var(--sidebar-touch-target);
+  height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
+  min-height: var(--sidebar-touch-target);
+  flex: 0 0 var(--sidebar-touch-target);
+  border-radius: 8px;
+}
+
+.sidebar.mobileOpen
+  .workspaceHeaderActions[data-workspace-actions]
+  .workspaceHeaderAction {
+  width: var(--sidebar-touch-target);
+  height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
+  min-height: var(--sidebar-touch-target);
+}
+
+.sidebar.mobileOpen .showAllSessions {
+  align-self: stretch;
+  width: calc(100% - 30px);
+  min-height: var(--sidebar-touch-target);
+  margin-block: 2px;
+  padding: 8px 0;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: start;
+  display: flex;
+  align-items: center;
+}
+
+@media (pointer: coarse) {
+  .projectsHeader {
+    height: auto;
+    min-height: var(--sidebar-touch-target);
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .projectsHeaderToggle {
+    min-height: var(--sidebar-touch-target);
+    flex: 1 0 auto;
+    white-space: nowrap;
+  }
+
+  .projectsHeaderActions {
+    flex: 0 0 auto;
+    gap: 4px;
+    opacity: 1;
+  }
+
+  .projectsHeaderAction,
+  .projectsHeaderActions .workspaceHeaderAction {
+    width: var(--sidebar-touch-target);
+    height: var(--sidebar-touch-target);
+    min-width: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
+    flex: 0 0 var(--sidebar-touch-target);
+    border-radius: 8px;
+  }
+
+  .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction {
+    width: var(--sidebar-touch-target);
+    height: var(--sidebar-touch-target);
+    min-width: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
+  }
+
+  .showAllSessions {
+    align-self: stretch;
+    width: calc(100% - 30px);
+    min-height: var(--sidebar-touch-target);
+    margin-block: 2px;
+    padding: 8px 0;
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 20px;
+    text-align: start;
+    display: flex;
+    align-items: center;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .searchDialogKeyboardHints {
+    display: none;
+  }
 }

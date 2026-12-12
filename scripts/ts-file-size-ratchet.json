@@ -34,7 +34,7 @@
     "packages/web-shell/client/components/ChatEditor.tsx": 6100,
     "packages/web-shell/client/components/MessageList.tsx": 7324,
     "packages/web-shell/client/components/artifacts/ArtifactPanel.tsx": 5751,
-    "packages/web-shell/client/components/sidebar/WebShellSidebar.tsx": 12124,
+    "packages/web-shell/client/components/sidebar/WebShellSidebar.tsx": 12088,
     "packages/web-shell/client/daemon/session/DaemonSessionProvider.tsx": 7647,
     "packages/web-shell/client/hooks/useComposerCore.ts": 7385
   }
