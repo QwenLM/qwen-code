@@ -597,6 +597,25 @@ describe('ContextUsagePopover', () => {
     expect(document.activeElement).toBe(h.trigger);
   });
 
+  it('enters compaction settings by keyboard when it is the only action', async () => {
+    const h = await mount({
+      withCompactionSettings: true,
+      withDetails: false,
+      readOnly: true,
+    });
+    await act(async () => h.trigger.focus());
+    key(h.trigger, 'Escape');
+    await advance(200);
+    expect(h.card).toBeNull();
+    key(h.trigger, 'ArrowDown');
+    await advance(1);
+    expect(document.activeElement?.textContent).toBe('Compaction settings');
+    await act(async () =>
+      (document.activeElement as HTMLButtonElement).click(),
+    );
+    expect(h.compactionSettings).toHaveBeenCalledOnce();
+  });
+
   it('opens compaction settings from the popover and closes it', async () => {
     const h = await mount({ withCompactionSettings: true });
     await act(async () => h.trigger.focus());

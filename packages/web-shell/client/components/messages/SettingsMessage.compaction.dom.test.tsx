@@ -83,6 +83,47 @@ describe('SettingsMessage auto-compaction threshold', () => {
     );
   });
 
+  it('shows the scoped override and the default in the same units', () => {
+    const setting = thresholdSetting(0.65);
+    const container = renderPanel(
+      makeState(
+        [{ ...setting, values: { effective: 0.65, workspace: 0.65 } }],
+        okSetValue(),
+      ),
+    );
+    expect(thresholdInput(container).value).toBe('65');
+    expect(container.textContent).toContain('Default: 85%');
+    expect(container.textContent).not.toContain('0.85');
+  });
+
+  it.each([0.005, 0.654321])(
+    'does not validate or rewrite untouched %s on blur',
+    async (value) => {
+      const setValue = okSetValue();
+      const container = renderPanel(
+        makeState([thresholdSetting(value)], setValue),
+      );
+      act(() => thresholdInput(container).focus());
+      await blurThreshold(container);
+      expect(setValue).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain('Enter a percentage');
+    },
+  );
+
+  it.each(['1', '100'])('commits the inclusive limit %s', async (text) => {
+    const setValue = okSetValue();
+    const container = renderPanel(
+      makeState([thresholdSetting(undefined)], setValue),
+    );
+    typePercent(container, text);
+    await blurThreshold(container);
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'context.autoCompactThreshold',
+      Number(text) / 100,
+    );
+  });
+
   it.each(['0', '101', 'abc'])(
     'rejects %s without saving and restores the current percent',
     async (text) => {
@@ -97,6 +138,17 @@ describe('SettingsMessage auto-compaction threshold', () => {
 
       expect(setValue).not.toHaveBeenCalled();
       expect(thresholdInput(container).value).toBe('65');
+      expect(container.textContent).toContain(
+        'Enter a percentage between 1 and 100.',
+      );
+      typePercent(container, '75');
+      await blurThreshold(container);
+      expect(container.textContent).not.toContain('Enter a percentage');
+      expect(setValue).toHaveBeenCalledWith(
+        'workspace',
+        'context.autoCompactThreshold',
+        0.75,
+      );
     },
   );
 

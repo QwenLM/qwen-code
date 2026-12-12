@@ -1887,7 +1887,19 @@ describe('App session callbacks', () => {
   });
 
   it('opens Settings on the Context category from the composer compaction shortcut', async () => {
-    renderApp();
+    const { rerender } = renderApp({
+      settings: { excludeItems: ['setting:auto-compact-threshold'] },
+    });
+    await flush();
+    expect(
+      testState.latestChatEditorProps?.onOpenCompactionSettings,
+    ).toBeUndefined();
+    rerender({ settings: { includeItems: ['setting:fast-model'] } });
+    await flush();
+    expect(
+      testState.latestChatEditorProps?.onOpenCompactionSettings,
+    ).toBeUndefined();
+    rerender({ settings: {} });
     await flush();
 
     expect(

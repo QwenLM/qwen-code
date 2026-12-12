@@ -30614,7 +30614,7 @@ export function App({
                           contextUsageControls: connection.sessionId
                             ? contextUsageControls[connection.sessionId]
                             : undefined,
-                          onOpenCompactionSettings: settingsAvailable
+                          onOpenCompactionSettings: settingsAvailable && isSettingVisible('context.autoCompactThreshold',settingsPresentation)
                             ? handleOpenCompactionSettings
                             : undefined,
                           onOpenContextUsage: contextUsageAvailable

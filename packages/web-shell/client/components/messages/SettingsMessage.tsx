@@ -534,6 +534,10 @@ function SettingInput({
 
 const AUTO_COMPACT_THRESHOLD_KEY = 'context.autoCompactThreshold';
 
+function formatThresholdPercent(fraction: number) {
+  return String(Number((fraction * 100).toFixed(2)));
+}
+
 function PercentThresholdInput({
   name,
   label,
@@ -553,12 +557,14 @@ function PercentThresholdInput({
 }) {
   const fraction =
     typeof value === 'number' && Number.isFinite(value) ? value : defaultValue;
-  const currentPercent = String(Number((fraction * 100).toFixed(2)));
+  const currentPercent = formatThresholdPercent(fraction);
   const [draft, setDraft] = useState(currentPercent);
 
   useEffect(() => setDraft(currentPercent), [currentPercent]);
 
   const commit = () => {
+    // Older settings may have more precision or be below the editor minimum.
+    if (draft === currentPercent) return;
     const trimmed = draft.trim().replace(/%\s*$/, '');
     const parsed = Number(trimmed);
     if (!trimmed || !Number.isFinite(parsed) || parsed < 1 || parsed > 100) {
@@ -582,7 +588,7 @@ function PercentThresholdInput({
         aria-label={label}
         value={draft}
         disabled={disabled}
-        placeholder={String(Number((defaultValue * 100).toFixed(2)))}
+        placeholder={formatThresholdPercent(defaultValue)}
         className="w-[min(80px,50vw)] max-md:w-full"
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
@@ -1686,11 +1692,11 @@ export function SettingsMessage({
       setting.key !== 'general.displayLanguage' &&
       isSettingHonoredInScope(setting, otherScope) &&
       scopeHasValue(setting, otherScope);
-    const defaultValueText = formatDefaultSettingValue(
-      setting,
-      t,
-      formatSettingOption,
-    );
+    const defaultValueText =
+      setting.key === AUTO_COMPACT_THRESHOLD_KEY &&
+      typeof setting.default === 'number'
+        ? formatThresholdPercent(setting.default) + '%'
+        : formatDefaultSettingValue(setting, t, formatSettingOption);
     const unsetBadgeId =
       setting.type === 'boolean' && resolveValue(setting, scope) === undefined
         ? `${settingsId}-unset-${setting.key}`

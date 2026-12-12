@@ -88,6 +88,25 @@ describe('Web Shell auto-compaction threshold setting', () => {
     },
   );
 
+  it.each([0.01, 1])(
+    'accepts the inclusive threshold limit %s',
+    async (value) => {
+      const { app, persistSetting } = makeApp();
+      const response = await request(app).post('/workspace/settings').send({
+        scope: 'workspace',
+        key: 'context.autoCompactThreshold',
+        value,
+      });
+      expect(response.status).toBe(200);
+      expect(persistSetting).toHaveBeenCalledWith(
+        '/workspace',
+        SettingScope.Workspace,
+        'context.autoCompactThreshold',
+        value,
+      );
+    },
+  );
+
   it('removes the workspace key from disk and reads the inherited threshold', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'qwen-threshold-'));
     const path = join(dir, 'settings.json');
