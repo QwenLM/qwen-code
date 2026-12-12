@@ -23,6 +23,10 @@ import {
   buildPromptBlocks,
 } from '../utils/imageHandler.js';
 import { isAuthenticationRequiredError } from '../../utils/authErrors.js';
+import {
+  SESSION_TITLE_MAX_LENGTH,
+  sessionTitleLength,
+} from '@qwen-code/qwen-code-core';
 import { getErrorMessage } from '../../utils/errorMessage.js';
 import { stripZeroWidthSpaces } from '../../utils/inputPlaceholder.js';
 import {
@@ -1655,11 +1659,12 @@ export class SessionMessageHandler extends BaseMessageHandler {
         });
         return;
       }
-      // Matches SESSION_TITLE_MAX_LENGTH from @qwen-code/qwen-code-core/sessionService
-      if (trimmedTitle.length > 200) {
+      if (sessionTitleLength(trimmedTitle) > SESSION_TITLE_MAX_LENGTH) {
         this.sendToWebView({
           type: 'error',
-          data: { message: 'Name is too long. Maximum 200 characters.' },
+          data: {
+            message: `Name is too long. Maximum ${SESSION_TITLE_MAX_LENGTH} characters.`,
+          },
         });
         return;
       }
