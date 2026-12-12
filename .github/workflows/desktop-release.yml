@@ -75,7 +75,9 @@ permissions:
   contents: 'read'
 
 concurrency:
-  group: "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || inputs.draft && !inputs.clobber && 'draft' || 'publish' }}"
+  # Draft and clobber dispatches both write `desktop-v<version>`, so every
+  # release-writing run shares one group; only verification is isolated.
+  group: "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || 'publish' }}"
   cancel-in-progress: false
 
 env:
