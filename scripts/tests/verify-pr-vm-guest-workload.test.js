@@ -915,4 +915,369 @@ print(json.dumps({
       expect(res.tailHasPlaceholder).toBe(true);
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'resolve_drop_user falls back from node to nobody, fails closed when neither non-root account exists or explicit QWEN_VERIFY_AGENT_USER is empty/missing/uid-0, and run_workload converts resolution errors to inconclusive',
+    () => {
+      const root = makeTempDir('vgw-drop-');
+      const repoDir = join(root, 'repo');
+      const { baseRefOid, headRefOid } = makeFixtureRepo(repoDir);
+      const inputsDir = join(root, 'inputs');
+      const artifactsDir = join(root, 'artifacts');
+      mkdirSync(inputsDir, { mode: 0o700 });
+      mkdirSync(artifactsDir, { mode: 0o700 });
+      const fakeQwen = join(root, 'fake-qwen');
+      writeFileSync(fakeQwen, '#!/bin/sh\necho "0.28.7"\n', { mode: 0o755 });
+      writeFileSync(
+        join(inputsDir, 'manifest.json'),
+        JSON.stringify({
+          schemaVersion: 'verify-pr-vm-input-v1',
+          runId: 'drop-fail-closed-1',
+          repo: 'QwenLM/qwen-code',
+          prNumber: 18697,
+          baseRefOid,
+          headRefOid,
+          bundleSha256: '0'.repeat(64),
+          bundleBytes: 64,
+          entropyHex: 'a'.repeat(64),
+          modelProxy: {
+            port: 54,
+            nonce: 'n',
+            token: 't',
+            basePath: '/v1',
+            model: 'test-model',
+          },
+          prContext: {
+            repo: 'QwenLM/qwen-code',
+            pr: 18697,
+            baseRefOid,
+            headRefOid,
+            title: 'Drop user fail-closed test',
+          },
+        }),
+      );
+
+      const inheritedHome = join(root, 'inherited-home');
+      const workloadHome = join(root, 'wl-home');
+      mkdirSync(inheritedHome, { mode: 0o700 });
+      mkdirSync(workloadHome, { mode: 0o700 });
+
+      const pyOut = execFileSync(
+        'python3',
+        [
+          '-c',
+          `import importlib.util, json, os, pathlib, types
+spec = importlib.util.spec_from_file_location("gw", ${JSON.stringify(GUEST_WORKLOAD_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.os.geteuid = lambda: 0
+
+fake_pw = {
+    "nobody": types.SimpleNamespace(pw_name="nobody", pw_uid=65534, pw_gid=65534),
+}
+def fake_getpwnam(name):
+    if name in fake_pw:
+        return fake_pw[name]
+    raise KeyError(name)
+mod.pwd.getpwnam = fake_getpwnam
+
+def capture_err(fn):
+    try:
+        fn()
+        return None
+    except RuntimeError as exc:
+        return str(exc)
+
+os.environ.pop("QWEN_VERIFY_AGENT_USER", None)
+os.environ.pop("QWEN_VERIFY_KEEP_ROOT", None)
+r_fallback = mod.resolve_drop_user()
+
+# node with uid 0 must be skipped in favor of non-root nobody
+fake_pw["node"] = types.SimpleNamespace(pw_name="node", pw_uid=0, pw_gid=0)
+r_skip_uid0_node = mod.resolve_drop_user()
+
+# Both node and nobody having uid 0 must fail closed (never silently run as UID 0)
+fake_pw["nobody"] = types.SimpleNamespace(pw_name="nobody", pw_uid=0, pw_gid=0)
+both_uid0_err = capture_err(mod.resolve_drop_user)
+
+# Neither node nor nobody present in /etc/passwd must fail closed
+fake_pw.clear()
+neither_present_err = capture_err(mod.resolve_drop_user)
+
+# Normal non-root node takes precedence over nobody when unset
+fake_pw["nobody"] = types.SimpleNamespace(pw_name="nobody", pw_uid=65534, pw_gid=65534)
+fake_pw["node"] = types.SimpleNamespace(pw_name="node", pw_uid=1000, pw_gid=1000)
+r_prefers_node = mod.resolve_drop_user()
+
+# D4: Explicit non-root QWEN_VERIFY_AGENT_USER override succeeds and selects that user over node
+os.environ["QWEN_VERIFY_AGENT_USER"] = "nobody"
+r_explicit_nobody = mod.resolve_drop_user()
+
+# Explicit empty / whitespace QWEN_VERIFY_AGENT_USER fails closed
+os.environ["QWEN_VERIFY_AGENT_USER"] = ""
+explicit_empty_err = capture_err(mod.resolve_drop_user)
+os.environ["QWEN_VERIFY_AGENT_USER"] = "   "
+explicit_space_err = capture_err(mod.resolve_drop_user)
+
+# Explicit missing user fails closed instead of silently running as UID 0
+os.environ["QWEN_VERIFY_AGENT_USER"] = "missing-custom-user"
+explicit_missing_err = capture_err(mod.resolve_drop_user)
+
+# Explicit uid-0 user fails closed instead of silently running as UID 0
+fake_pw["root"] = types.SimpleNamespace(pw_name="root", pw_uid=0, pw_gid=0)
+os.environ["QWEN_VERIFY_AGENT_USER"] = "root"
+explicit_uid0_err = capture_err(mod.resolve_drop_user)
+
+os.environ.pop("QWEN_VERIFY_AGENT_USER", None)
+os.environ["QWEN_VERIFY_KEEP_ROOT"] = "1"
+r_keep_root = mod.resolve_drop_user()
+
+# End-to-end run_workload wiring (R3-1: isolate HOME inside temp workloadHome)
+os.environ.pop("QWEN_VERIFY_KEEP_ROOT", None)
+os.environ["HOME"] = ${JSON.stringify(workloadHome)}
+os.environ["QWEN_VERIFY_AGENT_USER"] = ""
+os.environ["QWEN_VERIFY_WORKSPACE"] = ${JSON.stringify(repoDir)}
+os.environ["QWEN_VERIFY_INPUTS_DIR"] = ${JSON.stringify(inputsDir)}
+os.environ["QWEN_VERIFY_ARTIFACTS_DIR"] = ${JSON.stringify(artifactsDir)}
+os.environ["QWEN_VERIFY_BASE_OID"] = ${JSON.stringify(baseRefOid)}
+os.environ["QWEN_VERIFY_HEAD_OID"] = ${JSON.stringify(headRefOid)}
+os.environ["OPENAI_BASE_URL"] = "http://127.0.0.1:9/v1"
+os.environ["OPENAI_API_KEY"] = "round-token"
+os.environ["QWEN_VERIFY_CLI_BIN"] = ${JSON.stringify(fakeQwen)}
+wl_rc = mod.run_workload()
+wl_verdict = (pathlib.Path(${JSON.stringify(artifactsDir)}) / "verdict.txt").read_text().strip()
+wl_summary = json.loads((pathlib.Path(${JSON.stringify(artifactsDir)}) / "logs" / "workload-summary.json").read_text())
+
+print(json.dumps({
+    "fallback": list(r_fallback) if r_fallback else None,
+    "skipUid0Node": list(r_skip_uid0_node) if r_skip_uid0_node else None,
+    "bothUid0Err": both_uid0_err,
+    "neitherPresentErr": neither_present_err,
+    "prefersNode": list(r_prefers_node) if r_prefers_node else None,
+    "explicitNobody": list(r_explicit_nobody) if r_explicit_nobody else None,
+    "explicitEmptyErr": explicit_empty_err,
+    "explicitSpaceErr": explicit_space_err,
+    "explicitMissingErr": explicit_missing_err,
+    "explicitUid0Err": explicit_uid0_err,
+    "keepRoot": list(r_keep_root) if r_keep_root else None,
+    "wlRc": wl_rc,
+    "wlVerdict": wl_verdict,
+    "wlFallbackReason": wl_summary.get("fallbackReason"),
+}))`,
+        ],
+        {
+          encoding: 'utf8',
+          env: { ...process.env, HOME: inheritedHome },
+        },
+      );
+      const parsed = JSON.parse(pyOut);
+      expect(parsed.fallback).toEqual(['nobody', 65534, 65534]);
+      expect(parsed.skipUid0Node).toEqual(['nobody', 65534, 65534]);
+      expect(parsed.bothUid0Err).toMatch(/no non-root guest agent user/);
+      expect(parsed.neitherPresentErr).toMatch(/no non-root guest agent user/);
+      expect(parsed.prefersNode).toEqual(['node', 1000, 1000]);
+      expect(parsed.explicitNobody).toEqual(['nobody', 65534, 65534]);
+      expect(parsed.explicitEmptyErr).toMatch(/is empty/);
+      expect(parsed.explicitSpaceErr).toMatch(/is empty/);
+      expect(parsed.explicitMissingErr).toMatch(/does not exist.*refusing/);
+      expect(parsed.explicitUid0Err).toMatch(/resolves to uid 0.*refusing/);
+      expect(parsed.keepRoot).toBeNull();
+      expect(parsed.wlRc).toBe(0);
+      expect(parsed.wlVerdict).toBe('inconclusive');
+      expect(parsed.wlFallbackReason).toMatch(
+        /failed to resolve non-root agent user:.*is empty/,
+      );
+      // R3-1 pin: all workload directories stay inside workloadHome, zero leakage into inheritedHome
+      expect(existsSync(join(workloadHome, 'verify-context', 'pr.json'))).toBe(
+        true,
+      );
+      for (const leaked of [
+        'agent-home',
+        'agent-logs',
+        'scratch',
+        'verify-context',
+      ]) {
+        expect(existsSync(join(inheritedHome, leaked)), leaked).toBe(false);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'wires /opt-only Java/Maven PATH (R2-8), system-PATH-only Maven MAVEN_OPTS without gateway (R2-6, R2-17), and writable per-round Playwright cache over read-only pre-baked dir (R2-7, R2-17)',
+    () => {
+      const root = makeTempDir('gwl-toolchain-');
+      const agentHome1 = join(root, 'home-opt');
+      const agentHome2 = join(root, 'home-sysmvn');
+      const optJavaBin = join(root, 'opt-java', 'bin');
+      const optMvnBin = join(root, 'opt-maven', 'bin');
+      const sysBin = join(root, 'sys-bin');
+      const prebakedPw = join(root, 'opt-ms-playwright');
+      const revADir = join(prebakedPw, 'chromium-1228');
+      const prebakedLinks = join(prebakedPw, '.links');
+      const prebakedDirlock = join(prebakedPw, '__dirlock');
+      mkdirSync(agentHome1, { recursive: true });
+      mkdirSync(agentHome2, { recursive: true });
+      mkdirSync(optJavaBin, { recursive: true });
+      mkdirSync(optMvnBin, { recursive: true });
+      mkdirSync(sysBin, { recursive: true });
+      mkdirSync(revADir, { recursive: true });
+      mkdirSync(prebakedLinks, { recursive: true });
+      mkdirSync(prebakedDirlock, { recursive: true });
+
+      writeFileSync(join(optJavaBin, 'java'), '#!/bin/sh\necho OPT_JAVA_OK\n', {
+        mode: 0o755,
+      });
+      writeFileSync(join(optMvnBin, 'mvn'), '#!/bin/sh\necho OPT_MVN_OK\n', {
+        mode: 0o755,
+      });
+      writeFileSync(join(sysBin, 'mvn'), '#!/bin/sh\necho SYS_MVN_OK\n', {
+        mode: 0o755,
+      });
+      writeFileSync(join(revADir, 'INSTALLATION_COMPLETE'), 'revA\n', {
+        mode: 0o444,
+      });
+      writeFileSync(join(prebakedLinks, 'prebaked-sha1'), '/opt/pw\n', {
+        mode: 0o444,
+      });
+      // Lock pre-baked dir, .links, and __dirlock read-only (0555) to verify R2-7 & M24 never write into /opt
+      chmodSync(revADir, 0o555);
+      chmodSync(prebakedLinks, 0o555);
+      chmodSync(prebakedDirlock, 0o555);
+      chmodSync(prebakedPw, 0o555);
+
+      try {
+        const pyOut = execFileSync(
+          'python3',
+          [
+            '-c',
+            `import importlib.util, json, os, subprocess
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("gw", ${JSON.stringify(GUEST_WORKLOAD_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Case 1 (R2-8 + R2-7 + M24 + R2-17): /opt-only Java & Maven, no gateway, read-only pre-baked Playwright cache with .links and __dirlock
+pw_cache = mod.prepare_playwright_cache(${JSON.stringify(agentHome1)}, prebaked_dir=${JSON.stringify(prebakedPw)})
+env1 = {"PATH": "/opt/python/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
+mod.configure_runtime_toolchain_env(
+    env1,
+    ${JSON.stringify(agentHome1)},
+    maven_mirror_configured=False,
+    playwright_cache_dir=pw_cache,
+    java_home_dir=${JSON.stringify(join(root, 'opt-java'))},
+    maven_home_dir=${JSON.stringify(join(root, 'opt-maven'))},
+)
+java_out = subprocess.check_output(["java"], env=env1, text=True).strip()
+mvn_out = subprocess.check_output(["mvn"], env=env1, text=True).strip()
+# Simulate Playwright registry.install(): create __dirlock, mkdir .links, write .links/<sha1>, and install rev B
+pw_path = Path(env1["PLAYWRIGHT_BROWSERS_PATH"])
+links_is_symlink = (pw_path / ".links").is_symlink()
+dirlock_is_symlink = (pw_path / "__dirlock").is_symlink()
+(pw_path / "__dirlock").mkdir()
+round_links = pw_path / ".links"
+round_links.mkdir(exist_ok=True)
+(round_links / "workspace-pkg-sha1").write_text("/work/repo/node_modules/playwright-core\\n")
+rev_b = pw_path / "chromium-1200"
+rev_b.mkdir()
+(rev_b / "INSTALLATION_COMPLETE").write_text("revB\\n")
+rev_a_readable = (pw_path / "chromium-1228" / "INSTALLATION_COMPLETE").read_text().strip()
+
+# Case 2 (R2-6): system-PATH-only mvn (no /opt/maven, no gateway) still sets MAVEN_OPTS
+env2 = {"PATH": ${JSON.stringify(sysBin)} + ":/usr/bin:/bin"}
+mod.configure_runtime_toolchain_env(
+    env2,
+    ${JSON.stringify(agentHome2)},
+    maven_mirror_configured=False,
+    playwright_cache_dir=None,
+    java_home_dir=${JSON.stringify(join(root, 'no-such-java'))},
+    maven_home_dir=${JSON.stringify(join(root, 'no-such-maven'))},
+)
+
+print(json.dumps({
+    "env1Path": env1["PATH"],
+    "env1JavaHome": env1.get("JAVA_HOME"),
+    "env1MavenHome": env1.get("MAVEN_HOME"),
+    "env1MavenOpts": env1.get("MAVEN_OPTS"),
+    "env1PwPath": env1.get("PLAYWRIGHT_BROWSERS_PATH"),
+    "javaOut": java_out,
+    "mvnOut": mvn_out,
+    "linksIsSymlink": links_is_symlink,
+    "dirlockIsSymlink": dirlock_is_symlink,
+    "roundLinksWritable": (round_links / "workspace-pkg-sha1").is_file(),
+    "prebakedLinksEntries": sorted(os.listdir(${JSON.stringify(prebakedLinks)})),
+    "revAReadable": rev_a_readable,
+    "revBInstalledInRoundCache": (rev_b / "INSTALLATION_COMPLETE").is_file(),
+    "prebakedEntries": sorted(os.listdir(${JSON.stringify(prebakedPw)})),
+    "env2MavenHome": env2.get("MAVEN_HOME"),
+    "env2MavenOpts": env2.get("MAVEN_OPTS"),
+}))`,
+          ],
+          { encoding: 'utf8' },
+        );
+        const res = JSON.parse(pyOut);
+        expect(res.env1JavaHome).toBe(join(root, 'opt-java'));
+        expect(res.env1MavenHome).toBe(join(root, 'opt-maven'));
+        expect(res.env1MavenOpts).toBe(`-Duser.home=${agentHome1}`);
+        expect(res.env1Path).toContain(
+          '/opt/python/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+        );
+        expect(res.javaOut).toBe('OPT_JAVA_OK');
+        expect(res.mvnOut).toBe('OPT_MVN_OK');
+        expect(res.env1PwPath).toBe(
+          join(agentHome1, '.cache', 'ms-playwright'),
+        );
+        expect(res.linksIsSymlink).toBe(false);
+        expect(res.dirlockIsSymlink).toBe(false);
+        expect(res.roundLinksWritable).toBe(true);
+        expect(res.prebakedLinksEntries).toEqual(['prebaked-sha1']);
+        expect(res.revAReadable).toBe('revA');
+        expect(res.revBInstalledInRoundCache).toBe(true);
+        expect(res.prebakedEntries).toEqual([
+          '.links',
+          '__dirlock',
+          'chromium-1228',
+        ]);
+        expect(res.env2MavenHome).toBeNull();
+        expect(res.env2MavenOpts).toBe(`-Duser.home=${agentHome2}`);
+
+        // R1-3: read_workspace_shallow_boundaries & build_agent_prompts disclose shallow truncation only when .git/shallow exists
+        const shallowWs = join(root, 'ws-shallow');
+        const fullWs = join(root, 'ws-full');
+        mkdirSync(join(shallowWs, '.git'), { recursive: true });
+        mkdirSync(join(fullWs, '.git'), { recursive: true });
+        const boundOid = 'a'.repeat(40);
+        writeFileSync(join(shallowWs, '.git', 'shallow'), `${boundOid}\n`);
+        const promptCheck = JSON.parse(
+          execFileSync(
+            'python3',
+            [
+              '-c',
+              `import importlib.util, json
+spec = importlib.util.spec_from_file_location("gw", ${JSON.stringify(GUEST_WORKLOAD_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+b_shallow = mod.read_workspace_shallow_boundaries(${JSON.stringify(shallowWs)})
+b_full = mod.read_workspace_shallow_boundaries(${JSON.stringify(fullWs)})
+manifest = {"prNumber": 1, "repo": "QwenLM/qwen-code", "baseRefOid": "b"*40, "headRefOid": "c"*40}
+_, sys_shallow = mod.build_agent_prompts(manifest=manifest, workspace_dir=${JSON.stringify(shallowWs)}, scratch_dir="/tmp", output_dir="/tmp/o", prev_report_path=None, shallow_boundaries=b_shallow)
+_, sys_full = mod.build_agent_prompts(manifest=manifest, workspace_dir=${JSON.stringify(fullWs)}, scratch_dir="/tmp", output_dir="/tmp/o", prev_report_path=None, shallow_boundaries=b_full)
+print(json.dumps({"bShallow": b_shallow, "bFull": b_full, "sysShallow": sys_shallow, "sysFull": sys_full}))`,
+            ],
+            { encoding: 'utf8' },
+          ),
+        );
+        expect(promptCheck.bShallow).toEqual([boundOid]);
+        expect(promptCheck.bFull).toEqual([]);
+        expect(promptCheck.sysShallow).toContain(
+          'shallow (truncated at aaaaaaaaaaaa)',
+        );
+        expect(promptCheck.sysFull).not.toContain('shallow (truncated at');
+      } finally {
+        chmodSync(prebakedPw, 0o755);
+        chmodSync(prebakedLinks, 0o755);
+        chmodSync(prebakedDirlock, 0o755);
+        chmodSync(revADir, 0o755);
+      }
+    },
+  );
 });

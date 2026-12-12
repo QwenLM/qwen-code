@@ -27,10 +27,12 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACK, GREETING } from '../verify-pr-vm-collector.mjs';
 import {
+  PROFILE_ROOTFS_FILENAMES,
   copyIsolatedAsset,
   discoverLocalVmDefaults,
   probeHostCapabilities,
   probeSeatbeltEnforcement,
+  profileSatisfies,
   renderVfkitSeatbeltProfile,
   stageLocalVmRound,
   verifyFirecrackerDiskConfig,
@@ -1779,6 +1781,452 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
           homeDir: root,
         }),
       ).toThrow(/positive integer/);
+
+      // macOS defaults & probeHostCapabilities: un-gated cross-platform Homebrew
+      // Cellar layout tests pinning withinDir, basename, executable-mode, and
+      // explicit-override symlink refusal on every CI lane.
+      const macAssets = join(root, 'mac-assets');
+      mkdirSync(macAssets, { mode: 0o700 });
+      const macKernel = join(macAssets, 'golden-Image');
+      writeFileSync(macKernel, 'arm64-image', { mode: 0o444 });
+
+      const fakeBrew = join(root, 'fake-brew');
+      const fakeBrewBin = join(fakeBrew, 'bin');
+      const fakeCellarVfBin = join(fakeBrew, 'Cellar', 'vfkit', '0.6.4', 'bin');
+      const fakeCellarOtherBin = join(
+        fakeBrew,
+        'Cellar',
+        'other',
+        '1.0.0',
+        'bin',
+      );
+      mkdirSync(fakeBrewBin, { recursive: true, mode: 0o700 });
+      mkdirSync(fakeCellarVfBin, { recursive: true, mode: 0o700 });
+      mkdirSync(fakeCellarOtherBin, { recursive: true, mode: 0o700 });
+      const cellarRealVfkit = join(fakeCellarVfBin, 'vfkit');
+      writeFileSync(
+        cellarRealVfkit,
+        '#!/bin/sh\necho "vfkit version: v0.6.4"\n',
+        { mode: 0o755 },
+      );
+      const brewSymVfkit = join(fakeBrewBin, 'vfkit');
+      symlinkSync(cellarRealVfkit, brewSymVfkit);
+
+      // (a) Valid Homebrew Cellar symlink resolves in BOTH discoverLocalVmDefaults and probeHostCapabilities
+      const dMacBrew = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: fakeBrewBin },
+        homeDir: root,
+        standardBinDirs: [fakeBrewBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [fakeBrew],
+      });
+      expect(dMacBrew.kernelPath).toBe(macKernel);
+      expect(dMacBrew.vfkitBin).toBe(cellarRealVfkit);
+
+      const probeBrew = probeHostCapabilities({
+        platform: 'darwin',
+        arch: 'arm64',
+        envPath: fakeBrewBin,
+        homebrewPrefixes: [fakeBrew],
+        sandboxExecBin: join(root, 'no-sb'),
+        codesignBin: join(root, 'no-cs'),
+      });
+      expect(probeBrew.vfkit.vfkitBin).toBe(cellarRealVfkit);
+      expect(probeBrew.vfkit.reasons).not.toContain(
+        'vfkit-binary:symlink-refused',
+      );
+
+      // (b) Explicit vfkitBin symlink stays verbatim & refused by probeHostCapabilities
+      const dMacExplicit = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        vfkitBin: brewSymVfkit,
+        env: { PATH: fakeBrewBin },
+        homeDir: root,
+        standardBinDirs: [fakeBrewBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [fakeBrew],
+      });
+      expect(dMacExplicit.vfkitBin).toBe(brewSymVfkit);
+      const probeExplicit = probeHostCapabilities({
+        platform: 'darwin',
+        arch: 'arm64',
+        vfkitBin: brewSymVfkit,
+        envPath: fakeBrewBin,
+        homebrewPrefixes: [fakeBrew],
+        sandboxExecBin: join(root, 'no-sb'),
+        codesignBin: join(root, 'no-cs'),
+      });
+      expect(probeExplicit.vfkit.reasons).toContain(
+        'vfkit-binary:symlink-refused',
+      );
+
+      // (c) Symlink outside Cellar/vfkit, wrong package Cellar, wrong basename, or non-executable
+      // target MUST NOT be resolved (all stay refused as symlink-refused).
+      const outsideTarget = join(root, 'outside-vfkit');
+      writeFileSync(outsideTarget, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const wrongPkgTarget = join(fakeCellarOtherBin, 'vfkit');
+      writeFileSync(wrongPkgTarget, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+      for (const [label, target] of [
+        ['outside-cellar', outsideTarget],
+        ['wrong-cellar-pkg', wrongPkgTarget],
+      ]) {
+        const badPrefix = join(root, `brew-${label}`);
+        const badBin = join(badPrefix, 'bin');
+        mkdirSync(badBin, { recursive: true, mode: 0o700 });
+        mkdirSync(join(badPrefix, 'Cellar', 'vfkit'), {
+          recursive: true,
+          mode: 0o700,
+        });
+        const badSym = join(badBin, 'vfkit');
+        symlinkSync(target, badSym);
+        const dBad = discoverLocalVmDefaults({
+          platform: 'darwin',
+          arch: 'arm64',
+          env: { PATH: badBin },
+          homeDir: root,
+          standardBinDirs: [badBin],
+          assetSearchDirs: [macAssets],
+          homebrewPrefixes: [badPrefix],
+        });
+        expect(dBad.vfkitBin, label).toBe(badSym);
+        const pBad = probeHostCapabilities({
+          platform: 'darwin',
+          arch: 'arm64',
+          envPath: badBin,
+          homebrewPrefixes: [badPrefix],
+          sandboxExecBin: join(root, 'no-sb'),
+          codesignBin: join(root, 'no-cs'),
+        });
+        expect(pBad.vfkit.reasons, label).toContain(
+          'vfkit-binary:symlink-refused',
+        );
+        expect(
+          pBad.vfkit.reasons.some((r) => r.startsWith('vfkit-homebrew:')),
+          label,
+        ).toBe(false);
+      }
+
+      // Wrong basename INSIDE the same prefix's Cellar/vfkit (pins basename check directly)
+      const wrongBasePrefix = join(root, 'brew-wrong-basename');
+      const wrongBaseBin = join(wrongBasePrefix, 'bin');
+      const wrongBaseCellar = join(
+        wrongBasePrefix,
+        'Cellar',
+        'vfkit',
+        '0.6.4',
+        'bin',
+      );
+      mkdirSync(wrongBaseBin, { recursive: true, mode: 0o700 });
+      mkdirSync(wrongBaseCellar, { recursive: true, mode: 0o700 });
+      const wrongBaseTarget = join(wrongBaseCellar, 'evil');
+      writeFileSync(wrongBaseTarget, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const wrongBaseSym = join(wrongBaseBin, 'vfkit');
+      symlinkSync(wrongBaseTarget, wrongBaseSym);
+      const dWrongBase = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: wrongBaseBin },
+        homeDir: root,
+        standardBinDirs: [wrongBaseBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [wrongBasePrefix],
+      });
+      expect(dWrongBase.vfkitBin).toBe(wrongBaseSym);
+      const pWrongBase = probeHostCapabilities({
+        platform: 'darwin',
+        arch: 'arm64',
+        envPath: wrongBaseBin,
+        homebrewPrefixes: [wrongBasePrefix],
+        sandboxExecBin: join(root, 'no-sb'),
+        codesignBin: join(root, 'no-cs'),
+      });
+      expect(pWrongBase.vfkit.reasons).toContain(
+        'vfkit-binary:symlink-refused',
+      );
+
+      // Non-executable regular file inside Cellar/vfkit/bin/vfkit stays unresolved
+      const noExecPrefix = join(root, 'brew-noexec');
+      const noExecBin = join(noExecPrefix, 'bin');
+      const noExecCellar = join(
+        noExecPrefix,
+        'Cellar',
+        'vfkit',
+        '0.6.4',
+        'bin',
+      );
+      mkdirSync(noExecBin, { recursive: true, mode: 0o700 });
+      mkdirSync(noExecCellar, { recursive: true, mode: 0o700 });
+      const noExecReal = join(noExecCellar, 'vfkit');
+      writeFileSync(noExecReal, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+      const noExecSym = join(noExecBin, 'vfkit');
+      symlinkSync(noExecReal, noExecSym);
+      const dNoExec = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: noExecBin },
+        homeDir: root,
+        standardBinDirs: [noExecBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [noExecPrefix],
+      });
+      expect(dNoExec.vfkitBin).toBe(noExecSym);
+
+      // Untrusted directory outside configured homebrewPrefixes is never dereferenced
+      const untrustedBinDir = join(root, 'untrusted-bin');
+      mkdirSync(untrustedBinDir, { mode: 0o700 });
+      const untrustedVfSym = join(untrustedBinDir, 'vfkit');
+      symlinkSync(cellarRealVfkit, untrustedVfSym);
+      const dMacUntrusted = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: untrustedBinDir },
+        homeDir: root,
+        standardBinDirs: [untrustedBinDir],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [fakeBrew],
+      });
+      expect(dMacUntrusted.vfkitBin).toBe(untrustedVfSym);
+
+      // (d) R2-3a: Stray wrapper symlink at a standard prefix with NO Cellar/vfkit dir
+      // must NOT throw ENOENT — stays unresolved and fails closed with symlink-refused.
+      const noCellarPrefix = join(root, 'brew-no-cellar');
+      const noCellarBin = join(noCellarPrefix, 'bin');
+      mkdirSync(noCellarBin, { recursive: true, mode: 0o700 });
+      const noCellarSym = join(noCellarBin, 'vfkit');
+      symlinkSync(outsideTarget, noCellarSym);
+      const dNoCellar = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: noCellarBin },
+        homeDir: root,
+        standardBinDirs: [noCellarBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [noCellarPrefix],
+      });
+      expect(dNoCellar.vfkitBin).toBe(noCellarSym);
+      const pNoCellar = probeHostCapabilities({
+        platform: 'darwin',
+        arch: 'arm64',
+        envPath: noCellarBin,
+        homebrewPrefixes: [noCellarPrefix],
+        sandboxExecBin: join(root, 'no-sb'),
+        codesignBin: join(root, 'no-cs'),
+      });
+      expect(pNoCellar.vfkit.reasons).toContain('vfkit-binary:symlink-refused');
+      expect(pNoCellar.vfkit.reasons).toContain('vfkit-homebrew:ENOENT');
+
+      // (e) R2-3b: Empty PATH (e.g. GUI/launchd shell) still resolves the Homebrew
+      // wrapper symlink via standardBinDirs (fallbackDirs arm of findLocalBinary).
+      const dEmptyPath = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [fakeBrewBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [fakeBrew],
+      });
+      expect(dEmptyPath.vfkitBin).toBe(cellarRealVfkit);
+
+      // (f) Dangling Homebrew wrapper symlink (e.g. uninstalled formula) preserves
+      // the underlying ENOENT cause as vfkit-homebrew:ENOENT while staying fail-closed.
+      const danglingBrew = join(root, 'brew-dangling');
+      const danglingBin = join(danglingBrew, 'bin');
+      mkdirSync(danglingBin, { recursive: true, mode: 0o700 });
+      mkdirSync(join(danglingBrew, 'Cellar', 'vfkit'), {
+        recursive: true,
+        mode: 0o700,
+      });
+      const danglingSym = join(danglingBin, 'vfkit');
+      symlinkSync(
+        join(danglingBrew, 'Cellar', 'vfkit', '0.6.4', 'bin', 'vfkit'),
+        danglingSym,
+      );
+      const pDangling = probeHostCapabilities({
+        platform: 'darwin',
+        arch: 'arm64',
+        envPath: danglingBin,
+        homebrewPrefixes: [danglingBrew],
+        sandboxExecBin: join(root, 'no-sb'),
+        codesignBin: join(root, 'no-cs'),
+      });
+      expect(pDangling.vfkit.available).toBe(false);
+      expect(pDangling.vfkit.reasons).toContain('vfkit-homebrew:ENOENT');
+      expect(pDangling.vfkit.reasons).toContain('vfkit-binary:symlink-refused');
+
+      // Profile-aware rootfs discovery, manifest profile parsing, and profileSatisfies matrix
+      expect(Object.keys(PROFILE_ROOTFS_FILENAMES)).toEqual(
+        expect.arrayContaining([
+          'standard',
+          'java',
+          'browser',
+          'full',
+          'minimal',
+        ]),
+      );
+      expect(profileSatisfies('full', 'java')).toBe(true);
+      expect(profileSatisfies('full', 'browser')).toBe(true);
+      expect(profileSatisfies('java', 'standard')).toBe(true);
+      expect(profileSatisfies('java', 'browser')).toBe(false);
+      expect(profileSatisfies('standard', 'java')).toBe(false);
+      expect(profileSatisfies('minimal', 'standard')).toBe(false);
+      expect(profileSatisfies(null, 'standard')).toBe(false);
+      // R1-10: prototype property names must never bypass profileSatisfies
+      expect(profileSatisfies('constructor', 'standard')).toBe(false);
+      expect(profileSatisfies('toString', 'java')).toBe(false);
+      expect(PROFILE_ROOTFS_FILENAMES.java).toEqual([
+        'golden-java21.ext4',
+        'golden-java.ext4',
+        'golden-full.ext4',
+      ]);
+      expect(PROFILE_ROOTFS_FILENAMES.browser).toEqual([
+        'golden-browser.ext4',
+        'golden-chromium.ext4',
+        'golden-full.ext4',
+      ]);
+
+      const javaImg = join(assetsDir, 'golden-java21.ext4');
+      const javaMan = join(assetsDir, 'golden-java21.manifest.json');
+      const fullImg = join(assetsDir, 'golden-full.ext4');
+      const fullMan = join(assetsDir, 'golden-full.manifest.json');
+      const javaSha = 'b'.repeat(64);
+      const fullSha = 'c'.repeat(64);
+      writeFileSync(javaImg, 'java-rootfs', { mode: 0o444 });
+      writeFileSync(
+        javaMan,
+        `${JSON.stringify({ profile: 'java', imageSha256: javaSha })}\n`,
+        { mode: 0o444 },
+      );
+      writeFileSync(fullImg, 'full-rootfs', { mode: 0o444 });
+      writeFileSync(
+        fullMan,
+        `${JSON.stringify({ profile: 'full', imageSha256: fullSha })}\n`,
+        { mode: 0o444 },
+      );
+
+      const dJava = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dJava.profile).toBe('java');
+      expect(dJava.rootfsPath).toBe(javaImg);
+      expect(dJava.manifestProfile).toBe('java');
+      expect(dJava.expectedRootfsSha256).toBe(javaSha);
+
+      // browser profile falls back to golden-full.ext4 when golden-browser.ext4 is absent
+      const dBrowser = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'browser',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dBrowser.rootfsPath).toBe(fullImg);
+      expect(dBrowser.manifestProfile).toBe('full');
+      expect(dBrowser.expectedRootfsSha256).toBe(fullSha);
+
+      // Profile-specific env override QWEN_VERIFY_VM_ROOTFS_JAVA takes precedence over generic env
+      const customJavaImg = join(root, 'custom-java.ext4');
+      writeFileSync(customJavaImg, 'custom-java', { mode: 0o444 });
+      const dEnvJava = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: {
+          PATH: '',
+          QWEN_VERIFY_VM_ROOTFS: rootfs,
+          QWEN_VERIFY_VM_ROOTFS_JAVA: customJavaImg,
+        },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dEnvJava.rootfsPath).toBe(customJavaImg);
+
+      // R1-4: QWEN_VERIFY_VM_ROOTFS_STANDARD works for profile 'standard'
+      const customStdImg = join(root, 'custom-std.ext4');
+      writeFileSync(customStdImg, 'custom-std', { mode: 0o444 });
+      const dEnvStd = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'standard',
+        env: {
+          PATH: '',
+          QWEN_VERIFY_VM_ROOTFS: rootfs,
+          QWEN_VERIFY_VM_ROOTFS_STANDARD: customStdImg,
+        },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dEnvStd.rootfsPath).toBe(customStdImg);
+
+      // R1-16: generic QWEN_VERIFY_VM_ROOTFS outranks profile filename discovery when per-profile env is unset
+      const dGenericPrecedence = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: {
+          PATH: '',
+          QWEN_VERIFY_VM_ROOTFS: rootfs,
+        },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dGenericPrecedence.rootfsPath).toBe(rootfs);
+
+      // R1-9: java profile falls back to golden-full.ext4 on a full-only host
+      const fullOnlyDir = join(root, 'full-only-assets');
+      mkdirSync(fullOnlyDir, { mode: 0o755 });
+      const fullOnlyImg = join(fullOnlyDir, 'golden-full.ext4');
+      const fullOnlyMan = join(fullOnlyDir, 'golden-full.manifest.json');
+      writeFileSync(fullOnlyImg, 'full-only', { mode: 0o444 });
+      writeFileSync(
+        fullOnlyMan,
+        `${JSON.stringify({ profile: 'full', imageSha256: fullSha })}\n`,
+        { mode: 0o444 },
+      );
+      const dJavaFallbackFull = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [fullOnlyDir],
+      });
+      expect(dJavaFallbackFull.rootfsPath).toBe(fullOnlyImg);
+      expect(dJavaFallbackFull.manifestProfile).toBe('full');
+
+      // Unknown and prototype-key profiles fail closed
+      expect(() =>
+        discoverLocalVmDefaults({
+          platform: 'linux',
+          profile: 'unknown-profile',
+          env: { PATH: '' },
+          homeDir: root,
+        }),
+      ).toThrow(/unknown golden rootfs profile/);
+      expect(() =>
+        discoverLocalVmDefaults({
+          platform: 'linux',
+          profile: 'toString',
+          env: { PATH: '' },
+          homeDir: root,
+        }),
+      ).toThrow(/unknown golden rootfs profile/);
     },
   );
 });

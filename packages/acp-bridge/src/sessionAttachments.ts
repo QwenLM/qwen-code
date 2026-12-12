@@ -9,7 +9,10 @@ import { tmpdir } from 'node:os';
 import { readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import type { ContentBlock } from '@agentclientprotocol/sdk';
-import { DAEMON_ATTACHMENT_CONTEXT_META_KEY } from './bridgeTypes.js';
+import {
+  DAEMON_ATTACHMENT_CONTEXT_META_KEY,
+  DAEMON_ATTACHMENT_PATH_META_KEY,
+} from './bridgeTypes.js';
 import { getSpecificMimeType } from '@qwen-code/qwen-code-core';
 import {
   SessionAttachmentUploads,
@@ -868,6 +871,34 @@ export class SessionAttachmentStore {
     return found.map(({ reference }) => reference);
   }
 
+  async hasAttachments(): Promise<boolean> {
+    const release = await this.acquireReadPublication();
+    try {
+      for (const directory of [
+        this.persistentDirectory ?? this.activeDirectory,
+        this.persistentFallbackDirectory,
+      ]) {
+        if (!directory) continue;
+        try {
+          const entries = await fs.readdir(directory, { withFileTypes: true });
+          if (
+            entries.some(
+              (entry) =>
+                entry.isFile() && safeAttachmentName(entry.name) === entry.name,
+            )
+          ) {
+            return true;
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+      return false;
+    } finally {
+      release();
+    }
+  }
+
   async copyFrom(source: SessionAttachmentStore): Promise<void> {
     if (source === this) return;
     if (this.closed || this.closing) {
@@ -1258,7 +1289,12 @@ export class SessionAttachmentStore {
       return {
         type: 'resource',
         resource,
-        _meta: context,
+        _meta: {
+          ...context,
+          ...('text' in resource
+            ? { [DAEMON_ATTACHMENT_PATH_META_KEY]: attachment.absolutePath }
+            : {}),
+        },
       } as ContentBlock;
     }
     return {

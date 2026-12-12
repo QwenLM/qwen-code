@@ -9,8 +9,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 public interface HarnessConnector extends AutoCloseable {
     public boolean isAvailable();
@@ -22,16 +24,13 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsPublicChildAgents() { return false; }
 
+    /** The boot ID of the Harness that answered the lifecycle close, or null when no Harness was asked. */
     public default String closeSession(OperationRecord operation) {
         return closeSession(operation.tenantId(), operation.sessionId());
     }
 
     public default void runLifecycleChildOperation(OperationRecord operation, Map<String, Object> body) {
         runChildOperation(operation.tenantId(), operation.sessionId(), body);
-    }
-
-    public default Map<String, Object> drainInstance(String instanceId, String operationId) {
-        throw new UnsupportedOperationException("Harness drain is unavailable");
     }
 
     public default Map<String, Object> releaseOwnership(String tenantId, String sessionId,
@@ -65,8 +64,8 @@ public interface HarnessConnector extends AutoCloseable {
     public default boolean supportsEventIngest() { return false; }
 
     /**
-     * Whether a work-pull poller with this instance and boot may claim: a negotiated pool member, or a holder-channel
-     * poller recorded with {@link #recordHolderPoller}.
+     * Whether a work-pull poller with this instance and boot may claim: a live poller recorded with
+     * {@link #recordHolderPoller} whose capabilities satisfy the shared active feature contract.
      */
     public default boolean acceptsWorkPullClaims(String instanceId, String bootId) { return false; }
 
@@ -77,8 +76,33 @@ public interface HarnessConnector extends AutoCloseable {
     public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
     }
 
+    /** Whether the connector still waits for a shared feature contract; readiness stays down until then. */
+    public default boolean awaitsContract() { return false; }
+
+    /**
+     * Database-time age of this Session's recorded claim demand when no live pull holder covers it,
+     * or null when no demand is recorded or a live pull holder holds the Session.
+     */
+    public default Long unclaimedDemandAgeMillis(String tenantId, String sessionId) {
+        return null;
+    }
+
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
     public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
+
+    /**
+     * Whether the claimer of this placement has the features that its Session needs or, for the claim of a lifecycle
+     * operation, that the operation needs.
+     */
+    public default boolean servesClaim(HarnessPlacementStore.Placement placement,
+            HarnessPlacementStore.LifecycleClaim lifecycle) {
+        return true;
+    }
+
+    /** Whether the poller negotiated linked package preparation. */
+    public default boolean acceptsPackagePreparation(String instanceId, String bootId) {
+        return true;
+    }
 
     /** The passive load body a claimer runs for wake recovery, built for the claimed placement without sending it. */
     public default Map<String, Object> claimLoad(String tenantId, String sessionId, HarnessPlacementStore.Placement placement) {
@@ -87,6 +111,17 @@ public interface HarnessConnector extends AutoCloseable {
 
     /** Runs after a push path records claim demand on this Java instance. */
     public default void onClaimDemand(Runnable listener) {
+    }
+
+    /** Runs after this Java instance records a holder's reply, so a caller waiting for it here proceeds at once. */
+    public default void requestAnswered(String tenantId, String requestId) {
+    }
+
+    /**
+     * Runs after this Java instance records the terminal event that the Harness with this boot pushed for the
+     * prompt, so this instance's client for that boot no longer treats the prompt as running.
+     */
+    public default void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
     }
 
     /**
@@ -98,15 +133,20 @@ public interface HarnessConnector extends AutoCloseable {
         return null;
     }
 
-    /** Asks the Session's Harness to push a Turn whose dispatch lease it already holds, from the given cursor. */
-    public default void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
-            String eventEpoch, long afterSequence) {
+    /** Asks the lease's Harness to push events before the local monotonic deadline. */
+    public default void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
+            String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
         throw new UnsupportedOperationException("Hosted event push is unavailable");
     }
 
-    /** Selects an instance without acquiring or changing Session placement. */
-    public default SideQueryTarget prepareSideQuery() {
+    /** Selects the process that runs a side query on the Session; only a pool without members places the Session. */
+    public default SideQueryTarget prepareSideQuery(String tenantId, String sessionId) {
         throw new UnsupportedOperationException("Side queries are unavailable");
+    }
+
+    /** Sends a best-effort cancellation to the exact Harness process currently holding this side-query claim. */
+    public default void cancelSideQuery(String tenantId, String sessionId, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
     }
 
     public interface SideQueryTarget extends AutoCloseable {
@@ -177,6 +217,12 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsSessionExtensions() { return false; }
 
+    public default boolean supportsSkillAllowedTools() { return false; }
+
+    public default boolean supportsMcpTrust() { return false; }
+
+    public default boolean supportsSubagentApprovalMode() { return false; }
+
     public default boolean supportsPackagePreparation() { return false; }
 
     public record PreparedPackage(Map<String, Object> descriptor, InputStream archive) implements AutoCloseable {
@@ -185,6 +231,10 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
         throw new UnsupportedOperationException("Managed package preparation is unavailable");
+    }
+
+    public default PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source, Instant deadline) {
+        return preparePackage(metadata, source);
     }
 
     public default Map<String, Object> inspectPackage(Map<String, Object> metadata, InputStream source) {
@@ -339,9 +389,14 @@ public interface HarnessConnector extends AutoCloseable {
     public Admission submit(String tenantId, String sessionId, String promptId,
             List<Map<String, Object>> input, String payloadDigest);
 
-    /** Submits and asks the Harness to push the Turn's events; see {@link #supportsEventIngest()}. */
+    /**
+     * Submits and asks the Harness to push the Turn's events; see {@link #supportsEventIngest()}. A prompt queued
+     * for the Harness's poll keeps waiting there for as long as {@code dispatchLeased} reports the Turn's dispatch
+     * lease held.
+     */
     public default Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
+            BooleanSupplier dispatchLeased) {
         throw new UnsupportedOperationException("Hosted event ingest is unavailable");
     }
 
@@ -511,8 +566,17 @@ public interface HarnessConnector extends AutoCloseable {
     public record Admission(long lastEventId, String eventEpoch) {
     }
 
-    public record SourceEvent(Long id, String type, Object data, String promptId,
+    public record SourceEvent(Long id, long deltaSeq, String messageId,
+            String type, Object data, String promptId,
             Map<String, Object> metadata) {
+        public SourceEvent(Long id, String type, Object data, String promptId,
+                Map<String, Object> metadata) {
+            this(id, 0L, null, type, data, promptId, metadata);
+        }
+
+        public boolean ephemeralDelta() {
+            return deltaSeq > 0;
+        }
     }
 
     public interface SourceStream extends AutoCloseable {

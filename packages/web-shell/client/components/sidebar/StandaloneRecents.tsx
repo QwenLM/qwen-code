@@ -47,7 +47,7 @@ import sidebarStyles from './WebShellSidebar.module.css';
 import workspaceStyles from './WorkspaceSection.module.css';
 
 interface StandaloneRecentsProps {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   clientSort?: ArchivedSessionSort;
   archiveState: DaemonSessionArchiveState;
   currentSessionId?: string;
@@ -633,7 +633,11 @@ export function StandaloneRecents({
                 {expanded ? (
                   <ChevronDownIcon size={14} aria-hidden="true" />
                 ) : (
-                  <ChevronRightIcon size={14} aria-hidden="true" />
+                  <ChevronRightIcon
+                    size={14}
+                    className="rtl:-scale-x-100"
+                    aria-hidden="true"
+                  />
                 )}
               </>
             ) : (

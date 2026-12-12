@@ -256,7 +256,7 @@ export class DaemonAppFramework extends AppFramework {
       create: () =>
         new AppPluginRegistry(this.createAppPlugins(), {
           signal: this.signal,
-          mode: 'headless',
+          mode: 'daemon',
           localSession: this.isLocalSession(),
           getLaunchSetting: (section) =>
             (

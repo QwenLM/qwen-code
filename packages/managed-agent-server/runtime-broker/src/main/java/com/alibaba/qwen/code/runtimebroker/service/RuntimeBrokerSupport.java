@@ -60,6 +60,15 @@ final class RuntimeBrokerSupport {
         return isProtocolV3(reference) || isPublicationV3(reference);
     }
 
+    static void requireConfinedExecutionReference(RuntimeScope scope, Map<String, Object> reference, boolean dispatch) {
+        if (WorkspaceExecutionProfile.isConfined(scope.getCapabilityDigest())
+                && (dispatch || !"deferred".equals(reference.get("dispatchMode"))
+                    || reference.containsKey("publicationId") || reference.containsKey("runtimeProtocol")
+                    || ProviderRuntimeProtocol.isReference(reference))) {
+            throw WorkspaceExecutionProfile.confinementDenied();
+        }
+    }
+
     static void requireSameSession(RuntimeSession actual,
             RuntimeSession requested) {
         if (!actual.getHarnessSessionId().equals(
@@ -483,6 +492,32 @@ final class RuntimeBrokerSupport {
             RuntimeRecoveryEvidence absence, boolean activeExecutions) {
         return lost && absence == null && claimed.getDrainReceipt() == null && !activeExecutions
                 && WorkspaceExecutionProfile.isExternalWorkspaceRequest(claimed.getRequest());
+    }
+
+    /**
+     * The external foreground-Shell lane retires only on the worker's own drain
+     * proof. A vanished sandbox or a crashed worker proves the process is gone,
+     * not that its captured bytes reached the control plane, so an absence or
+     * LOST observation must never release this placement's storage: recovery of
+     * the original worker is the only exit.
+     */
+    static boolean requiresExternalShellDrainProof(RuntimeBindingRecord claimed) {
+        return WorkspaceExecutionProfile.isExternalShellRequest(claimed.getRequest());
+    }
+
+    /**
+     * The one answer on the external Shell lane that owes no drain proof: the
+     * worker proved no process ever started, so no channel holds bytes and no
+     * publication will ever finish. Fencing it would strand the record with no
+     * exit — the dispatch refuses an already-UNKNOWN row, and the close keeps
+     * refusing an unsettled one — while there is nothing left to move.
+     *
+     * <p>A started call is never exempt, whatever its capture status: only the
+     * drain's own finished publication proves those bytes arrived.
+     */
+    static boolean externalShellNoStartAnswer(Map<?, ?> result) {
+        return result != null && "not_started".equals(result.get("executionStatus"))
+                && result.get("capture") == null;
     }
 
     /**

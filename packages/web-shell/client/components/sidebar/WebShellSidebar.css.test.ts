@@ -126,7 +126,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       /\.sessionMetaSlotReserved:has\(\.sessionActions\)\s*\{[^}]*display:\s*contents;/,
     );
     expect(touchMedia).toMatch(
-      /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow\s+\.sessionMetaSlotReserved\s+\.sessionActions\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*2px 0 2px auto;[^}]*width:\s*var\(--session-actions-width, 26px\)/,
+      /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow\s+\.sessionMetaSlotReserved\s+\.sessionActions\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*2px;[^}]*inset-inline-end:\s*0;[^}]*inset-inline-start:\s*auto;[^}]*width:\s*var\(--session-actions-width, 26px\)/,
     );
   });
 
@@ -139,7 +139,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
     expect(touchMedia).toMatch(
       new RegExp(
-        `${wrappedNarrowRow}\\s*\\.sessionMetaSlotReserved\\s*\\.sessionActions\\s*\\{\\s*inset:\\s*2px 0 auto auto;[^}]*max-height:\\s*calc\\(100% - 4px\\);`,
+        `${wrappedNarrowRow}\\s*\\.sessionMetaSlotReserved\\s*\\.sessionActions\\s*\\{\\s*inset-block-start:\\s*2px;\\s*inset-inline-end:\\s*0;\\s*inset-block-end:\\s*auto;\\s*inset-inline-start:\\s*auto;[^}]*max-height:\\s*calc\\(100% - 4px\\);`,
       ),
     );
     expect(touchMedia).toMatch(
@@ -147,7 +147,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
     expect(touchMedia).toMatch(
       new RegExp(
-        `${wrappedNarrowRow}\\s*\\.sessionStatusSlot,\\s*${wrappedNarrowRow}\\s*\\.sessionTreeToggle\\s*\\{\\s*top:\\s*12px;`,
+        `${wrappedNarrowRow}\\s*\\.sessionStatusSlot\\s*\\{\\s*top:\\s*12px;`,
       ),
     );
     expect(touchMedia).toMatch(
@@ -253,6 +253,70 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       /@media\s+\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.sessionRow\[data-pressing='true'\]\s*\{[^}]*transform:\s*none;[^}]*transition:\s*none;/,
     );
   });
+
+  it('stops the popover status dot pulse under prefers-reduced-motion', () => {
+    const reduceMedia = mediaText(/prefers-reduced-motion: reduce/);
+    expect(reduceMedia).toMatch(
+      /\.sessionDetailsStatusDot\s+\.sessionStatusDot\s*\{[^}]*animation:\s*none;/,
+    );
+    expect(reduceMedia).toMatch(
+      /\.sessionTreeToggle\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s*\{[^}]*animation:\s*none;/,
+    );
+  });
+
+  it('aligns top-level session text to the 30px workspace-name axis, indents depth-1 children with an ::after rail, and aligns trailing More buttons on touch', () => {
+    // Top-level sessions share the 30px text axis with workspace folder names
+    // (8px padding + 16px folder icon + 6px gap), with the status dot centered
+    // inside the 8..24px icon column and no mobile padding-left: 16px drift.
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\s*\{[^}]*padding-inline:\s*30px 0;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.showAllSessions\s*\{[^}]*margin-inline-start:\s*30px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*8px;[^}]*width:\s*16px;/,
+    );
+    expect(sidebarCss).not.toMatch(/padding-left:\s*16px;/);
+    // Parent rows must NOT carry a separate left-padding override; only depth-1 children indent.
+    expect(sidebarCss).not.toMatch(/\.sessionRow\.sessionTreeRow\s*\{/);
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\s*\{[^}]*padding-inline-start:\s*44px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]:hover,\s*\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]:focus-visible,\s*\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\.currentSession\s*\{[^}]*color:\s*var\(--sidebar-foreground\);/,
+    );
+    expect(sidebarCss).not.toMatch(
+      /\[data-session-tree-depth='1'\][^{]*::before/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]::after\s*\{[^}]*inset-inline-start:\s*31px;[^}]*width:\s*1px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\[data-session-tree-last-child='true'\]::after\s*\{[^}]*inset-block-end:\s*6px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\s+\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*32px;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.sessionRow\s+\.sessionStatusSlot\s*\{[^}]*pointer-events:\s*none;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.sidebar:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTreeToggle\s*\{[^}]*min-height:\s*28px;[^}]*min-width:\s*38px;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.sidebar\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot\s*\{[^}]*padding-inline-end:\s*0;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow\[data-session-tree-depth='1'\]\s*\{[^}]*padding-inline-start:\s*42px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTreeToggle\s*\{[^}]*min-height:\s*28px;[^}]*min-width:\s*38px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot\s*\{[^}]*padding-inline-end:\s*0;/,
+    );
+  });
 });
 
 describe('WebShellSidebar more-menu stylesheet', () => {
@@ -271,4 +335,16 @@ describe('WebShellSidebar more-menu stylesheet', () => {
       /\.moreMenu \.footerButtonLabel,\s*\.moreMenu \.collapseButton > span\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;[^}]*text-align:\s*start;/,
     );
   });
+});
+
+it('scopes custom active styles and excludes disabled rail buttons from hover', () => {
+  expect(sidebarCss).toContain(
+    ".moreMenu button[data-web-shell-sidebar-custom-item][aria-current='page']",
+  );
+  expect(sidebarCss).not.toContain(".moreMenu button[aria-current='page']");
+  expect(sidebarCss).toContain('.pluginButton:hover:where(:not(:disabled))');
+  expect(sidebarCss).toContain('.collapseButton:hover:where(:not(:disabled))');
+  expect(sidebarCss).toMatch(
+    /\.railLayout\s+\.rail\s+:is\(\.pluginButton, \.footerButton, \.collapseButton\):is\(\s*:hover:where\(:not\(:disabled\)\),/,
+  );
 });

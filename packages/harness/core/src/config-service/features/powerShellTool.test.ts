@@ -78,13 +78,14 @@ describe('config-service/features/powerShellTool', () => {
     expect(isPowerShellToolQcsEnabled()).toBe(true);
   });
 
-  it('reads the current source value and retains it when unavailable', () => {
+  it('clears the previous identity value when QCS publishes a missing key', () => {
     mocks.getConfigValue.mockReturnValue(true);
     expect(isPowerShellToolQcsEnabled()).toBe(true);
     mocks.getConfigValue.mockReturnValue(undefined);
     registerPowerShellToolFeature();
     onChange(undefined);
-    expect(isPowerShellToolQcsEnabled()).toBe(true);
+    expect(isPowerShellToolQcsEnabled()).toBe(false);
+    expect(hasPowerShellToolQcsValue()).toBe(false);
   });
 
   it('treats a top-level null payload as disabled', () => {

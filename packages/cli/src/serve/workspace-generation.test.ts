@@ -9,13 +9,42 @@ import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 import { createMutationGate } from './auth.js';
+import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
 import { mountWorkspaceGenerationRoutes } from './workspace-generation.js';
+import {
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from './workspace-registry.js';
 
-function buildApp(bridge: AcpSessionBridge) {
+function runtime(
+  workspaceId: string,
+  bridge: AcpSessionBridge,
+  { primary = false, trusted = true } = {},
+): WorkspaceRuntime {
+  return {
+    workspaceId,
+    workspaceCwd: `/workspace/${workspaceId}`,
+    sessionRuntimeBaseDir: '/runtime',
+    primary,
+    trusted,
+    bridge,
+    env: { mode: 'parent-process', overlayKeys: [] },
+    workspaceService: {} as WorkspaceRuntime['workspaceService'],
+    routeFileSystemFactory: {} as WorkspaceRuntime['routeFileSystemFactory'],
+    clientMcpSenderRegistry: new ClientMcpSenderRegistry(),
+  };
+}
+
+function buildApp(
+  bridge: AcpSessionBridge,
+  workspaceRegistry = createWorkspaceRegistry([
+    runtime('primary', bridge, { primary: true }),
+  ]),
+) {
   const app = express();
   app.use(express.json());
   mountWorkspaceGenerationRoutes(app, {
-    bridge,
+    workspaceRegistry,
     mutate: createMutationGate({ tokenConfigured: true, requireAuth: false }),
     parseClientId: () => undefined,
     safeBody: (req) => req.body as Record<string, unknown>,
@@ -76,6 +105,105 @@ describe('workspace generation route', () => {
     expect(res.body.code).toBe('generation_not_supported');
   });
 
+  it('passes generation options to the selected workspace bridge', async () => {
+    const primary = {
+      generateWorkspaceContent: vi.fn(),
+    } as unknown as AcpSessionBridge;
+    const generateWorkspaceContent = vi.fn(async function* () {
+      yield {
+        type: 'done',
+        requestId: 'request-2',
+        model: 'secondary-fast',
+        modelSource: 'fast',
+      };
+    });
+    const secondary = {
+      generateWorkspaceContent,
+    } as unknown as AcpSessionBridge;
+    const registry = createWorkspaceRegistry([
+      runtime('primary', primary, { primary: true }),
+      runtime('secondary', secondary),
+    ]);
+    const res = await request(buildApp(primary, registry))
+      .post('/workspace/generate')
+      .send({
+        prompt: '  Say hello  ',
+        workspaceId: 'secondary',
+        modelPolicy: 'fast-only',
+        reasoningEffort: 'low',
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('"model":"secondary-fast"');
+    expect(generateWorkspaceContent).toHaveBeenCalledExactlyOnceWith(
+      'Say hello',
+      expect.any(AbortSignal),
+      undefined,
+      { modelPolicy: 'fast-only', reasoningEffort: 'low' },
+    );
+    expect(primary.generateWorkspaceContent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unknown', 400, 'workspace_mismatch'],
+    ['/workspace/secondary', 400, 'workspace_mismatch'],
+    ['untrusted', 403, 'untrusted_workspace'],
+    ['untrusted-draining', 403, 'untrusted_workspace'],
+    ['secondary', 503, 'workspace_runtime_unavailable'],
+  ])(
+    'rejects unavailable selector %s without contacting a bridge',
+    async (workspaceId, status, code) => {
+      const generateWorkspaceContent = vi.fn();
+      const bridge = {
+        generateWorkspaceContent,
+      } as unknown as AcpSessionBridge;
+      const draining = runtime('untrusted-draining', bridge, {
+        trusted: false,
+      });
+      const registry = createWorkspaceRegistry([
+        runtime('primary', bridge, { primary: true }),
+        runtime('secondary', bridge),
+        runtime('untrusted', bridge, { trusted: false }),
+        draining,
+      ]);
+      expect(registry.beginDrain(draining)).toBe(true);
+      registry.beginReplacement(
+        registry.getEntryByWorkspaceId('secondary')!,
+        'next',
+      );
+      const res = await request(buildApp(bridge, registry))
+        .post('/workspace/generate')
+        .send({ prompt: 'Say hello', workspaceId });
+
+      expect(res.status).toBe(status);
+      expect(res.body.code).toBe(code);
+      expect(generateWorkspaceContent).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['fast_model_unavailable', 'reasoning_not_supported'])(
+    'streams a safe terminal %s error before any model events',
+    async (errorKind) => {
+      const bridge = {
+        async *generateWorkspaceContent() {
+          yield await Promise.reject(
+            Object.assign(new Error('provider details'), {
+              data: { errorKind },
+            }),
+          );
+        },
+      } as unknown as AcpSessionBridge;
+      const res = await request(buildApp(bridge))
+        .post('/workspace/generate')
+        .send({ prompt: 'Say hello', modelPolicy: 'fast-only' });
+
+      expect(res.status).toBe(200);
+      expect(res.text.match(/^event: /gm)).toEqual(['event: ']);
+      expect(res.text).toContain(`"code":"${errorKind}"`);
+      expect(res.text).not.toContain('provider details');
+    },
+  );
+
   it('streams an error event when generation fails', async () => {
     const bridge = {
       async *generateWorkspaceContent() {
@@ -116,6 +244,24 @@ describe('workspace generation route', () => {
 
     expect(res.status).toBe(400);
     expect(res.body.code).toBe('invalid_prompt');
+    expect(generateWorkspaceContent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { workspaceId: ' ' },
+    { workspaceId: [] },
+    { modelPolicy: 'main' },
+    { reasoningEffort: 'default' },
+    { reasoningEffort: null },
+  ])('rejects invalid options before starting the bridge', async (options) => {
+    const generateWorkspaceContent = vi.fn();
+    const bridge = { generateWorkspaceContent } as unknown as AcpSessionBridge;
+    const res = await request(buildApp(bridge))
+      .post('/workspace/generate')
+      .send({ prompt: 'Say hello', ...options });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_generation_options');
     expect(generateWorkspaceContent).not.toHaveBeenCalled();
   });
 });

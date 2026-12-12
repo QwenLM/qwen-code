@@ -11,6 +11,7 @@ import {
   type ProcessExecutionTiming,
 } from '../utils/ShellCommand.js';
 import type { ShellType } from '../utils/shell/shellProvider.js';
+import { randomUUID } from 'node:crypto';
 import { runLogger } from '../utils/runLogger.js';
 import {
   evictTaskOutput,
@@ -46,12 +47,16 @@ export interface ExecutionResult {
   signal: number | null;
   error: Error | null;
   aborted: boolean;
+  /** The process tree could not be confirmed stopped, even if its leader exited. */
+  terminationError?: string;
   timedOut?: boolean;
   timeoutMs?: number;
   /** The command was terminated after its task output file exceeded the hard cap. */
   outputLimitExceeded?: boolean;
   pid: number | undefined;
   executionMethod: ExecutionMethod;
+  /** Stable UUID used to correlate telemetry across one execution lifecycle. */
+  telemetryExecutionId?: string;
   backgrounded?: boolean;
   backgroundReason?: BackgroundReason;
   /** Path to the raw .output file when it was too large to read fully into memory. */
@@ -127,7 +132,7 @@ export interface ExternalExecutionRegistration {
   writeInput?: (input: string) => void;
   /** Transition the underlying execution before releasing the foreground caller. */
   background?: (taskId?: string) => boolean;
-  kill?: () => void | Promise<void>;
+  kill?: (reason?: string) => void | Promise<void>;
   isActive?: () => boolean;
   formatInjection?: FormatInjectionFn;
   completionBehavior?: CompletionBehavior;
@@ -176,6 +181,7 @@ interface ManagedExecutionBase {
   backgroundReason?: BackgroundReason;
   shellType?: ShellType;
   startedAt: number;
+  telemetryExecutionId: string;
   executionMethod: ExecutionMethod;
   taskId?: string;
   sessionId?: string;
@@ -189,6 +195,8 @@ interface ManagedExecutionBase {
   command?: string;
   output: string;
   backgrounded?: boolean;
+  /** Present while a stop is in flight, including when the process exit settles first. */
+  killReason?: string;
   /** Atomic dedup flag — once set, no duplicate notification is enqueued. */
   notified?: boolean;
   /** Output file path for the background task (used in XML notification). */
@@ -205,6 +213,7 @@ interface ManagedExecutionBase {
 export interface BackgroundStartInfo {
   shellType?: ShellType;
   executionId: number;
+  telemetryExecutionId: string;
   executionMethod: ExecutionMethod;
   taskId?: string;
   sessionId?: string;
@@ -232,8 +241,10 @@ export interface BackgroundCompletionInfo {
   backgroundReason?: BackgroundReason;
   processTiming?: ProcessExecutionTiming;
   aborted: boolean;
+  terminationError?: string;
   timedOut?: boolean;
   executionId: number;
+  telemetryExecutionId: string;
   executionMethod: ExecutionMethod;
   taskId?: string;
   sessionId?: string;
@@ -262,7 +273,7 @@ interface ExternalExecutionState extends ManagedExecutionBase {
   kind: 'external';
   writeInput?: (input: string) => void;
   background?: (taskId?: string) => boolean;
-  kill?: () => void | Promise<void>;
+  kill?: (reason?: string) => void | Promise<void>;
   isActive?: () => boolean;
 }
 
@@ -296,10 +307,10 @@ export class ExecutionLifecycleService {
     number,
     Set<(event: ExecutionOutputEvent) => void>
   >();
-  private static pendingKills = new Map<number, Promise<void>>();
+  private static pendingKills = new Map<string, Promise<void>>();
   private static exitedExecutionInfo = new Map<
     number,
-    { exitCode: number; signal?: number }
+    { telemetryExecutionId: string; exitCode: number; signal?: number }
   >();
   private static backgroundCompletionListeners =
     new Set<BackgroundCompletionListener>();
@@ -336,17 +347,23 @@ export class ExecutionLifecycleService {
     this.backgroundCompletionListeners.delete(listener);
   }
 
+  /** Returns the telemetry UUID for an active execution. */
+  static getTelemetryExecutionId(executionId: number): string | undefined {
+    return this.activeExecutions.get(executionId)?.telemetryExecutionId;
+  }
+
   private static storeExitInfo(
     executionId: number,
+    telemetryExecutionId: string,
     exitCode: number,
     signal?: number,
   ): void {
-    this.exitedExecutionInfo.set(executionId, {
-      exitCode,
-      signal,
-    });
+    const exit = { telemetryExecutionId, exitCode, signal };
+    this.exitedExecutionInfo.set(executionId, exit);
     setTimeout(() => {
-      this.exitedExecutionInfo.delete(executionId);
+      if (this.exitedExecutionInfo.get(executionId) === exit) {
+        this.exitedExecutionInfo.delete(executionId);
+      }
     }, this.EXIT_INFO_TTL_MS).unref();
   }
 
@@ -380,6 +397,7 @@ export class ExecutionLifecycleService {
       aborted: true,
       pid: executionId,
       executionMethod: execution.executionMethod,
+      telemetryExecutionId: execution.telemetryExecutionId,
     };
   }
 
@@ -395,6 +413,13 @@ export class ExecutionLifecycleService {
     this.backgroundCompletionListeners.clear();
     this.backgroundStartListeners.clear();
     this.nextExecutionId = NON_PROCESS_EXECUTION_ID_START;
+  }
+
+  /** An exited child may still own its lifecycle slot while its output is flushing. */
+  static attachShellExecution(pid: number, registration: ExternalExecutionRegistration): ExecutionHandle {
+    const occupied = this.activeExecutions.has(pid) || this.activeResolvers.has(pid);
+    const id = occupied ? this.allocateExecutionId() : pid;
+    return this.attachExecution(id, registration);
   }
 
   static attachExecution(
@@ -416,6 +441,7 @@ export class ExecutionLifecycleService {
 
     this.activeExecutions.set(executionId, {
       startedAt: Date.now(),
+      telemetryExecutionId: randomUUID(),
       executionMethod: registration.executionMethod,
       taskId: registration.taskId,
       sessionId: registration.sessionId,
@@ -459,6 +485,7 @@ export class ExecutionLifecycleService {
 
     this.activeExecutions.set(executionId, {
       startedAt: Date.now(),
+      telemetryExecutionId: randomUUID(),
       executionMethod,
       taskId: metadata?.taskId,
       sessionId: metadata?.sessionId,
@@ -597,10 +624,12 @@ export class ExecutionLifecycleService {
         `notified=${execution.notified}, exitCode=${result.exitCode}`,
     );
 
+    result.telemetryExecutionId ??= execution.telemetryExecutionId;
+
     // Fire background completion listeners if this was a backgrounded execution.
     if (
       execution.backgrounded &&
-      (!result.aborted || execution.taskKind !== undefined)
+      (!result.aborted || execution.taskKind !== undefined || result.terminationError !== undefined)
     ) {
       const behavior = resolveCompletionBehavior(execution);
 
@@ -620,7 +649,7 @@ export class ExecutionLifecycleService {
         execution.notified = true;
 
         const status: 'completed' | 'failed' | 'killed' =
-          result.timedOut || result.error instanceof ShellTerminationError
+          result.terminationError !== undefined || result.timedOut || result.error instanceof ShellTerminationError
             ? 'failed'
             : result.aborted || result.signal
               ? 'killed'
@@ -638,6 +667,8 @@ export class ExecutionLifecycleService {
               ? 'Process tree termination could not be confirmed.'
               : 'The command was stopped.';
           summary = `Background command "${description}" timed out${timeLimit}. ${outcome}`;
+        } else if (result.terminationError !== undefined) {
+          summary = `Could not confirm termination of background command "${description}": ${result.terminationError}`;
         } else if (result.outputLimitExceeded) {
           summary = `Background command "${description}" was stopped: output file exceeded ${MAX_TASK_OUTPUT_BYTES_DISPLAY}`;
         } else {
@@ -665,13 +696,16 @@ export class ExecutionLifecycleService {
           );
         }
 
-        this.enqueueBackgroundNotification(executionId, execution, summary, status);
+        const explicitlyStopped = execution.killReason === 'user_shell_stop' &&
+          status === 'killed' && result.aborted && !result.outputLimitExceeded;
+        if (!explicitlyStopped) {
+          this.enqueueBackgroundNotification(executionId, execution, summary, status);
+          runLogger.debug(
+            `[Lifecycle] enqueued task-notification: id=${executionId}, status=${status}`,
+          );
+        }
 
-        runLogger.debug(
-          `[Lifecycle] enqueued task-notification: id=${executionId}, status=${status}`,
-        );
-
-        // Evict DiskTaskOutput from memory now that the notification is queued.
+        // Release the in-memory output after the task settles.
         if (outputPath) {
           const taskId = path.basename(outputPath, '.output');
           if (taskId) {
@@ -688,8 +722,10 @@ export class ExecutionLifecycleService {
         backgroundReason: execution.backgroundReason,
         processTiming: result.processTiming,
         aborted: result.aborted,
+        ...(result.terminationError !== undefined && { terminationError: result.terminationError }),
         ...(result.timedOut ? { timedOut: true } : {}),
         executionId,
+        telemetryExecutionId: execution.telemetryExecutionId,
         executionMethod: execution.executionMethod,
         taskId: execution.taskId,
         sessionId: execution.sessionId,
@@ -724,6 +760,7 @@ export class ExecutionLifecycleService {
     this.activeExecutions.delete(executionId);
     this.storeExitInfo(
       executionId,
+      execution.telemetryExecutionId,
       result.exitCode ?? 0,
       result.signal ?? undefined,
     );
@@ -802,6 +839,7 @@ export class ExecutionLifecycleService {
       aborted: false,
       pid: executionId,
       executionMethod: execution.executionMethod,
+      telemetryExecutionId: execution.telemetryExecutionId,
       backgrounded: true,
       backgroundReason: reason,
     });
@@ -813,6 +851,7 @@ export class ExecutionLifecycleService {
     // Notify listeners that an execution was moved to the background.
     const info: BackgroundStartInfo = {
       executionId,
+      telemetryExecutionId: execution.telemetryExecutionId,
       executionMethod: execution.executionMethod,
       taskId: execution.taskId,
       sessionId: execution.sessionId,
@@ -935,6 +974,30 @@ export class ExecutionLifecycleService {
     return ids;
   }
 
+  static backgroundShellIdsForSession(sessionId: string): number[] {
+    const ids: number[] = [];
+    for (const [id, task] of this.activeExecutions) {
+      if (
+        task.sessionId === sessionId &&
+        task.backgrounded &&
+        task.taskKind === 'bash' &&
+        (task.kind !== 'external' || !task.isActive || this.isActive(id))
+      ) {
+        ids.push(id);
+      }
+    }
+    return ids;
+  }
+
+  static stopShellForUser(executionId: number): Promise<void> {
+    const task = this.activeExecutions.get(executionId);
+    // An external exit may still be flushing output. Joining it must preserve its cause.
+    if (task?.kind === 'external' && task.isActive?.() === false) {
+      return this.kill(executionId);
+    }
+    return this.kill(executionId, 'user_shell_stop');
+  }
+
   static async stopShellsForAgent(
     sessionId: string,
     agentId: string,
@@ -981,16 +1044,19 @@ export class ExecutionLifecycleService {
     runLogger.debug(
       `[Lifecycle] kill: id=${executionId}, reason=${reason ?? 'unknown'}`,
     );
-    const pendingKill = this.pendingKills.get(executionId);
+    const execution = this.activeExecutions.get(executionId);
+    // A previous process using this PID may still have a stop callback in flight.
+    const identity = execution?.telemetryExecutionId
+      ?? this.exitedExecutionInfo.get(executionId)?.telemetryExecutionId;
+    const pendingKill = identity && this.pendingKills.get(identity);
     if (pendingKill) {
       return pendingKill;
     }
-
-    const execution = this.activeExecutions.get(executionId);
     if (!execution) {
       return Promise.resolve();
     }
 
+    execution.killReason = reason;
     const killPromise = (async () => {
       try {
         if (execution.kind === 'virtual') {
@@ -998,7 +1064,7 @@ export class ExecutionLifecycleService {
         }
 
         if (execution.kind === 'external') {
-          await execution.kill?.();
+          await execution.kill?.(reason);
         }
       } catch (error) {
         runLogger.warn(
@@ -1007,6 +1073,7 @@ export class ExecutionLifecycleService {
         if (execution.kind === 'external') {
           // Keep ownership and the task's running state so a failed OS-level
           // stop can be surfaced to the caller and retried during shutdown.
+          execution.killReason = undefined;
           throw error;
         }
       }
@@ -1022,11 +1089,9 @@ export class ExecutionLifecycleService {
       }
     })();
 
-    this.pendingKills.set(executionId, killPromise);
+    this.pendingKills.set(execution.telemetryExecutionId, killPromise);
     const removePendingKill = () => {
-      if (this.pendingKills.get(executionId) === killPromise) {
-        this.pendingKills.delete(executionId);
-      }
+      this.pendingKills.delete(execution.telemetryExecutionId);
     };
     void killPromise.then(removePendingKill, removePendingKill);
     return killPromise;

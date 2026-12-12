@@ -225,6 +225,29 @@ describe('WebShellTranscript contract', () => {
     ).toBe('min(720px, clamp(440px, 85cqw, calc(100cqw - 128px)))');
   });
 
+  it('shallow-memoizes the artifact customization object across parent rerenders', () => {
+    const renderImage = vi.fn();
+    const renderActions = vi.fn();
+    const { render } = mount(
+      <WebShellTranscript
+        blocks={[]}
+        artifact={{ renderImage, renderActions }}
+      />,
+    );
+    const firstCustomization = latestObservation().customization;
+    const firstArtifact = firstCustomization.artifact;
+
+    render(
+      <WebShellTranscript
+        blocks={[]}
+        artifact={{ renderImage, renderActions }}
+      />,
+    );
+    const secondCustomization = latestObservation().customization;
+    expect(secondCustomization.artifact).toBe(firstArtifact);
+    expect(secondCustomization).toBe(firstCustomization);
+  });
+
   it('uses the non-virtualized, expanded document boundary', () => {
     mount(
       <WebShellTranscript
@@ -334,8 +357,20 @@ describe('WebShellTranscript contract', () => {
       content: getTranslator('zh-CN')('request.cancelled'),
     });
 
+    view.render(<WebShellTranscript blocks={blocks} language="ar" />);
+    expect(latestObservation().props.messages[0]).toMatchObject({
+      content: getTranslator('ar')('request.cancelled'),
+    });
+
     view.render(<WebShellTranscript blocks={[]} language="zh-CN" />);
     expect(latestObservation().props.messages).toEqual([]);
+  });
+
+  it('sets dir="rtl" and lang="ar" when language is ar', () => {
+    mount(<WebShellTranscript blocks={[]} language="ar" />);
+    const root = document.querySelector<HTMLElement>('[data-web-shell-root]');
+    expect(root?.lang).toBe('ar');
+    expect(root?.dir).toBe('rtl');
   });
 
   it('contains failures from the message tree in the public root boundary', () => {

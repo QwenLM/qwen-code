@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.CwdChangeOutcome;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -117,6 +118,12 @@ public class SessionLifecycleCoordinator {
             Set.of("hosted_lifecycle_recovery_required", "hosted_turn_active",
                     "hosted_session_closing", "hosted_session_open_busy");
     private final AgentStateStore store;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
     private WorkspaceLifecycleStore lifecycle;
     private SessionResourceGcWakeup resourceGcWakeup;
 
@@ -140,13 +147,13 @@ public class SessionLifecycleCoordinator {
     }
 
     public boolean supportsWorkspaceLifecycle(String profile) {
-        return (WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)
+        return (WorkspaceToolProfiles.isExternal(profile)
                 ? runtimeWarmer.supportsWorkspaceClose(profile) : runtimeWarmer.supportsWorkspaceClose()) && harness.supportsLifecycle(profile);
     }
 
     public boolean supportsWorkspaceLifecycle(SessionRecord session) {
         return session.workspace() != null && RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
-                && (WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
+                && (WorkspaceToolProfiles.isExternal(session.toolProfile())
                         ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
     }
 
@@ -272,6 +279,15 @@ public class SessionLifecycleCoordinator {
         if (claimed == null) {
             return;
         }
+        try (var span = OperationTracing.startOperationExecute(tracer, claimed)) {
+            deliverClaimed(claimed, span);
+        }
+    }
+
+    private void deliverClaimed(OperationRecord claimed, ManagedTracer.SpanScope span) {
+        String tenantId = claimed.tenantId();
+        String sessionId = claimed.sessionId();
+        String operationId = claimed.operationId();
         long period = LeaseRenewalRunner.renewalPeriodMillis(leaseDuration);
         LeaseRenewalRunner.RenewalHandle renewal;
         try {
@@ -322,6 +338,7 @@ public class SessionLifecycleCoordinator {
                 }
             }
         } catch (RuntimeException error) {
+            span.recordError(error);
             // A capability digest mismatch lands here too: nothing may be
             // completed honestly (completing unconfirmed would flip the
             // session while skipping the drain and record a clean row),
@@ -778,7 +795,7 @@ public class SessionLifecycleCoordinator {
             lifecycle.requireSettledExecutions(operation);
             JsonNode effects = lifecycle.recoverEffects(operation);
             if (effects == null) {
-                if (!(WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
+                if (!(WorkspaceToolProfiles.isExternal(session.toolProfile())
                         ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()))) {
                     throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_protocol_unavailable");
                 }
@@ -817,7 +834,7 @@ public class SessionLifecycleCoordinator {
                 String profile = session.toolProfile();
                 try {
                     harness.prepareLifecycleResources(operation);
-                    if (WorkspaceToolProfiles.isPublicShell(profile)) {
+                    if (WorkspaceToolProfiles.hasForegroundShell(profile)) {
                         var authority = WorkspaceLifecycleStore.authority(operation);
                         if (store.hasMcpServers(session)) {
                             runtimeWarmer.prepareWorkspaceResources(operation.tenantId(), operation.sessionId(), authority)
@@ -884,8 +901,12 @@ public class SessionLifecycleCoordinator {
                 // The Harness was asked and answered: even when another
                 // server's Harness replied (confirming nothing about the
                 // Session), the close was delivered — a later failure of
-                // this attempt is not "the settle never happened".
-                harnessSettled.set(true);
+                // this attempt is not "the settle never happened". In
+                // pull-only mode a Session without a live holder asks no
+                // Harness, so nothing answered and nothing was delivered.
+                if (answered != null) {
+                    harnessSettled.set(true);
+                }
                 harnessConfirmed = holder != null && holder.equals(answered);
             } else if (holder != null && !bound) {
                 throw new IllegalStateException(

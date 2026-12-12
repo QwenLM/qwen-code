@@ -43,16 +43,27 @@ export const UNIFIED_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
   ink: true,
   opentui: true,
   'agent-core': true,
-  speculation: false,
-  hosted: false,
+  speculation: true,
+  hosted: true,
 };
+
+// Surfaces whose legacy loop is removed (#17045 step 5): they always run the
+// shared loop, so the unified switch no longer applies to them. ACP's legacy
+// code stays until its unit tests no longer run it.
+export const LEGACY_LOOP_REMOVED: ReadonlySet<AgentLoopSurface> = new Set([
+  'headless',
+  'acp',
+  'ink',
+  'opentui',
+  'agent-core',
+]);
 
 export const EVENT_BUS_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
   headless: true,
-  acp: false,
+  acp: true,
   ink: true,
-  opentui: false,
-  'agent-core': false,
+  opentui: true,
+  'agent-core': true,
   speculation: false,
   hosted: false,
 };
@@ -147,6 +158,43 @@ export function resolveAgentLoopSwitch(options: {
   return options.surfaceDefault;
 }
 
+export function resolveUnifiedAgentLoop(
+  setting: boolean | undefined,
+  surface: AgentLoopSurface,
+): boolean {
+  if (LEGACY_LOOP_REMOVED.has(surface)) return true;
+  return resolveAgentLoopSwitch({
+    env: process.env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'],
+    setting,
+    surface,
+    surfaceDefault: UNIFIED_SURFACE_DEFAULTS[surface],
+    variable: 'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
+  });
+}
+
+export function resolveEventBusAgentLoop(
+  setting: boolean | undefined,
+  surface: AgentLoopSurface,
+): boolean {
+  return resolveAgentLoopSwitch({
+    env: process.env['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'],
+    setting,
+    surface,
+    surfaceDefault: EVENT_BUS_SURFACE_DEFAULTS[surface],
+    variable: 'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+  });
+}
+
+export function resolveStreamingToolDispatch(
+  setting: boolean | undefined,
+): boolean {
+  const rawEnv =
+    process.env['QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH']?.trim();
+  if (rawEnv === '1') return true;
+  if (rawEnv === '0') return false;
+  return setting === true;
+}
+
 /**
  * The loop path a surface resolves to: its own legacy loop, the shared agent
  * loop, or the event-bus kernel. Derived from the same two switches the
@@ -159,10 +207,9 @@ const entryLogger = createDebugLogger('LOOP');
 /**
  * Records the loop path a surface resolved to at its loop entry, including
  * the legacy path, which otherwise logs nothing. Most surfaces log once per
- * turn; ink and opentui read the switch per model round, so they log per
- * round. The wording is deliberately distinct from the shared-loop
- * round/batch markers the parity suites count, so this line cannot inflate
- * their counts.
+ * turn; ink and opentui log once per model round. The wording is
+ * deliberately distinct from the shared-loop round/batch markers the parity
+ * suites count, so this line cannot inflate their counts.
  */
 export function logAgentLoopEntry(
   config: { getAgentLoopPath?: (surface: AgentLoopSurface) => AgentLoopPath },

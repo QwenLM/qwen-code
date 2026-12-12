@@ -168,3 +168,12 @@ describe('github plugin validateConfig', () => {
     }
   });
 });
+
+describe('github plugin descriptor', () => {
+  it('creates new channels with group access disabled', () => {
+    const field = plugin.management?.fields.find(
+      (item) => item.key === 'groupPolicy',
+    );
+    expect(field).toMatchObject({ kind: 'enum', default: 'disabled' });
+  });
+});

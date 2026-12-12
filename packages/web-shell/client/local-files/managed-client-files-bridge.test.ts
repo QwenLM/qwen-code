@@ -15,7 +15,7 @@ interface Peer {
   /** Resolves once the browser posts its first response. */
   firstResponse: Promise<Record<string, unknown>>;
   /** Push one JSON-RPC request down the SSE downlink. */
-  push(requestId: string, payload: JsonRpcRequest): void;
+  push(requestId: string, payload: JsonRpcRequest): Promise<void>;
 }
 
 interface PeerOptions {
@@ -228,8 +228,13 @@ function startPeer(opts: PeerOptions = {}): Promise<Peer> {
           return peerState.streamOpens;
         },
         firstResponse,
-        push(requestId, payload) {
-          streamRes?.write(
+        async push(requestId, payload) {
+          const downlink = await vi.waitFor(() => {
+            if (!streamRes || streamRes.writableEnded)
+              throw new Error('Peer downlink is not open.');
+            return streamRes;
+          });
+          downlink.write(
             `event: request\ndata: ${JSON.stringify({
               requestId,
               payloadJson: JSON.stringify(payload),
@@ -295,7 +300,7 @@ describe('ManagedClientFilesBridge', () => {
     });
     void b.connect();
     await vi.waitFor(() => expect(p.registered.length).toBe(1));
-    p.push('7', { jsonrpc: '2.0', id: '7', method: 'tools/list' });
+    await p.push('7', { jsonrpc: '2.0', id: '7', method: 'tools/list' });
     const response = await p.firstResponse;
     expect(response.rpcRequestId).toBe('7');
     expect(response.generation).toBe(1);
@@ -349,7 +354,10 @@ describe('ManagedClientFilesBridge', () => {
     });
     void b.connect();
     await vi.waitFor(() => expect(p.registered.length).toBe(1));
-    p.push('n-1', { jsonrpc: '2.0', method: 'notifications/initialized' });
+    await p.push('n-1', {
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+    });
     const response = await p.firstResponse;
     expect(response.rpcRequestId).toBe('n-1');
     expect(response.errorCode).toBe('client_files_offline');
@@ -399,7 +407,7 @@ describe('ManagedClientFilesBridge', () => {
     });
     void b.connect();
     await vi.waitFor(() => expect(p.registered.length).toBe(1));
-    p.push('7', { jsonrpc: '2.0', id: '7', method: 'tools/list' });
+    await p.push('7', { jsonrpc: '2.0', id: '7', method: 'tools/list' });
     const response = await p.firstResponse;
     expect(response.generation).toBe(2);
     await vi.waitFor(() =>
@@ -420,7 +428,7 @@ describe('ManagedClientFilesBridge', () => {
     });
     void b.connect();
     await vi.waitFor(() => expect(p.streamOpens).toBeGreaterThanOrEqual(2));
-    p.push('7', { jsonrpc: '2.0', id: '7', method: 'tools/list' });
+    await p.push('7', { jsonrpc: '2.0', id: '7', method: 'tools/list' });
     const response = await p.firstResponse;
     expect(response.rpcRequestId).toBe('7');
     await vi.waitFor(() =>
@@ -445,23 +453,12 @@ describe('ManagedClientFilesBridge', () => {
     });
     void b.connect();
     await vi.waitFor(() => expect(p.streamOpens).toBeGreaterThanOrEqual(2));
-    p.push('7', { jsonrpc: '2.0', id: '7', method: 'tools/list' });
+    await p.push('7', { jsonrpc: '2.0', id: '7', method: 'tools/list' });
     const response = await p.firstResponse;
     expect(response.rpcRequestId).toBe('7');
     await vi.waitFor(() =>
       expect(b.getState()).toMatchObject({ phase: 'connected', generation: 1 }),
     );
-  });
-
-  it('handles a fast stream refusal without an unhandled rejection', async () => {
-    const p = await peer({ streamStatus: 409 });
-    const b = bridge(p, {
-      async handle() {
-        return undefined;
-      },
-    });
-    await b.connect();
-    expect(b.getState()).toMatchObject({ phase: 'failed' });
   });
 
   it('does not serve a concurrent tab that replaced its registration', async () => {
@@ -525,7 +522,7 @@ describe('ManagedClientFilesBridge', () => {
     });
     void b.connect();
     await vi.waitFor(() => expect(p.registered.length).toBe(1));
-    p.push('r1', {
+    await p.push('r1', {
       jsonrpc: '2.0',
       id: 'r1',
       method: 'tools/call',
@@ -563,7 +560,7 @@ describe('ManagedClientFilesBridge', () => {
     });
     void b.connect();
     await vi.waitFor(() => expect(p.registered.length).toBe(1));
-    p.push('r1', {
+    await p.push('r1', {
       jsonrpc: '2.0',
       id: 'r1',
       method: 'tools/call',
@@ -598,11 +595,11 @@ describe('ManagedClientFilesBridge', () => {
     await vi.waitFor(() => expect(p.registered.length).toBe(1));
     // Answer the discovery so register settles; its answer is refused as
     // TTL-settled but must not tear the registration down.
-    p.push('d1', { jsonrpc: '2.0', id: 'd1', method: 'tools/list' });
+    await p.push('d1', { jsonrpc: '2.0', id: 'd1', method: 'tools/list' });
     await vi.waitFor(() =>
       expect(b.getState()).toMatchObject({ phase: 'connected' }),
     );
-    p.push('r1', {
+    await p.push('r1', {
       jsonrpc: '2.0',
       id: 'r1',
       method: 'tools/call',

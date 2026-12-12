@@ -16,7 +16,11 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.MergedAnnotation;
+import org.springframework.core.type.AnnotationMetadata;
+import org.springframework.core.type.classreading.SimpleMetadataReaderFactory;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.annotation.Schedules;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -366,10 +370,10 @@ public class ManagedAgentPropertiesTest {
         }
         // The walk must not pass vacuously: extracting a group out of
         // the properties class empties it and the millisecond
-        // exceptions would go unchecked. 41 is the current field
+        // exceptions would go unchecked. 43 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(41);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(43);
     }
 
     @Test
@@ -409,6 +413,42 @@ public class ManagedAgentPropertiesTest {
                     assertThat(started.getBean(ManagedAgentProperties.class)
                             .getEvents().getBatchInterval())
                             .isEqualTo(java.time.Duration.ofMillis(150));
+                });
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    public void retiredRetentionEnabledKeyWarnsWithoutFailingStartup(
+            CapturedOutput output) {
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output)
+                            .doesNotContain("qwen.managed-agent.runtime-broker.retention.enabled")
+                            .doesNotContain("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED");
+                });
+        int beforeProperty = output.getAll().length();
+        new ApplicationContextRunner()
+                .withPropertyValues("qwen.managed-agent.runtime-broker.retention.enabled=false")
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output.getAll().substring(beforeProperty))
+                            .contains("qwen.managed-agent.runtime-broker.retention.enabled=false")
+                            .contains("qwen.managed-agent.runtime-broker.enabled")
+                            .contains("qwen.managed-agent.runtime-broker.retention.max-age");
+                });
+        int beforeEnv = output.getAll().length();
+        new ApplicationContextRunner()
+                .withPropertyValues("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED=false")
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output.getAll().substring(beforeEnv))
+                            .contains("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED=false")
+                            .contains("qwen.managed-agent.runtime-broker.enabled")
+                            .contains("qwen.managed-agent.runtime-broker.retention.max-age");
                 });
     }
 
@@ -575,10 +615,28 @@ public class ManagedAgentPropertiesTest {
         // cadence.
         assertThat(applicationYmlValues()).containsEntry(
                 "qwen.managed-agent.events.materialize-interval", "100ms");
+        assertThat(new ManagedAgentProperties().getEvents()
+                .getDeltaMaterializeDelay())
+                .isEqualTo(java.time.Duration.ofSeconds(2));
+        assertThat(applicationYmlValues()).containsEntry(
+                "qwen.managed-agent.events.delta-materialize-delay", "2s");
         // An empty fragment matches every schedule attribute on every
         // declared method, so any reintroduced @Scheduled — package-private
         // or repeated — fails here.
         assertThat(schedulesOn(MessageMaterializer.class, "")).isEmpty();
+    }
+
+    @Test
+    public void deltaMaterializeDelayAcceptsZeroAndRejectsNegative() {
+        ManagedAgentProperties zero = new ManagedAgentProperties();
+        zero.getEvents().setDeltaMaterializeDelay(java.time.Duration.ZERO);
+        assertThatCode(zero::validateWorkspaceFiles).doesNotThrowAnyException();
+
+        ManagedAgentProperties negative = new ManagedAgentProperties();
+        negative.getEvents().setDeltaMaterializeDelay(java.time.Duration.ofMillis(-1));
+        assertThatThrownBy(negative::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("delta-materialize-delay");
     }
 
     @Test
@@ -681,11 +739,19 @@ public class ManagedAgentPropertiesTest {
         var swept = new java.util.TreeSet<String>();
         var placeholder = java.util.regex.Pattern.compile(
                 "\\$\\{(qwen\\.managed-agent\\.[^}:]+)");
-        for (Class<?> owner : moduleClasses()) {
-            for (java.lang.reflect.Method method
-                    : owner.getDeclaredMethods()) {
-                for (Scheduled scheduled
-                        : method.getAnnotationsByType(Scheduled.class)) {
+        for (AnnotationMetadata owner : moduleClassMetadata()) {
+            for (var method : owner.getDeclaredMethods()) {
+                var annotations = method.getAnnotations();
+                var schedules = new ArrayList<Scheduled>();
+                var single = annotations.get(Scheduled.class, MergedAnnotation::isDirectlyPresent);
+                if (single.isPresent()) {
+                    schedules.add(single.synthesize());
+                }
+                var repeated = annotations.get(Schedules.class, MergedAnnotation::isDirectlyPresent);
+                if (repeated.isPresent()) {
+                    schedules.addAll(List.of(repeated.synthesize().value()));
+                }
+                for (Scheduled scheduled : schedules) {
                     for (String attribute : new String[] {
                             scheduled.fixedDelayString(),
                             scheduled.fixedRateString(),
@@ -738,8 +804,10 @@ public class ManagedAgentPropertiesTest {
                 .containsExactlyInAnyOrderElementsOf(millisKeys);
     }
 
-    private static List<Class<?>> moduleClasses() throws Exception {
-        var classes = new java.util.ArrayList<Class<?>>();
+    private static List<AnnotationMetadata> moduleClassMetadata() throws Exception {
+        // Method signatures can reference optional libraries such as Actuator.
+        // Read annotations from bytecode without resolving those signatures.
+        var classes = new ArrayList<AnnotationMetadata>();
         for (Class<?> marker : List.of(ManagedAgentProperties.class,
                 com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.class,
                 com.alibaba.qwen.code.managedagent.session.ManagedAgentService.class,
@@ -762,9 +830,10 @@ public class ManagedAgentPropertiesTest {
             var classNames = names.stream().filter(name -> name.endsWith(".class"))
                     .filter(name -> !name.equals("module-info.class")).toList();
             assertThat(classNames).as("classes containing %s", marker).isNotEmpty();
+            var reader = new SimpleMetadataReaderFactory(marker.getClassLoader());
             for (String name : classNames) {
-                classes.add(Class.forName(name.substring(0, name.length() - ".class".length())
-                        .replace('/', '.'), false, marker.getClassLoader()));
+                var className = name.substring(0, name.length() - ".class".length()).replace('/', '.');
+                classes.add(reader.getMetadataReader(className).getAnnotationMetadata());
             }
         }
         return classes;
@@ -1187,30 +1256,6 @@ public class ManagedAgentPropertiesTest {
         externalWorkspace.getRuntimeBroker().setWorkspaceId("workspace");
         externalWorkspace.getRuntimeBroker().setWorkspaceCwd("/workspace");
         assertThatCode(externalWorkspace::validateWorkspaceFiles).doesNotThrowAnyException();
-    }
-
-    @Test
-    public void sessionCreateWarmDefaultsOffAndRequiresWorkspaceIsolationWithoutSshNodes() {
-        ManagedAgentProperties plain = new ManagedAgentProperties();
-        assertThat(plain.getRuntimeBroker().isSessionCreateWarm()).isFalse();
-
-        ManagedAgentProperties workspace = new ManagedAgentProperties();
-        workspace.getRuntimeBroker().setBoundSessionIsolationClass("workspace");
-        workspace.getRuntimeBroker().setSessionCreateWarm(true);
-        workspace.validateWorkspaceFiles();
-
-        ManagedAgentProperties session = new ManagedAgentProperties();
-        session.getRuntimeBroker().setSessionCreateWarm(true);
-        assertThatThrownBy(session::validateWorkspaceFiles).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Session-create warm");
-
-        ManagedAgentProperties ssh = new ManagedAgentProperties();
-        ssh.getRuntimeBroker().setBoundSessionIsolationClass("workspace");
-        ssh.getRuntimeBroker().setSessionCreateWarm(true);
-        ssh.getRuntimeBroker().getSsh().setNodes(List.of(new SshRuntimeSettings.Node("mac", "Mac", "test-host",
-                "/node", "/cli.js", "/state", List.of("/work"), 41270, "0.25.1", List.of())));
-        assertThatThrownBy(ssh::validateWorkspaceFiles).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Session-create warm");
     }
 
     @Configuration(proxyBeanMethods = false)

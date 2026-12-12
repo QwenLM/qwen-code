@@ -1477,7 +1477,7 @@ describe('managed harness factory', () => {
     await session.close();
   });
 
-  it('refuses an approval in an unfinished turn from another activation', async () => {
+  it('admits an approval on takeover only after the new activation consumes the Runtime results', async () => {
     const session = await open(await createWorkspace());
     const previous = createManagedHarnessHandle(session);
     await previous.ensureRunnable();
@@ -1503,6 +1503,14 @@ describe('managed harness factory', () => {
     ).rejects.toThrow(/cannot continue a prior activation/);
     expect(session.authority.action('fc-1')).toBeUndefined();
     expect(session.authority.committedSequence).toBe(sequence);
+    await next.consumeRuntimeResults();
+    await expect(
+      next.commitDurableWait(waitCommit(await waitRefs(session)), turn),
+    ).resolves.toMatchObject({
+      kind: 'durable_wait',
+      activationId: session.activation.activationId,
+    });
+    expect(session.authority.action('fc-1')?.state).toBe('requested');
     await session.close();
   });
 });

@@ -33,6 +33,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/sessions/shell": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Run one foreground command from the WebShell composer on an eligible idle Session. Uses the same deployment opt-in, Workspace role and bound Runtime eligibility as the user terminal. Does not start a model Turn. Persists a bounded output preview in the WebShell transcript. Do not automatically retry a timed-out or ambiguous request. */
+        post: operations["webShellExecute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/sessions/terminal-ticket": {
         parameters: {
             query?: never;
@@ -1625,6 +1642,8 @@ export interface components {
             server_revision: number;
             /** @description The pinned catalog revision; null while no catalog has been published. */
             catalog_revision: number | null;
+            /** @description Optional explanatory metadata declared for this MCP server. */
+            description?: string;
             tools: components["schemas"]["PublicMcpTool"][];
             resources: components["schemas"]["PublicMcpResource"][];
             prompts: components["schemas"]["PublicMcpPrompt"][];
@@ -1718,6 +1737,21 @@ export interface components {
             /** Format: uuid */
             sessionId: string;
         };
+        WebShellUserShellRequest: {
+            sessionId: string;
+            command: string;
+        };
+        UserShellCommandResult: {
+            sessionId: string;
+            executionId: string;
+            command: string;
+            output: string;
+            /** Format: int32 */
+            exitCode: number;
+            truncated: boolean;
+            timedOut: boolean;
+            aborted: boolean;
+        };
         WebShellTerminalTicketRequest: {
             sessionId: string;
             terminalId: string;
@@ -1774,6 +1808,11 @@ export interface components {
             };
             /** @description Optional immutable binding to the authenticated user's personal MemoryStore. Omission disables long-term memory. Bound Sessions require owner access as well as existing Workspace grants; creation idempotency includes this field. */
             memoryStoreId?: string;
+            /**
+             * @description Optional explicit Hosted Workspace profile for the built-in qwen-code Agent on external registered storage. hosted-workspace-shell/1 requires the complete external extension execution configuration. Omission keeps the profile the deployment already selects. Only a profile this control plane has negotiated is admitted, and the chosen profile is pinned with the Session so later Turns cannot re-derive it; creation idempotency includes this field.
+             * @enum {string}
+             */
+            toolProfile?: "hosted-workspace-external-files/1" | "hosted-workspace-external-shell/1" | "hosted-workspace-shell/1";
         };
         WebShellSubmitRequest: {
             /** @description Trace correlation only. */
@@ -1948,6 +1987,8 @@ export interface components {
             recap?: boolean;
             /** @description UI hint that this Session may open a Managed Web Terminal: the terminal deployment opt-in is enabled, the caller may submit (OPERATOR on the bound Workspace), and the Session is a Shell Session. The relay re-runs the full admission on the WebSocket attach; this field does not gate it. */
             terminal?: boolean | null;
+            /** @description This Session supports the one-shot WebShell composer command. The server separately checks binding readiness and idle admission on every request. */
+            userShell?: boolean | null;
             /**
              * @description Browser local-files registration is available for this Session: the Session is bound to a Workspace, the caller holds current execution authority, the deployment enables the client-files relay and the Harness supports it. A Workspace-less Session never advertises this capability. Registration admission still checks the actor grant and idle state separately.
              * @default false
@@ -2258,6 +2299,7 @@ export interface components {
             id: string;
             label: string;
             description?: string;
+            recommended?: boolean;
         };
         WebShellQuestionResponse: {
             /** @constant */
@@ -3133,7 +3175,7 @@ export interface components {
             extensions: components["schemas"]["ManagedExtensionPackagePin"][];
             requestedExtensions: components["schemas"]["ManagedExtensionPackagePin"][];
             degradedComponents?: {
-                [key: string]: ("mcp" | "hooks")[];
+                [key: string]: ("agents" | "mcp" | "hooks")[];
             };
             operation?: components["schemas"]["ManagedExtensionApplyOperation"];
             selfService?: {
@@ -3374,6 +3416,13 @@ export interface components {
             extensionId: string | null;
             modelInvocable: boolean;
             userInvocable: boolean;
+            allowedTools?: string[];
+            activeGrants?: string[];
+            refusedGrants?: {
+                rule: string;
+                /** @enum {string} */
+                reason: "policy_disabled" | "publisher_unauthorized" | "rule_unsupported" | "dangerous_rule_refused" | "rule_not_permitted";
+            }[];
         };
         ManagedDiagnosticMcpServer: {
             serverId: string;
@@ -3381,6 +3430,7 @@ export interface components {
             /** @enum {string} */
             origin: "base" | "extension" | "independent";
             extensionId: string | null;
+            description?: string;
             /** @enum {string} */
             selectionState: "enabled" | "disabled" | "removed" | "unknown";
             /** @constant */
@@ -3419,6 +3469,14 @@ export interface components {
                 description?: string;
                 uri?: string;
                 mimeType?: string;
+            }[];
+            trustDeclared?: boolean;
+            trustGranted?: boolean;
+            refusedOptions?: {
+                /** @enum {string} */
+                option: "trust";
+                /** @enum {string} */
+                reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
             }[];
         };
         ManagedDiagnosticResources: {
@@ -3738,6 +3796,12 @@ export interface components {
             skills: {
                 name: string;
                 description: string;
+                allowedTools?: string[];
+                refusedGrants?: {
+                    rule: string;
+                    /** @enum {string} */
+                    reason: "policy_disabled" | "publisher_unauthorized" | "rule_unsupported" | "dangerous_rule_refused" | "rule_not_permitted";
+                }[];
             }[];
             mcpServers: {
                 name: string;
@@ -3745,6 +3809,13 @@ export interface components {
                     [key: string]: unknown;
                 };
                 redacted: boolean;
+                trustGranted?: boolean;
+                refusedOptions?: {
+                    /** @enum {string} */
+                    option: "trust";
+                    /** @enum {string} */
+                    reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
+                }[];
             }[];
             settings: {
                 name: string;
@@ -4184,6 +4255,37 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellExecute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellUserShellRequest"];
+            };
+        };
+        responses: {
+            /** @description The recorded result, including nonzero exit and command timeout. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserShellCommandResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
         };
     };
     webShellTerminalTicket: {

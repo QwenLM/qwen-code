@@ -26,6 +26,8 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GOLDEN_MANIFEST_SCHEMA,
+  GOLDEN_PROFILE_NAMES,
+  PROFILE_DEFAULT_SIZE_MIB,
   assertCleanExtractedRootfsTree,
   buildGoldenExt4Image,
   deriveExt4GuestImage,
@@ -130,6 +132,13 @@ afterEach(() => {
 });
 
 describe('verify-pr-vm-image offline golden ext4 derivation', () => {
+  const tarCreatePrefix =
+    process.platform === 'darwin' ? ['--no-xattrs', '--no-mac-metadata'] : [];
+  const tarCreateEnv =
+    process.platform === 'darwin'
+      ? { ...process.env, COPYFILE_DISABLE: '1' }
+      : process.env;
+
   it('validates and normalizes in-image target paths', () => {
     expect(normalizeImageTargetPath('/opt/qwen/guest-runner.py')).toBe(
       '/opt/qwen/guest-runner.py',
@@ -1452,9 +1461,11 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       writeFileSync(join(stage, 'tmp', 'leftover.tmp'), 'junk\n');
 
       const rootfsTar = join(root, 'golden-rootfs.tar');
-      const tarRes = spawnSync('tar', ['-cf', rootfsTar, '-C', stage, '.'], {
-        encoding: 'utf8',
-      });
+      const tarRes = spawnSync(
+        'tar',
+        [...tarCreatePrefix, '-cf', rootfsTar, '-C', stage, '.'],
+        { encoding: 'utf8', env: tarCreateEnv },
+      );
       expect(tarRes.status, tarRes.stderr).toBe(0);
       const tarSha = sha256File(rootfsTar);
 
@@ -1539,7 +1550,11 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         '#!/bin/sh\n',
       );
       const incompleteTar = join(root, 'incomplete.tar');
-      spawnSync('tar', ['-cf', incompleteTar, '-C', incompleteStage, '.']);
+      spawnSync(
+        'tar',
+        [...tarCreatePrefix, '-cf', incompleteTar, '-C', incompleteStage, '.'],
+        { env: tarCreateEnv },
+      );
       expect(() =>
         buildGoldenExt4Image({
           sourceTarPath: incompleteTar,
@@ -1594,6 +1609,33 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       const travTar = join(root, 'trav.tar');
       writeSyntheticTar(travTar, [{ name: '../escape.txt', data: 'bad' }]);
       expect(() => validateRootfsTarArchive(travTar)).toThrow(/path traversal/);
+
+      const winTravTar = join(root, 'win-trav.tar');
+      writeSyntheticTar(winTravTar, [{ name: 'foo\\..\\bar', data: 'bad' }]);
+      expect(() => validateRootfsTarArchive(winTravTar)).toThrow(
+        /path traversal/,
+      );
+
+      const leadBsTar = join(root, 'lead-bs.tar');
+      writeSyntheticTar(leadBsTar, [{ name: '\\etc\\evil', data: 'bad' }]);
+      expect(() => validateRootfsTarArchive(leadBsTar)).toThrow(/absolute/);
+
+      const badSymBsTar = join(root, 'bad-sym-bs.tar');
+      writeSyntheticTar(badSymBsTar, [
+        { name: 'evil', typeflag: '2', linkname: '\\etc\\passwd' },
+      ]);
+      expect(() => validateRootfsTarArchive(badSymBsTar)).toThrow(
+        /invalid symlink target/,
+      );
+
+      // F5 (M15): symlink target containing backslash-separated `..` (no leading backslash)
+      const badSymTravBsTar = join(root, 'bad-sym-trav-bs.tar');
+      writeSyntheticTar(badSymTravBsTar, [
+        { name: 'evil2', typeflag: '2', linkname: 'a\\..\\..\\etc\\passwd' },
+      ]);
+      expect(() => validateRootfsTarArchive(badSymTravBsTar)).toThrow(
+        /invalid symlink target/,
+      );
 
       const absTar = join(root, 'abs.tar');
       writeSyntheticTar(absTar, [{ name: '/etc/evil', data: 'bad' }]);
@@ -1733,8 +1775,16 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         const fmtTar = join(root, `benign-${fmt}.tar`);
         const fmtRes = spawnSync(
           'tar',
-          [`--format=${fmt}`, '-cf', fmtTar, '-C', stage, 'usr/bin/git'],
-          { encoding: 'utf8' },
+          [
+            ...tarCreatePrefix,
+            `--format=${fmt}`,
+            '-cf',
+            fmtTar,
+            '-C',
+            stage,
+            'usr/bin/git',
+          ],
+          { encoding: 'utf8', env: tarCreateEnv },
         );
         if (fmtRes.status === 0) {
           expect(validateRootfsTarArchive(fmtTar).entryCount).toBeGreaterThan(
@@ -1874,14 +1924,16 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         /truncated tar archive entry payload/,
       );
 
-      // Symlink inside rootfs pointing outside extractTree must never be followed during D8 scrub or tool verification
+      // Symlink inside rootfs pointing outside extractTree must fail closed during D8 scrub without touching host file
       const escapeHostFile = join(outside, 'precious-host-file');
       writeFileSync(escapeHostFile, 'keep-me');
       const symlinkTree = join(root, 'symlink-tree');
       mkdirSync(join(symlinkTree, 'usr', 'bin'), { recursive: true });
       symlinkSync(outside, join(symlinkTree, 'etc'));
       symlinkSync(escapeHostFile, join(symlinkTree, 'usr', 'bin', 'python3'));
-      sanitizeGoldenRootfsTree(symlinkTree);
+      expect(() => sanitizeGoldenRootfsTree(symlinkTree)).toThrow(
+        /symlink ancestor \/etc/,
+      );
       expect(readFileSync(escapeHostFile, 'utf8')).toBe('keep-me');
       expect(() =>
         verifyGoldenRootfsTools(symlinkTree, { profile: 'minimal' }),
@@ -1936,4 +1988,469 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
     },
     20_000,
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'validates java, browser, and full golden profiles, scrubs .m2/.java/chromium paths, and enforces missing tool failures',
+    () => {
+      const root = makeTempDir('vi-profiles-');
+      const approved = join(root, 'approved');
+      mkdirSync(approved, { mode: 0o700 });
+
+      expect(GOLDEN_PROFILE_NAMES).toEqual(
+        expect.arrayContaining([
+          'standard',
+          'java',
+          'browser',
+          'full',
+          'minimal',
+        ]),
+      );
+      expect(PROFILE_DEFAULT_SIZE_MIB).toMatchObject({
+        standard: 3072,
+        minimal: 3072,
+        java: 4096,
+        browser: 4096,
+        full: 5120,
+      });
+
+      const makeBaseTree = (name) => {
+        const tree = join(root, name);
+        for (const rel of [
+          'usr/local/bin/node',
+          'usr/local/bin/qwen',
+          'usr/bin/git',
+          'usr/bin/python3',
+          'sbin/ip',
+          'bin/busybox',
+        ]) {
+          const full = join(tree, rel);
+          mkdirSync(join(full, '..'), { recursive: true });
+          writeFileSync(full, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        }
+        return tree;
+      };
+
+      // java profile requires java, javac, mvn (searchable in /opt/java/openjdk/bin and /opt/maven/bin too)
+      const javaTree = makeBaseTree('java-tree');
+      expect(() =>
+        verifyGoldenRootfsTools(javaTree, { profile: 'java' }),
+      ).toThrow(/missing required executables: java, javac, mvn/);
+      for (const rel of [
+        'opt/java/openjdk/bin/java',
+        'opt/java/openjdk/bin/javac',
+        'opt/maven/bin/mvn',
+      ]) {
+        const full = join(javaTree, rel);
+        mkdirSync(join(full, '..'), { recursive: true });
+        writeFileSync(full, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      }
+      const javaTools = verifyGoldenRootfsTools(javaTree, { profile: 'java' });
+      expect(javaTools.java).toBe('/opt/java/openjdk/bin/java');
+      expect(javaTools.javac).toBe('/opt/java/openjdk/bin/javac');
+      expect(javaTools.mvn).toBe('/opt/maven/bin/mvn');
+
+      // browser profile requires chromium|chromium-browser|google-chrome
+      const browserTree = makeBaseTree('browser-tree');
+      expect(() =>
+        verifyGoldenRootfsTools(browserTree, { profile: 'browser' }),
+      ).toThrow(/chromium\|chromium-browser\|google-chrome/);
+      writeFileSync(
+        join(browserTree, 'usr/bin/chromium'),
+        '#!/bin/sh\nexit 0\n',
+        { mode: 0o755 },
+      );
+      const browserTools = verifyGoldenRootfsTools(browserTree, {
+        profile: 'browser',
+      });
+      expect(browserTools.chromium).toBe('/usr/bin/chromium');
+
+      // full profile requires both Java toolchain and Chromium
+      expect(() =>
+        verifyGoldenRootfsTools(javaTree, { profile: 'full' }),
+      ).toThrow(/chromium\|chromium-browser\|google-chrome/);
+      expect(() =>
+        verifyGoldenRootfsTools(browserTree, { profile: 'full' }),
+      ).toThrow(/java, javac, mvn/);
+      writeFileSync(join(javaTree, 'usr/bin/chromium'), '#!/bin/sh\nexit 0\n', {
+        mode: 0o755,
+      });
+      const fullTools = verifyGoldenRootfsTools(javaTree, { profile: 'full' });
+      expect(fullTools.java).toBe('/opt/java/openjdk/bin/java');
+      expect(fullTools.mvn).toBe('/opt/maven/bin/mvn');
+      expect(fullTools.chromium).toBe('/usr/bin/chromium');
+
+      // R2-9: D8 sanitization removes every credential/cache/global-settings path for Java/Maven & Chromium/Chrome
+      const dirtyFiles = [
+        'opt/maven/conf/settings.xml',
+        'usr/share/maven/conf/settings.xml',
+        'root/.m2/settings.xml',
+        'home/node/.m2/settings.xml',
+        'root/.mavenrc',
+        'home/node/.mavenrc',
+        'root/.java/prefs',
+        'home/node/.java/prefs',
+        'root/.keystore',
+        'home/node/.keystore',
+        'root/.pki/nssdb/cert9.db',
+        'home/node/.pki/nssdb/cert9.db',
+        'root/.config/chromium/Cookies',
+        'home/node/.config/chromium/Cookies',
+        'root/.config/google-chrome/Cookies',
+        'home/node/.config/google-chrome/Cookies',
+        'root/.cache/chromium/Cache',
+        'home/node/.cache/chromium/Cache',
+        'root/.cache/google-chrome/Cache',
+        'home/node/.cache/google-chrome/Cache',
+      ];
+      for (const dirty of dirtyFiles) {
+        const p = join(javaTree, dirty);
+        mkdirSync(join(p, '..'), { recursive: true });
+        writeFileSync(p, 'secret-residue');
+      }
+
+      // End-to-end buildGoldenExt4Image with profile: 'full' (including systemd escaped backslash filename)
+      // Verify at fake-mkfs that every single R2-9 credential/cache/global-settings path was scrubbed before mkfs.ext4
+      mkdirSync(join(javaTree, 'usr/lib/systemd/system'), { recursive: true });
+      writeFileSync(
+        join(
+          javaTree,
+          'usr/lib/systemd/system/system-systemd\\x2dcryptsetup.slice',
+        ),
+        '[Slice]\n',
+      );
+      const fullTar = join(root, 'full-rootfs.tar');
+      const tarRes = spawnSync(
+        'tar',
+        [...tarCreatePrefix, '-cf', fullTar, '-C', javaTree, '.'],
+        { encoding: 'utf8', env: tarCreateEnv },
+      );
+      expect(tarRes.status, tarRes.stderr).toBe(0);
+
+      const mkfsLeakLog = join(root, 'mkfs-leaks.txt');
+      const fakeMkfs = join(root, 'fake-mkfs.ext4');
+      writeExecutable(
+        fakeMkfs,
+        [
+          '#!/bin/sh',
+          'set -eu',
+          'img=""',
+          'tree=""',
+          'prev=""',
+          'for a in "$@"; do',
+          '  if [ "$prev" = "-d" ]; then tree="$a"; fi',
+          '  prev="$a"',
+          '  img="$a"',
+          'done',
+          `for rel in ${dirtyFiles.join(' ')}; do`,
+          '  if [ -e "$tree/$rel" ] || [ -L "$tree/$rel" ]; then',
+          `    echo "$rel" >> ${JSON.stringify(mkfsLeakLog)}`,
+          '  fi',
+          'done',
+          'printf "\\123\\357" | dd of="$img" bs=1 seek=1080 conv=notrunc 2>/dev/null',
+        ].join('\n') + '\n',
+      );
+      const fullOut = join(approved, 'golden-full.ext4');
+      const fullManifest = join(approved, 'golden-full.manifest.json');
+      const built = buildGoldenExt4Image({
+        sourceTarPath: fullTar,
+        outputImagePath: fullOut,
+        manifestOutputPath: fullManifest,
+        approvedRoots: [approved],
+        profile: 'full',
+        imageSizeMib: 64,
+        mkfsExt4Bin: fakeMkfs,
+        tempParentDir: root,
+      });
+      expect(existsSync(mkfsLeakLog)).toBe(false);
+      expect(built.sanitizedPaths).toEqual(
+        expect.arrayContaining([
+          '/opt/maven/conf/settings.xml',
+          '/usr/share/maven/conf/settings.xml',
+          '/root/.m2',
+          '/home/node/.m2',
+          '/root/.mavenrc',
+          '/home/node/.mavenrc',
+          '/root/.java',
+          '/home/node/.java',
+          '/root/.keystore',
+          '/home/node/.keystore',
+          '/root/.pki/nssdb',
+          '/home/node/.pki/nssdb',
+          '/root/.config/chromium',
+          '/home/node/.config/chromium',
+          '/root/.config/google-chrome',
+          '/home/node/.config/google-chrome',
+          '/root/.cache/chromium',
+          '/home/node/.cache/chromium',
+          '/root/.cache/google-chrome',
+          '/home/node/.cache/google-chrome',
+        ]),
+      );
+      expect(built.profile).toBe('full');
+      expect(built.verifiedTools.java).toBe('/opt/java/openjdk/bin/java');
+      expect(built.verifiedTools.mvn).toBe('/opt/maven/bin/mvn');
+      expect(built.verifiedTools.chromium).toBe('/usr/bin/chromium');
+      expect(JSON.parse(readFileSync(fullManifest, 'utf8')).profile).toBe(
+        'full',
+      );
+
+      // R2-10: symlinked parent hiding Chromium Cookies under D8 path fails closed before mkfs.ext4
+      const symCookieTree = makeBaseTree('sym-cookie-tree');
+      writeFileSync(
+        join(symCookieTree, 'usr/bin/chromium'),
+        '#!/bin/sh\nexit 0\n',
+        { mode: 0o755 },
+      );
+      mkdirSync(join(symCookieTree, 'var/lib/browser-config/chromium'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(symCookieTree, 'var/lib/browser-config/chromium/Cookies'),
+        'session-cookie-secret',
+      );
+      mkdirSync(join(symCookieTree, 'home/node'), { recursive: true });
+      symlinkSync(
+        '../../var/lib/browser-config',
+        join(symCookieTree, 'home/node/.config'),
+      );
+      const symCookieTar = join(root, 'sym-cookie.tar');
+      const symTarRes = spawnSync(
+        'tar',
+        [...tarCreatePrefix, '-cf', symCookieTar, '-C', symCookieTree, '.'],
+        { encoding: 'utf8', env: tarCreateEnv },
+      );
+      expect(symTarRes.status, symTarRes.stderr).toBe(0);
+      const symCookieOut = join(approved, 'sym-cookie-refused.ext4');
+      expect(() =>
+        buildGoldenExt4Image({
+          sourceTarPath: symCookieTar,
+          outputImagePath: symCookieOut,
+          approvedRoots: [approved],
+          profile: 'browser',
+          imageSizeMib: 64,
+          mkfsExt4Bin: fakeMkfs,
+          tempParentDir: root,
+        }),
+      ).toThrow(/symlink ancestor \/home\/node\/\.config/);
+      expect(existsSync(symCookieOut)).toBe(false);
+
+      // R3-1: D8 leaf symlink (home/node/.config/chromium -> ../../var/lib/browser-config/chromium) must fail closed before mkfs.ext4
+      const leafSymTree = makeBaseTree('leaf-sym-tree');
+      writeFileSync(
+        join(leafSymTree, 'usr/bin/chromium'),
+        '#!/bin/sh\nexit 0\n',
+        { mode: 0o755 },
+      );
+      mkdirSync(join(leafSymTree, 'var/lib/browser-config/chromium'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(leafSymTree, 'var/lib/browser-config/chromium/Cookies'),
+        'leaf-cookie-secret',
+      );
+      mkdirSync(join(leafSymTree, 'home/node/.config'), { recursive: true });
+      symlinkSync(
+        '../../../var/lib/browser-config/chromium',
+        join(leafSymTree, 'home/node/.config/chromium'),
+      );
+      const leafSymTar = join(root, 'leaf-sym.tar');
+      expect(
+        spawnSync(
+          'tar',
+          [...tarCreatePrefix, '-cf', leafSymTar, '-C', leafSymTree, '.'],
+          { encoding: 'utf8', env: tarCreateEnv },
+        ).status,
+      ).toBe(0);
+      const leafSymOut = join(approved, 'leaf-sym-refused.ext4');
+      expect(() =>
+        buildGoldenExt4Image({
+          sourceTarPath: leafSymTar,
+          outputImagePath: leafSymOut,
+          approvedRoots: [approved],
+          profile: 'browser',
+          imageSizeMib: 64,
+          mkfsExt4Bin: fakeMkfs,
+          tempParentDir: root,
+        }),
+      ).toThrow(
+        /D8 sanitization refused symlink \/home\/node\/\.config\/chromium/,
+      );
+      expect(existsSync(leafSymOut)).toBe(false);
+
+      // R3-1: ssh_host_* leaf symlink also fails closed
+      const sshSymTree = makeBaseTree('ssh-sym-tree');
+      mkdirSync(join(sshSymTree, 'etc/ssh'), { recursive: true });
+      mkdirSync(join(sshSymTree, 'var/lib/stash'), { recursive: true });
+      writeFileSync(join(sshSymTree, 'var/lib/stash/host-key'), 'privkey');
+      symlinkSync(
+        '../../var/lib/stash/host-key',
+        join(sshSymTree, 'etc/ssh/ssh_host_ed25519_key'),
+      );
+      expect(() => sanitizeGoldenRootfsTree(sshSymTree)).toThrow(
+        /D8 sanitization refused symlink \/etc\/ssh\/ssh_host_ed25519_key/,
+      );
+
+      // R3-1: hardlink alias of a D8 path (both directions) fails closed during archive validation and post-extraction D8 scrub
+      const hlTree = makeBaseTree('hl-d8-tree');
+      writeFileSync(join(hlTree, 'usr/bin/chromium'), '#!/bin/sh\nexit 0\n', {
+        mode: 0o755,
+      });
+      mkdirSync(join(hlTree, 'home/node/.config/chromium'), {
+        recursive: true,
+      });
+      mkdirSync(join(hlTree, 'var/lib/stash'), { recursive: true });
+      writeFileSync(
+        join(hlTree, 'home/node/.config/chromium/Cookies'),
+        'hardlink-cookie-secret',
+      );
+      linkSync(
+        join(hlTree, 'home/node/.config/chromium/Cookies'),
+        join(hlTree, 'var/lib/stash/cookies-alias'),
+      );
+      const hlTar = join(root, 'hl-d8.tar');
+      expect(
+        spawnSync(
+          'tar',
+          [...tarCreatePrefix, '-cf', hlTar, '-C', hlTree, '.'],
+          { encoding: 'utf8', env: tarCreateEnv },
+        ).status,
+      ).toBe(0);
+      const hlOut = join(approved, 'hl-d8-refused.ext4');
+      expect(() =>
+        buildGoldenExt4Image({
+          sourceTarPath: hlTar,
+          outputImagePath: hlOut,
+          approvedRoots: [approved],
+          profile: 'browser',
+          imageSizeMib: 64,
+          mkfsExt4Bin: fakeMkfs,
+          tempParentDir: root,
+        }),
+      ).toThrow(/hardlink aliasing D8 scrub path/);
+      expect(existsSync(hlOut)).toBe(false);
+      // Direct sanitizeGoldenRootfsTree also catches hardlink aliases on disk
+      expect(() => sanitizeGoldenRootfsTree(hlTree)).toThrow(
+        /D8 sanitization refused hardlink alias \/home\/node\/\.config\/chromium\/Cookies/,
+      );
+
+      // R1-10: prototype-key profile names must fail closed
+      expect(() =>
+        verifyGoldenRootfsTools(javaTree, { profile: 'toString' }),
+      ).toThrow(/unknown golden rootfs profile/);
+      expect(() =>
+        buildGoldenExt4Image({
+          sourceTarPath: fullTar,
+          outputImagePath: join(approved, 'proto.ext4'),
+          approvedRoots: [approved],
+          profile: 'constructor',
+          mkfsExt4Bin: fakeMkfs,
+          tempParentDir: root,
+        }),
+      ).toThrow(/unknown golden rootfs profile/);
+
+      // R1-19 & M15: omitted imageSizeMib applies per-profile default size (4096 MiB for java)
+      const javaDefaultOut = join(approved, 'golden-java-default-size.ext4');
+      const builtJavaDefault = buildGoldenExt4Image({
+        sourceTarPath: fullTar,
+        outputImagePath: javaDefaultOut,
+        approvedRoots: [approved],
+        profile: 'java',
+        mkfsExt4Bin: fakeMkfs,
+        tempParentDir: root,
+      });
+      expect(builtJavaDefault.imageBytes).toBe(4096 * 1024 * 1024);
+    },
+    45_000,
+  );
+
+  it('pins multi-target Dockerfile stage order, pinned JDK SHA-256, and sdk-java.yml Maven SHA-512', () => {
+    const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+    const dockerfile = readFileSync(
+      join(repoRoot, 'scripts', 'verify-pr-vm-rootfs.Dockerfile'),
+      'utf8',
+    );
+    const sdkJavaYml = readFileSync(
+      join(repoRoot, '.github', 'workflows', 'sdk-java.yml'),
+      'utf8',
+    );
+
+    const stages = [];
+    for (const m of dockerfile.matchAll(/^FROM\s+(\S+)\s+AS\s+(\w+)\s*$/gm)) {
+      stages.push({ from: m[1], name: m[2] });
+    }
+    expect(stages.map((s) => s.name)).toEqual([
+      'base',
+      'java',
+      'browser',
+      'full',
+      'standard',
+    ]);
+    expect(stages.at(-1).name).toBe('standard');
+    expect(stages.find((s) => s.name === 'full')?.from).toBe('java');
+
+    const ymlMavenVersion = sdkJavaYml.match(
+      /MAVEN_VERSION:\s*['"]?([0-9]+\.[0-9]+\.[0-9]+)['"]?/,
+    )?.[1];
+    const dockerMavenVersion = dockerfile.match(
+      /^ARG\s+MAVEN_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$/m,
+    )?.[1];
+    expect(ymlMavenVersion).toMatch(/^[0-9]+\.[0-9]+\.[0-9]+$/);
+    expect(dockerMavenVersion).toBe(ymlMavenVersion);
+
+    const ymlMavenSha = sdkJavaYml.match(
+      /MAVEN_SHA512:\s*['"]?([0-9a-f]{128})['"]?/,
+    )?.[1];
+    const dockerMavenSha = dockerfile.match(
+      /^ARG\s+MAVEN_SHA512=([0-9a-f]{128})$/m,
+    )?.[1];
+    expect(ymlMavenSha).toMatch(/^[0-9a-f]{128}$/);
+    expect(dockerMavenSha).toBe(ymlMavenSha);
+    expect(dockerfile).toMatch(/\$\{MAVEN_SHA512:\?/);
+
+    // R2-19: verify JDK_RELEASE_TAG and JDK_VERSION_TAG stay synchronized across coordinated upgrades
+    const jdkReleaseTag = dockerfile.match(
+      /^ARG\s+JDK_RELEASE_TAG=(\S+)$/m,
+    )?.[1];
+    const jdkVersionTag = dockerfile.match(
+      /^ARG\s+JDK_VERSION_TAG=(\S+)$/m,
+    )?.[1];
+    expect(jdkReleaseTag).toMatch(/^jdk-/);
+    expect(jdkVersionTag).toMatch(/^\d+\.\d+\.\d+(?:\.\d+)?_\d+$/);
+    const normalizedRelease = decodeURIComponent(jdkReleaseTag).replace(
+      /^jdk-/,
+      '',
+    );
+    const normalizedVersion = jdkVersionTag.replace(/_(\d+)$/, '+$1');
+    expect(normalizedRelease).toBe(normalizedVersion);
+
+    const jdkShaX64 = dockerfile.match(
+      /^ARG\s+JDK_SHA256_X64=([0-9a-f]{64})$/m,
+    )?.[1];
+    const jdkShaArm64 = dockerfile.match(
+      /^ARG\s+JDK_SHA256_AARCH64=([0-9a-f]{64})$/m,
+    )?.[1];
+    expect(jdkShaX64).toMatch(/^[0-9a-f]{64}$/);
+    expect(jdkShaArm64).toMatch(/^[0-9a-f]{64}$/);
+    expect(dockerfile).not.toContain('latest/21/ga');
+    expect(dockerfile).toMatch(/\$\{JDK_SHA256:\?/);
+    expect(dockerfile).toContain('sha256sum -c -');
+    expect(dockerfile).toContain('sha512sum -c -');
+
+    // R4-2: build-time Playwright smoke check must fail closed (test -n) in both browser and full stages
+    const browserStage =
+      dockerfile
+        .split(/^FROM\s+base\s+AS\s+browser$/m)[1]
+        ?.split(/^FROM\s+/m)[0] ?? '';
+    const fullStage =
+      dockerfile
+        .split(/^FROM\s+java\s+AS\s+full$/m)[1]
+        ?.split(/^FROM\s+/m)[0] ?? '';
+    for (const stageBody of [browserStage, fullStage]) {
+      expect(stageBody).toContain(
+        'find /opt/ms-playwright -type f -name headless_shell | head -n 1',
+      );
+      expect(stageBody).toContain('test -n "${PW_HSHELL}"');
+      expect(stageBody).not.toMatch(/if\s+\[\s+-n\s+"\$\{PW_HSHELL\}"/);
+    }
+  });
 });

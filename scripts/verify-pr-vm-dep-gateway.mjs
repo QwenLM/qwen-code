@@ -68,6 +68,7 @@ export const DEFAULT_ALLOWED_MIRRORS = Object.freeze({
     baseUrl: 'https://cdn.playwright.dev',
     allowedHosts: Object.freeze([
       'cdn.playwright.dev',
+      'playwright.download.prss.microsoft.com',
       'playwright.azureedge.net',
       'playwright-akamai.azureedge.net',
       'playwright-verizon.azureedge.net',
@@ -472,6 +473,15 @@ function normalizeMirrorsConfig(
       );
     }
     allowedHosts.add(host);
+    for (const builtin of Object.values(DEFAULT_ALLOWED_MIRRORS)) {
+      const builtinHost = normalizeHostname(new URL(builtin.baseUrl).hostname);
+      if (builtinHost === host) {
+        for (const companion of builtin.allowedHosts) {
+          const normCompanion = normalizeHostname(companion);
+          if (normCompanion) allowedHosts.add(normCompanion);
+        }
+      }
+    }
     const extra = Array.isArray(rawEntry?.allowedHosts)
       ? rawEntry.allowedHosts
       : [];
@@ -760,24 +770,40 @@ export function createDependencyGateway({
       }
 
       const transport = urlCheck.protocol === 'https:' ? https : http;
+      const verifiedList =
+        Array.isArray(dnsCheck.allAddresses) && dnsCheck.allAddresses.length > 0
+          ? dnsCheck.allAddresses
+          : [
+              {
+                address: dnsCheck.pinnedAddress,
+                family: dnsCheck.pinnedFamily,
+              },
+            ];
       const pinnedLookup = (_host, options, cb) => {
         const callback = typeof options === 'function' ? options : cb;
         const opts =
           typeof options === 'object' && options !== null ? options : {};
         if (opts.all) {
-          callback(null, [
-            {
-              address: dnsCheck.pinnedAddress,
-              family: dnsCheck.pinnedFamily,
-            },
-          ]);
+          callback(
+            null,
+            verifiedList.map((entry) => ({
+              address: entry.address,
+              family: entry.family,
+            })),
+          );
         } else {
-          callback(null, dnsCheck.pinnedAddress, dnsCheck.pinnedFamily);
+          const preferred =
+            opts.family === 4 || opts.family === 6
+              ? (verifiedList.find((e) => e.family === opts.family) ??
+                verifiedList[0])
+              : (verifiedList.find((e) => e.family === 4) ?? verifiedList[0]);
+          callback(null, preferred.address, preferred.family);
         }
       };
 
       const requestOpts = {
         agent: false,
+        autoSelectFamily: true,
         protocol: urlCheck.protocol,
         hostname: urlCheck.hostname,
         port: urlCheck.port,

@@ -7,10 +7,15 @@
 import type { Config } from '../config/config.js';
 import type { HookConfig } from './types.js';
 import {
-  hasUnsupportedCommandHookArgs,
+  hasInvalidCommandHookArgs,
   hookRegistryIdentity,
 } from './hookRegistry.js';
-import { HookEventName, HookType, HooksConfigSource } from './types.js';
+import {
+  formatCommandHook,
+  HookEventName,
+  HookType,
+  HooksConfigSource,
+} from './types.js';
 
 /**
  * Where a listed hook lives. `registry` rows come from settings files and
@@ -130,7 +135,7 @@ const PROMPT_DISPLAY_LIMIT = 50;
 export function describeHookConfig(config: HookConfig): string {
   switch (config.type) {
     case HookType.Command:
-      return config.command || '';
+      return config.command ? formatCommandHook(config) : '';
     case HookType.Http:
       return config.name || config.url || '';
     case HookType.Function:
@@ -153,7 +158,7 @@ export function describeHookConfig(config: HookConfig): string {
 function commandTextFor(config: HookConfig): string | undefined {
   switch (config.type) {
     case HookType.Command:
-      return config.command;
+      return formatCommandHook(config);
     case HookType.Http:
       return config.url;
     case HookType.Prompt:
@@ -229,7 +234,8 @@ function toRow(
   const runsInBackground =
     config.type === HookType.Command && config.async === true;
   const runsOnce = config.type === HookType.Http && config.once === true;
-  const condition = config.type === HookType.Http ? config.if : undefined;
+  const condition =
+    config.type === HookType.Function ? undefined : config.if || undefined;
   return {
     eventName: placement.eventName,
     ...(placement.matcher ? { matcher: placement.matcher } : {}),
@@ -286,7 +292,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * reaches display text is coerced to a string.
  */
 function displayableSettingsHook(raw: unknown): HookConfig | undefined {
-  if (!isRecord(raw) || hasUnsupportedCommandHookArgs(raw)) return undefined;
+  if (!isRecord(raw) || hasInvalidCommandHookArgs(raw)) return undefined;
   const literalField = LITERAL_FIELD[String(raw['type'])];
   const literal = literalField === undefined ? undefined : raw[literalField];
   if (typeof literal !== 'string' || literal === '') return undefined;
@@ -354,7 +360,9 @@ function settingsRows(
     definition: Record<string, unknown>,
   ): boolean => {
     const parts = [
-      keyPart(hookRegistryIdentity(raw as HookConfig)),
+      keyPart(
+        hookRegistryIdentity(raw as HookConfig, eventName as HookEventName),
+      ),
       keyPart(definition['matcher']),
       keyPart(definition['sequential']),
     ];

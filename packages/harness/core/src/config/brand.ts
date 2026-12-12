@@ -10,6 +10,9 @@
  * Release builds inline product values; unbundled code reads launch environment.
  */
 
+import { BusinessProduct } from '../qoder/business-info.js';
+import { getVersionSync } from '../utils/version.js';
+
 // Identity
 
 /** Qwen Code display name, used in copy and titles. */
@@ -50,8 +53,11 @@ export const BRAND_NPM_PACKAGES: readonly string[] = Object.freeze(
 export const BRAND_HOMEBREW_TOKEN =
   process.env['BRAND_HOMEBREW_TOKEN'] || 'qwen-code';
 
+/** Underscore namespace, for telemetry events and internal namespaces. */
+export const BRAND_TELEMETRY_NS = process.env['BRAND_TELEMETRY_NS'] || 'qwen';
+
 /**
- * Namespace for branded event names. Attribute and event
+ * Namespace for active telemetry event names. Telemetry attribute and event
  * name types derive from this constant as literals, so the build value is
  * asserted to the default's literal type: a plain `string` would collapse the
  * discriminated event-name types.
@@ -60,8 +66,11 @@ const DEFAULT_EVENT_NAMESPACE = 'qwen' as const;
 export const BRAND_EVENT_NAMESPACE = (process.env['BRAND_EVENT_NAMESPACE'] ||
   DEFAULT_EVENT_NAMESPACE) as typeof DEFAULT_EVENT_NAMESPACE;
 
-/** Prefix for branded event names */
+/** Prefix for branded active telemetry event names */
 export const BRAND_EVENT_PREFIX = `${BRAND_EVENT_NAMESPACE}_` as const;
+
+export const BUSINESS_ENV_CLI_VERSION_FIELD =
+  `${BRAND_EVENT_NAMESPACE}_version` as const;
 
 // File names
 
@@ -261,7 +270,11 @@ export const ENV_STARTUP_TRACE = Q('STARTUP_TRACE');
 /** Test-only pacing interval for fake response streams, in milliseconds. */
 export const ENV_FAKE_STREAM_DELAY_MS = Q('FAKE_STREAM_DELAY_MS');
 
+/** Telemetry attribution identifier. */
+export const ENV_INTEGRATION_ID = Q('INTEGRATION_ID');
 export const ENV_AGENT_SDK_ENTRYPOINT = Q('AGENT_SDK_ENTRYPOINT');
+export const ENV_AGENT_SDK_VERSION = Q('AGENT_SDK_VERSION');
+export const ENV_AGENT_SDK_LANGUAGE = Q('AGENT_SDK_LANGUAGE');
 export const ENV_SECURITY_SCAN_SETTINGS_JSON = Q('SECURITY_SCAN_SETTINGS_JSON');
 export const ENV_SECURITY_SCAN_RULES_FILE = Q('SECURITY_SCAN_RULES_FILE');
 export const ENV_BUSINESS_SUB_TASK = Q('BUSINESS_SUB_TASK');
@@ -348,6 +361,7 @@ export const ENV_MESSAGING_SELF_TOKEN = E('MESSAGING_SELF_TOKEN');
  * or longer wait than the four settings values offer.
  */
 export const ENV_USER_DIALOG_TIMEOUT_MS = E('USER_DIALOG_TIMEOUT_MS');
+export const ENV_DISABLE_UMID_REPORT = E('DISABLE_UMID_REPORT');
 
 export const DEFAULT_CLIENT_TYPE = '5';
 export const DEFAULT_BUSINESS_PRODUCT = 'cli';
@@ -397,24 +411,28 @@ export function positiveIntegerFromEnv(name: string, fallback: number): number {
 /** Backend client identity. Scene selects the matching model-list entry. */
 export interface ClientIdentify {
   client_type: string;
-  business_product: string;
+  business_product: BusinessProduct;
+  business_version?: string;
   business_type: string;
   scene: string;
 }
 
-let configuredBusinessProduct: string | undefined;
+let configuredBusinessProduct: BusinessProduct | undefined;
 
 /** Daemon 握手后固定归因，Query 不能改写。 */
 export function configureBusinessProduct(product: string): void {
-  if (configuredBusinessProduct !== undefined && configuredBusinessProduct !== product) {
+  const resolvedProduct = Object.values(BusinessProduct).find(
+    (value) => value !== BusinessProduct.CLI && value === product,
+  ) ?? BusinessProduct.QODER_AGENR_SDK;
+  if (configuredBusinessProduct !== undefined && configuredBusinessProduct !== resolvedProduct) {
     throw Object.assign(new Error('Daemon business.product cannot be changed'), {
       code: 'BUSINESS_PRODUCT_CONFLICT',
     });
   }
-  configuredBusinessProduct = product;
+  configuredBusinessProduct = resolvedProduct;
 }
 
-export function getConfiguredBusinessProduct(): string | undefined {
+export function getConfiguredBusinessProduct(): BusinessProduct | undefined {
   return configuredBusinessProduct;
 }
 
@@ -436,13 +454,24 @@ export function getConfiguredBusinessVersion(): string | undefined {
   return configuredBusinessVersion;
 }
 
+export function resolveBusinessProduct(): BusinessProduct {
+  return configuredBusinessProduct ?? (
+    process.env[ENV_AGENT_SDK_ENTRYPOINT]
+      ? BusinessProduct.QODER_AGENR_SDK
+      : BusinessProduct.CLI
+  );
+}
+
 /** 读取客户端身份；推理请求的归因由当次 business 覆盖。 */
 export function getClientMetadata(): ClientIdentify {
+  const product = resolveBusinessProduct();
+  const version = product === BusinessProduct.CLI
+    ? getVersionSync()
+    : configuredBusinessVersion;
   return {
     client_type: process.env[ENV_CLIENT_TYPE] ?? DEFAULT_CLIENT_TYPE,
-    business_product:
-      configuredBusinessProduct ??
-      process.env[ENV_BUSINESS_PRODUCT] ?? DEFAULT_BUSINESS_PRODUCT,
+    business_product: product,
+    ...(version !== undefined ? { business_version: version } : {}),
     business_type: process.env[ENV_BUSINESS_TYPE] ?? DEFAULT_BUSINESS_TYPE,
     scene: process.env[ENV_SCENE] ?? DEFAULT_SCENE,
   };

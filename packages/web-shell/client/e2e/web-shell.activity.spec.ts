@@ -41,6 +41,9 @@ async function activityFixture(
     unavailableCwd?: string;
     extraRows?: number;
     noPreview?: boolean;
+    previewTooLargeFor?: string;
+    waitForSecondaryUnread?: boolean;
+    secondaryResponseDelayMs?: number;
   } = {},
 ) {
   const now = Date.now();
@@ -124,11 +127,19 @@ async function activityFixture(
   const unavailable = new Set<string>(
     options.unavailableCwd ? [options.unavailableCwd] : [],
   );
+  const secondaryResponseDelayMs = options.secondaryResponseDelayMs ?? 0;
+  const delaySecondary = async (cwd: string) => {
+    if (cwd !== secondary || secondaryResponseDelayMs === 0) return;
+    await new Promise((resolve) =>
+      setTimeout(resolve, secondaryResponseDelayMs),
+    );
+  };
   let revision = 1;
   await page.route(/\/workspaces?\/[^/]+\/sessions(?:\?|$)/, async (route) => {
     const url = new URL(route.request().url());
     const cwd = decodeURIComponent(url.pathname.split('/')[2]!);
     catalogReads.push({ cwd, failed: unavailable.has(cwd) });
+    await delaySecondary(cwd);
     if (unavailable.has(cwd)) {
       await route.fulfill({
         status: 503,
@@ -155,6 +166,7 @@ async function activityFixture(
       const cwd = decodeURIComponent(
         new URL(route.request().url()).pathname.split('/')[2]!,
       );
+      await delaySecondary(cwd);
       await route.fulfill({
         json: {
           v: 1,
@@ -219,6 +231,13 @@ async function activityFixture(
       const url = new URL(route.request().url());
       const sessionId = decodeURIComponent(url.pathname.split('/')[4]!);
       previews.push(url.pathname + url.search);
+      if (sessionId === options.previewTooLargeFor) {
+        await route.fulfill({
+          status: 413,
+          json: { code: 'transcript_too_large' },
+        });
+        return;
+      }
       await route.fulfill({
         json: {
           v: 1,
@@ -286,21 +305,28 @@ async function activityFixture(
       exact: true,
     })
     .click();
-  await expect(
-    row(page, 'unread-result').locator('[data-web-shell-session-running]'),
-  ).toBeVisible();
+  const unreadRows = [row(page, 'unread-result')];
+  if (options.waitForSecondaryUnread)
+    unreadRows.push(row(page, 'unread-result', secondary));
+  for (const unreadRow of unreadRows) {
+    await expect(
+      unreadRow.locator('[data-web-shell-session-running]'),
+    ).toBeVisible();
+  }
   for (const session of completed) session.hasActivePrompt = false;
   revision++;
-  if (!options.unavailableCwd)
-    await expect(
-      row(page, 'unread-result').locator(
-        '[data-web-shell-session-completed-unread]',
-      ),
-    ).toBeVisible();
-  else
+  if (!options.unavailableCwd) {
+    // Reopening Activity freezes priority order while each workspace polls independently.
+    for (const unreadRow of unreadRows) {
+      await expect(
+        unreadRow.locator('[data-web-shell-session-completed-unread]'),
+      ).toBeVisible();
+    }
+  } else {
     await expect(
       row(page, 'unread-result').locator('[data-web-shell-session-running]'),
     ).toHaveCount(0);
+  }
   await page.keyboard.press('Escape');
   previews.length = 0;
   return {
@@ -536,7 +562,10 @@ test('activity rows share hover details, scoped pin actions and the normal sessi
 test('activity ranks attention, previews assistants and keeps source identities @smoke', async ({
   page,
 }, testInfo) => {
-  const fixture = await activityFixture(page, testInfo);
+  const fixture = await activityFixture(page, testInfo, {
+    waitForSecondaryUnread: true,
+    secondaryResponseDelayMs: 1000,
+  });
   await expect(
     page.locator('[data-web-shell-session-completed-unread]').first(),
   ).toBeVisible();
@@ -595,11 +624,15 @@ test('activity ranks attention, previews assistants and keeps source identities 
 test('activity clears shared in-memory unread state without writes and keeps the open snapshot', async ({
   page,
 }, testInfo) => {
-  const fixture = await activityFixture(page, testInfo);
+  const fixture = await activityFixture(page, testInfo, {
+    waitForSecondaryUnread: true,
+    secondaryResponseDelayMs: 1000,
+  });
   await openActivity(page);
   const priorityRows = page.locator(
     '[data-activity-section="priority"] [data-activity-key]',
   );
+  await expect(priorityRows).toHaveCount(8);
   const before = await priorityRows.evaluateAll((rows) =>
     rows.map((element) => element.getAttribute('data-activity-key')),
   );
@@ -890,6 +923,52 @@ test('activity shows partial source failure and retries without losing healthy r
     .toBeGreaterThan(0);
   await expect(row(page, 'unread-result', secondary)).toBeVisible();
   await expect(activity.getByRole('alert')).toHaveCount(0);
+});
+
+test('activity stacks a permanent preview notice without a retry button @smoke', async ({
+  page,
+}, testInfo) => {
+  await activityFixture(page, testInfo, {
+    previewTooLargeFor: 'unread-result',
+  });
+  await openActivity(page);
+  const current = row(page, 'unread-result');
+  const notice = current
+    .getByRole('status')
+    .filter({ hasText: 'Preview unavailable: transcript too large' });
+  await expect(notice).toBeVisible();
+  await expect(
+    current.getByRole('button', { name: /Retry preview/ }),
+  ).toHaveCount(0);
+  const geometry = await current.evaluate((element) => {
+    const noticeElement = element.querySelector('[role="status"]');
+    if (!(noticeElement instanceof HTMLElement))
+      throw new Error('Missing preview notice');
+    const rowRects = [...element.children]
+      .filter((child) => child !== noticeElement)
+      .map((child) => child.getBoundingClientRect());
+    const noticeRect = noticeElement.getBoundingClientRect();
+    return {
+      rowTop: Math.min(...rowRects.map((rect) => rect.top)),
+      rowBottom: Math.max(...rowRects.map((rect) => rect.bottom)),
+      rowLeft: Math.min(...rowRects.map((rect) => rect.left)),
+      rowRight: Math.max(...rowRects.map((rect) => rect.right)),
+      notice: {
+        top: noticeRect.top,
+        bottom: noticeRect.bottom,
+        left: noticeRect.left,
+        right: noticeRect.right,
+      },
+    };
+  });
+  // The notice is its own line under the row, not squeezed into the title.
+  expect(geometry.notice.top).toBeGreaterThanOrEqual(geometry.rowBottom - 1);
+  expect(geometry.notice.left).toBeGreaterThanOrEqual(geometry.rowLeft);
+  expect(geometry.notice.right).toBeLessThanOrEqual(geometry.rowRight + 1);
+  await page.screenshot({
+    path: testInfo.outputPath('activity-preview-too-large.png'),
+    animations: 'disabled',
+  });
 });
 
 test('activity uses one ten-row budget and previews only displayed rows', async ({

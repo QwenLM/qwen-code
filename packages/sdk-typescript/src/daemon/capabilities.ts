@@ -36,6 +36,8 @@ export interface ServeCapabilityDescriptor {
   modes?: readonly string[];
 }
 
+export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
+
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
   daemon_status: { since: 'v1' },
@@ -57,6 +59,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   unstable_session_resume: { since: 'v1' },
   session_list: { since: 'v1' },
   session_last_user_prompt_sort: { since: 'v1' },
+  session_recency_sort: { since: 'v1' },
   session_catalog_batch: { since: 'v1' },
   // Aggregate persisted session counts via
   // `GET /workspace/:id/session-info` (and the plural
@@ -71,6 +74,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // sub-session of the open session, in its workspace or another one.
   session_sub_session_send: { since: 'v1' },
   session_prompt: { since: 'v1' },
+  session_references: { since: 'v1' },
   session_turn_status: { since: 'v1' },
   // `POST /session/:id/feedback` records a per-turn satisfied/not-satisfied
   // mark into the owning session's telemetry pipeline (`user_feedback`).
@@ -184,6 +188,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `/autofix-pr` watches of a workspace's clone, as `qwen autofix-pr status`
   // lists them.
   autofix_pr_watches: { since: 'v1' },
+  // `POST /autofix-pr/watches`: read-only batch watch listing across multiple
+  // registered workspaces, deduplicating shared git clones per request.
+  autofix_pr_watches_batch: { since: 'v1' },
   session_monitor_tool_correlation: { since: 'v1' },
   session_stats: { since: 'v1' },
   session_lsp: { since: 'v1' },
@@ -192,6 +199,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_close: { since: 'v1' },
   session_archive: { since: 'v1' },
   session_archive_idle_guard: { since: 'v1' },
+  session_delete_idle_guard: { since: 'v1' },
   session_storage_conflict_repair: { since: 'v1' },
   session_metadata: { since: 'v1' },
   session_organization: { since: 'v1' },
@@ -340,6 +348,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // than probing it optimistically; runtime `gh` availability is reported
   // per-request through `github_cli_unavailable` / `github_pr_files_failed`.
   workspace_github_pr_files: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/resolve?ref=<number|url>` resolves
+  // one pull request reference (open, merged, or closed) via `gh pr view` in
+  // the workspace or session worktree repository (read-only), enabling Web
+  // Shell's `/pr` command to bind immediately without queueing behind a turn.
+  workspace_github_pr_resolve: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag
@@ -387,6 +400,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // auto-recorded from admitted prompts, mid-turn messages, and shell runs so
   // desktop and mobile Web Shell sessions share history per workspace.
   workspace_input_history: { since: 'v1' },
+  // Prompt history usage metadata (count, lastUsedAt, pinned) plus `PATCH`
+  // (pin/unpin) and `DELETE` management on workspace input-history routes.
+  workspace_input_history_metadata: { since: 'v1' },
   // `POST /workspace/mcp/:server/restart` performs
   // a single-server MCP restart (disconnect + reconnect + rediscover)
   // through the ACP child's `McpClientManager`. Pre-checks the live
@@ -418,6 +434,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /workspace/generate` runs the same stateless, tool-free generation
   // protocol against the resolved workspace runtime without a live session.
   workspace_generation: { since: 'v1' },
+  // Allows explicit workspace selection, fast-only routing and reasoning control.
+  workspace_generation_options: { since: 'v1' },
   // Side question (/btw) against the session's conversation context.
   // Single-turn, tool-free LLM call via runForkedAgent (cache path).
   session_btw: { since: 'v1' },
@@ -504,6 +522,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // direct workspace notifications. Presence describes the route/event
   // contract; current worker availability is reported per delivery.
   channel_delivery: { since: 'v1' },
+  // Scheduled-task CRUD accepts a list of destinations, one per Channel instance.
+  scheduled_task_multi_delivery: { since: 'v1' },
   // Daemon supports reloading its daemon-managed channel worker via
   // `POST /workspace/channel/reload`. The worker is stopped and relaunched;
   // on relaunch it re-reads settings.json (channels / proxy / per-channel
@@ -596,6 +616,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   extension_state: { since: 'v1' },
   extension_git_credentials: { since: 'v1' },
   extension_local_path_install: { since: 'v1' },
+  local_extension_atomic_update_v1: { since: 'v1' },
   // Workspace-qualified, daemon-local persisted transcript paging. The tag is
   // unconditional because the route also serves a trusted single-workspace
   // primary; authorization is evaluated for the selected runtime per request.
@@ -627,6 +648,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // Workspace-qualified metadata updates for active, inactive, and archived
   // persisted sessions.
   workspace_session_metadata: { since: 'v1' },
+  // Workspace-qualified on-demand refresh for a single bound pull request
+  // (`POST /workspaces/:workspace/session/:id/prs/:number/refresh`).
+  // Independent from `workspace_qualified_rest_core`: released daemons can
+  // advertise that tag without implementing this route or with PR refresh
+  // disabled, so clients must pre-flight `session_pr_refresh` directly.
+  session_pr_refresh: { since: 'v1' },
   // Worktree-backed session create/load responses are durably persisted and
   // carry per-response `persisted-v1` attestation.
   session_worktree_persistence_v1: { since: 'v1' },
@@ -644,6 +671,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // "Hand off": `POST /session/:id/worktree-handoff` moves the same session
   // between its managed worktree and the local checkout, carrying the work.
   session_worktree_handoff_v1: { since: 'v1' },
+  // `POST /session/:id/move` moves an idle session's storage into another
+  // registered workspace, which then lists, loads and runs it.
+  session_move_v1: { since: 'v1' },
   // Workspace-qualified ACP transport (issue #6378 Phase 4):
   // `/workspaces/:workspace/acp` mounts a per-runtime ACP dispatcher (HTTP +
   // WebSocket) for each registered workspace, with per-runtime device-flow and

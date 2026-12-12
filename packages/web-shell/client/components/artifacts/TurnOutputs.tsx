@@ -5,7 +5,15 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall } from '../../adapters/types';
 import { DownloadIcon, EyeIcon, SquareArrowOutUpRightIcon } from 'lucide-react';
-import { memo, useEffect, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
 import { extractErrorDetail } from '../../utils/errorDetail';
@@ -25,7 +33,10 @@ import {
 import { LineStats, sumLineStats } from './LineStats';
 import { ArtifactIcon } from './ArtifactIcon';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context.js';
-import { useArtifactWorkspaceTargetFromRuntime } from './artifact-workspace-target.js';
+import {
+  useArtifactWorkspaceTargetFromRuntime,
+  type ArtifactWorkspaceActions,
+} from './artifact-workspace-target.js';
 import styles from './TurnOutputs.module.css';
 
 export interface TurnOutputFileChange {
@@ -177,7 +188,7 @@ interface TurnOutputsProps {
     changes: readonly TurnOutputFileChange[],
     selectedPath?: string,
   ) => void;
-  onOpenArtifact: (artifactId: string, previewContent?: string) => void;
+  onOpenArtifact?: (artifactId: string, previewContent?: string) => void;
   onOpenScheduledTask: (task: TurnOutputScheduledTask) => void;
   onError?: (error: unknown, fallback: string) => void;
 }
@@ -197,11 +208,15 @@ function TurnOutputsComponent({
 }: TurnOutputsProps) {
   const { t } = useI18n();
   const { filterArtifact } = useWebShellCustomization();
-  const artifacts = filterArtifact
-    ? allArtifacts.filter((artifact) =>
-        filterArtifact(artifact, { turnId, sourceSessionId }),
-      )
-    : allArtifacts;
+  const artifacts = useMemo(
+    () =>
+      filterArtifact
+        ? allArtifacts.filter((artifact) =>
+            filterArtifact(artifact, { turnId, sourceSessionId }),
+          )
+        : allArtifacts,
+    [allArtifacts, filterArtifact, turnId, sourceSessionId],
+  );
   const workspace = useOptionalWorkspaceRuntime();
   const workspaceTarget = useArtifactWorkspaceTargetFromRuntime(
     workspace,
@@ -209,8 +224,35 @@ function TurnOutputsComponent({
     workspaceCwd,
   );
   const workspaceActions = workspaceTarget?.actions;
+  const workspaceId = workspaceTarget?.workspaceId;
   const [showAllChanges, setShowAllChanges] = useState(false);
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
+  const openArtifact = useCallback(
+    (artifact: DaemonSessionArtifact) => {
+      const previewContent = getArtifactPreviewContent(
+        artifact,
+        changes,
+        workspaceCwd,
+      );
+      if (onOpenRequest) {
+        onOpenRequest({
+          id: `artifact:${artifact.id}`,
+          kind: 'artifact',
+          title: artifactDisplayName(artifact),
+          turnId,
+          artifactId: artifact.id,
+          ...(artifact.managedId ? { managedId: artifact.managedId } : {}),
+          artifact,
+          ...(workspaceCwd ? { workspaceCwd } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(previewContent !== undefined ? { previewContent } : {}),
+        });
+        return;
+      }
+      onOpenArtifact?.(artifact.id, previewContent);
+    },
+    [changes, onOpenArtifact, onOpenRequest, turnId, workspaceCwd, workspaceId],
+  );
   if (
     changes.length === 0 &&
     artifacts.length === 0 &&
@@ -240,31 +282,6 @@ function TurnOutputsComponent({
       return;
     }
     onReviewChanges(changes, selectedPath);
-  };
-  const openArtifact = (artifact: DaemonSessionArtifact) => {
-    const previewContent = getArtifactPreviewContent(
-      artifact,
-      changes,
-      workspaceCwd,
-    );
-    if (onOpenRequest) {
-      onOpenRequest({
-        id: `artifact:${artifact.id}`,
-        kind: 'artifact',
-        title: artifactDisplayName(artifact),
-        turnId,
-        artifactId: artifact.id,
-        ...(artifact.managedId ? { managedId: artifact.managedId } : {}),
-        artifact,
-        ...(workspaceCwd ? { workspaceCwd } : {}),
-        ...(workspaceTarget?.workspaceId
-          ? { workspaceId: workspaceTarget.workspaceId }
-          : {}),
-        ...(previewContent !== undefined ? { previewContent } : {}),
-      });
-      return;
-    }
-    onOpenArtifact(artifact.id, previewContent);
   };
   const openScheduledTask = (task: TurnOutputScheduledTask) => {
     if (onOpenRequest) {
@@ -407,24 +424,15 @@ function TurnOutputsComponent({
           <ArtifactCard
             key={artifact.id}
             artifact={artifact}
+            turnId={turnId}
+            sourceSessionId={sourceSessionId}
+            workspaceCwd={workspaceCwd}
             externalUrl={externalUrl}
-            onOpen={
-              externalUrl || !canOpenWorkspaceArtifact(artifact)
-                ? undefined
-                : () => openArtifact(artifact)
+            workspaceActions={workspaceActions}
+            onOpenArtifact={
+              onOpenRequest || onOpenArtifact ? openArtifact : undefined
             }
             onError={onError}
-            onDownload={
-              canDownloadArtifact(artifact) && workspaceActions
-                ? (isCancelled) =>
-                    downloadWorkspaceFile(
-                      workspaceActions,
-                      artifact.workspacePath,
-                      artifact.mimeType,
-                      isCancelled,
-                    )
-                : undefined
-            }
           />
         );
       })}
@@ -457,23 +465,34 @@ function TurnOutputsComponent({
   );
 }
 
-function ArtifactCard({
-  artifact,
-  externalUrl,
-  onOpen,
-  onDownload,
-  onError,
-}: {
+interface ArtifactCardProps {
   artifact: DaemonSessionArtifact;
+  turnId: string;
+  sourceSessionId?: string;
+  workspaceCwd?: string;
   externalUrl?: string;
-  onOpen?: () => void;
-  onDownload?: (isCancelled: () => boolean) => Promise<void>;
+  workspaceActions?: ArtifactWorkspaceActions;
+  onOpenArtifact?: (artifact: DaemonSessionArtifact) => void;
   onError?: (error: unknown, fallback: string) => void;
-}) {
+}
+
+const ArtifactCard = memo(function ArtifactCard({
+  artifact,
+  turnId,
+  sourceSessionId,
+  workspaceCwd,
+  externalUrl,
+  workspaceActions,
+  onOpenArtifact,
+  onError,
+}: ArtifactCardProps) {
   const { t } = useI18n();
-  const { hostOwnsArtifactPreview = false } = useWebShellCustomization();
+  const { artifact: artifactCustomization, hostOwnsArtifactPreview = false } =
+    useWebShellCustomization();
+  const renderActions = artifactCustomization?.renderActions;
   const openExternalLink = useExternalLinkOpener();
   const [downloading, setDownloading] = useState(false);
+  const downloadingRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
     // StrictMode replays setup -> cleanup -> setup without re-running useRef's
@@ -486,22 +505,67 @@ function ArtifactCard({
   const size = formatArtifactSize(artifact.sizeBytes);
   const blockedReason = getWorkspaceArtifactOpenBlockReason(artifact, t);
   const displayName = artifactDisplayName(artifact);
-  const handleDownload = async () => {
-    if (!onDownload || downloading) return;
+  const downloadable =
+    canDownloadArtifact(artifact) && Boolean(workspaceActions);
+  const canOpenInternal =
+    !externalUrl &&
+    Boolean(onOpenArtifact) &&
+    canOpenWorkspaceArtifact(artifact);
+  const canOpen = Boolean(externalUrl) || canOpenInternal;
+  const handleDownload = useCallback(async () => {
+    if (
+      !workspaceActions ||
+      !canDownloadArtifact(artifact) ||
+      downloadingRef.current
+    ) {
+      return;
+    }
+    downloadingRef.current = true;
     setDownloading(true);
     try {
-      await onDownload(() => !mountedRef.current);
+      await downloadWorkspaceFile(
+        workspaceActions,
+        artifact.workspacePath,
+        artifact.mimeType,
+        () => !mountedRef.current,
+      );
     } catch (error) {
       if (!mountedRef.current) return;
       const message = t('common.downloadFailed', {
         message: extractErrorDetail(error),
       });
-      if (onError) onError(new Error(message, { cause: error }), message);
-      else console.error(message, error);
+      if (onError) {
+        onError(new Error(message, { cause: error }), message);
+      } else {
+        console.error(message, error);
+      }
     } finally {
-      setDownloading(false);
+      downloadingRef.current = false;
+      if (mountedRef.current) {
+        setDownloading(false);
+      }
     }
-  };
+  }, [artifact, onError, t, workspaceActions]);
+  const handleOpen = useCallback(() => {
+    if (externalUrl) {
+      if (
+        !openExternalLink(undefined, externalUrl) &&
+        typeof window !== 'undefined'
+      ) {
+        window.open(externalUrl, '_blank', 'noopener,noreferrer');
+      }
+      return;
+    }
+    if (canOpenInternal) {
+      onOpenArtifact?.(artifact);
+    }
+  }, [
+    artifact,
+    canOpenInternal,
+    externalUrl,
+    onOpenArtifact,
+    openExternalLink,
+  ]);
   const openIcon = (
     <SquareArrowOutUpRightIcon size={16} strokeWidth={1.8} aria-hidden="true" />
   );
@@ -521,9 +585,101 @@ function ArtifactCard({
     (artifact.storage !== 'managed' || hostOwnsArtifactPreview) &&
     (artifact.storage !== 'published' ||
       artifact.metadata?.['artifactType'] === 'web_preview_snapshot');
+  const defaultDownloadAction = downloadable ? (
+    <button
+      type="button"
+      className={styles.reviewButton}
+      onClick={() => void handleDownload()}
+      title={`${t('common.download')} ${displayName}`}
+      disabled={downloading}
+    >
+      <DownloadIcon size={16} strokeWidth={1.8} aria-hidden="true" />
+      {t(downloading ? 'common.downloading' : 'common.download')}
+    </button>
+  ) : null;
+  const defaultOpenAction = (
+    <span
+      className={styles.openButtonWrapper}
+      title={blockedReason ?? displayName}
+    >
+      {externalUrl ? (
+        <a
+          className={styles.reviewButton}
+          href={externalUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(event) => openExternalLink(event, externalUrl)}
+        >
+          {openIcon}
+          {t('common.open')}
+        </a>
+      ) : (
+        <button
+          type="button"
+          className={styles.reviewButton}
+          onClick={canOpenInternal ? handleOpen : undefined}
+          disabled={!canOpenInternal}
+        >
+          {rendered ? (
+            <EyeIcon size={16} strokeWidth={1.8} aria-hidden="true" />
+          ) : (
+            openIcon
+          )}
+          {t(rendered ? 'turnOutputs.preview' : 'common.open')}
+        </button>
+      )}
+    </span>
+  );
+  let actionsContent: ReactNode;
+  if (renderActions) {
+    const defaultActions = (
+      <>
+        {defaultDownloadAction}
+        {defaultOpenAction}
+      </>
+    );
+    const customActions = renderActions({
+      artifact,
+      turnId,
+      sourceSessionId,
+      workspaceCwd,
+      canOpen,
+      openBlockedReason: blockedReason,
+      isPreview: rendered,
+      externalUrl,
+      canDownload: downloadable,
+      isDownloading: downloading,
+      open: canOpen ? handleOpen : undefined,
+      download: downloadable ? handleDownload : undefined,
+      defaultDownloadAction,
+      defaultOpenAction,
+      defaultActions,
+    });
+    actionsContent =
+      customActions === undefined ? defaultActions : customActions;
+  } else {
+    actionsContent = (
+      <>
+        {defaultDownloadAction}
+        {defaultOpenAction}
+      </>
+    );
+  }
+  const showActions =
+    actionsContent !== null &&
+    actionsContent !== undefined &&
+    actionsContent !== false;
   return (
     <div className={styles.card}>
-      <div className={`${styles.summary} ${styles.artifactSummary}`}>
+      <div
+        className={[
+          styles.summary,
+          styles.artifactSummary,
+          showActions ? '' : styles.artifactSummaryNoActions,
+        ]
+          .filter(Boolean)
+          .join(' ')}
+      >
         <span className={styles.icon} aria-hidden="true">
           <ArtifactIcon artifact={artifact} className={styles.iconSvg} />
         </span>
@@ -543,55 +699,11 @@ function ArtifactCard({
               .join(' · ')}
           </div>
         </div>
-        <div className={styles.actions}>
-          {onDownload && (
-            <button
-              type="button"
-              className={styles.reviewButton}
-              onClick={() => void handleDownload()}
-              title={`${t('common.download')} ${displayName}`}
-              disabled={downloading}
-            >
-              <DownloadIcon size={16} strokeWidth={1.8} aria-hidden="true" />
-              {t(downloading ? 'common.downloading' : 'common.download')}
-            </button>
-          )}
-          <span
-            className={styles.openButtonWrapper}
-            title={blockedReason ?? displayName}
-          >
-            {externalUrl ? (
-              <a
-                className={styles.reviewButton}
-                href={externalUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(event) => openExternalLink(event, externalUrl)}
-              >
-                {openIcon}
-                {t('common.open')}
-              </a>
-            ) : (
-              <button
-                type="button"
-                className={styles.reviewButton}
-                onClick={onOpen}
-                disabled={!onOpen}
-              >
-                {rendered ? (
-                  <EyeIcon size={16} strokeWidth={1.8} aria-hidden="true" />
-                ) : (
-                  openIcon
-                )}
-                {t(rendered ? 'turnOutputs.preview' : 'common.open')}
-              </button>
-            )}
-          </span>
-        </div>
+        {showActions && <div className={styles.actions}>{actionsContent}</div>}
       </div>
     </div>
   );
-}
+});
 
 function ScheduledTaskCard({
   task,

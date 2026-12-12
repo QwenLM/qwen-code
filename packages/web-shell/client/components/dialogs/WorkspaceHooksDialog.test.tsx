@@ -83,7 +83,11 @@ describe('WorkspaceHooksDialog', () => {
             source: 'project',
             matcher: 'Bash',
             enabled: true,
-            config: { type: 'command', command: './check.sh' },
+            config: {
+              type: 'command',
+              command: './check.sh',
+              commandText: './check.sh "one argument"',
+            },
           },
         ],
         events: {},
@@ -119,6 +123,7 @@ describe('WorkspaceHooksDialog', () => {
           '[data-testid="workspace-hooks-pending-approval"]',
         ),
       ).toBeNull();
+      expect(container.textContent).toContain('./check.sh "one argument"');
     });
   });
 

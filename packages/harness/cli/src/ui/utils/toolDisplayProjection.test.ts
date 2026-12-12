@@ -790,6 +790,30 @@ describe('projectToolCallDisplay', () => {
     expect(display.resultDisplay).toBe('Read 3 lines');
   });
 
+  it('projects an empty EOF read without forming a reversed range', () => {
+    const display = projectToolCallDisplay({
+      toolUse: {
+        id: 'read-eof',
+        name: READ_FILE_TOOL_NAME,
+        input: { file_path: '/tmp/one', offset: 2 },
+      },
+      toolResult: {
+        isError: false,
+        toolUseResult: {
+          type: 'text',
+          file: {
+            filePath: '/tmp/one',
+            content: '',
+            startLine: 2,
+            numLines: 0,
+            totalLines: 1,
+          },
+        },
+      },
+    });
+    expect(display.resultDisplay).toBe('Read 0 lines');
+  });
+
   it('projects partial text Read results with line range', () => {
     const display = projectToolCallDisplay({
       toolUse: {

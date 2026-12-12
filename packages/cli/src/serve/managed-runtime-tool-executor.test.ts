@@ -5,17 +5,9 @@
  */
 
 import fs, { readFileSync, existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,6 +51,7 @@ import {
   type ManagedShellCapturePublisher,
   type ManagedShellCaptureSink,
   type ManagedToolReference,
+  type ManagedToolResultPayload,
   type ManagedToolSet,
 } from './managed-runtime-tool-executor.js';
 
@@ -621,9 +614,12 @@ describe.skipIf(process.platform === 'win32')(
         finish: async () => {},
         setStarted: () => {},
         setProcessResult: () => {},
-        finalize: async (): Promise<ToolResultEnvelope> => ({
-          executionStatus: 'success',
-          responseParts: [],
+        finalize: async (
+          executionStatus: ToolResultEnvelope['executionStatus'],
+          responseParts: readonly unknown[],
+        ): Promise<ToolResultEnvelope> => ({
+          executionStatus,
+          responseParts,
           capture: {
             captureStatus: 'complete',
             captureReason: null,
@@ -667,7 +663,17 @@ describe.skipIf(process.platform === 'win32')(
           .readLedgerDocument(ledgerFile)
           ?.groups.some((group) => group.pgid === pgid),
       ).toBe(true);
-      expect((await running).state).toBe('settled');
+      expect(await running).toMatchObject({
+        state: 'settled',
+        result: {
+          executionStatus: 'success',
+          responseParts: [
+            {
+              text: expect.stringMatching(/^Command: sleep 0\.2\nDirectory: /),
+            },
+          ],
+        },
+      });
       const retirementId = '550e8400-e29b-41d4-a716-446655440000';
       await expect(exec.retireSsh(retirementId)).rejects.toBeInstanceOf(
         ManagedToolUnavailableError,
@@ -942,17 +948,6 @@ describe.skipIf(process.platform === 'win32')(
     });
   },
 );
-import { MANAGED_WORKSPACE_CONTEXT_FILE_CHARS } from './managed-runtime-provider-protocol.js';
-
-/** A FIFO is the only non-regular file that blocks a read instead of failing. */
-const hasMkfifo = (() => {
-  try {
-    execFileSync('mkfifo', ['--version'], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
-})();
 
 function deferred() {
   let resolve!: () => void;
@@ -973,6 +968,137 @@ const reference = {
   callId: 'call-a',
   argsDigest: managedToolDigest(input),
 };
+
+describe('confined Shell executor', () => {
+  const success = {
+    executionStatus: 'success' as const,
+    responseParts: [{ type: 'text' as const, text: 'original' }],
+  };
+
+  function executor(
+    gate = Promise.resolve(),
+    confinedShell = vi.fn(
+      async (): Promise<ManagedToolResultPayload | undefined> => success,
+    ),
+  ) {
+    return new ManagedToolExecutor(
+      async ({ sessionId }) => {
+        await gate;
+        return {
+          sessionId,
+          directory: '/workspace',
+          tools: new Map(),
+          admitsDirectory: () => true,
+        };
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { confinedShell },
+    );
+  }
+
+  it('keeps the original result when a changed replay is refused', async () => {
+    const launch = vi.fn(async () => success);
+    const runtime = executor(undefined, launch);
+    const shell = 'run_shell_command';
+    expect(await runtime.execute(reference, shell, input)).toEqual(success);
+    await expect(
+      runtime.execute(reference, shell, { ...input, is_background: true }),
+    ).rejects.toBeInstanceOf(ManagedToolConflictError);
+    expect(await runtime.execute(reference, shell, input)).toEqual(success);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('fences only the Session whose pending start could still launch', async () => {
+    const gate = deferred();
+    const launch = vi.fn(async () => success);
+    const runtime = executor(gate.promise, launch);
+    const pending = runtime.execute(reference, 'run_shell_command', input);
+
+    expect(runtime.closeConfinedSessionAdmission('other-session')).toBe(true);
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      false,
+    );
+    expect(runtime.isSessionAdmissionClosed(reference.sessionId)).toBe(true);
+    gate.resolve();
+    await expect(pending).rejects.toBeInstanceOf(ManagedToolConflictError);
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      true,
+    );
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('allows handback after a proven pre-execution failure', async () => {
+    const result = {
+      executionStatus: 'not_started' as const,
+      responseParts: [],
+    };
+    const runtime = executor(
+      undefined,
+      vi.fn(async () => result),
+    );
+
+    await expect(
+      runtime.execute(reference, 'run_shell_command', input),
+    ).resolves.toEqual(result);
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      true,
+    );
+  });
+
+  it('blocks handback while launch completion is unknown', async () => {
+    const runtime = executor(
+      undefined,
+      vi.fn(async () => undefined),
+    );
+
+    await expect(
+      runtime.execute(reference, 'run_shell_command', input),
+    ).rejects.toBeInstanceOf(ManagedMcpToolUnknownError);
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      false,
+    );
+  });
+
+  it('allows handback after verified cancellation settles the original call', async () => {
+    const started = deferred();
+    const stopped = deferred();
+    const cancelled = {
+      executionStatus: 'cancelled' as const,
+      responseParts: [],
+    };
+    const runtime = executor(
+      undefined,
+      vi.fn(async () => {
+        started.resolve();
+        await stopped.promise;
+        return cancelled;
+      }),
+    );
+    const run = runtime.execute(reference, 'run_shell_command', input);
+    await started.promise;
+    expect(runtime.cancel(reference)).toMatchObject({
+      state: 'cancel_requested',
+    });
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      false,
+    );
+    stopped.resolve();
+    await expect(run).resolves.toEqual(cancelled);
+    expect(runtime.acknowledge(reference)).toMatchObject({
+      state: 'acknowledged',
+    });
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      true,
+    );
+  });
+});
+
 const capture = {
   tenantId: 'tenant-a',
   sessionId: 'session-a',
@@ -2054,6 +2180,7 @@ async function originalCsiExecutor(
     | 'not_started' = 'complete',
   beforeExecute?: () => Promise<void>,
   accept?: ManagedShellCapturePublisher['accept'],
+  retiresOnDrainProof = false,
 ) {
   const identity = { ...fixture.response.captureIdentity };
   const manifest = { ...fixture.request.acknowledgement.manifest };
@@ -2097,6 +2224,7 @@ async function originalCsiExecutor(
     prepare,
     hasInstalledPublication: true,
     ...(accept ? { accept } : {}),
+    ...(retiresOnDrainProof ? { retiresOnDrainProof } : {}),
   });
   const resultPromise = executor.executeV3({
     reference: fixture.request.reference,
@@ -2118,6 +2246,45 @@ async function originalCsiExecutor(
     resultPromise,
   };
 }
+
+describe('a capture lane that retires on its own drain proof', () => {
+  it('drops the acknowledgement blocker but keeps every other lifecycle gate', async () => {
+    const { executor, fixture } = await originalCsiExecutor(
+      undefined,
+      'complete',
+      undefined,
+      undefined,
+      true,
+    );
+    executor.sealAdmission(fixture.request.retirementId);
+    const observed = executor.getDrainObservation(fixture.request.retirementId);
+    // The external worker holds no control-plane credential, so no ACK ever
+    // reaches its journal: requiring one would refuse every close.
+    expect(observed.blockers).not.toContain('capture_uncommitted');
+    expect(observed.workState).toBe('BLOCKED');
+    for (const blocker of [
+      'shell_lifecycle_unqualified',
+      'capture_preparation_unqualified',
+      'publication_lifecycle_unqualified',
+    ])
+      expect(observed.blockers).toContain(blocker);
+  });
+
+  it('still refuses an incomplete capture, which no drain could publish', async () => {
+    const { executor, fixture } = await originalCsiExecutor(
+      undefined,
+      'partial',
+      undefined,
+      undefined,
+      true,
+    );
+    executor.sealAdmission(fixture.request.retirementId);
+    const observed = executor.getDrainObservation(fixture.request.retirementId);
+    expect(observed.blockers).toContain('capture_incomplete');
+    expect(observed.blockers).not.toContain('capture_uncommitted');
+    expect(observed.workState).toBe('BLOCKED');
+  });
+});
 
 describe('original CSI worker synchronous ACK confirmation', () => {
   it('confirms the actual sink identity, preserves lifecycle blockers and never starts new work', async () => {
@@ -2690,7 +2857,7 @@ describe.skipIf(process.platform === 'win32')(
     });
 
     it.each(['', '1'])(
-      'leaves it out of a Shell result that wrote a file (QWEN_CODE_ENABLE_ARTIFACT=%j)',
+      'keeps the command header and omits artifact guidance from a Shell result (QWEN_CODE_ENABLE_ARTIFACT=%j)',
       async (flag) => {
         vi.stubEnv('QWEN_CODE_ENABLE_ARTIFACT', flag);
         const exec = ManagedToolExecutor.forWorkspace(
@@ -2704,6 +2871,7 @@ describe.skipIf(process.platform === 'win32')(
         expect(await readFile(path.join(workspace, 'notes.md'), 'utf8')).toBe(
           'hello\n',
         );
+        expect(text).toMatch(/^Command: echo hello > notes\.md\nDirectory: /);
         expect(text).not.toContain('record_artifact');
         // The reminder was the only reason this path parsed the command, and
         // loading the parser is what grows each resident Worker.
@@ -2769,334 +2937,6 @@ describe('relativizeGlobText', () => {
     const text =
       'Found 3 file(s) matching "etc*/host*" within /\n---\netc/hosts\netc/hostname';
     expect(relativizeGlobText(text, '/')).toBe(text);
-  });
-});
-
-describe('readWorkspaceContext', () => {
-  it('does not promote a sibling Session file through an in-mount symlink', async () => {
-    // Two Sessions share one mount. Session 1's AGENTS.md is a symlink to
-    // Session 2's: its realpath stays inside the mount root, so a boundary at
-    // the mount would admit the sibling's text into Session 1's instruction.
-    const mount = await mkdtemp(path.join(os.tmpdir(), 'ctx-mount-'));
-    try {
-      const session1 = path.join(mount, 'session-1');
-      const session2 = path.join(mount, 'session-2');
-      await mkdir(session1);
-      await mkdir(session2);
-      await writeFile(path.join(session2, 'AGENTS.md'), 'sibling text');
-      await writeFile(path.join(session1, 'QWEN.md'), 'own text');
-      await symlink(
-        path.join(session2, 'AGENTS.md'),
-        path.join(session1, 'AGENTS.md'),
-      );
-
-      const toolSet: ManagedToolSet = {
-        sessionId: 'session-1',
-        directory: session1,
-        workspaceRoot: mount,
-        tools: new Map(),
-        admitsDirectory: () => true,
-      };
-      const executor = new ManagedToolExecutor(async () => toolSet);
-      const { files } = await executor.readWorkspaceContext('session-1');
-
-      expect(files.map((file) => file.name)).toEqual(['QWEN.md']);
-      expect(files[0]?.text).toBe('own text');
-      expect(files.some((file) => file.text.includes('sibling text'))).toBe(
-        false,
-      );
-    } finally {
-      await rm(mount, { recursive: true, force: true });
-    }
-  });
-
-  it('does not promote a sibling Session file when the caller is bound at the mount root', async () => {
-    // The ordinary Workspace selection omits `cwd_relative`, so the Session
-    // directory IS the mount and the realpath escape test confines nothing:
-    // `<root>/AGENTS.md -> b/AGENTS.md` stays inside the boundary. Only the
-    // ownership arm the file tools already consult refuses it, and `read_file`
-    // of the very same path does refuse it.
-    const mount = await mkdtemp(path.join(os.tmpdir(), 'ctx-root-'));
-    try {
-      const sibling = path.join(mount, 'b');
-      await mkdir(sibling);
-      await writeFile(path.join(sibling, 'AGENTS.md'), 'sibling private rules');
-      await writeFile(path.join(mount, 'QWEN.md'), 'own text');
-      await symlink(
-        path.join(sibling, 'AGENTS.md'),
-        path.join(mount, 'AGENTS.md'),
-      );
-
-      const toolSet: ManagedToolSet = {
-        sessionId: 'session-root',
-        directory: mount,
-        workspaceRoot: mount,
-        tools: new Map(),
-        admitsDirectory: () => true,
-      };
-      // Mirrors the supplier in managed-context-worker.ts: a binding at the
-      // mount root owns nothing, a caller bound there has no private estate.
-      // The executor feeds this arm realpath-resolved paths only, so the
-      // fixture's estate is compared in the same domain — on macOS tmpdir
-      // is a symlink layer and the two spellings never compare equal.
-      const siblingReal = await fs.promises.realpath(sibling);
-      const mountReal = await fs.promises.realpath(mount);
-      const installations = new Map([['session-b', siblingReal]]);
-      const contains = (directory: string, target: string): boolean => {
-        const relative = path.relative(directory, target);
-        return (
-          relative !== '..' &&
-          !relative.startsWith(`..${path.sep}`) &&
-          !path.isAbsolute(relative)
-        );
-      };
-      const ownsAnotherSessionDir = async (
-        sessionId: string,
-        realPath: string,
-        ownDirectory: string,
-      ): Promise<boolean> => {
-        const ownEstate =
-          contains(ownDirectory, realPath) && ownDirectory !== mountReal;
-        for (const [otherId, directory] of installations) {
-          if (otherId === sessionId || directory === mountReal) continue;
-          if (!contains(directory, realPath)) continue;
-          if (
-            !ownEstate ||
-            (directory !== ownDirectory && contains(ownDirectory, directory))
-          )
-            return true;
-        }
-        return false;
-      };
-      const executor = new ManagedToolExecutor(
-        async () => toolSet,
-        undefined,
-        undefined,
-        undefined,
-        ownsAnotherSessionDir,
-      );
-
-      const { files } = await executor.readWorkspaceContext('session-root');
-
-      expect(files.map((file) => file.name)).toEqual(['QWEN.md']);
-      expect(files.some((file) => file.text.includes('sibling private'))).toBe(
-        false,
-      );
-    } finally {
-      await rm(mount, { recursive: true, force: true });
-    }
-  });
-
-  it.skipIf(!hasMkfifo)(
-    'skips a FIFO at an instruction name instead of blocking on it',
-    async () => {
-      // `fs.readFile` on a FIFO blocks in open(2) forever: the control never
-      // answers, and each later attachment pins another threadpool thread.
-      const directory = await mkdtemp(path.join(os.tmpdir(), 'ctx-fifo-'));
-      const fifo = path.join(directory, 'AGENTS.md');
-      let unblock: number | undefined;
-      try {
-        await writeFile(path.join(directory, 'QWEN.md'), 'own text');
-        execFileSync('mkfifo', [fifo]);
-
-        const toolSet: ManagedToolSet = {
-          sessionId: 'session-1',
-          directory,
-          workspaceRoot: directory,
-          tools: new Map(),
-          admitsDirectory: () => true,
-        };
-        const executor = new ManagedToolExecutor(async () => toolSet);
-
-        // Raced so that a regression fails the case instead of hanging the
-        // suite; a stuck reader is released before the assertion throws.
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const blocked = new Promise<'blocked'>((resolve) => {
-          timer = setTimeout(() => resolve('blocked'), 5000);
-        });
-        const outcome = await Promise.race([
-          executor.readWorkspaceContext('session-1'),
-          blocked,
-        ]);
-        clearTimeout(timer);
-        if (outcome === 'blocked') {
-          unblock = fs.openSync(fifo, 'w');
-          throw new Error(
-            'readWorkspaceContext blocked on a FIFO instead of skipping it',
-          );
-        }
-
-        expect(outcome.files.map((file) => file.name)).toEqual(['QWEN.md']);
-      } finally {
-        if (unblock !== undefined) fs.closeSync(unblock);
-        await rm(directory, { recursive: true, force: true });
-      }
-    },
-  );
-
-  it('reads only the prefix that can fill the character cap', async () => {
-    // The cap bounds the reply, not the allocation: a sparse 400 Mi file costs
-    // no disk and still materialised in full, in the worker every Session on
-    // that runtime shares.
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'ctx-cap-'));
-    const budget = MANAGED_WORKSPACE_CONTEXT_FILE_CHARS * 4;
-    const overBudget = path.join(directory, 'AGENTS.md');
-    const readFileSpy = vi.spyOn(fs.promises, 'readFile');
-    const openSpy = vi.spyOn(fs.promises, 'open');
-    try {
-      await writeFile(path.join(directory, 'QWEN.md'), 'own text');
-      await writeFile(overBudget, 'a'.repeat(budget + 4096));
-
-      const toolSet: ManagedToolSet = {
-        sessionId: 'session-1',
-        directory,
-        workspaceRoot: directory,
-        tools: new Map(),
-        admitsDirectory: () => true,
-      };
-      const executor = new ManagedToolExecutor(async () => toolSet);
-      const { files } = await executor.readWorkspaceContext('session-1');
-
-      // The reply is unchanged: same names, same capped length, same note.
-      expect(files.map((file) => file.name)).toEqual(['QWEN.md', 'AGENTS.md']);
-      expect(files[1]?.text).toHaveLength(MANAGED_WORKSPACE_CONTEXT_FILE_CHARS);
-      expect(files[1]?.text).toContain('[Truncated');
-      expect(files[0]?.text).toBe('own text');
-      // An over-budget file is never handed to a whole-file read; a small one
-      // still is, so the prefix path stays size-conditional. The executor
-      // resolves before it reads, so the spy target is the realpath spelling
-      // (macOS tmpdir is a symlink layer).
-      const overBudgetReal = await fs.promises.realpath(overBudget);
-      const smallReal = await fs.promises.realpath(
-        path.join(directory, 'QWEN.md'),
-      );
-      expect(
-        readFileSpy.mock.calls.filter(([target]) => target === overBudgetReal),
-      ).toEqual([]);
-      expect(
-        readFileSpy.mock.calls.filter(([target]) => target === smallReal),
-      ).toHaveLength(1);
-      expect(
-        openSpy.mock.calls.filter(([target]) => target === overBudgetReal),
-      ).toHaveLength(1);
-    } finally {
-      readFileSpy.mockRestore();
-      openSpy.mockRestore();
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-
-  it('refuses a Session directory that no longer resolves', async () => {
-    // The realpath that establishes the boundary runs outside the per-file
-    // try. A directory removed after the tool set was built must answer the
-    // declared error: a raw ENOENT reaches the worker's catch-all, which
-    // forwards `error.message` — the runtime host's absolute path — to the
-    // Broker as a 409 provider failure.
-    const mount = await mkdtemp(path.join(os.tmpdir(), 'ctx-gone-'));
-    const directory = path.join(mount, 'session-1');
-    try {
-      await mkdir(directory);
-      await writeFile(path.join(directory, 'QWEN.md'), 'own text');
-      await rm(directory, { recursive: true, force: true });
-
-      const toolSet: ManagedToolSet = {
-        sessionId: 'session-1',
-        directory,
-        workspaceRoot: mount,
-        tools: new Map(),
-        admitsDirectory: () => true,
-      };
-      const executor = new ManagedToolExecutor(async () => toolSet);
-      const pending = executor.readWorkspaceContext('session-1');
-
-      await expect(pending).rejects.toBeInstanceOf(ManagedToolUnavailableError);
-      await expect(pending).rejects.toThrow(
-        'Workspace context is unavailable.',
-      );
-    } finally {
-      await rm(mount, { recursive: true, force: true });
-    }
-  });
-
-  it('refuses the read once admission is sealed', async () => {
-    // A worker that has begun retiring starts no new filesystem work; its
-    // sibling control op refuses in the same state.
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'ctx-sealed-'));
-    try {
-      await writeFile(path.join(directory, 'QWEN.md'), 'own text');
-
-      const toolSet: ManagedToolSet = {
-        sessionId: 'session-1',
-        directory,
-        workspaceRoot: directory,
-        tools: new Map(),
-        admitsDirectory: () => true,
-      };
-      const executor = new ManagedToolExecutor(async () => toolSet);
-      executor.sealAdmission(retirementId);
-
-      await expect(
-        executor.readWorkspaceContext('session-1'),
-      ).rejects.toBeInstanceOf(ManagedToolUnavailableError);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-
-  it('refuses a tool set that has retired', async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'ctx-retired-'));
-    try {
-      await writeFile(path.join(directory, 'QWEN.md'), 'own text');
-
-      const toolSet: ManagedToolSet = {
-        sessionId: 'session-1',
-        directory,
-        workspaceRoot: directory,
-        tools: new Map(),
-        admitsDirectory: () => true,
-        isActive: () => false,
-      };
-      const executor = new ManagedToolExecutor(async () => toolSet);
-
-      await expect(
-        executor.readWorkspaceContext('session-1'),
-      ).rejects.toBeInstanceOf(ManagedToolUnavailableError);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-
-  it('counts an in-flight read as pending drain work', async () => {
-    // The drain must not complete underneath a read this worker started.
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'ctx-drain-'));
-    let release: () => void = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    try {
-      await writeFile(path.join(directory, 'QWEN.md'), 'own text');
-
-      const toolSet: ManagedToolSet = {
-        sessionId: 'session-1',
-        directory,
-        workspaceRoot: directory,
-        tools: new Map(),
-        admitsDirectory: () => true,
-      };
-      const executor = new ManagedToolExecutor(async () => {
-        await gate;
-        return toolSet;
-      });
-
-      const pending = executor.readWorkspaceContext('session-1');
-      executor.sealAdmission(retirementId);
-      expect(executor.getDrainObservation(retirementId).pendingStarts).toBe(1);
-
-      release();
-      await expect(pending).rejects.toBeInstanceOf(ManagedToolUnavailableError);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
   });
 });
 

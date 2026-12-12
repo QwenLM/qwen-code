@@ -36,7 +36,7 @@ const DEFAULT_FEATURE_VALUES: Readonly<Record<ConfigKey, string>> =
       enabled: true,
       model_threshold_caps: {},
     }),
-    code_mode: JSON.stringify({ enabled: true, defaultMode: 'on' }),
+    code_mode: JSON.stringify({ enabled: true, defaultMode: 'off' }),
     codebase_backflow: JSON.stringify({ enabled: true, allowed_org_ids: [] }),
     context_window_selection: ENABLED_FEATURE,
     legacy_infer_domain_failover: ENABLED_FEATURE,

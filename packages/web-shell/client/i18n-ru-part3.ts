@@ -127,9 +127,16 @@ export const RU_PART3: Record<
   'editor.sessionLoading': 'Сессия ещё загружается. Повторите чуть позже.',
   'editor.processing': 'Идёт обработка. Новые сообщения попадут в очередь.',
   'editor.searchHint':
-    'ctrl+r далее · tab принять · enter отправить · esc отмена',
+    '↑/↓ выбор · tab вставить · enter отправить · esc отмена',
   'editor.searchLabel': 'reverse-i-search:',
   'editor.searchPlaceholder': 'введите для поиска...',
+  'editor.historySection.pinned': 'Закреплённые',
+  'editor.historySection.frequent': 'Частые',
+  'editor.historySection.recent': 'Недавние',
+  'editor.historyPin': 'Закрепить',
+  'editor.historyUnpin': 'Открепить',
+  'editor.historySend': 'Отправить',
+  'editor.historyDelete': 'Удалить из истории',
   'editor.newSessionSuggestionTitle': 'Похоже на новую тему',
   'editor.newSessionSuggestionStart': 'Отправить в новой сессии',
   'editor.btwSuggestionTitle': 'Похоже на побочный вопрос',
@@ -356,6 +363,13 @@ export const RU_PART3: Record<
   'scheduledTasks.group.nameRequired': 'Введите название новой группы.',
   'scheduledTasks.routing.loading': 'Загрузка моделей и групп…',
   'scheduledTasks.delivery.channel': 'Канал доставки',
+  'scheduledTasks.delivery.addChannel': 'Добавить канал доставки',
+  'scheduledTasks.delivery.chooseChannel': 'Выберите канал',
+  'scheduledTasks.delivery.removeChannel': (v) => `Удалить ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    'Отправляет итоговый ответ успешно завершённой задачи всем выбранным адресатам.',
+  'scheduledTasks.delivery.limit': (v) =>
+    `Можно выбрать не более ${v?.count ?? 0} каналов.`,
   'scheduledTasks.delivery.configuredGroupHint':
     'Сообщения отправляются в группу, заданную для этого канала.',
   'scheduledTasks.delivery.configuredEndpointHint':
@@ -460,6 +474,8 @@ export const RU_PART3: Record<
   'autofixPr.action.start': 'Автоисправление',
   'autofixPr.action.startHint': (v) =>
     `Запустить /autofix-pr для PR #${v?.number ?? ''} в новой сессии`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `Запустить /autofix-pr для PR #${v?.number ?? ''} в этой сессии`,
   'autofixPr.action.resume': 'Возобновить',
   'autofixPr.action.resumeHint': (v) =>
     `Возобновить наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
@@ -496,7 +512,8 @@ export const RU_PART3: Record<
     'Для этого пулл-реквеста уже идёт активное наблюдение.',
   'autofixPr.error.workspaceUnavailable':
     'Выбранная рабочая область недоступна или не является доверенной.',
-  'autofixPr.menu.start': (v) => `Автоисправить PR #${v?.number ?? ''}`,
+  'autofixPr.menu.start': (v) =>
+    `Автоисправить PR #${v?.number ?? ''} в этой сессии`,
   'autofixPr.menu.resume': (v) =>
     `Возобновить наблюдение PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
@@ -974,6 +991,9 @@ export const RU_PART3: Record<
   'sidebar.showMoreSessions': (v) => `Показать ещё ${v?.['count'] ?? 0}`,
   'sidebar.subSessions': (v) =>
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'подсессия', 'подсессии', 'подсессий')}`,
+  'sidebar.parentSession': 'Родительская сессия',
+  'sidebar.parentSessionNamed': (v) => `Родительская: ${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': 'Ошибка',
   'sidebar.collapseProject': 'Свернуть рабочую область',
   'sidebar.expandProject': 'Развернуть рабочую область',
   'sidebar.search': 'Поиск сессий',

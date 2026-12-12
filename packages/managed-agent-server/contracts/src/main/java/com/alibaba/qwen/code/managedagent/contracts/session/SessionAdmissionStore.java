@@ -19,6 +19,13 @@ import java.util.Optional;
  * mutations and synchronous rename settlement.
  */
 public interface SessionAdmissionStore {
+    /** The database selected the unbound Session creation transaction as a deadlock victim. */
+    final class CreationDeadlockException extends RuntimeException {
+        public CreationDeadlockException(Throwable cause) {
+            super("Session creation transaction was selected as a deadlock victim.", cause);
+        }
+    }
+
     public default Admission insertSessionCommand(String tenantId, String operation,
             String idempotencyKey, String requestDigest, String agentId,
             String requestedRevision, String title,

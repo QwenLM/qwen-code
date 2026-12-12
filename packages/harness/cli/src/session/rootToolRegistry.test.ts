@@ -92,9 +92,10 @@ describe('RootToolRegistry', () => {
     const expected = main.getSchema('test-model');
     expect(overlay.getSchema()).toEqual(expected);
     expect(overlay.getSchema('test-model')).toEqual(expected);
-    for (const schema of expected) {
-      expect(schema.description).toContain('outside the working directory');
-    }
+    // Edit dropped its read-first wording; Write still carries that paragraph.
+    expect(
+      expected.find((schema) => schema.name === 'Write')?.description,
+    ).toContain('outside the working directory');
   });
 
   it('adds host tools without mutating the main registry', () => {
