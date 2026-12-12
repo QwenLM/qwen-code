@@ -242,7 +242,7 @@ The `is_first` header branch did not clear `parsed.ui_event` when `scan_usage_li
 Addressing the three non-blocking inline suggestions from expert review:
 
 - **Zero-allocation UTF-16 length check**: `utf16_len_lossy_exceeds(bytes, 64 * 1024)` replaces `String::from_utf8_lossy(trimmed).encode_utf16().count() > 64 * 1024` in both `parse_malformed_usage_line` and `nested_fork_restringify_safe`, using `slice::utf8_chunks()` with early exit so crafted 128 MiB invalid-UTF-8 lines allocate 0 extra bytes instead of ~384 MiB per worker.
-- **No-panic partition spawning and lock recovery**: `scan_usage_file_mt_unix` uses `thread::Builder::new().spawn_scoped(...)` (returning `None` for per-file sequential rescan on OS thread refusal instead of panicking the whole helper batch) and `results.lock().unwrap_or_else(|e| e.into_inner())`.
+- **Partition lifecycle**: `scan_usage_file_mt_unix` uses `spawn_scoped` and joins every started worker in partition order before returning slots, including on partial spawn failure. This replaces the shared results mutex. A spawn or join error requests a sequential rescan. The bound is on active scan workers, not transient kernel tasks during teardown.
 - **Per-file early cancellation**: a per-file `cancel_file` atomic stops sibling partition workers on their next read once any partition hits a genuine fallback or triggers a sequential rescan (while letting partition 0 still parse line 1 so headerless files remain deterministically `Empty`), and returns `Fallback` directly on genuine mid-file fallback without re-reading the prefix sequentially.
 - Rust unit suite expanded to **85/85** (`utf16_len_lossy_exceeds_matches_from_utf8_lossy` + `mt_partition_early_cancel_handles_midfile_fallback_and_headerless_empty`).
 

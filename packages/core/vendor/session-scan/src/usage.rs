@@ -2151,10 +2151,9 @@ fn scan_usage_file_mt_unix(
     let saw_real_fallback = AtomicBool::new(false);
     let mut spawn_failed = false;
     let mut results: Vec<Option<UsageFileResult>> = (0..part_count).map(|_| None).collect();
-    let results_mutex = Mutex::new(&mut results);
     thread::scope(|scope| {
+        let mut workers = Vec::with_capacity(part_count);
         for part in 0..part_count {
-            let results = &results_mutex;
             let cancel_ref = &cancel_file;
             let need_rescan_ref = &need_rescan;
             let saw_real_fallback_ref = &saw_real_fallback;
@@ -2202,12 +2201,22 @@ fn scan_usage_file_mt_unix(
                         cancel_ref.store(true, Ordering::Release);
                     }
                 }
-                results.lock().unwrap_or_else(|e| e.into_inner())[part] = Some(result);
+                result
             });
-            if spawned.is_err() {
-                cancel_file.store(true, Ordering::Release);
-                spawn_failed = true;
-                break;
+            match spawned {
+                Ok(worker) => workers.push(worker),
+                Err(_) => {
+                    cancel_file.store(true, Ordering::Release);
+                    spawn_failed = true;
+                    break;
+                }
+            }
+        }
+        // Scope completion alone can precede thread teardown. Join before reusing slots.
+        for (slot, worker) in results.iter_mut().zip(workers) {
+            *slot = worker.join().ok();
+            if slot.is_none() {
+                need_rescan.store(true, Ordering::Relaxed);
             }
         }
     });
