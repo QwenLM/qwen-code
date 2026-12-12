@@ -23,6 +23,7 @@ import {
   ToolNames,
 } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { getToolOutputRecovery } from '@qwen-code/qwen-code-core/tools/tool-output-recovery.js';
+import { releasePersistedToolResult } from '@qwen-code/qwen-code-core/tools/truncation.js';
 import {
   enforceFunctionResponseBudget,
   finalizeToolResponses,
@@ -863,32 +864,12 @@ export async function runAcpToolBatch(
     // A turn aborted while the client was told about the results keeps the
     // output but not the PreToolUse context. Like the legacy session, redo the
     // whole finalization (budget, persisted output, recovery notices) over the
-    // context-free parts. A context-bearing call's `persistedOutputFiles` may
-    // come from finalizing the parts with context, so it is dropped here; the
-    // files the tool or an earlier context-free pass produced still ride on the
-    // parts' recovery handle, and anything else is persisted again.
+    // context-free parts.
     const withoutContext =
       signal.aborted &&
       ordered.length === responses.length &&
       ordered.some(({ response }) => response.responsePartsWithoutHookContext)
-        ? await finalizeToolResponses(
-            config,
-            ordered.map(({ response, executionRequest }, index) => {
-              const contextFree = response.responsePartsWithoutHookContext;
-              return {
-                callId: response.callId,
-                toolName: executionRequest.name,
-                responseParts: contextFree ?? responses[index].parts,
-                persistedOutputFiles: contextFree
-                  ? undefined
-                  : response.persistedOutputFiles,
-                artifacts: response.artifacts,
-              };
-            }),
-            new Map(
-              ordered.map(({ request }) => [request.callId, request.prompt_id]),
-            ),
-          )
+        ? await finalizeWithoutHookContext(config, ordered)
         : undefined;
     responses.forEach(({ callId, record }, index) => {
       if (preserved?.has(callId)) return;
@@ -922,6 +903,50 @@ export async function runAcpToolBatch(
       state.cleanupTracker?.();
     }
   }
+}
+
+/**
+ * Finalizes a batch again without its hook context. A call that went through
+ * the scheduler's final budget restarts from the parts it had before it, so a
+ * cut made because of a sibling's context is undone, and the file that budget
+ * persisted is released first: it may hold the context, and the new pass writes
+ * a context-free one if the text still needs it. A file the tool or an earlier
+ * pass produced rides on the parts' recovery handle and is reused.
+ */
+async function finalizeWithoutHookContext(
+  config: Config,
+  results: AgentLoopToolResult[],
+): Promise<ToolResponseBudgetEntry[]> {
+  await Promise.all(
+    results.flatMap(({ response }) => {
+      const contextFree = response.responsePartsWithoutHookContext;
+      if (!contextFree) return [];
+      const owned = new Set(
+        contextFree.flatMap(
+          (part) => getToolOutputRecovery(part)?.persistedOutputFiles ?? [],
+        ),
+      );
+      return (response.persistedOutputFiles ?? [])
+        .filter((file) => !owned.has(file))
+        .map((file) => releasePersistedToolResult(file, config));
+    }),
+  );
+  return finalizeToolResponses(
+    config,
+    results.map(({ response, executionRequest }) => {
+      const contextFree = response.responsePartsWithoutHookContext;
+      return {
+        callId: response.callId,
+        toolName: executionRequest.name,
+        responseParts: contextFree ?? response.responseParts,
+        persistedOutputFiles: contextFree
+          ? undefined
+          : response.persistedOutputFiles,
+        artifacts: response.artifacts,
+      };
+    }),
+    new Map(results.map(({ request }) => [request.callId, request.prompt_id])),
+  );
 }
 
 /** The error a response gives the model, for a call that has no `error`. */

@@ -279,9 +279,11 @@ export interface ToolCallResponseInfo {
   callId: string;
   responseParts: Part[];
   /**
-   * `responseParts` before the call's hook context was appended and the
-   * batch budget applied. Set only when context was appended, for a surface
-   * that must drop it if its turn is aborted before the result is recorded.
+   * `responseParts` before the batch's hook context was appended and the
+   * final batch budget applied. Set on every call of a batch where some call
+   * got context, not only that one: the budget can cut a sibling because of
+   * another call's context, so a surface that must drop the context when its
+   * turn is aborted before the result is recorded restarts from these parts.
    */
   responsePartsWithoutHookContext?: Part[];
   resultDisplay: ToolResultDisplay | undefined;
