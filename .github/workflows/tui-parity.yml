@@ -170,10 +170,30 @@ jobs:
                   }
                 }
               }
-            } catch {
+            } catch (error) {
               all();
+              const sanitize = (v) =>
+                String(v)
+                  .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ')
+                  .replace(/\s+/g, ' ')
+                  .trim();
+              const status = error?.status ? sanitize(`HTTP ${error.status}`) : '';
+              const rawMessage =
+                typeof error === 'string'
+                  ? error
+                  : typeof error?.message === 'string'
+                    ? error.message
+                    : '';
+              const detail = [status, sanitize(rawMessage)]
+                .filter(Boolean)
+                .join(': ')
+                .slice(0, 300);
               reasons.add('Impact detection failed: conservative full acceptance');
-              core.setFailed('Cannot classify a complete PR diff; full acceptance requested');
+              core.setFailed(
+                detail
+                  ? `Cannot classify a complete PR diff (${detail}); full acceptance requested`
+                  : 'Cannot classify a complete PR diff; full acceptance requested',
+              );
             }
             if (!reasons.size) reasons.add('No TUI impact');
             const reason = [...reasons].join('; ');

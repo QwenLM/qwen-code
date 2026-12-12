@@ -1426,6 +1426,7 @@ export interface MobileComposerBackend {
     event?: React.FocusEvent<HTMLTextAreaElement>,
     options?: { keepSlashMenu?: boolean },
   ) => void;
+  onFocus?: () => void;
   placeholder: string;
 }
 
@@ -3979,6 +3980,15 @@ export function useComposerCore(
     ],
   );
 
+  // Counts focus arrivals on the rendered editor. A submit compares it with
+  // its commit-time value so a composer the user re-focused after sending
+  // keeps its keyboard. Disabling the input during session creation drops
+  // focus natively without a focus event, so it does not disturb the count.
+  const editorFocusCountRef = useRef(0);
+  const handleMobileFocus = useCallback(() => {
+    editorFocusCountRef.current += 1;
+  }, []);
+
   const handleMobileBlur = useCallback(
     (
       _event?: React.FocusEvent<HTMLTextAreaElement>,
@@ -4056,6 +4066,34 @@ export function useComposerCore(
     observer.observe(el);
     mobileTextareaResizeObserverRef.current = { el, observer };
   }, [isTouchComposer, mobileText]);
+
+  const pendingTouchBlurRef = useRef(false);
+  const [touchBlurSeq, setTouchBlurSeq] = useState(0);
+
+  // Defer touch blur until after React commits the cleared value to the DOM so
+  // WebKit/iOS IMEs cannot resurrect the just-submitted text on blur.
+  const scheduleTouchKeyboardDismiss = useCallback(() => {
+    if (!isCoarsePointerDevice()) return;
+    pendingTouchBlurRef.current = true;
+    setTouchBlurSeq((seq) => seq + 1);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!pendingTouchBlurRef.current) return;
+    pendingTouchBlurRef.current = false;
+    const view = viewRef.current;
+    const editors = view
+      ? [view.contentDOM]
+      : [expandedTextareaRef.current, mobileTextareaRef.current];
+    for (const editor of editors) {
+      if (!editor) continue;
+      const active = getShadowAwareActiveElement(editor);
+      if (active instanceof HTMLElement && editor.contains(active)) {
+        active.blur();
+        return;
+      }
+    }
+  }, [touchBlurSeq]);
 
   const getFollowupCompletionForSubmit = (text: string) => {
     const followup = followupStateRef.current;
@@ -4201,6 +4239,7 @@ export function useComposerCore(
       inputHistoryWorkspaceCwd: inputHistoryTargetRef.current?.workspaceCwd,
     };
     const draftTextAtSubmit = editorText;
+    const editorFocusCountAtSubmit = editorFocusCountRef.current;
     const submittedMigratedHistory =
       historyBrowseActiveRef.current &&
       sharedDraftRef.current?.showingMigratedHistory;
@@ -4324,6 +4363,21 @@ export function useComposerCore(
           clearComposerDraftIfMatches(key, draftTextAtSubmit);
           forgetDraftAttachments(key);
         }
+        const composerText =
+          viewRef.current?.state.doc.toString() ?? mobileTextRef.current;
+        if (
+          composerMountedRef.current &&
+          submissionIdentity.sessionId === undefined &&
+          editorFocusCountRef.current === editorFocusCountAtSubmit &&
+          (composerText === '' || composerText === draftTextAtSubmit)
+        ) {
+          // An accepted first prompt leaves the welcome composer focused on
+          // the session it created, so it dismisses like an in-session send.
+          // A composer the user re-focused since submitting — including one
+          // they switched to another session to type in — or that already
+          // holds a newer draft keeps its keyboard.
+          scheduleTouchKeyboardDismiss();
+        }
         recordSlashHistory();
         return;
       }
@@ -4345,6 +4399,7 @@ export function useComposerCore(
         // draft so later editor saves and session switches also preserve it.
         setSlashMenu(null);
         applySharedDraftRef.current(shared.session, 'content', true);
+        scheduleTouchKeyboardDismiss();
         return;
       }
       historyBrowseActiveRef.current = false;
@@ -4379,6 +4434,11 @@ export function useComposerCore(
         mobileSelectionRef.current = [0, 0];
         pendingMobileCaretRef.current = null;
         closeAtMenu();
+      }
+      // A composer the user re-focused while admission was pending is being
+      // typed into again; dismissing it would close the keyboard under them.
+      if (editorFocusCountRef.current === editorFocusCountAtSubmit) {
+        scheduleTouchKeyboardDismiss();
       }
     };
     const accepted = onSubmitRef.current(
@@ -5182,7 +5242,11 @@ export function useComposerCore(
     if (restoredReferences.length)
       view.dispatch({ effects: restoredReferences });
     const handleDraftBlur = () => saveCurrentDraftRef.current();
+    const handleDraftFocus = () => {
+      editorFocusCountRef.current += 1;
+    };
     view.dom.addEventListener('blur', handleDraftBlur, true);
+    view.dom.addEventListener('focus', handleDraftFocus, true);
     // Programmatic (non-gesture) focus is suppressed on touch devices even
     // when CodeMirror is forced via ?composer=codemirror: on iOS it claims
     // document.activeElement without opening the keyboard, and later taps may
@@ -5206,6 +5270,7 @@ export function useComposerCore(
 
     return () => {
       view.dom.removeEventListener('blur', handleDraftBlur, true);
+      view.dom.removeEventListener('focus', handleDraftFocus, true);
       saveCurrentDraftRef.current();
       view.dispatch({ effects: clearInlineTagsEffect.of() });
       view.destroy();
@@ -5754,6 +5819,7 @@ export function useComposerCore(
   // ---- Imperative methods ----
 
   const focus = useCallback(() => {
+    pendingTouchBlurRef.current = false;
     if (isTouchComposer) {
       (expandedTextareaRef.current ?? mobileTextareaRef.current)?.focus();
       return;
@@ -6727,6 +6793,7 @@ export function useComposerCore(
         setPastedFiles([]);
         forgetDraftAttachments(draftStorageKey);
         replaceEditorText('');
+        scheduleTouchKeyboardDismiss();
       };
       const accepted = onSubmitRef.current(
         `!${text}`,
@@ -6755,6 +6822,7 @@ export function useComposerCore(
       isTouchComposer,
       replaceEditorText,
       restoreSelectedHistoryMatch,
+      scheduleTouchKeyboardDismiss,
       setShellMode,
       submitGuardsBlock,
     ],
@@ -7067,6 +7135,7 @@ export function useComposerCore(
           onSelect: handleMobileSelect,
           onKeyDown: handleMobileKeyDown,
           onBlur: handleMobileBlur,
+          onFocus: handleMobileFocus,
           placeholder: composerPlaceholder,
         }
       : null,
