@@ -159,6 +159,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   session_cancel: { standing: 'managed', evidence: 'surface:TURN_CANCEL' },
   session_events: { standing: 'managed', evidence: 'surface:TAIL_EVENTS' },
+  session_events_multiplex: LEGACY_ONLY(
+    'multiplexed REST SSE stream for local daemon HTTP/1.1 clients',
+  ),
   session_artifacts: { standing: 'managed', evidence: 'surface:ARTIFACT_LIST' },
   session_artifacts_persistence: {
     standing: 'managed',
