@@ -88,33 +88,41 @@ function unmount(): void {
   container.remove();
 }
 
+function atCapacity(
+  first: AssistantFeedbackStore = {},
+): AssistantFeedbackStore {
+  const store = { ...first };
+  for (
+    let i = Object.keys(store).length;
+    i < MAX_ASSISTANT_FEEDBACK_SESSIONS;
+    i++
+  ) {
+    store[`session-${i}`] = { 'turn-1': 'up' };
+  }
+  return store;
+}
+
 function mountPair(firstSession: string, secondSession: string): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => {
-    root.render(
-      <I18nProvider language="en">
-        <section data-pane="first">
-          <Transcript sessionId={firstSession} turnId="turn-a" />
-        </section>
-        <section data-pane="second">
-          <Transcript sessionId={secondSession} turnId="turn-b" />
-        </section>
-      </I18nProvider>,
-    );
-  });
+  renderPairTurns('turn-a', 'turn-b', firstSession, secondSession);
 }
 
-function renderPairTurns(firstTurn: string, secondTurn: string): void {
+function renderPairTurns(
+  firstTurn: string,
+  secondTurn: string,
+  firstSession = 'shared-session',
+  secondSession = 'shared-session',
+): void {
   act(() => {
     root.render(
       <I18nProvider language="en">
         <section data-pane="first">
-          <Transcript sessionId="shared-session" turnId={firstTurn} />
+          <Transcript sessionId={firstSession} turnId={firstTurn} />
         </section>
         <section data-pane="second">
-          <Transcript sessionId="shared-session" turnId={secondTurn} />
+          <Transcript sessionId={secondSession} turnId={secondTurn} />
         </section>
       </I18nProvider>,
     );
@@ -140,7 +148,7 @@ const isLitInPane = (pane: 'first' | 'second', title: string) =>
 
 beforeEach(() => {
   window.localStorage.clear();
-  assistantFeedback.resetAssistantFeedbackCache();
+  assistantFeedback.resetAssistantFeedbackCacheForTests();
 });
 
 afterEach(() => {
@@ -269,18 +277,15 @@ describe('useAssistantFeedback through the answer footer', () => {
   });
 
   it('does not restore a clear after the session was pruned and refilled', () => {
-    const stored: AssistantFeedbackStore = {
+    const stored = atCapacity({
       'shared-session': { 'turn-a': 'up' },
-    };
-    for (let index = 0; index < MAX_ASSISTANT_FEEDBACK_SESSIONS - 1; index++) {
-      stored[`session-${index}`] = { 'turn-1': 'up' };
-    }
+    });
     writeAssistantFeedbackStore(stored);
     mountPair('shared-session', 'shared-session');
     try {
       writeAssistantFeedbackStore({
         ...stored,
-        [`session-${MAX_ASSISTANT_FEEDBACK_SESSIONS - 1}`]: { 'turn-1': 'up' },
+        [`session-${MAX_ASSISTANT_FEEDBACK_SESSIONS}`]: { 'turn-1': 'up' },
       });
       expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
       rateInPane('first', 'Satisfied');
@@ -351,12 +356,9 @@ describe('useAssistantFeedback through the answer footer', () => {
   });
 
   it('does not restore a pruned rating when clearing it fails to write', () => {
-    const stored: AssistantFeedbackStore = {
+    const stored = atCapacity({
       'shared-session': { 'turn-a': 'up' },
-    };
-    for (let index = 0; index < MAX_ASSISTANT_FEEDBACK_SESSIONS - 1; index++) {
-      stored[`session-${index}`] = { 'turn-1': 'up' };
-    }
+    });
     writeAssistantFeedbackStore(stored);
     mountPair('shared-session', 'shared-session');
     try {
@@ -381,12 +383,9 @@ describe('useAssistantFeedback through the answer footer', () => {
   });
 
   it('keeps a failed clear cleared when another pane restores the session', () => {
-    const stored: AssistantFeedbackStore = {
+    const stored = atCapacity({
       'shared-session': { 'turn-a': 'up', 'turn-b': 'down' },
-    };
-    for (let index = 0; index < MAX_ASSISTANT_FEEDBACK_SESSIONS - 1; index++) {
-      stored[`session-${index}`] = { 'turn-1': 'up' };
-    }
+    });
     writeAssistantFeedbackStore(stored);
     mountPair('shared-session', 'shared-session');
     try {
@@ -474,6 +473,46 @@ describe('useAssistantFeedback through the answer footer', () => {
     },
   );
 
+  it.each(['first', 'second'] as const)(
+    'retires a failed mark after another tab clears and restores it before the %s pane writes',
+    (pane) => {
+      const key = ASSISTANT_FEEDBACK_STORAGE_KEY;
+      writeAssistantFeedbackStore({
+        'shared-session': { 'turn-a': 'up', keep: 'down' },
+      });
+      mountPair('shared-session', 'shared-session');
+      try {
+        vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+          throw new Error('quota exceeded');
+        });
+        rateInPane('first', 'Not satisfied');
+        for (const marks of [
+          { keep: 'down' },
+          { keep: 'down', 'turn-a': 'up' },
+        ]) {
+          const oldValue = localStorage.getItem(key);
+          const newValue = JSON.stringify({ v: 1, 'shared-session': marks });
+          localStorage.setItem(key, newValue);
+          window.dispatchEvent(
+            new StorageEvent('storage', {
+              key,
+              oldValue,
+              newValue,
+              storageArea: localStorage,
+            }),
+          );
+        }
+        renderPairTurns('turn-c', 'turn-b');
+        rateInPane(pane, 'Satisfied');
+        expect(readAssistantFeedbackStore()['shared-session']?.['turn-a']).toBe(
+          'up',
+        );
+      } finally {
+        unmount();
+      }
+    },
+  );
+
   it('keeps a failed clear of an on-disk session cleared when a sibling writes', () => {
     writeAssistantFeedbackStore({
       'shared-session': { 'turn-a': 'up' },
@@ -523,11 +562,9 @@ describe('useAssistantFeedback through the answer footer', () => {
   });
 
   it('keeps a failed clear when an unrelated write evicts the session', () => {
-    const stored: AssistantFeedbackStore = {
+    const stored = atCapacity({
       'shared-session': { 'turn-a': 'up' },
-    };
-    for (let i = 1; i < MAX_ASSISTANT_FEEDBACK_SESSIONS; i++)
-      stored['session-' + i] = { turn: 'up' };
+    });
     writeAssistantFeedbackStore(stored);
     mountPair('shared-session', 'shared-session');
     try {
@@ -550,12 +587,9 @@ describe('useAssistantFeedback through the answer footer', () => {
   });
 
   it('does not retire a queued edit when a sibling restores an evicted session', () => {
-    const stored: AssistantFeedbackStore = {
+    const stored = atCapacity({
       'shared-session': { 'turn-a': 'up' },
-    };
-    for (let index = 0; index < MAX_ASSISTANT_FEEDBACK_SESSIONS - 1; index++) {
-      stored[`session-${index}`] = { 'turn-1': 'up' };
-    }
+    });
     writeAssistantFeedbackStore(stored);
     mountPair('shared-session', 'shared-session');
     try {
@@ -597,12 +631,7 @@ describe('useAssistantFeedback through the answer footer', () => {
         .mockReturnValueOnce(false);
       rateInPane('first', 'Not satisfied');
       expect(write).toHaveBeenCalledOnce();
-      const evicting: AssistantFeedbackStore = {
-        ...readAssistantFeedbackStore(),
-      };
-      for (let index = 0; index < MAX_ASSISTANT_FEEDBACK_SESSIONS; index++) {
-        evicting[`session-${index}`] = { 'turn-1': 'up' };
-      }
+      const evicting = { ...readAssistantFeedbackStore(), ...atCapacity() };
       writeAssistantFeedbackStore(evicting);
       renderPairTurns('turn-c', 'turn-b');
 
@@ -709,10 +738,7 @@ describe('useAssistantFeedback through the answer footer', () => {
   });
 
   it("keeps a mounted pane's earlier marks after storage ages its session out", () => {
-    const stored: AssistantFeedbackStore = {};
-    for (let index = 0; index < MAX_ASSISTANT_FEEDBACK_SESSIONS; index++) {
-      stored[`session-${index}`] = { 'turn-1': 'up' };
-    }
+    const stored = atCapacity();
     stored['session-0'] = {
       'turn-1': 'up',
       'turn-2': 'up',
@@ -746,12 +772,9 @@ describe('useAssistantFeedback through the answer footer', () => {
   });
 
   it('restores the ratings that were actually evicted, not a mount snapshot', () => {
-    const stored: AssistantFeedbackStore = {
+    const stored = atCapacity({
       'session-0': { 'turn-1': 'up', 'turn-2': 'up' },
-    };
-    for (let index = 1; index < MAX_ASSISTANT_FEEDBACK_SESSIONS; index++) {
-      stored[`session-${index}`] = { 'turn-1': 'up' };
-    }
+    });
     writeAssistantFeedbackStore(stored);
     mount('session-0', undefined, 'turn-4');
     try {

@@ -816,6 +816,12 @@ describe('build artifact — transcript entry (#11031)', () => {
     }
   });
 
+  it('keeps feedback persistence out of read-only transcripts', () => {
+    const key = 'qwen-web-shell-assistant-feedback';
+    expect(readTranscriptBundle()).not.toContain(key);
+    expect(readPackageJavascript()).toContain(key);
+  });
+
   it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
     const interactive = readPackageJavascript();

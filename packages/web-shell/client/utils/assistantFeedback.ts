@@ -12,6 +12,7 @@ import type {
   WebShellAssistantFeedbackOptions,
   WebShellAssistantFeedbackUserMessage,
 } from '../customization';
+import { setBoundedMapEntry } from './bounded-map.js';
 import type { TranscriptRenderMode } from '../transcriptRenderMode';
 
 /**
@@ -76,34 +77,40 @@ interface SessionSnapshot {
   base?: Ratings;
 }
 const prunedSessions = new Map<string, SessionSnapshot>();
-const editRevisions = new Map<string, Map<string, number>>();
 let revision = 0;
-let expiredRevision = 0;
+const editRevisions = new Map<
+  string,
+  { initial: number; turns: Map<string, number> }
+>();
 
-// Keep revisions for the disk window and the recent snapshots. An expired
-// revision must never compare equal to a queued edit's earlier token.
-function remember<T>(
-  entries: Map<string, T>,
-  key: string,
-  value: T,
-  limit: number,
-): void {
-  entries.delete(key);
-  entries.set(key, value);
-  if (entries.size > limit) entries.delete(entries.keys().next().value!);
+// A new generation belongs only to the session that entered the cache.
+// Untouched turns share that generation until an actual edit changes them.
+function sessionRevisions(sessionId: string) {
+  const entry = editRevisions.get(sessionId) ?? {
+    initial: ++revision,
+    turns: new Map<string, number>(),
+  };
+  setBoundedMapEntry(
+    editRevisions,
+    sessionId,
+    entry,
+    MAX_ASSISTANT_FEEDBACK_SESSIONS * 2,
+  );
+  return entry;
 }
 
-export function resetAssistantFeedbackCache(): void {
+export function resetAssistantFeedbackCacheForTests(): void {
   prunedSessions.clear();
   editRevisions.clear();
-  expiredRevision = ++revision;
+  window.removeEventListener('storage', onFeedbackStorage);
 }
 
 export function readAssistantFeedbackEditRevision(
   sessionId: string,
   turnId: string,
 ): number {
-  return editRevisions.get(sessionId)?.get(turnId) ?? expiredRevision;
+  const entry = sessionRevisions(sessionId);
+  return entry.turns.get(turnId) ?? entry.initial;
 }
 
 /** Replay only local changes whose baseline another tab has not replaced. */
@@ -113,15 +120,17 @@ export function readPrunedAssistantFeedbackSession(
 ): Readonly<Ratings> | undefined {
   const snapshot = prunedSessions.get(sessionId);
   if (!snapshot) return undefined;
-  const { intended, base = {} } = snapshot;
-  if (!latest) return intended;
+  const { intended, base } = snapshot;
+  // A refilled session supersedes eviction history. For a failed write,
+  // missing storage can mean that a different tab cleared the last mark.
+  if (!base) return latest ?? intended;
   const merged = { ...latest };
   for (const turn of new Set([
     ...Object.keys(base),
     ...Object.keys(intended),
   ])) {
     const rating = intended[turn];
-    if (rating === base[turn] || latest[turn] !== base[turn]) continue;
+    if (rating === base[turn] || latest?.[turn] !== base[turn]) continue;
     if (rating === undefined) delete merged[turn];
     else merged[turn] = rating;
   }
@@ -220,17 +229,34 @@ function recordEditRevisions(
   for (const { sessionId, turnId } of edited) {
     // Capacity eviction retains the revision for the snapshot restored later.
     if (intended[sessionId] && !kept[sessionId]) continue;
-    const turns = editRevisions.get(sessionId) ?? new Map<string, number>();
-    const limit = MAX_ASSISTANT_FEEDBACK_SESSIONS * 2;
-    if (!editRevisions.has(sessionId) && editRevisions.size >= limit) {
-      expiredRevision = ++revision;
-    }
-    turns.set(turnId, ++revision);
-    remember(editRevisions, sessionId, turns, limit);
+    sessionRevisions(sessionId).turns.set(turnId, ++revision);
   }
 }
 
-function emptyAssistantFeedbackStore(): AssistantFeedbackStore {
+// Comparing just the final value misses a clear followed by a new rating
+// with the same value. Retire only the affected turns of a failed write.
+function onFeedbackStorage(event: StorageEvent): void {
+  if (event.key !== ASSISTANT_FEEDBACK_STORAGE_KEY && event.key !== null)
+    return;
+  if (event.storageArea && event.storageArea !== window.localStorage) return;
+  const before = parseFeedbackStore(event.oldValue);
+  const after = parseFeedbackStore(event.newValue);
+  for (const [id, snapshot] of prunedSessions) {
+    if (!snapshot.base) continue;
+    for (const turn of Object.keys({
+      ...snapshot.base,
+      ...snapshot.intended,
+    })) {
+      if (event.key !== null && before[id]?.[turn] === after[id]?.[turn])
+        continue;
+      delete snapshot.base[turn];
+      delete snapshot.intended[turn];
+      sessionRevisions(id).turns.set(turn, ++revision);
+    }
+  }
+}
+
+function discardEvictionSnapshots(): AssistantFeedbackStore {
   // A reset invalidates disk eviction history, but gives no evidence that
   // a pending write ever landed.
   for (const [id, snapshot] of prunedSessions) {
@@ -245,23 +271,29 @@ function emptyAssistantFeedbackStore(): AssistantFeedbackStore {
  */
 export function readAssistantFeedbackStore(): AssistantFeedbackStore {
   if (typeof window === 'undefined') return {};
+  let raw: string | null;
+  try {
+    raw = window.localStorage.getItem(ASSISTANT_FEEDBACK_STORAGE_KEY);
+  } catch {
+    return discardEvictionSnapshots();
+  }
+  const store = parseFeedbackStore(raw);
+  return Object.keys(store).length
+    ? keepMostRecentSessions(store)
+    : discardEvictionSnapshots();
+}
+
+function parseFeedbackStore(raw: string | null): AssistantFeedbackStore {
+  if (!raw) return {};
   let parsed: unknown;
   try {
-    const raw = window.localStorage.getItem(ASSISTANT_FEEDBACK_STORAGE_KEY);
-    if (!raw) return emptyAssistantFeedbackStore();
     parsed = JSON.parse(raw);
   } catch {
-    // localStorage can be unavailable in private or embedded contexts, and the
-    // stored value may not be JSON at all.
-    return emptyAssistantFeedbackStore();
+    return {};
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return emptyAssistantFeedbackStore();
-  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
   const { v, ...sessions } = parsed as Record<string, unknown>;
-  if (v !== undefined && v !== STORAGE_VERSION) {
-    return emptyAssistantFeedbackStore();
-  }
+  if (v !== undefined && v !== STORAGE_VERSION) return {};
 
   const store: AssistantFeedbackStore = {};
   for (const [sessionId, value] of Object.entries(sessions)) {
@@ -281,9 +313,7 @@ export function readAssistantFeedbackStore(): AssistantFeedbackStore {
     }
     if (Object.keys(ratings).length > 0) store[sessionId] = ratings;
   }
-  return Object.keys(store).length > 0
-    ? keepMostRecentSessions(store)
-    : emptyAssistantFeedbackStore();
+  return store;
 }
 
 /**
@@ -327,12 +357,16 @@ export function writeAssistantFeedbackStore(
     const landed = onDisk[sessionId];
     if (JSON.stringify(landed ?? {}) !== JSON.stringify(intended)) {
       // Evicting a stale disk copy must not undo a sibling's failed clear.
-      if (!touched.has(sessionId) && prunedSessions.has(sessionId)) continue;
-      remember(
+      const pending = !touched.has(sessionId) && prunedSessions.get(sessionId);
+      if (pending && !persisted) continue;
+      const ratings = pending
+        ? readPrunedAssistantFeedbackSession(sessionId, previous[sessionId])
+        : intended;
+      setBoundedMapEntry(
         prunedSessions,
         sessionId,
         {
-          intended: { ...intended },
+          intended: { ...ratings },
           ...(!persisted && { base: { ...landed } }),
         },
         MAX_ASSISTANT_FEEDBACK_SESSIONS,
@@ -343,6 +377,9 @@ export function writeAssistantFeedbackStore(
       prunedSessions.delete(sessionId);
     }
   }
+  if (!persisted) window.addEventListener('storage', onFeedbackStorage);
+  else if (!prunedSessions.size)
+    window.removeEventListener('storage', onFeedbackStorage);
   return persisted;
 }
 

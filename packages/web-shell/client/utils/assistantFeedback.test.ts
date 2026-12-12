@@ -14,7 +14,7 @@ import {
   notifyAssistantFeedback,
   readAssistantFeedbackStore,
   readPrunedAssistantFeedbackSession,
-  resetAssistantFeedbackCache,
+  resetAssistantFeedbackCacheForTests,
   readAssistantFeedbackEditRevision,
   setAssistantFeedbackRating,
   shouldOfferAssistantFeedback,
@@ -36,7 +36,7 @@ function sessionIds(n: number): string[] {
 
 beforeEach(() => {
   window.localStorage.clear();
-  resetAssistantFeedbackCache();
+  resetAssistantFeedbackCacheForTests();
 });
 
 afterEach(() => {
@@ -77,6 +77,7 @@ describe('readAssistantFeedbackStore', () => {
 
   it.each([
     ['invalid JSON', 'not json'],
+    ['a non-object', '42'],
     ['a future version', JSON.stringify({ v: 2 })],
     ['an empty valid payload', JSON.stringify({ v: 1 })],
   ])('forgets pruned sessions after reading %s', (_label, payload) => {
@@ -90,6 +91,47 @@ describe('readAssistantFeedbackStore', () => {
 
     expect(readAssistantFeedbackStore()).toEqual({});
     expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
+  });
+
+  it('replays only failed edits if another tab removed the last stored turn', () => {
+    writeAssistantFeedbackStore({ s: { x: 'up' } });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new Error('quota');
+    });
+    writeAssistantFeedbackStore({ s: { x: 'up', y: 'down' } }, [
+      { sessionId: 's', turnId: 'y' },
+    ]);
+    localStorage.clear();
+    expect(
+      readPrunedAssistantFeedbackSession(
+        's',
+        readAssistantFeedbackStore()['s'],
+      ),
+    ).toEqual({ y: 'down' });
+  });
+
+  it('prefers a refilled session to the snapshot captured at eviction', () => {
+    writeAssistantFeedbackStore({
+      s: { x: 'up', y: 'down' },
+      ...storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS)),
+    });
+    expect(readPrunedAssistantFeedbackSession('s', { y: 'down' })).toEqual({
+      y: 'down',
+    });
+  });
+
+  it('preserves a pending turn revision when a different session expires', () => {
+    for (const id of sessionIds(2 * MAX_ASSISTANT_FEEDBACK_SESSIONS)) {
+      writeAssistantFeedbackStore({ [id]: { x: 'up' } }, [
+        { sessionId: id, turnId: 'x' },
+      ]);
+    }
+    const sessionId = `session-${2 * MAX_ASSISTANT_FEEDBACK_SESSIONS - 1}`;
+    const token = readAssistantFeedbackEditRevision(sessionId, 'pending');
+    writeAssistantFeedbackStore({ other: { x: 'up' } }, [
+      { sessionId: 'other', turnId: 'x' },
+    ]);
+    expect(readAssistantFeedbackEditRevision(sessionId, 'pending')).toBe(token);
   });
 
   it('bounds snapshots and expires revisions without reviving stale queued turns', () => {
