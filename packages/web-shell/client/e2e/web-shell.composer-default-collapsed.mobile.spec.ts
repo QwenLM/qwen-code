@@ -44,6 +44,15 @@ async function completeReplay(
   await expect(page.getByText('Loading...')).toHaveCount(0);
 }
 
+function waitTwoFrames(page: Page): Promise<void> {
+  return page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
+
 function boxesOverlap(
   a: { x: number; y: number; width: number; height: number },
   b: { x: number; y: number; width: number; height: number },
@@ -141,10 +150,7 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   );
   // Gate the initial /load response so we prove first-paint collapsed
   // rendering *during* async transcript load (zero expand->collapse flicker).
-  let markInitialLoadSeen!: () => void;
-  const initialLoadSeen = new Promise<void>((resolve) => {
-    markInitialLoadSeen = resolve;
-  });
+  let initialLoadSeen = false;
   let releaseInitialLoad!: () => void;
   const initialLoadGate = new Promise<void>((resolve) => {
     releaseInitialLoad = resolve;
@@ -152,7 +158,7 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   await page.route(
     `**/session/${collapsedScenario.sessionId}/load`,
     async (route) => {
-      markInitialLoadSeen();
+      initialLoadSeen = true;
       await initialLoadGate;
       await route.fallback();
     },
@@ -161,14 +167,64 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   const expandButton = page.locator(
     '[data-web-shell-collapsed-composer-expand]',
   );
-  await page.goto(
-    `/e2e/composer-layout-harness.html?defaultMobileComposerCollapsed=true&sidebar=true&tags=false&sessionId=${collapsedScenario.sessionId}`,
-  );
-  await initialLoadSeen;
-  await expect(expandButton).toBeVisible();
-  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
-  releaseInitialLoad();
+  try {
+    await page.goto(
+      `/e2e/composer-layout-harness.html?defaultMobileComposerCollapsed=true&sidebar=true&tags=false&sessionId=${collapsedScenario.sessionId}`,
+    );
+    await expect.poll(() => initialLoadSeen).toBe(true);
+    await expect(expandButton).toBeVisible();
+    await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+    // Observe every class transition on the composer wrapper across load release
+    // and replay completion so even a single-frame expand->collapse flash fails.
+    await page.evaluate(() => {
+      const wrapper = document.querySelector(
+        '[data-web-shell-composer]',
+      )?.parentElement;
+      const win = window as typeof window & {
+        __composerExpandedDuringReplay?: boolean;
+        __composerReplayObserver?: MutationObserver;
+        __composerReplayInspect?: (records: MutationRecord[]) => void;
+      };
+      win.__composerExpandedDuringReplay =
+        !wrapper || !wrapper.className.includes('composerHidden');
+      if (wrapper) {
+        const inspect = (records: MutationRecord[]) => {
+          for (const record of records) {
+            if (!String(record.oldValue ?? '').includes('composerHidden')) {
+              win.__composerExpandedDuringReplay = true;
+            }
+          }
+          if (!wrapper.className.includes('composerHidden')) {
+            win.__composerExpandedDuringReplay = true;
+          }
+        };
+        const observer = new MutationObserver(inspect);
+        observer.observe(wrapper, {
+          attributes: true,
+          attributeFilter: ['class'],
+          attributeOldValue: true,
+        });
+        win.__composerReplayInspect = inspect;
+        win.__composerReplayObserver = observer;
+      }
+    });
+  } finally {
+    releaseInitialLoad();
+  }
   await completeReplay(page, collapsedDaemon, collapsedScenario.sessionId);
+  const expandedDuringReplay = await page.evaluate(() => {
+    const win = window as typeof window & {
+      __composerExpandedDuringReplay?: boolean;
+      __composerReplayObserver?: MutationObserver;
+      __composerReplayInspect?: (records: MutationRecord[]) => void;
+    };
+    if (win.__composerReplayObserver && win.__composerReplayInspect) {
+      win.__composerReplayInspect(win.__composerReplayObserver.takeRecords());
+    }
+    win.__composerReplayObserver?.disconnect();
+    return Boolean(win.__composerExpandedDuringReplay);
+  });
+  expect(expandedDuringReplay).toBe(false);
 
   await expect(expandButton).toBeVisible();
   await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
@@ -186,18 +242,21 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   await expandButton.tap();
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await waitTwoFrames(page);
   await expect(textarea).not.toBeFocused();
   await page.screenshot({
     path: testInfo.outputPath('default-collapsed-expanded-on-tap.png'),
   });
 
-  // Switching to another populated session via sidebar reapplies collapsed default.
+  // Switching to another populated session via sidebar reapplies collapsed
+  // default and stays collapsed once its replay finishes.
   await page.getByRole('button', { name: 'Toggle menu' }).tap();
   const sidebar = page.getByRole('complementary', {
     name: 'Workspace sidebar',
   });
   await expect(sidebar).toBeVisible();
   await sidebar.getByText('Second populated session').first().tap();
+  await completeReplay(page, collapsedDaemon, 'sess-default-collapsed-2');
   await expect(expandButton).toBeVisible();
   await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
 
@@ -286,6 +345,10 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
     .toBe(1);
   const standaloneExpandBox = (await expandButton.boundingBox())!;
   const headingBox = (await page.getByText('Welcome to').boundingBox())!;
+  expect(standaloneExpandBox.x).toBeGreaterThan(300);
+  expect(standaloneExpandBox.x + standaloneExpandBox.width).toBeLessThanOrEqual(
+    390,
+  );
   expect(standaloneExpandBox.y).toBeGreaterThan(700);
   expect(
     standaloneExpandBox.y + standaloneExpandBox.height,
@@ -302,6 +365,7 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   await expandButton.tap();
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await waitTwoFrames(page);
   await expect(textarea).not.toBeFocused();
   const collapseButton = page.locator(
     '[data-web-shell-mobile-collapse-composer]',
@@ -354,6 +418,10 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
     expect(box.width).toBeGreaterThan(0);
     expect(box.height).toBeGreaterThan(0);
   }
+  expect(embeddedExpandBox.x).toBeGreaterThan(300);
+  expect(embeddedExpandBox.x + embeddedExpandBox.width).toBeLessThanOrEqual(
+    390,
+  );
   expect(embeddedExpandBox.y).toBeGreaterThan(600);
   expect(embeddedExpandBox.y + embeddedExpandBox.height).toBeLessThanOrEqual(
     customFooterBox.y + 1,
@@ -399,12 +467,18 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   const floatingMenuBox = await rectOf(
     page.locator('button[class*="hamburgerButtonFloating"]'),
   );
+  expect(showcaseExpandBox.x).toBeGreaterThan(300);
+  expect(showcaseExpandBox.x + showcaseExpandBox.width).toBeLessThanOrEqual(
+    390,
+  );
   expect(boxesOverlap(showcaseExpandBox, showcaseHeaderBox)).toBe(false);
   expect(boxesOverlap(showcaseExpandBox, showcaseFooterBox)).toBe(false);
   expect(boxesOverlap(floatingMenuBox, showcaseHeaderBox)).toBe(false);
-  expect(
-    showcaseFooterBox.y - (showcaseHeaderBox.y + showcaseHeaderBox.height),
-  ).toBeLessThan(36);
+  expect(boxesOverlap(showcaseHeaderBox, showcaseFooterBox)).toBe(false);
+  const showcaseGap =
+    showcaseFooterBox.y - (showcaseHeaderBox.y + showcaseHeaderBox.height);
+  expect(showcaseGap).toBeGreaterThanOrEqual(0);
+  expect(showcaseGap).toBeLessThan(36);
   await page.screenshot({
     path: testInfo.outputPath('default-always-welcome-cards-collapsed.png'),
   });

@@ -40,14 +40,53 @@ describe('App defaultMobileComposerCollapsed', () => {
     return composer!.parentElement!;
   }
 
+  function observeFirstPaintCollapse() {
+    let sawExpandedToCollapsed = false;
+    const inspect = (records: MutationRecord[]) => {
+      for (const record of records) {
+        if (
+          record.type === 'attributes' &&
+          record.target instanceof HTMLElement &&
+          record.target.querySelector('[data-web-shell-composer]') !== null
+        ) {
+          const prev = record.oldValue ?? '';
+          const next = record.target.className;
+          if (
+            !prev.includes('composerHidden') &&
+            next.includes('composerHidden')
+          ) {
+            sawExpandedToCollapsed = true;
+          }
+        }
+      }
+    };
+    const observer = new MutationObserver(inspect);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class'],
+      attributeOldValue: true,
+    });
+    return {
+      expectCollapsedOnFirstCommit(container: HTMLElement) {
+        inspect(observer.takeRecords());
+        observer.disconnect();
+        expect(sawExpandedToCollapsed).toBe(false);
+        expect(composerWrapper(container).className).toContain(
+          'composerHidden',
+        );
+      },
+    };
+  }
+
   it('supports defaultMobileComposerCollapsed on populated touch sessions (including async replay) while keeping empty, desktop, and simple views expanded with zero typing rerenders', async () => {
     enableTouchComposer();
     seedPopulatedMessages();
+    const firstPaint = observeFirstPaintCollapse();
     const first = renderApp({ defaultMobileComposerCollapsed: true });
     // Collapsed on first paint without requiring a post-mount toggle.
-    expect(composerWrapper(first.container).className).toContain(
-      'composerHidden',
-    );
+    firstPaint.expectCollapsedOnFirstCommit(first.container);
     const expandButton = first.container.querySelector<HTMLButtonElement>(
       '[data-web-shell-collapsed-composer-expand]',
     );
@@ -82,10 +121,9 @@ describe('App defaultMobileComposerCollapsed', () => {
     mockConnection.status = 'connecting';
     mockConnection.loadingTranscript = true;
     testState.messages = [];
+    const asyncFirstPaint = observeFirstPaintCollapse();
     const asyncView = renderApp({ defaultMobileComposerCollapsed: true });
-    expect(composerWrapper(asyncView.container).className).toContain(
-      'composerHidden',
-    );
+    asyncFirstPaint.expectCollapsedOnFirstCommit(asyncView.container);
     expect(
       asyncView.container.querySelector(
         '[data-web-shell-collapsed-composer-expand]',
@@ -444,6 +482,7 @@ describe('App defaultMobileComposerCollapsed', () => {
     mockConnection.sessionId = undefined;
     testState.messages = [];
     const customFooter = () => <div data-testid="always-custom-footer" />;
+    const welcomeFirstPaint = observeFirstPaintCollapse();
     const welcomeView = renderApp({
       defaultMobileComposerCollapsed: 'always',
       mobileWelcomeFooterMiddle: true,
@@ -451,9 +490,7 @@ describe('App defaultMobileComposerCollapsed', () => {
       renderFooter: customFooter,
     });
     // Empty welcome view starts collapsed on first paint.
-    expect(composerWrapper(welcomeView.container).className).toContain(
-      'composerHidden',
-    );
+    welcomeFirstPaint.expectCollapsedOnFirstCommit(welcomeView.container);
     const expandButton = welcomeView.container.querySelector<HTMLButtonElement>(
       '[data-web-shell-collapsed-composer-expand]',
     );
