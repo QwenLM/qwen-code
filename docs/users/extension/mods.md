@@ -189,7 +189,7 @@ does not.
 
 This is a supported subset, not full compatibility with existing Claude Mods.
 Runtime package imports, built-in command interception, tool registration and active `$.tool` APIs, context,
-`$.session.messages` and `repo`, `$.state`, `$.clock.after` and `every`, additional `ui.render` sites, streaming events and hot reload are not implemented.
+`$.session.messages` with `as: "api"` or `agentId`, `$.session.repo`, `$.state`, `$.clock.after` and `every`, additional `ui.render` sites, streaming events and hot reload are not implemented.
 Commands cannot return `context`, `exitCode` or engine references yet. Hooks for
 other Claude Code events load without running, as described in
 [Middleware and recovery](#middleware-and-recovery).
@@ -463,7 +463,7 @@ recovery are not available.
 
 API events begin at the chain head. Their input is the command specification,
 the `{text, to}` log payload, `{ms}` for `clock.sleep`, the `{breakdown, columns}`
-arguments of `session.usage`, `{turnId}` for `turn.abort`, `{event}` for `ui.invalidate`, `{name}` for `env.get`, `{source?, layers}` for `settings.read`, the entry for `telemetry.log` and `telemetry.mark`, or `{}` for the other session and clock methods. Return `next(e)`,
+arguments of `session.usage`, `{turnId}` for `turn.abort`, `{event}` for `ui.invalidate`, `{name}` for `env.get`, `{source?, layers}` for `settings.read`, `{agentId?, as?, last?, after?}` for `session.messages`, the entry for `telemetry.log` and `telemetry.mark`, or `{}` for the other session and clock methods. Return `next(e)`,
 `{value}` to answer, or `{deny: reason}` to reject the API call. Registrations
 already in the event's call chain are skipped, including their catches. Other
 registrations in the same plugin remain eligible. This re-entry behavior follows
@@ -490,6 +490,8 @@ supports:
       "session.cwd",
       "session.end",
       "session.id",
+      "session.identity",
+      "session.messages",
       "session.model",
       "session.root",
       "session.start",
@@ -521,6 +523,8 @@ supports:
       "prompt.submit",
       "session.cwd",
       "session.id",
+      "session.identity",
+      "session.messages",
       "session.model",
       "session.root",
       "session.surface",
@@ -608,6 +612,8 @@ declares:
 | `$.session.surfaces()`                | `["terminal"]` in a terminal, `["desktop"]` in a Web Shell session, `[]` elsewhere      |
 | `$.session.surface()`                 | the first surface, or `null`                                                            |
 | `$.session.usage()`                   | `{startedAt, context: {tokens, window, percent}, rateLimits}`                           |
+| `$.session.identity()`                | `{kind, isVerified: false}`: how the session is authenticated, never who                |
+| `$.session.messages(args)`            | the conversation so far as rows, described in [The transcript](#the-transcript)         |
 | `$.clock.now()`                       | the current time in epoch milliseconds                                                  |
 | `$.clock.sleep(ms, {signal})`         | `undefined`, after `ms` milliseconds                                                    |
 
@@ -626,11 +632,77 @@ The facts are read when a dispatch starts. At a `session.end` caused by `/clear`
 or `/resume`, the id, turns, start time and context figures still describe the
 session that is ending.
 
+`$.session.identity()` names the authentication in `kind`: `api-key` for an
+OpenAI-compatible, Anthropic or Gemini key, `vertex` for Vertex AI,
+`qwen-oauth` or `qwen-subscription` for Qwen's own sign-ins, and `none` where
+none is selected. It answers no account id, organization or email address.
+
 Unlike other `$` calls, `$.clock.sleep` charges its wait to the calling hook's
 budget, so a sleep longer than the remaining budget times the hook out. Its
 `signal` option rejects the wait at once when it aborts; pass `next.signal`,
 because the Mod environment has no `AbortController`. A sleep ends with the hook
 that started it, so a sleep the hook does not await cannot hold up the dispatch.
+
+## The transcript
+
+`$.session.messages()` answers the main conversation from the session's
+transcript, oldest first, one row per user or assistant message:
+
+```javascript
+export function register(on) {
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e);
+    const [last] = await $.session.messages({ last: 1 });
+    const tools = last?.toolUses.map((use) => use.tool) ?? [];
+    $.ui.log(`last reply used ${tools.join(', ') || 'no tools'}`, {
+      to: 'debug',
+    });
+    return result;
+  });
+}
+```
+
+- A row is `{role, text, toolUses}`. `text` joins the message's text, without
+  thinking. A user row keeps typed `@file` references and omits the attachment
+  text Qwen reads from them. `toolUses` lists an assistant message's tool calls as
+  `{tool_use_id, tool, input}`, adding `text` from the recorded tool response and
+  `isError: true` for a failure once the transcript holds the result. A tool
+  result reads as a `user` row with `toolResults`, each
+  `{tool_use_id, text, isError}`. Tool names are the model-facing names recorded
+  in the transcript. A deferred tool can
+  appear as `tool_call` in the transcript while its hook sees the resolved name.
+  `input` contains the recorded arguments. For `structured_output`, the record
+  contains a redacted placeholder.
+- Result text may differ from what the model received. When a recorded tool
+  response contains both an error and output, the Mod reads the error text.
+  A terminal `structured_output` result can be recorded without another model
+  request.
+- `{last}` (1 to 4096) reads the newest rows; `{after}` reads the rows after the
+  row with that `uuid`, oldest first. A read naming either adds `uuid` to each
+  row. With neither, the newest 4096 rows.
+- A read fits in one message to the Mod (256 KiB): each string is cut to 8192
+  characters, ending in a note of what was left out, and only the newest rows
+  that fit are kept, or with `after` the oldest after that row. A row too large
+  on its own is cut harder, at the last to its role and the start of its text,
+  so a read that has rows always answers one. Page forward with `after` from a
+  known UUID. An initial read of a long session may leave older rows that
+  cannot be reached using the returned UUIDs.
+- The rows come from the main text conversation, including what came before a
+  compaction. Live Voice messages, internal Code Mode tool results, and
+  completed ACP-local commands such as `/docs` are excluded.
+  A `session.end` hook on `/clear` or `/resume` can read the outgoing
+  transcript. Older ACP transcripts can still contain `/clear` when only the
+  next session recorded its result. With chat recording off or before the first
+  record, an unanchored read returns `[]`.
+- A tool's result joins its call once the transcript records it, which is
+  after `tool.call` hooks return: a `tool.call` hook reads its own call
+  unanswered.
+- An `after` that names no row returns `{deny}`, including when there are no
+  records. Any `agentId` also returns `{deny}`. `Array.isArray` distinguishes
+  these values from rows. `as: "api"` is refused.
+
+Hooks hear `session.messages` with the arguments and may change them, for
+example adding a `last`.
 
 ## The store
 

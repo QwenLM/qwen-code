@@ -491,12 +491,14 @@ export function registerSseEventsRoutes(
           ? await deps.virtualSubagentSessions?.subscribe(runtime, sessionId, {
               signal: abort.signal,
               lastEventId,
+              ...(clientId !== undefined ? { clientId } : {}),
               ...(maxQueued !== undefined ? { maxQueued } : {}),
               onSubscriberDiagnostic,
             })
           : runtime.bridge.subscribeEvents(sessionId, {
               signal: abort.signal,
               lastEventId,
+              ...(clientId !== undefined ? { clientId } : {}),
               ...(eventEpoch !== undefined ? { epoch: eventEpoch } : {}),
               ...(maxQueued !== undefined ? { maxQueued } : {}),
               ...(snapshot ? { snapshot: true } : {}),

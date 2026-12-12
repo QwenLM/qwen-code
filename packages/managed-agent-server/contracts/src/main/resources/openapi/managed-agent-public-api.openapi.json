@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.131.0",
+    "version": "1.141.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -37,7 +37,7 @@
       "post": {
         "tags": ["Public Sessions"],
         "operationId": "postAcpMessage",
-        "description": "Receives one ACP v1 JSON-RPC message. Initialize creates an actor-bound connection. Subsequent messages require Acp-Connection-Id and an open return stream. Prompt, cancel and approval replies also require Acp-Session-Id. Session new and load use an authorized virtual cwd of /workspaces/{workspaceId} optionally followed by a relative directory.",
+        "description": "Receives one ACP v1 JSON-RPC message (up to 10 MiB encoded body; batch arrays return 501). Initialize (with optional protocolVersion, defaulting to 1) creates an actor-bound connection and advertises supported ACP capabilities, including agentCapabilities._meta.qwen.methods for implemented _qwen/* extensions. Subsequent messages require Acp-Connection-Id; replies and events buffer durably in SQL even before the matching SSE stream attaches. Control-stream methods include authenticate, session/new, session/load, session/resume, session/list, session/close, session/permission (exempt from the single-pending control gate), and the advertised _qwen/* session and health extensions (_qwen/health, _qwen/session/heartbeat, _qwen/session/detach, _qwen/session/update_metadata, _qwen/sessions/archive, _qwen/sessions/unarchive, _qwen/sessions/delete, _qwen/session/context, _qwen/session/context_usage, _qwen/session/artifacts, _qwen/session/tasks, _qwen/session/tasks/cancel). Session-stream methods (session/prompt, session/cancel, session/set_config_option, session/set_mode, session/set_model) require params.sessionId (matching Acp-Session-Id when supplied); session/permission and permission/question replies resolve the target Session from params.sessionId, Acp-Session-Id, or the active pending Action. Synchronous refusals return JSON-RPC 2.0 error envelopes with data.code and data.httpStatus. Session new, load, and resume accept omitted or empty mcpServers and use an authorized virtual cwd of /workspaces/{workspaceId} optionally followed by a relative directory; session/list accepts optional cwd or workspaceCwd filters using the same virtual path format.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [
           {
@@ -72,21 +72,34 @@
           "202": {
             "description": "Message accepted. RPC replies arrive over SSE."
           },
-          "400": { "description": "Invalid JSON-RPC envelope or parameters." },
+          "400": {
+            "description": "Invalid JSON-RPC envelope, missing Acp-Connection-Id, unknown method, or invalid parameters."
+          },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": {
-            "description": "The return stream is absent or already has a request in progress."
+          "404": {
+            "description": "The ACP connection or bound Session was not found."
           },
-          "413": { "description": "The ACP message exceeds the body limit." },
-          "503": { "description": "ACP connection capacity reached." }
+          "409": {
+            "description": "A prompt or control request is already in progress."
+          },
+          "410": { "description": "The bound Session stream is closed." },
+          "413": {
+            "description": "The ACP message exceeds the 10 MiB body limit."
+          },
+          "429": {
+            "description": "The ACP connection has reached its Session limit."
+          },
+          "501": { "description": "JSON-RPC batch arrays are not supported." },
+          "503": {
+            "description": "ACP connection capacity reached (includes Retry-After)."
+          }
         }
       },
       "get": {
         "tags": ["Public Sessions"],
         "operationId": "streamAcpMessages",
-        "description": "Streams ACP JSON-RPC messages for an actor-bound connection. Acp-Session-Id selects a bound Session stream. Last-Event-ID resumes a detached stream within the reconnect grace window. Session load replays history and then replies on the connection stream; opening the Session stream afterward adopts any active Turn and pending permission Actions.",
+        "description": "Streams ACP JSON-RPC messages for an actor-bound connection over SSE, or upgrades to a multiplexed ACP v1 WebSocket when Upgrade: websocket is requested with authenticated tenant and actor headers. Over SSE, Acp-Session-Id selects a bound Session stream delivering prompt replies, session-stream RPC replies, turn/tool/plan/session/usage updates, and permission/question requests. Opening GET /acp supersedes any prior SSE reader on the same connection or Session stream via monotonic generation fencing; Last-Event-ID resumes from a specific event ID within the replay window. Session load replays history and then replies on the connection stream; session resume binds without history replay; opening the Session stream afterward adopts any active Turn and pending permission or question Actions.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [
           {
@@ -117,7 +130,7 @@
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "description": "The return stream is already open." },
+          "409": { "description": "Concurrent stream attachment conflict." },
           "410": {
             "description": "The requested Last-Event-ID is outside the replay buffer."
           }
@@ -1264,6 +1277,43 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/sessions/shell": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellExecute",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Run one foreground command from the WebShell composer on an eligible idle Session. Uses the same deployment opt-in, Workspace role and bound Runtime eligibility as the user terminal. Does not start a model Turn. Persists a bounded output preview in the WebShell transcript. Do not automatically retry a timed-out or ambiguous request.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellUserShellRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The recorded result, including nonzero exit and command timeout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserShellCommandResult"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/sessions/terminal-ticket": {
       "post": {
         "tags": ["WebShell"],
@@ -1686,6 +1736,181 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/agents/workspaces/{workspaceId}/instructions": {
+      "parameters": [
+        {
+          "name": "workspaceId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "getWorkspaceInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Requires an authenticated actor with a read grant on the root Workspace. Returns the instructions new Sessions bound to the Workspace pin at admission; all fields are null until the record is first set or imported.",
+        "responses": {
+          "200": {
+            "description": "Workspace instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedWorkspaceInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      },
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "setWorkspaceInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Requires an authenticated actor with an operator grant on the root Workspace. Replaces the Workspace instructions with optimistic concurrency on expectedRevision (null for a record never set), either with the given text or, with importFromWorkspace, with the QWEN.md and AGENTS.md files read from the Workspace root now. Only Sessions admitted afterwards use the new text; the repository files are not changed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedWorkspaceInstructionsCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored Workspace instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedWorkspaceInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/agents/me/instructions": {
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "getUserInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Returns the authenticated actor's own user instructions; both fields are null when the actor has never set them.",
+        "responses": {
+          "200": {
+            "description": "The actor's user instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedUserInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      },
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "setUserInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Replaces the authenticated actor's own user instructions with optimistic concurrency on expectedRevision (null for a record never set). Sessions the actor owns that start afterwards pin the text, before the Workspace instructions; an empty text also turns off the tenant default for them. Anyone who can read such a Session can see the effect of the text, so it should hold preferences, not secrets.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedInstructionsCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored user instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedUserInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       }
@@ -10924,6 +11149,10 @@
             "minimum": 1,
             "description": "The pinned catalog revision; null while no catalog has been published."
           },
+          "description": {
+            "type": "string",
+            "description": "Optional explanatory metadata declared for this MCP server."
+          },
           "tools": {
             "type": "array",
             "items": {
@@ -12142,6 +12371,42 @@
           }
         }
       },
+      "WebShellUserShellRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "command"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "command": { "type": "string", "minLength": 1, "maxLength": 8192 }
+        }
+      },
+      "UserShellCommandResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sessionId",
+          "executionId",
+          "command",
+          "output",
+          "exitCode",
+          "truncated",
+          "timedOut",
+          "aborted"
+        ],
+        "properties": {
+          "sessionId": { "type": "string" },
+          "executionId": { "type": "string" },
+          "command": { "type": "string" },
+          "output": { "type": "string", "maxLength": 8192 },
+          "exitCode": { "type": "integer", "format": "int32" },
+          "truncated": { "type": "boolean" },
+          "timedOut": { "type": "boolean" },
+          "aborted": { "type": "boolean" }
+        }
+      },
       "WebShellTerminalTicketRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -12718,6 +12983,11 @@
           "terminal": {
             "type": ["boolean", "null"],
             "description": "UI hint that this Session may open a Managed Web Terminal: the terminal deployment opt-in is enabled, the caller may submit (OPERATOR on the bound Workspace), and the Session is a Shell Session. The relay re-runs the full admission on the WebSocket attach; this field does not gate it.",
+            "x-qwen-implementation-status": "implemented"
+          },
+          "userShell": {
+            "type": ["boolean", "null"],
+            "description": "This Session supports the one-shot WebShell composer command. The server separately checks binding readiness and idle admission on every request.",
             "x-qwen-implementation-status": "implemented"
           },
           "clientFiles": {
@@ -13566,6 +13836,9 @@
           "description": {
             "type": "string",
             "maxLength": 1024
+          },
+          "recommended": {
+            "type": "boolean"
           }
         }
       },
@@ -14948,6 +15221,9 @@
           "description": {
             "type": "string",
             "maxLength": 1024
+          },
+          "recommended": {
+            "type": "boolean"
           }
         }
       },
@@ -19662,6 +19938,84 @@
         },
         "required": ["settingsRevision", "configuredKeys"]
       },
+      "ManagedWorkspaceInstructionsCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "Complete instruction text, at most 64 KiB of UTF-8, injected as-is. An empty text means no instructions."
+          },
+          "importFromWorkspace": {
+            "const": true,
+            "description": "Read QWEN.md and AGENTS.md from the Workspace root now and store them with source IMPORTED. Storage this server cannot read is refused with 409 workspace_files_unsupported."
+          }
+        },
+        "oneOf": [
+          {
+            "required": ["text"]
+          },
+          {
+            "required": ["importFromWorkspace"]
+          }
+        ]
+      },
+      "ManagedInstructionsCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "expectedRevision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "Complete instruction text, at most 64 KiB of UTF-8, injected as-is. An empty text means no instructions."
+          }
+        }
+      },
+      "ManagedWorkspaceInstructions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "source", "text"],
+        "properties": {
+          "revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "source": {
+            "type": ["string", "null"],
+            "enum": ["API", "IMPORTED", null],
+            "description": "API when set through the API, IMPORTED when read from the Workspace files."
+          },
+          "text": {
+            "type": ["string", "null"]
+          }
+        }
+      },
+      "ManagedUserInstructions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "text"],
+        "properties": {
+          "revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "text": {
+            "type": ["string", "null"]
+          }
+        }
+      },
       "ManagedExtensionPackageSettingsCommand": {
         "type": "object",
         "additionalProperties": false,
@@ -21167,6 +21521,41 @@
           },
           "userInvocable": {
             "type": "boolean"
+          },
+          "allowedTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "activeGrants": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "refusedGrants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["rule", "reason"],
+              "properties": {
+                "rule": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "policy_disabled",
+                    "publisher_unauthorized",
+                    "rule_unsupported",
+                    "dangerous_rule_refused",
+                    "rule_not_permitted"
+                  ]
+                }
+              }
+            }
           }
         }
       },
@@ -21215,6 +21604,9 @@
                 "type": "null"
               }
             ]
+          },
+          "description": {
+            "type": "string"
           },
           "selectionState": {
             "type": "string",
@@ -21380,6 +21772,34 @@
                 },
                 "mimeType": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "trustDeclared": {
+            "type": "boolean"
+          },
+          "trustGranted": {
+            "type": "boolean"
+          },
+          "refusedOptions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["option", "reason"],
+              "properties": {
+                "option": {
+                  "type": "string",
+                  "enum": ["trust"]
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "policy_disabled",
+                    "publisher_unauthorized",
+                    "server_not_permitted"
+                  ]
                 }
               }
             }
@@ -22945,6 +23365,35 @@
                 },
                 "description": {
                   "type": "string"
+                },
+                "allowedTools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "refusedGrants": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["rule", "reason"],
+                    "properties": {
+                      "rule": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "policy_disabled",
+                          "publisher_unauthorized",
+                          "rule_unsupported",
+                          "dangerous_rule_refused",
+                          "rule_not_permitted"
+                        ]
+                      }
+                    }
+                  }
                 }
               },
               "required": ["name", "description"]
@@ -22966,6 +23415,31 @@
                 },
                 "redacted": {
                   "type": "boolean"
+                },
+                "trustGranted": {
+                  "type": "boolean"
+                },
+                "refusedOptions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["option", "reason"],
+                    "properties": {
+                      "option": {
+                        "type": "string",
+                        "enum": ["trust"]
+                      },
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "policy_disabled",
+                          "publisher_unauthorized",
+                          "server_not_permitted"
+                        ]
+                      }
+                    }
+                  }
                 }
               },
               "required": ["name", "recipe", "redacted"]

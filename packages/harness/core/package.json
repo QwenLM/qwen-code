@@ -59,7 +59,7 @@
     "proper-lockfile": "^4.1.2",
     "quickjs-wasi": "3.6.2",
     "read-package-up": "^11.0.0",
-    "sharp": "^0.34.5",
+    "sharp": "^0.35.5",
     "shell-quote": "^1.11.0",
     "string-width": "^8.1.0",
     "strip-ansi": "^7.1.0",

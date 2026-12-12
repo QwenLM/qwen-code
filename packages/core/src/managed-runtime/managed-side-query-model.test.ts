@@ -7,6 +7,7 @@
 import { FinishReason, GenerateContentResponse } from '@google/genai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '../core/contentGenerator.js';
+import { content, fnCall, fnResponse } from '../test-utils/model-fixtures.js';
 import {
   classifyManagedSideQueryResponse,
   generateManagedSideQuery,
@@ -184,6 +185,57 @@ describe('isolated Managed model attempt', () => {
       stream: true,
       store: false,
     });
+  });
+
+  it('sends parallel tool history before promoted media in Responses side queries', async () => {
+    mocks.responses.mockResolvedValueOnce((async function* () {})());
+    const image = fnResponse('read_file', { output: 'image' }, 'a');
+    image.functionResponse!.parts = [
+      { inlineData: { mimeType: 'image/png', data: 'AA==' } },
+    ];
+    await generateManagedSideQuery(
+      {
+        model: 'responses',
+        authType: AuthType.USE_OPENAI_RESPONSES,
+        apiKey: 'literal-key',
+        baseUrl: 'https://responses.example',
+      },
+      {
+        model: 'responses',
+        contents: [
+          content(
+            'model',
+            fnCall('read_file', {}, 'a'),
+            fnCall('read_file', {}, 'b'),
+          ),
+          content(
+            'user',
+            image,
+            fnResponse('read_file', { output: 'text' }, 'b'),
+          ),
+          content('user', { text: 'What did the tools find?' }),
+        ],
+      },
+      new AbortController().signal,
+    );
+    expect(mocks.responses.mock.calls[0]?.[0].input).toEqual([
+      expect.objectContaining({ type: 'function_call', call_id: 'a' }),
+      expect.objectContaining({ type: 'function_call', call_id: 'b' }),
+      expect.objectContaining({ type: 'function_call_output', call_id: 'a' }),
+      expect.objectContaining({ type: 'function_call_output', call_id: 'b' }),
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: '(attached media from previous tool call)',
+          },
+          { type: 'input_image', image_url: 'data:image/png;base64,AA==' },
+        ],
+      },
+      { type: 'message', role: 'user', content: 'What did the tools find?' },
+    ]);
   });
 
   it.each([

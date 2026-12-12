@@ -284,6 +284,10 @@ export class InteractiveModSession implements ICommandLoader {
     this.session.invalidateTools();
   }
 
+  get hasToolHooks(): boolean {
+    return !this.closing && this.session.hasToolHooks;
+  }
+
   toolCall(): ModToolCall | undefined {
     return this.session.toolCall(() => {});
   }

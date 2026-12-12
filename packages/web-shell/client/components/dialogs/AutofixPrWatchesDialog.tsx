@@ -124,7 +124,7 @@ export function AutofixPrWatchesDialog({
   const sharedReload = sharedWatches?.reload;
   useEffect(() => {
     if (sharedReload) {
-      void sharedReload();
+      void sharedReload({ skipIfHidden: true });
     }
   }, [sharedReload]);
   const { lists, error, loaded } = sharedWatches ?? localWatches;
@@ -214,13 +214,20 @@ export function AutofixPrWatchesDialog({
     workspaceIds,
   ]);
 
-  const unreadable = useMemo(
-    () =>
-      workspaceIds.flatMap(
-        (id) => lists.get(autofixPrWatchesKey(id))?.unreadable ?? [],
-      ),
-    [lists, workspaceIds],
-  );
+  const unreadable = useMemo(() => {
+    const seenClones = new Set<string>();
+    const out: Array<{ pr: number; error: string }> = [];
+    for (const id of workspaceIds) {
+      const key = autofixPrWatchesKey(id);
+      const list = lists.get(key);
+      if (!list?.unreadable?.length) continue;
+      const cloneId = list.root ?? key;
+      if (seenClones.has(cloneId)) continue;
+      seenClones.add(cloneId);
+      out.push(...list.unreadable);
+    }
+    return out;
+  }, [lists, workspaceIds]);
 
   const [busyRow, setBusyRow] = useState<{
     key: string;

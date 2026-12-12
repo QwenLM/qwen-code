@@ -178,8 +178,11 @@ describe('CodeModeOnly scheduler dispatch', () => {
       );
       return completed.mock.calls.at(-1)![0][0];
     };
-    const search = await run('tool_search', {
-      query: 'select:deferred-read,secret_read',
+    expect(
+      (await run('tool_search', { query: 'select:deferred-read' })).status,
+    ).toBe('error');
+    const search = await run('exec', {
+      source: 'text(ALL_TOOLS.map(t => t.signature));',
     });
     expect(search.status).toBe('success');
     const content = JSON.stringify(search.response.responseParts);

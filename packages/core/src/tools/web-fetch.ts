@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import {
   MAX_SESSION_BYTES,
   truncateToolOutput,
@@ -347,6 +348,10 @@ To fetch the redirected content, call ${WebFetchTool.Name} again with:
 - prompt: "${this.params.prompt}"`;
     return {
       llmContent: message,
+      ...codeModeFields(() => ({
+        redirectUrl: redirect.redirectUrl,
+        httpStatus: redirect.status,
+      })),
       returnDisplay: `Redirected to ${redirectHost} (${redirect.status}) — not followed (different host or scheme/port).`,
     };
   }
@@ -639,9 +644,19 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
 
       const displaySummary = `Received ${formatByteSize(entry.byteLength)} (${entry.status} ${entry.statusText || 'OK'}) from ${hostnameOf(this.params.url)}${entry.persistedPath ? ` — binary saved to ${entry.persistedPath}` : ''}`;
 
+      const fields = codeModeFields(() => ({
+        url: entry.finalUrl,
+        httpStatus: entry.status,
+        ...(this.mode !== 'managed' &&
+          (entry.persistedPath || entry.persistedTextPath) && {
+            outputFile: entry.persistedPath ?? entry.persistedTextPath,
+          }),
+        ...(entry.reduced && { truncated: true }),
+      }));
       if (this.mode === 'managed') {
         signal.throwIfAborted();
         return {
+          ...fields,
           llmContent: `${header}\n\n${entry.content}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()}`,
         };
@@ -651,6 +666,7 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
       // return the metadata and file location without a side-query call.
       if (entry.persistedPath && !entry.content) {
         return {
+          ...fields,
           llmContent: `${header}\n\n[No text could be extracted from this binary content.]${binaryNote}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()}`,
           resultFilePaths: [entry.persistedPath],
@@ -679,6 +695,7 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
         !entry.reduced
       ) {
         return {
+          ...fields,
           llmContent: `${header}\n\n${entry.content}${binaryNote}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()}`,
           rawOutputSize: entry.rawOutputSize,
@@ -749,6 +766,7 @@ ${entry.content}
         // normalized raw content instead of discarding the transfer (and, for
         // binaries, orphaning the persisted file).
         return {
+          ...fields,
           llmContent: `${header}\n\n[Content processing failed (${getErrorMessage(error)}). The raw fetched content follows.]\n\n${entry.content}${binaryNote}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()} — processing failed, raw content returned`,
           rawOutputSize: entry.rawOutputSize,
@@ -764,6 +782,7 @@ ${entry.content}
       }
 
       return {
+        ...fields,
         llmContent: `${header}\n\n${resultText}${binaryNote}`,
         returnDisplay: `${displaySummary}${elapsedSuffix()}`,
         rawOutputSize: entry.rawOutputSize,
@@ -841,12 +860,16 @@ ${entry.content}
   async execute(signal: AbortSignal): Promise<ToolResult> {
     const result = await this.executeDirectFetch(signal);
     if (this.mode !== 'managed') return result;
+    const llmContent =
+      typeof result.llmContent === 'string'
+        ? managedContentPreview(result.llmContent)
+        : result.llmContent;
     return {
       ...result,
-      llmContent:
-        typeof result.llmContent === 'string'
-          ? managedContentPreview(result.llmContent)
-          : result.llmContent,
+      llmContent,
+      ...(result.codeModeData &&
+        result.llmContent !== llmContent &&
+        codeModeFields(() => ({ truncated: true }))),
       returnDisplay:
         typeof result.returnDisplay === 'string'
           ? managedContentPreview(result.returnDisplay)
@@ -871,6 +894,8 @@ export class WebFetchTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name: string = ToolNames.WEB_FETCH;
+  override readonly codeModeResultSignature =
+    'url?: string; httpStatus?: number; redirectUrl?: string; outputFile?: string; truncated?: boolean';
 
   constructor(
     private readonly config: Config,

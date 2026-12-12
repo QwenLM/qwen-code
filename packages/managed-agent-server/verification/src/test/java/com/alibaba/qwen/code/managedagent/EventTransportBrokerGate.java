@@ -1,7 +1,10 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.adapters.event.LiteTopicEventTransport;
+import com.alibaba.qwen.code.managedagent.adapters.event.RocketMqMessages;
 import com.alibaba.qwen.code.managedagent.config.EventTransportConfiguration;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.event.EventSubscriptions;
 import com.alibaba.qwen.code.managedagent.contracts.event.JournalEventTransport;
@@ -9,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.AttachedSession;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.event.CompositeCommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.event.EventTransportConsumer;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
@@ -21,6 +25,8 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.sdk.trace.data.SpanData;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordingFile;
 import org.apache.rocketmq.client.apis.ClientConfiguration;
@@ -34,6 +40,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.Answers;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -41,7 +48,7 @@ import org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.lang.management.ManagementFactory;
@@ -58,12 +65,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -116,8 +127,20 @@ class EventTransportBrokerGate {
     // Long enough for a broker to deliver a message it is going to deliver.
     private static final Duration QUIET = Duration.ofSeconds(8);
 
-    @MockitoBean
+    private static final AtomicReference<List<AttachedSession>> ATTACHMENTS =
+            new AtomicReference<>(List.of());
+
+    @TestBean(methodName = "createHarness")
     private HarnessConnector harness;
+
+    static HarnessConnector createHarness() {
+        // The owner reconciler calls this mock while the test changes its attachments.
+        return mock(HarnessConnector.class, call -> switch (call.getMethod().getName()) {
+            case "isAvailable" -> true;
+            case "attachedSessions" -> ATTACHMENTS.get();
+            default -> Answers.RETURNS_DEFAULTS.answer(call);
+        });
+    }
 
     @MockitoSpyBean
     private TransportWakeActivator wakes;
@@ -177,12 +200,12 @@ class EventTransportBrokerGate {
 
     @BeforeEach
     void recordWakeOutcomes() throws Exception {
+        clearInvocations(harness);
         producer = provider.newProducerBuilder()
                 .setClientConfiguration(clientConfiguration())
                 .setTopics(properties.getEventTransport().getTopic())
                 .build();
         opened.add(producer);
-        when(harness.isAvailable()).thenReturn(true);
         doAnswer(invocation -> {
             Outcome outcome = (Outcome) invocation.callRealMethod();
             ManagedEventEnvelope envelope = invocation.getArgument(0);
@@ -194,6 +217,7 @@ class EventTransportBrokerGate {
 
     @AfterEach
     void closeTestClients() throws Exception {
+        ATTACHMENTS.set(List.of());
         for (AutoCloseable client : opened) {
             client.close();
         }
@@ -262,6 +286,15 @@ class EventTransportBrokerGate {
         ManagedEventEnvelope wake = wake(session, 3);
 
         inject(bootstrapLiteTopic(), wake);
+        await().atMost(DELIVERY).untilAsserted(() ->
+                assertThat(outcomes.get(session)).containsExactly(
+                        Outcome.SCHEDULED));
+        verify(harness, timeout(10_000).times(1)).recoverForWake(TENANT,
+                session);
+        // Let the orderly LiteTopic ACK release the broker's pop lock before
+        // the second copy lands; in RocketMQ 5.5.1 a message arriving while
+        // the lock is held can miss the LiteEventDispatcher wake-up.
+        Thread.sleep(250);
         inject(bootstrapLiteTopic(), wake);
 
         await().atMost(DELIVERY).untilAsserted(() ->
@@ -279,6 +312,12 @@ class EventTransportBrokerGate {
         head(session, "SEALED", 5, -60, "old-writer");
 
         inject(bootstrapLiteTopic(), wake(session, 5));
+        await().atMost(DELIVERY).untilAsserted(() ->
+                assertThat(outcomes.get(session)).containsExactly(
+                        Outcome.SCHEDULED));
+        verify(harness, timeout(10_000).times(1)).recoverForWake(TENANT,
+                session);
+        Thread.sleep(250);
         inject(bootstrapLiteTopic(), wake(session, 3));
 
         await().atMost(DELIVERY).untilAsserted(() ->
@@ -304,10 +343,9 @@ class EventTransportBrokerGate {
         // Attached here too, but another node's Harness writes its journal.
         String elsewhere = session("ACTIVE");
         head(elsewhere, "ACTIVE", 3, 120, "another-writer");
-        when(harness.writerIdentity()).thenReturn(WRITER);
-        when(harness.attachedSessions()).thenReturn(List.of(
-                new AttachedSession(TENANT, session),
-                new AttachedSession(TENANT, elsewhere)));
+        ATTACHMENTS.set(List.of(
+                new AttachedSession(TENANT, session, WRITER, 0),
+                new AttachedSession(TENANT, elsewhere, WRITER, 0)));
         await().atMost(DELIVERY).until(() ->
                 ownerConsumer.getLiteTopicSet().contains(session));
         await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(5))
@@ -324,6 +362,8 @@ class EventTransportBrokerGate {
         int notices = noticesSeen(session);
 
         inject(session, publicEnvelope(rows.get(2)));
+        await().atMost(DELIVERY).until(() -> noticesSeen(session) >= notices + 1);
+        Thread.sleep(250);
         inject(session, publicEnvelope(rows.get(0)));
 
         await().atMost(DELIVERY).until(() -> noticesSeen(session) >= notices + 2);
@@ -632,6 +672,60 @@ class EventTransportBrokerGate {
         Files.createDirectories(Path.of("target"));
         Files.writeString(Path.of("target/event-transport-latency-diagnostics.json"),
                 JSON.writerWithDefaultPrettyPrinter().writeValueAsString(record));
+    }
+
+    /**
+     * Trace context round trip across the real broker: publishing through a
+     * traced transport injects W3C User Properties that survive RocketMQ
+     * delivery and parent the consumer span on the receiving side.
+     */
+    @Test
+    void traceContextRoundTripsThroughBrokerUserProperties() throws Exception {
+        String session = session("ACTIVE");
+        SpanRecorder spans = new SpanRecorder();
+        CompletableFuture<String> delivered = new CompletableFuture<>();
+        AtomicReference<TraceContext> consumedContext = new AtomicReference<>();
+        subscribe(ORACLE_GROUP, session, message -> RocketMqMessages.consume(
+                (bytes, id) -> {
+                    consumedContext.set(spans.tracer.currentContext().orElse(null));
+                    delivered.complete(new String(bytes, StandardCharsets.UTF_8));
+                },
+                message, spans.tracer, ORACLE_GROUP));
+
+        LiteTopicEventTransport tracedTransport = new LiteTopicEventTransport(
+                producer, provider, properties.getEventTransport().getTopic(), bootstrapLiteTopic());
+        tracedTransport.configureTracer(spans.tracer);
+
+        TraceContext inbound = TraceContext.parse(
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "vendor=gate");
+        spans.tracer.spanBuilder("broker-gate-commit").parent(inbound).call(span -> {
+            try {
+                tracedTransport.publishCommitted(
+                        journalRecord(List.of(journalEvent(session, 1, "input.accepted"))));
+            } catch (Exception failure) {
+                throw new IllegalStateException(failure);
+            }
+            return null;
+        });
+
+        assertThat(delivered.get(DELIVERY.toSeconds(), TimeUnit.SECONDS)).contains(session);
+        await().atMost(DELIVERY).until(() ->
+                !spans.spans("managed_agent.event_transport.publish").isEmpty()
+                        && !spans.spans("managed_agent.event_transport.consume").isEmpty());
+
+        SpanData publish = spans.spans("managed_agent.event_transport.publish").getFirst();
+        SpanData consume = spans.spans("managed_agent.event_transport.consume").getFirst();
+        assertThat(publish.getKind()).isEqualTo(SpanKind.PRODUCER);
+        assertThat(publish.getTraceId()).isEqualTo(inbound.traceId());
+        assertThat(SpanRecorder.attribute(publish, "messaging.operation.type")).isEqualTo("send");
+        assertThat(consume.getKind()).isEqualTo(SpanKind.CONSUMER);
+        assertThat(consume.getTraceId()).isEqualTo(publish.getTraceId());
+        assertThat(consume.getParentSpanId()).isEqualTo(publish.getSpanId());
+        assertThat(SpanRecorder.attribute(consume, "messaging.operation.type")).isEqualTo("process");
+        assertThat(SpanRecorder.attribute(consume, "messaging.consumer.group.name"))
+                .isEqualTo(ORACLE_GROUP);
+        assertThat(consumedContext.get()).isNotNull();
+        assertThat(consumedContext.get().tracestate()).isEqualTo("vendor=gate");
     }
 
     /**

@@ -7,6 +7,8 @@ on:
       - 'packages/core/**'
       - 'packages/cli/**'
       - 'packages/acp-bridge/**'
+      - 'packages/serve/**'
+      - 'packages/settings/**'
       - 'packages/sdk-typescript/**'
       - 'integration-tests/managed-loop/**'
       - 'integration-tests/helpers/hosted-*'
@@ -20,6 +22,14 @@ on:
       - '.github/actions/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - '!**/*.md'
+      - '!packages/**/*.test.*'
+      - '!packages/**/*.spec.*'
+      - '!packages/**/__tests__/**'
+      - '!packages/**/__snapshots__/**'
+      - '!packages/cli/src/ui/**'
+      - '!packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts'
+      - '!packages/serve/src/support/ui/voice/**'
   push:
     branches: ['main']
   schedule:

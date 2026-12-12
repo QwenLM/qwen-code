@@ -588,7 +588,7 @@ describe('qwen-code-pr-review.yml resolve-pr: agent settings', () => {
     assert.ok(publish.steps.every((s) => s.id !== 'resolve_conflicts'));
     assert.ok(publish.steps.every((s) => !(s.run ?? '').includes('qwen ')));
     const report = publish.steps.find((s) => s.name === 'Report result');
-    assert.equal(report.env.PUSH_TOKEN, '${{ secrets.CI_DEV_BOT_PAT }}');
+    assert.equal(report.env.PUSH_TOKEN, '${{ secrets.CI_BOT_PAT }}');
     assert.ok(report.run.includes('x-access-token:${PUSH_TOKEN}'));
     assert.ok(
       resolvePrJob.steps.every(
@@ -1767,7 +1767,7 @@ describe('qwen-triage: pnpm store restore-only invariant', () => {
       );
       assert.match(
         prepareStep.run,
-        /QWEN_SKIP_PREPARE=1\b/,
+        /QWEN_SKIP_PREPARE=(?:1\b|\$\{QWEN_SKIP_PREPARE:-1\})/,
         `${jobName}: pnpm install must pass QWEN_SKIP_PREPARE=1 explicitly`,
       );
     });

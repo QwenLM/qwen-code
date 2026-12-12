@@ -9,12 +9,12 @@ import path from 'node:path';
 import { parse } from 'shell-quote';
 import {
   getShellConfiguration,
-  GitWorktreeService,
   hasByteValuedAnsiCEscape,
-  isWithinRoot,
-  realpathNearestExistingAsync,
   splitCommands,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/shell-utils.js';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { isWithinRoot } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
+import { realpathNearestExistingAsync } from '@qwen-code/qwen-code-core/utils/paths.js';
 import type { ShellType } from '@qwen-code/qwen-code-core';
 import {
   EXTERNAL_TOOL_GUARD_MAX_DENIAL_REASON_CHARS,
