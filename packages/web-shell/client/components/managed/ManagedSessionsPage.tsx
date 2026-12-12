@@ -725,6 +725,7 @@ function ManagedSessionsContent({
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
+    kind?: string;
   }>();
   useEffect(() => setOutputTarget(undefined), [provider, sessionId]);
   useEffect(() => {
@@ -1967,6 +1968,9 @@ function ManagedSessionsContent({
       !detail.signals?.session &&
       provider.diagnostics,
   );
+  const contextUsageRevision = currentSummary
+    ? `${currentSummary.compactionRevision}:${currentSummary.modelSelection?.revision}:${currentSummary.workspace?.contextRevision}:${currentSummary.phase}:${currentSummary.activeTurnId}`
+    : undefined;
   const openDiagnostics = useCallback(
     (initialTab: ManagedDiagnosticsTab, trigger?: HTMLElement | null) => {
       if (!currentSummary || !diagnosticsAvailable) return;
@@ -3377,7 +3381,10 @@ function ManagedSessionsContent({
                     ? compression.controls
                     : undefined,
                   onOpenContextUsage: diagnosticsAvailable
-                    ? () => openDiagnostics('context')
+                    ? () => {
+                        if (sessionId)
+                          setOutputTarget({ sessionId, kind: 'context' });
+                      }
                     : undefined,
                   currentMode: summary?.approvalMode ?? '',
                   planMode: summary?.planMode === true,
@@ -3799,13 +3806,20 @@ function ManagedSessionsContent({
           (provider.toolResults || provider.diagnostics) && (
             <ManagedRightPanel
               key={sessionId}
-              reader={provider.toolResults}
+              reader={
+                !summary || summary.capabilities.artifacts
+                  ? provider.toolResults
+                  : undefined
+              }
               provider={provider}
               capabilities={summary?.capabilities}
               running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}
+              compression={compression.controls}
+              contextRevision={contextUsageRevision}
               initialItemId={outputTarget.itemId}
+              initialKind={outputTarget.kind}
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
               restoreFocus={() =>

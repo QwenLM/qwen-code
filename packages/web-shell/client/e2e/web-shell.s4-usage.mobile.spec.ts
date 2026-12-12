@@ -2,13 +2,12 @@ import { expect, test } from './utils/test';
 
 const FIXTURE = '/e2e/fixtures/s4-usage-managed.html';
 
-test('the right panel drawer offers and opens usage on a phone', async ({
+test('the right panel drawer opens usage directly on a phone', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=panel`);
-  const actions = page.locator('[data-testid="right-panel-empty-actions"]');
-  await expect(actions).toBeVisible();
-  await actions.getByRole('button').click();
+  // S1 contract: initialKind falls back to the first registered contribution,
+  // so a diagnostics-only session opens usage directly (no empty state).
   await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();
   const overflow = await page.evaluate(
     () =>

@@ -3,9 +3,10 @@
 [English](2026-12-12-managed-context-usage-panel-parity.md) |
 [简体中文](2026-12-12-managed-context-usage-panel-parity.zh-CN.md)
 
-状态：组件与适配器已实现；入口接线等待 S1 共享右栏组合模块。日期：2026-12-12。
-基线：`2b7e9e899d7`；同日合并 `origin/main` `8fcfe21cff0`（与切片文件零重叠）
-并在合并树上复验。
+状态：组件、适配器与入口接线已实现，接线堆叠于 S1/S4 合规线（#20197 /
+#20203，未合并）。日期：2026-12-12，接线 2026-12-13。基线：`2b7e9e899d7`；
+rebase 到 `feat/panel-s4` `276a917d882`（S4 合规线，基于 S1 `cf866a45566`），
+并在该树复验。
 
 ## 问题
 
@@ -156,12 +157,43 @@ Managed 适配器。S4 负责 token 用量面板；公共诊断弹窗保持不�
   （`capabilities.diagnostics && provider.diagnostics`）；ACP 试点
   （`ManagedAcpConversation`，`diagnostics: false`）被其天然排除。
 
+## 入口接线（S1/S4 集成，2026-12-13）
+
+S1 以 draft PR #20197（`feat/panel-s1`）落地；S4 合规线（`feat/panel-s4` head
+`276a917d882`，基于 S1 `cf866a45566`）已承载共享容器演进：可选 `reader`、
+注册处条件 spread（`tool_results` 按 `reader !== undefined` + render 守卫；
+`usage` 按 `capabilities?.diagnostics && provider.diagnostics`）、页面
+`rightPanelAvailable` 派生、Outputs 仅 toolResults 门控、以及能力掉落时收起
+已开标签的 `visibleTabs` 派生。本切片 rebase 到该合规线，按 S1 2026-12-13
+契约更新只加自己的窄 delta：
+
+- `ManagedRightPanelHost`/`Props` 增可选 `compression`、`contextRevision`、
+  `initialKind`；`context` contribution 为一条 import 加一条条件数组项，按
+  `capabilities?.diagnostics && provider.diagnostics` 门控，经
+  `host.provider.diagnostics` 读诊断（render 守卫）：kind `context`、标签 id
+  `context:usage`、与 daemon 一致的 `LayersIcon`，渲染
+  `ManagedContextUsagePanel`。`useMemo` deps 扩为
+  `[t, diagnosticsText, reader, capabilities, provider]`。
+- `initialKind` 默认 `tool_results`；请求的 kind 未注册时（diagnostics-only
+  会话）初始标签回退首个已注册贡献。会话/provider 重置 effect 与 S4 的
+  `visibleTabs` 派生不动。
+- `ManagedSessionsPage`：`outputTarget` 携带 `kind`；composer 的
+  `onOpenContextUsage` 改开面板 context 标签（诊断按钮保留弹窗）；
+  `compression` 与 `contextRevision` 透传页面现有 state。挂载门控、
+  `rightPanelAvailable`、能力丧失清理 effect 均为 S4 现有，不改。
+- **已披露偏差（报 S1 待确认）**：页面仅在 artifacts 能力成立时传 `reader`
+  （`!summary || summary.capabilities.artifacts ? provider.toolResults :
+undefined`）。S4 合规线无条件传 `provider.toolResults`，而 Java provider
+  恒提供它，故 diagnostics-only 会话否则会注册 `tool_results` 并列表
+  Outputs，违反契约 Outputs 门控与 S1 复验要求。该一行页面侧门控由本切片
+  承载，而非重复 S4 的容器/派生 delta。
+
 ## 风险
 
 - 面板重构触及 daemon 读取状态机；以保持 daemon 路径选项、守卫、去重逐字节不
   变及不改动的现有面板/message 套件缓解。
-- 入口接线依赖 S1 组合模块，该模块在本基线尚不存在；组件切片先提交本地，接线
-  作为阻塞上报，而不是以未挂载的死表面发布。
+- 堆叠于未合并 #20197/#20203：合入顺序 S1→S4→S5（用户可调）；S4/S5 任一方
+  先合，另一方 rebase 收敛。reader 传参偏差待 S1 确认。
 
 ## 验证与验收标准
 
@@ -175,13 +207,13 @@ Managed 适配器。S4 负责 token 用量面板；公共诊断弹窗保持不�
 - 真实浏览器验证（Vite + Chromium，桌面与移动视口）：Managed 容器以桩诊断
   provider 提供真实形状快照（available、stale、partial、未知窗口、空 input、
   not_recorded、unsupported）渲染共享面板，刷新与压缩交互可用，daemon 面板在
-  重构前后渲染一致。经 `ManagedSessionsPage` 的入口级 E2E 待 S1 组合模块落地
-  后补做。
+  重构前后渲染一致。入口级 E2E：composer 环开停靠 context 标签、
+  diagnostics-only 会话挂右栏且无 Outputs 按钮、能力关闭会话隐藏该
+  contribution、诊断弹窗仍可达、切会话关闭面板、移动端渲染抽屉；S1/S4 右栏
+  与 daemon artifact-layout 用例作回归。
 - 自审：对完整 diff 连续两轮干净通过。
 
 ## 开放问题
 
-- S1 组合模块的路径/形态与落地时间。S5 组合项是一次按能力门控的
-  `ManagedContextUsagePanel` 挂载加把 `onOpenContextUsage` 指向它；已尝试经
-  `send_message` 协调，但本运行时不可达 S1 会话。模块落地前，本切片保持本地
-  提交，不开 PR。
+- S1 对 reader 传参偏差的确认（见入口接线）。合入顺序 S1→S4→S5 用户可调；
+  前置合入后 retarget 到 `main` 并在合并树复跑入口 E2E。
