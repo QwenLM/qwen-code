@@ -15,7 +15,8 @@ export type SandboxStatus =
        */
       payloadExitObserved?: boolean;
     }
-  | { state: 'interrupted' | 'running' };
+  | { state: 'interrupted'; namespaceStopped?: true }
+  | { state: 'running' };
 
 export const MAX_STATUS_BYTES = 16 * 1024;
 

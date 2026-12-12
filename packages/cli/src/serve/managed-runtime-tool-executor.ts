@@ -7,7 +7,6 @@
 import { ManagedExtensionExecutionUnknownError } from './managed-extension-error.js';
 import path from 'node:path';
 import type { RetainedFileHistoryStorage } from '@qwen-code/qwen-code-core/services/fileHistoryService.js';
-import { promises as fs } from 'node:fs';
 import type { ShellRawCaptureSink } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import { lstat, readlink, realpath } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -17,11 +16,6 @@ import {
 } from './hosted-glob-pattern.js';
 import { ManagedRuntimeFileHistory } from './managed-runtime-file-history.js';
 import type { RawFileHistoryOperation } from './hosted-file-history-protocol.js';
-import {
-  MANAGED_WORKSPACE_CONTEXT_FILES,
-  MANAGED_WORKSPACE_CONTEXT_FILE_CHARS,
-  type ManagedWorkspaceContextFile,
-} from './managed-runtime-provider-protocol.js';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
@@ -146,33 +140,6 @@ function isolationRefusal(
   };
 }
 
-/**
- * Byte budget for reading one project instruction file. The reply is capped in
- * characters, but `fs.readFile` materialises the whole file first: a sparse
- * 400 Mi `AGENTS.md` costs no disk and still allocates. Reading only the prefix
- * that can yield that many UTF-16 code units bounds the allocation too; four
- * bytes per unit keeps astral content at the full character cap.
- */
-const MANAGED_WORKSPACE_CONTEXT_FILE_BYTES =
-  MANAGED_WORKSPACE_CONTEXT_FILE_CHARS * 4;
-
-/** Reads at most {@link MANAGED_WORKSPACE_CONTEXT_FILE_BYTES} bytes of a file. */
-async function readContextFilePrefix(file: string): Promise<string> {
-  const handle = await fs.open(file, 'r');
-  try {
-    const buffer = Buffer.allocUnsafe(MANAGED_WORKSPACE_CONTEXT_FILE_BYTES);
-    const { bytesRead } = await handle.read(
-      buffer,
-      0,
-      MANAGED_WORKSPACE_CONTEXT_FILE_BYTES,
-      0,
-    );
-    return buffer.toString('utf8', 0, bytesRead);
-  } finally {
-    await handle.close();
-  }
-}
-
 export interface ManagedToolReference {
   readonly sessionId: string;
   readonly promptId: string;
@@ -264,6 +231,11 @@ export type ManagedToolSetResolver = (
     readonly input: Readonly<Record<string, unknown>>;
   },
 ) => Promise<ManagedToolSet | undefined>;
+
+import {
+  admitsConfinedShell,
+  CONFINEMENT_DENIED,
+} from './managed-private-root.js';
 
 const ADMITTED_TOOL_NAMES: ReadonlySet<string> = new Set([
   ReadFileTool.Name,
@@ -366,7 +338,7 @@ export interface ManagedShellCapturePublisher {
     result: ToolResultEnvelope,
   ): Promise<void>;
   /** Releases a prepared run that never started, so no terminal will retire it. */
-  discardWorkerRun?(executionCallId: string): void;
+  discardWorkerRun?(executionCallId: string): void | Promise<void>;
   /**
    * Whether this lane's retirement is proven by the publisher itself rather
    * than by an acknowledgement naming the worker's own manifest. The external
@@ -425,7 +397,7 @@ export class ManagedToolExecutor {
   private capturePreparationStarted = false;
   private historyControlOutcomeUnknown = false;
   private ledgerIntegrityFailed = false;
-  private readonly pendingStarts = new Set<Promise<unknown>>();
+  private readonly pendingStarts = new Map<Promise<unknown>, string>();
   private startFailureObserved = false;
   private readonly fileHistories = new Map<string, ManagedRuntimeFileHistory>();
   private readonly historyControls = new Set<string>();
@@ -521,7 +493,7 @@ export class ManagedToolExecutor {
   async csiRetirementInventory(retirementId: string, sessionId: string) {
     this.sealAdmission(retirementId);
     const joined = await Promise.allSettled([
-      ...this.pendingStarts,
+      ...this.pendingStarts.keys(),
       ...[...this.entries.values()].flatMap((entry) =>
         entry.promise ? [entry.promise] : [],
       ),
@@ -634,7 +606,7 @@ export class ManagedToolExecutor {
         );
       this.closing = true;
       await Promise.all([
-        ...this.pendingStarts,
+        ...this.pendingStarts.keys(),
         ...[...this.entries.values()].flatMap((entry) =>
           entry.promise ? [entry.promise] : [],
         ),
@@ -683,7 +655,7 @@ export class ManagedToolExecutor {
         );
       return Promise.resolve(history.state());
     }
-    return this.trackStart(() =>
+    return this.trackStart(sessionId, () =>
       this.controlFileHistoryAdmitted(ownerSessionId, sessionId, operation),
     );
   }
@@ -794,18 +766,6 @@ export class ManagedToolExecutor {
     }
   }
 
-  /**
-   * Reads the Session's project instruction files outside the execution
-   * ledger: they are the harness's own context, not a model tool call, so
-   * they reserve no execution and leave nothing to recover. A missing,
-   * unreadable or out-of-Workspace file is simply absent from the result.
-   */
-  async readWorkspaceContext(
-    sessionId: string,
-  ): Promise<{ files: ManagedWorkspaceContextFile[] }> {
-    return this.trackStart(() => this.readWorkspaceContextAdmitted(sessionId));
-  }
-
   async admitsProjectSkillPath(
     sessionId: string,
     realPath: string,
@@ -816,102 +776,6 @@ export class ManagedToolExecutor {
       !this.closedSessions.has(sessionId) &&
       !(await this.ownsAnotherSessionDir?.(sessionId, realPath, directory))
     );
-  }
-
-  private async readWorkspaceContextAdmitted(
-    sessionId: string,
-  ): Promise<{ files: ManagedWorkspaceContextFile[] }> {
-    // Not `assertLegacySession`: this control reserves nothing in the
-    // execution ledger, and the Harness issues it from inside `acquire()`, so
-    // the Session is already claimed by the time it arrives. Only a released
-    // Session refuses.
-    if (this.closedSessions.has(sessionId))
-      throw new ManagedToolUnavailableError(
-        'Workspace context is unavailable.',
-      );
-    const tools = await this.toolsFor({
-      sessionId,
-      promptId: sessionId,
-      callId: 'workspace-context',
-      argsDigest: '',
-    });
-    if (
-      !this.isAdmissionOpen ||
-      !tools?.directory ||
-      tools.isActive?.() === false
-    )
-      throw new ManagedToolUnavailableError(
-        'Workspace context is unavailable.',
-      );
-    // Confine to the Session directory, not the whole mount: a symlink to a
-    // sibling Session's instruction file stays inside the mount root but
-    // must not be promoted into this Session's system instruction. A
-    // directory that stops resolving answers the declared error: a raw
-    // ENOENT would carry the runtime host's absolute path to the Broker as a
-    // 409 provider failure.
-    let boundary: string;
-    try {
-      boundary = await fs.realpath(tools.directory);
-    } catch {
-      throw new ManagedToolUnavailableError(
-        'Workspace context is unavailable.',
-      );
-    }
-    const files: ManagedWorkspaceContextFile[] = [];
-    const seen = new Set<string>();
-    for (const name of MANAGED_WORKSPACE_CONTEXT_FILES) {
-      let text: string;
-      try {
-        // A symlink planted in the Workspace (git preserves them) must not
-        // promote a host file into the system instruction.
-        const real = await fs.realpath(path.join(tools.directory, name));
-        const rel = path.relative(boundary, real);
-        if (
-          rel === '..' ||
-          rel.startsWith(`..${path.sep}`) ||
-          path.isAbsolute(rel)
-        )
-          continue;
-        // Staying inside the boundary is not ownership: a Session bound at the
-        // mount root (a Workspace selection without `cwd_relative`) has every
-        // sibling inside it, so the same arm the file tools consult judges this
-        // read too. Same three arguments as those call sites.
-        if (await this.ownsAnotherSessionDir?.(tools.sessionId, real, boundary))
-          continue;
-        // One physical file under both names (`AGENTS.md -> QWEN.md`) is
-        // injected once, as core's memory loader does (#9597).
-        if (seen.has(real)) continue;
-        seen.add(real);
-        // Gate on the type before opening: `fs.readFile` on a FIFO blocks in
-        // open(2) forever, pinning one libuv threadpool thread per attachment
-        // until unrelated reads in this worker stall, while every other
-        // unreadable candidate here is simply absent from the result.
-        const stat = await fs.stat(real);
-        if (!stat.isFile()) continue;
-        // The character cap bounds the reply, not the allocation: read only
-        // what can fill it.
-        text =
-          stat.size > MANAGED_WORKSPACE_CONTEXT_FILE_BYTES
-            ? await readContextFilePrefix(real)
-            : await fs.readFile(real, 'utf8');
-      } catch {
-        continue;
-      }
-      if (text.length > MANAGED_WORKSPACE_CONTEXT_FILE_CHARS) {
-        const note =
-          '\n[Truncated: the file exceeds the Hosted context limit.]';
-        text = text.slice(
-          0,
-          MANAGED_WORKSPACE_CONTEXT_FILE_CHARS - note.length,
-        );
-        // Cut on a code-point boundary: the Java Broker's writer sends a lone
-        // surrogate as '?'.
-        if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
-        text += note;
-      }
-      files.push({ name, text });
-    }
-    return { files };
   }
 
   constructor(
@@ -943,6 +807,11 @@ export class ManagedToolExecutor {
       readonly ledger?: ManagedRuntimeLedger;
       readonly groupEvidenceTimeoutMs?: number;
       readonly sshForegroundOnly?: boolean;
+      readonly confinedShell?: (
+        directory: string,
+        command: string,
+        signal: AbortSignal,
+      ) => Promise<ManagedToolResultPayload | undefined>;
     } = {},
   ) {
     this.backgroundRegistry =
@@ -976,7 +845,12 @@ export class ManagedToolExecutor {
     );
   }
 
+  get isConfined(): boolean {
+    return this.options.confinedShell !== undefined;
+  }
+
   hasTool(toolName: string): boolean {
+    if (this.isConfined) return toolName === ShellTool.Name;
     return (
       ADMITTED_TOOL_NAMES.has(toolName) ||
       (toolName === MANAGED_MCP_TOOL && this.mcp !== undefined)
@@ -1010,6 +884,23 @@ export class ManagedToolExecutor {
     this.providerSessions.delete(sessionId);
   }
 
+  isSessionAdmissionClosed(sessionId: string): boolean {
+    return this.closedSessions.has(sessionId);
+  }
+
+  closeConfinedSessionAdmission(sessionId: string): boolean {
+    this.closedSessions.add(sessionId);
+    return (
+      !Array.from(this.pendingStarts.values()).includes(sessionId) &&
+      ![...this.entries.values()].some(
+        (entry) =>
+          entry.reference.sessionId === sessionId &&
+          entry.state !== 'settled' &&
+          entry.state !== 'acknowledged',
+      )
+    );
+  }
+
   closeSessionAdmission(sessionId: string): void {
     if (this.hasActiveSession(sessionId)) {
       // The dedicated code names the one condition a Hook release may absorb
@@ -1040,7 +931,7 @@ export class ManagedToolExecutor {
     input: Record<string, unknown>,
     measure?: true,
   ): Promise<ManagedToolResultPayload> {
-    return this.trackStart(() =>
+    return this.trackStart(reference.sessionId, () =>
       this.executeAdmitted(reference, toolName, input, measure),
     );
   }
@@ -1145,6 +1036,18 @@ export class ManagedToolExecutor {
       }
       return join(existing, reference, toolName, inputJson);
     }
+    if (
+      this.isConfined &&
+      (measure || toolName !== ShellTool.Name || !admitsConfinedShell(input))
+    )
+      return {
+        executionStatus: 'not_started',
+        responseParts: [],
+        error: {
+          type: CONFINEMENT_DENIED,
+          message: 'Only confined foreground Shell is admitted.',
+        },
+      };
     this.assertAdmissionOpen();
     const tools =
       input['managedExtension'] === undefined
@@ -1172,12 +1075,12 @@ export class ManagedToolExecutor {
       );
     }
     const tool = tools.tools.get(toolName);
-    if (!tool) {
+    if (!tool && !this.isConfined) {
       throw new ManagedToolConflictError(
         `Managed Runtime does not admit tool ${toolName}.`,
       );
     }
-    if (toolName === ShellTool.Name) {
+    if (toolName === ShellTool.Name && tool) {
       let isBackground = false;
       try {
         const params = structuredClone(input);
@@ -1206,8 +1109,37 @@ export class ManagedToolExecutor {
       controller: new AbortController(),
     };
     this.entries.set(reference.callId, entry);
-    entry.promise = this.run(entry, tool, tools, tools.directory);
+    entry.promise = this.options.confinedShell
+      ? this.runConfinedShell(
+          entry,
+          tools.directory!,
+          this.options.confinedShell,
+        )
+      : this.run(entry, tool!, tools, tools.directory);
     return join(entry, reference, toolName, inputJson);
+  }
+
+  private async runConfinedShell(
+    entry: JournalEntry,
+    directory: string,
+    launch: NonNullable<ManagedToolExecutor['options']['confinedShell']>,
+  ): Promise<void> {
+    entry.state = 'executing';
+    entry.lastSequence++;
+    try {
+      const result = await launch(
+        directory,
+        entry.input!['command'] as string,
+        AbortSignal.any([
+          entry.controller.signal,
+          AbortSignal.timeout(Number(entry.input!['timeout'] ?? 120_000)),
+        ]),
+      );
+      if (result) entry.result = result;
+    } finally {
+      entry.state = entry.result ? 'settled' : 'unknown';
+      entry.lastSequence++;
+    }
   }
 
   executeV3(
@@ -1217,7 +1149,9 @@ export class ManagedToolExecutor {
       readonly measure?: true;
     },
   ): Promise<ManagedToolV3View> {
-    return this.trackStart(() => this.executeV3Admitted(request));
+    return this.trackStart(request.reference.sessionId, () =>
+      this.executeV3Admitted(request),
+    );
   }
 
   private async executeV3Admitted(
@@ -2244,7 +2178,7 @@ export class ManagedToolExecutor {
       }
     }
     await Promise.allSettled([
-      ...this.pendingStarts,
+      ...this.pendingStarts.keys(),
       ...[...this.entries.values()].flatMap((entry) =>
         entry.promise ? [entry.promise] : [],
       ),
@@ -2350,14 +2284,17 @@ export class ManagedToolExecutor {
     ]);
   }
 
-  private trackStart<T>(action: () => Promise<T>): Promise<T> {
+  private trackStart<T>(
+    sessionId: string,
+    action: () => Promise<T>,
+  ): Promise<T> {
     if (this.closing) {
       return Promise.reject(
         new ManagedToolUnavailableError('Managed Runtime worker is closing.'),
       );
     }
     const pending = action();
-    this.pendingStarts.add(pending);
+    this.pendingStarts.set(pending, sessionId);
     void pending.then(
       () => this.pendingStarts.delete(pending),
       () => {
@@ -2607,18 +2544,18 @@ export class ManagedToolExecutor {
                 throw error;
               }
             };
-            if (
-              entry.toolName === ShellTool.Name &&
-              (ledger || entry.captureSink)
-            ) {
+            if (entry.toolName === ShellTool.Name) {
+              // The runtime receives the effective input after Hosted hooks.
+              // Keep its command receipt while that protocol carries one input.
               return (invocation as ShellToolInvocation).execute(
                 entry.controller.signal,
                 undefined,
                 undefined,
-                trackGroup,
+                ledger || entry.captureSink ? trackGroup : undefined,
                 undefined,
                 undefined,
                 entry.captureSink,
+                { legacyCommandEcho: true },
               );
             }
             // A gate probe's command is a Shell's too: the same group
@@ -2957,6 +2894,10 @@ export class ManagedToolExecutor {
               historyRevision: receipt.historyRevision,
             };
           }
+        } else if (entry.v3Result.executionStatus === 'not_started') {
+          await entry.capturePublisher!.discardWorkerRun?.(
+            entry.v3Capture!.executionCallId,
+          );
         }
       } catch {
         entry.state = 'unknown';
@@ -3254,7 +3195,7 @@ function relativizeGlobResult(
 /** A glob hit that names a directory rather than a file. */
 async function isDirectoryHit(hit: string): Promise<boolean> {
   try {
-    return (await fs.stat(hit)).isDirectory();
+    return (await lstat(hit)).isDirectory();
   } catch {
     return false;
   }

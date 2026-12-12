@@ -3,10 +3,10 @@ package com.alibaba.qwen.code.managedagent.adapters.event;
 import com.alibaba.qwen.code.managedagent.contracts.event.JournalEventTransport;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
-import org.apache.rocketmq.client.apis.message.Message;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Publishes {@code authoritative_journal} envelopes to per-Session LiteTopics
@@ -39,18 +40,29 @@ public class LiteTopicEventTransport implements JournalEventTransport {
     private static final String EVENT_SUBTYPE = "managed_session_event_v1";
 
     // Shared with the public-event transport; the configuration closes it.
-    private final Producer producer;
+    private final Supplier<Producer> producer;
     private final ClientServiceProvider provider;
     private final String topic;
     private final String wakeBootstrapLiteTopic;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public LiteTopicEventTransport(Producer producer,
+            ClientServiceProvider provider, String topic,
+            String wakeBootstrapLiteTopic) {
+        this(() -> producer, provider, topic, wakeBootstrapLiteTopic);
+    }
+
+    LiteTopicEventTransport(Supplier<Producer> producer,
             ClientServiceProvider provider, String topic,
             String wakeBootstrapLiteTopic) {
         this.producer = producer;
         this.provider = provider;
         this.topic = topic;
         this.wakeBootstrapLiteTopic = wakeBootstrapLiteTopic;
+    }
+
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     /** Publish one envelope per event in a committed journal record. */
@@ -95,31 +107,17 @@ public class LiteTopicEventTransport implements JournalEventTransport {
     }
 
     private void publish(ManagedEventEnvelope envelope, String liteTopic) {
-        Message message;
-        try {
-            message = provider.newMessageBuilder()
-                    .setTopic(topic)
-                    .setLiteTopic(liteTopic)
-                    .setKeys(envelope.eventId())
-                    .setBody(ManagedEventEnvelopes.toJson(envelope)
-                            .getBytes(StandardCharsets.UTF_8))
-                    .build();
-        } catch (RuntimeException failure) {
-            LOG.warn("could not build the envelope message eventId={}",
-                    envelope.eventId(), failure);
+        Producer current = producer.get();
+        if (current == null) {
+            LOG.warn("dropped authoritative_journal envelope eventId={}"
+                    + " sessionId={} liteTopic={} (event-transport degraded; broker not connected)",
+                    envelope.eventId(), envelope.sessionId(), liteTopic);
             return;
         }
-        try {
-            producer.sendAsync(message).whenComplete((receipt, failure) -> {
-                if (failure != null) {
-                    dropped(envelope, liteTopic, failure);
-                }
-            });
-        } catch (RuntimeException failure) {
-            // A send refused synchronously (a closing producer) must not
-            // reach the committing thread or skip the remaining envelopes.
-            dropped(envelope, liteTopic, failure);
-        }
+        RocketMqMessages.publishAsync(current, provider, topic, liteTopic, envelope, tracer,
+                failure -> LOG.warn("could not build the envelope message eventId={}",
+                        envelope.eventId(), failure),
+                failure -> dropped(envelope, liteTopic, failure));
     }
 
     private static void dropped(ManagedEventEnvelope envelope,

@@ -25,7 +25,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { parse } from 'yaml';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 import { bracketOf, isAlive, processState } from './workflow-helpers.js';
 
 const workflow = readFileSync(
@@ -5089,7 +5089,10 @@ describe('qwen pr review concurrency routing', () => {
   // way. Every review_requested run therefore gets a per-run group; an
   // authorized bot request still reviews immediately, it just can no longer
   // supersede the lifecycle run for the same head.
-  const group = parse(workflow).concurrency.group;
+  const triage = parse(
+    readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8'),
+  );
+  const group = triage.jobs['pr-lifecycle-review'].concurrency.group;
 
   it('keeps every review_requested run out of the shared PR group', () => {
     // Verbatim, like the cancel-in-progress pin in the resolve suite: the

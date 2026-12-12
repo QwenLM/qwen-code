@@ -840,6 +840,7 @@ export class ProposeGoalTool extends BaseDeclarativeTool<
   ProposeGoalToolParams,
   GoalToolResult
 > {
+  override readonly alwaysListsWhenToUse = true;
   override readonly codeModeResultSignature =
     'approved?: boolean; objective?: string; replacesGoalId?: string; next?: string';
   static readonly Name = ToolNames.PROPOSE_GOAL;

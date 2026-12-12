@@ -376,7 +376,8 @@ beforeAll(async () => {
       unpacked += file.size;
     }
     assert.equal(unpacked, metadata.unpackedSize);
-    assert.ok(unpacked <= 160 * 1024 * 1024);
+    // Keep in sync with DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES in scripts/prepare-package.js.
+    assert.ok(unpacked <= 161 * 1024 * 1024);
     assert.deepEqual(
       Object.keys(preparedMap).filter((file) => !(file in tarMap)),
       ['review-sources.sha256'],

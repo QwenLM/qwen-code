@@ -107,6 +107,7 @@ export {
   type RestoreStandaloneSessionRequest,
 } from './standalone-sessions.js';
 export { DaemonStartupConfigError } from './session-startup-config.js';
+export type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 export {
   asKnownDaemonEvent,
   DAEMON_KNOWN_EVENT_TYPE_VALUES,
@@ -641,6 +642,7 @@ export type {
   DaemonArchiveSessionsResult,
   DaemonBrand,
   DaemonCapabilities,
+  DaemonCapabilitiesPolicy,
   DaemonContextCategoryBreakdown,
   DaemonContextFileScope,
   DaemonContextMemoryDetail,
@@ -682,6 +684,7 @@ export type {
   DaemonSessionPrActivity,
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
@@ -794,7 +797,6 @@ export type {
   DaemonSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionTasksStatus,
-  DaemonSessionSubSessionTaskStatus,
   DaemonSessionAgentsStatus,
   DaemonAgentTrace,
   DaemonAgentTraceNode,
@@ -984,17 +986,21 @@ export type {
   KnownDaemonSessionArtifactSource,
   KnownDaemonSessionArtifactStatus,
   KnownDaemonSessionArtifactStorage,
+  KnownDaemonSessionArtifactTurnAction,
   DaemonSessionArtifact,
   DaemonSessionArtifactChange,
   DaemonSessionArtifactChangeAction,
   DaemonSessionArtifactInput,
   DaemonSessionArtifactKind,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactPersistenceWarning,
   DaemonSessionArtifactRemovalReason,
   DaemonSessionArtifactRestoreState,
   DaemonSessionArtifactRetention,
   DaemonSessionArtifactsEnvelope,
+  DaemonSessionArtifactTurnAction,
+  DaemonSessionArtifactTurnAttribution,
   DaemonArtifactLibraryMemberError,
   DaemonArtifactLibrarySessionEnvelope,
   DaemonArtifactLibrarySessionMetadata,
@@ -1085,6 +1091,7 @@ export type {
 export {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
+  SESSION_PR_REFRESH_CAPABILITY,
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
 } from './capabilities.js';
 export type {
@@ -1093,3 +1100,11 @@ export type {
   ServeProtocolVersion,
   ServeProtocolVersions,
 } from './capabilities.js';
+
+export type {
+  DaemonDiskSpaceLevel,
+  DaemonDiskSpaceMountSnapshot,
+  DaemonDiskSpaceSnapshot,
+} from './disk-space-types.js';
+
+export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

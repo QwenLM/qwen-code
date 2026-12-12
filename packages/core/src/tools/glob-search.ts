@@ -7,7 +7,12 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { globStream, escape } from 'glob';
+import {
+  globStream,
+  globIterate,
+  escape,
+  type GlobOptionsWithFileTypesTrue,
+} from 'glob';
 import type { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import type { FileFilteringOptions } from '../utils/file-filtering-options.js';
 import { getErrorMessage } from '../utils/errors.js';
@@ -30,6 +35,8 @@ export interface GlobDirectorySearch {
   projectRoot: string;
   fileFilteringOptions: FileFilteringOptions;
   containmentRoot?: string;
+  /** File walkers omit directories by default. GlobTool requests both. */
+  directoryMode?: 'include' | 'only';
 }
 
 export interface GlobDirectoryReply {
@@ -152,14 +159,10 @@ export async function searchGlobDirectory(
     );
   };
 
-  const stream = globStream(effectivePattern, {
+  const walkOptions: GlobOptionsWithFileTypesTrue = {
     cwd: searchDir,
     withFileTypes: true,
-    // Directories are matches too: an agent asking whether a tool or package
-    // directory exists reads "No files found" as proof of absence. `nodir`
-    // dropped every real directory while a symlink to one survived, so the
-    // same probe answered differently depending on how the entry was stored.
-    nodir: false,
+    nodir: options.directoryMode === undefined,
     stat: true,
     nocase: true,
     dot: true,
@@ -171,7 +174,18 @@ export async function searchGlobDirectory(
       childrenIgnored: (entry) =>
         escapesRoot(entry.fullpath(), true) || isTraversalIgnored(entry),
     },
-  }) as AsyncIterable<GlobPath> & { destroy?: () => void };
+  };
+  // A trailing slash selects directories, including empty directories and
+  // links to directories that a file-only native walk cannot enumerate.
+  const stream: AsyncIterable<GlobPath> & { destroy?: () => void } =
+    options.directoryMode === 'only'
+      ? globIterate(
+          effectivePattern.endsWith('/')
+            ? effectivePattern
+            : effectivePattern + '/',
+          walkOptions,
+        )
+      : globStream(effectivePattern, walkOptions);
 
   const entries: GlobPath[] = [];
   let hitLimit = false;
@@ -209,6 +223,12 @@ export async function searchGlobDirectory(
     );
   }
   if (hitLimit) {
+    // Minipass can emit an async ERR_STREAM_DESTROYED write error after early
+    // destroy while in-flight walker callbacks settle.
+    (stream as { on?: (event: string, listener: () => void) => void }).on?.(
+      'error',
+      () => {},
+    );
     stream.destroy?.();
   }
 

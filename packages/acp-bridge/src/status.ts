@@ -222,6 +222,8 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionSource: 'qwen/control/session/source',
   sessionLiveConversation: 'qwen/control/session/live-conversation',
   sessionLiveTranscript: 'qwen/control/session/live-transcript',
+  /** Record a daemon-side model call (Live, voice) as session API usage. */
+  sessionModelUsage: 'qwen/control/session/model-usage',
   sessionBackgroundNotification: 'qwen/control/session/background_notification',
   /**
    * Session multi-agent: write an `agent_mention` / `agent_message` record
@@ -1447,6 +1449,20 @@ export interface ServeSessionStatsSource {
   tokens: ServeSessionStatsModelMetrics['tokens'];
 }
 
+/**
+ * One model call the daemon made on a session's behalf (Live realtime reply,
+ * voice dictation), recorded in the session's usage like an agent API call.
+ */
+export interface SessionModelUsage {
+  model: string;
+  source: 'live' | 'voice';
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  durationMs: number;
+}
+
 export interface ServeSessionStatsStatus {
   v: typeof STATUS_SCHEMA_VERSION;
   sessionId: string;
@@ -1852,6 +1868,8 @@ export interface ServeExtensionDetails {
 }
 
 export interface ServeExtensionEntry {
+  /** SHA-256 of the verified replacement ZIP. The original source identifies the installation. */
+  archiveSha256?: string;
   kind: 'extension';
   id: string;
   name: string;

@@ -35,6 +35,8 @@ export const MOD_METHODS = [
   'prompt.submit',
   'session.cwd',
   'session.id',
+  'session.identity',
+  'session.messages',
   'session.model',
   'session.root',
   'session.surface',
@@ -64,6 +66,8 @@ export const MOD_EVENTS = [
   'session.cwd',
   'session.end',
   'session.id',
+  'session.identity',
+  'session.messages',
   'session.model',
   'session.root',
   'session.start',
@@ -100,6 +104,7 @@ export const MOD_STORE_EVENTS: readonly ModEvent[] = [
 ];
 export const MOD_HOST_READ_EVENTS: readonly ModEvent[] = [
   'env.get',
+  'session.messages',
   'settings.read',
 ];
 export const MOD_HOST_EVENTS: readonly ModEvent[] = [
@@ -478,6 +483,12 @@ export function validateInput(
         !isDeepStrictEqual(value['layers'], original['layers']))
     )
       throw new Error('Mod hook changed pinned event fields.');
+  } else if (event === 'session.messages') {
+    // Hooks may cut or widen the read: no field is pinned.
+    if (!validMessagesArgs(value))
+      throw new Error(
+        'Mod session.messages takes { agentId?, as?: "api", last?, after? }: last a whole number from 1 to 4096, after a row\'s uuid, and after with neither last nor as.',
+      );
   } else if (event === 'telemetry.log') {
     if (!validTelemetryLog(value))
       throw new Error(
@@ -501,6 +512,35 @@ export function validateInput(
   if (Buffer.byteLength(JSON.stringify(value)) > MOD_MAX_BYTES)
     throw new Error('Mod event is too large.');
 }
+
+function validMessagesArgs(value: ModInput): boolean {
+  const last = value['last'];
+  const after = value['after'];
+  return (
+    only(value, ['agentId', 'as', 'last', 'after']) &&
+    (value['agentId'] === undefined || text(value['agentId'])) &&
+    (value['as'] === undefined || value['as'] === 'api') &&
+    (last === undefined ||
+      (Number.isSafeInteger(last) &&
+        Number(last) >= 1 &&
+        Number(last) <= 4096)) &&
+    (after === undefined ||
+      (text(after) && last === undefined && value['as'] === undefined))
+  );
+}
+
+const IDENTITY_FIELDS = [
+  'organizationId',
+  'organizationType',
+  'email',
+  'accountId',
+  'accountCreatedAt',
+  'contextEmail',
+];
+
+// `{ deny }` here is an answer the caller reads, not a refusal.
+const deniedRead = (value: unknown) =>
+  record(value) && only(value, ['deny']) && text(value['deny']);
 
 // A name `process.env` can hold.
 const envName = (value: unknown) =>
@@ -786,6 +826,17 @@ const API_VALUES: Partial<Record<ModEvent, (value: unknown) => boolean>> = {
   'env.get': (value) => value === undefined || text(value),
   'session.cwd': text,
   'session.id': text,
+  'session.identity': (value) =>
+    deniedRead(value) ||
+    (record(value) &&
+      only(value, ['kind', 'isVerified', ...IDENTITY_FIELDS]) &&
+      text(value['kind']) &&
+      typeof value['isVerified'] === 'boolean' &&
+      IDENTITY_FIELDS.every(
+        (field) => value[field] === undefined || text(value[field]),
+      )),
+  'session.messages': (value) =>
+    deniedRead(value) || (Array.isArray(value) && value.every(record)),
   'session.model': text,
   'session.root': text,
   'session.surface': (value) => value === null || SURFACES.includes(value),

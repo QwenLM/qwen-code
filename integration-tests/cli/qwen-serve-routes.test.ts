@@ -385,12 +385,20 @@ describe('qwen serve — capabilities envelope', () => {
     // cannot see, so the tag appears only once the runtime app serves the
     // envelope.
     // `channel_reload` also appears once the runtime channel manager mounts.
+    // `turn_skill_file_snapshot`, `turn_skill_session_effects_check`,
+    // `turn_extension_store_lease`, and `session_retire_if_idle` skew the same
+    // way: each depends on the mounted runtime's trusted local bridge, which
+    // the bootstrap envelope cannot inspect.
     expect(
       caps.features.filter(
         (feature) =>
           feature !== 'scheduled_task_session_reuse' &&
           feature !== 'workspace_runtime_stop' &&
-          feature !== 'channel_reload',
+          feature !== 'channel_reload' &&
+          feature !== 'turn_skill_file_snapshot' &&
+          feature !== 'turn_skill_session_effects_check' &&
+          feature !== 'turn_extension_store_lease' &&
+          feature !== 'session_retire_if_idle',
       ),
     ).toEqual([
       'health',
@@ -406,6 +414,7 @@ describe('qwen serve — capabilities envelope', () => {
       'unstable_session_resume',
       'session_list',
       'session_last_user_prompt_sort',
+      'session_recency_sort',
       'session_catalog_batch',
       'session_info',
       'session_source_metadata',
@@ -465,6 +474,7 @@ describe('qwen serve — capabilities envelope', () => {
       'scheduled_task_owner_selection',
       'scheduled_task_gate',
       'autofix_pr_watches',
+      'autofix_pr_watches_batch',
       'session_monitor_tool_correlation',
       'session_stats',
       'session_lsp',
@@ -523,6 +533,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_git_worktrees',
       'workspace_git_check_ignore',
       'workspace_input_history',
+      'workspace_input_history_metadata',
       'workspace_mcp_restart',
       'session_recap',
       'session_mod_rows',
@@ -571,6 +582,7 @@ describe('qwen serve — capabilities envelope', () => {
       'extension_state',
       'extension_git_credentials',
       'extension_local_path_install',
+      'local_extension_atomic_update_v1',
       'workspace_persisted_transcript',
       'workspace_session_export',
       'workspace_archived_session_export',
@@ -578,6 +590,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_session_live_state_batch',
       'restart_recovery',
       'workspace_session_metadata',
+      'session_pr_refresh',
       'session_worktree_persistence_v1',
       'session_worktree_reset_v1',
       'session_worktree_restore_v1',
@@ -1549,12 +1562,13 @@ describe('qwen serve — session approval-mode recovery', () => {
           .toBe(true);
       };
       await client.setSessionApprovalMode(session.sessionId, 'yolo');
-      await client.detachSession(session.sessionId, session.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
 
       const restored = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
       });
+      expect(restored.attached).toBe(false);
       const modes = restored.state.modes as { currentModeId?: string };
       const configOptions = restored.state.configOptions as Array<{
         id: string;
@@ -1576,22 +1590,24 @@ describe('qwen serve — session approval-mode recovery', () => {
       await client.detachSession(session.sessionId, afterReload.clientId);
 
       expect(restored.clientId).toBeTypeOf('string');
-      await client.detachSession(session.sessionId, restored.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
       const overridden = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
         approvalMode: 'default',
       });
+      expect(overridden.attached).toBe(false);
       expect(
         (overridden.state.modes as { currentModeId?: string }).currentModeId,
       ).toBe('default');
 
       expect(overridden.clientId).toBeTypeOf('string');
-      await client.detachSession(session.sessionId, overridden.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
       const restoredOverride = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
       });
+      expect(restoredOverride.attached).toBe(false);
       expect(
         (restoredOverride.state.modes as { currentModeId?: string })
           .currentModeId,
@@ -1605,12 +1621,13 @@ describe('qwen serve — session approval-mode recovery', () => {
         planMode: true,
       });
       expect(restoredOverride.clientId).toBeTypeOf('string');
-      await client.detachSession(session.sessionId, restoredOverride.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
 
       const restoredPlan = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
       });
+      expect(restoredPlan.attached).toBe(false);
       const planModes = restoredPlan.state.modes as {
         currentModeId?: string;
         _meta?: { planExecutionMode?: string };

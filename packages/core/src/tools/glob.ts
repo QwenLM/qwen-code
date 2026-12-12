@@ -36,6 +36,7 @@ import {
   type GlobDirectoryReply,
   type GlobPath,
 } from './glob-search.js';
+import { searchGlobDirectoryNative } from './glob-native.js';
 export type { GlobPath } from './glob-search.js';
 
 const debugLogger = createDebugLogger('GLOB');
@@ -234,9 +235,36 @@ class GlobToolInvocation extends BaseToolInvocation<
       projectRoot: this.config.getTargetDir(),
       fileFilteringOptions: this.getFileFilteringOptions(),
       containmentRoot: this.containmentRoot,
+      directoryMode: 'include',
     };
     const timeoutMs = this.executionTimeoutMs;
     if (timeoutMs === undefined) {
+      if (this.config.getUseRipgrep?.() ?? true) {
+        const nativeResult = await searchGlobDirectoryNative(
+          options,
+          this.fileService,
+          signal,
+          this.config.getUseBuiltinRipgrep?.() ?? true,
+        );
+        if (nativeResult !== null) {
+          if (nativeResult.hitLimit) return nativeResult;
+          // rg --files cannot enumerate directories. Supplement only those
+          // matches and charge both walks against the same collection limit.
+          const directories = await searchGlobDirectory(
+            {
+              ...options,
+              directoryMode: 'only',
+              entryLimit: entryLimit - nativeResult.entries.length,
+            },
+            this.fileService,
+            signal,
+          );
+          return {
+            entries: [...nativeResult.entries, ...directories.entries],
+            hitLimit: directories.hitLimit,
+          };
+        }
+      }
       return searchGlobDirectory(options, this.fileService, signal);
     }
 

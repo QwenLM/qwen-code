@@ -4,19 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import {
   parseManagedDeliveryEntry,
   type ManagedDeliveryEntry,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
-import {
-  parseManagedRuntimeProviderResult,
-  type ManagedWorkspaceContextFile,
-} from './managed-runtime-provider-protocol.js';
+import { parseManagedRuntimeProviderResult } from './managed-runtime-provider-protocol.js';
 import type {
   RawFileHistoryOperation,
   HostedFileHistoryState,
 } from './hosted-file-history-protocol.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { getInternalTracePropagationHeaders } from '@qwen-code/qwen-code-core/telemetry/trace-context.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ManagedSessionKey } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type {
@@ -302,19 +301,6 @@ export class HostedWorkspaceBroker {
     });
   }
 
-  /** The Session's project instruction files, read outside the execution ledger. */
-  async workspaceContext(): Promise<ManagedWorkspaceContextFile[]> {
-    const operation = { kind: 'workspace-context' } as const;
-    const response = await this.request(
-      `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}/control`,
-      { operation },
-    );
-    return parseManagedRuntimeProviderResult(operation, response['result'], {
-      ...this.identity,
-      turnKind: 'bootstrap',
-    }) as ManagedWorkspaceContextFile[];
-  }
-
   async warm(): Promise<void> {
     const response = await this.harnessRequest('/runtimes:warm', {});
     if (response['runtime'] !== undefined) this.readRuntime(response);
@@ -441,7 +427,8 @@ export class HostedWorkspaceBroker {
         scope['capabilityDigest'] !==
           MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST &&
         !(
-          scope['capabilityDigest'] === EXTERNAL_SHELL_CAPABILITY_DIGEST &&
+          (scope['capabilityDigest'] === PRIVATE_ROOT_CAPABILITY_DIGEST ||
+            scope['capabilityDigest'] === EXTERNAL_SHELL_CAPABILITY_DIGEST) &&
           scope['isolationClass'] === 'session'
         ) &&
         !(
@@ -1422,6 +1409,7 @@ export class HostedWorkspaceBroker {
       headers: {
         Authorization: `Bearer ${this.options.token}`,
         'Content-Type': 'application/json',
+        ...getInternalTracePropagationHeaders(),
         ...(authority
           ? {
               'X-Qwen-Lifecycle-Operation-Id': authority.operationId,

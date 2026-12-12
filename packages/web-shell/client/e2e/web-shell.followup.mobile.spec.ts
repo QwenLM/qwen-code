@@ -280,7 +280,9 @@ test('@smoke mobile slash-prefix Send replaces the draft instead of appending', 
   const send = page.locator(COMPOSER_SUBMIT);
   await textarea.fill('/he');
   await textarea.focus();
-  await textarea.evaluate((el) => el.setSelectionRange(3, 3));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(3, 3),
+  );
 
   await send.tap();
 
@@ -347,7 +349,9 @@ test('@smoke mobile editing-row direction keys move the caret', async ({
   expect(await caret()).toBe(5);
   await page.locator('[data-web-shell-mobile-caret-down]').tap();
   expect(await caret()).toBe(9);
-  await textarea.evaluate((el) => el.setSelectionRange(1, 1));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(1, 1),
+  );
   await page.locator('[data-web-shell-mobile-caret-right]').tap();
   expect(await caret()).toBe(2);
   expect(daemon.promptRequests()).toHaveLength(0);
@@ -432,6 +436,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
               'Move cursor down',
               'Move cursor right',
               'Insert slash',
+              'Insert @',
               'Input history',
               ...(hasKeyboard ? ['Hide keyboard'] : []),
               'Expand editor',
@@ -442,7 +447,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
             );
             const expand = rects.at(-1)!;
             const expandRight = expand.x + expand.width;
-            // All seven stay strictly on one compact row; the tail never wraps.
+            // All editing keys stay in the same compact row.
             const groupBounds = group.getBoundingClientRect();
             if (
               !rects.every(
@@ -506,7 +511,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
   await page.getByRole('button', { name: 'Hide keyboard', exact: true }).tap();
   await expect(textarea).not.toBeFocused();
   await checkTail(false);
-  await expect(keys.getByRole('button')).toHaveCount(6);
+  await expect(keys.getByRole('button')).toHaveCount(7);
   await expect(
     page.getByRole('button', { name: 'Hide keyboard', exact: true }),
   ).toHaveCount(0);
@@ -559,21 +564,27 @@ test('@smoke mobile right key steps whole graphemes and slash keeps emoji intact
   const caret = () =>
     textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
   await textarea.fill('A😀B');
-  await textarea.evaluate((el) => el.setSelectionRange(1, 1));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(1, 1),
+  );
   await page.locator('[data-web-shell-mobile-caret-right]').tap();
   expect(await caret()).toBe(3);
   await page.locator('[data-web-shell-mobile-insert-slash]').tap();
   await expect(textarea).toHaveValue('A😀/B');
   const family = '👨‍👩‍👧‍👦';
   await textarea.fill(`A${family}B`);
-  await textarea.evaluate((el) => el.setSelectionRange(1, 1));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(1, 1),
+  );
   await page.locator('[data-web-shell-mobile-caret-right]').tap();
   expect(await caret()).toBe(12);
   await page.locator('[data-web-shell-mobile-insert-slash]').tap();
   await expect(textarea).toHaveValue(`A${family}/B`);
   // Native parity: ArrowRight from the same caret also lands after the pair.
   await textarea.fill('A😀B');
-  await textarea.evaluate((el) => el.setSelectionRange(1, 1));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(1, 1),
+  );
   await textarea.focus();
   await page.keyboard.press('ArrowRight');
   expect(await caret()).toBe(3);
@@ -594,10 +605,14 @@ test('@smoke mobile vertical keys follow soft-wrapped lines like the native arro
     ['[data-web-shell-mobile-caret-up]', 'ArrowUp'],
     ['[data-web-shell-mobile-caret-down]', 'ArrowDown'],
   ] as const) {
-    await textarea.evaluate((el) => el.setSelectionRange(64, 64));
+    await textarea.evaluate((el: HTMLTextAreaElement) =>
+      el.setSelectionRange(64, 64),
+    );
     await page.locator(hook).tap();
     const touch = await caret();
-    await textarea.evaluate((el) => el.setSelectionRange(64, 64));
+    await textarea.evaluate((el: HTMLTextAreaElement) =>
+      el.setSelectionRange(64, 64),
+    );
     await textarea.focus();
     await page.keyboard.press(native);
     const nativeCaret = await caret();
@@ -617,7 +632,9 @@ test('@smoke mobile up-move to a wrapped line end keeps the emoji whole', async 
   const textarea = page.locator(COMPOSER_TEXTAREA);
   const draft = '😀' + 'a'.repeat(60);
   await textarea.fill(draft);
-  await textarea.evaluate((el) => el.setSelectionRange(6, 6));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(6, 6),
+  );
   await page.locator('[data-web-shell-mobile-caret-up]').tap();
   expect(
     await textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart),
@@ -631,7 +648,9 @@ test('@smoke mobile up-move to a wrapped line end keeps the emoji whole', async 
   expect(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value)).toBe(false);
   // Native parity for the same up-move.
   await textarea.fill(draft);
-  await textarea.evaluate((el) => el.setSelectionRange(6, 6));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(6, 6),
+  );
   await textarea.focus();
   await page.keyboard.press('ArrowUp');
   expect(
@@ -648,7 +667,9 @@ test('@smoke mobile down after a horizontal move does not restore the old column
   await gotoHarness(page, scenario, daemon, 'default');
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.fill('abc\ndef');
-  await textarea.evaluate((el) => el.setSelectionRange(1, 1));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(1, 1),
+  );
   await page.locator('[data-web-shell-mobile-caret-right]').tap();
   expect(
     await textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart),
@@ -668,7 +689,9 @@ test('mobile keys stay responsive on a 50k draft without full-draft measurement'
   await gotoHarness(page, scenario, daemon, 'default');
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.fill('a'.repeat(50000));
-  await textarea.evaluate((el) => el.setSelectionRange(0, 0));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(0, 0),
+  );
   const timeClick = async (hook: string) =>
     page.evaluate((selector) => {
       const button = document.querySelector(selector) as HTMLButtonElement;
@@ -698,7 +721,9 @@ test('@smoke mobile vertical run holds the preferred column through short lines'
   const caret = () =>
     textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
   await textarea.fill('aaaa\nbb\ncccc');
-  await textarea.evaluate((el) => el.setSelectionRange(12, 12));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(12, 12),
+  );
   const up = page.locator('[data-web-shell-mobile-caret-up]');
   const down = page.locator('[data-web-shell-mobile-caret-down]');
   await up.tap();
@@ -721,7 +746,7 @@ test('@smoke mobile caret keys scroll long drafts back into the visible window',
   const textarea = page.locator(COMPOSER_TEXTAREA);
   const draft = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');
   await textarea.fill(draft);
-  const initialScroll = await textarea.evaluate((el) => {
+  const initialScroll = await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.setSelectionRange(el.value.length, el.value.length);
     el.scrollTop = el.scrollHeight;
     return el.scrollTop;
@@ -729,7 +754,7 @@ test('@smoke mobile caret keys scroll long drafts back into the visible window',
   expect(initialScroll).toBeGreaterThan(0);
   const up = page.locator('[data-web-shell-mobile-caret-up]');
   for (let i = 0; i < 15; i += 1) await up.tap();
-  const after = await textarea.evaluate((el) => ({
+  const after = await textarea.evaluate((el: HTMLTextAreaElement) => ({
     scrollTop: el.scrollTop,
     caret: el.selectionStart,
     clientHeight: el.clientHeight,
@@ -821,13 +846,17 @@ test('@smoke mobile down lands on an empty next line and continues', async ({
   const caret = () =>
     textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
   await textarea.fill('abcd\n\nwxyz');
-  await textarea.evaluate((el) => el.setSelectionRange(3, 3));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(3, 3),
+  );
   await down.tap();
   expect(await caret()).toBe(5);
   await down.tap();
   expect(await caret()).toBe(9);
   await textarea.fill('hello\n\nworld');
-  await textarea.evaluate((el) => el.setSelectionRange(5, 5));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(5, 5),
+  );
   await down.tap();
   expect(await caret()).toBe(6);
   expect(daemon.promptRequests()).toHaveLength(0);
@@ -844,14 +873,18 @@ test('@smoke mobile repeated up crosses a wrap boundary like native arrows', asy
   const caret = () =>
     textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
   await textarea.fill('go ' + 'a'.repeat(60));
-  await textarea.evaluate((el) => el.setSelectionRange(9, 9));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(9, 9),
+  );
   const seen: number[] = [];
   for (let i = 0; i < 3; i += 1) {
     await up.tap();
     seen.push(await caret());
   }
   expect(seen).toEqual([3, 0, 0]);
-  await textarea.evaluate((el) => el.setSelectionRange(9, 9));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(9, 9),
+  );
   await textarea.focus();
   const native: number[] = [];
   for (let i = 0; i < 3; i += 1) {
@@ -899,7 +932,9 @@ test('mobile caret keys yield to an active IME composition', async ({
   await gotoHarness(page, scenario, daemon, 'default');
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.fill('abcd');
-  await textarea.evaluate((el) => el.setSelectionRange(2, 2));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(2, 2),
+  );
   await textarea.focus();
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.imeSetComposition', {
@@ -909,7 +944,7 @@ test('mobile caret keys yield to an active IME composition', async ({
     replacementStart: 2,
     replacementEnd: 2,
   });
-  const before = await textarea.evaluate((el) => ({
+  const before = await textarea.evaluate((el: HTMLTextAreaElement) => ({
     value: el.value,
     caret: el.selectionStart,
   }));
@@ -917,7 +952,7 @@ test('mobile caret keys yield to an active IME composition', async ({
   await page.locator('[data-web-shell-mobile-caret-up]').tap();
   await page.locator('[data-web-shell-mobile-caret-right]').tap();
   await page.locator('[data-web-shell-mobile-insert-slash]').tap();
-  const during = await textarea.evaluate((el) => ({
+  const during = await textarea.evaluate((el: HTMLTextAreaElement) => ({
     value: el.value,
     caret: el.selectionStart,
   }));
