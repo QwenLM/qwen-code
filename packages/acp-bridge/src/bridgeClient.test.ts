@@ -1752,6 +1752,35 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
 
   const METHOD = 'qwen/control/create-sub-session';
 
+  it('round-trips local worktree isolation and rejects conflicting requests', async () => {
+    const result = {
+      sessionId: 'sub',
+      workspaceCwd: '/repo',
+      worktreePath: '/repo/.qwen/worktrees/task',
+    };
+    const create = vi.fn(async () => result);
+    const client = makeClientWithCreateSubSession(create);
+    const args = {
+      prompt: 'edit',
+      completion: 'sent',
+      callerSessionId: 'parent',
+      isolation: 'worktree',
+    };
+    await expect(client.extMethod(METHOD, args)).resolves.toEqual(result);
+    expect(create).toHaveBeenCalledWith(args);
+    for (const extra of [
+      { isolation: 'other' },
+      { sessionId: 'existing' },
+      { workspace: '/other', workspaceGeneration: 'x'.repeat(36) },
+      { sourceType: 'default', sourceId: 'scheduled_task_run:task-1' },
+    ]) {
+      await expect(
+        client.extMethod(METHOD, { ...args, ...extra }),
+      ).rejects.toThrow(/isolation/);
+    }
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it('forwards a valid request to the host handler and returns its result', async () => {
     const onCreate = vi.fn(async () => ({
       sessionId: 'sub-9',

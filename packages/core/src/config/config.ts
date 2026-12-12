@@ -2333,6 +2333,7 @@ function resolveCronRecurringMaxAgeDays(setting: number | undefined): number {
  * sub-session and run a prompt in it. */
 export interface SubSessionSpawnRequest {
   prompt: string;
+  isolation?: 'worktree';
   /** `'sent'` = resolve as soon as the prompt is dispatched; `'first-turn'` =
    * resolve after the sub-session's first turn finishes (result returned). */
   completion: 'sent' | 'first-turn';
@@ -2371,7 +2372,8 @@ export type SubSessionWorkspaceResolver = (
  * first-turn output) is present only for `completion: 'first-turn'`. */
 export interface SubSessionSpawnResult {
   sessionId: string;
-  /** Canonical destination for a cross-workspace session link. */
+  worktreePath?: string;
+  /** Canonical workspace for the session link. */
   workspaceCwd?: string;
   result?: string;
   stopReason?: string;
