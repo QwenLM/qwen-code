@@ -365,8 +365,10 @@ import {
   daemonDiscoveryUrl,
   removeDaemonDiscovery,
   removeDaemonToken,
-  writeDaemonDiscovery,
+  writeDaemonDiscovery as writeDiscoveryRecord,
+  type DaemonDiscoveryRecord,
 } from './daemon-discovery.js';
+import { startDaemonOccupancyPublisher } from './daemon-occupancy.js';
 
 // Reverse MCP channel; enabled only by explicit option or env opt-in.
 const QWEN_SERVE_CLIENT_MCP_OVER_WS_ENV = 'QWEN_SERVE_CLIENT_MCP_OVER_WS';
@@ -4431,15 +4433,32 @@ async function runQwenServeImpl(
 
   let actualPort = opts.port;
   let discoveryRecordPath: string | undefined;
+  let stopOccupancyPublisher: (() => Promise<void>) | undefined;
   const removeDiscoveryRecord = (): void => {
     if (!discoveryRecordPath) return;
+    const dir = path.dirname(discoveryRecordPath);
     discoveryRecordPath = undefined;
+    process.off('exit', removeDiscoveryRecord);
+    void stopOccupancyPublisher?.();
     try {
-      removeDaemonDiscovery(actualPort, { expectedPid: process.pid });
-      removeDaemonToken(actualPort, process.pid);
+      removeDaemonDiscovery(actualPort, { dir, expectedPid: process.pid });
+      removeDaemonToken(actualPort, process.pid, dir);
     } catch {
       // Best-effort: a stale record is pruned by `qwen daemon status`.
     }
+  };
+  const writeDaemonDiscovery = (record: DaemonDiscoveryRecord): string => {
+    const recordPath = writeDiscoveryRecord(record);
+    stopOccupancyPublisher = startDaemonOccupancyPublisher(
+      { record, path: recordPath },
+      getSseOccupancy,
+      (error) => {
+        daemonLog.warn('could not update the daemon occupancy snapshot', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
+    return recordPath;
   };
 
   // Resolve the built Web Shell SPA so createServeApp can mount the UI at the
@@ -4493,6 +4512,9 @@ async function runQwenServeImpl(
   // collapses to "did we resolve real assets".
   const webShellMounted = !!webShellDir;
   const serveAppLifecycle = new ServeAppLifecycleController();
+  serveAppLifecycle.addAppDrain(async () => {
+    await stopOccupancyPublisher?.();
+  });
   const restartForUpdate = deps.updateRestartArgv
     ? createDaemonUpdateRestarter({
         argv: deps.updateRestartArgv,
