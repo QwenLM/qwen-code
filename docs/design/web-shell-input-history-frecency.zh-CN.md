@@ -131,10 +131,10 @@ export interface RankedInputHistoryMatch {
   - 保留 `${storageKey}` 为纯 `string[]`，完整兼容既有浏览器数据、测试及严格时间顺序的 `navigateUp`/`navigateDown` 回溯。
   - 在 `${storageKey}:meta` 中旁存 `Record<string, { count, lastUsedAt, pinned?, pinnedAt? }>`，随 `push`、`pushInputHistoryEntry`、`setPinned`、`remove` 与 `applyRemoteEntries` 同步维护。由于键就是 prompt 原文，这些映射使用 null 原型，确保名为 `__proto__` 的 prompt 保持为自有属性，而不会触发原型 setter 并在下次写入时被丢弃。
   - `applyRemoteEntries(..., remoteItems?)` 在收到 `remoteItems` 时合并权威服务端元数据（对仍在 pending 中的本地提交保留更高本地计数，并救回超出 100 条合并窗口的纯本地离线置顶项，同时绝不复活曾从 daemon 同步且已在远端删除的置顶项），并且在文本序列未变但元数据（`count`、`pinned`、`pinnedAt`）变化时同样返回 `true`，保证已打开的历史面板即时刷新。
-  - 取消置顶在本地镜像 daemon：条目保持它被置顶前的确切位置（不重排），并作为 `protectedText` 传入该次裁剪，使其在 `100` 条普通上限下不被淘汰；置顶一条不在数组中的文本时插到最旧端，与 daemon 一致。若有界 `string[]` 丢失了文本但独立的置顶元数据仍存活，降级会把文本恢复为普通历史而不是将其删除。
+  - 取消置顶在本地镜像 daemon：条目保持它被置顶前的确切位置（不重排），并作为 `protectedText` 传入该次裁剪，使其在 `100` 条普通上限下不被淘汰；置顶一条不在数组中的文本时插到最旧端，与 daemon 一致。计算插入位置时会先物化完整历史（**包括仅存于元数据中的置顶同伴**），既不打乱这些同伴，也不会让新置顶的未提交文本最终回到最新尾。若有界 `string[]` 丢失了文本但独立的置顶元数据仍存活，降级会把文本恢复为普通历史而不是将其删除。
   - 权威快照在 recency 合并后恢复置顶项的位置，而不是把它们一律追加到尾部：本地已乐观置顶的项保持本地位置；仅有远端位置的项锚定到下一个已合并远端同伴之前（或上一个之后），因此本地独有前缀与被裁掉的远端前缀都不会使其错位。因合并窗口缺失的置顶项仍单独救回，且不会把 v1 合法尾部条目当成缺失种子处理。合并后再次裁剪，使所有窗口合计都满足 30 条置顶上限及普通上限/frecency 规则。
-  - `recordMetaUsage` 同样镜像 daemon 的首次发送钳制：元数据为 `{ count: 1, lastUsedAt: 0 }` 的条目（置顶种子、草稿保全、或经远端快照水化）首次真实发送计为 `1`，徽章不再先显示 `×2` 待权威快照到达后回落，离线时也不再停留在 `×2`；已带 `count > 1` 的未盖戳条目仍正常递增。
-  - 合并在最终分类裁剪前保留下沉窗口外的高频条目与已在窗内的本地置顶，不会因提前截断丢失合格的普通条目。`recordUsage: false` 的草稿在「用量相等无法证明写入到达」时继续保持 pending；无真实用量证据时，不能仅凭无关 revision 前进就确认 pending 复用。内容不变的 200 合并会重试此前失败的本地写入，`304` 也在不改 ETag 的前提下重试尚未落盘的 history/meta 写入。
+  - `recordMetaUsage` 同样镜像 daemon 的首次发送钳制：元数据为 `{ count: 1, lastUsedAt: 0 }` 的条目（置顶种子、草稿保全、或经远端快照水化）首次真实发送计为 `1`，徽章不再先显示 `×2` 待权威快照到达后回落，离线时也不再停留在 `×2`；已带 `count > 1` 的未盖戳条目仍正常递增。v1 文本重复且缺少旁路元数据时，沿用原始出现次数，与 daemon 的归一化一致；已有旁路计数始终优先。
+  - 合并在最终分类裁剪前保留下沉窗口外的高频条目与已在窗内的本地置顶，不会因提前截断丢失合格的普通条目。`recordUsage: false` 的草稿在「用量相等无法证明写入到达」或快照未变化时继续保持 pending；只有远端 `count` 或 `lastUsedAt` 严格增加才确认复用，不能仅凭无关 revision 前进确认。确认复用后释放受保护的本地 MRU 位置。仍缺席于新版权威快照的草稿候选项按与其他 pending 条目相同的有界 miss/退役路径处理，后续远端删除不会让它们永久 pending。内容不变的 200 合并会重试此前失败的本地写入，`304` 也在不改 ETag 的前提下重试尚未落盘的 history/meta 写入。
   - 本地乐观执行 `setPinned` 与 `remove` 时递增 `mutationVersionRef`，防止在途的旧 `GET` 响应覆写刚完成的操作；远端 `PATCH`/`DELETE` 按点击顺序 FIFO 串行发出，写队列在途期间到达的 `prompt` `GET` 同步推迟到写队列排空后再执行，且 `PATCH`/`DELETE` 的瞬时网络错误经 `/health` 探测而不直接锁死会话操作；当 `PATCH`/`DELETE` 返回且期间无更新的本地变更时，用权威快照收敛并刷新 `ETag`。
 - **Composer 集成（`packages/web-shell/client/hooks/useComposerCore.ts`）**：
   - 在保留 `searchMatches: string[]` 的前提下，扩展 `SearchState` 增加 `searchItems: RankedInputHistoryMatch[]`、`canManageHistory: boolean`（`!shellMode`）、`toggleHistoryPin` 与 `deleteHistoryEntry`。

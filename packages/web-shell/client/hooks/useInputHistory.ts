@@ -321,6 +321,17 @@ function buildItemsFromEntriesAndMeta(
   entries: readonly string[],
   meta: InputHistoryMetaMap,
 ): InputHistoryItem[] {
+  const legacyCounts = new Map<string, number>();
+  for (const raw of entries) {
+    const trimmed = raw.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.length > MAX_INPUT_HISTORY_ENTRY_CHARS
+    ) {
+      continue;
+    }
+    legacyCounts.set(trimmed, (legacyCounts.get(trimmed) ?? 0) + 1);
+  }
   const seen = new Set<string>();
   const newestFirst: InputHistoryItem[] = [];
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -338,7 +349,7 @@ function buildItemsFromEntriesAndMeta(
     const info = meta[trimmed];
     newestFirst.push({
       text: trimmed,
-      count: info?.count ?? 1,
+      count: info?.count ?? legacyCounts.get(trimmed) ?? 1,
       lastUsedAt: info?.lastUsedAt ?? 0,
       ...(info?.pinned ? { pinned: true } : {}),
       ...(info?.pinned && info.pinnedAt !== undefined
@@ -534,6 +545,7 @@ function saveHistory(
 
 function recordMetaUsage(
   meta: InputHistoryMetaMap,
+  entries: readonly string[],
   text: string,
   now: number,
 ): InputHistoryMetaMap {
@@ -544,17 +556,18 @@ function recordMetaUsage(
   const previous = Object.prototype.hasOwnProperty.call(meta, trimmed)
     ? meta[trimmed]
     : undefined;
+  const legacyCount = entries.reduce(
+    (count, entry) => count + (entry.trim() === trimmed ? 1 : 0),
+    0,
+  );
   const next = cloneMetaMap(meta);
   next[trimmed] = {
-    // Mirror the daemon's clamp: an entry that has never been submitted
-    // (pin-seeded, draft-preserved, or read from a v1 file) counts its first
-    // genuine send as 1. Without it the badge shows ×2 until the authoritative
-    // snapshot lands, and stays ×2 offline. An unstamped entry that already
-    // carries count > 1 still increments.
+    // Missing sidecar metadata inherits accumulated v1 duplicate counts, just
+    // as the daemon's normalization does; this send merely adds one more.
     count:
-      previous && previous.lastUsedAt === 0 && previous.count <= 1
-        ? 1
-        : (previous?.count ?? 0) + 1,
+      (previous?.lastUsedAt ?? 0) === 0 && (previous?.count ?? legacyCount) <= 1
+        ? Math.max(1, legacyCount)
+        : (previous?.count ?? legacyCount) + 1,
     lastUsedAt: now,
     ...(previous?.pinned ? { pinned: true } : {}),
     ...(previous?.pinned && previous.pinnedAt !== undefined
@@ -572,7 +585,12 @@ export function pushInputHistoryEntry(
 ): void {
   const loaded = loadHistoryAndMeta(storageKey, fallbackStorageKey);
   const history = loaded.entries ?? [];
-  const meta = recordMetaUsage(loaded.meta ?? emptyMetaMap(), text, now);
+  const meta = recordMetaUsage(
+    loaded.meta ?? emptyMetaMap(),
+    history,
+    text,
+    now,
+  );
   if (history[history.length - 1] === text) {
     if (loaded.usedFallback) {
       saveHistory(storageKey, history, MAX_TOTAL_WITH_PINS);
@@ -699,7 +717,7 @@ export function useInputHistory(
       const snapshot = readCurrentSnapshot();
       const h = snapshot.entries;
       const nextMeta = recordUsage
-        ? recordMetaUsage(snapshot.meta, text, now)
+        ? recordMetaUsage(snapshot.meta, snapshot.entries, text, now)
         : snapshot.meta;
       const normalized = text.trim();
       if (
@@ -810,11 +828,17 @@ export function useInputHistory(
           pinnedAt: now,
         };
         if (!h.some((entry) => entry.trim() === trimmed)) {
+          // Include metadata-only pinned peers before choosing the insertion
+          // point; pruning restores them ahead of the raw window anyway.
+          h = buildItemsFromEntriesAndMeta([...h, trimmed], nextMeta).map(
+            (item) => item.text,
+          );
           // A text pinned while absent has no recency of its own, so it goes to
           // the oldest end rather than the newest tail — otherwise an
           // unsubmitted prompt becomes the first ArrowUp recall, and demoting
           // it later could not undo that without reordering everything else.
           const seededLastUsedAt = existing?.lastUsedAt ?? 0;
+          h = h.filter((entry) => entry.trim() !== trimmed);
           const recencyOf = (entry: string): number => {
             const key = entry.trim();
             return Object.prototype.hasOwnProperty.call(nextMeta, key)
@@ -994,14 +1018,31 @@ export function useInputHistory(
       );
       if (remoteHistoryEnabledRef.current) {
         for (const entry of pendingRemoteEntriesRef.current) {
-          if (entry.recordUsage === false) {
+          const remoteItem = remoteMetaByText.get(entry.text);
+          const localInfo = currentMeta[entry.text];
+          if (
+            entry.recordUsage === false &&
+            remoteItem &&
+            (remoteItem.count > (localInfo?.count ?? 1) ||
+              remoteItem.lastUsedAt > (localInfo?.lastUsedAt ?? 0)) &&
+            (!normalizedRevision ||
+              !entry.seenRemoteRevision ||
+              entry.seenRemoteRevision !== normalizedRevision)
+          ) {
+            // Count/time cannot change for a preservation write. A strict
+            // increase is genuine reuse, so its authoritative MRU now wins.
+            confirmedPending.add(entry.text);
+            preservedDraftCandidates.delete(entry.text);
+            continue;
+          }
+          if (entry.recordUsage === false && remoteSet.has(entry.text)) {
             // Keep the candidate pending: unchanged count/time alone cannot
             // prove that this draft-preserving write reached the daemon.
             pending.push({ ...entry });
             continue;
           }
-          const remoteItem = remoteMetaByText.get(entry.text);
-          const localInfo = currentMeta[entry.text];
+          // An absent recordUsage:false candidate still follows the bounded
+          // miss/retirement path, but equal usage alone cannot confirm it.
           const usageArrived =
             !remoteItem ||
             !localInfo ||
