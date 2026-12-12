@@ -1,3 +1,4 @@
+import { DaemonStatusFooterButton } from './DaemonHealthIndicator';
 import {
   SessionSortMenu,
   readSessionGroupBy,
@@ -45,6 +46,7 @@ import {
   type DaemonSessionGroupHexColor,
   type DaemonSessionGroupPresetColor,
   type DaemonSessionSummary,
+  type DaemonStatusReportLevel,
   type DaemonWorkspaceCapability,
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
@@ -764,6 +766,8 @@ interface WebShellSidebarProps {
   diskSpace?: DaemonDiskSpaceSnapshot;
   /** Opens disk diagnostics when the user clicks the disk warning strip. */
   onInspectDiskSpace?: () => void;
+  daemonHealthStatus?: DaemonStatusReportLevel;
+  daemonIssueCount?: number;
   onNewStandaloneSession?: () => Promise<boolean> | boolean;
   standaloneSessionsReloadToken?: number;
   onLoadSession: (
@@ -1462,6 +1466,8 @@ export function WebShellSidebar({
   onInspectOverload,
   diskSpace,
   onInspectDiskSpace,
+  daemonHealthStatus,
+  daemonIssueCount,
   onNewStandaloneSession,
   standaloneSessionsReloadToken = 0,
   onLoadSession,
@@ -9454,19 +9460,14 @@ export function WebShellSidebar({
             </button>
           )}
         {footerItems.has('daemonStatus') && (
-          <button
-            className={styles.collapseButton}
-            type="button"
-            title={t('sidebar.daemonStatus')}
-            aria-label={t('sidebar.daemonStatus')}
-            aria-current={
-              railLayout && activePage === 'status' ? 'page' : undefined
-            }
+          <DaemonStatusFooterButton
+            buttonClassName={styles.collapseButton}
+            railLayout={railLayout}
+            active={activePage === 'status'}
+            healthStatus={daemonHealthStatus}
+            issueCount={daemonIssueCount}
             onClick={() => openNavigation(onOpenDaemonStatus)}
-          >
-            <ActivityIcon size={16} strokeWidth={1.2} />
-            {railLayout && <span>{t('sidebar.daemonStatus')}</span>}
-          </button>
+          />
         )}
         {footerCustomItems.map((item) => {
           const isActive = item.renderContent
