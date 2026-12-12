@@ -16470,7 +16470,7 @@ describe('qwen-triage verify Java toolchain', () => {
       /elif timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_WEBKIT_CLI" install webkit/,
     );
     expect(tools).toContain(
-      'timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip',
+      'timeout -k 30 300 qwen-apt-retry apt-get install -y --no-install-recommends util-linux zip',
     );
     expect(tools).toContain(
       "timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'",
@@ -22465,6 +22465,503 @@ exit 0
       expect(existsSync(tdFailState)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('qwen-triage container apt mirror & retry resilience', () => {
+  const parsed = parse(workflow);
+  const bootstrapMarker = '# Apt mirror & retry:';
+  const bootstrapEndMarker = 'chmod 755 /usr/local/bin/qwen-apt-retry';
+
+  function extractAptBootstrap(runScript) {
+    const start = runScript.indexOf(bootstrapMarker);
+    const end = runScript.indexOf(bootstrapEndMarker);
+    expect(start, 'apt bootstrap start marker').toBeGreaterThanOrEqual(0);
+    expect(end, 'apt bootstrap end marker').toBeGreaterThan(start);
+    return runScript.slice(start, end + bootstrapEndMarker.length);
+  }
+
+  function extractRetryHelper(runScript) {
+    const match = runScript.match(
+      /cat > \/usr\/local\/bin\/qwen-apt-retry <<'APT_RETRY'\n([\s\S]*?)\nAPT_RETRY\n/,
+    );
+    expect(match?.[1], 'qwen-apt-retry heredoc').toBeTruthy();
+    return match[1];
+  }
+
+  function rewriteProductionPaths(script, paths) {
+    const replacements = [
+      ['/etc/apt/apt.conf.d/99-qwen-ci', paths.conf],
+      ['/etc/apt/sources.list.d/debian.sources', paths.sources],
+      ['/etc/apt/debian.sources.orig', paths.orig],
+      ['/usr/local/bin/qwen-apt-retry', paths.retryBin],
+    ];
+    let rewritten = script;
+    for (const [from, to] of replacements) {
+      if (to === undefined) continue;
+      expect(rewritten, `expected literal ${from}`).toContain(from);
+      rewritten = rewritten.replaceAll(from, to);
+    }
+    if (paths.delayZero) {
+      expect(rewritten).toContain('delay=2');
+      rewritten = rewritten.replaceAll('delay=2', 'delay=0');
+    }
+    return rewritten;
+  }
+
+  const SAMPLE_DEBIAN_SOURCES = [
+    'Types: deb',
+    '# http://snapshot.debian.org/archive/debian/20261123T000000Z',
+    'URIs: http://deb.debian.org/debian',
+    'Suites: bookworm bookworm-updates',
+    'Components: main',
+    'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg',
+    '',
+    'Types: deb',
+    '# http://snapshot.debian.org/archive/debian-security/20261123T000000Z',
+    'URIs: http://deb.debian.org/debian-security',
+    'Suites: bookworm-security',
+    'Components: main',
+    'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg',
+    '',
+  ].join('\n');
+
+  it('wires identical apt bootstrap, qwen-apt-retry, and curl retries across all three container jobs', () => {
+    const bootstrapSteps = [
+      ['triage', 'Install triage tools'],
+      ['tmux-testing', 'Install PR resolver tools'],
+      ['verify', 'Install PR resolver tools'],
+    ].map(([jobName, stepName]) => {
+      const s = parsed.jobs[jobName].steps.find((c) => c.name === stepName);
+      expect(s, `${jobName} / ${stepName}`).toBeDefined();
+      return { jobName, stepName, run: s.run };
+    });
+
+    const firstBootstrap = extractAptBootstrap(bootstrapSteps[0].run);
+    for (const { jobName, stepName, run } of bootstrapSteps) {
+      expect(
+        extractAptBootstrap(run),
+        `${jobName} / ${stepName} bootstrap parity`,
+      ).toBe(firstBootstrap);
+      expect(run).toContain(
+        'curl -fsSL --retry 3 --retry-delay 2 --max-time 30',
+      );
+      // Every apt-get invocation outside the qwen-apt-retry heredoc must route
+      // through qwen-apt-retry.
+      const afterBootstrap = run.slice(
+        run.indexOf(bootstrapEndMarker) + bootstrapEndMarker.length,
+      );
+      const aptLines = afterBootstrap
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => !l.startsWith('#') && /\bapt-get\b/.test(l));
+      expect(
+        aptLines.length,
+        `${jobName} apt-get lines`,
+      ).toBeGreaterThanOrEqual(4);
+      for (const line of aptLines) {
+        expect(line, `${jobName}: ${line}`).toMatch(
+          /^qwen-apt-retry apt-get\b/,
+        );
+      }
+    }
+
+    const tmuxRunner = parsed.jobs['tmux-testing'].steps.find(
+      (c) => c.name === 'Install tmux runner tools',
+    );
+    expect(tmuxRunner.run).toContain(
+      'qwen-apt-retry apt-get install -y --no-install-recommends tmux util-linux',
+    );
+
+    const verifyRunner = parsed.jobs.verify.steps.find(
+      (c) => c.name === 'Install verify runner tools',
+    );
+    expect(verifyRunner.run).toContain(
+      'timeout -k 30 300 qwen-apt-retry apt-get install -y --no-install-recommends util-linux zip',
+    );
+  });
+
+  it('switches to mirrors.cloud.aliyuncs.com with DIRECT bypass only when both PGP InRelease probes pass', () => {
+    const verifyResolver = parsed.jobs.verify.steps.find(
+      (c) => c.name === 'Install PR resolver tools',
+    ).run;
+    const rawBootstrap = extractAptBootstrap(verifyResolver);
+
+    const cases = [
+      {
+        name: 'both-pgp-ok',
+        debianBody: '-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n',
+        securityBody: '-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n',
+        expectSwitch: true,
+        expectProbeCalls: 2,
+      },
+      {
+        name: 'probe1-fails-short-circuits',
+        debianExit: 28,
+        securityBody: '-----BEGIN PGP SIGNED MESSAGE-----\n',
+        expectSwitch: false,
+        expectProbeCalls: 1,
+      },
+      {
+        name: 'probe1-html-200-short-circuits',
+        debianBody: '<html><body>portal</body></html>\n',
+        securityBody: '-----BEGIN PGP SIGNED MESSAGE-----\n',
+        expectSwitch: false,
+        expectProbeCalls: 1,
+      },
+      {
+        name: 'probe2-fails-keeps-default',
+        debianBody: '-----BEGIN PGP SIGNED MESSAGE-----\n',
+        securityExit: 22,
+        expectSwitch: false,
+        expectProbeCalls: 2,
+      },
+      {
+        name: 'probe2-html-200-keeps-default',
+        debianBody: '-----BEGIN PGP SIGNED MESSAGE-----\n',
+        securityBody: '<html>error</html>\n',
+        expectSwitch: false,
+        expectProbeCalls: 2,
+      },
+    ];
+
+    for (const tc of cases) {
+      const dir = mkdtempSync(join(tmpdir(), `qwen-apt-boot-${tc.name}-`));
+      try {
+        const binDir = join(dir, 'bin');
+        mkdirSync(binDir, { recursive: true });
+        const conf = join(dir, '99-qwen-ci');
+        const sources = join(dir, 'debian.sources');
+        const orig = join(dir, 'debian.sources.orig');
+        const retryBin = join(dir, 'qwen-apt-retry');
+        const probeLog = join(dir, 'curl.log');
+        writeFileSync(sources, SAMPLE_DEBIAN_SOURCES, { mode: 0o644 });
+
+        writeFileSync(
+          join(binDir, 'curl'),
+          [
+            '#!/usr/bin/env bash',
+            `printf '%s\\n' "$*" >> "${probeLog}"`,
+            'url="${@: -1}"',
+            'case "$url" in',
+            '  */debian/dists/bookworm/InRelease)',
+            tc.debianExit
+              ? `    exit ${tc.debianExit}`
+              : `    printf '%s' ${JSON.stringify(tc.debianBody)}`,
+            '    ;;',
+            '  */debian-security/dists/bookworm-security/InRelease)',
+            tc.securityExit
+              ? `    exit ${tc.securityExit}`
+              : `    printf '%s' ${JSON.stringify(tc.securityBody)}`,
+            '    ;;',
+            '  *) exit 99 ;;',
+            'esac',
+          ].join('\n'),
+          { mode: 0o755 },
+        );
+
+        const script =
+          'set -euo pipefail\n' +
+          rewriteProductionPaths(rawBootstrap, {
+            conf,
+            sources,
+            orig,
+            retryBin,
+          });
+        const res = spawnSync(
+          'bash',
+          ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script],
+          {
+            env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+            encoding: 'utf8',
+          },
+        );
+        expect(res.status, `${tc.name}: ${res.stderr}`).toBe(0);
+
+        const calls = readFileSync(probeLog, 'utf8').trim().split('\n');
+        expect(calls.length, tc.name).toBe(tc.expectProbeCalls);
+        for (const call of calls) {
+          expect(call, tc.name).toContain('--noproxy *');
+          expect(call, tc.name).toContain('--range 0-255');
+        }
+
+        const confText = readFileSync(conf, 'utf8');
+        expect(confText).toContain('Acquire::http::Timeout "30";');
+        expect(confText).toContain('Acquire::https::Timeout "30";');
+        expect(confText).toContain('Acquire::Retries "3";');
+        expect(confText).toContain('Acquire::http::Pipeline-Depth "0";');
+        expect(existsSync(retryBin)).toBe(true);
+
+        const sourcesText = readFileSync(sources, 'utf8');
+        if (tc.expectSwitch) {
+          expect(confText).toContain(
+            'Acquire::http::Proxy::mirrors.cloud.aliyuncs.com "DIRECT";',
+          );
+          expect(existsSync(orig)).toBe(true);
+          expect(readFileSync(orig, 'utf8')).toBe(SAMPLE_DEBIAN_SOURCES);
+          expect(sourcesText).toContain(
+            'URIs: http://mirrors.cloud.aliyuncs.com/debian\n',
+          );
+          expect(sourcesText).toContain(
+            'URIs: http://mirrors.cloud.aliyuncs.com/debian-security\n',
+          );
+          expect(sourcesText).toContain(
+            '# http://snapshot.debian.org/archive/debian/20261123T000000Z',
+          );
+          expect(sourcesText).not.toContain('URIs: http://deb.debian.org/');
+          if (arePermissionBitsEnforced()) {
+            expect(lstatSync(sources).mode & 0o777).toBe(0o644);
+            expect(lstatSync(orig).mode & 0o777).toBe(0o644);
+          }
+        } else {
+          expect(confText).not.toContain('DIRECT');
+          expect(existsSync(orig)).toBe(false);
+          expect(sourcesText).toBe(SAMPLE_DEBIAN_SOURCES);
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  function runRetryCase({ args, withMirror, outcomes }) {
+    const verifyResolver = parsed.jobs.verify.steps.find(
+      (c) => c.name === 'Install PR resolver tools',
+    ).run;
+    const rawHelper = extractRetryHelper(verifyResolver);
+    const mirrorSources = SAMPLE_DEBIAN_SOURCES.replaceAll(
+      'URIs: http://deb.debian.org/',
+      'URIs: http://mirrors.cloud.aliyuncs.com/',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-apt-retry-'));
+    try {
+      const binDir = join(dir, 'bin');
+      mkdirSync(binDir, { recursive: true });
+      const sources = join(dir, 'debian.sources');
+      const orig = join(dir, 'debian.sources.orig');
+      const retryBin = join(dir, 'qwen-apt-retry');
+      const logFile = join(dir, 'apt.log');
+      const countFile = join(dir, 'apt.count');
+      writeFileSync(
+        sources,
+        withMirror ? mirrorSources : SAMPLE_DEBIAN_SOURCES,
+        { mode: 0o644 },
+      );
+      if (withMirror) {
+        writeFileSync(orig, SAMPLE_DEBIAN_SOURCES, { mode: 0o644 });
+      }
+      writeFileSync(countFile, '0', 'utf8');
+
+      const helperBody = rewriteProductionPaths(rawHelper, {
+        sources,
+        orig,
+        delayZero: true,
+      });
+      writeFileSync(retryBin, helperBody, { mode: 0o755 });
+
+      writeFileSync(
+        join(binDir, 'apt-get'),
+        [
+          '#!/usr/bin/env bash',
+          'set -euo pipefail',
+          `n=$(( $(cat "${countFile}") + 1 ))`,
+          `printf '%s' "$n" > "${countFile}"`,
+          `src_tag="$(grep -m1 '^URIs:' "${sources}")"`,
+          `printf '%s\\t%s\\t%s\\n' "$n" "$src_tag" "$*" >> "${logFile}"`,
+          `outcomes=(${outcomes.join(' ')})`,
+          'idx=$(( n - 1 ))',
+          'code="${outcomes[$idx]:-100}"',
+          'exit "$code"',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const res = spawnSync(retryBin, args, {
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+        encoding: 'utf8',
+      });
+      const calls = existsSync(logFile)
+        ? readFileSync(logFile, 'utf8').trim().split('\n')
+        : [];
+      return {
+        status: res.status,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        calls,
+        sourcesAfter: readFileSync(sources, 'utf8'),
+        origExists: existsSync(orig),
+        mirrorSources,
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('retries transient 502s on the mirror and falls back to default Debian sources on persistent failure', () => {
+    // 1. Single 502 recovers on attempt 2 without abandoning the mirror.
+    const transient = runRetryCase({
+      args: ['apt-get', 'install', '-y', '--no-install-recommends', 'zip'],
+      withMirror: true,
+      outcomes: [100, 0],
+    });
+    expect(transient.status).toBe(0);
+    expect(transient.calls).toEqual([
+      '1\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y --no-install-recommends zip',
+      '2\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y --no-install-recommends zip',
+    ]);
+    expect(transient.origExists).toBe(true);
+    expect(transient.sourcesAfter).toBe(transient.mirrorSources);
+    expect(transient.stdout).not.toContain('::warning::');
+
+    // 2. Two mirror failures on `install` restore default sources, refresh
+    //    lists via `apt-get update`, and succeed on attempt 3.
+    const fallbackInstall = runRetryCase({
+      args: [
+        'apt-get',
+        'install',
+        '-y',
+        '--no-install-recommends',
+        'util-linux',
+        'zip',
+      ],
+      withMirror: true,
+      outcomes: [100, 100, 0, 0],
+    });
+    expect(fallbackInstall.status).toBe(0);
+    expect(fallbackInstall.stdout).toContain(
+      '::warning::apt-get failed on mirrors.cloud.aliyuncs.com; falling back to default Debian sources.',
+    );
+    expect(fallbackInstall.origExists).toBe(false);
+    expect(fallbackInstall.sourcesAfter).toBe(SAMPLE_DEBIAN_SOURCES);
+    expect(fallbackInstall.calls).toEqual([
+      '1\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y --no-install-recommends util-linux zip',
+      '2\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y --no-install-recommends util-linux zip',
+      '3\tURIs: http://deb.debian.org/debian\tupdate',
+      '4\tURIs: http://deb.debian.org/debian\tinstall -y --no-install-recommends util-linux zip',
+    ]);
+
+    // 3. `apt-get -o ... update` skips a redundant extra `apt-get update`
+    //    after restoring default sources.
+    const fallbackUpdate = runRetryCase({
+      args: ['apt-get', '-o', 'Acquire::Retries=3', '-qq', 'update'],
+      withMirror: true,
+      outcomes: [100, 100, 0],
+    });
+    expect(fallbackUpdate.status).toBe(0);
+    expect(fallbackUpdate.origExists).toBe(false);
+    expect(fallbackUpdate.calls).toEqual([
+      '1\tURIs: http://mirrors.cloud.aliyuncs.com/debian\t-o Acquire::Retries=3 -qq update',
+      '2\tURIs: http://mirrors.cloud.aliyuncs.com/debian\t-o Acquire::Retries=3 -qq update',
+      '3\tURIs: http://deb.debian.org/debian\t-o Acquire::Retries=3 -qq update',
+    ]);
+  });
+
+  it('refreshes default Debian lists on attempt 3 and fails closed on exhaustion or invalid commands', () => {
+    // 4. Already on default deb.debian.org: attempt 3 refreshes lists first.
+    const defaultRefresh = runRetryCase({
+      args: ['apt-get', 'install', '-y', 'zip'],
+      withMirror: false,
+      outcomes: [100, 100, 100, 0],
+    });
+    expect(defaultRefresh.status).toBe(0);
+    expect(defaultRefresh.calls).toEqual([
+      '1\tURIs: http://deb.debian.org/debian\tinstall -y zip',
+      '2\tURIs: http://deb.debian.org/debian\tinstall -y zip',
+      '3\tURIs: http://deb.debian.org/debian\tupdate',
+      '4\tURIs: http://deb.debian.org/debian\tinstall -y zip',
+    ]);
+
+    // 5. All 3 attempts fail -> fails closed with exact apt-get exit code 100.
+    const exhausted = runRetryCase({
+      args: ['apt-get', 'update'],
+      withMirror: false,
+      outcomes: [100, 100, 100],
+    });
+    expect(exhausted.status).toBe(100);
+    expect(exhausted.calls.length).toBe(3);
+
+    // 6. Fallback `apt-get update` fails twice -> fails closed without running
+    //    attempt 3 install against absent deb.debian.org lists.
+    const fallbackUpdateFailed = runRetryCase({
+      args: ['apt-get', 'install', '-y', 'zip'],
+      withMirror: true,
+      outcomes: [100, 100, 100, 100, 0],
+    });
+    expect(fallbackUpdateFailed.status).toBe(100);
+    expect(fallbackUpdateFailed.calls).toEqual([
+      '1\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y zip',
+      '2\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y zip',
+      '3\tURIs: http://deb.debian.org/debian\tupdate',
+      '4\tURIs: http://deb.debian.org/debian\tupdate',
+    ]);
+
+    // 7. Rejects non-apt-get invocation (fail closed).
+    const rejected = runRetryCase({
+      args: ['rm', '-rf', '/'],
+      withMirror: false,
+      outcomes: [0],
+    });
+    expect(rejected.status).toBe(2);
+    expect(rejected.calls).toEqual([]);
+  });
+
+  it('resolves every design-doc pointer introduced or updated for apt resilience and size headroom in both languages', () => {
+    const aptDoc = readFileSync(
+      'docs/design/2026-12-12-triage-container-apt-resilience.md',
+      'utf8',
+    );
+    const aptZh = readFileSync(
+      'docs/design/2026-12-12-triage-container-apt-resilience.zh-CN.md',
+      'utf8',
+    );
+    const aptRefs = [
+      ...workflow.matchAll(
+        /docs\/design\/2026-12-12-triage-container-apt-resilience\.md([^\n]+)/g,
+      ),
+    ];
+    expect(aptRefs.length).toBe(3);
+    for (const [, tail] of aptRefs) {
+      const sections = [...tail.matchAll(/\u00a7(\d+)\./g)].map((m) => m[1]);
+      expect(sections).toEqual(['1', '2', '3']);
+      for (const n of sections) {
+        expect(aptDoc).toContain(`## ${n}.`);
+        expect(aptZh).toContain(`## ${n}.`);
+      }
+    }
+
+    const tokenDoc = readFileSync(
+      'docs/design/2026-11-06-triage-ecs-token-isolation.md',
+      'utf8',
+    );
+    const tokenZh = readFileSync(
+      'docs/design/2026-11-06-triage-ecs-token-isolation.zh-CN.md',
+      'utf8',
+    );
+    expect(workflow).toContain(
+      'docs/design/2026-11-06-triage-ecs-token-isolation.md (section D).',
+    );
+    expect(tokenDoc).toContain('### D. Agent settings and denylist scope');
+    expect(tokenZh).toContain('### D. Agent 设置与 denylist 边界');
+
+    const pushDoc = readFileSync(
+      'docs/design/2026-11-29-verify-pr-on-push.md',
+      'utf8',
+    );
+    const pushZh = readFileSync(
+      'docs/design/2026-11-29-verify-pr-on-push.zh-CN.md',
+      'utf8',
+    );
+    for (const [enHeading, zhHeading] of [
+      ['Supersede policy', '取代策略'],
+      ['Runner routing', 'runner 路由'],
+      ['Report noise', '报告噪声'],
+    ]) {
+      expect(workflow).toContain(
+        `docs/design/2026-11-29-verify-pr-on-push.md (${enHeading}).`,
+      );
+      expect(pushDoc).toContain(`### ${enHeading}`);
+      expect(pushZh).toContain(`### ${zhHeading}`);
     }
   });
 });
