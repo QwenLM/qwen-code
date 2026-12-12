@@ -27,6 +27,46 @@ export interface SessionRecencyReadOptions {
   onSidecarRead?: () => void;
   /** Called only when fallback initialization returns a readable sidecar. */
   onSidecarWrite?: () => void;
+  /** Called when an existing sidecar is persistently unreadable (bad JSON, empty, oversized, non-regular, or POSIX symlink). */
+  onSidecarUnreadable?: () => void;
+  /** Called when sidecar lookup failed with a transient/unclassified I/O error (e.g. EMFILE, EACCES). */
+  onTransientReadError?: () => void;
+}
+
+export type SessionRecencyReadOutcome =
+  | { kind: 'valid'; value: string }
+  | { kind: 'missing' }
+  | { kind: 'unreadable' }
+  | { kind: 'error' };
+
+export function finalizeSessionRecencyFallback(
+  lookup: Exclude<SessionRecencyReadOutcome, { kind: 'valid' }>,
+  startTime: string | undefined,
+  lastPromptAt: string | undefined,
+  options: SessionRecencyReadOptions,
+  initialize: (fallback: string) => string | undefined,
+): string | undefined {
+  const time = Math.max(
+    Date.parse(startTime ?? '') || 0,
+    Date.parse(lastPromptAt ?? '') || 0,
+  );
+  if (time <= 0) return undefined;
+  const fallback = new Date(time).toISOString();
+  if (lookup.kind === 'unreadable') {
+    options.onSidecarUnreadable?.();
+    return fallback;
+  }
+  if (options.allowSidecarWrite === false) {
+    if (lookup.kind === 'error') options.onTransientReadError?.();
+    return fallback;
+  }
+  const init = initialize(fallback);
+  if (init !== undefined) {
+    options.onSidecarWrite?.();
+    return init;
+  }
+  if (lookup.kind === 'error') options.onTransientReadError?.();
+  return fallback;
 }
 
 export function sessionRecencyPath(
@@ -83,10 +123,10 @@ export function readSessionRecency(filePath: string): string | undefined {
   return readRecency(filePath)?.recencyAt;
 }
 
-export async function readSessionRecencyAsync(
+export async function readSessionRecencyOutcomeAsync(
   filePath: string,
   { signal }: { signal?: AbortSignal } = {},
-): Promise<string | undefined> {
+): Promise<SessionRecencyReadOutcome> {
   signal?.throwIfAborted();
   let handle: FileHandle | undefined;
   let closed = false;
@@ -101,7 +141,7 @@ export async function readSessionRecencyAsync(
   // Node's FileHandle.read does not honour an AbortSignal, so race the whole
   // operation against the signal and close the handle on abort to release the
   // libuv threadpool slot promptly. The abandoned read's rejection is swallowed.
-  const work = (async () => {
+  const work = (async (): Promise<SessionRecencyReadOutcome> => {
     handle = await openNoFollow(filePath, { nonBlocking: true });
     if (signal?.aborted) {
       closeHandle();
@@ -109,7 +149,7 @@ export async function readSessionRecencyAsync(
     }
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_RECENCY_BYTES)
-      return undefined;
+      return { kind: 'unreadable' };
     const buffer = Buffer.allocUnsafe(MAX_RECENCY_BYTES + 1);
     let totalRead = 0;
     while (totalRead <= MAX_RECENCY_BYTES) {
@@ -127,8 +167,12 @@ export async function readSessionRecencyAsync(
       totalRead += bytesRead;
       if (totalRead === stat.size) break;
     }
-    if (totalRead === 0 || totalRead > MAX_RECENCY_BYTES) return undefined;
-    return parseRecency(buffer.toString('utf8', 0, totalRead))?.recencyAt;
+    if (totalRead === 0 || totalRead > MAX_RECENCY_BYTES)
+      return { kind: 'unreadable' };
+    const parsed = parseRecency(buffer.toString('utf8', 0, totalRead));
+    return parsed
+      ? { kind: 'valid', value: parsed.recencyAt }
+      : { kind: 'unreadable' };
   })();
   work.catch(() => {
     // Swallow the abandoned operation's rejection after an abort/close.
@@ -145,13 +189,33 @@ export async function readSessionRecencyAsync(
     : null;
   try {
     return await (abortPromise ? Promise.race([work, abortPromise]) : work);
-  } catch {
+  } catch (error) {
     if (signal?.aborted) signal.throwIfAborted();
-    return undefined;
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { kind: 'missing' };
+    // On platforms without O_NOFOLLOW, openNoFollow also uses ELOOP for a
+    // concurrent identity swap — keep that classified as a transient error so
+    // an atomic replace is never pinned as unreadable.
+    if (
+      code === 'EISDIR' ||
+      code === 'ENXIO' ||
+      (code === 'ELOOP' && typeof fs.constants?.O_NOFOLLOW === 'number')
+    ) {
+      return { kind: 'unreadable' };
+    }
+    return { kind: 'error' };
   } finally {
     if (onAbort && signal) signal.removeEventListener('abort', onAbort);
     closeHandle();
   }
+}
+
+export async function readSessionRecencyAsync(
+  filePath: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<string | undefined> {
+  const outcome = await readSessionRecencyOutcomeAsync(filePath, options);
+  return outcome.kind === 'valid' ? outcome.value : undefined;
 }
 
 /** A legacy read must never overwrite a concurrent writer's new-turn stamp. */

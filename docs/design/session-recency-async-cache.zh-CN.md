@@ -33,19 +33,20 @@
 
 `packages/core/src/services/session-recency.ts` 导出 `readSessionRecencyAsync(filePath, { signal })`。它使用已有的异步 `openNoFollow(..., { nonBlocking: true })`：支持的平台以 `O_NOFOLLOW | O_NONBLOCK` 打开，其他平台保留补偿性的身份核对。读取前先 stat 已打开的 handle，只接受 1 至 4096 字节的常规文件。实现不调用 `handle.readFile('utf8')`（其内部会多做一次 `fstat` 和一次 EOF `read`，且文件在 `stat` 后暴涨时无内存上限），而是直接用有界 `handle.read(...)` 读入 4097 字节缓冲区，超过 4096 字节立即拒绝。JSON parse 与 version/timestamp/turn schema 校验和同步读取共用。无论成功或失败，handle 都在 `finally` 中关闭。
 
-文件缺失、0 字节空文件、软链、非常规文件、超限（含 `stat` 后增长）、坏 JSON 和非法记录都按同步读取的语义 fail closed 到 `undefined`。Abort 则不同：取消必须对调用方可见，不能误当作数据不存在。`SessionService.getSessionRecencyAt()` 先 await 异步读取，再执行既有 transcript fallback 和可选初始化。`readSessionRecencyAt()` 与 recency 写入方保留同步行为。
+文件缺失、0 字节空文件、软链、非常规文件、超限（含 `stat` 后增长）、坏 JSON 和非法记录通过 `readSessionRecencyAsync()` 按同步读取的语义 fail closed 到 `undefined`。Abort 则不同：整段操作与调用方 `AbortSignal` 竞速（`Promise.race` + abort 时关闭 handle），确保取消及时且对调用方可见，不会误当作数据不存在。内部 `readSessionRecencyOutcomeAsync()` 将查找划分为四态：`valid`（合法 sidecar）、`missing`（`ENOENT`/`ENOTDIR`）、`unreadable`（已存在但未通过常规文件、1..4096 字节、JSON/schema、`EISDIR`/`ENXIO` 或 POSIX `O_NOFOLLOW` `ELOOP` 校验；在无 `O_NOFOLLOW` 平台上 `ELOOP` 可能来自并发原子替换，故保守归为 `error`）以及 `error`（`EMFILE`/`EACCES`/`EIO` 等瞬时或未分类 I/O 失败）。`SessionService.getSessionRecencyAt()` 先 await 该异步读取再走 transcript fallback：遇 `unreadable` 时跳过同步 `initializeSessionRecencyAt()`（其 `linkSync` 必定 `EEXIST` 且不会覆盖）并上报 `onSidecarUnreadable`；遇 `error` 时上报 `onTransientReadError`。`readSessionRecencyAt()` 与 recency 写入方保留同步行为。
 
 ### 快照内 recency 条目
 
-`PersistedSessionListSnapshot` 新增 `recencyBySessionId` 与 `recencyInFlight`，生命周期参照 prompt-time 条目。每项缓存保存解析出的非空持久化值（`string`）、读取是否允许落盘，以及可选的自身写回声期限。`recencyInFlight` 按小写 sessionId 跟踪在途读取（稳态为空）并维护单调失效 epoch，防止并发 watcher 或 reconcile 失效之后，旧的在途读取把过期值写回缓存。
+`PersistedSessionListSnapshot` 新增 `recencyBySessionId` 与 `recencyInFlight`，生命周期参照 prompt-time 条目。每项缓存保存解析出的非空持久化值（`string`）、该条目是否权威（合法 sidecar 读取、成功 fallback 落盘或持久不可读 sidecar 降级为 `persisted: true`；缺失 sidecar 上的只读降级为 `persisted: false`），以及可选的自身写回声期限。`recencyInFlight` 按小写 sessionId 跟踪在途读取（稳态为空）并维护单调失效 epoch，防止并发 watcher 或 reconcile 失效之后，旧的在途读取把过期值写回缓存。
 
 冷扫描与增量快照替换都携带该缓存。`enrichRecencyTimes()` 接收快照 map、在途跟踪 map 和 live 会话 ID 集合：
 
 - 非 live 缓存命中同时回填 cursor floor（`persistedTimes`）与 `session.recencyAt`，既不调用也不实例化 `SessionService`。
-- 未命中沿既有并发上限走异步 service 读取，并通过 `waitForQuestionTime` 对 `signal` 立即竞速取消；仅对非 live 会话、结果非空（`!== undefined`）、未取消且在途 epoch 未推进时写入缓存。
-- 瞬态 `undefined`（如 `EMFILE`/`EACCES`）永不写入 30 秒快照缓存。
+- 未命中沿既有并发上限走异步 service 读取，并通过 `waitForQuestionTime` 对 `signal` 立即竞速取消；仅对非 live 会话、结果非空（`!== undefined`）、未取消、在途 epoch 未推进，且结果属于权威态（`onSidecarRead`、`onSidecarWrite` 或 `onSidecarUnreadable`）或无瞬时错误的只读降级（`!allowSidecarWrite && !transientReadErrorObserved`）时写入缓存。
+- 持久不可读的 sidecar（畸形 JSON、0 字节、超限、非法 schema、非常规文件或 POSIX 软链）将其非空 transcript fallback 以 `persisted: true` 且无回声窗口写入缓存，因此热写使能请求执行零次 sidecar I/O，而任意外部修复、删除或 transcript 更新都会立即驱逐。
+- 瞬时 I/O 失败（如 `EMFILE`/`EACCES`）、写使能初始化失败以及瞬态 `undefined` 在写使能和只读请求下均永不钉入 30 秒快照缓存。
 - live 会话始终重新解析与合并，避免旧的持久化条目遮蔽内存中的新 recency。
-- `allowSidecarWrite=false` 得到的值可供后续只读请求使用，但后续可写请求必须重新解析，不能跳过初始化。
+- `allowSidecarWrite=false` 在缺失 sidecar 上得到的值可供后续只读请求使用，但后续可写请求必须重新解析，不能跳过初始化。
 - 内部列表结果把同一份快照 map 传到最后仅针对当前页的 enrichment，避免出现失去缓存跟踪的第二套缓存。
 
 ### 精准失效与写回声

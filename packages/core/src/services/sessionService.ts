@@ -5,9 +5,10 @@
  */
 
 import {
+  finalizeSessionRecencyFallback,
   initializeSessionRecency,
   readSessionRecency,
-  readSessionRecencyAsync,
+  readSessionRecencyOutcomeAsync,
   sessionRecencyPath,
   type SessionRecencyReadOptions,
 } from './session-recency.js';
@@ -3744,31 +3745,28 @@ export class SessionService {
     state: SessionArchiveState = 'active',
     options: SessionRecencyReadOptions = {},
   ): Promise<string | undefined> {
-    options.signal?.throwIfAborted();
+    const { signal, allowSidecarWrite } = options;
+    signal?.throwIfAborted();
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
     const file = sessionRecencyPath(this.getChatsDirForState(state), sessionId);
-    const existing = await readSessionRecencyAsync(file, options);
-    if (existing !== undefined) {
+    const lookup = await readSessionRecencyOutcomeAsync(file, options);
+    if (lookup.kind === 'valid') {
       options.onSidecarRead?.();
-      return existing;
+      return lookup.value;
     }
     const item = await this.getSessionListItem(sessionId, state);
-    options.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     if (!item) return undefined;
-    const { onSidecarWrite, onSidecarRead, ...opts } = options;
-    void onSidecarRead;
+    const opts = { signal, allowSidecarWrite };
     const prompt = await this.getLastUserPromptAt(sessionId, state, opts);
-    options.signal?.throwIfAborted();
-    const time = Math.max(
-      Date.parse(item.startTime) || 0,
-      Date.parse(prompt ?? '') || 0,
+    signal?.throwIfAborted();
+    return finalizeSessionRecencyFallback(
+      lookup,
+      item.startTime,
+      prompt,
+      options,
+      (fallback) => this.initializeSessionRecencyAt(sessionId, fallback, state),
     );
-    if (time <= 0) return undefined;
-    const fallback = new Date(time).toISOString();
-    if (options.allowSidecarWrite === false) return fallback;
-    const init = this.initializeSessionRecencyAt(sessionId, fallback, state);
-    if (init !== undefined) onSidecarWrite?.();
-    return init ?? fallback;
   }
 
   getPromptTimeScanLimits(): PromptTimeScanLimits {

@@ -2709,6 +2709,8 @@ async function enrichRecencyTimes(
       let persisted: string | undefined;
       let sidecarWriteObserved = false;
       let sidecarReadObserved = false;
+      let sidecarUnreadableObserved = false;
+      let transientReadErrorObserved = false;
       const cacheable =
         recencyCache !== undefined && !liveSessionIds?.has(session.sessionId);
       const inFlightKey =
@@ -2736,6 +2738,12 @@ async function enrichRecencyTimes(
                   onSidecarRead: () => {
                     sidecarReadObserved = true;
                   },
+                  onSidecarUnreadable: () => {
+                    sidecarUnreadableObserved = true;
+                  },
+                  onTransientReadError: () => {
+                    transientReadErrorObserved = true;
+                  },
                 }
               : {}),
             ...(cacheable && allowSidecarWrite
@@ -2749,11 +2757,15 @@ async function enrichRecencyTimes(
           readOptions.signal,
         );
         readOptions.signal?.throwIfAborted();
-        const authoritative = sidecarWriteObserved || sidecarReadObserved;
+        const authoritative =
+          sidecarWriteObserved ||
+          sidecarReadObserved ||
+          sidecarUnreadableObserved;
         if (
           cacheable &&
           persisted !== undefined &&
-          (authoritative || !allowSidecarWrite) &&
+          (authoritative ||
+            (!allowSidecarWrite && !transientReadErrorObserved)) &&
           (inFlightState === undefined || inFlightState.epoch === epochBefore)
         ) {
           recencyCache.set(session.sessionId, {

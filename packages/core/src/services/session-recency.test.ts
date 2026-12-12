@@ -13,6 +13,7 @@ import {
   initializeSessionRecency,
   readSessionRecency,
   readSessionRecencyAsync,
+  readSessionRecencyOutcomeAsync,
   recordSessionRecency,
   sessionRecencyPath,
 } from './session-recency.js';
@@ -658,5 +659,115 @@ describe('session recency', () => {
     ).rejects.toThrow();
     expect(read).toHaveBeenCalledOnce();
     expect(fs.existsSync(sessionRecencyPath(chats, SESSION_ID))).toBe(false);
+  });
+
+  it('classifies missing, unreadable, valid, and transient-error outcomes', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-recency-outcome-'));
+    try {
+      const target = sessionRecencyPath(dir, SESSION_ID);
+      await expect(readSessionRecencyOutcomeAsync(target)).resolves.toEqual({
+        kind: 'missing',
+      });
+
+      fs.writeFileSync(target, '');
+      await expect(readSessionRecencyOutcomeAsync(target)).resolves.toEqual({
+        kind: 'unreadable',
+      });
+
+      fs.writeFileSync(target, '{broken');
+      await expect(readSessionRecencyOutcomeAsync(target)).resolves.toEqual({
+        kind: 'unreadable',
+      });
+
+      fs.writeFileSync(
+        target,
+        JSON.stringify({ version: 1, recencyAt: PROMPT }),
+      );
+      await expect(readSessionRecencyOutcomeAsync(target)).resolves.toEqual({
+        kind: 'valid',
+        value: PROMPT,
+      });
+
+      const emfile = Object.assign(new Error('too many open files'), {
+        code: 'EMFILE',
+      });
+      const openSpy = vi
+        .spyOn(fs.promises, 'open')
+        .mockRejectedValueOnce(emfile);
+      try {
+        await expect(readSessionRecencyOutcomeAsync(target)).resolves.toEqual({
+          kind: 'error',
+        });
+      } finally {
+        openSpy.mockRestore();
+      }
+
+      if (process.platform !== 'win32') {
+        const linked = sessionRecencyPath(
+          dir,
+          '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+        );
+        fs.symlinkSync(target, linked);
+        await expect(readSessionRecencyOutcomeAsync(linked)).resolves.toEqual({
+          kind: 'unreadable',
+        });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports unreadable sidecars without invoking sync initialization', async () => {
+    const { service, chats } = setupTranscript();
+    const sidecar = sessionRecencyPath(chats, SESSION_ID);
+    const initSpy = vi.spyOn(service, 'initializeSessionRecencyAt');
+    for (const payload of ['', '{malformed']) {
+      fs.writeFileSync(sidecar, payload);
+      const onSidecarRead = vi.fn();
+      const onSidecarWrite = vi.fn();
+      const onSidecarUnreadable = vi.fn();
+      const onTransientReadError = vi.fn();
+      await expect(
+        service.getSessionRecencyAt(SESSION_ID, 'active', {
+          onSidecarRead,
+          onSidecarWrite,
+          onSidecarUnreadable,
+          onTransientReadError,
+        }),
+      ).resolves.toBe(PROMPT);
+      expect(onSidecarUnreadable).toHaveBeenCalledOnce();
+      expect(onSidecarRead).not.toHaveBeenCalled();
+      expect(onSidecarWrite).not.toHaveBeenCalled();
+      expect(onTransientReadError).not.toHaveBeenCalled();
+    }
+    expect(initSpy).not.toHaveBeenCalled();
+  });
+
+  it('reports transient read errors instead of marking the sidecar unreadable', async () => {
+    const { service, chats } = setupTranscript();
+    const sidecar = sessionRecencyPath(chats, SESSION_ID);
+    fs.writeFileSync(
+      sidecar,
+      JSON.stringify({ version: 1, recencyAt: '2026-06-01T00:00:00.000Z' }),
+    );
+    const emfile = Object.assign(new Error('too many open files'), {
+      code: 'EMFILE',
+    });
+    const openSpy = vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(emfile);
+    const onSidecarUnreadable = vi.fn();
+    const onTransientReadError = vi.fn();
+    try {
+      await expect(
+        service.getSessionRecencyAt(SESSION_ID, 'active', {
+          allowSidecarWrite: false,
+          onSidecarUnreadable,
+          onTransientReadError,
+        }),
+      ).resolves.toBe(PROMPT);
+      expect(onTransientReadError).toHaveBeenCalledOnce();
+      expect(onSidecarUnreadable).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

@@ -507,10 +507,342 @@ describe('session recency async cache', () => {
     });
     expect(read).toHaveBeenCalledOnce();
 
+    // A subsequent read-only request must also miss — the failed write-enabled
+    // lookup must not have stored a non-authoritative entry in the cache.
+    await listWorkspaceSessionsForResponse(bridge, workspaceCwd, options, {
+      runtimeBaseDir,
+      allowSidecarWrite: false,
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+
     await listWorkspaceSessionsForResponse(bridge, workspaceCwd, options, {
       runtimeBaseDir,
     });
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(3);
     init.mockRestore();
+  });
+
+  it('does not cache a read-only result after a transient sidecar read error', async () => {
+    const row = summary(1);
+    await persist(row);
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    const sidecarRecency = summary(30).createdAt;
+    const sidecarPath = path.join(chats, `${row.sessionId}.recency.json`);
+    await fs.writeFile(
+      sidecarPath,
+      JSON.stringify({ version: 1, recencyAt: sidecarRecency }),
+    );
+    const { bridge } = bridgeFor([]);
+    const read = vi.spyOn(SessionService.prototype, 'getSessionRecencyAt');
+    const realOpen = fs.open.bind(fs);
+    let injected = false;
+    const openSpy = vi
+      .spyOn(fs, 'open')
+      .mockImplementation(async (targetPath, ...args) => {
+        if (!injected && String(targetPath) === sidecarPath) {
+          injected = true;
+          throw Object.assign(new Error('too many open files'), {
+            code: 'EMFILE',
+          });
+        }
+        return realOpen(targetPath, ...args);
+      });
+    const options = { sortBy: 'recencyAt' as const, size: 10 };
+
+    const first = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      options,
+      { runtimeBaseDir, allowSidecarWrite: false },
+    );
+    expect(injected).toBe(true);
+    expect(first.sessions[0]?.recencyAt).toBe(row.createdAt);
+    expect(read).toHaveBeenCalledOnce();
+
+    const second = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      options,
+      { runtimeBaseDir, allowSidecarWrite: false },
+    );
+    expect(second.sessions[0]?.recencyAt).toBe(sidecarRecency);
+    expect(read).toHaveBeenCalledTimes(2);
+    openSpy.mockRestore();
+  });
+
+  it.skipIf(process.platform === 'darwin')(
+    'caches transcript fallback for persistently unreadable sidecars and evicts on repair',
+    async () => {
+      const malformed = summary(1);
+      const empty = summary(2);
+      const valid = summary(3);
+      await Promise.all([persist(malformed), persist(empty), persist(valid)]);
+      const chats = path.join(
+        new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+        'chats',
+      );
+      await fs.writeFile(
+        path.join(chats, `${malformed.sessionId}.recency.json`),
+        '{not-json',
+      );
+      await fs.writeFile(
+        path.join(chats, `${empty.sessionId}.recency.json`),
+        '',
+      );
+      await fs.writeFile(
+        path.join(chats, `${valid.sessionId}.recency.json`),
+        JSON.stringify({ version: 1, recencyAt: summary(10).createdAt }),
+      );
+      let emit = (_filename: string) => {};
+      vi.spyOn(fsSync, 'watch').mockImplementation(((...args: unknown[]) => {
+        const listener = args[2] as fsSync.WatchListener<string>;
+        emit = (filename) => listener('rename', filename);
+        return {
+          on: vi.fn(),
+          close: vi.fn(),
+        } as unknown as fsSync.FSWatcher;
+      }) as typeof fsSync.watch);
+      const read = vi.spyOn(SessionService.prototype, 'getSessionRecencyAt');
+      const init = vi.spyOn(
+        SessionService.prototype,
+        'initializeSessionRecencyAt',
+      );
+      const { bridge } = bridgeFor([]);
+      const options = {
+        view: 'organized' as const,
+        sortBy: 'recencyAt' as const,
+        size: 10,
+      };
+
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        options,
+        { runtimeBaseDir },
+      );
+      expect(first.sessions.map((s) => s.sessionId)).toEqual([
+        valid.sessionId,
+        empty.sessionId,
+        malformed.sessionId,
+      ]);
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(init).not.toHaveBeenCalled();
+
+      // Warm write-enabled request must reuse cached fallbacks with zero re-reads.
+      const warm = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        options,
+        { runtimeBaseDir },
+      );
+      expect(warm.sessions.map((s) => s.sessionId)).toEqual([
+        valid.sessionId,
+        empty.sessionId,
+        malformed.sessionId,
+      ]);
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(init).not.toHaveBeenCalled();
+
+      // Repairing the bad sidecar must evict immediately (no self-echo window).
+      const repaired = summary(30).createdAt;
+      await fs.writeFile(
+        path.join(chats, `${malformed.sessionId}.recency.json`),
+        JSON.stringify({ version: 1, recencyAt: repaired }),
+      );
+      emit(`${malformed.sessionId}.recency.json`);
+
+      const afterRepair = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        options,
+        { runtimeBaseDir },
+      );
+      expect(afterRepair.sessions[0]?.sessionId).toBe(malformed.sessionId);
+      expect(afterRepair.sessions[0]?.recencyAt).toBe(repaired);
+      expect(read).toHaveBeenCalledTimes(4);
+    },
+  );
+
+  it('feeds the cursor floor from warm recency cache hits across page boundaries', async () => {
+    // Session A has a newer transcript updatedAt (00:59) than its persisted
+    // recency sidecar (00:10). It is emitted live on page 1 (at 00:55), then
+    // retires to cache-served on page 2+. If the cache-hit path stopped
+    // feeding persistedTimeById, page 2 would read A's updatedAt (00:59 >
+    // page 2's 00:40 boundary), prematurely drop A from the cursor's emitted
+    // set, and emit A a second time at the end of the walk.
+    const a = summary(59);
+    const b = summary(40);
+    const c = summary(30);
+    const d = summary(20);
+    await Promise.all([persist(a), persist(b), persist(c), persist(d)]);
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    const sidecars: Array<[BridgeSessionSummary, string]> = [
+      [a, summary(10).createdAt],
+      [b, summary(40).createdAt],
+      [c, summary(30).createdAt],
+      [d, summary(20).createdAt],
+    ];
+    for (const [row, recencyAt] of sidecars) {
+      await fs.writeFile(
+        path.join(chats, `${row.sessionId}.recency.json`),
+        JSON.stringify({ version: 1, recencyAt }),
+      );
+    }
+    const { bridge, list } = bridgeFor([]);
+    const read = vi.spyOn(SessionService.prototype, 'getSessionRecencyAt');
+
+    // Warm the snapshot recency cache for all 4 sessions.
+    await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { view: 'organized', sortBy: 'recencyAt', size: 10 },
+      { runtimeBaseDir },
+    );
+    expect(read).toHaveBeenCalledTimes(4);
+
+    // Page 1: A is live at 00:55 so it is emitted first and carried in cursor.
+    list.mockReturnValue([{ ...a, recencyAt: summary(55).createdAt }]);
+    const page1 = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { view: 'organized', sortBy: 'recencyAt', size: 1 },
+      { runtimeBaseDir },
+    );
+    expect(page1.sessions.map((s) => s.sessionId)).toEqual([a.sessionId]);
+    expect(page1.nextCursor).toBeDefined();
+    const readsAfterPage1 = read.mock.calls.length;
+
+    // Page 2+: A retires to non-live so every row is served from cache hits.
+    list.mockReturnValue([]);
+    const seen = page1.sessions.map((s) => s.sessionId);
+    let cursor = page1.nextCursor;
+    while (cursor) {
+      const next = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', sortBy: 'recencyAt', size: 1, cursor },
+        { runtimeBaseDir },
+      );
+      seen.push(...next.sessions.map((s) => s.sessionId));
+      cursor = next.nextCursor;
+    }
+
+    expect(seen).toEqual([a.sessionId, b.sessionId, c.sessionId, d.sessionId]);
+    expect(read).toHaveBeenCalledTimes(readsAfterPage1);
+  });
+
+  it('evicts the changed session recency via fingerprint refresh on darwin (no fs.watch)', async () => {
+    const rows = [summary(1), summary(2)];
+    await Promise.all(rows.map((row) => persist(row)));
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    for (const row of rows) {
+      await fs.writeFile(
+        path.join(chats, `${row.sessionId}.recency.json`),
+        JSON.stringify({ version: 1, recencyAt: row.createdAt }),
+      );
+    }
+
+    const platformSpy = vi
+      .spyOn(process, 'platform', 'get')
+      .mockReturnValue('darwin');
+    vi.resetModules();
+    let darwinList: typeof listWorkspaceSessionsForResponse | undefined;
+    let darwinInvalidate:
+      | typeof invalidateWorkspaceSessionListCache
+      | undefined;
+    let nowSpy: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const coreMod = await import('@qwen-code/qwen-code-core');
+      const listMod = await import('./session-list.js');
+      darwinList = listMod.listWorkspaceSessionsForResponse;
+      darwinInvalidate = listMod.invalidateWorkspaceSessionListCache;
+
+      const read = vi.spyOn(
+        coreMod.SessionService.prototype,
+        'getSessionRecencyAt',
+      );
+      const scan = vi.spyOn(coreMod.SessionService.prototype, 'listSessions');
+      const { bridge } = bridgeFor([]);
+      const options = {
+        view: 'organized' as const,
+        sortBy: 'recencyAt' as const,
+        size: 10,
+      };
+
+      const baseNow = Date.now();
+      let fakeNow = baseNow;
+      nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+
+      const first = await darwinList(bridge, workspaceCwd, options, {
+        runtimeBaseDir,
+      });
+      expect(first.sessions.map((row) => row.sessionId)).toEqual([
+        rows[1]!.sessionId,
+        rows[0]!.sessionId,
+      ]);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(scan).toHaveBeenCalledOnce();
+
+      // Advance past the 2s coarse/full-stat window while staying inside the 30s
+      // watched TTL: an unchanged directory must still hit cache.
+      fakeNow += 3_000;
+      await darwinList(bridge, workspaceCwd, options, { runtimeBaseDir });
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(scan).toHaveBeenCalledOnce();
+
+      // External turn updates rows[0]'s transcript + recency sidecar.
+      const updatedRecency = summary(20).createdAt;
+      const transcriptPath = path.join(chats, `${rows[0]!.sessionId}.jsonl`);
+      await fs.appendFile(
+        transcriptPath,
+        `${JSON.stringify({
+          type: 'user',
+          uuid: `${rows[0]!.sessionId}-user-2`,
+          parentUuid: `${rows[0]!.sessionId}-user`,
+          sessionId: rows[0]!.sessionId,
+          timestamp: updatedRecency,
+          version: '1.0.0',
+          message: { role: 'user', parts: [{ text: 'follow-up' }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await fs.writeFile(
+        path.join(chats, `${rows[0]!.sessionId}.recency.json`),
+        JSON.stringify({ version: 1, recencyAt: updatedRecency }),
+      );
+      // Force distinct file & directory mtime so fingerprinting reliably sees
+      // the change regardless of coarse filesystem clock granularity.
+      const bumped = new Date(baseNow + 10_000);
+      await fs.utimes(transcriptPath, bumped, bumped);
+      await fs.utimes(chats, bumped, bumped);
+      fakeNow += 3_000;
+
+      const refreshed = await darwinList(bridge, workspaceCwd, options, {
+        runtimeBaseDir,
+      });
+      expect(refreshed.sessions[0]?.sessionId).toBe(rows[0]!.sessionId);
+      expect(refreshed.sessions[0]?.recencyAt).toBe(updatedRecency);
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(read.mock.calls[2]?.[0]).toBe(rows[0]!.sessionId);
+      expect(scan).toHaveBeenCalledOnce();
+    } finally {
+      nowSpy?.mockRestore();
+      darwinInvalidate?.({
+        runtimeBaseDir,
+        workspaceCwd,
+        archiveStates: ['active', 'archived'],
+      });
+      platformSpy.mockRestore();
+      vi.resetModules();
+    }
   });
 });
