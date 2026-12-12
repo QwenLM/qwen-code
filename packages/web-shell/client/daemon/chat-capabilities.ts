@@ -241,4 +241,5 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   realtime_voice: [],
   realtime_voice_web: [],
   web_terminal: ['terminal'],
+  session_search_stream: [],
 };

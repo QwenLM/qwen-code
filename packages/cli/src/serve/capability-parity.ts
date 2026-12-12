@@ -685,6 +685,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     evidence:
       'surface:SESSION_TERMINAL_TICKET,docs:docs/design/2026-11-10-managed-web-terminal.md',
   },
+  session_search_stream: LEGACY_ONLY(
+    'scans the legacy daemon local chats dir; Managed has no local transcript store to search',
+  ),
 };
 
 export interface CapabilityParityMatrix {

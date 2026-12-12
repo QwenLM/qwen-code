@@ -730,6 +730,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // that only know the native Host never offer its macOS install flow here.
   realtime_voice_web: { since: 'v1' },
   web_terminal: { since: 'v1' },
+  // Cross-workspace session search over one streaming connection
+  // (`POST /sessions/search/stream`): server-side metadata matching followed by
+  // bounded-concurrency transcript content search, with incremental hits and
+  // per-workspace progress. Independent of the per-workspace
+  // `GET /workspaces/:workspace/sessions/search` route, which stays available.
+  session_search_stream: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;
