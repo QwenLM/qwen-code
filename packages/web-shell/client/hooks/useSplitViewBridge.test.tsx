@@ -36,7 +36,7 @@ describe('useSplitViewBridge', () => {
       mainView: 'split',
       overloadPaused: false,
       sessionId: 'outer',
-      closeUsageTabs,
+      closeUsageTabsRef: { current: closeUsageTabs },
       splitSessionIdsRef: { current: ['a', 'b', 'c'] },
       externalSplitControlled: false,
       setSplitSessionIds,
@@ -109,6 +109,12 @@ describe('useSplitViewBridge', () => {
   it('keeps onPanesChange stable so SplitView reporting cannot loop', () => {
     const { latest, rerender } = mount();
     const first = latest().onPanesChange;
+    // A changing (e.g. language-dependent) function identity must not churn
+    // the reported callback, or SplitView would re-publish its list as if the
+    // user had closed a pane.
+    rerender({ closeUsageTabsRef: { current: vi.fn() } });
+    expect(latest().onPanesChange).toBe(first);
+
     rerender({ mainView: 'split', overloadPaused: true });
     expect(latest().onPanesChange).toBe(first);
     expect(latest().paneProps.overloadPaused).toBe(true);

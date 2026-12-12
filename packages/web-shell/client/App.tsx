@@ -12925,11 +12925,13 @@ export function App({
     workspace.status,
     workspaceCapabilitiesReady,
   ]);
+  const closeUsageTabsRef = useRef(closeUsageTabs);
+  closeUsageTabsRef.current = closeUsageTabs;
   const splitBridge = useSplitViewBridge({
     mainView,
     overloadPaused: overloadPaused && !managedMode,
     sessionId: connection.sessionId,
-    closeUsageTabs,
+    closeUsageTabsRef,
     splitSessionIdsRef,
     externalSplitControlled,
     setSplitSessionIds,

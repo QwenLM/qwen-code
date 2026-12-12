@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 import {
+  enforcePaneWidthFloor,
   reconcilePaneWeights,
   reorderPaneIds,
   resetPaneWeights,
@@ -18,6 +19,7 @@ import {
   resizePairToExtreme,
   resolveEffectiveLayoutMode,
   resolveGridColumns,
+  SPLIT_DIVIDER_WIDTH_PX,
   SPLIT_MIN_PANE_WIDTH_PX,
   useSplitLayout,
   type UseSplitLayoutResult,
@@ -174,6 +176,21 @@ describe('useSplitLayout pure helpers', () => {
     expect(reorderPaneIds(ids, 0, 5)).toBe(ids);
   });
 
+  it('re-floors a low-weight survivor without flattening the tuned ratio', () => {
+    const floored = enforcePaneWidthFloor({
+      paneIds: ['s1', 's3'],
+      weights: { s1: 0.1, s3: 1.54 },
+      containerWidth: 1000,
+    });
+    const effectiveWidth = 1000 - SPLIT_DIVIDER_WIDTH_PX;
+    const minimum = (300 / effectiveWidth) * 2;
+    expect((floored.s1! / 2) * effectiveWidth).toBeCloseTo(300, 6);
+    expect(floored.s1).toBeCloseTo(minimum, 6);
+    // Above-floor panes give up share proportionally, not all to the default 1.
+    expect(floored.s3).toBeGreaterThan(1);
+    expect(Object.values(floored).reduce((a, b) => a + b, 0)).toBeCloseTo(2, 6);
+  });
+
   it('resets all pane weights to 1', () => {
     expect(resetPaneWeights(['a', 'b', 'c'])).toEqual({ a: 1, b: 1, c: 1 });
   });
@@ -196,13 +213,16 @@ describe('useSplitLayout hook', () => {
     sessionStorage.clear();
   });
 
-  function mountHook(paneIds: string[]): {
+  function mountHook(
+    paneIds: string[],
+    readWidth?: () => number | undefined,
+  ): {
     latest: () => UseSplitLayoutResult;
     rerender: (next: string[]) => void;
   } {
     let latest!: UseSplitLayoutResult;
     function Harness({ ids }: { ids: string[] }) {
-      latest = useSplitLayout(ids);
+      latest = useSplitLayout(ids, readWidth);
       return null;
     }
     act(() => root.render(<Harness ids={paneIds} />));
@@ -300,7 +320,10 @@ describe('useSplitLayout hook', () => {
       6,
     );
 
-    // Mirror case: removing a tuned pane cannot strand a survivor below floor.
+    // The tuned above-floor survivor must not be flattened to the equal
+    // baseline by the membership correction.
+    expect(added.s1).toBeGreaterThan(1);
+
     act(() => hook.latest().jumpDividerExtreme(1, 'min', 1180));
     hook.rerender(['s1', 's3']);
     const removed = hook.latest().weights;
@@ -355,6 +378,33 @@ describe('useSplitLayout hook', () => {
     for (const id of ['s1', 's2', 's3']) {
       expect((hook.latest().weights[id]! / 3) * 1180).toBeGreaterThanOrEqual(
         SPLIT_MIN_PANE_WIDTH_PX,
+      );
+    }
+  });
+
+  it('uses live geometry after a viewport shrink and rejects invalid width reads', () => {
+    let viewportWidth = 1600;
+    const hook = mountHook(['s1', 's2'], () => viewportWidth);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', 1600));
+
+    viewportWidth = 1000;
+    hook.rerender(['s1', 's2', 's3']);
+    const narrowed = hook.latest().weights;
+    for (const id of ['s1', 's2', 's3']) {
+      expect((narrowed[id]! / 3) * 980).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX,
+      );
+    }
+    expect(narrowed.s1).toBeGreaterThan(1);
+
+    viewportWidth = 0;
+    hook.rerender(['s1', 's2', 's4']);
+    // Invalid reads must not discard the valid floor record. Above-floor
+    // survivors may redistribute while the id changes, so assert the contract
+    // rather than requiring byte-for-byte proportions.
+    for (const id of ['s1', 's2', 's4']) {
+      expect((hook.latest().weights[id]! / 3) * 980).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX - 1e-6,
       );
     }
   });

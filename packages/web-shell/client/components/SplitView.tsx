@@ -476,6 +476,10 @@ export function SplitView({
       mountedRef.current = false;
     };
   }, []);
+  const getContainerWidth = useCallback(
+    () => panesRef.current?.clientWidth ?? 0,
+    [],
+  );
   const {
     layoutMode,
     setLayoutMode,
@@ -486,7 +490,7 @@ export function SplitView({
     nudgeDivider,
     jumpDividerExtreme,
     resetWeights,
-  } = useSplitLayout(paneIds);
+  } = useSplitLayout(paneIds, getContainerWidth);
   const [creatingPane, setCreatingPane] = useState(false);
   const creatingPaneRef = useRef(false);
   const createSeqRef = useRef(0);
@@ -558,6 +562,7 @@ export function SplitView({
     if (addedSessionId) {
       setMaximizedPaneId(null);
       setActivePaneId(addedSessionId);
+      setPaneFocusId(addedSessionId);
     }
   }, [normalizedSessionIds, sessionIdsControlled]);
 
@@ -679,9 +684,10 @@ export function SplitView({
       }
       const next = [...currentPaneIds, sessionId];
       // Reveal the freshly added pane rather than leaving it hidden behind a
-      // still-maximized one.
+      // still-maximized one, including off the right edge of an overflowing row.
       setMaximizedPaneId(null);
       setActivePaneId(sessionId);
+      setPaneFocusId(sessionId);
       if (sessionIdsControlled) {
         onPanesChange?.(next);
       } else {
@@ -752,7 +758,9 @@ export function SplitView({
     }
     if (workspaceCwd) {
       const entry = advertisedWorkspaces.find((ws) => ws.cwd === workspaceCwd);
-      return entry ? entry.kind !== 'live' && entry.trusted : true;
+      // A locked cwd absent from the daemon's advertised list cannot be
+      // established as trusted; never silently create in an unknown workspace.
+      return Boolean(entry && entry.kind !== 'live' && entry.trusted);
     }
     if (!includeOtherWorkspaces) {
       const primary =

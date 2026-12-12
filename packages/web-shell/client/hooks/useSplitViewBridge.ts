@@ -16,7 +16,9 @@ export interface SplitViewBridgeParams {
   mainView: string;
   overloadPaused: boolean;
   sessionId: string | undefined;
-  closeUsageTabs: (sessionIds?: readonly string[], paneOnly?: boolean) => void;
+  closeUsageTabsRef: {
+    current: (sessionIds?: readonly string[], paneOnly?: boolean) => void;
+  };
   splitSessionIdsRef: { current: string[] };
   externalSplitControlled: boolean;
   setSplitSessionIds: (sessionIds: string[]) => void;
@@ -33,13 +35,14 @@ export interface SplitViewBridgeParams {
  *
  * `onPanesChange` must stay referentially stable — SplitView reports its pane
  * list from an effect, so a new callback identity every render would loop it.
- * Every dependency below is a ref or a state setter for that reason.
+ * Function identities owned by App (including a language-dependent callback)
+ * are read through refs so refreshing them cannot republish the pane list.
  */
 export function useSplitViewBridge({
   mainView,
   overloadPaused,
   sessionId,
-  closeUsageTabs,
+  closeUsageTabsRef,
   splitSessionIdsRef,
   externalSplitControlled,
   setSplitSessionIds,
@@ -59,7 +62,7 @@ export function useSplitViewBridge({
   const onPanesChange = useCallback(
     (sessionIds: string[]) => {
       const nextIds = new Set(sessionIds);
-      closeUsageTabs(
+      closeUsageTabsRef.current(
         splitSessionIdsRef.current.filter((id) => !nextIds.has(id)),
         true,
       );
@@ -68,8 +71,8 @@ export function useSplitViewBridge({
       }
       onSplitSessionIdsChangeRef.current?.(sessionIds);
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the ref wrapper is deliberately not an input; invoke its current function at call time instead of re-publishing the pane list on identity changes
     [
-      closeUsageTabs,
       externalSplitControlled,
       splitSessionIdsRef,
       setSplitSessionIds,

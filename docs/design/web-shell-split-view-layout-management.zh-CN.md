@@ -106,6 +106,7 @@
   - 已在分屏中的会话（索引 `idx`）：显示紧凑序号角标（`idx + 1`，在 `@media (pointer: coarse)` 下扩至 ≥24×24，带 `data-web-shell-split-pane-index`）。点击角标阻止冒泡并调用 `onFocusSplitPane(session.sessionId)`，滚动并聚焦右侧对应窗格（若当前最大化了其他窗格则切到目标窗格）；在触摸端使用 `SessionActionSheet` 时同步提供「聚焦窗格 N」操作项，避免误触退出分屏；点击会话行其他区域保持进入单聊的既有行为。
   - 未在分屏中、分屏未满额（`< MAX_SPLIT_PANES`）且该行非 `busy` 状态的会话：展示 hover/focus 显现的一键「添加到分屏」图标按钮，点击阻止冒泡并直接调用 `onAddSessionToSplitView(session.sessionId)`。
   - 溢出菜单中既有的「添加到分屏」项及其禁用状态与提示保持不变。
+- 明确选择工作区后，仅针对这次有意的焦点移交抑制 Radix 默认的触发器焦点还原，使新建窗格可以获得焦点；Escape 或取消操作仍正常将焦点还给触发器。
 
 ### 3.6 分屏链接分享安全边界
 
@@ -130,12 +131,19 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 ### 3.8 后续加固（第二轮评审）
 
 - **分享链接的斜杠路由 hash**：`buildShareableSplitUrl` 也会清除 `#/?token=x`、`#/session/s1?token=x` 这类斜杠路由 hash 中的 `token`（任意大小写及编码形式），只解析路由后的 query，而非把整个 fragment 交给 `URLSearchParams`（否则键名会变成 `/session/s1?token`）。不含 token 的良性路由链接不做重新序列化，逐字节保持不变。
-- **窗格集合变化时重套下限**：仅按比例归一化会在增删窗格后把一个此前已拖到 300px 下限的窗格重新分到 CSS `min-width: 300px` 钳制线以下，而 `aria-valuenow` 仍报告旧模型。`enforcePaneWidthFloor` 复用拖拽路径的 `minBound` 推导并从上超下限的窗格按比例补回缺口，宽度取最近一次 resize/nudge/jump 实测；未测得宽度或整行无法满足下限时退回等宽。重置用例先给第三栏加偏移，pair-local reset 无法满足该断言。
+- **窗格集合变化时重套下限**：仅按比例归一化会在增删窗格后把一个此前已拖到 300px 下限的窗格重新分到 CSS `min-width: 300px` 钳制线以下，而 `aria-valuenow` 仍报告旧模型。`enforcePaneWidthFloor` 复用拖拽路径的 `minBound` 推导并从高于下限的窗格按比例补回缺口。成员变化时由 SplitView 实时读取容器 `clientWidth`，避免缩放窗口后仍用旧宽度；宽度非法时保留现有比例，不静默退回等宽。只有计算出的 `minBound >= 1`、整行无法满足下限时才退回等宽。重置用例先给第三栏加偏移，pair-local reset 无法满足该断言。
 - **断言真正承重**：transcript stub 对齐改为比较导出键集且逐值为空对象；待输入区域在 test id 之外保留 `role="status"` 选择器；分割线补两次后续 pointermove 累计位移；真实 ChatPane 手柄派发 `dragstart`/`dragend`；键盘微调补负方向用例。
 
 ### 3.9 后续重调时的下限持久化
 
 上一版只在渲染期 `weights` memo 中调用 `enforcePaneWidthFloor`，没有持久化修正结果；随后另一根分割线的键盘微调、Home/End 极值跳转或同集合重渲染，会让权重回落到陈旧 raw，模型与 CSS 钳制再次背离。现改为由 `paneIds` 驱动的 effect 持久化修正后的权重，并让键盘微调与极值跳从 `weightsRef.current` 出发，与指针路径一致。永久用例覆盖「加窗格 → 动另一根分割线 → 同集合重挂」，删除持久化的负向变异已命中。若一对窗格已达下限，合法保留原比例仍然正确，不应与历史性的跌破下限混为一谈。
+
+### 3.10 实时几何、稳定桥接与信任边界
+
+- SplitView 向布局 hook 提供实时容器宽度读取。仅接受有效正数读数，使窗格集合变化时反映当前视口；非法读取不会覆盖最后一次有效几何，也不会强行重置为等宽。高于下限的窗格仍按原比例让出份额，不保留无人设置的宽度/分隔线覆盖参数。
+- 受控父级追加与分屏内新建一样设置聚焦目标，因此行内溢出时也会滚动并聚焦新窗格；指针与键盘共享调整起点，RTL 累计拖拽量同样镜像。
+- App 中 `closeUsageTabs` 之类会随语言变身份的函数通过 ref 调用，且不进入重建依赖；窗格列表只在实际集合变化时上报，不因语言切换重发。
+- 锁定的 workspaceCwd 不在 daemon 公布的工作区目录内时禁用分屏内创建（失效关闭），绝不回退到 primary 或未知工作区。
 
 ## 4. 无障碍、i18n 与 CSS 规范
 

@@ -828,6 +828,41 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     ).toBe(true);
   });
 
+  it('fails closed when the locked workspace is absent from the advertised trusted list', () => {
+    connectionState = {
+      sessionId: 's1',
+      workspaceCwd: '/repo/locked',
+      capabilities: {
+        features: [],
+        workspaces: [
+          {
+            id: 'other',
+            cwd: '/repo/elsewhere',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    renderSplit({ sessionIds: ['s1', 's2'], workspaceCwd: '/repo/locked' });
+    const createBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(createBtn.disabled).toBe(true);
+    act(() => createBtn.click());
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(['s1', 's2']);
+  });
+
+  it('scroll-focuses a pane appended by a controlled parent', () => {
+    renderSplit({ sessionIds: ['s1', 's2', 's3'] });
+    scrollIntoViewMock.mockClear();
+    renderSplit({ sessionIds: ['s1', 's2', 's3', 's4'] });
+    expect(paneOrder()).toEqual(['s1', 's2', 's3', 's4']);
+    expect(scrollIntoViewMock).toHaveBeenCalled();
+    expect(document.activeElement).toBe(paneSlots()[3]);
+  });
+
   it('focuses and switches maximized target when focusPaneRequest arrives from sidebar', () => {
     renderSplit({ sessionIds: ['s1', 's2', 's3'] });
     // Maximize s1 first.

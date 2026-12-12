@@ -233,6 +233,56 @@ describe('SplitViewDivider', () => {
     expect(onNudge).toHaveBeenNthCalledWith(2, -1);
   });
 
+  it('mirrors cumulative pointer deltas in RTL layouts as well as LTR', () => {
+    const onResizeStart = vi.fn();
+    const onResize = vi.fn();
+    document.documentElement.dir = 'rtl';
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SplitViewDivider
+            leftLabel="Alpha"
+            rightLabel="Beta"
+            leftPercent={50}
+            onResizeStart={onResizeStart}
+            onResize={onResize}
+            onResizeEnd={vi.fn()}
+            onNudge={vi.fn()}
+            onJumpExtreme={vi.fn()}
+            onReset={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    const divider = container.querySelector<HTMLDivElement>(
+      '[data-testid="split-view-divider"]',
+    )!;
+    try {
+      act(() => {
+        divider.dispatchEvent(
+          makePointerEvent('pointerdown', {
+            button: 0,
+            clientX: 100,
+            pointerId: 7,
+          }),
+        );
+        window.dispatchEvent(
+          makePointerEvent('pointermove', { clientX: 145, pointerId: 7 }),
+        );
+        window.dispatchEvent(
+          makePointerEvent('pointermove', { clientX: 200, pointerId: 7 }),
+        );
+        window.dispatchEvent(
+          makePointerEvent('pointerup', { clientX: 200, pointerId: 7 }),
+        );
+      });
+      expect(onResize).toHaveBeenNthCalledWith(1, -45, undefined);
+      expect(onResize).toHaveBeenNthCalledWith(2, -100, undefined);
+    } finally {
+      document.documentElement.dir = '';
+    }
+  });
+
   it('refuses to enter dragging state when onResizeStart returns null (another divider is active)', () => {
     const onResize = vi.fn();
     const onResizeEnd = vi.fn();

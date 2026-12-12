@@ -78,8 +78,6 @@ export interface EnforcePaneWidthFloorParams {
   paneIds: readonly string[];
   weights: Readonly<Record<string, number>>;
   containerWidth: number;
-  minPaneWidth?: number;
-  dividerWidth?: number;
 }
 
 /**
@@ -97,8 +95,6 @@ export function enforcePaneWidthFloor({
   paneIds,
   weights,
   containerWidth,
-  minPaneWidth = SPLIT_MIN_PANE_WIDTH_PX,
-  dividerWidth = SPLIT_DIVIDER_WIDTH_PX,
 }: EnforcePaneWidthFloorParams): Record<string, number> {
   const reconciled = reconcilePaneWeights(paneIds, weights);
   if (
@@ -113,11 +109,11 @@ export function enforcePaneWidthFloor({
   const dividerCount = Math.max(0, paneIds.length - 1);
   const effectiveWidth = Math.max(
     1,
-    containerWidth - dividerCount * dividerWidth,
+    containerWidth - dividerCount * SPLIT_DIVIDER_WIDTH_PX,
   );
   const minBound = Math.max(
     SPLIT_MIN_WEIGHT_FLOOR,
-    (minPaneWidth / effectiveWidth) * totalWeight,
+    (SPLIT_MIN_PANE_WIDTH_PX / effectiveWidth) * totalWeight,
   );
   if (!(minBound * totalWeight < totalWeight)) {
     return resetPaneWeights(paneIds);
@@ -131,7 +127,6 @@ export function enforcePaneWidthFloor({
     else available += weight - minBound;
   }
   if (deficit === 0) return reconciled;
-  if (available <= deficit) return resetPaneWeights(paneIds);
 
   const next: Record<string, number> = {};
   for (const id of paneIds) {
@@ -150,8 +145,6 @@ export interface ResizeAdjacentPanesParams {
   leftIndex: number;
   deltaPx: number;
   containerWidth: number;
-  minPaneWidth?: number;
-  dividerWidth?: number;
 }
 
 export function resizeAdjacentPanes({
@@ -160,8 +153,6 @@ export function resizeAdjacentPanes({
   leftIndex,
   deltaPx,
   containerWidth,
-  minPaneWidth = SPLIT_MIN_PANE_WIDTH_PX,
-  dividerWidth = SPLIT_DIVIDER_WIDTH_PX,
 }: ResizeAdjacentPanesParams): Record<string, number> {
   const reconciled = reconcilePaneWeights(paneIds, weights);
   if (
@@ -186,10 +177,11 @@ export function resizeAdjacentPanes({
   const dividerCount = Math.max(0, paneIds.length - 1);
   const effectiveWidth = Math.max(
     1,
-    containerWidth - dividerCount * dividerWidth,
+    containerWidth - dividerCount * SPLIT_DIVIDER_WIDTH_PX,
   );
   const deltaWeight = (deltaPx / effectiveWidth) * totalWeight;
-  const minWeightByPx = (minPaneWidth / effectiveWidth) * totalWeight;
+  const minWeightByPx =
+    (SPLIT_MIN_PANE_WIDTH_PX / effectiveWidth) * totalWeight;
   const minBound = Math.max(SPLIT_MIN_WEIGHT_FLOOR, minWeightByPx);
   // When the viewport cannot fit two minimum-width panes within this pair's
   // weight budget, preserve the user's tuned ratio instead of snapping to 50/50.
@@ -219,8 +211,6 @@ export interface ResizePairExtremeParams {
   leftIndex: number;
   extreme: 'min' | 'max';
   containerWidth: number;
-  minPaneWidth?: number;
-  dividerWidth?: number;
 }
 
 /**
@@ -233,8 +223,6 @@ export function resizePairToExtreme({
   leftIndex,
   extreme,
   containerWidth,
-  minPaneWidth = SPLIT_MIN_PANE_WIDTH_PX,
-  dividerWidth = SPLIT_DIVIDER_WIDTH_PX,
 }: ResizePairExtremeParams): Record<string, number> {
   const reconciled = reconcilePaneWeights(paneIds, weights);
   if (
@@ -254,9 +242,10 @@ export function resizePairToExtreme({
   const dividerCount = Math.max(0, paneIds.length - 1);
   const effectiveWidth = Math.max(
     1,
-    containerWidth - dividerCount * dividerWidth,
+    containerWidth - dividerCount * SPLIT_DIVIDER_WIDTH_PX,
   );
-  const minWeightByPx = (minPaneWidth / effectiveWidth) * totalWeight;
+  const minWeightByPx =
+    (SPLIT_MIN_PANE_WIDTH_PX / effectiveWidth) * totalWeight;
   const minBound = Math.max(SPLIT_MIN_WEIGHT_FLOOR, minWeightByPx);
   if (!(minBound < pairSum / 2)) {
     return reconciled;
@@ -323,6 +312,7 @@ export interface UseSplitLayoutResult {
 
 export function useSplitLayout(
   paneIds: readonly string[],
+  getContainerWidth?: () => number | undefined,
 ): UseSplitLayoutResult {
   const [layoutMode, setLayoutModeState] = useState<SplitLayoutMode>(() =>
     loadSplitLayoutMode(),
@@ -343,6 +333,13 @@ export function useSplitLayout(
       paneIds.length !== previous.length ||
       paneIds.some((id) => !previous.includes(id));
     if (!membershipChanged) return;
+    // Measure at the moment the pane set changes: ref updates only happen in
+    // gestures, so a viewport/sidebar shrink must not divide with old geometry.
+    const measuredWidth = getContainerWidth?.();
+    if (Number.isFinite(measuredWidth) && (measuredWidth ?? 0) > 0) {
+      lastContainerWidthRef.current = measuredWidth ?? null;
+    }
+    // A rejected measurement never overwrites the last good geometry.
     const width = lastContainerWidthRef.current;
     if (width === null) return;
     // Persist the correction: only flooring inside the render-time memo would
@@ -355,7 +352,7 @@ export function useSplitLayout(
         containerWidth: width,
       }),
     );
-  }, [paneIds]);
+  }, [paneIds, getContainerWidth]);
 
   const paneIdsRef = useRef(paneIds);
   paneIdsRef.current = paneIds;
@@ -394,7 +391,11 @@ export function useSplitLayout(
         return;
       }
       const base = dragBaseWeightsRef.current ?? weightsRef.current;
-      lastContainerWidthRef.current = containerWidth;
+      if (Number.isFinite(containerWidth) && containerWidth > 0) {
+        if (Number.isFinite(containerWidth) && containerWidth > 0) {
+          lastContainerWidthRef.current = containerWidth;
+        }
+      }
       const next = resizeAdjacentPanes({
         paneIds: paneIdsRef.current,
         weights: base,
@@ -420,7 +421,9 @@ export function useSplitLayout(
 
   const nudgeDivider = useCallback(
     (leftIndex: number, direction: -1 | 1, containerWidth: number) => {
-      lastContainerWidthRef.current = containerWidth;
+      if (Number.isFinite(containerWidth) && containerWidth > 0) {
+        lastContainerWidthRef.current = containerWidth;
+      }
       const effectiveWidth =
         Number.isFinite(containerWidth) && containerWidth > 0
           ? containerWidth
@@ -441,7 +444,9 @@ export function useSplitLayout(
 
   const jumpDividerExtreme = useCallback(
     (leftIndex: number, extreme: 'min' | 'max', containerWidth: number) => {
-      lastContainerWidthRef.current = containerWidth;
+      if (Number.isFinite(containerWidth) && containerWidth > 0) {
+        lastContainerWidthRef.current = containerWidth;
+      }
       const effectiveWidth =
         Number.isFinite(containerWidth) && containerWidth > 0
           ? containerWidth

@@ -106,6 +106,7 @@ To minimize merge conflicts in `SplitView.tsx`, `App.tsx`, and `WebShellSidebar.
   - If `session.sessionId` is in `splitSessionIds` at 0-based index `idx`: renders a compact numbered badge (`idx + 1`, enlarged to ≥24×24 on `@media (pointer: coarse)`) with `data-web-shell-split-pane-index`. Clicking the badge stops propagation and calls `onFocusSplitPane(session.sessionId)`, scrolling to and focusing that pane (and switching maximize target if another pane was maximized). On touch devices using `SessionActionSheet`, a dedicated "Focus pane N" item is also offered so users never risk a mis-tap navigating away to single chat. Clicking elsewhere on the row keeps existing single-chat open behavior.
   - If `session.sessionId` is not in `splitSessionIds`, Split View has capacity (`< MAX_SPLIT_PANES`), the row is not `busy`, and `onAddSessionToSplitView` is provided: renders a compact hover/focus-revealed quick-add icon button that stops propagation and adds the session directly to Split View.
   - Existing overflow-menu "Add to Split View" item (including disabled state and tooltips) remains unchanged.
+- Confirming a workspace choice markedly suppresses Radix's trigger-focus restoration for that intentional handoff only, so the newly created pane can receive focus. Escape or cancellation still restores focus to the trigger normally.
 
 ### 3.6 Split Link Sharing Security Boundary
 
@@ -130,12 +131,19 @@ Escape is layered: while a pane is maximized, the first Escape dismisses the ope
 ### 3.8 Follow-up Hardening (Second Review Pass)
 
 - **Share-link routed hashes**: `buildShareableSplitUrl` also strips `token` (any casing, percent-encoded) from slash-routed fragments such as `#/?token=x` and `#/session/s1?token=x`, parsing only the routed query instead of feeding the whole fragment to `URLSearchParams`. Benign routed links are never re-serialized.
-- **Pane floor on membership change**: `reconcilePaneWeights` alone would re-divide a user-tuned ratio after adding or removing a pane, landing a floor-dragged pane below the CSS `min-width: 300px` clamp while `aria-valuenow` still reported the model. `enforcePaneWidthFloor` re-applies the same `minBound` derivation as the drag path and redistributes the deficit from panes above the floor, using the last container width seen by resize/nudge/jump; with no measured width, or when the row cannot satisfy the floor, it degrades to equal widths. A pair-local reset cannot satisfy the reset tests because they skew the third pane first.
+- **Pane floor on membership change**: `reconcilePaneWeights` alone would re-divide a user-tuned ratio after adding or removing a pane, landing a floor-dragged pane below the CSS `min-width: 300px` clamp while `aria-valuenow` still reported the model. `enforcePaneWidthFloor` re-applies the same `minBound` derivation as the drag path and redistributes the deficit from panes above the floor. SplitView supplies a live `clientWidth` measurement when the membership effect runs, so an intervening viewport shrink cannot floor against stale geometry; invalid measurements preserve the existing ratios instead. Equal widths are the fallback only when `minBound >= 1`, i.e. the row cannot satisfy the calculated floor at all. A pair-local reset cannot satisfy the reset tests because they skew the third pane first.
 - **Test-if-true pins strengthened**: transcript-stub parity now compares export key sets and requires every stub value to be empty; the pending-input region keeps a `role="status"` selector next to its test id; divider asserts accumulate two further pointer moves; the real ChatPane handle dispatches `dragstart`/`dragend`; the negative keyboard direction is exercised.
 
 ### 3.9 Persisting the Floor Across Subsequent Resizes
 
 The first floor-on-add approach applied `enforcePaneWidthFloor` only in the render-time `weights` memo, leaving the raw record stale. A subsequent keyboard nudge on another divider, an extreme jump, or a same-set re-render reintroduced the model/render disagreement the first fix had closed. The corrected implementation persists the floored record in a `paneIds`-keyed effect, and keyboard nudges and jumps now start from `weightsRef.current`, matching the pointer path. The permanent fixture covers add → another-divider action → same-set re-render, with a mutant that discards persistence now red as a negative control. A pair already at its floor may still legitimately preserve its ratio; that must not be confused with the historic below-floor leakage.
+
+### 3.10 Live Geometry, Stable Bridges, and Trust Boundaries
+
+- SplitView supplies a live container-width getter to the layout hook. Positive measurements survive so viewport changes are accounted for the next time membership changes; rejected reads never overwrite the last valid geometry instead of forcing a reset. Ratio-preserving redistribution still favours the user's tuned above-floor shares rather than equal weights, and requires no unused width/min-width override switches.
+- A controlled append sets the same focus target as an in-split create, so it scroll-focuses the new pane on an overflowing row. Keyboard and pointer paths share the resize base, including RTL-mirrored cumulative pointer deltas.
+- App's variable `closeUsageTabs` function is read through a ref and deliberately kept outside its dependent list. Its identity may vary by language without republishing the current pane set, while controlled/host-provided lists still report only actual membership changes.
+- When a locked workspaceCwd is not present in the daemon's workspace catalogue, in-split creation is disabled (fail closed). No fallback to the primary or an unknown workspace is acceptable.
 
 ## 4. Accessibility, i18n, and CSS Conventions
 

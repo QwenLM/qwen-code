@@ -21,7 +21,7 @@
 .toolbarActions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   flex: 0 0 auto;
 }
 
@@ -54,10 +54,6 @@
 
 .toolbarActions {
   margin-inline-start: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
 }
 
 .layoutToggle {

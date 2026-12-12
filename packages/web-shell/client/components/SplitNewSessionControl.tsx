@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, SquarePlus } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../i18n';
@@ -36,6 +36,7 @@ export function SplitNewSessionControl({
 }: SplitNewSessionControlProps) {
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const selectedWorkspaceRef = useRef(false);
   const multiWorkspace = workspaces.length > 1;
 
   useEffect(() => {
@@ -96,6 +97,15 @@ export function SplitNewSessionControl({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent
+          onCloseAutoFocus={(event) => {
+            // A deliberate workspace choice transfers focus to the new pane;
+            // do not restore the trigger over that handoff. Cancellation still
+            // uses the normal trigger-restoration behavior.
+            if (selectedWorkspaceRef.current) {
+              event.preventDefault();
+              selectedWorkspaceRef.current = false;
+            }
+          }}
           align="end"
           sideOffset={6}
           className={styles.menu}
@@ -114,6 +124,7 @@ export function SplitNewSessionControl({
               className={styles.menuItem}
               title={ws.cwd}
               onSelect={() => {
+                selectedWorkspaceRef.current = true;
                 setMenuOpen(false);
                 onCreateSession(ws.cwd);
               }}

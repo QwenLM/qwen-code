@@ -2474,6 +2474,13 @@ export function ChatPane({
     workspace.workspaceCwd,
   ]);
 
+  const showReorderControls =
+    Boolean(onMovePane) &&
+    paneOrderIndex !== undefined &&
+    paneOrderCount !== undefined &&
+    paneOrderCount > 1 &&
+    !isMaximized;
+
   return (
     <section
       ref={paneRootRef}
@@ -2509,20 +2516,17 @@ export function ChatPane({
         <header
           className={`${styles.header} ${workspaceAccentClass ?? ''}`.trim()}
         >
-          {onMovePane &&
-            paneOrderIndex !== undefined &&
-            paneOrderCount !== undefined &&
-            paneOrderCount > 1 &&
-            !isMaximized && (
-              <SplitPaneDragHandle
-                title={headerLabel}
-                canMoveEarlier={paneOrderIndex > 0}
-                canMoveLater={paneOrderIndex + 1 < paneOrderCount}
-                onMove={onMovePane}
-                onDragStart={onPaneDragStart}
-                onDragEnd={onPaneDragEnd}
-              />
-            )}
+          {/* Single gate keeps the grip, move buttons and trailing slot aligned. */}
+          {showReorderControls && (
+            <SplitPaneDragHandle
+              title={headerLabel}
+              canMoveEarlier={paneOrderIndex > 0}
+              canMoveLater={paneOrderIndex + 1 < paneOrderCount}
+              onMove={onMovePane!}
+              onDragStart={onPaneDragStart}
+              onDragEnd={onPaneDragEnd}
+            />
+          )}
           {paneStatusLabel && (
             <span
               role="img"
@@ -2580,26 +2584,18 @@ export function ChatPane({
             meta={headerMeta}
             status={paneStatus}
             trailing={
-              (onMovePane &&
-                paneOrderIndex !== undefined &&
-                paneOrderCount !== undefined &&
-                paneOrderCount > 1 &&
-                !isMaximized) ||
+              showReorderControls ||
               onOpenInChat ||
               onToggleMaximize ||
               onClose ? (
                 <>
-                  {onMovePane &&
-                    paneOrderIndex !== undefined &&
-                    paneOrderCount !== undefined &&
-                    paneOrderCount > 1 &&
-                    !isMaximized && (
-                      <SplitPaneMoveButtons
-                        canMoveEarlier={paneOrderIndex > 0}
-                        canMoveLater={paneOrderIndex + 1 < paneOrderCount}
-                        onMove={onMovePane}
-                      />
-                    )}
+                  {showReorderControls && (
+                    <SplitPaneMoveButtons
+                      canMoveEarlier={paneOrderIndex > 0}
+                      canMoveLater={paneOrderIndex + 1 < paneOrderCount}
+                      onMove={onMovePane!}
+                    />
+                  )}
                   {onOpenInChat && (
                     <button
                       type="button"
