@@ -325,6 +325,16 @@ function getReadableKeys(allowedKeys: ReadonlySet<string>): Set<string> {
   return keys;
 }
 
+/**
+ * Builds the GET settings payload from a non-destructive snapshot.
+ *
+ * Unlike `loadSettings`, `readSettingsSnapshot` never repairs a malformed file
+ * or writes a `.corrupted` backup, so malformed settings throw and the GET
+ * route answers `500` (`code: 'internal_error'`) rather than silently
+ * recovering and emitting `warnings: [{ type: 'corrupted' }]`. The optional
+ * `warnings` field stays on `SettingsResponse` for wire compatibility with
+ * clients talking to older daemons.
+ */
 function buildSettingsResponse(
   boundWorkspace: string,
   keys: ReadonlySet<string>,
@@ -416,17 +426,8 @@ function buildSettingsResponse(
     });
   }
 
-  const warnings: SettingsResponse['warnings'] = [];
-  if (loaded.corruptedPath) {
-    warnings.push({
-      type: 'corrupted',
-      recovered: loaded.wasRecovered,
-    });
-  }
-
   return {
     v: 1,
-    ...(warnings.length ? { warnings } : {}),
     settings,
   };
 }

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-// The plain configured-model hook shares the cwd-attribution loader with the
-// image variant; these cases pin it for the plain one so a regression in either
-// direction cannot hide behind the other's coverage.
+// The session-scoped configured-model hook shares useCwdAttributedLoader with
+// the image variant so swapping the workspace client drops retained data and
+// errors even though cwd stays undefined on both sides.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -35,14 +35,14 @@ vi.mock('../daemon/session/DaemonSessionProvider', () => ({
 }));
 let root: Root | undefined;
 let result: ReturnType<typeof useModelConfigurations>;
-function Host({ enabled, cwd }: { enabled: boolean; cwd?: string }) {
-  result = useModelConfigurations(enabled, cwd);
+function Host({ enabled }: { enabled: boolean }) {
+  result = useModelConfigurations(enabled);
   return null;
 }
-async function render(enabled: boolean, cwd?: string) {
+async function render(enabled: boolean) {
   root ??= createRoot(document.createElement('div'));
   await act(async () => {
-    root!.render(<Host enabled={enabled} cwd={cwd} />);
+    root!.render(<Host enabled={enabled} />);
   });
 }
 afterEach(async () => {
@@ -52,36 +52,7 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-it('keeps a late response from the previous workspace out of the picker', async () => {
-  let resolveFirst!: (value: { models: { modelId: string }[] }) => void;
-  load.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        resolveFirst = resolve;
-      }),
-  );
-  load.mockResolvedValueOnce({ models: [{ modelId: 'second' }] });
-  await render(true, '/first');
-  await render(true, '/second');
-  expect(workspaceByCwd).toHaveBeenLastCalledWith('/second');
-  expect(result.models.map((model) => model.modelId)).toEqual(['second']);
-  await act(async () => resolveFirst({ models: [{ modelId: 'first' }] }));
-  expect(result.models.map((model) => model.modelId)).toEqual(['second']);
-});
-
-it('surfaces a plain rejection for the new workspace after a success elsewhere', async () => {
-  load.mockResolvedValueOnce({ models: [{ modelId: 'a-model' }] });
-  await render(true, '/work/a');
-  expect(result.models.map((m) => m.modelId)).toEqual(['a-model']);
-
-  load.mockRejectedValueOnce(new Error('GET /workspaces/b/models 500'));
-  await render(true, '/work/b');
-
-  expect(result.models).toEqual([]);
-  expect(String(result.error)).toContain('500');
-});
-
-it('reads the session catalog when no workspace is selected', async () => {
+it('reads the session catalog directly without targeting a workspace', async () => {
   load.mockResolvedValue({ models: [{ modelId: 'session' }] });
   await render(true);
   expect(workspaceByCwd).not.toHaveBeenCalled();

@@ -8,22 +8,18 @@ import { useDaemonWorkspaceEventSignals } from '../daemon/session/DaemonSessionP
 
 const NO_MODELS: DaemonModelConfiguration[] = [];
 
-export function useModelConfigurations(enabled: boolean, cwd?: string) {
+export function useModelConfigurations(enabled: boolean) {
   const { client } = useWorkspace();
-  const loader = useCallback(
-    (target?: string) =>
-      (target ? client.workspaceByCwd(target) : client).modelConfigurations(),
-    [client],
-  );
+  const loader = useCallback(() => client.modelConfigurations(), [client]);
   const { load, isCurrentData, isCurrentError } = useCwdAttributedLoader(
     loader,
-    cwd,
+    undefined,
   );
   const result = useDaemonResource(load, { enabled, autoLoad: enabled });
   const signals = useDaemonWorkspaceEventSignals();
   useWorkspaceEventReload(signals?.settingsVersion, result.reload, enabled);
-  // Attribute by the settling request (cwd + client-bound loader): the resource
-  // keeps the previous payload and error across retargets and client swaps.
+  // Attribute by the settling client-bound loader: the resource keeps the
+  // previous payload and error across client swaps.
   const data = isCurrentData() ? result.data : undefined;
   const error = isCurrentError() ? result.error : undefined;
   return { ...result, data, error, models: data?.models ?? NO_MODELS };
