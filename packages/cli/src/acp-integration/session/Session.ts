@@ -4,9 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  danglingInFlightPromptIds,
+  isPromptLedgerTerminalRecord,
+} from '@qwen-code/acp-bridge/promptLedger';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
+import type { PromptLedgerRecord } from '@qwen-code/acp-bridge/promptLedger';
 import {
   formatCompressionDiagnostic,
   maskApiKeyForDisplay,
@@ -245,6 +250,7 @@ import {
   resolveMainSessionOutputStyle,
   wrapSystemReminder,
   buildSessionRecoveryPlanFromApiHistory,
+  type SessionRecoveryPlan,
   TURN_INTERRUPTION_HISTORY_TAIL_COUNT,
   evaluatePermissionFlow,
   buildPermissionCheckContext,
@@ -2664,6 +2670,28 @@ export class Session implements SessionContext {
     private readonly setCommandReasoningEffort?: (
       effort: ReasoningEffort,
     ) => Promise<void>,
+    /**
+     * The bounded tail of this session's prompt terminal ledger: `[]` when
+     * the ledger file is missing, records in file order when it has them,
+     * or `undefined` without usable ledger evidence (witness absent on
+     * non-serve runtimes, a file that exists but yields no usable record,
+     * I/O error). Wired by the serve layer that owns the ledger layout.
+     * The read is a bounded ledger tail; it is async because the upstream
+     * ledger reader is, and the recovery status path already awaits I/O.
+     */
+    private readonly promptLedgerRecords?: () =>
+      | Promise<readonly PromptLedgerRecord[] | undefined>
+      | undefined,
+    /**
+     * Whether the last visible record of the resumed transcript carries the
+     * `forkedFrom` stamp `forkSession` puts on every copied record — the
+     * positive evidence that lets an empty ledger be read as "no prompt was
+     * ever admitted in this session" (the tail was inherited from the forked
+     * source). Without it an empty ledger proves nothing: the serve sink is
+     * the only ledger writer, so a missing file also happens for sessions
+     * that ran without a sink or whose first append failed.
+     */
+    private readonly inheritedTail = false,
   ) {
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
@@ -6771,7 +6799,13 @@ export class Session implements SessionContext {
   }
 
   getRecoveryStatus(): NonNullable<ServeSessionContextStatus['recovery']> {
-    const recoveryPlan = this.#getRecoveryPlan(false);
+    return this.#recoveryStatusFromPlan(this.#getRecoveryPlan(false));
+  }
+
+  #recoveryStatusFromPlan(
+    recoveryPlan: SessionRecoveryPlan | undefined,
+  ): NonNullable<ServeSessionContextStatus['recovery']> {
+    const activeTurn = this.#hasActiveTurn();
     // A turn is still in flight, so there is no settled turn to continue.
     // `pendingPrompt` alone misses the automatic turns: notification and cron
     // turns run their own streaming loop under `notificationAbortController` /
@@ -6788,13 +6822,34 @@ export class Session implements SessionContext {
     // `channelTaskCaptures.size === 0`, which `assertCanStartTurn()` does NOT
     // reject, so taking it wholesale would suppress recovery while a channel
     // task capture is queued for no admission-side reason.
+    //
+    // `kind` is gated on the same signal, for the interrupted kinds only.
+    // While a turn is in flight the tail classifier cannot tell "the model
+    // is still producing after a tool result" from "the prompt was
+    // interrupted": both present as a bare `user[functionResponse]` tail,
+    // and `completedToolCallIds` is empty outside Goal sessions, so it
+    // reports `interrupted_prompt`. The web shell's recovery banner hides
+    // itself on `kind === 'clean'` (and on `!canContinue` for every kind
+    // except `degraded_history`), so without the gate a healthy running
+    // turn shows the spurious "interrupted before the response completed"
+    // banner the moment a client fetches its context. An active turn has
+    // no settled turn to recover, so the interrupted kinds report `clean`.
+    // Kinds the banner renders while `canContinue` is false (notably
+    // `degraded_history`) keep their kind during an active turn — masking
+    // them would hide a real, non-transient condition.
+    const kind =
+      activeTurn &&
+      (recoveryPlan?.kind === 'interrupted_prompt' ||
+        recoveryPlan?.kind === 'interrupted_turn')
+        ? 'clean'
+        : (recoveryPlan?.kind ?? 'clean');
     return {
-      kind: recoveryPlan?.kind ?? 'clean',
+      kind,
       canContinue:
         recoveryPlan?.canContinue === true &&
         !this.closing &&
         !this.cwdRestorePending &&
-        !this.#hasActiveTurn(),
+        !activeTurn,
     };
   }
 
@@ -6805,9 +6860,27 @@ export class Session implements SessionContext {
     if (!initial.canContinue) return initial;
     try {
       const cancellation = await this.#getTurnCancellation();
-      const status = this.getRecoveryStatus();
+      // Re-classify after the await: a turn may have started while the
+      // cancellation check was in flight.
+      const recoveryPlan = this.#getRecoveryPlan(false);
+      const status = this.#recoveryStatusFromPlan(recoveryPlan);
       if (cancellation && !cancellation.confirmationId) {
         return { ...status, canContinue: false };
+      }
+      // The tail classifier cannot attribute the classified tail to the turn
+      // that produced it, so consult the session's own prompt terminal
+      // ledger before reporting it: a tail that settled `end_turn` on a
+      // closed tool pair, or a tail inherited from a forked source session
+      // (this session never admitted a prompt), is not an interruption of
+      // this session. Any missing or ambiguous evidence keeps the
+      // conservative kind. `status.canContinue` already implies the plan is
+      // present, but the classifier keeps a non-optional parameter.
+      if (
+        status.canContinue &&
+        recoveryPlan !== undefined &&
+        (await this.#isLedgerClearedInterruptedTail(recoveryPlan))
+      ) {
+        return { kind: 'clean', canContinue: false };
       }
       return {
         ...status,
@@ -6818,6 +6891,120 @@ export class Session implements SessionContext {
     } catch {
       return { kind: this.getRecoveryStatus().kind, canContinue: false };
     }
+  }
+
+  /**
+   * Whether the session's own prompt terminal ledger clears the classified
+   * interrupted tail — i.e. the tail cannot belong to a turn that ran in
+   * this session:
+   *
+   * - **inherited**: the ledger is empty AND the classified tail is
+   *   positive fork evidence — the last visible record of the resumed
+   *   transcript carries the `forkedFrom` stamp `forkSession` puts on
+   *   every copied record. Prompt admission is the only place an
+   *   `in_flight` record is written, so on a ledger-wired runtime an
+   *   empty ledger means no prompt was admitted here and the tail was
+   *   copied from the forked source session (a side task forked mid-turn),
+   *   where it is still being answered. The fork evidence is required
+   *   because the serve sink is the only ledger writer: a missing file
+   *   also happens for a session that ran without a sink (TUI/headless
+   *   loaded through the daemon) or whose first append failed before
+   *   creating the file — for those the tail is a genuine interruption.
+   *   Clears both `interrupted_prompt` (any tail shape) and
+   *   `interrupted_turn`.
+   * - **settled**: nothing is still `in_flight`, the newest record is a
+   *   `completed`/`end_turn` terminal, and the tail is a pure closed
+   *   tool-result submission. A turn may legitimately settle `end_turn` on
+   *   a closed tool pair (a final `todo_write` with no trailing model
+   *   text); the tail classifier reads that `user` `functionResponse` as
+   *   an interrupted tool-result submission, and the ledger is the only
+   *   witness that the turn settled. A tail carrying a real prompt text is
+   *   a genuine interrupted prompt and keeps the banner.
+   *
+   * A dangling `in_flight` record vetoes both cases: the tail may belong
+   * to that still-unanswered admission, and an earlier prompt's terminal
+   * cannot certify it.
+   *
+   * `interrupted_turn` (a dangling model `functionCall`) is cleared ONLY in
+   * the inherited case — it has no tail-shape guard of its own, and with
+   * any ledger record present a settled terminal next to a dangling call
+   * is contradictory, not inherited, so it stays classified.
+   *
+   * Accepted residual: self-driven turns (notification / cron / goal)
+   * write no `in_flight` record — the ledger records control-plane prompt
+   * admissions only — so a self-driven turn that crashed on a closed tool
+   * pair is indistinguishable from the settled case (its newest record is
+   * an earlier prompt's terminal) and is cleared too. A clear reports
+   * `kind: 'clean'`, `canContinue: false`, which hides the whole recovery
+   * banner; a pending user prompt carries text (or a dangling call) and
+   * keeps its banner. Runtimes without a ledger sink (non-serve, the
+   * daemon's Conversations runtime) read no evidence at all, so the
+   * inherited case cannot fire there.
+   */
+  async #isLedgerClearedInterruptedTail(
+    plan: SessionRecoveryPlan,
+  ): Promise<boolean> {
+    if (
+      plan.kind !== 'interrupted_prompt' &&
+      plan.kind !== 'interrupted_turn'
+    ) {
+      return false;
+    }
+    if (this.promptLedgerRecords === undefined) return false;
+    let records: readonly PromptLedgerRecord[] | undefined;
+    try {
+      records = await this.promptLedgerRecords();
+    } catch {
+      return false;
+    }
+    if (records === undefined) return false;
+    // A prompt admitted in this session that never settled: the dangling
+    // tail may belong to ITS turn, and a terminal written by an EARLIER
+    // prompt cannot certify it — any dangling `in_flight` record vetoes.
+    // (`in_flight` is written at admission, before dispatch, so a
+    // later-admitted prompt legitimately has no terminal yet.)
+    if (danglingInFlightPromptIds(records).length > 0) return false;
+    // An empty ledger means the file is absent: `in_flight` is written at
+    // admission (before dispatch), so on a ledger-wired runtime it proves
+    // no prompt was ever admitted here — but only together with positive
+    // fork evidence (the stamped tail record, any tail shape). A missing
+    // file also happens for a session that ran without a sink or whose
+    // first append failed before creating the file; for those the tail is
+    // a genuine interruption and the banner stays.
+    if (records.length === 0) return this.inheritedTail;
+    // With any record present, a dangling model `functionCall` is
+    // contradictory, not inherited — it stays classified.
+    if (plan.kind === 'interrupted_turn') return false;
+    if (!this.#isClosedToolResultTail(plan)) return false;
+    const newest = records.at(-1);
+    return (
+      newest !== undefined &&
+      isPromptLedgerTerminalRecord(newest) &&
+      newest.terminal === 'completed' &&
+      newest.stopReason === 'end_turn'
+    );
+  }
+
+  /**
+   * Whether the trailing user run of an `interrupted_prompt` plan is a pure
+   * closed tool-result submission: every part is a `functionResponse` whose
+   * `functionCall` exists in the history. A tail carrying any other part (a
+   * real prompt text) is not one.
+   */
+  #isClosedToolResultTail(plan: SessionRecoveryPlan): boolean {
+    const parts = plan.continuation?.parts;
+    if (!parts || parts.length === 0) return false;
+    const callIds = new Set<string>();
+    for (const entry of plan.originalApiHistory) {
+      for (const part of entry.parts ?? []) {
+        const id = part.functionCall?.id;
+        if (id) callIds.add(id);
+      }
+    }
+    return parts.every((part) => {
+      const id = part.functionResponse?.id;
+      return id !== undefined && callIds.has(id);
+    });
   }
 
   /**
@@ -6838,15 +7025,21 @@ export class Session implements SessionContext {
     interruption: 'none' | 'interrupted_prompt' | 'interrupted_turn';
   }> {
     const recovery = await this.getRecoveryStatusForClient();
-    if (!recovery.canContinue && recovery.kind !== 'clean') {
+    if (
+      !recovery.canContinue &&
+      (recovery.kind !== 'clean' || this.#hasActiveTurn())
+    ) {
       // Name the veto that fired. `canContinue` collapses `closing` plus the
       // `#hasActiveTurn()` members into one boolean and the only UI
       // consumer renders nothing for it, so without this a leaked flag —
       // recovery disabled for the rest of the session — is indistinguishable
       // from a healthy automatic turn in flight. Logged here rather than in
       // `getRecoveryStatus()` to stay off the per-poll
-      // `buildSessionContextStatus` path, and gated on a non-clean kind so
-      // the ordinary "nothing to continue" no-op stays quiet.
+      // `buildSessionContextStatus` path, and gated so the ordinary
+      // "nothing to continue" no-op stays quiet. An in-flight turn now
+      // reports a clean kind (the in-flight gate above), so the veto — and a
+      // leaked flag masquerading as a healthy turn — is named off
+      // `#hasActiveTurn()` instead of the kind.
       debugLogger.debug('[Session] recovery canContinue vetoed', {
         kind: recovery.kind,
         closing: this.closing,

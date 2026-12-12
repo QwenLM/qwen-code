@@ -252,6 +252,10 @@ import {
   DAEMON_ACP_NDJSON_LIMITS,
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
+import {
+  createPromptLedgerWitness,
+  transcriptTailIsForked,
+} from './session/prompt-ledger-witness.js';
 import { createAcpOutput } from './acp-output.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
@@ -18814,6 +18818,25 @@ class QwenAgent implements Agent {
             });
           }
         : undefined,
+      // Recovery classification witness: the bounded tail of this
+      // session's prompt terminal ledger, so a turn that settled `end_turn`
+      // on a closed tool pair — or a tail inherited from a forked source
+      // session — is not reported as an interruption of this session. The
+      // ledger is advisory evidence — any read failure maps to "no
+      // evidence" and the classification stays conservative. The sink is
+      // wired only by the serve layer (and not on its Conversations
+      // runtime), so off those runtimes an absent ledger proves nothing
+      // and the witness reports no evidence instead.
+      createPromptLedgerWitness(config, sessionId, {
+        // The Conversations-runtime marker env is deleted from
+        // process.env at entry, before any session exists, so the
+        // exclusion must key off the provenance captured at
+        // construction, not the env.
+        ledgerWired:
+          process.env[QWEN_CODE_SERVE_ENV] === '1' &&
+          !this.conversationsRuntimeProvenance,
+      }),
+      transcriptTailIsForked(sessionData?.conversation.messages),
     );
     if (options.deferAutomaticWorkUntilCwdRestore) {
       session.deferAutomaticWorkUntilCwdRestore();

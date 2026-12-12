@@ -1,5 +1,7 @@
 # Session Crash Recovery and Unified Recovery Service Design
 
+[English](session-crash-recovery-interruption-detection.md) | [简体中文](session-crash-recovery-interruption-detection.zh-CN.md)
+
 ## 1. Design Goals
 
 The Recovery Service is the unified decision layer for session recovery. It
@@ -187,6 +189,55 @@ Covered immediately:
 - Trailing user prompt: `interrupted_prompt`.
 - Trailing tool result submission: also classified as `interrupted_prompt` and
   replayed with Retry.
+
+  Client-facing status refinement: the synchronous classification above is
+  deliberately conservative and cannot tell the two shapes apart — a turn
+  that settled `end_turn` on a final tool call (a closed tool pair with no
+  trailing model text) and a turn that crashed after the tool run both end
+  on a `user` `functionResponse` tail. The client-facing path
+  (`Session.getRecoveryStatusForClient`) consults the session's own prompt
+  terminal ledger before reporting a classified interrupted tail. The
+  witness is wired at the single production `new Session(...)` site for
+  EVERY session; what varies is whether a ledger SINK is installed — only
+  the serve runtimes do, and the daemon's Conversations (live-conversation)
+  runtime deliberately does not — so on runtimes without a sink the witness
+  reads no evidence and the guard cannot clear anything. A cleared tail is
+  reported `kind: 'clean'`, `canContinue: false`, which hides the whole
+  recovery banner (text and button), for `interrupted_prompt` and
+  `interrupted_turn` alike. Two cases clear:
+  - **inherited**: the ledger is EMPTY and the classified tail is positive
+    fork evidence — the last visible record of the resumed transcript
+    carries the `forkedFrom` stamp that `forkSession` puts on every record
+    it copies. On a ledger-wired runtime, prompt admission is the only
+    place an `in_flight` record is written, so an empty ledger means no
+    prompt was admitted here: whatever shape the tail has (tool results or
+    prompt text), it was copied from a forked source session (a side task
+    forked mid-turn) whose turn is still being answered there. The fork
+    evidence is required because the serve sink is the only ledger writer:
+    a missing file also happens for a session that ran without a sink
+    (TUI/headless loaded through the daemon), for a first append that
+    failed before creating the file, and for sessions that predate the
+    ledger — for all of those the tail is a genuine interruption and the
+    banner stays. This case has no tail-shape guard.
+  - **settled**: nothing is still `in_flight`, the NEWEST record is a
+    `completed`/`end_turn` terminal, and the tail is a pure closed tool
+    pair — every part a `functionResponse` whose id exists in the history.
+    A dangling `in_flight` admission vetoes (the tail may belong to that
+    still-unanswered prompt; an earlier prompt's terminal cannot certify
+    it), and a tail carrying a real prompt text keeps the banner.
+    A file that exists but yields no usable record reads as "no evidence"
+    (swallowed append, torn-only tail, garbage — including the zero-byte
+    file a first append leaves when it creates the file and then fails) —
+    the classification stays conservative and the banner is kept. `interrupted_turn` (a dangling model
+    `functionCall`) is cleared only in the inherited case — it has no
+    tail-shape guard of its own — because with any record present a settled
+    terminal next to a dangling call is contradictory, not inherited.
+    Accepted residual: self-driven turns (notification / cron / goal) write
+    no `in_flight` record — the ledger records control-plane prompt
+    admissions only — so a self-driven turn that crashed on a closed tool
+    pair is indistinguishable from the settled case (its newest record is an
+    earlier prompt's terminal) and is cleared too.
+
 - Dangling tool call: `interrupted_turn`, with synthesized error tool results.
 - Non-adjacent tool result: existing repair hoists it into a legal position.
   The first version of this plan does not record hoist details separately
