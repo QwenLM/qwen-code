@@ -9,7 +9,7 @@
 // condition. A mouse-driven window that narrow must get the sheet but none of
 // the touch sizing. Runs under the desktop `chromium` project (no touch).
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
