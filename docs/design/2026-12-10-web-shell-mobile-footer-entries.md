@@ -178,20 +178,24 @@ tailored copy rather than unactionable desktop advice:
   above advice to continue on desktop.
 - `insecure-context`: render `localFiles.blocker.mobileInsecureContext` ("This
   page is not a secure context, so the browser will not grant local file access.
-  Open Web Shell over https in a supported browser, or use Chrome or Edge on
+  Open Web Shell over https in Chrome 132+ on Android, or use Chrome or Edge on
   desktop."), keep the **Unavailable here** status/tooltip, and suppress the
-  SSH-tunnel copy button (not actionable on a phone). This accurately names
-  HTTPS for browsers such as Chrome for Android 132+ without promising an
-  absent SSH button or claiming no mobile browser can mount directories.
+  SSH-tunnel copy button (not actionable on a phone). Naming Chrome 132+ on
+  Android explicitly avoids sending iOS or pre-132 Android users to a dead-end
+  HTTPS retry, while preserving the working HTTPS path for Android Chrome 132+
+  and never referencing a hidden SSH button.
 
 Other blockers (`unsupported-daemon`, `workspace-ineligible`,
 `workspace-resolving`, and `cross-origin-frame`) keep their existing copy and
 actions — `cross-origin-frame` is only emitted by `detectLocalFilesCapability()`
 when both `isSecureContext` and `window.showDirectoryPicker` are available, so
 opening in a new tab is the working recovery path there. Both new keys are
-added to EN and all four non-EN locales, with no new session phase or parallel
-status label. The platform result is memoized with the other new render-time
-reads.
+added to EN and all four non-EN locales (omitted from the read-only
+`transcript` export build in `i18n.tsx` and `i18n-zh-cn.ts` via
+`import.meta.env.MODE === 'transcript'` so the interactive-only strings add
+zero bytes to the exported document renderer), with no new session phase or
+parallel status label. The platform result is memoized with the other new
+render-time reads.
 
 ## 5. Files affected
 
@@ -522,3 +526,41 @@ head shows HTTPS copy without SSH button and zero relay probes) and container
 (including the new `iphone-insecure` A/B cell). R1-1 / R6-1's disclosed
 anonymous-ARM conservative boundary remains unchanged and open for maintainer
 sign-off.
+
+## 16. Follow-up: concrete Android Chrome 132+ copy (verify round 13 Finding 2), transcript-bundle pruning, and main reconciliation
+
+Sandbox verification round 13 at `19fcaee2110` (run 48963260406) confirmed all
+11 previous non-R1-1 findings fixed (13/13 mutations killed, 428/428 tests,
+flakiness 8×5 PPPPP) and flagged one new Suggestion (Finding 2): saying "Open
+Web Shell over https in a supported browser" can send iPhone and pre-132
+Android users to a dead-end HTTPS retry because no iOS browser and no pre-132
+Android browser exposes `showDirectoryPicker`. All five locales now name the
+concrete working mobile target (`Chrome 132+ on Android`) alongside desktop
+Chrome/Edge, and `LocalFilesPanel.test.tsx` pins that phrasing across all five
+`WEB_SHELL_LANGUAGES`.
+
+Reconciled with latest `origin/main` (`50676a58b59`, clean merge, no conflicts):
+
+- `WebShellSidebar.tsx` grew by 4 lines upstream (`12099 → 12103`), so the
+  ratchet pin is updated to the measured `12103` (still 21 lines below main's
+  `12124` ceiling).
+- Wrapped the two interactive-only `localFiles.blocker.mobile*` keys in
+  `i18n.tsx` and `i18n-zh-cn.ts` with `import.meta.env.MODE === 'transcript'`,
+  matching main's `#20085` pattern: `dist/transcript.js` contains 0 matches
+  while standalone app and library bundles carry all five locales, bringing
+  `Document export renderer JS` down from 2,196,294 to **2,195,834 bytes**
+  (755 bytes below the 2,196,589 hard ceiling even after merging main's new
+  eager keys).
+
+Verification at this head: full workspace `npm run build` (`0`) and
+`npm run typecheck` (`0`); ESLint / Oxlint (22 files, 0/0), Prettier (25 files),
+`ts-file-size-ratchet` **9/9**, `check-test-file-size` **0 RED**; all 10
+affected suites **428/428** (9 PR suites **422** + `capabilities.test.ts`
+**6**); **10/10** adversarial mutations killed (`0 SURVIVED`, including EN/ZH
+`Chrome 132+ on Android` revert mutants). Fresh real-browser A/B against the
+new merge-base `50676a58b59` passes zero failures: real Chromium **44
+observations / 378 checks** and container `hooks19964-wk:r6` real Playwright
+WebKit **30 observations / 266 checks** (both verifying `Chrome 132+ on Android`
+without `in a supported browser` / `SSH` on `pixel-insecure` and
+`iphone-insecure`). R1-1 / R6-1's disclosed anonymous-ARM conservative boundary
+remains unchanged and open for maintainer sign-off.

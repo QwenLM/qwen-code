@@ -667,7 +667,7 @@ export const RU_PART3: Record<
   'localFiles.blocker.mobileUnsupported':
     'Этот мобильный браузер не может подключить локальный каталог. Откройте Web Shell на настольном компьютере в Chrome или Edge.',
   'localFiles.blocker.mobileInsecureContext':
-    'Эта страница не в безопасном контексте, браузер не даст доступ к локальным файлам. Откройте Web Shell по https в поддерживаемом браузере или используйте Chrome или Edge на компьютере.',
+    'Эта страница не в безопасном контексте, браузер не даст доступ к локальным файлам. Откройте Web Shell по https в Chrome 132+ на Android или используйте Chrome или Edge на компьютере.',
   'localFiles.blocker.workspaceIneligible':
     'Рабочая область этого диалога не может принять локальный каталог (нет доверия или live-область). Используйте сессию в доверенной обычной рабочей области.',
   'localFiles.blocker.workspaceResolving':

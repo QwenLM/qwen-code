@@ -2032,7 +2032,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localFiles.blocker.mobileUnsupported':
     'لا يستطيع هذا المتصفح المحمول ربط دليل محلي. افتح Web Shell على حاسوب مكتبي باستخدام Chrome أو Edge.',
   'localFiles.blocker.mobileInsecureContext':
-    'هذه الصفحة ليست سياقًا آمنًا، لذا لن يمنح المتصفح حق الوصول إلى الملفات المحلية. افتح Web Shell عبر https في متصفح مدعوم، أو استخدم Chrome أو Edge على حاسوب مكتبي.',
+    'هذه الصفحة ليست سياقًا آمنًا، لذا لن يمنح المتصفح حق الوصول إلى الملفات المحلية. افتح Web Shell عبر https في Chrome 132+ على Android، أو استخدم Chrome أو Edge على حاسوب مكتبي.',
   'localFiles.blocker.workspaceIneligible':
     'لا تستطيع مساحة عمل هذه المحادثة استضافة دليل محلي (مساحة عمل غير موثوقة أو حية). استخدم جلسة في مساحة عمل عادية موثوقة بدلًا من ذلك.',
   'localFiles.blocker.workspaceResolving':

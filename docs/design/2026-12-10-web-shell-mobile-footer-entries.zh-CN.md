@@ -151,17 +151,19 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
   并复用现有的「未连接」状态标签，不再在建议改用桌面的正文上方显示永久的
   「当前环境不可用」。
 - `insecure-context`：渲染 `localFiles.blocker.mobileInsecureContext`（「当前页面
-  不是安全上下文，浏览器不会授予本地文件访问权。请在支持的浏览器中通过 https 打开
-  Web Shell，或在桌面电脑上使用 Chrome 或 Edge。」），保持「当前环境不可用」状态与
-  tooltip，并隐藏 SSH 隧道复制按钮（手机上不可办）。这既为 Chrome for Android 132+
-  等支持 picker 的浏览器指明 HTTPS 恢复路径，又不承诺已隐藏的 SSH 按钮或误称所有
-  移动浏览器都无法挂载目录。
+  不是安全上下文，浏览器不会授予本地文件访问权。请在 Android 上使用 Chrome 132+
+  通过 https 打开 Web Shell，或在桌面电脑上使用 Chrome 或 Edge。」），保持
+  「当前环境不可用」状态与 tooltip，并隐藏 SSH 隧道复制按钮（手机上不可办）。直接点名
+  Android 上的 Chrome 132+ 避免引导 iOS 或低版本 Android 用户走无效的 HTTPS 重试，
+  同时为 Android Chrome 132+ 指明有效恢复路径，且不提及已隐藏的 SSH 按钮。
 
 其他阻断（`unsupported-daemon`、`workspace-ineligible`、`workspace-resolving` 与
 `cross-origin-frame`）保持既有文案与恢复动作——`cross-origin-frame` 只在安全上下文且
 存在 `window.showDirectoryPicker` 时才由 `detectLocalFilesCapability()` 产生，因此
-「在新标签页中打开」正是有效的恢复路径。两个新键均加入 EN 与全部四个非 EN 语言，
-不新增会话阶段或平行状态标签。平台结果与其他新增渲染期读取一样使用 memo。
+「在新标签页中打开」正是有效的恢复路径。两个新键均加入 EN 与全部四个非 EN 语言
+（在 `i18n.tsx` 与 `i18n-zh-cn.ts` 中通过 `import.meta.env.MODE === 'transcript'`
+从只读导出产物裁剪，使交互专用文案对导出渲染器零字节增量），不新增会话阶段或平行
+状态标签。平台结果与其他新增渲染期读取一样使用 memo。
 
 ## 5. 受影响文件
 
@@ -419,3 +421,33 @@ capabilities 6）；`web-shell` + `web-templates` 构建通过，导出渲染器
 按钮的 HTTPS 指引且 0 次探测）与容器 `hooks19964-wk:r6` 真实 Playwright WebKit
 **30 observations / 266 checks**（含新增 `iphone-insecure` A/B 格）。R1-1 / R6-1
 已披露的匿名 ARM 保守边界保持不变，继续开放待维护者签字。
+
+## 16. 跟进：明确点名 Android Chrome 132+（verify 第 13 轮 Finding 2）、导出产物裁剪与 main 调和
+
+在 `19fcaee2110` 上的第 13 轮沙箱验证（run 48963260406）确认前 11 项非 R1-1
+历史发现全部修复（13/13 变异全杀、428/428 测试、抖动门 8×5 全绿），并提出一条新
+Suggestion（Finding 2）：`Open Web Shell over https in a supported browser` 会让
+iPhone 与低版本 Android 用户再撞一次 HTTPS 死路（全系 iOS 与 Chrome <132 Android
+均无 `showDirectoryPicker`）。现在五种语言均明确点名 `Chrome 132+ on Android` 并
+保留桌面 Chrome/Edge 指引，`LocalFilesPanel.test.tsx` 在全部五种 `WEB_SHELL_LANGUAGES`
+中钉住该文案。
+
+已与最新 `origin/main`（`50676a58b59`）无冲突合并：
+
+- 上游令 `WebShellSidebar.tsx` 净增 4 行（`12099 → 12103`），棘轮 pin 同步更新为
+  实测的 `12103`（仍低于 main 上限 `12124` 21 行）。
+- 参照上游 `#20085`，在 `i18n.tsx` 与 `i18n-zh-cn.ts` 中将两个交互专用的
+  `localFiles.blocker.mobile*` 键包进 `import.meta.env.MODE === 'transcript'`：实测
+  `dist/transcript.js` 零命中，standalone app 与 lib 产物完整保留五语言，`Document
+export renderer JS` 由 2,196,294 降至 **2,195,834 字节**（合入上游新增 eager 键后
+  仍低于 2,196,589 硬上限 755 字节）。
+
+本 head 验证结果：全仓 `npm run build`（`0`）与 `npm run typecheck`（`0`）；ESLint /
+Oxlint（22 文件 0/0）、Prettier（25 文件）、`ts-file-size-ratchet` **9/9**、
+`check-test-file-size` **0 RED**；10 个受影响套件 **428/428**（9 个 PR 套件 **422**
+＋ `capabilities.test.ts` **6**）；**10/10** 对抗变异全杀（`0 SURVIVED`，含 EN/ZH
+`Chrome 132+ on Android` 回退变异）。基于最新 merge-base `50676a58b59` 的真实浏览器
+A/B 零失败通过：真实 Chromium **44 observations / 378 checks**、容器 `hooks19964-wk:r6`
+真实 Playwright WebKit **30 observations / 266 checks**（均在 `pixel-insecure` 与
+`iphone-insecure` 格实证 `Chrome 132+ on Android` 且不含 `in a supported browser` /
+`SSH`）。R1-1 / R6-1 已披露的匿名 ARM 保守边界保持不变，继续开放待维护者签字。

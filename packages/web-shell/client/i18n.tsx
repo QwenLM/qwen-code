@@ -2620,10 +2620,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Local file access is blocked inside a cross-origin frame. Open the Web Shell in its own browser tab to connect a directory.',
   'localFiles.blocker.unsupportedBrowser':
     'This browser has no File System Access API. Use Chrome or Edge to connect a local directory.',
-  'localFiles.blocker.mobileUnsupported':
-    'This mobile browser cannot mount a local directory. Use the Web Shell on a desktop computer with Chrome or Edge.',
-  'localFiles.blocker.mobileInsecureContext':
-    'This page is not a secure context, so the browser will not grant local file access. Open Web Shell over https in a supported browser, or use Chrome or Edge on desktop.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'localFiles.blocker.mobileUnsupported':
+          'This mobile browser cannot mount a local directory. Use the Web Shell on a desktop computer with Chrome or Edge.',
+        'localFiles.blocker.mobileInsecureContext':
+          'This page is not a secure context, so the browser will not grant local file access. Open Web Shell over https in Chrome 132+ on Android, or use Chrome or Edge on desktop.',
+      } satisfies Messages)),
   'localFiles.blocker.workspaceIneligible':
     "This conversation's workspace cannot host a local directory (untrusted or live workspace). Use a session in a trusted, regular workspace instead.",
   'localFiles.blocker.workspaceResolving':
