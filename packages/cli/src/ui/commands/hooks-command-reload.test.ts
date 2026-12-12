@@ -786,5 +786,49 @@ describe('/hooks reload with real settings files', () => {
     } finally {
       appEvents.off(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
     }
+
+    // Policy-locked retry & rejection rollback: repeated enable --all calls or
+    // a rejecting setDisableAllHooks must never leave pendingApproval/subject set.
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    const lockedSettings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        disableAllHooks: true,
+        hooks: { Stop: hook('echo user') },
+      }),
+      settingsFile(path.join(repo, '.qwen/settings.json'), {
+        hooks: { PreToolUse: hook('echo locked-project') },
+      }),
+      true,
+      new Set(),
+    );
+    const lockedConfig = new Config({
+      sessionId: 'hooks-locked-retry',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: true,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+    });
+    await lockedConfig.initialize();
+    const lockedCtx = createMockCommandContext();
+    lockedCtx.services.config = lockedConfig;
+    lockedCtx.services.settings = lockedSettings;
+    await hooksCommand.action!(lockedCtx, 'enable --all');
+    await hooksCommand.action!(lockedCtx, 'enable --all');
+    expect(lockedConfig.isProjectHooksPendingApproval()).toBe(false);
+    expect(lockedConfig.getProjectHooksApprovalSubject()).toBeUndefined();
+
+    vi.spyOn(lockedConfig, 'setDisableAllHooks').mockRejectedValueOnce(
+      new Error('init failed'),
+    );
+    await hooksCommand.action!(lockedCtx, 'enable --all');
+    expect(lockedConfig.isProjectHooksPendingApproval()).toBe(false);
+    expect(lockedConfig.getProjectHooksApprovalSubject()).toBeUndefined();
   });
 });

@@ -446,5 +446,5 @@ OpenTUI 在方向键连发后读取实时游标，而不是旧 render 捕获的�
 
 - 独立 CLI 的 `doctor` 是否也应报告扩展与会话 hooks。它们在那里不可写，因此本次
   改动把它们留给弹窗与会话内的 `/hooks`。
-- 一旦 PR 1 的 core 生效逻辑让 workspace 列表在运行时可观测，TUI 切换是否应提供
-  作用域选择。
+- 既然 core 现已在运行时对项目 hook 生效 workspace 层的 `hooks.disabled`，TUI
+  切换后续是否应提供作用域选择。

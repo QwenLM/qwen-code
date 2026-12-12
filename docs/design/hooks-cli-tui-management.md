@@ -551,5 +551,5 @@ saved instead of mislabelling the whole toggle as a failed write.
 - Whether `doctor` should also report extension and session hooks in the
   standalone CLI. They are not writable there, so this change leaves them to the
   dialogs and to `/hooks` in session.
-- Whether the TUI toggle should offer a scope choice once PR 1's core enforcement
-  makes the workspace list observable at runtime.
+- Whether the TUI toggle should offer a scope choice now that core enforces the
+  workspace `hooks.disabled` list for project hooks at runtime.

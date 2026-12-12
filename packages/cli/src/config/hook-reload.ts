@@ -58,6 +58,9 @@ export async function reloadHooksFromSettings(
   }
 
   const wasApprovalGated = config.isProjectHooksApprovalGated();
+  const hadApprovalSubject =
+    config.getProjectHooksApprovalSubject?.() !== undefined;
+  const wasPendingApproval = config.isProjectHooksPendingApproval?.() === true;
   const hadDisableAllHooks = config.getDisableAllHooks?.() === true;
 
   // Keep the startup settings paths after --worktree changes cwd, and never
@@ -125,9 +128,24 @@ export async function reloadHooksFromSettings(
     }
   }
 
-  if (!bareOrSafe && hasHotToggle) {
-    await config.setDisableAllHooks(nextAllDisabled);
-    hookSystem = config.getHookSystem();
+  try {
+    if (!bareOrSafe && hasHotToggle) {
+      await config.setDisableAllHooks(nextAllDisabled);
+      hookSystem = config.getHookSystem();
+    }
+  } finally {
+    // If lazy HookSystem initialization did not happen (policy-locked or
+    // initialization threw), restore approval state when the session previously
+    // had neither a subject nor a pending gate, so retries stay idempotent.
+    if (
+      !bareOrSafe &&
+      !hadHookSystem &&
+      !hadApprovalSubject &&
+      !wasPendingApproval &&
+      !config.getHookSystem()
+    ) {
+      config.setProjectHooksApproval?.(undefined, undefined);
+    }
   }
 
   if (hookSystem) {
@@ -138,17 +156,9 @@ export async function reloadHooksFromSettings(
     if (!bareOrSafe && !nextAllDisabled && approvalState === 'pending') {
       appEvents.emit(AppEvent.ProjectHooksPendingApprovalChanged);
     }
-  } else {
-    // Lazy HookSystem initialization did not succeed (e.g. policy-locked):
-    // clear any approval state we provisionally attached when previously ungated.
-    if (!bareOrSafe && !hadHookSystem && !wasApprovalGated) {
-      config.setProjectHooksApproval?.(undefined, undefined);
-    }
-    if (requireActiveHookSystem) {
-      const drift =
-        (config.getDisableAllHooks?.() === true) !== nextAllDisabled;
-      return new Error(drift ? ALL_HOOKS_DRIFT : NO_ACTIVE_HOOK_SYSTEM);
-    }
+  } else if (requireActiveHookSystem) {
+    const drift = (config.getDisableAllHooks?.() === true) !== nextAllDisabled;
+    return new Error(drift ? ALL_HOOKS_DRIFT : NO_ACTIVE_HOOK_SYSTEM);
   }
 
   const errors: string[] = [];
