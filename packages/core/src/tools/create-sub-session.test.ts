@@ -42,18 +42,49 @@ describe('CreateSubSessionTool on a linked daemon', () => {
     expect(() => tool.build({ prompt: 'p', daemon: 'devbox' })).toThrow(
       'requires "workspace"',
     );
-    expect(() =>
-      tool.build({
-        prompt: 'p',
-        daemon: 'devbox',
-        workspace: 'w',
-        sessionId: 's',
-      }),
-    ).toThrow('cannot be combined with "sessionId"');
+    for (const extra of [{ name: 'new' }, { model: 'new' }]) {
+      expect(() =>
+        tool.build({
+          prompt: 'p',
+          daemon: 'devbox',
+          workspace: 'w',
+          sessionId: 's',
+          ...extra,
+        }),
+      ).toThrow('cannot be combined with "sessionId"');
+    }
     expect(() =>
       tool.build({ prompt: 'p', daemon: 'dev box', workspace: 'w' }),
     ).toThrow('must be a link name');
   });
+
+  it.each(['first-turn', 'sent'] as const)(
+    'includes the remote session in approval and %s dispatch',
+    async (completion) => {
+      const spawner = vi.fn(async () => ({ sessionId: 'child' }));
+      const params = {
+        daemon: 'devbox',
+        workspace: 'repo-b',
+        sessionId: 'child',
+        prompt: 'continue',
+        completion,
+      };
+      const invocation = new CreateSubSessionTool(makeConfig(spawner)).build(
+        params,
+      );
+      const signal = new AbortController().signal;
+      const confirmation = await invocation.getConfirmationDetails(signal);
+      expect(confirmation).toMatchObject({
+        approvalText: expect.stringContaining('Session: "child"'),
+      });
+      await confirmation!.onConfirm(ToolConfirmationOutcome.ProceedOnce);
+      await invocation.execute(signal);
+      expect(spawner).toHaveBeenCalledWith({
+        ...params,
+        workspaceGeneration: 'generation-b',
+      });
+    },
+  );
 
   it('resolves on the daemon, names it for the approver and the classifier, and reports plain text', async () => {
     const spawner = vi.fn(async () => ({
