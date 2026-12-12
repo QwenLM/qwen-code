@@ -245,10 +245,12 @@ import {
   resolveMaxSessionsPerChild,
   resolveShardMemoryHighWaterBytes,
   selectIdleChannelCandidate,
+  describeChannelPath,
 } from './channel-sharding.js';
 import {
   createShardBroadcastContext,
   planWedgedShardRetry,
+  reconcileCompletedMcpAuthentications,
   fanOutExtMethodToSiblingShards,
   fanOutWorkspaceCommandToShards,
 } from './channel-broadcast.js';
@@ -5785,19 +5787,26 @@ export function createSessionControlPlane(
     try {
       engine = selection ? await selectExecutionEngine(selection) : undefined;
       const current = harness.currentFor(engine);
-      channelPath =
-        current && !current.isDying
-          ? 'reused'
-          : harness.startingFor(engine)
-            ? 'joined'
-            : 'spawned_on_request';
+      const starting = harness.startingFor(engine);
+      channelPath = describeChannelPath(current, starting);
       const acquired = await telemetry.withSpan(
         'channel.wait',
         {
           'qwen-code.daemon.bridge.operation': 'channel.wait',
           'qwen-code.daemon.channel.path': channelPath,
         },
-        () => harness.acquireShardForFreshSession(engine),
+        async () => {
+          const result = await harness.acquireShardForFreshSession(engine);
+          channelPath = describeChannelPath(current, starting, result.channel);
+          try {
+            telemetry.setActiveSpanAttributes?.({
+              'qwen-code.daemon.channel.path': channelPath,
+            });
+          } catch {
+            // Span enrichment must not affect bridge behavior.
+          }
+          return result;
+        },
       );
       releaseShardReservation = acquired.releaseReservation;
       ci = getChannelInfo(acquired.channel);
@@ -6960,23 +6969,12 @@ export function createSessionControlPlane(
         } else if (Array.isArray(status.errors) && status.errors.length > 0) {
           info.workspaceMcpDiscoveryRequested = false;
         }
-        for (const serverName of info.workspaceMcpAuthenticationServerNames) {
-          const server = rawServers.find(
-            (candidate) => candidate.name === serverName,
-          );
-          if (
-            server !== undefined &&
-            server.authenticationState !== 'pending'
-          ) {
-            info.workspaceMcpAuthenticationServerNames.delete(serverName);
-            info.harness.lastUsedAt = Date.now();
-            const timer = info.workspaceMcpAuthenticationTimers.get(serverName);
-            if (timer) clearTimeout(timer);
-            info.workspaceMcpAuthenticationTimers.delete(serverName);
-            info.workspaceMcpAuthenticationReleases.get(serverName)?.();
-            info.workspaceMcpAuthenticationReleases.delete(serverName);
-          }
-        }
+        await reconcileCompletedMcpAuthentications(
+          shardingEnabled ? shardBroadcastContext() : undefined,
+          info,
+          rawServers,
+          initTimeoutMs,
+        );
         workspaceMcpStatusCache =
           response as unknown as ServeWorkspaceMcpStatus;
       }
@@ -11693,7 +11691,12 @@ export function createSessionControlPlane(
         planWedgedShardRetry(spawnFailure, {
           shardingEnabled,
           shuttingDown,
-          abandoned: abandonedSettlement !== undefined,
+          // Only a requested sessionId stays fenced: its id reservation is
+          // released at settlement. An anonymous create retries on another
+          // shard, which its unsettled abandoned newSession already excludes.
+          abandoned:
+            abandonedSettlement !== undefined &&
+            originalReq.sessionId !== undefined,
           retried: wedgedShardRetriedRequests,
           request: originalReq,
           trustRequests: trustedStandaloneSpawnRequests,
@@ -17561,24 +17564,8 @@ export function createSessionControlPlane(
               else runtimeMcpServerDisabled.delete(serverName);
               runtimeMcpServerConfigRevision++;
             }
-            if (shardingEnabled) {
-              await fanOutExtMethodToSiblingShards(
-                shardBroadcastContext(),
-                info,
-                SERVE_CONTROL_EXT_METHODS.workspaceChange,
-                {
-                  v: 1,
-                  revision: 0,
-                  kind: 'mcpManage',
-                  tightening: false,
-                  cwd: boundWorkspace,
-                  serverName,
-                  action,
-                },
-                timeout,
-                { kind: 'mcpManage', result: response },
-              );
-            }
+            // Publish before the throwing fan-out: clients must still see what
+            // the primary applied when a sibling rejects.
             await requestWorkspaceStatus<ServeWorkspaceMcpStatus>(
               SERVE_STATUS_EXT_METHODS.workspaceMcp,
               () => {
@@ -17598,6 +17585,24 @@ export function createSessionControlPlane(
               },
               ...(originatorClientId ? { originatorClientId } : {}),
             });
+            if (shardingEnabled) {
+              await fanOutExtMethodToSiblingShards(
+                shardBroadcastContext(),
+                info,
+                SERVE_CONTROL_EXT_METHODS.workspaceChange,
+                {
+                  v: 1,
+                  revision: 0,
+                  kind: 'mcpManage',
+                  tightening: false,
+                  cwd: boundWorkspace,
+                  serverName,
+                  action,
+                },
+                timeout,
+                { kind: 'mcpManage', result: response },
+              );
+            }
             return response;
           }),
         );
@@ -17908,17 +17913,8 @@ export function createSessionControlPlane(
           const hadDesiredConfig = shardingEnabled
             ? runtimeMcpServerConfigs.delete(name)
             : false;
-          if (shardingEnabled && (!removeSkipped || hadDesiredConfig)) {
-            runtimeMcpServerConfigRevision++;
-            await fanOutExtMethodToSiblingShards(
-              shardBroadcastContext(),
-              info,
-              SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
-              { name, originatorClientId },
-              MCP_RESTART_SERVER_DEADLINE_MS,
-              { kind: 'mcpRuntimeRemove', result: response },
-            );
-          }
+          // Before the throwing fan-out: a retry answers `not_present` with
+          // `hadDesiredConfig` consumed, so this would become unreachable.
           if (!removeSkipped || hadDesiredConfig) {
             runtimeMcpServerDisabled.delete(name);
             runtimeMcpServerNames.delete(name);
@@ -17937,6 +17933,17 @@ export function createSessionControlPlane(
               },
               ...(originatorClientId ? { originatorClientId } : {}),
             });
+          }
+          if (shardingEnabled && (!removeSkipped || hadDesiredConfig)) {
+            runtimeMcpServerConfigRevision++;
+            await fanOutExtMethodToSiblingShards(
+              shardBroadcastContext(),
+              info,
+              SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
+              { name, originatorClientId },
+              MCP_RESTART_SERVER_DEADLINE_MS,
+              { kind: 'mcpRuntimeRemove', result: response },
+            );
           }
           return response;
         }),

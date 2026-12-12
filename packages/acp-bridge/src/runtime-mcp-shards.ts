@@ -53,6 +53,18 @@ export function createRuntimeMcpShardSynchronizer<
     if (syncedRevisions.get(info.harness) === options.revision()) {
       return Promise.resolve();
     }
+    // Nothing to replay: a brand-new shard is never in `syncedRevisions`, so
+    // without this it queues behind an unrelated MCP mutation (up to the manage
+    // deadline) only to discover the desired set is empty. Keyed on "nothing to
+    // replay" — the revision comparison above still runs.
+    let replayable = false;
+    for (const name of options.configs.keys()) {
+      if (!options.disabled.has(name)) {
+        replayable = true;
+        break;
+      }
+    }
+    if (!replayable) return Promise.resolve();
     return serialize(async () => {
       if (!options.enabled) return;
       const revision = options.revision();

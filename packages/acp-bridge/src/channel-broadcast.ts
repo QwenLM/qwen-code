@@ -102,6 +102,17 @@ function mergeWorkspaceCommandResult(
     'sessionsRefreshed',
     'sessionsFailed',
   ]) {
+    // The same key carries two shapes in this tree: skills refresh reports
+    // numeric counters, workspace reload reports `sessionsRefreshed` as an id
+    // array. Merge on the primary's observed type so neither shape is dropped.
+    if (Array.isArray(primaryResult[key])) {
+      const values = responses.flatMap((response) => {
+        const value = response[key];
+        return Array.isArray(value) ? [value] : [];
+      });
+      if (values.length > 0) merged[key] = values.flat();
+      continue;
+    }
     let count = 0;
     let seen = false;
     for (const response of responses) {
@@ -112,6 +123,20 @@ function mergeWorkspaceCommandResult(
       }
     }
     if (seen) merged[key] = count;
+  }
+  // A rejected sibling applied nothing. Count it in the failure counters the
+  // callers already gate on, so a partial refresh is not reported as fully
+  // applied and applied-state bookkeeping is not advanced for that shard.
+  const rejected = settled.filter(
+    (outcome) => outcome.status === 'rejected',
+  ).length;
+  if (rejected > 0) {
+    for (const key of ['sessionsFailed', 'configsFailed']) {
+      const value = merged[key];
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        merged[key] = value + rejected;
+      }
+    }
   }
   for (const key of ['sessionsSkipped', 'warnings', 'errors']) {
     const values = responses.flatMap((response) => {
@@ -214,6 +239,12 @@ export async function fanOutWorkspaceCommandToShards<
         merged.configsFailed =
           (merged.configsFailed ?? 0) + count(val['configsFailed']);
       } else {
+        // A rejected sibling applied nothing. Count it in the counters the
+        // coordinator gates on, so a partial refresh is not reported as fully
+        // applied and `skillsUserSettingsApplied` is not advanced for a shard
+        // whose sessions kept the previous language/system instruction.
+        merged.sessionsFailed += 1;
+        merged.configsFailed = (merged.configsFailed ?? 0) + 1;
         ctx.onWarning(
           `qwen serve: workspace command ${method} fan-out failed on ACP shard ${siblings[idx]?.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
         );
@@ -338,18 +369,80 @@ export function createShardBroadcastContext<
 }
 
 /**
- * A wedged shard must not fail the whole create. A failed `newSession` marks
- * the shard `emptyReapPending`, which excludes it from selection, so retry once
- * on a healthy sibling (or a new child). Called only after the caller released
- * admission and the requested-sessionId reservation, which the retry re-takes;
- * an abandoned attempt defers that release, so it is not retried here.
+ * Retire the primary's OAuth bookkeeping for every managed server the status
+ * refresh now reports as no longer `pending`. OAuth finishes asynchronously, so
+ * siblings reconciled at request time while the server was still pending and
+ * hold none of its tools; when `ctx` is given, re-reconcile them against the
+ * now-shared credentials. Best effort: this runs inside a status read, and a
+ * shard that misses it still replays desired config on its next fresh session.
+ * Siblings only reconcile — they never start a second authorization flow.
+ */
+export async function reconcileCompletedMcpAuthentications<
+  T extends ShardBroadcastTarget & {
+    workspaceMcpAuthenticationServerNames: Set<string>;
+    workspaceMcpAuthenticationTimers: Map<string, NodeJS.Timeout>;
+    workspaceMcpAuthenticationReleases: Map<string, () => void>;
+  },
+>(
+  ctx: ShardBroadcastContext<T> | undefined,
+  primary: T,
+  rawServers: ReadonlyArray<{ name: string; authenticationState?: string }>,
+  timeoutMs: number,
+): Promise<void> {
+  const completed: string[] = [];
+  for (const serverName of primary.workspaceMcpAuthenticationServerNames) {
+    const server = rawServers.find(
+      (candidate) => candidate.name === serverName,
+    );
+    if (server === undefined || server.authenticationState === 'pending') {
+      continue;
+    }
+    primary.workspaceMcpAuthenticationServerNames.delete(serverName);
+    primary.harness.lastUsedAt = Date.now();
+    const timer = primary.workspaceMcpAuthenticationTimers.get(serverName);
+    if (timer) clearTimeout(timer);
+    primary.workspaceMcpAuthenticationTimers.delete(serverName);
+    primary.workspaceMcpAuthenticationReleases.get(serverName)?.();
+    primary.workspaceMcpAuthenticationReleases.delete(serverName);
+    completed.push(serverName);
+  }
+  if (!ctx) return;
+  for (const serverName of completed) {
+    await fanOutExtMethodToSiblingShards(
+      ctx,
+      primary,
+      SERVE_CONTROL_EXT_METHODS.workspaceChange,
+      {
+        v: 1,
+        revision: 0,
+        kind: 'mcpManage',
+        tightening: false,
+        cwd: ctx.boundWorkspace,
+        serverName,
+        action: 'authenticate',
+      },
+      timeoutMs,
+    );
+  }
+}
+
+/**
+ * A wedged shard must not fail the whole create. Retry once on a healthy
+ * sibling (or a new child): a failed attempt's shard is excluded from selection
+ * either by `emptyReapPending` or by its unsettled abandoned newSession, and the
+ * retry re-takes admission. Only a requested sessionId is fenced here, because
+ * its id reservation is released at settlement rather than synchronously.
  */
 export function planWedgedShardRetry<T extends object>(
   error: unknown,
   opts: {
     shardingEnabled: boolean;
     shuttingDown: boolean;
-    /** An abandoned attempt defers release to settlement; retrying now spins. */
+    /**
+     * A requested sessionId stays fenced until its abandoned attempt settles;
+     * retrying it now would hit the id reservation. Callers pass this only for
+     * that shape — an anonymous create retries on another shard instead.
+     */
     abandoned: boolean;
     retried: WeakSet<T>;
     request: T;

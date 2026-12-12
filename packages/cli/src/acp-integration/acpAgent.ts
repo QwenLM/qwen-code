@@ -12094,6 +12094,7 @@ class QwenAgent implements Agent {
                 {
                   trustedParent: this.privateParentState === 'trusted',
                   getLiveMcpConfigs: this.getLiveMcpConfigs.bind(this),
+                  workspaceConfig: this.config,
                 },
               );
           }

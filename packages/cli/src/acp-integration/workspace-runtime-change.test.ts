@@ -251,4 +251,103 @@ describe('workspace runtime changes on sibling ACP shards', () => {
     expect(fixture.calls.setTools).toHaveBeenCalledTimes(1);
     expect(fixture.calls.disconnect).not.toHaveBeenCalled();
   });
+
+  it('aggregates a rejecting MCP reconcile instead of acknowledging an unapplied revocation', async () => {
+    const fixture = ownerWithMcp({});
+    fixture.calls.disable.mockRejectedValueOnce(new Error('registry refused'));
+    await expect(
+      applyWorkspaceRuntimeChange(
+        { kind: 'mcpManage', serverName: 'serverA', action: 'disable' },
+        [fixture.owner],
+      ),
+    ).rejects.toBeInstanceOf(AggregateError);
+  });
+
+  it('degrades a non-fatal context refresh failure to warnings and still acknowledges', async () => {
+    const current = ['/primary', '/revoked'];
+    const config = {
+      getWorkspaceContext: () => ({
+        getDirectories: () => [...current],
+        isInitialDirectory: (directory: string) => directory === '/primary',
+        addDirectory: () => {},
+        removeDirectory: (directory: string) => {
+          const index = current.indexOf(directory);
+          if (index < 0) return false;
+          current.splice(index, 1);
+          return true;
+        },
+      }),
+      shouldLoadMemoryFromIncludeDirectories: () => true,
+      refreshHierarchicalMemory: async () => {
+        throw new Error('memory reload failed');
+      },
+      getLlmClient: () => ({ addDirectoryContext: async () => {} }),
+    } as unknown as Config;
+    const result = await applyWorkspaceRuntimeChange(
+      {
+        kind: 'directories',
+        action: 'remove',
+        cwd: '/primary',
+        path: '/revoked',
+      },
+      [owner(config)],
+    );
+    expect(result).toMatchObject({ acknowledged: true });
+    expect((result as { warnings?: string[] }).warnings?.join(' ')).toMatch(
+      /Memory refresh failed: memory reload failed/,
+    );
+  });
+
+  it('refuses a directories change when the caller omits the trust option entirely', async () => {
+    const fixture = ownerWithDirectories(['/primary', '/revoked']);
+    await expect(
+      applyRuntimeChange(
+        {
+          kind: 'directories',
+          action: 'remove',
+          cwd: '/primary',
+          path: '/revoked',
+        },
+        [fixture.owner],
+      ),
+    ).rejects.toThrow(/require a trusted daemon parent/);
+    expect(fixture.current).toEqual(['/primary', '/revoked']);
+  });
+
+  it('applies a directory removal to the shard agent config even with no live session', async () => {
+    const agent = ownerWithDirectories(['/primary', '/revoked']);
+    const result = await applyRuntimeChange(
+      {
+        kind: 'directories',
+        action: 'remove',
+        cwd: '/primary',
+        path: '/revoked',
+      },
+      [],
+      { trustedParent: true, workspaceConfig: agent.owner.getConfig() },
+    );
+    // WorkspaceContext is per-Config and this one backs the shard's
+    // McpTransportPool and roots/list, so a zero-session shard must not
+    // acknowledge a no-op while still advertising the revoked directory.
+    expect(agent.current).toEqual(['/primary']);
+    expect(result).toMatchObject({ acknowledged: true });
+  });
+
+  it('warns when a session keeps the removed directory as its initial root', async () => {
+    const agent = ownerWithDirectories(['/primary']);
+    const rooted = ownerWithDirectories(['/revoked'], '/revoked');
+    const result = await applyRuntimeChange(
+      {
+        kind: 'directories',
+        action: 'remove',
+        cwd: '/primary',
+        path: '/revoked',
+      },
+      [rooted.owner],
+      { trustedParent: true, workspaceConfig: agent.owner.getConfig() },
+    );
+    expect((result as { warnings?: string[] }).warnings).toContain(
+      'A session keeps /revoked as its working directory',
+    );
+  });
 });

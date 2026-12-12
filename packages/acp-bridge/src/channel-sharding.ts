@@ -343,3 +343,24 @@ export function describeShardCandidateFor(
     ...(opts.rssBytes !== undefined ? { rssBytes: opts.rssBytes } : {}),
   };
 }
+
+/**
+ * Attribute a create's channel path. Before acquisition only the pre-existing
+ * current is known; afterwards the acquired channel decides, because a primary
+ * at cap makes the acquisition spawn a shard and the pre-acquisition guess would
+ * stamp the most expensive path as the cheapest.
+ */
+export function describeChannelPath(
+  current: { isDying: boolean } | undefined,
+  starting: unknown,
+  acquired?: unknown,
+): 'reused' | 'joined' | 'spawned_on_request' {
+  if (
+    current &&
+    !current.isDying &&
+    (acquired === undefined || acquired === current)
+  ) {
+    return 'reused';
+  }
+  return starting ? 'joined' : 'spawned_on_request';
+}

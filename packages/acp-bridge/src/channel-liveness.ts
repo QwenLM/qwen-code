@@ -16,9 +16,15 @@ export const CHANNEL_LIVENESS_PROBE_TIMEOUT_MS = 10_000;
  * every child, so one wedged child stalls work that healthy siblings could
  * serve. Detect it sooner than the single-channel cadence; the busy-extension
  * accounting below still spares a child that is merely busy and advancing CPU.
+ *
+ * Both values must stay strictly above `NDJSON_QUEUE_SATURATION_GRACE_MS`
+ * (5 s): the probe response travels over that same stream, so at parity a
+ * backpressure episode burns a probe, and two episodes inside two intervals
+ * tear down a healthy child as a liveness timeout. `ndJsonStream.test.ts` pins
+ * the relation for both cadences.
  */
-export const SHARD_CHANNEL_LIVENESS_INTERVAL_MS = 5_000;
-export const SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS = 5_000;
+export const SHARD_CHANNEL_LIVENESS_INTERVAL_MS = 6_000;
+export const SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS = 10_000;
 export const CHANNEL_LIVENESS_FAILURE_THRESHOLD = 2;
 export const CHANNEL_LIVENESS_TIMER_LATE_TOLERANCE_MS = 1_000;
 /**

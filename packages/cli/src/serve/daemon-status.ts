@@ -549,10 +549,12 @@ interface DaemonStatusRuntimeMemory {
    * process-tree observation — channel workers and the children's own MCP
    * descendants report nothing (see `children`).
    *
-   * Sampling is gated on an active SSE/WS watcher; with no client observing,
-   * `children.sampled` falls to 0 even though children are live. The drop is
-   * not instant: after the last watcher detaches, each reading persists until
-   * it ages out of the staleness window (~30s).
+   * Sampling is driven by an active SSE/WS watcher and, under sharding, by
+   * shard selection itself (a selection that finds no fresh reading fires a
+   * refresh that warms subsequent selections). With neither, `children.sampled`
+   * falls to 0 even though children are live. The drop is not instant: after
+   * the last driver stops, each reading persists until it ages out of the
+   * staleness window (~30s).
    */
   childRssCoverage: 'active_children';
   /**

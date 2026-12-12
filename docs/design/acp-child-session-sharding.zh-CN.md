@@ -17,7 +17,7 @@
 
 1. 为单个工作区下的 ACP 子进程引入有界承载上限（`maxSessionsPerChild`，在 `qwen serve` 中默认 `8`）。
 2. 新会话创建与冷恢复（`loadSession` / `resumeSession`）优先路由到健康且活跃负载最低的槽位；当所有现有槽位已满、超过内存高水位、正在排空或已进入 quarantine 时，自动溢流拉起同工作区的新槽位子进程。
-3. 实现单槽位故障隔离：某个槽位因巨大会话阻塞或进入 quarantine 时，立即停止接新流量，但同工作区的新请求可经由其他健康槽位或新槽位秒级成功，不再连坐拒绝。
+3. 实现单槽位故障隔离：某个槽位因巨大会话阻塞或进入 quarantine 时，立即停止接新流量，但同工作区的新请求可经由其他健康槽位或新槽位、在至多一次有界重试后成功，不再连坐拒绝；其延迟由 init/liveness 超时界定，而非由卡死槽位的恢复时间决定。
 4. 严格维持同 `sessionId` 的亲和路由、将工作区级 reload/MCP/权限更新扇出到全部活跃槽位、空槽位在空闲后自动回收，并在 `/daemon/status` 中如实反映多槽位状态。
 5. 严格遵守全局容量约束（`maxSessions`、`maxTotalSessions`、`acpConnectionCap` 以及 `childHeapPolicy` / `ProcessRegistry` 并发子进程上限）。
 
@@ -56,7 +56,8 @@
 单工厂分片模式下，新会话创建（`doSpawn`）与冷恢复（`restoreSessionWithReplay`）遵循以下选槽流程：
 
 1. 计算每个已就绪槽位的实时负载：
-   `slotLoad(ci) = ci.sessionIds.size + ci.sessionSpawnsInFlight + ci.pendingRestoreIds.size`。
+   `slotLoad(ci) = ci.sessionIds.size + ci.sessionSpawnsInFlight + ci.pendingRestoreIds.size + (ci.harness.shardReservations ?? 0)`。
+   被选中的 live 槽位在调用方登记会话计数之前一直处于预留状态，因此并发选槽不会越过上限超接纳——与启动中槽位协调器使用的是同一套记账。
 2. 过滤合格槽位：
    - `handshakeComplete && !isDying && !retireWhenSessionsDrain && !emptyReapPending`
    - 健康：`channelUnavailableReason(ci) === undefined`、`unsettledAbandonedRestores.size === 0`、`unsettledAbandonedNewSessions.size === 0`
@@ -74,9 +75,9 @@
 - `inFlightRestores` 与 `byId` 仍为全 bridge 共享，因此对**同一个**卡死 `sessionId` 的重试仍会被 `RestoreInProgressError(awaiting_abandoned_cleanup)` 拦截，绝不会在 2 号槽位重复加载。
 - 1 号槽位上已存在的会话继续沿既有路径运行并在可见会话排空后由 `channelShouldReapWhenIdle` 自动回收。
 - **尚未被检测到的卡死**：在任何探测触发前被冻结的子进程没有 `channelUnavailableReason`，仍可能赢得「负载最低」选择。用两个机制界定该窗口，而不是承诺零延迟：
-  - 分片 bridge 以更快节奏运行 liveness 监控（`SHARD_CHANNEL_LIVENESS_INTERVAL_MS` / `SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS`，各 5s），快于单通道默认（15s / 10s）——否则一个卡死子进程会拖住健康兄弟本可服务的工作。busy-extension 记账仍宽免只是忙碌且在推进 CPU 的子进程，但该宽限有界（6 次）且其 CPU 证据仅在 Linux（`/proc`）可得；其他平台上健康但两次探测内无 CPU 进展的子进程会更早被判失败。
-  - 若新会话被路由到这样的子进程且其 `newSession` 以通道关闭或超时失败，该次失败会把槽位标记 `emptyReapPending`（从选择中排除），随后 `planWedgedShardRetry` 在释放 admission 与 requested-sessionId 预约之后，在健康兄弟或新子进程上**重试一次**创建。因此创建会成功而非返回 500；其延迟由失败那次的 init/liveness 超时界定，而非零。该重试适用于 admission 与 requested-sessionId 预约被同步释放的通道关闭/超时形；**abandoned** 形把释放推迟到 settlement，因此不在桥内重试（调用方拿到可重试的 in-progress 错误并在 settlement 后重试）。重试门刻意宽于排除保证：在 `newSession` 之前抛出的失败（如 runtime MCP 重放阶段）不会标记该槽位，因此那一次重试可能再次选中同一槽位并再次失败——有界，绝不成环。
-- 工作区级命令仍扇出到每个存活槽位，因此卡死的兄弟槽位会延迟它们直到被检测并退役；更快的分片节奏界定该延迟。安全相关扇出仍为失败闭合。从槽位选择触发的 RSS 高水位刷新是 fire-and-forget：它只为后续选择预热缓存，因此在无观察者且创建间隔超出缓存新鲜窗时，会话数上限仍是有效约束。
+  - 分片 bridge 以更短间隔运行 liveness 监控（`SHARD_CHANNEL_LIVENESS_INTERVAL_MS` 6s / `SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS` 10s），快于单通道默认（15s / 10s）——否则一个卡死子进程会拖住健康兄弟本可服务的工作。两个值都必须严格大于 `NDJSON_QUEUE_SATURATION_GRACE_MS`（5s）：探针响应走同一条流，相等时一次背压饱和就烧掉一次探针，两个间隔内两次即把健康子进程误判为 liveness 超时并拆除。busy-extension 记账仍宽免只是忙碌且在推进 CPU 的子进程，但该宽限有界（6 次）且其 CPU 证据仅在 Linux（`/proc`）可得；其他平台上健康但两次探测内无 CPU 进展的子进程会更早被判失败（上界约 interval + 2 × probe ≈ 26s，单通道约 35s）。
+  - 若新会话被路由到这样的子进程且其 `newSession` 以通道关闭或超时失败，`planWedgedShardRetry` 会在健康兄弟或新子进程上**重试一次**创建。因此创建会成功而非返回 500/504；其延迟由失败那次的 init 超时加上重试界定，而非零。在出厂默认 init 超时（10s）下，init 计时器远早于 liveness 检测（约 26s）触发，该次尝试成为 **abandoned**：匿名创建仍会重试，因为该槽位已因其未结算的 abandoned newSession 被排除在选择之外，且重试占用自己的 admission 位。携带 **requested sessionId** 的创建不在桥内重试——其 id 预约只在 settlement 时释放，调用方拿到可重试的 in-progress 错误并在 settlement 后重试。重试门刻意宽于排除保证：在 `newSession` 之前抛出的失败（如 runtime MCP 重放阶段）不会标记该槽位，因此那一次重试可能再次选中同一槽位并再次失败——有界，绝不成环。
+- 工作区级命令仍扇出到每个存活槽位，因此卡死的兄弟槽位会按**单次调用扇出超时**（约 10s）延迟它们，而非按 liveness 检测窗延迟；操作仍会在健康槽位上完成。要进一步压缩该上界，需要为分片设置低于普通调用预算的单次扇出超时。安全相关扇出仍为失败闭合。从槽位选择触发的 RSS 高水位刷新是 fire-and-forget：它只为后续选择预热缓存，因此在无观察者且创建间隔超出缓存新鲜窗时，会话数上限仍是有效约束。
 
 ### 5. 内存预算与全局容量约束
 
@@ -94,7 +95,9 @@
   - `workspaceCommand` 将 `workspaceReload`、`workspaceModelProvidersReload`、`workspaceSkillsRefresh`、`workspaceSessionWorkflow`、`workspaceMcpRestart`、`workspaceDirectories` 与 `projectHooksApprove` 扇出到除主控制通道外的所有活跃兄弟槽位。对 `qwen/permissions/setRules` 与 `workspaceDirectories`，先由主通道落盘生效，再向兄弟槽位发送不取消进行中任务的 `workspaceChange`（`kind: 'permissions'` / `'directories'`、`tightening: false`）从磁盘同步或重放单条目录变更，避免多子进程并发写文件；`projectHooksApprove` 仅修改内存审批状态，直接广播。非 Skills 广播结果会跨槽位汇总 `configsRefreshed/Failed`、`sessionsRefreshed/Failed`、`sessionsSkipped`、`warnings` 与 `errors`，避免主槽位成功掩盖兄弟槽位的局部失败。
   - 安全相关扇出（`permissions`、`directories`、`projectHooksApprove`、MCP `manage` 与运行时 MCP `remove`）采用**失败闭合**：任一兄弟槽位拒绝或超时，bridge 会终止该未确认槽位（`retireUnacknowledged`），使其会话无法继续使用过期权限/工具，并返回 `WorkspaceChangePartiallyAppliedError`。普通 reload 扇出仍为 best-effort。
   - `reloadWorkspaceMcp` 将 `workspaceMcpReload` 扇出到所有活跃兄弟槽位。
-  - `manageMcpServer`（`approve` / `enable` / `disable` / `authenticate` / `clear-auth`）在主槽位完成后向兄弟槽位扇出仅运行时的 `workspaceChange`（`kind: 'mcpManage'`），使兄弟槽位收敛 live 工具状态而不重复落盘或发起第二次 OAuth。内部 runtime-change 处理器要求可信 daemon parent，并复用 agent 的 live MCP config 枚举器（bootstrap + discovery + 活跃会话），因此即使某槽位没有活跃会话也能收敛。
+  - `manageMcpServer`（`approve` / `enable` / `disable` / `authenticate` / `clear-auth`）在主槽位完成后向兄弟槽位扇出仅运行时的 `workspaceChange`（`kind: 'mcpManage'`），使兄弟槽位收敛 live 工具状态而不重复落盘或发起第二次 OAuth。主槽位的状态刷新与 `mcp_server_changed` 广播在该扇出**之前**发布，因此扇出部分失败时客户端仍能看到主槽位已应用的变更。由于 OAuth 是异步完成的，请求时的 reconcile 到达兄弟槽位时服务器仍是 `pending`；当后续状态刷新观察到它离开 `pending`，桥会再扇出一次同样的 reconcile（尽力而为、仅告警），使兄弟槽位基于共享凭据收敛，而不是一直没有该服务器的工具直到下次新建会话。内部 runtime-change 处理器要求可信 daemon parent，并复用 agent 的 live MCP config 枚举器（bootstrap + discovery + 活跃会话），因此即使某槽位没有活跃会话也能收敛。兄弟槽位的目录变更同样应用到该槽位自己的 agent 级 config 与会话级 config，并给出与主槽位相同的「某会话仍保留该目录」告警。
+  - skills refresh 中 reject 的兄弟槽位计入 `sessionsFailed` / `configsFailed`，使调用方的部分失败判定不会为从未刷新的槽位推进已应用状态。合并结果按主槽位观测到的值类型处理，因此 `sessionsRefreshed` 在 reload 下按 id 数组合并、在 skills 下按数值计数合并。
+  - 全新槽位在无可重放内容（期望 runtime MCP 配置为空，或全部被禁用）时于入队前短路，因此无关的慢 MCP 变更不会队头阻塞它的首个会话。
   - `addRuntimeMcpServer` / `removeRuntimeMcpServer` 在分片开启时同步传播到活跃兄弟槽位，并按工作区维护带版本号的期望配置：后续新溢流槽位在接收 `session/new` / `session/load` 前先补齐该配置；若重放被跳过、报错或返回非法 add 响应，则拒绝该次新请求（且不将该 revision 标记为已同步），下一次新请求会在健康槽位重试；即使当前主槽位返回 `not_present`，删除也会清理期望配置，且拒绝删除的兄弟槽位会被终止，防止已移除的服务在后续槽位中复活。所有 runtime MCP 期望状态变更（`add` / `remove` / `manage`）与槽位重放按工作区串行化，因此慢 add 不会在并发 remove 已返回 `not_present` 之后落地而复活已删除的服务。经 `manageMcpServer('disable')` 禁用的服务器记录在独立 disabled 集合中、永不重放（向已排除的服务器 add 会被 child 拒绝并毒化新槽位准入）；`enable` 清除该标记并恢复重放。
   - `branchSession` 通过内部 `onRestoreChannel` 回调记录实际执行恢复的槽位，使跨槽位恢复失败时在该槽位清理部分 live 状态，而非清理原主槽位。
 

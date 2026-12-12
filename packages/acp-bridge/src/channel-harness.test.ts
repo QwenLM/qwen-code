@@ -589,7 +589,10 @@ describe('channel harness ownership', () => {
           return {};
         }
         primaryAdds += 1;
-        if (primaryAdds === 1) {
+        // The first add lands so the desired set is non-empty — otherwise the
+        // replay short-circuits before enqueueing and there is no queued wait.
+        // The second add holds the mutation queue.
+        if (primaryAdds === 2) {
           signalAddEntered();
           await addGate;
         }
@@ -643,6 +646,7 @@ describe('channel harness ownership', () => {
 
     try {
       await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.addRuntimeMcpServer('m7-existing', { command: 'x' }, 't');
       const addPromise = bridge.addRuntimeMcpServer(
         'm7-server',
         { command: 'x' },

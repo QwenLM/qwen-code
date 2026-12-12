@@ -17,6 +17,12 @@ export interface WorkspaceRuntimeConfigOwner {
 export interface WorkspaceRuntimeChangeOptions {
   trustedParent?: boolean;
   getLiveMcpConfigs?: (serverName: string) => Config[];
+  /**
+   * The child's own agent-level config. `WorkspaceContext` is per-Config and
+   * this one backs the shard's `McpTransportPool` and `roots/list`, so a
+   * directory change must reach it exactly as it reaches session configs.
+   */
+  workspaceConfig?: Config;
 }
 
 function liveMcpConfigs(
@@ -154,13 +160,25 @@ export async function applyWorkspaceRuntimeChange(
   if (kind === 'directories') {
     const { action, canonicalPath } = await resolveDirectoryMutation(params);
     const warnings: string[] = [];
-    for (const config of sessions.map((session) => session.getConfig())) {
+    // Mirror the primary's population: the agent config first, then every
+    // distinct session config. Without the agent config a removed directory
+    // stays advertised by this shard, and with no live session the loop would
+    // acknowledge a no-op.
+    const configs = new Set<Config>();
+    if (options.workspaceConfig) configs.add(options.workspaceConfig);
+    for (const session of sessions) configs.add(session.getConfig());
+    for (const config of configs) {
       const workspace = config.getWorkspaceContext();
       if (action === 'add') {
         const before = workspace.getDirectories().length;
         workspace.addDirectory(canonicalPath);
         if (workspace.getDirectories().length === before) continue;
       } else if (workspace.isInitialDirectory(canonicalPath)) {
+        // A session that /cd'd into this directory keeps it as its root; the
+        // workspace list still drops it. Report that, as the primary does.
+        warnings.push(
+          `A session keeps ${canonicalPath} as its working directory`,
+        );
         continue;
       } else if (!workspace.removeDirectory(canonicalPath)) {
         continue;

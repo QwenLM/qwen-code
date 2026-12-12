@@ -621,10 +621,16 @@ describe('ACP child session sharding (single-factory)', () => {
   });
 
   it('synchronizes runtime MCP configuration before a cold restore on a new shard', async () => {
+    const events: string[] = [];
     const makeRestoreRuntimeChannel = (tag: string) =>
       makeShardChannel(tag, {
+        loadSessionImpl: async () => {
+          events.push(`load:${tag}`);
+          return {};
+        },
         extMethodImpl: (method, params) => {
           if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+            events.push(`add:${tag}:${String(params['name'])}`);
             return {
               name: params['name'],
               transport: 'stdio',
@@ -654,13 +660,14 @@ describe('ACP child session sharding (single-factory)', () => {
       sessionId: 'persisted-runtime-session',
       workspaceCwd: WS_A,
     });
-    expect(
-      ch2.agent.extMethodCalls.some(
-        (call) =>
-          call.method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd &&
-          call.params['name'] === 'runtime-restore',
-      ),
-    ).toBe(true);
+    // Presence-only assertions would stay green if the replay moved after the
+    // restore, leaving the restored session without the server's tools. Pin the
+    // arrival order on the new shard instead.
+    expect(events).toEqual([
+      'add:restore-existing:runtime-restore',
+      'add:restore-new:runtime-restore',
+      'load:restore-new',
+    ]);
     expect(ch2.agent.loadSessionCalls.map((call) => call.sessionId)).toEqual([
       'persisted-runtime-session',
     ]);
@@ -1490,26 +1497,33 @@ describe('ACP child session sharding (single-factory)', () => {
     expect(ch3.agent.newSessionCalls).toHaveLength(1);
   });
 
-  it('does not retry an abandoned newSession attempt whose release is deferred', async () => {
+  it('retries an anonymous create whose first attempt was abandoned on a wedged shard', async () => {
     vi.useFakeTimers();
     try {
       const ch1 = makeShardChannel('abandon-ok');
       const ch2 = makeShardChannel('abandon-hang', {
         newSessionImpl: () => new Promise<never>(() => {}),
       });
-      const { bridge, factory } = makeShardedBridge([ch1, ch2], {
+      const ch3 = makeShardChannel('abandon-retry-ok');
+      const { bridge, factory } = makeShardedBridge([ch1, ch2, ch3], {
         maxSessionsPerChild: 1,
         initializeTimeoutMs: 50,
       });
       await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      // At the shipped default the init timer fires long before sharded
+      // liveness detects the wedge, so the attempt is abandoned. The anonymous
+      // shape must still retry: the abandoned shard is excluded from selection
+      // by its unsettled abandoned newSession, and the retry takes its own
+      // admission slot.
       const pending = bridge.spawnOrAttach({ workspaceCwd: WS_A });
       const outcome = pending.then(
         () => undefined,
         (error: unknown) => error,
       );
       await vi.advanceTimersByTimeAsync(80);
-      expect(await outcome).toBeInstanceOf(Error);
-      expect(factory).toHaveBeenCalledTimes(2);
+      expect(await outcome).toBeUndefined();
+      expect(factory).toHaveBeenCalledTimes(3);
+      expect(ch3.agent.newSessionCalls).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
@@ -1543,5 +1557,278 @@ describe('ACP child session sharding (single-factory)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('does not retry a wedged-shard create once shutdown has started', async () => {
+    let signalSpawnEntered!: () => void;
+    const spawnEntered = new Promise<void>((resolve) => {
+      signalSpawnEntered = resolve;
+    });
+    const ch1 = makeShardChannel('shutdown-one', {
+      newSessionImpl: () => {
+        signalSpawnEntered();
+        return new Promise<never>(() => {});
+      },
+    });
+    const { bridge, factory } = makeShardedBridge([ch1], {
+      maxSessionsPerChild: 2,
+    });
+    // Count re-entry, not just factory calls: admission already refuses a
+    // create while shutting down, so a retry that re-enters and is refused
+    // there would leave the factory count unchanged and hide the missing gate.
+    let entries = 0;
+    const original = bridge.spawnOrAttach.bind(bridge);
+    bridge.spawnOrAttach = ((req: Parameters<typeof original>[0]) => {
+      entries += 1;
+      return original(req);
+    }) as typeof bridge.spawnOrAttach;
+    const outcome = bridge.spawnOrAttach({ workspaceCwd: WS_A }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await spawnEntered;
+    const shutdown = bridge.shutdown();
+    expect(await outcome).toBeInstanceOf(Error);
+    await shutdown.catch(() => undefined);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(entries).toBe(1);
+  });
+
+  it('does not head-of-line block a brand-new shard when there is nothing to replay', async () => {
+    const gate = deferred<void>();
+    let signalManageEntered!: () => void;
+    const manageEntered = new Promise<void>((resolve) => {
+      signalManageEntered = resolve;
+    });
+    const ch1 = makeShardChannel('hol-one', {
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage) {
+          signalManageEntered();
+          await gate.promise;
+          return { serverName: 'x', action: 'disable', ok: true };
+        }
+        return {};
+      },
+    });
+    const ch2 = makeShardChannel('hol-two');
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const manage = bridge.manageMcpServer('x', 'disable', 't');
+    await manageEntered;
+    // No runtime server was ever added, so the new shard has nothing to
+    // replay and must not queue behind the unrelated hung manage.
+    const create = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const raced = await Promise.race([
+      create.then(
+        () => 'created',
+        () => 'failed',
+      ),
+      new Promise((resolve) => setTimeout(() => resolve('blocked'), 300)),
+    ]);
+    expect(raced).toBe('created');
+    gate.resolve();
+    await manage;
+  });
+
+  it('publishes mcp_server_changed even when a sibling refuses the manage fan-out', async () => {
+    const okManage = (params: Record<string, unknown>) => ({
+      serverName: params['serverName'],
+      action: params['action'],
+      ok: true,
+    });
+    const ch1 = makeShardChannel('pub-one', {
+      extMethodImpl: (method, params) =>
+        method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage
+          ? okManage(params)
+          : {},
+    });
+    const ch2 = makeShardChannel('pub-two', {
+      extMethodImpl: (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceChange) {
+          throw new Error('sibling refused the manage');
+        }
+        return {};
+      },
+    });
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 1,
+    });
+    const first = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const events: Array<{ type?: string }> = [];
+    const collect = (async () => {
+      for await (const event of bridge.subscribeEvents(first.sessionId)) {
+        events.push(event as { type?: string });
+      }
+    })();
+    await expect(
+      bridge.manageMcpServer('server-a', 'disable', 't'),
+    ).rejects.toBeInstanceOf(WorkspaceChangePartiallyAppliedError);
+    await vi.waitFor(() =>
+      expect(events.some((e) => e.type === 'mcp_server_changed')).toBe(true),
+    );
+    void collect;
+  });
+
+  it('publishes mcp_server_removed and clears bookkeeping even when a sibling refuses the removal', async () => {
+    const okAdd = (params: Record<string, unknown>) => ({
+      name: params['name'],
+      transport: 'stdio',
+      replaced: false,
+      shadowedSettings: false,
+      toolCount: 1,
+      originatorClientId: 't',
+    });
+    let refuseRemoval = false;
+    const ch1 = makeShardChannel('rm-one', {
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return okAdd(params);
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove) {
+          return {
+            name: params['name'],
+            removed: true,
+            wasShadowingSettings: false,
+            originatorClientId: 't',
+          };
+        }
+        return {};
+      },
+    });
+    const ch2 = makeShardChannel('rm-two', {
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return okAdd(params);
+        }
+        if (
+          method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove &&
+          refuseRemoval
+        ) {
+          throw new Error('sibling refused the removal');
+        }
+        return {};
+      },
+    });
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 1,
+    });
+    const first = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.addRuntimeMcpServer('server-r', { command: 'r' }, 't');
+    const events: Array<{ type?: string }> = [];
+    const collect = (async () => {
+      for await (const event of bridge.subscribeEvents(first.sessionId)) {
+        events.push(event as { type?: string });
+      }
+    })();
+    refuseRemoval = true;
+    await expect(
+      bridge.removeRuntimeMcpServer('server-r', 't'),
+    ).rejects.toBeInstanceOf(WorkspaceChangePartiallyAppliedError);
+    await vi.waitFor(() =>
+      expect(events.some((e) => e.type === 'mcp_server_removed')).toBe(true),
+    );
+    void collect;
+  });
+
+  it('re-reconciles siblings when an OAuth flow completes after the request-time fan-out', async () => {
+    const ch1 = makeShardChannel('oauth-one', {
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage) {
+          return {
+            serverName: params['serverName'],
+            action: params['action'],
+            ok: true,
+            pending: true,
+          };
+        }
+        if (method === SERVE_STATUS_EXT_METHODS.workspaceMcp) {
+          return {
+            servers: [
+              { name: 'server-oauth', authenticationState: 'connected' },
+            ],
+          };
+        }
+        return {};
+      },
+    });
+    const ch2 = makeShardChannel('oauth-two');
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const before = ch2.agent.extMethodCalls.filter(
+      (call) =>
+        call.method === SERVE_CONTROL_EXT_METHODS.workspaceChange &&
+        call.params['kind'] === 'mcpManage',
+    ).length;
+    await bridge.manageMcpServer('server-oauth', 'authenticate', 't');
+    // The request-time reconcile ran while the server was still pending, so
+    // the sibling connected unauthenticated and holds none of its tools. The
+    // completion observed by the status refresh must reconcile it a SECOND
+    // time — asserting only "some fan-out happened" would pass without it.
+    const after = ch2.agent.extMethodCalls.filter(
+      (call) =>
+        call.method === SERVE_CONTROL_EXT_METHODS.workspaceChange &&
+        call.params['kind'] === 'mcpManage',
+    ).length;
+    expect(after).toBe(before + 2);
+  });
+
+  it('stamps an overflowing create as spawned_on_request, not reused', async () => {
+    const spans: Array<{
+      operation: string;
+      attributes: Record<string, unknown>;
+    }> = [];
+    const stack: Array<Record<string, unknown>> = [];
+    const telemetry = {
+      captureContext: () => undefined,
+      runWithContext: async (_captured: unknown, fn: () => Promise<unknown>) =>
+        fn(),
+      withSpan: async (
+        operation: string,
+        attributes: Record<string, unknown>,
+        fn: () => Promise<unknown>,
+      ) => {
+        const record = { operation, attributes: { ...attributes } };
+        spans.push(record);
+        stack.push(record.attributes);
+        try {
+          return await fn();
+        } finally {
+          stack.pop();
+        }
+      },
+      setActiveSpanAttributes: (attributes: Record<string, unknown>) => {
+        const top = stack[stack.length - 1];
+        if (top) Object.assign(top, attributes);
+      },
+      event: () => {},
+      injectPromptContext: <T extends object>(value: T) => value,
+    };
+    const ch1 = makeShardChannel('span-one');
+    const ch2 = makeShardChannel('span-two');
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 2,
+      telemetry: telemetry as never,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const newSpans = spans.filter((s) => s.operation === 'session.new');
+    expect(newSpans).toHaveLength(3);
+    expect(newSpans[1]!.attributes['qwen-code.daemon.channel.path']).toBe(
+      'reused',
+    );
+    // The primary is at cap, so the third create spawns a shard. Deriving the
+    // attribute before acquisition would stamp the most expensive path as the
+    // cheapest one.
+    expect(newSpans[2]!.attributes['qwen-code.daemon.channel.path']).toBe(
+      'spawned_on_request',
+    );
   });
 });
