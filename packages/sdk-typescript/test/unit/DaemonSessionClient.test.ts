@@ -5428,40 +5428,54 @@ describe('DaemonSessionClient clientId self-heal', () => {
     expect(session.clientId).toBe('client-2');
   });
 
-  it('coalesces concurrent reattach into a single re-registration', async () => {
-    let promptCalls = 0;
-    let resumeCalls = 0;
-    const { fetch } = recordingFetch((req) => {
-      if (req.url.endsWith('/session/s-1/resume')) {
-        resumeCalls++;
-        return jsonResponse(200, {
-          sessionId: 's-1',
-          workspaceCwd: '/work/a',
-          attached: true,
-          clientId: 'client-2',
-          state: {},
-        });
-      }
-      if (req.url.endsWith('/session/s-1/prompt')) {
-        promptCalls++;
-        // First two concurrent prompts are rejected; retries succeed.
-        if (promptCalls <= 2) return invalidClientIdResponse();
-        return jsonResponse(200, { stopReason: 'end_turn' });
-      }
-      return jsonResponse(500, { error: `unexpected ${req.url}` });
-    });
-    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-    const session = newSession(client);
+  it.each(['during recovery', 'after recovery'])(
+    'shares one registration when the second rejection arrives %s',
+    async (timing) => {
+      const ids: string[] = [];
+      let releaseSecond!: () => void;
+      const secondResponse = new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      let resumeCalls = 0;
+      const { fetch } = recordingFetch(async (req) => {
+        if (req.url.endsWith('/session/s-1/resume')) {
+          resumeCalls++;
+          return jsonResponse(200, {
+            sessionId: 's-1',
+            workspaceCwd: '/work/a',
+            attached: true,
+            clientId: 'client-2',
+            state: {},
+          });
+        }
+        if (req.url.endsWith('/session/s-1/prompt')) {
+          ids.push(req.headers['x-qwen-client-id']);
+          const attempt = ids.length;
+          if (attempt === 2 && timing === 'after recovery') {
+            await secondResponse;
+          }
+          if (attempt <= 2) return invalidClientIdResponse();
+          return jsonResponse(200, { stopReason: 'end_turn' });
+        }
+        return jsonResponse(500, { error: `unexpected ${req.url}` });
+      });
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const session = newSession(client);
 
-    const [a, b] = await Promise.all([
-      session.prompt({ prompt: [{ type: 'text', text: 'a' }] }),
-      session.prompt({ prompt: [{ type: 'text', text: 'b' }] }),
-    ]);
-    expect(a).toEqual({ stopReason: 'end_turn' });
-    expect(b).toEqual({ stopReason: 'end_turn' });
-    expect(resumeCalls).toBe(1);
-    expect(session.clientId).toBe('client-2');
-  });
+      const first = session.prompt({ prompt: [{ type: 'text', text: 'a' }] });
+      const second = session.prompt({ prompt: [{ type: 'text', text: 'b' }] });
+      if (timing === 'after recovery') {
+        await first;
+        releaseSecond();
+      }
+      const [a, b] = await Promise.all([first, second]);
+      expect(ids).toEqual(['client-1', 'client-1', 'client-2', 'client-2']);
+      expect(a).toEqual({ stopReason: 'end_turn' });
+      expect(b).toEqual({ stopReason: 'end_turn' });
+      expect(resumeCalls).toBe(1);
+      expect(session.clientId).toBe('client-2');
+    },
+  );
 
   it('accepts workspace-less standalone metadata while keeping workspaceCwd a string', () => {
     const client = new DaemonClient({ baseUrl: 'http://daemon' });
