@@ -1019,12 +1019,23 @@ export function runCli(
   if (
     args.monolithDir &&
     fs.existsSync(args.monolithDir) &&
-    fs.existsSync(srcDir) &&
-    fs.realpathSync(args.monolithDir) === fs.realpathSync(srcDir)
-  )
-    throw new Error(
-      `--monolith-dir resolves to the crate under test (${srcDir}); pass the baseline crate's src/ directory`,
-    );
+    fs.existsSync(srcDir)
+  ) {
+    // Containment, not equality: readSourceFiles recurses, so the crate root,
+    // `src/..` and a symlink to the crate all read the crate's own file set and
+    // would certify a self-comparison as clean.
+    const crateReal = fs.realpathSync(args.crateDir);
+    const rel = path.relative(crateReal, fs.realpathSync(args.monolithDir));
+    const inside =
+      rel === '' ||
+      (rel !== '..' &&
+        !rel.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(rel));
+    if (inside)
+      throw new Error(
+        `--monolith-dir resolves to the crate under test (${crateReal}) or a directory inside it; pass the baseline crate's src/ directory`,
+      );
+  }
   const monolith = args.monolithDir
     ? readSourceFiles(
         args.monolithDir,

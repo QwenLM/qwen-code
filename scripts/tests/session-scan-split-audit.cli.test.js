@@ -334,9 +334,11 @@ describe('session-scan split audit CLI', () => {
       expect(r1.stderr).toContain('no .rs files found');
 
       // A directory with no .rs at any depth fails closed with the src hint.
+      // The baseline is a separate empty directory: pointing at the crate root
+      // is a tautology and is refused by that guard first (pinned below).
       const r2 = spawnSync(
         process.execPath,
-        [script, '--monolith-dir', emptyCrate, '--crate-dir', emptyCrate],
+        [script, '--monolith-dir', emptyBase, '--crate-dir', emptyCrate],
         opts,
       );
       expect(r2.status).not.toBe(0);
@@ -444,6 +446,25 @@ describe('session-scan split audit CLI', () => {
       );
       expect(viaSymlink.status).not.toBe(0);
       expect(viaSymlink.stderr).toContain('resolves to the crate under test');
+
+      // R9-1: readSourceFiles recurses, so the crate root, `src/..` and a
+      // symlink to the crate read the same file set as `src` and must be
+      // refused too — otherwise the reverse gate certifies a self-comparison.
+      const crateLink = path.join(symParent, 'crate-link');
+      fs.symlinkSync(crate, crateLink, 'dir');
+      for (const tautology of [
+        crate,
+        path.join(crate, 'src', '..'),
+        crateLink,
+      ]) {
+        const via = spawnSync(
+          process.execPath,
+          [script, '--monolith-dir', tautology, '--crate-dir', crate, '--json'],
+          opts,
+        );
+        expect(via.status).not.toBe(0);
+        expect(via.stderr).toContain('resolves to the crate under test');
+      }
 
       // An independent directory with byte-identical contents is a genuine
       // clean reverse run and must still exit 0.

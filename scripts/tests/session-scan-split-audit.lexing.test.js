@@ -241,6 +241,30 @@ describe('session-scan split audit lexing', () => {
       'field S::1',
     ]);
     expect(keys(baseline, baseline)).toEqual([]);
+
+    // The trailing comment sits on the `[u8;` line, so the array opener is
+    // recognised only after comments are masked: testing the raw line for the
+    // `;` loses `field S::1`.
+    const commented = baseline.map((l) =>
+      l === '    [u8;' ? '    [u8; // first' : l,
+    );
+    expect(keys(commented, swapLastDocPair(commented))).toEqual([
+      'field S::0',
+      'field S::1',
+    ]);
+    expect(keys(commented, commented)).toEqual([]);
+  });
+
+  it('does not let a single-line use swallow later reordering', () => {
+    // The import filter must stop at the `;` of a one-line `use`. Leaving
+    // `inImport` set unconditionally skips every later line, so the order
+    // comparator sees nothing and a real swap compares clean.
+    const baseline = ['use std::fs;', 'fn a() {}', 'fn b() {}'];
+    const swapped = ['use std::fs;', 'fn b() {}', 'fn a() {}'];
+    expect(
+      findings(baseline, swapped).filter((f) => f.startsWith('order:')),
+    ).toEqual(['order: s.rs line "fn a() {}" out of sequence']);
+    expect(findings(baseline, baseline)).toEqual([]);
   });
 
   it('decides body-vs-declaration lexically, not by trailing text', () => {
