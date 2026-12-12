@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { ToolCallDetail } from '../artifacts/tool-call-content';
+import { ToolCallDetail } from '../artifacts/tool-call-detail';
 import {
   ManagedToolResultContent,
   ManagedToolResultPanel,

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
-import { ToolCallDetail } from '../artifacts/tool-call-content';
+import { ToolCallDetail } from '../artifacts/tool-call-detail';
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import {

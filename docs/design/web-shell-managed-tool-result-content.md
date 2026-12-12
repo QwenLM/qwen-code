@@ -65,13 +65,15 @@ places to fix every mobile, theme, i18n, and accessibility issue.
 
 ## Scope boundaries
 
-- Changed: `ManagedToolResultPanel.tsx` and its collocated tests; a new
-  Playwright spec; this design pair.
-- Not changed: any Daemon component (`tool-call-content.tsx`,
-  `TrajectoryDetail`, `TurnCallsPanel`, `ToolGroup`, `ShellToolOutput`), the
-  S1-owned files (`App.tsx`, `ArtifactPanel.tsx`, `ManagedSessionsPage.tsx`),
-  the Managed data adapters and Java client, and the i18n catalogs (only
-  existing keys are reused).
+- Changed: `ManagedToolResultPanel.tsx` and its collocated tests; the new
+  daemon-free `tool-call-detail.tsx`; `tool-call-content.tsx` only loses the
+  moved view and re-exports it; two Playwright specs and a shared fixture
+  module; this design pair.
+- Not changed in behaviour: the Daemon panes (`TrajectoryDetail`,
+  `TurnCallsPanel`, `ToolGroup`, `ShellToolOutput`), the S1-owned files
+  (`App.tsx`, `ArtifactPanel.tsx`, `ManagedSessionsPage.tsx`), the Managed
+  data adapters and Java client, and the i18n catalogs (only existing keys
+  are reused).
 - `ManagedArtifactLibraryPage` and `ManagedTaskPanel` keep their imports and
   props; they inherit the copy interaction through `ManagedArtifactContent`.
 - No new backend capability is simulated. Where Managed has no data (for
@@ -129,8 +131,14 @@ shown only when content access is granted gains a copy button:
 
 ## Design decisions and rationale
 
-- **Reuse, not duplication.** `ToolCallDetail` is imported, not duplicated; the
-  Daemon file is untouched, so the Daemon experience cannot regress.
+- **Reuse, not duplication.** `ToolCallDetail` is imported, not duplicated.
+  It lives in `tool-call-detail.tsx`, a module free of daemon value imports,
+  and `tool-call-content.tsx` re-exports it for the Daemon panes: the
+  chat-core/managed-host boundary guard forbids transitive
+  `@qwen-code/sdk/daemon` value imports from `managed-host.tsx`, and
+  `tool-call-content.tsx` itself carries one (`isShellResultDisplay`).
+  Moving the view instead of copying it keeps a single implementation and
+  leaves Daemon behaviour unchanged.
 - **No cap on the approved preview.** The 4000-character cap is a transcript
   card rendering budget, not a read restriction. Managed's preview is an
   approved excerpt whose full text the account may read; capping it client
@@ -207,7 +215,9 @@ shown only when content access is granted gains a copy button:
 4. Artifact pages offer copy only when content access is granted; copied and
    failed feedback use the shared keys; late settlements after page changes
    are discarded; Copy is inert while no page is loaded.
-5. No Daemon file, S1-owned file, or i18n catalog is modified.
+5. No Daemon behaviour change, no S1-owned file, and no i18n catalog is
+   modified; `tool-call-content.tsx` only re-exports the moved view, and the
+   managed-host boundary guard stays green.
 
 ## Open questions
 

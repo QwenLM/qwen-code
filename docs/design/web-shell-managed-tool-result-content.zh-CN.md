@@ -53,12 +53,13 @@ Daemon Web Shell 通过轨迹检查器与回合调用面板共用的 `ToolCallDe
 
 ## 范围边界
 
-- 改动：`ManagedToolResultPanel.tsx` 及其同目录测试；新增 Playwright 用例；
-  本双语设计文档。
-- 不改动：任何 Daemon 组件（`tool-call-content.tsx`、`TrajectoryDetail`、
-  `TurnCallsPanel`、`ToolGroup`、`ShellToolOutput`）、S1 独占文件
-  （`App.tsx`、`ArtifactPanel.tsx`、`ManagedSessionsPage.tsx`）、Managed
-  数据适配器与 Java 客户端、i18n 文案目录（只复用现有键）。
+- 改动：`ManagedToolResultPanel.tsx` 及其同目录测试；新增不含 daemon 值导入的
+  `tool-call-detail.tsx`；`tool-call-content.tsx` 仅移出视图并 re-export；
+  两个 Playwright 用例与共享夹具模块；本双语设计文档。
+- 行为不改动：Daemon 面板（`TrajectoryDetail`、`TurnCallsPanel`、
+  `ToolGroup`、`ShellToolOutput`）、S1 独占文件（`App.tsx`、
+  `ArtifactPanel.tsx`、`ManagedSessionsPage.tsx`）、Managed 数据适配器与
+  Java 客户端、i18n 文案目录（只复用现有键）。
 - `ManagedArtifactLibraryPage` 与 `ManagedTaskPanel` 的导入与 props 不变；
   它们经由 `ManagedArtifactContent` 继承复制交互。
 - 不模拟任何新的后端能力。Managed 没有的数据（例如逐调用计时）不造假补齐。
@@ -108,8 +109,12 @@ prop 为可选；仅在提供时渲染关闭按钮。
 
 ## 设计决策与理由
 
-- **复用而非复制。** `ToolCallDetail` 以导入方式复用，不复制；Daemon 文件
-  未被触碰，Daemon 体验不可能回归。
+- **复用而非复制。** `ToolCallDetail` 以导入方式复用，不复制。它位于不含
+  daemon 值导入的 `tool-call-detail.tsx`，由 `tool-call-content.tsx`
+  re-export 供 Daemon 面板使用：chat-core/managed-host 边界守卫禁止
+  `managed-host.tsx` 传递性值导入 `@qwen-code/sdk/daemon`，而
+  `tool-call-content.tsx` 自身含一条（`isShellResultDisplay`）。移动视图
+  而非复制，保持单一实现且 Daemon 行为不变。
 - **获准预览不设上限。** 4000 字符上限是转录卡片的渲染预算，不是读取限制。
   Managed 预览是获准摘录，账号有权阅读其全文；客户端截断会静默隐藏获准
   内容。
@@ -172,7 +177,9 @@ prop 为可选；仅在提供时渲染关闭按钮。
    （无 4000 字符截断）、已净化。
 4. 产物页仅在内容访问获准时提供复制；已复制与失败反馈使用共享键；页变化
    后的迟到落定被丢弃；尚无已加载页时 Copy 失效。
-5. 不修改任何 Daemon 文件、S1 独占文件或 i18n 文案目录。
+5. Daemon 行为不变、不修改 S1 独占文件或 i18n 文案目录；
+   `tool-call-content.tsx` 仅 re-export 移出的视图，managed-host 边界守卫
+   保持绿。
 
 ## 开放问题
 
