@@ -405,6 +405,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/pr-attention-messages.transcript-stub.ts',
     ],
     [
+      './client/components/dialogs/daemon-status-controls-messages.ts',
+      './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-status-messages.ts',
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
