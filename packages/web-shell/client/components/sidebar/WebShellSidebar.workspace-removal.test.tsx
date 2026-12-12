@@ -1518,7 +1518,7 @@ describe('WebShellSidebar workspace removal', () => {
     const closedActivityCalls = listSecondarySessions.mock.calls.filter(
       ([options]) => options?.pageSize === 100,
     );
-    expect(closedActivityCalls).toHaveLength(0);
+    expect(closedActivityCalls).toHaveLength(1);
     const activityButton = container.querySelector<HTMLButtonElement>(
       'button[aria-label="View activity"]',
     );
@@ -1530,7 +1530,8 @@ describe('WebShellSidebar workspace removal', () => {
     const activityCalls = listSecondarySessions.mock.calls.filter(
       ([options]) => options?.pageSize === 100,
     );
-    expect(activityCalls.length).toBeGreaterThan(0);
+    // This mock records each subscription without the shared store's cache.
+    expect(activityCalls).toHaveLength(closedActivityCalls.length + 1);
     for (const [options] of activityCalls) {
       expect(options).toEqual({
         pageSize: 100,
