@@ -2187,7 +2187,7 @@ export function EnhancedTable({
     useState<ColumnResizeState | null>(null);
   const [detailRowKey, setDetailRowKey] = useState<string | null>(null);
   const [cellDialog, setCellDialog] = useState<CellDialogState | null>(null);
-  const [longTextExpanded, setLongTextExpanded] = useState(false);
+  const [longTextExpanded, setLongTextExpanded] = useState(true);
   const [density, setDensity] = useState<TableDensity>('standard');
   const [frozenColumnShadowLeft, setFrozenColumnShadowLeft] = useState<
     number | null
@@ -2541,7 +2541,7 @@ export function EnhancedTable({
     setResizingColumn(null);
     setDetailRowKey(null);
     setCellDialog(null);
-    setLongTextExpanded(false);
+    setLongTextExpanded(true);
     setDensity('standard');
     resetCopiedVisible();
     resetCopiedSelection();

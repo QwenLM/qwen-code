@@ -19,6 +19,9 @@ details, full-value dialogs, copying, and first-column freezing.
 - Manage row-detail fields independently in the same popover. Detail fields
   keep source order and are not draggable.
 - Keep at most one expanded row. Its panel contains only selected detail fields.
+- Show long text in full so readers can see it without an extra click. The
+  toolbar toggles cells and row details together. A new table structure
+  restores the expanded default.
 - Reset restores source column order and the initial visible/detail selections.
 - Density and copy use the same dropdown positioning, styling and keyboard
   interaction. Density keeps a single selected option with a checkmark.
@@ -52,6 +55,7 @@ Copying remains available when the async Clipboard API is absent.
 
 ## Validation
 
+- Check that long values start expanded and can be collapsed and expanded again.
 - Verify literal Markdown copying, CR/LF, empty cells, filtering, hidden and
   reordered columns, copy feedback and selection dismissal in unit tests.
 - Verify native clipboard fallback readback in inline and Shadow DOM fullscreen
