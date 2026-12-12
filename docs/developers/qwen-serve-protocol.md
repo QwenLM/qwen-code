@@ -973,12 +973,24 @@ and interrupts its active sessions.
 
 Read-only operator diagnostics. Unlike `/health`, this is a normal daemon API:
 it is registered after bearer auth and rate limiting, including on loopback
-binds. Query parameter:
+binds. Query parameters:
 
 - `detail=summary` (default) reads only in-memory daemon state.
 - `detail=full` also includes live session diagnostics, ACP connection
   diagnostics, auth device-flow counts, and workspace status sections.
 - any other `detail` returns `400 { "code": "invalid_detail" }`.
+- `metrics=0` or `metrics=false` omits `runtime.metrics` entirely (both the
+  sampled `series` ring and the `slowRoutes` aggregate) and skips collecting
+  them, so a frequent background health poll does not pay for the time series.
+  Everything else in the envelope — `status`, `issues`, `runtime.loadAdmission`,
+  `runtime.diskSpace` and the cheap counters — is unchanged.
+- `metrics=1`, `metrics=true`, or omitting `metrics` keeps `runtime.metrics`.
+- any other `metrics` value returns `400 { "code": "invalid_metrics" }`.
+
+`metrics` composes with `detail`: `?detail=full&metrics=0` still returns the
+`full` section without `runtime.metrics`. Clients must treat `runtime.metrics`
+as optional. Daemons predating this parameter ignore it and return the usual
+payload, which remains structurally compatible.
 
 `summary` intentionally does not query workspace status methods, start an ACP
 child, or spawn a session. `full` queries each workspace section independently;
@@ -1013,7 +1025,7 @@ Response shape:
   "limits": {
     "maxRegisteredWorkspaces": 256,
     "maxChannelControlWorkspaces": 25,
-    "maxSessions": 32,
+    "maxSessions": 128,
     "maxTotalSessions": 800,
     "maxPendingPromptsPerSession": 5,
     "listenerMaxConnections": 256,
@@ -1130,7 +1142,7 @@ runtime routes return `503`.
 
 `runtime.loadAdmission` is additive and reports the load-based fresh-session admission verdict: `enabled`, `overloaded`, `reason` (`cpu_load` / `event_loop_lag` / `observation_gap` / `null`), `loadRatio` (host load average divided by host core count), `eventLoopLagP99Ms` (window-scoped daemon event-loop p99), and `sampledAtMs` (0 until the first tick). The measured signals come from the last 2 s tick, while the sampling-blackout latch is evaluated both on overdue ticks and whenever the snapshot is read: the CPU signal enters after three consecutive samples at ratio >= 2 with p99 >= 250 ms and the lag signal at p99 >= 1000 ms, and releases only after every active signal stays below its own exit threshold for three consecutive samples (CPU: ratio < 1.0 or p99 < 100 ms; lag: p99 < 250 ms), so refusals continue while any active signal sits between its exit and enter thresholds. A sampling blackout (monotonic age of the last tick over three intervals) latches `reason: "observation_gap"` (which alone sets `overloaded: true` and outranks both signal reasons, even if both measured figures sit below their enter thresholds) and refuses until three timely healthy ticks land after the signals clear; cold start stays fail-open. `enabled: false` marks both the `--no-load-admission` opt-out and an injected bridge that never receives admission; `overloaded` is then always false. While `overloaded`, fresh child spawns on `POST /session`, `POST /standalone/sessions`, load/resume and branch return REST 503 with `code: "system_overloaded"`, the same measured fields and `Retry-After: 15` (ACP JSON-RPC: `-32603` with `data.errorKind: "system_overloaded"`, `data.httpStatus: 503`, `retryable: true`); live sessions, prompts, cancel, detach and status are never gated. Fresh `per_run` child dispatch through `/scheduled-tasks/:id/run` and its workspace-qualified equivalent uses that same `503` + `Retry-After: 15` + `code: "system_overloaded"` shape when the gate refuses allocation. Creating a scheduled task that needs a new bound child through `POST /scheduled-tasks`, or its workspace-qualified equivalent, uses the same 503 contract before writing the task; other initial spawn failures retain `scheduled_tasks_session_failed`. For `POST /session` with `branch` or `worktree`, the daemon checks overload before git preparation because those requests force a fresh `thread` child; the final bridge reservation and existing rollback still cover a later load transition. It retains the failed-attempt bookkeeping, including the `sessionDispatchFailed` marker and restoration of a consumed one-shot for inspection, before responding; ordinary dispatch failures keep `scheduled_task_session_dispatch_failed` instead. A live bound-session attach is not a fresh child spawn, so it remains available under load; a cold restore is still subject to admission. The status rollup gains a path-free `system_overloaded` warning while paused. The SDK mirror carries the block as an additive optional member.
 
-`runtime.nativeScanner` is additive and reports whether the native `session-scan` helper is usable, so a silently degraded install is visible over HTTP: `available`, `disabled` (the `QWEN_DISABLE_RUST_SESSION_SCAN` opt-out), `sessionScanShipped`, `expectedPackage` (the `@qwen-code/native-<os>-<arch>` optional dependency that should carry the helper, omitted when this release ships none for the target), and optionally `retired` (`true`) plus `retiredReason` (a path-free summary such as consecutive empty-stdout `SIGKILL` exits or a permanent spawn/exit error on core scanner paths) when the helper was retired at runtime for the remainder of the process lifetime. `available: false` together with `sessionScanShipped: true` and `disabled: false` marks a degraded install — or a runtime-retired helper when `retired: true` — whose catalog, transcript-prune, search, artifact and usage scans have fallen back to JavaScript; the daemon logs one startup warning for a startup-time degraded install and raises a path-free `native_scanner_unavailable` warning in the status rollup for the same condition, which therefore also covers runtime retirement, while `retired` and `retiredReason` carry the retirement detail. During the bootstrap window before the regular runtime application exists, `/daemon/status` uses the same path-free health projection and rollup predicate: `runtime.nativeScanner` is included for both summary and full, and a degraded shipped helper adds `native_scanner_unavailable` alongside `daemon_runtime_starting` (the overall status is already `warning` during startup). Healthy, explicitly disabled, and not-shipped targets add no scanner warning there either, and bootstrap responses likewise omit `expectedPath` and `resolvedPath`. `sessionScanShipped: false` means this release ships no prebuilt helper for the daemon's OS/arch — that includes the ripgrep-only `darwin-x64` and `win32-x64` targets, which are fully supported installs, so the flag must not be read as "platform unsupported". The rollup warning is scoped to that shipped-helper degradation: where no helper ships, JavaScript scanning is the normal path, so an unresolvable `QWEN_SESSION_SCAN_BIN` override on such a target is reported by the startup warning only and leaves the rollup `ok`. The block is path-free by contract: the resolved binary path and any `QWEN_SESSION_SCAN_BIN` override stay in the daemon log and are never projected here. A resolved helper path is memoized per target for the process lifetime, so polling this route does not repeat the native-package resolution; an absent helper is deliberately not memoized, so an update that adopts the missing platform package into the running installation becomes visible on the next poll (and clears the `native_scanner_unavailable` warning). Availability is re-derived on every read and still reflects runtime helper failures. The SDK mirror carries the block as an additive optional member.
+`runtime.nativeScanner` is additive and reports whether the native `session-scan` helper is usable, so a silently degraded install is visible over HTTP: `available`, `disabled` (the `QWEN_DISABLE_RUST_SESSION_SCAN` opt-out), `sessionScanShipped`, `expectedPackage` (the `@qwen-code/native-<os>-<arch>` optional dependency that should carry the helper, omitted when this release ships none for the target), optionally `unavailableReason` (`"missing_package"` | `"env_override"` | `"retired"` — a path-free cause discriminator present only when `available: false` and `disabled: false`, with `"retired"` taking precedence over `"env_override"` when a configured override was retired at runtime, and omitted on unshipped targets without an override, except `"retired"` when an unshipped target's local helper was retired at runtime), and optionally `retired` (`true`) plus `retiredReason` (a path-free summary such as consecutive empty-stdout `SIGKILL` exits or a permanent spawn/exit error on core scanner paths) when the helper was retired at runtime for the remainder of the process lifetime. `available: false` together with `sessionScanShipped: true` and `disabled: false` marks a degraded install — or a runtime-retired helper when `retired: true` — whose catalog, transcript-prune, search, artifact and usage scans have fallen back to JavaScript; the daemon logs one startup warning for a startup-time degraded install and raises a path-free `native_scanner_unavailable` warning in the status rollup for the same condition, wording the message from `unavailableReason` so `"env_override"` names `QWEN_SESSION_SCAN_BIN` without blaming `expectedPackage` or leaking the path, `"retired"` names runtime retirement and `retiredReason`, and `"missing_package"` names `expectedPackage`. During the bootstrap window before the regular runtime application exists, `/daemon/status` uses the same path-free health projection and rollup predicate: `runtime.nativeScanner` is included for both summary and full, and a degraded shipped helper adds `native_scanner_unavailable` alongside `daemon_runtime_starting` (the overall status is already `warning` during startup). Healthy, explicitly disabled, and not-shipped targets add no scanner warning there either, and bootstrap responses likewise omit `expectedPath` and `resolvedPath`. `sessionScanShipped: false` means this release ships no prebuilt helper for the daemon's OS/arch — that includes the ripgrep-only `darwin-x64` and `win32-x64` targets, which are fully supported installs, so the flag must not be read as "platform unsupported". The rollup warning is scoped to that shipped-helper degradation: where no helper ships, JavaScript scanning is the normal path, so an unresolvable `QWEN_SESSION_SCAN_BIN` override on such a target is reported by the startup warning and by `unavailableReason: "env_override"` in `runtime.nativeScanner`, and leaves the rollup `ok`. The block is path-free by contract: the resolved binary path and any `QWEN_SESSION_SCAN_BIN` override stay in the daemon log and are never projected here. A resolved helper path is memoized per target for the process lifetime, so polling this route does not repeat the native-package resolution; an absent helper is deliberately not memoized, so an update that adopts the missing platform package into the running installation becomes visible on the next poll (and clears the `native_scanner_unavailable` warning). Availability is re-derived on every read and still reflects runtime helper failures. The SDK mirror carries the block as an additive optional member.
 
 `limits.maxRegisteredWorkspaces` is additive and reports the resolved user registration cap (default 256, configurable from 1 through 256). `limits.maxChannelControlWorkspaces` reports the independent control/recovery owner cap of 25 on the standard daemon, even while channels are disabled. Custom controllers advertise that field only when they enforce it. These fields are present on both bootstrap and ready responses; older daemons may omit them. The channel controller rejects transitional owner unions over its cap with `409 channel_control_workspace_limit_reached` before constructing candidate workers; an initial boot-time union over the cap fails startup before the listener is published, so it has no HTTP surface. Registration capacity does not determine the SDK channel timeout.
 
@@ -1787,7 +1799,7 @@ When a batch fails authorization, the daemon warning omits the structured
     "maxRegisteredWorkspaces": 256,
     "maxChannelControlWorkspaces": 25,
     "maxPendingPromptsPerSession": 5,
-    "maxSessionsPerWorkspace": 32,
+    "maxSessionsPerWorkspace": 128,
     "maxTotalSessions": 800,
     "sessionRestoreTimeoutMs": 60000
   },
@@ -3982,8 +3994,13 @@ Read independently paginated session catalogs for several registered workspaces 
 ```json
 {
   "workspaces": [
-    { "workspace": "workspace-a", "cursor": "previous-a-cursor" },
-    { "workspace": "/canonical/workspace-b" }
+    {
+      "workspace": "workspace-a",
+      "cursor": "previous-a-cursor",
+      "etag": "W/\"sl-previous-a\""
+    },
+    { "workspace": "/canonical/workspace-b" },
+    { "workspace": "/canonical/workspace-c" }
   ],
   "options": {
     "size": 20,
@@ -3995,7 +4012,7 @@ Read independently paginated session catalogs for several registered workspaces 
 }
 ```
 
-`workspaces` is an ordered array of 1–20 `{ workspace, cursor? }` entries, or `"all"` to select all public registered workspaces. Selectors resolve as exact ids before canonical absolute paths. `all` excludes internal Conversations and removed entries, includes temporarily unavailable entries, and fails if more than 20 entries would be selected; callers must then split explicit selections. An empty public registry returns an empty result. Explicit internal selectors return an entry error without booting the internal runtime.
+`workspaces` is an ordered array of 1–20 `{ workspace, cursor?, etag? }` entries, or `"all"` to select all public registered workspaces. Selectors resolve as exact ids before canonical absolute paths. `all` excludes internal Conversations and removed entries, includes temporarily unavailable entries, and fails if more than 20 entries would be selected; callers must then split explicit selections. An empty public registry returns an empty result. Explicit internal selectors return an entry error without booting the internal runtime. The optional `etag` is the weak validator returned by the previous full response for the same workspace, cursor, filters, page size, sort, archive state, and `includeGroups` value; it is limited to 256 characters. The validator hashes the canonical member representation independent of whether `workspace` was addressed by id or canonical cwd, and wildcard `"*"` is ignored rather than emitting a synthetic 304. Omit it when that exact member representation has not been read before. Older daemons reject the additive field, so clients learning validators must not send them speculatively to a daemon that has never returned one.
 
 Shared `options` accept `size` (integer 1–100, default 20), `archiveState`, `view`, `group`, `parentSessionId`, `sourceType`, and `sourceId` with the existing list filters and combinations. `group` and `parentSessionId` are limited to 256 characters. `includeGroups` defaults to false. Each workspace has its own cursor. Batch default pages use activity ordering and opaque cursors, including for live-only sessions; these cursors are not interchangeable with the persisted list cursors described above. Continue with that entry's returned `cwd` and `nextCursor`, preserving the filters. There is no global sort or global pagination cursor.
 
@@ -4006,14 +4023,24 @@ Shared `options` accept `size` (integer 1–100, default 20), `archiveState`, `v
       "workspace": "workspace-a",
       "workspaceId": "workspace-a",
       "cwd": "/canonical/workspace-a",
+      "ok": true,
+      "status": 304,
+      "notModified": true,
+      "etag": "W/\"sl-previous-a\""
+    },
+    {
+      "workspace": "/canonical/workspace-b",
+      "workspaceId": "workspace-b",
+      "cwd": "/canonical/workspace-b",
       "sessions": [],
+      "etag": "W/\"sl-current-b\"",
       "groups": {
         "groups": [],
         "colorOptions": ["red", "orange", "yellow", "green", "blue", "purple"]
       }
     },
     {
-      "workspace": "/canonical/workspace-b",
+      "workspace": "/canonical/workspace-c",
       "error": {
         "code": "workspace_not_found",
         "message": "Workspace is not registered with this daemon.",
@@ -4024,7 +4051,7 @@ Shared `options` accept `size` (integer 1–100, default 20), `archiveState`, `v
 }
 ```
 
-The result preserves selection order and the original selector as `workspace`. Successful entries include canonical `cwd`, `workspaceId`, and the existing page fields (`sessions`, optional `nextCursor`, `truncated`, and `liveMergeFailed`). Every returned session's `workspaceCwd` is normalized to its enclosing entry's canonical `cwd`. When requested, `groups` contains the complete group catalog; group identities are scoped to their enclosing workspace. Group reads retain the existing normalization and warn-and-empty fallback for malformed or unreadable organization stores. Failed entries contain `error: { code, message, status }` and resolved identity when available, without a successful empty `sessions` list. Valid batches return HTTP 200 even when some entries fail. Malformed request envelopes return HTTP 400 before storage reads.
+The result preserves selection order and the original selector as `workspace`. Successful full entries include canonical `cwd`, `workspaceId`, the existing page fields (`sessions`, optional `nextCursor`, `truncated`, and `liveMergeFailed`), and an optional `etag`. The validator hashes the canonical member: the full member without the echoed `workspace` selector and without the `etag` property itself. It is therefore independent of whether the selector addressed the workspace by id or by canonical cwd, and two full members differing only in the echoed selector share one validator while differing in bytes. A matching conditional entry instead returns `{ workspace, workspaceId, cwd, ok: true, status: 304, notModified: true, etag }` without `sessions`, `groups`, or `nextCursor`. This member-level `status` is a compact replay instruction, not an HTTP 304: the batch envelope remains HTTP 200, and every catalog response emitted by the route or its JSON body parser — the `200` envelope, the `400` rejections, and a `413` oversized request body — carries `Cache-Control: no-store`, while different members can independently return full pages, `notModified`, or errors. Clients must retain the previous full member and its cursor/options to replay it; if that cached representation is unavailable, retry the member without `etag` rather than interpreting `notModified` as an empty page. Every returned session's `workspaceCwd` is normalized to its enclosing entry's canonical `cwd`. When requested, `groups` contains the complete group catalog; group identities are scoped to their enclosing workspace. Group reads retain the existing normalization and warn-and-empty fallback for malformed or unreadable organization stores. Failed entries contain `error: { code, message, status }` and resolved identity when available, without a successful empty `sessions` list. Valid batches return HTTP 200 even when some entries fail. Malformed request envelopes return HTTP 400 before storage reads.
 
 Unknown, internal, and removed workspaces produce `404 workspace_not_found`; unavailable or changed runtime generations produce `503 workspace_runtime_unavailable`; an untrusted primary produces `403 untrusted_workspace`. Untrusted secondaries keep the existing persisted-only catalog policy without live bridge reads, repair writes, or debug-session logging. Thrown cursor and group failures retain their existing codes; other thrown read failures become `500 session_catalog_failed`. Trusted active entries can merge existing live bridge state; archived entries remain storage-only.
 
