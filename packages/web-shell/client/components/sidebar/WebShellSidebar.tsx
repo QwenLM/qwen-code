@@ -6944,12 +6944,17 @@ export function WebShellSidebar({
           <CalendarClockIcon aria-label={t('sidebar.scheduledTasks')} />
         </span>
       ) : null;
-      const prs = session.prs ?? [];
-      // One openable binding is enough to know the badge renders; the badge's
-      // deduplicating helper is not needed for this boolean.
-      const hasPrBadge = prs.some((pr) => isExternalOpenUrl(pr.url));
+      const hasPrBadge =
+        session.prs?.some((pr) => isExternalOpenUrl(pr.url)) ?? false;
       const worktreeLabel =
         session.worktree?.branch || session.worktree?.slug || undefined;
+      const prBadge = (
+        <SessionPrBadge
+          prs={session.prs ?? []}
+          sessionId={session.sessionId}
+          compact
+        />
+      );
       // Completed goals render no marker, matching the Goals listings' filter.
       const hasGoalMarker = hasVisibleGoal(session.goal);
       // Archived rows do not open on click, so their marker is a pure
@@ -7078,7 +7083,7 @@ export function WebShellSidebar({
               </span>
             )}
             <div className={styles.archivedCardMeta}>
-              <SessionPrBadge prs={prs} sessionId={session.sessionId} compact />
+              {prBadge}
               {goalMarker}
               {scheduledTaskMarker}
               {gitIcon && (
@@ -7439,7 +7444,7 @@ export function WebShellSidebar({
         ) : null;
       const activePrBadge = (
         <SessionPrBadge
-          prs={prs}
+          prs={session.prs ?? []}
           sessionId={session.sessionId}
           compact
           onActivate={
