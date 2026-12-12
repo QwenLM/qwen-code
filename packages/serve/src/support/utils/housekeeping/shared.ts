@@ -193,10 +193,17 @@ export function resolveOpenAILogCleanupTarget(
   settings: HousekeepingSettingsView,
   workingDir: string,
   overrideCustomLogDir?: string,
+  onRefusedDir?: (canonicalLogDir: string) => void,
 ): OpenAILogCleanupTarget | undefined {
   try {
     const customLogDir =
       overrideCustomLogDir || settings.merged.model?.openAILoggingDir;
+    const canonicalWorkingDir = canonicalizePath(workingDir);
+    const nominalLogDir = resolveOpenAILogDir(
+      customLogDir,
+      canonicalWorkingDir,
+    );
+    const logDir = canonicalizePath(nominalLogDir);
     const systemRetention =
       settings.system?.settings.model?.openAILogRetentionDays;
     const workspaceRetention = settings.isTrusted
@@ -213,6 +220,7 @@ export function resolveOpenAILogCleanupTarget(
       debugLogger.error(
         'workspace-scoped openAILogRetentionDays is unsafe with a custom openAILoggingDir; skipping cleanup',
       );
+      onRefusedDir?.(logDir);
       return undefined;
     }
     const retentionDays = customLogDir
@@ -222,12 +230,6 @@ export function resolveOpenAILogCleanupTarget(
         DEFAULT_OPENAI_LOG_RETENTION_DAYS)
       : (settings.merged.model?.openAILogRetentionDays ??
         DEFAULT_OPENAI_LOG_RETENTION_DAYS);
-    const canonicalWorkingDir = canonicalizePath(workingDir);
-    const nominalLogDir = resolveOpenAILogDir(
-      customLogDir,
-      canonicalWorkingDir,
-    );
-    const logDir = canonicalizePath(nominalLogDir);
     const customLogDirInsideWorkspace = pathEntersCanonicalWorkspace(
       nominalLogDir,
       canonicalWorkingDir,
@@ -241,6 +243,7 @@ export function resolveOpenAILogCleanupTarget(
       debugLogger.error(
         `default OpenAI log dir escapes its untrusted workspace; skipping cleanup of ${logDir}`,
       );
+      onRefusedDir?.(logDir);
       return undefined;
     }
     return {

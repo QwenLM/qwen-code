@@ -2156,4 +2156,106 @@ describe('daemon-housekeeping', () => {
       expect(fs.existsSync(staleSharedLog)).toBe(true);
     },
   );
+
+  it.each([
+    ['sibling-then-workspace-retention', false],
+    ['workspace-retention-then-sibling', true],
+  ])(
+    'fails closed on a shared custom openAILoggingDir when a trusted workspace sets workspace-scoped openAILogRetentionDays (%s)',
+    async (_label, retentionFirst) => {
+      const sharedCustomDir = path.join(tempRoot, 'shared-ws-retention-openai');
+      const staleSharedLog = path.join(
+        sharedCustomDir,
+        'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+      );
+      seedFileWithAge(staleSharedLog, 45 * MS_PER_DAY, 'keep-for-90d-ws');
+
+      const sibling = {
+        workspaceCwd: wsA,
+        trusted: false,
+        sessionRuntimeBaseDir: fakeQwenDir,
+      };
+      const protectedWs = {
+        workspaceCwd: wsB,
+        trusted: true,
+        sessionRuntimeBaseDir: fakeQwenDir,
+      };
+      const entries = retentionFirst
+        ? [protectedWs, sibling]
+        : [sibling, protectedWs];
+
+      await runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () => entries,
+          loadSettings: (cwd, opts) => {
+            if (cwd === wsB && opts?.workspaceTrusted === true) {
+              return makeSettings({
+                openAILoggingDir: sharedCustomDir,
+                workspaceOpenAIRetentionDays: 90,
+                isTrusted: true,
+              });
+            }
+            return makeSettings({
+              openAILoggingDir: sharedCustomDir,
+              isTrusted: opts?.workspaceTrusted !== false,
+            });
+          },
+        },
+        new AbortController().signal,
+      );
+
+      expect(fs.existsSync(staleSharedLog)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['trusted-then-untrusted-escape', false],
+    ['untrusted-escape-then-trusted', true],
+  ])(
+    'fails closed when a pre-existing untrusted OpenAI symlink escapes outside the workspace despite a colliding trusted workspace (%s)',
+    async (_label, untrustedFirst) => {
+      const outside = path.join(tempRoot, 'preexisting-outside');
+      const nestedUntrusted = path.join(wsA, 'nested-preexisting-untrusted');
+      const sharedLogDir = path.join(nestedUntrusted, 'logs', 'openai');
+      fs.mkdirSync(outside, { recursive: true });
+      fs.mkdirSync(path.join(nestedUntrusted, 'logs'), { recursive: true });
+      fs.symlinkSync(outside, sharedLogDir, 'dir');
+
+      const outsideLog = path.join(
+        outside,
+        'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+      );
+      seedFileWithAge(outsideLog, 45 * MS_PER_DAY, 'must-survive-static-link');
+
+      const trustedWs = {
+        workspaceCwd: wsA,
+        trusted: true,
+        sessionRuntimeBaseDir: fakeQwenDir,
+      };
+      const untrustedWs = {
+        workspaceCwd: nestedUntrusted,
+        trusted: false,
+        sessionRuntimeBaseDir: fakeQwenDir,
+      };
+      const entries = untrustedFirst
+        ? [untrustedWs, trustedWs]
+        : [trustedWs, untrustedWs];
+
+      await runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () => entries,
+          loadSettings: (cwd) =>
+            cwd === wsA
+              ? makeSettings({
+                  openAILoggingDir: sharedLogDir,
+                  openAILogRetentionDays: 30,
+                })
+              : makeSettings({ openAILogRetentionDays: 7, isTrusted: false }),
+        },
+        new AbortController().signal,
+      );
+
+      expect(fs.existsSync(outsideLog)).toBe(true);
+    },
+  );
 });

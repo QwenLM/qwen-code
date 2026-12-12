@@ -396,6 +396,11 @@ export async function runDaemonHousekeepingPass(
       wsSettings,
       ws.workspaceCwd,
       ws.openAILoggingDir,
+      (refusedDir) => {
+        const refusedKey = resolve(refusedDir);
+        skippedOpenAILogDirs.add(refusedKey);
+        openAILogTargets.delete(refusedKey);
+      },
     );
     if (openaiTarget) {
       const key = resolve(openaiTarget.logDir);
