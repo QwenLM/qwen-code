@@ -602,8 +602,8 @@ function items(lines) {
   return out;
 }
 
-// Ordered function bodies, bounded by the closing brace at the signature's own
-// indentation so braces inside string literals cannot move the boundary.
+// Ordered function bodies, bounded by brace depth in masked code, so comments,
+// incidental indentation and nested blocks cannot move the boundary.
 function fnBodies(lines) {
   const code = maskComments(lines);
   const decl = code.map(maskGenerics);
@@ -648,9 +648,13 @@ function fnBodies(lines) {
       bal = scanCodeLine(code[j]).braces;
     }
     if (bal > 0) {
-      const close = m[1] + '}';
+      let depth = bal;
       j = (opensHere ? i : j) + 1;
-      while (j < lines.length && code[j].trimEnd() !== close) j++;
+      while (j < lines.length) {
+        depth += scanCodeLine(code[j]).braces;
+        if (depth === 0) break;
+        j++;
+      }
       if (j >= lines.length)
         throw new Error(`function ${m[2]} is still open at end of file`);
     }
