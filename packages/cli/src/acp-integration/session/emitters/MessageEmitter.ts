@@ -25,10 +25,8 @@ import { apiActivityTracker } from '@qwen-code/qwen-code-core/telemetry/api-acti
 import { projectGoalCard } from '@qwen-code/qwen-code-core/goals/goal-card.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { BaseEmitter } from './base-emitter.js';
-import {
-  StreamDeltaCoalescer,
-  type StreamDeltaCoalescerOptions,
-} from './stream-delta-coalescer.js';
+import { StreamDeltaCoalescer } from './stream-delta-coalescer.js';
+import { backgroundTurnContext } from '@qwen-code/qwen-code-core/utils/background-turn-context.js';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { HistoryItemGoalStatus } from '../../../ui/types.js';
 
@@ -40,19 +38,13 @@ export interface MessageEmitterOptions {
    * and `agent_thought_chunk` frames. Enabled by default; pass `false` to send
    * every chunk immediately.
    */
-  coalesce?: boolean | StreamDeltaCoalescerOptions;
+  coalesce?: boolean;
   /**
    * Low-level delivery callback invoked by the coalescer. Callers like
    * `Session.sendUpdate` that flush `MessageEmitter` on entry pass a direct
    * sender here to avoid re-entrancy. Defaults to `ctx.sendUpdate`.
    */
   deliver?: (update: SessionUpdate) => Promise<void>;
-  /**
-   * Captures ambient stream-attribution metadata (such as `backgroundTurn`)
-   * at enqueue time so buffered chunks retain their originating context when
-   * flushed later by a timer or from another context.
-   */
-  getContextMeta?: () => Record<string, unknown> | undefined;
 }
 
 /**
@@ -106,37 +98,18 @@ export function buildGoalStateUpdate(
  * normal flow, history replay, or other sources.
  */
 export class MessageEmitter extends BaseEmitter {
-  /**
-   * Snapshots an active `backgroundTurnContext` store for this session into
-   * `_meta` attributes so buffered stream chunks retain their originating turn
-   * even if flushed after the turn ends or from another context.
-   */
-  static backgroundTurnMeta(
-    sessionId: string,
-    execution: { sessionId: string; active: boolean; turn: object } | undefined,
-  ): Record<string, unknown> | undefined {
-    return execution?.sessionId === sessionId && execution.active
-      ? { backgroundTurn: { ...execution.turn } }
-      : undefined;
-  }
-
   private readonly coalescer: StreamDeltaCoalescer | null;
   private readonly hasCustomDeliver: boolean;
-  private readonly getContextMeta?: () => Record<string, unknown> | undefined;
 
   constructor(ctx: SessionEmitterContext, options?: MessageEmitterOptions) {
     super(ctx);
     this.hasCustomDeliver = options?.deliver !== undefined;
-    this.getContextMeta = options?.getContextMeta;
     const coalesceOption = options?.coalesce;
     if (coalesceOption === false) {
       this.coalescer = null;
     } else {
       const deliver = options?.deliver ?? ((update) => this.sendUpdate(update));
-      this.coalescer = new StreamDeltaCoalescer(
-        deliver,
-        typeof coalesceOption === 'object' ? coalesceOption : undefined,
-      );
+      this.coalescer = new StreamDeltaCoalescer(deliver);
     }
   }
 
@@ -169,10 +142,8 @@ export class MessageEmitter extends BaseEmitter {
     }
   }
 
-  /**
-   * Synchronously clears any pending timer and drops unsent buffered chunks.
-   */
   dispose(): void {
+    void this.flushBestEffort();
     this.coalescer?.dispose();
   }
 
@@ -188,7 +159,11 @@ export class MessageEmitter extends BaseEmitter {
     timestamp?: string | number,
     subagentMeta?: SubagentMeta,
   ): Promise<void> {
-    const contextMeta = this.coalescer ? this.getContextMeta?.() : undefined;
+    const execution = this.coalescer && backgroundTurnContext.getStore();
+    const contextMeta =
+      execution?.sessionId === this.sessionId && execution.active
+        ? { backgroundTurn: { ...execution.turn } }
+        : undefined;
     const extra =
       contextMeta || subagentMeta
         ? { ...contextMeta, ...subagentMeta }
@@ -312,6 +287,12 @@ export class MessageEmitter extends BaseEmitter {
     subagentMeta?: SubagentMeta,
   ): Promise<void> {
     return this.emitCoalescedChunk(false, text, timestamp, subagentMeta);
+  }
+
+  emitNotice(text: string): Promise<void> {
+    return this.sendNonCoalescedUpdate(
+      createTranscriptMessageUpdate({ role: 'assistant', text }),
+    );
   }
 
   async emitVisionBridgeNotice(

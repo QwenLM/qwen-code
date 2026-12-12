@@ -83,7 +83,7 @@ describe('Session streaming delta coalescing wiring', () => {
       (u) => u.sessionUpdate === 'agent_message_chunk',
     );
     // First token emitted immediately + remaining 11 tokens coalesced into 1 frame.
-    expect(messageChunks.length).toBeLessThan(tokens.length);
+    expect(messageChunks).toHaveLength(2);
     expect(updateText(messageChunks[0])).toBe('He');
     expect(messageChunks.map(updateText).join('')).toBe(tokens.join(''));
   });
@@ -267,8 +267,57 @@ describe('Session streaming delta coalescing wiring', () => {
     ]);
   });
 
+  it.each([StreamEventType.RETRY, StreamEventType.MODEL_FALLBACK])(
+    'separates attempts at %s without a usage frame',
+    async (type) => {
+      pinLegacyLoop();
+      const chunk = (text: string) => ({
+        type: StreamEventType.CHUNK,
+        value: { candidates: [{ content: { parts: [{ text }] } }] },
+      });
+      vi.mocked(mockChat.sendMessageStream).mockResolvedValueOnce(
+        createStreamWithChunks([
+          chunk('head'),
+          chunk('old'),
+          { type },
+          chunk('new'),
+          chunk('tail'),
+        ]) as never,
+      );
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'retry' }],
+      });
+      expect(emittedUpdates().map(updateText).filter(Boolean)).toEqual([
+        'head',
+        'old',
+        'new',
+        'tail',
+      ]);
+    },
+  );
+
+  it('drains on reversible close before reopening a fresh stream', async () => {
+    vi.useFakeTimers();
+    const emitter = (session as unknown as { messageEmitter: MessageEmitter })
+      .messageEmitter;
+    await emitter.emitAgentMessage('head');
+    await emitter.emitAgentMessage('tail');
+    expect(vi.getTimerCount()).toBe(1);
+    const reopen = session.beginClose();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(emittedUpdates().map(updateText)).toEqual(['head', 'tail']);
+    reopen();
+    await emitter.emitAgentMessage('new');
+    expect(emittedUpdates().map(updateText)).toEqual(['head', 'tail', 'new']);
+  });
+
   it('flushes buffered chunks on cancelPendingPrompt and clears active timers on dispose', async () => {
     pinLegacyLoop();
+    let onBuffered!: () => void;
+    const buffered = new Promise<void>((resolve) => {
+      onBuffered = resolve;
+    });
     let releaseStream!: () => void;
     const streamGate = new Promise<void>((resolve) => {
       releaseStream = resolve;
@@ -284,6 +333,7 @@ describe('Session streaming delta coalescing wiring', () => {
           type: StreamEventType.CHUNK,
           value: { candidates: [{ content: { parts: [{ text: 'part2' }] } }] },
         };
+        onBuffered();
         await streamGate;
       })() as never,
     );
@@ -293,18 +343,14 @@ describe('Session streaming delta coalescing wiring', () => {
       prompt: [{ type: 'text', text: 'stream then cancel' }],
     });
 
-    await vi.waitFor(() => {
-      expect(
-        emittedUpdates().some(
-          (u) =>
-            u.sessionUpdate === 'agent_message_chunk' &&
-            updateText(u) === 'part1',
-        ),
-      ).toBe(true);
-    });
-
-    await session.cancelPendingPrompt();
-    releaseStream();
+    await buffered;
+    try {
+      expect(emittedUpdates().map(updateText)).not.toContain('part2');
+      await session.cancelPendingPrompt();
+      expect(emittedUpdates().map(updateText)).toContain('part2');
+    } finally {
+      releaseStream();
+    }
     const res = await promptPromise;
     expect(res).toEqual({ stopReason: 'cancelled' });
 
@@ -318,8 +364,8 @@ describe('Session streaming delta coalescing wiring', () => {
     vi.useFakeTimers();
     const emitter = (session as unknown as { messageEmitter: MessageEmitter })
       .messageEmitter;
-    await emitter.emitAgentMessage('d1');
-    await emitter.emitAgentMessage('d2');
+    await emitter.emitMessage('d1', 'assistant');
+    await emitter.emitMessage('d2', 'assistant');
     expect(vi.getTimerCount()).toBe(1);
     session.dispose();
     expect(vi.getTimerCount()).toBe(0);

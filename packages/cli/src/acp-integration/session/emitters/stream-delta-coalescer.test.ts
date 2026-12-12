@@ -418,7 +418,7 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
       expect(vi.getTimerCount()).toBe(0);
 
       await emitter.emitAgentMessage('next-first');
-      await emitter.emitAgentMessage('dropped-on-dispose');
+      await emitter.emitAgentMessage('flush-on-dispose');
       expect(unrefSpy).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(1);
 
@@ -429,7 +429,8 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
       await vi.advanceTimersByTimeAsync(DEFAULT_STREAM_COALESCE_WINDOW_MS * 4);
       await emitter.emitAgentMessage('after-dispose');
       expect(vi.getTimerCount()).toBe(0);
-      expect(sendUpdateSpy).toHaveBeenCalledTimes(3);
+      expect(sendUpdateSpy).toHaveBeenCalledTimes(4);
+      expect(textOf(sendUpdateSpy.mock.calls[3][0])).toBe('flush-on-dispose');
     });
   });
 
@@ -447,14 +448,12 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
     });
 
     it('propagates errors on maxBytes early flush, type-switch flush, and explicit flush', async () => {
-      const small = new MessageEmitter(ctx, {
-        coalesce: { windowMs: 24, maxBytes: 8 },
-      });
+      const small = new MessageEmitter(ctx);
 
       // 1. maxBytes early flush error
       await small.emitAgentMessage('1');
       sendUpdateSpy.mockRejectedValueOnce(new Error('cap-fail'));
-      await expect(small.emitAgentMessage('12345678')).rejects.toThrow(
+      await expect(small.emitAgentMessage('x'.repeat(4096))).rejects.toThrow(
         'cap-fail',
       );
 
@@ -559,11 +558,6 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
         },
         {
           deliver: (update) => sendUpdateDirect(update, true),
-          getContextMeta: () =>
-            MessageEmitter.backgroundTurnMeta(
-              sessionId,
-              backgroundTurnContext.getStore(),
-            ),
         },
       );
 
@@ -684,6 +678,76 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
       await Promise.all(promises);
       idleEmitter.dispose();
     });
+  });
+
+  it.each([
+    { qwenDiscreteMessage: true },
+    { usage: {} },
+    { goalStatus: {} },
+    { timestamp: new Date(1) },
+  ])('dispatches repeated %j independently without a timer', async (meta) => {
+    const c = new StreamDeltaCoalescer(sendUpdateSpy);
+    for (const text of ['a', 'b', 'c']) {
+      await c.enqueue({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text },
+        _meta: meta,
+      });
+    }
+    expect(sendUpdateSpy.mock.calls.map(([u]) => textOf(u))).toEqual([
+      'a',
+      'b',
+      'c',
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not wait on a later discrete frame behind a stream', async () => {
+    const gate = createDeferred();
+    const order: string[] = [];
+    const c = new StreamDeltaCoalescer(async (u) => {
+      order.push(textOf(u));
+    });
+    const a = c.runAfterFlush(async () => {
+      await gate.promise;
+      order.push('A');
+    });
+    const chunk = c.enqueue({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'chunk' },
+    });
+    const b = c.runAfterFlush(async () => {
+      order.push('B');
+    });
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual(['A', 'chunk', 'B']);
+    await Promise.all([a, chunk, b]);
+  });
+
+  it.each([0, 24])(
+    'delivers the next card independently and reports an unowned failure once after %i ms',
+    async (elapsed) => {
+      await emitter.emitAgentMessage('first');
+      await emitter.emitAgentMessage('tail');
+      sendUpdateSpy.mockRejectedValueOnce(new Error('late'));
+      await vi.advanceTimersByTimeAsync(elapsed);
+      await emitter.emitUserMessage('next');
+      expect(textOf(sendUpdateSpy.mock.calls[2][0])).toBe('next');
+      await expect(emitter.flush()).rejects.toThrow('late');
+      await emitter.flush();
+    },
+  );
+
+  it('suppresses queued deliveries after forced disposal', async () => {
+    const gate = createDeferred();
+    const a = emitter.runNonCoalesced(() => gate.promise);
+    const b = emitter.emitAgentMessage('queued');
+    const c = emitter.emitUserMessage('queued card');
+    emitter.dispose();
+    gate.resolve();
+    await Promise.all([a, b, c]);
+    expect(sendUpdateSpy).not.toHaveBeenCalled();
   });
 
   describe('coalesce: false opt-out', () => {
