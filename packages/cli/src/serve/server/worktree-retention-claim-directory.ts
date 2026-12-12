@@ -46,15 +46,12 @@ export class RetentionClaimDirectory {
   }
 
   private descriptorPath(): string | undefined {
+    // Descriptor-relative traversal is Linux-only. On darwin/BSD the fdesc
+    // mount resolves just the numeric fd entry at its root and binds the
+    // resulting vnode to an error, so `/dev/fd/<fd>/<name>` is unopenable even
+    // though opening `/dev/fd/<fd>` alone succeeds. Those platforms take the
+    // path-based fallback, where `assertIntact()` still fences identity.
     if (process.platform === 'linux') return `/proc/self/fd/${this.handle.fd}`;
-    if (
-      process.platform === 'darwin' ||
-      process.platform === 'freebsd' ||
-      process.platform === 'openbsd' ||
-      process.platform === 'netbsd'
-    ) {
-      return `/dev/fd/${this.handle.fd}`;
-    }
     return undefined;
   }
 

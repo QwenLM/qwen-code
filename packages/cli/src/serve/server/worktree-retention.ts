@@ -827,7 +827,7 @@ async function removeRetainedCheckout(
   onBindingPersisted?: () => void,
   coordinated?: CoordinatedSharedRootContext,
   coordination?: SharedRootCoordinationOptions,
-  admittedRuntimes?: ReadonlySet<WorkspaceRuntime>,
+  admittedEntries?: ReadonlyMap<string, WorkspaceRuntime | undefined>,
 ): Promise<RetainedCheckoutRemovalOutcome> {
   const runtime = scope.runtime;
   const expectedRoot = scope.root;
@@ -973,23 +973,33 @@ async function removeRetainedCheckout(
               // draining, or departed workspace keeps discovery uncertain so
               // the contested attempt pair and binding stay protected.
               const entries = registry.listEntries();
+              // Compare against the registry entry set captured at admission,
+              // not the scope-derived runtime set: retention scopes omit every
+              // workspace with no Git root, so a plain-directory workspace
+              // would otherwise make this equality permanently false and keep
+              // the rejected attempt binding forever.
               const topologyUnchanged =
-                admittedRuntimes !== undefined &&
-                entries.length === admittedRuntimes.size &&
+                admittedEntries !== undefined &&
+                entries.length === admittedEntries.size &&
                 entries.every(
                   (entry) =>
                     entry.state === 'active' &&
                     entry.current !== undefined &&
-                    admittedRuntimes.has(entry.current.runtime),
+                    admittedEntries.get(entry.workspaceId) ===
+                      entry.current.runtime,
                 );
               scopeDiscovery = topologyUnchanged ? 'disabled' : 'uncertain';
               return false;
             }
             scopeDiscovery = 'complete';
             fresh = freshUniqueSiblingSidecars(coordinated, scope, scopes);
+            // Union, never replace: the admission-time set includes
+            // non-active siblings, and a sibling that completes its drain
+            // mid-removal leaves `listEntries()` — its sidecars must stay in
+            // the scan that governs the final ownership gate.
             siblingSidecarDirs = mergeRepoSiblingDirs(
               scopes,
-              fresh?.dirs ?? siblingSidecarDirs,
+              [...siblingSidecarDirs, ...(fresh?.dirs ?? [])],
               expectedRepoTop,
               runtime,
             );
@@ -1143,15 +1153,34 @@ async function removeRetainedCheckout(
         return outcome.snapshot !== undefined ? 'removed' : 'skipped';
       }
       if (scopeDiscovery === 'disabled') {
-        if (attemptSnapshot) {
-          await clearRejectedAttemptBinding(
+        // Retention is off, so no sweep will ever prune this pair: discarding
+        // it here is the only chance to reclaim the disk. Mirror the generic
+        // path's order — the binding must be gone before the pair is dropped.
+        const cleared =
+          attemptSnapshot !== undefined &&
+          (await clearRejectedAttemptBinding(
             plan,
             attemptSnapshot,
             outcome.removal !== undefined,
             isSessionLive,
             siblingSidecarDirs,
             isClaimWorkspaceLive.bind(undefined, registry),
-          ).catch(() => undefined);
+          ).catch(() => false));
+        if (
+          cleared &&
+          outcome.failed !== true &&
+          outcome.snapshot?.checkoutMatchesCapture &&
+          assertCurrentRuntime(registry, runtime, canContinue)
+        ) {
+          await discardPreservedAttemptSnapshot(
+            runtime,
+            registry,
+            plan,
+            outcome.snapshot,
+            canContinue,
+            isSessionLive,
+            siblingSidecarDirs,
+          );
         }
         return outcome.failed === true ? 'failed' : 'skipped';
       }
@@ -1254,8 +1283,10 @@ async function sweepWorktreeRetentionOnceInStorage(
     scopes = await loadScopes(runtime, registry);
   }
   if (!scopes) return report;
-  const admittedRuntimes = new Set(
-    scopes.map((candidate) => candidate.runtime),
+  const admittedEntries = new Map(
+    registry
+      .listEntries()
+      .map((entry) => [entry.workspaceId, entry.current?.runtime] as const),
   );
   const scope = scopes.find((candidate) => candidate.runtime === runtime);
   if (scope?.settingsError !== undefined) {
@@ -1406,7 +1437,7 @@ async function sweepWorktreeRetentionOnceInStorage(
           },
           coordinated,
           options?.coordination,
-          admittedRuntimes,
+          admittedEntries,
         );
         if (outcome === 'removed') {
           failureBackoff?.delete(plan.sessionId);

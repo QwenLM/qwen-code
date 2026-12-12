@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import * as gitBranches from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import * as worktreeSessions from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import * as snapshotService from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import * as orphanCleanup from './worktree-orphan-cleanup.js';
@@ -709,7 +710,11 @@ describe('removed workspace retention claims', () => {
     if (bound.state === 'valid') {
       expect(bound.session.worktreeRemoved).toBeUndefined();
     }
-    expect(snapshotFilesForSidecar(old.sidecarPath)).toHaveLength(2);
+    // Retention is off, so no sweep will ever prune this pair: the disabled
+    // branch reclaims it through the same ownership-re-proving discard gate the
+    // generic path uses, instead of leaving a full compressed copy on disk for
+    // as long as the setting stays 0.
+    expect(snapshotFilesForSidecar(old.sidecarPath)).toHaveLength(0);
 
     configureRetention(base);
     const second = await runWithWorkspaceRuntimeStorage(runtime, () =>
@@ -956,5 +961,57 @@ describe('removed workspace retention claims', () => {
       persistRemovedWorkspaceRetentionClaims(appA.runtime),
     ).rejects.toThrow(retained.sidecarPath);
     expect(claimFiles(retained.worktreePath)).toEqual([]);
+  }, 60_000);
+
+  it('aborts capture when git cannot be spawned even though the checkout exists (R7-C3)', async () => {
+    const base = makeRetentionRepo(root, 'git-unspawnable');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'git-unspawnable',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    // Point a second record at a directory that exists but has no `.git`, so
+    // the filesystem-only gitdir fast path falls through to git and the spawn
+    // failure is the one under test.
+    const plain = path.join(root, 'plain-checkout');
+    fs.mkdirSync(plain);
+    const plainSidecar = appA.service.getWorktreeSessionPath('plain-checkout');
+    await worktreeSessions.writeWorktreeSession(plainSidecar, {
+      ...retained.sidecar,
+      worktreePath: plain,
+    });
+    const spawnFailure = Object.assign(new Error('spawn git ENOENT'), {
+      code: 'ENOENT',
+      syscall: 'spawn git',
+    });
+    const spy = vi.spyOn(gitBranches, 'runGit').mockRejectedValue(spawnFailure);
+    try {
+      expect(fs.existsSync(plain)).toBe(true);
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow('spawn git ENOENT');
+      expect(claimFiles(retained.worktreePath)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60_000);
+
+  it('resolves a linked worktree gitdir without spawning git (R7-S5)', async () => {
+    const base = makeRetentionRepo(root, 'no-spawn-gitdir');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'no-spawn-gitdir',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const spy = vi.spyOn(gitBranches, 'runGit');
+    try {
+      await persistRemovedWorkspaceRetentionClaims(appA.runtime);
+      expect(claimFiles(retained.worktreePath)).toHaveLength(1);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   }, 60_000);
 });

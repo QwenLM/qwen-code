@@ -81,15 +81,21 @@ async function settleCleanupTargets(
  */
 export async function closeDaemonForUpdateRestart(options: {
   lifecycle: {
-    close(): Promise<void>;
+    close(options?: { deferCloseUntilDrain?: () => boolean }): Promise<void>;
     isListenerClosed(): boolean;
   };
+  deferCloseUntilDrain?: () => boolean;
   hasBlockingShutdownState: () => boolean;
   getCleanupTargets: () => Iterable<UpdateRestartCleanupTarget | undefined>;
   logWarning: (message: string) => void;
 }): Promise<void> {
   try {
-    await options.lifecycle.close();
+    // An aborted restart must keep the listening socket: the branch below
+    // rethrows before `execve()`, so closing the listener here would leave a
+    // daemon that neither restarts nor accepts connections.
+    await options.lifecycle.close({
+      deferCloseUntilDrain: options.deferCloseUntilDrain,
+    });
   } catch (error) {
     // Restarting with an incomplete durable claim would lose ownership. Do
     // not turn that into an ordinary best-effort teardown warning.

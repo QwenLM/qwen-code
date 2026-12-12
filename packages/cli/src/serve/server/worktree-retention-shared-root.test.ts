@@ -185,25 +185,27 @@ async function sweepCoordinatedRootOnce(
   );
 }
 
+// Applies the transition only. Callers run this inside the capture mock, whose
+// rejection production swallows into `failed` → `report.skipped`, so any
+// assertion here would be satisfied by the claim guard alone. The caller must
+// assert the returned entry's state after the sweep instead.
 function makeSiblingNonActive(
   registry: WorkspaceRegistry,
   runtime: WorkspaceRuntime,
   state: 'draining' | 'blocked' | 'transitioning',
-): void {
+) {
   const entry = registry.getManagedEntryByWorkspaceId(runtime.workspaceId)!;
   if (state === 'draining') {
-    expect(registry.beginDrain(runtime)).toBe(true);
+    registry.beginDrain(runtime);
   } else if (state === 'blocked') {
     registry.blockReplacement(entry, 'late sibling is blocked');
   } else {
-    expect(
-      registry.beginReplacement(
-        entry,
-        `late-sibling-${runtime.workspaceId}-${state}`,
-      ),
-    ).toBe(true);
+    registry.beginReplacement(
+      entry,
+      `late-sibling-${runtime.workspaceId}-${state}`,
+    );
   }
-  expect(entry.state).toBe(state);
+  return entry;
 }
 
 async function writeScheduledTaskFile(
@@ -1874,6 +1876,7 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
       });
       const registry = createWorkspaceRegistry([appA.runtime]);
       const realCapture = snapshotService.captureWorktreeSnapshot;
+      let lateSibling: ReturnType<typeof makeSiblingNonActive> | undefined;
       const capture = vi
         .spyOn(snapshotService, 'captureWorktreeSnapshot')
         .mockImplementation(async (...args) => {
@@ -1891,13 +1894,14 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
             workspaceCwd: appC.repo,
           });
           registry.add(appC.runtime);
-          makeSiblingNonActive(registry, appC.runtime, state);
+          lateSibling = makeSiblingNonActive(registry, appC.runtime, state);
           return captured;
         });
 
       const report = await runWithWorkspaceRuntimeStorage(appA.runtime, () =>
         sweepWorktreeRetentionOnce(appA.runtime, registry, coordinator),
       );
+      expect(lateSibling?.state).toBe(state);
       expect(report.issues).toEqual([]);
       expect(report.removed).toEqual([]);
       expect(report.skipped).toContain(old.id);
@@ -1930,6 +1934,7 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
       });
       const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
       const realCapture = snapshotService.captureWorktreeSnapshot;
+      let lateSibling: ReturnType<typeof makeSiblingNonActive> | undefined;
       const capture = vi
         .spyOn(snapshotService, 'captureWorktreeSnapshot')
         .mockImplementation(async (...args) => {
@@ -1947,8 +1952,13 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
             workspaceCwd: appC.repo,
           });
           registry.add(appC.runtime);
-          if (state === 'draining')
-            makeSiblingNonActive(registry, appC.runtime, 'draining');
+          if (state === 'draining') {
+            lateSibling = makeSiblingNonActive(
+              registry,
+              appC.runtime,
+              'draining',
+            );
+          }
           return captured;
         });
 
@@ -1958,6 +1968,7 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
         registry,
         coordinator,
       );
+      if (state === 'draining') expect(lateSibling?.state).toBe('draining');
       expect(report.issues).toEqual([]);
       expect(report.removed).toEqual([]);
       expect(report.skipped).toContain(oldA.id);

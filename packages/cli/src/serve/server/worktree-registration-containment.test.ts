@@ -60,7 +60,9 @@ describe('workspace registration containment', () => {
     });
     const nested = path.join(retained.worktreePath, 'packages', 'inner');
     fs.mkdirSync(nested, { recursive: true });
-    const release = await acquireWorktreeOwnershipOp(retained.worktreePath);
+    const release = await acquireWorktreeOwnershipOp(
+      fs.realpathSync(retained.worktreePath),
+    );
     ownershipSpy.arrivals.length = 0;
     const events: string[] = [];
     let arrivalTimer!: NodeJS.Timeout;
@@ -97,7 +99,9 @@ describe('workspace registration containment', () => {
     });
     const nested = path.join(retained.worktreePath, 'packages', 'inner');
     fs.mkdirSync(nested, { recursive: true });
-    const release = await acquireWorktreeOwnershipOp(retained.worktreePath);
+    const release = await acquireWorktreeOwnershipOp(
+      fs.realpathSync(retained.worktreePath),
+    );
     const pending = withWorkspaceRegistrationContainment(nested, () => {});
     fs.rmSync(nested, { recursive: true, force: true });
     release();
@@ -114,7 +118,9 @@ describe('workspace registration containment', () => {
     });
     const nested = path.join(retained.worktreePath, 'packages', 'zzz-nested');
     fs.mkdirSync(nested, { recursive: true });
-    const release = await acquireWorktreeOwnershipOp(retained.worktreePath);
+    const release = await acquireWorktreeOwnershipOp(
+      fs.realpathSync(retained.worktreePath),
+    );
     // Simulate git worktree remove / fs.rm deleting `.qwen-session` while
     // subdirectories are still present and the cleanup op still owns the lock.
     fs.rmSync(path.join(retained.worktreePath, '.qwen-session'), {

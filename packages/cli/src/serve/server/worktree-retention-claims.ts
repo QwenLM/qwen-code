@@ -65,6 +65,25 @@ function isClaim(value: unknown): value is RemovedWorkspaceClaim {
 }
 
 async function resolveCheckoutGitDir(worktreePath: string): Promise<string> {
+  // Filesystem-only fast path. Callers hold the cleanup and session locks, so
+  // spawning two `git rev-parse` processes per checkout per sweep is the cost
+  // the sidecar index exists to keep off this path. A linked worktree's `.git`
+  // is a regular file whose first line is `gitdir: <path>`, and a main
+  // repository's `.git` is a directory; either proves the checkout is a
+  // worktree root. Anything else falls back to git, which still refuses a path
+  // that is not the root.
+  const dotGit = path.join(worktreePath, '.git');
+  const dotGitStat = await fs.lstat(dotGit).catch(() => undefined);
+  if (dotGitStat?.isFile()) {
+    const firstLine = (await fs.readFile(dotGit, 'utf8')).split('\n', 1)[0];
+    const prefix = 'gitdir: ';
+    if (firstLine?.startsWith(prefix)) {
+      const gitDir = firstLine.slice(prefix.length).trim();
+      if (gitDir) return fs.realpath(path.resolve(worktreePath, gitDir));
+    }
+  } else if (dotGitStat?.isDirectory()) {
+    return fs.realpath(dotGit);
+  }
   const [topLevel, gitDir] = await Promise.all([
     runGit(worktreePath, [...NO_EXEC_CONFIG, 'rev-parse', '--show-toplevel']),
     runGit(worktreePath, [
@@ -291,7 +310,19 @@ export async function persistRemovedWorkspaceRetentionClaims(
           try {
             gitDir = await resolveCheckoutGitDir(worktreePath);
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+            // A `git` the daemon cannot spawn rejects with the same ENOENT a
+            // vanished checkout produces, so decide the skip on the checkout
+            // itself. Anything else aborts the capture: resolving successfully
+            // with an empty claim set would commit a removal that protects
+            // nothing.
+            let gone = false;
+            try {
+              await fs.lstat(worktreePath);
+            } catch (statError) {
+              const code = (statError as NodeJS.ErrnoException).code;
+              gone = code === 'ENOENT' || code === 'ENOTDIR';
+            }
+            if (gone) continue;
             throw error;
           }
           const directoryPath = path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR);
@@ -382,9 +413,10 @@ export async function clearRemovedWorkspaceRetentionClaimsForWorkspace(
       let gitDir: string;
       try {
         gitDir = await resolveCheckoutGitDir(worktreePath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        failures.push(error);
+      } catch {
+        // Retirement is best-effort: a checkout whose gitdir cannot be resolved
+        // has nothing to retire here. Only a claim directory that exists but
+        // cannot be read is worth a loud failure.
         continue;
       }
       const directoryPath = path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR);

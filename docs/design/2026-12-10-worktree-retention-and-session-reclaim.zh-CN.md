@@ -153,7 +153,7 @@
 
 仅靠准入时的兄弟列表是不够的：`completeDrain` 会从 registry 删除工作区，但有意保留其 transcript 与 worktree sidecar。下一轮 sweep，以及 daemon 重启后只剩幸存工作区的 registry，可能因此遗忘已移除工作区的 `chats/` 目录，删除仍被其引用的 checkout。进程内缓存无法覆盖这两个窗口。
 
-1. **持久 claim 格式。** 工作区移除完成之前，daemon 扫描其 active 与 archived 两种严格 worktree 记录。对每个仍存在的被引用 checkout，写入有版本的 `<checkoutGitDir>/qwen-retention-claims/<sha256(workspaceCwd + NUL + sessionId + NUL + nonce)>.json`，其中包含来源 workspace、session id、规范 checkout 路径、两个来源 `chats/` 目录与本次 drain nonce。该文件位于每个 worktree 的 Git 管理目录，不进入 tracked work tree：不会令 checkout 变脏，并随成功物理删除一起消失。采集使用有界的乐观稳定性围栏：写入读取到的快照后重新读取两个归档态，对任何集合或内容变化重试（最多三次）；持续变化的记录会阻止移除，绝不因归档移动静默漏掉 claim。
+1. **持久 claim 格式。** 工作区移除完成之前，daemon 扫描其 active 与 archived 两种严格 worktree 记录。对每个仍存在的被引用 checkout，写入有版本的 `<checkoutGitDir>/qwen-retention-claims/<sha256(workspaceCwd + NUL + sessionId + NUL + nonce)>-<sha256(sidecarDirs.join(NUL))>.json`——第二个哈希绑定有序的来源 sidecar 目录列表，`readClaim` 会拒绝任何两段重算不匹配的 basename——其中包含来源 workspace、session id、规范 checkout 路径、两个来源 `chats/` 目录与本次 drain nonce。该文件位于每个 worktree 的 Git 管理目录，不进入 tracked work tree：不会令 checkout 变脏，并随成功物理删除一起消失。采集使用有界的乐观稳定性围栏：写入读取到的快照后重新读取两个归档态，对任何集合或内容变化重试（最多三次）；持续变化的记录会阻止移除，绝不因归档移动静默漏掉 claim。
 2. **移除事务与回滚。** 普通动态移除在准入/忙碌检查之后、注销 workspace 之前完成写入；managed quarantine 在 dispose/completeDrain 前写入。忘记一个可移除活跃 runtime 的 persisted registration 时，**不会**冻结、卸载或终止 runtime 或会话：先登记初始 claim，再忘记 persistence，并保持该 runtime 在公开协议承诺的范围内可用、可访问，直到重启。已经提交的 forget 也会留下 pending-shutdown 标记。Daemon drain 中，等所有 bridge 都关闭之后，`flushPersistedForgetClaims()` 在重启前再做一次稳定快照；采集失败会进入生命周期聚合错误，不能静默地以丢失归属完成重启。存储删除失败或返回 404 时，只回滚本次写入的 nonce，不触碰仍活跃的 runtime，也不需打开 drain 状态。nonce 同时存在于 claim 文件名与内容中，所以重复 forget 或普通 runtime 移除永远不会把先前 committed claim 原子替换掉，只会产生新的 nonce 路径，失败回滚也只可能删除该写者自己的文件。显式 runtime `DELETE` 仍进行自己的正常 drain 与快照采集；失败重试保留 pending-forget 标记与其他全部 committed nonce 文件。claim 目录必须是已解析 checkout gitdir 下的真实目录；JSON 必须小、是普通单链接文件、no-follow、以 `0600` 模式原子替换，并在读取时再次验证。写入或验证失败会阻止逻辑移除完成。取消/失败的 drain 只清理携带本次 drain nonce 的 claim；不会误删稍后的合法写者或旧 claim，而回滚失败时保留保守保护而非放松删除。
 3. **读取侧所有权。** 每次 ownership 验证（包括 advisory 候选门与两道最终物理门）都从 checkout gitdir 读取 claim。可读的活 claim 即使当前 registry 已无兄弟条目，或在重启后构造了全新 registry，也仍然保留 checkout。claim 目录不存在表示没有历史；gitdir、claim、路径、读取或来源 sidecar 不可读时，一律保留，绝不把未知当作空历史。
 4. **stale claim 释放。** claim 不会永久钉住 checkout。读取方重新建立来源 active/archived sidecar 索引。对于未按 §3.5.7 的存活来源规则延迟激活的 claim，每条来源记录对候选 workspace 而言都是外部记录，因此其中的 supersession tombstone 也继续构成归属证据，不适用直接 predecessor/liveness 折价。仅当没有来源记录（包括此类 tombstone）仍指向该 checkout 时，才允许 unlink claim 并让会话重新符合淘汰条件；无法删除 stale 文件或替代关系有歧义时继续保留。
@@ -174,7 +174,7 @@
 8. **快照 prune 重读存活绑定。** prune 前从当前 active/archived sidecar 重建 `worktreeRemoved.archiveKey` 引用集合，并与调用方提供的引用取并集。因此本轮写入的绑定不会因为调用方捕获前集合过期而被当作 orphan。不可读 sidecar 会中止 prune，而不是静默丢弃未知引用。
 9. **普通关闭可重试失败的最终捕获。** 当 pending registration-forget 最终捕获失败时，host 拒绝在途 close promise（而不是任其挂起），保持 listener 可用，并不退出。后续信号或更新重启尝试会进入全新 drain，并可在存储故障修复后成功。真实 daemon rig 验证：第一次 SIGTERM 保留 listener/checkout，修复后第二次 SIGTERM 持久化 claim，重启后的 daemon 仍保留该 checkout。
 
-claim 载荷模式与配置的保留层级保持不变；claim 文件名现在额外绑定有序 sidecar 目录列表。严格读取器接受本分支已写出的合法带版本、nonce claim；writer 从未合法产生的畸形数据会被保留而非静默丢弃。在持久化 claim 存在之前就已移除 workspace 的旧安装仍需显式归属审查，不会收到虚构 tombstone。
+claim 载荷模式与配置的保留层级保持不变；claim 文件名现在是两段拼接 `<sha256(workspaceCwd + NUL + sessionId + NUL + nonce)>-<sha256(sidecarDirs.join(NUL))>.json`，即把有序 sidecar 目录列表作为第二个哈希分量绑定，而不是折进第一个哈希。严格读取器接受本分支已写出的合法带版本、nonce claim；writer 从未合法产生的畸形数据会被保留而非静默丢弃。在持久化 claim 存在之前就已移除 workspace 的旧安装仍需显式归属审查，不会收到虚构 tombstone。
 
 ### 3.5.8 R3/R4 评审闭合
 
@@ -201,11 +201,28 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 
 第 5 轮沙箱验证（head `804ea8b5`）实测出 1 条新 High 发现、1 个抖动的改动测试文件与 2 条证据更正，本轮全部闭合；另闭合本轮 CI 归因暴露的 1 条回归：
 
-1. **良性崩溃残留不再中断持久 claim 采集（Verify Finding 1）。** R4-4 让快照剪枝容忍有文档依据的 `nlink === 2` link-then-unlink 残留，但 claim 采集仍走 `readWorktreeSessionStrict` 并抛 `unsafe sidecar file type`，导致 `DELETE /workspaces/:id` 返回 500、关停 flush 为该工作区一条 claim 都写不出。重试循环与残留回退现统一收敛到 `worktree-sidecar-index.ts` 的共享 `readSidecarForDaemonDecision`：瞬时 strict 读取态按 `[5, 10, 20]` ms 重试，重试后仍存在的残留改由宽容 `readWorktreeSession` 读取——它自身仍 `lstat` 路径并拒绝符号链接与非常规文件。该 helper 保持 strict 读取器的全函数契约：宽容读取器的 I/O 与 identity-inconclusive 抛错被转成具名 `invalid` 记录，不再逃进那些「筛状态而非 catch」的调用方。claim 采集、清理预分类、锁内归属重读、兄弟扫描与兄弟索引全部改用它，因此一次崩溃的会话创建不再让整个工作区的回收瘫痪。归档移动锁刻意保留自己的 strict、仅重试的检查：记录变更必须在 sidecar 不安全时 fail-closed 而不是继续，且已有提交用例对 `nlink === 2` 钉住了这一点，因此残留容忍只施加于「良性残留否则会永久瘫痪该决策」的那些决策点。
+1. **良性崩溃残留不再中断持久 claim 采集（Verify Finding 1）。** R4-4 让快照剪枝容忍有文档依据的 `nlink === 2` link-then-unlink 残留，但 claim 采集仍走 `readWorktreeSessionStrict` 并抛 `unsafe sidecar file type`，导致 `DELETE /workspaces/:id` 返回 500、关停 flush 为该工作区一条 claim 都写不出。重试循环与残留回退现统一收敛到 `worktree-sidecar-index.ts` 的共享 `readSidecarForDaemonDecision`：瞬时 strict 读取态按 `[5, 10, 20]` ms 重试，重试后仍存在的残留改由宽容 `readWorktreeSession` 读取——它自身仍 `lstat` 路径并拒绝符号链接与非常规文件。因此回退施加的是宽容读取器的契约（内容有效的常规文件），而不是恰好 `nlink === 2` 的上限：有文档依据的崩溃形态是动机案例，而链接数更高但内容有效同样安全，因为身份会被重新围栏、破坏性决策会重新校验归属。该 helper 保持 strict 读取器的全函数契约：宽容读取器的 I/O 与 identity-inconclusive 抛错被转成具名 `invalid` 记录，不再逃进那些「筛状态而非 catch」的调用方。claim 采集、清理预分类、锁内归属重读、兄弟扫描与兄弟索引全部改用它，因此一次崩溃的会话创建不再让整个工作区的回收瘫痪。归档移动锁刻意保留自己的 strict、仅重试的检查：记录变更必须在 sidecar 不安全时 fail-closed 而不是继续，且已有提交用例对 `nlink === 2` 钉住了这一点，因此残留容忍只施加于「良性残留否则会永久瘫痪该决策」的那些决策点。
 2. **并发发布夹具变确定（抖动门）。** containment 串行化用例断言固定的 `first, second` 发布顺序，但同时启动的两个发布会在各自的异步 marker 遍历中竞态，到达 FIFO ownership 尾部的顺序并不确定：在上一 head 重复 200 对得到 193 次 `first,second` 与 7 次 `second,first`，锁泄漏为零。夹具改为透明的 `importOriginal` 包装观察到第一个调用方同步入队后才启动第二个发布，顺序断言原样保留且确定（200/200 一致，泄漏仍为零）。
 3. **drain 之后的 busy 拒绝有了自己的见证（Verify「未覆盖」）。** 既有 pending-forget busy 用例是被 drain 之前的准入门拒绝的，从未到达「registry/controller drain 已启动之后」那个 `workspace_busy` 分支。新用例让活动量只在两道门之间出现，钉住这次可逆拒绝会回滚 drain、保持 runtime active，并保留 pending-forget 标记以便重试成功。
 4. **worktree containment 不再作用于虚拟 Conversations 根（CI 回归，A/B 归因）。** `Linux unit tests (shard 2/2)` 红在 `server.test.ts > passes the boot-resolved export channel (desktop)`，503 而非 200。本地 A/B：head 臂两个变体都复现，并打出 `Conversations runtime boot failed … <- workspace directory vanished before registration`；把本 PR 修改过的 CLI 生产文件回退到 merge base 后通过，且该行零次。R4-3 的存在性门被施加到 `publishOwnedRuntime` 的所有 provenance，包括 daemon 自有的 `live-conversation` 根——它不是 worktree checkout，其完整性已由 `revalidate()` 的 device+inode 身份钉住（`createConversationRootIdentity` 在发布前就 mkdir 并校验）。该调用点现对 `live-conversation` 跳过 worktree containment，与同函数已有的两处 provenance 豁免一致；containment 函数自身的契约与其余注册路径均未改动。
 5. **证据更正。** 21 文件矩阵总数为 621 例，其中平台门控的 `preserves a hidden sparse deletion with non-UTF-8 directory bytes` 在拒绝非 UTF-8 目录字节（`EILSEQ`/`EINVAL`/`ENOTSUP`）的文件系统上会跳过：本机 tmpfs 车道实跑该例（621 通过、0 跳过），验证车道测得 620 通过、1 跳过。棘轮的生产文件计数是在 PR head 的 merge base 上测的（4213）；base tip 更新的车道会测到更多 main 血缘文件（4216），这不是本 PR 的增量。
+
+### 3.5.11 R7 评审闭合
+
+第 6 轮评审提出十五条发现（3 Critical、12 Suggestion）。除一处公开的见证缺口外，本轮全部处理。
+
+1. **中止的更新重启保留监听。** `closeDaemonForUpdateRestart` 接收并转发 `deferCloseUntilDrain`，宿主传入与 SIGTERM 路径相同的 pending-forget 谓词。此前中止分支在 `closeListener()` 已于同一 `Promise.allSettled` 中启动之后才抛错，留下既不重启也不可达的 daemon，而客户端已收到 202。成功 flush 仍在 `execve()` 前关闭监听。
+2. **描述符相对的 claim 遍历仅限 Linux。** 删除 darwin/BSD 的 `/dev/fd/<fd>` 分支：fdesc 只在挂载根解析纯数字项，并把解析出的 vnode 绑定到错误，因此尽管单独打开描述符会成功，任何子路径都打不开。这些平台走基于路径的回退，`assertIntact()` 仍围栏 dev/ino 身份。回退是降级而非抛错。
+3. **git spawn 失败不等于 checkout 已消失。** claim 采集改为对 checkout 本身 `lstat` 来判定跳过，仅 `ENOENT`/`ENOTDIR` 才 continue，其余 `resolveCheckoutGitDir` 失败一律中止采集。daemon `PATH` 缺少 git 此前会产生与已移除 worktree 相同的 `ENOENT`，使采集以空 claim 集「成功」返回、移除照常提交却毫无保护。
+4. **claim 评估不会逃逸归属闸门。** 调用点把拒绝转成阻塞性原因，绝不返回 `undefined`，因此本函数声明「绝不阻断」的会话记录删除保持不被阻断。
+5. **常见情形下 gitdir 解析纯文件系统。** linked worktree 的 `.git` 文件（`gitdir: <path>`）或主仓的 `.git` 目录即可证明根，无需 spawn git；`runGit` 仅作回退并仍拒绝非根路径。归属与退役两条路径的每 checkout 两条 `rev-parse` 均被消除；退役对无法解析的 checkout 静默视为「此处无可退役」，响亮失败只保留给存在但读不出的 claim 目录。
+6. **disabled opt-out 回收自己的快照对。** 保留关闭后不会有 sweep 来 prune，因此 `disabled` 分支按与通用路径相同的顺序（先清 binding 再丢快照对）走同一重新证明归属的丢弃门。
+7. **disabled 分类对照注册表条目而非 scope。** retention scope 会跳过无 Git 根的工作区，因此普通目录工作区会让拓扑等式永假并困住 attempt binding。比较改用准入时捕获的 `workspaceId → runtime` 映射。
+8. **fresh 发现对兄弟目录取并集而非替换**，使准入时的非活跃兄弟保留在治理最终权威归属扫描的集合中，符合 §3.5.4。_公开见证缺口_：本树没有夹具能带着准入时非活跃兄弟触达该扫描（sweep 更早拒绝），因此该行由契约而非测试支撑。
+9. **夹具诚实性。** late-sibling 的状态断言移出 capture mock（其拒绝会被生产吞掉），containment 用例按 ownership 模块要求用 `fs.realpathSync` 生成持锁 key，软链 `TMPDIR` 不再绕过被测的串行化。
+10. **接线见证。** REST 会话删除新增路由级用例断言两个归属闸门都被传入且是活的；daemon close 路径新增用例断言 deferral 已转发、保留 flush 拒绝会上浮且不强制退出。双次 SIGTERM 重试仍由真实 `--retry-signal` daemon 链覆盖而非进程内，因为生命周期控制器会短路重复 close。
+11. **结果等价的容忍读点被回退。** `ownSidecarRemoved` 站点保留 strict 检查：调用方已 unlink 自己的 sidecar，因此仍存在的记录是竞态而非良性崩溃形态，容忍读只改变拒绝措辞。
+12. **双语文档更正。** claim 文件名配方改为 writer 实际写出、`readClaim` 实际校验的两段哈希拼接；R6 变异账本改为十一条新增（12 + 1 + 11 = 24）；残留回退描述为宽容读取器的常规文件契约，而非恰好 `nlink === 2` 的上限。
 
 ## 4. 约束、风险与缓解
 
@@ -341,7 +358,7 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 
 平台边界与 §5.5 相同（Linux 描述符相对 claim I/O 已实测；macOS/BSD `/dev/fd` 与 Windows 交由 CI）。
 
-### 5.9 R6 评审闭合验证（当前树）
+### 5.9 R6 评审闭合验证（`1250d7a250c` 历史快照）
 
 在当前树（基于 `origin/main` `3f693f4d2b4`）上测量：
 
@@ -372,7 +389,7 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
   - `src/serve/server/worktree-sidecar-residue.test.ts`: 7
 - **平台门控跳过：** `preserves a hidden sparse deletion with non-UTF-8 directory bytes` 在本机 tmpfs 车道实跑，在拒绝非 UTF-8 目录字节（`EILSEQ`/`EINVAL`/`ENOTSUP`）的文件系统上跳过。因此 §5.8 的 21 文件子集在本机测得 621 通过 / 0 跳过，在验证车道测得 620 通过 / 1 跳过；上面 23 文件总数在本机为 633。
 - **core 快照剪枝套件：** `packages/core/src/services/worktree-snapshot-delta-prune.test.ts` — 18 通过、0 失败。
-- **R6 变异见证 — 24/24 在原实现全绿基线上击杀，逐字节还原并 SHA-256 校验：** R5 的十二条在本 head 重跑（R4-1、R4-2、R4-3a、R4-3b、R4-4、R4-6、R4-7、R4-8、R4-11、R4-12 重定向到共享 helper、Verify F5、Verify F6），另加 R4-10b（早期 busy 分支删标记），以及十二条新增：移除残留回退（R6-1）、回退吞掉不安全形态（R6-1b）、让 claim 采集重新对残留致命（R6-1c）、宽容读取器抛错逃出 helper（R6-1d）、drain 后 busy 分支删标记（R6-2）、移除 `live-conversation` containment 豁免（R6-5）与把豁免扩大到所有 provenance（R6-5b），把每个新容忍的读点单独退回 strict 读取器——预分类（R6-3a）、锁内校验（R6-3c）、兄弟索引（R6-3d）——以及让归档锁容忍残留（R6-3b），后者同时打红既有 fail-closed 用例与新增的豁免见证。
+- **R6 变异见证 — 24/24 在原实现全绿基线上击杀，逐字节还原并 SHA-256 校验：** R5 的十二条在本 head 重跑（R4-1、R4-2、R4-3a、R4-3b、R4-4、R4-6、R4-7、R4-8、R4-11、R4-12 重定向到共享 helper、Verify F5、Verify F6），另加 R4-10b（早期 busy 分支删标记），以及十一条新增（12 + 1 + 11 = 24）：移除残留回退（R6-1）、回退吞掉不安全形态（R6-1b）、让 claim 采集重新对残留致命（R6-1c）、宽容读取器抛错逃出 helper（R6-1d）、drain 后 busy 分支删标记（R6-2）、移除 `live-conversation` containment 豁免（R6-5）与把豁免扩大到所有 provenance（R6-5b），把每个新容忍的读点单独退回 strict 读取器——预分类（R6-3a）、锁内校验（R6-3c）、兄弟索引（R6-3d）——以及让归档锁容忍残留（R6-3b），后者同时打红既有 fail-closed 用例与新增的豁免见证。
 - **抖动门闭合：** 在 `804ea8b5` 重复 200 对并发发布得到 193 次 `first,second` 与 7 次 `second,first`，锁泄漏为零；夹具改为按入队到达门控后，200/200 均为 `first,second` 且泄漏为零，containment 文件重复运行全绿。
 - **真实隔离 `qwen serve` daemon rig（4 条链，均对新建 `packages/cli/dist/index.js` 以 exit 0 结束）：** §5.8 的三条链（默认持久生命周期、`--retry-signal` SIGTERM 恢复、`--reregister` claim 退役），加新增 `--residue` 链：把一条存活 sidecar 硬链接到 `nlink === 2`，在 forget 采集与关停 flush 之前都断言残留仍在盘上，forget 注册（写出 claim），创建并归档 forget 之后的工作，SIGTERM（flush 穿过残留写出 claim），重启，并断言外来 claim 的 checkout 与最新 checkout 都挺过一次保留 tick。这把第 5 轮报告只能推断的关停后果做成了端到端实证。
 - **残留修复的执行层真实环境 A/B：** 在 daemon 实际加载的构建产物 `packages/cli/dist/src/serve/server/worktree-sidecar-index.js` 中禁用回退后，`--residue` 链在真实 HTTP 边界失败——`DELETE /workspace-registrations/<id>` 返回 500 `workspace_registration_store_error`，exit 1、零 PASS。逐字节还原（前后校验 SHA-256 `568b45f2…`）后同一条链 exit 0 且三条 PASS 齐全。判定：DISCRIMINATING。
@@ -380,6 +397,18 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **仓库门禁：** `npm run build`、`npm run typecheck`、对每个改动文件跑 ESLint（用 `--format json` 的逐文件条目核对非空跑）、Prettier、diff-scoped `check-test-file-size`（**0 red**；`workspace-management.test.ts` 仍为 +27 <= +30，因为新见证落在新的主题文件里），以及 `node scripts/ts-file-size-ratchet.mjs`（本 merge base 上 **4213** 个生产文件、**35** 个 pin；base tip 更新的车道测得 4216 个 main 血缘文件）。当前行数：`run-qwen-serve.ts` **11840** <= 11878、`server.ts` **4909** <= 4962、`sessionService.ts` **7321** <= 7324、`worktree-retention.ts` **1536**、`session-archive.ts` **1609**、`worktree-orphan-cleanup.ts` **1169**、`worktree-sidecar-index.ts` **158**。
 
 平台边界与 §5.5 一致（已实跑 Linux 描述符相对 claim I/O；macOS/BSD `/dev/fd` 与 Windows 留给 CI）。`listActiveWorktreeOwnershipRoots()` 仍是进程全局，因此不声称跨进程 containment。
+
+### 5.10 R7 评审闭合验证（当前树）
+
+在当前树（基于 `origin/main` `3f693f4d2b4`）上测量；§5.9 为 R6 历史快照。
+
+- **精确 26 文件 CLI daemon/retention 矩阵 — 26 个文件，650 通过，0 失败，0 跳过（共 650 例）：** 即 §5.9 的 23 个文件，加上 `worktree-retention-disabled-scope.test.ts`（2）、`run-qwen-serve.retention-close.test.ts`（1）与 `session-worktree-custom-root.test.ts`（6）。平台门控的非 UTF-8 稀疏删除用例在本机 tmpfs 车道实跑，在拒绝这些字节的文件系统上跳过。
+- **core 快照剪枝套件：** 18 通过、0 失败。
+- **变异见证 — 34/34 在原实现全绿基线上击杀，逐字节还原并 SHA-256 校验，锚点均唯一：** R6 的 24 条在本树重跑（24/24），另加十条 R7 见证——去掉更新重启 deferral（R7-C1）、恢复 darwin `/dev/fd` 分支（R7-C2）、恢复 ENOENT 跳过（R7-C3）、claim 评估去保护（R7-S4）、去掉 gitdir 快路径（R7-S5）、disabled 保留快照对（R7-S6）、恢复 scope 集合比较（R7-S7）、late-sibling 转换改空操作（R7-S9）、去掉 REST 闸门（R7-S13）、去掉 close deferral（R7-S12）。全部为断言级失败而非编译错。
+- **本轮新增的非空转对照：** disabled-scope 用例断言关闭保留的那一刻快照对确实存在（`pairAtDisable === 2`）——此前一版在清理锁上阻塞的夹具被发现是在 capture **之前**暂停，已替换；late-sibling 的状态断言改到 sweep 之后，不再位于被吞掉的 capture mock 内。
+- **真实隔离 `qwen serve` daemon rig：** 4 条链均对重建后的最终 `packages/cli/dist/index.js` 以 exit 0 结束——默认持久生命周期、`--retry-signal` SIGTERM 恢复、`--reregister` claim 退役、`--residue`（claim 穿过良性 `nlink === 2` 残留写出、关停时 flush、重启后保留）。
+- **仓库门禁：** 全仓 build、cli 与 core 的 `tsc --noEmit`（均 exit 0）、对每个改动文件跑 ESLint、Prettier、diff-scoped `check-test-file-size`（**0 red**）、TS 行数棘轮（本 merge base 上 **4213** 个生产文件、**35** 个 pin）。
+- **公开缺口：** 兄弟目录并集（§3.5.11 第 8 条）在本树无可达夹具，仅由契约支撑；双次 SIGTERM 重试由真实 `--retry-signal` 链覆盖而非进程内，因为生命周期控制器短路重复 close；macOS/BSD `/dev/fd` 行为由 fdesc 源码定性并在此以平台注入验证，未在 darwin 主机实跑；Windows 与跨进程 containment 仍如既往不在范围内。
 
 ## 6. 合入后的回归加固
 

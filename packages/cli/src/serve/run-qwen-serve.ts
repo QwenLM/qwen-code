@@ -4534,6 +4534,8 @@ async function runQwenServeImpl(
         close: () =>
           closeDaemonForUpdateRestart({
             lifecycle: serveAppLifecycle,
+            deferCloseUntilDrain: () =>
+              hasPendingForgetClaimsForApp(runtimeApp ?? runtimeAppForCleanup),
             hasBlockingShutdownState: () =>
               channelWorkerManager?.state().enabled === true,
             getCleanupTargets: () => [

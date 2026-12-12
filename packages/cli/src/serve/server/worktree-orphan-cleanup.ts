@@ -440,7 +440,10 @@ export async function verifyWorktreeCleanupOwnership(
   }
   let current = sidecar;
   if (ownSidecarRemoved) {
-    const removed = await readSidecarForDaemonDecision(plan.sidecarPath);
+    // The caller already unlinked its own sidecar, so a record present here is
+    // a race rather than the benign crash residue; strict inspection keeps the
+    // refusal's reason faithful to that state.
+    const removed = await readWorktreeSessionStrict(plan.sidecarPath);
     if (removed.state !== 'missing') {
       return {
         ok: false,
@@ -640,14 +643,25 @@ export async function verifyWorktreeCleanupOwnership(
       path.join(plan.otherStateSidecarDir, path.basename(plan.sidecarPath)),
     );
   }
-  const removedWorkspaceClaim = await evaluateRemovedWorkspaceRetentionClaim(
-    plan.lockKey,
-    (workspaceCwd) => isClaimWorkspaceActive?.(workspaceCwd) === true,
-    plan.sidecar.workspaceCwd === undefined
-      ? undefined
-      : canonicalPath(plan.sidecar.workspaceCwd),
-    ownSidecarPaths,
-  );
+  let removedWorkspaceClaim: string | undefined;
+  try {
+    removedWorkspaceClaim = await evaluateRemovedWorkspaceRetentionClaim(
+      plan.lockKey,
+      (workspaceCwd) => isClaimWorkspaceActive?.(workspaceCwd) === true,
+      plan.sidecar.workspaceCwd === undefined
+        ? undefined
+        : canonicalPath(plan.sidecar.workspaceCwd),
+      ownSidecarPaths,
+    );
+  } catch (error) {
+    // Callers rely on this function returning `{ok:false}`; a throw here would
+    // escape into the session-record delete, which must never be blocked. The
+    // reason must stay blocking — `undefined` means "no claim references this
+    // checkout", not "could not evaluate".
+    removedWorkspaceClaim = `removed-workspace claim evaluation failed: ${
+      error instanceof Error ? error.message : String(error)
+    }`;
+  }
   if (removedWorkspaceClaim !== undefined) {
     return { ok: false, reason: removedWorkspaceClaim };
   }

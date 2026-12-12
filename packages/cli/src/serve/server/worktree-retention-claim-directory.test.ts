@@ -15,11 +15,16 @@ import {
   makeRetainedSession,
   makeRetentionRepo,
 } from '../../test-utils/worktree-session-retention-fixtures.js';
+import * as claimsModule from './worktree-retention-claims.js';
 import {
   evaluateRemovedWorkspaceRetentionClaim,
   persistRemovedWorkspaceRetentionClaims,
   REMOVED_WORKSPACE_CLAIM_DIR,
 } from './worktree-retention-claims.js';
+import {
+  preclassifyWorktreeCleanup,
+  verifyWorktreeCleanupOwnership,
+} from './worktree-orphan-cleanup.js';
 import { RetentionClaimDirectory } from './worktree-retention-claim-directory.js';
 
 function claimDirectory(worktreePath: string): string {
@@ -316,4 +321,78 @@ describe('retention claim integrity and directory ownership', () => {
     expect(reason).toContain('retention claim directory is unsafe');
     expect(closeSpy).toHaveBeenCalledTimes(1);
   }, 60_000);
+
+  it('contains a claim-evaluation rejection as a blocking reason, never a throw (R7-S4)', async () => {
+    const target = makeRetentionRepo(root, 'evaluate-rejects');
+    const retained = await makeRetainedSession(target, {
+      slug: 'evaluate-rejects',
+      dirty: true,
+    });
+    const plan = await preclassifyWorktreeCleanup(
+      target.service,
+      retained.id,
+      target.repo,
+    );
+    expect(plan).toBeDefined();
+    const spy = vi
+      .spyOn(claimsModule, 'evaluateRemovedWorkspaceRetentionClaim')
+      .mockRejectedValue(new Error('ENOENT: claims directory vanished'));
+    try {
+      const verdict = await verifyWorktreeCleanupOwnership(plan!, () => false);
+      expect(verdict.ok).toBe(false);
+      expect(verdict.ok === false && verdict.reason).toContain(
+        'removed-workspace claim evaluation failed',
+      );
+      expect(verdict.ok === false && verdict.reason).toContain(
+        'claims directory vanished',
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60_000);
+
+  it.each(['darwin', 'freebsd', 'openbsd', 'netbsd'] as const)(
+    'uses the path-based fallback on %s, where /dev/fd children are unopenable (R7-C2)',
+    async (platform) => {
+      const target = makeRetentionRepo(root, `fallback-${platform}`);
+      const retained = await makeRetainedSession(target, {
+        slug: `fallback-${platform}`,
+        dirty: true,
+      });
+      const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', {
+        value: platform,
+        configurable: true,
+      });
+      try {
+        // The whole claim round-trip must work through the fallback.
+        await persistRemovedWorkspaceRetentionClaims(target.runtime);
+        expect(markerFiles(retained.worktreePath)).toHaveLength(1);
+        const directory = await RetentionClaimDirectory.open(
+          claimDirectory(retained.worktreePath),
+        );
+        try {
+          const name = directory.file(
+            path.join(claimDirectory(retained.worktreePath), 'claim.json'),
+          );
+          expect(name).toBe(
+            path.join(claimDirectory(retained.worktreePath), 'claim.json'),
+          );
+          expect(name.startsWith('/dev/fd/')).toBe(false);
+          expect(name.startsWith('/proc/self/fd/')).toBe(false);
+          expect(await directory.entries()).toEqual(
+            markerFiles(retained.worktreePath),
+          );
+        } finally {
+          await directory.close();
+        }
+        await expect(
+          evaluateRemovedWorkspaceRetentionClaim(retained.worktreePath),
+        ).resolves.toBeDefined();
+      } finally {
+        Object.defineProperty(process, 'platform', original);
+      }
+    },
+    60_000,
+  );
 });

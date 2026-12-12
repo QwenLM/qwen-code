@@ -20,7 +20,7 @@ import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   SessionService,
   readWorktreeSessionStrict,
@@ -208,7 +208,10 @@ function makeFixture(worktreeSettings?: Record<string, unknown>) {
     archiveCoordinator: {
       runSharedMany: async (_ids: string[], fn: () => Promise<unknown>) =>
         await fn(),
-    } as Parameters<typeof registerSessionRoutes>[1]['archiveCoordinator'],
+      assertNotTransitioning: () => {},
+    } as unknown as Parameters<
+      typeof registerSessionRoutes
+    >[1]['archiveCoordinator'],
     mutate: () => (_req: unknown, _res: unknown, next: () => void) => next(),
     sendBridgeError,
     sessionShellCommandEnabled: true,
@@ -365,5 +368,40 @@ describe('HTTP routes with custom worktree.root', () => {
       .send({ to: 'local' });
     expect(handoffLocalRes.status).toBe(400);
     expect(handoffLocalRes.body.code).toBe('invalid_worktree_root');
+  });
+
+  it('supplies both worktree ownership gates to the REST session delete (R7-S13)', async () => {
+    const fixture = makeFixture({ root: '.worktrees' });
+    const created = await request(fixture.app)
+      .post('/session')
+      .send({ worktree: { slug: 'rest-delete-gates' } });
+    expect(created.status).toBe(200);
+    const sessionId = created.body.sessionId as string;
+
+    const archiveModule = await import('../server/session-archive.js');
+    const spy = vi.spyOn(archiveModule, 'deleteDaemonSessions');
+    try {
+      const deleted = await request(fixture.app)
+        .post('/sessions/delete')
+        .send({ sessionIds: [sessionId] });
+      expect(deleted.status).toBe(200);
+      expect(spy).toHaveBeenCalled();
+      const options = spy.mock.calls[0]![0] as {
+        isClaimWorkspaceActive?: (cwd: string) => boolean;
+        workspaceRegistry?: unknown;
+        runtimeWorkspaceCwd?: string;
+      };
+      // Both gates must be supplied: verifyWorktreeCleanupOwnership defaults the
+      // predicate to () => false and skips the nested-workspace gate entirely
+      // when the registry is absent, so dropping either silently weakens both.
+      expect(typeof options.isClaimWorkspaceActive).toBe('function');
+      expect(options.workspaceRegistry).toBeDefined();
+      expect(options.isClaimWorkspaceActive!(fixture.repoRoot)).toBe(true);
+      expect(
+        options.isClaimWorkspaceActive!(path.join(fixture.dir, 'elsewhere')),
+      ).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
