@@ -390,6 +390,7 @@ describe('runSchedule', () => {
       task: expect.stringMatching(TASK),
     });
     expect(state().lastWatch).toBeUndefined();
+    expect(state().activity?.events).toMatchObject([{ kind: 'resumed' }]);
   });
 
   it("refuses another session's watch", () => {

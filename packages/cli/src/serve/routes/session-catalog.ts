@@ -59,6 +59,7 @@ export const SESSION_CATALOG_SORT_KEYS = [
   'updatedAt',
   'lastUserPromptAt',
   'recencyAt',
+  'createdAt',
 ] as const;
 
 const catalogRequestSchema = z
