@@ -5,6 +5,10 @@
  */
 
 export type {
+  DaemonHousekeepingLastRunSummary,
+  DaemonHousekeepingSnapshot,
+} from './cleanup-types.js';
+export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,

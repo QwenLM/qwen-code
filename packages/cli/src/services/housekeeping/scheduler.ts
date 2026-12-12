@@ -20,7 +20,7 @@ import {
   DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
 } from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
 import type { LoadedSettings } from '../../config/settings.js';
-import { isValidSessionId } from '../../config/session-id.js';
+import { isDebugLogSessionStem } from '../../config/session-id.js';
 import { DEFAULT_OPENAI_LOG_RETENTION_DAYS } from '../../config/settingsSchema.js';
 import {
   cleanupOldDebugLogs,
@@ -28,9 +28,10 @@ import {
   cleanupOldOpenAILogs,
   cleanupOldSubagentTranscripts,
   getCutoffDate,
-} from '../../utils/housekeeping/cleanup.js';
-import { runThrottledOnce } from '../../utils/housekeeping/throttledOnce.js';
+} from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
+import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import { msSinceLastInteraction } from '../../utils/housekeeping/lastInteractionAt.js';
+import { ensureProcessManagedNpmVersionLease } from '../../utils/managed-npm-update.js';
 
 const debugLogger = createDebugLogger('HOUSEKEEPING');
 
@@ -57,18 +58,6 @@ const OPENAI_LOGS_MARKER = '.openai-logs-cleanup';
 const DEBUG_LOGS_MARKER = '.debug-logs-cleanup';
 const EMPTY_PROJECTS_MARKER = '.empty-projects-cleanup';
 
-// ACP binds two fixed non-UUID session-id contexts whose debug logs land in
-// the same sweep directory: sessionIdContext.run('workspace-mcp-discovery')
-// and the 'transcript-replay' fallback (acpAgent.ts). Those stems fail
-// isValidSessionId, and each is one fixed-name file appended across every
-// run with no rotation — so they would grow unbounded in exactly the
-// directory this pass keeps bounded. Sweep them by name; the mtime cutoff
-// already protects a file still being appended to.
-const PSEUDO_DEBUG_SESSION_STEMS: ReadonlySet<string> = new Set([
-  'transcript-replay',
-  'workspace-mcp-discovery',
-]);
-
 let started = false;
 
 interface NonInteractiveOpenAILogJob {
@@ -92,6 +81,7 @@ export function startBackgroundHousekeeping(
 ): void {
   if (started) return;
   started = true;
+  void ensureProcessManagedNpmVersionLease();
   void scheduleFirstPass(config, settings).catch((err) => {
     // Defense in depth: if scheduleFirstPass rejects (currently it can't —
     // its only await is wrapped in needsCatchUp's try/catch — but future
@@ -236,6 +226,7 @@ export function startNonInteractiveOpenAILogHousekeeping(
   settings: LoadedSettings,
 ): void {
   if (nonInteractiveStopping) return;
+  void ensureProcessManagedNpmVersionLease();
 
   sessionIdContext.exit(() => {
     try {
@@ -533,8 +524,7 @@ async function runHousekeeping(
       const r = await cleanupOldDebugLogs({
         cutoffDate: cutoff,
         excludeSessionIds: new Set([currentSessionId]),
-        isValidSessionId: (v) =>
-          isValidSessionId(v) || PSEUDO_DEBUG_SESSION_STEMS.has(v),
+        isValidSessionId: isDebugLogSessionStem,
       });
       debugLogger.debug(`debug-logs: removed=${r.removed} errors=${r.errors}`);
     },

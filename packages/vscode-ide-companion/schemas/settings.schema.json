@@ -70,6 +70,36 @@
               "additionalProperties": true
             }
           }
+        },
+        "cleanup": {
+          "description": "Automatic background housekeeping for qwen serve. Honored from user, system, and system-defaults settings only — workspace settings cannot alter daemon-wide retention policies.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Run periodic safe housekeeping in qwen serve (empty project dirs, expired file-history/debug/subagent/tool-result artifacts, old managed npm update versions, and stale clean agent worktrees).",
+              "type": "boolean",
+              "default": true
+            },
+            "intervalHours": {
+              "description": "Hours between scheduled daemon housekeeping passes (1-596; the derived timer delay is capped at the Node 32-bit maximum).",
+              "type": "number",
+              "default": 6,
+              "minimum": 1,
+              "maximum": 596
+            },
+            "keepUpdateVersions": {
+              "description": "Number of newest managed npm update versions to retain per launcher in addition to the active and pinned versions.",
+              "type": "integer",
+              "default": 2,
+              "minimum": 1
+            },
+            "staleAgentWorktreeDays": {
+              "description": "Age in days before clean, merged ephemeral agent-<7hex> worktrees are eligible for automatic removal by the daemon.",
+              "type": "number",
+              "default": 7,
+              "minimum": 1
+            }
+          }
         }
       }
     },

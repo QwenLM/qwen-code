@@ -1037,6 +1037,9 @@ function computeDaemonTelemetryRoute(
   if (method === 'GET' && path === '/daemon/status') {
     return { route: 'GET /daemon/status' };
   }
+  if ((method === 'GET' || method === 'POST') && path === '/daemon/cleanup') {
+    return { route: `${method} /daemon/cleanup` };
+  }
   if (method === 'GET' && path === '/events/multiplex') {
     // The physical stream is process-global and may carry subscriptions for
     // several workspaces, so it keeps request-derived attribution; only the

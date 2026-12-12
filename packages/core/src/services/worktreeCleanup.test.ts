@@ -16,6 +16,7 @@ import {
 } from './gitWorktreeService.js';
 import {
   cleanupStaleAgentWorktrees,
+  cleanupStaleAgentWorktreesWithStats,
   STALE_WORKTREE_CUTOFF_MS,
   __test__,
 } from './worktreeCleanup.js';
@@ -648,6 +649,88 @@ describe('cleanupStaleAgentWorktrees', () => {
     const orphan = path.join(repoRoot, 'orphaned-worktree');
     await fs.mkdir(orphan);
     await expect(worktreeHasWork(orphan)).resolves.toBe(true);
+  });
+
+  it('counts stale clean agent worktrees in dryRun mode without deleting them', async () => {
+    const wtPath = await createAgentWorktree('agent-deadbee');
+    await agePastCutoff(wtPath);
+    cleanupLogger.debug.mockClear();
+
+    const preview = await cleanupStaleAgentWorktrees(repoRoot, {
+      dryRun: true,
+    });
+
+    expect(preview).toBe(1);
+    await expect(fs.access(wtPath)).resolves.toBeUndefined();
+    // A preview must not claim deletions it did not perform.
+    expect(cleanupLogger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('would remove 1 stale worktree(s)'),
+    );
+    expect(cleanupLogger.debug).not.toHaveBeenCalledWith(
+      'cleanupStaleAgentWorktrees: removed 1 stale worktree(s)',
+    );
+  });
+
+  it('measures reclaimed bytes without following symlinks in dryRun and real cleanup', async () => {
+    await fs.writeFile(path.join(repoRoot, 'payload.bin'), 'z'.repeat(4096));
+    execFileSync('git', ['add', 'payload.bin'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-q', '-m', 'payload', '--no-verify'], {
+      cwd: repoRoot,
+    });
+    const wtPath = await createAgentWorktree('agent-deadbee');
+    const payloadPath = path.join(wtPath, 'payload.bin');
+    const externalDir = await fs.mkdtemp(path.join(repoParent, 'external-'));
+    await fs.writeFile(path.join(externalDir, 'outside.bin'), 'y'.repeat(8192));
+    await fs.symlink(externalDir, path.join(wtPath, 'external-link'));
+    await agePastCutoff(wtPath);
+
+    const preview = await cleanupStaleAgentWorktreesWithStats(repoRoot, {
+      dryRun: true,
+      measureBytes: true,
+    });
+    expect(preview.removed).toBe(1);
+    expect(preview.reclaimedBytes).toBeGreaterThanOrEqual(4096);
+    expect(preview.reclaimedBytes).toBeLessThan(8192);
+    await expect(fs.access(payloadPath)).resolves.toBeUndefined();
+
+    const actual = await cleanupStaleAgentWorktreesWithStats(repoRoot, {
+      dryRun: false,
+      measureBytes: true,
+    });
+    expect(actual).toEqual(preview);
+    await expect(fs.access(wtPath)).rejects.toThrow();
+    await expect(
+      fs.access(path.join(externalDir, 'outside.bin')),
+    ).resolves.toBeUndefined();
+  });
+  it('preserves live workspaces without exempting their stale siblings', async () => {
+    const liveRoot = await createAgentWorktree('agent-aabbccd');
+    const staleRoot = await createAgentWorktree('agent-aabbccf');
+    await agePastCutoff(liveRoot);
+    await agePastCutoff(staleRoot);
+    await expect(worktreeHasWork(liveRoot)).resolves.toBe(false);
+    await expect(worktreeHasWork(staleRoot)).resolves.toBe(false);
+    const protectedWorkspaceCwds = [
+      repoRoot,
+      path.join(liveRoot, 'packages', 'cli'),
+    ];
+
+    const protectedResult = await cleanupStaleAgentWorktreesWithStats(
+      repoRoot,
+      {
+        protectedWorkspaceCwds,
+      },
+    );
+    expect(protectedResult.removed).toBe(1);
+    await expect(fs.stat(liveRoot)).resolves.toMatchObject({
+      isDirectory: expect.any(Function),
+    });
+    await expect(fs.stat(staleRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const unprotectedResult =
+      await cleanupStaleAgentWorktreesWithStats(repoRoot);
+    expect(unprotectedResult.removed).toBe(1);
+    await expect(fs.stat(liveRoot)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
 

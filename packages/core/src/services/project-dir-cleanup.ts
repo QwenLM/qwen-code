@@ -41,6 +41,8 @@ export interface CleanupEmptyProjectDirsOptions {
    * `getProjectKey`) must never be removed.
    */
   excludeProjectRoots?: Iterable<string>;
+  /** When true, count removable empty directories without deleting them. */
+  dryRun?: boolean;
 }
 
 export interface EmptyProjectDirCleanupResult {
@@ -303,6 +305,7 @@ async function removeEmptyDirsBottomUp(
   managedRoot: string,
   realManagedRoot: string | undefined,
   postOrderDirs: readonly string[],
+  dryRun = false,
 ): Promise<RemoveOutcome> {
   const lastIndex = postOrderDirs.length - 1;
   for (let i = 0; i <= lastIndex; i++) {
@@ -322,6 +325,10 @@ async function removeEmptyDirsBottomUp(
       if (i === lastIndex) {
         return 'vanished';
       }
+      continue;
+    }
+
+    if (dryRun) {
       continue;
     }
 
@@ -467,6 +474,7 @@ export async function cleanupEmptyProjectDirs(
         resolvedProjectsDir,
         realProjectsDir,
         inspected.postOrderDirs,
+        options.dryRun === true,
       );
       if (removed === 'removed') {
         result.removed++;
@@ -489,7 +497,9 @@ export async function cleanupEmptyProjectDirs(
 
   if (result.removed > 0) {
     debugLogger.debug(
-      `Reclaimed ${result.removed} empty project directories (scanned=${result.scanned}, skipped=${result.skipped}, errors=${result.errors})`,
+      options.dryRun === true
+        ? `Would reclaim ${result.removed} empty project directories (scanned=${result.scanned}, skipped=${result.skipped}, errors=${result.errors})`
+        : `Reclaimed ${result.removed} empty project directories (scanned=${result.scanned}, skipped=${result.skipped}, errors=${result.errors})`,
     );
   } else if (result.errors > 0) {
     debugLogger.warn(

@@ -835,4 +835,35 @@ describe('cleanupEmptyProjectDirs', () => {
     expect(fs.existsSync(unreadableChats)).toBe(true);
     expect(fs.existsSync(healthy)).toBe(false);
   });
+
+  it('counts removable empty directories in dryRun mode without deleting them', async () => {
+    const victim = mkProjectTree(
+      projectsDir,
+      '-tmp-dryrun-empty',
+      ['chats'],
+      oldDate,
+    );
+    const nonEmpty = mkProjectTree(
+      projectsDir,
+      '-tmp-dryrun-keep',
+      ['chats'],
+      oldDate,
+    );
+    fs.writeFileSync(path.join(nonEmpty, 'chats', 'a.jsonl'), '{}\n');
+    setDirMtimeRecursive(nonEmpty, oldDate);
+
+    const preview = await cleanupEmptyProjectDirs({
+      projectsDir,
+      dryRun: true,
+    });
+    expect(preview).toEqual({
+      scanned: 2,
+      removed: 1,
+      skipped: 1,
+      errors: 0,
+      completed: true,
+    });
+    expect(fs.existsSync(victim)).toBe(true);
+    expect(fs.existsSync(nonEmpty)).toBe(true);
+  });
 });

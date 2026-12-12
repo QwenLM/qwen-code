@@ -55,8 +55,72 @@ function isEphemeralSlug(slug: string): boolean {
   return EPHEMERAL_WORKTREE_PATTERNS.some((re) => re.test(slug));
 }
 
+export interface StaleAgentWorktreeCleanupOptions {
+  cutoffMs?: number;
+  worktreeRoot?: string;
+  dryRun?: boolean;
+  /** Measure reclaimed (or reclaimable in dry-run) bytes without following symlinks. */
+  measureBytes?: boolean;
+  /** Registered live workspace cwd; exact root or a descendant cwd is excluded. */
+  protectedWorkspaceCwds?: readonly string[];
+}
+
+export interface StaleAgentWorktreeCleanupResult {
+  removed: number;
+  reclaimedBytes: number;
+}
+
+const MAX_WORKTREE_MEASURE_DEPTH = 32;
+
+async function measureWorktreeBytesNoFollow(
+  targetPath: string,
+): Promise<number> {
+  let rootStat;
+  try {
+    rootStat = await fs.lstat(targetPath);
+  } catch {
+    return 0;
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return 0;
+  }
+  let total = 0;
+  const stack: Array<{ dir: string; depth: number }> = [
+    { dir: targetPath, depth: 0 },
+  ];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let entries;
+    try {
+      entries = await fs.readdir(current.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = path.join(current.dir, entry.name);
+      if (entry.isDirectory()) {
+        if (current.depth + 1 < MAX_WORKTREE_MEASURE_DEPTH) {
+          stack.push({ dir: fullPath, depth: current.depth + 1 });
+        }
+      } else if (entry.isFile()) {
+        try {
+          const st = await fs.lstat(fullPath);
+          if (st.isFile()) {
+            total += st.size;
+          }
+        } catch {
+          // Best-effort accounting; vanished files contribute 0.
+        }
+      }
+    }
+  }
+  return total;
+}
+
 /**
- * Removes stale ephemeral worktrees under `<projectRoot>/.qwen/worktrees/`.
+ * Removes stale ephemeral worktrees under `<projectRoot>/.qwen/worktrees/`
+ * and returns both count and (when `measureBytes: true`) reclaimed bytes.
  *
  * Safety guarantees (fail-closed):
  * - Only touches slugs matching {@link EPHEMERAL_WORKTREE_PATTERNS}.
@@ -68,15 +132,14 @@ function isEphemeralSlug(slug: string): boolean {
  *   and the session marker stay exempt.
  * - Skips entries with commits not reachable from the upstream remote.
  * - Any error reading git status / log → skip the entry (don't delete).
- *
- * Returns the number of worktrees actually removed.
  */
-export async function cleanupStaleAgentWorktrees(
+export async function cleanupStaleAgentWorktreesWithStats(
   projectRoot: string,
-  options: { cutoffMs?: number; worktreeRoot?: string } = {},
-): Promise<number> {
+  options: StaleAgentWorktreeCleanupOptions = {},
+): Promise<StaleAgentWorktreeCleanupResult> {
   const cutoffMs = options.cutoffMs ?? STALE_WORKTREE_CUTOFF_MS;
   const cutoffDate = Date.now() - cutoffMs;
+  const measureBytes = options.measureBytes === true;
 
   let parsedRoot;
   try {
@@ -85,7 +148,7 @@ export async function cleanupStaleAgentWorktrees(
     debugLogger.warn(
       `Stale worktree sweep skipped due to invalid worktree.root: ${error}`,
     );
-    return 0;
+    return { removed: 0, reclaimedBytes: 0 };
   }
 
   const service = new GitWorktreeService(projectRoot, {
@@ -103,7 +166,7 @@ export async function cleanupStaleAgentWorktrees(
     debugLogger.warn(
       `Stale worktree sweep skipped due to unsafe worktree.root containment: ${error}`,
     );
-    return 0;
+    return { removed: 0, reclaimedBytes: 0 };
   }
 
   // Fast bail-out for the common case (user has never used worktrees):
@@ -113,7 +176,7 @@ export async function cleanupStaleAgentWorktrees(
   try {
     await fs.access(worktreesDir);
   } catch {
-    return 0;
+    return { removed: 0, reclaimedBytes: 0 };
   }
 
   let entries;
@@ -121,13 +184,26 @@ export async function cleanupStaleAgentWorktrees(
     entries = await fs.readdir(worktreesDir, { withFileTypes: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return 0;
+      return { removed: 0, reclaimedBytes: 0 };
     }
     debugLogger.warn(`Failed to read ${worktreesDir}: ${error}`);
-    return 0;
+    return { removed: 0, reclaimedBytes: 0 };
   }
 
+  const protectedWorkspaceCwds = new Set(
+    await Promise.all(
+      (options.protectedWorkspaceCwds ?? []).map(async (cwd) => {
+        try {
+          return await fs.realpath(cwd);
+        } catch {
+          return path.resolve(cwd);
+        }
+      }),
+    ),
+  );
+
   let removed = 0;
+  let reclaimedBytes = 0;
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     if (!isEphemeralSlug(entry.name)) continue;
@@ -135,9 +211,11 @@ export async function cleanupStaleAgentWorktrees(
     const worktreePath = path.join(worktreesDir, entry.name);
 
     let mtimeMs: number;
+    let resolvedWorktreePath: string;
     try {
       const stats = await fs.stat(worktreePath);
       mtimeMs = stats.mtimeMs;
+      resolvedWorktreePath = await fs.realpath(worktreePath);
     } catch (error) {
       // Permission error / unmounted FS / EIO → skip this entry but
       // log so an operator can correlate accumulating disk usage with
@@ -151,6 +229,17 @@ export async function cleanupStaleAgentWorktrees(
       }
       continue;
     }
+    // Protect a live workspace itself or a cwd inside it, not every worktree
+    // under its parent repository. Each registered workspace is independent.
+    const isProtected = [...protectedWorkspaceCwds].some((cwd) => {
+      const relative = path.relative(resolvedWorktreePath, cwd);
+      return (
+        relative !== '..' &&
+        !relative.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(relative)
+      );
+    });
+    if (isProtected) continue;
     if (mtimeMs >= cutoffDate) continue;
 
     // Fail-closed: any sign of in-progress work or unmerged commits → keep.
@@ -174,6 +263,16 @@ export async function cleanupStaleAgentWorktrees(
           dirty ? 'uncommitted changes' : 'unmerged commits'
         })`,
       );
+      continue;
+    }
+
+    const bytes = measureBytes
+      ? await measureWorktreeBytesNoFollow(worktreePath)
+      : 0;
+
+    if (options.dryRun === true) {
+      removed += 1;
+      reclaimedBytes += bytes;
       continue;
     }
 
@@ -202,13 +301,32 @@ export async function cleanupStaleAgentWorktrees(
       debugLogger.debug(`Removed stale agent worktree ${worktreePath}`);
     }
     removed += 1;
+    reclaimedBytes += bytes;
   }
 
   if (removed > 0) {
     debugLogger.debug(
-      `cleanupStaleAgentWorktrees: removed ${removed} stale worktree(s)`,
+      options.dryRun === true
+        ? `cleanupStaleAgentWorktrees: would remove ${removed} stale worktree(s)`
+        : `cleanupStaleAgentWorktrees: removed ${removed} stale worktree(s)`,
     );
   }
+  return { removed, reclaimedBytes };
+}
+
+/**
+ * Removes stale ephemeral worktrees under `<projectRoot>/.qwen/worktrees/`.
+ * Returns the number of worktrees removed — or, with `options.dryRun: true`,
+ * the number that would be removed (nothing is deleted).
+ */
+export async function cleanupStaleAgentWorktrees(
+  projectRoot: string,
+  options: StaleAgentWorktreeCleanupOptions = {},
+): Promise<number> {
+  const { removed } = await cleanupStaleAgentWorktreesWithStats(
+    projectRoot,
+    options,
+  );
   return removed;
 }
 

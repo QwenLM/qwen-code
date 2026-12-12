@@ -2409,6 +2409,22 @@ export class SessionWriterLease {
     }
   }
 
+  static async isLockLive(
+    runtimeBaseDir: string,
+    sessionId: string,
+  ): Promise<boolean> {
+    const state = await this.inspectExistingLock(
+      getSessionWriterLockPath(runtimeBaseDir, sessionId),
+      sessionId,
+    );
+    if (state.kind === 'malformed') {
+      throw new SessionWriterUnavailableError({
+        cause: new Error('Existing session writer lock is malformed'),
+      });
+    }
+    return state.kind === 'live';
+  }
+
   private static async inspectExistingLock(
     lockPath: string,
     expectedSessionId: string,

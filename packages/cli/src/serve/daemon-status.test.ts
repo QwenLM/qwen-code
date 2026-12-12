@@ -1282,6 +1282,13 @@ describe('buildDaemonStatusResponse', () => {
         }),
       ]),
     );
+    // The disk branch ran here, so this guard can fail: the shipped monitor
+    // must not also emit the removed parallel daemon_disk_pressure family.
+    expect(
+      warnRes.issues.filter(
+        (i) => (i.code as string) === 'daemon_disk_pressure',
+      ),
+    ).toEqual([]);
 
     const critSnapshot: DiskSpaceSnapshot = {
       enabled: true,
@@ -2674,5 +2681,28 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       makeOptions({ writerIdleTimeoutMs: 0 }),
     );
     expect(disabled.limits.writerIdleTimeoutMs).toBeNull();
+  });
+});
+
+describe('daemon housekeeping status projection', () => {
+  it('exposes runtime.housekeeping and never a second disk field', async () => {
+    const housekeeping = {
+      enabled: true,
+      running: false,
+      intervalMs: 6 * 60 * 60 * 1000,
+      lastRun: null,
+    };
+    const response = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getHousekeepingSnapshot: () => housekeeping,
+    });
+    expect(response.runtime.housekeeping).toEqual(housekeeping);
+    // The shipped disk-space monitor is the single disk surface; this change
+    // must not reintroduce a parallel runtime.disk field. The companion
+    // daemon_disk_pressure issue guard lives in the disk-space projection
+    // test, where the disk branch actually runs and the guard can fail.
+    expect(
+      (response.runtime as unknown as Record<string, unknown>)['disk'],
+    ).toBeUndefined();
   });
 });

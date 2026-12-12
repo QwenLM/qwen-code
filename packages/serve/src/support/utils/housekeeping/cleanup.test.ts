@@ -673,4 +673,63 @@ describe('cleanupOldDebugLogs', () => {
       }
     },
   );
+
+  it('supports dryRun and measureBytes without deleting logs or session directories', async () => {
+    const oldDate = new Date(Date.now() - 60 * MS_PER_DAY);
+    const oldLog = mkSessionLog(UUID_A, oldDate);
+    const logBytes = fs.statSync(oldLog).size;
+
+    const logPreview = await cleanupDebugLogs({
+      cutoffDate: cutoff,
+      dryRun: true,
+      measureBytes: true,
+    });
+    expect(logPreview).toEqual({
+      removed: 1,
+      errors: 0,
+      reclaimedBytes: logBytes,
+    });
+    expect(fs.existsSync(oldLog)).toBe(true);
+
+    const fileHistoryRoot = path.join(qwenHome, FILE_HISTORY_DIR);
+    const oldSessionDir = mkSessionDir(fileHistoryRoot, UUID_B, oldDate);
+    const externalFile = path.join(qwenHome, 'external-target.bin');
+    fs.writeFileSync(externalFile, 'x'.repeat(1024));
+    fs.symlinkSync(externalFile, path.join(oldSessionDir, 'link-to-external'));
+    setMtime(oldSessionDir, oldDate);
+
+    const historyPreview = await cleanupOldFileHistoryBackups({
+      cutoffDate: cutoff,
+      dryRun: true,
+      measureBytes: true,
+    });
+    expect(historyPreview).toEqual({
+      removed: 1,
+      errors: 0,
+      reclaimedBytes: 1, // only the 1-byte 'snapshot' file, never follows symlink
+    });
+    expect(fs.existsSync(oldSessionDir)).toBe(true);
+  });
+
+  it('reports root-scan errors and completed=false when debug or file-history root is unreadable (R5-15)', async () => {
+    // A regular file where a directory is expected produces ENOTDIR on every
+    // platform (including root containers where chmod 000 is bypassed).
+    fs.writeFileSync(debugRoot, 'not-a-directory');
+    const debugResult = await cleanupDebugLogs({ cutoffDate: cutoff });
+    expect(debugResult).toEqual({ removed: 0, errors: 1, completed: false });
+
+    const fileHistoryRoot = path.join(qwenHome, FILE_HISTORY_DIR);
+    fs.writeFileSync(fileHistoryRoot, 'not-a-directory');
+    const fhResult = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
+    expect(fhResult).toEqual({ removed: 0, errors: 1, completed: false });
+  });
+
+  it('clamps oversized retention periods and defends against non-finite nowMs', () => {
+    const clamped = getCutoffDate(1e18, 1_000_000);
+    expect(clamped.getTime()).toBe(-8_640_000_000_000_000);
+    expect(Number.isFinite(getCutoffDate(30, Number.NaN).getTime())).toBe(true);
+    expect(
+      Number.isFinite(getCutoffDate(30, Number.POSITIVE_INFINITY).getTime()),
+    ).toBe(true);
+  });
 });
