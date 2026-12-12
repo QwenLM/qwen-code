@@ -458,16 +458,19 @@ describe('SkillTool', () => {
         properties: {
           skill: { type: string; description: string; enum?: string[] };
           args: { type: string; description: string };
+          query: { type: string; description: string };
         };
       };
       expect(properties.skill.type).toBe('string');
       expect(properties.skill.description).toBe(
-        'The skill or command name. E.g., "pdf" or "xlsx"',
+        'The skill or command name to invoke. E.g., "pdf" or "xlsx". Omit when using `query`.',
       );
       expect(properties.args.type).toBe('string');
       expect(properties.args.description).toBe(
         'Optional arguments for model-invocable slash commands.',
       );
+      expect(properties.query.type).toBe('string');
+      expect(properties.query.description).toContain('select:<name1,name2>');
       expect(properties.skill.enum).toBeUndefined();
     };
 
@@ -478,6 +481,38 @@ describe('SkillTool', () => {
     it('should keep schema static even when no skills available', async () => {
       lists([]);
       expectStaticSchema(await newTool());
+    });
+  });
+
+  describe('query mode', () => {
+    it('validates query and rejects mixing with skill/args', () => {
+      expect(
+        skillTool.validateToolParams({ query: 'select:code-review' }),
+      ).toBeNull();
+      expect(skillTool.validateToolParams({ query: '' })).toBe(
+        'Parameter "query" must be a non-empty string.',
+      );
+      expect(
+        skillTool.validateToolParams({ query: 'x', skill: 'code-review' }),
+      ).toContain('not both');
+      expect(skillTool.validateToolParams({ query: 'x', args: 'a' })).toContain(
+        'only valid with "skill"',
+      );
+    });
+
+    it('returns full descriptions for matched skills without loading a body', async () => {
+      const text = await execText({ query: 'select:code-review' });
+      expect(text).toContain('<available_skills>');
+      expect(text).toContain('code-review');
+      expect(text).toContain('<description>');
+    });
+
+    it('select:* returns the catalog and a non-matching query reports empty', async () => {
+      const all = await execText({ query: 'select:*' });
+      expect(all).toContain('code-review');
+      expect(all).toContain('testing');
+      const none = await execText({ query: 'zzz-no-such-skill' });
+      expect(none).toContain('No skills matched');
     });
   });
 

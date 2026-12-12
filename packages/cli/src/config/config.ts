@@ -2329,6 +2329,12 @@ export async function loadCliConfig(
               (d): d is string => typeof d === 'string' && d.trim().length > 0,
             )
             .map((d) => d.trim()),
+    skillListingMode:
+      bareMode || safeMode
+        ? 'full'
+        : settings.skills?.listing === 'full'
+          ? 'full'
+          : 'names',
     disabledTools: disabledTools.length > 0 ? disabledTools : undefined,
     visibleTools: visibleTools.length > 0 ? visibleTools : undefined,
     eagerTools,

@@ -1545,6 +1545,42 @@ describe('buildAvailableSkillsReminder', () => {
     expect(result!.reminder).not.toContain('Project second line');
     expect(result!.reminder).not.toContain('Project when-to-use');
   });
+
+  it('renders names only in names listing mode, keeping the opener anchor and dedup entries', async () => {
+    (mockConfig as { getSkillListingMode?: () => string }).getSkillListingMode =
+      vi.fn().mockReturnValue('names');
+    collectsEntries([
+      { name: 'alpha', description: 'Alpha description', level: 'bundled' },
+      { name: 'beta', description: 'Beta description', level: 'project' },
+    ]);
+    const result = await buildAvailableSkillsReminder(mockConfig as Config);
+    expect(result).not.toBeNull();
+    // Opener anchor preserved so /context still classifies it as a listing.
+    expect(isSkillListingReminder(result!.reminder)).toBe(true);
+    expect(result!.reminder).toContain('Names only');
+    expect(result!.reminder).toContain('<name>\nalpha\n</name>');
+    expect(result!.reminder).toContain('<name>\nbeta\n</name>');
+    // Descriptions and location dropped from the resident listing.
+    expect(result!.reminder).not.toContain('Alpha description');
+    expect(result!.reminder).not.toContain('Beta description');
+    expect(result!.reminder).not.toContain('<description>');
+    expect(result!.reminder).not.toContain('<location>');
+    // Dedup entries still carry name+level for seeding.
+    expect(result!.renderedEntries).toHaveLength(2);
+    expect(result!.renderedEntries[0]).toMatchObject({
+      name: 'alpha',
+      level: 'bundled',
+    });
+  });
+
+  it('defaults to full rendering when the config has no listing-mode getter', async () => {
+    collectsEntries([
+      { name: 'alpha', description: 'Alpha description', level: 'bundled' },
+    ]);
+    const result = await buildAvailableSkillsReminder(mockConfig as Config);
+    expect(result!.reminder).toContain('Alpha description');
+    expect(result!.reminder).toContain('<description>');
+  });
 });
 
 describe('buildAddedSkillsReminder', () => {
