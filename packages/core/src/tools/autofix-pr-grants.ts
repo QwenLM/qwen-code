@@ -103,6 +103,11 @@ export function confirmedWatch(
   return confirmed.get(sessionId)?.get(pr);
 }
 
+/** Whether this session confirmed any watch, whatever its root. */
+export function hasConfirmedWatch(sessionId: string): boolean {
+  return (confirmed.get(sessionId)?.size ?? 0) > 0;
+}
+
 /** Forgets the PR's confirmed watch and ends its grant. */
 export function forgetConfirmedWatch(sessionId: string, pr: number): void {
   const bySession = confirmed.get(sessionId);

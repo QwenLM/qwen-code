@@ -59,6 +59,7 @@ import {
   type HookOnFailure,
 } from '../hooks/types.js';
 import { hasInvalidCommandHookArgs } from '../hooks/hookRegistry.js';
+import { hasConfirmedWatch } from '../tools/autofix-pr-grants.js';
 
 const debugLogger = createDebugLogger('SKILL_MANAGER');
 const SKILLS_CONFIG_DIR = 'skills';
@@ -597,15 +598,36 @@ export class SkillManager {
    * Whether the given skill is currently eligible to appear in the SkillTool
    * listing. Unconditional skills are always eligible; conditional skills
    * become eligible only after a tool invocation touches a file matching
-   * their `paths:` globs.
+   * their `paths:` globs. The bundled `/autofix-pr` skill is eligible only
+   * while this session holds a watch.
    */
   isSkillActive(skill: SkillConfig, liveOnly?: boolean): boolean {
+    if (skill.level === 'bundled' && skill.name === 'autofix-pr') {
+      return this.hasAutofixPrWatch();
+    }
     if (!skill.paths || skill.paths.length === 0) return true;
     const registry =
       (!liveOnly &&
         getTurnSkillActivation(this.config.getProjectRoot(), this)) ||
       this.activationRegistry;
     return registry?.isActivated(skill.name) ?? false;
+  }
+
+  /**
+   * Whether this session holds an `/autofix-pr` watch: one its own `prepare`
+   * confirmed, or a scheduled task whose gate probes one. The task outlives a
+   * restart, so a rehydrated round still finds the skill; the confirmed watch
+   * covers a start before its task exists, and one rooted outside this
+   * session's directory (a terminal session in a linked worktree watches from
+   * the clone's main worktree).
+   */
+  private hasAutofixPrWatch(): boolean {
+    if (hasConfirmedWatch(this.config.getSessionId())) return true;
+    if (!this.config.isCronEnabled()) return false;
+    return this.config
+      .getCronScheduler()
+      .list()
+      .some((job) => job.gate?.includes('autofix-pr snapshot') === true);
   }
 
   /**

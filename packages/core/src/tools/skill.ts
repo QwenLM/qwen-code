@@ -91,6 +91,17 @@ const SKILL_RESTORE_BLOCK_REASONS = {
   hidden: 'it is hidden from model invocation',
 } as const;
 
+/**
+ * What the model is told when it names the bundled /autofix-pr skill while
+ * this session holds no watch. Both validation paths — the pinned-turn
+ * snapshot and the live listing — answer with this, so the way in is named
+ * the same way whichever path a turn takes.
+ */
+const AUTOFIX_PR_NO_WATCH_HINT =
+  'Skill "autofix-pr" is offered only while this session holds an ' +
+  '/autofix-pr watch. Start one with /autofix-pr <pr>, or resume one with ' +
+  '/autofix-pr resume <pr>.';
+
 function logSkillNotRestored(skill: SkillConfig, reason: string): void {
   // Emptiness, not truthiness: the parser assigns `{}` for an empty or
   // all-unknown `hooks:` block, and such a skill has nothing to lose.
@@ -295,7 +306,9 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           return `Skill "${params.skill}" is disabled. Re-enable it via /skills or remove it from skills.disabled.`;
         }
         if (!this.skillManager.isSkillActive(skill)) {
-          return `Skill "${params.skill}" is gated by path-based activation (paths: frontmatter) and is not yet available. Access a file matching its paths patterns first to activate it.`;
+          return skill.level === 'bundled' && skill.name === 'autofix-pr'
+            ? AUTOFIX_PR_NO_WATCH_HINT
+            : `Skill "${params.skill}" is gated by path-based activation (paths: frontmatter) and is not yet available. Access a file matching its paths patterns first to activate it.`;
         }
         return null;
       }
@@ -350,6 +363,25 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     // to unlock it."
     if (this.pendingConditionalSkillNames.has(params.skill)) {
       return `Skill "${params.skill}" is gated by path-based activation (paths: frontmatter) and is not yet available. Access a file matching its paths patterns first to activate it.`;
+    }
+
+    // The bundled /autofix-pr skill is offered only while a watch exists, and
+    // that state changes without a SkillManager event: a durable task loads at
+    // startup, a `prepare` confirms a watch mid-turn. Read it live, as the
+    // command provider above is read, so a scheduled round is never refused by
+    // a stale snapshot — and name the way in when there is no watch.
+    if (knownSkill?.level === 'bundled' && knownSkill.name === 'autofix-pr') {
+      if (
+        skillModelInvocationBlock(
+          this.config,
+          this.skillManager,
+          knownSkill,
+          true,
+        ) === undefined
+      ) {
+        return null;
+      }
+      return AUTOFIX_PR_NO_WATCH_HINT;
     }
 
     const availableNames = [
