@@ -2746,11 +2746,8 @@ pub(crate) fn cmd_search_sessions(
             TailChunk(TailChunkTask),
         }
 
-        let worker_count = search_worker_count(
-            threads,
-            total,
-            candidates.iter().map(|(_, _, sz)| *sz),
-        );
+        let worker_count =
+            search_worker_count(threads, total, candidates.iter().map(|(_, _, sz)| *sz));
 
         let queue_mu = Mutex::new(SearchQueueState {
             next_file: 0,
@@ -2784,9 +2781,7 @@ pub(crate) fn cmd_search_sessions(
                                 if q.next_file < total {
                                     let file_idx = q.next_file;
                                     q.next_file += 1;
-                                    if q.probes
-                                        .claim_probe(threads, candidates_ref[file_idx].2)
-                                    {
+                                    if q.probes.claim_probe(threads, candidates_ref[file_idx].2) {
                                         break Some(DequeuedTask::LargeProbe(file_idx));
                                     }
                                     break Some(DequeuedTask::WholeFile(file_idx));
@@ -2881,7 +2876,7 @@ pub(crate) fn cmd_search_sessions(
     #[cfg(not(unix))]
     {
         let next_idx = AtomicUsize::new(0);
-        let worker_count = threads.max(1).min(total.max(1));
+        let worker_count = search_worker_count(threads, total, std::iter::empty());
 
         thread::scope(|s| {
             for _ in 0..worker_count {

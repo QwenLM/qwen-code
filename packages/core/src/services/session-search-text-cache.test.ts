@@ -336,6 +336,10 @@ describe.skipIf(!hasLocalScanner)(
           unref: ReturnType<typeof vi.fn>;
         }
       > = [];
+      const buildSpawnOpts: Array<{
+        detached?: boolean;
+        stdio?: unknown;
+      }> = [];
       const realSpawn: SessionSearchSpawn = spawn;
       setSessionSearchSpawnForTesting(((
         cmd: string,
@@ -344,6 +348,7 @@ describe.skipIf(!hasLocalScanner)(
       ) => {
         spawnArgs.push([...args]);
         if (args[0] === 'build-search-text') {
+          buildSpawnOpts.push(opts as { detached?: boolean });
           const fake = Object.assign(new EventEmitter(), {
             kill: vi.fn(),
             unref: vi.fn(),
@@ -385,6 +390,14 @@ describe.skipIf(!hasLocalScanner)(
       try {
         await search('needle');
         expect(builderChildren).toHaveLength(1);
+        // Pin the invariant the comment and both design docs state: the builder
+        // is unref'd but NOT spawn-detached. Adding `detached: true` to the build
+        // spawn would move it into its own process group so Ctrl-C no longer
+        // reaches it. stdio stays 'ignore', which is what makes child.unref()
+        // sufficient; a live pipe would hold the event loop open regardless.
+        expect(buildSpawnOpts).toHaveLength(1);
+        expect(buildSpawnOpts[0].detached ?? false).toBe(false);
+        expect(buildSpawnOpts[0].stdio).toEqual(['ignore', 'ignore', 'ignore']);
         expect(deadlineUnref).toHaveBeenCalledTimes(1);
         expect(fireDeadline).toBeTypeOf('function');
 

@@ -2342,4 +2342,49 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_immediate_arm_of_text_loop_returns_a_probe_region_match() {
+        let chats = temp_dir("text-probe-arm");
+        let cache = temp_dir("text-probe-arm-cache");
+        let id = sid(777);
+        let name = format!("{id}.jsonl");
+        // Needle lands within SEARCH_PROBE_BYTES (2 MiB), while the file clears
+        // SEARCH_PARALLEL_FILE_MIN_BYTES (8 MiB): this is the exact shape that
+        // reaches LargeProbeOutcome::Immediate.
+        let filler = "z".repeat(200_000);
+        let mut body = format!("{}\n", record(&id, "user", "probe immediate needle"));
+        for _ in 0..55 {
+            body.push_str(&record(&id, "assistant", &filler));
+            body.push('\n');
+        }
+        assert!(body.len() as u64 > 8 * 1024 * 1024);
+        fs::write(chats.join(&name), &body).unwrap();
+        let size = fs::metadata(chats.join(&name)).unwrap().len();
+        let candidates = vec![(name, 1.0, size)];
+        let matched = Mutex::new(0usize);
+        let stop = AtomicBool::new(false);
+        run_search_sessions_text(
+            &chats,
+            &candidates,
+            "probe immediate needle",
+            4,
+            &TextCacheOptions {
+                dir: cache.clone(),
+                max_raw_files: 8,
+            },
+            &|idx, res| {
+                assert_eq!(idx, 0);
+                if matches!(res, FileSearchResult::Match { .. }) {
+                    *matched.lock().unwrap() += 1;
+                }
+            },
+            &stop,
+        );
+        assert_eq!(*matched.lock().unwrap(), 1);
+
+        let _ = fs::remove_dir_all(&chats);
+        let _ = fs::remove_dir_all(&cache);
+    }
 }
