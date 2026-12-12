@@ -34,8 +34,8 @@ import { ConfigContext } from '../../contexts/ConfigContext.js';
 import { theme } from '../../semantic-colors.js';
 import { formatDuration, formatTokenCount } from '../../utils/formatters.js';
 import {
-  escapeAnsiCtrlCodes,
   sanitizeMultilineForDisplay,
+  sanitizeTerminalLine,
 } from '../../utils/textUtils.js';
 import { TOOL_DISPLAY_BY_NAME } from '../../utils/tool-display-map.js';
 import { localizeToolDisplayName } from '../../../i18n/index.js';
@@ -336,7 +336,12 @@ export const InlineParallelAgentsDisplay: React.FC<
 // wrapping/multi-line content here without revisiting that windowing math.
 const AgentRow: React.FC<{ row: RowData; now: number }> = ({ row, now }) => {
   const { glyph, color } = statusGlyph(row.status);
-  const safeName = escapeAnsiCtrlCodes(row.name);
+  // Agent names are LLM/session-generated (the `task` tool's description,
+  // assigned verbatim), so the name cell takes the one-row sanitizer: it
+  // flattens the \n and \t the multiline sanitizer keeps, and a
+  // model-supplied tab would otherwise expand past the width the layout
+  // charged (#17386).
+  const safeName = sanitizeTerminalLine(row.name);
   const displayName = truncateMiddle(safeName, NAME_COL_WIDTH);
   // sanitizeMultilineForDisplay: LLM-generated descriptions can carry bare
   // C0 controls that escapeAnsiCtrlCodes passes through — matches the
