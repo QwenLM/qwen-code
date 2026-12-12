@@ -16,6 +16,7 @@ import {
 } from './gitWorktreeService.js';
 import {
   disposableSubpathsUnderIgnoredDir,
+  isCargoCacheFile,
   isDisposableIgnoredEntry,
 } from './worktree-disposable-paths.js';
 
@@ -356,7 +357,11 @@ async function walkWorktreeTree(options: {
         (isDir && knownDirs?.has(rel) === true) ||
         (!isDir && knownFiles?.has(rel) === true);
 
-      const excludedByMatcher = isExcludedBySnapshotMatcher(rel, matcher);
+      const excludedByMatcher =
+        isExcludedBySnapshotMatcher(rel, matcher) ||
+        (isFile &&
+          collapsedIgnoredDirs.has(relativeDir) &&
+          isCargoCacheFile(rel));
 
       if (excludedByMatcher && !explicitlyKnown) {
         hadExcludedChild = true;

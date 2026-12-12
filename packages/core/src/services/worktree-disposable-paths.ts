@@ -40,6 +40,7 @@ export const DISPOSABLE_IGNORED_SUBPATHS: readonly string[] = [
   '.qwen/worktrees',
   '.qwen/tmp',
   '.qwen/cache',
+  '.turbo/cache',
   'target/debug',
   'target/release',
 ];
@@ -62,12 +63,10 @@ function normalizeDisposableSubpath(
   return posix;
 }
 
-function disposableSubpaths(worktreeRoot?: string): readonly string[] {
-  const custom = normalizeDisposableSubpath(worktreeRoot);
-  if (!custom || DISPOSABLE_IGNORED_SUBPATHS.includes(custom)) {
-    return DISPOSABLE_IGNORED_SUBPATHS;
-  }
-  return [...DISPOSABLE_IGNORED_SUBPATHS, custom];
+// Cargo writes these files next to debug/ and release/. Never exempt the
+// entire target/ directory, which can also contain user deliverables.
+export function isCargoCacheFile(entry: string): boolean {
+  return /(?:^|\/)target\/(?:CACHEDIR\.TAG|\.rustc_info\.json)$/.test(entry);
 }
 
 /**
@@ -78,6 +77,7 @@ export function isDisposableIgnoredEntry(
   entry: string,
   worktreeRoot?: string,
 ): boolean {
+  if (isCargoCacheFile(entry)) return true;
   const isDir = entry.endsWith('/');
   const trimmed = entry.replace(/\/+$/, '');
   if (trimmed.length === 0) return false;
@@ -89,7 +89,10 @@ export function isDisposableIgnoredEntry(
   ) {
     return true;
   }
-  for (const sub of disposableSubpaths(worktreeRoot)) {
+  // The configured root is repository-relative. Only built-ins match at depth.
+  const custom = normalizeDisposableSubpath(worktreeRoot);
+  if (custom && entry.startsWith(`${custom}/`)) return true;
+  for (const sub of DISPOSABLE_IGNORED_SUBPATHS) {
     if (trimmed === sub || trimmed.startsWith(`${sub}/`)) return true;
     if (isDir && trimmed.endsWith(`/${sub}`)) return true;
   }
@@ -113,7 +116,9 @@ export function disposableSubpathsUnderIgnoredDir(
   const found = new Set<string>();
   const prefix = `${trimmed}/`;
   const lastSeg = trimmed.split('/').at(-1) ?? '';
-  for (const sub of disposableSubpaths(worktreeRoot)) {
+  const custom = normalizeDisposableSubpath(worktreeRoot);
+  if (custom?.startsWith(prefix)) found.add(custom);
+  for (const sub of DISPOSABLE_IGNORED_SUBPATHS) {
     if (sub.startsWith(prefix)) {
       found.add(sub);
     } else if (sub.includes('/')) {
@@ -156,12 +161,14 @@ export async function isCollapsedIgnoredDirOnlyDisposable(
   }
   if (entries.length === 0) return false;
   for (const entry of entries) {
+    if (entry.name.includes('\uFFFD')) return false;
     const childRel = `${trimmed}/${entry.name}`;
     const childEntry = entry.isDirectory() ? `${childRel}/` : childRel;
-    if (entry.isSymbolicLink() || (await isSymlink(childEntry))) {
-      continue;
-    }
-    if (isDisposableIgnoredEntry(childEntry, worktreeRoot)) {
+    if (
+      entry.isSymbolicLink() ||
+      isDisposableIgnoredEntry(childEntry, worktreeRoot) ||
+      (await isSymlink(childEntry))
+    ) {
       continue;
     }
     if (

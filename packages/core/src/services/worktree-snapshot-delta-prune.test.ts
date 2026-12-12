@@ -303,6 +303,7 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
       'object-bytes\n',
     );
 
+    await fs.writeFile(path.join(repo, 'target/CACHEDIR.TAG'), 'cache');
     expect(await worktreeHasWork(repo)).toBe(false);
 
     const head = git(repo, 'rev-parse', 'HEAD');
@@ -332,6 +333,7 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
       '# draft\n',
     );
     expect(await worktreeHasWork(repo)).toBe(true);
+    await fs.writeFile(path.join(repo, 'target/report.csv'), 'keep');
     const dirtyMeta = await buildWorktreeSnapshotMeta(repo, {
       sessionId: 'sess-qwen-config',
       slug: 'qwen-config',
@@ -349,6 +351,8 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     expect(members.some((m) => m.includes('worktrees'))).toBe(false);
     expect(members.some((m) => m.includes('.qwen/tmp'))).toBe(false);
     expect(members.some((m) => m.includes('target/debug'))).toBe(false);
+    expect(members).not.toContain('target/CACHEDIR.TAG');
+    expect(members).toContain('target/report.csv');
 
     const readMeta = await readWorktreeSnapshotMeta(dirtySnap.metaPath);
     const restored = path.join(root, 'restored-qwen-config');

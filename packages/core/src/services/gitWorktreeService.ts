@@ -39,8 +39,15 @@ import {
   isCollapsedIgnoredDirOnlyDisposable,
   isDisposableIgnoredEntry,
 } from './worktree-disposable-paths.js';
+import {
+  hasWorktreeStatusChanges,
+  isSymlinkEntry,
+  WORKTREE_SESSION_FILE,
+  WORKTREE_SESSION_TMP_PATTERN,
+} from './worktree-status.js';
 
 export {
+  WORKTREE_SESSION_FILE,
   DISPOSABLE_IGNORED_ROOTS,
   DISPOSABLE_IGNORED_SUBPATHS,
   disposableSubpathsUnderIgnoredDir,
@@ -95,14 +102,6 @@ export const carryApplyErrorDetection: NonNullable<
   return new Error(message || `git exited with code ${result.exitCode}`);
 };
 
-/**
- * Filename of the in-worktree session marker. Created at worktree
- * provisioning time and consulted by `exit_worktree` to decide
- * whether the current session is allowed to drop the worktree. Marker
- * writers keep it and ownership-transfer temp files out of commits via
- * the repository's common `.git/info/exclude`.
- */
-export const WORKTREE_SESSION_FILE = '.qwen-session';
 const WORKTREE_SESSION_MARKER_MAX_BYTES = 512;
 
 /**
@@ -116,12 +115,6 @@ const WORKTREE_SESSION_MARKER_MAX_BYTES = 512;
  * every created worktree rollbackable.
  */
 export const CARRIED_PATHS_MAX_BYTES = 32 * 1024;
-
-/** Root-level staged marker siblings (`.qwen-session.<hex>.tmp`), matching
- * the anchored info/exclude rule. */
-const WORKTREE_SESSION_TMP_PATTERN = new RegExp(
-  `^${WORKTREE_SESSION_FILE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.[^/]*\\.tmp$`,
-);
 
 export class WorktreeSessionMarkerOwnerChangedError extends Error {
   constructor() {
@@ -668,8 +661,8 @@ export async function worktreeHasPendingGitOperation(
 }
 
 /**
- * Whether the worktree holds an initialized submodule's state: a populated
- * gitlink in the index, or a persisting submodule object store. A submodule
+ * Whether a submodule directory contains files, even before initialization,
+ * or a submodule object store remains. A submodule
  * has its own object database, which can hold unpushed commits that live
  * nowhere else; removing the checkout (or archiving only its working files)
  * would discard them, and `submodule.<name>.ignore=dirty` can hide the dirt
@@ -759,11 +752,9 @@ export async function worktreeHasPopulatedGitlink(
 }
 
 /**
- * The one "is there work here?" predicate for every path that destroys a
- * worktree checkout: the CLI startup sweep (`cleanupStaleAgentWorktrees`)
- * and the daemon's orphan reaper both gate `removeUserWorktree` on this,
- * so the two reapers cannot drift into disagreeing policies again
- * (#12758).
+ * Agent and Workflow completion share the pre-status checks with the CLI
+ * startup sweep and the daemon's orphan reaper. Only the daemon's orphan
+ * reaper supplies carried files and the configured worktree root.
  *
  * Runs `git status --porcelain --untracked-files=normal
  * --ignored=matching`: tracked, untracked and ignored entries all count
@@ -798,7 +789,7 @@ export async function worktreeHasPopulatedGitlink(
 export async function worktreeHasWork(
   worktreePath: string,
   carriedEntries?: readonly CarriedEntry[],
-  options?: { worktreeRoot?: string },
+  options?: { worktreeRoot?: string; mode?: 'reaper' | 'agent-completion' },
 ): Promise<boolean> {
   const worktreeRoot = options?.worktreeRoot;
   // A hidden index bit (assume-unchanged / skip-worktree) hides a path's
@@ -816,6 +807,10 @@ export async function worktreeHasWork(
   // and submodule.<name>.ignore=dirty can hide its dirt from status. Count it
   // as work so no destructive sink collects the checkout (P1 submodule).
   if (await worktreeHasPopulatedGitlink(worktreePath)) return true;
+  if (options?.mode === 'agent-completion') {
+    // The parent's custom root can contain ordinary files in this checkout.
+    return hasWorktreeStatusChanges(worktreePath, options.mode);
+  }
   // With a recorded carried overlay, exempt exactly those paths whose
   // current state still matches the carry-time identity, so a checkout
   // whose only content is the pristine carried copy reads clean (R9-6).
@@ -827,71 +822,7 @@ export async function worktreeHasWork(
       worktreeRoot,
     );
   }
-  try {
-    await fs.access(path.join(worktreePath, '.git'));
-    const { stdout, stderr } = await runGitCapture(worktreePath, [
-      ...NO_EXEC_CONFIG,
-      '--no-optional-locks',
-      'status',
-      '--porcelain',
-      '--untracked-files=normal',
-      '--ignored=matching',
-    ]);
-    // `git status` reports a directory it cannot open as a stderr warning
-    // with exit 0, so that content is absent from stdout with no line to
-    // preserve it — the one read error that arrives without rejecting.
-    // Fail closed on it; the sweep's keeping line then carries the reason.
-    if (stderr.trim().length > 0) {
-      debugLogger.debug(
-        `worktreeHasWork: status probe at ${worktreePath} reported on stderr, treating as work: ${stderr.trim()}`,
-      );
-      return true;
-    }
-    for (const line of stdout.split('\n')) {
-      if (line.trim().length === 0) continue;
-      const entry = line.slice(3);
-      const status = line.slice(0, 2);
-      let waived: string | null = null;
-      if (
-        (status === '!!' || status === '??') &&
-        (entry === WORKTREE_SESSION_FILE ||
-          WORKTREE_SESSION_TMP_PATTERN.test(entry))
-      ) {
-        waived = 'session-marker';
-      } else if (
-        status === '!!' &&
-        (isDisposableIgnoredEntry(entry, worktreeRoot) ||
-          (await isCollapsedIgnoredDirOnlyDisposable(
-            worktreePath,
-            entry,
-            (rel) => isSymlinkEntry(worktreePath, rel),
-            worktreeRoot,
-          )))
-      ) {
-        waived = 'disposable-output';
-      } else if (
-        (status === '!!' || status === '??') &&
-        (await isSymlinkEntry(worktreePath, entry))
-      ) {
-        waived = 'symlink';
-      }
-      if (waived === null) return true;
-      // A waiver authorizes `git worktree remove --force` plus a branch
-      // delete, and it destroys the very state that authorized it — so name
-      // the entry while it can still be read. Stays at `debug` for the
-      // reason the sweep's own breadcrumb records: `info` on every CLI start
-      // that has any dirty worktree is log noise.
-      debugLogger.debug(
-        `worktreeHasWork: waiving ${status} ${entry} (${waived}) at ${worktreePath}`,
-      );
-    }
-    return false;
-  } catch (error) {
-    debugLogger.debug(
-      `worktreeHasWork: status probe at ${worktreePath} failed, treating as work: ${error}`,
-    );
-    return true;
-  }
+  return hasWorktreeStatusChanges(worktreePath, 'reaper', worktreeRoot);
 }
 
 /**
@@ -1050,52 +981,6 @@ async function hasNonCarriedWork(
       `worktreeHasWork: carried probe at ${worktreePath} failed, treating as work: ${error}`,
     );
     return true;
-  }
-}
-
-/**
- * A symlink holds no data in this checkout: `worktree.symlinkDirectories`
- * links e.g. `node_modules` from the main repo, and git lists such a link as
- * an untracked file when the ignore rule is directory-only
- * (`node_modules/`) or as an ignored one when the rule is bare (`.turbo`).
- * Removing the worktree unlinks it and never touches the target.
- *
- * A *nested* configured value (`tools/cache`) is reported differently:
- * `symlinkConfiguredDirectories` has to `fs.mkdir` the untracked parent
- * because `git worktree add` does not create it, and nothing writes an
- * exclude rule for linked paths, so git collapses the whole subtree to a
- * single `?? tools/` entry that never names the link. Such a collapsed
- * directory is exempt only when it holds at least one entry and every entry
- * inside it is itself a symlink — an empty one is not a link, a real file or
- * directory beside the links is work, and any read error fails closed exactly
- * like the status probe does.
- *
- * Quoted (special-character) paths are not resolved and count as work.
- */
-async function isSymlinkEntry(
-  worktreePath: string,
-  entry: string,
-): Promise<boolean> {
-  if (entry.startsWith('"')) return false;
-  const absolute = path.join(worktreePath, entry.replace(/\/$/, ''));
-  try {
-    const stats = await fs.lstat(absolute);
-    if (stats.isSymbolicLink()) return true;
-    if (!stats.isDirectory()) return false;
-    // Dirents from `readdir` do not follow links, so a real subdirectory —
-    // which may hold work one level down — fails this check. An *empty*
-    // directory would satisfy "every child is a link" vacuously, and git does
-    // list empty ignored directories (`!! build/`), so require at least one
-    // link: waiving such an entry as `symlink` would authorize a removal with
-    // a breadcrumb naming an exemption the checkout has nothing to do with.
-    let sawLink = false;
-    for (const child of await fs.readdir(absolute, { withFileTypes: true })) {
-      if (!child.isSymbolicLink()) return false;
-      sawLink = true;
-    }
-    return sawLink;
-  } catch {
-    return false;
   }
 }
 
@@ -5989,6 +5874,12 @@ export class GitWorktreeService {
       );
       return true;
     }
+  }
+
+  hasAgentWorktreeChanges(worktreePath: string): Promise<boolean> {
+    return worktreeHasWork(worktreePath, undefined, {
+      mode: 'agent-completion',
+    });
   }
 
   /**
