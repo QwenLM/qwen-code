@@ -2188,6 +2188,8 @@ export default {
     'Невозможно проверить обновления: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Обновление успешно! Новая версия будет использована при следующем запуске.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Обновление уже выполняется. После его завершения перезапустите Qwen Code.',
   'Update downloaded. It will be applied after you exit this session.':
     'Обновление загружено. Оно будет применено после выхода из этого сеанса.',
   'Update failed: {{error}}': 'Ошибка обновления: {{error}}',
