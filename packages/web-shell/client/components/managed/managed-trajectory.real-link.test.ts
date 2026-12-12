@@ -30,7 +30,6 @@ import {
   managedTrajectoryCapabilities,
   readManagedTrajectoryBootstrap,
   readManagedTrajectoryToolCoverage,
-  readManagedTrajectoryUsage,
 } from './managed-trajectory';
 
 const SESS = '11111111-1111-4111-8111-111111111111';
@@ -549,9 +548,7 @@ describe('managed trajectory real link', () => {
     });
   }, 5_000);
 
-  it('carries the tenant header on every read and returns usage/coverage verbatim', async () => {
-    const usage = await readManagedTrajectoryUsage(provider(), SESS, REQUEST);
-    expect(usage).toEqual(stats);
+  it('carries the tenant header on every read and returns coverage verbatim', async () => {
     const coverage = await readManagedTrajectoryToolCoverage(
       provider(),
       SESS,
@@ -572,7 +569,6 @@ describe('managed trajectory real link', () => {
       history: true,
       live: true,
       toolTiming: true,
-      usageSummary: true,
     });
     expect(unauthorized).toBe(0);
     expect(Object.keys(counts).every((url) => url.startsWith(PREFIX))).toBe(

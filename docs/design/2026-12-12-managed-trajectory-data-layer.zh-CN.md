@@ -99,12 +99,12 @@ managedTrajectoryCapabilities(provider, session): {
   history: boolean;      // provider.getTranscript（恒在）
   live: boolean;         // provider.subscribeEvents（恒在）
   toolTiming: boolean;   // diagnostics.listActivity && capabilities.diagnostics
-  usageSummary: boolean; // diagnostics.getStatistics && capabilities.diagnostics
 }
 ```
 
 S3 用这些声明门控面板入口，取代 `managedMode` 判断。仅有 `history`/`live`
-也足以展示轨迹；计时与 token 面按下面的覆盖读取降级。
+也足以展示轨迹；计时面按下面的覆盖读取降级。会话级用量不属于本契约：用量
+面板自行读取 diagnostics 投影。
 
 ### 历史分页
 
@@ -178,20 +178,17 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   序列去重走 store 现有的 `event.id` 门。
 - 不发请求生命周期帧（见上文边界）。
 
-### 会话级用量与覆盖读取
+### 会话级覆盖读取
 
 ```ts
-readManagedTrajectoryUsage(provider, sessionId, request): Promise<ManagedDiagnosticStats | undefined>
 readManagedTrajectoryToolCoverage(provider, sessionId, request): Promise<ManagedTrajectoryToolCoverage | undefined>
 ```
 
-- 用量**原样**返回生成的 `ManagedDiagnosticStats` schema（availability、
-  coverageReasons、含 totals/sources/models/recent 的统计快照）。它是会话级
-  聚合：S3 可作摘要条展示，不得把样本归因到具体行（样本不带轮次身份）。
-  provider 无 diagnostics 时返回 `undefined`。
 - 工具覆盖以 `limit: 1` 的有界读取返回活动包络的覆盖字段（`availability`、
   `coverageReasons`、`coverageStartSequence`、`coveredThroughSequence`、
   `startedAt`），供 S3 点名计时列未覆盖的范围。
+- 会话级模型统计刻意不在本契约内承载。它是不带轮次身份的会话聚合，无法归因
+  到轨迹行；用量面板自行读取 `diagnostics.getStatistics`。
 
 ## 安全与隔离
 

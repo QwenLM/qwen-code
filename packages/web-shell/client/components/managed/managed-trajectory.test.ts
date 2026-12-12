@@ -26,7 +26,6 @@ import {
   managedTrajectoryLiveFrames,
   readManagedTrajectoryBootstrap,
   readManagedTrajectoryToolCoverage,
-  readManagedTrajectoryUsage,
 } from './managed-trajectory';
 
 type Schemas = components['schemas'];
@@ -188,24 +187,20 @@ describe('managedTrajectoryCapabilities', () => {
     expect(capabilities.history).toBe(true);
     expect(capabilities.live).toBe(true);
     expect(capabilities.toolTiming).toBe(false);
-    expect(capabilities.usageSummary).toBe(false);
   });
 
-  it('gates timing and usage on the session diagnostics capability', () => {
+  it('gates timing on the session diagnostics capability', () => {
     const provider = fakeProvider({
       listActivity: vi.fn(async () => toolsPage([])),
-      getStatistics: vi.fn(),
     });
     const gated = managedTrajectoryCapabilities(provider, {
       capabilities: { canSend: true, canCancel: false, diagnostics: true },
     });
     expect(gated.toolTiming).toBe(true);
-    expect(gated.usageSummary).toBe(true);
     const ungated = managedTrajectoryCapabilities(provider, {
       capabilities: { canSend: true, canCancel: false },
     });
     expect(ungated.toolTiming).toBe(false);
-    expect(ungated.usageSummary).toBe(false);
   });
 });
 
@@ -1092,33 +1087,12 @@ describe('createManagedTrajectoryLiveFeed', () => {
   });
 });
 
-describe('usage and coverage reads', () => {
+describe('coverage reads', () => {
   it('returns undefined without a diagnostics surface', async () => {
     const provider = fakeProvider();
     expect(
-      await readManagedTrajectoryUsage(provider, SESSION_ID, REQUEST),
-    ).toBeUndefined();
-    expect(
       await readManagedTrajectoryToolCoverage(provider, SESSION_ID, REQUEST),
     ).toBeUndefined();
-  });
-
-  it('returns the statistics snapshot verbatim', async () => {
-    const snapshot = {
-      schemaVersion: 1,
-      sessionId: SESSION_ID,
-      readRevision: '9',
-      availability: 'available',
-      coverageReasons: [],
-      sourceSequence: '12',
-      statistics: null,
-    } as unknown as Schemas['ManagedDiagnosticStats'];
-    const getStatistics = vi.fn(async () => snapshot);
-    const provider = fakeProvider({ getStatistics });
-    expect(
-      await readManagedTrajectoryUsage(provider, SESSION_ID, REQUEST),
-    ).toBe(snapshot);
-    expect(getStatistics).toHaveBeenCalledWith(SESSION_ID, REQUEST);
   });
 
   it('reads only the coverage envelope from a bounded activity read', async () => {
