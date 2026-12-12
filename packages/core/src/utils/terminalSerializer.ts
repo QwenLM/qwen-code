@@ -67,7 +67,12 @@ export function serializeTerminalToText(terminal: Terminal): string {
   // terminal width (#17350). Trim per logical line so wrapped segments
   // keep the space at their join point.
   return lines
-    .map((l) => l.replace(/[ \t]+$/, ''))
+    .map((line) => {
+      let end = line.length;
+      while (end > 0 && (line[end - 1] === ' ' || line[end - 1] === '\t'))
+        end--;
+      return line.slice(0, end);
+    })
     .join('\n')
     .trimEnd();
 }

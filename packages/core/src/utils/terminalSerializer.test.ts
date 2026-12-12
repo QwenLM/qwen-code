@@ -263,14 +263,23 @@ describe('terminalSerializer', () => {
       // translateToString(true) keeps them; the serializer must still trim.
       await writeToTerminal(
         terminal,
-        'ComputerName : 192.168.0.14' +
-          ' '.repeat(14) +
+        'ComputerName : 192.168.0.14'.padEnd(terminal.cols) +
           '\r\nPingSucceeded : False',
       );
 
       expect(serializeTerminalToText(terminal)).toBe(
         'ComputerName : 192.168.0.14\nPingSucceeded : False',
       );
+    });
+
+    it('preserves non-breaking spaces before explicit padding', async () => {
+      const terminal = new Terminal({
+        cols: 20,
+        rows: 3,
+        allowProposedApi: true,
+      });
+      await writeToTerminal(terminal, 'one\u00a0   \r\ntwo');
+      expect(serializeTerminalToText(terminal)).toBe('one\u00a0\ntwo');
     });
 
     it('keeps the space at a wrapped segment join when trimming', async () => {
