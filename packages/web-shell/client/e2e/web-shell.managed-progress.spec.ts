@@ -361,12 +361,20 @@ test('Managed tool details load only after expansion and remain readable after r
     input: { file_path: '/tmp/example.diff' },
     output:
       'Hosted file tools require file_path relative to the saved Session working directory.',
+    inputStatus: 'available',
+    error: null,
     truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
   });
   fixture.toolDetails.set('item-saved-shell', {
     input: { command: "printf 'saved shell output'", directory: 'src' },
     output: 'saved shell output\nExit Code: 0',
+    inputStatus: 'available',
+    error: null,
     truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
   });
   await fixture.emit('item.tool_call.updated', {
     itemId: 'item-saved-read',
@@ -450,7 +458,11 @@ for (const scenario of [
     fixture.toolDetails.set('item-structured-shell', {
       input: { command: 'synthetic command' },
       output: 'legacy display text',
+      inputStatus: 'available',
+      error: null,
       truncated: false,
+      resultStatus: 'available',
+      mediaOmitted: false,
       shellResult: {
         type: 'shell_result',
         version: 1,
@@ -526,7 +538,11 @@ test('Managed details distinguish saved empty output from unavailable output @sm
   fixture.toolDetails.set('item-empty-shell', {
     input: { command: 'true' },
     output: '',
+    inputStatus: 'available',
+    error: null,
     truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
   });
   await fixture.emit('item.tool_call.updated', {
     itemId: 'item-empty-shell',

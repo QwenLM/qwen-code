@@ -219,6 +219,14 @@ read without backfilling public events. Allowlisted input is limited to 4 KiB;
 text is limited to 8 KiB and 200 lines, with truncation reported. Closed cards do
 not fetch details. Reads stay inside the saved Session/Workspace and have a
 bounded history budget.
+The route also answers for every other recorded tool call, including Hosted MCP
+calls: their recorded argument object (up to 4 KiB), output and a separate error
+preview. `inputStatus` and `resultStatus` say when input is too large, a result
+was not recorded or its output was omitted for size; `mediaOmitted` marks media
+parts the route never returns. A call without a recorded result is answered
+without scanning older history. See
+[English](../../docs/design/2026-12-12-managed-tool-details-coverage.md) |
+[简体中文](../../docs/design/2026-12-12-managed-tool-details-coverage.zh-CN.md).
 Saved version-1 Shell display records also supply structured execution details to
 the shared daemon card. Their text fields share a separate 8 KiB/200-line budget,
 and directory/output-file paths share an 8 KiB budget. Unsupported or malformed
