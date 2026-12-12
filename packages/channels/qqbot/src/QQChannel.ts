@@ -17,6 +17,7 @@ import {
   ChannelProactiveDeliveryError,
   SessionRouter,
   getGlobalQwenDir,
+  getWorkspaceScopeDirName,
   sanitizeSenderName,
   sanitizePromptText,
   sanitizeLogText,
@@ -74,6 +75,7 @@ import {
   saveCredentials,
 } from './accounts.js';
 import { qrCodeLogin } from './login.js';
+import { appendPurgeRecord } from './purge-records.js';
 import {
   QQ_FILE_TYPE,
   QQRichMediaError,
@@ -534,8 +536,6 @@ export class QQChannel extends ChannelBase {
   private static readonly FINAL_SEGMENT_ROUTE_ATTEMPTS = 3;
   /** Max buffer length before forcing an immediate flush. */
   private static readonly MAX_BUFFER_LENGTH = 4096;
-  /** Purge records kept in the rescue file, oldest dropped first. */
-  private static readonly MAX_PURGE_RECORDS = 20;
 
   // ── Group / cron fields ────────────────────────────────────────
 
@@ -4886,14 +4886,13 @@ export class QQChannel extends ChannelBase {
           writeFileSync(
             tmpPath,
             JSON.stringify(
-              [
-                ...earlier,
-                {
-                  purgedAt: new Date().toISOString(),
-                  sessionScope: scope,
-                  routes: doomed,
-                },
-              ].slice(-QQChannel.MAX_PURGE_RECORDS),
+              appendPurgeRecord(
+                earlier,
+                this.name,
+                getWorkspaceScopeDirName(this.config.cwd),
+                scope,
+                doomed,
+              ),
               null,
               2,
             ),

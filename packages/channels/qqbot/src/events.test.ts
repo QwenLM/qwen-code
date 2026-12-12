@@ -153,6 +153,7 @@ vi.mock('@qwen-code/channel-base', () => ({
     }
   },
   getGlobalQwenDir: () => '/tmp/test-qwen',
+  getWorkspaceScopeDirName: realChannelBase.getWorkspaceScopeDirName,
   truncateUtf16Units: realChannelBase.truncateUtf16Units,
   sanitizeLogText: realChannelBase.sanitizeLogText,
   sanitizeSenderName: realChannelBase.sanitizeSenderName,
