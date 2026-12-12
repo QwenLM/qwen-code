@@ -1,9 +1,31 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { act } from 'react';
-import { clickSubmit, flush, renderApp, testState } from './test/app-fixture';
+import {
+  clickSubmit,
+  flush,
+  renderApp,
+  testState,
+  mockConnection,
+  mockWorkspace,
+} from './test/app-fixture';
 
 describe('App settings navigation and Daemon cross-links', () => {
+  it('omits the compaction shortcut when Settings is unavailable', async () => {
+    mockConnection.capabilities.features = [];
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      workspaces: [],
+      features: [],
+    };
+    renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps).toBeTruthy();
+    expect(
+      testState.latestChatEditorProps?.onOpenCompactionSettings,
+    ).toBeUndefined();
+  });
+
   it('hydrates /settings?category=Daemon&scope=user, syncs switches via replaceState, and cross-links Daemon Status and Settings', async () => {
     window.history.replaceState(
       null,

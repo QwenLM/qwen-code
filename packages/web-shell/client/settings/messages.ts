@@ -130,6 +130,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Modified in ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Also modified in ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Invalid number',
+  'settings.label.context.autoCompactThreshold': 'Auto-Compact Threshold',
+  'settings.description.context.autoCompactThreshold':
+    'Upper bound for automatic context compaction, from 1% (0.01) to 100% (1). The default is 85% (0.85). Smaller context windows may compact earlier to leave room for the summary.',
   'settings.autoCompactThreshold.invalid':
     'Enter a percentage between 1 and 100.',
   'settings.requiresRestart': 'This change requires a restart to take effect.',

@@ -387,6 +387,14 @@ describe('SettingsSchema', () => {
       });
     });
 
+    it('keeps auto-compaction write bounds aligned with the published schema', () => {
+      const threshold =
+        getSettingsSchema().context.properties.autoCompactThreshold;
+      const bounds = { minimum: 0.01, maximum: 1 };
+      expect(threshold).toMatchObject(bounds);
+      expect(threshold.jsonSchemaOverride).toMatchObject(bounds);
+    });
+
     // Type and bounds mirror resolveWebSearchTimeoutMs, which accepts only
     // whole numbers in range: without them the write paths accept values the
     // runtime silently replaces with the default. The maximum is core's

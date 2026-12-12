@@ -177,18 +177,26 @@ for (const theme of ['light', 'dark']) {
       name: 'Compress context',
       exact: true,
     });
-    const secondAction = hover.getByRole('button', {
+    const settingsAction = hover.getByRole('button', {
+      name: 'Compaction settings',
+      exact: true,
+    });
+    const detailsAction = hover.getByRole('button', {
       name: 'View details',
       exact: true,
     });
     await expect(firstAction).toBeFocused();
     await firstAction.press('Tab');
-    await expect(secondAction).toBeFocused();
-    await secondAction.press('Tab');
+    await expect(settingsAction).toBeFocused();
+    await settingsAction.press('Tab');
+    await expect(detailsAction).toBeFocused();
+    await detailsAction.press('Tab');
     await expect(firstAction).toBeFocused();
     await firstAction.press('Shift+Tab');
-    await expect(secondAction).toBeFocused();
-    await secondAction.press('Shift+Tab');
+    await expect(detailsAction).toBeFocused();
+    await detailsAction.press('Shift+Tab');
+    await expect(settingsAction).toBeFocused();
+    await settingsAction.press('Shift+Tab');
     await expect(firstAction).toBeFocused();
     expect(
       daemon.requests.filter((request) =>
@@ -203,7 +211,9 @@ for (const theme of ['light', 'dark']) {
     await ring.focus();
     await ring.press('ArrowDown');
     await firstAction.press('Tab');
-    await secondAction.press('Enter');
+    await expect(settingsAction).toBeFocused();
+    await settingsAction.press('Tab');
+    await detailsAction.press('Enter');
     await expect(hover).not.toBeVisible();
     await expect(ring).toBeFocused();
     await expect(
@@ -244,9 +254,11 @@ for (const theme of ['light', 'dark']) {
     await hoverCompress.press('Enter');
     await expect(hover).toBeFocused();
     await page.keyboard.press('Shift+Tab');
-    await expect(secondAction).toBeFocused();
+    await expect(detailsAction).toBeFocused();
     await page.keyboard.press('Tab');
-    await expect(secondAction).toBeFocused();
+    await expect(settingsAction).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(detailsAction).toBeFocused();
     await hover.focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('body')).not.toHaveAttribute(

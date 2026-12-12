@@ -183,6 +183,7 @@ describe('web-shell i18n catalog', () => {
     'settings.description.context.autoCompactThreshold',
     'contextUsage.compactionSettings',
   ])('translates %s without falling back to English', (key) => {
+    expect(getTranslator('en')(key)).not.toBe(key);
     for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
       const translated = getTranslator(language)(key);
       expect(translated).not.toBe(key);

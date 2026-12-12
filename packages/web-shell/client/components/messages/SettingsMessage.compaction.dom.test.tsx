@@ -96,6 +96,37 @@ describe('SettingsMessage auto-compaction threshold', () => {
     expect(container.textContent).not.toContain('0.85');
   });
 
+  it.each(['65%', '065', '65.0'])(
+    'normalizes %s without rewriting the same value',
+    async (text) => {
+      const setValue = okSetValue();
+      const container = renderPanel(
+        makeState([thresholdSetting(0.65)], setValue),
+      );
+      expect(thresholdInput(container).getAttribute('aria-label')).toBe(
+        'Auto-Compact Threshold (%)',
+      );
+      typePercent(container, text);
+      await blurThreshold(container);
+      expect(thresholdInput(container).value).toBe('65');
+      expect(setValue).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([0, -1, 50])(
+    'shows the runtime fallback for invalid stored value %s',
+    async (value) => {
+      const setValue = okSetValue();
+      const container = renderPanel(
+        makeState([thresholdSetting(value)], setValue),
+      );
+      expect(thresholdInput(container).value).toBe('85');
+      expect(container.textContent).toContain('Invalid number Default: 85%');
+      await blurThreshold(container);
+      expect(setValue).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([0.005, 0.654321])(
     'does not validate or rewrite untouched %s on blur',
     async (value) => {
@@ -103,6 +134,7 @@ describe('SettingsMessage auto-compaction threshold', () => {
       const container = renderPanel(
         makeState([thresholdSetting(value)], setValue),
       );
+      if (value === 0.005) expect(thresholdInput(container).value).toBe('0.5');
       act(() => thresholdInput(container).focus());
       await blurThreshold(container);
       expect(setValue).not.toHaveBeenCalled();

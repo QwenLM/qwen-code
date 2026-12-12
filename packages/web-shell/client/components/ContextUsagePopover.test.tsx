@@ -563,10 +563,16 @@ describe('ContextUsagePopover', () => {
   );
 
   it('loops both Tab boundaries inside a shadow portal', async () => {
-    const h = await mount({ shadowPortal: true });
+    const h = await mount({ shadowPortal: true, withCompactionSettings: true });
     await act(async () => h.trigger.focus());
     key(h.trigger, 'ArrowDown');
-    const [first, last] = h.card!.querySelectorAll('button');
+    const actions = h.card!.querySelectorAll('button');
+    expect(Array.from(actions, (button) => button.textContent)).toEqual([
+      'Compress context',
+      'Compaction settings',
+      'View details',
+    ]);
+    const [first, , last] = actions;
     await act(async () => last.focus());
     expect(key(last, 'Tab').defaultPrevented).toBe(true);
     expect((h.portalRoot as ShadowRoot).activeElement).toBe(first);

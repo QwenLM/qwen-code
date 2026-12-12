@@ -555,8 +555,11 @@ function PercentThresholdInput({
   onCommit: (value: number) => unknown;
   onInvalid: () => void;
 }) {
+  const { t } = useI18n();
+  const invalidStoredValue =
+    typeof value === 'number' && !(value > 0 && value <= 1);
   const fraction =
-    typeof value === 'number' && Number.isFinite(value) ? value : defaultValue;
+    typeof value === 'number' && !invalidStoredValue ? value : defaultValue;
   const currentPercent = formatThresholdPercent(fraction);
   const [draft, setDraft] = useState(currentPercent);
 
@@ -575,6 +578,8 @@ function PercentThresholdInput({
     const next = Number((parsed / 100).toFixed(4));
     if (next !== fraction) {
       applyCommitResult(onCommit(next), () => setDraft(currentPercent));
+    } else {
+      setDraft(currentPercent);
     }
   };
 
@@ -585,7 +590,7 @@ function PercentThresholdInput({
         inputMode="decimal"
         name={name}
         autoComplete="off"
-        aria-label={label}
+        aria-label={`${label} (%)`}
         value={draft}
         disabled={disabled}
         placeholder={formatThresholdPercent(defaultValue)}
@@ -602,6 +607,12 @@ function PercentThresholdInput({
       <span aria-hidden="true" className="text-muted-foreground">
         %
       </span>
+      {invalidStoredValue && (
+        <span className="text-xs text-muted-foreground" role="status">
+          {t('settings.invalidNumber')}{' '}
+          {t('settings.defaultValue', { value: currentPercent + '%' })}
+        </span>
+      )}
     </div>
   );
 }
