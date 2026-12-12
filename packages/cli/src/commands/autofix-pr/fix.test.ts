@@ -52,7 +52,12 @@ import {
   FIX_HEARTBEAT_MS,
   FIX_TIME_LIMIT_MS,
 } from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
-import { autofixPrPaths, writeState, type AutofixPrState } from './state.js';
+import {
+  autofixPrPaths,
+  readState,
+  writeState,
+  type AutofixPrState,
+} from './state.js';
 import { runCiLog } from './ci-log.js';
 import { runCleanup } from './cleanup.js';
 import { runPrepare } from './prepare.js';
@@ -151,6 +156,19 @@ describe('fix-start and fix-end', () => {
     );
     expect(existsSync(paths.fixPath)).toBe(false);
   });
+
+  it.each(['completed', 'failed', 'cancelled'] as const)(
+    'records the claimed %s outcome, not just marker removal',
+    (outcome) => {
+      runFixStart({ pr: 7, attempt: ATTEMPT });
+      expect(readState(paths.statePath)?.activity?.lastFix).toBeUndefined();
+      runFixEnd({ pr: 7, attempt: ATTEMPT, outcome });
+      expect(readState(paths.statePath)?.activity).toMatchObject({
+        events: [{ kind: 'fixStarted' }, { kind: outcome }],
+        lastFix: { kind: outcome },
+      });
+    },
+  );
 
   it('opens an attempt on the watch task and head, and claims it once', () => {
     const opened = runFixStart({ pr: 7, attempt: ATTEMPT });
@@ -259,6 +277,11 @@ describe('fix-start and fix-end', () => {
       lostSnapshot: true,
     });
     expect(fixInFlight(paths)?.attempt).toBe(ATTEMPT);
+    runFixEnd({ pr: 7, attempt: ATTEMPT, outcome: 'completed' });
+    expect(readState(paths.statePath)?.activity).toMatchObject({
+      events: [{ kind: 'fixStarted' }, { kind: 'lostSnapshot' }],
+      lastFix: { kind: 'lostSnapshot' },
+    });
     // Abandoned, it needs none.
     expect(runFixEnd({ pr: 7, attempt: ATTEMPT, abandon: true }).attempt).toBe(
       ATTEMPT,
