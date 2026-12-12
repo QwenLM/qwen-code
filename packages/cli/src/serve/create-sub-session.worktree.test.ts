@@ -5,6 +5,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -30,8 +31,12 @@ it('isolates edits in the configured root and rolls back a rejected relocation b
   const runtimeBaseDir = path.join(root, 'runtime');
   const execution = { workspaceCwd: root, effectiveCwd: root };
   fake.bridge.getSessionExecutionSnapshot = vi.fn(() => execution);
+  // The real bridge reports a canonical (realpath'd) cwd after relocation.
   fake.bridge.setSessionWorktree = vi.fn((_id, worktree) => {
-    Object.assign(execution, { effectiveCwd: worktree.path, worktree });
+    Object.assign(execution, {
+      effectiveCwd: realpathSync.native(worktree.path),
+      worktree,
+    });
   });
   const launcher = createSubSessionLauncher({
     boundWorkspace: root,
@@ -85,6 +90,72 @@ it('isolates edits in the configured root and rolls back a rejected relocation b
       workspaceCwd: root,
       worktreeBase: git('rev-parse', 'HEAD'),
     });
+  } finally {
+    launcher.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+it('removes the worktree after a timed-out sent dispatch whose admission never landed', async () => {
+  const root = await realpath(
+    await mkdtemp(path.join(tmpdir(), 'sub-wt-timeout-')),
+  );
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  const fake = makeFakeBridge({ events: (id) => [turnComplete(id)] });
+  const execution = { workspaceCwd: root, effectiveCwd: root };
+  fake.bridge.getSessionExecutionSnapshot = vi.fn(() => execution);
+  fake.bridge.setSessionWorktree = vi.fn((_id, worktree) => {
+    Object.assign(execution, {
+      effectiveCwd: realpathSync.native(worktree.path),
+      worktree,
+    });
+  });
+  // Admission stalls past the dispatch deadline: onPromptAdmitted never fires,
+  // and the queued turn settles only when the deadline aborts the dispatch.
+  fake.bridge.sendPrompt = vi.fn(
+    (_id, _req, _signal, ctx) =>
+      new Promise<never>((_resolve, reject) => {
+        ctx?.dispatchSignal?.addEventListener('abort', () =>
+          reject(new Error('dispatch aborted')),
+        );
+      }),
+  );
+  const launcher = createSubSessionLauncher({
+    boundWorkspace: root,
+    getBridge: () => fake.bridge,
+    isTrusted: () => true,
+    sentModeDispatchTimeoutMs: 25,
+  });
+  try {
+    git('init', '-q');
+    await writeFile(path.join(root, 'tracked'), 'base');
+    git('add', 'tracked');
+    git(
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.org',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '-qm',
+      'base',
+    );
+    const before = git('worktree', 'list', '--porcelain');
+    await expect(
+      launcher.launch({
+        prompt: 'edit',
+        isolation: 'worktree',
+        completion: 'sent',
+        callerSessionId: 'parent',
+      }),
+    ).rejects.toThrow(/dispatch timed out/);
+    // The deferred rollback closes the child, then removes the prepared
+    // worktree; without chaining the cleanup the checkout would be orphaned.
+    await vi.waitFor(() =>
+      expect(git('worktree', 'list', '--porcelain')).toBe(before),
+    );
   } finally {
     launcher.stop();
     await rm(root, { recursive: true, force: true });
