@@ -5,6 +5,8 @@ import type {
 import type { WebShellSessionArtifact } from './session-artifact-contract';
 import type { DisplayItem } from '../MessageList';
 
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 function isTurnStartMessage(message: { role: string }): boolean {
   return message.role === 'user' || message.role === 'user_shell';
 }
@@ -16,10 +18,12 @@ export function attachTurnOutputs(
   turnArtifacts?: ReadonlyMap<string, readonly WebShellSessionArtifact[]>,
   turnScheduledTasks?: ReadonlyMap<string, readonly TurnOutputScheduledTask[]>,
 ): DisplayItem[] {
+  // Exported documents only carry transcript blocks, without live turn outputs.
   if (
-    (!turnFileChanges || turnFileChanges.size === 0) &&
-    (!turnArtifacts || turnArtifacts.size === 0) &&
-    (!turnScheduledTasks || turnScheduledTasks.size === 0)
+    typeof __QWEN_HTML_EXPORT__ !== 'undefined' ||
+    ((!turnFileChanges || turnFileChanges.size === 0) &&
+      (!turnArtifacts || turnArtifacts.size === 0) &&
+      (!turnScheduledTasks || turnScheduledTasks.size === 0))
   ) {
     return items;
   }
