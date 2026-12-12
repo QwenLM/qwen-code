@@ -383,6 +383,20 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
   });
 
+  it('keeps the busy marker margin compact on both narrow bands, not just ultra-narrow', () => {
+    // A 320/390px phone drawer is data-narrow without being data-ultra-narrow.
+    // Falling back to the base `margin: 0 10px` there costs ~12px of title
+    // width on exactly the band this layout widens.
+    const narrow = declsOf(
+      '.sidebar.mobileOpen[data-narrow] .sessionRow .sessionLoading',
+    );
+    expect(narrow.get('margin-inline')).toBe('4px');
+    const ultra = declsOf(
+      '.sidebar[data-ultra-narrow] .sessionRow .sessionLoading',
+    );
+    expect(ultra.get('margin-inline')).toBe('4px');
+  });
+
   it('scopes the row-hover hide of attention and continuation pills to the meta slot', () => {
     // On two-line rows the pills live in .sessionSecondaryMeta, a sibling of
     // .sessionMetaSlot. An unscoped descendant hide would erase the only

@@ -2091,6 +2091,10 @@ button.livePendingSession:hover {
     display: none;
   }
 
+  /* Both narrow bands need the compact margin: a 320/390px phone drawer is
+     data-narrow without being data-ultra-narrow, and the base 10px margins
+     would cost ~12px of title width there. */
+  .sidebar.mobileOpen[data-narrow] .sessionRow .sessionLoading,
   .sidebar[data-ultra-narrow] .sessionRow .sessionLoading {
     margin-inline: 4px;
   }

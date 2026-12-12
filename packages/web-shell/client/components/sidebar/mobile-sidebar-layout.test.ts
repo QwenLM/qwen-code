@@ -86,9 +86,11 @@ describe('mobile-sidebar-layout', () => {
     expect(columnWidth(240)).toBe(240 - RAIL_WIDTH - 24);
     // Wide hosts hit the cap instead of growing without bound.
     expect(columnWidth(1280)).toBe(DRAWER_MAX - RAIL_WIDTH - 24);
-    // Without the drawer, the host width is the sidebar width; the docked
-    // column carries the same 24px inline padding as the drawer.
-    expect(columnWidth(1280, false)).toBe(1280 - RAIL_WIDTH - 24);
+    // Drawer-only: a docked sidebar is min(--sidebar-width, container / 2)
+    // wide, not the host width, and no caller consumes a docked answer. The
+    // predicate must decline rather than publish a width it does not model.
+    expect(columnWidth(1280, false)).toBeUndefined();
+    expect(columnWidth(390, false)).toBeUndefined();
   });
 
   it('keeps 320/390px phone drawers narrow but not 430px+ drawers', () => {

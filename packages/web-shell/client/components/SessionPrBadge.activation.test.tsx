@@ -15,11 +15,20 @@ const openerState = vi.hoisted(() => ({
   calls: [] as (string | undefined)[],
 }));
 vi.mock('../hooks/useExternalLinkOpener', () => ({
-  useExternalLinkOpener: () => (event: unknown, url: string | undefined) => {
-    openerState.calls.push(url);
-    void event;
-    return openerState.handle;
-  },
+  useExternalLinkOpener:
+    () =>
+    (
+      event: unknown,
+      url: string | undefined,
+      options?: { onOpened?: () => void },
+    ) => {
+      openerState.calls.push(url);
+      void event;
+      // The real opener runs onOpened when the shell accepts the URL; dropping
+      // it here would make every acknowledgement path silently unreachable.
+      if (openerState.handle) options?.onOpened?.();
+      return openerState.handle;
+    },
 }));
 
 (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT =
@@ -219,6 +228,106 @@ describe('SessionPrBadge in-app activation', () => {
       expect(openSpy).not.toHaveBeenCalled();
     } finally {
       openSpy.mockRestore();
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('acknowledges PR attention on the new-tab gestures but not on a plain sheet click', () => {
+    // The button branch acknowledges in two places (shell opener callback and
+    // the browser fallback). Asserting only the opener calls leaves both
+    // deletable, so witness the observable effect: the comment signal clears.
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const baseActivity = {
+      observedAt: new Date().toISOString(),
+      commentsObservedAt: new Date().toISOString(),
+      headSha: 'd'.repeat(40),
+      mergeable: 'mergeable' as const,
+      checks: 'passing' as const,
+    };
+    const newComment = {
+      id: 'PRRC_ack',
+      createdAt: new Date().toISOString(),
+      author: 'octocat',
+    };
+    // `commentIsNew` needs a baselined acknowledgement, so each arm first sees
+    // the PR without a comment and only then receives one.
+    const active: DaemonSessionPrInfo = {
+      ...pr,
+      activity: { ...baseActivity },
+    };
+    const paint = () => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge
+              prs={[active]}
+              sessionId={currentSession}
+              compact
+              onActivate={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    let currentSession = '';
+    const render = (sessionId: string) => {
+      currentSession = sessionId;
+      active.activity = { ...baseActivity };
+      paint();
+      active.activity = { ...baseActivity, latestComment: newComment };
+      paint();
+    };
+    const button = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[data-web-shell-pr-badge]',
+      )!;
+    const hasComment = () =>
+      container.querySelector('[data-pr-signal="comment"]') !== null;
+    const fire = (type: string, init: MouseEventInit) => {
+      act(() => {
+        button().dispatchEvent(
+          new MouseEvent(type, { bubbles: true, cancelable: true, ...init }),
+        );
+      });
+    };
+    try {
+      // Middle-click clears the signal.
+      render('sess-ack-aux');
+      expect(hasComment()).toBe(true);
+      fire('auxclick', { button: 1 });
+      expect(hasComment()).toBe(false);
+
+      // A modified click clears it too.
+      render('sess-ack-modified');
+      expect(hasComment()).toBe(true);
+      fire('click', { metaKey: true });
+      expect(hasComment()).toBe(false);
+
+      // The browser-fallback arm acknowledges as well.
+      openerState.handle = false;
+      const openSpy = vi
+        .spyOn(window, 'open')
+        .mockImplementation(() => null as unknown as Window);
+      try {
+        render('sess-ack-fallback');
+        expect(hasComment()).toBe(true);
+        fire('auxclick', { button: 1 });
+        expect(hasComment()).toBe(false);
+      } finally {
+        openSpy.mockRestore();
+        openerState.handle = true;
+      }
+
+      // A plain click opens the sheet and must NOT acknowledge: the user has
+      // not left for GitHub yet.
+      render('sess-ack-plain');
+      expect(hasComment()).toBe(true);
+      fire('click', {});
+      expect(hasComment()).toBe(true);
+    } finally {
       act(() => root.unmount());
       container.remove();
     }

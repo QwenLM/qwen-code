@@ -27,10 +27,16 @@ export interface EffectiveSidebarColumnOptions {
 }
 
 /**
- * Computes the effective usable width of the sidebar's main session column by
- * mirroring the stylesheet's drawer clamp
+ * Computes the effective usable width of the open drawer's main session column
+ * by mirroring the stylesheet's drawer clamp
  * `clamp(min(--min-width, 100%), container * 0.85, --max-width)`, then
- * subtracting the navigation rail and the home column's inline padding.
+ * subtracting the navigation rail and the column's inline padding.
+ *
+ * Drawer-only on purpose: a docked sidebar is `min(--sidebar-width, container /
+ * 2)` wide, not the host width, and nothing consumes a docked answer — every
+ * `[data-narrow]` rule is scoped under `.sidebar.mobileOpen`. Returning
+ * `undefined` when the drawer is closed keeps the predicate from publishing a
+ * width it does not model.
  */
 export function computeEffectiveSidebarColumnWidth({
   containerWidth,
@@ -43,18 +49,17 @@ export function computeEffectiveSidebarColumnWidth({
 }: EffectiveSidebarColumnOptions): number | undefined {
   const hostWidth = containerWidth ?? viewportWidth;
   if (
+    !mobileOpen ||
     hostWidth === undefined ||
     !Number.isFinite(hostWidth) ||
     hostWidth <= 0
   ) {
     return undefined;
   }
-  const drawerWidth = mobileOpen
-    ? Math.max(
-        Math.min(drawerMinWidth, hostWidth),
-        Math.min(hostWidth * MOBILE_DRAWER_WIDTH_RATIO, drawerMaxWidth),
-      )
-    : hostWidth;
+  const drawerWidth = Math.max(
+    Math.min(drawerMinWidth, hostWidth),
+    Math.min(hostWidth * MOBILE_DRAWER_WIDTH_RATIO, drawerMaxWidth),
+  );
   const columnWidth = railLayout
     ? Math.max(0, drawerWidth - railWidth)
     : drawerWidth;
