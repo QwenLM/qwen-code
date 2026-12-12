@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, KeyboardEvent, MouseEvent } from 'react';
 import type { TodoItem } from '../../adapters/types';
 import type { WebShellBottomStatusItem } from '../../customization';
 import { getTodoStatusIcon } from '../../utils/todos';
@@ -61,9 +61,34 @@ export const TodoPanel = memo(function TodoPanel({
       })
     : statusOnlyLabel;
 
+  // The rows are selectable text, and `click` is dispatched on the nearest
+  // common ancestor of mousedown and mouseup: the click that ends a
+  // drag-selection — and the repeat clicks of a double-click — must not open
+  // the panel. (The first click of a double-click still arrives before the
+  // selection exists; that residual is accepted over adding a dedicated
+  // control row to the card.)
+  const openDetail = (event: MouseEvent<HTMLDivElement>) => {
+    if (!onOpen) return;
+    if (event.detail > 1) return;
+    if (!window.getSelection()?.isCollapsed) return;
+    onOpen();
+  };
+
+  const activateDetail = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!onOpen) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onOpen();
+    }
+  };
+
+  // detailHost gates the ::after bridge band to panels that actually render
+  // a card: a status-only panel must not grow the invisible 8px strip.
   return (
     <section
-      className={styles.panel}
+      className={
+        hasTodos ? `${styles.panel} ${styles.detailHost}` : styles.panel
+      }
       aria-label={title ?? (hasTodos ? t('todo.title') : statusOnlyLabel)}
       tabIndex={0}
     >
@@ -133,7 +158,22 @@ export const TodoPanel = memo(function TodoPanel({
       </div>
 
       {total > 0 && (
-        <div className={styles.detail} role="tooltip">
+        <div
+          className={
+            onOpen
+              ? `${styles.detail} ${styles.detailClickable}`
+              : styles.detail
+          }
+          data-testid="todo-panel-detail"
+          role={onOpen ? 'button' : 'tooltip'}
+          tabIndex={onOpen ? 0 : undefined}
+          // Its own name, not the pill's: two adjacent controls must not
+          // announce identically, and todo.detail.show is the catalog string
+          // TodoView/PlanExecutionView already use for this action.
+          aria-label={onOpen ? t('todo.detail.show') : undefined}
+          onClick={onOpen ? openDetail : undefined}
+          onKeyDown={onOpen ? activateDetail : undefined}
+        >
           {todos.map((todo, index) => (
             <div
               key={`${todo.id || index}:${todo.content}`}
