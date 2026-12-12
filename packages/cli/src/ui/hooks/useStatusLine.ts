@@ -9,7 +9,11 @@ import { exec, type ChildProcess } from 'child_process';
 import wrapAnsi from 'wrap-ansi';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import { getReasoningForDisplay } from '../../acp-integration/model-configuration.js';
+import {
+  getReasoningEffortsForConfig,
+  getReasoningForDisplay,
+} from '../../acp-integration/model-configuration.js';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import type { UIState } from '../contexts/UIStateContext.js';
 import type { SessionMetrics } from '../contexts/SessionContext.js';
@@ -18,7 +22,9 @@ import {
   buildStatusLinePresetData,
   buildStatusLinePresetLines,
   DEFAULT_STATUS_LINE_PRESET_CONFIG,
+  formatModelWithReasoning,
   normalizeStatusLinePresetConfig,
+  normalizeStatusLineText,
   type StatusLinePresetConfig,
   type StatusLinePresetData,
   type StatusLinePresetItemId,
@@ -269,6 +275,7 @@ export function useStatusLineState(
   hideContextIndicator: boolean;
   /** Command output is opaque and may refresh on a timer, unlike a preset. */
   commandSourced?: boolean;
+  reasoningSegment?: { text: string; effort: ReasoningEffort };
 } {
   const settingsStatusLineConfig = getStatusLineConfig(settings);
   const statusLineConfigOverride = uiState.statusLineConfigOverride;
@@ -342,6 +349,37 @@ export function useStatusLineState(
     generationConfig && getReasoningForDisplay(config, generationConfig);
   const reasoningEffortKey =
     reasoningConfig === false ? 'off' : (reasoningConfig?.effort ?? '');
+  // The tier run inside the preset's model-with-reasoning item. The OpenTUI
+  // footer uses it to make only that substring clickable; a command status
+  // line has no such item, so it never yields a target.
+  const reasoningEfforts = statusLinePreset?.items.includes(
+    'model-with-reasoning',
+  )
+    ? getReasoningEffortsForConfig(config)
+    : [];
+  // Derive the click target from the same debounced snapshot that renders the
+  // line. Reading the live config here makes the segment describe a tier the
+  // footer has not painted yet, so the two can disagree for one debounce.
+  const paintedReasoning =
+    presetData?.reasoning && typeof presetData.reasoning === 'object'
+      ? presetData.reasoning
+      : undefined;
+  const reasoningSegment =
+    paintedReasoning?.effort &&
+    // The displayed tier must be one the picker can preselect. A toggle-only
+    // model (empty ladder) or a stale tier outside a narrower ladder stays
+    // inert instead of opening a picker that would persist row 0.
+    reasoningEfforts.includes(paintedReasoning.effort)
+      ? {
+          text: normalizeStatusLineText(
+            formatModelWithReasoning(
+              presetData?.modelDisplayName ?? '',
+              paintedReasoning,
+            ),
+          ),
+          effort: paintedReasoning.effort,
+        }
+      : undefined;
   const prevStateRef = useRef<{
     sessionId: string;
     promptTokenCount: number;
@@ -811,6 +849,7 @@ export function useStatusLineState(
   return {
     lines,
     commandSourced: statusLineConfig?.type === 'command',
+    reasoningSegment,
     useThemeColors: statusLinePreset?.useThemeColors === true,
     respectUserColors:
       statusLineConfig?.type === 'command' &&

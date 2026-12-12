@@ -472,6 +472,15 @@ export function buildStatusLinePresetParts(
   return parts;
 }
 
+/**
+ * Dynamic status-line fields may contain line breaks, but the footer paints
+ * one horizontal line. Keep the same normalization on the clickable segment
+ * so its text still matches the bytes the footer rendered.
+ */
+export function normalizeStatusLineText(text: string): string {
+  return text.replace(/[\n\r\v\f\u0085\u2028\u2029]+/g, ' ');
+}
+
 export function buildStatusLinePresetLines(
   config: StatusLinePresetConfig,
   data: StatusLinePresetData,
@@ -481,8 +490,8 @@ export function buildStatusLinePresetLines(
   // whitespace must survive unchanged.
   const separatorColor = config.useThemeColors && colors?.text.secondary;
   const separator = stylePresetText(' \u00b7 ', separatorColor);
-  const line = buildStatusLinePresetParts(config, data, colors)
-    .join(separator)
-    .replace(/[\n\r\v\f\u0085\u2028\u2029]+/g, ' ');
+  const line = normalizeStatusLineText(
+    buildStatusLinePresetParts(config, data, colors).join(separator),
+  );
   return line ? [line] : [];
 }

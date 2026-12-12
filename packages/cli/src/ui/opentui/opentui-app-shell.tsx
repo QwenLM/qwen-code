@@ -2149,6 +2149,12 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
               shellModeActive={shellModeActive}
               exitHint={exitHint}
               vimMode={props.vimMode}
+              onOpenEffort={
+                streaming || isStatusLineDialogOpen
+                  ? undefined
+                  : () =>
+                      setDialog({ dialog: 'effort', openedFromFooter: true })
+              }
             />
           ) : null}
         </box>
