@@ -16,7 +16,10 @@ import type {
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { restorableAskUserQuestionCallIds } from '@qwen-code/qwen-code-core/core/ask-user-question-restore.js';
 import { goalToolResultProvenance } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
-import type { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
+import {
+  MANAGED_RUNTIME_OUTCOME_UNKNOWN,
+  ManagedRuntimeOutcomeUnknownError,
+} from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { createToolLifecycle } from '@qwen-code/qwen-code-core/telemetry/tool-lifecycle.js';
 import {
   canonicalToolName,
@@ -46,11 +49,12 @@ import {
   type WaitingToolCall,
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ToolExecutionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
-import type {
-  AgentSideConnection,
-  RequestPermissionRequest,
-  RequestPermissionResponse,
-  SessionUpdate,
+import {
+  RequestError,
+  type AgentSideConnection,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
+  type SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import type { Part } from '@google/genai';
 import {
@@ -71,6 +75,20 @@ import type { SessionContext } from './types.js';
 
 const debugLogger = createDebugLogger('ACP_TOOL_BATCH');
 export const deferredToolUpdateContext = new AsyncLocalStorage<true>();
+
+/**
+ * A Managed session whose Runtime tool call ended without a known outcome:
+ * the turn fails, and so does every later one.
+ */
+export function managedOutcomeUnknownError(error: Error): RequestError {
+  // The cause, such as the socket failure, is what tells an operator why.
+  const cause = error.cause instanceof Error ? error.cause.message : undefined;
+  return new RequestError(
+    -32603,
+    cause ? `${error.message} (${cause})` : error.message,
+    { errorKind: MANAGED_RUNTIME_OUTCOME_UNKNOWN },
+  );
+}
 
 /** A Session Workflow plan an `exit_plan_mode` approval carries. */
 export interface TodoPlanApproval {
@@ -859,6 +877,10 @@ export async function runAcpToolBatch(
         (request) => results.get(request) ?? [],
       ),
     };
+  } catch (error) {
+    throw error instanceof ManagedRuntimeOutcomeUnknownError
+      ? managedOutcomeUnknownError(error)
+      : error;
   } finally {
     closed = true;
     resolveRuntimeSettlement?.();

@@ -2590,7 +2590,6 @@ describe('Session', () => {
 
       describe('Managed Runtime outcome', () => {
         it('fails the turn, reporting no result, when a call outcome is unknown', async () => {
-          pinLegacyLoop();
           mockConfig.getApprovalMode = vi
             .fn()
             .mockReturnValue(ApprovalMode.YOLO);
@@ -2710,6 +2709,8 @@ describe('Session', () => {
             // Not a cancellation: the session is blocked.
             expect(await outcome).toMatchObject({
               code: -32603,
+              // No cause: the message is not suffixed with "(undefined)".
+              message: unknown.message,
               data: { errorKind: 'managed_runtime_outcome_unknown' },
             });
             expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();

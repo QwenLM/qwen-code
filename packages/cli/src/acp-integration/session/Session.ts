@@ -622,6 +622,7 @@ import {
 import { SubAgentTracker } from './SubAgentTracker.js';
 import {
   deferredToolUpdateContext,
+  managedOutcomeUnknownError,
   resetAcpToolRetryCounts,
   runAcpToolBatch,
   startAcpSharedLoopRound,
@@ -1160,20 +1161,6 @@ function recordDaemonLoopDetected(
     }
   }
   return true;
-}
-
-/**
- * A Managed session whose Runtime tool call ended without a known outcome:
- * the turn fails, and so does every later one.
- */
-function managedOutcomeUnknownError(error: Error): RequestError {
-  // The cause, such as the socket failure, is what tells an operator why.
-  const cause = error.cause instanceof Error ? error.cause.message : undefined;
-  return new RequestError(
-    -32603,
-    cause ? `${error.message} (${cause})` : error.message,
-    { errorKind: MANAGED_RUNTIME_OUTCOME_UNKNOWN },
-  );
 }
 
 /** The error a model stream reported, thrown as a failed send throws it. */
