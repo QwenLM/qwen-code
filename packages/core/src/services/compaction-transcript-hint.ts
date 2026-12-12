@@ -80,7 +80,16 @@ function isGeneratedTranscriptHintLine(line: string | undefined): boolean {
   );
 }
 
-/** Drops runtime-only hints from a canonical Summary before reusing history. */
+/**
+ * Drops runtime-only hints from a canonical Summary before reusing history.
+ *
+ * `forSummarization` also replaces the trailing resume instruction with a
+ * "previous assistant summary" header, so a repeated compaction cannot read
+ * that generated instruction as a new user request. Its output is
+ * request-only — never persist or replay it as history, because
+ * `detectCompressedPrefixLength` keys compressed-prefix detection, turn
+ * indexing and rewind on that trailer.
+ */
 export function withoutCompactionTranscriptHint(
   history: Content[],
   options?: { forSummarization: boolean },
