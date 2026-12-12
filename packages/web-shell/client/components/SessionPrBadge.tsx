@@ -8,6 +8,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
 } from 'react';
@@ -36,6 +37,7 @@ import { useI18n } from '../i18n';
 import { useExternalLinkOpener } from '../hooks/useExternalLinkOpener';
 import { isExternalOpenUrl } from '../utils/externalOpen';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
+import { canonicalSessionPrUrl } from '../utils/pr-command';
 import {
   isPrOpenForAutofix,
   normalizePrUrlKey,
@@ -635,28 +637,54 @@ export function PrAttentionSignals({
 }
 
 /**
- * The bound PRs the badge can open, in the order given. Bindings whose URL
- * the external opener refuses are filtered out as a defense-in-depth measure
- * on top of the daemon-side validators. Callers that lay out around the badge
- * use this to know whether it renders, and the session details tooltip lists
- * the same set.
+ * The bound PRs the badge can open, deduplicated, in binding order (oldest
+ * first). The input must already be in binding order: a binding that a later
+ * entry repeats is one entry, and the newest occurrence is the one kept.
+ * Bindings whose URL the external opener refuses are filtered out as a
+ * defense-in-depth measure on top of the daemon-side validators. The session
+ * details tooltip lists the same set. A caller that only needs to know whether
+ * the badge renders asks whether any binding is openable instead:
+ * deduplication cannot empty a non-empty set.
  */
 export function openableSessionPrs(
   prs: readonly DaemonSessionPrInfo[],
 ): DaemonSessionPrInfo[] {
-  return prs.filter((pr) => isExternalOpenUrl(pr.url));
+  // The reader validates shape, not uniqueness, so a hand-edited sidecar can
+  // repeat a URL; deduping here keeps the badge's overflow count, the details
+  // rows and the autofix menu on the same set instead of letting one surface
+  // collapse a row the others still count.
+  const seen = new Set<string>();
+  const newestFirst: DaemonSessionPrInfo[] = [];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (!isExternalOpenUrl(pr.url)) continue;
+    const identity = canonicalSessionPrUrl(pr.url);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    newestFirst.push(pr);
+  }
+  return newestFirst.reverse();
 }
 
+/**
+ * Keeps partitioning and the autofix launch gate on the same state set, so a
+ * new state cannot be active in one place and terminal in the other.
+ */
 export function isTerminalSessionPr(
   pr: Pick<DaemonSessionPrInfo, 'state'>,
 ): boolean {
-  return pr.state === 'merged' || pr.state === 'closed';
+  return !isPrOpenForAutofix(pr.state);
 }
 
 export function partitionSessionPrsForDisplay(
   prs: readonly DaemonSessionPrInfo[],
 ): { active: DaemonSessionPrInfo[]; terminal: DaemonSessionPrInfo[] } {
-  const openable = openableSessionPrs(prs);
+  return partitionOpenableSessionPrs(openableSessionPrs(prs));
+}
+
+function partitionOpenableSessionPrs(
+  openable: readonly DaemonSessionPrInfo[],
+): { active: DaemonSessionPrInfo[]; terminal: DaemonSessionPrInfo[] } {
   const active: DaemonSessionPrInfo[] = [];
   const terminal: DaemonSessionPrInfo[] = [];
   for (let i = openable.length - 1; i >= 0; i -= 1) {
@@ -678,6 +706,81 @@ export function orderSessionPrsForDisplay(
 }
 
 const TOOLTIP_MAX_INDIVIDUAL_TERMINAL_PRS = 2;
+
+/**
+ * Lives in its own component so the per-row attention derivation only runs
+ * while the tooltip portal is actually mounted. Inline JSX in the badge body
+ * would recompute every non-primary PR on each sidebar re-render even though
+ * at most one tooltip is open at a time.
+ */
+function PrTooltipOtherPrs({
+  sessionId,
+  entries,
+  collapsedTerminalCount,
+}: {
+  sessionId: SessionPrBadgeProps['sessionId'];
+  entries: readonly DaemonSessionPrInfo[];
+  collapsedTerminalCount: number;
+}) {
+  const { t } = useI18n();
+  return (
+    <div
+      className={styles.prTooltipOtherSection}
+      data-web-shell-pr-badge-other-prs=""
+    >
+      <div className={styles.prTooltipOtherHeading}>
+        {t('sidebar.sessionPrOtherHeading')}
+      </div>
+      {entries.map((entry, index) => {
+        const entryAttention = derivePrAttention(sessionId, entry);
+        const entryDescribed = describePrAttention(entryAttention, t);
+        const entrySignal =
+          selectPrimaryPrAttentionItem(entryDescribed) ??
+          entryDescribed.items[0];
+        const entryStateLabel = sessionPrStateLabel(
+          t,
+          entry.state,
+          entryAttention.isDraft,
+        );
+        const entryStatusLabel = entrySignal?.label ?? entryStateLabel;
+        return (
+          <div
+            key={`${index}-${entry.number}`}
+            className={styles.prTooltipOtherRow}
+            data-web-shell-pr-badge-other-pr={entry.number}
+          >
+            <SessionPrStateIcon
+              state={entry.state}
+              isDraft={entryAttention.isDraft}
+            />
+            <span className={styles.prTooltipOtherNumber}>#{entry.number}</span>
+            {entryStatusLabel ? (
+              <span
+                className={`${styles.prTooltipOtherStatus} ${
+                  entrySignal
+                    ? TONE_CLASS[entrySignal.tone]
+                    : styles.attentionMuted
+                }`}
+              >
+                {entryStatusLabel}
+              </span>
+            ) : null}
+          </div>
+        );
+      })}
+      {collapsedTerminalCount > 0 ? (
+        <div
+          className={styles.prTooltipOtherSummary}
+          data-web-shell-pr-badge-other-terminal-summary=""
+        >
+          {t('sidebar.sessionPrCompletedCount', {
+            count: collapsedTerminalCount,
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 /**
  * The `#N (+M)` pull-request badge shared by the sidebar session row, the
@@ -708,16 +811,23 @@ export function SessionPrBadge({
     getPrAttentionAckVersion,
     getPrAttentionAckVersion,
   );
-  const { active, terminal } = partitionSessionPrsForDisplay(prs);
+  // Deduplicating canonicalizes every binding URL, so it runs once per
+  // binding list, not once per render: the partition, the primary PR and the
+  // attention baseline all read this one set.
+  const openable = useMemo(() => openableSessionPrs(prs), [prs]);
+  const { active, terminal } = useMemo(
+    () => partitionOpenableSessionPrs(openable),
+    [openable],
+  );
   const ordered = [...active, ...terminal];
   const primary = ordered[0];
   useEffect(() => {
     // Baseline every bound openable PR at list render time so non-primary PRs
     // also detect later comments before the details popover is first opened.
-    for (const entry of openableSessionPrs(prs)) {
+    for (const entry of openable) {
       ensurePrAttentionBaseline(sessionId, entry);
     }
-  }, [sessionId, prs]);
+  }, [sessionId, openable]);
   if (!primary) return null;
   const multiple = ordered.length > 1;
   const otherPrs = ordered.slice(1);
@@ -899,67 +1009,11 @@ export function SessionPrBadge({
             {otherPrs.length > 0 ? (
               <>
                 <div className={styles.prTooltipDivider} />
-                <div
-                  className={styles.prTooltipOtherSection}
-                  data-web-shell-pr-badge-other-prs=""
-                >
-                  <div className={styles.prTooltipOtherHeading}>
-                    {t('sidebar.sessionPrOtherHeading')}
-                  </div>
-                  {listedOtherPrs.map((entry, index) => {
-                    const entryAttention = derivePrAttention(sessionId, entry);
-                    const entryDescribed = describePrAttention(
-                      entryAttention,
-                      t,
-                    );
-                    const entrySignal =
-                      selectPrimaryPrAttentionItem(entryDescribed) ??
-                      entryDescribed.items[0];
-                    const entryStateLabel = sessionPrStateLabel(
-                      t,
-                      entry.state,
-                      entryAttention.isDraft,
-                    );
-                    const entryStatusLabel =
-                      entrySignal?.label ?? entryStateLabel;
-                    return (
-                      <div
-                        key={`${index}-${entry.number}`}
-                        className={styles.prTooltipOtherRow}
-                        data-web-shell-pr-badge-other-pr={entry.number}
-                      >
-                        <SessionPrStateIcon
-                          state={entry.state}
-                          isDraft={entryAttention.isDraft}
-                        />
-                        <span className={styles.prTooltipOtherNumber}>
-                          #{entry.number}
-                        </span>
-                        {entryStatusLabel ? (
-                          <span
-                            className={`${styles.prTooltipOtherStatus} ${
-                              entrySignal
-                                ? TONE_CLASS[entrySignal.tone]
-                                : styles.attentionMuted
-                            }`}
-                          >
-                            {entryStatusLabel}
-                          </span>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                  {collapsedOtherTerminalCount > 0 ? (
-                    <div
-                      className={styles.prTooltipOtherSummary}
-                      data-web-shell-pr-badge-other-terminal-summary=""
-                    >
-                      {t('sidebar.sessionPrCompletedCount', {
-                        count: collapsedOtherTerminalCount,
-                      })}
-                    </div>
-                  ) : null}
-                </div>
+                <PrTooltipOtherPrs
+                  sessionId={sessionId}
+                  entries={listedOtherPrs}
+                  collapsedTerminalCount={collapsedOtherTerminalCount}
+                />
               </>
             ) : null}
           </div>
