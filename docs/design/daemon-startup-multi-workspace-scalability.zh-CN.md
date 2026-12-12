@@ -10,10 +10,10 @@
 
 当 `qwen serve` 启动并加载 `N` 个持久化注册工作区（例如生产 Daemon 中常见的 23 个工作区）时，启动延迟与启动后瞬间的 CPU/IO 尖峰随 `N` 线性甚至超线性放大：
 
-1. **全局设置层在启动期被重复读盘并解析 `3N` 遍：**
+1. **全局设置层在启动期最多被重复读盘并解析 `3N` 遍：**
    - 监听前 `resolveStartupChannelSelection` 循环 `N` 个工作区调用 `loadServeFastPathSettings(cwd)`，但每次都重复读取并解析 `systemDefaults`、`user`、`system`、operator sandbox 配置、home `.env` 回退变量与 `realpathSync(homedir)`。
-   - 当存在 `serve.channels` 且工作区数超过 `MAX_CHANNEL_CONTROL_WORKSPACES` 时，`resolveChannelWorkspaceGroupsAtListen` 在监听前第二遍循环 `N` 个工作区调用完整 `loadSettings()` 与 `buildRuntimeEnvironment()`。
-   - `buildRuntime()` 第三遍串行循环 `workspaceInputs.slice(1)`，为每个工作区重复调用 `readOperatorSandboxSettings()` 与完整 `loadSettings()`。
+   - 当存在 `serve.channels` 时，`resolveChannelWorkspaceGroupsAtListen` 在监听时刻对全部 `N` 个非 SSH 工作区循环（任意 `N > 1` 均会触发，含 N=6 与 N=23），并在工作区数超过 `MAX_CHANNEL_CONTROL_WORKSPACES`（`25`）时额外在监听前再执行一次容量校验循环，每次循环为每个工作区调用完整 `loadSettings()` 与 `buildRuntimeEnvironment()`。未配置 `serve.channels` 时只运行 fast-path 扫描与 `buildRuntime()` 两轮循环（`2N`）。
+   - `buildRuntime()` 串行循环 `workspaceInputs.slice(1)`，为每个工作区重复调用 `readOperatorSandboxSettings()` 与完整 `loadSettings()`。
 2. **副工作区全部急切初始化并产生 `N` 个常驻空闲定时器：**
    - `buildRuntime()` 为全部 `N` 个工作区立刻实例化 `AcpSessionBridge`、`DaemonWorkspaceService`、providers/skills/daemon status providers 以及工作区文件系统的 ignore 规则。
    - 每个 `AcpSessionBridge` 在构造期即无条件启动独立 `setInterval` session reaper 并打印 `qwen serve: session reaper started`，导致即使零活跃会话也会产生 `N` 个常驻定时器与 `N` 条刷屏日志。
@@ -50,7 +50,7 @@
   - 导出 `GlobalSettingsLayersSnapshot` 与 `readGlobalSettingsLayersSnapshot()`，一次完成 `operatorSandboxSettings`、`system`、`systemDefaults`、`user`、`qwenHomeRedirectWarning`、`realHomeDir`、`homeEnvFallback`、`initialTrustCheckSettings` 与全局 `errors` 的读取、迁移及环境变量解析。
   - 在 `LoadSettingsOptions` 中新增可选字段 `globalLayersSnapshot?: GlobalSettingsLayersSnapshot`。传入快照（且非 snapshot 模式）时，`readSettingsLayers` 通过 `structuredClone` 克隆预解析的全局 scope 对象（保证不同 `LoadedSettings` 实例间可变状态完全隔离），复制全局 `errors`（保持 `FatalConfigError` 错误报告一致），跳过三个全局设置**文件**的重读。它仍会读取当前工作区的 `.qwen/settings.json`，并在每次调用时实时重读两个 home `.env`，因此省掉的是设置文件，而不是全部全局输入。
   - 在以下 4 处多工作区批量加载路径复用 `GlobalSettingsLayersSnapshot`：
-    1. `resolveChannelWorkspaceGroupsAtListen()`（同时复用已读的 primary 设置，避免循环中把 primary 读两遍）；
+    1. `resolveChannelWorkspaceGroupsAtListen()` 覆盖全部 `N` 个非 SSH 工作区（包含任意 `N > 1` 启用 channel 时的监听期无条件调用，以及 `N > 25` 时的预监听容量校验）；
     2. `buildRuntime()` 的 primary 与 `workspaceInputs.slice(1)` 循环（同时复用 `operatorSandboxSettings`，消除 `N - 1` 次 `readOperatorSandboxSettings()` 调用）；
     3. 运行期 `resolveChannelWorkspaceGroups` 的多工作区校验循环；
     4. `packages/cli/src/serve/server/agent-collaboration-settings.ts` 中通过基于全局文件 stat 指纹校验的全局层缓存复用（任一全局文件变更立即失效、出错不锁死缓存，并启用 `skipLoadEnvironment: true`）。
@@ -109,19 +109,19 @@
 
 - **全局快照过期风险：** `loadSettings()` 本身绝不做跨调用缓存；启动批量循环（`resolveStartupChannelSelection`、`resolveChannelWorkspaceGroupsAtListen`、`buildRuntime`、运行期 channel 分组）在单次同步循环结束后即丢弃快照；`agent-collaboration-settings.ts` 持有与其既有 per-workspace stat 缓存同构的 stat 指纹校验缓存 `cachedGlobal`（覆盖 `system`、`systemDefaults`、`user`、`~/.env` 与 `<qwenHome>/.env`），任一 stat 变更立即失效、出错清空不锁死。所有热重载与持久化路径仍不传快照、实时读盘。
 - **`LoadedSettings` 跨工作区可变对象串扰：** `readSettingsLayers` 为每个工作区通过 `structuredClone` 克隆预解析全局对象，彻底隔离修改。
-- **后台恢复与并发请求竞态：** 所有分支/worktree 创建、重置、恢复与 retention 入口在操作前均等待 `runtime.waitForBranchWorktreeRecovery?.()`；若请求早于 `startPending()` 到达，`waitForSettled()` 会立即惰性触发恢复并等待结清。
-- **文件行数棘轮回归：** 新建内聚小模块（`shared-session-reaper.ts`、`lazy-workspace-providers.ts`、`branch-worktree-recovery-tracker.ts`），确保 `run-qwen-serve.ts`、`server.ts` 与 `session-control-plane.ts` 均满足棘轮上限。
+- **后台恢复与并发请求竞态：** 所有分支/worktree 创建、重置、恢复与 retention 入口在操作前均等待 `runtime.waitForBranchWorktreeRecovery?.()`；若请求早于 `startPending()` 到达，返回的屏障回调会立即惰性触发恢复并等待结清。
+- **文件行数棘轮回归：** 新建内聚小模块（`shared-session-reaper.ts`、`lazy-workspace-providers.ts`、`branch-worktree-recovery-tracker.ts`、`retention-stop-tracker.ts`），确保 `run-qwen-serve.ts`、`server.ts` 与 `session-control-plane.ts` 均满足棘轮上限。
 
 ## 验证与 A/B 实测计划
 
 1. **单元测试与集成测试：**
    - `fast-path-settings.test.ts`：快照复用结果一致性与读盘次数验证。
-   - `settings.test.ts`：`readGlobalSettingsLayersSnapshot()` 一致性、变更隔离、错误透传及默认热读不变性。
-   - `shared-session-reaper.test.ts` 与 `bridge.test.ts`：空载 0 定时器 0 日志、多 bridge 共享 1 个定时器、全空闲后自动停表、单 bridge 异常隔离以及独立 bridge 按需启停。
-   - `worktree-retention-scheduler.test.ts`：启动退避同时推迟首次扫描与常规周期定时器、手动触发与 `initialDelayMs: 0` 注册立即打断退避、`stop()` 干净取消。
-   - `branch-worktree-recovery-tracker.test.ts`：后台延迟启动、并发 `waitForSettled()` 阻塞与惰性触发、generation 关闭取消及 `drainAll`/`drainWorkspace` 收敛。
-   - `lazy-workspace-providers.test.ts`：未访问零实例化、未初始化时 `dispose()`/`invalidate()` 空操作、首次访问按需实例化并复用。
-   - `run-qwen-serve` 集成测试：验证多工作区启动全局读盘次数、零 reaper 刷屏、`runtimeReady` 不被 `recoverBranchWorktreePreparations` 阻塞且并发 branch 请求等待恢复结清。
+   - `settings.global-layers-snapshot.test.ts`：`readGlobalSettingsLayersSnapshot()` 一致性、变更隔离、错误透传、迁移/重定向承接及默认热读不变性。
+   - `shared-session-reaper.test.ts`：空载 0 定时器 0 日志、多 bridge 共享 1 个定时器、全空闲后自动停表、单 bridge 异常隔离、注销保留幸存定时器以及独立 bridge 按需启停。
+   - `worktree-retention-scheduler.test.ts`：启动退避同时推迟首次扫描与常规周期定时器、手动触发与 `initialDelayMs: 0` 注册立即打断退避、`stop()` 干净取消并重同步兄弟定时器、交错期限的尾部重武装。
+   - `branch-worktree-recovery-tracker.test.ts`、`branch-worktree-recovery-consumers.test.ts` 与 `session-worktree-restore.test.ts`：后台延迟启动、并发屏障阻塞与惰性触发、generation 关闭取消、restore 先排空再判忙以及 `drainAll`/`drainWorkspace` 收敛。
+   - `lazy-workspace-providers.test.ts`：未访问零实例化、未初始化时 `dispose()`/`invalidate()` 空操作、首次访问按需实例化并透传返回值。
+   - `multi-workspace-startup-perf.test.ts` 与 `run-qwen-serve.test.ts`：验证多工作区启动全局读盘次数（含与不含 `serve.channels`）、零 reaper 刷屏、默认 30s retention 退避透传、`runtimeReady` 不被 `recoverBranchWorktreePreparations` 阻塞、并发屏障等待及关闭时按代排空。
 2. **质量门禁：**
    - `npm run build && npm run bundle && npm run typecheck`
    - `npm run lint` 与 `prettier --check`
@@ -181,7 +181,7 @@ serve 的 **fast-path** 扫描是另一条复用路径，生命周期也不同�
 
 ### 变异验证
 
-每条承重谓词都通过「删除或中和它并重跑其所属套件」来见证，每次运行后按 sha256 校验逐字节还原源文件。当前矩阵为 **14/14 击杀**：忽略快照复用、冻结 home `.env` 兜底、不重算 trust seed、分别丢弃三处 channel/boot 快照展开、忽略共享 reaper、tick 不淘汰空载 participant、忽略 retention 退避、手动触发仍保留退避、移除 restore 屏障、移除分支路由的 generation 复检、急切加载 `.gitignore`、急切构造 daemon-status provider。
+每条承重谓词都通过「删除或中和它并重跑其所属套件」来见证，每次运行后按 sha256 校验逐字节还原源文件。最初基线矩阵为 **14/14 击杀**：忽略快照复用、冻结 home `.env` 兜底、不重算 trust seed、分别丢弃三处 channel/boot 快照展开、忽略共享 reaper、tick 不淘汰空载 participant、忽略 retention 退避、手动触发仍保留退避、移除 restore 屏障、移除分支路由的 generation 复检、急切加载 `.gitignore`、急切构造 daemon-status provider。
 
 其中 3 条变异最初**存活**，且每条都是真实覆盖缺口而非等价变异；三条都先补上见证再重跑矩阵：
 

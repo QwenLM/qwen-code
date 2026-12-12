@@ -55,7 +55,7 @@ import { randomUUID } from 'node:crypto';
 import './server.js';
 import './core-runtime.js';
 import './workspace-service/index.js';
-import '../config/settings.js';
+import { SETTINGS_VERSION, SETTINGS_VERSION_KEY } from '../config/settings.js';
 import * as branchPreparation from './branch-worktree-preparation.js';
 import * as recoveryTracker from './branch-worktree-recovery-tracker.js';
 import * as workspaceSkillsStatus from './workspace-skills-status.js';
@@ -85,16 +85,30 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     tmpRoot = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-multi-perf-')),
     );
+    const fakeHome = path.join(tmpRoot, 'home');
     qwenHome = path.join(tmpRoot, 'qwen-home');
+    fs.mkdirSync(fakeHome, { recursive: true });
     fs.mkdirSync(qwenHome, { recursive: true });
+    // Isolate HOME / XDG / every inherited QWEN_* var: ConversationWorkspace
+    // derives its default root from HOME (not QWEN_HOME), so a real host
+    // conversations dir triggers an async readLiveConversationScheduledTasks()
+    // loadSettings() that injects +2 user-settings reads into the boot budget.
     savedEnv = {
-      QWEN_HOME: process.env['QWEN_HOME'],
-      QWEN_CODE_SYSTEM_SETTINGS_PATH:
-        process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'],
-      QWEN_CODE_SYSTEM_DEFAULTS_PATH:
-        process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'],
-      QWEN_RUNTIME_DIR: process.env['QWEN_RUNTIME_DIR'],
+      HOME: process.env['HOME'],
+      USERPROFILE: process.env['USERPROFILE'],
+      XDG_CONFIG_HOME: process.env['XDG_CONFIG_HOME'],
+      XDG_CACHE_HOME: process.env['XDG_CACHE_HOME'],
     };
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith('QWEN_')) {
+        savedEnv[key] = process.env[key];
+        delete process.env[key];
+      }
+    }
+    process.env['HOME'] = fakeHome;
+    process.env['USERPROFILE'] = fakeHome;
+    process.env['XDG_CONFIG_HOME'] = path.join(fakeHome, '.config');
+    process.env['XDG_CACHE_HOME'] = path.join(fakeHome, '.cache');
     process.env['QWEN_HOME'] = qwenHome;
     process.env['QWEN_RUNTIME_DIR'] = path.join(tmpRoot, 'runtime');
     process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = path.join(
@@ -110,6 +124,11 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith('QWEN_') && !(key in savedEnv)) {
+        delete process.env[key];
+      }
+    }
     for (const [key, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -123,7 +142,7 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     fs.writeFileSync(
       userSettingsPath,
       JSON.stringify({
-        $version: 3,
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
         security: { folderTrust: { enabled: true } },
         serve: { maxSessions: 8 },
       }),
@@ -137,7 +156,7 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
       fs.writeFileSync(
         path.join(ws, '.qwen', 'settings.json'),
         JSON.stringify({
-          $version: 3,
+          [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
           context: { fileName: `WS_${i}.md` },
         }),
       );
@@ -258,7 +277,7 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     // The differential bound above is blind to a per-BOOT regression: dropping
     // the snapshot at a single boot-time call site adds one read to both arms
     // and leaves the difference untouched. Pin the absolute boot budget too
-    // (measured: 13 reads for 1 workspace, 10 for 6).
+    // (measured: 10 reads for 1 workspace, 10 for 6 with current $version).
     expect(readsFor6Ws).toBeLessThanOrEqual(10);
     // Idle multi-workspace startup starts 0 session reapers and writes 0 reaper logs.
     expect(joinedStderr).not.toContain('session reaper started');
@@ -478,6 +497,12 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
         daemonLogBaseDir: path.join(tmpRoot, 'logs-ret-default'),
       },
     );
+    // Pin the production default value directly rather than only comparing the
+    // constant to itself; otherwise changing the constant to 0 only trips the
+    // indirect boot-read budget above.
+    expect(worktreeRetention.DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS).toBe(
+      30_000,
+    );
     try {
       await hDefault.runtimeReady;
       expect(startRetentionSpy).toHaveBeenCalledWith(
@@ -485,8 +510,7 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
         expect.anything(),
         expect.anything(),
         {
-          initialDelayMs:
-            worktreeRetention.DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS,
+          initialDelayMs: 30_000,
         },
       );
     } finally {
@@ -568,7 +592,7 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     fs.writeFileSync(
       userSettingsPath,
       JSON.stringify({
-        $version: 3,
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
         security: { folderTrust: { enabled: true } },
         serve: { maxSessions: 8, channels: ['telegram'] },
       }),
@@ -581,7 +605,7 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
       fs.writeFileSync(
         path.join(ws, '.qwen', 'settings.json'),
         JSON.stringify({
-          $version: 3,
+          [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
           context: { fileName: `${name}.md` },
           ...(ownsChannel
             ? {

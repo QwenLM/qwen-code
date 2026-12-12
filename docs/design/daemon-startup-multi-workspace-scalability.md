@@ -13,18 +13,20 @@ When `qwen serve` starts with `N` persisted registered workspaces (for example,
 post-boot CPU/IO pressure scale linearly — and in some layers super-linearly —
 with `N`:
 
-1. **Global settings layers are read and parsed `3N` times during boot:**
+1. **Global settings layers are read and parsed up to `3N` times during boot:**
    - Pre-listen `resolveStartupChannelSelection` loops over `N` workspaces and
      calls `loadServeFastPathSettings(cwd)`, which re-reads and re-parses
      `systemDefaults`, `user`, `system`, operator sandbox settings, home `.env`
      fallbacks, and `realpathSync(homedir)` on every iteration.
-   - When `serve.channels` is active and workspace count exceeds
-     `MAX_CHANNEL_CONTROL_WORKSPACES`, `resolveChannelWorkspaceGroupsAtListen`
-     loops over `N` workspaces a second time before listen, calling full
-     `loadSettings()` + `buildRuntimeEnvironment()`.
-   - `buildRuntime()` loops over `workspaceInputs.slice(1)` a third time,
-     calling `readOperatorSandboxSettings()` and full `loadSettings()` per
-     workspace.
+   - When `serve.channels` is active, `resolveChannelWorkspaceGroupsAtListen`
+     loops over all `N` non-SSH workspaces at listen (for every `N > 1`,
+     including N=6 and N=23) — and additionally pre-listen for capacity
+     validation when `workspaceInputs.length > MAX_CHANNEL_CONTROL_WORKSPACES`
+     (`25`) — calling full `loadSettings()` + `buildRuntimeEnvironment()` per
+     workspace. When no `serve.channels` are configured, only the fast-path
+     scan and `buildRuntime()` loops run (`2N`).
+   - `buildRuntime()` loops over `workspaceInputs.slice(1)`, calling
+     `readOperatorSandboxSettings()` and full `loadSettings()` per workspace.
 2. **Eager per-workspace runtime activation and `N` idle timers:**
    - `buildRuntime()` instantiates `AcpSessionBridge`, `DaemonWorkspaceService`,
      providers/skills/daemon status providers, and workspace filesystem ignore
@@ -121,8 +123,9 @@ retention PRs (`#19834` / `#19873`), this change intentionally does **not**:
     and re-reads both home `.env` files live on every call, so the saving is
     on the settings files, not on every global input.
   - Reuse a single loop-scoped `GlobalSettingsLayersSnapshot` in:
-    1. `resolveChannelWorkspaceGroupsAtListen()` (also reusing primary's loaded
-       settings instead of reading primary twice),
+    1. `resolveChannelWorkspaceGroupsAtListen()` across all `N` non-SSH
+       workspaces (both the unconditional at-listen call for any `N > 1` with
+       channels active and the pre-listen capacity check when `N > 25`),
     2. `buildRuntime()` across primary + `workspaceInputs.slice(1)` (also
        reusing `operatorSandboxSettings` instead of calling
        `readOperatorSandboxSettings()` `N - 1` times),
@@ -282,33 +285,43 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
 - **Race between deferred branch recovery and incoming branch requests:** Every
   branch/worktree creation, reset, restore, and retention entry point awaits
   `runtime.waitForBranchWorktreeRecovery?.()` before accessing journals or
-  worktrees, and `waitForSettled()` lazily triggers unstarted recovery if a
+  worktrees, and the returned barrier lazily triggers unstarted recovery if a
   request wins the race against `startPending()`.
 - **File-size ratchet regression:** New cohesive helper modules
   (`shared-session-reaper.ts`, `lazy-workspace-providers.ts`,
-  `branch-worktree-recovery-tracker.ts`) keep `run-qwen-serve.ts`, `server.ts`,
-  and `session-control-plane.ts` under their ratchet ceilings.
+  `branch-worktree-recovery-tracker.ts`, `retention-stop-tracker.ts`) keep
+  `run-qwen-serve.ts`, `server.ts`, and `session-control-plane.ts` under their
+  ratchet ceilings.
 
 ## Validation & A/B Benchmark Plan
 
 1. **Unit & integration tests:**
    - `fast-path-settings.test.ts`: snapshot reuse parity and read-count proof.
-   - `settings.test.ts`: `readGlobalSettingsLayersSnapshot()` parity, mutation
-     isolation, error forwarding, and default hot-read invariance.
-   - `shared-session-reaper.test.ts` + `bridge.test.ts`: zero timers/logs when
-     idle, single shared timer across active bridges, auto-stop when idle,
-     exception isolation, and standalone on-demand parity.
+   - `settings.global-layers-snapshot.test.ts`:
+     `readGlobalSettingsLayersSnapshot()` parity, mutation isolation, error
+     forwarding, migration/redirect carry-through, and default hot-read
+     invariance.
+   - `shared-session-reaper.test.ts`: zero timers/logs when idle, single shared
+     timer across active bridges, auto-stop when idle, exception isolation,
+     survivor preservation on unregister, and standalone on-demand parity.
    - `worktree-retention-scheduler.test.ts`: startup delay defers both initial
      cycle and recurring interval; manual trigger and `initialDelayMs: 0`
-     registration bypass backoff immediately; `stop()` cancels cleanly.
-   - `branch-worktree-recovery-tracker.test.ts`: deferred background execution,
-     concurrent `waitForSettled()` blocking & lazy start, generation-close
-     cancellation, and `drainAll`/`drainWorkspace` settlement.
+     registration bypass backoff immediately; `stop()` cancels cleanly and
+     resyncs sibling timers; trailing re-arm for staggered deadlines.
+   - `branch-worktree-recovery-tracker.test.ts` +
+     `branch-worktree-recovery-consumers.test.ts` +
+     `session-worktree-restore.test.ts`: deferred background execution,
+     concurrent barrier blocking & lazy start, generation-close cancellation,
+     restore busy decision after drain, and `drainAll`/`drainWorkspace`
+     settlement.
    - `lazy-workspace-providers.test.ts`: zero eager instantiation, no-op
-     dispose/invalidate when untouched, lazy instantiation on first read.
-   - `run-qwen-serve` tests verifying multi-workspace boot read counts, zero
-     reaper startup spam, and non-blocking `runtimeReady` with concurrent
-     branch recovery waiting.
+     dispose/invalidate when untouched, lazy instantiation and result
+     forwarding on first read.
+   - `multi-workspace-startup-perf.test.ts` + `run-qwen-serve.test.ts`:
+     multi-workspace boot read counts (with and without `serve.channels`), zero
+     reaper startup spam, default 30 s retention backoff threading, and
+     non-blocking `runtimeReady` with concurrent barrier waiting and
+     per-generation disposal draining.
 2. **Quality gates:**
    - `npm run build && npm run bundle && npm run typecheck`
    - `npm run lint` and `prettier --check`
@@ -460,7 +473,7 @@ temporary `HOME` / `QWEN_HOME` environments (zero mocks):
 
 Every load-bearing predicate was witnessed by deleting or neutralising it and
 re-running its own suite, restoring the file byte-exactly (sha256-checked)
-after each run. The current matrix is **14/14 killed**: snapshot reuse ignored,
+after each run. The initial baseline matrix was **14/14 killed**: snapshot reuse ignored,
 home `.env` fallback frozen, trust seed not recomputed, each of the three
 channel/boot snapshot spreads dropped, shared reaper ignored, idle participant
 not evicted on tick, retention backoff ignored, manual trigger keeping the
