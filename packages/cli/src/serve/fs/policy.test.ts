@@ -51,6 +51,25 @@ describe('shouldIgnore', () => {
     });
   });
 
+  it('applies ignore rules under a child whose name starts with ".."', async () => {
+    // `path.relative` spells this child `..config`; a bare startsWith('..')
+    // escape test returned { ignored: false } and skipped the rules (#19588).
+    const ignore = new Ignore().add(['*.log']);
+    const dir = path.join(workspace, '..config');
+    await fsp.mkdir(dir, { recursive: true });
+    const target = path.join(dir, 'app.log');
+    await fsp.writeFile(target, '');
+    const resolved = await resolveWithinWorkspace(
+      path.join('..config', 'app.log'),
+      workspace,
+      'read',
+    );
+    expect(shouldIgnore(resolved, workspace, ignore)).toEqual({
+      ignored: true,
+      category: 'file',
+    });
+  });
+
   it('flags directory patterns', async () => {
     const ignore = new Ignore().add(['build/']);
     const dir = path.join(workspace, 'build');

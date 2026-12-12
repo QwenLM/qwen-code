@@ -32,10 +32,6 @@ import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 
 function useRuntimeTakeover() {
   beforeEach(async () => {
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'workspaceContext',
-    ).mockResolvedValue([]);
     resetManagedRuntimeDispatchGatesForTest();
     state.root = await mkdtemp(path.join(tmpdir(), 'hosted-harness-test-'));
     state.model.mockReset();

@@ -3,12 +3,14 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen } from '@testing-library/react';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import {
   SessionActionSheet,
   type SessionActionSheetGroupPicker,
   type SessionActionSheetItem,
+  type SessionActionSheetProps,
 } from './SessionActionSheet';
 
 let container: HTMLDivElement;
@@ -49,9 +51,11 @@ afterEach(() => {
 function renderSheet(props: {
   open?: boolean;
   showDetails?: boolean;
+  session?: DaemonSessionSummary;
   actions: SessionActionSheetItem[];
   groupPicker?: SessionActionSheetGroupPicker;
   onOpenChange?: (open: boolean) => void;
+  onRefreshPr?: SessionActionSheetProps['onRefreshPr'];
 }) {
   function Wrapper() {
     const [open, setOpen] = useState(props.open ?? true);
@@ -64,10 +68,11 @@ function renderSheet(props: {
               setOpen(next);
               props.onOpenChange?.(next);
             }}
-            session={baseSession}
-            label={baseSession.displayName!}
+            session={props.session ?? baseSession}
+            label={(props.session ?? baseSession).displayName!}
             time="2m ago"
             completedUnread={false}
+            onRefreshPr={props.onRefreshPr}
             showDetails={props.showDetails ?? true}
             actions={props.actions}
             groupPicker={props.groupPicker}
@@ -82,6 +87,53 @@ function renderSheet(props: {
 }
 
 describe('SessionActionSheet', () => {
+  it('keeps terminal and malformed PR bindings readable without offering refresh', () => {
+    const onRefreshPr = vi.fn();
+    renderSheet({
+      actions: [],
+      onRefreshPr,
+      session: {
+        ...baseSession,
+        prs: [
+          {
+            number: 43,
+            url: 'https://github.com/example/repo/pull/43',
+            state: 'closed',
+          },
+          {
+            number: 99,
+            url: 'https://',
+            state: 'open',
+          },
+          {
+            number: 44,
+            url: 'https://github.com/example/repo/pull/44',
+            state: 'merged',
+          },
+        ],
+      },
+    });
+
+    expect(portalRoot.textContent).toContain('#99');
+    expect(portalRoot.textContent).not.toContain('#43');
+    expect(portalRoot.textContent).not.toContain('#44');
+    const toggle = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-terminal-toggle]',
+    );
+    expect(toggle?.textContent).toBe('Merged / closed PRs (2)');
+    act(() => {
+      toggle?.click();
+    });
+    expect(portalRoot.textContent).toContain('#43');
+    expect(portalRoot.textContent).toContain('#44');
+    for (const number of [43, 99, 44]) {
+      expect(
+        portalRoot.querySelector(`button[aria-label="Refresh PR #${number}"]`),
+      ).toBeNull();
+    }
+    expect(onRefreshPr).not.toHaveBeenCalled();
+  });
+
   it('renders embedded session details and action items inside the portal root', () => {
     const onPin = vi.fn();
     const onDelete = vi.fn();
@@ -119,6 +171,125 @@ describe('SessionActionSheet', () => {
       pinButton!.click();
     });
     expect(onPin).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a primary conclusion and complete decision metadata for every bound PR', () => {
+    const session: DaemonSessionSummary = {
+      ...baseSession,
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-01T10:00:00Z',
+            commentsObservedAt: '2026-12-01T10:00:00Z',
+            headSha: 'a'.repeat(40),
+            checks: 'failing',
+            failingChecks: ['CI / unit'],
+            failingChecksTotal: 2,
+            pendingChecks: ['CI / browser'],
+            pendingChecksTotal: 3,
+            reviewDecision: 'approved',
+          },
+        },
+        {
+          number: 43,
+          url: 'https://github.com/example/repo/pull/43',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-01T10:01:00Z',
+            commentsObservedAt: '2026-12-01T10:01:00Z',
+            headSha: 'b'.repeat(40),
+            checks: 'pending',
+            pendingChecks: ['CI / lint'],
+            reviewDecision: 'review_required',
+          },
+        },
+      ],
+    };
+    renderSheet({ actions: [], session });
+
+    const sheet = portalRoot.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    const primaries = sheet.querySelectorAll(
+      '[data-web-shell-session-pr-primary]',
+    );
+    expect(
+      Array.from(primaries).map((item) =>
+        item.getAttribute('data-web-shell-session-pr-primary'),
+      ),
+    ).toEqual(['ci_pending', 'ci']);
+    expect(sheet.textContent).toContain('CI failing (2)');
+    expect(sheet.textContent).toContain('Checks pending (3)');
+    expect(sheet.textContent).toContain('CI / browser');
+    expect(sheet.textContent).toContain('Remote head aaaaaaa');
+    expect(sheet.textContent).toContain('Remote head bbbbbbb');
+    expect(sheet.textContent).toContain('Synced');
+    for (const primary of primaries) {
+      expect(primary.querySelector('a')).toBeNull();
+    }
+  });
+
+  it('keeps the sheet and old snapshot while a refresh is busy or fails', async () => {
+    const session: DaemonSessionSummary = {
+      ...baseSession,
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-01T10:00:00Z',
+            commentsObservedAt: '2026-12-01T10:00:00Z',
+            headSha: 'a'.repeat(40),
+            checks: 'pending',
+            pendingChecks: ['CI / browser'],
+          },
+        },
+        {
+          number: 44,
+          url: 'https://github.com/example/repo/pull/44',
+          state: 'merged',
+        },
+      ],
+    };
+    let release = () => {};
+    const request = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const onOpenChange = vi.fn();
+    const onRefreshPr = vi.fn(() => request);
+    renderSheet({ actions: [], session, onOpenChange, onRefreshPr });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh PR #42' }));
+    const busy = screen.getByRole('button', {
+      name: 'Refreshing PR #42',
+    });
+    expect(busy.getAttribute('aria-busy')).toBe('true');
+    expect(busy).toHaveProperty('disabled', true);
+    expect(onRefreshPr).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 42 }),
+    );
+
+    await act(async () => {
+      release();
+      await request;
+    });
+    onRefreshPr.mockRejectedValueOnce(new Error('offline'));
+    const ready = await screen.findByRole('button', {
+      name: 'Refresh PR #42',
+    });
+    fireEvent.click(ready);
+    expect(
+      await screen.findByText(
+        /Refresh failed\. Showing the previous snapshot\. offline/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/Remote head aaaaaaa/)).toBeTruthy();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Refresh PR #44' })).toBeNull();
   });
 
   it('navigates to the in-sheet group picker and assigns group or color', async () => {

@@ -4,14 +4,15 @@
 
 ## Problem
 
-In the 1,500-Session Hosted benchmark, the 512 MiB cache reduced cross-Turn history reloads. The median successful Turn still made six resource requests between HTTP acceptance and the model request. Each single-resource fetch incurs writer checks, a retirement read lease, and verification bookkeeping in the Java Store.
+In the 1,500-Session Hosted benchmark, the 512 MiB cache reduced cross-Turn history reloads. The median successful Turn still made six resource requests between HTTP acceptance and the model request. At the time, each single-resource fetch incurred writer checks, a retirement read lease, and verification bookkeeping in the Java Store.
 
 ## Design
 
 - The Live Harness projection groups consecutive inline `managed-message` body references into batches of up to 32. Cache hits stay in process. Journal order, branch checkpoints, compaction records, and chunked message reconstruction keep their existing semantics.
 - The process shares a 256 MiB message-body cache budget across Sessions by default. Operators can set `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB` to a positive MiB value before starting the Harness.
-- `POST /internal/managed-session-store/v1/sessions/{sessionId}/resources:read-batch` takes one `workspaceId` and an ordered list of unique `resourceIds`. The Store validates the same credential and active writer grant as a single read. It holds one retirement read lease, reads the scoped rows together, verifies each resource, and updates their verification times together. The response is ordered and uses the existing resource fields and Base64 bytes.
+- `POST /internal/managed-session-store/v1/sessions/{sessionId}/resources:read-batch` takes one `workspaceId` and an ordered list of unique `resourceIds`. The Store validates the same credential and active writer grant as a single read. It reads the scoped rows together and verifies each resource. The response is ordered and uses the existing resource fields and Base64 bytes.
 - A batch carries at most 2 MiB of raw data. The Store only serves inline `managed-message` resources up to 64 KiB each on this route. The Harness falls back to single reads for an unavailable route or an explicit unsupported batch. Authorization, missing-resource, and integrity failures remain errors. The Harness validates each returned identity, kind, schema, length, and hash.
+- Harness reads of inline resources, single or batched, take no read lease and leave `last_verified_at` unchanged (#19315). Each row arrives with its whole body, so its collection cannot cut a read short. The Store checks again after the read that the Session is not retired. Both routes refuse a caller's transaction, so no caller depends on the locks a lease took. Reads of external objects still hold a lease, and so do Java's own resource reads.
 - Measure connection wait using the existing Druid JMX counters for wait count, accumulated wait time, and connection acquisitions. Report those separately from Turn and Store HTTP time. Keep writer renewal behavior identical in the comparison.
 
 ## Verification

@@ -214,7 +214,9 @@ Extend the existing transcript-based reference grouping to completed `write_file
 
 ## 6. Split out of scope (separate issues)
 
-- A bounded per-artifact revision trail (tool call, hash, size) and revision content snapshots.
+- Per-revision content snapshots and historical hashes and sizes remain out of
+  scope. See [turn attribution](artifact-turn-attribution.md) for the separate
+  Serve revision counter and bounded turn history.
 - Detecting and attributing files created or modified by foreground shell commands.
 - Mapping artifacts from MCP tool result `_meta`.
 

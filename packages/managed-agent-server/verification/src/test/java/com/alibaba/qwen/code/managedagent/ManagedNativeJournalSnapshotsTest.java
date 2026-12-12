@@ -337,6 +337,81 @@ class ManagedNativeJournalSnapshotsTest {
         }
     }
 
+    @Test
+    void publishesAndVerifiesChunkedHookInputPartsWithoutParsingPartBytes() throws Exception {
+        JsonNode templates = ManagedHookRecordContractTest.fixtures().get("templates");
+        var data = ManagedExtensionRecordStoreTest.hookResource(
+                "hook-data", "hook-data", "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var registration = templates.get("hook_registration").deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) registration).set(
+                "catalogRef", ManagedExtensionRecordStoreTest.hookRef(data));
+        for (String status : java.util.List.of("admitted", "running", "settled")) {
+            ((com.fasterxml.jackson.databind.node.ObjectNode) registration).withObject("/run").put("state", status);
+            var regRequest = journal.requestDomain(
+                    "register-" + status, "hook_registration", registration, java.util.List.of(data), 1000);
+            tx.executeWithoutResult(ignored -> journal.commit(regRequest));
+            journal.committed(regRequest);
+        }
+        byte[] inputBytes = ("{\"tool_name\":\"skill\",\"tool_response\":{\"output\":\""
+                + "中文Skill正文".repeat(6_000) + "\"}}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(inputBytes.length).isGreaterThan(60 * 1024);
+        var part1 = ManagedExtensionRecordStoreTest.hookResource(
+                "snap-input-part-1", "managed-hook-input-part",
+                java.util.Arrays.copyOfRange(inputBytes, 0, 60 * 1024));
+        var part2 = ManagedExtensionRecordStoreTest.hookResource(
+                "snap-input-part-2", "managed-hook-input-part",
+                java.util.Arrays.copyOfRange(inputBytes, 60 * 1024, inputBytes.length));
+        var manifestBody = JSON.createObjectNode();
+        manifestBody.putArray("parts")
+                .add(ManagedExtensionRecordStoreTest.hookRef(part1))
+                .add(ManagedExtensionRecordStoreTest.hookRef(part2));
+        var manifest = ManagedExtensionRecordStoreTest.hookResource(
+                "snap-input-chunks", "managed-hook-input-chunks", ExtensionRecordJournal.bytes(manifestBody));
+        var planBody = JSON.createObjectNode();
+        planBody.set("inputRef", ManagedExtensionRecordStoreTest.hookRef(manifest));
+        var plan = ManagedExtensionRecordStoreTest.hookResource(
+                "snap-plan", "managed-hook-plan", ExtensionRecordJournal.bytes(planBody));
+        var execution = (com.fasterxml.jackson.databind.node.ObjectNode) templates.get("hook_execution").deepCopy();
+        execution.set("planRef", ManagedExtensionRecordStoreTest.hookRef(plan));
+        execution.set("inputRef", ManagedExtensionRecordStoreTest.hookRef(manifest));
+        execution.putNull("onceKey");
+        var hookRequest = journal.requestDomain(
+                "hook-chunked", "hook_execution", execution,
+                java.util.List.of(plan, manifest, part1, part2), 1000);
+        tx.executeWithoutResult(ignored -> journal.commit(hookRequest));
+        journal.committed(hookRequest);
+
+        var published = snapshots.publish(TENANT, SESSION, TOKEN, request("chunked-hook-input"));
+        assertThat(published.snapshot().pageCount()).isEqualTo(5);
+        for (String id : java.util.List.of(manifest.resourceId(), part1.resourceId(), part2.resourceId())) {
+            Long pinned = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
+                            + " AND owner_kind = 'NATIVE_SNAPSHOT' AND resource_id = ?",
+                    Long.class, TENANT, SESSION, id);
+            assertThat(pinned).isEqualTo(1L);
+        }
+        assertThat(snapshots.pages(TENANT, WORKSPACE, SESSION, TOKEN, "chunked-hook-input", 0, 100).pages())
+                .hasSize(5);
+
+        jdbc.update("DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
+                        + " AND owner_kind = 'NATIVE_SNAPSHOT' AND resource_id = ?",
+                TENANT, SESSION, part2.resourceId());
+        assertThatThrownBy(() -> snapshots.pages(
+                TENANT, WORKSPACE, SESSION, TOKEN, "chunked-hook-input", 0, 100))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> assertThat(((ManagedAgentException) error).getCode())
+                        .isEqualTo("managed_session_snapshot_corrupt"));
+
+        jdbc.update("DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
+                        + " AND owner_kind = 'JOURNAL' AND resource_id = ?",
+                TENANT, SESSION, part2.resourceId());
+        assertThatThrownBy(() -> snapshots.publish(
+                TENANT, SESSION, TOKEN, request("chunked-hook-input-missing-part")))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> assertThat(((ManagedAgentException) error).getCode())
+                        .isEqualTo("managed_session_snapshot_resource_missing"));
+    }
+
     protected PublishRequest request(String id) {
         var head = sessions.restore(TENANT, WORKSPACE, SESSION, TOKEN);
         return new PublishRequest(WORKSPACE, WRITER, head.writerGeneration(), id,

@@ -141,12 +141,13 @@ final class AgentExecutionOperations {
                 + " target_id, phase, request_json, idempotency_digest, tenant_id, session_id,"
                 + " operation_id, operation_kind, actor_digest, idempotency_key, request_digest, state,"
                 + " admission_stage, delivery_state, session_status_before, actor_id, available_at,"
-                + " gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?,"
-                + " 'CONTEXT_COMPRESSION', ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?)",
+                + " gmt_create, gmt_modified, traceparent, tracestate) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?,"
+                + " 'CONTEXT_COMPRESSION', ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationKey(tenantId, sessionId, OperationKind.CONTEXT_COMPRESSION, operationId)),
                 ManagedSchemaKeys.identity(sessionId), ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)), storeRows.writeJson(request),
                 ManagedSchemaKeys.key(key), tenantId, sessionId, operationId, actorDigest, key, digest,
-                session.status(), actorId, now, now, now);
+                session.status(), actorId, now, now, now,
+                storeRows.traceparent(), storeRows.tracestate());
         return new OperationAdmission(lifecycleOperations.findOperation(tenantId, sessionId, operationId).orElseThrow(), false);
     }
 
@@ -625,8 +626,8 @@ final class AgentExecutionOperations {
                     + " idempotency_digest, tenant_id, session_id, operation_id, operation_kind,"
                     + " actor_digest, idempotency_key, request_digest, state, admission_stage,"
                     + " delivery_state, session_status_before, task_id, available_at, gmt_create,"
-                    + " gmt_modified) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?, ?,"
-                    + " ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?)",
+                    + " gmt_modified, traceparent, tracestate) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?, ?,"
+                    + " ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationKey(tenantId, sessionId, OperationKind.TASK_CANCEL, operationId)),
                 ManagedSchemaKeys.identity(sessionId),
                 ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
@@ -653,7 +654,8 @@ final class AgentExecutionOperations {
                 taskId,
                 now,
                 now,
-                now);
+                now,
+                storeRows.traceparent(), storeRows.tracestate());
         return new OperationAdmission(lifecycleOperations.findOperation(tenantId, sessionId,
                 operationId).orElseThrow(), false);
     }

@@ -1,0 +1,225 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  MAX_RETAINED_SNAPSHOTS,
+  snapshotArgsUnavailable,
+  type WorkflowSnapshot,
+} from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
+import type {
+  ServeSessionTaskStatus,
+  ServeSessionTasksStatus,
+  ServeSessionWorkflowTaskStatus,
+} from './status.js';
+
+export type WorkflowHistoryStorageAnchor = 'workspace' | 'effective';
+
+export type SessionTasksResponseWithAnchor = ServeSessionTasksStatus & {
+  workflowHistoryAnchor?: WorkflowHistoryStorageAnchor;
+  deletedWorkflowRunIds?: string[];
+};
+
+export function stripWorkflowHistoryAnchor(
+  status: SessionTasksResponseWithAnchor,
+): {
+  clean: ServeSessionTasksStatus;
+  anchor: WorkflowHistoryStorageAnchor | undefined;
+  deletedRunIds: readonly string[];
+} {
+  const rawAnchor = status.workflowHistoryAnchor;
+  const anchor =
+    rawAnchor === 'workspace' || rawAnchor === 'effective'
+      ? rawAnchor
+      : undefined;
+  const rawDeleted = status.deletedWorkflowRunIds;
+  const deletedRunIds = Array.isArray(rawDeleted)
+    ? rawDeleted.filter((id): id is string => typeof id === 'string')
+    : [];
+  const hasAnchorKey = Object.hasOwn(status, 'workflowHistoryAnchor');
+  const hasDeletedKey = Object.hasOwn(status, 'deletedWorkflowRunIds');
+  if (!hasAnchorKey && !hasDeletedKey) {
+    return { clean: status, anchor, deletedRunIds };
+  }
+  const {
+    workflowHistoryAnchor: _omittedAnchor,
+    deletedWorkflowRunIds: _omittedDeleted,
+    ...clean
+  } = status;
+  return { clean, anchor, deletedRunIds };
+}
+
+/**
+ * Turns the child's `sessionTasks` response into the caller-facing status,
+ * reading persisted history daemon-locally when the child omitted it.
+ */
+export async function resolveSessionTasksStatus(params: {
+  includeWorkflows: boolean;
+  request: (payload: {
+    includeWorkflows: boolean;
+    includeWorkflowHistory?: boolean;
+  }) => Promise<SessionTasksResponseWithAnchor>;
+  readLocalWorkflowHistory:
+    | ((p: {
+        workspaceCwd: string;
+        effectiveCwd: string;
+        anchor: WorkflowHistoryStorageAnchor;
+      }) => Promise<ServeSessionWorkflowTaskStatus[]>)
+    | undefined;
+  /** Sampled after the round trip so a session registered (or `cd`-ed) while
+   * the RPC was in flight still anchors this poll to its own cwd. */
+  lookupEntry: () =>
+    | { workspaceCwd?: string; effectiveCwd?: string }
+    | undefined;
+  fallbackCwd: string;
+}): Promise<ServeSessionTasksStatus> {
+  const omitWorkflowHistory =
+    params.includeWorkflows && params.readLocalWorkflowHistory !== undefined;
+  const raw = await params.request(
+    omitWorkflowHistory
+      ? { includeWorkflows: true, includeWorkflowHistory: false }
+      : { includeWorkflows: params.includeWorkflows },
+  );
+  const { clean, anchor, deletedRunIds } = stripWorkflowHistoryAnchor(raw);
+  if (!omitWorkflowHistory || !anchor || !params.readLocalWorkflowHistory) {
+    return clean;
+  }
+  const entry = params.lookupEntry();
+  const persisted = await params.readLocalWorkflowHistory({
+    workspaceCwd: entry?.workspaceCwd ?? params.fallbackCwd,
+    effectiveCwd: entry?.effectiveCwd ?? params.fallbackCwd,
+    anchor,
+  });
+  return mergeLocalWorkflowHistoryTasks(clean, persisted, deletedRunIds);
+}
+
+export function mergeLocalWorkflowHistoryTasks(
+  status: ServeSessionTasksStatus,
+  persistedHistory: readonly ServeSessionWorkflowTaskStatus[],
+  deletedRunIds: readonly string[] = [],
+): ServeSessionTasksStatus {
+  const deletedSet = deletedRunIds.length > 0 ? new Set(deletedRunIds) : null;
+  const nonHistoricalTasks: ServeSessionTaskStatus[] = [];
+  const unpersistedHistorical: ServeSessionWorkflowTaskStatus[] = [];
+  const liveWorkflowIds = new Set<string>();
+  for (const task of status.tasks) {
+    if (task.kind === 'workflow' && task.isHistorical === true) {
+      if (!deletedSet?.has(task.id)) {
+        unpersistedHistorical.push(task);
+      }
+    } else {
+      nonHistoricalTasks.push(task);
+      if (task.kind === 'workflow') {
+        liveWorkflowIds.add(task.id);
+      }
+    }
+  }
+  const byRunId = new Map<string, ServeSessionWorkflowTaskStatus>();
+  for (const snapshot of persistedHistory) {
+    if (deletedSet?.has(snapshot.id)) continue;
+    byRunId.set(snapshot.id, snapshot);
+  }
+  for (const snapshot of unpersistedHistorical) {
+    if (!byRunId.has(snapshot.id)) {
+      byRunId.set(snapshot.id, snapshot);
+    }
+  }
+  const retainedHistory = [...byRunId.values()]
+    .sort((a, b) => b.startTime - a.startTime)
+    .slice(0, MAX_RETAINED_SNAPSHOTS)
+    .filter((snapshot) => !liveWorkflowIds.has(snapshot.id));
+  const mergedTasks = [...nonHistoricalTasks, ...retainedHistory].sort(
+    (a, b) => a.startTime - b.startTime,
+  );
+  return {
+    ...status,
+    tasks: mergedTasks,
+  };
+}
+
+function optionalField<K extends string, V>(
+  key: K,
+  value: V | undefined,
+): { [P in K]: V } | Record<string, never> {
+  return value !== undefined
+    ? ({ [key]: value } as { [P in K]: V })
+    : ({} as Record<string, never>);
+}
+
+function plannedPhasesFromMeta(
+  meta: WorkflowSnapshot['meta'] | undefined,
+): ServeSessionWorkflowTaskStatus['plannedPhases'] {
+  if (!meta?.phases?.length) return undefined;
+  return meta.phases.map(({ title, detail }) =>
+    detail === undefined ? { title } : { title, detail },
+  );
+}
+
+export function serializeWorkflowSnapshot(
+  snapshot: WorkflowSnapshot,
+): ServeSessionWorkflowTaskStatus {
+  const end = snapshot.endTime ?? snapshot.startTime;
+  return {
+    kind: 'workflow',
+    id: snapshot.runId,
+    ...optionalField('parentSessionId', snapshot.parentSessionId),
+    isHistorical: true,
+    ...optionalField('argsOmitted', snapshot.argsOmitted),
+    ...optionalField(
+      'argsUnavailable',
+      snapshotArgsUnavailable(snapshot) === undefined
+        ? undefined
+        : (true as const),
+    ),
+    ...optionalField('toolUseId', snapshot.toolUseId),
+    ...optionalField('workflowName', snapshot.workflowName),
+    ...optionalField(
+      'sourceRef',
+      snapshot.sourceRef && { ...snapshot.sourceRef },
+    ),
+    ...optionalField(
+      'workflowCalls',
+      snapshot.workflowCalls?.map((call) => ({ ...call })),
+    ),
+    ...optionalField('workflowCallsTruncated', snapshot.workflowCallsTruncated),
+    ...optionalField('sourceRunId', snapshot.sourceRunId),
+    ...optionalField('startMode', snapshot.startMode),
+    label:
+      snapshot.meta?.name ??
+      snapshot.workflowName ??
+      snapshot.description ??
+      snapshot.runId,
+    description:
+      snapshot.meta?.description ?? snapshot.description ?? snapshot.runId,
+    status: snapshot.status,
+    startTime: snapshot.startTime,
+    ...optionalField('endTime', snapshot.endTime),
+    runtimeMs: Math.max(0, end - snapshot.startTime),
+    isBackgrounded: false,
+    currentPhase: snapshot.phases.at(-1) ?? null,
+    phaseVisits: (snapshot.phaseVisits ?? []).map((visit) => ({ ...visit })),
+    ...optionalField('plannedPhases', plannedPhasesFromMeta(snapshot.meta)),
+    dispatches: (snapshot.dispatches ?? []).map((dispatch) => ({
+      ...dispatch,
+      dependsOn: [...dispatch.dependsOn],
+    })),
+    agentsDispatched: snapshot.agentsDispatched,
+    agentsCompleted: snapshot.agentsCompleted,
+    agentsRespawned: snapshot.agentsRespawned ?? 0,
+    ...optionalField(
+      'sizeWarning',
+      snapshot.sizeWarning ? { ...snapshot.sizeWarning } : undefined,
+    ),
+    tokensSpent: snapshot.tokensSpent,
+    tokenBudgetTotal: snapshot.tokenBudgetTotal,
+    recentLogs: [...snapshot.recentLogs],
+    ...optionalField(
+      'events',
+      snapshot.events?.map((event) => ({ ...event })),
+    ),
+    pendingApprovalCount: 0,
+    ...optionalField('error', snapshot.error),
+  };
+}

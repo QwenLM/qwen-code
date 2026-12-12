@@ -28,7 +28,7 @@ class ManagedSchemaTimeContractTest {
             "ma_session_head=writer_lease_until,gmt_create,gmt_modified,"
                     + "activation_expires_at,claim_lease_until,wake_retry_at",
             "ma_session_journal_tx=gmt_create",
-            "ma_event_stream=gmt_modified",
+            "ma_event_stream=projection_due_at,gmt_modified",
             "ma_public_event=gmt_create",
             "ma_message=gmt_create,gmt_modified",
             "ma_session_record=gmt_create,started_at,settled_at",
@@ -89,7 +89,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(117, count);
+        assertEquals(118, count);
         assertAll(checks);
     }
 

@@ -2853,6 +2853,9 @@ describe('Session', () => {
           mockChatRecordingService.recordNotificationStrict.mock.calls[0]![2],
         ).toMatchObject({ taskId: 'task-1' });
         expect(
+          mockChatRecordingService.recordBackgroundNotificationDelivery,
+        ).toHaveBeenCalledExactlyOnceWith('task-1');
+        expect(
           mockChatRecordingService.recordNotification,
         ).not.toHaveBeenCalled();
         expect(sends[0][3]).not.toHaveProperty('interactionSpan');

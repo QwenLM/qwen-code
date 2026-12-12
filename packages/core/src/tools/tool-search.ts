@@ -142,17 +142,7 @@ export function isDirectToolBridgeAvailable(registry: ToolRegistry): boolean {
   );
 }
 
-const toolSearchDescription = `Reviews function declarations for deferred tools without changing the active tool list.
-
-Deferred tools appear by name in the deferred-tools startup reminder. This tool takes a query, matches it against the deferred tool list, and returns the matched tools' function declarations (name + description + parameter schema) inside a <functions> block.
-
-The returned <functions> block is informational. After reviewing a hidden deferred tool's schema, invoke it through tool_call with its exact name and schema-shaped arguments. Do not call a hidden deferred tool directly: its declaration remains hidden so the model-facing tool list and prompt-cache prefix stay stable (a tool-set refresh may still re-declare it when the live history contains a direct call to it). If select: returns a tool that is already declared, call that tool directly; tool_call accepts hidden deferred tools only.
-
-Query forms:
-- "select:ToolA,ToolB" — fetch these exact tools by name
-- "keyword phrase" — keyword search, up to max_results best matches
-- "+must-word other" — require "must-word" in the name, rank remaining terms
-`;
+const toolSearchDescription = `Review deferred tool declarations by exact name (select:A,B), keywords, or +required plus keywords (require the term in the name). max_results caps results. The <functions> block lists names, descriptions, and parameter schemas. After review, invoke hidden tools via tool_call with the exact name and schema-shaped arguments. Call declared tools directly. Search leaves the active tool list unchanged. A tool-set refresh may re-declare tools called directly in live history.`;
 
 class ToolSearchInvocation extends BaseToolInvocation<
   ToolSearchParams,

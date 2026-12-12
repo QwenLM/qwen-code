@@ -155,14 +155,14 @@
 
 .empty {
   padding-block: 4px;
-  padding-inline: 26px 8px;
+  padding-inline: 30px 8px;
   font-size: 12px;
   color: var(--muted-foreground);
 }
 
 .error {
   padding-block: 4px;
-  padding-inline: 26px 8px;
+  padding-inline: 30px 8px;
   color: var(--error-color);
   font-size: 13px;
 }
@@ -171,7 +171,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-inline-start: 26px;
+  margin-inline-start: 22px;
   padding: 4px 8px;
   border-radius: 8px;
   color: var(--muted-foreground);

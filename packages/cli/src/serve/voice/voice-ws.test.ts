@@ -13,7 +13,10 @@ import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core
 import { createVoiceWsConnectionHandler } from './voice-ws.js';
 import { WorkspaceVoiceCoordinator } from './workspace-voice-coordinator.js';
 import type { DaemonVoiceContext } from './resolve-voice-config.js';
-import type { VoiceStreamSession } from '../../ui/voice/voice-stream-session.js';
+import type {
+  VoiceStreamCallbacks,
+  VoiceStreamSession,
+} from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 
 // The daemon defaults (defaultOpenStream/defaultTranscribe) pass the resolved
@@ -228,6 +231,105 @@ describe('createVoiceWsConnectionHandler', () => {
       type: 'final',
       text: 'batched:5',
     });
+  });
+
+  it('adds streamed segment usage to the session named by stop', async () => {
+    let callbacks: VoiceStreamCallbacks | undefined;
+    const session: VoiceStreamSession = {
+      pushAudio: vi.fn(),
+      finish: vi.fn(async () => {
+        callbacks?.onUsage?.(
+          {
+            inputTokens: 44,
+            outputTokens: 16,
+            cachedTokens: 0,
+            totalTokens: 60,
+          },
+          'qwen3-asr-flash-realtime',
+        );
+        callbacks?.onUsage?.(
+          { inputTokens: 6, outputTokens: 4, cachedTokens: 1, totalTokens: 10 },
+          'qwen3-asr-flash-realtime',
+        );
+        return 'hello';
+      }),
+      abort: vi.fn(),
+    };
+    const recordUsage = vi.fn(async () => undefined);
+    const ws = new FakeWs();
+    createVoiceWsConnectionHandler('/ws', {
+      loadContext: () => streamingCtx(),
+      openStream: async (_ctx, streamCallbacks) => {
+        callbacks = streamCallbacks;
+        return session;
+      },
+      recordUsage,
+    })(ws as never, {} as never);
+
+    ws.text({ type: 'start' });
+    await tick();
+    ws.text({ type: 'stop', sessionId: 'session-1' });
+    await tick();
+
+    expect(ws.frames().at(-1)).toMatchObject({ type: 'final', text: 'hello' });
+    expect(recordUsage).toHaveBeenCalledWith('session-1', {
+      model: 'qwen3-asr-flash-realtime',
+      source: 'voice',
+      inputTokens: 50,
+      outputTokens: 20,
+      cachedTokens: 1,
+      totalTokens: 70,
+      durationMs: expect.any(Number),
+    });
+  });
+
+  it('records batch usage and skips a stop without a session', async () => {
+    const usage = {
+      inputTokens: 60,
+      outputTokens: 16,
+      cachedTokens: 0,
+      totalTokens: 76,
+    };
+    const transcribe = vi.fn(
+      async (
+        _ctx: DaemonVoiceContext,
+        _pcm: Uint8Array,
+        _signal?: AbortSignal,
+        onUsage?: (value: typeof usage, model: string) => void,
+      ) => {
+        onUsage?.(usage, 'qwen3-asr-flash');
+        return 'text';
+      },
+    );
+    const recordUsage = vi.fn(async () => {
+      throw new Error('session gone');
+    });
+    const run = async (stop: Record<string, unknown>) => {
+      const ws = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => batchCtx(),
+        transcribe,
+        recordUsage,
+      })(ws as never, {} as never);
+      ws.text({ type: 'start' });
+      await tick();
+      ws.binary([1, 2]);
+      await tick();
+      ws.text(stop);
+      await tick();
+      return ws;
+    };
+
+    await run({ type: 'stop' });
+    await run({ type: 'stop', sessionId: 42 });
+    expect(recordUsage).not.toHaveBeenCalled();
+
+    const ws = await run({ type: 'stop', sessionId: 'session-2' });
+    expect(ws.frames().at(-1)).toMatchObject({ type: 'final', text: 'text' });
+    expect(recordUsage).toHaveBeenCalledWith(
+      'session-2',
+      expect.objectContaining({ model: 'qwen3-asr-flash', ...usage }),
+    );
   });
 
   it('reports no-model voice config errors to the client', async () => {

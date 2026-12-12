@@ -5,13 +5,11 @@
  */
 
 /**
- * An ACP session runs each scripted scenario three times: with
- * `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` unset, set, and set together with
- * `QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP`. The runs must send the model the
- * same requests, send the client the same `session/update` notifications and
- * end each prompt the same way, and the third must run each of the session's
- * rounds on the event-bus kernel. Differences the shared loop makes on
- * purpose are asserted separately below.
+ * An ACP session runs each scripted scenario twice, with
+ * `QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP` off and on. The runs must send the
+ * model the same requests, send the client the same `session/update`
+ * notifications and end each prompt the same way, and the second must run
+ * each of the session's rounds on the event-bus kernel.
  */
 
 import { spawn } from 'node:child_process';
@@ -25,7 +23,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   CONTAINER_SANDBOX_NO_PROXY,
   fakeServerHostOptions,
@@ -41,6 +39,7 @@ import {
 } from '../fake-openai-server.js';
 import { ACP_HOME_PREFIX, removeScratchDir } from '../scratch-dir.js';
 import { approveProjectHooks } from '../project-hook-approval.js';
+import { isStandaloneDateReminder } from '../helpers/date-reminder.js';
 
 // The agent trusts a client that presents the capability it was started with.
 const PRIVATE_ACP_CAPABILITY_ENV = 'QWEN_CODE_PRIVATE_ACP_CAPABILITY';
@@ -196,14 +195,6 @@ const VOLATILE_KEYS = new Set([
   'qwenTodoPlan',
 ]);
 
-// The current loop runs a Stop-hook or Todo Stop Guard continuation under a
-// prompt id of its own; the shared loop's client keeps the turn's.
-const CONTINUATION_PROMPT_ID =
-  /(########\d+)_(?:stop_hook|todo_stop_guard)_\d+/g;
-
-const DATE_REMINDER =
-  /^<system-reminder>\n(?:Today's date is |The date has changed since earlier in this conversation\. )/;
-
 const toolResults = (messages: JsonObject[]) =>
   messages.filter((message) => message['role'] === 'tool').length;
 
@@ -214,29 +205,27 @@ const userTurns = (messages: JsonObject[]) =>
       !JSON.stringify(message['content']).includes('<system-reminder>'),
   ).length;
 
-const isDateReminder = (part: unknown) =>
-  typeof (part as JsonObject)?.['text'] === 'string' &&
-  DATE_REMINDER.test((part as JsonObject)['text'] as string);
-
 /** Removes the date reminder the client adds when the date changed. */
 function withoutDateReminder(content: unknown): unknown {
   return Array.isArray(content)
-    ? content.filter((part) => !isDateReminder(part))
+    ? content.filter((part) => !isStandaloneDateReminder(part))
     : content;
 }
 
 function normalize(value: unknown, dir: string, sessionId = ''): unknown {
   let text = JSON.stringify(value ?? null)
     .split(dir)
-    .join('<DIR>')
-    .replace(CONTINUATION_PROMPT_ID, '$1');
+    .join('<DIR>');
   if (sessionId) text = text.split(sessionId).join('<SESSION>');
   const replaced = JSON.parse(
     text
       .replace(RANDOM_ID, '<ID>')
       .replace(BACKGROUND_TASK_ID, 'bg_<ID>')
       .replace(PROCESS_ID, '$1<PID>')
-      .replace(RUN_HOME, '<HOME>'),
+      .replace(RUN_HOME, '<HOME>')
+      // Each concurrent arm runs in its own project temp dir, so the
+      // background-shell notification carries a per-arm /tmp/<hash>/ path.
+      .replace(/\/tmp\/[0-9a-f]{64}\//g, '/tmp/<HASH>/'),
   );
   const strip = (node: unknown): unknown => {
     if (Array.isArray(node)) return node.map(strip);
@@ -322,344 +311,349 @@ const allowOnce = () => ({
 });
 
 (IS_CONTAINER_SANDBOX ? describe.skip : describe)(
-  'ACP agent loop parity (experimental.unifiedAgentLoop)',
+  'ACP agent loop parity (experimental.eventBusAgentLoop)',
   () => {
-    let rig: TestRig | undefined;
-    let server: FakeOpenAIServer | undefined;
-
-    afterEach(async () => {
-      await server?.close();
-      server = undefined;
-      await rig?.cleanup();
-      rig = undefined;
-    });
-
-    async function run(
-      scenario: Scenario,
-      shared: boolean,
-      kernel = false,
-    ): Promise<Run> {
-      await server?.close();
-      await rig?.cleanup();
-      rig = new TestRig();
-      await rig.setup(`acp-agent-loop-parity ${scenario.name}`, {
-        // The follow-up suggestion request runs after the prompt returns and
-        // may or may not land before the agent stops, so leave it out.
-        settings: {
-          ...scenario.settings,
-          ui: { enableFollowupSuggestions: false },
-        },
-      });
-      const dir = rig.testDir!;
-      scenario.prepare?.(rig);
-      // Snapshot the fixture's home writes before the child can touch it.
-      const homeBefore = readdirSync(join(dir, '.qwen-home')).sort();
-      let streamingIndex = 0;
-      server = await startFakeOpenAIServer(
-        ({ body }) =>
-          body['stream'] === true
-            ? scenario.reply(
-                (body['messages'] ?? []) as JsonObject[],
-                dir,
-                streamingIndex++,
-              )
-            : (scenario.sideReply?.(body) ?? {
-                content: '{"selected_memories":[]}',
-              }),
-        fakeServerHostOptions(),
-      );
-      const noProxy = IS_CONTAINER_SANDBOX
-        ? CONTAINER_SANDBOX_NO_PROXY
-        : '127.0.0.1,localhost';
-      const qwenHome = mkdtempSync(join(tmpdir(), ACP_HOME_PREFIX));
-      // Project hooks need both authorities available: enable the trust
-      // feature (the inherited rig trust store grants the workspace; no
-      // trust-store file here because the request snapshot encodes this
-      // directory's tree) and record the approval an interactive user
-      // would give for scenarios that declare hooks.
-      writeFileSync(
-        join(qwenHome, 'settings.json'),
-        JSON.stringify({ security: { folderTrust: { enabled: true } } }),
-      );
-      if (scenario.settings?.['hooks']) approveProjectHooks(qwenHome, dir);
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        OPENAI_API_KEY: 'fake-key',
-        OPENAI_BASE_URL: server.baseUrl,
-        OPENAI_MODEL: 'fake-model',
-        QWEN_MODEL: 'fake-model',
-        NO_PROXY: noProxy,
-        no_proxy: noProxy,
-        QWEN_HOME: qwenHome,
-        // TestRig keeps QWEN_RUNTIME_DIR inside the workspace; leaving it
-        // there lets the session runtime write `tmp/<hash>` into the directory
-        // each run's request snapshot encodes, so give each run its own
-        // scratch runtime outside the workspace.
-        QWEN_RUNTIME_DIR: qwenHome,
-        // The debug log records the rounds each loop ran.
-        QWEN_DEBUG_LOG_FILE: '1',
-      };
-      // Force both directions explicitly so an off arm stays off even after a
-      // future surface-default flip, and each arm forces every surface together
-      // (whole-value env) so the process-wide round count is a valid identity.
-      env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'] = shared ? '1' : '0';
-      env['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'] = kernel ? '1' : '0';
-      delete env[PRIVATE_ACP_CAPABILITY_ENV];
-      if (scenario.trustedParent) {
-        env[PRIVATE_ACP_CAPABILITY_ENV] = PARENT_CAPABILITY;
-      }
-      const agent = spawn(
-        'node',
-        [
-          rig.bundlePath,
-          '--acp',
-          ...(scenario.goalTurns ? [] : ['--no-chat-recording']),
-        ],
-        {
-          cwd: dir,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          env,
-        },
-      );
-      let stderr = '';
-      agent.stderr.on('data', (chunk: Buffer) => (stderr += chunk));
-
-      const updates: unknown[] = [];
-      const goalTurnEnds: unknown[] = [];
-      const backgroundTurnEnds: unknown[] = [];
-      const permissions: unknown[] = [];
-      const permissionsAt: number[] = [];
-      const pending = new Map<
-        number,
-        { resolve: (value: unknown) => void; reject: (error: Error) => void }
-      >();
-      let nextId = 1;
-      const send = (message: JsonObject) =>
-        agent.stdin.write(
-          `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`,
-        );
-      const request = (method: string, params: unknown) =>
-        new Promise<unknown>((resolve, reject) => {
-          const id = nextId++;
-          const timer = setTimeout(() => {
-            pending.delete(id);
-            reject(
-              new Error(`${method} timed out\n${stderr.trimEnd().slice(-800)}`),
-            );
-          }, PROMPT_TIMEOUT_MS);
-          pending.set(id, {
-            resolve: (value) => {
-              clearTimeout(timer);
-              resolve(value);
-            },
-            reject: (error) => {
-              clearTimeout(timer);
-              reject(error);
-            },
-          });
-          send({ id, method, params });
+    async function run(scenario: Scenario, kernel: boolean): Promise<Run> {
+      const rig = new TestRig();
+      let server: FakeOpenAIServer | undefined;
+      const armLabel = kernel ? 'kernel' : 'shared';
+      try {
+        await rig.setup(`acp-agent-loop-parity ${scenario.name} ${armLabel}`, {
+          // The follow-up suggestion request runs after the prompt returns and
+          // may or may not land before the agent stops, so leave it out.
+          settings: {
+            ...scenario.settings,
+            ui: { enableFollowupSuggestions: false },
+          },
         });
-      agent.once('close', (code) => {
-        for (const waiter of pending.values()) {
-          waiter.reject(
-            new Error(
-              `agent exited with ${code}\n${stderr.trimEnd().slice(-800)}`,
-            ),
+        const dir = rig.testDir!;
+        scenario.prepare?.(rig);
+        // Snapshot the fixture's home writes before the child can touch it.
+        const homeBefore = readdirSync(join(dir, '.qwen-home')).sort();
+        let streamingIndex = 0;
+        server = await startFakeOpenAIServer(
+          ({ body }) =>
+            body['stream'] === true
+              ? scenario.reply(
+                  (body['messages'] ?? []) as JsonObject[],
+                  dir,
+                  streamingIndex++,
+                )
+              : (scenario.sideReply?.(body) ?? {
+                  content: '{"selected_memories":[]}',
+                }),
+          fakeServerHostOptions(),
+        );
+        const noProxy = IS_CONTAINER_SANDBOX
+          ? CONTAINER_SANDBOX_NO_PROXY
+          : '127.0.0.1,localhost';
+        const qwenHome = mkdtempSync(join(tmpdir(), ACP_HOME_PREFIX));
+        // Project hooks need both authorities available: enable the trust
+        // feature (the inherited rig trust store grants the workspace; no
+        // trust-store file here because the request snapshot encodes this
+        // directory's tree) and record the approval an interactive user
+        // would give for scenarios that declare hooks.
+        writeFileSync(
+          join(qwenHome, 'settings.json'),
+          JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+        );
+        if (scenario.settings?.['hooks']) approveProjectHooks(qwenHome, dir);
+        const env: NodeJS.ProcessEnv = {
+          ...process.env,
+          OPENAI_API_KEY: 'fake-key',
+          OPENAI_BASE_URL: server.baseUrl,
+          OPENAI_MODEL: 'fake-model',
+          QWEN_MODEL: 'fake-model',
+          NO_PROXY: noProxy,
+          no_proxy: noProxy,
+          QWEN_HOME: qwenHome,
+          // TestRig keeps QWEN_RUNTIME_DIR inside the workspace; leaving it
+          // there lets the session runtime write `tmp/<hash>` into the directory
+          // each run's request snapshot encodes, so give each run its own
+          // scratch runtime outside the workspace.
+          QWEN_RUNTIME_DIR: qwenHome,
+          // The debug log records the rounds each loop ran.
+          QWEN_DEBUG_LOG_FILE: '1',
+        };
+        delete env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'];
+        // Force both directions explicitly so the off arm stays off whatever
+        // the surface default, and each arm forces every surface together
+        // (whole-value env) so the process-wide round count is a valid identity.
+        env['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'] = kernel ? '1' : '0';
+        delete env[PRIVATE_ACP_CAPABILITY_ENV];
+        if (scenario.trustedParent) {
+          env[PRIVATE_ACP_CAPABILITY_ENV] = PARENT_CAPABILITY;
+        }
+        const agent = spawn(
+          'node',
+          [
+            rig.bundlePath,
+            '--acp',
+            ...(scenario.goalTurns ? [] : ['--no-chat-recording']),
+          ],
+          {
+            cwd: dir,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env,
+          },
+        );
+        let stderr = '';
+        agent.stderr.on('data', (chunk: Buffer) => (stderr += chunk));
+
+        const updates: unknown[] = [];
+        const goalTurnEnds: unknown[] = [];
+        const backgroundTurnEnds: unknown[] = [];
+        const permissions: unknown[] = [];
+        const permissionsAt: number[] = [];
+        const pending = new Map<
+          number,
+          { resolve: (value: unknown) => void; reject: (error: Error) => void }
+        >();
+        let nextId = 1;
+        const send = (message: JsonObject) =>
+          agent.stdin.write(
+            `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`,
           );
-        }
-        pending.clear();
-      });
-      createInterface({ input: agent.stdout }).on('line', (line) => {
-        if (!line.trim().startsWith('{')) return;
-        const message = JSON.parse(line) as JsonObject;
-        const id = message['id'];
-        const method = message['method'];
-        const params = message['params'] as JsonObject | undefined;
-        if (typeof id === 'number' && method === undefined) {
-          const waiter = pending.get(id);
-          pending.delete(id);
-          if (message['error']) {
-            waiter?.reject(new Error(JSON.stringify(message['error'])));
-          } else {
-            waiter?.resolve(message['result']);
-          }
-          return;
-        }
-        if (method === 'session/update') {
-          updates.push(params?.['update']);
-          return;
-        }
-        if (method === '_qwencode/end_turn' && params?.['source'] === 'goal') {
-          goalTurnEnds.push(params['reason']);
-          return;
-        }
-        if (
-          method === '_qwencode/end_turn' &&
-          params?.['source'] === 'background_notification'
-        ) {
-          backgroundTurnEnds.push(params['reason']);
-          return;
-        }
-        if (typeof id !== 'number' || typeof method !== 'string') return;
-        if (method === 'session/request_permission') {
-          permissions.push(params?.['toolCall']);
-          permissionsAt.push(updates.filter(isPromptUpdate).length);
-          send({
-            id,
-            result: (scenario.permission ?? allowOnce)(params ?? {}),
-          });
-        } else if (method === 'fs/read_text_file') {
-          try {
-            send({
-              id,
-              result: {
-                content: readFileSync(String(params?.['path']), 'utf8'),
+        const request = (method: string, params: unknown) =>
+          new Promise<unknown>((resolve, reject) => {
+            const id = nextId++;
+            const timer = setTimeout(() => {
+              pending.delete(id);
+              reject(
+                new Error(
+                  `${method} timed out\n${stderr.trimEnd().slice(-800)}`,
+                ),
+              );
+            }, PROMPT_TIMEOUT_MS);
+            pending.set(id, {
+              resolve: (value) => {
+                clearTimeout(timer);
+                resolve(value);
+              },
+              reject: (error) => {
+                clearTimeout(timer);
+                reject(error);
               },
             });
-          } catch (error) {
-            send({ id, error: { code: -32000, message: String(error) } });
+            send({ id, method, params });
+          });
+        agent.once('close', (code) => {
+          for (const waiter of pending.values()) {
+            waiter.reject(
+              new Error(
+                `agent exited with ${code}\n${stderr.trimEnd().slice(-800)}`,
+              ),
+            );
           }
-        } else if (method === 'craft/claimTodoStopGuardContinuation') {
-          send({ id, result: { claimed: true, hasQueuedPrompt: false } });
-        } else if (method === 'craft/drainMidTurnQueue') {
-          send({ id, result: { messages: [], hasQueuedPrompt: false } });
-        } else if (method === 'fs/write_text_file') {
-          writeFileSync(
-            String(params?.['path']),
-            String(params?.['content'] ?? ''),
-            'utf8',
-          );
-          send({ id, result: null });
-        } else {
-          send({ id, error: { code: -32601, message: 'Method not found' } });
-        }
-      });
+          pending.clear();
+        });
+        createInterface({ input: agent.stdout }).on('line', (line) => {
+          if (!line.trim().startsWith('{')) return;
+          const message = JSON.parse(line) as JsonObject;
+          const id = message['id'];
+          const method = message['method'];
+          const params = message['params'] as JsonObject | undefined;
+          if (typeof id === 'number' && method === undefined) {
+            const waiter = pending.get(id);
+            pending.delete(id);
+            if (message['error']) {
+              waiter?.reject(new Error(JSON.stringify(message['error'])));
+            } else {
+              waiter?.resolve(message['result']);
+            }
+            return;
+          }
+          if (method === 'session/update') {
+            updates.push(params?.['update']);
+            return;
+          }
+          if (
+            method === '_qwencode/end_turn' &&
+            params?.['source'] === 'goal'
+          ) {
+            goalTurnEnds.push(params['reason']);
+            return;
+          }
+          if (
+            method === '_qwencode/end_turn' &&
+            params?.['source'] === 'background_notification'
+          ) {
+            backgroundTurnEnds.push(params['reason']);
+            return;
+          }
+          if (typeof id !== 'number' || typeof method !== 'string') return;
+          if (method === 'session/request_permission') {
+            permissions.push(params?.['toolCall']);
+            permissionsAt.push(updates.filter(isPromptUpdate).length);
+            send({
+              id,
+              result: (scenario.permission ?? allowOnce)(params ?? {}),
+            });
+          } else if (method === 'fs/read_text_file') {
+            try {
+              send({
+                id,
+                result: {
+                  content: readFileSync(String(params?.['path']), 'utf8'),
+                },
+              });
+            } catch (error) {
+              send({ id, error: { code: -32000, message: String(error) } });
+            }
+          } else if (method === 'craft/claimTodoStopGuardContinuation') {
+            send({ id, result: { claimed: true, hasQueuedPrompt: false } });
+          } else if (method === 'craft/drainMidTurnQueue') {
+            send({ id, result: { messages: [], hasQueuedPrompt: false } });
+          } else if (method === 'fs/write_text_file') {
+            writeFileSync(
+              String(params?.['path']),
+              String(params?.['content'] ?? ''),
+              'utf8',
+            );
+            send({ id, result: null });
+          } else {
+            send({ id, error: { code: -32601, message: 'Method not found' } });
+          }
+        });
 
-      const stopReasons: unknown[] = [];
-      let sessionId = '';
-      let debugLog = '';
-      try {
-        await request('initialize', {
-          protocolVersion: 1,
-          clientCapabilities: {
-            fs: { readTextFile: true, writeTextFile: true },
-          },
-          ...(scenario.trustedParent && {
-            _meta: {
-              'qwen-code/private-parent-capability': PARENT_CAPABILITY,
+        const stopReasons: unknown[] = [];
+        let sessionId = '';
+        let debugLog = '';
+        try {
+          await request('initialize', {
+            protocolVersion: 1,
+            clientCapabilities: {
+              fs: { readTextFile: true, writeTextFile: true },
             },
-          }),
-        });
-        await request('authenticate', { methodId: 'openai' });
-        ({ sessionId } = (await request('session/new', {
-          cwd: dir,
-          mcpServers: [],
-        })) as { sessionId: string });
-        for (const [promptIndex, text] of scenario.prompts.entries()) {
-          let settled = false;
-          const cancelFile = scenario.cancelOnFile;
-          if (cancelFile) {
-            void (async () => {
-              while (!settled && !existsSync(join(dir, cancelFile))) {
-                await new Promise((resolve) => setTimeout(resolve, 50));
-              }
-              if (!settled)
-                send({ method: 'session/cancel', params: { sessionId } });
-            })();
+            ...(scenario.trustedParent && {
+              _meta: {
+                'qwen-code/private-parent-capability': PARENT_CAPABILITY,
+              },
+            }),
+          });
+          await request('authenticate', { methodId: 'openai' });
+          ({ sessionId } = (await request('session/new', {
+            cwd: dir,
+            mcpServers: [],
+          })) as { sessionId: string });
+          for (const [promptIndex, text] of scenario.prompts.entries()) {
+            let settled = false;
+            const cancelFile = scenario.cancelOnFile;
+            if (cancelFile) {
+              void (async () => {
+                while (!settled && !existsSync(join(dir, cancelFile))) {
+                  await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+                if (!settled)
+                  send({ method: 'session/cancel', params: { sessionId } });
+              })();
+            }
+            try {
+              const result = (await request('session/prompt', {
+                sessionId,
+                prompt: [{ type: 'text', text }],
+                ...(scenario.promptMeta?.[promptIndex] && {
+                  _meta: scenario.promptMeta[promptIndex],
+                }),
+              })) as JsonObject;
+              stopReasons.push(result['stopReason']);
+            } catch (error) {
+              stopReasons.push({ error: (error as Error).message });
+            } finally {
+              settled = true;
+            }
           }
-          try {
-            const result = (await request('session/prompt', {
-              sessionId,
-              prompt: [{ type: 'text', text }],
-              ...(scenario.promptMeta?.[promptIndex] && {
-                _meta: scenario.promptMeta[promptIndex],
-              }),
-            })) as JsonObject;
-            stopReasons.push(result['stopReason']);
-          } catch (error) {
-            stopReasons.push({ error: (error as Error).message });
-          } finally {
-            settled = true;
+          const goalDeadline = Date.now() + PROMPT_TIMEOUT_MS;
+          while (
+            (goalTurnEnds.length < (scenario.goalTurns ?? 0) ||
+              backgroundTurnEnds.length < (scenario.backgroundTurns ?? 0)) &&
+            Date.now() < goalDeadline
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          // Every round has logged its marker; let those writes land first.
+          debugLog = await readSettledDebugLog(qwenHome);
+        } finally {
+          agent.kill();
+          await new Promise((resolve) => {
+            if (agent.exitCode !== null || agent.signalCode) resolve(undefined);
+            else agent.once('exit', resolve);
+          });
+          // Keep the runtime state for post-mortem whenever TestRig.cleanup()
+          // keeps the test directory, which it decides by truthiness.
+          if (!process.env['KEEP_OUTPUT']) {
+            await removeScratchDir(qwenHome);
           }
         }
-        const goalDeadline = Date.now() + PROMPT_TIMEOUT_MS;
-        while (
-          (goalTurnEnds.length < (scenario.goalTurns ?? 0) ||
-            backgroundTurnEnds.length < (scenario.backgroundTurns ?? 0)) &&
-          Date.now() < goalDeadline
-        ) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        // Every round has logged its marker; let those writes land first.
-        debugLog = await readSettledDebugLog(qwenHome);
-      } finally {
-        agent.kill();
-        await new Promise((resolve) => {
-          if (agent.exitCode !== null || agent.signalCode) resolve(undefined);
-          else agent.once('exit', resolve);
-        });
-        // Keep the runtime state for post-mortem whenever TestRig.cleanup()
-        // keeps the test directory, which it decides by truthiness.
-        if (!process.env['KEEP_OUTPUT']) {
-          await removeScratchDir(qwenHome);
-        }
-      }
-      // The scratch runtime keeps the session runtime's `tmp/<hash>` and
-      // `usage/` out of the workspace. Comparing against the pre-run listing
-      // avoids copying TestRig's seeded names, and a leak fails here directly
-      // rather than only when the request equality loses a race.
-      expect(readdirSync(join(dir, '.qwen-home')).sort()).toEqual(homeBefore);
-      return {
-        requests: modelRequests(server, dir),
-        dateReminders: streamingMessages(server).filter((messages) =>
-          messages.some(
-            (message) =>
-              Array.isArray(message['content']) &&
-              message['content'].some(isDateReminder),
+        // The scratch runtime keeps the session runtime's `tmp/<hash>` and
+        // `usage/` out of the workspace. Comparing against the pre-run listing
+        // avoids copying TestRig's seeded names, and a leak fails here directly
+        // rather than only when the request equality loses a race.
+        expect(readdirSync(join(dir, '.qwen-home')).sort()).toEqual(homeBefore);
+        return {
+          requests: modelRequests(server, dir),
+          dateReminders: streamingMessages(server).filter((messages) =>
+            messages.some(
+              (message) =>
+                Array.isArray(message['content']) &&
+                message['content'].some(isStandaloneDateReminder),
+            ),
+          ).length,
+          updates: updates
+            .filter(isPromptUpdate)
+            .map((update) => normalize(update, dir, sessionId)),
+          stopReasons: stopReasons.map((reason) =>
+            normalize(reason, dir, sessionId),
           ),
-        ).length,
-        updates: updates
-          .filter(isPromptUpdate)
-          .map((update) => normalize(update, dir, sessionId)),
-        stopReasons: stopReasons.map((reason) =>
-          normalize(reason, dir, sessionId),
-        ),
-        permissions: permissions.map((call) => normalize(call, dir, sessionId)),
-        permissionsAt,
-        goalTurnEnds,
-        backgroundTurnEnds,
-        sharedRounds: (debugLog.match(SHARED_ROUND_LOG) ?? []).length,
-        kernelRounds: countKernelRounds(debugLog),
-      };
+          permissions: permissions.map((call) =>
+            normalize(call, dir, sessionId),
+          ),
+          permissionsAt,
+          goalTurnEnds,
+          backgroundTurnEnds,
+          sharedRounds: (debugLog.match(SHARED_ROUND_LOG) ?? []).length,
+          kernelRounds: countKernelRounds(debugLog),
+        };
+      } finally {
+        await server?.close();
+        await rig.cleanup();
+      }
     }
 
-    /** The current loop, the shared loop, and the shared loop on the kernel. */
-    async function arms(scenario: Scenario) {
-      const current = await run(scenario, false);
-      const shared = await run(scenario, true);
-      const kernel = await run(scenario, true, true);
+    /** The shared loop, and the shared loop on the kernel. */
+    async function arms(
+      scenario: Scenario,
+      options: { sequential?: boolean } = {},
+    ) {
+      const [shared, kernel] = options.sequential
+        ? [await run(scenario, false), await run(scenario, true)]
+        : // Settle both arms so one rejection doesn't skip the other's cleanup.
+          (
+            await Promise.allSettled([
+              run(scenario, false),
+              run(scenario, true),
+            ])
+          ).map((result) => {
+            if (result.status === 'rejected') throw result.reason;
+            return result.value;
+          });
       const dump = process.env['ACP_PARITY_DUMP'];
       if (dump) {
         const slug = scenario.name.replace(/[^a-z0-9]+/gi, '-');
-        for (const [arm, result] of Object.entries({
-          current,
-          shared,
-          kernel,
-        })) {
+        for (const [arm, result] of Object.entries({ shared, kernel })) {
           writeFileSync(
             join(dump, `${slug}.${arm}.json`),
             JSON.stringify(result, null, 1),
           );
         }
       }
-      expect(current.sharedRounds + current.kernelRounds).toBe(0);
       expect(shared.kernelRounds).toBe(0);
       // Each of the session's rounds runs in its own `runAgentLoop` call,
       // which the kernel runs when it is on.
       expect(shared.sharedRounds).toBeGreaterThan(0);
       expect(kernel.sharedRounds).toBe(shared.sharedRounds);
       expect(kernel.kernelRounds).toBe(kernel.sharedRounds);
-      return { current, shared, kernel };
+      return { shared, kernel };
     }
 
     const read = (file: string, id: string) =>
@@ -965,30 +959,28 @@ const allowOnce = () => ({
     it.each(scenarios.map((scenario) => [scenario.name, scenario] as const))(
       '%s: same requests, updates and stop reasons',
       async (_name, scenario) => {
-        const { current, shared, kernel } = await arms(scenario);
+        const { shared, kernel } = await arms(scenario);
 
-        expect(current.backgroundTurnEnds).toHaveLength(
+        expect(shared.backgroundTurnEnds).toHaveLength(
           scenario.backgroundTurns ?? 0,
         );
         if (scenario.goalTurns) {
-          expect(current.goalTurnEnds).toHaveLength(scenario.goalTurns);
+          expect(shared.goalTurnEnds).toHaveLength(scenario.goalTurns);
         }
-        const updates = (run: Run) =>
-          scenario.cutByLoopGuard
-            ? run.updates.filter((update) => !isResponseEnd(update))
-            : run.updates;
+        // The kernel must send, update and stop as the shared loop does.
+        expect(kernel.stopReasons).toEqual(shared.stopReasons);
+        expect(kernel.requests).toEqual(shared.requests);
+        expect(kernel.goalTurnEnds).toEqual(shared.goalTurnEnds);
+        expect(kernel.backgroundTurnEnds).toEqual(shared.backgroundTurnEnds);
+        if (scenario.concurrent) {
+          expect(byToolCall(kernel.updates)).toEqual(
+            byToolCall(shared.updates),
+          );
+        } else {
+          expect(kernel.updates).toEqual(shared.updates);
+        }
+        expect(kernel.permissions).toEqual(shared.permissions);
         for (const arm of [shared, kernel]) {
-          expect(arm.stopReasons).toEqual(current.stopReasons);
-          expect(arm.requests).toEqual(current.requests);
-          expect(arm.goalTurnEnds).toEqual(current.goalTurnEnds);
-          expect(arm.backgroundTurnEnds).toEqual(current.backgroundTurnEnds);
-          if (scenario.concurrent) {
-            expect(byToolCall(updates(arm))).toEqual(
-              byToolCall(updates(current)),
-            );
-          } else {
-            expect(updates(arm)).toEqual(updates(current));
-          }
           if (scenario.cutByLoopGuard) {
             const lastEnd = arm.updates.findLast(isResponseEnd) as JsonObject;
             expect(
@@ -999,14 +991,13 @@ const allowOnce = () => ({
               )['outcome'],
             ).toBe('interrupted');
           }
-          expect(arm.permissions).toEqual(current.permissions);
         }
       },
       120_000,
     );
 
     it('asks for every approval of a batch before running any of its calls, as other surfaces do', async () => {
-      const { current, shared, kernel } = await arms(
+      const { shared, kernel } = await arms(
         scenarios.find(
           ({ name }) => name === 'an approved write between reads',
         )!,
@@ -1018,10 +1009,6 @@ const allowOnce = () => ({
             (update as JsonObject)['status'] === 'in_progress',
         );
 
-      // The current loop asks when it reaches the write, after the first read.
-      expect(current.permissionsAt[0]).toBeGreaterThan(
-        started(current, 'call_in'),
-      );
       for (const arm of [shared, kernel]) {
         expect(arm.permissionsAt[0]).toBeLessThanOrEqual(
           started(arm, 'call_in'),
@@ -1074,12 +1061,11 @@ const allowOnce = () => ({
         },
       };
 
-      const { current, shared, kernel } = await arms(scenario);
+      const { shared, kernel } = await arms(scenario, { sequential: true });
 
-      expect(shared.updates).toEqual(current.updates);
-      expect(kernel.updates).toEqual(current.updates);
-      expect(submitCalls).toEqual([1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 2]);
-      expect(postCalls).toEqual([0, 1, 2, 2, 0, 1, 2, 2, 0, 1, 2, 2]);
+      expect(kernel.updates).toEqual(shared.updates);
+      expect(submitCalls).toEqual([1, 1, 1, 2, 1, 1, 1, 2]);
+      expect(postCalls).toEqual([0, 1, 2, 2, 0, 1, 2, 2]);
       expect(results).toEqual(postCalls);
     }, 120_000);
 
@@ -1104,13 +1090,9 @@ const allowOnce = () => ({
         reply: () => ({ content: 'Model request was not expected.' }),
       };
 
-      for (const [shared, kernel] of [
-        [false, false],
-        [true, false],
-        [true, true],
-      ]) {
+      for (const kernel of [false, true]) {
         const started = Date.now();
-        const arm = await run(scenario, shared, kernel);
+        const arm = await run(scenario, kernel);
         expect(arm.stopReasons).toEqual(['cancelled']);
         expect(arm.requests).toHaveLength(0);
         expect(arm.sharedRounds).toBe(0);
@@ -1120,7 +1102,7 @@ const allowOnce = () => ({
 
     it("blocks a write in plan mode with the scheduler's notice, as other surfaces do", async () => {
       const written: boolean[] = [];
-      const { current, shared, kernel } = await arms({
+      const { shared, kernel } = await arms({
         name: 'a write in plan mode',
         prompts: ['Write the file.'],
         settings: { tools: { approvalMode: 'plan' } },
@@ -1146,36 +1128,15 @@ const allowOnce = () => ({
         expect(content).toHaveLength(1);
         return (content[0]['content'] as JsonObject)['text'] as string;
       };
-      /** Puts a placeholder wherever a string value is the notice. */
-      const withoutNotice = (value: unknown, text: string): unknown =>
-        JSON.parse(JSON.stringify(value), (_key, child: unknown) =>
-          child === text ? '<PLAN MODE NOTICE>' : child,
-        );
-      const currentNotice = notice(current);
       const sharedNotice = notice(shared);
 
-      expect(currentNotice).toMatch(
-        /^Plan mode is active\. The tool "write_file" cannot be executed because it modifies the system\. .*exit_plan_mode/,
-      );
       expect(sharedNotice).toMatch(
         /^Tool blocked by plan mode: "write_file" is not a read-only tool\. .*call exit_plan_mode/,
       );
-      expect(shared.stopReasons).toEqual(current.stopReasons);
-      // Both loops block the write before it runs and ask nothing; only the
-      // notice the model and the client see differs.
-      expect(current.permissions).toEqual([]);
+      // The write is blocked before it runs, and nothing is asked.
       expect(shared.permissions).toEqual([]);
-      expect(current.requests).toHaveLength(2);
-      expect(withoutNotice(shared.requests, sharedNotice)).toEqual(
-        withoutNotice(current.requests, currentNotice),
-      );
-      expect(withoutNotice(shared.updates, sharedNotice)).toEqual(
-        withoutNotice(current.updates, currentNotice),
-      );
-      // The model gets the notice as the call's result on each loop.
-      expect(JSON.stringify(current.requests[1])).toContain(
-        JSON.stringify(currentNotice),
-      );
+      expect(shared.requests).toHaveLength(2);
+      // The model gets the notice as the call's result.
       expect(JSON.stringify(shared.requests[1])).toContain(
         JSON.stringify(sharedNotice),
       );
@@ -1184,20 +1145,19 @@ const allowOnce = () => ({
       expect(kernel.permissions).toEqual([]);
       expect(kernel.requests).toEqual(shared.requests);
       expect(kernel.updates).toEqual(shared.updates);
-      // One reading per run, current first, and none wrote the file.
-      expect(written).toEqual([false, false, false]);
+      // One reading per run, and neither wrote the file.
+      expect(written).toEqual([false, false]);
     }, 120_000);
 
     it('adds no date reminder to a first prompt, as other surfaces do', async () => {
       // The startup context already carries today's date; the client adds a
       // reminder only once the date changes.
-      const { current, shared, kernel } = await arms({
+      const { shared, kernel } = await arms({
         name: 'date reminder',
         prompts: ['Say hello.'],
         reply: () => ({ content: 'Hello there.' }),
       });
 
-      expect(current.dateReminders).toBe(0);
       expect(shared.dateReminders).toBe(0);
       expect(kernel.dateReminders).toBe(0);
     }, 120_000);

@@ -36,6 +36,7 @@ export {
   selectTranscriptBlocksOrderedByEventId,
   selectUnrecognizedDiagnostics,
   UNRECOGNIZED_DIAGNOSTICS_LIMIT,
+  updateLocalUserTranscriptMessage,
 } from './transcript.js';
 export { createDaemonTranscriptStore } from './store.js';
 export { DAEMON_GOAL_STATUS_SENTINEL_PREFIX } from './sentinels.js';

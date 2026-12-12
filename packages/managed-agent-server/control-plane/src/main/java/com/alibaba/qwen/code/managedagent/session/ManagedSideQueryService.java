@@ -7,12 +7,15 @@ import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryMo
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.Create;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.Page;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.Query;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSideQueries;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -32,6 +35,12 @@ public class ManagedSideQueryService {
     private final HarnessConnector harness;
     private final ExecutorService executor;
     private final Map<String, Execution> executions = new ConcurrentHashMap<>();
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value;
+    }
 
     private record Execution(String tenant, String actor, String session, String query,
             SideQueryTarget target, Claim claim, AtomicBoolean submitted, long deadlineAt) {
@@ -75,7 +84,7 @@ public class ManagedSideQueryService {
             Query query = admitted.query();
             try {
                 // Preparing may wait for a poller to claim the Session, which only a virtual thread does.
-                executor.execute(() -> dispatch(tenant, actor, session, query));
+                executor.execute(() -> dispatch(tenant, actor, session, query, admitted.traceContext()));
             } catch (RejectedExecutionException shuttingDown) {
                 interrupt(tenant, session, query.queryId(), "side_query_dispatch_interrupted");
             }
@@ -83,7 +92,19 @@ public class ManagedSideQueryService {
         return queries.get(tenant, actor, session, admitted.query().queryId());
     }
 
-    private void dispatch(String tenant, String actor, String session, Query query) {
+    private void dispatch(String tenant, String actor, String session, Query query, TraceContext admission) {
+        tracer.spanBuilder("managed_agent.side_query.execute").root().link(admission)
+                .attribute("managed_agent.tenant_id", tenant)
+                .attribute("session.id", session)
+                .attribute("managed_agent.query_id", query.queryId())
+                .attribute("managed_agent.side_query_kind", query.kind())
+                .call(span -> {
+                    dispatch(tenant, actor, session, query, span);
+                    return null;
+                });
+    }
+
+    private void dispatch(String tenant, String actor, String session, Query query, ManagedTracer.SpanHandle span) {
         SideQueryTarget target = null;
         Execution execution = null;
         try {
@@ -92,8 +113,9 @@ public class ManagedSideQueryService {
             execution = new Execution(tenant, actor, session, query.queryId(), target, claim, new AtomicBoolean(),
                     query.deadlineAt());
             executions.put(query.queryId(), execution);
-            submit(execution, query.deadlineAt());
+            submit(execution, query.deadlineAt(), span);
         } catch (RuntimeException refused) {
+            span.setError(refused.getClass().getSimpleName(), null);
             if (execution != null) {
                 release(execution);
             } else if (target != null) {
@@ -103,7 +125,7 @@ public class ManagedSideQueryService {
         }
     }
 
-    private void submit(Execution execution, long deadlineAt) {
+    private void submit(Execution execution, long deadlineAt, ManagedTracer.SpanHandle span) {
         boolean sent = false;
         try {
             String base = settings.getSessionStore().getBaseUrl().replaceAll("/+$", "");
@@ -117,10 +139,12 @@ public class ManagedSideQueryService {
             sent = true;
             var result = execution.target().submit(body);
             if (Boolean.FALSE.equals(result.get("active"))) {
+                span.setError("side_query_owner_lost", null);
                 interrupt(execution.tenant(), execution.session(), execution.query(), "side_query_owner_lost");
                 release(execution);
             }
         } catch (RuntimeException uncertain) {
+            span.setError(uncertain.getClass().getSimpleName(), null);
             interrupt(execution.tenant(), execution.session(), execution.query(), "side_query_dispatch_interrupted");
             if (!sent) {
                 release(execution);

@@ -34,7 +34,7 @@ import {
   type ManagedRuntimeWorkerLaunch,
   type ManagedSessionRuntimeWorkerOptions,
 } from './managed-runtime-session-worker.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 /**
  * Records the witness each ledger sweep runs with, so a test can tell the
