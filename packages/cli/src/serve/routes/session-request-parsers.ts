@@ -24,7 +24,7 @@ import {
 import {
   isReservedLiveSessionSource,
   isReservedStandaloneSessionSource,
-} from '../../runtime/live-session-source.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
 import type { ParsedSessionRestoreFields } from './restore-request-fields.js';
 import { parseClientIdHeader } from '../server/request-helpers.js';
 

@@ -16,7 +16,7 @@ import { readSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/ses
 import {
   isReservedStandaloneSessionSource,
   readLoadableLiveConversationMetadata,
-} from '../../runtime/live-session-source.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   SessionNotFoundError,

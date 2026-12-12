@@ -78,6 +78,10 @@ import * as path from 'node:path';
 import type { LoadedSettings } from './config/settings.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
 import { ModSession } from './services/mod-session.js';
+import {
+  STREAMING_DISPATCH_GATE_ROWS,
+  probeStreamingDispatchGate,
+} from './nonInteractiveCli.streaming-dispatch.fixture.js';
 import type { ControlService } from './nonInteractive/control/ControlService.js';
 import {
   CommandKind,
@@ -8666,6 +8670,32 @@ describe('runNonInteractive', () => {
           .map(([chunk]) => String(chunk))
           .join('');
         expect(stdout).toContain('Answer');
+      },
+    );
+
+    it.each(STREAMING_DISPATCH_GATE_ROWS)(
+      '$label',
+      async ({ maxToolCalls, hasModToolHooks, expectStreamingEvent }) => {
+        setupMetricsMock();
+        const probe = await probeStreamingDispatchGate(
+          { maxToolCalls, hasModToolHooks },
+          {
+            config: mockConfig,
+            settings: mockSettings,
+            llmClient: mockLlmClient,
+            executeToolCallMock: mockCoreExecuteToolCall,
+            createStreamFromEvents,
+            answerStream,
+          },
+        );
+        // Only a zero budget may abort; anything else never reached the gate.
+        if (probe.runError !== undefined) {
+          expect(maxToolCalls).toBe(0);
+          expect(String(probe.runError)).toContain('process.exit(55)');
+        }
+        expect(probe.reachedModel).toBe(true);
+        if (hasModToolHooks) expect(probe.modInitializeCalled).toBe(true);
+        expect(probe.publishedToolCallCount).toBe(expectStreamingEvent ? 1 : 0);
       },
     );
   });
