@@ -19,7 +19,9 @@ export type PartialEditResponseFacts = {
   refusedPartialEdits: Set<string>;
 };
 
-// The refusal of a partial edit adds the retry directive from this count.
+// The refusal of a partial edit adds the retry directive from this count. The
+// scheduler's batch guard swaps its budget note for the directive one refusal
+// later; this count is the daemon's own, unchanged by the extraction.
 const PARTIAL_EDIT_DIRECTIVE_AT = 2;
 
 // Counted apart from schema errors and once per response and tool, as the
@@ -49,8 +51,8 @@ export function recordDaemonPartialEditRefusal(
 
 /**
  * The message for a refused partial edit. As in the scheduler, the refusal
- * names the budget the cut spent until the count calls for the retry
- * directive instead (#17306). An incomplete-args refusal has no budget to
+ * names the budget the cut spent (#17306); from the count above the retry
+ * directive replaces that note. An incomplete-args refusal has no budget to
  * name, so it is the bare rejection until the directive applies.
  */
 export function partialEditRefusalMessage(
