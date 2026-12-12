@@ -116,7 +116,6 @@ import {
   type DaemonSessionOwnerSnapshot,
   type DaemonReasoningControls,
   type DaemonProductSessionContext,
-  type DaemonScheduledTask,
   type DaemonStreamingState,
   type SendPromptOptions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -21343,19 +21342,16 @@ export function App({
       const startClient = boundRunRuntimeClientRef.current;
       const taskLists = await Promise.all(
         autofixPrWatchWorkspaceIds.map(async (id, index) => {
-          try {
-            const list = await workspaceActions.listScheduledTasks(id);
-            return {
-              cwd:
-                autofixPrOperableWorkspaces[index]?.cwd ??
-                (id === undefined
-                  ? workspace.capabilities?.workspaceCwd
-                  : undefined),
-              tasks: Array.isArray(list) ? list : [],
-            };
-          } catch {
-            return { cwd: undefined, tasks: [] as DaemonScheduledTask[] };
-          }
+          const key = autofixPrWatchesKey(id);
+          const root = sharedAutofixPrWatches.lists.get(key)?.root;
+          if (key !== entry.workspaceKey && (!root || root !== entry.listRoot))
+            return null;
+          const cwd = autofixPrOperableWorkspaces[index]?.cwd;
+          if (id !== undefined && !cwd) return null;
+          const tasks = await workspaceActions
+            .listScheduledTasks(id)
+            .catch(() => []);
+          return { cwd: cwd ?? workspace.capabilities?.workspaceCwd, tasks };
         }),
       );
       if (
@@ -21364,13 +21360,14 @@ export function App({
       ) {
         return;
       }
-      for (const { cwd, tasks } of taskLists) {
+      closeMobileDrawer();
+      for (const list of taskLists) {
+        if (!list || !Array.isArray(list.tasks)) continue;
+        const { cwd, tasks } = list;
         const owning = tasks.find((task) => {
           const match = watchOfTask(task.prompt, [entry.watch]);
           return (
-            match !== null &&
-            !match.stale &&
-            task.sessionId === entry.watch.session
+            match && !match.stale && task.sessionId === entry.watch.session
           );
         });
         if (owning?.sessionId) {
@@ -21388,6 +21385,8 @@ export function App({
     [
       autofixPrOperableWorkspaces,
       autofixPrWatchWorkspaceIds,
+      sharedAutofixPrWatches.lists,
+      closeMobileDrawer,
       loadSidebarSession,
       openPrWatches,
       reportError,
