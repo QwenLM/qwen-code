@@ -114,11 +114,10 @@ vi.mock('../utils/shell-utils.js', async (importOriginal) => {
     }),
     getCommandRoot: (cmd: string) =>
       stripLeadingEnvAssignments(cmd).split(/\s+/)[0],
-    splitCommands: (cmd: string) =>
-      cmd
-        .split(/\s*&&\s*/)
-        .map((part) => part.trim())
-        .filter(Boolean),
+    // #11882: no splitCommands stub — monitor.ts no longer imports it, and
+    // keeping a stub here would silently paper over a revert of the
+    // splitter migration (the segmentation is pinned by the `;`-separator
+    // test below instead).
     detectCommandSubstitution: (command: string) =>
       /\$\(|`|<\(|>\(/.test(command),
   };
@@ -478,6 +477,20 @@ describe('MonitorTool', () => {
       expect(details.permissionRules).toEqual([
         'Monitor(git add *)',
         'Monitor(git commit *)',
+      ]);
+    });
+
+    // #11882: pins the splitter migration for the confirmation scope —
+    // splitCompoundCommand splits on `;` (and `&&`), so the second
+    // sub-command surfaces for its own rule. The legacy `splitCommands`
+    // stub this file's mock used to define split `&&` only, which would
+    // have kept this command one segment and masked a revert.
+    it('segments ; separators in the confirmation scope (#11882)', async () => {
+      const details = await confirm('tail -f /tmp/app.log; rm -rf /tmp/owned');
+      expect(details.rootCommand).toBe('tail, rm');
+      expect(details.permissionRules).toEqual([
+        'Monitor(tail -f *)',
+        'Monitor(rm -rf *)',
       ]);
     });
 
