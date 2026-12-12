@@ -101,6 +101,11 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Saved to this workspace (.qwen/settings.json).',
   'settings.scope.userFileHint':
     'Saved globally for all workspaces (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'Settings in this category are only configurable in User scope.',
+  'settings.scope.noSettingsInCategory':
+    'No configurable settings in this category.',
+  'settings.scope.switchToUser': 'Switch to User settings',
   'settings.search.placeholder': 'Search settings…',
   'settings.search.ariaLabel': 'Search settings',
   'settings.search.clear': 'Clear search',
@@ -130,6 +135,13 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Modified in ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Also modified in ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Invalid number',
+  'settings.invalidInteger': 'Value must be a whole number.',
+  'settings.numberOutOfRange': (v) =>
+    `Value must be between ${v?.min ?? ''} and ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) => `Value must be at least ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) => `Value must be at most ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'Workspace can only tighten the user setting, not loosen it.',
   'settings.requiresRestart': 'This change requires a restart to take effect.',
   'settings.requiresRestartHint': 'Restart required',
   'settings.requiresRestartItems': (v) => `Pending: ${v?.items ?? ''}`,
@@ -273,6 +285,10 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '修改将写入当前工作区的 .qwen/settings.json。',
   'settings.scope.userFileHint':
     '修改将写入全局配置 ~/.qwen/settings.json，对所有工作区生效。',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    '此分类中的设置仅可在“用户”作用域中配置。',
+  'settings.scope.noSettingsInCategory': '此分类下暂无可配置项。',
+  'settings.scope.switchToUser': '切换到用户设置',
   'settings.search.placeholder': '搜索设置…',
   'settings.search.ariaLabel': '搜索设置',
   'settings.search.clear': '清空搜索',
@@ -295,6 +311,12 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同时在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '无效数字',
+  'settings.invalidInteger': '请输入整数。',
+  'settings.numberOutOfRange': (v) =>
+    `请输入 ${v?.min ?? ''} 至 ${v?.max ?? ''} 之间的数值。`,
+  'settings.numberTooSmall': (v) => `数值不能小于 ${v?.min ?? ''}。`,
+  'settings.numberTooLarge': (v) => `数值不能大于 ${v?.max ?? ''}。`,
+  'settings.tightenOnlyHint': '工作区仅可收紧用户级设置，不能放宽。',
   'settings.requiresRestart': '此更改需要重启后才能生效。',
   'settings.requiresRestartHint': '需重启',
   'settings.requiresRestartItems': (v) => `待生效项：${v?.items ?? ''}`,
@@ -770,6 +792,11 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Сохраняется в эту рабочую область (.qwen/settings.json).',
   'settings.scope.userFileHint':
     'Сохраняется глобально для всех рабочих областей (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'Настройки в этой категории доступны только в пользовательской области.',
+  'settings.scope.noSettingsInCategory':
+    'В этой категории нет доступных настроек.',
+  'settings.scope.switchToUser': 'Перейти к пользовательским настройкам',
   'settings.search.placeholder': 'Поиск настроек…',
   'settings.search.ariaLabel': 'Поиск настроек',
   'settings.search.clear': 'Очистить поиск',
@@ -792,6 +819,15 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Изменено в ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Также изменено в ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Некорректное число',
+  'settings.invalidInteger': 'Введите целое число.',
+  'settings.numberOutOfRange': (v) =>
+    `Значение должно быть от ${v?.min ?? ''} до ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) =>
+    `Значение должно быть не меньше ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) =>
+    `Значение должно быть не больше ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'Рабочая область может только ужесточить пользовательскую настройку.',
   'settings.requiresRestart': 'Это изменение вступит в силу после перезапуска.',
   'settings.requiresRestartHint': 'Нужен перезапуск',
   'settings.requiresRestartItems': (v) =>
@@ -1206,6 +1242,11 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'يُحفظ في مساحة العمل هذه (.qwen/settings.json).',
   'settings.scope.userFileHint':
     'يُحفظ بشكل عام لجميع مساحات العمل (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'لا تتوفر إعدادات هذه الفئة إلا في نطاق المستخدم.',
+  'settings.scope.noSettingsInCategory':
+    'لا توجد إعدادات قابلة للتعديل في هذه الفئة.',
+  'settings.scope.switchToUser': 'التبديل إلى إعدادات المستخدم',
   'settings.search.placeholder': 'ابحث في الإعدادات…',
   'settings.search.ariaLabel': 'البحث في الإعدادات',
   'settings.search.clear': 'مسح البحث',
@@ -1232,6 +1273,13 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(معدّل في ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(معدّل أيضاً في ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'رقم غير صالح',
+  'settings.invalidInteger': 'يجب أن تكون القيمة عدداً صحيحاً.',
+  'settings.numberOutOfRange': (v) =>
+    `يجب أن تكون القيمة بين ${v?.min ?? ''} و ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) => `يجب ألا تقل القيمة عن ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) => `يجب ألا تزيد القيمة عن ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'يمكن لمساحة العمل تشديد إعداد المستخدم فقط، لا تخفيفه.',
   'settings.requiresRestart': 'يتطلب هذا التغيير إعادة التشغيل لتفعيله.',
   'settings.requiresRestartHint': 'يتطلب إعادة تشغيل',
   'settings.requiresRestartItems': (v) =>

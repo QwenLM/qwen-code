@@ -52,9 +52,10 @@ import {
   MAX_CHANNEL_STARTUP_FAILURE_CHANNEL_LENGTH,
 } from './channel-worker-startup-ipc.js';
 import type { ChannelWorkerGroupSnapshot } from './channel-worker-group.js';
-import type {
-  DaemonMetricsBucket,
-  DaemonSlowRouteSummary,
+import {
+  dedupeManagedRuntimesByBridge,
+  type DaemonMetricsBucket,
+  type DaemonSlowRouteSummary,
 } from './daemon-metrics-ring.js';
 import type {
   DaemonWorkspaceService,
@@ -950,7 +951,9 @@ export async function buildDaemonStatusResponse(
     // is excluded (dying channel); registered-but-dormant workspaces have no
     // live child, so the registered count remains unsafe to divide by. A
     // paired runtime holds up to one live child per engine.
-    const managedRuntimes = input.workspaceRegistry?.listManaged();
+    const managedRuntimes = input.workspaceRegistry
+      ? dedupeManagedRuntimesByBridge(input.workspaceRegistry.listManaged())
+      : undefined;
     const liveChildren = (runtime: WorkspaceRuntime): number =>
       runtime.bridge.liveChannelCount ??
       (runtime.bridge.isChannelLive() ? 1 : 0);

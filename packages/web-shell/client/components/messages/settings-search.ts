@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isUserOnlySetting } from './settings-scope-policy';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import { WEB_SHELL_LANGUAGES, languageLabel } from '../../i18n';
 import { OUTPUT_LANGUAGE_SETTING_KEY } from '../../settings';
@@ -85,6 +86,9 @@ export function isSettingVisibleInScope(
   if (setting.key === OUTPUT_LANGUAGE_SETTING_KEY && scope === 'workspace') {
     return false;
   }
+  // Daemon-declared user-only settings (and the legacy fallback for older
+  // daemons) must not render as editable workspace rows that answer 400.
+  if (scope === 'workspace' && isUserOnlySetting(setting)) return false;
   return true;
 }
 

@@ -921,6 +921,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_list',
   'session_last_user_prompt_sort',
   'session_recency_sort',
+  'session_created_at_sort',
   'session_catalog_batch',
   'session_info',
   'session_source_metadata',
@@ -7280,6 +7281,35 @@ describe('createServeApp', () => {
 
       expect(res.status).toBe(503);
       expect(res.body.code).toBe('workspace_draining');
+    });
+
+    it('reads primary settings from the runtime overlay rather than the daemon home', async () => {
+      const home = await fsp.mkdtemp(
+        path.join(serverTestEnvironmentRoot, 'primary-'),
+      );
+      await fsp.writeFile(
+        path.join(home, 'settings.json'),
+        JSON.stringify({ serve: { maxSessions: 137 } }),
+      );
+      const app = createServeApp(baseOpts, undefined, {
+        bridge: fakeBridge(),
+        primaryRuntimeEnv: {
+          mode: 'runtime-overlay',
+          overlayKeys: ['QWEN_HOME'],
+          effectiveEnv: { QWEN_HOME: home },
+        },
+        persistSetting: vi.fn(),
+      });
+      const res = await request(app)
+        .get('/workspace/settings')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .expect(200);
+      expect(res.body.settings).toContainEqual(
+        expect.objectContaining({
+          key: 'serve.maxSessions',
+          values: expect.objectContaining({ user: 137 }),
+        }),
+      );
     });
 
     it('returns runtime unavailable before trust errors while primary trust is applying', async () => {
@@ -28105,12 +28135,21 @@ describe('createServeApp', () => {
             ? { items: [first], nextCursor: 1, hasMore: true }
             : { items: [second], nextCursor: undefined, hasMore: false },
         );
-      const readSidecar = vi.fn(async () => null);
+      // Organized queries read their snapshot first. Keep sidecars in flight
+      // until all five queries have reached the live merge, even without a watcher.
+      const sidecar = deferred<null>();
+      const readSidecar = vi.fn(() => sidecar.promise);
       mockWt.readSidecar = readSidecar;
 
       try {
         const bridge = fakeBridge();
-        const readOptions = { runtimeBaseDir: runtimeDir };
+        let observed = 0;
+        const readOptions = {
+          runtimeBaseDir: runtimeDir,
+          onLiveSessionsObserved: () => {
+            if (++observed === 5) sidecar.resolve(null);
+          },
+        };
         const results = await Promise.all([
           listWorkspaceSessionsForResponse(
             bridge,
@@ -28152,6 +28191,7 @@ describe('createServeApp', () => {
         expect(listSessionsSpy).toHaveBeenCalledTimes(2);
         expect(readSidecar).toHaveBeenCalledTimes(2);
       } finally {
+        sidecar.resolve(null);
         listSessionsSpy.mockRestore();
         mockWt.readSidecar = undefined;
       }

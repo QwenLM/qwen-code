@@ -106,12 +106,14 @@ export interface DaemonMetricsBucket {
   /** Output (completion) tokens attributed to model turns in this window. */
   tokensOut: number;
 
-  // —— ACP child process (gauge @ seal; self-reported over ACP) ——
-  /** ACP child process CPU utilization at seal time, percent of total capacity
-   *  across all cores (clamped [0,100]) — where the real LLM/tool work runs (the
-   *  daemon itself mostly just forwards). 0 when no child / not reported. */
+  // —— ACP child processes (gauge @ seal; self-reported over ACP) ——
+  /** Aggregate ACP child process CPU utilization across all managed workspace
+   *  runtimes at seal time, percent of total capacity across all cores
+   *  (clamped [0,100]) — where the real LLM/tool work runs (the daemon itself
+   *  mostly just forwards). 0 when no child / not reported. */
   childCpuPercent: number;
-  /** ACP child process resident set size at seal time (bytes); 0 when none. */
+  /** Aggregate ACP child process resident set size across all managed
+   *  workspace runtimes at seal time (bytes); 0 when none. */
   childRssBytes: number;
 }
 
@@ -129,9 +131,9 @@ export interface DaemonMetricsGauges {
   acpConnections: number;
   /** Per-window rate-limit rejections (host diffs the since-start counter). */
   rateLimitRejected: number;
-  /** ACP child process CPU % (self-reported over ACP); 0 when no child. */
+  /** Aggregate ACP child process CPU % across managed runtimes; 0 when none. */
   childCpuPercent: number;
-  /** ACP child process RSS bytes (self-reported over ACP); 0 when no child. */
+  /** Aggregate ACP child process RSS bytes across managed runtimes; 0 when none. */
   childRssBytes: number;
 }
 
@@ -568,5 +570,64 @@ export function buildDaemonPerfSnapshot<TEventLoop, TPipe>(
       inbound: { ...pipe.inbound },
       outbound: { ...pipe.outbound },
     },
+  };
+}
+
+export interface ChildResourceSnapshotLike {
+  readonly rssBytes: number;
+  readonly cpuPercent: number;
+}
+
+export interface ChildResourceBridgeLike {
+  readonly liveChannelCount?: number;
+  isChannelLive?(): boolean;
+  getChildResourceSnapshot?(): ChildResourceSnapshotLike | undefined;
+}
+
+/**
+ * Deduplicate managed workspace runtimes by bridge identity so metrics and
+ * memory snapshots never double-count a shared bridge or its live children.
+ */
+export function dedupeManagedRuntimesByBridge<
+  T extends { readonly bridge: object },
+>(runtimes: readonly T[]): T[] {
+  const seenBridges = new Set<object>();
+  const unique: T[] = [];
+  for (const runtime of runtimes) {
+    if (seenBridges.has(runtime.bridge)) continue;
+    seenBridges.add(runtime.bridge);
+    unique.push(runtime);
+  }
+  return unique;
+}
+
+/**
+ * Aggregate cached ACP child CPU and RSS across every managed workspace
+ * runtime using the same `listManaged()` process-holding set and live-channel
+ * gate as `runtime.memory.children`, deduplicated by bridge instance.
+ */
+export function aggregateManagedChildResources(
+  runtimes: ReadonlyArray<{ readonly bridge: ChildResourceBridgeLike }>,
+): { childCpuPercent: number; childRssBytes: number } {
+  let childCpuPercent = 0;
+  let childRssBytes = 0;
+  for (const runtime of dedupeManagedRuntimesByBridge(runtimes)) {
+    const bridge = runtime.bridge;
+    const liveChildren =
+      bridge.liveChannelCount ??
+      (bridge.isChannelLive ? (bridge.isChannelLive() ? 1 : 0) : 1);
+    if (liveChildren <= 0) continue;
+    const snapshot = bridge.getChildResourceSnapshot?.();
+    if (!snapshot) continue;
+    if (Number.isFinite(snapshot.rssBytes) && snapshot.rssBytes > 0) {
+      childRssBytes += snapshot.rssBytes;
+    }
+    if (Number.isFinite(snapshot.cpuPercent) && snapshot.cpuPercent > 0) {
+      childCpuPercent += snapshot.cpuPercent;
+    }
+  }
+  return {
+    childCpuPercent: Math.min(100, childCpuPercent),
+    childRssBytes,
   };
 }

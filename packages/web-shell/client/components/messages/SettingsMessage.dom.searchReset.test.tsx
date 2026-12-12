@@ -48,6 +48,14 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     return input;
   }
 
+  // The reset control stays mounted while its request is in flight so a
+  // rejected write can roll the draft back, so busy is observed as disabled.
+  function resetBusy(container: HTMLElement, key: string): boolean | undefined {
+    return container.querySelector<HTMLButtonElement>(
+      `[data-reset-setting="${key}"]`,
+    )?.disabled;
+  }
+
   function multiCategorySettings(): DaemonSettingDescriptor[] {
     return [
       {
@@ -97,10 +105,32 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     ];
   }
 
+  // A workspace-writable Daemon row whose override lives only in User. The
+  // user-only serve.maxSessions row is hidden on the Workspace tab, so this
+  // sibling keeps the cross-scope provenance badge observable there.
+  function daemonInheritedSetting(): DaemonSettingDescriptor {
+    return {
+      key: 'policy.permissionStrategy',
+      type: 'enum',
+      label: 'Permission Mediation Policy',
+      category: 'Daemon',
+      requiresRestart: false,
+      default: 'first-responder',
+      options: [
+        { value: 'first-responder', label: 'First Responder' },
+        { value: 'designated', label: 'Designated Originator' },
+      ],
+      values: { effective: 'designated', user: 'designated' },
+    };
+  }
+
   it('searches across categories by label, description, key, enum option, and browser-local setting, supports clear and Escape', () => {
     const container = renderPanel(makeState(multiCategorySettings(), vi.fn()));
 
-    // Match by raw schema key across categories.
+    // Match by raw schema key across categories. serve.maxSessions is user-only,
+    // so the probe runs on the User tab where every fixture row is visible and
+    // the negative assertions below stay meaningful.
+    clickUserTab(container);
     setSearchValue(container, 'maxSessions');
     expect(container.textContent).toContain('1 matching setting');
     expect(container.textContent).toContain('Max Live Sessions');
@@ -255,7 +285,11 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       values: { effective: 'English', user: 'English' },
     };
     const state = makeState(
-      [...multiCategorySettings(), readOnlyOutputLang],
+      [
+        ...multiCategorySettings(),
+        readOnlyOutputLang,
+        daemonInheritedSetting(),
+      ],
       vi.fn(),
       undefined,
       unsetValue,
@@ -287,7 +321,8 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     ).toBeNull();
     expect(container.textContent).toContain('Default');
 
-    // Workspace tab: serve.maxSessions is overridden only in User -> shows Inherited from User.
+    // Workspace tab: the user-only serve.maxSessions row is hidden, while the
+    // workspace-writable Daemon row overridden only in User shows Inherited from User.
     const daemonNavWs = Array.from(
       container.querySelectorAll<HTMLButtonElement>('nav button'),
     ).find((b) => b.textContent?.includes('Daemon'));
@@ -576,6 +611,7 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
         writableScopes: ['user'],
         values: { effective: 12, workspace: 6, user: 12 },
       },
+      daemonInheritedSetting(),
     ];
     const container = renderPanel(
       makeState(restricted, vi.fn(), undefined, unsetValue),
@@ -583,11 +619,12 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
 
     // Workspace tab: serve.maxSessions is user-only, so a stale workspace entry
     // must not count in Modified-only, must not claim a Workspace override, and
-    // must not expose a broken Reset button.
+    // must not expose a broken Reset button. The row itself is hidden; the
+    // provenance badge is observed on its workspace-writable Daemon sibling.
     const filterButton = container.querySelector<HTMLButtonElement>(
       '[data-filter-modified-only]',
     );
-    expect(filterButton?.textContent).toContain('0');
+    expect(filterButton?.textContent).toContain('Modified only0');
     expect(
       container.querySelector('[data-reset-setting="serve.maxSessions"]'),
     ).toBeNull();
@@ -598,10 +635,11 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       '(Also modified in User)',
     );
 
-    // User tab: serve.maxSessions is writable at user scope -> counted and resettable,
-    // and must not falsely report the stripped workspace entry as "(Also modified in Workspace)".
+    // User tab: both rows carry a User override -> counted (the stripped
+    // workspace entry adds nothing), and serve.maxSessions is resettable there.
+    // Neither may report the stripped workspace entry as "(Also modified in Workspace)".
     clickUserTab(container);
-    expect(filterButton?.textContent).toContain('1');
+    expect(filterButton?.textContent).toContain('Modified only2');
     expect(container.querySelector('section')?.textContent).not.toContain(
       '(Also modified in Workspace)',
     );
@@ -746,20 +784,12 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
 
     // Start both resets concurrently: both rows must stay busy simultaneously.
     act(() => alphaReset!.click());
-    expect(
-      container.querySelector('[data-reset-setting="general.alpha"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-reset-setting="general.beta"]'),
-    ).not.toBeNull();
+    expect(resetBusy(container, 'general.alpha')).toBe(true);
+    expect(resetBusy(container, 'general.beta')).toBe(false);
 
     act(() => betaReset!.click());
-    expect(
-      container.querySelector('[data-reset-setting="general.alpha"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-reset-setting="general.beta"]'),
-    ).toBeNull();
+    expect(resetBusy(container, 'general.alpha')).toBe(true);
+    expect(resetBusy(container, 'general.beta')).toBe(true);
     expect(unsetValue).toHaveBeenCalledTimes(2);
 
     // Settling alpha must leave beta busy (not clear beta's spinner).
@@ -773,12 +803,8 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(
-      container.querySelector('[data-reset-setting="general.alpha"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-reset-setting="general.beta"]'),
-    ).toBeNull();
+    expect(resetBusy(container, 'general.alpha')).toBe(false);
+    expect(resetBusy(container, 'general.beta')).toBe(true);
 
     await act(async () => {
       resolveSecond({
@@ -790,9 +816,7 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(
-      container.querySelector('[data-reset-setting="general.beta"]'),
-    ).not.toBeNull();
+    expect(resetBusy(container, 'general.beta')).toBe(false);
   });
 
   it('suppresses a duplicate reset for the same key while its request is in flight', async () => {
@@ -836,18 +860,14 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       '[data-reset-setting="general.cleanupPeriodDays"]',
     );
     expect(reset).not.toBeNull();
-    // Two activations in the same batch reach the handler before React swaps
-    // the control for a spinner, so only the in-flight key guard can dedupe them.
+    // Two activations in the same batch reach the handler before React can
+    // disable the control, so only the in-flight key guard can dedupe them.
     act(() => {
       reset!.click();
       reset!.click();
     });
     expect(unsetValue).toHaveBeenCalledTimes(1);
-    expect(
-      container.querySelector(
-        '[data-reset-setting="general.cleanupPeriodDays"]',
-      ),
-    ).toBeNull();
+    expect(resetBusy(container, 'general.cleanupPeriodDays')).toBe(true);
 
     await act(async () => {
       resolveReset({
@@ -860,11 +880,7 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       await Promise.resolve();
     });
     expect(unsetValue).toHaveBeenCalledTimes(1);
-    expect(
-      container.querySelector(
-        '[data-reset-setting="general.cleanupPeriodDays"]',
-      ),
-    ).not.toBeNull();
+    expect(resetBusy(container, 'general.cleanupPeriodDays')).toBe(false);
   });
 
   it('counts only rows visible in the active scope in the category nav badge', () => {

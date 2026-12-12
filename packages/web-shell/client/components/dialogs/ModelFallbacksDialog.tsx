@@ -15,6 +15,8 @@ export interface ModelFallbacksDialogProps {
   max: number;
   onConfirm: (baseIds: string[]) => void;
   onClose: () => void;
+  loading?: boolean;
+  error?: Error;
 }
 
 export function ModelFallbacksDialog({
@@ -23,6 +25,8 @@ export function ModelFallbacksDialog({
   max,
   onConfirm,
   onClose,
+  loading = false,
+  error,
 }: ModelFallbacksDialogProps) {
   const { t } = useI18n();
   // Normalize the persisted value on open — trim, drop blanks/dupes, and apply
@@ -73,10 +77,15 @@ export function ModelFallbacksDialog({
         className={styles.list}
         role="group"
         aria-label={t('settings.models.fallbacks.title')}
+        aria-busy={loading || undefined}
       >
-        {rows.length === 0 && (
-          <div className={styles.empty}>
-            {t('settings.models.fallbacks.empty')}
+        {(error || rows.length === 0) && (
+          <div className={styles.empty} {...(error ? { role: 'alert' } : {})}>
+            {error
+              ? error.message
+              : loading
+                ? t('settings.models.loading')
+                : t('settings.models.fallbacks.empty')}
           </div>
         )}
         {rows.map((model) => {
@@ -120,6 +129,7 @@ export function ModelFallbacksDialog({
           <button
             type="button"
             className={styles.confirm}
+            disabled={loading || Boolean(error)}
             onClick={() => onConfirm(selected)}
           >
             {t('settings.models.fallbacks.confirm')}
