@@ -2,7 +2,7 @@
 
 [English](web-shell-session-pr-status.md) | [简体中文](web-shell-session-pr-status.zh-CN.md)
 
-状态：已于 2026-12-12 通过 [PR #19800](https://github.com/QwenLM/qwen-code/pull/19800)（`4db8fe06ff3`）实现并合入 `main`，合并前评审遗留项（低于上限的溢出淘汰、standalone 状态拉取去重及回归见证）已在 `main` 补齐；剩余平台验证边界（Linux WebKit 不等于真实 iOS，未测 macOS/Windows）记录在 `.qwen/e2e-tests/web-shell-session-pr-status.md`。
+状态：已于 2026-12-12 通过 [PR #19800](https://github.com/QwenLM/qwen-code/pull/19800)（`4db8fe06ff3`）实现并合入 `main`；合并前评审跟进项（低于上限的溢出淘汰、standalone 状态拉取去重、core 权威阶梯漂移测试及回归见证）在 [PR #20103](https://github.com/QwenLM/qwen-code/pull/20103) 中实现。剩余平台验证边界（Linux WebKit 不等于真实 iOS，未测 macOS/Windows）记录在 `.qwen/e2e-tests/web-shell-session-pr-status.md`。
 
 ## 问题与现状
 
@@ -86,7 +86,7 @@
 - 在 `320 px` 与 `390 px` 下，单行顶栏（汉堡菜单、workspace 图标、可读标题、紧凑 PR 动作按钮及兄弟按钮）必须保持单行垂直居中对齐（`<= 56 px`，与无 PR 会话高度一致）且无横向溢出。
 - 桌面左侧 Home 侧栏展开时，顶栏不得重复渲染 PR 胶囊；折叠侧栏后应立即出现，重新展开后立即消失并关闭已打开的 Popover。
 - 打开详情不得触发额外的 200 条 legacy 目录扫描。
-- 会话目录列表行在无绑定时省略 `prs`（且不发出 `prsUnreadable`，该标记仅由单会话 `GET /session/:id/status` 在 sidecar 损坏且无 live 绑定时设置），因此在目录页上「空 sidecar」与「sidecar 不可读」无法区分。当 live bridge entry 仍冻结在绑定时刻时，其 `/status` 响应会在 sidecar 被清空后继续提供这些绑定；待 live entry 自身观测到解绑后顶栏才会清空。
+- 会话目录列表行对合法的空 sidecar 下发 `prs: []`（权威清空，与上文第 2 条一致），仅在 sidecar 缺失或不可读时省略 `prs`（目录行不发出 `prsUnreadable`，该标记仅由单会话 `GET /session/:id/status` 在 sidecar 损坏且无 live 绑定时设置），因此在目录页上无法区分的只有「sidecar 缺失」与「sidecar 不可读」。当 live bridge entry 仍冻结在绑定时刻时，其 `/status` 响应（及合并了 live 条目的目录行）会在 sidecar 被清空后继续提供这些绑定；待 live entry 自身观测到解绑后顶栏才会清空。
 - 多 PR 触发器只反映**主绑定**，其选取与其它所有摘要界面共用 `orderSessionPrsForDisplay` 规则（活跃绑定优先于终态绑定，组内最新在前），因此最新绑定已合并时不会遮住仍需处理的旧 PR。详情列出全部绑定，不得把主绑定的状态暗示为聚合状态。
 - 过期、部分、待完成（pending CI）或合并阻塞 activity 继续保持保守语义，绝不误报绿色可合并结论或圆点。
 - 桌面 Chromium 的窄视口测试不是 iOS 触摸证据；验收必须运行 `mobile-webkit` 并目检 WebKit 截图。

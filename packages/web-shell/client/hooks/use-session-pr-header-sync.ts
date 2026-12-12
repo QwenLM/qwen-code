@@ -31,22 +31,32 @@ export type SessionSummaryMergeSource = 'catalog' | 'status' | 'standalone';
 // Mirrors the daemon's SESSION_PR_LIST_LIMIT
 // (packages/core/src/services/session-pr-service.ts, used by session-list.ts)
 // so live-only status entries past the cap cannot re-append evicted bindings.
-const SESSION_PR_LIST_LIMIT = 10;
+// Parity with core is enforced by `use-session-pr-header-sync.cap.test.tsx`.
+export const SESSION_PR_LIST_LIMIT = 10;
 
 // Mirrors `sessionPrSourceAuthority` in session-pr-service.ts so overflow
 // eviction protects a session's own delivery bindings over reviewed PRs.
-function sessionPrSourceAuthority(
+// Parity with core is enforced by `use-session-pr-header-sync.cap.test.tsx`.
+export const SESSION_PR_SOURCE_AUTHORITY = {
+  worktree: 3,
+  create: 2,
+  review: 0,
+} as const satisfies Record<NonNullable<DaemonSessionPrInfo['source']>, number>;
+
+export const DEFAULT_SESSION_PR_SOURCE_AUTHORITY = 1;
+
+export function sessionPrSourceAuthority(
   source: DaemonSessionPrInfo['source'],
 ): number {
   switch (source) {
     case 'worktree':
-      return 3;
+      return SESSION_PR_SOURCE_AUTHORITY.worktree;
     case 'create':
-      return 2;
+      return SESSION_PR_SOURCE_AUTHORITY.create;
     case 'review':
-      return 0;
+      return SESSION_PR_SOURCE_AUTHORITY.review;
     default:
-      return 1;
+      return DEFAULT_SESSION_PR_SOURCE_AUTHORITY;
   }
 }
 
@@ -178,9 +188,14 @@ function mergeSingleStatusPr(
       next.state === 'open' &&
       !(hasPrevObs && hasNextObs && nextObsMs > prevObsMs));
   const state = keepPrevState ? prev.state : (next.state ?? prev.state);
-  const source = usedPrevBase
-    ? (prev.source ?? next.source)
-    : (next.source ?? prev.source);
+  // Mirrors session-pr-service.ts: when both sides record provenance for the
+  // same PR, the higher authority wins regardless of observation timestamp so a
+  // fresher `review` snapshot cannot demote a `create`/`worktree` binding.
+  const source =
+    sessionPrSourceAuthority(prev.source) >=
+    sessionPrSourceAuthority(next.source)
+      ? (prev.source ?? next.source)
+      : (next.source ?? prev.source);
   const issues = usedPrevBase
     ? (prev.issues ?? next.issues)
     : (next.issues ?? prev.issues);

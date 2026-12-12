@@ -4,12 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { describe, expect, it } from 'vitest';
-import { mergeSessionSummary } from './use-session-pr-header-sync';
+import {
+  DEFAULT_SESSION_PR_SOURCE_AUTHORITY,
+  mergeSessionSummary,
+  SESSION_PR_LIST_LIMIT,
+  SESSION_PR_SOURCE_AUTHORITY,
+  sessionPrSourceAuthority,
+} from './use-session-pr-header-sync';
 
 function makeSummary(
   sessionId: string,
@@ -153,5 +162,156 @@ describe('mergeSessionSummary under-cap overflow eviction', () => {
     expect(allInStatus.prs?.map((pr) => pr.number)).toEqual([
       1, 3, 4, 5, 6, 7, 8, 9, 10, 11,
     ]);
+  });
+
+  it('preserves higher provenance authority across status merges so a fresher review snapshot cannot demote a created binding before cap eviction', () => {
+    const stampedPr = (
+      number: number,
+      observedAt: string,
+      source?: DaemonSessionPrInfo['source'],
+    ): DaemonSessionPrInfo => ({
+      ...makePr(number, source),
+      activity: { observedAt },
+    });
+
+    // Prev has create #1 at 06:00; /status delivers a newer 07:00 snapshot for
+    // #1 tagged as `review` alongside 10 more reviews (overflow by 1). #1 must
+    // keep `create` authority and survive while the oldest review (#2) is evicted.
+    const prev = makeSummary('s1', [
+      stampedPr(1, '2026-12-10T06:00:00.000Z', 'create'),
+      ...Array.from({ length: 8 }, (_, index) =>
+        stampedPr(2 + index, '2026-12-10T06:00:00.000Z', 'review'),
+      ),
+    ]);
+    const status = makeSummary('s1', [
+      stampedPr(1, '2026-12-10T07:00:00.000Z', 'review'),
+      ...Array.from({ length: 10 }, (_, index) =>
+        stampedPr(2 + index, '2026-12-10T07:00:00.000Z', 'review'),
+      ),
+    ]);
+    const merged = mergeSessionSummary(prev, status, 'status');
+    expect(merged.prs?.map((pr) => pr.number)).toEqual([
+      1, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+    ]);
+    expect(merged.prs?.[0]?.source).toBe('create');
+
+    // Conversely, an older `create` from /status upgrades a fresher `review`,
+    // and an undefined provenance never erases or blocks an explicit `review`.
+    const upgraded = mergeSessionSummary(
+      makeSummary('s1', [stampedPr(1, '2026-12-10T07:00:00.000Z', 'review')]),
+      makeSummary('s1', [stampedPr(1, '2026-12-10T06:00:00.000Z', 'create')]),
+      'status',
+    );
+    expect(upgraded.prs?.[0]?.source).toBe('create');
+
+    const undefinedDoesNotEraseReview = mergeSessionSummary(
+      makeSummary('s1', [stampedPr(1, '2026-12-10T06:00:00.000Z', 'review')]),
+      makeSummary('s1', [
+        { ...stampedPr(1, '2026-12-10T07:00:00.000Z'), source: undefined },
+      ]),
+      'status',
+    );
+    expect(undefinedDoesNotEraseReview.prs?.[0]?.source).toBe('review');
+
+    const undefinedDoesNotBlockReview = mergeSessionSummary(
+      makeSummary('s1', [
+        { ...stampedPr(1, '2026-12-10T07:00:00.000Z'), source: undefined },
+      ]),
+      makeSummary('s1', [stampedPr(1, '2026-12-10T06:00:00.000Z', 'review')]),
+      'status',
+    );
+    expect(undefinedDoesNotBlockReview.prs?.[0]?.source).toBe('review');
+  });
+});
+
+function stripTsComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
+function extractFunctionBody(source: string, signatureRe: RegExp): string {
+  const match = signatureRe.exec(source);
+  expect(match, `Missing function matching ${signatureRe}`).not.toBeNull();
+  const openBrace = source.indexOf('{', match!.index + match![0].length);
+  expect(openBrace, 'Missing opening brace for function').toBeGreaterThan(-1);
+  let depth = 0;
+  for (let i = openBrace; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        return source.slice(openBrace + 1, i);
+      }
+    }
+  }
+  throw new Error('Unbalanced braces while extracting function body');
+}
+
+describe('core session-pr-service authority parity', () => {
+  // Web Shell bundles for the browser and cannot import `@qwen-code/qwen-code-core`
+  // (which pulls `node:fs`). Following `client/utils/goalCondition.test.ts`,
+  // read the core authority source directly so silent drift fails loudly.
+  const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+  const coreSource = stripTsComments(
+    readFileSync(
+      join(repoRoot, 'packages/core/src/services/session-pr-service.ts'),
+      'utf8',
+    ),
+  );
+
+  it('matches SESSION_PR_LIST_LIMIT in session-pr-service.ts', () => {
+    const matches = [
+      ...coreSource.matchAll(
+        /^export const SESSION_PR_LIST_LIMIT\s*=\s*(\d+)\s*;/gm,
+      ),
+    ];
+    expect(matches).toHaveLength(1);
+    expect(Number(matches[0]![1])).toBe(SESSION_PR_LIST_LIMIT);
+  });
+
+  it('matches every provenance rank and default in sessionPrSourceAuthority', () => {
+    const body = extractFunctionBody(
+      coreSource,
+      /^export function sessionPrSourceAuthority\b/m,
+    );
+
+    const totalCaseLabels = [...body.matchAll(/\bcase\b/g)].length;
+    const caseMatches = [
+      ...body.matchAll(/\bcase\s+['"]([^'"]+)['"]\s*:\s*return\s+(\d+)\s*;/g),
+    ];
+    expect(caseMatches.length).toBeGreaterThanOrEqual(3);
+    expect(
+      caseMatches,
+      'Every case label in sessionPrSourceAuthority must be parsed',
+    ).toHaveLength(totalCaseLabels);
+
+    const coreRanks: Record<string, number> = {};
+    for (const [, key, value] of caseMatches) {
+      expect(Object.hasOwn(coreRanks, key!)).toBe(false);
+      coreRanks[key!] = Number(value);
+    }
+
+    const totalDefaultLabels = [...body.matchAll(/\bdefault\s*:/g)].length;
+    const defaultMatches = [
+      ...body.matchAll(/\bdefault\s*:\s*return\s+(\d+)\s*;/g),
+    ];
+    expect(defaultMatches).toHaveLength(1);
+    expect(totalDefaultLabels).toBe(1);
+    const coreDefault = Number(defaultMatches[0]![1]);
+
+    expect(SESSION_PR_SOURCE_AUTHORITY).toEqual(coreRanks);
+    expect(DEFAULT_SESSION_PR_SOURCE_AUTHORITY).toBe(coreDefault);
+
+    for (const [key, rank] of Object.entries(coreRanks)) {
+      expect(
+        sessionPrSourceAuthority(key as DaemonSessionPrInfo['source']),
+      ).toBe(rank);
+    }
+    expect(sessionPrSourceAuthority(undefined)).toBe(coreDefault);
+    expect(
+      sessionPrSourceAuthority(
+        'toString' as unknown as DaemonSessionPrInfo['source'],
+      ),
+    ).toBe(coreDefault);
   });
 });

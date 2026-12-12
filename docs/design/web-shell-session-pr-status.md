@@ -2,7 +2,7 @@
 
 [English](web-shell-session-pr-status.md) | [简体中文](web-shell-session-pr-status.zh-CN.md)
 
-Status: implemented and merged into `main` via [PR #19800](https://github.com/QwenLM/qwen-code/pull/19800) (`4db8fe06ff3`) on 2026-12-12, with pre-merge review follow-ups (under-cap overflow eviction, shared standalone status fetch, and regression witnesses) addressed on `main`; remaining platform boundaries (Linux WebKit vs. physical iOS, macOS/Windows) are recorded in `.qwen/e2e-tests/web-shell-session-pr-status.md`.
+Status: implemented and merged into `main` via [PR #19800](https://github.com/QwenLM/qwen-code/pull/19800) (`4db8fe06ff3`) on 2026-12-12; pre-merge review follow-ups (under-cap overflow eviction, shared standalone status fetch, core authority parity test, and regression witnesses) are implemented in [PR #20103](https://github.com/QwenLM/qwen-code/pull/20103). Remaining platform boundaries (Linux WebKit vs. physical iOS, macOS/Windows) are recorded in `.qwen/e2e-tests/web-shell-session-pr-status.md`.
 
 ## Problem and current state
 
@@ -86,7 +86,7 @@ Existing PR derivation (`prAttention.ts`), `SessionDetailsContent`, `SessionActi
 - At `320 px` and `390 px`, the single-row header (hamburger, workspace icon, readable title, compact PR action button, and sibling actions) must stay vertically aligned on one row (`<= 56 px`, identical height to no-PR sessions) with zero horizontal overflow.
 - When the desktop Home sidebar is expanded, the header must not render a duplicate PR pill; collapsing the sidebar must reveal it immediately, and re-expanding must remove it and dismiss any open popover.
 - Opening details must not trigger extra 200-row legacy catalog fetches.
-- Catalog listing rows omit `prs` when a session has no bindings (and do not emit `prsUnreadable`, which is only set by `GET /session/:id/status` when a corrupt sidecar has no live bindings), so on catalog pages an empty sidecar is indistinguishable from an unreadable one. While a live bridge entry is still frozen at bind time, its `/status` response therefore continues to supply those bindings after the sidecar is emptied; the header clears once the live entry itself observes the unbind.
+- Catalog listing rows emit `prs: []` for a well-formed empty sidecar (an authoritative clear, matching item 2 above) and omit `prs` only when the sidecar is absent or unreadable (catalog rows do not emit `prsUnreadable`, which is only set by `GET /session/:id/status` when a corrupt sidecar has no live bindings), so on catalog pages only an absent sidecar and an unreadable one are indistinguishable. While a live bridge entry is still frozen at bind time, its `/status` response (and live-merged catalog rows) therefore continues to supply those bindings after the sidecar is emptied; the header clears once the live entry itself observes the unbind.
 - A multi-PR trigger reflects only the **primary** binding, chosen by the same `orderSessionPrsForDisplay` rule as every other summary surface (active bindings before terminal ones, newest first within each group), so a merged newest binding cannot hide an older PR that still needs action. The details list all bindings and must not imply that the primary status is an aggregate.
 - Stale or partial activity retains existing conservative semantics; missing observations, pending CI, or merge blockers must never display a green readiness signal.
 - Narrow viewport tests in desktop Chromium are not evidence of iOS touch behavior. Acceptance requires a `mobile-webkit` run and inspected WebKit screenshots.
