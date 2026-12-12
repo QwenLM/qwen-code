@@ -394,62 +394,103 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     expect(dataOf(spacedPath).lastTsFallback).toBe('2026-12-01T00:00:05.000Z');
   });
 
-  it.skipIf(
-    process.platform !== 'linux' ||
-      process.getuid?.() === 0 ||
-      !fs.existsSync('/usr/bin/prlimit'),
-  )('completes both native queues without permission to create workers', () => {
-    const timestamp = '2026-12-01T10:00:00.000Z';
-    const ids = ['one', 'three', 'two'];
-    const paths = ids.map((id) => {
-      const dir = path.join(qwenDir, 'projects', id, 'chats');
-      fs.mkdirSync(dir, { recursive: true });
-      const file = path.join(dir, `${id}.jsonl`);
-      fs.writeFileSync(file, `${apiLine(id, '/repo', timestamp, id)}\n`);
-      return file;
-    });
-    for (const mode of [
-      ['--files-stdin'],
-      ['--projects-dir', path.join(qwenDir, 'projects')],
-    ]) {
-      const result = spawnSync(
-        '/usr/bin/prlimit',
-        [
-          '--nproc=1',
-          '--',
-          resolveSessionScanner()!,
-          'summarize-usage',
-          '--threads',
-          '4',
-          ...mode,
-        ],
-        { encoding: 'utf8', input: `${paths.join('\n')}\n` },
-      );
-      expect(result.status).toBe(0);
-      const frames = result.stdout
-        .trim()
-        .split('\n')
-        .map((line) => JSON.parse(line) as { type: string; idx?: number });
-      expect(frames[0].type).toBe('header');
-      expect(frames.at(-1)).toMatchObject(
-        mode[0] === '--projects-dir'
-          ? { type: 'done', discovered: ids.length }
-          : { type: 'done' },
-      );
-      const files = frames
-        .slice(1, -1)
-        .sort((a, b) => Number(a.idx) - Number(b.idx));
-      expect(files).toMatchObject(
-        ids.map((sessionId, idx) => ({
-          type: 'file',
-          idx,
-          sessionId,
-          status: 'ok',
-          hasEvents: true,
-        })),
-      );
-    }
-  });
+  const prlimitBin =
+    process.platform === 'linux' && process.getuid?.() !== 0
+      ? ['/usr/bin/prlimit', '/bin/prlimit', 'prlimit'].find(
+          (bin) => spawnSync(bin, ['--version']).status === 0,
+        )
+      : undefined;
+
+  it.skipIf(!prlimitBin)(
+    'completes all three native usage queues when worker creation is refused',
+    () => {
+      const ids = ['one', 'three', 'two'];
+      const paths = ids.map((id, i) => {
+        const dir = path.join(qwenDir, 'projects', id, 'chats');
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, `${id}.jsonl`);
+        const lines = Array.from({ length: i + 1 }, (_, n) =>
+          apiLine(id, '/repo', `2026-12-01T10:00:0${n}.000Z`, id),
+        );
+        fs.writeFileSync(file, `${lines.join('\n')}\n`);
+        return file;
+      });
+      const parseNormalized = (stdout: string) => {
+        const frames = stdout
+          .trim()
+          .split('\n')
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                type: string;
+                idx?: number;
+                models?: Array<[string, number[]]>;
+              },
+          );
+        return {
+          header: frames[0],
+          files: frames
+            .slice(1, -1)
+            .sort((a, b) => Number(a.idx) - Number(b.idx)),
+          done: frames.at(-1),
+        };
+      };
+      const helper = resolveSessionScanner()!;
+      for (const mode of [
+        ['--files-stdin'],
+        ['--projects-dir', path.join(qwenDir, 'projects')],
+      ]) {
+        const input =
+          mode[0] === '--files-stdin' ? `${paths.join('\n')}\n` : '';
+        const helperArgs = ['summarize-usage', '--threads', '4', ...mode];
+        const control = spawnSync(helper, helperArgs, {
+          encoding: 'utf8',
+          input,
+        });
+        expect(control.status).toBe(0);
+        const restricted = spawnSync(
+          prlimitBin!,
+          ['--nproc=1', '--', helper, ...helperArgs],
+          { encoding: 'utf8', input },
+        );
+        expect(restricted.status).toBe(0);
+        const expected = parseNormalized(control.stdout);
+        const actual = parseNormalized(restricted.stdout);
+        expect(actual).toEqual(expected);
+        expect(actual.header.type).toBe('header');
+        expect(actual.done).toMatchObject(
+          mode[0] === '--projects-dir'
+            ? { type: 'done', discovered: ids.length }
+            : { type: 'done' },
+        );
+        expect(actual.files).toMatchObject(
+          ids.map((sessionId, idx) => ({
+            type: 'file',
+            idx,
+            sessionId,
+            status: 'ok',
+            hasEvents: true,
+            models: [
+              [
+                sessionId,
+                [
+                  idx + 1,
+                  0,
+                  10 * (idx + 1),
+                  5 * (idx + 1),
+                  0,
+                  0,
+                  15 * (idx + 1),
+                  10 * (idx + 1),
+                  0,
+                ],
+              ],
+            ],
+          })),
+        );
+      }
+    },
+  );
 
   it('counts only telemetry rows kept intact by the host readline', async () => {
     const sessionId = '50000000-0000-4000-8000-000000000014';

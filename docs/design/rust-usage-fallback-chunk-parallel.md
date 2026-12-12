@@ -4,7 +4,7 @@
 
 - **Date:** 2026-12-11
 - **Status:** [#20006](https://github.com/QwenLM/qwen-code/pull/20006) merged on 2026-12-12. The measurements below refer to that change.
-- **Follow-up (2026-12-12):** If the OS refuses an outer worker, the caller drains the same queue and stops launching workers for that phase. This applies to directory discovery, discovered files and explicit file lists. Already running workers retain their claims. Under complete or partial thread refusal, verify one result per input and a final `done` identical to the unrestricted run after ordering by index. Reduced parallelism may increase latency.
+- **Follow-up (2026-12-12):** If the OS refuses an outer worker, the caller drains the same queue and stops launching outer workers for that phase. This applies to directory discovery, discovered files and explicit file lists. Already running workers retain their claims. Under complete or partial thread refusal, verify one result per input and a final `done` identical to the unrestricted run after ordering by index. Reduced parallelism may increase latency.
 - **Issue:** [#19402](https://github.com/QwenLM/qwen-code/issues/19402)
 - **Scope:** Rust performance slice S8 only (`usage.rs`, its CLI flag, and the usage-scanner parity surface)
 
