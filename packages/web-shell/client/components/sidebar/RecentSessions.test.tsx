@@ -54,7 +54,10 @@ function setDocumentHidden(hidden: boolean): void {
 async function render(
   currentSessionId = 'standalone',
   refreshPaused = false,
-  renderSessionOverride?: (entry: RecentSessionEntry) => ReactNode,
+  renderSessionOverride?: (
+    entry: RecentSessionEntry,
+    ambiguousId: boolean,
+  ) => ReactNode,
   sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
   scope?: {
     workspaces: DaemonWorkspaceCapability[];
@@ -149,6 +152,33 @@ afterEach(async () => {
 });
 
 describe('recent sessions', () => {
+  it('flags bare IDs shared by workspace and standalone rows', async () => {
+    listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [session('same', '2026-10-20')],
+    });
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [
+        session('same', '2026-10-20'),
+        session('unique', '2026-10-21'),
+      ],
+    });
+    await render(undefined, false, (entry, ambiguousId) => (
+      <span>{`${entry.workspaceCwd ?? 'standalone'}:${entry.session.sessionId}:${ambiguousId}`}</span>
+    ));
+    expect(
+      Array.from(
+        container.querySelectorAll('span'),
+        (node) => node.textContent,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        '/project:same:true',
+        '/other:same:true',
+        'standalone:same:true',
+        'standalone:unique:false',
+      ]),
+    );
+  });
   it('merges independent workspace and standalone catalogs by activity and opens each scope', async () => {
     listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
       sessions: [

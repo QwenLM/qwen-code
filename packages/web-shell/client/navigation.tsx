@@ -50,6 +50,7 @@ interface NavigationState {
   historyRevision?: number;
 }
 interface NavigationController {
+  basePath: string;
   route: WebShellRoute;
   revision: number;
   historyRevision?: number;
@@ -437,6 +438,7 @@ export function WebShellNavigationBoundary({
             route: state.route,
             revision: state.revision,
             historyRevision: state.historyRevision,
+            basePath,
             openPage: (page, options) => {
               restoringHistory.current = false;
               userSessionNavigation.current = false;

@@ -437,6 +437,38 @@ describe('SessionActionSheet', () => {
     trigger.remove();
   });
 
+  it('skips empty groups and shows the current group and busy reason', () => {
+    renderSheet({
+      showDetails: false,
+      actions: [
+        { id: 'delete', label: 'Delete', destructive: true, onSelect: vi.fn() },
+        {
+          id: 'group',
+          label: 'Group',
+          trailingLabel: 'Work',
+          onSelect: vi.fn(),
+        },
+        {
+          id: 'copyLink',
+          label: 'Copy link',
+          disabled: true,
+          onSelect: vi.fn(),
+        },
+      ],
+    });
+    expect(screen.getAllByRole('group').map((el) => el.textContent)).toEqual([
+      'Copy linkAction in progress',
+      'GroupWork',
+      'Delete',
+    ]);
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
+    expect(
+      screen
+        .getByRole('button', { name: 'Delete' })
+        .classList.contains('text-destructive'),
+    ).toBe(true);
+  });
+
   it('renders disabled reasons visibly for disabled standard and destructive items', () => {
     renderSheet({
       actions: [

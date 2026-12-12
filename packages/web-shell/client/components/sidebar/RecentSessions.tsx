@@ -323,7 +323,7 @@ interface RecentSessionsProps {
   refreshPaused?: boolean;
   onNewSession: () => void;
   newSessionDisabled: boolean;
-  renderSession: (entry: RecentSessionEntry) => ReactNode;
+  renderSession: (entry: RecentSessionEntry, ambiguousId: boolean) => ReactNode;
   onVisibleRowsChange?: (keys: string) => void;
 }
 
@@ -631,7 +631,14 @@ export function RecentSessions({
     ? scopedEntries
         .map((entry) => ({
           key: JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
-          node: renderSession(entry),
+          node: renderSession(
+            entry,
+            scopedEntries.some(
+              (other) =>
+                other.session.sessionId === entry.session.sessionId &&
+                other.workspaceCwd !== entry.workspaceCwd,
+            ),
+          ),
         }))
         .filter((row) => row.node !== null)
     : [];
