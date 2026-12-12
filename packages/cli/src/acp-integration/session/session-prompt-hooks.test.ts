@@ -155,29 +155,48 @@ describe('Session', () => {
           .mockImplementation(
             (eventName: string) => eventName === 'MessageDisplay',
           );
+        // The real chat counts a user message once the send puts it in
+        // history.
+        let pushes = 0;
+        Object.assign(mockChat, {
+          getUserContentPushCount: vi.fn(() => pushes),
+        });
         mockChat.sendMessageStream = vi
           .fn()
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(cronStream());
+          .mockImplementationOnce(async () => {
+            pushes++;
+            return createEmptyStream();
+          })
+          .mockImplementationOnce(async () => {
+            pushes++;
+            return cronStream();
+          });
 
         await session.prompt({
           sessionId: 'test-session-id',
           prompt: [{ type: 'text', text: 'hello' }],
         });
 
-        // Wait until the cron fire's own streamed send has started (the
-        // dispatcher exists and has received the first chunk) rather than
-        // for a mid-stream MessageDisplay flush, which is debounced
-        // (~200ms) and may not be due yet by the time we cancel.
+        // Wait for the cron fire's first streamed text rather than for a
+        // mid-stream MessageDisplay flush, which is debounced (~200ms) and
+        // may not be due yet by the time we cancel.
         await vi.waitFor(() =>
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2),
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              update: expect.objectContaining({
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'partial cron result' },
+              }),
+            }),
+          ),
         );
         expect(mockChatRecordingService.recordCronPrompt).toHaveBeenCalledTimes(
           1,
         );
+        // The prompt is recorded once its send put it in history.
         expect(
           mockChatRecordingService.recordCronPrompt.mock.invocationCallOrder[0],
-        ).toBeLessThan(
+        ).toBeGreaterThan(
           vi.mocked(mockChat.sendMessageStream).mock.invocationCallOrder[1]!,
         );
 
