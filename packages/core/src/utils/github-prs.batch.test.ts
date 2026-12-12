@@ -88,13 +88,7 @@ function graphqlPrNode(
         : 'APPROVED',
     ...rollupPageNode(
       overrides.commitOid ?? headRefOid,
-      overrides.contexts ?? [
-        checkRun('unit', 'CI', 'SUCCESS', {
-          startedAt: '2026-12-12T00:00:00Z',
-          completedAt: '2026-12-12T00:05:00Z',
-          detailsUrl: 'https://github.com/o/r/actions/runs/1/job/100',
-        }),
-      ],
+      overrides.contexts ?? [checkRun('unit', 'CI', 'SUCCESS')],
       overrides.hasNextPage ?? false,
       overrides.endCursor ?? null,
     ),
@@ -123,19 +117,12 @@ function rollupPageNode(
   };
 }
 
-function ghPrViewJson(
-  number: number,
-  overrides: Record<string, unknown> = {},
-): string {
+function ghPrViewJson(number: number, overrides: Record<string, unknown> = {}) {
   return JSON.stringify({
     url: `https://github.com/o/r/pull/${number}`,
     title: `PR #${number}`,
     headRefOid: `sha-${number}`,
     state: 'OPEN',
-    isDraft: false,
-    mergeable: 'MERGEABLE',
-    mergeStateStatus: 'CLEAN',
-    reviewDecision: 'APPROVED',
     statusCheckRollup: [
       {
         __typename: 'CheckRun',
@@ -143,9 +130,6 @@ function ghPrViewJson(
         workflowName: 'CI',
         status: 'COMPLETED',
         conclusion: 'SUCCESS',
-        startedAt: '2026-12-12T00:00:00Z',
-        completedAt: '2026-12-12T00:05:00Z',
-        detailsUrl: 'https://github.com/o/r/actions/runs/1/job/100',
       },
     ],
     ...overrides,
@@ -163,15 +147,8 @@ function extractAliasedNumbers(query: string): Array<[string, number]> {
 }
 
 function getFieldArg(args: string[], key: string): string | undefined {
-  for (let i = 0; i < args.length - 1; i += 1) {
-    if (
-      (args[i] === '-f' || args[i] === '-F') &&
-      args[i + 1]!.startsWith(`${key}=`)
-    ) {
-      return args[i + 1]!.slice(key.length + 1);
-    }
-  }
-  return undefined;
+  const field = args.find((arg) => arg.startsWith(`${key}=`));
+  return field?.slice(key.length + 1);
 }
 
 function graphqlOk(repoObj: Record<string, unknown>): string {
@@ -217,6 +194,56 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     vi.restoreAllMocks();
+  });
+
+  it('retains a complete sibling despite rate limit stderr and stops before fallback', async () => {
+    mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
+      (cb as ExecCallback)(
+        Object.assign(new Error('exit'), { code: 1 }),
+        JSON.stringify({
+          data: { repository: { pr0: null, pr1: graphqlPrNode(2) } },
+          errors: [{ path: ['repository', 'pr0'], type: 'RATE_LIMITED' }],
+        }),
+        'gh: API rate limit exceeded',
+      );
+      return {} as ReturnType<typeof execFile>;
+    });
+    const urls = prUrls(2);
+    const result = await fetchGitHubPullRequestViewsBatch(
+      urls,
+      tmpDir,
+      baseEnv,
+    );
+    expect(result.get(urls[0])).toMatchObject({
+      kind: 'failed',
+      message: 'API rate limit exceeded',
+    });
+    expect(result.get(urls[1])?.kind).toBe('ok');
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks permission to start again before the next page', async () => {
+    mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
+      (cb as ExecCallback)(
+        null,
+        graphqlOk({
+          pr0: graphqlPrNode(1, { hasNextPage: true, endCursor: 'more' }),
+          pr1: graphqlPrNode(2),
+        }),
+        '',
+      );
+      return {} as ReturnType<typeof execFile>;
+    });
+    const urls = prUrls(2);
+    const result = await fetchGitHubPullRequestViewsBatch(
+      urls,
+      tmpDir,
+      baseEnv,
+      { canStart: () => mockExecFile.mock.calls.length === 0 },
+    );
+    expect(result.has(urls[0])).toBe(false);
+    expect(result.get(urls[1])?.kind).toBe('ok');
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
   });
 
   it('returns empty map for empty input and refuses invalid URLs or bad cwd without spawning', async () => {
@@ -388,25 +415,25 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     );
 
     expect(calls).toHaveLength(4);
-    expect(calls[0]!.args.slice(0, 3)).toEqual([
+    expect(calls[2]!.args.slice(0, 3)).toEqual([
       'pr',
       'view',
       'http://plain.example.com/team/app/pull/5',
     ]);
-    expect(calls[1]!.args.slice(0, 4)).toEqual([
+    expect(calls[0]!.args.slice(0, 4)).toEqual([
       'api',
       'graphql',
       '--hostname',
       'github.com',
     ]);
     expect(
-      extractAliasedNumbers(getFieldArg(calls[1]!.args, 'query')!),
+      extractAliasedNumbers(getFieldArg(calls[0]!.args, 'query')!),
     ).toEqual([
       ['pr0', 1],
       ['pr1', 2],
     ]);
-    expect(calls[2]!.args).not.toContain('--hostname');
-    expect(calls[2]!.env['GH_HOST']).toBe('ghe.example.com:8443');
+    expect(calls[1]!.args).not.toContain('--hostname');
+    expect(calls[1]!.env['GH_HOST']).toBe('ghe.example.com:8443');
     expect(calls[3]!.args.slice(0, 3)).toEqual([
       'pr',
       'view',
@@ -475,37 +502,16 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     ];
 
     const ghJsonRollup = graphqlContexts.map((node) => {
-      if (node === null || typeof node !== 'object') return node;
-      const rec = node as Record<string, unknown>;
-      if (rec['__typename'] === 'CheckRun') {
-        const wf = (
-          rec['checkSuite'] as
-            | { workflowRun?: { workflow?: { name?: string } } }
-            | null
-            | undefined
-        )?.workflowRun?.workflow?.name;
-        return {
-          __typename: 'CheckRun',
-          name: rec['name'],
-          ...(wf ? { workflowName: wf } : {}),
-          status: rec['status'],
-          conclusion: rec['conclusion'],
-          startedAt: rec['startedAt'],
-          completedAt: rec['completedAt'],
-          detailsUrl: rec['detailsUrl'],
-        };
+      if (node && 'checkSuite' in node) {
+        const { checkSuite, ...run } = node;
+        return { ...run, workflowName: checkSuite?.workflowRun.workflow.name };
       }
-      if (rec['__typename'] === 'StatusContext') {
-        return {
-          __typename: 'StatusContext',
-          context: rec['context'],
-          state: rec['state'],
-          startedAt: rec['createdAt'],
-        };
+      if (node && 'createdAt' in node) {
+        const { createdAt, ...status } = node;
+        return { ...status, startedAt: createdAt };
       }
-      return rec;
+      return node;
     });
-
     const expectedPr1 = parseGhPrView(
       JSON.stringify({
         url: 'https://github.com/o/r/pull/1',
@@ -886,7 +892,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     for (const url of gheUrls) expect(results.get(url)?.kind).toBe('ok');
   });
 
-  it('falls back to single-PR view on schema drift or 502, short-circuits repeated timeouts, and honors ENOENT/AbortSignal', async () => {
+  it('falls back to single-PR view on schema drift, short-circuits repeated timeouts, and honors ENOENT/AbortSignal', async () => {
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       const args = rawArgs as string[];
       if (args[0] === 'api' && args[1] === 'graphql') {

@@ -176,12 +176,12 @@ if (args[0] === 'api' && args[1] === 'graphql') {
   process.stdout.write(JSON.stringify(payload));
   if (errors.length > 0) {
     process.stderr.write('gh: ' + errors[0].message + '\\n');
-    process.exit(1);
+    process.exitCode=1;
   }
-  process.exit(0);
-}
+} else {
 process.stderr.write('unexpected gh invocation: ' + args.join(' ') + '\\n');
 process.exit(2);
+}
 `;
   const ghPath = path.join(binDir, 'gh');
   writeFileSync(ghPath, script, 'utf8');

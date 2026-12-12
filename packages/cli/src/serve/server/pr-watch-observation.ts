@@ -783,16 +783,9 @@ function observationFromView(
 function batchTargetGroupKey(target: ViewTarget): string {
   const canonical = pullRequestViewUrl(target.url);
   if (canonical === undefined) return `single:${target.key}`;
-  try {
-    const parsed = new URL(canonical);
-    if (parsed.protocol !== 'https:') return `single:${target.key}`;
-    const segments = parsed.pathname.split('/').filter(Boolean);
-    if (segments.length < 4) return `single:${target.key}`;
-    const endpointHost = canonicalGhRepoHost(parsed.host);
-    return `${endpointHost}\0${segments[0]!.toLowerCase()}\0${segments[1]!.toLowerCase()}`;
-  } catch {
-    return `single:${target.key}`;
-  }
+  const parsed = new URL(canonical);
+  if (parsed.protocol !== 'https:') return `single:${target.key}`;
+  return `${canonicalGhRepoHost(parsed.host)}/${target.identity.repo.toLowerCase()}`;
 }
 
 /**
@@ -1074,187 +1067,60 @@ export async function observeWorkspacePrBindings(
     }
   };
 
-  if (batchView === undefined) {
-    for (const target of rotated) {
-      if (options.signal?.aborted) break;
-      // The cap bounds views actually started, not the rotated window: a PR
-      // already viewed by another workspace this tick is skipped without
-      // consuming the cap (master §1), so unique PRs past it are still observed.
-      if (consumed >= PR_WATCH_VIEW_CAP) break;
-      if (options.deadline !== undefined && now() > options.deadline) break;
-      if (options.viewedThisTick?.has(target.key)) continue;
-      const existingFailure = deps.viewFailures?.get(target.key);
-      if (
-        existingFailure?.nextRetryAt !== undefined &&
-        now() < existingFailure.nextRetryAt
-      ) {
-        continue;
-      }
-      const scopeKey = rateLimitScopeKey(target.identity.host, deps.env);
-      if (rateLimitedScopes.has(scopeKey)) {
-        continue;
-      }
-      const startedAt = now();
-      const detectedAt = new Date(startedAt).toISOString();
-      let result: FetchGitHubPullRequestViewResult;
-      let viewStarted = false;
-      try {
-        // A retired generation must not run gh with its stale env, and a view
-        // that never started must not advance the rotation (master §1): count
-        // it only once the guard passes and the view is about to start.
-        deps.assertGenerationOpen?.();
-        consumed += 1;
-        viewStarted = true;
-        result = options.signal
-          ? await singleView(target.url, deps.watchDir, deps.env, {
-              signal: options.signal,
-            })
-          : await singleView(target.url, deps.watchDir, deps.env);
-      } catch (error) {
-        if (options.signal?.aborted) break;
-        failed += 1;
-        if (!viewStarted) {
-          log(
-            `PR watch: view failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
-          );
-          continue;
-        }
-        options.viewedThisTick?.add(target.key);
-        recordViewFailure(
-          target,
-          `PR watch: view failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
-          error instanceof Error ? error.name : typeof error,
-          'transient',
-        );
-        continue;
-      }
-      if (options.signal?.aborted) break;
-      const viewData = acceptViewResult(target, scopeKey, result);
-      if (viewData === undefined) continue;
-      let commentActivity: ObservedCommentActivity | undefined;
-      if (
-        deps.viewCommentActivity &&
-        viewData.state === 'open' &&
-        !options.signal?.aborted &&
-        (options.deadline === undefined || now() <= options.deadline)
-      ) {
-        try {
-          deps.assertGenerationOpen?.();
-          const commentResult = options.signal
-            ? await deps.viewCommentActivity(
-                target.url,
-                deps.watchDir,
-                deps.env,
-                { signal: options.signal },
-              )
-            : await deps.viewCommentActivity(
-                target.url,
-                deps.watchDir,
-                deps.env,
-              );
-          if (options.signal?.aborted) break;
-          commentActivity = interpretCommentResult(
-            target,
-            scopeKey,
-            commentResult,
-          );
-        } catch (error) {
-          if (options.signal?.aborted) break;
-          log(
-            `PR watch: comment read failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
-          );
-        }
-      }
-      if (options.signal?.aborted) break;
-      await persistObservedPrView(
-        target,
-        viewData,
-        commentActivity,
-        startedAt,
-        detectedAt,
-      );
-    }
-    return { consumed, observed, failed };
-  }
-
-  // Batched path: select same-(host, owner, repo) chunks from the active
-  // frontier window up to `PR_WATCH_VIEW_CAP` while preserving rotation order,
-  // cross-workspace dedup, backoff skipping, rate-limit circuit breaking,
-  // generation guards, deadline, and abort semantics.
-  const pendingTargets: ViewTarget[] = rotated.filter((target) => {
-    if (options.viewedThisTick?.has(target.key)) return false;
-    const existingFailure = deps.viewFailures?.get(target.key);
+  let stopped = false;
+  const canStart = () => {
     if (
-      existingFailure?.nextRetryAt !== undefined &&
-      now() < existingFailure.nextRetryAt
-    ) {
+      stopped ||
+      options.signal?.aborted ||
+      (options.deadline !== undefined && now() > options.deadline)
+    )
+      return false;
+    try {
+      deps.assertGenerationOpen?.();
+      return true;
+    } catch {
+      stopped = true;
+      log('PR watch: workspace generation retired');
       return false;
     }
-    if (
-      rateLimitedScopes.has(rateLimitScopeKey(target.identity.host, deps.env))
-    ) {
-      return false;
-    }
-    return true;
-  });
-
-  while (pendingTargets.length > 0) {
-    if (options.signal?.aborted) break;
-    if (consumed >= PR_WATCH_VIEW_CAP) break;
-    if (options.deadline !== undefined && now() > options.deadline) break;
-
-    // Drop targets at the head that became ineligible on an earlier chunk.
-    while (pendingTargets.length > 0) {
-      const head = pendingTargets[0]!;
-      const headScope = rateLimitScopeKey(head.identity.host, deps.env);
-      if (
-        options.viewedThisTick?.has(head.key) ||
-        rateLimitedScopes.has(headScope)
-      ) {
-        pendingTargets.shift();
-        continue;
-      }
-      break;
-    }
-    if (pendingTargets.length === 0) break;
-
-    const remainingCap = PR_WATCH_VIEW_CAP - consumed;
-    const first = pendingTargets[0]!;
-    const targetGroup = batchTargetGroupKey(first);
+  };
+  const batchOptions = { signal: options.signal, canStart };
+  const remaining = new Set(rotated);
+  let dispatched = 0;
+  while (remaining.size && dispatched < PR_WATCH_VIEW_CAP && !stopped) {
     const chunk: ViewTarget[] = [];
-    const chunkIndices = new Set<number>();
-    let frontierCount = 0;
-
-    for (
-      let i = 0;
-      i < pendingTargets.length &&
-      frontierCount < remainingCap &&
-      chunk.length < GITHUB_PR_VIEW_BATCH_SIZE;
-      i += 1
-    ) {
-      const candidate = pendingTargets[i]!;
-      const candidateScope = rateLimitScopeKey(
-        candidate.identity.host,
-        deps.env,
-      );
+    let slots = PR_WATCH_VIEW_CAP - dispatched;
+    for (const target of remaining) {
+      const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
       if (
-        options.viewedThisTick?.has(candidate.key) ||
-        rateLimitedScopes.has(candidateScope)
+        options.viewedThisTick?.has(target.key) ||
+        (retry !== undefined && now() < retry) ||
+        rateLimitedScopes.has(rateLimitScopeKey(target.identity.host, deps.env))
       ) {
+        remaining.delete(target);
         continue;
       }
-      frontierCount += 1;
-      if (batchTargetGroupKey(candidate) === targetGroup) {
-        chunk.push(candidate);
-        chunkIndices.add(i);
+      if (
+        !chunk.length ||
+        batchTargetGroupKey(target) === batchTargetGroupKey(chunk[0])
+      ) {
+        chunk.push(target);
+        remaining.delete(target);
       }
+      if (
+        !batchView ||
+        chunk.length === GITHUB_PR_VIEW_BATCH_SIZE ||
+        --slots === 0
+      )
+        break;
     }
-
-    for (let i = pendingTargets.length - 1; i >= 0; i -= 1) {
-      if (chunkIndices.has(i)) pendingTargets.splice(i, 1);
-    }
-    if (chunk.length === 0) break;
-
+    if (
+      !chunk.length ||
+      options.signal?.aborted ||
+      (options.deadline !== undefined && now() > options.deadline)
+    )
+      break;
+    const first = chunk[0];
     const startedAt = now();
     const detectedAt = new Date(startedAt).toISOString();
     let batchResults: Map<string, FetchGitHubPullRequestViewResult>;
@@ -1262,12 +1128,23 @@ export async function observeWorkspacePrBindings(
     try {
       deps.assertGenerationOpen?.();
       viewStarted = true;
+      dispatched += chunk.length;
       const chunkUrls = chunk.map((item) => item.url);
-      batchResults = options.signal
-        ? await batchView(chunkUrls, deps.watchDir, deps.env, {
-            signal: options.signal,
-          })
-        : await batchView(chunkUrls, deps.watchDir, deps.env);
+      if (batchView) {
+        batchResults = await batchView(
+          chunkUrls,
+          deps.watchDir,
+          deps.env,
+          batchOptions,
+        );
+      } else {
+        const result = options.signal
+          ? await singleView(first.url, deps.watchDir, deps.env, {
+              signal: options.signal,
+            })
+          : await singleView(first.url, deps.watchDir, deps.env);
+        batchResults = new Map([[first.url, result]]);
+      }
     } catch (error) {
       if (options.signal?.aborted) break;
       if (!viewStarted) {
@@ -1302,10 +1179,20 @@ export async function observeWorkspacePrBindings(
       if (options.signal?.aborted) break;
       const scopeKey = rateLimitScopeKey(target.identity.host, deps.env);
       const rawResult = batchResults.get(target.url);
-      // Once a rate limit trips mid-chunk, skip remaining non-ok items without
+      // Once a rate limit trips mid-chunk, skip repeated rate-limit results without
       // polluting their failure streaks or inflating `consumed`; preserve any
       // `ok` view already returned in the same response.
-      if (rawResult?.kind !== 'ok' && rateLimitedScopes.has(scopeKey)) {
+      if (
+        !rawResult &&
+        (stopped ||
+          (options.deadline !== undefined && now() > options.deadline))
+      )
+        continue;
+      if (
+        rawResult?.kind === 'failed' &&
+        classifyViewFailure(rawResult) === 'rate_limited' &&
+        rateLimitedScopes.has(scopeKey)
+      ) {
         continue;
       }
       consumed += 1;
@@ -1325,107 +1212,57 @@ export async function observeWorkspacePrBindings(
     const openAccepted = accepted.filter(
       (entry) => entry.viewData.state === 'open',
     );
-    if (
-      openAccepted.length > 0 &&
-      (batchComments !== undefined || deps.viewCommentActivity !== undefined) &&
-      !options.signal?.aborted &&
-      (options.deadline === undefined || now() <= options.deadline)
+    const commentSize = batchComments
+      ? GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE
+      : 1;
+    const singleComment = deps.viewCommentActivity;
+    for (
+      let offset = 0;
+      offset < openAccepted.length && (batchComments || singleComment);
+      offset += commentSize
     ) {
-      if (batchComments !== undefined) {
-        for (
-          let offset = 0;
-          offset < openAccepted.length;
-          offset += GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE
-        ) {
-          if (options.signal?.aborted) break;
-          if (options.deadline !== undefined && now() > options.deadline) break;
-          const commentChunk = openAccepted
-            .slice(offset, offset + GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE)
-            .filter((entry) => !rateLimitedScopes.has(entry.scopeKey));
-          if (commentChunk.length === 0) continue;
-          let commentStarted = false;
-          try {
-            deps.assertGenerationOpen?.();
-            commentStarted = true;
-            const urls = commentChunk.map((entry) => entry.target.url);
-            const commentResults = options.signal
-              ? await batchComments(urls, deps.watchDir, deps.env, {
-                  signal: options.signal,
-                })
-              : await batchComments(urls, deps.watchDir, deps.env);
-            if (options.signal?.aborted) break;
-            for (const entry of commentChunk) {
-              const commentResult = commentResults.get(entry.target.url);
-              if (!commentResult) {
-                if (!rateLimitedScopes.has(entry.scopeKey)) {
-                  log(
-                    `PR watch: comment read unavailable for ${entry.target.identity.repo}#${entry.target.identity.number}: failed`,
-                  );
-                }
-                continue;
-              }
-              if (
-                commentResult.kind !== 'ok' &&
-                rateLimitedScopes.has(entry.scopeKey)
-              ) {
-                continue;
-              }
-              const parsed = interpretCommentResult(
-                entry.target,
-                entry.scopeKey,
-                commentResult,
-              );
-              if (parsed !== undefined) {
-                commentsByKey.set(entry.target.key, parsed);
-              }
-            }
-          } catch (error) {
-            if (options.signal?.aborted) break;
-            log(
-              `PR watch: comment read failed for ${commentChunk[0]!.target.identity.repo}#${commentChunk[0]!.target.identity.number}: ${String(error)}`,
-            );
-            if (!commentStarted) break;
-          }
+      const entries = openAccepted.slice(offset, offset + commentSize);
+      const { target, scopeKey } = entries[0];
+      if (rateLimitedScopes.has(scopeKey) || !canStart()) break;
+      try {
+        let comments: Map<string, FetchGitHubPullRequestCommentActivityResult>;
+        if (batchComments)
+          comments = await batchComments(
+            entries.map((e) => e.target.url),
+            deps.watchDir,
+            deps.env,
+            batchOptions,
+          );
+        else if (singleComment) {
+          const result = options.signal
+            ? await singleComment(target.url, deps.watchDir, deps.env, {
+                signal: options.signal,
+              })
+            : await singleComment(target.url, deps.watchDir, deps.env);
+          comments = new Map([[target.url, result]]);
+        } else break;
+        if (options.signal?.aborted) break;
+        for (const entry of entries) {
+          const result = comments.get(entry.target.url);
+          if (
+            !result ||
+            (result.kind !== 'ok' && rateLimitedScopes.has(scopeKey))
+          )
+            continue;
+          const activity = interpretCommentResult(
+            entry.target,
+            scopeKey,
+            result,
+          );
+          if (activity) commentsByKey.set(entry.target.key, activity);
         }
-      } else if (deps.viewCommentActivity !== undefined) {
-        for (const entry of openAccepted) {
-          if (options.signal?.aborted) break;
-          if (options.deadline !== undefined && now() > options.deadline) break;
-          if (rateLimitedScopes.has(entry.scopeKey)) continue;
-          try {
-            deps.assertGenerationOpen?.();
-            const commentResult = options.signal
-              ? await deps.viewCommentActivity(
-                  entry.target.url,
-                  deps.watchDir,
-                  deps.env,
-                  { signal: options.signal },
-                )
-              : await deps.viewCommentActivity(
-                  entry.target.url,
-                  deps.watchDir,
-                  deps.env,
-                );
-            if (options.signal?.aborted) break;
-            const parsed = interpretCommentResult(
-              entry.target,
-              entry.scopeKey,
-              commentResult,
-            );
-            if (parsed !== undefined) {
-              commentsByKey.set(entry.target.key, parsed);
-            }
-          } catch (error) {
-            if (options.signal?.aborted) break;
-            log(
-              `PR watch: comment read failed for ${entry.target.identity.repo}#${entry.target.identity.number}: ${String(error)}`,
-            );
-          }
-        }
+      } catch (error) {
+        if (options.signal?.aborted) break;
+        log(
+          `PR watch: comment read failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+        );
       }
     }
-    if (options.signal?.aborted) break;
-
     for (const entry of accepted) {
       if (options.signal?.aborted) break;
       await persistObservedPrView(
