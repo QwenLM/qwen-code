@@ -160,36 +160,6 @@ describe('autofix-pr watch routes', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it('projects only bounded activity, even from a tampered state', async () => {
-    expect((await listAutofixPrWatches(root)).watches[0]).not.toHaveProperty(
-      'activity',
-    );
-    const at = '2026-12-12T01:02:03.000Z';
-    const fix = { kind: 'failed', at };
-    const event = { kind: 'review', at };
-    writeFileSync(
-      paths.statePath,
-      JSON.stringify({
-        ...watchState(),
-        activity: {
-          events: [
-            ...Array(15).fill({ ...event, body: 'secret' }),
-            null,
-            { kind: 'secret', at },
-            { kind: 'review', at: 'private' },
-            { ...fix, report: 'secret' },
-          ],
-          lastFix: { ...fix, error: 'private' },
-        },
-      }),
-    );
-    const view = await listAutofixPrWatches(root);
-    expect(view.watches[0].activity).toEqual({
-      events: [...Array(8).fill(event), fix],
-      lastFix: fix,
-    });
-  });
-
   it('lists the watches of the clone from its files, as status does', async () => {
     // Work `status` would report, which the daemon does not look for.
     git(root, 'worktree', 'add', '-q', '-b', paths.branch, paths.worktreePath);

@@ -25,20 +25,28 @@ export function AutofixPrWatchActivity({
     event.at.length === 24 &&
     new Date(event.at).toJSON() === event.at;
   const events = activity.events.slice(-12).filter(known).reverse();
-  const newest = events[0];
-  if (!newest) return null;
   const fix = activity.lastFix;
+  const validFix = fix && known(fix) ? fix : undefined;
+  const newest = events[0] ?? validFix;
+  if (!newest) return null;
+  const summary = (
+    <>
+      {title} · {formatRelativeTime(newest.at, t)}
+      {validFix && (
+        <span className="text-muted-foreground">
+          {' '}
+          · {lastFix}: {labels[validFix.kind]} (
+          {formatRelativeTime(validFix.at, t)})
+        </span>
+      )}
+    </>
+  );
+  if (!events.length) {
+    return <div className="text-foreground break-words py-1">{summary}</div>;
+  }
   return (
     <details className="text-foreground break-words">
-      <summary className="cursor-pointer py-1">
-        {title} · {formatRelativeTime(newest.at, t)}
-        {fix && known(fix) && (
-          <span className="text-muted-foreground">
-            {' '}
-            · {lastFix}: {labels[fix.kind]} ({formatRelativeTime(fix.at, t)})
-          </span>
-        )}
-      </summary>
+      <summary className="cursor-pointer py-1">{summary}</summary>
       <ol className="space-y-1 border-s border-border ps-3">
         {events.map(({ kind, at }, index) => (
           <li

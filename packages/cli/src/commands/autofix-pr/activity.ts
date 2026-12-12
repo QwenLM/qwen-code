@@ -63,11 +63,13 @@ export function readActivity(
     .slice(-LIMIT)
     .map(readEvent)
     .filter((event) => event !== undefined);
-  if (!events.length) return undefined;
-  const lastFix =
+  const candidate =
     events.findLast((event) => isOutcome(event.kind)) ??
     readEvent(value.lastFix);
-  return { events, ...(lastFix && isOutcome(lastFix.kind) ? { lastFix } : {}) };
+  const lastFix =
+    candidate && isOutcome(candidate.kind) ? candidate : undefined;
+  if (!events.length && !lastFix) return undefined;
+  return { events, ...(lastFix ? { lastFix } : {}) };
 }
 
 export function appendActivity(
