@@ -17,6 +17,7 @@ const debugLogger = createDebugLogger('GIT_BRANCHES');
 const execFileAsync = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 30_000;
+const GIT_MAX_BUFFER = 10 * 1024 * 1024;
 const MAX_RECENT_BRANCHES = 20;
 const MAX_REFLOG_ENTRIES = 200;
 
@@ -285,7 +286,7 @@ export function runGitCapture(
   cwd: string,
   args: string[],
   env?: Readonly<Record<string, string | undefined>>,
-  maxBuffer: number = 10 * 1024 * 1024,
+  maxBuffer: number = GIT_MAX_BUFFER,
 ): Promise<{ stdout: string; stderr: string }> {
   return execFileAsync('git', args, {
     cwd,
@@ -1148,7 +1149,7 @@ async function applyAutoStash(
     .split('\n');
   // Even with a private index, stash apply --index runs a reset that
   // changes ORIG_HEAD and the HEAD reflog. Restore the two trees separately.
-  const apply = ['-c', 'stash.index=false', 'stash', 'apply', sha];
+  const apply = ['-c', 'stash.index=false', 'stash', 'apply', '--quiet', sha];
   if (base === staged) {
     await git(...apply);
     return;
@@ -1178,6 +1179,7 @@ async function applyAutoStash(
         cwd,
         env: { ...gitEnv(env), GIT_INDEX_FILE: lock },
         timeout: GIT_TIMEOUT_MS,
+        maxBuffer: GIT_MAX_BUFFER,
       });
     const mergeBase = `${sha}^1`;
     const sides = ['HEAD', `${sha}^2`];
@@ -1261,7 +1263,23 @@ async function restoreStash(
   try {
     await applyAutoStash(cwd, sha, env);
   } catch (err) {
-    return { restored: false, output: gitDetail(err) };
+    // --quiet also suppresses conflict messages. Both apply paths leave
+    // the unmerged entries in the real index by the time we get here.
+    output = gitDetail(err);
+    const e = err as { stdout?: string; stderr?: string };
+    if (exitCode(err) === 1 && !e.stdout && !e.stderr) {
+      try {
+        const paths = await runGit(
+          cwd,
+          ['diff', '--cached', '--name-only', '--diff-filter=U', '--'],
+          env,
+        );
+        if (paths) output = `CONFLICT: ${paths.trimEnd()}`;
+      } catch (listError) {
+        output = `stash apply failed and unmerged paths could not be listed:\n${gitDetail(listError)}`;
+      }
+    }
+    return { restored: false, output };
   }
   let entries: StashEntry[];
   try {

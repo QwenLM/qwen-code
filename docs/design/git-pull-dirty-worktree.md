@@ -83,9 +83,12 @@ fail closed (a terminal push landing in between sits above it and is left
 alone; if that re-listing fails, the refusal points at the entry by its
 labelled subject).
 
-Use `git -c stash.index=false stash apply <sha>` for the working tree.
-This avoids the internal reset in `stash apply --index` that overwrites
-the pull's `ORIG_HEAD` and appends a reset to the HEAD reflog.
+Use `git -c stash.index=false stash apply --quiet <sha>` for the working tree.
+Disabling `--index` avoids an internal reset that overwrites the pull's
+`ORIG_HEAD` and appends a reset to the HEAD reflog. The `--quiet` flag
+keeps a large status listing from overflowing the output buffer before
+the index is restored. If Git reports a conflict silently, read the
+unmerged paths from the index for the recovery message.
 
 If the stash contains staged edits, first lock the index and refuse to
 restore if a hook or another process has staged changes since the stash.

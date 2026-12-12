@@ -66,9 +66,11 @@ stash 条目按归属与 SHA 识别，绝不按位置：push 前后各取一次�
 多候选时 fail closed（期间落地的终端 push 排在它上面、原样不动；若
 那次重新列表失败，拒绝消息按带标签的 subject 点名条目）。
 
-使用 `git -c stash.index=false stash apply <sha>` 恢复工作区，避免
-`stash apply --index` 内部的 reset 覆盖 pull 留下的 `ORIG_HEAD`，
-并在 HEAD 的 reflog 中追加重置记录。
+使用 `git -c stash.index=false stash apply --quiet <sha>` 恢复工作区。
+禁用 `--index` 后，Git 不会执行内部的 reset，从而保留 pull 留下的
+`ORIG_HEAD`，也不会在 HEAD 的 reflog 中追加重置记录。`--quiet`
+可以防止过长的状态列表在恢复暂存区之前导致输出缓冲区溢出。如果 Git
+发生冲突但没有输出诊断信息，则从暂存区读取未合并的路径，写入恢复提示。
 
 若 stash 含有已暂存的修改，先锁定暂存区。若钩子或其他进程在创建
 stash 后暂存了新修改，停止恢复。
