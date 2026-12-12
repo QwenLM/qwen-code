@@ -3475,7 +3475,10 @@ export const AppContainer = (props: AppContainerProps) => {
         worktreeNotice &&
         !shellModeActive &&
         !isSlashCommand(userPromptText) &&
-        !isBtwCommand(userPromptText)
+        !(
+          streamingState === StreamingState.Responding &&
+          isBtwCommand(userPromptText)
+        )
       ) {
         pendingWorktreeNoticeRef.current = null;
         submittedValue =
