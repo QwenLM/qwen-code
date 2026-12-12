@@ -69,6 +69,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/sessions/search/stream',
+    attribution: 'handler_resolved',
+    route: 'POST /sessions/search/stream',
+  },
+  {
+    method: 'POST',
     path: '/session',
     attribution: 'handler_resolved',
     route: 'POST /session',

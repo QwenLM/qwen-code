@@ -77,6 +77,7 @@ import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRes
 import {
   DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD,
   deriveShardRssHighWaterBytes,
+  resolveMaxSessionsPerChild,
 } from '@qwen-code/acp-bridge/channelSharding';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
@@ -2068,9 +2069,11 @@ function resolvedServeMaxSessionsPerChild(
   opts: Pick<ServeOptions, 'maxSessionsPerChild' | 'experimentalPairedEngines'>,
 ): number | undefined {
   if (opts.experimentalPairedEngines) return undefined;
-  const raw = opts.maxSessionsPerChild;
-  if (raw === undefined) return DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD;
-  return raw === 0 || raw === Infinity ? undefined : raw;
+  if (opts.maxSessionsPerChild === undefined) {
+    return DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD;
+  }
+  const resolved = resolveMaxSessionsPerChild(opts.maxSessionsPerChild);
+  return resolved === Infinity ? undefined : resolved;
 }
 
 function currentServeFeaturesForRunQwenServe(
@@ -2313,7 +2316,7 @@ function runtimeStartupEnvelope(runtimeError: string | undefined) {
     : RUNTIME_STARTUP_STARTING_ENVELOPE;
 }
 
-function createBootstrapServeApp(input: {
+export function createBootstrapServeApp(input: {
   opts: ServeOptions;
   getPort: () => number;
   boundWorkspace: string;
@@ -4289,15 +4292,7 @@ async function runQwenServeImpl(
     }
   }
   if (opts.maxSessionsPerChild !== undefined) {
-    if (
-      opts.maxSessionsPerChild !== Infinity &&
-      (!Number.isSafeInteger(opts.maxSessionsPerChild) ||
-        opts.maxSessionsPerChild < 0)
-    ) {
-      throw new TypeError(
-        `Invalid maxSessionsPerChild: ${opts.maxSessionsPerChild}. Must be a non-negative integer (0 = disabled).`,
-      );
-    }
+    resolveMaxSessionsPerChild(opts.maxSessionsPerChild);
   }
   if (opts.initializeTimeoutMs !== undefined) {
     if (!isPositiveIntegerMs(opts.initializeTimeoutMs)) {
