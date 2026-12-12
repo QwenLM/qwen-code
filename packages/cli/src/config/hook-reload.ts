@@ -130,6 +130,15 @@ export async function reloadHooksFromSettings(
   const previousProjectHooks = deferApproval
     ? (config.getProjectHooks() ?? config.getWithheldProjectHooks?.())
     : undefined;
+  // Whether startup actually served an executable project block, and the
+  // subject it was approved under. Only a startup block that the provisional
+  // withhold stripped of its own approval authority may be restored below —
+  // never a newly read disk decision applied to an old, unreviewed block.
+  const hadExecutableProjectHooks =
+    deferApproval && config.getProjectHooks() !== undefined;
+  const previousApprovalSubject = deferApproval
+    ? config.getProjectHooksApprovalSubject?.()
+    : undefined;
   config.setHooksFromSettings(
     deferApproval
       ? { ...resolvedHooks, projectHooks: undefined }
@@ -157,12 +166,14 @@ export async function reloadHooksFromSettings(
         projectHooks: previousProjectHooks,
       });
       // Withholding the project block above can trip the command-line YOLO
-      // fail-closed guard in setHooksFromSettings and clear an approved
-      // decision. Restore that decision so a locked YOLO session keeps its
-      // startup approval state; this only re-applies an existing approval and
-      // never pends a session that was not already gated.
-      if (approvalStoreState === 'approved') {
-        config.setProjectHooksApproval?.(approval, approvalStoreState);
+      // fail-closed guard in setHooksFromSettings and clear the startup
+      // block's own approved decision. Restore that exact decision (its
+      // startup subject, not a newly read disk block) only when startup served
+      // an executable block that the restore just lost authority over. A
+      // startup block that was pending/rejected, or an ungated session, is
+      // never approved or mutated here.
+      if (hadExecutableProjectHooks && !config.getProjectHooks()) {
+        config.setProjectHooksApproval?.(previousApprovalSubject, 'approved');
       }
     }
   }

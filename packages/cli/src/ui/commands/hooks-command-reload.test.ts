@@ -1092,4 +1092,52 @@ describe('/hooks reload with real settings files', () => {
     expect(config.getHookSystem()).toBeUndefined();
     expect(config.getProjectHooks()).toEqual(startupProjectHooks);
   });
+
+  it('a failed lazy enable never approves a withheld startup block using a different disk block decision', async () => {
+    const repo = path.join(directory, 'repo');
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    // The disk now holds block B, which carries an approved decision.
+    const settings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        disableAllHooks: true,
+        hooks: { Stop: hook('echo user') },
+      }),
+      settingsFile(path.join(repo, '.qwen/settings.json'), {
+        hooks: { PreToolUse: hook('echo block-b-approved') },
+      }),
+      true,
+      new Set(),
+    );
+    const approvalB = getProjectHooksForApproval(settings)!;
+    await loadHookApprovals().setState(approvalB, 'approved');
+    // The session started with a different, explicitly rejected block A.
+    const config = new Config({
+      sessionId: 'hooks-rejected-startup-block',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: false,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+      projectHooks: { PreToolUse: hook('echo block-a-rejected') },
+      projectHooksPendingApproval: true,
+      projectHooksRejected: true,
+    });
+    await config.initialize();
+    expect(config.getProjectHooks()).toBeUndefined();
+    expect(config.isProjectHooksRejected()).toBe(true);
+    const context = createMockCommandContext();
+    context.services.config = config;
+    context.services.settings = settings;
+    await hooksCommand.action!(context, 'enable --all');
+    expect(config.getHookSystem()).toBeUndefined();
+    expect(config.isProjectHooksRejected()).toBe(true);
+    expect(config.isProjectHooksPendingApproval()).toBe(true);
+    expect(config.getProjectHooks()).toBeUndefined();
+  });
 });
