@@ -699,17 +699,25 @@ describe('guard pins (verify round-2 survivors)', () => {
     return row?.kind === 'tool' ? row : undefined;
   };
 
+  // One violated condition per row: a `completed` status string leaves the
+  // boolean flag as the only signal, and a flag-free row leaves the status
+  // string as the only signal, so removing either branch turns a row red.
   it.each([
-    ['cancelled', { cancelled: true }],
-    ['failed', { failed: true }],
+    ['cancelled', 'completed', { cancelled: true }],
+    ['failed', 'completed', { failed: true }],
+    ['failed', 'failed', {}],
+    ['failed', 'error', {}],
+    ['cancelled', 'cancelled', {}],
+    ['cancelled', 'canceled', {}],
+    ['completed', 'completed', {}],
   ])(
-    'settles a %s history completion with its own status',
-    async (status, extra) => {
+    'settles a history completion as %s (status %s)',
+    async (expected, status, extra) => {
       const page = await pageWith(
         completion(status, extra),
         vi.fn(async () => toolsPage([])),
       );
-      expect(toolRow(page.events)?.block.status).toBe(status);
+      expect(toolRow(page.events)?.block.status).toBe(expected);
     },
   );
 
