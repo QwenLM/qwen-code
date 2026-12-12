@@ -897,16 +897,23 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar session split action', () => {
-  it.each(['default', 'scheduled_task'])(
-    'offers a dropdown-only action for a %s session',
-    async (sourceType) => {
-      connection.capabilities = {
-        ...capabilities,
-        features: capabilities.features.filter(
-          (feature) => feature !== 'session_source_metadata',
-        ),
-      };
-      workspace.capabilities = connection.capabilities;
+  // A bound task row is only reachable with source metadata off: the sidebar's
+  // own catalog read is the `default` source, which excludes scheduled_task.
+  it.each([
+    { sourceType: 'default', stripSourceMetadata: false },
+    { sourceType: 'scheduled_task', stripSourceMetadata: true },
+  ])(
+    'offers a dropdown-only action for a $sourceType session',
+    async ({ sourceType, stripSourceMetadata }) => {
+      if (stripSourceMetadata) {
+        connection.capabilities = {
+          ...capabilities,
+          features: capabilities.features.filter(
+            (feature) => feature !== 'session_source_metadata',
+          ),
+        };
+        workspace.capabilities = connection.capabilities;
+      }
       active.sessions.push({
         sessionId: 'target',
         workspaceCwd: '/tmp/project',
