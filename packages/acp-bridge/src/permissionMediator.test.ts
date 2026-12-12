@@ -909,6 +909,26 @@ describe('MultiClientPermissionMediator — consensus', () => {
     });
   });
 
+  it('keeps the first eligible reason when a later vote reaches quorum without one', async () => {
+    const clients = ['client_A', 'client_B', 'client_C', 'client_D'];
+    const { mediator } = makeMediator('consensus', new Set(clients));
+    const pending = mediator.request(makeRecord(), 5000);
+    for (const [index, clientId] of clients.slice(0, 3).entries()) {
+      mediator.vote(
+        makeVote({
+          clientId,
+          optionId: 'reject_once',
+          rejectionReason: ['First', 'Second'][index],
+        }),
+      );
+    }
+    await expect(pending).resolves.toMatchObject({
+      kind: 'option',
+      optionId: 'reject_once',
+      rejectionReason: 'First',
+    });
+  });
+
   it.each([undefined, 'Ask the user first.'])(
     'preserves a rejection reason at quorum (final reason: %s)',
     async (finalReason) => {

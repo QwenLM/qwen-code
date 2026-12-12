@@ -356,6 +356,8 @@ A client responds to `session/request_permission` with a standard JSON-RPC respo
 }
 ```
 
+To explain a cancellation, set `result._meta["qwen-code/rejectionReason"]` to an optional string of up to 1024 Unicode code points. This also applies when selecting the offered `cancel` option. The reason can appear in model history on the next prompt. Omit secrets. See [ACP permission rejection feedback](../../design/acp-permission-rejection.md).
+
 ### Failure recovery in `resolveClientResponse`
 
 When `bridge.respondToSessionPermission` throws (e.g. malformed vote body), the dispatcher falls back to an explicit cancel (`cancelAbandonedPermission`) so the mediator is never left permanently stuck. If both the vote and the cancel throw (double-failure), the `pending` entry is **retained** so the connection's eventual teardown (`abandonPendingForSession`) can retry.

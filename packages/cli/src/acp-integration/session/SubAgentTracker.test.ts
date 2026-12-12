@@ -1097,6 +1097,10 @@ describe('SubAgentTracker', () => {
         );
       });
       expect(onPermissionCancel).toHaveBeenCalledOnce();
+      expect(onPermissionCancel).toHaveBeenCalledWith(
+        'Leave the workspace as is.',
+        undefined,
+      );
       expect(respondSpy.mock.invocationCallOrder[0]).toBeLessThan(
         onPermissionCancel.mock.invocationCallOrder[0],
       );

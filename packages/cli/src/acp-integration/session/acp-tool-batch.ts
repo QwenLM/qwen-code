@@ -158,7 +158,7 @@ interface CallState {
   modeUpdateBeforeStart?: boolean;
   /** Why the session cancelled the call, shown on its card. */
   cancelMessage?: string;
-  nestedPermissionCancellation?: { reason: string | undefined };
+  nestedPermissionCancellation?: { reason?: string; notice?: string };
 }
 
 /**
@@ -290,8 +290,8 @@ export async function runAcpToolBatch(
       host.client,
       call.request.callId,
       (call.request.args['subagent_type'] as string) ?? '',
-      (rejectionReason) => {
-        state.nestedPermissionCancellation = { reason: rejectionReason };
+      (reason, notice) => {
+        state.nestedPermissionCancellation = { reason, notice };
         stopBatch();
       },
       (params, requestSignal) => host.requestPermission(params, requestSignal),
@@ -415,7 +415,7 @@ export async function runAcpToolBatch(
         questionDeclined = true;
       }
       stopBatch();
-      const rejectionReason = readPermissionRejectionReason(output);
+      const rejectionReason = readPermissionRejectionReason(output, outcome);
       const { error } = buildPermissionCancellation(
         request.name,
         false,
@@ -507,11 +507,8 @@ export async function runAcpToolBatch(
     const nested = states.get(request.callId)?.nestedPermissionCancellation;
     if (status !== 'cancelled' || !nested) return response;
 
-    const prefix = '[Operation Cancelled] Reason: ';
-    const completedNotice =
-      prefix + cancelledAfterCompletionMessage(tools.signal);
-    const interruptedNotice =
-      prefix + cancelledBeforeCompletionMessage(tools.signal);
+    const completedNotice = cancelledAfterCompletionMessage(tools.signal);
+    const interruptedNotice = cancelledBeforeCompletionMessage(tools.signal);
     let updated = false;
     const responseParts = response.responseParts.map((part) => {
       const functionResponse = part.functionResponse;
@@ -522,11 +519,22 @@ export async function runAcpToolBatch(
       ) {
         return part;
       }
-      let notice = error.startsWith(completedNotice)
-        ? interruptedNotice + error.slice(completedNotice.length)
-        : error;
-      if (nested.reason !== undefined)
-        notice += '\nRejection reason: ' + nested.reason;
+      // Preserve the scheduler envelope and any failure hook context.
+      const lineEnd = error.indexOf('\n');
+      const firstLine = lineEnd < 0 ? error : error.slice(0, lineEnd);
+      let notice = error;
+      if (firstLine.endsWith(completedNotice)) {
+        notice = error.replace(
+          completedNotice,
+          nested.notice ?? interruptedNotice,
+        );
+      } else if (nested.notice && firstLine.endsWith(interruptedNotice)) {
+        notice = error.replace(interruptedNotice, nested.notice);
+      }
+      if (nested.reason !== undefined) {
+        const suffix = '\nRejection reason: ' + nested.reason;
+        if (!notice.endsWith(suffix)) notice += suffix;
+      }
       if (notice === error) return part;
       updated = true;
       return {

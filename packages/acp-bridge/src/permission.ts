@@ -13,12 +13,15 @@ const MAX_PERMISSION_REJECTION_REASON_CHARS = 1024;
 
 export function readPermissionRejectionReason(
   response: RequestPermissionResponse,
+  resolvedOutcome?: ToolConfirmationOutcome,
 ): string | undefined {
   const { outcome } = response;
   if (
-    outcome.outcome !== 'cancelled' &&
-    (outcome.outcome !== 'selected' ||
-      outcome.optionId !== ToolConfirmationOutcome.Cancel)
+    resolvedOutcome !== undefined
+      ? resolvedOutcome !== ToolConfirmationOutcome.Cancel
+      : outcome.outcome !== 'cancelled' &&
+        (outcome.outcome !== 'selected' ||
+          outcome.optionId !== ToolConfirmationOutcome.Cancel)
   ) {
     return undefined;
   }
@@ -27,7 +30,9 @@ export function readPermissionRejectionReason(
     response._meta?.['rejectionReason'];
   const trimmed =
     typeof reason === 'string'
-      ? stripAnsiAndControl(reason.replace(/[\r\n\t]+/g, ' ')).trim()
+      ? stripAnsiAndControl(reason.replace(/[\r\n\t]+/g, ' '))
+          .replace(/\p{Bidi_Control}/gu, '')
+          .trim()
       : '';
   if (!trimmed) return undefined;
   if (trimmed.length <= MAX_PERMISSION_REJECTION_REASON_CHARS) return trimmed;

@@ -9,6 +9,16 @@ import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 
 it.each([
   {
+    label: '1024 code points in more than 1024 UTF-16 units',
+    metadata: { rejectionReason: '😀'.repeat(1024) },
+    expected: '😀'.repeat(1024),
+  },
+  {
+    label: 'bidi controls',
+    metadata: { rejectionReason: '\u202eRead\u202c \u2066only\u2069' },
+    expected: 'Read only',
+  },
+  {
     label: 'legacy field',
     metadata: { rejectionReason: '  Use a read-only operation.  ' },
     expected: 'Use a read-only operation.',

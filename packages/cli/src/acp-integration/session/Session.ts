@@ -3495,7 +3495,7 @@ export class Session implements SessionContext {
         response,
         offeredPermissionOptions,
       );
-      const rejectionReason = readPermissionRejectionReason(response);
+      const rejectionReason = readPermissionRejectionReason(response, outcome);
       const resolved = await registry.resolvePendingApproval(
         runId,
         approval.approvalId,
@@ -17851,6 +17851,7 @@ export class Session implements SessionContext {
     let activeToolAbortSignal = abortSignal;
     let nestedPermissionCancelled = false;
     let nestedPermissionRejectionReason: string | undefined;
+    let nestedNotice: string | undefined;
     let agentToolAbortController: AbortController | undefined;
     let removeAgentToolAbortPropagation: (() => void) | undefined;
     let todoPlanApprovalGeneration: number | undefined;
@@ -18532,7 +18533,8 @@ export class Session implements SessionContext {
               this.client,
               parentToolCallId,
               subagentType,
-              (rejectionReason) => {
+              (rejectionReason, notice) => {
+                nestedNotice = notice;
                 nestedPermissionCancelled = true;
                 nestedPermissionRejectionReason = rejectionReason;
                 agentToolAbortController?.abort(USER_CANCEL_ABORT_REASON);
@@ -19693,7 +19695,10 @@ export class Session implements SessionContext {
                 );
               }
 
-              const rejectionReason = readPermissionRejectionReason(output);
+              const rejectionReason = readPermissionRejectionReason(
+                output,
+                outcome,
+              );
               let confirmationPayload: ToolConfirmationPayload | undefined = {
                 answers: output.answers,
                 ...(rejectionReason !== undefined
@@ -20753,11 +20758,13 @@ export class Session implements SessionContext {
           const interrupted = toolResult.interruptedBeforeCompletion === true;
           const forUserMessage =
             activeToolAbortSignal.reason === MID_TURN_SEND_NOW_ABORT_REASON;
-          const cancelReason = describeToolCancellation(
-            interrupted || nestedPermissionCancelled,
-            forUserMessage,
-            nestedPermissionRejectionReason,
-          );
+          const cancelReason =
+            nestedNotice ??
+            describeToolCancellation(
+              interrupted || nestedPermissionCancelled,
+              forUserMessage,
+              nestedPermissionRejectionReason,
+            );
           if (
             activeToolAbortSignal.aborted &&
             !(isExecutionTimeout && parentAbortedAtExecutionSettle)
@@ -21021,14 +21028,16 @@ export class Session implements SessionContext {
           return earlyErrorResponse(
             status !== 'cancelled'
               ? error
-              : nestedPermissionRejectionReason !== undefined
-                ? new Error(
-                    `${error.message}\nRejection reason: ${nestedPermissionRejectionReason}`,
-                  )
-                : activeToolAbortSignal.reason ===
-                    MID_TURN_SEND_NOW_ABORT_REASON
-                  ? new Error(TOOL_INTERRUPTED_FOR_USER_MESSAGE)
-                  : error,
+              : nestedNotice !== undefined
+                ? new Error(nestedNotice)
+                : nestedPermissionRejectionReason !== undefined
+                  ? new Error(
+                      `${error.message}\nRejection reason: ${nestedPermissionRejectionReason}`,
+                    )
+                  : activeToolAbortSignal.reason ===
+                      MID_TURN_SEND_NOW_ABORT_REASON
+                    ? new Error(TOOL_INTERRUPTED_FOR_USER_MESSAGE)
+                    : error,
             toolName,
             {
               status,
