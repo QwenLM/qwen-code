@@ -1282,6 +1282,13 @@ fn scan_catalog_entries(
     entries
 }
 
+fn catalog_wave_size(total: usize, threads: usize) -> usize {
+    let workers = threads.max(1).min(total.max(1));
+    // Keep a full wave parallel, but never stage more than one budget before charging.
+    let wave_limit = MAX_TOTAL_ANNOTATED_BYTES / MAX_ANNOTATED_PROMPT_BYTES;
+    total.div_ceil(workers).max(workers).min(wave_limit)
+}
+
 fn scan_catalog_ordered(
     chats_dir: &Path,
     candidates: Vec<(String, f64)>,
@@ -1291,10 +1298,8 @@ fn scan_catalog_ordered(
     carriage_budget: &mut CarriageBudget,
 ) -> Vec<CatalogEntry> {
     let total = candidates.len();
-    let worker_count = threads.max(1).min(total.max(1));
-    let chunk_size = (total + worker_count - 1) / worker_count;
     let mut entries = Vec::with_capacity(total);
-    for chunk in candidates.chunks(chunk_size.max(1)) {
+    for chunk in candidates.chunks(catalog_wave_size(total, threads)) {
         let mut chunk_entries = scan_catalog_entries(
             chats_dir,
             chunk.to_vec(),
@@ -1831,16 +1836,26 @@ mod tests {
     }
 
     #[test]
+    fn catalog_waves_keep_workers_busy_and_bound_staged_payload() {
+        assert_eq!(catalog_wave_size(0, 16), 1);
+        for total in [5, 16, 32, 100, 256] {
+            assert_eq!(catalog_wave_size(total, 16), total.min(16));
+        }
+        assert_eq!(catalog_wave_size(1024, 16), 64);
+        assert_eq!(catalog_wave_size(100_000, 1), 256);
+    }
+
+    #[test]
     fn carriage_budget_is_deterministic_across_workers_and_runs() {
         let dir = TestDir::new("carriage-workers");
-        let entry_bytes = 1006;
+        let entry_bytes = 6 * 1000 + b"[null]".len();
         let mut candidates = Vec::new();
         for idx in 0..4 {
             let session_id = format!("{idx:08}-cccc-4ccc-8ccc-cccccccccccc");
             let name = format!("{session_id}.jsonl");
             let line = format!(
                 r#"{{"sessionId":"{session_id}","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"user","systemPayload":{{"displayText":"{}","inputAnnotations":[null]}}}}"#,
-                "p".repeat(1000)
+                "\\u0001".repeat(1000)
             );
             fs::write(dir.join(&name), line).unwrap();
             candidates.push((name, idx as f64));
@@ -1852,7 +1867,7 @@ mod tests {
             .collect();
         let titles = HashSet::new();
         let recencies = HashSet::new();
-        for threads in [1, 4, 4, 1] {
+        for threads in [1, 2, 4, 4, 2, 1] {
             let entries = scan_catalog_ordered(
                 &dir.0,
                 candidates.clone(),
