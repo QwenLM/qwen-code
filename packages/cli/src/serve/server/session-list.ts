@@ -71,7 +71,10 @@ import {
   type SessionListLoad,
 } from './persisted-session-list-cache.js';
 import { runWithConcurrency } from '../concurrency.js';
-import { laterActivityTimestamp } from './activity-timestamp.js';
+import {
+  earlierCreationTimestamp,
+  laterActivityTimestamp,
+} from './activity-timestamp.js';
 import { classifyTopLevelConversationSource } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
   normalizeSessionIdForLookup,
@@ -160,8 +163,14 @@ const persistedSidecarLoads = new WeakMap<
   PersistedSidecarLoad
 >();
 
+type SessionListSortBy =
+  | 'updatedAt'
+  | 'lastUserPromptAt'
+  | 'recencyAt'
+  | 'createdAt';
+
 export interface ListWorkspaceSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionListSortBy;
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -402,7 +411,7 @@ function parseSessionCursor(cursor: string): number | string | undefined {
 }
 
 interface OrganizedCursor {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionListSortBy;
   catalogKind?: 'organized';
   paginateMerged?: boolean;
   group: string;
@@ -446,7 +455,7 @@ function parseOrganizedCursor(
     group: string;
     archiveState: SessionArchiveState;
     paginateMerged: boolean;
-    sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+    sortBy?: SessionListSortBy;
     sourceType?: string;
     sourceId?: string;
     conversationKind?: 'standalone-top-level';
@@ -503,7 +512,7 @@ function encodeOrganizedCursor(
   sourceId?: string,
   conversationKind?: 'standalone-top-level',
   emitted: readonly string[] = [],
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionListSortBy,
 ): string {
   return Buffer.from(
     JSON.stringify({
@@ -524,6 +533,7 @@ function encodeOrganizedCursor(
 
 function parseLiveSessionCursor(
   cursor: string,
+  sortBy: SessionListSortBy = 'updatedAt',
 ): LiveSessionCursorKey | undefined {
   if (cursor === '') return undefined;
   try {
@@ -534,6 +544,7 @@ function parseLiveSessionCursor(
       typeof parsed !== 'object' ||
       parsed === null ||
       Array.isArray(parsed) ||
+      ((parsed as { sortBy?: unknown }).sortBy ?? 'updatedAt') !== sortBy ||
       typeof (parsed as LiveSessionCursorKey).activityTime !== 'number' ||
       !Number.isFinite((parsed as LiveSessionCursorKey).activityTime) ||
       typeof (parsed as LiveSessionCursorKey).sessionId !== 'string' ||
@@ -547,13 +558,18 @@ function parseLiveSessionCursor(
   }
 }
 
-function encodeLiveSessionCursor(last: LiveSessionCursorKey): string {
-  return Buffer.from(JSON.stringify(last), 'utf8').toString('base64url');
+function encodeLiveSessionCursor(
+  last: LiveSessionCursorKey,
+  sortBy?: SessionListSortBy,
+): string {
+  return Buffer.from(JSON.stringify({ ...last, sortBy }), 'utf8').toString(
+    'base64url',
+  );
 }
 
 /** Binds an opaque cursor to the metadata filter that produced it. */
 interface SessionMetadataFilter {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionListSortBy;
   parentSessionId?: string;
   sourceType?: string;
   sourceId?: string;
@@ -987,9 +1003,12 @@ function hasActiveSessionWork(session: BridgeSessionSummary): boolean {
 /**
  * Merges a live session's summary onto its persisted counterpart for a session
  * that exists in both. The persisted record owns identity/immutable facts
- * (`createdAt`, `parentSessionId` lineage) while the live entry owns volatile
- * state (`clientCount`, `hasActivePrompt`, a fresher `displayName`). `updatedAt`
+ * (`parentSessionId` lineage) while the live entry owns volatile state
+ * (`clientCount`, `hasActivePrompt`, a fresher `displayName`). `updatedAt`
  * is the one field neither side owns outright: the later valid value wins.
+ * `createdAt` takes the earlier valid value, because the persisted anchor is
+ * the first transcript record and a session's first turn writes it after the
+ * bridge registered the session.
  * Shared by all three list paths (default, organized, metadata-filtered) so the merge
  * rule lives in one place.
  */
@@ -1000,7 +1019,7 @@ function mergeLiveSessionSummary(
   const merged: BridgeSessionSummary = {
     ...existing,
     ...live,
-    createdAt: existing.createdAt,
+    createdAt: earlierCreationTimestamp(live.createdAt, existing.createdAt),
     displayName: live.displayName ?? existing.displayName,
     // Immutable lineage; the persisted transcript is authoritative, and a live
     // entry only carries it when spawned this run.
@@ -1871,22 +1890,19 @@ async function listAllPersistedSummaries(
 
 function getSummaryActivityTime(
   session: BridgeSessionSummary,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionListSortBy,
 ): number {
   if (sortBy === 'lastUserPromptAt') {
     const time = Date.parse(session.lastUserPromptAt ?? '');
     return Number.isFinite(time) ? time : Number.MIN_SAFE_INTEGER;
   }
-  const time = Date.parse(
-    (sortBy === 'recencyAt' ? session.recencyAt : session.updatedAt) ??
-      session.createdAt,
-  );
+  const time = Date.parse(session[sortBy ?? 'updatedAt'] ?? session.createdAt);
   return Number.isFinite(time) ? time : 0;
 }
 
 function getLiveSessionCursorKey(
   session: BridgeSessionSummary,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionListSortBy,
 ): LiveSessionCursorKey {
   return {
     activityTime: getSummaryActivityTime(session, sortBy),
@@ -2102,7 +2118,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
   const persistedTimeById = new Map(
     persisted.sessions.map((session) => [
       session.sessionId,
-      getSummaryActivityTime(session),
+      getSummaryActivityTime(session, options.sortBy),
     ]),
   );
   const liveSessionIds = new Set<string>();
@@ -2130,13 +2146,11 @@ async function listOrganizedWorkspaceSessionsForResponse(
           );
         } else if (
           // Preserve legacy first-page-only insertion unless the caller
-          // requests pagination across the complete merged catalog. Question
-          // sorting also needs later pages: a live-only row has no question
-          // time yet, so it sorts last and would otherwise be unreachable.
+          // requests the complete merged catalog or a non-default sort,
+          // which can place a live-only row on any page.
           (isFirstPage ||
             readOptions.paginateMerged ||
-            options.sortBy === 'lastUserPromptAt' ||
-            options.sortBy === 'recencyAt') &&
+            (options.sortBy ?? 'updatedAt') !== 'updatedAt') &&
           // `listAllPersistedSummaries` already scanned every persisted
           // session when the scan wasn't truncated, so a `sessionId` missing
           // from `bySessionId` is definitively new — no disk re-check
@@ -2364,7 +2378,10 @@ async function listWorkspaceSessionsByMetadataForResponse(
       ...session,
       sessionId,
     });
-    persistedTimeById.set(sessionId, getSummaryActivityTime(session));
+    persistedTimeById.set(
+      sessionId,
+      getSummaryActivityTime(session, options.sortBy),
+    );
   }
   // Activity floors: the key a row falls back to once its live entry is gone.
   const liveSessionIds = new Set<string>();
@@ -2946,8 +2963,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
 
   if (
     readOptions.paginateMerged ||
-    options?.sortBy === 'lastUserPromptAt' ||
-    options?.sortBy === 'recencyAt' ||
+    (options?.sortBy ?? 'updatedAt') !== 'updatedAt' ||
     options?.parentSessionId !== undefined ||
     options?.sourceType !== undefined ||
     options?.conversationKind !== undefined
@@ -3180,7 +3196,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
 export async function listLiveWorkspaceSessionsForResponse(
   bridge: AcpSessionBridge,
   workspaceCwd: string,
-  options?: Pick<ListWorkspaceSessionsOptions, 'cursor' | 'size'>,
+  options?: Pick<ListWorkspaceSessionsOptions, 'cursor' | 'size' | 'sortBy'>,
   readOptions: {
     runtimeBaseDir?: string;
     signal?: AbortSignal;
@@ -3203,9 +3219,10 @@ export async function listLiveWorkspaceSessionsForResponse(
       Math.max(requestedSize, 1),
       MAX_SESSION_PAGE_SIZE,
     );
+    const sortBy = options?.sortBy;
     const cursorKey =
       options?.cursor !== undefined
-        ? parseLiveSessionCursor(options.cursor)
+        ? parseLiveSessionCursor(options.cursor, sortBy)
         : undefined;
     const rawLive = bridge.listWorkspaceSessions(workspaceCwd);
     readOptions.onLiveSessionsObserved?.(rawLive);
@@ -3213,8 +3230,8 @@ export async function listLiveWorkspaceSessionsForResponse(
       .filter((session) => !isHiddenCatalogSource(session.sourceType))
       .sort((a, b) =>
         compareLiveSessionCursorKeys(
-          getLiveSessionCursorKey(a),
-          getLiveSessionCursorKey(b),
+          getLiveSessionCursorKey(a, sortBy),
+          getLiveSessionCursorKey(b, sortBy),
         ),
       );
     const afterCursor =
@@ -3224,7 +3241,7 @@ export async function listLiveWorkspaceSessionsForResponse(
             (session) =>
               compareLiveSessionCursorKeys(
                 cursorKey,
-                getLiveSessionCursorKey(session),
+                getLiveSessionCursorKey(session, sortBy),
               ) < 0,
           );
     const page = afterCursor.slice(0, pageSize);
@@ -3241,7 +3258,8 @@ export async function listLiveWorkspaceSessionsForResponse(
     const nextCursor =
       page.length < afterCursor.length
         ? encodeLiveSessionCursor(
-            getLiveSessionCursorKey(page[page.length - 1]!),
+            getLiveSessionCursorKey(page[page.length - 1]!, sortBy),
+            sortBy,
           )
         : undefined;
     return {
