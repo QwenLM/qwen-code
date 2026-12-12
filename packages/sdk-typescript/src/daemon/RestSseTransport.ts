@@ -13,6 +13,12 @@ import type {
 import { DaemonTransportClosedError } from './DaemonTransport.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import { parseSseStream } from './sse.js';
+import {
+  SSE_CATCH_UP_RETRY_DELAY_MS,
+  getSseBudgetRegistry,
+  type SseCatchUpCursor,
+} from './SseBudget.js';
+import { composeAbortSignals } from './abortSignals.js';
 
 // Keep in sync with the daemon route's predecessor-query validator.
 const SSE_STREAM_ID_RE =
@@ -95,6 +101,22 @@ export class RestSseTransport implements DaemonTransport {
     const requestCtrl = new AbortController();
     this.activeSseRequests.add(requestCtrl);
 
+    // Every subscription owns a live-stream budget slot (see
+    // SseBudget.ts). The key is created before the try so the finally
+    // below can release the slot even when the live fetch itself
+    // throws. It is unique per (session, connection) via the registry
+    // sequence.
+    const budget = getSseBudgetRegistry();
+    const budgetKey = `${sessionId}#${budget.seq++}`;
+    // The SDK's internal turn-await subscription (DaemonClient's
+    // blocking prompt path) opts out of the budget: it is temporary
+    // (one turn) and must never be parked in catch-up — its consumer
+    // rejects the moment the stream ends, so a demotion would
+    // surface as a prompt failure while the daemon is still
+    // generating. Created before the try so the finally below can
+    // skip the release for exempt subscriptions.
+    const budgetExempt = opts.budgetExempt === true;
+
     try {
       const headers: Record<string, string> = { Accept: 'text/event-stream' };
       if (this.token) {
@@ -133,6 +155,132 @@ export class RestSseTransport implements DaemonTransport {
       const queryString = query.toString();
       if (queryString) {
         url += `?${queryString}`;
+      }
+
+      // Live-stream budget (see SseBudget.ts): at most `budget.max`
+      // concurrent live SSE streams per context, so 4-5 split-view
+      // panes cannot saturate the browser's per-origin HTTP/1.1
+      // connection pool (QwenLM/qwen-code#13908). A subscription that
+      // cannot take a slot does catch-up cycles instead of opening a
+      // live connection — serialized replay requests with the running
+      // cursor — until a slot frees up. Consumers dedupe by event id,
+      // so replayed frames are idempotent. The focused pane has
+      // priority over the least-recently active background holder.
+      //
+      // A host whose path to the daemon cannot carry Last-Event-ID
+      // end-to-end (a cross-origin proxy that strips the header) opts
+      // out with `replayAvailable: false`: the daemon would read a
+      // cursorless catch-up as a fresh live-only subscription, and a
+      // pane parked in catch-up would lose every event emitted between
+      // cycles. Such subscriptions stay continuous instead.
+      const replayAvailable = opts.replayAvailable !== false;
+      const catchUpCursor: SseCatchUpCursor = { value: opts.lastEventId };
+      let demoted = false;
+      // One-shot stream readiness: a demoted subscription signals
+      // readiness after its first completed catch-up cycle, so
+      // `waitForEventStream` (and the pane's submission path) does not
+      // outlive the 30 s timeout while the pane is parked — an empty
+      // replay never delivers an event, and the live callbacks would
+      // otherwise never fire.
+      let streamReadyFired = false;
+      const fireStreamReady = (streamId?: string) => {
+        if (streamReadyFired) return;
+        streamReadyFired = true;
+        opts.onSseStreamAccepted?.(streamId);
+        opts.onEventStreamReady?.();
+      };
+      // Pair the resume cursor with the daemon's current bus epoch on
+      // every subsequent request (DAEMON-001): without the write-back,
+      // a daemon restart during a demotion would force a whole-ring
+      // replay — and a `state_resync_required` — on every catch-up
+      // cycle.
+      const noteEpoch = (epoch: string) => {
+        headers['X-Qwen-Event-Epoch'] = epoch;
+        opts.onEpoch?.(epoch);
+      };
+      // The demotion period's FIRST replay boundary is forwarded to
+      // the consumer: it leaves replay mode (initial config read, turn
+      // settlements) as soon as the pane has caught up once. Later
+      // boundaries stay swallowed — forwarding them would make every
+      // catch-up cycle look like a live reconnect (a turn-index REST
+      // refresh and an assistant-block split per demoted cycle).
+      let catchUpBoundaryForwarded = false;
+      for (;;) {
+        if (fetchSignal.aborted) return;
+        if (budgetExempt || !replayAvailable) break;
+        const focused = budget.focus === null || budget.focus === sessionId;
+        if (
+          budget.acquire(
+            budgetKey,
+            sessionId,
+            focused,
+            requestCtrl,
+            opts.subscriberId,
+          )
+        ) {
+          break;
+        }
+        demoted = true;
+        if (!budget.startCycle()) {
+          // Another subscription is catching up: wait a beat and
+          // probe again.
+          await budget.wait(SSE_CATCH_UP_RETRY_DELAY_MS, fetchSignal);
+          continue;
+        }
+        // The cycle lock is held until the replay response closes —
+        // the catchUp generator's own finally aborts the per-cycle
+        // controller and cancels the body — so a second over-budget
+        // pane cannot open a request while this one's body is still
+        // open. The body is wall-clock bounded by the frame window
+        // regardless of consumer pacing, so a paused consumer cannot
+        // hold the lock (and the pool) past that deadline.
+        try {
+          for await (const event of budget.catchUp(
+            this._fetch,
+            url,
+            headers,
+            fetchSignal,
+            catchUpCursor,
+            noteEpoch,
+          )) {
+            if (event && event.type === 'replay_complete') {
+              if (catchUpBoundaryForwarded) continue;
+              catchUpBoundaryForwarded = true;
+            }
+            yield event;
+          }
+          fireStreamReady(undefined);
+        } catch (error) {
+          if (fetchSignal.aborted) return;
+          // A transient catch-up failure (5xx, a proxy blip, the
+          // connect timeout) costs one cycle, not the subscription:
+          // back off and probe again, the same shape the denied-slot
+          // path uses. 4xx errors are not transient — they mean the
+          // session is gone, and the subscription teardown that
+          // follows is what surfaces that to the provider.
+          const retryable =
+            !(error instanceof DaemonHttpError) || error.status >= 500;
+          if (retryable) {
+            await budget.wait(SSE_CATCH_UP_RETRY_DELAY_MS, fetchSignal);
+            continue;
+          }
+          throw error;
+        } finally {
+          budget.endCycle();
+        }
+        await budget.wait(SSE_CATCH_UP_RETRY_DELAY_MS, fetchSignal);
+      }
+      // A demoted subscription resumes from the furthest id its
+      // catch-up cycles delivered. A cursorless promotion sends
+      // `Last-Event-ID: 0` on purpose: a missing header makes the
+      // daemon open a live-only stream, which would drop every event
+      // emitted between the last catch-up cycle and the live
+      // handshake — the one reconnect-shaped refresh is the accepted
+      // cost of resuming from the ring start. A never-demoted
+      // subscription keeps the headers set above (a caller cursor or
+      // no header at all).
+      if (demoted) {
+        headers['Last-Event-ID'] = String(catchUpCursor.value ?? 0);
       }
 
       // Connect-phase timeout (request → headers received). The SSE
@@ -208,7 +356,7 @@ export class RestSseTransport implements DaemonTransport {
       }
 
       const responseStreamId = res.headers.get('x-qwen-sse-stream-id');
-      opts.onSseStreamAccepted?.(
+      fireStreamReady(
         responseStreamId && SSE_STREAM_ID_RE.test(responseStreamId)
           ? responseStreamId.toLowerCase()
           : undefined,
@@ -218,12 +366,17 @@ export class RestSseTransport implements DaemonTransport {
       // with its resume cursor on the next reconnect (DAEMON-001).
       const responseEpoch = res.headers.get('x-qwen-event-epoch');
       if (responseEpoch) {
-        opts.onEpoch?.(responseEpoch);
+        noteEpoch(responseEpoch);
       }
 
-      opts.onEventStreamReady?.();
-      yield* parseSseStream(res.body, fetchSignal);
+      for await (const event of parseSseStream(res.body, fetchSignal)) {
+        // Keep the LRU ordering honest: a pane that is actively
+        // delivering frames is the last one the budget evicts.
+        if (!budgetExempt) budget.touch(budgetKey);
+        yield event;
+      }
     } finally {
+      if (!budgetExempt) budget.release(budgetKey);
       requestCtrl.abort();
       this.activeSseRequests.delete(requestCtrl);
     }
@@ -237,46 +390,4 @@ export class RestSseTransport implements DaemonTransport {
     }
     this.activeSseRequests.clear();
   }
-}
-
-// ---------------------------------------------------------------------------
-// Minimal abort-signal composition (same logic as DaemonClient's
-// `composeAbortSignals` but kept transport-local to avoid a circular
-// import). REST is the only transport that needs this inline; the ACP
-// transports compose differently.
-// ---------------------------------------------------------------------------
-
-function composeAbortSignals(signals: AbortSignal[]): AbortSignal {
-  const anyFn = (
-    AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }
-  ).any;
-  if (typeof anyFn === 'function') return anyFn.call(AbortSignal, signals);
-
-  const ctrl = new AbortController();
-  const cleanups: Array<() => void> = [];
-  const detachAll = () => {
-    while (cleanups.length > 0) {
-      const fn = cleanups.pop();
-      try {
-        fn?.();
-      } catch {
-        /* swallow */
-      }
-    }
-  };
-  for (const s of signals) {
-    if (s.aborted) {
-      ctrl.abort(s.reason);
-      detachAll();
-      return ctrl.signal;
-    }
-    const onAbort = () => {
-      ctrl.abort(s.reason);
-      detachAll();
-    };
-    s.addEventListener('abort', onAbort, { once: true });
-    cleanups.push(() => s.removeEventListener('abort', onAbort));
-  }
-  ctrl.signal.addEventListener('abort', detachAll, { once: true });
-  return ctrl.signal;
 }

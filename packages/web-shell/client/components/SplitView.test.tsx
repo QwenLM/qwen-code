@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { DaemonHttpError } from '@qwen-code/sdk/daemon';
+import { DaemonHttpError, setSseBudgetFocus } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../i18n';
 import { MAX_SPLIT_PANES } from '../utils/splitUrl';
 
@@ -40,6 +40,14 @@ let terminalArchived: Set<string>;
 const scrollPaneIntoView = vi.fn();
 const confirmApproval = vi.fn();
 const PaneSessionContext = React.createContext<string | undefined>(undefined);
+
+// The SDK's SSE budget focus hook mutates a module singleton; mock it so
+// tests can assert the activation call without leaking registry state
+// across the suite.
+vi.mock('@qwen-code/sdk/daemon', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@qwen-code/sdk/daemon')>();
+  return { ...actual, setSseBudgetFocus: vi.fn() };
+});
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   DaemonSessionProvider: (props: any) => (
@@ -325,6 +333,7 @@ beforeEach(() => {
   reportedPaneStatus = new Map();
   confirmApproval.mockClear();
   scrollPaneIntoView.mockClear();
+  vi.mocked(setSseBudgetFocus).mockClear();
   Element.prototype.scrollIntoView = scrollPaneIntoView;
   connectionState = {
     sessionId: 's3',
@@ -443,6 +452,17 @@ function openPicker(): void {
 }
 
 describe('SplitView', () => {
+  it('arms the SDK SSE budget on mount and on pane change, without a focusin event', () => {
+    // The budget's first focus call activates the dormant registry.
+    // On coarse-pointer devices the browser suppresses the focusin
+    // events the per-pane focus hook relies on, so the mount/pane
+    // change must be enough for the cap to engage on touch layouts.
+    render({ sessionIds: ['s1', 's2'] });
+    expect(setSseBudgetFocus).toHaveBeenLastCalledWith('s1');
+    rerender({ sessionIds: ['s1', 's2', 's3'] });
+    expect(setSseBudgetFocus).toHaveBeenLastCalledWith('s3');
+  });
+
   it('reports unique resolved workspaces for mounted panes and clears them on unmount', () => {
     sessionsState = [
       { sessionId: 's1', workspaceCwd: '/w', displayName: 'One' },

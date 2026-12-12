@@ -25,6 +25,7 @@ import {
   STANDALONE_SESSIONS_CAPABILITY,
   DaemonHttpError,
   isStandaloneSessionNotFoundError,
+  setSseBudgetFocus,
   type DaemonSessionArtifact,
   type DaemonSessionMonitorTaskStatus,
   type DaemonSessionSummary,
@@ -397,6 +398,14 @@ export function SplitView({
       setPaneFocusId(activeId ?? null);
     }
   }, [paneIds, activeId, activePaneId]);
+  // Activate the SDK's SSE budget on mount (the first call arms the
+  // dormant registry) and keep its focus in sync with the derived
+  // active pane: on coarse-pointer devices the browser suppresses the
+  // focusin events the per-pane focus hook relies on, so without this
+  // the cap would never engage on touch layouts.
+  useEffect(() => {
+    setSseBudgetFocus(activeId ?? null);
+  }, [activeId]);
   // Keep report identity stable across parent renders: consumers may store it
   // in state, which would otherwise retrigger the reporting effect below.
   const pendingIds = useMemo(
@@ -1034,6 +1043,10 @@ export function SplitView({
                 onFocusCapture={(event) => {
                   if (event.currentTarget.contains(event.target as Node)) {
                     setActivePaneId(sessionId);
+                    // The focused pane gets live-stream priority in the
+                    // SDK's SSE budget; background panes do catch-up
+                    // cycles until a slot frees up.
+                    setSseBudgetFocus(sessionId);
                   }
                 }}
                 // Include the resolved workspace in the key on a multi-workspace
@@ -1086,6 +1099,11 @@ export function SplitView({
                     // tab's panes) for the same session, so the attachments don't
                     // collide on one client identity.
                     clientId={`split-pane:${instanceId}:${sessionId}`}
+                    // Pane subscribers outrank the main view's `main` id in
+                    // the SDK's same-session tiebreak, so while a pane of
+                    // this session is open the pane keeps the live stream
+                    // and the (often hidden) main view does catch-up.
+                    subscriberId={`pane:${sessionId}`}
                     historyPageSize={historyPageSize}
                     subagentTranscriptMode="summary"
                     maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}

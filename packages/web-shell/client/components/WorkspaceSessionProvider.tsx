@@ -456,6 +456,7 @@ function WorkspaceSessionProviderWorkspace({
     <DaemonSessionProvider
       key="main-session"
       sessionId={effectiveSessionId}
+      subscriberId="main"
       sessionSourceType={webShellProps.sessionSourceType}
       sessionContext={
         usePrimaryNewSession
