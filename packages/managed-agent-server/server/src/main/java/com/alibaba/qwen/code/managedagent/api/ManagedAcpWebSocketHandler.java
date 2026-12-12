@@ -252,7 +252,7 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         try {
-            sendFrame(state, ManagedAcpFrames.result(id, ManagedAcpFrames.initializeResult()));
+            sendFrame(state, ManagedAcpFrames.result(id, controller.initializeResult()));
         } catch (IOException disconnected) {
             cleanup(session);
             return;
