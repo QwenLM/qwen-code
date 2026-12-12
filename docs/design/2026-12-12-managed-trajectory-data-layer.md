@@ -146,6 +146,16 @@ sequence the live stream resumes after.
   `tool_call_update` (`completed`/`failed`/`cancelled`). `tool_result_updated`,
   `user_shell`, lifecycle and context events produce no block frames (result
   text is S6's surface; shell is S8's; turn boundaries derive from user rows).
+- **Row identity**: text frames stamp `_meta['qwen.session.recordId']` from
+  the materialized `itemId` and `_meta.qwenTranscript` with
+  `segmentId = contentPartId` (falling back to `itemId`) and
+  `sourceRecordIds = [itemId]`, mirroring the daemon's record/segment stamps.
+  The reducer merges deltas only within a segment and the trajectory keys
+  rows by `segmentId ?? sourceRecordIds[0] ?? block.id`, so prepending older
+  pages keeps row keys — and selection/collapse state — stable. Prompt blocks
+  of one accepted message share the record id with per-block segments, which
+  the reducer merges into one user row with newline separation. Tool rows are
+  keyed by `toolCallId` and need no stamp.
 - **Tool timing frames**: when `toolTiming` is available, walks
   `diagnostics.listActivity('tools')` newest-first within a bounded page budget
   (default 4 pages × 100) to cover the page's `toolCallId`s, joins on

@@ -443,6 +443,14 @@ describe('managed trajectory real link', () => {
       'message',
     ]);
     expect(older.hasMore).toBe(false);
+    // Item-derived record/segment identity keeps the latest rows' keys stable
+    // when the older page is prepended (selection/collapse survive paging).
+    const combinedKeys = buildTrajectory(
+      projectTrajectoryWindow([...older.events, ...latest.events]),
+    ).rows.map((row) => row.key);
+    expect(combinedKeys.slice(-trajectory.rows.length)).toEqual(
+      trajectory.rows.map((row) => row.key),
+    );
   }, 10_000);
 
   it('keeps reads legal under the server page cap', async () => {

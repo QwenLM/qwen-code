@@ -105,6 +105,29 @@ function sessionUpdateFrame(
   };
 }
 
+/**
+ * Stable row identity derived from the materialized item, mirroring the
+ * daemon's record/segment stamps: the reducer merges text deltas only within
+ * a segment, and the trajectory keys rows by segmentId/sourceRecordIds, so
+ * prepending older pages keeps row keys (and selection/collapse state) stable
+ * instead of falling back to reducer-allocated block ids.
+ */
+function transcriptIdentity(
+  data: Record<string, unknown>,
+  segmentId?: string,
+): Record<string, unknown> | undefined {
+  const itemId = data['itemId'];
+  if (typeof itemId !== 'string' || itemId.length === 0) return undefined;
+  const partId = data['contentPartId'];
+  const segment =
+    segmentId ??
+    (typeof partId === 'string' && partId.length > 0 ? partId : itemId);
+  return {
+    'qwen.session.recordId': itemId,
+    qwenTranscript: { segmentId: segment, sourceRecordIds: [itemId] },
+  };
+}
+
 function textFrames(
   kind: 'agent_message_chunk' | 'agent_thought_chunk',
   event: ManagedAgentSessionEvent,
@@ -112,10 +135,15 @@ function textFrames(
   const data = isRecord(event.data) ? event.data : {};
   const text = data['text'];
   if (typeof text !== 'string' || text.length === 0) return [];
+  const identity = transcriptIdentity(data);
   return [
     sessionUpdateFrame(
       event.sessionId,
-      { sessionUpdate: kind, content: { type: 'text', text } },
+      {
+        sessionUpdate: kind,
+        content: { type: 'text', text },
+        ...(identity ? { _meta: identity } : {}),
+      },
       event.id,
     ),
   ];
@@ -167,23 +195,31 @@ function managedEventFrames(event: ManagedAgentSessionEvent): DaemonEvent[] {
     case 'accepted': {
       const data = isRecord(event.data) ? event.data : {};
       const prompt = Array.isArray(data['prompt']) ? data['prompt'] : [];
-      return prompt.flatMap((block) =>
-        isRecord(block) &&
-        block['type'] === 'text' &&
-        typeof block['text'] === 'string' &&
-        block['text'].length > 0
-          ? [
-              sessionUpdateFrame(
-                event.sessionId,
-                {
-                  sessionUpdate: 'user_message_chunk',
-                  content: { type: 'text', text: block['text'] },
-                },
-                event.id,
-              ),
-            ]
-          : [],
-      );
+      let index = 0;
+      return prompt.flatMap((block) => {
+        if (
+          !isRecord(block) ||
+          block['type'] !== 'text' ||
+          typeof block['text'] !== 'string' ||
+          block['text'].length === 0
+        )
+          return [];
+        // Distinct segments per prompt block keep the reducer's newline
+        // separator; the shared record id merges them into one user row.
+        const identity = transcriptIdentity(data, `${data['itemId']}#${index}`);
+        index += 1;
+        return [
+          sessionUpdateFrame(
+            event.sessionId,
+            {
+              sessionUpdate: 'user_message_chunk',
+              content: { type: 'text', text: block['text'] },
+              ...(identity ? { _meta: identity } : {}),
+            },
+            event.id,
+          ),
+        ];
+      });
     }
     case 'assistant_delta':
       return textFrames('agent_message_chunk', event);

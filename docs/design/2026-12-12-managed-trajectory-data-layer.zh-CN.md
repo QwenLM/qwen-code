@@ -129,6 +129,14 @@ helper 返回最新页与实时流续传所需的覆盖序列号。
   `tool_call_update`（`completed`/`failed`/`cancelled`）。`tool_result_updated`、
   `user_shell`、生命周期与上下文事件不产生块帧（结果文本归 S6 面；shell 归
   S8；轮次边界由 user 行推导）。
+- **行身份**：文本帧从物化 `itemId` 打 `_meta['qwen.session.recordId']`，并打
+  `_meta.qwenTranscript`（`segmentId = contentPartId`，缺省回退 `itemId`；
+  `sourceRecordIds = [itemId]`），与 daemon 的 record/segment 印记一致。
+  reducer 只在同 segment 内合并 delta，轨迹行键取
+  `segmentId ?? sourceRecordIds[0] ?? block.id`，因此前插更旧页时行键——
+  以及选择/折叠状态——保持稳定。同一条 accepted 消息的多个 prompt 块共享
+  record id、各带独立 segment，reducer 将其合并为单个 user 行并以换行分隔。
+  工具行按 `toolCallId` 键控，无需印记。
 - **工具计时帧**：`toolTiming` 可用时，在有界页预算（默认 4 页 × 100）内 newest-
   first 走 `diagnostics.listActivity('tools')` 覆盖本页的 `toolCallId`，按
   `functionCallId` 连接，仅当 `measurements.availability === 'available'` 且

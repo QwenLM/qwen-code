@@ -335,6 +335,124 @@ describe('createManagedTrajectoryTranscriptClient', () => {
   });
 });
 
+describe('row identity', () => {
+  const identified = (
+    id: number,
+    type: ManagedAgentSessionEvent['type'],
+    itemId: string,
+    contentPartId: string | undefined,
+    text: string,
+  ) =>
+    event(id, type, {
+      itemId,
+      ...(contentPartId !== undefined ? { contentPartId } : {}),
+      text,
+    });
+
+  async function pageOf(events: ManagedAgentSessionEvent[]) {
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({ getTranscript: vi.fn(async () => transcript(events)) }),
+      REQUEST,
+      { toolTiming: false },
+    );
+    return client.getSessionTranscriptPage(SESSION_ID, { limit: 100 });
+  }
+
+  it('stamps record and segment identity from the materialized item', async () => {
+    const page = await pageOf([
+      identified(
+        3,
+        'assistant_delta',
+        'item_turn-1_assistant',
+        'part_turn-1_output_text',
+        'answer',
+      ),
+    ]);
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    const meta = update['_meta'] as Record<string, unknown>;
+    expect(meta['qwen.session.recordId']).toBe('item_turn-1_assistant');
+    expect(meta['qwenTranscript']).toEqual({
+      segmentId: 'part_turn-1_output_text',
+      sourceRecordIds: ['item_turn-1_assistant'],
+    });
+  });
+
+  it('keeps row keys stable when an older page is prepended', async () => {
+    const latest = [
+      event(3, 'accepted', {
+        itemId: 'umsg_3',
+        prompt: [{ type: 'text', text: 'hello' }],
+      }),
+      identified(
+        5,
+        'assistant_delta',
+        'item_turn-1_assistant',
+        'part_turn-1_output_text',
+        'answer',
+      ),
+      ...toolEvents('call-1'),
+    ];
+    const older = [
+      event(1, 'accepted', {
+        itemId: 'umsg_1',
+        prompt: [{ type: 'text', text: 'earlier' }],
+      }),
+      identified(
+        2,
+        'assistant_delta',
+        'item_turn-0_assistant',
+        'part_turn-0_output_text',
+        'earlier answer',
+      ),
+    ];
+    const latestKeys = buildTrajectory(
+      projectTrajectoryWindow((await pageOf(latest)).events),
+    ).rows.map((row) => row.key);
+    const combinedKeys = buildTrajectory(
+      projectTrajectoryWindow([
+        ...(await pageOf(older)).events,
+        ...(await pageOf(latest)).events,
+      ]),
+    ).rows.map((row) => row.key);
+    expect(combinedKeys.slice(-latestKeys.length)).toEqual(latestKeys);
+    expect(combinedKeys).toHaveLength(latestKeys.length + 2);
+  });
+
+  it('merges same-part deltas and separates distinct parts', async () => {
+    const page = await pageOf([
+      identified(3, 'assistant_delta', 'item_a', 'part_a', 'one '),
+      identified(4, 'assistant_delta', 'item_a', 'part_a', 'two'),
+      identified(5, 'assistant_delta', 'item_a', 'part_b', 'other'),
+    ]);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const messages = trajectory.rows.filter((row) => row.kind === 'message');
+    expect(messages).toHaveLength(2);
+    expect(messages[0]?.kind === 'message' && messages[0].block.text).toBe(
+      'one two',
+    );
+    expect(messages[0]?.key).not.toBe(messages[1]?.key);
+  });
+
+  it('merges a multi-block prompt into one user row with newline separation', async () => {
+    const page = await pageOf([
+      event(1, 'accepted', {
+        itemId: 'umsg_1',
+        prompt: [
+          { type: 'text', text: 'first' },
+          { type: 'text', text: 'second' },
+        ],
+      }),
+    ]);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const users = trajectory.rows.filter((row) => row.kind === 'user');
+    expect(users).toHaveLength(1);
+    expect(users[0]?.kind === 'user' && users[0].block.text).toBe(
+      'first\nsecond',
+    );
+  });
+});
+
 describe('tool timing join', () => {
   async function readPageWithTimings(
     listActivity: NonNullable<
