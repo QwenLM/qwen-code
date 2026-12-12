@@ -202,13 +202,9 @@ it('keeps done hits complete when the helper hangs on exit, and still arms coold
       binaryPath: fakeBin,
     });
     expect(recovered.hits).toEqual([{ sessionId, snippet: 'done-needle' }]);
-    for (let i = 0; i < 6; i++) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    const postRecovery = admitSessionScan(
-      resolvedBin,
-      'search-sessions',
-      chatsDir,
+    // The detached probe can still be waiting for real file I/O.
+    const postRecovery = await vi.waitUntil(() =>
+      admitSessionScan(resolvedBin, 'search-sessions', chatsDir),
     );
     expect(postRecovery?.background).toBe(false);
     postRecovery?.release();

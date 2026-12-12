@@ -47,6 +47,8 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   autofix_pr: 'AutofixPr',
   loop_wakeup: 'LoopWakeup',
   create_sub_session: 'CreateSubSession',
+  list_sub_sessions: 'ListSubSessions',
+  wait_sub_sessions: 'WaitSubSessions',
   task_stop: 'TaskStop',
   list_agents: 'ListAgents',
   send_message: 'SendMessage',
