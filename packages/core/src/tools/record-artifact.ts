@@ -11,10 +11,13 @@ import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { isNodeError } from '../utils/errors.js';
 import { isWithinRoot } from '../utils/fileUtils.js';
+import { type Ignore, loadIgnoreRules } from '../utils/filesearch/ignore.js';
+import { getQwenIgnoreFileNames } from '../utils/qwenIgnoreParser.js';
 import {
   MAX_DIRECTORY_ARTIFACT_DEPTH,
   collectRecordableWorkspaceFiles,
-  pathHasSkippedDirectoryComponent,
+  pathHasSkippedArtifactDirectoryAncestor,
+  pathIsOrSitsUnderSkippedArtifactDirectory,
 } from '../utils/workspace-artifact-directory.js';
 import {
   resolveBoundWorkspaceRoot,
@@ -44,11 +47,20 @@ export interface RecordArtifactParams {
   metadata?: Record<string, string | number | boolean | null>;
 }
 
-const DESCRIPTION = `Registers a session artifact so clients can show it in an artifacts panel. Use it after creating a useful file, URL, image, report, notebook, or other intermediate result that the user may want to open later, unless the producing tool already returned artifact metadata. write_file, edit, and notebook_edit already record artifact-like workspace files (csv, html, sql, py, md, json, images, pdf, notebooks, and office documents), so do not call record_artifact again for those paths. Do call it when a shell command created or rewrote such a file, and for other formats such as plain text. When the session creates a remote resource, such as a pull request, issue, or comment submitted via gh, record its URL with kind "link" and the url locator so the user can reopen it later.
+/**
+ * The description names the ignore files this session's panel actually loads
+ * (loadIgnoreRules reads them all), not a fixed pair.
+ */
+function buildDescription(customIgnoreFiles?: string[]): string {
+  const ignoreFileNames = getQwenIgnoreFileNames(customIgnoreFiles)
+    .map((name) => `"${name}"`)
+    .join(', ');
+  return `Registers a session artifact so clients can show it in an artifacts panel. Use it after creating a useful file, URL, image, report, notebook, or other intermediate result that the user may want to open later, unless the producing tool already returned artifact metadata. write_file, edit, and notebook_edit already record artifact-like workspace files (csv, html, sql, py, md, json, images, pdf, notebooks, and office documents), so do not call record_artifact again for those paths. Do call it when a shell command created or rewrote such a file, and for other formats such as plain text. When the session creates a remote resource, such as a pull request, issue, or comment submitted via gh, record its URL with kind "link" and the url locator so the user can reopen it later.
 
 Provide exactly one locator: workspacePath, managedId, or url. Do not use the old "path" field.
 
-For workspace files, workspacePath must be relative to the current execution directory (for example "report.csv" or "reports/summary.html") or an absolute path inside the bound workspace. Do not add workspace folder prefixes such as "w/agent/", and do not use ".." to walk up from a worktree. This tool resolves the path and verifies it stays inside the workspace. A regular file is stored as one workspace-root-relative canonical workspacePath. A directory is never stored as an artifact; each recordable file inside it is recorded separately. Word, Excel, PowerPoint, and other office documents use kind "document". A successful file result includes status=available, the canonical workspacePath, and resolvedPath. A successful directory result lists the expanded files instead of "Recorded artifact". If verification fails, the tool returns an error — do not tell the user the artifact can be opened or downloaded.`;
+For workspace files, workspacePath must be relative to the current execution directory (for example "report.csv" or "reports/summary.html") or an absolute path inside the bound workspace. Do not add workspace folder prefixes such as "w/agent/", and do not use ".." to walk up from a worktree. This tool resolves the path and verifies it stays inside the workspace. A workspace file is rejected when the Artifacts panel cannot surface it: when it sits under a skipped directory (node_modules, .git, __pycache__, dist, or .qwen) even without ignore files, or when the workspace ignore rules (.gitignore and ${ignoreFileNames} at the workspace root, plus the .git default) match the file itself or any directory above it; copy the file to a visible workspace path and record that copy instead. The file's own name does not count, so a regular file named ".gitignore" or "dist" at the workspace root is still recordable. Two locations stay recordable even when skipped or hidden: the ".qwen/reviews/" subtree (code-review reports are registered there and the panel renders those artifacts) and the "Ask for details" deliverable ".qwen/tmp/ask-details.html". A regular file is stored as one workspace-root-relative canonical workspacePath. A directory is never stored as an artifact; each recordable file inside it is recorded separately. Word, Excel, PowerPoint, and other office documents use kind "document". A successful file result includes status=available, the canonical workspacePath, and resolvedPath. A successful directory result lists the expanded files instead of "Recorded artifact". If verification fails, the tool returns an error — do not tell the user the artifact can be opened or downloaded.`;
+}
 
 export const ARTIFACT_TITLE_MAX_LENGTH = 200;
 export const ARTIFACT_WORKSPACE_PATH_MAX_LENGTH = 500;
@@ -183,8 +195,18 @@ class RecordArtifactInvocation extends BaseToolInvocation<
   private async expandDirectoryLocator(
     locator: WorkspaceLocatorSuccess,
   ): Promise<ToolResult> {
+    const cwd = await resolveExistingDir(this.config.getTargetDir());
+    const ruleOptions = readPanelIgnoreRuleOptions(this.config);
     const worktreeRoot = this.config.getWorktreeRoot?.();
-    if (pathHasSkippedDirectoryComponent(locator.workspacePath, worktreeRoot)) {
+    const strippedLocator = stripWorktreePrefixForCwd(
+      locator.workspacePath,
+      cwd,
+      worktreeRoot,
+    );
+    if (
+      !isQwenReviewsPath(strippedLocator) &&
+      pathIsOrSitsUnderSkippedArtifactDirectory(strippedLocator)
+    ) {
       const message = [
         `Failed to record artifact: "${locator.workspacePath}" is a skipped directory and cannot be recorded.`,
         WORKSPACE_PATH_HINT,
@@ -206,14 +228,29 @@ class RecordArtifactInvocation extends BaseToolInvocation<
       skippedUnrecordable: number;
     };
     try {
+      // The same predicate the direct-file gate applies, so the expansion
+      // never records a file the panel would not surface (issue #17453).
+      // Rules load from the bound workspace root — the namespace the panel
+      // matches stored paths against (see fileHiddenFromArtifactsPanel).
+      const hiddenRules = loadPanelIgnoreRules(
+        resolveBoundWorkspaceRoot(path.resolve(cwd), worktreeRoot),
+        ruleOptions,
+      );
       collected = await collectRecordableWorkspaceFiles(
         locator.resolvedPath,
         locator.workspacePath,
         locator.workspaceRoot,
-        (workspacePath) =>
+        (workspaceRelativePath) =>
           isRecordableDerivedChild(
-            path.posix.basename(workspacePath),
-            workspacePath,
+            path.posix.basename(workspaceRelativePath),
+            workspaceRelativePath,
+          ) &&
+          !fileHiddenFromArtifactsPanel(
+            workspaceRelativePath,
+            cwd,
+            ruleOptions,
+            hiddenRules,
+            worktreeRoot,
           ),
       );
     } catch (error) {
@@ -316,7 +353,7 @@ export class RecordArtifactTool extends BaseDeclarativeTool<
     super(
       RecordArtifactTool.Name,
       ToolDisplayNames.RECORD_ARTIFACT,
-      DESCRIPTION,
+      buildDescription(readPanelIgnoreRuleOptions(config).customIgnoreFiles),
       Kind.Other,
       {
         type: 'object',
@@ -816,7 +853,7 @@ function formatDirectoryExpansion(
   }
   if ((collected.skippedUnrecordable ?? 0) > 0) {
     lines.push(
-      `Skipped ${collected.skippedUnrecordable} files whose names cannot be recorded as artifact titles.`,
+      `Skipped ${collected.skippedUnrecordable} files the panel cannot surface or whose names cannot be recorded as artifact titles.`,
     );
   }
   return lines.join('\n');
@@ -956,6 +993,9 @@ async function resolveWorkspaceArtifactLocator(
   const root = await resolveExistingDir(
     resolveBoundWorkspaceRoot(cwd, worktreeRoot),
   );
+  // The panel's file browser loads these files (context.fileFiltering);
+  // the gate must judge the path with the same rule set.
+  const ruleOptions = readPanelIgnoreRuleOptions(config);
   const first = workspacePathCandidate(rawPath, cwd, root, true);
   if (!first.ok) {
     return first;
@@ -965,6 +1005,7 @@ async function resolveWorkspaceArtifactLocator(
     rawPath,
     cwd,
     root,
+    ruleOptions,
     worktreeRoot,
   );
   if (
@@ -984,6 +1025,7 @@ async function resolveWorkspaceArtifactLocator(
     rawPath,
     cwd,
     root,
+    ruleOptions,
     worktreeRoot,
   );
 }
@@ -1019,11 +1061,204 @@ function workspacePathCandidate(
   return { ok: true, path: path.resolve(cwd, relative) };
 }
 
+/**
+ * `.qwen/reviews` locators (the subtree itself or anything inside it) stay
+ * recordable: the bundled /review skill registers its code-review artifact
+ * there, and the panel's code-review renderer requires report paths to start
+ * with the prefix.
+ */
+function isQwenReviewsPath(strippedWorkspacePath: string): boolean {
+  return (
+    strippedWorkspacePath === '.qwen/reviews' ||
+    strippedWorkspacePath.startsWith('.qwen/reviews/')
+  );
+}
+
+/**
+ * Canonical paths from a worktree session always start with
+ * `<worktree.root>/<slug>/` (default `.qwen/worktrees/<slug>/`). That prefix
+ * is derived from the session's own cwd through the same
+ * `resolveBoundWorkspaceRoot` verification the stored canonical path is built
+ * with (default root shape, or a custom `worktree.root` proved linked to the
+ * repository on disk), and only that exact prefix may be stripped before
+ * judging the path: a workspace that literally contains a directory named
+ * `.qwen/worktrees/<slug>` (a session whose cwd is not inside the worktree)
+ * must be judged by its full path, which the panel cannot surface.
+ */
+function stripWorktreePrefixForCwd(
+  workspacePath: string,
+  cwd: string,
+  worktreeRoot?: string,
+): string {
+  const resolvedCwd = path.resolve(cwd);
+  const boundRoot = resolveBoundWorkspaceRoot(resolvedCwd, worktreeRoot);
+  if (boundRoot === resolvedCwd) {
+    return workspacePath;
+  }
+  const prefix =
+    path.relative(boundRoot, resolvedCwd).split(path.sep).join('/') + '/';
+  return workspacePath.startsWith(prefix)
+    ? workspacePath.slice(prefix.length)
+    : workspacePath;
+}
+
+/**
+ * The Artifacts panel's ignore rule set inputs. The panel's factory
+ * (createWorkspaceFileSystemFactory, workspace-file-system.ts) hardcodes
+ * both ignore-file families on — `useGitignore: true, useQwenignore: true`
+ * — and takes only the custom list from the session
+ * (context.fileFiltering.customIgnoreFiles). The session's
+ * respectGitIgnore/respectQwenIgnore flags steer the file tools (glob, ls,
+ * ripGrep), not the panel, so a gate that mirrors the panel must not read
+ * them: with either flag off the browser would still hide the file and the
+ * gate would certify a false `status: available`.
+ * `Config.getFileFilteringOptions()` is optional on tool configs —
+ * `glob.ts` and `ripGrep.ts` call `this.config.getFileFilteringOptions?.()`
+ * — so a Config that does not answer it yields no custom ignore files.
+ */
+export interface PanelIgnoreRuleOptions {
+  useGitignore: boolean;
+  useQwenignore: boolean;
+  customIgnoreFiles?: string[];
+}
+
+export function readPanelIgnoreRuleOptions(
+  config: Config,
+): PanelIgnoreRuleOptions {
+  const filtering = config.getFileFilteringOptions?.();
+  return {
+    // The panel factory hardcodes both families on (workspace-file-system.ts).
+    useGitignore: true,
+    useQwenignore: true,
+    customIgnoreFiles: filtering?.customIgnoreFiles,
+  };
+}
+
+/** The ignore files this rule set actually loads (for diagnostics). */
+function panelIgnoreFileNames(options: PanelIgnoreRuleOptions): string[] {
+  const names: string[] = [];
+  if (options.useGitignore) {
+    names.push('.gitignore');
+  }
+  if (options.useQwenignore) {
+    names.push(...getQwenIgnoreFileNames(options.customIgnoreFiles));
+  }
+  return names;
+}
+
+/**
+ * The same rule set the serve createWorkspaceFileSystemFactory loads
+ * (workspace-file-system.ts): one `loadIgnoreRules` per canonical workspace
+ * root, with that root as `projectRoot`, both ignore-file families on as
+ * the factory hardcodes them, and the session's custom ignore files.
+ */
+function loadPanelIgnoreRules(
+  workspaceRoot: string,
+  ruleOptions: PanelIgnoreRuleOptions,
+): Ignore {
+  return loadIgnoreRules({
+    projectRoot: workspaceRoot,
+    useGitignore: ruleOptions.useGitignore,
+    useQwenignore: ruleOptions.useQwenignore,
+    ...(ruleOptions.customIgnoreFiles !== undefined
+      ? { customIgnoreFiles: ruleOptions.customIgnoreFiles }
+      : {}),
+    ignoreDirs: [],
+  });
+}
+
+/**
+ * Direct file records are refused when the Artifacts panel cannot surface
+ * the file, so `status: available` never points at an entry the user cannot
+ * find. Two independent reasons hide a file:
+ *
+ * 1. Skipped-directory contract (issue #17453): a proper ancestor directory
+ *    named in the artifact skip list (node_modules, .git, __pycache__, dist,
+ *    .qwen) is never shown by the panel, with or without ignore files. The
+ *    file's own name does not count: a regular file named "dist" at the
+ *    workspace root is a panel-visible file.
+ * 2. Ignore rules: the workspace ignore rules the panel's file browser
+ *    loads (the .gitignore and the qwen ignore files — always, as the panel
+ *    factory hardcodes both families on — plus the .git default, the same
+ *    `loadIgnoreRules` configuration createWorkspaceFileSystemFactory
+ *    uses) match the file itself or any directory above it.
+ *
+ * Namespace: rules load from the bound workspace root
+ * (`resolveBoundWorkspaceRoot(cwd, worktreeRoot)`) — the daemon's workspace
+ * root — and every ignore-rule probe runs on the stored bound-root-relative
+ * path itself, unstripped: the panel's shouldIgnore (policy.ts) matches
+ * `path.relative(boundWorkspace, absolute)` of the stored path, and for a
+ * worktree session that path keeps the `<worktree.root>/<slug>/` prefix
+ * (e.g. `.qwen/worktrees/<slug>/`). A bound-root rule such as `.qwen/`,
+ * `.qwen/*` or a custom `.worktrees/` therefore hides the worktree
+ * session's files from the panel's browser, and `GET /file` resolves the
+ * stored path the same way — so the gate refuses them too rather than
+ * certifying an unopenable `status: available`. The worktree prefix is
+ * stripped only for the two product exemptions below and for the artifact
+ * skip-list check, which is record_artifact's own #17453 contract, not a
+ * panel rule. The probes mirror `shouldIgnore` (policy.ts): the file is
+ * probed as a file, and each proper ancestor as a directory with a trailing
+ * slash so `foo/` patterns match.
+ *
+ * Two product locations stay recordable even when hidden, because the panel
+ * serves them through dedicated artifact views instead of the file browser:
+ * the `.qwen/reviews/` subtree and the "Ask for details" deliverable
+ * `.qwen/tmp/ask-details.html` (the shipped prompt tells the side task to
+ * save it there and to record it explicitly, because write_file's
+ * auto-record skips `.qwen/tmp/`).
+ */
+const ASK_DETAILS_WORKSPACE_PATH = '.qwen/tmp/ask-details.html';
+
+export function fileHiddenFromArtifactsPanel(
+  workspacePath: string,
+  cwd: string,
+  ruleOptions: PanelIgnoreRuleOptions,
+  preloadedRules?: Ignore,
+  worktreeRoot?: string,
+): boolean {
+  const stripped = stripWorktreePrefixForCwd(workspacePath, cwd, worktreeRoot);
+  if (isQwenReviewsPath(stripped)) {
+    return false;
+  }
+  if (stripped === ASK_DETAILS_WORKSPACE_PATH) {
+    return false;
+  }
+  if (pathHasSkippedArtifactDirectoryAncestor(stripped)) {
+    return true;
+  }
+  const rules =
+    preloadedRules ??
+    loadPanelIgnoreRules(
+      resolveBoundWorkspaceRoot(path.resolve(cwd), worktreeRoot),
+      ruleOptions,
+    );
+  const fileFilter = rules.getFileFilter();
+  const dirFilter = rules.getDirectoryFilter();
+  // shouldIgnore(kind='file') on the stored bound-root-relative path —
+  // unstripped, because the panel probes the stored path, which for a
+  // worktree session keeps the `<worktree.root>/<slug>/` prefix.
+  if (fileFilter(workspacePath) || dirFilter(workspacePath)) {
+    return true;
+  }
+  // The browser cannot descend into an ignored directory, so the file is
+  // invisible when any proper ancestor is hidden; shouldIgnore(kind=
+  // 'directory') probes with a trailing slash so `foo/` patterns match.
+  const segments = workspacePath.split('/').filter(Boolean);
+  for (let depth = 1; depth < segments.length; depth++) {
+    const ancestor = segments.slice(0, depth).join('/');
+    if (dirFilter(`${ancestor}/`) || fileFilter(ancestor)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function inspectWorkspaceCandidate(
   candidate: string,
   rawPath: string,
   cwd: string,
   root: string,
+  ruleOptions: PanelIgnoreRuleOptions,
   worktreeRoot?: string,
 ): Promise<WorkspaceLocatorResult> {
   if (pathHasRedirectorHop(candidate)) {
@@ -1103,6 +1338,24 @@ async function inspectWorkspaceCandidate(
     return locatorFailure(
       ToolErrorType.PATH_NOT_IN_WORKSPACE,
       `Failed to record artifact: "${rawPath}" could not be converted to a workspace-root-relative path.\n${WORKSPACE_PATH_HINT}`,
+    );
+  }
+  if (
+    !st.isDirectory() &&
+    fileHiddenFromArtifactsPanel(
+      workspacePath,
+      cwd,
+      ruleOptions,
+      undefined,
+      worktreeRoot,
+    )
+  ) {
+    return locatorFailure(
+      ToolErrorType.INVALID_TOOL_PARAMS,
+      [
+        `Failed to record artifact: "${rawPath}" is hidden from the Artifacts panel: it sits under a skipped directory (node_modules, .git, __pycache__, dist, .qwen) or the workspace ignore rules (${panelIgnoreFileNames(ruleOptions).join(', ')} at the workspace root, plus the .git default) hide it from the panel's file browser, so the recording would not be visible to the user.`,
+        'Record the file at a visible workspace path instead (for example copy it out of the skipped directory).',
+      ].join('\n'),
     );
   }
   const canonicalError = validateString(
