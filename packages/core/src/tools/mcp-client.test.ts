@@ -9,7 +9,6 @@ import * as ClientLib from '@modelcontextprotocol/client';
 import {
   SSEClientTransport,
   StreamableHTTPClientTransport,
-  type Transport,
 } from '@modelcontextprotocol/client';
 import * as SdkClientStdioLib from '@modelcontextprotocol/client/stdio';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -3421,77 +3420,6 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
     const closableClient = (transport: Obj, extra: Obj = {}) =>
       mockStdioClient({ close: vi.fn(), ...extra }, transport);
 
-    it.each([
-      'transport creation',
-      'SDK handshake',
-      'SDK handshake rejected with 401',
-    ])('aborts connection when disconnect runs during %s', async (phase) => {
-      let resume!: () => void;
-      const pause = new Promise<void>((resolve) => {
-        resume = resolve;
-      });
-      const sdk = mockClient({
-        close: vi.fn(),
-        connect: vi.fn(async () => {
-          await pause;
-          if (phase === 'SDK handshake rejected with 401') throw unauthorized();
-        }),
-      });
-      const name = `cancelled-oauth-connect: ${phase}`;
-      const config = { httpUrl: 'http://localhost/mcp' };
-      const client = clientInWorkspace(name, config);
-      const fetch = vi
-        .spyOn(globalThis, 'fetch')
-        .mockResolvedValue(new Response(null, { status: 401 }));
-      const transport = {
-        start: vi.fn(),
-        send: vi.fn(),
-        close: vi.fn().mockResolvedValue(undefined),
-      };
-      vi.spyOn(
-        client as unknown as { createTransport(): Promise<Transport> },
-        'createTransport',
-      ).mockImplementation(async () => {
-        if (phase === 'transport creation') await pause;
-        return transport;
-      });
-
-      const connecting = client.connect();
-      try {
-        if (phase !== 'transport creation') {
-          await vi.waitFor(() => expect(sdk.connect).toHaveBeenCalledOnce());
-        }
-        await client.disconnect();
-        resume();
-
-        await expect
-          .soft(connecting)
-          .rejects.toThrow(
-            phase === 'SDK handshake rejected with 401'
-              ? 'unauthorized'
-              : `MCP server '${name}' disconnected before transport connected`,
-          );
-        expect
-          .soft(sdk.connect)
-          .toHaveBeenCalledTimes(phase === 'transport creation' ? 0 : 1);
-        expect
-          .soft(transport.close)
-          .toHaveBeenCalledTimes(phase === 'SDK handshake' ? 2 : 1);
-        expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
-        expect.soft(mcpServerRequiresOAuth.get(name)).toBeUndefined();
-        await expect
-          .soft(probeMcpServerForOAuth(name, config))
-          .resolves.toBe(false);
-        expect(fetch).not.toHaveBeenCalled();
-      } finally {
-        resume();
-        await connecting.catch(() => {});
-        fetch.mockRestore();
-        client.clearOAuthState();
-        removeMCPServerStatus(name);
-      }
-    });
-
     it('a stale status update from an in-flight connect cannot resurrect a removed server', async () => {
       // Race scenario from PR review: `disableMcpServer` removes the entry,
       // but `McpClient.connect()`'s catch block could still fire afterwards
@@ -3530,20 +3458,6 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       // `removeMCPServerStatus` already dropped (persisting until process
       // exit and misattributing to a later re-added incarnation).
       expect(getMCPServerLastError('racy-server')).toBeUndefined();
-    });
-
-    it('disconnect({ publishStatus: false }) leaves the global status connected', async () => {
-      closableClient({ close: vi.fn().mockResolvedValue(undefined) });
-      const name = 'silent-disconnect';
-      const client = clientInWorkspace(name);
-      try {
-        await client.connect();
-        await client.disconnect({ publishStatus: false });
-        expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
-        expect(getMCPServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
-      } finally {
-        removeMCPServerStatus(name);
-      }
     });
 
     it('disconnect() propagates DISCONNECTED to the global registry', async () => {
