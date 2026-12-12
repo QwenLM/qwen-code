@@ -8,7 +8,9 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import {
   getSystemInfo,
   getExtendedSystemInfo,
+  getGitVersion,
   getNpmVersion,
+  probeNpmVersion,
   getSandboxEnv,
   getIdeClientName,
 } from './systemInfo.js';
@@ -171,6 +173,23 @@ describe('systemInfo', () => {
       setExecFileError(new Error('npm not found'));
       const version = await getNpmVersion();
       expect(version).toBe('unknown');
+    });
+
+    it('should delegate probeNpmVersion and getGitVersion to version-probes', async () => {
+      setExecFileError(
+        Object.assign(new Error('Command failed'), {
+          code: null,
+          killed: false,
+          signal: 'SIGKILL',
+        }),
+      );
+      expect(await probeNpmVersion()).toEqual({
+        version: 'unknown',
+        errorCode: 'ESIGNAL',
+      });
+
+      setExecFileStdout('git version 2.47.0\n');
+      expect(await getGitVersion()).toBe('git version 2.47.0');
     });
   });
 

@@ -10,7 +10,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as childProcess from 'node:child_process';
 import { promisify } from 'node:util';
+import { WINDOWS_NPM_CLI_SEGMENTS } from '@qwen-code/serve/support/utils/version-probes.js';
 import { getNpmNodePath } from './npm-runtime.js';
+
+export { WINDOWS_NPM_CLI_SEGMENTS };
 
 export enum PackageManager {
   NPM = 'npm',
@@ -32,10 +35,7 @@ export function getNpmCliPath(
   if (platform === 'win32') {
     return path.win32.join(
       path.win32.dirname(nodePath),
-      'node_modules',
-      'npm',
-      'bin',
-      'npm-cli.js',
+      ...WINDOWS_NPM_CLI_SEGMENTS,
     );
   }
   // Prefer the npm symlink that sits next to the node binary and resolve it to

@@ -10,6 +10,8 @@ import os from 'node:os';
 import {
   getGitVersion as getGitVersionFromServe,
   getNpmVersion as getNpmVersionFromServe,
+  probeNpmVersion as probeNpmVersionFromServe,
+  type NpmVersionProbeResult,
 } from '@qwen-code/serve/support/utils/version-probes.js';
 import type { CommandContext } from './commands/types.js';
 import { getCliVersion } from '../utils/version.js';
@@ -78,10 +80,16 @@ export interface ExtendedSystemInfo extends SystemInfo {
   agentLoop?: string;
 }
 
+export type { NpmVersionProbeResult };
+
 // Local delegating wrappers (not `export { … } from …`) so that
 // `vi.mock('../systemInfo.js')` still auto-mocks these bindings: a re-export
 // is not a local definition, so the existing `doctorChecks` mock would stop
 // intercepting the version probes.
+export async function probeNpmVersion(): Promise<NpmVersionProbeResult> {
+  return probeNpmVersionFromServe();
+}
+
 export async function getGitVersion(): Promise<string> {
   return getGitVersionFromServe();
 }

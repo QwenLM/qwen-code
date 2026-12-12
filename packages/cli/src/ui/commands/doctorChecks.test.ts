@@ -60,7 +60,9 @@ describe('runDoctorChecks', () => {
       },
     } as unknown as CommandContext);
 
-    vi.mocked(systemInfoUtils.getNpmVersion).mockResolvedValue('10.0.0');
+    vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
+      version: '10.0.0',
+    });
     vi.mocked(systemInfoUtils.getGitVersion).mockResolvedValue(
       'git version 2.39.0',
     );
@@ -99,10 +101,95 @@ describe('runDoctorChecks', () => {
   });
 
   it('should warn when npm is not available', async () => {
-    vi.mocked(systemInfoUtils.getNpmVersion).mockResolvedValue('unknown');
+    vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
+      version: 'unknown',
+      errorCode: 'ENOENT',
+    });
     const results = await runDoctorChecks(mockContext);
     const npmCheck = results.find((r) => r.name === 'npm version');
     expect(npmCheck!.status).toBe('warn');
+    expect(npmCheck!.message).toBe('not found');
+    expect(npmCheck!.detail).toContain('npm is not available');
+  });
+
+  it('should distinguish npm probe timeout, resolution failure, and non-ENOENT error', async () => {
+    vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
+      version: 'unknown',
+      errorCode: 'ETIMEDOUT',
+    });
+    const timeoutRes = (await runDoctorChecks(mockContext)).find(
+      (r) => r.name === 'npm version',
+    )!;
+    expect(timeoutRes.status).toBe('warn');
+    expect(timeoutRes.message).toBe('timed out');
+    expect(timeoutRes.detail).toContain('timed out');
+
+    vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
+      version: 'unknown',
+      errorCode: 'ENOENT',
+      resolutionFailed: true,
+    });
+    const unresolvedRes = (await runDoctorChecks(mockContext)).find(
+      (r) => r.name === 'npm version',
+    )!;
+    expect(unresolvedRes.status).toBe('warn');
+    expect(unresolvedRes.message).toBe('unresolved');
+    expect(unresolvedRes.detail).toContain('npm-cli.js');
+    expect(unresolvedRes.detail).toContain('ENOENT');
+
+    vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
+      version: 'unknown',
+      errorCode: 'EINVAL',
+    });
+    const einvalRes = (await runDoctorChecks(mockContext)).find(
+      (r) => r.name === 'npm version',
+    )!;
+    expect(einvalRes.status).toBe('warn');
+    expect(einvalRes.message).toBe('probe failed');
+    expect(einvalRes.detail).toContain('EINVAL');
+
+    vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
+      version: 'unknown',
+      errorCode: 'EEXIT',
+      exitCode: 1,
+      stderr: 'npm: could not determine executable to run',
+    });
+    const eexitRes = (await runDoctorChecks(mockContext)).find(
+      (r) => r.name === 'npm version',
+    )!;
+    expect(eexitRes.status).toBe('warn');
+    expect(eexitRes.message).toBe('probe failed');
+    expect(eexitRes.detail).toContain('EEXIT');
+    expect(eexitRes.detail).toContain('exit 1');
+    expect(eexitRes.detail).toContain(
+      'npm: could not determine executable to run',
+    );
+
+    vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
+      version: 'unknown',
+      errorCode: 'EEXIT',
+      exitCode: 1,
+      stderr: '\x1b]52;c;AAAA\x07boom\u202e',
+    });
+    const sanitizedRes = (await runDoctorChecks(mockContext)).find(
+      (r) => r.name === 'npm version',
+    )!;
+    expect(sanitizedRes.status).toBe('warn');
+    expect(sanitizedRes.detail).toContain('boom');
+    expect(sanitizedRes.detail).not.toContain('\x1b');
+    expect(sanitizedRes.detail).not.toContain('\x07');
+    expect(sanitizedRes.detail).not.toContain('\u202e');
+
+    vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
+      version: 'unknown',
+      errorCode: 'ESIGNAL',
+    });
+    const signalRes = (await runDoctorChecks(mockContext)).find(
+      (r) => r.name === 'npm version',
+    )!;
+    expect(signalRes.status).toBe('warn');
+    expect(signalRes.message).toBe('probe failed');
+    expect(signalRes.detail).toContain('ESIGNAL');
   });
 
   it('should fail auth check when auth is not configured', async () => {

@@ -6,7 +6,7 @@
 
 import process from 'node:process';
 import os from 'node:os';
-import { getNpmVersion, getGitVersion } from '../systemInfo.js';
+import { probeNpmVersion, getGitVersion } from '../systemInfo.js';
 import { validateAuthMethod } from '../../config/auth.js';
 import {
   findProviderByCredentials,
@@ -16,6 +16,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { CommandContext } from './types.js';
 import type { DoctorCheckResult } from '../types.js';
+import { sanitizeTerminalText } from '../utils/textUtils.js';
 import { t } from '../../i18n/index.js';
 
 const MIN_NODE_MAJOR = 22;
@@ -44,8 +45,52 @@ function checkNodeVersion(): DoctorCheckResult {
 }
 
 async function checkNpmVersion(): Promise<DoctorCheckResult> {
-  const version = await getNpmVersion();
-  if (version === 'unknown') {
+  const probe = await probeNpmVersion();
+  if (probe.version === 'unknown') {
+    if (probe.errorCode === 'ETIMEDOUT') {
+      return {
+        category: t('System'),
+        name: t('npm version'),
+        status: 'warn',
+        message: t('timed out'),
+        detail: t(
+          'npm version probe timed out. npm may be installed, but took too long to respond.',
+        ),
+      };
+    }
+    if (probe.resolutionFailed) {
+      return {
+        category: t('System'),
+        name: t('npm version'),
+        status: 'warn',
+        message: t('unresolved'),
+        detail: t(
+          'Could not locate npm-cli.js on Windows (error: {{code}}). Ensure Node.js/npm is properly installed.',
+          { code: probe.errorCode ?? 'unknown' },
+        ),
+      };
+    }
+    if (probe.errorCode && probe.errorCode !== 'ENOENT') {
+      const failureParts = [probe.errorCode];
+      if (probe.exitCode !== undefined) {
+        failureParts.push(`exit ${probe.exitCode}`);
+      }
+      const failureCode = sanitizeTerminalText(
+        probe.stderr
+          ? `${failureParts.join(', ')}: ${probe.stderr}`
+          : failureParts.join(', '),
+      );
+      return {
+        category: t('System'),
+        name: t('npm version'),
+        status: 'warn',
+        message: t('probe failed'),
+        detail: t(
+          'Failed to probe npm version ({{code}}). Some features may not work.',
+          { code: failureCode },
+        ),
+      };
+    }
     return {
       category: t('System'),
       name: t('npm version'),
@@ -58,7 +103,7 @@ async function checkNpmVersion(): Promise<DoctorCheckResult> {
     category: t('System'),
     name: t('npm version'),
     status: 'pass',
-    message: version,
+    message: probe.version,
   };
 }
 
