@@ -305,6 +305,9 @@ function hostContinuationOptions(
   return {
     ...(options?.toolCallPreparations && { toolCallPreparations: true }),
     ...(options?.retractToolCallsOnRetry && { retractToolCallsOnRetry: true }),
+    ...(options?.deferTruncatedInteractionEnd && {
+      deferTruncatedInteractionEnd: true,
+    }),
     ...(options?.interactionSpan && {
       interactionSpan: options.interactionSpan,
     }),

@@ -26,7 +26,7 @@ export function createInteractionCompletion({
   promptId: string;
   hostOwnsInteraction: boolean;
   getInteractionOwner: () => ReturnType<typeof GetActiveInteractionSpan>;
-  agentOutput: AgentOutputMessageCapture;
+  agentOutput: Pick<AgentOutputMessageCapture, 'writeToSpan'>;
   endInteractionSpan: typeof EndInteractionSpan;
   getActiveInteractionSpan: typeof GetActiveInteractionSpan;
   deferTruncated?: boolean;
@@ -84,6 +84,15 @@ export function createInteractionCompletion({
         turn.finishReason === 'MAX_TOKENS'
       ) {
         deferred = true;
+        const owner = getInteractionOwner();
+        if (
+          !hostOwnsInteraction &&
+          owner &&
+          getActiveInteractionSpan(promptId) === owner &&
+          !(hasStructuredOutputContract() && hasStructuredOutputSchema())
+        ) {
+          agentOutput.writeToSpan(owner);
+        }
         clearStart();
         return;
       }

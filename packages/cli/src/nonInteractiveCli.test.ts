@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+// Keep this import first so its mocks are registered before importing core.
 import {
   addAgentOutputMessageAttributesSpy,
   createNonInteractiveCliTestFixture,
@@ -16,7 +17,7 @@ import {
   runVisionBridgeSpy,
   setupMetricsMock,
   useSharedLoopWithModToolHooks,
-} from './nonInteractiveCli.test-support.js';
+} from './non-interactive-cli.test-support.js';
 
 import type {
   Config,
@@ -3117,50 +3118,68 @@ describe('runNonInteractive', () => {
     });
   });
 
-  it('records the headless register when a Goal run ends with structured output', async () => {
-    useSharedLoopWithModToolHooks();
-    setupMetricsMock();
-    mockGetCommands.mockReturnValue([goalCommand]);
-    await prepareGoalState('paused');
-    (mockConfig.getJsonSchema as Mock).mockReturnValue({
-      type: 'object',
-      properties: { summary: { type: 'string' } },
-    });
-    (mockConfig.getOutputFormat as Mock).mockReturnValue(OutputFormat.JSON);
-    mockCoreExecuteToolCall.mockResolvedValue({
-      responseParts: [{ text: 'ok' }],
-    });
-    mockLlmClient.sendMessageStream.mockImplementation(() =>
-      createStreamFromEvents([
-        {
-          type: LlmEventType.ToolCallRequest,
-          value: {
-            callId: 'tool-structured-goal',
-            name: 'structured_output',
-            args: { summary: 'done' },
-            isClientInitiated: false,
-            prompt_id: 'goal-structured-output',
-          },
-        },
-      ]),
-    );
+  it.each([FinishReason.STOP, FinishReason.MAX_TOKENS])(
+    'records the Goal pause reason for structured output ending in %s',
+    async (reason) => {
+      const turn = new Turn({} as LlmChat, 'goal-structured-output');
+      turn.finishReason = reason;
+      useSharedLoopWithModToolHooks();
+      setupMetricsMock();
+      mockGetCommands.mockReturnValue([goalCommand]);
+      await prepareGoalState('paused');
+      (mockConfig.getJsonSchema as Mock).mockReturnValue({
+        type: 'object',
+        properties: { summary: { type: 'string' } },
+      });
+      (mockConfig.getOutputFormat as Mock).mockReturnValue(OutputFormat.JSON);
+      mockCoreExecuteToolCall.mockResolvedValue({
+        responseParts: [{ text: 'ok' }],
+      });
+      mockLlmClient.sendMessageStream.mockImplementation(() =>
+        createStreamFromEvents(
+          [
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'tool-structured-goal',
+                name: 'structured_output',
+                args: { summary: 'done' },
+                isClientInitiated: false,
+                prompt_id: 'goal-structured-output',
+                wasOutputTruncated: reason === FinishReason.MAX_TOKENS,
+              },
+            },
+          ],
+          turn,
+        ),
+      );
 
-    await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      '/goal resume',
-      'goal-structured-output',
-    );
+      await runNonInteractive(
+        mockConfig,
+        mockSettings,
+        '/goal resume',
+        'goal-structured-output',
+      );
 
-    const { goal } = goalRuntime.getSnapshot();
-    expect(goal).toMatchObject({
-      status: 'paused',
-      lastReason: GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
-    });
-    // The run succeeded; nothing here failed, and the process is exiting.
-    expect(goal?.lastReason).not.toContain('could not finish');
-    expect(goal?.lastReason).not.toContain('/goal resume');
-  });
+      const { goal } = goalRuntime.getSnapshot();
+      if (reason === FinishReason.MAX_TOKENS) {
+        expect(goal).toMatchObject({
+          status: 'paused',
+          lastReason: goalPauseReasonForHeadlessFailure(
+            'Response truncated due to token limits.',
+          ),
+        });
+        return;
+      }
+      expect(goal).toMatchObject({
+        status: 'paused',
+        lastReason: GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
+      });
+      // The run succeeded; nothing here failed, and the process is exiting.
+      expect(goal?.lastReason).not.toContain('could not finish');
+      expect(goal?.lastReason).not.toContain('/goal resume');
+    },
+  );
 
   it('claims an active Goal for real user input before binding the host', async () => {
     setupMetricsMock();
@@ -9284,7 +9303,10 @@ describe('runNonInteractive', () => {
     it.each([
       [FinishReason.STOP, FinishReason.MAX_TOKENS, 1],
       [FinishReason.MAX_TOKENS, FinishReason.STOP, 0],
-    ])(
+      [FinishReason.MAX_TOKENS, FinishReason.MAX_TOKENS, 1],
+      [FinishReason.MAX_TOKENS, LlmEventType.SessionTokenLimitExceeded, 1],
+      [FinishReason.MAX_TOKENS, LlmEventType.UserPromptSubmitBlocked, 1],
+    ] as const)(
       'uses the final Goal segment for truncation (first=%s, final=%s, exit=%s)',
       async (initial, final, expected) => {
         setupMetricsMock();
@@ -9321,9 +9343,49 @@ describe('runNonInteractive', () => {
             turn,
           );
         };
+        const stopMessage =
+          final === LlmEventType.SessionTokenLimitExceeded
+            ? 'Session token limit exceeded.'
+            : 'Prompt blocked by policy.';
+        const finalStream =
+          final === LlmEventType.SessionTokenLimitExceeded
+            ? createStreamFromEvents([
+                {
+                  type: final,
+                  value: {
+                    currentTokens: 101,
+                    limit: 100,
+                    message: stopMessage,
+                  },
+                },
+              ])
+            : final === LlmEventType.UserPromptSubmitBlocked
+              ? createStreamFromEvents([
+                  {
+                    type: final,
+                    value: {
+                      reason: stopMessage,
+                      originalPrompt: 'A real user update',
+                    },
+                  },
+                ])
+              : stream(final, 'Final segment');
         mockLlmClient.sendMessageStream
           .mockReturnValueOnce(stream(initial, 'First segment'))
-          .mockReturnValueOnce(stream(final, 'Final segment'));
+          .mockImplementationOnce(() => {
+            expect(endInteractionSpanSpy.mock.calls).toEqual([
+              ['ok', { promptId: 'goal-review-19785' }],
+            ]);
+            // A new Goal segment registers a fresh owner under the same id.
+            expect(
+              getActiveInteractionSpanSpy('goal-review-19785'),
+            ).toBeUndefined();
+            const nextOwner = {};
+            getActiveInteractionSpanSpy.mockImplementation((id: string) =>
+              id === 'goal-review-19785' ? nextOwner : undefined,
+            );
+            return finalStream;
+          });
         const actual = await runNonInteractive(
           mockConfig,
           mockSettings,
@@ -9332,11 +9394,30 @@ describe('runNonInteractive', () => {
         );
         expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
         expect(actual).toBe(expected);
+        expect(
+          endInteractionSpanSpy.mock.calls.map(([status]) => status),
+        ).not.toContain('cancelled');
         const truncationSpanEnds = endInteractionSpanSpy.mock.calls.filter(
           ([status, metadata]) =>
             status === 'error' && metadata?.errorType === 'max_tokens',
         );
-        expect(truncationSpanEnds).toHaveLength(expected);
+        expect(truncationSpanEnds).toHaveLength(
+          final === FinishReason.MAX_TOKENS ? 1 : 0,
+        );
+        if (
+          final === LlmEventType.SessionTokenLimitExceeded ||
+          final === LlmEventType.UserPromptSubmitBlocked
+        ) {
+          expect(processStderrSpy).toHaveBeenCalledWith(`${stopMessage}\n`);
+          expect(processStdoutSpy).not.toHaveBeenCalledWith('First segment\n');
+        } else {
+          const successfulSpanEnds = endInteractionSpanSpy.mock.calls.filter(
+            ([status]) => status === 'ok',
+          );
+          expect(successfulSpanEnds).toHaveLength(
+            final === FinishReason.MAX_TOKENS ? 1 : 2,
+          );
+        }
       },
     );
 
@@ -12264,7 +12345,7 @@ describe('runNonInteractive', () => {
       });
       expect(addAgentOutputMessageAttributesSpy).toHaveBeenCalledWith(
         mockConfig,
-        interactionSpan,
+        { promptId: 'prompt-id-structured' },
         JSON.stringify(structuredArgs),
         'tool_call',
       );

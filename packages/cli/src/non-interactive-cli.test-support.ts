@@ -110,7 +110,14 @@ export async function createNonInteractiveCliTestFixture() {
   endInteractionSpanSpy.mockReset();
   addAgentOutputMessageAttributesSpy.mockReset();
   getActiveInteractionSpanSpy.mockReset();
-  getActiveInteractionSpanSpy.mockReturnValue(interactionSpan);
+  const spans = new Map<string, object | undefined>();
+  getActiveInteractionSpanSpy.mockImplementation((promptId: string) => {
+    if (!spans.has(promptId)) spans.set(promptId, { promptId });
+    return spans.get(promptId);
+  });
+  endInteractionSpanSpy.mockImplementation((_status, { promptId }) => {
+    spans.set(promptId, undefined);
+  });
   const mockShutdownTelemetry: Mock = coreMocks.shutdownTelemetry;
   coreMocks.isTelemetrySdkInitialized.mockReturnValue(true);
   const mockGetDebugResponses: Mock = vi.fn().mockReturnValue([]);
@@ -332,13 +339,15 @@ export async function createNonInteractiveCliTestFixture() {
 
 // With Mod tool hooks the shared loop runs each call through
 // `executeToolCall`, which these tests mock.
-export function useSharedLoopWithModToolHooks(): void {
+export function useSharedLoopWithModToolHooks() {
+  const complete = vi.fn().mockResolvedValue(undefined);
   vi.spyOn(ModSession, 'create').mockReturnValue({
     initialize: vi.fn().mockResolvedValue(undefined),
     close: vi.fn().mockResolvedValue(undefined),
     flushOutput: vi.fn().mockResolvedValue(undefined),
     flushLogs: vi.fn(),
     syncSession: vi.fn().mockResolvedValue(undefined),
+    startTurn: () => ({ saw: vi.fn(), complete }),
     hasToolHooks: true,
     toolCall: () => undefined,
     submitPrompt: vi.fn(async (text: string) => ({ text })),
@@ -346,6 +355,7 @@ export function useSharedLoopWithModToolHooks(): void {
     discardSubmittedPrompts: () => {},
     notePersonPrompt: vi.fn(),
   } as unknown as ModSession);
+  return complete;
 }
 
 /**

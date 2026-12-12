@@ -13839,11 +13839,13 @@ Other open files:
         await run([{ text: 'Hi' }], 'prompt-stop-hook-host-options', {
           type: SendMessageType.UserQuery,
           interactionSpan,
+          deferTruncatedInteractionEnd: true,
         });
 
         expect(send.mock.calls[1][3]).toMatchObject({
           type: SendMessageType.Hook,
           interactionSpan,
+          deferTruncatedInteractionEnd: true,
         });
         expect(tel.startInteractionSpan).not.toHaveBeenCalled();
       });
