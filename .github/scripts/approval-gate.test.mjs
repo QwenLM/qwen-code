@@ -24,7 +24,7 @@ import {
   isExcludedBot,
   needsMaintainer,
   parseSignalTitle,
-  preservedApprovers,
+  preservedApprovalReviews,
   readPermission,
   resolvePrNumber,
   runGate,
@@ -703,6 +703,11 @@ describe('runGate', () => {
       withTeams(fx, { threads }).description,
       '0/1 maintainer team approvals',
     );
+    const root = threads[1].comments.nodes[0];
+    root.body = 'Finding\n\n<!-- qwen-review critical -->\n';
+    assert.equal(withTeams(fx, { threads }).state, 'pending');
+    root.body = 'Quoted <!-- qwen-review critical --> in a suggestion';
+    assert.equal(withTeams(fx, { threads }).state, 'success');
     assert.throws(
       () => withTeams(fx, { threads: [], threadCount: 1 }),
       /Incomplete/,
@@ -1985,6 +1990,30 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     assert.equal(fx.compareCalls.length, 0);
   });
 
+  it('keeps a body-only Critical with a preserved approval until a fresh ledger clears it', () => {
+    const reviews = [
+      {
+        ...review('alice', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        ...review('automation', 'COMMENTED', OLD),
+        body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)"}]} -->',
+      },
+    ];
+    const fx = makeSyncFixture({
+      files: [{ filename: 'src/greet.ts', changes: 1 }],
+      reviews,
+      diffs: { [HEAD]: makeDiff(), [OLD]: makeDiff() },
+    });
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+    reviews.push({
+      ...review('automation', 'COMMENTED'),
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[]} -->',
+    });
+    assert.deepEqual(withTeams(fx).counted, ['alice']);
+  });
+
   it('preserves a write-access approval across a no-op main merge/rebase', () => {
     const fx = makeSyncFixture({
       reviews: [
@@ -2148,7 +2177,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
 
     // 6. changed_files exceeds MAX_COMPARE_DIFF_FILES
     assert.deepEqual(
-      preservedApprovers({
+      preservedApprovalReviews({
         repo: 'QwenLM/qwen-code',
         pr: '123',
         pull: {

@@ -383,7 +383,7 @@ function readLatestBaseRefChangeMs({ repo, pr, gh, sleep }) {
   }
 }
 
-export function preservedApprovers({
+export function preservedApprovalReviews({
   repo,
   pr,
   pull,
@@ -455,7 +455,7 @@ export function preservedApprovers({
       hashByCommit.set(review.commit_id, commitHash);
     }
     if (commitHash === headHash) {
-      preserved.push(review.user.login);
+      preserved.push(review);
     }
   }
   return preserved;
@@ -548,7 +548,7 @@ function readTeams({ repo, config, permissionToken, reviewBot, gh, sleep }) {
 }
 
 // Unanchorable findings (including 422 retries) have no thread to resolve.
-// Only the latest bot ledger on this head can establish their current state.
+// Missing evidence differs from a later ledger that explicitly clears a finding.
 function hasBodyCritical(reviews, headSha, reviewBot) {
   const marker = '<!-- qwen-review-ledger ';
   const latest = reviews
@@ -561,7 +561,7 @@ function hasBodyCritical(reviews, headSha, reviewBot) {
     )
     .sort((a, b) => (reviewTimestamp(a) ?? 0) - (reviewTimestamp(b) ?? 0))
     .at(-1);
-  if (!latest) return false;
+  if (!latest) return undefined;
   const start = latest.body.lastIndexOf(marker) + marker.length;
   const end = latest.body.indexOf(' -->', start);
   if (end < 0) return true;
@@ -633,8 +633,9 @@ function hasOpenCritical({ repo, pr, headSha, reviewBot, gh, sleep }) {
       if (typeof root?.body !== 'string')
         throw new Error('Missing thread root');
       if (
-        root.body.trimStart().startsWith('**[Critical]**') &&
-        (!root.author || root.author.login.toLowerCase() === reviewBot)
+        (!root.author || root.author.login.toLowerCase() === reviewBot) &&
+        (root.body.trimStart().startsWith('**[Critical]**') ||
+          root.body.trimEnd().endsWith('<!-- qwen-review critical -->'))
       )
         return true;
     }
@@ -807,7 +808,7 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
   const listingIncomplete = files.length !== pull.changed_files;
   const blocked = touchesSignal || listingIncomplete;
 
-  let reviews = JSON.parse(
+  const allReviews = JSON.parse(
     retryTransient(
       () =>
         gh([
@@ -819,11 +820,14 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
       { sleep },
     ),
   ).flat();
+  let reviews = allReviews;
   let tier;
+  let bodyCritical;
   if (teams && !blocked) {
+    bodyCritical = hasBodyCritical(allReviews, headSha, teams.reviewBot);
     const restricted =
       needsMaintainer(files) ||
-      hasBodyCritical(reviews, headSha, teams.reviewBot) ||
+      bodyCritical ||
       (reviews.some((r) => r.state === 'APPROVED') &&
         hasOpenCritical({
           repo,
@@ -849,9 +853,9 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
       readPermission({ repo, login, permissionToken, gh, sleep }),
     ),
   );
-  const preserved =
+  let preserved =
     !blocked && countedCurrent.length < REQUIRED_APPROVALS
-      ? preservedApprovers({
+      ? preservedApprovalReviews({
           repo,
           pr,
           pull,
@@ -861,7 +865,21 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
           sleep,
         })
       : [];
-  const counted = [...countedCurrent, ...preserved];
+  // No-op syncs carry the reviewed diff and its body-only findings together.
+  if (
+    teams &&
+    tier === 'review team' &&
+    bodyCritical === undefined &&
+    preserved.some((r) =>
+      hasBodyCritical(allReviews, r.commit_id, teams.reviewBot),
+    )
+  ) {
+    tier = 'maintainer team';
+    preserved = preserved.filter((r) =>
+      teams.maintainers.has(r.user.login.toLowerCase()),
+    );
+  }
+  const counted = [...countedCurrent, ...preserved.map((r) => r.user.login)];
 
   const { ok, summary } = evaluate(counted, {
     tier,

@@ -32,14 +32,17 @@ the maintainer team can approve a PR with any of these conditions:
 - More than 500 production lines changed, counting additions and deletions.
   Exclude documentation, tests, generated files and schemas. For a rename,
   count the change if either path is production. Unknown counts escalate.
-- An unresolved review thread begins with the configured review bot's
-  `**[Critical]**` comment, even on an outdated line. A quoted marker from a
-  contributor cannot escalate a PR. The bot is `REVIEW_BOT_LOGIN`, defaulting
-  to `qwen-code-review-bot`.
+- An unresolved review thread starts with a Critical from the configured bot,
+  even on an outdated line. Check the visible `**[Critical]**` prefix or the
+  trailing `<!-- qwen-review critical -->` marker when attribution is off.
+  Contributor quotes cannot escalate a PR. The bot is `REVIEW_BOT_LOGIN`,
+  defaulting to `qwen-code-review-bot`.
 - The bot's latest submitted review ledger on the current head lists a
   body-only Critical. This covers findings moved into the body after a
-  GitHub 422. A later ledger can clear them. An incomplete or unreadable
-  ledger requires a maintainer. Plain review prose is never a signal.
+  GitHub 422. When a no-op sync preserves an approval and the new head has
+  no ledger, check the ledger on the approved commit with the same diff.
+  A new ledger on the current head can clear these findings. An incomplete or
+  unreadable ledger requires a maintainer. Plain review prose is never a signal.
 
 Both tiers require one approval. Existing author, bot, dismissal, write-access,
 signal-workflow, file-list completeness and no-op sync checks still apply.
