@@ -258,6 +258,31 @@ describe('rateLimit', () => {
     );
 
     it.each([
+      '/sessions/search/stream',
+      '/sessions/search/stream/',
+      '/SESSIONS/SEARCH/STREAM',
+    ])(
+      'charges %s to the read quota without consuming mutation quota',
+      (path) => {
+        const next = vi.fn();
+        limiter.middleware(mockReq({ path }), mockRes(), next);
+        const res = mockRes();
+        limiter.middleware(mockReq({ path }), res, vi.fn());
+        expect(res.body).toMatchObject({ tier: 'read' });
+        limiter.middleware(mockReq({ path: '/session' }), mockRes(), next);
+        expect(next).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it('keeps the neighboring search prefix in the mutation tier (exact match)', () => {
+      const path = '/sessions/search';
+      limiter.middleware(mockReq({ path }), mockRes(), vi.fn());
+      const res = mockRes();
+      limiter.middleware(mockReq({ path }), res, vi.fn());
+      expect(res.body).toMatchObject({ tier: 'mutation' });
+    });
+
+    it.each([
       '/sessions/live-state',
       '/sessions/live-state/',
       '/SESSIONS/LIVE-STATE',
