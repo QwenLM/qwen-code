@@ -537,7 +537,10 @@ const SETTLED_TYPES = new Set(['completed', 'failed', 'cancelled']);
  *   dropped, never adjusted. Without a measurement the overlay settles
  *   through the window refresh `onTurnSettled` asks for.
  * - `stream_gap` yields `state_resync_required` and ends the feed; the caller
- *   reloads the transcript and resumes after its coverage sequence.
+ *   reloads the transcript and resumes after its coverage sequence. The
+ *   provider also projects `stream.reconciled` (Harness recovery retracted
+ *   earlier deltas) onto `stream_gap`, so reconciliation forces the same
+ *   reload rather than keeping retracted text.
  */
 export function createManagedTrajectoryLiveFeed(
   provider: ManagedAgentProvider,

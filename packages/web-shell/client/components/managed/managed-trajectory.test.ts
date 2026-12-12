@@ -520,7 +520,7 @@ describe('createManagedTrajectoryLiveFeed', () => {
     const seen: Array<{ lastEventId?: number; signal?: AbortSignal }> = [];
     const provider = fakeProvider({
       listActivity,
-      async *subscribeEvents (_sessionId, opts) {
+      async *subscribeEvents(_sessionId, opts) {
         seen.push({ lastEventId: opts.lastEventId, signal: opts.signal });
         opts.onEstablished?.();
         for (const item of events) {
