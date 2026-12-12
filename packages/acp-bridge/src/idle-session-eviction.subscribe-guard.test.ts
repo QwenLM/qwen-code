@@ -320,4 +320,114 @@ describe('subscribe guard across a conditional close', () => {
       await bridge.shutdown();
     }
   });
+
+  it('re-arms the grace after a refused probe swallowed a reconnect cancel', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const firstProbe = deferred<void>();
+    let closeCalls = 0;
+    const handle = makeChannel({
+      sessionIdPrefix: 'probe-swallowed-cancel',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls++;
+          if (closeCalls === 1) {
+            await firstProbe.promise;
+            return { closed: false };
+          }
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 30_000,
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.sendPrompt(session.sessionId, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'hi' }],
+      });
+      await bridge.detachClient(session.sessionId, session.clientId);
+      await vi.advanceTimersByTimeAsync(5_000);
+      // Reconnect BEFORE any probe: cancelling the timer here is legitimate.
+      const reconnect = openSseSubscription(bridge, session.sessionId);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const probing = bridge.closeSession(session.sessionId, undefined, {
+        closeIfUnheld: true,
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      // Disconnect mid-probe: onLastSubscriberRemoved cannot re-arm the timer
+      // while the close is authorized, so the refusal must restore it.
+      await reconnect.close();
+      await vi.advanceTimersByTimeAsync(ACTIVE_WORK_CLOSE_TIMEOUT_MS);
+      await probing;
+      expect(bridge.sessionCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.waitFor(() => {
+        expect(bridge.sessionCount).toBe(0);
+      });
+    } finally {
+      firstProbe.resolve();
+      await bridge.shutdown();
+    }
+  });
+
+  it('does not re-probe when the grace stamp was already consumed', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const hang = deferred<void>();
+    let closeCalls = 0;
+    const handle = makeChannel({
+      sessionIdPrefix: 'probe-consumed-stamp',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls++;
+          if (closeCalls <= 2) {
+            await hang.promise;
+            return { closed: false };
+          }
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 30_000,
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.sendPrompt(session.sessionId, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'hi' }],
+      });
+      await bridge.detachClient(session.sessionId, session.clientId);
+      // The grace expires and its probe times out, consuming the stamp while
+      // the session survives (first failure: no backoff, no adopted hold).
+      await vi.advanceTimersByTimeAsync(30_000 + ACTIVE_WORK_CLOSE_TIMEOUT_MS);
+      expect(bridge.sessionCount).toBe(1);
+      expect(closeCalls).toBe(1);
+
+      const probing = bridge.closeSession(session.sessionId, undefined, {
+        closeIfUnheld: true,
+      });
+      await vi.advanceTimersByTimeAsync(ACTIVE_WORK_CLOSE_TIMEOUT_MS);
+      await probing;
+      // No stamp was consumed by THIS probe, so it must not trigger another
+      // one: a null-stamp refusal is left to the next snapshot or the reaper.
+      expect(bridge.sessionCount).toBe(1);
+      expect(closeCalls).toBe(2);
+    } finally {
+      hang.resolve();
+      await bridge.shutdown();
+    }
+  });
 });

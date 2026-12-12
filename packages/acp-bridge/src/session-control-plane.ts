@@ -3355,8 +3355,10 @@ export function createSessionControlPlane(
     }
     entry.activeWorkCloseInFlight = true;
     const graceStampAtStart = entry.promptSettledAt;
+    let probeRefused = false;
     try {
       if (!(await confirmChildUnheld(entry, opts.allowCondemnedOwnerClose))) {
+        probeRefused = true;
         return;
       }
       // Re-check identity, not just liveness. `closeSessionImpl` re-resolves
@@ -3390,16 +3392,16 @@ export function createSessionControlPlane(
       });
     } finally {
       entry.activeWorkCloseInFlight = false;
-      // The grace deadline can expire inside the probe window. That expiry
-      // no-ops against the in-flight flag yet consumes the stamp, so without
-      // this re-evaluation a refused probe strands the session until the
-      // idle-TTL reaper. Fires at most once per probe: the stamp is null after.
-      if (
-        graceStampAtStart !== null &&
-        entry.promptSettledAt === null &&
-        byId.get(entry.sessionId) === entry
-      ) {
-        void maybeCloseIdleSession(entry, 'prompt_settled_after_probe');
+      // A probe can outlive the grace deadline (the expiry no-ops against the
+      // in-flight flag yet consumes the stamp) or swallow a reconnect's timer
+      // cancel (the disconnect cannot re-arm while the flag is set). Either
+      // way a refused probe must not strand the session until the TTL reaper.
+      if (byId.get(entry.sessionId) === entry) {
+        if (graceStampAtStart !== null && entry.promptSettledAt === null) {
+          void maybeCloseIdleSession(entry, 'prompt_settled_after_probe');
+        } else if (probeRefused) {
+          rearmPromptSettledClose(entry);
+        }
       }
     }
   }
@@ -12894,9 +12896,10 @@ export function createSessionControlPlane(
       // but keeps the grace-hold stamp alive so the session survives the
       // subscribe → drain → detach cycle. `detachClient` re-arms the timer
       // for the remaining window once the last subscriber drops. Only cancel
-      // after subscribe succeeds, and never during a close probe: a refused
-      // probe leaves the session live with no path to re-arm the timer.
-      if (!entry.activeWorkCloseInFlight) cancelPromptSettledTimer(entry);
+      // after subscribe succeeds so a failed subscribe preserves the pending
+      // close. A probe in flight may refuse and leave the session live; its
+      // refusal path re-arms the remaining window (`closeIfChildUnheld`).
+      cancelPromptSettledTimer(entry);
       if (!subOpts?.snapshot) return raw;
 
       // A5: wrap the iterator to inject a synthetic `session_snapshot`
