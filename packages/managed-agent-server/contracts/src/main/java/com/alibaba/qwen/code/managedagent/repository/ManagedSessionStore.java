@@ -33,6 +33,9 @@ public interface ManagedSessionStore {
     /** The Session's creator actor; empty when it has no creator key. */
     public String creatorActor(String tenantId, String sessionId);
 
+    /** The effective Session owner, or an empty string when no actor is recorded. */
+    public String ownerActor(String tenantId, String sessionId);
+
     public Map<String, Object> approvalSelection(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request);
 
