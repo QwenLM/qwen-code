@@ -5,7 +5,7 @@
  */
 
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
+import { PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
 import type { InitializeResponse } from '@agentclientprotocol/sdk';
 import {
   SessionLimitExceededError,
@@ -427,6 +427,118 @@ describe('subscribe guard across a conditional close', () => {
       expect(closeCalls).toBe(2);
     } finally {
       hang.resolve();
+      await bridge.shutdown();
+    }
+  });
+
+  it('does not re-arm the grace timer while a subscriber is still watching after a refused probe', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const firstProbe = deferred<void>();
+    let closeCalls = 0;
+    const handle = makeChannel({
+      sessionIdPrefix: 'probe-subscriber-still-connected',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls++;
+          if (closeCalls === 1) {
+            await firstProbe.promise;
+            return { closed: false };
+          }
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 30_000,
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.sendPrompt(session.sessionId, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'hi' }],
+      });
+      await bridge.detachClient(session.sessionId, session.clientId);
+      await vi.advanceTimersByTimeAsync(5_000);
+      // Subscriber stays connected through the refused probe AND past the
+      // original T0+30s grace deadline. Re-arming the timer while subscribed
+      // would let the timer wipe detachedRetention at T0+30s and grant a
+      // brand-new 30s grace when the subscriber finally disconnects at T0+35s.
+      const watching = openSseSubscription(bridge, session.sessionId);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const probing = bridge.closeSession(session.sessionId, undefined, {
+        closeIfUnheld: true,
+      });
+      await vi.advanceTimersByTimeAsync(ACTIVE_WORK_CLOSE_TIMEOUT_MS);
+      await probing;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(bridge.sessionCount).toBe(1);
+
+      await watching.close();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => {
+        expect(bridge.sessionCount).toBe(0);
+      });
+    } finally {
+      firstProbe.resolve();
+      await bridge.shutdown();
+    }
+  });
+
+  it('does not immediately re-close after a granted probe whose teardown was definitively refused', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const probeHold = deferred<void>();
+    let closeCalls = 0;
+    const handle = makeChannel({
+      sessionIdPrefix: 'granted-probe-refused-teardown',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls++;
+          if (params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true) {
+            await probeHold.promise;
+            return { closed: true };
+          }
+          throw new RequestError(-32000, 'child refused teardown');
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 30_000,
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.sendPrompt(session.sessionId, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'hi' }],
+      });
+      await bridge.detachClient(session.sessionId, session.clientId);
+      // Start the probe at +25s and hold it past the +30s grace deadline so
+      // the expiry consumes the stamp before the child grants the probe, then
+      // refuses the teardown with a definitive RequestError.
+      await vi.advanceTimersByTimeAsync(25_000);
+      const probing = bridge.closeSession(session.sessionId, undefined, {
+        closeIfUnheld: true,
+      });
+      await vi.advanceTimersByTimeAsync(6_000);
+      probeHold.resolve();
+      await probing;
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      // The probe itself was granted (`probeRefused === false`), so finally
+      // must honor closeSessionImpl's no-retry contract and issue no 3rd call.
+      expect(bridge.sessionCount).toBe(1);
+      expect(closeCalls).toBe(2);
+    } finally {
+      probeHold.resolve();
       await bridge.shutdown();
     }
   });

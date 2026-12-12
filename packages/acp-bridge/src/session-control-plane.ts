@@ -3407,14 +3407,16 @@ export function createSessionControlPlane(
       });
     } finally {
       entry.activeWorkCloseInFlight = false;
-      // A probe can outlive the grace deadline (the expiry no-ops against the
-      // in-flight flag yet consumes the stamp) or swallow a reconnect's timer
-      // cancel (the disconnect cannot re-arm while the flag is set). Either
-      // way a refused probe must not strand the session until the TTL reaper.
-      if (byId.get(entry.sessionId) === entry) {
+      // A refused probe can outlive the grace deadline (the expiry no-ops
+      // against the in-flight flag yet consumes the stamp) or swallow a
+      // reconnect's timer cancel (the disconnect cannot re-arm while the flag
+      // is set). Never re-evaluate or re-arm after a granted probe whose
+      // teardown was refused (`closeSessionImpl` already enforces no retry),
+      // and never re-arm while a subscriber is still watching.
+      if (probeRefused && byId.get(entry.sessionId) === entry) {
         if (graceStampAtStart !== null && entry.promptSettledAt === null) {
           void maybeCloseIdleSession(entry, 'prompt_settled_after_probe');
-        } else if (probeRefused) {
+        } else if (entry.events.subscriberCount === 0) {
           rearmPromptSettledClose(entry);
         }
       }

@@ -595,28 +595,31 @@ export function createSessionIdleControls<
     onReap: (entry) => void deps.closeForReason(entry, 'idle_timeout'),
     writeLog: deps.writeLog,
   });
-  const capacityEviction = createCapacityEvictionController<T>({
-    maxSessions: deps.maxSessions,
-    getUsedSlots: () => deps.getUsedSlots() + capacityEviction.reservedSlots,
-    reclaimDetachedForCapacity: (
-      excludeSessionId,
-      shouldStop,
-      beforeFirstClose,
-    ) =>
-      deps.reclaimDetachedForCapacity(
+  const capacityEviction: CapacityEvictionController =
+    createCapacityEvictionController<T>({
+      maxSessions: deps.maxSessions,
+      getUsedSlots: () => deps.getUsedSlots() + capacityEviction.reservedSlots,
+      reclaimDetachedForCapacity: (
         excludeSessionId,
         shouldStop,
-        (entry) => !deps.hasLocalBlocker(entry),
         beforeFirstClose,
+      ) =>
+        deps.reclaimDetachedForCapacity(
+          excludeSessionId,
+          shouldStop,
+          (entry) => !deps.hasLocalBlocker(entry),
+          beforeFirstClose,
+        ),
+      getCandidates: () => deps.getEntries().values(),
+      isEligible: (entry) =>
+        deps.isAutoCloseCandidate(entry, false) && !deps.hasLocalBlocker(entry),
+      evictCandidate: async (entry) => (
+        await deps.closeForReason(entry, 'max_sessions_eviction'),
+        deps.getEntries().get(entry.sessionId) !== entry
       ),
-    getCandidates: () => deps.getEntries().values(),
-    isEligible: (entry) =>
-      deps.isAutoCloseCandidate(entry, false) && !deps.hasLocalBlocker(entry),
-    evictCandidate: async (entry) => (
-      await deps.closeForReason(entry, 'max_sessions_eviction'),
-      deps.getEntries().get(entry.sessionId) !== entry
-    ),
-    minIdleMs: resolveEffectiveIdleEvictionMinIdleMs(deps.sessionIdleTimeoutMs),
-  });
+      minIdleMs: resolveEffectiveIdleEvictionMinIdleMs(
+        deps.sessionIdleTimeoutMs,
+      ),
+    });
   return { sessionReaper, capacityEviction };
 }
