@@ -321,6 +321,7 @@ describe('createServeApp default bridge wiring', () => {
       maxJournalBytes: 4_567_890,
       initializeTimeoutMs: 12_345,
       permissionResponseTimeoutMs: 56_789,
+      unattachedPermissionTimeoutMs: 4_321,
     };
     const plainEnabled = build(enabled);
     const pairedEnabled = build({
@@ -333,6 +334,7 @@ describe('createServeApp default bridge wiring', () => {
       sessionShellCommandEnabled: true,
       initializeTimeoutMs: 12_345,
       permissionResponseTimeoutMs: 56_789,
+      unattachedPermissionTimeoutMs: 4_321,
     });
     const withArgs = spawnFactories.filter((created) =>
       created.extraArgs?.includes('--experimental-lsp'),

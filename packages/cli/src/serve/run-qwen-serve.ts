@@ -5,6 +5,10 @@
  */
 
 import {
+  pickBridgePermissionTimeoutOptions,
+  validateServePermissionTimeoutOptions,
+} from './permission-timeout-options.js';
+import {
   assertExecutionSandboxSupported,
   readOperatorSandboxSettings,
   InvalidExecutionSandboxConfigError,
@@ -4350,22 +4354,7 @@ async function runQwenServeImpl(
   }
   const sessionRestoreTimeoutMs = resolveSessionRestoreTimeoutMs(opts);
   opts.sessionRestoreTimeoutMs = sessionRestoreTimeoutMs;
-  // Validate here (not just in the yargs handler) so embedded callers of
-  // `runQwenServe({ permissionResponseTimeoutMs })` also fail loud: the
-  // bridge treats a non-finite / negative value as the "disabled"
-  // sentinel, which would silently drop the permission deadline. Mirrors
-  // `channelIdleTimeoutMs`; out-of-range values are clamped by the bridge.
-  if (opts.permissionResponseTimeoutMs !== undefined) {
-    if (
-      !Number.isFinite(opts.permissionResponseTimeoutMs) ||
-      !Number.isInteger(opts.permissionResponseTimeoutMs) ||
-      opts.permissionResponseTimeoutMs < 0
-    ) {
-      throw new TypeError(
-        `Invalid permissionResponseTimeoutMs: ${opts.permissionResponseTimeoutMs}. Must be a non-negative integer (milliseconds, 0 = disabled / wait forever).`,
-      );
-    }
-  }
+  validateServePermissionTimeoutOptions(opts);
   const rawExternalToolGuard = (opts as { externalToolGuard?: unknown })
     .externalToolGuard;
   if (
@@ -6387,9 +6376,7 @@ async function runQwenServeImpl(
           opts.sessionPromptSettledCloseGraceMs,
         ),
         ...shardingBridgeOpts,
-        ...(opts.permissionResponseTimeoutMs !== undefined
-          ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
-          : {}),
+        ...pickBridgePermissionTimeoutOptions(opts),
         boundWorkspace,
         runtimeEpochSource: runtimeEpochSourceFor(boundWorkspace),
         acquireMcpAuthentication,
@@ -7043,9 +7030,7 @@ async function runQwenServeImpl(
           opts.sessionPromptSettledCloseGraceMs,
         ),
         ...shardingBridgeOpts,
-        ...(opts.permissionResponseTimeoutMs !== undefined
-          ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
-          : {}),
+        ...pickBridgePermissionTimeoutOptions(opts),
         boundWorkspace: workspaceInput.cwd,
         runtimeEpochSource: runtimeEpochSourceFor(workspaceInput.cwd),
         acquireMcpAuthentication,
@@ -8105,9 +8090,7 @@ async function runQwenServeImpl(
             opts.sessionPromptSettledCloseGraceMs,
           ),
           ...shardingBridgeOpts,
-          ...(opts.permissionResponseTimeoutMs !== undefined
-            ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
-            : {}),
+          ...pickBridgePermissionTimeoutOptions(opts),
           boundWorkspace: cwd,
           runtimeEpochSource: runtimeEpochSourceFor(cwd),
           acquireMcpAuthentication,

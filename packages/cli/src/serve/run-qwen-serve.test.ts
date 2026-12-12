@@ -7622,6 +7622,7 @@ describe('runQwenServe paired execution engines', () => {
         sessionIdleTimeoutMs: 3_456_789,
         sessionPromptSettledCloseGraceMs: 4567,
         permissionResponseTimeoutMs: 56_789,
+        unattachedPermissionTimeoutMs: 4_321,
         serveWebShell: false,
         ...(paired ? { experimentalPairedEngines: true } : {}),
       },
@@ -7656,6 +7657,7 @@ describe('runQwenServe paired execution engines', () => {
       expect(createBridge).toHaveBeenCalledTimes(4);
       for (const [options] of createBridge.mock.calls) {
         expect(options.eventRingMaxBytes).toBe(1_234_567);
+        expect(options.unattachedPermissionTimeoutMs).toBe(4_321);
       }
       const factoryStorage = spawnFactoryStorage();
       return {

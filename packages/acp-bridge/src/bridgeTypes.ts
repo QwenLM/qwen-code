@@ -397,6 +397,12 @@ export interface BridgeSpawnRequest {
    * top-level session that no other session spawned.
    */
   parentSessionId?: string;
+  /**
+   * True when a human operator initiated this child session (for example via
+   * `/send`), exempting it from opt-in unattended sub-session permission
+   * expiry.
+   */
+  personInitiated?: boolean;
   /** Immutable attribution supplied by the creator of a fresh session. */
   sourceType?: string;
   /** Optional source-specific identifier. Valid only with `sourceType`. */
@@ -461,6 +467,12 @@ export interface BridgeStandaloneSpawnRequest {
   sessionId: string;
   /** Explicit standalone parent lineage for a depth-1 sub-session. */
   parentSessionId?: string;
+  /**
+   * True when a human operator initiated this standalone child session (for
+   * example via `/send`), exempting it from opt-in unattended sub-session
+   * permission expiry.
+   */
+  personInitiated?: boolean;
   /** Optional explicit model service id; falls back to settings default. */
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
@@ -613,6 +625,8 @@ export interface BridgeRestoreSessionRequest {
    * for a top-level session.
    */
   parentSessionId?: string;
+  /** Persisted indication that a person initiated this sub-session. */
+  personInitiated?: true;
   /** Persisted creator attribution recovered from the transcript. */
   sourceType?: string;
   /** Optional persisted identifier paired with `sourceType`. */
@@ -1739,8 +1753,8 @@ export const DAEMON_MANAGED_RUNTIME_RECOVERY_META_KEY =
   'qwen.daemon.managedRuntimeRecovery';
 /**
  * Response `_meta` key on `session/request_permission` cancellations telling
- * the child WHY the bridge resolved a cancel (`timeout` / `agent_cancelled`
- * / `session_closed`). The ACP wire frame itself only carries
+ * the child why the bridge resolved a cancel (`timeout`, `unattended_timeout`,
+ * `agent_cancelled`, or `session_closed`). The ACP wire frame itself only carries
  * `{outcome:'cancelled'}`; the child uses this to avoid persisting a
  * fabricated "canceled by the user" tool result when an unattended restore
  * prompt's permission wait timed out or the session closed.

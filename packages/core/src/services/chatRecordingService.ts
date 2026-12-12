@@ -837,6 +837,7 @@ export interface CustomTitleRecordPayload {
 export interface ParentSessionRecordPayload {
   /** Id of the session that spawned this one. */
   parentSessionId: string;
+  personInitiated?: true;
 }
 
 /** Immutable attribution describing which integration created the session. */
@@ -5383,31 +5384,26 @@ export class ChatRecordingService {
   }
 
   /**
-   * Records the session that spawned this one (a `create_sub_session` caller).
-   * Appended as a system record near the start of the transcript so the parent
-   * lineage persists with the session and survives a daemon restart (the
-   * session list rehydrates it by scanning the transcript). Immutable — written
-   * once when the sub-session is created.
-   *
-   * @param parentSessionId Id of the spawning session.
-   * @returns true once the record is durably written, false on I/O error.
-   *   AWAITS the write (via the strict append path) rather than the
-   *   fire-and-forget `appendRecord`, whose failure is only observable through
-   *   a later `flush()` and cannot determine this call's return value.
+   * Records the spawning parent session (`create_sub_session` caller) once as
+   * an immutable `parent_session` system record so lineage survives daemon
+   * restarts. Awaits `appendRecordStrict` (not fire-and-forget `appendRecord`)
+   * so the boolean return reflects durable write completion.
    */
-  async recordParentSession(parentSessionId: string): Promise<boolean> {
-    // Idempotent: the lineage is immutable and written once. A bridge retry
-    // (the write succeeded but its response was lost) must not append a second
-    // record — the session would then carry two `parent_session` entries.
+  async recordParentSession(
+    parentSessionId: string,
+    personInitiated?: boolean,
+  ): Promise<boolean> {
+    // A bridge retry must not append a second immutable lineage record.
     if (this.currentParentSessionId === parentSessionId) return true;
     try {
-      const record: ChatRecord = {
+      await this.appendRecordStrict({
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'parent_session',
-        systemPayload: { parentSessionId },
-      };
-      await this.appendRecordStrict(record);
+        systemPayload: personInitiated
+          ? { parentSessionId, personInitiated: true }
+          : { parentSessionId },
+      });
       this.currentParentSessionId = parentSessionId;
       return true;
     } catch (error) {

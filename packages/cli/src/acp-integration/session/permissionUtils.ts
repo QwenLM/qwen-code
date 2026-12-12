@@ -14,6 +14,14 @@ import type {
   ToolCallContent,
 } from '@agentclientprotocol/sdk';
 
+export function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
+  return (
+    reason === 'timeout' ||
+    reason === 'unattended_timeout' ||
+    reason === 'session_closed'
+  );
+}
+
 const basicPermissionOptions = [
   {
     optionId: ToolConfirmationOutcome.ProceedOnce,

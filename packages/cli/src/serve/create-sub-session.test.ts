@@ -1826,6 +1826,15 @@ describe('sub-session launcher', () => {
   });
 
   it('sent mode: restores a reaped parent and keeps it alive through the automatic continuation', async () => {
+    const resolve = vi
+      .spyOn(SessionService.prototype, 'findSessionIdIgnoringCase')
+      .mockResolvedValue('parent-reaped');
+    const read = vi
+      .spyOn(SessionService.prototype, 'readCreationMetadataIfReadable')
+      .mockResolvedValue({
+        parentSessionId: 'grandparent',
+        personInitiated: true,
+      });
     const fake = makeFakeBridge({
       events: (pid) => [chunk('durable result'), turnComplete(pid)],
       reapedParentSessionId: 'parent-reaped',
@@ -1836,31 +1845,43 @@ describe('sub-session launcher', () => {
       notifySentCompletion: true,
     });
 
-    const launched = await launcher.launch({
-      prompt: 'finish after the parent goes idle',
-      completion: 'sent',
-      callerSessionId: 'parent-reaped',
-    });
+    try {
+      const launched = await launcher.launch({
+        prompt: 'finish after the parent goes idle',
+        completion: 'sent',
+        callerSessionId: 'parent-reaped',
+      });
 
-    await vi.waitFor(() =>
-      expect(fake.parentObserverClosures).toEqual([launched.sessionId]),
-    );
-    expect(fake.resumes).toEqual([
-      { sessionId: 'parent-reaped', workspaceCwd: WS },
-    ]);
-    expect(fake.notifications).toHaveLength(1);
-    expect(fake.notifications[0]).toMatchObject({
-      sessionId: 'parent-reaped',
-      notification: {
-        taskId: launched.sessionId,
-        status: 'completed',
-      },
-    });
-    // Child completion + parent notification/continuation observer.
-    expect(fake.subscribeCalls()).toBe(2);
-    expect(stderrLines).toEqual([]);
-    expect(fake.relocations).toEqual([]);
-    launcher.stop();
+      await vi.waitFor(() =>
+        expect(fake.parentObserverClosures).toEqual([launched.sessionId]),
+      );
+      expect(resolve).toHaveBeenCalledWith('parent-reaped');
+      expect(read).toHaveBeenCalledWith('parent-reaped', 'active');
+      expect(fake.resumes).toEqual([
+        {
+          sessionId: 'parent-reaped',
+          workspaceCwd: WS,
+          parentSessionId: 'grandparent',
+          personInitiated: true,
+        },
+      ]);
+      expect(fake.notifications).toHaveLength(1);
+      expect(fake.notifications[0]).toMatchObject({
+        sessionId: 'parent-reaped',
+        notification: {
+          taskId: launched.sessionId,
+          status: 'completed',
+        },
+      });
+      // Child completion + parent notification/continuation observer.
+      expect(fake.subscribeCalls()).toBe(2);
+      expect(stderrLines).toEqual([]);
+      expect(fake.relocations).toEqual([]);
+    } finally {
+      read.mockRestore();
+      resolve.mockRestore();
+      launcher.stop();
+    }
   });
 
   it('sent mode: relocates a reaped isolated parent before delivering its automatic continuation', async () => {
@@ -5125,6 +5146,14 @@ describe('launches on a linked daemon', () => {
           });
         } else {
           enqueue.mockRejectedValueOnce(new SessionNotFoundError('caller'));
+          vi.spyOn(
+            SessionService.prototype,
+            'findSessionIdIgnoringCase',
+          ).mockResolvedValue('caller');
+          vi.spyOn(
+            SessionService.prototype,
+            'readCreationMetadataIfReadable',
+          ).mockResolvedValue({});
           vi.spyOn(a.bridge, 'resumeSession').mockImplementationOnce(
             async () => {
               trusted = false;

@@ -442,6 +442,15 @@ export interface BridgeOptions {
    */
   permissionResponseTimeoutMs?: number;
   /**
+   * Opt-in wall-clock ms before a tool permission request inside a
+   * model-spawned sub-session (`parentSessionId` set, `personInitiated !== true`)
+   * is cancelled if no client is attached when the timer expires. Defaults
+   * to `0` (disabled — wait for a
+   * person, matching `permissionResponseTimeoutMs`). Headless SDK /
+   * automation hosts can set a positive ms bound (e.g. `5000`).
+   */
+  unattachedPermissionTimeoutMs?: number;
+  /**
    * When true, load/resume re-hangs a trailing unanswered ask_user_question
    * via a tracked restore prompt. Default false. Must match the ACP child
    * `--restore-ask-user-question` extraArg.

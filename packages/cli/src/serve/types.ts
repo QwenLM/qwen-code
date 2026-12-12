@@ -449,6 +449,13 @@ export interface ServeOptions {
    */
   permissionResponseTimeoutMs?: number;
   /**
+   * Opt-in timeout in ms before an unattended permission request on an
+   * unattached model-driven sub-session expires automatically. 0 = disabled
+   * (wait for a person, preserving interactive waiting UIs such as Web Shell).
+   * Default: 0.
+   */
+  unattachedPermissionTimeoutMs?: number;
+  /**
    * Enable per-tier HTTP rate limiting. Off by default. When enabled,
    * requests exceeding per-tier limits receive 429 + Retry-After.
    */

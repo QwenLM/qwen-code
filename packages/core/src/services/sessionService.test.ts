@@ -6113,7 +6113,13 @@ describe('SessionService', () => {
     it('rehydrates source metadata for lists and direct restore lookup', async () => {
       write([
         userLine('hello'),
-        parentSessionLine('parent-abc'),
+        {
+          ...parentSessionLine('parent-abc'),
+          systemPayload: {
+            parentSessionId: 'parent-abc',
+            personInitiated: true,
+          },
+        },
         sessionSourceLine(),
       ]);
 
@@ -6123,6 +6129,7 @@ describe('SessionService', () => {
       });
       expect(await service.readCreationMetadata(sessionId)).toEqual({
         parentSessionId: 'parent-abc',
+        personInitiated: true,
         ...creation,
       });
     });
