@@ -379,3 +379,30 @@ it('preserves a retained duplicate count through standalone cap pruning', () => 
   expect(meta.newest).toEqual({ count: 1, lastUsedAt: 1000 });
   expect(Object.keys(meta).sort()).toEqual(['hot', 'newest']);
 });
+
+it('keeps a pending legacy count when remote metadata contains another text', () => {
+  localStorage.setItem('probe', JSON.stringify(['hot', 'other', 'hot']));
+  localStorage.setItem(
+    'probe:pending-remote',
+    JSON.stringify([
+      {
+        text: 'hot',
+        hadLocalBefore: true,
+        recordUsage: false,
+        seenRemoteRevision: 'r0',
+        missedRemoteSnapshots: 0,
+      },
+    ]),
+  );
+  mount('probe');
+  act(() => {
+    current.applyRemoteEntries(['other'], 0, 'r1', [
+      { text: 'other', count: 1, lastUsedAt: 1 },
+    ]);
+  });
+  expect(JSON.parse(localStorage.getItem('probe:meta')!).hot).toEqual({
+    count: 2,
+    lastUsedAt: 0,
+  });
+  expect(current.getItems().find((item) => item.text === 'hot')?.count).toBe(2);
+});
