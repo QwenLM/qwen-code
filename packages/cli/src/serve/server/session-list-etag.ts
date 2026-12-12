@@ -859,8 +859,7 @@ export async function resolveUsePersistedForSessionList(params: {
   const { options, signal } = params;
   const hasPersistedFilter =
     options.view === 'organized' ||
-    options.sortBy === 'lastUserPromptAt' ||
-    options.sortBy === 'recencyAt' ||
+    (options.sortBy ?? 'updatedAt') !== 'updatedAt' ||
     options.archiveState === 'archived' ||
     options.parentSessionId !== undefined ||
     options.sourceType !== undefined;

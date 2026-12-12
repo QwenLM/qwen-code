@@ -405,6 +405,49 @@ describe('AutofixPrWatchesDialog', () => {
     );
   });
 
+  it('does not borrow a matching task and session ID from another clone', async () => {
+    actions.listAutofixPrWatches.mockImplementation(async (id?: string) => ({
+      available: true,
+      root: id ? '/other' : '/repo',
+      watches: [watch()],
+    }));
+    actions.listScheduledTasks.mockImplementation(async (id?: string) =>
+      id ? [task()] : [],
+    );
+    const onRunPrompt = vi.fn();
+    await mount({
+      onRunPrompt,
+      workspaces: [
+        {
+          id: 'main',
+          cwd: '/repo',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+        {
+          id: 'other',
+          cwd: '/other',
+          primary: false,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    });
+    const cards = container!.querySelectorAll(
+      '[data-testid="autofix-pr-watch"]',
+    );
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.textContent).not.toContain('Stop watch');
+    await act(async () => button('Stop watch')!.click());
+    expect(onRunPrompt).toHaveBeenCalledWith(
+      '/autofix-pr stop 12',
+      SESSION,
+      '/other',
+    );
+    expect(actions.listScheduledTasks).toHaveBeenCalledTimes(4);
+  });
+
   it('sends a watch no gate checks to a session here, not to a terminal', async () => {
     actions.listAutofixPrWatches.mockResolvedValue({
       available: true,
@@ -786,7 +829,19 @@ describe('AutofixPrWatchesDialog', () => {
     const cards = Array.from(
       container!.querySelectorAll('[data-testid="autofix-pr-watch"]'),
     );
-    expect(cards).toHaveLength(5);
+    expect(cards.map((card) => card.querySelector('a')?.textContent)).toEqual([
+      'o/r#23',
+      'o/r#24',
+      'o/r#25',
+      'o/r#21',
+      'o/r#22',
+    ]);
+    expect(cards[3]!.closest('details')?.open).toBe(false);
+    cards.sort((a, b) =>
+      a
+        .querySelector('a')!
+        .textContent!.localeCompare(b.querySelector('a')!.textContent!),
+    );
     const cardButtons = (idx: number) =>
       Array.from(cards[idx]!.querySelectorAll<HTMLButtonElement>('button'));
 

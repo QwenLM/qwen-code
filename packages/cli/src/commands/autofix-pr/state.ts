@@ -42,11 +42,22 @@ import {
 import { GIT_TIMEOUT_MS, git, gitOpt, repoRoot } from '../review/lib/git.js';
 import { normalizeSegment } from '../review/lib/remote-match.js';
 import { sanitizedGitEnv } from '../review/lib/worktree.js';
+import {
+  readActivity,
+  appendActivity,
+  type ActivityKind,
+  type WatchActivity,
+} from './activity.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 export const REPLY_MARKER = '<!-- qwen-autofix-pr:v1 -->';
 
 export interface AutofixPrState {
+  activity?: WatchActivity;
+  /** Attempt id whose missing-snapshot outcome was already recorded, so
+   * repeated `fix-end` calls for the same attempt neither duplicate
+   * `lostSnapshot` nor overwrite a newer `lastFix` (e.g. `abandoned`). */
+  reportedLostSnapshotAttempt?: string;
   version: 1;
   /** Session that owns the watch; '' when created outside a Qwen session. */
   sessionId: string;
@@ -1317,8 +1328,18 @@ function parseStateJson(statePath: string, text: string): AutofixPrState {
     failingChecks,
     lastPush,
   } = parsed;
+  const { reportedLostSnapshotAttempt, ...restParsed } = parsed;
+  const validLostSnapshotAttempt =
+    typeof reportedLostSnapshotAttempt === 'string' &&
+    /^[0-9a-f]{12}$/.test(reportedLostSnapshotAttempt)
+      ? reportedLostSnapshotAttempt
+      : undefined;
   return {
-    ...parsed,
+    ...restParsed,
+    activity: readActivity(parsed.activity),
+    ...(validLostSnapshotAttempt
+      ? { reportedLostSnapshotAttempt: validLostSnapshotAttempt }
+      : {}),
     ...(lastPush
       ? {
           lastPush: {
@@ -1448,6 +1469,22 @@ export async function readStateAsync(
  * `.qwen/tmp`.
  */
 export const NO_FOLLOW = { noFollow: true } as const;
+
+// Called under the watch lock after the authoritative marker or cursor landed.
+export function recordActivity(
+  paths: AutofixPrPaths,
+  state: AutofixPrState,
+  ...changes: ActivityKind[]
+): void {
+  try {
+    writeState(paths.statePath, {
+      ...state,
+      activity: appendActivity(state.activity, ...changes),
+    });
+  } catch {
+    // Observability must not turn a successful claim into a failed one.
+  }
+}
 
 export function writeState(statePath: string, state: AutofixPrState): void {
   atomicWriteFileSync(

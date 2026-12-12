@@ -1123,6 +1123,13 @@ export function setupSessionTests() {
     mockConfig = {
       storage: {
         getRuntimeBaseDir: vi.fn(() => core.Storage.getRuntimeBaseDir()),
+        getWorkflowRunsDir: vi.fn(
+          () => `${core.Storage.getRuntimeBaseDir()}/workflows/runs`,
+        ),
+        getWorkflowRunJournalPath: vi.fn(
+          (runId: string) =>
+            `${core.Storage.getRuntimeBaseDir()}/workflows/runs/${runId}/journal.jsonl`,
+        ),
       },
       setApprovalMode: vi.fn(),
       // #buildInitialSystemReminders branches on ApprovalMode.PLAN on every

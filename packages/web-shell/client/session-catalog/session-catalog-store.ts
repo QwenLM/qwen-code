@@ -1145,7 +1145,8 @@ export class SessionCatalogStore {
       if (!changed) continue;
       if (
         activityAdvanced &&
-        entry.query.options.sortBy !== 'lastUserPromptAt'
+        entry.query.options.sortBy !== 'lastUserPromptAt' &&
+        entry.query.options.sortBy !== 'createdAt'
       ) {
         sessions.sort((a, b) =>
           compareSessionsByActivity(

@@ -543,7 +543,10 @@
   .dropdownItemLabel,
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItemDanger
-  .dropdownItemDesc {
+  .dropdownItemDesc,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemIcon,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemLabel,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemDesc {
   color: var(--destructive);
 }
 
@@ -581,6 +584,20 @@
   :global([data-web-shell-model-sheet])
     [data-web-shell-thinking-toggle]::after {
     inset-block: -13px;
+  }
+}
+
+:global([data-web-shell-mode-sheet]) .dropdownItemLabel,
+:global([data-web-shell-mode-sheet]) .dropdownItemDesc {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  :global([data-web-shell-mode-sheet]) .dropdownItem,
+  :global([data-web-shell-mode-sheet]) [data-web-shell-mode-sheet-done] {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 
