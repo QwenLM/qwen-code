@@ -7,7 +7,9 @@ WORKDIR /src
 COPY . .
 RUN QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile --reporter=append-only \
     && npm run build && npm run bundle && npm run prepare:package \
-    && cd dist && npm pack
+    && cd dist && dist_dir="$(pwd)" && npm pack \
+    && native_arch="$(node -p "process.arch")" \
+    && (cd "../dist-native/linux-${native_arch}" && npm pack --pack-destination "${dist_dir}")
 
 # ratchet:docker.io/library/node:22-slim
 FROM docker.io/library/node:22-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5

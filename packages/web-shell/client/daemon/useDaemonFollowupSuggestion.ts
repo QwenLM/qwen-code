@@ -30,7 +30,7 @@ import type { DaemonPromptSettledEvent } from './session/types.js';
 const MAX_FOLLOWUP_SUGGESTIONS = 3;
 const EMPTY_FOLLOWUP_SUGGESTIONS: string[] = [];
 
-function followupKey(text: string): string {
+export function followupKey(text: string): string {
   return text.normalize('NFC').trim().replace(/\s+/g, ' ');
 }
 

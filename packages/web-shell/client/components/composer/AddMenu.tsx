@@ -104,6 +104,7 @@ export interface AddMenuProps {
   plan?: AddMenuPlanControl;
   workflow?: WorkflowModeControlOptions;
   btw?: { onSelect: () => void; disabledReason?: string };
+  onHistory?: () => void;
   mobileActions?: {
     commands: readonly CommandInfo[];
     categoryOrder?: CommandDisplayCategoryOrder;
@@ -111,6 +112,8 @@ export interface AddMenuProps {
     onToggleShell: () => void;
     shellMode: boolean;
     onLiveVoice?: () => void;
+    /** Runs synchronously inside the tap gesture before the drawer closes. */
+    onPrepareLiveVoice?: () => void;
   };
   commandsOnly?: boolean;
   simpleMode?: boolean;
@@ -390,6 +393,7 @@ export function AddMenu({
   plan,
   workflow,
   btw,
+  onHistory,
   mobileActions,
   commandsOnly = false,
   simpleMode = false,
@@ -538,10 +542,15 @@ export function AddMenu({
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
+      // A closed drawer no longer swallows pointer events, so the trigger can
+      // be tapped again during the exit animation — before onCloseAutoFocus
+      // has run the chosen action. Run it here instead of dropping it.
+      const pendingAction = pendingCloseActionRef.current;
       cacheRef.current = createBuiltinProviderCache();
       pendingCloseActionRef.current = null;
       setPage(commandsOnly ? 'commands' : 'root');
       setCommandQuery('');
+      pendingAction?.();
     }
     setOpen(nextOpen);
     onOpenChange?.(nextOpen);
@@ -851,9 +860,10 @@ export function AddMenu({
                         <Button
                           variant="ghost"
                           className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                          onClick={() =>
-                            closeAndRun(mobileActions.onLiveVoice!)
-                          }
+                          onClick={() => {
+                            mobileActions.onPrepareLiveVoice?.();
+                            closeAndRun(mobileActions.onLiveVoice!);
+                          }}
                         >
                           <ActionContent
                             icon={<AudioLinesIcon />}
@@ -1107,6 +1117,7 @@ export function AddMenu({
           >
             {disabled ? null : !anyAvailable ? (
               (simpleMode || !btw) &&
+              !onHistory &&
               !workflowControl && (
                 <DropdownMenuLabel data-testid="composer-add-menu-empty">
                   {t('composerAdd.emptyState')}
@@ -1343,6 +1354,28 @@ export function AddMenu({
                     </span>
                   </span>
                   <span className="text-xs text-muted-foreground">/btw</span>
+                </DropdownMenuItem>
+              </>
+            ) : null}
+            {!disabled && onHistory ? (
+              <>
+                {(anyAvailable || (!simpleMode && Boolean(btw))) && (
+                  <DropdownMenuSeparator className={menuStyles.separator} />
+                )}
+                <DropdownMenuItem
+                  className={ACTION_ROW_CLASS}
+                  data-testid="composer-add-menu-history"
+                  onSelect={() => closeAndRun(onHistory)}
+                >
+                  <span className={menuStyles.iconTile} aria-hidden="true">
+                    <HistoryIcon />
+                  </span>
+                  <span className={menuStyles.actionText}>
+                    <span className={menuStyles.actionLabel}>
+                      {t('composerMobile.history')}
+                    </span>
+                  </span>
+                  <span className="text-xs text-muted-foreground">Ctrl+R</span>
                 </DropdownMenuItem>
               </>
             ) : null}

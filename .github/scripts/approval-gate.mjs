@@ -12,11 +12,13 @@
 // Actions); PERMISSION_TOKEN reads collaborator permissions, which the
 // workflow token cannot.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 export const CONTEXT = 'Approval gate';
 export const REQUIRED_APPROVALS = 1;
 export const SIGNAL_WORKFLOW = '.github/workflows/approval-gate-signal.yml';
+export const MAX_COMPARE_DIFF_FILES = 300;
 
 const WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write']);
 const EXCLUDED_BOT_LOGIN = /^(?:qwen-(?:.*-)?bot|.*\[bot\])$/i;
@@ -53,7 +55,7 @@ export function resolvePrNumber({
   let pr = null;
   if (eventName === 'pull_request_target') {
     pr = eventPr;
-  } else if (eventName === 'workflow_dispatch') {
+  } else if (eventName === 'workflow_dispatch' || eventName === 'schedule') {
     pr = dispatchPr;
   } else if (eventName === 'workflow_run') {
     pr = parseSignalTitle(signalTitle);
@@ -80,14 +82,7 @@ function reviewTimestamp(review) {
   return Number.isFinite(ts) ? ts : null;
 }
 
-// A reviewer's latest decisive review (APPROVED, CHANGES_REQUESTED, DISMISSED)
-// decides their stance; COMMENTED and PENDING reviews do not. Compare
-// submitted_at when present because GitHub lists reviews by creation id, so a
-// pending draft submitted after a quick review appears earlier in the array.
-// Only approvals on the current head commit from non-author, non-bot reviewers
-// count.
-export function approvers(reviews, headSha, authorLogin = '') {
-  if (!headSha) return [];
+function latestDecisiveReviews(reviews, authorLogin = '') {
   const authorKey = authorLogin.toLowerCase();
   const latest = new Map();
   for (const review of reviews) {
@@ -111,19 +106,131 @@ export function approvers(reviews, headSha, authorLogin = '') {
   }
   const result = [];
   for (const [key, review] of latest.entries()) {
-    if (review.state !== 'APPROVED' || review.commit_id !== headSha) continue;
     if (authorKey && key === authorKey) continue;
     if (isExcludedBot(review.user)) continue;
-    result.push(review.user.login);
+    result.push(review);
   }
   return result;
 }
 
-export function evaluate(logins) {
+// A reviewer's latest decisive review (APPROVED, CHANGES_REQUESTED, DISMISSED)
+// decides their stance; COMMENTED and PENDING reviews do not. Compare
+// submitted_at when present because GitHub lists reviews by creation id, so a
+// pending draft submitted after a quick review appears earlier in the array.
+// Only approvals on the current head commit from non-author, non-bot reviewers
+// count.
+export function approvers(reviews, headSha, authorLogin = '') {
+  if (!headSha) return [];
+  return latestDecisiveReviews(reviews, authorLogin)
+    .filter(
+      (review) => review.state === 'APPROVED' && review.commit_id === headSha,
+    )
+    .map((review) => review.user.login);
+}
+
+// Non-author, non-bot reviewers whose latest decisive review is APPROVED on an
+// earlier commit (candidates for no-op sync/rebase preservation). Requires a
+// valid commit SHA and submitted_at timestamp so base-retarget ordering can be
+// verified fail-closed.
+export function staleApprovalReviews(reviews, headSha, authorLogin = '') {
+  if (!headSha) return [];
+  return latestDecisiveReviews(reviews, authorLogin).filter(
+    (review) =>
+      review.state === 'APPROVED' &&
+      review.commit_id !== headSha &&
+      HEAD_SHA_RE.test(String(review.commit_id ?? '')) &&
+      reviewTimestamp(review) !== null,
+  );
+}
+
+// A truncated compare can still report the expected section count and even a
+// full hunk header; verify every hunk body carries exactly the line counts its
+// header declares so a diff cut off mid-hunk fails closed.
+function diffHunksComplete(diffText) {
+  const lines = diffText.split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    if (!lines[i].startsWith('@@ ')) {
+      i++;
+      continue;
+    }
+    const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(lines[i]);
+    if (!match) return false;
+    const oldCount = match[2] === undefined ? 1 : Number(match[2]);
+    const newCount = match[4] === undefined ? 1 : Number(match[4]);
+    let oldSeen = 0;
+    let newSeen = 0;
+    i++;
+    // Stop at the next file section as well as the next hunk so the next
+    // section's `---`/`+++` header lines are never counted as hunk body.
+    while (
+      i < lines.length &&
+      !lines[i].startsWith('@@ ') &&
+      !lines[i].startsWith('diff --git ')
+    ) {
+      const body = lines[i];
+      if (body[0] === '+') newSeen++;
+      else if (body[0] === '-') oldSeen++;
+      else if (body[0] === ' ') {
+        oldSeen++;
+        newSeen++;
+      }
+      i++;
+    }
+    if (oldSeen !== oldCount || newSeen !== newCount) return false;
+  }
+  return true;
+}
+
+// Compute a verbatim semantic hash of a unified `git diff` so approvals can
+// survive a no-op base-branch merge or clean rebase without weakening review
+// guarantees. Normalizes ONLY the blob index SHAs (keeping trailing file
+// modes); every other line — hunk start line numbers and counts, function and
+// section headers, file modes, renames, context, added/removed lines, and all
+// whitespace — is hashed verbatim. Keeping the hunk start offsets makes the
+// normalization injective over edits, so relocating an approved edit into a
+// byte-identical duplicated block changes the hash and conservatively forces
+// a fresh approval instead of silently reusing one. Fails closed (returns
+// null) on empty diffs, binary files, incomplete or truncated sections, or
+// file-count mismatches (such as GitHub compare truncation).
+export function canonicalDiffHash(diffText, expectedFileCount) {
+  if (typeof diffText !== 'string' || !diffText.startsWith('diff --git ')) {
+    return null;
+  }
+  if (!Number.isInteger(expectedFileCount) || expectedFileCount <= 0) {
+    return null;
+  }
+  if (/^(?:Binary files |GIT binary patch)/m.test(diffText)) {
+    return null;
+  }
+  const sections = diffText.split(/(?=^diff --git )/m).filter(Boolean);
+  if (sections.length !== expectedFileCount) {
+    return null;
+  }
+  // A truncated compare can still report the expected section count; require
+  // every section to reach its hunk header so an incomplete patch fails closed.
+  if (sections.some((section) => !/^@@ /m.test(section))) {
+    return null;
+  }
+  if (!diffHunksComplete(diffText)) {
+    return null;
+  }
+  const normalizedLines = diffText.split('\n').map((line) => {
+    if (line.startsWith('index ')) {
+      return line.replace(/^index [0-9a-f]+\.\.[0-9a-f]+/, 'index');
+    }
+    return line;
+  });
+  return createHash('sha256').update(normalizedLines.join('\n')).digest('hex');
+}
+
+export function evaluate(logins, { preserved = false } = {}) {
   const count = logins.length;
+  const ok = count >= REQUIRED_APPROVALS;
+  const suffix = ok && preserved ? ' (preserved across no-op sync)' : '';
   return {
-    ok: count >= REQUIRED_APPROVALS,
-    summary: `${count}/${REQUIRED_APPROVALS} non-bot approvals`,
+    ok,
+    summary: `${count}/${REQUIRED_APPROVALS} non-bot approvals${suffix}`,
   };
 }
 
@@ -135,14 +242,22 @@ export function changesSignal(files) {
   );
 }
 
-function defaultGh(args, token = process.env.GH_TOKEN) {
+export function defaultGh(args, token = process.env.GH_TOKEN) {
   const env = { ...process.env };
   if (token !== undefined) env.GH_TOKEN = token;
-  return execFileSync('gh', args, {
+  const output = execFileSync('gh', args, {
     encoding: 'utf8',
     maxBuffer: 1 << 26,
     env,
-  }).trim();
+  });
+  // Strip only the transport newline on raw unified diffs. The final `\r` of
+  // a CRLF content line belongs to the diff, not to the transport, so it must
+  // survive verbatim into `canonicalDiffHash`, where a final-line LF and CRLF
+  // stay distinguishable. Trailing spaces/tabs are likewise preserved.
+  if (args.includes('Accept: application/vnd.github.v3.diff')) {
+    return output.replace(/\n$/, '');
+  }
+  return output.trim();
 }
 
 function defaultSleep(ms) {
@@ -212,6 +327,140 @@ export function readPermission({
   }
 }
 
+function isPermanentClientError(err) {
+  const text = `${err?.stderr ?? ''}\n${err?.message ?? ''}`;
+  return /\bHTTP (?:404|406|422)\b/.test(text);
+}
+
+function readCompareDiff({ repo, baseSha, targetSha, gh, sleep }) {
+  try {
+    return retryTransient(
+      () => {
+        try {
+          return gh([
+            'api',
+            '-H',
+            'Accept: application/vnd.github.v3.diff',
+            `repos/${repo}/compare/${baseSha}...${targetSha}`,
+          ]);
+        } catch (err) {
+          if (isPermanentClientError(err)) return null;
+          throw err;
+        }
+      },
+      { sleep },
+    );
+  } catch {
+    return null;
+  }
+}
+
+function readLatestBaseRefChangeMs({ repo, pr, gh, sleep }) {
+  try {
+    const events = JSON.parse(
+      retryTransient(
+        () =>
+          gh([
+            'api',
+            '--paginate',
+            '--slurp',
+            `repos/${repo}/issues/${pr}/events?per_page=100`,
+          ]),
+        { sleep },
+      ),
+    ).flat();
+    let latest = null;
+    for (const event of events) {
+      if (event?.event !== 'base_ref_changed') continue;
+      const ts = event.created_at ? Date.parse(event.created_at) : NaN;
+      if (!Number.isFinite(ts)) return Number.POSITIVE_INFINITY;
+      if (latest === null || ts > latest) latest = ts;
+    }
+    return latest;
+  } catch {
+    // Fail closed if base-retarget history cannot be verified.
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+export function preservedApprovers({
+  repo,
+  pr,
+  pull,
+  reviews,
+  permissionToken,
+  gh = defaultGh,
+  sleep = defaultSleep,
+}) {
+  const headSha = pull?.head?.sha;
+  const baseSha = pull?.base?.sha;
+  const changedFiles = pull?.changed_files;
+  if (
+    !HEAD_SHA_RE.test(String(headSha ?? '')) ||
+    !HEAD_SHA_RE.test(String(baseSha ?? '')) ||
+    !Number.isInteger(changedFiles) ||
+    changedFiles <= 0 ||
+    changedFiles > MAX_COMPARE_DIFF_FILES
+  ) {
+    return [];
+  }
+  const stale = staleApprovalReviews(reviews, headSha, pull.user?.login ?? '');
+  if (stale.length === 0) return [];
+
+  const writeStale = stale.filter((review) =>
+    WRITE_PERMISSIONS.has(
+      readPermission({
+        repo,
+        login: review.user.login,
+        permissionToken,
+        gh,
+        sleep,
+      }),
+    ),
+  );
+  if (writeStale.length === 0) return [];
+
+  const latestBaseChangeMs = readLatestBaseRefChangeMs({ repo, pr, gh, sleep });
+  if (latestBaseChangeMs === Number.POSITIVE_INFINITY) return [];
+  const afterBaseChange = writeStale.filter((review) => {
+    const submittedMs = reviewTimestamp(review);
+    if (submittedMs === null) return false;
+    return latestBaseChangeMs === null || submittedMs > latestBaseChangeMs;
+  });
+  if (afterBaseChange.length === 0) return [];
+
+  const headDiff = readCompareDiff({
+    repo,
+    baseSha,
+    targetSha: headSha,
+    gh,
+    sleep,
+  });
+  const headHash = canonicalDiffHash(headDiff, changedFiles);
+  if (!headHash) return [];
+
+  const hashByCommit = new Map();
+  const preserved = [];
+  for (const review of afterBaseChange) {
+    let commitHash = hashByCommit.get(review.commit_id);
+    if (commitHash === undefined) {
+      const diff = readCompareDiff({
+        repo,
+        baseSha,
+        targetSha: review.commit_id,
+        gh,
+        sleep,
+      });
+      commitHash = canonicalDiffHash(diff, changedFiles);
+      hashByCommit.set(review.commit_id, commitHash);
+    }
+    if (commitHash === headHash) {
+      preserved.push(review.user.login);
+    }
+  }
+  return preserved;
+}
+
 // GitHub only enqueues PRs into a merge_group after every PR-stage required
 // check (including this gate) already succeeded on each PR head. Post success
 // on the synthetic queue commit so re-enabling merge queue does not stall.
@@ -250,11 +499,15 @@ export function runGate({
     throw new Error('usage: approval-gate.mjs <owner/repo> [pr-number]');
   }
 
+  const readPull = (number) =>
+    JSON.parse(
+      retryTransient(() => gh(['api', `repos/${repo}/pulls/${number}`]), {
+        sleep,
+      }),
+    );
   let pull;
   try {
-    pull = JSON.parse(
-      retryTransient(() => gh(['api', `repos/${repo}/pulls/${pr}`]), { sleep }),
-    );
+    pull = readPull(pr);
   } catch (err) {
     // Even if the very first PR lookup fails across all retries (e.g. a 5xx
     // right after an approval dismissal), clear any prior success on the event
@@ -288,7 +541,7 @@ export function runGate({
     postStatus(gh, repo, headSha, state, description, { sleep });
   // Replace any earlier success before lookups that can fail, so a failed
   // run leaves pending rather than a verdict that predates a dismissal.
-  post('pending', 'Evaluating approvals');
+  post('pending', 'Evaluating approvals for all PRs on this commit');
 
   if (!permissionToken?.trim()) {
     throw new Error(
@@ -296,6 +549,73 @@ export function runGate({
     );
   }
 
+  const evaluatePr = (number, current) =>
+    evaluatePull({
+      repo,
+      pr: number,
+      pull: current,
+      permissionToken,
+      gh,
+      sleep,
+    });
+  let verdict = evaluatePr(pr, pull);
+  // A status belongs to the commit. A sibling can be on another branch or
+  // have no review signal at all, so discovery cannot supply this list.
+  if (verdict.state === 'success') {
+    const [owner, name] = repo.split('/');
+    const pages = JSON.parse(
+      retryTransient(
+        () =>
+          gh([
+            'api',
+            'graphql',
+            '--paginate',
+            '--slurp',
+            '-f',
+            `owner=${owner}`,
+            '-f',
+            `name=${name}`,
+            '-f',
+            `query=query($owner: String!, $name: String!, $endCursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: OPEN, first: 100, after: $endCursor) {
+                  nodes { number headRefOid }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }`,
+          ]),
+        { sleep },
+      ),
+    );
+    const heads = pages
+      .flatMap((page) => page.data.repository.pullRequests.nodes)
+      .filter((node) => node.headRefOid === headSha);
+    if (!heads.some(({ number }) => number === Number(pr))) {
+      throw new Error(`Cannot confirm PR #${pr} is open on ${headSha}`);
+    }
+    for (const { number } of heads) {
+      if (number === Number(pr)) continue;
+      const sibling = readPull(number);
+      if (sibling.state !== 'open' || sibling.head.sha !== headSha) continue;
+      const result = evaluatePr(number, sibling);
+      if (result.state !== 'success') {
+        verdict = {
+          ...result,
+          description: `#${number}: ${result.description}`,
+        };
+        break;
+      }
+    }
+  }
+  const { state, description } = verdict;
+  post(state, description);
+  log(`${CONTEXT}: ${state} — ${description} on ${headSha}`);
+  return { skipped: false, headSha, ...verdict };
+}
+
+function evaluatePull({ repo, pr, pull, permissionToken, gh, sleep }) {
+  const headSha = pull.head.sha;
   const files = JSON.parse(
     retryTransient(
       () =>
@@ -326,22 +646,36 @@ export function runGate({
     ),
   ).flat();
   const candidates = approvers(reviews, headSha, pull.user?.login ?? '');
-  const counted = candidates.filter((login) =>
+  const countedCurrent = candidates.filter((login) =>
     WRITE_PERMISSIONS.has(
       readPermission({ repo, login, permissionToken, gh, sleep }),
     ),
   );
+  const preserved =
+    !blocked && countedCurrent.length < REQUIRED_APPROVALS
+      ? preservedApprovers({
+          repo,
+          pr,
+          pull,
+          reviews,
+          permissionToken,
+          gh,
+          sleep,
+        })
+      : [];
+  const counted = [...countedCurrent, ...preserved];
 
-  const { ok, summary } = evaluate(counted);
+  const { ok, summary } = evaluate(counted, {
+    preserved:
+      preserved.length > 0 && countedCurrent.length < REQUIRED_APPROVALS,
+  });
   const state = !blocked && ok ? 'success' : 'pending';
   const description = touchesSignal
     ? 'PR changes the approval-gate signal; needs an admin merge'
     : listingIncomplete
       ? `File listing incomplete (${files.length}/${pull.changed_files}); needs an admin merge`
       : summary;
-  post(state, description);
-  log(`${CONTEXT}: ${state} — ${description} on ${headSha}`);
-  return { skipped: false, state, description, headSha, counted };
+  return { state, description, counted };
 }
 
 function main() {

@@ -111,11 +111,18 @@ export interface SessionArchiveReadIdentity {
 
 export function readSessionArchiveReadIdentity(
   activeTranscript: string,
+  throwOnNonEnoentError = false,
 ): SessionArchiveReadIdentity | undefined {
   let stats: fs.Stats | undefined;
   try {
     stats = fs.statSync(activeTranscript, { throwIfNoEntry: false });
   } catch (error) {
+    if (
+      throwOnNonEnoentError &&
+      (error as NodeJS.ErrnoException).code !== 'ENOENT'
+    ) {
+      throw error;
+    }
     debugLogger.error('Error reading session file:', error);
     return undefined;
   }
@@ -130,8 +137,12 @@ export function readSessionArchiveReadIdentity(
 export function assertSessionArchiveReadIdentity(
   activeTranscript: string,
   expected: SessionArchiveReadIdentity,
+  throwOnNonEnoentError = false,
 ): void {
-  const current = readSessionArchiveReadIdentity(activeTranscript);
+  const current = readSessionArchiveReadIdentity(
+    activeTranscript,
+    throwOnNonEnoentError,
+  );
   if (
     current?.generation !== expected.generation ||
     current?.dev !== expected.dev ||

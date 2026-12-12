@@ -7,20 +7,22 @@
 import { promises as fs } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import type { Application, Request, RequestHandler, Response } from 'express';
+import type {
+  Config,
+  SubagentConfig,
+  SubagentLevel,
+} from '@qwen-code/qwen-code-core';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { BuiltinAgentRegistry } from '@qwen-code/qwen-code-core/subagents/builtin-agents.js';
 import {
-  APPROVAL_MODES,
-  BuiltinAgentRegistry,
   SubagentError,
   SubagentErrorCode,
-  SubagentManager,
-  type Config,
-  type SubagentConfig,
-  type SubagentLevel,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/subagents/types.js';
+import { SubagentManager } from '@qwen-code/qwen-code-core/subagents/subagent-manager.js';
 import {
   redactMcpServersSetting,
   restoreRedactedMcpServersSetting,
-} from '../config/mcp-server-secrets.js';
+} from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import { loadSettings } from '../config/settings.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 import { isServeDebugMode } from './debug-mode.js';

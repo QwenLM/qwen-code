@@ -223,10 +223,13 @@ vi.mock('./lib/platform/registry.js', () => ({
 
 // The a1 seams — mocked so no test reaches a real `a1` (a platform query is
 // never a test fixture).
-vi.mock('./lib/platform/aone-client.js', () => ({
-  a1Json: mocks.a1Json,
-  aoneWhoamiAccount: mocks.aoneWhoamiAccount,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/platform/aone-client.js',
+  () => ({
+    a1Json: mocks.a1Json,
+    aoneWhoamiAccount: mocks.aoneWhoamiAccount,
+  }),
+);
 
 vi.mock('./lib/paths.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./lib/paths.js')>();

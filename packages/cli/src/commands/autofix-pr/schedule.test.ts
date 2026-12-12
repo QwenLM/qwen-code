@@ -123,6 +123,10 @@ describe('runSchedule', () => {
     });
     // --again preserves --in-place and options under a new task id.
     const again = runSchedule({ pr: 7, again: true });
+    expect(state().activity?.events).toMatchObject([
+      { kind: 'scheduled' },
+      { kind: 'resumed' },
+    ]);
     expect(again.task).not.toBe(task.task);
     expect(again).toMatchObject({
       cron: '*/5 * * * *',
@@ -366,6 +370,27 @@ describe('runSchedule', () => {
     write({ authorCanPush: undefined });
     expect(() => runSchedule({ pr: 7 })).toThrow(/only --once or --audit/);
     expect(state().watch).toBeUndefined();
+  });
+
+  it('clears saved lastWatch settings once a new watch is scheduled', () => {
+    write({
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'old',
+      },
+    });
+    runSchedule({ pr: 7, every: 5, noReply: true, noResolve: true });
+    expect(state().watch).toEqual({
+      every: 5,
+      reply: false,
+      resolve: false,
+      instructions: '',
+      task: expect.stringMatching(TASK),
+    });
+    expect(state().lastWatch).toBeUndefined();
+    expect(state().activity?.events).toMatchObject([{ kind: 'resumed' }]);
   });
 
   it("refuses another session's watch", () => {

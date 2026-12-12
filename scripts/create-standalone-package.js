@@ -15,6 +15,10 @@ import { createRequire } from 'node:module';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { copyManagedLocalRuntime } from './managed-local-package.js';
+import {
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from './release-packages.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -139,11 +143,13 @@ const DIST_ALLOWED_ENTRY_PATTERNS = [
 ];
 // Emitted into dist/ by prepare-package.js for npm publishing only;
 // standalone archives must not copy them into lib/.
-const DIST_NPM_PACKAGE_ONLY_ENTRIES = new Set([
+const DIST_NPM_PACKAGE_ONLY_ENTRIES = new Set(['postinstall.js', 'patches']);
+// The delegated export renderer pair no longer ships. A dist/ left over from a
+// build that still emitted it is stale output, not an unexpected asset: skip it
+// so a dirty working tree does not abort the archive build.
+const DIST_RETIRED_ENTRIES = new Set([
   'export-transcript-document.js',
   'export-transcript-document.css',
-  'postinstall.js',
-  'patches',
 ]);
 const ROOT_REQUIRED_PATHS = ['README.md', 'LICENSE'];
 
@@ -220,6 +226,7 @@ async function main() {
     fs.mkdirSync(runtimeExtractDir, { recursive: true });
 
     copyRuntimeAssets(packageRoot, outDir, args.runtime);
+    copyTargetVendorBinaries(packageRoot, target);
     copyNativeAddon(packageRoot, target);
     copyClipboardAddon(packageRoot, target, args.nativeModulesDir);
     // Node needs the PTY packages on every target; Bun uses them on POSIX.
@@ -458,7 +465,8 @@ function copyRuntimeAssets(packageRoot, outDir, runtime) {
       entry === '.DS_Store' ||
       entry === 'node_modules' ||
       (entry === 'opentui-assets' && runtime !== 'bun') ||
-      DIST_NPM_PACKAGE_ONLY_ENTRIES.has(entry)
+      DIST_NPM_PACKAGE_ONLY_ENTRIES.has(entry) ||
+      DIST_RETIRED_ENTRIES.has(entry)
     ) {
       continue;
     }
@@ -484,6 +492,56 @@ function copyRuntimeAssets(packageRoot, outDir, runtime) {
     path.join(rootDir, 'package.json'),
     path.join(packageRoot, 'package.json'),
   );
+}
+
+// Standalone archives carry only this target's vendored native binaries under
+// lib/vendor/. npm prepare:package strips split tools from dist/vendor/ into
+// dist-native/<id>/vendor/, so copy from dist-native first (falling back to
+// packages/core/vendor/ in local runs) and prune any foreign-platform copies.
+function copyTargetVendorBinaries(packageRoot, target) {
+  const nativeId = TARGET_PREBUILD_DIR.get(target);
+  const spec = NATIVE_PLATFORM_SPECS.find((entry) => entry.id === nativeId);
+  if (!spec) {
+    return;
+  }
+
+  const stagedVendorDir = path.join(rootDir, 'dist-native', spec.id, 'vendor');
+  const coreVendorDir = path.join(rootDir, 'packages', 'core', 'vendor');
+  const vendorSourceDir = fs.existsSync(stagedVendorDir)
+    ? stagedVendorDir
+    : fs.existsSync(coreVendorDir)
+      ? coreVendorDir
+      : null;
+  if (!vendorSourceDir) {
+    return;
+  }
+
+  const libVendorDir = path.join(packageRoot, 'lib', 'vendor');
+  for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
+    const leaf = binaryName(spec.os);
+    const srcBinary = path.join(vendorSourceDir, tool, spec.vendorDir, leaf);
+    fs.rmSync(path.join(libVendorDir, tool), { recursive: true, force: true });
+    if (!fs.existsSync(srcBinary)) {
+      if (spec.requiredTools.includes(tool)) {
+        fail(
+          `Required vendored binary missing for standalone target ${target}: ${srcBinary}`,
+        );
+      }
+      continue;
+    }
+    const destBinary = path.join(libVendorDir, tool, spec.vendorDir, leaf);
+    fs.mkdirSync(path.dirname(destBinary), { recursive: true });
+    fs.copyFileSync(srcBinary, destBinary);
+    if (spec.os !== 'win32' && process.platform !== 'win32') {
+      fs.chmodSync(destBinary, 0o755);
+    }
+    for (const extra of extraFiles) {
+      const srcExtra = path.join(vendorSourceDir, tool, extra);
+      if (fs.existsSync(srcExtra)) {
+        fs.copyFileSync(srcExtra, path.join(libVendorDir, tool, extra));
+      }
+    }
+  }
 }
 
 // Bundle the @qwen-code/audio-capture native addon (compiled JS + only this

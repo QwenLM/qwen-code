@@ -236,7 +236,7 @@ ${folderStructure}`;
 
 /**
  * Retrieves environment-related information to be included in the chat context.
- * This includes the current working directory, date, operating system, and folder structure.
+ * This includes the current working directory, date, CLI version, operating system, and folder structure.
  * @param {Config} config - The runtime configuration and services.
  * @returns A promise that resolves to an array of `Part` objects containing environment information.
  */
@@ -257,12 +257,23 @@ export async function getEnvironmentContext(
     : `Shell commands run under: ${getShellDisplayName(
         getShellConfiguration(),
       )}\n`;
+  // The build running this session, stated rather than left to inference. A
+  // managed npm update loads the new bundle in-process, so the kernel cmdline
+  // still names the launcher and its package.json reports the version that
+  // launcher was installed at — `ps` plus that file answers with a stale
+  // number, and nothing else in the prelude contradicts it.
+  // getCliVersion signals an unresolvable version with the truthy literal
+  // 'unknown', so that sentinel is dropped rather than printed.
+  const cliVersion = config.getCliVersion?.();
+  const version =
+    cliVersion && cliVersion !== 'unknown'
+      ? `Qwen Code version: ${cliVersion}\n`
+      : '';
   const directoryContext = await getDirectoryContextString(config);
 
   const context = `
-This is the Qwen Code. We are setting up the context for our chat.
 Today's date is ${today}.
-${platform}${shell}${directoryContext}
+${version}${platform}${shell}${directoryContext}
         `.trim();
 
   return [{ text: context }];
@@ -320,6 +331,8 @@ export function isSkillListingReminder(text: string): boolean {
   return openers.some((opener) => text.startsWith(`${open}${opener}`));
 }
 
+// Match the name and location so the same pattern handles histories whose
+// descriptions still end in " (bundled)".
 const BUNDLED_GENERATED_UI_SKILL_ENTRY = new RegExp(
   `<skill>\n<name>\n${BUNDLED_GENERATED_UI_SKILL}\n</name>\n<description>\n[^<]*</description>\n<location>\nbundled\n</location>\n</skill>\n`,
 );

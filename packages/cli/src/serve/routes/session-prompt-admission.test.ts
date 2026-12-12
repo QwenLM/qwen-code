@@ -24,7 +24,7 @@ import {
   registerChannelWorkerPromptAuthorization,
   revokeChannelWorkerPromptAuthorization,
 } from '../channel-worker-prompt-authorization.js';
-import { CHANNEL_DELIVERY_IPC_TIMEOUT_MS } from '../../runtime/channel-delivery-ipc.js';
+import { CHANNEL_DELIVERY_IPC_TIMEOUT_MS } from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
 import { bindSessionPrsFromPromptCommand } from './session-pr-backfill.js';

@@ -1,0 +1,234 @@
+# Web Shell 的 daemon 磁盘空间指示
+
+[English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
+
+状态：已随 #19842 合入（2026-12-10）；合入后评审加固（2026-12-11）。
+
+## 问题
+
+当 daemon 处于 CPU 或事件循环过载状态（`runtime.loadAdmission`）时，Web Shell 已会在左侧栏顶部提示用户并暂停新建会话。相比可自愈的瞬时高负载，磁盘耗尽（`ENOSPC`）的破坏性更强：一旦承载 `~/.qwen`、已注册工作区或 `os.tmpdir()` 的文件系统耗尽字节空间或 inode，会话转录落盘、git worktree、依赖安装与 daemon 日志会同时失败。目前 `qwen serve` 没有主动的磁盘空间监测，Web Shell 侧栏和移动端顶栏也没有任何提醒——最多只在日志写失败后在 Daemon Status 中出现一条隐蔽的 `daemon_log_degraded` 告警。
+
+## 目标
+
+- 在 `qwen serve` 中异步监测 `~/.qwen`、所有已注册本地工作区及 `os.tmpdir()` 的可用字节与可用 inode，并按文件系统设备号（`stat().dev`）去重。
+- 采用带滞回的自适应单调双级阈值，兼顾小容量容器盘与多 TB 开发机磁盘，避免大盘误报与边界闪烁。
+- 通过 `GET /daemon/status?detail=summary` 加性暴露缓存快照（`runtime.diskSpace`）及对应的 `DaemonStatusReport.issues` 条目（`daemon_disk_low` / `daemon_disk_critical`），复用现有 5 秒 summary 轮询，零额外 HTTP 请求。
+- 在 Web Shell 左上方侧栏渲染可点击的磁盘空间警示条（与高负载警示条最多叠两条，折叠态在 rail 顶部展示紧凑图标），并在移动端抽屉收起时为顶栏菜单按钮添加轻量角标圆点。
+- 点击磁盘警示条直接打开 `DaemonStatusDialog` 并展示本地化「磁盘空间诊断」卡片（受影响挂载点、目录角色、字节与 inode 余量/总量、阈值与一键复制）。
+- 严格保持纯提醒、零阻断：无论 Warning 还是 Critical 都**不阻断**新建会话、新建 worktree、冷会话恢复或发送消息，确保用户随时可以用会话排查和清理磁盘。
+
+## 范围边界
+
+- **不阻断任何操作，也不返回 503 拒绝。** 与 `loadAdmission` 不同，磁盘告警不禁用「新建会话」、不拦截 worktree 创建，也不需要被动 503 退避状态机。
+- **不新增轮询定时器。** Web Shell 直接从 `useDaemonOverloadPause` 已有的 5 秒 `summary` 轮询结果中读取 `runtime.diskSpace`（已含隐藏标签页暂停与在途防堆叠保护）。
+- **文档导出包体积零增长。** 五语磁盘空间文案（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）全部放在仅交互态导入的独立模块 `daemon-disk-copy.ts` 中，不进入 HTML 转录导出 bundle。
+- **Managed 模式豁免。** 与 `overloadPaused` 保持一致，云端 `managedMode` 下不展示本机 daemon 磁盘提示条与移动端菜单告警角标。
+- **向下兼容旧版 daemon。** 旧版 daemon 省略 `runtime.diskSpace` 时，Web Shell 视作未启用且不渲染任何提示。
+- **探测 fail-open。** 平台或特定挂载点不支持 `statfs`、调用抛错或上报零容量（`totalBytes <= 0`）时静默跳过，不制造假告警。
+
+## 设计
+
+### 监测范围与采样策略
+
+`packages/cli/src/serve/disk-space-monitor.ts` 实现 `createDiskSpaceMonitor(...)`：
+
+1. **动态目标采集。** 每次采样通过 `getTargets()` 收集目标路径：
+   - 全局 Qwen 数据目录（`Storage.getGlobalQwenDir()`，角色 `qwen_home`），覆盖转录、产物、日志、缓存与默认 worktree。
+   - `workspaceRegistry.listAll()` 中所有非 internal 的已注册本地工作区 `workspaceCwd`（角色 `workspace`）；在运行时注册表尚未就绪时（如 bootstrap 阶段或单工作区直接嵌入），回退为 `boundWorkspace`。
+   - `os.tmpdir()`（角色 `tmpdir`），构建与安装临时目录经常最先写满。
+2. **祖先回退与设备去重。** 对归一化后的路径调用异步 `fs.promises.stat`；若末级目录尚不存在则逐级向最近存在的祖先目录回退。共享同一 `String(stat.dev)` 的路径合并为同一个挂载点条目，记录去重后的 `paths` 与有序 `roles`（`qwen_home`、`workspace`、`tmpdir`），每个唯一文件系统仅调一次 `fs.promises.statfs`。
+3. **异步周期与单飞保护。** 启动时立即异步采样一次，随后通过 `unref()` 定时器每 `DISK_SPACE_SAMPLE_MS = 30_000` 毫秒采样一次，并加 `inFlight` 守卫防止慢盘导致采样重叠。`snapshot()` 为同步只读，返回最近一次缓存的 `DiskSpaceSnapshot`（绝不在 `/daemon/status` 请求路径上临时执行磁盘 I/O）。`dispose()` 清除定时器并冻结最后快照，确保晚到达的在途采样不会改写已销毁状态。
+4. **生命周期归属。**
+   - 在 `run-qwen-serve.ts` 中，于 bootstrap app 创建前即建立单个 `diskSpaceMonitor`，同时供 bootstrap `/daemon/status` 与 runtime `createServeApp` 复用；`getTargets` 在 runtime 就绪后动态读取 `workspaceRegistry`，在关闭或重建时统一 `dispose()`。
+   - 在未注入 `getDiskSpaceSnapshot` 的直接 `createServeApp` 调用（`server.ts`）中，通过共享的 `server/health-monitors.ts` 辅助模块与 `loadAdmissionMonitor` 对称创建并在 `serveAppLifecycle` 排空时释放。
+
+### 阈值与滞回
+
+每个挂载点按 `deviceKey` 独立维护字节与 inode 两套三态滞回状态机（`ok` | `warning` | `critical`）。每次采样结束后只清理已离开当前目标集合的设备键；路径解析失败、探测抛错或读数被拒绝的设备保留先前状态，并在失败那一轮以保留级别重新发布其上次挂载读数。从未成功读到的设备不会伪造读数；缺少可用 inode 数据也不会自行清除既有 inode 告警，而是同时保留 inode 级别与上次实测的 inode 数值及阈值，避免各展示面退回字节措辞。`sampledAtMs` 只在每个受监测设备都获得真实读数时推进，仅有健康兄弟设备的采样不算完成：
+
+- **字节空间**（`freeBytes = bavail * bsize`，`totalBytes = blocks * bsize`；`totalBytes <= 0` 或非有限数时跳过该挂载点）：
+  - `warnEnterBytes = Math.min(5 GiB, totalBytes * 0.10)`
+  - `warnExitBytes  = Math.min(6 GiB, totalBytes * 0.12)`
+  - `critEnterBytes = Math.min(1 GiB, totalBytes * 0.02)`
+  - `critExitBytes  = Math.min(1.5 GiB, totalBytes * 0.03)`
+  - 对任意 `totalBytes > 0`，严格满足 `critEnter < critExit < warnEnter < warnExit`。
+- **Inode 空间**（`freeInodes = ffree`，`totalInodes = files`；仅在 `totalInodes >= 1_000` 且 `0 <= freeInodes <= totalInodes` 时启用，确保上报 `files === 0` 的 APFS/NTFS/FUSE/虚拟文件系统不误报）：
+  - `warnEnterInodes = Math.min(50_000, Math.floor(totalInodes * 0.05))`
+  - `warnExitInodes  = Math.min(60_000, Math.floor(totalInodes * 0.06))`
+  - `critEnterInodes = Math.min(10_000, Math.floor(totalInodes * 0.01))`
+  - `critExitInodes  = Math.min(15_000, Math.floor(totalInodes * 0.015))`
+- **单指标状态转移**：
+  - 当前 `ok`：`< critEnter` → `critical`；`< warnEnter` → `warning`；否则保持 `ok`。
+  - 当前 `warning`：`< critEnter` → `critical`；`>= warnExit` → `ok`；否则保持 `warning`。
+  - 当前 `critical`：`>= warnExit` → `ok`；`>= critExit` → `warning`；否则保持 `critical`。
+- **单挂载点与整体聚合**：
+  - 挂载点 `level` 取 `max(bytesLevel, inodesLevel)`（`critical > warning > ok`）；`reason` 在两者均非 `ok` 时为 `'both'`，单侧触发时为 `'bytes'` 或 `'inodes'`，正常时为 `null`。
+  - `mounts` 按严重度降序（`critical` > `warning` > `ok`）、`freeBytes` 升序、`probePath` 字典序稳定排列。
+  - 整体 `level` 取所有已测挂载点中的最高级别（无挂载点时为 `ok`）。
+
+### 状态协议契约
+
+- `GET /daemon/status?detail=summary` 与 `?detail=full` 加性返回可选字段 `runtime.diskSpace?: DaemonDiskSpaceSnapshot`（类型定义在 `packages/sdk-typescript/src/daemon/disk-space-types.ts`，并从 `@qwen-code/sdk`、`@qwen-code/sdk/daemon` 与 `@qwen-code/web-shell` 统一转发导出）。
+- 当 `diskSpace.enabled && diskSpace.level !== 'ok'` 时，`buildDiskSpaceIssue` 向 `report.issues` 追加条目：
+  - `warning`：`{ code: 'daemon_disk_low', severity: 'warning', message }`
+  - `critical`：`{ code: 'daemon_disk_critical', severity: 'error', message }`
+
+### 侧栏与移动端指示
+
+- `useDaemonOverloadPause` 从同一次 `summary` 响应中派生 `diskSpace`（门控在 `enabled && error === undefined && rawDiskSpace?.enabled === true`）。
+- 新建 `SidebarHealthStrips.tsx` 封装 `WebShellSidebar` 顶部的健康提示条：
+  - 展开态侧栏（「新建会话」行上方）：最多叠放两条提示条——既有过载提示条（`data-web-shell-overload-strip`）与/或磁盘提示条（`data-web-shell-disk-strip`，`data-level="warning"|"critical"`）。Warning 采用琥珀黄警示样式，Critical 采用红色危急样式。
+  - 标签展示最严重挂载点的关键余量（如 `磁盘空间不足 · 剩余 2.1 GB`、`磁盘即将耗尽 · 剩余 420 MB` 或 `磁盘 inode 不足 · 剩余 1.2 万`），存在多个告警挂载点时附加 `(+N)`。
+  - 紧凑导航 rail（Home 面板隐藏或折叠时）：在 `railPrimary` 顶部最多叠放两个紧凑图标按钮，按实际显示数扣减 `railNavAvailableWithoutExtraMore`（`(overloadInRail ? 38 : 0) + (diskInRail ? 38 : 0)`），鼠标悬停抑制双层悬浮提示而键盘聚焦保留浮层标签。
+  - 点击磁盘警示条触发 `onInspectDiskSpace`（关闭移动端抽屉并打开 `DaemonStatusDialog` 的 `overview` 页签）。
+- **移动端顶栏角标。** 当 `!managedMode && !mobileDrawerOpen` 且存在磁盘 `warning`/`critical` 或 `overloadPaused` 时，`App.tsx` 中的非托管紧凑汉堡菜单按钮右上角渲染轻量角标圆点（`data-web-shell-mobile-alert-badge="error"|"warning"`，磁盘危急为红色，磁盘偏低或系统过载为琥珀黄），并将告警状态拼入按钮的 `aria-label`。
+- **无障碍实时播报。** 复用 `App.tsx` 既有的常驻 `aria-live="polite"` portal 节点，在磁盘进入 `warning` 或 `critical` 时播报稳定起始句子（不含周期波动的字节读数）。
+
+### 诊断卡片与新鲜度仲裁
+
+- `DiskSpaceDiagnosticsCard.tsx` 在 `liveDiskSpace?.enabled && liveDiskSpace.level !== 'ok'` 时渲染于 `DaemonStatusDialog` 页签上方，展示：
+  - 标题栏、严重度徽章（`偏低` / `危急`）与一键「复制诊断信息」（复用 `writeClipboardText` + `useCopiedFlash`）。
+  - 非阻断说明，提示用户会话仍可正常使用以便排查清理。
+  - 逐挂载点明细：关联角色（`~/.qwen`、`工作区`、`临时目录`）、受影响路径（通过 `<MachineText>` / `.diskMountPath` 显式设 `direction: ltr` 做阿拉伯语 RTL 隔离）、字节余量/总量/占比及触发/恢复阈值，以及可用时的 inode 读数与阈值。
+- 概览页 `Runtime` 卡片新增 `磁盘空间` 行，显示 `正常（最低余量 X）`、`空间不足（剩余 X）`、`危急（剩余 X）`、`采样中…` 或 `已关闭`。
+- 将 `'daemon_disk_low'` 与 `'daemon_disk_critical'` 加入 `SUMMARY_REDERIVED_ISSUE_CODES`，确保较新的 summary 轮询能准确替换或清除缓存 full 报告中的旧磁盘 issue；诊断卡片展示期间抑制下方重复的原始英文 `daemon_disk_*` 行，并让 `effectiveStatus` 同步反映实时磁盘级别（`critical` → `'error'`，`warning` → `'warning'`）。
+
+### 国际化与导出包体积预算
+
+- `daemon-disk-copy.ts` 提供完整五语交互文案（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），包含阿拉伯语 LTR 隔离（`LRI`…`PDI`）与繁中字形规范。
+- 因该模块仅由交互式侧栏与弹窗导入，HTML 转录导出包体积增长为 0 字节。
+
+## 设计决策与理由
+
+- **采用带上限的自适应阈值（`min(absCap, ratio * total)`）而非纯百分比或纯绝对值。** 纯百分比会在 2 TiB 磁盘剩 100 GiB 时持续误报；纯绝对值会在 10 GiB 容器盘剩一半时误报。取最小值在所有容量区间都表现合理，且四条滞回线始终严格单调。
+- **危急态也不阻断操作。** 磁盘写满时若禁止新建会话或操作，会锁死用户使用会话来排查和清理 worktree/缓存的路径。
+- **复用现有 summary 轮询并独立抽取组件模块。** 复用 5 秒 summary 轮询带来零额外网络开销；将 `SidebarHealthStrips.tsx` 与 `DiskSpaceDiagnosticsCard.tsx` 拆分为独立模块，既清晰易测又稳守大文件 TypeScript 行数棘轮。
+- **按设备去重并聚合目录角色。** 单分区主机上 `~/.qwen`、工作区与 `/tmp` 同属 `/`；按 `stat.dev` 去重可避免三条重复告警，同时在明细里完整保留全部受影响目录与角色。
+
+## 约束与风险
+
+- **网络挂载点或卡死 NFS。** 对异常网络盘调用 `fs.promises.statfs` 可能拉长单次采样。通过异步探测、单飞防重入以及 HTTP 请求路径绝不直接 `statfs` 来隔离影响。
+- **跨平台 inode 语义差异。** 不提供固定 inode 表的系统（`files === 0` 或 `< 1000`）自动跳过 inode 判定，避免误报。
+- **TS 文件行数棘轮。** `server.ts`、`run-qwen-serve.ts`、`types.ts`、`App.tsx` 与 `WebShellSidebar.tsx` 均接近棘轮上限；新增逻辑必须落在独立抽取的模块中。
+
+## 验证计划
+
+- **daemon 监测器单测（`disk-space-monitor.test.ts`）**：小盘（10 GiB）与大盘（2 TiB）的字节与 inode 阈值、完整滞回转移（`ok -> warning -> critical -> warning -> ok`、直跳 `critical -> ok`、滞回带保持）、`dev` 去重与角色/路径聚合、缺失末级目录祖先回退、`statfs` 失败及 `totalBytes === 0` / `files === 0` 的 fail-open、确定性排序、单飞防重叠、陈旧设备清理与 `dispose()` 冻结语义。
+- **daemon 状态与接线测试（`daemon-status.test.ts`、`server-default-bridge-wiring.test.ts`、bootstrap/runtime 测试）**：`runtime.diskSpace` 投影、`daemon_disk_low`（`warning`）与 `daemon_disk_critical`（`error`）issue 生成、bootstrap 状态包含与 monitor 释放。
+- **SDK 公开类型围栏测试（`daemon-public-surface.test.ts`）**：对 `DaemonDiskSpaceSnapshot`、`DaemonDiskSpaceMountSnapshot`、`DaemonDiskSpaceLevel` 与 `DaemonStatusReport['runtime']['diskSpace']` 建立编译期围栏。
+- **Web Shell 单测**：
+  - `useDaemonOverloadPause.test.ts`：暴露 `diskSpace`、门控在 `enabled && error === undefined`、轮询失败或禁用时清除。
+  - `daemon-disk-copy.test.ts`：五语完整性、`zh-TW` 无简体专用字形、警示条标签格式化（字节/inode/`+N`）与纯文本诊断格式化器。
+  - `WebShellSidebar.overload-strip.test.tsx`：磁盘 warning/critical 提示条、与过载条双叠并存、紧凑 rail 图标与悬停/聚焦提示、非阻断验证（仅磁盘告警时「新建会话」保持可用）与点击跳转。
+  - `DaemonStatusDialog.test.tsx`：磁盘诊断卡片渲染、纯 HTTP 剪贴板复制、Runtime 卡片行状态、`daemon_disk_*` 抑制去重、summary/full 新鲜度仲裁与工具栏徽章同步。
+  - `AppPresentation.test.tsx`：移动端汉堡菜单告警角标（抽屉打开或托管模式隐藏、warning/过载琥珀黄、critical 磁盘红色、无障碍 `aria-label`）与实时播报。
+  - `rtl-code-direction.css.test.ts`：`.diskMountPath` 锁定 `direction: ltr`。
+- **构建与门禁检查**：`npm run build`、`npm run typecheck`、`node scripts/ts-file-size-ratchet.mjs` 及 `packages/web-templates` 导出包体积检查。
+
+## 验收标准
+
+- `qwen serve` 每 30 秒异步采样 `~/.qwen`、所有已注册本地工作区与 `os.tmpdir()`（按文件系统设备去重），并在 `GET /daemon/status` 上返回缓存的 `runtime.diskSpace`。
+- 任一受监测文件系统触发自适应 Warning 或 Critical 阈值（字节或 inode）时，Web Shell 在左侧栏上方展示可点击磁盘警示条（折叠态显示 rail 图标），与高负载警示条同时触发时整洁叠放两条，且绝不禁用新建会话或阻断任务。
+- 移动端抽屉收起时，顶栏菜单按钮显示琥珀黄或红色角标圆点并附无障碍告警标签；打开抽屉后可看到完整提示条。
+- 点击磁盘警示条打开 `DaemonStatusDialog`，展示本地化「磁盘空间诊断」卡片（含各挂载点路径、角色、字节/inode 读数、阈值与兼容纯 HTTP 的一键复制），并抑制重复的原始 `daemon_disk_*` issue 行。
+- 清理空间跨过滞回退出线后，警示条、移动端角标、诊断卡片与状态 issue 自动清除；省略 `runtime.diskSpace` 的旧版 daemon 行为不受影响。
+
+## 合入后评审加固（2026-12-11）
+
+原始实现已随 #19842 合入。本跟进处理其 APPROVED 评审中的六条非阻塞项：
+
+- 只有设备离开当前目标集合时才清理其逐设备滞回状态；瞬态 `statfs` 异常与被拒绝的 bsize/block 读数不再重置已建立的 warning/critical 状态。
+- bootstrap `/daemon/status` 的错误严重度聚合由专门的 bootstrap app 测试直接覆盖：磁盘危急快照产生 `status: 'error'` 与 `daemon_disk_critical`，健康或缺失快照保持既有仅 warning 启动态。
+- summary 更新但其磁盘快照从未完成首次采样（`sampledAtMs === 0`）时，不再清除 full 报告保留的磁盘 issue 或降低徽章等级；`hadStaleDiskIssue` 与 summary 重推导行过滤都要求真实采样证据。
+- 磁盘告警继续在侧栏提示条、诊断卡片、Runtime 磁盘行和复制文本间共享同一紧凑格式化器；注释明确区分它与内存图表使用的更高精度 `formatBytes`，避免两种独立展示契约意外漂移。
+- 收集目标测试现在覆盖仅带 `live-conversation` provenance 的暂存工作区排除，并断言当 internal runtime 是注册表唯一候选时仍回退绑定工作区。
+- 生产侧零阻断契约现在通过真实 `POST /session`（磁盘危急、默认准入路径）直接验证：创建成功且确实调用 bridge 创建会话。
+
+### 本轮验证计数
+
+- `disk-space-monitor.test.ts`：12 个用例，包括两条瞬态探测滞回用例，以及 provenance-only internal 工作区排除与回退。
+- `run-qwen-serve.bootstrap-disk-status.test.ts`：2 个 bootstrap 聚合用例（危急升级与仅 warning 非回归）。
+- `server-default-bridge-wiring.test.ts`：21 个用例，包括磁盘危急且走默认准入路径时的真实会话创建。
+- `daemon-disk-copy.test.ts`：4 个用例，包括提示条、Runtime 值与复制诊断共用格式化器的一致性断言。
+- `DaemonStatusDialog.test.tsx`：81 个用例，包括未采样快照判别用例与更晚且真正完成采样的恢复对照臂。
+- 生产变异见证：恢复为仅成功采样记录 attempted 后，两条滞回用例分别以 `warning -> ok` 和 `critical -> warning` 失败；把 bootstrap 严重度退化为仅 runtime 失败后，危急升级用例失败；移除未采样保护后出现假恢复；移除 internal provenance 析取后暂存工作区候选被错误采入。
+
+## 独立验证后的跟进加固（2026-12-11，第 2 轮）
+
+对首个跟进 head 的独立沙箱验证，加上自跑的漂移矩阵，共产生三项，均在本轮处理：
+
+- **解析阶段失败现在同样保留滞回。** 非 `ENOENT`/`ENOTDIR` 的 `stat()` 错误会在建立任何设备分组之前中止路径解析，因此仅靠 `statfs` 阶段守卫，这一轮仍会把该设备清掉。监测器现在记住每个目标路径上次解析到的设备，解析失败时将其标记为 attempted，因此仍在监测中的路径遇到瞬态 `EIO`/`EPERM` 不再清除其 warning/critical 状态。离开目标集合的路径会同时丢弃其状态与记忆设备。
+- **磁盘新鲜度覆盖落在其真正触发的位置：缓存的 full 报告与更新的 summary 之间的仲裁。** 所有夹具都保持 issue 与运行时快照可由同一 daemon 载荷产生（同一份报告不可能既带磁盘 issue 又让自己的快照读数为 `ok`，因为生产者由同一份快照生成两者）。第 2 轮的两条 identity-fallback 用例因属于 daemon 不可能发出的合成形状而被移除；此处所述的未采样与已采样两版才是真实覆盖。
+- **磁盘新鲜度用例移入聚焦的 sibling 文件** `DaemonStatusDialog.disk-freshness.test.tsx`，使大型对话框套件在 diff-scoped 测试体积门禁下保持上游规模。
+
+第 2 轮时的已知限制（第 3 轮已消除）：探测失败的那一轮会把该文件系统从 `mounts` 中省略，因此提示条与卡片可能在一个 30 秒采样间隔内缺席。该缺口已在第 3 轮消除，见下一节。
+
+### 第 2 轮验证计数
+
+- `disk-space-monitor.test.ts`：17 个用例（新增 `EIO`-warning 与 `EPERM`-critical 两条解析阶段臂，以及连续多轮失败保持、另一路径失败时仍清理已离开目标、换设备重挂载三条）。
+- `DaemonStatusDialog.disk-freshness.test.tsx`：5 个用例（新建 sibling 文件，含「磁盘恢复不得洗白 full 报告中其它保留错误」一条）。
+- `DaemonStatusDialog.test.tsx`：本 PR 无净增长；跟进的对话框断言都在 sibling 文件中。
+- 变异见证：撤掉记忆设备标记后两条解析臂分别以 `ok`≠`warning`、`warning`≠`critical` 失败；在 `hadStaleDiskIssue` 内要求时间戳可解析后，恰好只有 identity-fallback 已采样那条失败。
+
+## 评审后的第 3 轮加固（2026-12-11）
+
+第 3 轮评审（基于 `98941cc11d`）提出 1 条 Critical 与 6 条 Suggestion，本轮全部处理：
+
+- **Critical 已修：探测失败的 tick 不再发布 `ok` 快照。** 第 3 轮时 `sampledAtMs` 曾按 tick 更新（第 4 轮已取代），而此前 `level` 仅由 `mounts` 推导，探测失败可能在 `/daemon/status` 和对话框中静默降级或抹掉真实危急设备。监测器现在把每个 attempted 设备保留的级别**及其上次 mount 读数**一并带入发布快照（`lastMounts` 与状态一样按 attempted 设备清理）。从未成功采样过的设备没有可顺延的内容。失败那一轮因此仍报告保留级别、仍点名该设备，而 `sampledAtMs === 0` 保留其「首轮采样尚未完成」的既定语义。
+- **负载准入与磁盘遵循相同的未采样规则。** `hadStaleOverloadIssue` 额外要求 `enabled === false || sampledAtMs > 0`，因此 daemon 重启后的首个 summary 不会抹掉保留的 `system_overloaded` 行，而 `DISABLED_LOAD_ADMISSION_SNAPSHOT` 仍可清除（三条臂分别覆盖未采样保留、已采样清除、禁用清除）。
+- **bootstrap 覆盖拆分健康与缺失两种形状**：显式健康快照必须被回显且不得提升严重度，缺失快照独立成臂。
+- **生产侧零阻断用例现在先证明前提。** 同一 app 先请求 `GET /daemon/status?detail=summary`，必须看到 `runtime.diskSpace.level === 'critical'` 与 `daemon_disk_critical` issue（以及由注入的非过载快照带来的 `loadAdmission.enabled === true`），随后 `POST /session` 返回 200。因此删掉快照透传必定让该用例变红。
+- **CLI 字节格式补齐 TB 档**，使 daemon issue 文案与 Web Shell 各展示面在 1 TiB 以上同样一致；`buildDiskSpaceIssue` 新增 20 TiB 总量用例并断言 `20.0 TB`。
+- **离开目标集合的用例现在真正可分**：返回读数改为 5.5 GiB（落在 `[warnEnter, warnExit)`）并断言 `ok`；此前的 2 GiB 低于 warnEnter，无法区分复活与重新告警。
+- **记忆设备清理（第 5 轮复查修正）。** 第 3 轮在单设备全体离开场景下曾将 `lastDeviceByPath` 清理视作行为惰性的内存卫生；第 5 轮证明在共享设备部分路径离开后又以失败 `stat()` 重入时，该清理本身也独立承重。
+- **不可达的合成新鲜度载荷已删除**，见上方第 2 轮更正。
+
+### 第 3 轮验证计数
+
+- `disk-space-monitor.test.ts`：20 个用例（新增双设备部分探测失败臂、记忆设备清理臂、20 TiB 文案用例，并断言失败那一轮本身）。
+- `run-qwen-serve.bootstrap-disk-status.test.ts`：3 个用例（危急升级、健康回显、缺失快照）。
+- `server-default-bridge-wiring.test.ts`：21 个用例，其中会话创建前先断言状态上的危急前提，并注入启用但非过载的负载快照。
+- `DaemonStatusDialog.freshness.test.tsx`：6 个用例（sibling 改名；三条磁盘臂加三条负载准入臂）。
+- 生产变异见证：移除保留读数折进后，失败 tick 断言以 `ok`≠`warning`、`ok`≠`critical` 变红；移除负载未采样合取后恰好只有未采样臂失败；移除记忆清理循环为行为惰性（见上文）。
+
+## 第 4 轮评审加固（2026-12-12）
+
+第 4 轮评审（基于 `e0282236580`）提出 1 条 Critical 与 6 条 Suggestion。本轮从生产者、SDK、诊断输出和测试夹具四处闭环：
+
+- **时间戳哨兵现在只表示完整采样。** 只有每个受监测设备都获得真实读数时才推进 `sampledAtMs`；仅有健康兄弟设备成功采样或整轮探测失败都不能推进时间并以此证明恢复。包括 daemon 重启在内，从未成功读到的设备仍保持哨兵 `0` 且没有挂载条目。新增部分采样臂与完全未读到臂分别钉住两侧，并新增对抗审计发现的「既有危急设备在 `stat()` 阶段失败、尚无设备分组」的用例：即使兄弟设备读数健康，哨兵也不得推进。
+- **携带读数现在能正确表示其实际读取时间与当前目标归属。** 每个挂载点增加可选 `sampledAtMs`，携带条目保留其原始读取时刻；`probePath` 继续点名设备，而 `paths` 与 `roles` 按本轮目标路径重建，离开的 workspace 路径不再出现在归属里。第 4 轮初版的复制诊断按 `mount.sampledAtMs < snapshot.sampledAtMs` 比较（第 5 轮已取代，改为与同快照中最新的挂载点读数比较，使 `last real reading: <ISO 时间戳>` 在不完整 tick 上真正生效）。该可选字段以加性方式进入 TypeScript SDK 公开类型围栏。
+- **缺少可用 inode 数据不再自动降低既有 inode 告警。** `files`/`ffree` 不可读时保留既有 inode 级别而不是写成 `ok`；真正恢复的健康 inode 读数仍可按规则恢复。
+- **规范文档和 PR 正文的风险说明不再错误声称失败 tick 会省略上次读数。** 实际规则是：保留并重发布级别及上次真实读数、重建目标归属、只在完整采样时推进时间；同时仍区分这套语义与记忆设备映射的内存卫生清理。
+- **对话框新鲜度测试现在共享带类型的基础夹具与徽章 helper。** `daemon-status-test-fixtures.ts` 提供 `DaemonStatusReport` 形状和带覆盖项的工厂，已迁入大对话框 suite、metrics-sync suite 与 freshness suite；`unknown` 形状的 hook 载荷仅保留既有兼容性边界。这消除了又一份复制而不是新增第三份。
+
+### 第 4 轮验证计数
+
+- `disk-space-monitor.test.ts`：25 个用例（新增完整采样哨兵、完全未读到哨兵、携带归属与读取时间、inode 保留，以及本次对抗审计中新发现的分组前 `stat()` 失败用例）。
+- `daemon-disk-copy.test.ts`：5 个用例（新增携带读数的原始时间戳标记）。
+- `DaemonStatusDialog.freshness.test.tsx`：6 个用例（三条磁盘臂与三条负载准入臂），使用共享的带类型夹具。
+- bootstrap 磁盘状态：3 个用例；生产侧会话创建接线：21 个用例；两处夹具迁移的对话框套件：138 个用例；SDK 公开类型围栏：35 个用例（含携带挂载点可选时间戳类型断言）。
+- 生产变异见证：总是推进 tick 时间会让两条未采样哨兵用例失败；携带旧路径/角色并重新盖章读取时间会让离开路径用例失败；inode 数据不可用时重置状态会让专用断言按 `critical -> ok` 失败。三处均已立即还原并复验。
+
+## 第 5 轮评审加固与 `#19883` 导出对齐（2026-12-12）
+
+第 5 轮评审（基于 `31092d3f39a`）、沙箱验证发现 F-1…F-4 以及与 `#19883`（统一 daemon 状态轮询与剪贴板诊断导出）的合并，共闭合以下七类契约与夹具缺口：
+
+- **携带读数的时间注解现在能在真实 monitor 载荷上触发（R5-1 / F-1）。** 因为 `snapshot.sampledAtMs` 只在完整采样时推进，单调时钟下 `mount.sampledAtMs < snapshot.sampledAtMs` 永不成立。`formatDiskDiagnosticsText` 改为取同一快照中的最新读数 `newestReading = Math.max(snapshot.sampledAtMs, ...mounts.map(m => m.sampledAtMs ?? 0))`，对 `mount.sampledAtMs < newestReading` 的携带挂载点标注 `[last real reading: ...]`，并在部分采样时于顶部 `Sampled at:` 行标注 `(last complete: ...)` 或 `(partial sample)`。
+- **保留 inode 告警时同步携带上次实测的 inode 数值与阈值（R5-3）。** 既有 inode 告警的设备在下一拍返回有效字节但无可用 inode 数据（`files < 1_000` 或 `files === 0`）时，监测器同步携带上次实测的 `freeInodes`/`totalInodes`/`freeInodeRatio` 与 inode 阈值，避免 daemon issue、侧栏提示条、Runtime 行与诊断卡片退回字节措辞（把剩余一半空间的磁盘说成字节不足）。`ok` 状态挂载点在无可用 inode 数据时仍保持 `null`。
+- **Runtime 概览行在冷启动部分采样且 `level === 'ok'` 时不再宣称「健康」（F-4）。** `formatDiskRuntimeValue` 在 `level === 'ok'` 且 `sampledAtMs === 0 || mounts.length === 0` 时统一返回 `Sampling…`，消除与保留的危急 issue 行和错误徽章的矛盾，同时部分采样已检出 `critical`/`warning` 时仍正常显示告警级别。
+- **剪贴板诊断导出（`#19883`）对齐未采样与部分采样规则。** `DaemonStatusDialog` 的 `exportIssues` 在更新的 summary 处于 `enabled === true && sampledAtMs === 0` 时保留缓存 full 报告中的 `daemon_disk_*`（且 `!showDiskSpaceCard`）与 `system_overloaded` 行；`daemon-status-export.ts` 在 `sampledAtMs === 0 && mounts.length > 0` 时展示挂载点并标注 `(partial sample)`，不再被 `Level: not yet sampled` 隐藏。
+- **两条清理环路（`lastDeviceByPath` 与 `lastMounts`）均被独立观测且各自承重（R6-2）。** 仅删 `lastDeviceByPath` 清理会在共享设备一条路径先离开、兄弟路径随后离开且先离开路径以失败 `stat()` 重入时复活危急态；仅删 `lastMounts` 清理会在新路径解析到已离开设备且 `statfs()` 失败时复活旧挂载点。
+- **夹具保真与断言收紧（R5-2、R5-4、R5-5 / F-2、R4-7 / F-3）。** 删除 `DaemonStatusDialog.test.tsx` 中遮蔽共享导入的本地 `topBadgeText`；把 rate-limit 拒绝数断言改为精准读取 `Rate-limit rejects` 行的数值 `<span>`（`'29'`，不再被 `http://localhost:4170` 误满足）；将 `DaemonStatusDialog.freshness.test.tsx` 中强改标签的恢复夹具替换为真实 20 GiB 恢复读数并在工厂中强制校验 `warnExitBytes <= freeBytes`；补上磁盘 `enabled: false` 清除臂（闭合第 4 轮延后项）；中英文设计文档同步标注第 3 轮已被第 4 轮取代的 `sampledAtMs` 规则。
+
+### 第 5 轮验证计数
+
+- `disk-space-monitor.test.ts`：26 个用例（补齐携带 inode 数值/文案/健康态不携带断言、第 3 拍不复活断言，以及 `lastDeviceByPath` 与 `lastMounts` 两条独立清理杀手用例）。
+- `daemon-disk-copy.test.ts`：5 个用例（用真实 monitor 形态的双挂载不完整 tick 验证 `[last real reading: ...]` 与部分采样头部，并新增部分采样 `formatDiskRuntimeValue` 臂）。
+- `DaemonStatusDialog.freshness.test.tsx`：8 个用例（真实 20 GiB 恢复夹具与阈值不变量、磁盘 `enabled: false` 清除臂、以及 `#19883` 剪贴板导出未采样保留与部分危急去重臂）。
+- `daemon-status-export.test.ts`：12 个用例（新增冷启动部分采样危急磁盘导出臂）。
+- `DaemonStatusDialog.test.tsx`：128 个用例（启用共享 `topBadgeText` 导入并按行断言 rate-limit 求和）。
+- 生产变异矩阵：13/13 守卫全部击杀且逐行字节级还原（R5-1 `newestReading`、R5-2 单层 rate-limit、R5-3 `carryInodes`、R6-2 仅删 `lastDeviceByPath`/仅删 `lastMounts`/双删、F-4 部分采样 `ok` 文案、第 4 轮延后项磁盘禁用、`#19883` 导出未采样磁盘/未采样负载/部分去重/部分挂载点渲染，以及部分采样头部）。
+
+## 开放问题
+
+- 无。阈值、非阻断策略、监测范围与移动端角标规则均已敲定。
