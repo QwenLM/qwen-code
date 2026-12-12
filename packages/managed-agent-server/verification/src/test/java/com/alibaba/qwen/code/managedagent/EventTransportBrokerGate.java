@@ -286,6 +286,15 @@ class EventTransportBrokerGate {
         ManagedEventEnvelope wake = wake(session, 3);
 
         inject(bootstrapLiteTopic(), wake);
+        await().atMost(DELIVERY).untilAsserted(() ->
+                assertThat(outcomes.get(session)).containsExactly(
+                        Outcome.SCHEDULED));
+        verify(harness, timeout(10_000).times(1)).recoverForWake(TENANT,
+                session);
+        // Let the orderly LiteTopic ACK release the broker's pop lock before
+        // the second copy lands; in RocketMQ 5.5.1 a message arriving while
+        // the lock is held can miss the LiteEventDispatcher wake-up.
+        Thread.sleep(250);
         inject(bootstrapLiteTopic(), wake);
 
         await().atMost(DELIVERY).untilAsserted(() ->
@@ -303,6 +312,12 @@ class EventTransportBrokerGate {
         head(session, "SEALED", 5, -60, "old-writer");
 
         inject(bootstrapLiteTopic(), wake(session, 5));
+        await().atMost(DELIVERY).untilAsserted(() ->
+                assertThat(outcomes.get(session)).containsExactly(
+                        Outcome.SCHEDULED));
+        verify(harness, timeout(10_000).times(1)).recoverForWake(TENANT,
+                session);
+        Thread.sleep(250);
         inject(bootstrapLiteTopic(), wake(session, 3));
 
         await().atMost(DELIVERY).untilAsserted(() ->
@@ -347,6 +362,8 @@ class EventTransportBrokerGate {
         int notices = noticesSeen(session);
 
         inject(session, publicEnvelope(rows.get(2)));
+        await().atMost(DELIVERY).until(() -> noticesSeen(session) >= notices + 1);
+        Thread.sleep(250);
         inject(session, publicEnvelope(rows.get(0)));
 
         await().atMost(DELIVERY).until(() -> noticesSeen(session) >= notices + 2);

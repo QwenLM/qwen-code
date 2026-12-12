@@ -68,6 +68,7 @@ import type {
   HostedShellTurnOptions,
   HostedWorkspaceToolProfile,
 } from '../hosted-workspace-tool-turn.js';
+import type { HostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import type { HostedEventIngest } from './event-ingest.js';
 
 export interface HostedSession {
@@ -115,6 +116,8 @@ export interface HostedSession {
   streams: Set<() => void>;
   /** Event-ingest pushers by prompt; each also stops through `streams`. */
   eventIngests?: Map<string, HostedEventIngest>;
+  /** Bounded in-memory coalesced text deltas by prompt for ephemeral ingest. */
+  ephemeralDeltas?: Map<string, HostedPromptDeltaBuffer>;
   /**
    * `settling` is set once the Turn's result exists, and resolves when the
    * run releases the Session.
@@ -219,8 +222,10 @@ export interface HostedSession {
   cleanupRetry?: Promise<void>;
   recoveryCleanupOnly?: boolean;
   lifecycleProtocolVersion?: 1 | 2;
-  /** Fetched Workspace instructions; undefined until the first fetch. */
+  /** The Workspace instructions the Session pinned at creation; '' when none. */
   workspaceContext?: string;
+  /** The user instructions the Session pinned at creation, if any. */
+  userInstructions?: string;
   monitorWake?: HostedMonitorWakeScheduler;
   /** The shared aftermath of a wake turn that died inside its attempt:
    * settles its run, its parked Runtime executions and the consume write,
