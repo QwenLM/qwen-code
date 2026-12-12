@@ -32,6 +32,9 @@ management:
     tracing:
       export:
         enabled: false
+    metrics:
+      export:
+        enabled: false
   endpoints:
     web:
       exposure:
@@ -44,10 +47,12 @@ qwen:
       initialize-enabled: '${QWEN_MANAGED_AGENT_SCHEMA_INITIALIZE_ENABLED:true}'
     telemetry:
       enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_ENABLED:false}'
+      metrics-export-enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED:false}'
       service-name: '${QWEN_MANAGED_AGENT_TELEMETRY_SERVICE_NAME:${OTEL_SERVICE_NAME:qwen-managed-agent-server}}'
       otlp-endpoint: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT:${OTEL_EXPORTER_OTLP_ENDPOINT:http://127.0.0.1:4318}}'
       otlp-protocol: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_PROTOCOL:${OTEL_EXPORTER_OTLP_PROTOCOL:http/protobuf}}'
       otlp-traces-endpoint: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_TRACES_ENDPOINT:${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:}}'
+      otlp-metrics-endpoint: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_METRICS_ENDPOINT:${OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:}}'
       sampling-ratio: '${QWEN_MANAGED_AGENT_TELEMETRY_SAMPLING_RATIO:1.0}'
       inbound-force-sampled: '${QWEN_MANAGED_AGENT_TELEMETRY_INBOUND_FORCE_SAMPLED:true}'
     extensions:
@@ -158,6 +163,7 @@ qwen:
       read-grant-recheck-interval: '5s'
       batch-interval: '75ms'
       materialize-interval: '100ms'
+      delta-materialize-delay: '2s'
       replay-floor-enabled: '${QWEN_MANAGED_AGENT_REPLAY_FLOOR_ENABLED:false}'
       replay-floor-interval: '${QWEN_MANAGED_AGENT_REPLAY_FLOOR_INTERVAL:60s}'
       batch-max-events: 64

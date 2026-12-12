@@ -58,6 +58,7 @@ import {
   settleParkedTurnCancelled,
   stopParkedRuntimeExecutions,
 } from '../hosted-runtime-recovery.js';
+import { ensureHostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import {
@@ -474,6 +475,9 @@ export function registerHostedTakeoverRoutes({
               session.managed,
               promptId,
               () => session.eventIngests?.get(promptId)?.wake(),
+              session.stores?.supportsEphemeralTextDeltas?.() === true
+                ? ensureHostedPromptDeltaBuffer(session, promptId)
+                : undefined,
             );
             const commit = async (
               type: 'assistant' | 'tool_result',

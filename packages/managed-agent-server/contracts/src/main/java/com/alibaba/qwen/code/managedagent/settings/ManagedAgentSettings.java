@@ -203,6 +203,7 @@ public interface ManagedAgentSettings {
         public Duration getStreamTimeout();
         public Duration getBatchInterval();
         public Duration getMaterializeInterval();
+        public Duration getDeltaMaterializeDelay();
         public int getBatchMaxEvents();
         public int getBatchMaxBytes();
         public boolean isReplayFloorEnabled();

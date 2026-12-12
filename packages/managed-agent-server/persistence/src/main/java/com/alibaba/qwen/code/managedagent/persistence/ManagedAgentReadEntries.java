@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
@@ -41,11 +42,12 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
     private final AgentMessageProjection messageProjection;
     private final AgentTurnExecution turnExecution;
     private final AgentTurnHandOff turnHandOff;
+    private final AgentStoreRows storeRows;
 
     ManagedAgentReadEntries(AgentSessionAdmissions sessionAdmissions,
             AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
             AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
-            AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff) {
+            AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff, AgentStoreRows storeRows) {
         super(sessionAdmissions, sessionCommands, sessionQueries);
         this.sessionAdmissions = sessionAdmissions;
         this.sessionCommands = sessionCommands;
@@ -54,6 +56,11 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
         this.messageProjection = messageProjection;
         this.turnExecution = turnExecution;
         this.turnHandOff = turnHandOff;
+        this.storeRows = storeRows;
+    }
+
+    ActionParkingMetrics actionParkingMetrics() {
+        return storeRows.actionParkingMetrics();
     }
 
     public Optional<Admission> findWorkspaceCreateReplay(String tenantId, String actorId, String idempotencyKey, String requestDigest) {

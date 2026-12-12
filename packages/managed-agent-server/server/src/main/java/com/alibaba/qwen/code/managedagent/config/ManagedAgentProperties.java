@@ -426,6 +426,11 @@ public class ManagedAgentProperties
         runtimeBroker.getMcpParking().validate();
         extensions.validate();
         telemetry.validate();
+        Duration deltaDelay = events.getDeltaMaterializeDelay();
+        if (deltaDelay == null || deltaDelay.isNegative()) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.events.delta-materialize-delay must be zero or positive");
+        }
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
@@ -1082,6 +1087,13 @@ public class ManagedAgentProperties
         private Duration batchInterval = Duration.ofMillis(75);
         @DurationUnit(ChronoUnit.MILLIS)
         private Duration materializeInterval = Duration.ofMillis(100);
+        /**
+         * How long the background materializer waits before folding continuing
+         * text or reasoning deltas of an already-open assistant content part;
+         * 0s disables pacing.
+         */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration deltaMaterializeDelay = Duration.ofSeconds(2);
         private int batchMaxEvents = 64;
         private int batchMaxBytes = 65536;
         /**
@@ -1278,15 +1290,17 @@ public class ManagedAgentProperties
         private Duration ownerReconcileInterval = Duration.ofSeconds(1);
     }
 
-    /** Built-in optional OpenTelemetry tracing configuration (Phase 1: traces only). */
+    /** Built-in optional OpenTelemetry tracing and OTLP metrics configuration. */
     @Getter
     @Setter
     public static class Telemetry {
         private boolean enabled;
+        private boolean metricsExportEnabled;
         private String serviceName = "qwen-managed-agent-server";
         private String otlpEndpoint = "http://127.0.0.1:4318";
         private String otlpProtocol = "http/protobuf";
         private String otlpTracesEndpoint = "";
+        private String otlpMetricsEndpoint = "";
         private Map<String, String> otlpHeaders = new LinkedHashMap<>();
         private double samplingRatio = 1.0;
         private boolean inboundForceSampled = true;
@@ -1306,16 +1320,29 @@ public class ManagedAgentProperties
         }
 
         public void validate() {
-            if (!enabled) {
+            if (!enabled && !metricsExportEnabled) {
                 return;
             }
-            normalizedProtocol();
-            if (!Double.isFinite(samplingRatio) || samplingRatio < 0.0 || samplingRatio > 1.0) {
-                throw new IllegalStateException(
-                        "qwen.managed-agent.telemetry.sampling-ratio must be between 0.0 and 1.0");
+            String protocol = normalizedProtocol();
+            if (enabled) {
+                if (!Double.isFinite(samplingRatio) || samplingRatio < 0.0 || samplingRatio > 1.0) {
+                    throw new IllegalStateException(
+                            "qwen.managed-agent.telemetry.sampling-ratio must be between 0.0 and 1.0");
+                }
+                validateEndpoint("qwen.managed-agent.telemetry.otlp-traces-endpoint", otlpTracesEndpoint);
             }
             validateEndpoint("qwen.managed-agent.telemetry.otlp-endpoint", otlpEndpoint);
-            validateEndpoint("qwen.managed-agent.telemetry.otlp-traces-endpoint", otlpTracesEndpoint);
+            if (metricsExportEnabled) {
+                validateEndpoint("qwen.managed-agent.telemetry.otlp-metrics-endpoint", otlpMetricsEndpoint);
+                if (StringUtils.isBlank(otlpMetricsEndpoint)
+                        && StringUtils.isNotBlank(otlpEndpoint)
+                        && "grpc".equals(protocol)) {
+                    throw new IllegalStateException(
+                            "qwen.managed-agent.telemetry.otlp-metrics-endpoint is required when"
+                                    + " metrics-export-enabled is true and otlp-protocol is grpc"
+                                    + " (Micrometer OTLP metrics export uses HTTP/protobuf)");
+                }
+            }
         }
 
         private static void validateEndpoint(String name, String value) {

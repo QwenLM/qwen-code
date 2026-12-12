@@ -34,6 +34,7 @@ const refreshMemoryAfterManagedWriteSpy = vi.hoisted(() => vi.fn());
 const refreshMemoryInstructionSpy = vi.hoisted(() => vi.fn());
 const transcribeVoiceAudioSpy = vi.hoisted(() => vi.fn());
 const startToolSpanSpy = vi.hoisted(() => vi.fn());
+const endToolSpanSpy = vi.hoisted(() => vi.fn());
 const addToolArgumentsAttributesSpy = vi.hoisted(() => vi.fn());
 const addToolCallResultAttributesSpy = vi.hoisted(() => vi.fn());
 const logLoopDetectedSpy = vi.hoisted(() => vi.fn());
@@ -136,6 +137,10 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
     startToolSpan: (...args: Parameters<typeof actual.startToolSpan>) => {
       startToolSpanSpy(...args);
       return actual.startToolSpan(...args);
+    },
+    endToolSpan: (...args: Parameters<typeof actual.endToolSpan>) => {
+      endToolSpanSpy(...args);
+      return actual.endToolSpan(...args);
     },
     addToolArgumentsAttributes: (
       ...args: Parameters<typeof actual.addToolArgumentsAttributes>
@@ -752,6 +757,7 @@ export {
   refreshMemoryInstructionSpy,
   transcribeVoiceAudioSpy,
   startToolSpanSpy,
+  endToolSpanSpy,
   addToolArgumentsAttributesSpy,
   addToolCallResultAttributesSpy,
   logLoopDetectedSpy,
@@ -820,6 +826,7 @@ export function setupSessionTests() {
     originalServeStamp = process.env['QWEN_CODE_SERVE'];
     process.env['QWEN_CODE_SERVE'] = '1';
     startToolSpanSpy.mockClear();
+    endToolSpanSpy.mockClear();
     addToolArgumentsAttributesSpy.mockClear();
     addToolCallResultAttributesSpy.mockClear();
     logLoopDetectedSpy.mockReset();
@@ -1146,6 +1153,15 @@ export function setupSessionTests() {
       ),
       switchModel: switchModelSpy,
       getModel: vi.fn().mockImplementation(() => currentModel),
+      getModelRouteIdentity: vi.fn((model?: string) => model ?? currentModel),
+      getBaseLlmClient: vi.fn().mockReturnValue({
+        resolveForModel: vi.fn(async (model: string) => ({
+          contentGenerator: {},
+          contentGeneratorConfig: { model },
+          model,
+        })),
+      }),
+      getConditionalRulesRegistry: vi.fn().mockReturnValue(undefined),
       getSessionId: vi.fn().mockReturnValue('test-session-id'),
       getSessionSourceType: vi.fn().mockReturnValue(undefined),
       isProvisionalWorkspace: vi.fn().mockReturnValue(false),
@@ -1259,11 +1275,16 @@ export function setupSessionTests() {
       getClearContextOnIdle: vi.fn(),
       getCliVersion: vi.fn(),
       getCwd: vi.fn(),
-      getDebugLogger: vi.fn(),
+      getDebugLogger: vi.fn().mockReturnValue({
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      }),
       getDisableAllHooks: vi.fn(),
       getEffectiveInputModalities: vi.fn(),
       getExecutionEnvironment: vi.fn(),
-      getExperimentalZedIntegration: vi.fn(),
+      getExperimentalZedIntegration: vi.fn().mockReturnValue(true),
       getHookSystem: vi.fn(),
       getIdeMode: vi.fn(),
       getInputFormat: vi.fn(),

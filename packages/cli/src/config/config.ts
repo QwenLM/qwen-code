@@ -1317,16 +1317,6 @@ export async function loadCliConfig(
     onManagedEngineQuarantine?: ConfigParameters['onManagedEngineQuarantine'];
   },
   enabledSkillNamesProvider?: () => ReadonlySet<string>,
-  /**
-   * Live-read provider for the project hooks block the approval gate covers.
-   * The YOLO-exit transition re-gates against what the settings hold NOW, not
-   * the startup snapshot: a `/hooks` reload while YOLO-exempt can replace the
-   * block without re-gating. Like `disabledSkillNamesProvider`, callers MUST
-   * close over the live `LoadedSettings` instance, not the merged snapshot.
-   * Callers without one never reload settings mid-session, so the startup
-   * approval stays accurate for them.
-   */
-  projectHooksApprovalProvider?: () => ProjectHooksApproval | undefined,
   /** The path already loaded by the caller, before startup may change cwd. */
   userSettingsPath?: string,
 ): Promise<Config> {
@@ -1905,6 +1895,7 @@ export async function loadCliConfig(
       : resolveCliGenerationConfig({
           argv: {
             model: argv.model,
+            authType: argv.authType,
             openaiApiKey: argv.openaiApiKey,
             openaiBaseUrl: argv.openaiBaseUrl,
             openaiLogging: argv.openaiLogging,
@@ -2404,12 +2395,7 @@ export async function loadCliConfig(
     // The exact block the gate covers: mid-session decisions hash this
     // startup subject, so a decision persisted for a block that changed
     // since does not apply here.
-    projectHooksApprovalSubject: hooksConfig?.projectHooksApproval
-      ? {
-          hooks: hooksConfig.projectHooksApproval.hooks,
-          env: hooksConfig.projectHooksApproval.env,
-        }
-      : undefined,
+    projectHooksApprovalSubject: hooksConfig?.projectHooksApproval,
     projectHooksYoloExempt: commandLineYolo,
     allowedMcpServers: allowedMcpServers
       ? Array.from(allowedMcpServers)
@@ -2719,6 +2705,7 @@ export async function loadCliConfig(
   if (agentHostReadOnly) {
     configParams.coreTools = [...AGENT_HOST_TOOL_NAMES];
     configParams.disableAllHooks = true;
+    configParams.disableAllHooksLocked = true;
     configParams.mcpServers = {};
     configParams.topTierMcpServers = undefined;
     configParams.pendingMcpServers = undefined;
@@ -2743,6 +2730,7 @@ export async function loadCliConfig(
     );
     configParams.toolMode = 'direct';
     configParams.disableAllHooks = true;
+    configParams.disableAllHooksLocked = true;
     configParams.mcpServers = {};
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
@@ -2768,14 +2756,11 @@ export async function loadCliConfig(
     // `/hooks` reload. Re-gate against the live block: a `/hooks` reload while
     // YOLO-exempt skips the gate, so the startup snapshot may be stale. Keep
     // listening — re-entering and leaving YOLO again must re-gate too.
-    const approval = hooksConfig?.projectHooksApproval;
     config.onApprovalModeChange((mode) => {
       if (mode === ApprovalMode.YOLO) return;
       const state = applyProjectHooksApproval(
         config,
-        projectHooksApprovalProvider
-          ? projectHooksApprovalProvider()
-          : approval,
+        config.getProjectHooksApprovalSubject(),
       );
       void config.getHookSystem()?.reload();
       if (state === 'pending') {
@@ -2787,7 +2772,7 @@ export async function loadCliConfig(
     validateCliAdvisorModel(config, advisorModel, {
       fastModel: settings.fastModel,
       currentModel: resolvedModel,
-      currentAuthType: selectedAuthType,
+      currentAuthType: resolvedCliConfig.authType ?? selectedAuthType,
     });
   }
 

@@ -12,6 +12,7 @@
 # Growing a file is allowed — deliberately. Prefer moving prose into the
 # sibling .md and long steps into .github/scripts/ first; if the growth is
 # real, bump the number and say why in the PR.
+5222 approval-gate-reconcile.yml
 1422 approval-gate-signal.yml
 4150 approval-gate.yml
 2226 assign-issue-owner.yml
@@ -33,9 +34,10 @@
 1704 harness-ci.yml
 16647 live-host-release.yml
 5950 live-host.yml
+2981 macos-native-helpers-sign.yml
 14543 managed-agent-gate.yml
 7194 managed-agent-loop.yml
-61381 main-ci-failure-issue.yml
+65666 main-ci-failure-issue.yml
 9992 main-ci-failure-resolve.yml
 1343 mobile-shell.yml
 4716 pnpm-store.yml
@@ -52,7 +54,7 @@
 11687 qwen-pr-safety-precheck.yml
 3243 qwen-review-runner-schedule.yml
 27648 qwen-triage-finalize.yml
-468433 qwen-triage.yml
+468717 qwen-triage.yml
 36383 qwen-verify-cancel-on-close.yml
 18383 release-chrome-extension.yml
 28497 release-managed-agent-reference.yml
@@ -61,7 +63,7 @@
 22345 release-sdk-python.yml
 34114 release-sdk.yml
 20642 release-vscode-companion.yml
-47200 release.yml
+53548 release.yml
 44285 repo-hygiene.yml
 1079 scorecard-monthly.yml
 9751 sdk-java-contract-open-prs.yml

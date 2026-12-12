@@ -26,6 +26,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
@@ -1874,6 +1875,12 @@ export const ZH: Messages = {
   'daemon.charts.tokensIn': '输入',
   'daemon.charts.tokensOut': '输出',
   'daemon.charts.peak': '峰值',
+  'daemon.charts.syncBarLabel': '联动时间线',
+  'daemon.charts.syncLive': '实时',
+  'daemon.charts.syncComparing': '对比时刻',
+  'daemon.charts.syncPinned': '已锁定',
+  'daemon.charts.syncHint': '悬停或轻点任意图表以对齐全部时间线',
+  'daemon.charts.syncClear': '清除',
   'daemon.charts.concurrency.help':
     '每次采样的实时负载:正在执行的 prompt、排队中(已接受未派发)、活跃会话数。排队数超过执行数即出现背压。',
   'daemon.charts.requests.help':
@@ -2829,6 +2836,9 @@ export const ZH: Messages = {
   'sidebar.showAllSessions': '展开显示',
   'sidebar.showMoreSessions': (v) => `再显示 ${v?.['count'] ?? 0} 个`,
   'sidebar.subSessions': (v) => `${v?.['count'] ?? 0} 个子会话`,
+  'sidebar.parentSession': '父会话',
+  'sidebar.parentSessionNamed': (v) => `父会话：${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': '出错',
   'sidebar.collapseProject': '收起工作区',
   'sidebar.expandProject': '展开工作区',
   'sidebar.search': '搜索会话',
@@ -2864,6 +2874,11 @@ export const ZH: Messages = {
   'sidebar.unarchiveFailed': '恢复会话失败',
   'sidebar.loadFailed': '会话加载失败，点击重试。',
   'sidebar.renameFailed': '重命名会话失败',
+  'sidebar.renameAiSuggest': 'AI 生成标题',
+  'sidebar.renameAiSuggesting': '正在生成标题…',
+  'sidebar.renameAiSuggestEmpty': '对话内容不足，无法生成标题',
+  'sidebar.renameAiSuggestTooLarge': '对话内容过大，无法生成标题',
+  'sidebar.renameAiSuggestFailed': '生成标题失败',
   'sidebar.deleteFailed': '删除会话失败',
   'sidebar.newSessionFailed': '创建新会话失败',
   'sidebar.switchFailed': '切换会话失败',
@@ -4377,6 +4392,7 @@ export const ZH: Messages = {
   'status.mode': '审批模式',
   'chat.scrollToBottom': '回到底部',
   'chatHeader.toggleEnvironment': '切换环境信息',
+  'chatHeader.backToParentSession': (v) => `返回父会话：${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': '切换右侧扩展区',
   'chatHeader.openArtifacts': (v) => `产物（${v?.count ?? 0}）`,
   'chatHeader.openScheduledTasks': (v) => `定时任务（${v?.count ?? 0}）`,
@@ -5410,5 +5426,6 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
 };

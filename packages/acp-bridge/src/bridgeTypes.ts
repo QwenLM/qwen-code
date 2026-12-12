@@ -51,10 +51,12 @@ import type {
   SubscribeOptions,
 } from './eventBus.js';
 import type { PermissionPolicy } from './permission.js';
+import type { BridgeChannelUnavailableReason } from './bridgeErrors.js';
 import type { BridgeExecutionEngine } from './bridgeOptions.js';
 import type {
   DaemonSessionArtifact,
   SessionArtifactInput,
+  SessionArtifactListFilter,
   SessionArtifactMutationResult,
   SessionArtifactsEnvelope,
 } from './sessionArtifacts.js';
@@ -1492,6 +1494,8 @@ export interface SessionPrActivityInfo {
   pendingChecks?: string[];
   pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecisionInfo;
+  approvedBy?: string[];
+  approvedByTotal?: number;
   latestComment?: SessionPrCommentActivityInfo;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
@@ -2045,6 +2049,30 @@ export interface BridgeTurnStatus {
   originatorClientId?: string;
 }
 
+export type BridgeSessionTitleSuggestionReason =
+  | 'empty_history'
+  | 'no_model'
+  | 'no_client'
+  | 'empty_result'
+  | 'aborted'
+  | 'model_error'
+  | 'transcript_too_large';
+
+export interface BridgeSuggestSessionTitleOptions {
+  /** Authoritative archive state resolved for a cold/persisted session. */
+  archiveState?: 'active' | 'archived';
+  /** Underlying storage session id when standalone storage differs. */
+  storageSessionId?: string;
+  /** Caller cancellation signal (e.g. HTTP client disconnect). */
+  signal?: AbortSignal;
+}
+
+export interface BridgeSessionTitleSuggestionResult {
+  sessionId: string;
+  title: string | null;
+  reason?: BridgeSessionTitleSuggestionReason;
+}
+
 /** A per-turn satisfied/not-satisfied mark bound for telemetry. */
 export interface BridgeSessionFeedbackRequest {
   /** The turn's admitted prompt id — the daemon's per-turn identity. */
@@ -2086,6 +2114,8 @@ export interface BridgeDaemonStatusLimits {
   channelIdleTimeoutMs: number;
   sessionIdleTimeoutMs: number;
   sessionPromptSettledCloseGraceMs: number;
+  /** Per-ACP-child session sharding cap, or `null` when sharding is disabled. */
+  maxSessionsPerChild?: number | null;
 }
 
 export interface BridgeDaemonSessionDiagnostic {
@@ -2123,11 +2153,23 @@ export interface BridgeDaemonSessionDiagnostic {
   maxJournalBytes: number;
 }
 
+export interface BridgeChannelQuarantineSnapshot {
+  channelId: string;
+  reason: BridgeChannelUnavailableReason;
+  startedAt: number | null;
+  drainDeadlineAt: number | null;
+  exitUnverified: boolean;
+  executionEngine?: BridgeExecutionEngine;
+}
+
 export interface BridgeDaemonStatusSnapshot {
   limits: BridgeDaemonStatusLimits;
   sessionCount: number;
   pendingPermissionCount: number;
   channelLive: boolean;
+  liveChannelCount?: number;
+  /** Present only when at least one ACP channel is currently quarantined. */
+  quarantinedChannels?: BridgeChannelQuarantineSnapshot[];
   permissionPolicy: PermissionPolicy;
   sessions: BridgeDaemonSessionDiagnostic[];
 }
@@ -2309,6 +2351,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /** Read-only daemon diagnostics for status endpoints. */
   getDaemonStatusSnapshot(): BridgeDaemonStatusSnapshot;
+
+  /**
+   * Snapshot of ACP channels currently quarantined (refusing fresh sessions).
+   * Cheap O(channels) read for `/health?deep=1` without serializing sessions.
+   */
+  getQuarantinedChannels?(): BridgeChannelQuarantineSnapshot[];
 
   /**
    * Installs the daemon-owned capture handler used by the dedicated Live
@@ -2717,6 +2765,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   getSessionArtifacts(
     sessionId: string,
     context?: BridgeClientRequestContext,
+    filter?: SessionArtifactListFilter,
   ): Promise<SessionArtifactsEnvelope>;
 
   /**
@@ -3127,10 +3176,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   getSessionStatsStatus(sessionId: string): Promise<ServeSessionStatsStatus>;
 
   /** Read workspace-level hook configuration status. */
-  getWorkspaceHooksStatus(): Promise<ServeWorkspaceHooksStatus>;
+  getWorkspaceHooksStatus(options?: {
+    includeHealth?: boolean;
+  }): Promise<ServeWorkspaceHooksStatus>;
 
   /** Read session-scoped hook status for a live session. */
-  getSessionHooksStatus(sessionId: string): Promise<ServeSessionHooksStatus>;
+  getSessionHooksStatus(
+    sessionId: string,
+    options?: { includeHealth?: boolean },
+  ): Promise<ServeSessionHooksStatus>;
 
   /** Read workspace-level installed extension status. */
   getWorkspaceExtensionsStatus(): Promise<ServeWorkspaceExtensionsStatus>;
@@ -3265,6 +3319,17 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     context?: BridgeClientRequestContext,
   ): Promise<{ sessionId: string; recap: string | null }>;
+
+  /**
+   * Generate a suggested title for a live or persisted (active/archived)
+   * session without mutating session state. Prefers the fast model and falls
+   * back to the workspace/session main model when unset.
+   */
+  suggestSessionTitle?(
+    sessionId: string,
+    options?: BridgeSuggestSessionTitleOptions,
+    context?: BridgeClientRequestContext,
+  ): Promise<BridgeSessionTitleSuggestionResult>;
 
   /**
    * Ask a live session's Mods for a transcript row the client draws,

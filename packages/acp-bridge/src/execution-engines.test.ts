@@ -3973,10 +3973,10 @@ describe('paired quarantine recovery', () => {
     expect(p.bridge.sessionCount).toBe(0);
   });
 
-  it('keeps single-factory quarantine without a drain deadline', async () => {
+  it('bounds single-factory quarantine with the drain deadline while preserving pre-deadline siblings', async () => {
     vi.useFakeTimers();
     const late = deferred<NewSessionResponse>();
-    const channel = makeChannel({
+    const first = makeChannel({
       newSessionImpl: (_request, agent) =>
         agent.newSessionCalls.length === 2
           ? late.promise
@@ -3988,8 +3988,15 @@ describe('paired quarantine recovery', () => {
           params['sessionId'] !== 'late',
       }),
     });
+    const replacement = makeChannel({
+      newSessionImpl: (_request, agent) => ({
+        sessionId: `replacement-${agent.newSessionCalls.length}`,
+      }),
+    });
+    let spawns = 0;
     const bridge = makeBridge({
-      channelFactory: async () => channel.channel,
+      channelFactory: async () =>
+        spawns++ === 0 ? first.channel : replacement.channel,
       sessionScope: 'thread',
       initializeTimeoutMs: 30,
       quarantineDrainTimeoutMs: 1_000,
@@ -4007,14 +4014,29 @@ describe('paired quarantine recovery', () => {
     await expect(
       bridge.spawnOrAttach({ workspaceCwd: WS_A }),
     ).rejects.toMatchObject({ reason: 'new_session_cleanup_failed' });
-    // Existing sessions keep prompting and are neither closed nor terminated.
+    // Before the drain deadline, existing siblings keep prompting and stay live.
     await expect(
       bridge.sendPrompt(idle.sessionId, prompt(idle.sessionId, 'still here')),
     ).resolves.toMatchObject({ stopReason: 'end_turn' });
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(bridge.getSessionSummary(idle.sessionId)).toBeDefined();
-    expect(channel.killed).toBe(false);
-    expect(channel.agent.cancelCalls).toHaveLength(0);
+    expect(first.killed).toBe(false);
+    expect(bridge.getQuarantinedChannels?.()).toEqual([
+      expect.objectContaining({
+        reason: 'new_session_cleanup_failed',
+        exitUnverified: false,
+      }),
+    ]);
+
+    // Once the drain deadline elapses, the quarantined channel is terminated
+    // and fresh session work recovers on a replacement channel.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(first.killed).toBe(true);
+    expect(() => bridge.getSessionSummary(idle.sessionId)).toThrow(
+      SessionNotFoundError,
+    );
+    expect(bridge.getQuarantinedChannels?.()).toEqual([]);
+    await expect(
+      bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+    ).resolves.toMatchObject({ sessionId: 'replacement-1' });
   });
 
   it('rejects an invalid drain deadline', () => {
@@ -5367,6 +5389,10 @@ describe('workspace change propagation', () => {
             context,
           ),
       ],
+      [
+        'title suggestion',
+        () => p.bridge.suggestSessionTitle!(sessionId, undefined, context),
+      ],
     ];
     const refusals: Record<string, unknown> = {};
     for (const [name, start] of starts) {
@@ -5402,6 +5428,7 @@ describe('workspace change propagation', () => {
       SERVE_CONTROL_EXT_METHODS.sessionForkAgent,
       SERVE_CONTROL_EXT_METHODS.sessionGoalControl,
       SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction,
+      SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest,
     ];
     expect(
       p.managed.agent.extMethodCalls

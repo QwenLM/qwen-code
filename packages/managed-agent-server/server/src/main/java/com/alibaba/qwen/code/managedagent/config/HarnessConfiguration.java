@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.harness.HarnessPoolConnector;
 import com.alibaba.qwen.code.managedagent.harness.QwenHostedHarnessConnector;
@@ -59,7 +60,8 @@ public class HarnessConfiguration {
             @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             JdbcManagedExtensionRecordStore extensionRecords, ObjectProvider<ToolPublicationObjectStore> objects,
             ObjectProvider<HostTurnActionStore> hostActions,
-            ObjectProvider<ManagedTracer> tracerProvider) {
+            ObjectProvider<ManagedTracer> tracerProvider,
+            ObjectProvider<ManagedMetrics> metricsProvider) {
         BrokerSecurity.checkHarnessTransport(properties);
         var hostActionStore = hostActions == null ? null : hostActions.getIfAvailable();
         var pooled = new HarnessPoolConnector(properties, placements, requests,
@@ -72,6 +74,7 @@ public class HarnessConfiguration {
                     return connector;
                 }, skills);
         pooled.configureTracer(tracerProvider.getIfAvailable(() -> ManagedTracer.NOOP));
+        pooled.configureMetrics(metricsProvider.getIfAvailable(() -> ManagedMetrics.NOOP));
         ToolPublicationObjectStore store = objects.getIfAvailable();
         if (store != null) {
             Duration claimDeadline = properties.getHarness().getClaimDeadline();
@@ -102,6 +105,17 @@ public class HarnessConfiguration {
         @Bean
         MeterBinder harnessClaimDemandGauges(HarnessPlacementStore placements) {
             return new HarnessClaimDemandGauges(placements);
+        }
+    }
+
+    /** Action parking lifecycle and Harness suspension metrics. Micrometer is optional, like the actuator. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.binder.MeterBinder")
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.harness", name = "enabled", havingValue = "true")
+    static class ActionParkingObservability {
+        @Bean
+        MicrometerActionParkingMetrics actionParkingMetrics() {
+            return new MicrometerActionParkingMetrics();
         }
     }
 

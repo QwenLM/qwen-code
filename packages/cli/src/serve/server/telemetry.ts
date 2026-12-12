@@ -507,6 +507,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/title/suggest',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/title/suggest',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/mod-row',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/mod-row',
@@ -1083,6 +1089,15 @@ function computeDaemonTelemetryRoute(
       sessionId: decodePathSegment(workspaceTranscript[1]),
     };
   }
+  const workspaceTitleSuggest = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/title\/suggest$/,
+  );
+  if (workspaceTitleSuggest?.[1] && method === 'POST') {
+    return {
+      route: 'POST /workspaces/:workspace/session/:id/title/suggest',
+      sessionId: decodePathSegment(workspaceTitleSuggest[1]),
+    };
+  }
   const workspaceTurnIndex = path.match(
     /^\/workspaces\/[^/]+\/session\/([^/]+)\/turn-index$/,
   );
@@ -1223,6 +1238,9 @@ function computeDaemonTelemetryRoute(
         };
       }
     }
+    if (method === 'DELETE' && suffix === '/workspace/settings') {
+      return { route: 'DELETE /workspace/settings' };
+    }
     if (
       method === 'DELETE' &&
       /^\/workspace\/mcp\/servers\/[^/]+$/.test(suffix)
@@ -1287,6 +1305,7 @@ function computeDaemonTelemetryRoute(
   if (path === '/workspace/settings') {
     if (method === 'GET') return { route: 'GET /workspace/settings' };
     if (method === 'POST') return { route: 'POST /workspace/settings' };
+    if (method === 'DELETE') return { route: 'DELETE /workspace/settings' };
   }
   if (path === '/workspace/permissions') {
     if (method === 'GET') return { route: 'GET /workspace/permissions' };

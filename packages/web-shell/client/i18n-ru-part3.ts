@@ -994,6 +994,9 @@ export const RU_PART3: Record<
   'sidebar.showMoreSessions': (v) => `Показать ещё ${v?.['count'] ?? 0}`,
   'sidebar.subSessions': (v) =>
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'подсессия', 'подсессии', 'подсессий')}`,
+  'sidebar.parentSession': 'Родительская сессия',
+  'sidebar.parentSessionNamed': (v) => `Родительская: ${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': 'Ошибка',
   'sidebar.collapseProject': 'Свернуть рабочую область',
   'sidebar.expandProject': 'Развернуть рабочую область',
   'sidebar.search': 'Поиск сессий',

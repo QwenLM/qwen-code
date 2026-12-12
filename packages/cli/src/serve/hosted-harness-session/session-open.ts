@@ -287,6 +287,8 @@ export function registerHostedSessionOpenRoutes({
   epoch,
   acceptingWork,
   suspensionStats,
+  recordApprovalColdOpen,
+  recordApprovalRecoveryStart,
   suspension,
   ownership,
   extensionsManager,
@@ -302,6 +304,8 @@ export function registerHostedSessionOpenRoutes({
   epoch: string;
   acceptingWork: () => boolean;
   suspensionStats: HostedSuspensionStats;
+  recordApprovalColdOpen: (storeMs: number, totalMs: number) => void;
+  recordApprovalRecoveryStart: (durationMs: number) => void;
   suspension: Pick<
     HostedSessionSuspension,
     'suspensions' | 'dropSuspension' | 'armFor' | 'noteActivity'
@@ -338,6 +342,9 @@ export function registerHostedSessionOpenRoutes({
     suspensionStats.coldOpens += 1;
     suspensionStats.coldOpenTotalMs += totalMs;
     suspensionStats.coldOpenStoreMs += storeMs;
+    if (res.locals['coldOpenApprovalResume'] === true && res.statusCode < 400) {
+      recordApprovalColdOpen(storeMs, totalMs);
+    }
     finishHostedOpenTiming('ended', res.statusCode);
   };
 
@@ -2227,6 +2234,7 @@ export function registerHostedSessionOpenRoutes({
         admissions: new Map(),
         blocked: false,
         childConsumption: new Set(),
+        onApprovalRecoveryStart: recordApprovalRecoveryStart,
         heldRuntimeTurns: new Set(),
         mcpRecovering: 0,
         waiters: new HostedApprovalWaiters(),
@@ -3089,6 +3097,7 @@ export function registerHostedSessionOpenRoutes({
               throw new HostedToolRecoveryRequiredError(
                 'Original Prompt is missing.',
               );
+            res.locals['coldOpenApprovalResume'] = true;
             resume = { promptId: unsettled, text, parts: [] };
           }
         }

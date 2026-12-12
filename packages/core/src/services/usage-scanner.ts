@@ -6,6 +6,7 @@
 
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
+import { PassThrough } from 'node:stream';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   MAX_EMPTY_STDOUT_LINES,
@@ -58,10 +59,42 @@ export function setUsageScannerBinaryResolverForTesting(
   resolveBinaryImpl = fn ?? resolveSessionScanner;
 }
 
+let readlineUnicodeSeparatorsOverride: boolean | undefined;
+
+/**
+ * Forces the host readline compatibility flag so both line-boundary modes are
+ * observable on one Node major; `undefined` restores the host-derived rule.
+ */
+export function setUsageReadlineUnicodeSeparatorsForTesting(
+  value: boolean | undefined,
+): void {
+  readlineUnicodeSeparatorsOverride = value;
+}
+
+let hostReadlineUnicodeSeparators: boolean | undefined;
+
+function usesReadlineUnicodeSeparators(): boolean {
+  if (readlineUnicodeSeparatorsOverride !== undefined) {
+    return readlineUnicodeSeparatorsOverride;
+  }
+  if (hostReadlineUnicodeSeparators === undefined) {
+    // Readline changes can be backported to an LTS release.
+    const input = new PassThrough();
+    const reader = readline.createInterface({ input, crlfDelay: Infinity });
+    let lines = 0;
+    reader.on('line', () => lines++);
+    input.end('a\u2028b\u2029c\n');
+    reader.close();
+    hostReadlineUnicodeSeparators = lines === 3;
+  }
+  return hostReadlineUnicodeSeparators;
+}
+
 export function resetUsageScannerForTesting(): void {
   failedUsageBinaryPaths.clear();
   spawnImpl = spawn;
   resolveBinaryImpl = resolveSessionScanner;
+  readlineUnicodeSeparatorsOverride = undefined;
 }
 
 export function isRustUsageScanDisabled(): boolean {
@@ -771,6 +804,9 @@ export async function summarizeUsageTranscriptsWithRust(
   const args = omitExecutionIds
     ? ['summarize-usage', '--files-stdin', '--omit-execution-ids']
     : ['summarize-usage', '--files-stdin'];
+  if (usesReadlineUnicodeSeparators()) {
+    args.push('--readline-unicode-separators');
+  }
 
   return new Promise<Map<string, RustUsageFileOutcome> | null>((resolve) => {
     let settled = false;
@@ -1145,6 +1181,9 @@ export async function discoverAndSummarizeUsageWithRust(
   }
   if (options.omitExecutionIds) {
     args.push('--omit-execution-ids');
+  }
+  if (usesReadlineUnicodeSeparators()) {
+    args.push('--readline-unicode-separators');
   }
 
   return new Promise<RustUsageDiscoveryResult | null>((resolve) => {

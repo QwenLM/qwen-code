@@ -162,7 +162,7 @@ class ManagedStoreDecompositionTest {
                 parkTurnForRuntimeRecovery/6::REQUIRED:DEFAULT:false parkTurnForAction/4::REQUIRED:DEFAULT:false deferTurnRetry/5::REQUIRED:DEFAULT:false scheduleTurnRetry/6::REQUIRED:DEFAULT:false
                 bindHarness/5::REQUIRED:DEFAULT:false bindSessionHarness/3::REQUIRED:DEFAULT:false bindRecoveredHarness/6::REQUIRED:DEFAULT:false markSubmissionAttempted/4::REQUIRED:DEFAULT:false
                 withdrawSubmissionAttempted/4::REQUIRED:DEFAULT:false recordAdmission/6::REQUIRED:DEFAULT:false recordAdmissionHandOff/8::REQUIRED:DEFAULT:false adoptIngestAdmission/8::REQUIRED:DEFAULT:false recordStreamHandOff/7::REQUIRED:DEFAULT:false findPullHeldCancels/1:- paceHeldCancel/4::REQUIRED:DEFAULT:false recordRecoveryAdmission/8::REQUIRED:DEFAULT:false
-                retractContinuationOutput/6::REQUIRED:DEFAULT:false retractHarnessTurnOutput/7::REQUIRED:DEFAULT:false retractHarnessTurnOutput/10::REQUIRED:DEFAULT:false
+                retractContinuationOutput/6::REQUIRED:DEFAULT:false retractHarnessTurnOutput/7::REQUIRED:DEFAULT:false retractHarnessTurnOutput/10::REQUIRED:DEFAULT:false retractHarnessTurnOutput/11::REQUIRED:DEFAULT:false
                 recordHarnessEvents/6::REQUIRED:DEFAULT:false cancelUnadmittedTurn/4::REQUIRED:DEFAULT:false cancelBeforeAdmission/4::REQUIRED:DEFAULT:false
                 failTurn/6::REQUIRED:DEFAULT:false failWorktreeInitialTurns/3::REQUIRED:DEFAULT:false failRecoveryBlockedTurn/5::REQUIRED:DEFAULT:false
                 appendPublicEventIfAbsent/7::REQUIRED:DEFAULT:false appendLiveSessionEventIfAbsent/5::REQUIRED:DEFAULT:false findLastVisibleStatusBeforeDelete/2:-
@@ -173,6 +173,7 @@ class ManagedStoreDecompositionTest {
                 insertTurnCommand/8::REQUIRED:DEFAULT:false insertCancelCommand/7::REQUIRED:DEFAULT:false settleRenameSync/7::REQUIRED:DEFAULT:false beginSessionMutation/8::REQUIRED:DEFAULT:false
                 listSessions/7:- ownsSession/3:- requireSessionOwnership/3:-
                 requireSessionAuthority/3:- requireSessionReadAuthority/3:- requireSessionReadAuthority/3:-
+                actionParkingMetrics/0:-
                 """);
         assertEntries(JdbcManagedSessionStore.class, """
                 authorizeLifecycle/5::REQUIRED:DEFAULT:false skipContended/2:- lockBounded/1:-
@@ -231,7 +232,7 @@ class ManagedStoreDecompositionTest {
                 assertThat(Modifier.isFinal(field.getModifiers())).as(field.toString()).isTrue();
                 assertThat(field.getType()).isIn(AgentSessionAdmissions.class, AgentSessionCommands.class,
                         AgentSessionQueries.class, AgentEventJournal.class, AgentMessageProjection.class,
-                        AgentTurnExecution.class, AgentTurnHandOff.class);
+                        AgentTurnExecution.class, AgentTurnHandOff.class, AgentStoreRows.class);
             }
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
@@ -251,7 +252,7 @@ class ManagedStoreDecompositionTest {
                 "findReplayWindow/2:-", "findReplayFloorTargets/1:-", "findMaterializationTargets/1:-",
                 "findDispatchable/1:-", "findRuntimeRecoveryParked/1:-", "findPullHeldCancels/1:-", "databaseNow/0:-",
                 "hasDueHarnessRecoveryParked/1:-", "findHarnessRecoveryParked/3:-", "isHarnessSettledPrompt/3:-",
-                "findLeasedTurn/3:-"));
+                "findLeasedTurn/3:-", "actionParkingMetrics/0:-"));
         assertThat(entryPopulation(superclass)).containsExactlyInAnyOrderElementsOf(List.of(
                 "insertSessionCommand/10::REQUIRED:DEFAULT:false",
                 "insertSessionCommand/11::REQUIRED:DEFAULT:false",

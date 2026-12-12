@@ -1,21 +1,12 @@
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionArtifact,
+  DaemonSessionArtifactTurnAction,
+  DaemonSessionArtifactTurnAttribution,
+} from '@qwen-code/sdk/daemon';
 
-export type WebShellArtifactTurnAction =
-  | 'created'
-  | 'updated'
-  | 'referenced'
-  | 'removed';
-
-export interface WebShellArtifactTurnAttribution {
-  turnId: string;
-  action: WebShellArtifactTurnAction;
-  revision: number;
-  updatedAt: string;
-  source: 'tool' | 'hook' | 'client';
-  toolCallId?: string;
-  toolName?: string;
-  hookEventName?: string;
-}
+export type WebShellArtifactTurnAction = DaemonSessionArtifactTurnAction;
+export type WebShellArtifactTurnAttribution =
+  DaemonSessionArtifactTurnAttribution;
 
 export type WebShellArtifactContentStatus =
   | 'none'
@@ -37,7 +28,6 @@ export interface WebShellSessionArtifact extends DaemonSessionArtifact {
   sessionId?: string;
   turnId?: string;
   revision?: number;
-  turnAttributions?: readonly WebShellArtifactTurnAttribution[];
   contentStatus?: WebShellArtifactContentStatus;
   canReadContent?: boolean;
   role?: WebShellArtifactRole;
