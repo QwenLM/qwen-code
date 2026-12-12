@@ -101,6 +101,17 @@ public class HarnessConfiguration {
         }
     }
 
+    /** Action parking lifecycle and Harness suspension metrics. Micrometer is optional, like the actuator. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.binder.MeterBinder")
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.harness", name = "enabled", havingValue = "true")
+    static class ActionParkingObservability {
+        @Bean
+        MicrometerActionParkingMetrics actionParkingMetrics() {
+            return new MicrometerActionParkingMetrics();
+        }
+    }
+
     @Bean
     @ConditionalOnMissingBean(HarnessConnector.class)
     public HarnessConnector unavailableHarnessConnector() {
