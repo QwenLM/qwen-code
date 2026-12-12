@@ -256,6 +256,10 @@ import {
   classifyPromptRequest,
   type SessionPromptAdmission,
 } from './session-prompt-admission.js';
+import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
 import { acquireWorktreeOwnershipOp } from '../server/worktree-ownership-op.js';
 import {
   restoreSessionCore,
@@ -10587,44 +10591,61 @@ export function registerSessionRoutes(
               });
               return;
             }
-            abort.signal.throwIfAborted();
-            runtime.generationGuard?.assertOpen();
-            if (hasIncompatibleReceipt()) {
-              await releaseLease().catch(() => {});
-              return;
-            }
           }
-          admission = admitSessionPrompt(
-            {
-              archiveCoordinator: deps.archiveCoordinator,
-              channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
-              daemonLog,
-              promptDeadlineMs,
-            },
-            {
-              runtime,
-              sessionId,
-              prompt,
-              request: forwardedBody,
-              turnSkillLease,
-              skillDigest,
-              skillPromptHash,
-              sessionSkillEffectsChecked:
-                requireSessionSkillEffects === true ? true : undefined,
-              extensionGeneration,
-              classification,
-              idempotencyKey,
-              requestDeadlineMs,
-              clientId,
-              delivery,
-              signal: abort.signal,
-              onPromptId: (promptId) =>
-                addDaemonRequestAttribute('qwen-code.prompt_id', promptId),
-              onPromptAdmitted: () => {
-                onPromptAdmitted?.();
-                recordInputHistory();
-              },
-            },
+          abort.signal.throwIfAborted();
+          runtime.generationGuard?.assertOpen();
+          const primedTailUuid =
+            idempotencyKey !== undefined &&
+            findPromptReceipt(sessionId, idempotencyKey) !== undefined
+              ? undefined
+              : await prefetchBridgeTranscriptTailUuid(
+                  runtime.bridge,
+                  sessionId,
+                );
+          abort.signal.throwIfAborted();
+          runtime.generationGuard?.assertOpen();
+          if (hasIncompatibleReceipt()) {
+            await releaseLease().catch(() => {});
+            return;
+          }
+          admission = withPrimedTranscriptTailUuid(
+            runtime.bridge,
+            sessionId,
+            primedTailUuid,
+            () =>
+              admitSessionPrompt(
+                {
+                  archiveCoordinator: deps.archiveCoordinator,
+                  channelDeliveryAuthorizations:
+                    deps.channelDeliveryAuthorizations,
+                  daemonLog,
+                  promptDeadlineMs,
+                },
+                {
+                  runtime,
+                  sessionId,
+                  prompt,
+                  request: forwardedBody,
+                  turnSkillLease,
+                  skillDigest,
+                  skillPromptHash,
+                  sessionSkillEffectsChecked:
+                    requireSessionSkillEffects === true ? true : undefined,
+                  extensionGeneration,
+                  classification,
+                  idempotencyKey,
+                  requestDeadlineMs,
+                  clientId,
+                  delivery,
+                  signal: abort.signal,
+                  onPromptId: (promptId) =>
+                    addDaemonRequestAttribute('qwen-code.prompt_id', promptId),
+                  onPromptAdmitted: () => {
+                    onPromptAdmitted?.();
+                    recordInputHistory();
+                  },
+                },
+              ),
           );
         } catch (err) {
           await releaseLease().catch(() => {});
