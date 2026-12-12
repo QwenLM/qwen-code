@@ -305,3 +305,17 @@ change):
   and the `data-managed-output-bytes` anchor the E2E asserts; S1's existing
   imports (`ManagedArtifactContent`, `ManagedToolResultSummary`) remain valid
   there.
+- Container evolution lands through the stacked consumer PRs, not this PR:
+  S4 #20203 (compliant line `276a917d882`, rebased on this head) carries
+  `reader` optional, the registration-time gates for tool-results/usage, the
+  page `rightPanelAvailable` derivation (artifacts/toolResults OR
+  diagnostics with the signals parity), and the `visibleTabs` derivation that
+  retires an open tab when its contribution leaves the list mid-session; S5
+  #20207 then adds only `initialKind`, `compression`, `contextRevision`,
+  `outputTarget.kind`, the context contribution, and the composer
+  context-usage rewiring. Each slice rebases on the previous one so the
+  container delta stays single-sourced; the `available?(host)` predicate was
+  rejected in favour of registration-time conditional spread plus
+  `visibleTabs`. S4's stale PR head `a9b2a342a56` (pre-`capabilities`/`running`
+  base, deleted `running` test props) must be replaced by the compliant line
+  before merge.
