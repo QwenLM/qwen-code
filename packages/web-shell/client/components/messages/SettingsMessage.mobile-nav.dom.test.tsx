@@ -400,6 +400,17 @@ describe('SettingsMessage mobile nav, portal combobox, URL sync, and category re
     }
   });
 
+  it('hides the full settings-file hint on mobile so the scope tabs cannot wrap', () => {
+    const container = renderPanel(makeState([boolSetting()], vi.fn()), {
+      initialScope: 'workspace',
+    });
+    const hint = Array.from(container.querySelectorAll('span')).find((el) =>
+      (el.textContent ?? '').includes('.qwen/settings.json'),
+    );
+    expect(hint).toBeDefined();
+    expect(hint?.className).toContain('max-md:hidden');
+  });
+
   it('restores and re-applies initialScope, clamps standalone workspace deep links, and clears dropped categories on scope switch', async () => {
     vi.stubGlobal(
       'fetch',

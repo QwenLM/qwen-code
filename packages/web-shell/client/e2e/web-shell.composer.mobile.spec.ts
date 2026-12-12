@@ -3318,6 +3318,9 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
 test('shows approval mode and model labels on a dedicated row in narrow new-session viewports without affecting existing sessions @smoke', async ({
   page,
 }, testInfo) => {
+  // Dozens of touch selections and viewport changes run after Vite's cold
+  // transform; give this long scenario a generous ceiling under contention.
+  test.setTimeout(180_000);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'mediaDevices', {

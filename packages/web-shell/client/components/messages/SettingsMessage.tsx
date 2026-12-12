@@ -1806,7 +1806,9 @@ export function SettingsMessage({
                     {t('settings.scope.user')}
                   </TabsTrigger>
                 </TabsList>
-                <span className="text-xs text-muted-foreground">
+                {/* The full path is useful on desktop but wraps the scope
+                    tabs away from the workspace picker on narrow screens. */}
+                <span className="max-md:hidden text-xs text-muted-foreground">
                   {t(
                     scope === 'workspace'
                       ? 'settings.scope.workspaceFileHint'
