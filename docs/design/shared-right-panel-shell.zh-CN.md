@@ -237,3 +237,21 @@ export interface ManagedRightPanelHost {
   S1）。
 - S6 可能在标签达到对等后退役对话框；未再使用的 `ManagedToolResultPanel`
   导出留给该切片决定。
+- 集成期后续项（S6 合入后，按 S1→S6 合入分批顺序）：把
+  `ManagedToolResultsTab` 的 reader 编排替换为 S6 的可内嵌
+  `ManagedToolResultContent`（props 相同，省略 `onClose` 使 shell 的标签关闭
+  成为唯一关闭入口），删除重复的列表/选择/分页/刷新逻辑。S6 合入前 S1 保留
+  自己的标签体，使本 PR 不依赖未合入切片。已对 S6 head `889b096b7f8` 核：
+  内容组件保留刷新行、摘要与 E2E 断言的 `data-managed-output-bytes` 锚点；
+  S1 现有 import（`ManagedArtifactContent`、`ManagedToolResultSummary`）
+  在其上仍成立。
+- 容器演进经堆叠消费者 PR 落地，不在本 PR：S4 #20203（合规线
+  `276a917d882`，已 rebase 到本 head）承载 reader 可选、tool-results/usage
+  注册处门控、页面 rightPanelAvailable 派生（artifacts/toolResults 或
+  diagnostics 含 signals parity）、以及 visibleTabs 派生（贡献中途离列表时
+  收起已开标签）；S5 #20207 随后只加 initialKind、compression、
+  contextRevision、outputTarget.kind、context 贡献与 composer 上下文用量
+  改线。各切片依次 rebase 保证容器 delta 单一来源；available?(host) 谓词
+  被拒绝，改用注册处条件 spread + visibleTabs。S4 过期 PR head
+  `a9b2a342a56`（缺 capabilities/running 基线、删 running 测试 prop）
+  合入前须替换为合规线。
