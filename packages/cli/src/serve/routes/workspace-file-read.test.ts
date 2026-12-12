@@ -953,4 +953,29 @@ describe('artifact workspacePath contract (record_artifact ⇄ GET /file)', () =
       await teardown(h);
     }
   });
+
+  it('round-trips an html file under .qwen/tmp/ recorded from an ordinary session', async () => {
+    const h = await makeHarness();
+    try {
+      const dotDir = path.join(h.workspace, '.qwen', 'tmp');
+      await fsp.mkdir(dotDir, { recursive: true });
+      const html = '<!doctype html><h1>Details</h1>';
+      await fsp.writeFile(path.join(dotDir, 'ask-details.html'), html);
+
+      const workspacePath = await recordedWorkspacePath(
+        h.workspace,
+        '.qwen/tmp/ask-details.html',
+      );
+      expect(workspacePath).toBe('.qwen/tmp/ask-details.html');
+
+      const res = await request(h.app)
+        .get('/file')
+        .query({ path: workspacePath })
+        .set('Host', loopbackHost());
+      expect(res.status).toBe(200);
+      expect(res.body.content).toBe(html);
+    } finally {
+      await teardown(h);
+    }
+  });
 });
