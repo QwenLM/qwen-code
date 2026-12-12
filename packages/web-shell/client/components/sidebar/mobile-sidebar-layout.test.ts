@@ -199,6 +199,14 @@ describe('mobile-sidebar-layout', () => {
         SIDEBAR_COLUMN_HORIZONTAL_PADDING,
       );
     }
+
+    // The reset is what makes the two padded layouts mutually exclusive: with
+    // it gone the rail drawer pads 48px while the model still subtracts 24px,
+    // over-reporting the column by a full 24px. Anchored at line start so a
+    // commented-out declaration cannot satisfy the guard.
+    const railReset = /^\.railLayout\s*\{([^}]*)\}/m.exec(css);
+    expect(railReset, '.railLayout rule missing').not.toBeNull();
+    expect(/padding:\s*([^;]+);/.exec(railReset![1])?.[1].trim()).toBe('0');
   });
 
   it('lets the drawer alone suppress rail hints, keeping mouse and keyboard paths on coarse hosts', () => {

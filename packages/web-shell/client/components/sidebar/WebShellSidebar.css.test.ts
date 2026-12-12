@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
 import postcss from 'postcss';
 import { describe, expect, it } from 'vitest';
 
@@ -411,7 +412,14 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       )
         return;
       for (const selector of rule.selectors) {
-        if (/\.sessionAttention|\.sessionContinuation/.test(selector))
+        // sessionSourceIcon is the third marker moved onto the secondary line
+        // (the scheduled-task cue), and the drawer's opacity protection is
+        // meta-slot-scoped, so an unscoped hide would blank it too.
+        if (
+          /\.sessionAttention|\.sessionContinuation|\.sessionSourceIcon/.test(
+            selector,
+          )
+        )
           hidden.push(selector.replace(/\s+/g, ' ').trim());
       }
     });
@@ -467,4 +475,190 @@ it('scopes custom active styles and excludes disabled rail buttons from hover', 
   expect(sidebarCss).toMatch(
     /\.railLayout\s+\.rail\s+:is\(\.pluginButton, \.footerButton, \.collapseButton\):is\(\s*:hover:where\(:not\(:disabled\)\),/,
   );
+});
+
+/**
+ * Resolves the winning tree-toggle size by proving the competing rules are
+ * mutually exclusive on every reachable drawer/host state. Reading each rule's
+ * own declarations cannot catch a shadowed rule: two rules can tie on
+ * specificity, and the later one then wins on exactly the state the earlier one
+ * names. With at most one sizing rule matching, neither specificity nor document
+ * order can change the answer, so the matched rule *is* the resolved value.
+ */
+describe('session tree toggle cascade', () => {
+  interface ToggleState {
+    coarse: boolean;
+    mobileOpen: boolean;
+    narrow: boolean;
+    ultraNarrow: boolean;
+    actionSheet: boolean;
+  }
+
+  const { document } = new JSDOM('<!doctype html><body></body>').window;
+
+  function toggleFor(state: ToggleState): Element {
+    const aside = document.createElement('aside');
+    aside.className = 'sidebar';
+    if (state.mobileOpen) aside.classList.add('mobileOpen');
+    if (state.narrow) aside.setAttribute('data-narrow', '');
+    if (state.ultraNarrow) aside.setAttribute('data-ultra-narrow', '');
+    if (state.actionSheet) aside.setAttribute('data-action-sheet', '');
+    const row = document.createElement('div');
+    row.className = 'sessionRow sessionTreeRow';
+    row.setAttribute('data-session-tree-depth', '0');
+    const toggle = document.createElement('button');
+    toggle.className = 'sessionTreeToggle';
+    row.appendChild(toggle);
+    aside.appendChild(row);
+    document.body.appendChild(aside);
+    return toggle;
+  }
+
+  // Only the queries the toggle rules actually sit under are modelled; an
+  // unmodelled one throws rather than being silently treated as applicable.
+  function mediaApplies(params: string, state: ToggleState): boolean {
+    const query = params.replace(/\s+/g, ' ').trim();
+    if (query === '(pointer: coarse)') return state.coarse;
+    if (query === '(prefers-reduced-motion: reduce)') return true;
+    throw new Error(`unmodelled media query over a toggle rule: ${query}`);
+  }
+
+  function sizingRulesFor(state: ToggleState): string[] {
+    const toggle = toggleFor(state);
+    const matched: string[] = [];
+    parseOnce().walkRules((rule) => {
+      if (
+        !rule.nodes.some((n) => n.type === 'decl' && n.prop === 'min-height') ||
+        !rule.selectors.some((s) => s.includes('.sessionTreeToggle'))
+      )
+        return;
+      for (let parent = rule.parent; parent; parent = parent.parent!) {
+        if (parent.type === 'atrule' && parent.name === 'media') {
+          if (!mediaApplies(parent.params, state)) return;
+        }
+      }
+      if (rule.selectors.some((s) => toggle.matches(s))) {
+        const minHeight = rule.nodes.find(
+          (n) => n.type === 'decl' && n.prop === 'min-height',
+        );
+        matched.push((minHeight as postcss.Declaration).value);
+      }
+    });
+    toggle.closest('aside')!.remove();
+    return matched;
+  }
+
+  // Attribute combinations measured on the running app (Chromium + WebKit) at
+  // 1024/820 coarse docked, 430/390/320 coarse drawer, 1280 fine docked, 390
+  // fine drawer, and a 260px ultra-narrow host. `undefined` means no sizing rule
+  // applies and the toggle keeps its base 20px height.
+  const states: Array<[string, ToggleState, string | undefined]> = [
+    [
+      'coarse docked tablet',
+      {
+        coarse: true,
+        mobileOpen: false,
+        narrow: false,
+        ultraNarrow: false,
+        actionSheet: true,
+      },
+      '28px',
+    ],
+    [
+      'coarse 430px drawer',
+      {
+        coarse: true,
+        mobileOpen: true,
+        narrow: false,
+        ultraNarrow: false,
+        actionSheet: true,
+      },
+      '28px',
+    ],
+    [
+      'coarse 390px drawer (narrow, not ultra-narrow)',
+      {
+        coarse: true,
+        mobileOpen: true,
+        narrow: true,
+        ultraNarrow: false,
+        actionSheet: true,
+      },
+      '28px',
+    ],
+    [
+      'coarse 320px drawer (narrow, not ultra-narrow)',
+      {
+        coarse: true,
+        mobileOpen: true,
+        narrow: true,
+        ultraNarrow: false,
+        actionSheet: true,
+      },
+      '28px',
+    ],
+    [
+      'fine-pointer 1280px docked',
+      {
+        coarse: false,
+        mobileOpen: false,
+        narrow: false,
+        ultraNarrow: false,
+        actionSheet: false,
+      },
+      undefined,
+    ],
+    [
+      'fine-pointer 390px drawer',
+      {
+        coarse: false,
+        mobileOpen: true,
+        narrow: true,
+        ultraNarrow: false,
+        actionSheet: true,
+      },
+      '28px',
+    ],
+    [
+      'coarse 260px ultra-narrow drawer',
+      {
+        coarse: true,
+        mobileOpen: true,
+        narrow: true,
+        ultraNarrow: true,
+        actionSheet: true,
+      },
+      '24px',
+    ],
+    [
+      'coarse 260px ultra-narrow docked',
+      {
+        coarse: true,
+        mobileOpen: false,
+        narrow: false,
+        ultraNarrow: true,
+        actionSheet: true,
+      },
+      undefined,
+    ],
+  ];
+
+  it('resolves one unambiguous toggle size per reachable state', () => {
+    const resolved: Record<string, string | undefined> = {};
+    for (const [name, state, expected] of states) {
+      const matched = sizingRulesFor(state);
+      // More than one match means the winner is decided by specificity and
+      // document order, which is how a narrow-band rule gets shadowed.
+      expect({ [name]: matched.length }).toEqual({
+        [name]: expected === undefined ? 0 : 1,
+      });
+      resolved[name] = matched[0];
+    }
+    expect(resolved).toEqual(
+      Object.fromEntries(states.map(([name, , expected]) => [name, expected])),
+    );
+    // Both bands must actually be exercised, or the table proves nothing.
+    expect(Object.values(resolved)).toContain('24px');
+    expect(Object.values(resolved)).toContain('28px');
+  });
 });

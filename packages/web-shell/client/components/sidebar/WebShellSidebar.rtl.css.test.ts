@@ -101,40 +101,86 @@ describe('mobile and narrow drawer session layout in RTL', () => {
     )[0];
     expect(narrowStatus?.decls.get('inset-inline-start')).toBe('32px');
 
-    const narrowToggle = collectRules(
+    const compactToggle = collectRules(
       (_rule, sel) =>
-        sel === `.sidebar.mobileOpen[data-narrow] ${ROW} .sessionTreeToggle`,
+        sel ===
+        `.sidebar.mobileOpen[data-ultra-narrow] ${ROW} .sessionTreeToggle`,
     )[0];
-    expect(narrowToggle?.decls.get('padding-inline')).toBe('6px 4px');
+    expect(compactToggle?.decls.get('padding-inline')).toBe('6px 4px');
   });
 
-  it('keeps every touch-layout rule free of physical inline properties', () => {
-    // A per-declaration spot check leaves the rest of the layout unpinned: a
-    // padding-inline-end -> padding-right swap anywhere in these rules would
-    // mirror incorrectly in RTL while the named assertions stayed green.
-    const physical =
-      /^(left|right|margin-left|margin-right|padding-left|padding-right|border-left|border-right|border-left-width|border-right-width|text-align)$/;
+  it('keeps every touch-layout rule free of physical direction, shorthands included', () => {
+    // Fail-closed on direction rather than listing physical longhands: an
+    // 11-name denylist both misses `border-right-width`-style siblings and lets
+    // an asymmetric `padding: 0 9px 0 0` through, and scanning only
+    // [data-action-sheet] selectors leaves the root-level two-line, worktree and
+    // secondary-metadata rules unscanned entirely.
+    const physicalLonghand =
+      /^(left|right|(margin|padding|border)-(left|right)(-.+)?|border-(top|bottom)-(left|right)-radius)$/;
+    const directionalValue = /^(text-align|float|clear)$/;
+    const boxShorthand =
+      /^(margin|padding|inset|border-width|border-style|border-color|scroll-margin|scroll-padding)$/;
+
+    /** Splits a value on top-level whitespace so `calc(...)` stays one token. */
+    function parts(value: string): string[] {
+      const out: string[] = [];
+      let depth = 0;
+      let current = '';
+      for (const ch of value) {
+        if (ch === '(') depth++;
+        if (ch === ')') depth--;
+        if (depth === 0 && /\s/.test(ch)) {
+          if (current) out.push(current);
+          current = '';
+          continue;
+        }
+        current += ch;
+      }
+      if (current) out.push(current);
+      return out;
+    }
+
     const offenders: string[] = [];
     let scanned = 0;
     const scan = (rule: postcss.Rule) => {
       scanned++;
       for (const decl of rule.nodes) {
-        if (decl.type !== 'decl' || !physical.test(decl.prop)) continue;
+        if (decl.type !== 'decl') continue;
+        const { prop, value } = decl;
+        const asymmetric =
+          boxShorthand.test(prop) &&
+          (() => {
+            const p = parts(value);
+            return p.length === 4 && p[1] !== p[3];
+          })();
+        if (
+          !physicalLonghand.test(prop) &&
+          !(
+            directionalValue.test(prop) && /^(left|right)$/.test(value.trim())
+          ) &&
+          !asymmetric
+        )
+          continue;
         offenders.push(
-          `${rule.selector.replace(/\s+/g, ' ')} { ${decl.prop}: ${decl.value} }`,
+          `${rule.selector.replace(/\s+/g, ' ')} { ${prop}: ${value} }`,
         );
       }
     };
+    // Every family the touch session-row layout uses, not just the ones keyed
+    // on the action-sheet attribute.
+    const touchLayout =
+      /data-action-sheet|data-ultra-narrow|data-narrow|mobileOpen|sessionRow|sessionMetaSlot|sessionSecondaryMeta|sessionWorktreeBadge/;
     css.walkRules((rule) => {
-      if (/data-action-sheet/.test(rule.selector)) scan(rule);
+      if (touchLayout.test(rule.selector)) scan(rule);
     });
     css.walkAtRules('media', (media) => {
       if (!/pointer:\s*coarse/.test(media.params)) return;
       media.walkRules((rule) => {
-        if (rule.parent === media) scan(rule);
+        if (rule.parent === media && !touchLayout.test(rule.selector))
+          scan(rule);
       });
     });
-    expect(scanned).toBeGreaterThan(20);
+    expect(scanned).toBeGreaterThan(60);
     expect(offenders).toEqual([]);
   });
 });

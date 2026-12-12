@@ -2013,7 +2013,6 @@ button.livePendingSession:hover {
 
 .sessionSecondaryMeta [data-web-shell-pr-badge] {
   margin-inline-start: 0;
-  margin-left: 0;
   padding: 0 5px;
   border-radius: 999px;
   background: color-mix(
@@ -2201,7 +2200,12 @@ button.livePendingSession:hover {
     pointer-events: none;
   }
 
-  .sidebar.mobileOpen[data-narrow]
+  /* Complementary to the wide `[data-action-sheet]:not([data-ultra-narrow])`
+     toggle rule below, which owns every roomier drawer at 28px. Keying both on
+     the same attribute keeps them mutually exclusive: a `data-narrow` key here
+     would tie on specificity and lose to that later rule on 320/390px phones,
+     leaving this declaration shadowed exactly where it reads as applicable. */
+  .sidebar.mobileOpen[data-ultra-narrow]
     .sessionRow:not(.archivedRow)
     .sessionTreeToggle {
     min-height: 24px;

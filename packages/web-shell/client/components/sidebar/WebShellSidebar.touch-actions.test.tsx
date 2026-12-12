@@ -989,6 +989,41 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     );
   });
 
+  it('reclassifies the open drawer on window resize when no container width is measured', async () => {
+    setTouchMedia(true);
+    const innerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')!;
+    const setInnerWidth = (value: number) =>
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value,
+      });
+    try {
+      // Without a measured container width the viewport is the only host
+      // measurement, and the resize listener is the only thing that refreshes
+      // it. A purely functional helper test cannot see a missing subscription.
+      setInnerWidth(1280);
+      renderSidebar({ mobileOpen: true, layout: 'rail' });
+      await flushSidebar();
+      const aside = container.querySelector('aside')!;
+      expect(aside.hasAttribute('data-narrow')).toBe(false);
+
+      setInnerWidth(390);
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(aside.hasAttribute('data-narrow')).toBe(true);
+
+      setInnerWidth(1280);
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(aside.hasAttribute('data-narrow')).toBe(false);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', innerWidth);
+    }
+  });
+
   it('surfaces and triggers /autofix-pr actions inside the touch Action Sheet for open PR rows', async () => {
     setTouchMedia(true);
     const startInNewSession = vi.fn().mockResolvedValue(undefined);
@@ -1151,6 +1186,74 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       bgRow!.querySelector('[data-web-shell-session-background-running]'),
     ).not.toBeNull();
     expect(bgRow!.querySelector('[class*="sessionLoading"]')).toBeNull();
+    // The either/or guard must actually displace the unread dot: without this,
+    // dropping `&& !backgroundRunning` stacks both dots in the same left slot
+    // and every assertion above still holds.
+    expect(
+      bgRow!.querySelector('[data-web-shell-session-completed-unread]'),
+    ).toBeNull();
+
+    // The displacement is temporary, not a lost unread state: once background
+    // work clears, the same row must show the unread cue again.
+    active.sessions = [
+      { ...session, hasActivePrompt: false, hasRunningBackgroundTasks: false },
+    ];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    const settledRow = row();
+    expect(
+      settledRow?.querySelector('[data-web-shell-session-completed-unread]'),
+    ).not.toBeNull();
+    expect(
+      settledRow?.querySelector('[data-web-shell-session-background-running]'),
+    ).toBeNull();
+  });
+
+  it('does not manufacture an unread cue when only background work starts and finishes', async () => {
+    setTouchMedia(true);
+    const session = {
+      sessionId: 'bg-only',
+      workspaceCwd: '/tmp/project',
+      displayName: 'BG only mobile',
+      hasActivePrompt: false,
+    };
+    const props = {
+      mobileOpen: true,
+      layout: 'rail' as const,
+      containerWidth: 390,
+    };
+    const row = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
+      ).find((r) => r.textContent?.includes('BG only mobile'));
+    const unreadDot = () =>
+      row()?.querySelector('[data-web-shell-session-completed-unread]');
+
+    // The row never ran a turn, so it is read throughout. Only the background
+    // flag moves: counting background work as "running" in the promotion
+    // tracker would delete the id on start and re-add it on finish, inventing
+    // an unread cue for a row the user never left unread.
+    active.sessions = [{ ...session, hasRunningBackgroundTasks: false }];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    expect(unreadDot()).toBeNull();
+
+    active.sessions = [{ ...session, hasRunningBackgroundTasks: true }];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    expect(
+      row()?.querySelector('[data-web-shell-session-background-running]'),
+    ).not.toBeNull();
+    expect(unreadDot()).toBeNull();
+
+    active.sessions = [{ ...session, hasRunningBackgroundTasks: false }];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    expect(unreadDot()).toBeNull();
   });
 
   it('keeps the right spinner when an unread row resumes active work, because the unread dot owns the left slot', async () => {

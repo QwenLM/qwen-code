@@ -79,8 +79,14 @@ describe('SessionPrBadge in-app activation', () => {
       expect(button?.getAttribute('aria-haspopup')).toBe('dialog');
       expect(button?.textContent).toContain('#19867');
 
+      // Tap the icon, not the button box: a 20px badge is usually hit on its
+      // glyph, so event.target is the <svg>. The sheet stores this argument as
+      // its returnFocusEl and only checks isConnected before focusing, so
+      // handing it event.target would silently drop focus to <body> on close.
+      const icon = button!.querySelector('svg');
+      expect(icon).not.toBeNull();
       act(() => {
-        button!.dispatchEvent(
+        icon!.dispatchEvent(
           new MouseEvent('click', { bubbles: true, cancelable: true }),
         );
       });
