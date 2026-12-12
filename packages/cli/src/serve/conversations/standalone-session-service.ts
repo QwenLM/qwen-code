@@ -1409,9 +1409,14 @@ export class StandaloneSessionService {
   }
 
   private async readJournalFingerprint(): Promise<string | undefined> {
-    const ids = await this.options.deletionJournal.listSessionIds(
-      MAX_JOURNAL_ENTRIES + 1,
-    );
+    let ids: readonly string[];
+    try {
+      ids = await this.options.deletionJournal.listSessionIds(
+        MAX_JOURNAL_ENTRIES + 1,
+      );
+    } catch {
+      return undefined;
+    }
     return ids.length <= MAX_JOURNAL_ENTRIES ? JSON.stringify(ids) : undefined;
   }
 

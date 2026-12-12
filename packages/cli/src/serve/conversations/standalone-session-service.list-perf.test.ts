@@ -595,6 +595,48 @@ describe('standalone list performance', () => {
     },
   );
 
+  it('drops and does not arm on a raw page row whose session id is malformed', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const malformedRow = {
+        ...summary(sessionId),
+        sessionId: 'not-a-session-id',
+      } as unknown as BridgeSessionSummary;
+      const harness = createHarness([malformedRow, summary()]);
+      const first = await harness.service.listConditional({}, 'W/"miss"');
+      expect(first.result?.sessions.map((s) => s.sessionId)).toEqual([
+        sessionId,
+      ]);
+      expect(harness.deletionJournal.hasRecord).toHaveBeenCalledTimes(1);
+      expect(harness.deletionJournal.hasRecord).toHaveBeenCalledWith(sessionId);
+      const second = await harness.service.listConditional({}, first.etag);
+      expect(second.result).toBeDefined();
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('degrades to a full unarmed list when the deletion journal cannot be read', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      const armed = await harness.service.listConditional({}, 'W/"miss"');
+      expect(
+        (await harness.service.listConditional({}, armed.etag)).result,
+      ).toBeUndefined();
+
+      harness.deletionJournal.listSessionIds.mockRejectedValue(
+        new Error('journal unreadable'),
+      );
+      const degraded = await harness.service.listConditional({}, armed.etag);
+      expect(degraded.result?.sessions).toHaveLength(1);
+      const again = await harness.service.listConditional({}, degraded.etag);
+      expect(again.result?.sessions).toHaveLength(1);
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
   it('does not arm a conditional record when a page suppresses case conflicts', async () => {
     const harness = createHarness([
       summary(sessionId),
@@ -917,11 +959,18 @@ describe('standalone list performance', () => {
         };
       });
 
+      const digest = vi.spyOn(
+        harness.service as unknown as {
+          fingerprintChatsDirectorySnapshots: (...args: unknown[]) => string;
+        },
+        'fingerprintChatsDirectorySnapshots',
+      );
       const unconditional = await harness.service.listConditional();
       expect(primed).toBe(false);
       expect(listPage).toHaveBeenCalledTimes(1);
       expect(unconditional.result).toBeDefined();
       expect(harness.deletionJournal.listSessionIds).not.toHaveBeenCalled();
+      expect(digest).not.toHaveBeenCalled();
 
       const conditional = await harness.service.listConditional({}, 'W/"miss"');
       expect(conditional.result).toBeDefined();
@@ -1057,6 +1106,17 @@ describe('standalone list performance', () => {
       expect(caches.durable.size).toBe(512);
       expect(caches.durable.has(ids[0])).toBe(false);
       expect(caches.durable.has(ids[ids.length - 1])).toBe(true);
+
+      const [oldest, secondOldest] = [...caches.durable.keys()];
+      const evicted = ids.find((id) => !caches.durable.has(id))!;
+      harness.setPage([summary(oldest)]);
+      await harness.service.list();
+      harness.setPage([summary(evicted)]);
+      await harness.service.list();
+      expect(caches.durable.size).toBe(512);
+      expect(caches.durable.has(evicted)).toBe(true);
+      expect(caches.durable.has(oldest)).toBe(true);
+      expect(caches.durable.has(secondOldest)).toBe(false);
     } finally {
       await fs.rm(directory, { recursive: true, force: true });
     }
