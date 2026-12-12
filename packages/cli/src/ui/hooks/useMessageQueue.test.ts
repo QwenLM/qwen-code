@@ -144,6 +144,57 @@ describe('useMessageQueue', () => {
     });
   });
 
+  it('keeps an earlier map-less queued placeholder inert when a later paste reuses its base', () => {
+    const { result } = renderHook(() => useMessageQueue());
+    const placeholder = '[Pasted Content 1200 chars]';
+    const body = 'N'.repeat(1200);
+    act(() => {
+      result.current.addMessage(placeholder, false, undefined, false, {
+        displayText: placeholder,
+      });
+      result.current.addMessage(body, false, undefined, false, {
+        displayText: placeholder,
+        pasteExpansions: new Map([[placeholder, body]]),
+      });
+    });
+    const popped = result.current.popAllMessages();
+    expect(popped).toMatchObject({
+      displayText: `${placeholder}\n\n${placeholder} #2`,
+      pasteExpansions: new Map([[`${placeholder} #2`, body]]),
+    });
+    expect(
+      expandPendingPastePlaceholders(
+        popped?.displayText ?? '',
+        popped?.pasteExpansions ?? new Map(),
+      ),
+    ).toBe(`${placeholder}\n\n${body}`);
+  });
+
+  it('reserves literal labels following a queued paste', () => {
+    const { result } = renderHook(() => useMessageQueue());
+    const base = '[Pasted Content 1200 chars]';
+    const body = 'N'.repeat(1200);
+    act(() => {
+      result.current.addMessage(body, false, undefined, false, {
+        displayText: base,
+        pasteExpansions: new Map([[base, body]]),
+      });
+      result.current.addMessage(base, false, undefined, false, {
+        displayText: base,
+      });
+      result.current.addMessage(base + ' #2', false, undefined, false, {
+        displayText: base + ' #2',
+      });
+    });
+    const popped = result.current.popAllMessages();
+    expect(
+      expandPendingPastePlaceholders(
+        popped?.displayText ?? '',
+        popped?.pasteExpansions ?? new Map(),
+      ),
+    ).toBe(`${body}\n\n${base}\n\n${base} #2`);
+  });
+
   it('should initialize with empty queue', () => {
     const { result } = renderHook(() => useMessageQueue());
 

@@ -23,9 +23,7 @@ export function expandPendingPastePlaceholders(
 function placeholderPattern(pastes: ReadonlyMap<string, string>): RegExp {
   const escapedPlaceholders = Array.from(pastes.keys())
     .sort((a, b) => b.length - a.length)
-    .map((placeholderValue) =>
-      placeholderValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-    );
+    .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return new RegExp(escapedPlaceholders.join('|'), 'g');
 }
 
@@ -93,17 +91,95 @@ export function collapseRewrite(
 export const REWRITE_CHANGED_PASTE =
   'A prompt.submit hook changed pasted text in this prompt, so it was not sent. A hook keeps a paste out by dropping the prompt.';
 
+const visiblePattern = /\[Pasted Content \d+ chars\](?: #\d+)?/g;
+
+// A literal #25 must not acquire a live #2 (or base) when another paste
+// arrives. A known #2 followed by a typed digit still expands as #2 + digit.
+export function visiblePasteLabels(text: string): Set<string> {
+  const labels = new Set<string>();
+  for (const label of text.match(visiblePattern) ?? []) {
+    labels.add(label);
+    const suffix = label.indexOf(' #');
+    if (suffix === -1) continue;
+    labels.add(label.slice(0, suffix));
+    // Generated IDs are safe integers. Bound the work for arbitrary input.
+    const limit = Math.min(
+      label.length - 1,
+      suffix + 2 + String(Number.MAX_SAFE_INTEGER).length,
+    );
+    for (let end = suffix + 3; end <= limit; end++) {
+      labels.add(label.slice(0, end));
+    }
+  }
+  return labels;
+}
+
+/** Reserve literal labels before assigning ids, regardless of queue order. */
+export function joinPasteDrafts(
+  drafts: ReadonlyArray<{
+    displayText: string;
+    pasteExpansions?: ReadonlyMap<string, string>;
+  }>,
+  separator: string,
+  pending: ReadonlyMap<string, string> = new Map(),
+) {
+  const literals = drafts.flatMap(({ displayText, pasteExpansions }) =>
+    (displayText.match(visiblePattern) ?? []).filter(
+      (label) => !pasteExpansions?.has(label),
+    ),
+  );
+  let pasteExpansions = new Map(pending);
+  const occupied = literals.join('\n');
+  for (const label of visiblePasteLabels(occupied)) {
+    pasteExpansions.delete(label);
+  }
+  // Renaming #3 followed by a typed 5 to #2 would alias a sibling's #25.
+  const batchLabels = visiblePasteLabels(
+    drafts.map((draft) => draft.displayText).join('\n'),
+  );
+  const displayTexts = drafts.map((draft) => {
+    if (!draft.pasteExpansions?.size) return draft.displayText;
+    const restored = restorePasteDraft(
+      draft.displayText,
+      draft.pasteExpansions,
+      pasteExpansions,
+      occupied,
+      batchLabels,
+    );
+    pasteExpansions = restored.pasteExpansions;
+    return restored.text;
+  });
+  return {
+    displayTexts,
+    displayText: displayTexts.join(separator),
+    pasteExpansions,
+  };
+}
+
 export function restorePasteDraft(
   text: string,
   restored: ReadonlyMap<string, string>,
   pending: ReadonlyMap<string, string>,
+  occupiedText = '',
+  batchLabels: ReadonlySet<string> = new Set(),
 ): { text: string; pasteExpansions: Map<string, string> } {
   const pasteExpansions = new Map(pending);
-  const reserved = new Set([...pending.keys(), ...restored.keys()]);
+  const occupied = visiblePasteLabels(occupiedText);
+  const keys = [...pending.keys(), ...restored.keys()];
+  const reserved = new Set([
+    ...keys,
+    ...visiblePasteLabels(keys.join('\n')),
+    ...occupied,
+    ...visiblePasteLabels(text),
+    ...batchLabels,
+  ]);
   const renamed = new Map<string, string>();
   for (const [placeholder, body] of restored) {
     let target = placeholder;
-    if (pasteExpansions.has(target) && pasteExpansions.get(target) !== body) {
+    if (
+      (pasteExpansions.has(target) || occupied.has(target)) &&
+      pasteExpansions.get(target) !== body
+    ) {
       const base = placeholder.replace(/ #\d+$/, '');
       let id = 2;
       while (reserved.has(`${base} #${id}`)) id++;
@@ -171,14 +247,8 @@ export function framePasteExpansion(
   pendingPastes: ReadonlyMap<string, string>,
 ): string {
   if (pendingPastes.size === 0) return value;
-  const placeholders = Array.from(pendingPastes.keys()).sort(
-    (a, b) => b.length - a.length,
-  );
-  const escapedPlaceholders = placeholders.map((placeholder) =>
-    placeholder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-  );
   const placeholderRegex = new RegExp(
-    `[ \\t]*(?:${escapedPlaceholders.join('|')})[ \\t]*`,
+    `[ \\t]*(?:${placeholderPattern(pendingPastes).source})[ \\t]*`,
     'g',
   );
   let matched = 0;

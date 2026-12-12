@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  joinPasteDrafts,
   collapsePastes,
   collapseRewrite,
   expandPendingPastePlaceholders,
@@ -30,6 +31,153 @@ describe('restorePasteDraft', () => {
         restored.pasteExpansions,
       ),
     ).toBe(`${literal}\n${body}\nappend instruction`);
+  });
+
+  it.each(['', ' #2'])(
+    'keeps a typed ticket separate from a second paste with suffix "%s"',
+    (suffix) => {
+      const base = '[Pasted Content 1200 chars]';
+      const result = joinPasteDrafts(
+        [
+          {
+            displayText: base + ' #2',
+            pasteExpansions: new Map([[base, 'first']]),
+          },
+          {
+            displayText: base + suffix,
+            pasteExpansions: new Map([[base + suffix, 'second']]),
+          },
+        ],
+        '\n',
+      );
+      expect(
+        expandPendingPastePlaceholders(
+          result.displayText,
+          result.pasteExpansions,
+        ),
+      ).toBe('first #2\nsecond');
+    },
+  );
+
+  it('expands a numbered paste followed by a digit and prefers a longer live id', () => {
+    const base = '[Pasted Content 1200 chars]';
+    const typed = base + ' #25';
+    const pastes = new Map([[base + ' #2', 'body']]);
+    for (const includeBase of [false, true]) {
+      if (includeBase) pastes.set(base, 'other');
+      expect(expandPendingPastePlaceholders(typed, pastes)).toBe('body5');
+      expect(framePasteExpansion(typed, pastes)).toContain(
+        '</clipboard-paste>\n5',
+      );
+    }
+    pastes.set(typed, 'longer');
+    expect(expandPendingPastePlaceholders(typed, pastes)).toBe('longer');
+  });
+
+  it.each([true, false])(
+    'keeps literal #25 clear of a #2 prefix with pending=%s',
+    (pending) => {
+      const base = '[Pasted Content 1200 chars]';
+      const literal = base + ' #25';
+      const result = joinPasteDrafts(
+        [
+          { displayText: literal },
+          {
+            displayText: base + ' #2',
+            pasteExpansions: new Map([[base + ' #2', 'body']]),
+          },
+        ],
+        '\n',
+        pending ? new Map([[base + ' #2', 'old']]) : undefined,
+      );
+      expect(
+        expandPendingPastePlaceholders(
+          result.displayText,
+          result.pasteExpansions,
+        ),
+      ).toBe(literal + '\nbody');
+    },
+  );
+
+  it.each([true, false])(
+    'avoids renaming a paste plus digit into a sibling id with pending=%s',
+    (pending) => {
+      const base = '[Pasted Content 1200 chars]';
+      const sibling = new Map([[base + ' #25', 'B']]);
+      const result = joinPasteDrafts(
+        [
+          {
+            displayText: base + ' #35',
+            pasteExpansions: new Map([[base + ' #3', 'A']]),
+          },
+          { displayText: base + ' #25', pasteExpansions: sibling },
+        ],
+        '\n',
+        pending ? sibling : undefined,
+      );
+      expect(
+        expandPendingPastePlaceholders(
+          result.displayText,
+          result.pasteExpansions,
+        ),
+      ).toBe('A5\nB');
+    },
+  );
+
+  it('reserves literal numbered labels before assigning a base', () => {
+    const base = '[Pasted Content 1200 chars]';
+    const literal = `${base} #2`;
+    const restored = joinPasteDrafts(
+      [
+        { displayText: literal },
+        {
+          displayText: base,
+          pasteExpansions: new Map([[base, 'restored body']]),
+        },
+      ],
+      '\n',
+    );
+    expect(restored.displayText).toBe(`${literal}\n${base} #3`);
+    expect(
+      expandPendingPastePlaceholders(
+        restored.displayText,
+        restored.pasteExpansions,
+      ),
+    ).toBe(`${literal}\nrestored body`);
+    expect(framePasteExpansion(literal, restored.pasteExpansions)).toBe(
+      literal,
+    );
+  });
+
+  it('reserves map-less placeholders in text appended by the caller', () => {
+    const base = '[Pasted Content 1200 chars]';
+    const restored = restorePasteDraft(
+      base,
+      new Map([[base, 'restored body']]),
+      new Map([[base, 'current body']]),
+      `${base} #2`,
+    );
+    expect(restored.text).toBe(`${base} #3`);
+    expect(restored.pasteExpansions).toEqual(
+      new Map([
+        [base, 'current body'],
+        [`${base} #3`, 'restored body'],
+      ]),
+    );
+  });
+
+  it('renames a restored base that collides with appended map-less text', () => {
+    const base = '[Pasted Content 1200 chars]';
+    const restored = restorePasteDraft(
+      base,
+      new Map([[base, 'restored body']]),
+      new Map(),
+      base,
+    );
+    expect(restored.text).toBe(`${base} #2`);
+    expect(restored.pasteExpansions).toEqual(
+      new Map([[`${base} #2`, 'restored body']]),
+    );
   });
 
   it('renames colliding same-size snapshots without altering their siblings', () => {
@@ -64,6 +212,18 @@ describe('shared model paste encoding', () => {
         new Map([['[Pasted Content 5 chars]', 'paste']]),
       ),
     ).toBe('typed only');
+  });
+
+  it.each([' #123', ' #2'])('keeps typed %s after a mapped paste', (suffix) => {
+    const base = '[Pasted Content 1200 chars]';
+    const text = base + suffix;
+    const body = 'N'.repeat(1200);
+    const pastes = new Map([[base, body]]);
+    expect(expandPendingPastePlaceholders(text, pastes)).toBe(body + suffix);
+    expect(framePasteExpansion(text, pastes)).toBe(
+      `<clipboard-paste>\n${body}\n</clipboard-paste>\n${suffix.trim()}\n${CLIPBOARD_PASTE_FRAMING}`,
+    );
+    expect(collapseRewrite(text, 'changed', pastes)).toBeUndefined();
   });
 
   it('escapes payload markers and backslashes, with one attribution for two pastes', () => {
