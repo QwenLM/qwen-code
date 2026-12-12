@@ -89,7 +89,7 @@ import {
   findApiHistoryPromptIndex,
   getApiHistoryPromptId,
   getLastApiHistoryPromptId,
-  getLastApiPromptCancellation,
+  getLastApiPromptRecoveryBlock,
   markApiHistoryPrompt,
 } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
@@ -6716,21 +6716,23 @@ export class Session implements SessionContext {
     }
   }
 
-  async #getTurnCancellation() {
+  async #getTurnRecoveryBlock(kind = this.#getRecoveryPlan(false)?.kind) {
     const recorder = this.config.getChatRecordingService();
     if (!recorder) throw new Error('Recovery requires a session transcript');
-    return getLastApiPromptCancellation(
+    return getLastApiPromptRecoveryBlock(
       this.#getCurrentChat().getHistoryShallow(),
       await recorder.readActiveTranscriptChain(),
+      { checkSettledPrompt: kind === 'interrupted_prompt' },
     );
   }
 
   async #isContinueBlocked(confirmCancellation?: unknown): Promise<boolean> {
-    const cancellation = await this.#getTurnCancellation();
+    const block = await this.#getTurnRecoveryBlock();
     return (
-      (cancellation !== undefined &&
-        cancellation.confirmationId === undefined) ||
-      confirmCancellation !== cancellation?.confirmationId
+      (block !== undefined &&
+        block.reason !== 'manual_retry' &&
+        block.confirmationId === undefined) ||
+      confirmCancellation !== block?.confirmationId
     );
   }
 
@@ -6806,15 +6808,18 @@ export class Session implements SessionContext {
     const initial = this.getRecoveryStatus();
     if (!initial.canContinue) return initial;
     try {
-      const cancellation = await this.#getTurnCancellation();
+      const block = await this.#getTurnRecoveryBlock(initial.kind);
       const status = this.getRecoveryStatus();
-      if (cancellation && !cancellation.confirmationId) {
+      if (block && block.reason !== 'manual_retry' && !block.confirmationId) {
         return { ...status, canContinue: false };
       }
       return {
         ...status,
-        ...(status.canContinue && cancellation?.confirmationId
-          ? { cancellationConfirmationId: cancellation.confirmationId }
+        ...(status.canContinue && status.kind === 'interrupted_prompt' && !block
+          ? { canAutoContinue: true }
+          : {}),
+        ...(status.canContinue && block?.confirmationId
+          ? { cancellationConfirmationId: block.confirmationId }
           : {}),
       };
     } catch {
@@ -11310,11 +11315,20 @@ export class Session implements SessionContext {
     const finalAnswer = truncateTurnText(recording.finalAnswer.finalText);
     const stopReason =
       response?.stopReason ?? (state === 'cancelled' ? 'cancelled' : undefined);
+    const generator =
+      state === 'error' ? this.config.getContentGeneratorConfig?.() : undefined;
     const payload: TurnResultRecordPayload = {
       promptId: recording.promptId,
       state,
       ...(stopReason !== undefined ? { stopReason } : {}),
-      ...(state === 'error' ? { error: normalizeTurnResultError(error) } : {}),
+      ...(state === 'error'
+        ? {
+            error: normalizeTurnResultError(error, {
+              authType: generator?.authType,
+              extraRetryErrorCodes: generator?.retryErrorCodes,
+            }),
+          }
+        : {}),
       ...(recording.startedAt !== undefined
         ? { startedAt: recording.startedAt }
         : {}),

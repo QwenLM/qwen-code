@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { InvalidStreamError } from '../core/invalid-stream-error.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -2191,6 +2192,37 @@ describe('ChatRecordingService', () => {
       ).toEqual({ message: 'Unknown error' });
     });
 
+    it('persists the empty stream discriminator for session recovery', () => {
+      expect(
+        normalizeTurnResultError(
+          new InvalidStreamError('empty stream', 'NO_RESPONSE_TEXT'),
+        ),
+      ).toEqual({ message: 'empty stream', code: 'NO_RESPONSE_TEXT' });
+    });
+
+    it.each([400, 429, 500])(
+      'retains a status-only provider failure (%i)',
+      (status) => {
+        const error = Object.assign(new Error('provider failure'), { status });
+        expect(normalizeTurnResultError(error)).toEqual({
+          message: 'provider failure',
+          code: String(status),
+        });
+      },
+    );
+
+    it('uses the active provider retry policy before recording a failure', () => {
+      const error = Object.assign(new Error('Provider-specific throttle'), {
+        code: '4999',
+        status: 4999,
+      });
+      expect(normalizeTurnResultError(error, {}).canManuallyRetry).toBe(false);
+      expect(
+        normalizeTurnResultError(error, { extraRetryErrorCodes: [4999] })
+          .canManuallyRetry,
+      ).toBe(true);
+    });
+
     it('preserves the RPC code of session writer errors', () => {
       expect(normalizeTurnResultError(new SessionWriterLostError())).toEqual(
         expect.objectContaining({ code: '-32021' }),
@@ -2257,6 +2289,10 @@ describe('ChatRecordingService', () => {
       expect(failed({ message: '' })).toBe(false);
       expect(failed({ message: 'boom', code: '' })).toBe(false);
       expect(failed({ message: 'boom' })).toBe(true);
+      expect(failed({ message: 'boom', canManuallyRetry: false })).toBe(true);
+      expect(failed({ message: 'boom', canManuallyRetry: 'false' })).toBe(
+        false,
+      );
     });
 
     it('records a settled turn outcome as a system payload', async () => {

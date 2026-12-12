@@ -380,6 +380,7 @@ export {
   type ApiUserPromptOptions,
 } from './services/api-user-prompt.js';
 export * from './services/chatRecordingService.js';
+export * from './services/turn-result-error-payload.js';
 export * from './services/branch-points.js';
 export * from './services/cronScheduler.js';
 export type {
