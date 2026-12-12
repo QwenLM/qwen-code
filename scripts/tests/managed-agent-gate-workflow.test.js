@@ -261,9 +261,9 @@ describe('Managed Agent gate path matching', () => {
 });
 
 describe('Managed Agent gate triggers', () => {
-  it('runs on every PR, approval, main push and merge group', () => {
+  it('includes feature bases for PRs but keeps pushes limited to main', () => {
     expect(gate.on).toEqual({
-      pull_request: { branches: ['main'] },
+      pull_request: { branches: ['main', 'feat/**'] },
       pull_request_review: { types: ['submitted'] },
       push: { branches: ['main'] },
       merge_group: null,
@@ -326,14 +326,14 @@ describe('Managed Agent gate triggers', () => {
 });
 
 describe('Managed Agent gate required check', () => {
-  const name = (event, tier, result) =>
+  const name = (event, tier, result, base = 'main') =>
     evaluate(gate.jobs.gate.name, {
       github: github(
         event,
         event === 'pull_request_review'
           ? {
               review: { state: 'approved' },
-              pull_request: { state: 'open' },
+              pull_request: { state: 'open', base: { ref: base } },
             }
           : {},
       ),
@@ -361,6 +361,12 @@ describe('Managed Agent gate required check', () => {
       expect(name(event, tier, result)).toBe(expected);
     },
   );
+
+  it('distinguishes full reports for different feature bases', () => {
+    expect(name('pull_request_review', 'full', 'success', 'feat/a/b')).toBe(
+      'Managed Agent full suite (feat/a/b)',
+    );
+  });
 
   it.each([
     ['pull_request', 'fast', false, true],
@@ -537,7 +543,9 @@ describe('Managed Agent gate tier selection', () => {
       '#!/usr/bin/env bash',
       'if [[ -n "${FAKE_FAIL:-}" && "$2" == *"${FAKE_FAIL}"* ]]; then exit 22; fi',
       'case "$2" in',
-      '  */check-runs*check_name=Managed%20Agent%20full%20suite*) printf "%s" "${FAKE_URLS}" ;;',
+      '  */check-runs)',
+      '    [[ "$3 $4" == "--method GET" ]] || exit 5',
+      '    if [[ "$6" == "check_name=${FAKE_CHECK_NAME:-Managed Agent full suite}" ]]; then printf "%s" "${FAKE_URLS}"; fi ;;',
       '  */check-runs*) exit 5 ;;',
       '  */pulls/*) printf \'%s\\t%s\\n\' "${FAKE_PR_HEAD_SHA:-${HEAD_SHA}}" "${FAKE_HEAD_REF:-feature}" ;;',
       '  */actions/runs/*/jobs*) id="${2%/jobs*}"; id="${id##*/}"; [[ " ${FAKE_FULL:-} " == *" ${id} "* ]] && echo true || echo false ;;',
@@ -651,6 +659,38 @@ describe('Managed Agent gate tier selection', () => {
         JSON.stringify(association),
       ).toBe('tier=none');
     }
+  });
+
+  it.each(['feat/stack', 'feat/stack/child'])(
+    'uses the same Java tiers for PRs targeting %s as for main',
+    (base) => {
+      const pr = { BASE_REF: base, COVERAGE: 'java' };
+      const approval = {
+        ...pr,
+        EVENT_NAME: 'pull_request_review',
+        REVIEW_STATE: 'approved',
+      };
+      expect(tier({ ...pr, EVENT_NAME: 'pull_request' })).toBe('tier=fast');
+      expect(tier(approval)).toBe('tier=full');
+      expect(tier({ ...approval, COVERAGE: 'none' })).toBe('tier=none');
+      expect(tier({ ...approval, REVIEW_AUTHOR_ASSOCIATION: 'NONE' })).toBe(
+        'tier=none',
+      );
+    },
+  );
+
+  it('does not reuse a full run after retargeting the same PR and head', () => {
+    const approval = {
+      EVENT_NAME: 'pull_request_review',
+      REVIEW_STATE: 'approved',
+      FAKE_URLS: url(42),
+      FAKE_EVENTS: '42=pull_request_review:7',
+      FAKE_FULL: '42',
+      FAKE_CHECK_NAME: 'Managed Agent full suite (feat/a/b)',
+    };
+    expect(tier({ ...approval, BASE_REF: 'feat/a/b' })).toBe('tier=none');
+    expect(tier({ ...approval, BASE_REF: 'feat/other' })).toBe('tier=full');
+    expect(tier({ ...approval, BASE_REF: 'main' })).toBe('tier=full');
   });
 
   it('skips an approval only when an earlier approval run covers the head', () => {

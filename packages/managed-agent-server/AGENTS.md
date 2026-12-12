@@ -117,9 +117,16 @@ mvn -Dtest=ChangedClassTest test checkstyle:check
 ```
 
 Replace `ChangedClassTest` with the affected test classes. Do not follow a
-successful focused run with unconditional local `mvn verify`. CI runs the full
-unit/H2 suite, Checkstyle and SpotBugs through `mvn verify`; broader local checks
-need the concrete evidence and remaining budget required by this module's policy.
+successful focused run with unconditional local `mvn verify`. Broader local
+checks need the concrete evidence and remaining budget required by this
+module's policy.
+
+For Java changes targeting `main` or `feat/**`, the Managed Agent gate runs
+fast checks on PR updates. A maintainer's approval starts the full suite,
+including unit/H2 tests, Checkstyle and SpotBugs. For other base branches,
+include the focused Java test command and results in the PR description.
+The reference distribution dry run builds with `-DskipTests`.
+
 Java formatting and style follow the existing
 [Checkstyle rules](../sdk-java/qwencode/qwen-code-checks.xml). Justify any new SpotBugs
 exclusion in the PR; do not disable a gate to make verification pass.
