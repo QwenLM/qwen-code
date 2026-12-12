@@ -1657,8 +1657,11 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 16 parameterized PR attention keys were exercised.
-    expect(interpolatedKeyCount).toBe(16);
+    // Non-vacuity floor: all 17 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(17);
+    expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
+      'Human 2',
+    );
     expect(
       getTranslator('en')('sidebar.sessionPrUnresolvedThreads', { count: 1 }),
     ).toBe('1 unresolved review thread');
