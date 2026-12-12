@@ -356,7 +356,7 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   // OpenAI
   [/^gpt-5/, LIMITS['128k']], // GPT-5.x: 128K
   [/^gpt-/, LIMITS['16k']], // GPT fallback: 16K
-  [/^o\d/, LIMITS['128k']], // o-series: 128K
+  [/^o\d/, 100_000 as TokenCount], // o-series: 100,000
 
   // Anthropic Claude
   [CLAUDE_OPUS_EXTENDED, 128_000 as TokenCount], // Opus 4.6-4.8, Opus 5.x: 128K
