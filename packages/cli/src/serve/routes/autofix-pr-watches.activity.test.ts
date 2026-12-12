@@ -31,6 +31,7 @@ import {
 const HEAD = 'a'.repeat(40);
 
 describe('autofix-pr watch routes activity projection', () => {
+  let tempBase: string;
   let root: string;
   let paths: ReturnType<typeof autofixPrPaths>;
   const git = (cwd: string, ...args: string[]) =>
@@ -61,7 +62,13 @@ describe('autofix-pr watch routes activity projection', () => {
   });
 
   beforeEach(() => {
-    root = realpathSync(mkdtempSync(join(tmpdir(), 'autofix-watches-act-')));
+    // Include a `private` path segment to mirror macOS `/private/var/folders/...`
+    // roots so a whole-body regex that forgets JSON quotes fails on Linux too.
+    tempBase = realpathSync(
+      mkdtempSync(join(tmpdir(), 'autofix-watches-act-')),
+    );
+    root = join(tempBase, 'private', 'repo');
+    mkdirSync(root, { recursive: true });
     git(root, 'init', '-q', '-b', 'main');
     git(root, 'config', 'user.email', 't@example.com');
     git(root, 'config', 'user.name', 't');
@@ -73,7 +80,7 @@ describe('autofix-pr watch routes activity projection', () => {
 
   afterEach(() => {
     clearAutofixPrWatchesCacheForTesting();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(tempBase, { recursive: true, force: true });
   });
 
   it('projects only bounded, sanitized activity and sanitizes aged-out stored lastFix over HTTP', async () => {
@@ -125,10 +132,11 @@ describe('autofix-pr watch routes activity projection', () => {
       isWorkspaceTrusted: () => true,
     });
     const res = await request(app).get('/autofix-pr/watches').expect(200);
+    expect(res.body.root).toMatch(/[/\\]private[/\\]/);
     expect(res.body.watches[0].activity).toEqual({
       events: [event],
       lastFix: fix,
     });
-    expect(JSON.stringify(res.body)).not.toMatch(/private|secret/);
+    expect(JSON.stringify(res.body)).not.toMatch(/"private"|"secret"/);
   });
 });
