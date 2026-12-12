@@ -458,16 +458,19 @@ describe('SkillTool', () => {
         properties: {
           skill: { type: string; description: string; enum?: string[] };
           args: { type: string; description: string };
+          query: { type: string; description: string };
         };
       };
       expect(properties.skill.type).toBe('string');
       expect(properties.skill.description).toBe(
-        'The skill or command name. E.g., "pdf" or "xlsx"',
+        'The skill or command name to invoke. E.g., "pdf" or "xlsx". Omit when using `query`.',
       );
       expect(properties.args.type).toBe('string');
       expect(properties.args.description).toBe(
         'Optional arguments for model-invocable slash commands.',
       );
+      expect(properties.query.type).toBe('string');
+      expect(properties.query.description).toContain('select:<name1,name2>');
       expect(properties.skill.enum).toBeUndefined();
     };
 
@@ -478,6 +481,70 @@ describe('SkillTool', () => {
     it('should keep schema static even when no skills available', async () => {
       lists([]);
       expectStaticSchema(await newTool());
+    });
+  });
+
+  describe('query mode', () => {
+    it('validates query and rejects mixing with skill/args', () => {
+      expect(
+        skillTool.validateToolParams({ query: 'select:code-review' }),
+      ).toBeNull();
+      expect(skillTool.validateToolParams({ query: '' })).toBe(
+        'Parameter "query" must be a non-empty string.',
+      );
+      expect(
+        skillTool.validateToolParams({ query: 'x', skill: 'code-review' }),
+      ).toContain('not both');
+      expect(skillTool.validateToolParams({ query: 'x', args: 'a' })).toContain(
+        'only valid with "skill"',
+      );
+    });
+
+    it('returns full descriptions for matched skills without loading a body', async () => {
+      const text = await execText({ query: 'select:code-review' });
+      expect(text).toContain('<available_skills>');
+      expect(text).toContain('code-review');
+      expect(text).toContain('<description>');
+    });
+
+    it('select:* returns the catalog and a non-matching query reports empty', async () => {
+      const all = await execText({ query: 'select:*' });
+      expect(all).toContain('code-review');
+      expect(all).toContain('testing');
+      const none = await execText({ query: 'zzz-no-such-skill' });
+      expect(none).toContain('No skills matched');
+    });
+
+    it('query only returns the available membership (disabled/hidden/path-gated excluded)', async () => {
+      lists([
+        ...mockSkills,
+        hiddenPromptSkill('Hidden desc', 'body'),
+        tsxHelper,
+      ]);
+      vi.mocked(config.getDisabledSkillNames).mockReturnValue(
+        new Set(['testing']),
+      );
+      vi.mocked(mockSkillManager.isSkillActive).mockImplementation(
+        (skill: SkillConfig) => skill.name !== 'tsx-helper',
+      );
+      // beforeEach's refreshSkills cached a scan under the empty disabled set;
+      // fake timers keep it within TTL, so evict before querying.
+      clearCollectedSkillEntriesCache();
+      const text = await execText({ query: 'select:*' });
+      const names = [...text.matchAll(/<name>\n([\s\S]*?)\n<\/name>/g)].map(
+        (m) => m[1],
+      );
+      expect(names).toEqual(['code-review']);
+    });
+
+    it('truncates and escapes the model-supplied query in display strings', async () => {
+      const long = 'x'.repeat(200) + '`*bold*`';
+      const desc = inv({ query: long }).getDescription();
+      expect(desc.length).toBeLessThan(200);
+      expect(desc).not.toContain('`*bold*`');
+      const none = await execText({ query: long });
+      expect(none).not.toContain('`*bold*`');
+      expect(none.length).toBeLessThan(300);
     });
   });
 

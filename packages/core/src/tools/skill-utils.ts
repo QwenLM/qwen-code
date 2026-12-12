@@ -322,10 +322,22 @@ export const SKILLS_ACTIVATED_OPENER =
  */
 export function renderAvailableSkillsBlock(
   entries: AvailableSkillEntry[],
+  options: { namesOnly?: boolean } = {},
 ): string {
   return [...entries]
     .sort(compareSkillEntries)
     .map((entry) => {
+      if (options.namesOnly) {
+        // Names-only tier: keep the <skill><name> skeleton so the /context
+        // entry regex and dedup keys work unchanged, but drop the description
+        // and location. Descriptions reach the model on demand via the Skill
+        // tool's `query` parameter.
+        return `<skill>
+<name>
+${escapeXml(entry.name)}
+</name>
+</skill>`;
+      }
       if (entry.level !== undefined) {
         const levelSuffix =
           entry.level === 'bundled' ? '' : ` (${entry.level})`;
@@ -354,6 +366,72 @@ ${escapeXml(entry.description)}
 </skill>`;
     })
     .join('\n');
+}
+
+/** Cap on keyword / select-list query results (select:* returns the full set). */
+const MAX_SKILL_QUERY_RESULTS = 20;
+
+// Mirrors tool-search's stripMatchingQuotes: models paste names back as JSON
+// string literals, so strip one layer of matching quotes before lookup.
+function stripMatchingQuotes(s: string): string {
+  if (s.length < 2) return s;
+  const first = s[0];
+  const last = s[s.length - 1];
+  if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+    return s.slice(1, -1);
+  }
+  return s;
+}
+
+/**
+ * On-demand description discovery for the names-only listing tier. Mirrors the
+ * tool_search query grammar: a case-insensitive `select:name1,name2` (surrounding
+ * quotes stripped per name) for exact entries, `select:*` for the full catalog,
+ * or keywords for a case-insensitive substring search over
+ * name/description/whenToUse (name matches rank first). Pure: callers pass the
+ * same membership-filtered entries the listing renders, so disabled, hidden, or
+ * path-gated skills never leak through a query.
+ */
+export function searchSkillEntries(
+  entries: AvailableSkillEntry[],
+  query: string,
+): AvailableSkillEntry[] {
+  const trimmed = query.trim();
+  if (trimmed.toLowerCase().startsWith('select:')) {
+    const selector = trimmed.slice('select:'.length).trim();
+    if (selector === '*') {
+      return [...entries].sort(compareSkillEntries);
+    }
+    const byName = new Map(
+      entries.map((entry) => [entry.name.toLowerCase(), entry]),
+    );
+    const matched: AvailableSkillEntry[] = [];
+    for (const raw of selector.split(',')) {
+      const entry = byName.get(stripMatchingQuotes(raw.trim()).toLowerCase());
+      if (entry && !matched.includes(entry)) {
+        matched.push(entry);
+        if (matched.length >= MAX_SKILL_QUERY_RESULTS) break;
+      }
+    }
+    return matched;
+  }
+  const needle = trimmed.toLowerCase();
+  if (needle.length === 0) return [];
+  return entries
+    .map((entry) => {
+      const rank = entry.name.toLowerCase().includes(needle)
+        ? 0
+        : `${entry.description} ${entry.whenToUse ?? ''}`
+              .toLowerCase()
+              .includes(needle)
+          ? 1
+          : -1;
+      return { entry, rank };
+    })
+    .filter((ranked) => ranked.rank >= 0)
+    .sort((a, b) => a.rank - b.rank || a.entry.name.localeCompare(b.entry.name))
+    .slice(0, MAX_SKILL_QUERY_RESULTS)
+    .map((ranked) => ranked.entry);
 }
 
 /**

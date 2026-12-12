@@ -1198,6 +1198,14 @@ export interface ConfigParameters {
    */
   customSkillDirs?: readonly string[];
   /**
+   * Skill listing tier for the session-start `<available_skills>` snapshot.
+   * `'full'` renders name + description (default for direct Config construction,
+   * preserving existing behavior); `'names'` renders names only, with
+   * descriptions discovered on demand via the Skill tool's `query` parameter.
+   * Sourced from `settings.skills.listing` (product default `'names'`).
+   */
+  skillListingMode?: 'full' | 'names';
+  /**
    * Tool names hidden from the registry at construction time. Tools listed
    * here are not registered at all and never appear in `/tools`,
    * `getAllTools()`, or function-call discovery. A `permissions.deny` rule
@@ -2901,6 +2909,7 @@ export class Config {
     | null;
   private readonly disabledSkillLevels: ReadonlySet<SkillLevel>;
   private readonly customSkillDirs: readonly string[];
+  private readonly skillListingMode: 'full' | 'names';
   //   `disabledTools` is set at construction
   // time but can be re-synced by the daemon mutation surface
   // (`setWorkspaceToolEnabled` propagates through ACP) so a subsequent
@@ -3434,6 +3443,8 @@ export class Config {
       params.terminalImageRenderSupportProvider ?? null;
     this.disabledSkillLevels = new Set(params.disabledSkillLevels ?? []);
     this.customSkillDirs = Object.freeze([...(params.customSkillDirs ?? [])]);
+    this.skillListingMode =
+      params.skillListingMode === 'names' ? 'names' : 'full';
     this.disabledTools = new Set(params.disabledTools ?? []);
     this.visibleTools = new Set(
       (params.visibleTools ?? []).filter(
@@ -8824,6 +8835,16 @@ export class Config {
    */
   getCustomSkillDirs(): readonly string[] {
     return this.customSkillDirs;
+  }
+
+  /**
+   * The skill listing tier (`settings.skills.listing`). `'names'` renders a
+   * names-only startup snapshot with on-demand description discovery; `'full'`
+   * renders name + description. Derived (subagent) Configs inherit this through
+   * the prototype chain, so the tier is consistent across the session.
+   */
+  getSkillListingMode(): 'full' | 'names' {
+    return this.skillListingMode;
   }
 
   /**
