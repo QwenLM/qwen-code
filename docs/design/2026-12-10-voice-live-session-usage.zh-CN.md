@@ -86,7 +86,11 @@ bridge 新增 `recordSessionModelUsage(sessionId, usage)`，与
 bridge 转给 coordinator 会话，尽力而为：失败只记日志，不影响通话。上游换
 `event_id` 重发终帧时，同一个 response ID 也只累计一次。已有完成回复后，缺少
 response ID 的非 VAD 终帧遵循既有 stale 事件判重，不重复计费也不提前结束当前活动回复；匿名 VAD cancellation
-仍按原有语义上报。
+仍按原有语义上报。新输入 commit 启用 active-response fallback 后，只有匿名
+`completed` 终帧可以承接该活动回复；匿名 `cancelled`、`incomplete` 或其他非
+`completed` 终帧会在 usage、计时或生命周期归属变更前按 `stale_response`
+忽略，避免迟到的取消终帧占用下一轮用量并吞掉输出。没有任何 owner 的匿名完成
+仍按 `invalid_response` 处理。
 
 ### 语音听写
 

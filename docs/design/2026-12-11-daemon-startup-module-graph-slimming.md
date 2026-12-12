@@ -285,10 +285,12 @@ bundle`: static closure bytes and chunk counts from the esbuild metafile;
   cold and warm `NODE_COMPILE_CACHE` `import()` latency in isolated processes;
   real `dist/cli.js serve --port 0 --no-web` under a temporary `HOME`, reporting
   `processToListenMs` and `runQwenServeToListenMs` from the CLI's stderr timing
-  line plus harness-measured `listenToReadyMs` (wall-clock interval from the
+  line plus harness-measured `listenToStatusAnswerMs` (wall-clock interval from the
   `listening on` stdout line until `GET /health` followed by
   `GET /workspace/acp/status` returns HTTP 200), interleaved across arms with
-  medians over repeated rounds.
+  medians over repeated rounds. This is a first-answer metric only. The status
+  route can return 200 while `channelLive` is false; actual ACP-ready intervals
+  additionally require that field to be true.
 
 ## Acceptance criteria
 
@@ -347,18 +349,14 @@ populated `NODE_COMPILE_CACHE`; "cold" means none.
 
 End-to-end `serve --port 0 --no-web`, in milliseconds:
 
-| Metric                   | Cold before | Cold after | Warm before | Warm after |
-| ------------------------ | ----------- | ---------- | ----------- | ---------- |
-| `processToListenMs`      | 1,154.0     | 402.0      | 782.0       | 382.0      |
-| `runQwenServeToListenMs` | 743.0       | 156.0      | 435.0       | 120.0      |
-| `listenToReadyMs`        | 814.7       | 1,186.5    | 567.1       | 780.3      |
-| total to ready           | 1,985.0     | 1,596.2    | 1,235.0     | 1,174.1    |
+| Metric                              | Cold before | Cold after | Warm before | Warm after |
+| ----------------------------------- | ----------- | ---------- | ----------- | ---------- |
+| `processToListenMs`                 | 1,154.0     | 402.0      | 782.0       | 382.0      |
+| `runQwenServeToListenMs`            | 743.0       | 156.0      | 435.0       | 120.0      |
+| `listenToStatusAnswerMs`            | 814.7       | 1,186.5    | 567.1       | 780.3      |
+| total to first answers (historical) | 1,985.0     | 1,596.2    | 1,235.0     | 1,174.1    |
 
-`listenToReadyMs` regresses by 45.6% cold and 37.6% warm. That is the intended
-trade: work that used to block the listener now happens after it, so the socket
-accepts connections and `/health` answers far sooner while full readiness moves
-later. Total time to ready still improves in both cache states (−19.6% cold,
-−4.9% warm), so the deferral does not merely relocate the same cost.
+`listenToStatusAnswerMs` regresses by 45.6% cold and 37.6% warm. The listener accepts connections and `/health` answers sooner while deferred work remains outstanding. However, `/workspace/acp/status` responds 200 even when `channelLive` is false. These historical HTTP-first-answer samples therefore cannot establish whether full ACP readiness moved later, or whether total time to full readiness improved; the −19.6%/−4.9% values are not used as evidence for that claim. They must not be compared as though they were identical to the later, separately measured ACP-ready intervals whose payload actually contains `channelLive: true`.
 
 ## Deferred-review follow-up
 
@@ -465,3 +463,11 @@ Key reruns include Realtime/lazy-route/hosted/memory/session-refresh 313/313, da
 The independent real harness drove the actual `fa9a...` bundle under `env -i` and returned `REAL_BUNDLE_VERIFICATION_OK`: 5 cold daemon/ACP starts; 25 reached low-frequency handlers with no Express default 404; a cold Voice business error followed by a 1 MiB close (1009) plus malformed RSV1 input with health still 200; Web Shell and sandbox CSP; Hosted 400 → 409 → 200 `ACCEPTING`; Realtime usages `[11,20,40]`, the documented ignore reasons, and no protocol errors; and **8/8** SIGTERM code-0 exits. Direct execution of the production `workspace-agents-lazy.js` also returned a real manager and identical reused runtime. Its Node `26.12.1` cold-start medians were 649 ms/195 ms; those are separate from, not replacements for, the Docker A/B medians above.
 
 An additional full scripts sweep on this host was **not green**: 6,237 passed, 35 failed in 13 files, 22 skipped. Explicit causes include host Python 3.6 lacking `subprocess(text=)` support and VM-specific workloads; they are not collectively waived as noise. The original environment-sensitive release/build-cache/serve-ab failures were rerun with read-only source, Node 22 and correctly isolated Git ambient state. Their target cases passed, including current/base serve-ab controls. The clean runner's aggregate was 218/219, with the remaining `ls-tree` case requiring `.git` metadata deliberately absent from that container; it had passed in the ordinary host run. None of these environment checks proves an external model service, a remote hosted control plane, or a Windows/macOS native path.
+
+### Review follow-up: committed-turn ownership and readiness definitions
+
+A new protocol ordering test covers cancel A → commit B's input → create B → A's delayed anonymous `client_cancelled` → B's text and real completed terminal. Before the guard, the measured usage was `[22]` rather than `[40]`, because A's late usage occupied B and prevented its real completion; B's output was also lost. After the fix, an anonymous non-`completed` terminal is classified as `stale_response` before billing or clearing the active response. Anonymous VAD cancellations, no-owner `invalid_response`, the load-bearing reset at input commit, and successive direct idless `completed` turns remain covered by the full 45-case suite.
+
+The real local WebSocket replay now performs a client cancellation followed by a newly committed turn, rather than only injecting a stale event with no reset. It records only B's `40` usage, done IDs `[resp-cancel-a, resp-cancel-b]`, the single anonymous-cancellation ignore with `stale_response`, B's surviving output, and no protocol errors. The existing usages `[11,20,40]` and all daemon/route shutdown cases still pass separately. These are local real-socket assertions, not a claim to have exercised a remote Realtime provider.
+
+The historical `listenToReadyMs` / “total time to ready” references have been renamed to `listenToStatusAnswerMs` / total to first HTTP answers in both languages. A bare 200 from `/workspace/acp/status` is now explicitly bounded: it can accompany `channelLive: false`, so those old first-answer samples no longer support an inference of full-readiness movement or improvement. No historical sample was rewritten into a `channelLive: true` observation. The new base's ACP-ready measurements are generated separately using the actual true-valued payload and remain the authoritative readiness data.

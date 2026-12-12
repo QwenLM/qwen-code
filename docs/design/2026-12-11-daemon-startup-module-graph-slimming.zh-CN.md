@@ -114,7 +114,7 @@ hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在
 - 单测套件：`packages/cli` 的快路径、`server`、`run-qwen-serve` 及其兄弟套件、`lazy-route.test.ts` 与 `lazy-route-wiring.test.ts`、被懒挂载的路由套件、全部迁离根 barrel 的非 serve CLI 套件与 `process-env-guard`；`packages/core` 的 config、telemetry、agent transcript、chat recording、cron gate、monitor、record artifact、web search；`packages/acp-bridge` 与 `packages/channels/base` 全量套件；SDK daemon 公共接口套件。
 - `node scripts/ts-file-size-ratchet.mjs` 与 `npm run test:scripts:unit -- scripts/tests/ts-file-size-ratchet.test.js`。
 - `npm run lint` 与 `npx prettier --check <changed-files>`。
-- 与 merge base 做 A/B，两臂都经 `npm run build && npm run bundle`：静态闭包字节数与 chunk 文件数取自 esbuild metafile；在独立进程中测冷/暖 `NODE_COMPILE_CACHE` 下的 `import()` 耗时；在临时 `HOME` 下跑真实 `dist/cli.js serve --port 0 --no-web`，其中 `processToListenMs` 与 `runQwenServeToListenMs` 取自 CLI 的 stderr 计时行，`listenToReadyMs` 由测试夹具按墙钟测量（从 stdout 出现 `listening on` 到顺序请求 `GET /health` 与 `GET /workspace/acp/status` 返回 HTTP 200），两臂交错取样并对多轮取中位数。
+- 与 merge base 做 A/B，两臂都经 `npm run build && npm run bundle`：静态闭包字节数与 chunk 文件数取自 esbuild metafile；在独立进程中测冷/暖 `NODE_COMPILE_CACHE` 下的 `import()` 耗时；在临时 `HOME` 下跑真实 `dist/cli.js serve --port 0 --no-web`，其中 `processToListenMs` 与 `runQwenServeToListenMs` 取自 CLI 的 stderr 计时行，`listenToStatusAnswerMs` 由测试夹具按墙钟测量（从 stdout 出现 `listening on` 到顺序请求 `GET /health` 与 `GET /workspace/acp/status` 返回 HTTP 200），两臂交错取样并对多轮取中位数。它只衡量首次 HTTP 应答：该状态路由即使 `channelLive` 为 false 也返回 200；衡量真实 ACP ready 还必须确认载荷中 `channelLive: true`。
 
 ## 验收标准
 
@@ -150,14 +150,14 @@ worktree 恢复与语音协调器这两处预监听推迟，对本 PR 所测的�
 
 端到端 `serve --port 0 --no-web`（毫秒）：
 
-| 指标                     | 冷·改动前 | 冷·改动后 | 暖·改动前 | 暖·改动后 |
-| ------------------------ | --------- | --------- | --------- | --------- |
-| `processToListenMs`      | 1,154.0   | 402.0     | 782.0     | 382.0     |
-| `runQwenServeToListenMs` | 743.0     | 156.0     | 435.0     | 120.0     |
-| `listenToReadyMs`        | 814.7     | 1,186.5   | 567.1     | 780.3     |
-| 到就绪总耗时             | 1,985.0   | 1,596.2   | 1,235.0   | 1,174.1   |
+| 指标                               | 冷·改动前 | 冷·改动后 | 暖·改动前 | 暖·改动后 |
+| ---------------------------------- | --------- | --------- | --------- | --------- |
+| `processToListenMs`                | 1,154.0   | 402.0     | 782.0     | 382.0     |
+| `runQwenServeToListenMs`           | 743.0     | 156.0     | 435.0     | 120.0     |
+| `listenToStatusAnswerMs`           | 814.7     | 1,186.5   | 567.1     | 780.3     |
+| 到首次 HTTP 应答的合计（历史口径） | 1,985.0   | 1,596.2   | 1,235.0   | 1,174.1   |
 
-`listenToReadyMs` 冷态回退 45.6%、暖态回退 37.6%。这正是本次的取舍：原本阻塞监听器的工作改到监听之后执行，因此套接字更早接受连接、`/health` 更早应答，而完全就绪相应后移。两种缓存状态下到就绪的总耗时仍然改善（冷 −19.6%、暖 −4.9%），说明推迟并非只是把同样的开销挪了个位置。
+`listenToStatusAnswerMs` 冷态回退 45.6%、暖态回退 37.6%。监听器更早接受连接，`/health` 更早应答，而延后工作仍在开展。但是，`/workspace/acp/status` 在 `channelLive` 为 false 时同样返回 200。因此这些历史「首次 HTTP 应答」样本不能证明完整 ACP 就绪是否后移，也不能证明到完全就绪的总耗时改善；−19.6%/−4.9% 不再用作该结论的依据。它们也不得与后来采用 `channelLive: true` 载荷判据、另行测得的 ACP-ready 区间当作同一指标直接比较。
 
 ## 延后评审项跟进
 
@@ -262,3 +262,11 @@ Web Shell 的 generated-UI owner 改为比较 SDK 公共字段 `version`、`enab
 最终 harness 在 `env -i` 隔离环境中驱动真实 `fa9a...` bundle，结果为 `REAL_BUNDLE_VERIFICATION_OK`：5 次 daemon/ACP 冷启动；25 条低频处理器真实回答且没有 Express 默认 404；冷 Voice 业务错误加 1 MiB 1009 与畸形 RSV1 后健康端点仍为 200；Web Shell/sandbox CSP；Hosted 400 → 409 → 200 `ACCEPTING`；Realtime 用量 `[11,20,40]`、预期 ignore reason、零协议错误；**8/8** SIGTERM 均 code 0。直接执行真实产物的 `workspace-agents-lazy.js` 也返回真实 manager、投影函数和相同的复用 runtime。宿主 Node `26.12.1` 冷启动中位数为 649 ms/195 ms，与上述 Docker A/B 口径独立，不能互相替代。
 
 本机额外整仓 scripts 扫描**并非全绿**：6,237 通过、13 个文件中 35 失败、22 跳过。明确原因包括宿主 Python 3.6 不支持 `subprocess(text=)` 和 VM 专用 workload；不能笼统称噪声。原始环境敏感的 release/build-cache/serve-ab 用例，已用只读源码、Node 22 和正确隔离的 Git 环境复跑，目标失败场景均通过，含 current/base 的 serve-ab 对照。该 runner 汇总为 **218/219**，剩一项因刻意未挂 `.git` 而缺少 `ls-tree` 的元数据前提；该项已在普通宿主运行中通过。上述环境检查均不覆盖外部模型服务、远端 Hosted 控制面，也不覆盖 Windows/macOS 原生运行。
+
+### 评审跟进：commit 后的响应归属与就绪口径
+
+新增协议时序用例完整覆盖：取消 A → 提交 B 的输入 → 创建 B → A 的匿名 `client_cancelled` 迟到 → B 输出与真实完成。修复前实测 usage 为 `[22]` 而不是 B 自己的 `[40]`，因为 A 迟到的 usage 抢占 B 的记账并终结 B，随后也丢失 B 的输出。修复后，匿名非 `completed` 终帧会在计费及清除 active response 之前判为 `stale_response`。匿名 VAD、无 owner 时的 `invalid_response`、commit 处承重的 ownership 重置，以及连续 direct 轮次的匿名 `completed` fallback，仍由完整 45 项套件覆盖。
+
+真实本地 WebSocket 重放已改为实际客户端取消后新 commit，不再只是为已有 active 注入一个没有 reset 的旧事件。结果仅记 B 的 `40` usage，完成 ID 为 `[resp-cancel-a, resp-cancel-b]`，匿名迟到取消只有一条 `stale_response` 忽略记录，B 的输出仍交付，协议错误为空。既有 `[11,20,40]`、全部 daemon 路由与退出场景亦保持通过。这些是本地真实 socket 的业务断言，不冒称已连接远端 Realtime 服务。
+
+双语历史段落中的 `listenToReadyMs` 与「到就绪总耗时」已分别改称 `listenToStatusAnswerMs` 与「到首次 HTTP 应答的合计（历史口径）」。现在明确界定裸 200：它可以在 `channelLive: false` 时返回，因此旧样本不再用来推导完整就绪后移或改善。没有把历史样本改写成 `channelLive: true` 的观测；新 base 的 ACP-ready 数据单独由真实 true 载荷产生，仍是当前就绪判断的权威依据。

@@ -101,7 +101,12 @@ frame is billed only once per response ID, even when it uses a fresh
 `event_id`. Any non-VAD idless terminal event after a completed response
 follows the existing stale-event guard without double-billing or ending the
 active response; anonymous VAD cancellations retain their existing reporting
-semantics.
+semantics. After a new input commit enables active-response fallback, only an
+anonymous `completed` terminal may adopt that response. An anonymous
+`cancelled`, `incomplete`, or otherwise non-`completed` terminal is ignored as
+`stale_response` before usage, timing, or lifecycle ownership changes, so a
+late cancellation cannot consume the next response's usage and output. A first
+anonymous completion without any owner remains `invalid_response`.
 
 ### Voice dictation
 
