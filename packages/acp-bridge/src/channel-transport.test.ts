@@ -162,6 +162,7 @@ describe('channel transport', () => {
       const firstForceFailure = new Error('forced teardown failed');
       const retryKillFailure = new Error('graceful teardown failed on retry');
       const retryForceFailure = new Error('forced teardown failed on retry');
+      // Each attempt runs kill and then killSync, so only killSync advances it.
       let attempt = 0;
       const kill = vi.fn(() => {
         const failure = attempt === 0 ? firstKillFailure : retryKillFailure;

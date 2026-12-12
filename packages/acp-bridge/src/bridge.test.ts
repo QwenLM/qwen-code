@@ -16561,7 +16561,8 @@ describe('createAcpSessionBridge', () => {
     const kill = vi
       .fn()
       .mockRejectedValueOnce(failure)
-      .mockRejectedValueOnce(retryFailure);
+      .mockRejectedValueOnce(retryFailure)
+      .mockRejectedValue(new Error('teardown ran after the exit was observed'));
     // Like the real one, this forced kill only signals; the exit arrives below.
     const killSync = vi.fn();
     handle.channel = {
@@ -16587,8 +16588,9 @@ describe('createAcpSessionBridge', () => {
     handle.crash({ exitCode: null, signalCode: 'SIGKILL' });
     await handle.channel.exited;
     // With the exit observed there is nothing left to tear down: the next
-    // shutdown resolves.
+    // shutdown resolves without running the teardown again.
     await expect(bridge.shutdown()).resolves.toBeUndefined();
+    expect(kill).toHaveBeenCalledTimes(2);
   });
 
   it('waits for every live channel before reporting a shutdown failure', async () => {
