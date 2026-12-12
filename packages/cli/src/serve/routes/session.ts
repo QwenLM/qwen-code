@@ -13083,10 +13083,10 @@ export function registerSessionRoutes(
               code: 'workspace_runtime_unavailable',
             };
           }
-          // The id is fenced by an in-flight restore, a caller-supplied-id
-          // spawn, or an abandoned registration whose cleanup has not settled.
-          // All three are transient, so carry the same discriminator the REST
-          // and ACP mappers emit instead of a terminal failure.
+          // The restore core fences the id for an in-flight restore or an
+          // abandoned registration whose cleanup has not settled; both are
+          // transient. A pending caller-supplied-id create is answered earlier
+          // by the admission arm above, as session_id_conflict.
           if (error instanceof RestoreInProgressError) {
             return {
               ...base,

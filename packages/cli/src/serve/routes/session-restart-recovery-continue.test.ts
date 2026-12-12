@@ -467,21 +467,38 @@ describe('POST /sessions/recovery/continue', () => {
         'Session belongs to another workspace',
       ),
     ],
-  ])('returns the transient conflict code %s', async (code, error) => {
-    const fixture = makeFixture();
-    fixture.seed([inFlight('p1', Date.now())]);
-    fixture.runSharedMany.mockRejectedValueOnce(error);
+    // A pending caller-supplied-id create is answered by the admission layer
+    // before the restore core's fence, so it never reads as restore_in_progress.
+    [
+      'session_id_conflict',
+      new RequestedSessionIdAdmissionError(
+        'session_id_conflict',
+        'session-1',
+        'Session already exists or is being created.',
+        { conflict: 'pending' },
+      ),
+    ],
+  ])(
+    'returns conflict code %s without a retryable flag',
+    async (code, error) => {
+      const fixture = makeFixture();
+      fixture.seed([inFlight('p1', Date.now())]);
+      fixture.runSharedMany.mockRejectedValueOnce(error);
 
-    const response = await request(fixture.app)
-      .post('/sessions/recovery/continue')
-      .send(requestBody(fixture));
+      const response = await request(fixture.app)
+        .post('/sessions/recovery/continue')
+        .send(requestBody(fixture));
 
-    expect(response.status).toBe(200);
-    expect(response.body.results[0]).toMatchObject({
-      status: 'error',
-      code,
-    });
-  });
+      expect(response.status).toBe(200);
+      expect(response.body.results[0]).toMatchObject({
+        status: 'error',
+        code,
+      });
+      // `retryable` is carried only by restore_in_progress; these arms must not
+      // grow it, or a client gating on the flag would retry non-clearing conflicts.
+      expect(response.body.results[0]).not.toHaveProperty('retryable');
+    },
+  );
 
   it('does not load an already live session with a persisted ordinary source', async () => {
     const fixture = makeFixture();

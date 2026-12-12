@@ -2398,7 +2398,11 @@ export interface DaemonRestartRecoveryContinueResult {
    * single-session REST and ACP mappers.
    */
   reason?: string;
-  /** Present on transient results such as `restore_in_progress`. */
+  /**
+   * Set only on `restore_in_progress` results. `daemon_draining` and
+   * `session_archiving` are retryable in nature but carry no flag, matching the
+   * single-session mappers, so do not gate a retry loop on this field alone.
+   */
   retryable?: boolean;
   /** Retry hint for `restore_in_progress`; the REST 409 carries it as a header. */
   retryAfterSeconds?: number;

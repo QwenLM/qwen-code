@@ -279,10 +279,12 @@ chats 目录且不设文件数上限，因此 `truncated` 仅反映 200 条可�
 `session_workspace_conflict`、`session_id_admission_unavailable`、
 `restore_in_progress` 或 `continue_failed`。draining、archiving 与
 `restore_in_progress` 是可重试的暂时冲突，不是永久续接失败。`restore_in_progress`
-覆盖该 id 的所有围栏——进行中的恢复、caller-supplied-id 的 spawn、以及清理尚未落定的
-被弃注册——并携带与单会话映射器相同的 `reason` 判别字段、`retryable: true` 与
-`retryAfterSeconds`。单会话 `409` 把该提示放在 `Retry-After` 头里，正文另带
-`activeAction`/`requestedAction`；批量成员把提示内联，因为一个响应覆盖多个会话。
+覆盖恢复核心抛出的围栏——进行中的恢复，或清理尚未落定的被弃注册——并携带与单会话
+映射器相同的 `reason` 判别字段、`retryable: true` 与 `retryAfterSeconds`。单会话
+`409` 把该提示放在 `Retry-After` 头里，正文另带 `activeAction`/`requestedAction`；
+批量成员把提示内联，因为一个响应覆盖多个会话。caller-supplied-id 的 create 仍在
+`pending` 时，由共享准入层更早地以 `session_id_conflict` 应答；批量成员不带 conflict
+判别字段，故无法把该 pending 情形与 `live`、`persisted` 冲突区分开。`retryable` 只在 `restore_in_progress` 上设置，客户端不能仅凭该字段决定重试。
 
 冷条目先按不分页加载，普通会话因此把整份回放预灌进不分页附着与 rewind 都读的内存态回放
 窗口，而不是只灌 100 条一页；该窗口本身仍受 `--compacted-replay-max-bytes` 字节上限约束，
