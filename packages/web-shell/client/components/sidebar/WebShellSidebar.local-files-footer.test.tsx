@@ -176,6 +176,14 @@ const IPHONE = {
   maxTouchPoints: 5,
 };
 
+const ANDROID_CHROME = {
+  userAgent:
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Mobile Safari/537.36',
+  platform: 'Linux armv8l',
+  maxTouchPoints: 5,
+  userAgentData: { platform: 'Android', mobile: true },
+};
+
 const LINUX_DESKTOP = {
   userAgent:
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -208,6 +216,8 @@ afterEach(() => {
   container.remove();
   vi.unstubAllGlobals();
   restoreNavigatorPlatform();
+  delete (window as unknown as { showDirectoryPicker?: unknown })
+    .showDirectoryPicker;
   setDesktopShell(false);
 });
 
@@ -413,5 +423,17 @@ describe('platform-aware default footer', () => {
     renderSidebar({ items: ['localFiles', 'desktopRelay'] });
     expect(localFilesTrigger()).not.toBeNull();
     expect(desktopRelayTrigger()).not.toBeNull();
+  });
+
+  it('keeps local files but hides the relay on Android Chrome when showDirectoryPicker is available', () => {
+    stubNavigatorPlatform(ANDROID_CHROME);
+    (
+      window as unknown as { showDirectoryPicker?: unknown }
+    ).showDirectoryPicker = vi.fn();
+    workspace.capabilities = { features: ['client_mcp_over_ws'] };
+    renderSidebar();
+    expect(localFilesTrigger()).not.toBeNull();
+    expect(desktopRelayTrigger()).toBeNull();
+    expect(probeDesktopRelay).not.toHaveBeenCalled();
   });
 });

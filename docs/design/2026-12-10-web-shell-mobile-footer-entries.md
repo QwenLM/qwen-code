@@ -17,13 +17,15 @@ bridges by default on every non-desktop-shell platform:
   own desktop to the session through a loopback relay at `http://127.0.0.1:47821`
   installed by `node-repl-mcp desktop-relay install`.
 
-Neither can work on a phone:
+On most phones neither bridge can work:
 
-- iOS/iPadOS browsers (all WebKit) and Android browsers do not implement
-  `showDirectoryPicker` for real user directories, so Local files always lands on
-  `unsupported-browser` (or `insecure-context` over plain http). The current copy
-  tells the user to "use Chrome or Edge", which is not actionable on a phone —
-  iOS Chrome is WebKit too.
+- iOS/iPadOS browsers (all WebKit) and mobile browsers without
+  `window.showDirectoryPicker` cannot mount a real user directory, so Local
+  files always lands on `unsupported-browser` (or `insecure-context` over plain
+  http). The current copy tells the user to "use Chrome or Edge", which is not
+  actionable on a phone — iOS Chrome is WebKit too. (Mobile browsers that do
+  expose `window.showDirectoryPicker` on a secure origin, such as Chrome for
+  Android 132+, must keep the working entry.)
 - The desktop relay installer is macOS-only (`packages/node-repl/src/desktop-relay/cli.ts`
   rejects `process.platform !== 'darwin'`), and iOS cannot run a Node + launchd
   loopback service or grant cross-app screen control. On a phone the entry probes
@@ -86,11 +88,13 @@ Non-goals:
 
 ### 4.1 Platform detection (`utils/platform.ts`, new)
 
-Two small reads over `navigator`, with tests supplying platform fixtures:
+Small reads over `navigator`, with tests supplying platform fixtures:
 
-Both reads resolve the platform string the same way: the UA-CH
-`userAgentData.platform` when it is non-empty, otherwise `navigator.platform`
-(an empty UA-CH platform is treated as absent, not as a blank answer).
+All reads resolve the platform string through one shared helper
+(`getNavigatorPlatform()`, also reused by `LocalFilesControl` for shell-specific
+daemon startup commands): the UA-CH `userAgentData.platform` when it is
+non-empty, otherwise `navigator.platform` (an empty UA-CH platform is treated
+as absent, not as a blank answer).
 
 - `isMobilePlatform()`: true for an iPhone/iPad/iPod or Android user-agent;
   `userAgentData.mobile === true`; an explicit iPhone/iPad/iPod/Android platform
@@ -125,8 +129,12 @@ lives inside `resolveDefaultFooterItems()` rather than in a separate constant.
 `resolveDefaultFooterItems()` filters its supplied default list: the standalone
 shell and a directly mounted sidebar supply the full list, while embedded `App`
 normalization supplies only `['collapse']`. In either case the desktop shell
-loses both bridges, mobile loses Local files, and non-macOS platforms lose Use
-this computer. Filtering never adds entries to the smaller embedded default.
+loses both bridges (even when `window.showDirectoryPicker` is present), mobile
+loses Local files unless `typeof window.showDirectoryPicker === 'function'`
+(preserving working directory access on browsers such as Chrome for Android
+132+ on a secure origin while keeping non-Chromium desktop browsers untouched),
+and non-macOS platforms lose Use this computer. Filtering never adds entries to
+the smaller embedded default.
 
 An explicit `footer.items` from a host bypasses this resolver and still wins,
 exactly as today. `footerDefaults.ts` imports the footer-item type from the
@@ -164,7 +172,12 @@ When `isMobilePlatform()` and the blocker is `unsupported-browser` or
 `insecure-context`, render one new key `localFiles.blocker.mobileUnsupported`
 ("mobile browsers cannot mount a local directory; use a desktop computer with
 Chrome or Edge") instead of the desktop guidance, and suppress the SSH-tunnel copy
-button (not actionable on a phone). Other blockers keep their existing copy. The
+button (not actionable on a phone). Other blockers (`unsupported-daemon`,
+`workspace-ineligible`, `workspace-resolving`, and `cross-origin-frame`) keep
+their existing copy and actions — `cross-origin-frame` is only emitted by
+`detectLocalFilesCapability()` when both `isSecureContext` and
+`window.showDirectoryPicker` are available, so opening in a new tab is the
+working recovery path there. The
 mobile state reuses the existing **Not connected** label rather than presenting
 the permanent **Unavailable here** state above advice to continue on desktop; no
 new session phase or parallel label is introduced. The key is added to EN and
@@ -403,3 +416,57 @@ byte-identical to the browser-verified d36f77c3240, so the real-browser A/B
 evidence carries unchanged. The ten affected suites re-measure **405/405** at
 the reconciled head. R1-1's disclosed boundary is unchanged and still awaits
 maintainer sign-off.
+
+## 14. Follow-up: preserve working mobile directory picker (R7-1), coverage hardening, and real-browser A/B
+
+Review round 7 flagged a regression (R7-1): `resolveDefaultFooterItems()`
+withheld `localFiles` unconditionally for `isMobilePlatform()`, hiding a working
+directory picker on mobile browsers that actually expose
+`window.showDirectoryPicker` on a secure origin (such as Chrome for Android
+132+). `resolveDefaultFooterItems()` now checks `hasDirectoryPicker()`
+(`typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function'`)
+and only drops `localFiles` on mobile when that picker is absent. The desktop
+shell still hides both bridges regardless of picker availability, and desktop
+browsers (including non-Chromium Firefox/Safari) keep their existing behavior
+unchanged.
+
+Four additional review findings were resolved in the same change:
+
+- `utils/platform.ts` now exports `getNavigatorPlatform()`, reused by
+  `LocalFilesControl` for shell-specific daemon startup commands instead of
+  re-implementing the empty-UA-CH fallback inline.
+- `DesktopRelayPanel.test.tsx` and `main.test.tsx` type annotations/narrowing
+  were tightened so strict `tsc` reports zero errors on both test files
+  (previously `TS2339` on `scenario.emptyUaData` and `footer?.items` was hidden
+  because `tsconfig.json` excludes `*.test.tsx`).
+- `platform.test.ts` now pins the exact `maxTouchPoints > 1` threshold with
+  single-touch (`maxTouchPoints: 1 → false`) and two-touch (`maxTouchPoints: 2 → true`)
+  Mac-UA cases, plus `getNavigatorPlatform()` and the mobile picker-gating
+  matrix (valid function, non-function, absent, and desktop-shell precedence).
+- `LocalFilesPanel.test.tsx` now verifies that all four non-capability blockers
+  (`unsupported-daemon`, `workspace-ineligible`, `workspace-resolving`, and
+  `cross-origin-frame`) keep their original status, copy, and recovery buttons
+  on mobile rather than substituting `mobileUnsupported`.
+
+The branch was reconciled with `origin/main` (`70e88c1acd5`); `WebShellSidebar.tsx`
+measures 12099 lines and the ratchet pin was lowered from 12100 to 12099 (below
+main's 12124 ceiling). All 14 targeted mutations across the classifier,
+resolver, panel predicate, relay blocker priority, no-probe guard, and the R1-1
+ARM positive control are killed (**14/14 KILLED, 0 SURVIVED**). At this head the
+nine PR suites pass **416 tests** and the ten affected suites total **422**
+(platform 45, i18n 135, main 31, App.custom-sidebar 18, DesktopRelayPanel 27,
+LocalFilesControl 61, LocalFilesPanel 71, ManagedLocalFilesControl 9,
+WebShellSidebar.local-files-footer 19, capabilities 6); the size ratchet passes
+9/9 and full workspace build, typecheck, ESLint, Oxlint, and Prettier are clean.
+
+Real-browser A/B against the new merge-base (`70e88c1acd5`) passes with zero
+failures: real Chromium **42 observations / 351 checks** (including the Android
+Chrome 132+ cell with native `window.showDirectoryPicker` keeping Local files
+and opening `Connect a directory…`, the no-picker mobile control hiding it, and
+the desktop-shell cell with native picker still hiding both bridges) and real
+Playwright WebKit in container `hooks19964-wk:r6` (Debian 12 / `webkit-2311`)
+**28 observations / 239 checks** (noting the Linux Playwright WebKit differences
+from physical iOS Safari such as native `maxTouchPoints` and
+`-webkit-touch-callout`; real-device iOS/macOS/Windows checks remain manual).
+R1-1 / R6-1's disclosed anonymous-ARM conservative boundary is unchanged and
+stays open for maintainer sign-off.

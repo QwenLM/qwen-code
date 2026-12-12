@@ -27,7 +27,7 @@ import {
   useWorkspaceActions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
-import { isMobilePlatform } from '../utils/platform';
+import { getNavigatorPlatform, isMobilePlatform } from '../utils/platform';
 import type { AcpWorkspaceSelector } from '../local-files/bridge-client';
 import {
   useLocalFilesBridge,
@@ -362,14 +362,10 @@ export function LocalFilesControl({
   );
   // PowerShell cannot parse the POSIX env-prefix form; copy the syntax the
   // user's shell actually accepts.
-  const daemonCommand = useMemo(() => {
-    const nav = navigator as Navigator & {
-      userAgentData?: { platform?: string };
-    };
-    return deriveLocalFilesDaemonCommand(
-      nav.userAgentData?.platform || nav.platform,
-    );
-  }, []);
+  const daemonCommand = useMemo(
+    () => deriveLocalFilesDaemonCommand(getNavigatorPlatform()),
+    [],
+  );
 
   const dotClass = getLocalFilesDotClass(status);
   const mobile = useMemo(() => isMobilePlatform(), []);

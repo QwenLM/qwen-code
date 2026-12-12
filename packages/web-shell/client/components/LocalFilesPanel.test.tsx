@@ -18,8 +18,9 @@ import {
 import type { LocalFilesStatus } from '../local-files/useLocalFilesBridge';
 import {
   LocalFilesPanel,
+  getLocalFilesTooltip,
   type LocalFilesPanelProps,
-} from './LocalFilesControl';
+} from './LocalFilesPanel';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -734,4 +735,48 @@ describe('LocalFilesPanel mobile platform copy', () => {
     expect(text()).toContain('not a secure context');
     expect(buttonByLabel('Copy SSH tunnel command')).toBeDefined();
   });
+
+  it.each([
+    {
+      blocker: 'unsupported-daemon' as const,
+      expectedStatus: 'Unavailable here',
+      expectedCopy: 'QWEN_SERVE_CLIENT_MCP_OVER_WS=1',
+      expectedButton: 'Copy startup command',
+    },
+    {
+      blocker: 'workspace-ineligible' as const,
+      expectedStatus: 'Unavailable here',
+      expectedCopy: 'untrusted or live workspace',
+      expectedButton: undefined,
+    },
+    {
+      blocker: 'workspace-resolving' as const,
+      expectedStatus: 'Resolving…',
+      expectedCopy: 'not known yet',
+      expectedButton: undefined,
+    },
+    {
+      blocker: 'cross-origin-frame' as const,
+      expectedStatus: 'Unavailable here',
+      expectedCopy: 'cross-origin frame',
+      expectedButton: 'Open in a new tab',
+    },
+  ])(
+    'preserves non-capability blocker $blocker on mobile without substituting mobile copy',
+    ({ blocker, expectedStatus, expectedCopy, expectedButton }) => {
+      vi.stubGlobal('navigator', IPHONE);
+      const onCopyCommand = vi.fn();
+      const status: LocalFilesStatus = { phase: 'unavailable', blocker };
+      mountWith(status, { mobile: true, onCopyCommand });
+      expect(text()).toContain(expectedStatus);
+      expect(text()).toContain(expectedCopy);
+      expect(text()).not.toContain('Mobile browsers cannot mount');
+      if (expectedButton) {
+        expect(buttonByLabel(expectedButton)).toBeDefined();
+      }
+      expect(getLocalFilesTooltip(status, getTranslator('en'), true)).toContain(
+        expectedStatus,
+      );
+    },
+  );
 });

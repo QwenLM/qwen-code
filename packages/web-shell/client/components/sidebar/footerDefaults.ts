@@ -21,6 +21,13 @@ export const DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] = [
   'collapse',
 ];
 
+function hasDirectoryPicker(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.showDirectoryPicker === 'function'
+  );
+}
+
 /**
  * Platform-filtered footer list. The standalone shell uses the full default;
  * embedded hosts pass their intentionally smaller fallback so normalization
@@ -30,18 +37,22 @@ export const DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] = [
  * The desktop shell always spawns its own loopback daemon, whose regular tools
  * already reach the local disk and desktop, so neither bridge has anything to
  * add there — and on WebKit webviews the local-files one could only ever render
- * a dead entry. An explicit `footer.items` still wins, so both stay reachable.
+ * a dead entry. On mobile browsers, `localFiles` is withheld unless the engine
+ * actually exposes `window.showDirectoryPicker` (for example Chrome for Android
+ * 132+ on a secure origin). An explicit `footer.items` still wins, so both stay
+ * reachable.
  */
 export function resolveDefaultFooterItems(
   items: readonly WebShellSidebarFooterItem[] = DEFAULT_FOOTER_ITEMS,
 ): readonly WebShellSidebarFooterItem[] {
   const desktopShell = isDesktopShell();
   const mobile = isMobilePlatform();
+  const hasPicker = hasDirectoryPicker();
   const desktopMac = isDesktopMacPlatform();
   return items.filter(
     (item) =>
       !(desktopShell && (item === 'localFiles' || item === 'desktopRelay')) &&
-      !(item === 'localFiles' && mobile) &&
+      !(item === 'localFiles' && mobile && !hasPicker) &&
       !(item === 'desktopRelay' && !desktopMac),
   );
 }

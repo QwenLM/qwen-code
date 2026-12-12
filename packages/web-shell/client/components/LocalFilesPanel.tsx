@@ -176,9 +176,9 @@ export function LocalFilesPanel({
     () => providedMobile ?? isMobilePlatform(),
     [providedMobile],
   );
-  // On a phone neither desktop fix is actionable: there is no File System
-  // Access picker in any mobile browser, and an SSH tunnel cannot be run from
-  // the phone. Replace the desktop guidance and drop the tunnel affordance.
+  // On a phone that hits these blockers neither desktop remedy is actionable:
+  // the browser cannot expose a directory picker here, and an SSH tunnel cannot
+  // be run from the phone. Replace the desktop guidance and drop the tunnel.
   const mobileBlocked = isMobileLocalFilesBlocker(status, mobile);
   const connectLabel =
     status.phase === 'needs-gesture'

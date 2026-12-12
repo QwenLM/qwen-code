@@ -96,6 +96,8 @@ describe('StandaloneApp', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    delete (window as unknown as { showDirectoryPicker?: unknown })
+      .showDirectoryPicker;
     vi.unstubAllGlobals();
     // A failing assertion mid-test must not leak the console.error spy into
     // later tests in this file.
@@ -125,8 +127,11 @@ describe('StandaloneApp', () => {
     act(() => root.render(<StandaloneApp daemonToken="token" />));
     const phoneSidebar = testState.props?.webShellProps.sidebar;
     const phoneItems =
-      phoneSidebar && typeof phoneSidebar === 'object'
-        ? phoneSidebar.footer?.items
+      phoneSidebar &&
+      typeof phoneSidebar === 'object' &&
+      phoneSidebar.footer &&
+      typeof phoneSidebar.footer === 'object'
+        ? phoneSidebar.footer.items
         : undefined;
     expect(phoneItems).not.toContain('localFiles');
     expect(phoneItems).not.toContain('desktopRelay');
@@ -142,8 +147,11 @@ describe('StandaloneApp', () => {
     act(() => root.render(<StandaloneApp daemonToken="token" />));
     const laterMacSidebar = testState.props?.webShellProps.sidebar;
     const laterMacItems =
-      laterMacSidebar && typeof laterMacSidebar === 'object'
-        ? laterMacSidebar.footer?.items
+      laterMacSidebar &&
+      typeof laterMacSidebar === 'object' &&
+      laterMacSidebar.footer &&
+      typeof laterMacSidebar.footer === 'object'
+        ? laterMacSidebar.footer.items
         : undefined;
     expect(laterMacItems).not.toContain('localFiles');
     expect(laterMacItems).not.toContain('desktopRelay');
@@ -160,11 +168,38 @@ describe('StandaloneApp', () => {
     act(() => root.render(<StandaloneApp daemonToken="token" />));
     const macSidebar = testState.props?.webShellProps.sidebar;
     const macItems =
-      macSidebar && typeof macSidebar === 'object'
-        ? macSidebar.footer?.items
+      macSidebar &&
+      typeof macSidebar === 'object' &&
+      macSidebar.footer &&
+      typeof macSidebar.footer === 'object'
+        ? macSidebar.footer.items
         : undefined;
     expect(macItems).toContain('localFiles');
     expect(macItems).toContain('desktopRelay');
+  });
+
+  it('keeps localFiles but omits desktopRelay on Android Chrome with showDirectoryPicker', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      userAgentData: { platform: 'Android', mobile: true },
+    });
+    (
+      window as unknown as { showDirectoryPicker?: unknown }
+    ).showDirectoryPicker = vi.fn();
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const androidSidebar = testState.props?.webShellProps.sidebar;
+    const androidItems =
+      androidSidebar &&
+      typeof androidSidebar === 'object' &&
+      androidSidebar.footer &&
+      typeof androidSidebar.footer === 'object'
+        ? androidSidebar.footer.items
+        : undefined;
+    expect(androidItems).toContain('localFiles');
+    expect(androidItems).not.toContain('desktopRelay');
   });
 
   it('offers every right-panel item, including Change overview, in the standalone shell', () => {

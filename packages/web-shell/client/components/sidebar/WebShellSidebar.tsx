@@ -581,8 +581,8 @@ export interface WebShellSidebarFooterOptions {
 }
 
 // The footer defaults and their platform-aware resolver live in a helper module
-// so this file stays under its size-ratchet ceiling; re-exported to preserve the
-// sidebar's public surface.
+// so this file stays under its size-ratchet ceiling; re-exported for callers
+// that import them from the sidebar.
 export {
   DEFAULT_FOOTER_ITEMS,
   resolveDefaultFooterItems,

@@ -7,7 +7,11 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isDesktopMacPlatform, isMobilePlatform } from './platform';
+import {
+  getNavigatorPlatform,
+  isDesktopMacPlatform,
+  isMobilePlatform,
+} from './platform';
 import { resolveDefaultFooterItems } from '../components/sidebar/footerDefaults';
 
 function stubNavigator(nav: {
@@ -26,8 +30,28 @@ function stubNavigator(nav: {
   });
 }
 
+function setDirectoryPicker(value: unknown): void {
+  const win = window as unknown as { showDirectoryPicker?: unknown };
+  if (value === undefined) {
+    delete win.showDirectoryPicker;
+  } else {
+    win.showDirectoryPicker = value;
+  }
+}
+
+function setDesktopShell(enabled: boolean): void {
+  const win = window as unknown as { __TAURI__?: unknown };
+  if (enabled) {
+    win.__TAURI__ = { core: { invoke: vi.fn().mockResolvedValue(undefined) } };
+  } else {
+    delete win.__TAURI__;
+  }
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
+  setDirectoryPicker(undefined);
+  setDesktopShell(false);
 });
 
 const MAC_CHROME = {
@@ -159,9 +183,24 @@ describe('isMobilePlatform', () => {
     { name: 'Only a mobile UA-CH flag', nav: MOBILE_HINT_ONLY, expected: true },
     { name: 'macOS Safari', nav: MAC_SAFARI, expected: false },
     {
+      name: 'macOS Safari with a single touch point',
+      nav: { ...MAC_SAFARI, maxTouchPoints: 1 },
+      expected: false,
+    },
+    {
       name: 'macOS Safari with a blank platform',
       nav: { ...MAC_SAFARI, platform: '' },
       expected: false,
+    },
+    {
+      name: 'Macintosh UA with blank platform and a single touch point',
+      nav: { ...MAC_SAFARI, platform: '', maxTouchPoints: 1 },
+      expected: false,
+    },
+    {
+      name: 'Macintosh UA with blank platform and two touch points',
+      nav: { ...MAC_SAFARI, platform: '', maxTouchPoints: 2 },
+      expected: true,
     },
     {
       name: 'Macintosh UA with blank platform and multi-touch',
@@ -213,6 +252,11 @@ describe('isDesktopMacPlatform', () => {
   it.each([
     { name: 'macOS Chrome', nav: MAC_CHROME, expected: true },
     { name: 'macOS Safari', nav: MAC_SAFARI, expected: true },
+    {
+      name: 'macOS Safari with a single touch point',
+      nav: { ...MAC_SAFARI, maxTouchPoints: 1 },
+      expected: true,
+    },
     {
       name: 'macOS Safari with a blank platform',
       nav: { ...MAC_SAFARI, platform: '' },
@@ -277,5 +321,67 @@ describe('isDesktopMacPlatform', () => {
     expect(
       resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
     ).toEqual(['localFiles', 'collapse']);
+  });
+});
+
+describe('resolveDefaultFooterItems mobile capability gating', () => {
+  const ANDROID_CHROME_132 = {
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Mobile Safari/537.36',
+    platform: 'Linux armv8l',
+    maxTouchPoints: 5,
+    userAgentData: { platform: 'Android', mobile: true },
+  };
+
+  it('keeps Local files on Android Chrome 132+ when showDirectoryPicker is available', () => {
+    stubNavigator(ANDROID_CHROME_132);
+    setDirectoryPicker(vi.fn());
+    expect(isMobilePlatform()).toBe(true);
+    expect(
+      resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
+    ).toEqual(['localFiles', 'collapse']);
+  });
+
+  it('still hides Local files on mobile when showDirectoryPicker is absent or not a function', () => {
+    stubNavigator(ANDROID_CHROME_132);
+    expect(
+      resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
+    ).toEqual(['collapse']);
+
+    setDirectoryPicker('nope');
+    expect(
+      resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
+    ).toEqual(['collapse']);
+
+    stubNavigator(IPHONE);
+    setDirectoryPicker(undefined);
+    expect(
+      resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
+    ).toEqual(['collapse']);
+  });
+
+  it('still hides both bridges in the desktop shell even when showDirectoryPicker is available', () => {
+    stubNavigator(ANDROID_CHROME_132);
+    setDirectoryPicker(vi.fn());
+    setDesktopShell(true);
+    expect(
+      resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
+    ).toEqual(['collapse']);
+  });
+});
+
+describe('getNavigatorPlatform', () => {
+  it('prefers non-empty UA-CH platform and falls back to navigator.platform when empty or absent', () => {
+    stubNavigator(MAC_CHROME);
+    expect(getNavigatorPlatform()).toBe('macOS');
+
+    stubNavigator({
+      ...WINDOWS,
+      userAgentData: { platform: '', mobile: false },
+    });
+    expect(getNavigatorPlatform()).toBe('Win32');
+
+    vi.stubGlobal('navigator', undefined);
+    expect(getNavigatorPlatform()).toBe('');
   });
 });

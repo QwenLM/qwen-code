@@ -29,6 +29,14 @@ function platformString(nav: Navigator | undefined): string {
   return uaData(nav)?.platform || nav?.platform || '';
 }
 
+/**
+ * Resolves the browser's platform hint, falling back from an empty UA-CH
+ * `userAgentData.platform` to legacy `navigator.platform`.
+ */
+export function getNavigatorPlatform(): string {
+  return platformString(currentNavigator());
+}
+
 /** True on iOS/iPadOS (including desktop-mode iPad/iPhone) and Android. */
 export function isMobilePlatform(): boolean {
   const nav = currentNavigator();

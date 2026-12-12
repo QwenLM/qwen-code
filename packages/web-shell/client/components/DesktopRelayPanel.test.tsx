@@ -511,11 +511,15 @@ it('never probes the loopback relay on a non-mac platform', async () => {
 });
 
 it('keeps insecure-context guidance actionable on a mac without probing on non-mac platforms', async () => {
-  const scenarios = [
+  const scenarios: readonly {
+    readonly mac: boolean;
+    readonly probeExpected: boolean;
+    readonly emptyUaData?: boolean;
+  }[] = [
     { mac: true, probeExpected: true },
     { mac: false, probeExpected: false },
     { mac: false, probeExpected: false, emptyUaData: true },
-  ] as const;
+  ];
   for (const scenario of scenarios) {
     vi.stubGlobal('isSecureContext', false);
     if (scenario.mac) stubMacDesktop();

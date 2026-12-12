@@ -16,12 +16,13 @@
   `node-repl-mcp desktop-relay install` 安装的回环中继
   `http://127.0.0.1:47821`，把查看者自己的桌面借给会话。
 
-两者在手机上都无法工作：
+在大多数手机上，这两个入口都无法工作：
 
-- iOS/iPadOS 浏览器（全系 WebKit）与 Android 浏览器都没有面向真实用户目录的
-  `showDirectoryPicker`，因此本地文件总是落在 `unsupported-browser`（纯 http 下
-  则是 `insecure-context`）。现有文案让用户「使用 Chrome 或 Edge」，在手机上不可办——
-  iOS Chrome 同样是 WebKit。
+- iOS/iPadOS 浏览器（全系 WebKit）以及未提供 `window.showDirectoryPicker` 的移动
+  浏览器无法挂载真实用户目录，因此本地文件总是落在 `unsupported-browser`（纯 http
+  下则是 `insecure-context`）。现有文案让用户「使用 Chrome 或 Edge」，在手机上
+  不可办——iOS Chrome 同样是 WebKit。（而在安全源上实际暴露 `window.showDirectoryPicker`
+  的移动浏览器，如 Chrome for Android 132+，必须保留这一可用入口。）
 - 桌面中继安装器仅支持 macOS（`packages/node-repl/src/desktop-relay/cli.ts`
   对 `process.platform !== 'darwin'` 直接拒绝），且 iOS 无法运行 Node + launchd
   回环服务，也无法授予跨 App 屏幕控制。手机上该入口会一直探测
@@ -76,9 +77,10 @@
 
 ### 4.1 平台检测（新增 `utils/platform.ts`）
 
-对 `navigator` 的两个小型读取，测试提供平台夹具：
+对 `navigator` 的小型读取，测试提供平台夹具：
 
-两个读取以同样方式解析平台字符串：优先取非空的 UA-CH
+全部读取通过同一共享 helper（`getNavigatorPlatform()`，`LocalFilesControl`
+也复用它来派生按 shell 区分的 daemon 启动命令）解析平台字符串：优先取非空的 UA-CH
 `userAgentData.platform`，否则取 `navigator.platform`（空的 UA-CH 平台
 按「缺失」处理，而不是当作空白答案）。
 
@@ -109,7 +111,10 @@
 
 `resolveDefaultFooterItems()` 过滤传入的默认列表：独立壳与直接挂载的侧边栏
 提供完整列表，嵌入式 `App` 归一化只提供 `['collapse']`。两种形态中，桌面壳
-都移除两个桥接入口，移动端移除本地文件，非 macOS 平台移除使用这台电脑。
+都移除两个桥接入口（即便存在 `window.showDirectoryPicker`），移动端在缺少
+`typeof window.showDirectoryPicker === 'function'` 时移除本地文件（从而在
+Chrome for Android 132+ 等安全源自带目录选择器的移动浏览器上保留可用入口，
+同时完全不改变非 Chromium 桌面浏览器的既有行为），非 macOS 平台移除使用这台电脑。
 过滤绝不会向较小的嵌入默认列表添加条目。
 
 宿主显式传入的 `footer.items` 绕过该解析器并继续优先，与今天完全一致。
@@ -141,7 +146,11 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
 当 `isMobilePlatform()` 且阻断为 `unsupported-browser` 或 `insecure-context` 时，
 渲染一个新键 `localFiles.blocker.mobileUnsupported`（「移动浏览器无法挂载本地目录；
 请在桌面电脑上使用 Chrome 或 Edge」）取代桌面指引，并隐藏 SSH 隧道复制按钮
-（手机上不可办）。其他阻断保持既有文案。移动端状态复用现有的「未连接」
+（手机上不可办）。其他阻断（`unsupported-daemon`、`workspace-ineligible`、
+`workspace-resolving` 与 `cross-origin-frame`）保持既有文案与恢复动作——
+`cross-origin-frame` 只在安全上下文且存在 `window.showDirectoryPicker` 时才由
+`detectLocalFilesCapability()` 产生，因此「在新标签页中打开」正是有效的恢复路径。
+移动端状态复用现有的「未连接」
 标签，不再在建议改用桌面的正文上方显示永久的「当前环境不可用」；不新增
 会话阶段或平行标签。该键加入 EN 与全部四个非 EN 语言。平台结果与其他新增
 渲染期读取一样使用 memo。
@@ -324,3 +333,47 @@ A/B 保持 Chromium 42 obs / 342 checks、WebKit 28 / 239，零失败。R1-1 已
 EventTransport 软降级）。两者都不触碰本 PR 的面：整个 web-shell client 与已
 浏览器实测的 d36f77c3240 逐字节一致，真实浏览器 A/B 证据原样承接。十个受影响
 套件在调和后 head 复测 **405/405**。R1-1 已披露的边界保持不变，仍待维护者签字。
+
+## 14. 跟进：保留移动端可用目录选择器（R7-1）、覆盖加固与真实浏览器 A/B
+
+第 7 轮评审指出一处回归（R7-1）：`resolveDefaultFooterItems()` 无条件按
+`isMobilePlatform()` 隐藏 `localFiles`，会在安全源上实际暴露
+`window.showDirectoryPicker` 的移动浏览器（如 Chrome for Android 132+）上隐藏
+本来可用的目录选择器。现在 `resolveDefaultFooterItems()` 检查
+`hasDirectoryPicker()`（`typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function'`），
+仅在移动端缺少该选择器时才移除 `localFiles`。桌面壳无论是否存在选择器仍隐藏两个
+桥接入口；桌面浏览器（含非 Chromium 的 Firefox/Safari）既有行为完全不变。
+
+本轮同时修复了四项补充评审发现：
+
+- `utils/platform.ts` 导出 `getNavigatorPlatform()`，`LocalFilesControl` 直接复用
+  它派生按 shell 区分的 daemon 启动命令，不再内联重复空 UA-CH 回退逻辑。
+- 收紧 `DesktopRelayPanel.test.tsx` 与 `main.test.tsx` 的类型标注与收窄，使两份
+  测试文件在严格 `tsc` 下零错误（此前因 `tsconfig.json` 排除 `*.test.tsx`，
+  `scenario.emptyUaData` 与 `footer?.items` 上的 `TS2339` 被掩盖）。
+- `platform.test.ts` 新增单触点（`maxTouchPoints: 1 → false`）与双触点
+  （`maxTouchPoints: 2 → true`）Mac-UA 用例精确钉住 `maxTouchPoints > 1` 阈值，
+  并补充 `getNavigatorPlatform()` 与移动端选择器门控矩阵（有效函数、非函数、
+  缺失以及桌面壳优先）。
+- `LocalFilesPanel.test.tsx` 补充验证其余四个非能力阻断（`unsupported-daemon`、
+  `workspace-ineligible`、`workspace-resolving`、`cross-origin-frame`）在移动端
+  均保留原有状态标签、文案与恢复按钮，不替换为 `mobileUnsupported`。
+
+分支已与最新 `origin/main`（`70e88c1acd5`）调和；`WebShellSidebar.tsx` 实测
+12099 行，棘轮 pin 由 12100 下调至 12099（低于 main 的 12124 上限）。覆盖分类器、
+解析器、面板谓词、中继优先级、不探测守卫与 R1-1 阳性对照的 14 项定向变异全部
+击杀（**14/14 KILLED，0 SURVIVED**）。当前 head 下九个 PR 套件通过 **416 条**
+测试，十个受影响套件合计 **422 条**（platform 45、i18n 135、main 31、
+App.custom-sidebar 18、DesktopRelayPanel 27、LocalFilesControl 61、
+LocalFilesPanel 71、ManagedLocalFilesControl 9、WebShellSidebar.local-files-footer 19、
+capabilities 6）；棘轮 9/9 通过，全仓 build、typecheck、ESLint、Oxlint 与 Prettier
+全部干净。
+
+基于新 merge-base（`70e88c1acd5`）的真实浏览器 A/B 零失败通过：真实 Chromium
+**42 observations / 351 checks**（覆盖保留原生 `window.showDirectoryPicker` 的
+Android Chrome 132+ 格保留本地文件并打开 `Connect a directory…`、无 picker 移动
+对照格隐藏、以及带原生 picker 的桌面壳格仍隐藏双桥）与容器 `hooks19964-wk:r6`
+（Debian 12 / `webkit-2311`）内的真实 Playwright WebKit **28 observations / 239 checks**
+（注明 Linux Playwright WebKit 与真机 iOS Safari 在原生 `maxTouchPoints` 与
+`-webkit-touch-callout` 上的差异；真机 iOS/macOS/Windows 核验保持手工）。
+R1-1 / R6-1 已披露的匿名 ARM 保守边界保持不变，继续开放待维护者签字。
