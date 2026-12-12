@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { extractErrorDetail } from '../../utils/errorDetail';
+import { handleNativeDownload } from '../../utils/saveBlob';
 import {
   downloadWorkspaceFile,
   readWorkspaceFileAsBlob,
@@ -41,7 +42,7 @@ export default function SpreadsheetPreview({
     sheet: ExcelPreviewSheet;
   }>();
   const [error, setError] = useState<string>();
-  const [downloadUrl, setDownloadUrl] = useState<string>();
+  const [download, setDownload] = useState<{ url: string; blob: Blob }>();
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -74,7 +75,7 @@ export default function SpreadsheetPreview({
     let url: string | undefined;
     setWorkbook(undefined);
     setError(undefined);
-    setDownloadUrl(undefined);
+    setDownload(undefined);
     setDownloading(false);
     setDownloadError(undefined);
     setSheetIndex(0);
@@ -107,7 +108,7 @@ export default function SpreadsheetPreview({
         ));
       if (cancelled) return;
       url = URL.createObjectURL(blob);
-      setDownloadUrl(url);
+      setDownload({ url, blob });
       if (blob.size > MAX_EXCEL_PREVIEW_BYTES) {
         fail(t('excel.tooLarge'));
         return;
@@ -247,14 +248,21 @@ export default function SpreadsheetPreview({
             <ChevronRightIcon className="rtl:-scale-x-100" />
           </Button>
         )}
-        {downloadUrl ? (
+        {download ? (
           <Button variant="ghost" size="sm" asChild>
             <a
-              href={downloadUrl}
+              href={download.url}
               download={workspacePath.split(/[/\\]/).pop()}
               onClick={(event) => {
                 event.stopPropagation();
                 setDownloadError(undefined);
+                const owner = ownerRef.current;
+                handleNativeDownload(
+                  event,
+                  (reason) => setDownloadError(extractErrorDetail(reason)),
+                  () => ownerRef.current !== owner,
+                  download.blob,
+                );
               }}
             >
               <DownloadIcon />
