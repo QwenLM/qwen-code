@@ -17,6 +17,7 @@ import {
   selectFallbackHealthyShard,
   selectIdleChannelCandidate,
   selectShardForFreshSession,
+  withChannelPathSpan,
   type ShardCandidate,
 } from './channel-sharding.js';
 
@@ -249,9 +250,9 @@ describe('channel-sharding policy helpers', () => {
     const described = describeShardCandidateFor(
       { retireWhenSessionsDrain: false, emptyReapPending: false },
       {
-        sessionIds: { size: 2 },
+        sessionIds: new Set(['s1', 's2']),
         sessionSpawnsInFlight: 0,
-        pendingRestoreIds: { size: 0 },
+        pendingRestoreIds: new Set<string>(),
         unsettledAbandonedRestores: { size: 0 },
         unsettledAbandonedNewSessions: { size: 0 },
       },
@@ -309,5 +310,90 @@ describe('channel-sharding policy helpers', () => {
     const fresh = coordinator.register(Promise.resolve('shard-2'), 1);
     expect(coordinator.size).toBe(1);
     fresh.release();
+  });
+
+  it('counts an in-place rewinding session once and a distinct concurrent restore twice', () => {
+    const channel = {
+      retireWhenSessionsDrain: false,
+      emptyReapPending: false,
+    };
+    const opts = {
+      unavailable: false,
+      rssBytes: undefined,
+      highWaterEnabled: false,
+      refreshRss: async () => {},
+    };
+    const rewinding = describeShardCandidateFor(
+      channel,
+      {
+        sessionIds: new Set(['s1', 's2', 's3', 's4', 's5', 's6', 's7']),
+        sessionSpawnsInFlight: 0,
+        pendingRestoreIds: new Set(['s1']),
+        unsettledAbandonedRestores: { size: 0 },
+        unsettledAbandonedNewSessions: { size: 0 },
+      },
+      opts,
+    );
+    expect(rewinding.load).toBe(7);
+    expect(
+      selectShardForFreshSession(
+        [
+          {
+            info: 'shard-a',
+            load: rewinding.load,
+            healthy: rewinding.healthy,
+            dying: false,
+            retiring: rewinding.retiring,
+            isPrimary: true,
+          },
+        ],
+        { maxSessionsPerChild: 8 },
+      ),
+    ).toBe('shard-a');
+
+    const distinctRestore = describeShardCandidateFor(
+      channel,
+      {
+        sessionIds: new Set(['s1']),
+        sessionSpawnsInFlight: 0,
+        pendingRestoreIds: new Set(['s1', 's2']),
+        unsettledAbandonedRestores: { size: 0 },
+        unsettledAbandonedNewSessions: { size: 0 },
+      },
+      opts,
+    );
+    expect(distinctRestore.load).toBe(2);
+    expect(
+      selectShardForFreshSession(
+        [
+          {
+            info: 'shard-a',
+            load: distinctRestore.load,
+            healthy: distinctRestore.healthy,
+            dying: false,
+            retiring: distinctRestore.retiring,
+            isPrimary: true,
+          },
+        ],
+        { maxSessionsPerChild: 2 },
+      ),
+    ).toBeUndefined();
+  });
+
+  it('withChannelPathSpan honors an explicit acquired channelPath over pre-acquisition guesses', async () => {
+    const enriched: Array<Record<string, unknown>> = [];
+    const current = { isDying: false };
+    const sibling = { isDying: false };
+    const waited = await withChannelPathSpan(
+      {
+        withSpan: async (_op, _attrs, fn) => fn(),
+        setActiveSpanAttributes: (attrs) => enriched.push(attrs),
+      },
+      current,
+      undefined,
+      async () => ({ channel: sibling, channelPath: 'joined' as const }),
+    );
+    expect(waited.path).toBe('joined');
+    expect(enriched).toEqual([{ 'qwen-code.daemon.channel.path': 'joined' }]);
   });
 });
