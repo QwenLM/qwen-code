@@ -304,6 +304,30 @@ describe('selectRejectedMediaParts', () => {
     }
   });
 
+  it('still refuses a whole format when the same clause states a policy limit', async () => {
+    const gif = await makeImagePart(100, 100, 'gif', 'anim.gif');
+    const jpeg = await makeImagePart(100, 100, 'jpeg', 'photo.jpg');
+    const png = await makeImagePart(100, 100, 'png', 'shot.png');
+    const contents: Content[] = [{ role: 'user', parts: [gif, jpeg, png] }];
+
+    // A stated limit is policy rather than a measurement of one file, so it
+    // must not cancel the format refusal sitting beside it.
+    for (const [msg, expected] of [
+      ['400 unsupported image/gif, max 40000 pixels', gif],
+      ['400 unsupported image/gif, max width 40000', gif],
+      ['400 image/gif is not supported, use image/jpeg, max 40000 pixels', gif],
+      ['400 invalid image/png, exceeds 40000 pixels', png],
+    ] as const) {
+      const selected = selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error(msg),
+      );
+      expect(selected?.size, msg).toBe(1);
+      expect(selected?.has(expected), msg).toBe(true);
+    }
+  });
+
   it('keeps the axis of a single-axis pixel limit instead of comparing the longest edge', async () => {
     const portrait = await makeImagePart(1000, 3000, 'jpeg', 'portrait.jpg');
     const landscape = await makeImagePart(3000, 1000, 'jpeg', 'landscape.jpg');

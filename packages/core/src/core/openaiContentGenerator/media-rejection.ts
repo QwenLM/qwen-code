@@ -27,11 +27,14 @@ import {
 const MAX_REJECTION_REASON_LENGTH = 400;
 // A small unqualified cap can describe either an edge or the total area.
 const MAX_SINGLE_EDGE_PIXEL_LIMIT = 65_536;
-// A clause that goes on to measure an image is reporting that image, not
-// refusing the whole format. Clauses are split on `.`, so a filename never
-// survives intact here — only measurements do.
+// A clause that goes on to report a specific file's own measurements or a
+// failure to read it is about that file, not a refusal of the whole format.
+// Limit words (`pixels`, `width`, `bytes`) are deliberately absent: providers
+// state those as policy right next to a genuine format refusal, so treating
+// them as per-file cues would cost the format match. Clauses are split on `.`,
+// so a filename never survives intact here — only measurements do.
 const PER_FILE_ERROR_CUE =
-  /\b(?:dimensions?|resolution|pixels?|px|width|height|bytes?|decode\w*|corrupt\w*|damaged|truncated)\b|\b\d{1,6}\s*[x×]\s*\d{1,6}\b/i;
+  /\b(?:dimensions?|decode\w*|corrupt\w*|damaged|truncated)\b|\b\d{1,6}\s*[x×]\s*\d{1,6}\b/i;
 
 export interface ImageDimensions {
   width: number;
