@@ -356,12 +356,7 @@ export async function runDaemonHousekeepingPass(
       // shorter retention when this workspace's settings are unreadable.
       skippedSubagentProjectDirs.add(projectDir);
       subagentTargets.delete(projectDir);
-      let canonicalWsCwd = resolve(ws.workspaceCwd);
-      try {
-        canonicalWsCwd = realpathSync.native(canonicalWsCwd);
-      } catch {
-        // Keep resolved path when workspace root does not exist on disk.
-      }
+      const canonicalWsCwd = canonicalizePath(resolve(ws.workspaceCwd));
       const rawCustomOpenAIDir =
         ws.openAILoggingDir || globalSettings.merged.model?.openAILoggingDir;
       const knownCustomOpenAIDir =
