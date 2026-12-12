@@ -109,6 +109,7 @@ export function makeApp(
 
   registerWorkspaceSettingsRoutes(app, {
     boundWorkspace: '/workspace',
+    env: {},
     isWorkspaceTrusted: overrides.isWorkspaceTrusted,
     mutate,
     safeBody: (req) =>
@@ -143,6 +144,7 @@ export function makeQualifiedApp(
     sibling?: 'none' | 'local' | 'idle-local' | 'ssh';
     trusted?: boolean;
     workspaceCwd?: string;
+    effectiveEnv?: NodeJS.ProcessEnv;
     invokeWorkspaceCommand?: (
       method: string,
       params: Record<string, unknown>,
@@ -163,6 +165,7 @@ export function makeQualifiedApp(
     current: {
       runtime: {
         trusted: overrides.trusted ?? true,
+        env: { effectiveEnv: overrides.effectiveEnv ?? {} },
         workspaceCwd,
         routeFileSystemFactory: ssh
           ? {

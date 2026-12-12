@@ -3205,7 +3205,7 @@ describe('Recent sessions shared rows', () => {
     workspace.capabilities = capabilities;
   }
 
-  it('renders after Project using the same row structure, with pin and archive only', async () => {
+  it('renders after Project using the same row structure, with pin and archive shortcuts before More actions', async () => {
     enableRecentSessions();
     workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
       sessions: [active.sessions[0]],
@@ -3234,7 +3234,7 @@ describe('Recent sessions shared rows', () => {
       [...row.querySelectorAll('button')].map((button) =>
         button.getAttribute('aria-label'),
       ),
-    ).toEqual(['Pin', 'Archive']);
+    ).toEqual(['Pin', 'Archive', 'More actions']);
     expect(row.textContent).not.toContain('project');
     expect(
       originalRow.compareDocumentPosition(recent) &
@@ -3763,7 +3763,8 @@ describe('Recent sessions shared rows', () => {
           ...document.body.querySelectorAll<HTMLElement>(
             '[data-slot="dropdown-menu-content"] [role="menuitem"]',
           ),
-        ].find((item) => item.textContent === 'Group')!;
+        ].find((item) => item.textContent === 'GroupBackend')!;
+        expect(groupItem).toBeDefined();
         await act(async () => {
           click(groupItem, true);
           await flushSidebar();

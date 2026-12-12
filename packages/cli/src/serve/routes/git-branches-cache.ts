@@ -4,16 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   fetchGitBranches,
   type GitBranchesResult,
 } from '@qwen-code/qwen-code-core/utils/git-branches.js';
-import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
-  realpathOr,
+  realpathOrAsync,
   setBoundedLru,
   statSigAsync,
   touchLru,
@@ -49,73 +48,106 @@ const budgetExhaustedUntil = new Map<string, number>();
 const inFlight = new Map<string, Promise<GitBranchesResult>>();
 let invalidationGeneration = 0;
 
-function readBoundedRegularFile(filePath: string, cap: number): string | null {
-  let fd: number | null = null;
-  try {
-    const flags = (fs.constants.O_RDONLY ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
-    fd = fs.openSync(filePath, flags);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return null;
-    const buf = Buffer.alloc(cap + 1);
-    const bytes = fs.readSync(fd, buf, 0, cap + 1, 0);
-    if (bytes > cap) return null;
-    return buf.toString('utf8', 0, bytes);
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close errors after read settled.
+async function findGitRootAsync(directory: string): Promise<string | null> {
+  let currentDir = path.resolve(directory);
+  for (;;) {
+    try {
+      await fs.promises.access(path.join(currentDir, '.git'));
+      return currentDir;
+    } catch {
+      const parentDir = path.dirname(currentDir);
+      if (parentDir === currentDir) {
+        return null;
       }
+      currentDir = parentDir;
     }
   }
 }
 
-function resolveGitDirs(cwd: string): GitDirs | null {
-  const repoRoot = findGitRoot(cwd);
+async function readBoundedRegularFileAsync(
+  filePath: string,
+  cap: number,
+): Promise<string | null> {
+  let handle: fs.promises.FileHandle | null = null;
+  try {
+    const flags = (fs.constants.O_RDONLY ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    handle = await fs.promises.open(filePath, flags);
+    const st = await handle.stat();
+    if (!st.isFile()) return null;
+    const buf = Buffer.alloc(cap + 1);
+    let offset = 0;
+    while (offset < cap + 1) {
+      const { bytesRead } = await handle.read(
+        buf,
+        offset,
+        cap + 1 - offset,
+        offset,
+      );
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset > cap) return null;
+    return buf.toString('utf8', 0, offset);
+  } catch {
+    return null;
+  } finally {
+    if (handle !== null) {
+      await handle.close().catch(() => {
+        // Ignore close errors after read settled.
+      });
+    }
+  }
+}
+
+async function resolveGitDirsAsync(cwd: string): Promise<GitDirs | null> {
+  const repoRoot = await findGitRootAsync(cwd);
   if (!repoRoot) return null;
   const dotgit = path.join(repoRoot, '.git');
-  let st: fs.Stats | undefined;
+  let st: fs.Stats;
   try {
-    st = fs.statSync(dotgit, { throwIfNoEntry: false });
+    st = await fs.promises.stat(dotgit);
   } catch {
     return null;
   }
-  if (!st) return null;
   if (st.isDirectory()) {
-    const canonical = realpathOr(dotgit);
+    const canonical = await realpathOrAsync(dotgit);
     return { gitDir: canonical, commonDir: canonical };
   }
   if (!st.isFile()) return null;
 
-  const content = readBoundedRegularFile(dotgit, MAX_GITDIR_POINTER_BYTES);
+  const content = await readBoundedRegularFileAsync(
+    dotgit,
+    MAX_GITDIR_POINTER_BYTES,
+  );
   if (!content) return null;
   const match = /^gitdir:\s*(\S[^\n]*?)(?:\r?\n|$)/m.exec(content);
   if (!match) return null;
   const rawTarget = (match[1] ?? '').split('\0')[0]?.trim();
   if (!rawTarget) return null;
-  const gitDir = realpathOr(path.resolve(repoRoot, rawTarget));
+  const gitDir = await realpathOrAsync(path.resolve(repoRoot, rawTarget));
 
   const commonDirFile = path.join(gitDir, 'commondir');
-  let commonDirStat: fs.Stats | undefined;
+  let commonDirExists = false;
   try {
-    commonDirStat = fs.lstatSync(commonDirFile, { throwIfNoEntry: false });
-  } catch {
-    return null;
+    await fs.promises.lstat(commonDirFile);
+    commonDirExists = true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      return null;
+    }
   }
-  if (!commonDirStat) {
+  if (!commonDirExists) {
     return { gitDir, commonDir: gitDir };
   }
-  const commonDirPointer = readBoundedRegularFile(
+  const commonDirPointer = await readBoundedRegularFileAsync(
     commonDirFile,
     MAX_GITDIR_POINTER_BYTES,
   );
   if (commonDirPointer === null) return null;
   const firstLine = commonDirPointer.split('\n', 1)[0]?.split('\0')[0]?.trim();
   if (!firstLine) return null;
-  const commonDir = realpathOr(path.resolve(gitDir, firstLine));
+  const commonDir = await realpathOrAsync(path.resolve(gitDir, firstLine));
   return { gitDir, commonDir };
 }
 
@@ -197,7 +229,10 @@ async function computeFingerprint(
 ): Promise<FingerprintResult> {
   try {
     const headPath = path.join(dirs.gitDir, 'HEAD');
-    const headContent = readBoundedRegularFile(headPath, MAX_HEAD_READ_BYTES);
+    const headContent = await readBoundedRegularFileAsync(
+      headPath,
+      MAX_HEAD_READ_BYTES,
+    );
     const home = resolveEnvHome(env);
     const fixedTargets: Array<[string, string]> = [
       ['HEAD', headPath],
@@ -261,7 +296,7 @@ export async function getCachedGitBranches(
   env?: Readonly<Record<string, string | undefined>>,
   fetcher: typeof fetchGitBranches = fetchGitBranches,
 ): Promise<GitBranchesResult> {
-  const dirs = resolveGitDirs(cwd);
+  const dirs = await resolveGitDirsAsync(cwd);
   if (!dirs) {
     return fetcher(cwd, env);
   }
@@ -338,14 +373,16 @@ export async function getCachedGitBranches(
   return request;
 }
 
-export function invalidateGitBranchesCache(cwd?: string): void {
+export async function invalidateGitBranchesCache(cwd?: string): Promise<void> {
+  // Bump synchronously before any `await` so in-flight reads started before
+  // invalidation cannot repopulate the cache with pre-mutation results.
   invalidationGeneration += 1;
   if (!cwd) {
     cache.clear();
     budgetExhaustedUntil.clear();
     return;
   }
-  const dirs = resolveGitDirs(cwd);
+  const dirs = await resolveGitDirsAsync(cwd);
   if (!dirs) {
     cache.clear();
     budgetExhaustedUntil.clear();

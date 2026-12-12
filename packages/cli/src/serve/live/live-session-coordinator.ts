@@ -43,6 +43,10 @@ import type {
   LiveSessionLocator,
 } from './types.js';
 import { buildRealtimeStartupContext } from './realtime-startup-context.js';
+import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type { LiveProviderCredential } from './provider-credentials.js';
 import {
@@ -1816,6 +1820,13 @@ export class LiveSessionCoordinator {
     const runtime = context.runtime;
     if (!runtime) throw new Error('Conversation workspace is unavailable.');
     const bridge = runtime.bridge;
+    const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+      bridge,
+      locator.sessionId,
+    );
+    if (!this.isActive(context) || context.stopping) {
+      throw new DOMException('Live call ended.', 'AbortError');
+    }
     const promptId = randomUUID();
     const lastEventId = bridge.getSessionLastEventId(locator.sessionId);
     const turnAbort = new AbortController();
@@ -1895,22 +1906,28 @@ export class LiveSessionCoordinator {
     })();
     try {
       try {
-        const turn = bridge.sendPrompt(
+        const turn = withPrimedTranscriptTailUuid(
+          bridge,
           locator.sessionId,
-          {
-            sessionId: locator.sessionId,
-            prompt: [{ type: 'text', text: prompt }],
-          },
-          signal,
-          {
-            promptId,
-            modelPrompt,
-            deadlineMs: this.turnTimeoutMs,
-            onPromptAdmitted: () => {
-              context.coordinatorPromptAdmitted = true;
-              onPromptAdmitted?.();
-            },
-          },
+          primedTailUuid,
+          () =>
+            bridge.sendPrompt(
+              locator.sessionId,
+              {
+                sessionId: locator.sessionId,
+                prompt: [{ type: 'text', text: prompt }],
+              },
+              signal,
+              {
+                promptId,
+                modelPrompt,
+                deadlineMs: this.turnTimeoutMs,
+                onPromptAdmitted: () => {
+                  context.coordinatorPromptAdmitted = true;
+                  onPromptAdmitted?.();
+                },
+              },
+            ),
         );
         await turn;
         await collect;
