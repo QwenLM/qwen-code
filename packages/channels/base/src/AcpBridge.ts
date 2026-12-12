@@ -47,6 +47,7 @@ import {
 import {
   CHANNEL_LOOP_MCP_SERVER_NAME,
   CHANNEL_LOOP_MCP_TOOLS,
+  CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
   CLIENT_MCP_MESSAGE_METHOD,
   CLIENT_MCP_OVER_WS_CONFIG_FLAG,
   ChannelLoopMcpServer,
@@ -55,9 +56,17 @@ import {
   selectChannelToolsForSession,
   type JsonRpcMessage,
 } from './ChannelLoopTools.js';
-import { sanitizeLogText } from './sanitize.js';
+import {
+  describeRpcError,
+  formatBindError,
+  sanitizeLogText,
+} from './sanitize.js';
 export type { AvailableCommand, ToolCallEvent } from './ChannelAgentBridge.js';
 
+const CHANNEL_LOOP_SHADOWED_CONFLICT_REASON =
+  'skipped: conflicts with a configured MCP server';
+const CHANNEL_LOOP_ROLLBACK_FAILED_REASON =
+  'failed: conflicts with a configured MCP server (rollback failed)';
 const MID_TURN_QUEUE_DRAIN_METHOD = 'craft/drainMidTurnQueue';
 const TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD =
   'craft/claimTodoStopGuardContinuation';
@@ -153,6 +162,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
    * only for a session in this ledger, never because the frame names one.
    */
   private readonly channelLoopMcpBoundSessions = new Set<string>();
+  private readonly channelLoopMcpRollbackPendingSessions = new Set<string>();
   /**
    * Ownership token of the bind attempt that added each session to the bound
    * ledger. A bind can outlive a discard/reload of its session, so a failed
@@ -161,6 +171,14 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
   private readonly channelLoopMcpBindClaims = new Map<string, object>();
   /** In-flight per-session bindings, so one session binds once. */
   private readonly channelLoopMcpBindings = new Map<string, Promise<boolean>>();
+  private readonly pendingChannelLoopMcpNoticeBySession = new Map<
+    string,
+    string
+  >();
+  private readonly channelLoopMcpWarnedReasonBySession = new Map<
+    string,
+    Set<string>
+  >();
   private readonly pendingPermissions = new Map<
     string,
     {
@@ -228,8 +246,11 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
       this.undrainedMidTurnMessages.clear();
       this.sessionOwners.clear();
       this.channelLoopMcpBoundSessions.clear();
+      this.channelLoopMcpRollbackPendingSessions.clear();
       this.channelLoopMcpBindClaims.clear();
       this.channelLoopMcpBindings.clear();
+      this.channelLoopMcpWarnedReasonBySession.clear();
+      this.pendingChannelLoopMcpNoticeBySession.clear();
       this.toolCallKindsBySession.clear();
       this.connection = null;
       this.child = null;
@@ -341,7 +362,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
   private channelToolsForSession(sessionId: string): ChannelToolDefinition[] {
     if (
       sessionId.length === 0 ||
-      !this.channelLoopMcpBoundSessions.has(sessionId)
+      !this.hasUsableChannelLoopMcpBinding(sessionId)
     ) {
       return [];
     }
@@ -366,7 +387,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
   private boundSessionId(params: Record<string, unknown>): string | undefined {
     const sessionId = params['sessionId'];
     return typeof sessionId === 'string' &&
-      this.channelLoopMcpBoundSessions.has(sessionId)
+      this.hasUsableChannelLoopMcpBinding(sessionId)
       ? sessionId
       : undefined;
   }
@@ -374,7 +395,12 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
   /** Bind the channel_loop server to every session this bridge already knows. */
   private bindKnownSessions(): void {
     for (const sessionId of this.knownSessionIds) {
-      if (!this.channelLoopMcpBoundSessions.has(sessionId)) {
+      if (
+        !this.hasUsableChannelLoopMcpBinding(sessionId) &&
+        !this.channelLoopMcpWarnedReasonBySession
+          .get(sessionId)
+          ?.has(CHANNEL_LOOP_SHADOWED_CONFLICT_REASON)
+      ) {
         void this.registerChannelLoopMcpServer(sessionId);
       }
     }
@@ -437,6 +463,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     if (options?.sourceId) {
       this.sessionOwners.set(response.sessionId, options.sourceId);
     }
+    this.channelLoopMcpWarnedReasonBySession.delete(response.sessionId);
     await this.registerChannelLoopMcpServer(response.sessionId);
     return response.sessionId;
   }
@@ -459,6 +486,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     if (options?.sourceId) {
       this.sessionOwners.set(sessionId, options.sourceId);
     }
+    this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
     await this.registerChannelLoopMcpServer(sessionId);
     return sessionId;
   }
@@ -480,7 +508,10 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     // and deduplicates concurrent attempts.
     if (
       this.knownSessionIds.has(sessionId) &&
-      !this.channelLoopMcpBoundSessions.has(sessionId)
+      !this.hasUsableChannelLoopMcpBinding(sessionId) &&
+      !this.channelLoopMcpWarnedReasonBySession
+        .get(sessionId)
+        ?.has(CHANNEL_LOOP_SHADOWED_CONFLICT_REASON)
     ) {
       void this.registerChannelLoopMcpServer(sessionId);
     }
@@ -558,6 +589,18 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
         taskResult.trim()
           ? taskResult
           : chunks.join('') || slashCommandOutput;
+      if (
+        result?.stopReason !== 'cancelled' &&
+        !turnNotice &&
+        !this.hasUsableChannelLoopMcpBinding(sessionId)
+      ) {
+        const pendingNotice =
+          this.pendingChannelLoopMcpNoticeBySession.get(sessionId);
+        if (pendingNotice) {
+          this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
+          this.emit('turnNotice', sessionId, pendingNotice);
+        }
+      }
       return turnNotice && body
         ? `${turnNotice}\n\n${body}`
         : turnNotice || body;
@@ -697,13 +740,24 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     this.toolCallKindsBySession.delete(sessionId);
     this.channelLoopMcpBindings.delete(sessionId);
     this.channelLoopMcpBindClaims.delete(sessionId);
+    this.channelLoopMcpRollbackPendingSessions.delete(sessionId);
+    this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
+    this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
     const wasBound = this.channelLoopMcpBoundSessions.delete(sessionId);
     this.resolvePendingPermissions(sessionId);
 
     const conn = this.connection;
     if (!conn || !this.isConnected) return;
     if (wasBound) {
-      await this.removeChannelLoopMcpServer(conn, sessionId);
+      const removeError = await this.removeChannelLoopMcpServer(
+        conn,
+        sessionId,
+      );
+      if (removeError !== null) {
+        process.stderr.write(
+          `[AcpBridge] Failed to remove channel loop MCP server from session ${sanitizeLogText(sessionId, 128)}: ${sanitizeLogText(removeError, 512)}\n`,
+        );
+      }
     }
     await conn.extMethod('qwen/control/session/close', { sessionId });
   }
@@ -734,8 +788,11 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     this.undrainedMidTurnMessages.clear();
     this.sessionOwners.clear();
     this.channelLoopMcpBoundSessions.clear();
+    this.channelLoopMcpRollbackPendingSessions.clear();
     this.channelLoopMcpBindClaims.clear();
     this.channelLoopMcpBindings.clear();
+    this.channelLoopMcpWarnedReasonBySession.clear();
+    this.pendingChannelLoopMcpNoticeBySession.clear();
     this.toolCallKindsBySession.clear();
     if (this.child) {
       this.child.kill();
@@ -1018,7 +1075,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     if (!this.connection || !this.channelLoopMcpServer) return false;
     const inFlight = this.channelLoopMcpBindings.get(sessionId);
     if (inFlight) return inFlight;
-    if (this.channelLoopMcpBoundSessions.has(sessionId)) return true;
+    if (this.hasUsableChannelLoopMcpBinding(sessionId)) return true;
     const binding = this.bindChannelLoopMcpServer(sessionId).finally(() => {
       if (this.channelLoopMcpBindings.get(sessionId) === binding) {
         this.channelLoopMcpBindings.delete(sessionId);
@@ -1026,6 +1083,13 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     });
     this.channelLoopMcpBindings.set(sessionId, binding);
     return binding;
+  }
+
+  private hasUsableChannelLoopMcpBinding(sessionId: string): boolean {
+    return (
+      this.channelLoopMcpBoundSessions.has(sessionId) &&
+      !this.channelLoopMcpRollbackPendingSessions.has(sessionId)
+    );
   }
 
   private async bindChannelLoopMcpServer(sessionId: string): Promise<boolean> {
@@ -1039,11 +1103,20 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     const claim: object = {};
     this.channelLoopMcpBindClaims.set(sessionId, claim);
     try {
+      const conn = this.connection!;
+      if (this.channelLoopMcpRollbackPendingSessions.has(sessionId)) {
+        return this.rollbackShadowedChannelLoopMcpServer(
+          conn,
+          sessionId,
+          claim,
+        );
+      }
       const result = await withTimeout(
-        this.connection!.extMethod(SESSION_MCP_RUNTIME_ADD_METHOD, {
+        conn.extMethod(SESSION_MCP_RUNTIME_ADD_METHOD, {
           sessionId,
           name: CHANNEL_LOOP_MCP_SERVER_NAME,
           originatorClientId: 'channel',
+          firstParty: true,
           config: {
             type: 'sdk',
             [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: true,
@@ -1053,53 +1126,106 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
         `channel loop MCP bind timed out after ${CHANNEL_TOOL_BIND_TIMEOUT_MS}ms`,
       );
       if (isSkippedMcpRegistration(result)) {
-        this.releaseChannelLoopMcpBindClaim(sessionId, claim);
-        process.stderr.write(
-          `[AcpBridge] Channel loop MCP server binding for session ${sanitizeLogText(sessionId, 128)} skipped${formatSkippedRegistrationReason(result)}\n`,
+        this.warnChannelLoopMcpBindFailure(
+          sessionId,
+          claim,
+          `skipped${formatSkippedRegistrationReason(result)}`,
         );
         return false;
       }
+      if (
+        typeof result === 'object' &&
+        result !== null &&
+        (result as { shadowedSettings?: boolean }).shadowedSettings === true
+      ) {
+        return this.rollbackShadowedChannelLoopMcpServer(
+          conn,
+          sessionId,
+          claim,
+        );
+      }
+      if (this.channelLoopMcpBindClaims.get(sessionId) === claim) {
+        this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
+        this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
+      }
       return true;
     } catch (error) {
-      this.releaseChannelLoopMcpBindClaim(sessionId, claim);
-      process.stderr.write(
-        `[AcpBridge] Failed to bind channel loop MCP server to session ${sanitizeLogText(sessionId, 128)}: ${sanitizeLogText(error instanceof Error ? error.message : String(error), 512)}\n`,
+      this.warnChannelLoopMcpBindFailure(
+        sessionId,
+        claim,
+        `failed: ${sanitizeLogText(formatBindError(error), 512)}`,
       );
       return false;
     }
   }
 
-  /**
-   * Release a failed bind's optimistic claim, but only while this attempt
-   * still owns it: a newer bind for the same session may have claimed it.
-   */
-  private releaseChannelLoopMcpBindClaim(
+  private async rollbackShadowedChannelLoopMcpServer(
+    conn: ClientSideConnection,
     sessionId: string,
     claim: object,
+  ): Promise<false> {
+    if (this.channelLoopMcpBindClaims.get(sessionId) !== claim) return false;
+    this.channelLoopMcpRollbackPendingSessions.add(sessionId);
+    const removeError = await this.removeChannelLoopMcpServer(conn, sessionId);
+    if (this.channelLoopMcpBindClaims.get(sessionId) !== claim) return false;
+    if (removeError === null)
+      this.channelLoopMcpRollbackPendingSessions.delete(sessionId);
+    this.warnChannelLoopMcpBindFailure(
+      sessionId,
+      claim,
+      removeError === null
+        ? CHANNEL_LOOP_SHADOWED_CONFLICT_REASON
+        : `${CHANNEL_LOOP_ROLLBACK_FAILED_REASON}: ${sanitizeLogText(removeError, 256)}`,
+    );
+    if (removeError !== null) this.channelLoopMcpBoundSessions.add(sessionId);
+    return false;
+  }
+
+  /**
+   * Release a failed bind's optimistic claim and warn while this attempt
+   * still owns it: a newer bind for the same session may have claimed it.
+   */
+  private warnChannelLoopMcpBindFailure(
+    sessionId: string,
+    claim: object,
+    reason: string,
   ): void {
     if (this.channelLoopMcpBindClaims.get(sessionId) !== claim) return;
     this.channelLoopMcpBindClaims.delete(sessionId);
     this.channelLoopMcpBoundSessions.delete(sessionId);
+    const warnedReasons =
+      this.channelLoopMcpWarnedReasonBySession.get(sessionId) ??
+      new Set<string>();
+    if (warnedReasons.has(reason)) return;
+    warnedReasons.add(reason);
+    this.channelLoopMcpWarnedReasonBySession.set(sessionId, warnedReasons);
+    this.pendingChannelLoopMcpNoticeBySession.set(
+      sessionId,
+      `${CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX}${sanitizeLogText(reason, 200)}).`,
+    );
+    process.stderr.write(
+      `[AcpBridge] Warning: Channel loop MCP server binding for session ${sanitizeLogText(sessionId, 128)} ${sanitizeLogText(reason, 512)}\n`,
+    );
   }
 
   private async removeChannelLoopMcpServer(
     conn: ClientSideConnection,
     sessionId: string,
-  ): Promise<void> {
+  ): Promise<string | null> {
     try {
       await withTimeout(
         conn.extMethod(SESSION_MCP_RUNTIME_REMOVE_METHOD, {
           sessionId,
           name: CHANNEL_LOOP_MCP_SERVER_NAME,
           originatorClientId: 'channel',
+          firstParty: true,
         }),
         CHANNEL_TOOL_BIND_TIMEOUT_MS,
         `channel loop MCP unbind timed out after ${CHANNEL_TOOL_BIND_TIMEOUT_MS}ms`,
       );
+      return null;
     } catch (error) {
-      process.stderr.write(
-        `[AcpBridge] Failed to remove channel loop MCP server from session ${sanitizeLogText(sessionId, 128)}: ${sanitizeLogText(error instanceof Error ? error.message : String(error), 512)}\n`,
-      );
+      return formatBindError(error);
     }
   }
 
@@ -1312,15 +1438,6 @@ function readToolCallName(
   if (typeof callParams !== 'object' || callParams === null) return undefined;
   const name = (callParams as Record<string, unknown>)['name'];
   return typeof name === 'string' && name.length > 0 ? name : undefined;
-}
-
-/** Stringify a JSON-RPC error reply for the diagnostic trace. */
-function describeRpcError(error: unknown): string {
-  try {
-    return JSON.stringify(error) ?? String(error);
-  } catch {
-    return String(error);
-  }
 }
 
 function isSkippedMcpRegistration(result: unknown): boolean {

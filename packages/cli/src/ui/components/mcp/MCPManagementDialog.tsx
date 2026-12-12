@@ -27,7 +27,7 @@ import { AuthenticateStep } from './steps/AuthenticateStep.js';
 import { useConfig } from '../../contexts/ConfigContext.js';
 import {
   isGatedMcpScope,
-  matchesAnyServerPattern,
+  isMcpServerExcluded,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
@@ -43,7 +43,11 @@ import {
 import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
 import type { AnyDeclarativeTool } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { loadSettings, SettingScope } from '../../../config/settings.js';
+import {
+  loadSettings,
+  resolveMcpDisableSettingScope,
+  SettingScope,
+} from '../../../config/settings.js';
 import { loadMcpApprovals } from '../../../config/mcpApprovals.js';
 import { getDisplayMcpServerConfig } from '../../../config/mcpServers.js';
 import { isToolValid, getToolInvalidReasons } from './utils.js';
@@ -556,26 +560,21 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
           return;
         }
 
-        // Determine the scope based on server configuration location
-        let targetScope: 'user' | 'workspace' = 'user';
-        if (server.source === 'project') {
-          targetScope = 'workspace';
-        }
+        const targetScope = resolveMcpDisableSettingScope(
+          settings,
+          config,
+          server.name,
+          server.config.scope ?? server.source,
+        );
 
         // Get current exclusion list for the target scope
-        const scopeSettings = settings.forScope(
-          targetScope === 'user' ? SettingScope.User : SettingScope.Workspace,
-        ).settings;
+        const scopeSettings = settings.forScope(targetScope).settings;
         const currentExcluded = scopeSettings.mcp?.excluded || [];
 
         // If server is not already covered by an exclusion pattern, add it
-        if (!matchesAnyServerPattern(server.name, currentExcluded)) {
+        if (!isMcpServerExcluded(server.name, currentExcluded)) {
           const newExcluded = [...currentExcluded, server.name];
-          settings.setValue(
-            targetScope === 'user' ? SettingScope.User : SettingScope.Workspace,
-            'mcp.excluded',
-            newExcluded,
-          );
+          settings.setValue(targetScope, 'mcp.excluded', newExcluded);
         }
 
         // Use new disableMcpServer method to disable server
@@ -615,7 +614,7 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
         const currentExcluded = scopeSettings.mcp?.excluded || [];
 
         // If server is not already covered by an exclusion pattern, add it
-        if (!matchesAnyServerPattern(server.name, currentExcluded)) {
+        if (!isMcpServerExcluded(server.name, currentExcluded)) {
           const newExcluded = [...currentExcluded, server.name];
           settings.setValue(
             scope === 'user' ? SettingScope.User : SettingScope.Workspace,

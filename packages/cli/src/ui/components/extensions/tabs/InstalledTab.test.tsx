@@ -15,6 +15,14 @@ import { InstalledTab } from './InstalledTab.js';
 import type { StatusMessage } from '../ExtensionsManagerDialog.js';
 import { DialogSizeProvider } from '../../../contexts/DialogSizeContext.js';
 
+import { loadSettings, SettingScope } from '../../../../config/settings.js';
+import type { LoadedSettings } from '../../../../config/settings.js';
+
+vi.mock('../../../../config/settings.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../config/settings.js')>()),
+  loadSettings: vi.fn(),
+}));
+
 const mockUseKeypress = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../hooks/useKeypress.js', () => ({
@@ -58,6 +66,48 @@ function createManager() {
 describe('InstalledTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('adds an exact exclusion when toggling off channel_loop under a wildcard', async () => {
+    const setValue = vi.fn();
+    vi.mocked(loadSettings).mockReturnValue({
+      forScope: () => ({ settings: { mcp: { excluded: ['*'] } } }),
+      setValue,
+    } as unknown as LoadedSettings);
+    const manager = createManager();
+    manager.getLoadedExtensions.mockReturnValue([]);
+    const disableMcpServer = vi.fn();
+    const config = {
+      getExtensionManager: () => manager,
+      getMcpServers: () => ({ channel_loop: { type: 'sdk' } }),
+      getToolRegistry: () => ({ getAllTools: () => [], disableMcpServer }),
+      isMcpServerDisabled: () => false,
+    } as unknown as Config;
+    const view = render(
+      <InstalledTab
+        config={config}
+        isActive
+        onLockChange={vi.fn()}
+        onStatus={vi.fn()}
+        extensionsUpdateState={new Map()}
+        reloadSignal={0}
+      />,
+    );
+    try {
+      await waitFor(() => expect(view.lastFrame()).toContain('channel_loop'));
+      const handler = mockUseKeypress.mock.calls.findLast(
+        (call) => call[1]?.isActive,
+      )?.[0];
+      await act(async () => handler({ name: 'space', sequence: ' ' }));
+      expect(disableMcpServer).toHaveBeenCalledWith('channel_loop');
+      expect(setValue).toHaveBeenCalledExactlyOnceWith(
+        SettingScope.Workspace,
+        'mcp.excluded',
+        ['*', 'channel_loop'],
+      );
+    } finally {
+      view.unmount();
+    }
   });
 
   it('R2-1 re-anchors a selected extension when the supplied row budget shrinks', async () => {

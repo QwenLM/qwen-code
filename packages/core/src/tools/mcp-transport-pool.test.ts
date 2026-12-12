@@ -24,10 +24,16 @@ import { ResourceRegistry } from '../resources/resource-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { MCPServerStatus, updateMCPServerStatus } from './mcp-client.js';
-import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
+import {
+  WorkspaceMcpBudget,
+  hasSdkBudgetHolders,
+  recordSdkBudgetHold,
+  releaseSdkBudgetHold,
+} from './mcp-workspace-budget.js';
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import {
   McpTransportPool,
+  SupersededPoolAcquireError,
   type McpTransportPoolOptions,
 } from './mcp-transport-pool.js';
 import { SessionMcpView } from './session-mcp-view.js';
@@ -598,6 +604,131 @@ describe('McpTransportPool', () => {
       expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(1);
     });
 
+    it('rejects a superseded warm acquire without keeping a reference', async () => {
+      const { pool, cfg } = await acquireOne({ pool: { drainDelayMs: 100 } });
+      pool.releaseSession('s1');
+      const { tools, prompts, resources } = mkSessionRegistries();
+      await expect(
+        pool.acquire('srv', cfg, 's2', tools, prompts, resources, {
+          shouldCommit: () => false,
+        }),
+      ).rejects.toBeInstanceOf(SupersededPoolAcquireError);
+      expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(0);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(pool.getSnapshot().byName['srv']).toBeUndefined();
+    });
+
+    it('retains the budget while either SDK holder remains', () => {
+      const budget = new WorkspaceMcpBudget({
+        mode: 'enforce',
+        clientBudget: 1,
+      });
+      const holderA = {};
+      const holderB = {};
+      recordSdkBudgetHold(budget, 'srvA', holderA);
+      recordSdkBudgetHold(budget, 'srvA', holderB);
+      expect(releaseSdkBudgetHold(budget, 'srvA', holderA)).toBe(false);
+      expect(hasSdkBudgetHolders(budget, 'srvA')).toBe(true);
+      expect(releaseSdkBudgetHold(budget, 'srvA', holderB)).toBe(true);
+      expect(hasSdkBudgetHolders(budget, 'srvA')).toBe(false);
+    });
+
+    it.each(['pooled', 'unpooled'])(
+      'does not start an already superseded %s acquire',
+      async (mode) => {
+        const client = mockMcpSuccess();
+        const budget = enforceBudget(1);
+        const pool = mkPool({
+          pooledTransports: mode === 'pooled' ? pooled('stdio') : pooled(),
+          budget,
+        });
+        const { tools, prompts, resources } = mkSessionRegistries();
+        await expect(
+          pool.acquire(
+            'srv',
+            new MCPServerConfig('node'),
+            's1',
+            tools,
+            prompts,
+            resources,
+            {
+              shouldCommit: () => false,
+            },
+          ),
+        ).rejects.toBeInstanceOf(SupersededPoolAcquireError);
+        expect.soft(client.connect).not.toHaveBeenCalled();
+        expect.soft(pool.getSnapshot().total).toBe(0);
+        expect(budget.getReservedSlots()).toEqual([]);
+      },
+    );
+
+    it.each(['pooled', 'unpooled'])(
+      'does not attach a superseded %s acquire',
+      async (mode) => {
+        const client = mockMcpSuccess();
+        const budget = enforceBudget(1);
+        const pool = mkPool({
+          pooledTransports: mode === 'pooled' ? pooled('stdio') : pooled(),
+          drainDelayMs: 100,
+          budget,
+        });
+        const { tools, prompts, resources, spies } = mkSessionRegistries();
+        let current = true;
+        client.connect.mockImplementationOnce(async () => {
+          current = false;
+        });
+        const acquiring = pool.acquire(
+          'srv',
+          new MCPServerConfig('node'),
+          's1',
+          tools,
+          prompts,
+          resources,
+          { shouldCommit: () => current },
+        );
+        await expect(acquiring).rejects.toBeInstanceOf(
+          SupersededPoolAcquireError,
+        );
+        expect(client.connect).toHaveBeenCalledOnce();
+        expect(spies.registerTool).not.toHaveBeenCalled();
+        expect(spies.registerPrompt).not.toHaveBeenCalled();
+        expect(spies.registerResource).not.toHaveBeenCalled();
+        if (mode === 'pooled') {
+          expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(0);
+          expect(budget.getReservedSlots()).toEqual(['srv']);
+          await vi.advanceTimersByTimeAsync(100);
+          expect(budget.getReservedSlots()).toEqual([]);
+        } else {
+          expect(budget.getReservedSlots()).toEqual([]);
+        }
+        expect(pool.getSnapshot().byName['srv']).toBeUndefined();
+      },
+    );
+
+    it('rechecks the budget before reattaching a draining pooled transport', async () => {
+      mockMcpSuccess();
+      const budget = enforceBudget(1);
+      const pool = mkPool({ budget, drainDelayMs: 100 });
+      const cfg = new MCPServerConfig('node');
+      const first = await acquire(pool, 'A', cfg, 's1');
+      first.release();
+      budget.release('A');
+      const other = await acquire(pool, 'B', cfg, 's2');
+
+      await expect(acquire(pool, 'A', cfg, 's3')).rejects.toHaveProperty(
+        'name',
+        'BudgetExhaustedError',
+      );
+      expect(budget.getReservedSlots()).toEqual(['B']);
+      expect(pool.getSnapshot().byName['A'].entrySummary[0].refs).toBe(0);
+
+      other.release();
+      budget.release('B');
+      const reattached = await acquire(pool, 'A', cfg, 's3');
+      expect(reattached.entryIndex).toBe(first.entryIndex);
+      expect(budget.getReservedSlots()).toEqual(['A']);
+    });
+
     it('release brings refs to 0 + drain timer expires → entry closed', async () => {
       const { pool } = await acquireOne({ pool: { drainDelayMs: 100 } });
       pool.releaseSession('s1');
@@ -657,47 +788,40 @@ describe('McpTransportPool', () => {
       expect(registeredTool?.trust).toBe(true);
     });
 
-    it('cancels in-flight unpooled acquire when releaseSession races the connect/discover window (W77)', async () => {
-      // Hold the unpooled connect() inside the runWithTimeout window so
-      // releaseSession fires before the entry turns active. Without the W77
-      // fix the early sessionToEntries index is empty, releaseSession is a
-      // no-op, and the post-await flow registers tools/prompts into a
-      // session that has already been closed.
-      const connectGate = deferred();
-      const mocked = mockMcpSuccess();
-      mocked.connect.mockImplementation(() => connectGate.promise);
-      const pool = mkPool({ pooledTransports: pooled() });
-      const r = mkSessionRegistries();
-      const cfg = new MCPServerConfig('node');
-      const acquirePromise = acquire(pool, 'srv', cfg, 's1', r);
+    it.each(['releaseSession', 'drainAll'])(
+      'cancels in-flight unpooled acquire when %s races the connect/discover window (W77)',
+      async (action) => {
+        const connectStarted = deferred();
+        const connectGate = deferred();
+        const mocked = mockMcpSuccess();
+        mocked.connect.mockImplementation(() => {
+          connectStarted.resolve();
+          return connectGate.promise;
+        });
+        const budget = enforceBudget(1);
+        const pool = mkPool({ pooledTransports: pooled(), budget });
+        const r = mkSessionRegistries();
+        const cfg = new MCPServerConfig('node');
+        const acquirePromise = acquire(pool, 'srv', cfg, 's1', r);
 
-      // Yield so `createUnpooledConnection` enters the await on connect.
-      await Promise.resolve();
-      await Promise.resolve();
+        await connectStarted.promise;
+        if (action === 'releaseSession') {
+          pool.releaseSession('s1');
+        } else {
+          await pool.drainAll({ force: true });
+        }
+        connectGate.resolve();
 
-      // Race: tear down the session while connect is still pending.
-      // Pre-fix this returned silently (sessionToEntries empty). Post-fix
-      // the early `indexAttach` lets releaseSession find the entry and fire
-      // forceShutdown('manual'), which flips state to 'closed' synchronously.
-      pool.releaseSession('s1');
-
-      // Now let the connect resolve so the post-await flow runs.
-      connectGate.resolve();
-
-      await expect(acquirePromise).rejects.toThrow(
-        /draining or unpooled.*was cancelled/,
-      );
-
-      // Entry is gone from both the forward and reverse indices.
-      expect(pool.getSnapshot().total).toBe(0);
-      expect(pool.getSnapshot().byName['srv']).toBeUndefined();
-      // The legacy unpooled discover() registers tools into the session
-      // registry inside the await window, before cancellation is detectable,
-      // so the W77 fix rolls them back via `view.teardown()` →
-      // `removeMcpToolsByServer`; otherwise they would remain in the closed
-      // session's registry.
-      expect(r.spies.removeMcpToolsByServer).toHaveBeenCalledWith('srv');
-    });
+        await expect(acquirePromise).rejects.toThrow(
+          /draining or unpooled.*was cancelled/,
+        );
+        expect(pool.getSnapshot().total).toBe(0);
+        expect(pool.getSnapshot().byName['srv']).toBeUndefined();
+        expect(budget.getReservedSlots()).toEqual([]);
+        expect(r.spies.registerTool).not.toHaveBeenCalled();
+        expect(r.spies.removeMcpToolsByServer).toHaveBeenCalledWith('srv');
+      },
+    );
   });
 
   describe('pooled in-flight acquire (W90)', () => {
@@ -1293,15 +1417,8 @@ describe('McpTransportPool', () => {
     });
 
     it("does NOT phantom-release when 'already_held' spawn fails (R24 T17)", async () => {
-      // R24 T17: pre-fix the spawn-failure catch called
-      // `budget.release(serverName)` whenever `!hasNameSibling(serverName)`,
-      // whether or not THIS acquire reserved a new slot. When `tryReserve`
-      // returned 'already_held' (sibling A held the slot) and the sibling was
-      // evicted between this acquire's `tryReserve` and its catch, the catch
-      // released a slot this acquire never reserved. Set.delete idempotency
-      // masked the drift, but the contract was wrong: the catch must roll
-      // back THIS acquire's reservation only. Post-fix it checks
-      // `reservationResult === 'reserved'` before releasing.
+      // R24 T17: the failed spawn must leave the slot reserved while
+      // the original same-name entry is still holding it.
       const budget = enforceBudget(2);
       // Connect: first call (A's spawn) resolves; second call (B's
       // spawn) throws so B hits the catch path.
@@ -1325,40 +1442,139 @@ describe('McpTransportPool', () => {
         /B spawn boom/,
       );
 
-      // Post-R24: B's catch must NOT call release because
-      // `reservationResult === 'already_held'`. Pre-R24 release was
-      // called (no-op via Set.delete idempotency, but the call
-      // happened, indicating the wrong contract).
       expect(releaseSpy).not.toHaveBeenCalled();
       // A still holds the slot.
       expect(budget.getReservedSlots()).toEqual(['srvA']);
     });
 
-    it('rolls back the slot reservation on spawn failure', async () => {
-      // Mock connect to throw → entry never reaches `markActive`,
-      // pool's `entries.delete(id)` runs in the catch block.
-      const failingClient = {
-        connect: vi.fn().mockRejectedValue(new Error('boom')),
-        disconnect: vi.fn(),
-        close: vi.fn(),
-        registerCapabilities: vi.fn(),
-        setRequestHandler: vi.fn(),
-      };
-      vi.mocked(ClientLib.Client).mockReturnValue(
-        failingClient as unknown as ClientLib.Client,
-      );
-      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
-        close: vi.fn().mockResolvedValue(undefined),
-      } as unknown as SdkClientStdioLib.StdioClientTransport);
+    it('keeps the failed spawn reservation until its draining sibling closes', async () => {
       const budget = enforceBudget(1);
-      const pool = mkPool({ budget });
-      await expect(
-        acquire(pool, 'srvA', new MCPServerConfig('node'), 's1'),
-      ).rejects.toThrow();
-      // The slot was reserved pre-spawn, then released because spawn
-      // failed and no other entry holds the name. A subsequent
-      // acquire should succeed without hitting the cap.
+      const client = mockMcpSuccess();
+      const pool = mkPool({ budget, drainDelayMs: 30_000 });
+      const first = await acquire(pool, 'srv', argCfg('-a'), 's1');
+      first.release();
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+      client.connect.mockRejectedValueOnce(new Error('spawn failed'));
+
+      await expect(acquire(pool, 'srv', argCfg('-b'), 's2')).rejects.toThrow(
+        'spawn failed',
+      );
+
+      expect(pool.getSnapshot().byName['srv'].entrySummary).toEqual([
+        expect.objectContaining({ refs: 0 }),
+      ]);
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+      await vi.advanceTimersByTimeAsync(30_001);
       expect(budget.getReservedSlots()).toEqual([]);
     });
+
+    it('keeps the slot after an unpooled close while a pooled sibling drains', async () => {
+      const budget = enforceBudget(1);
+      mockMcpSuccess();
+      const pool = mkPool({ budget, drainDelayMs: 30_000 });
+      const pooled = await acquire(pool, 'srv', argCfg('-a'), 's1');
+      const unpooled = await acquire(
+        pool,
+        'srv',
+        { httpUrl: 'http://localhost/mcp' },
+        's2',
+      );
+      pooled.release();
+      unpooled.release();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(pool.getSnapshot().byName['srv'].entryCount).toBe(1);
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(budget.getReservedSlots()).toEqual([]);
+    });
+
+    it('releases the slot when an already_held spawn fails after its SDK holder leaves', async () => {
+      const budget = enforceBudget(1);
+      const holder = {};
+      expect(budget.tryReserve('srvA')).toBe('reserved');
+      recordSdkBudgetHold(budget, 'srvA', holder);
+      const reserve = vi.spyOn(budget, 'tryReserve');
+      const client = mockMcpSuccess();
+      let rejectSpawn!: (error: Error) => void;
+      const connecting = new Promise<void>((started) => {
+        client.connect.mockImplementationOnce(() => {
+          const pending = new Promise<never>((_resolve, reject) => {
+            rejectSpawn = reject;
+          });
+          started();
+          return pending;
+        });
+      });
+      const pool = mkPool({ budget });
+      const pending = acquire(pool, 'srvA', argCfg('-a'), 's1');
+      await connecting;
+      expect(reserve).toHaveReturnedWith('already_held');
+      expect(pool.hasNameHolder('srvA')).toBe(true);
+      expect(releaseSdkBudgetHold(budget, 'srvA', holder)).toBe(true);
+      rejectSpawn(new Error('spawn failed'));
+      await expect(pending).rejects.toThrow('spawn failed');
+      expect(budget.getReservedSlots()).toEqual([]);
+      expect(budget.tryReserve('srvB')).toBe('reserved');
+    });
+
+    it.each([false, true])(
+      'retains an SDK slot when a transport closes (pooled: %s)',
+      async (isPooled) => {
+        const budget = enforceBudget(1);
+        const { conn, pool } = await acquireOne({
+          name: 'srvA',
+          pool: {
+            budget,
+            drainDelayMs: 1,
+            ...(isPooled ? {} : { pooledTransports: pooled() }),
+          },
+        });
+        recordSdkBudgetHold(budget, 'srvA', {});
+        conn.release();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(pool.hasNameHolder('srvA')).toBe(false);
+        expect(budget.getReservedSlots()).toEqual(['srvA']);
+      },
+    );
+
+    it.each([false, true])(
+      'rolls back the slot reservation on spawn failure (SDK holder: %s)',
+      async (hasSdkHolder) => {
+        const budget = enforceBudget(1);
+        const sdkHolder = {};
+        // Mock connect to throw → entry never reaches `markActive`,
+        // pool's `entries.delete(id)` runs in the catch block.
+        const failingClient = {
+          connect: vi.fn(async () => {
+            if (hasSdkHolder) {
+              expect(budget.tryReserve('srvA')).toBe('already_held');
+              recordSdkBudgetHold(budget, 'srvA', sdkHolder);
+            }
+            throw new Error('boom');
+          }),
+          disconnect: vi.fn(),
+          close: vi.fn(),
+          registerCapabilities: vi.fn(),
+          setRequestHandler: vi.fn(),
+        };
+        vi.mocked(ClientLib.Client).mockReturnValue(
+          failingClient as unknown as ClientLib.Client,
+        );
+        vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+          close: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SdkClientStdioLib.StdioClientTransport);
+        const pool = mkPool({ budget });
+        await expect(
+          acquire(pool, 'srvA', new MCPServerConfig('node'), 's1'),
+        ).rejects.toThrow('boom');
+        expect(budget.getReservedSlots()).toEqual(hasSdkHolder ? ['srvA'] : []);
+        if (hasSdkHolder) {
+          expect(releaseSdkBudgetHold(budget, 'srvA', sdkHolder)).toBe(true);
+          budget.release('srvA');
+        }
+        expect(budget.getReservedSlots()).toEqual([]);
+      },
+    );
   });
 });

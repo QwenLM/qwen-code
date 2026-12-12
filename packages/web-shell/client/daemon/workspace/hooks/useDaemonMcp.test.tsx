@@ -130,4 +130,28 @@ describe('useDaemonMcp', () => {
     );
     expect(workspaceClient.setMcpServerEnabled).not.toHaveBeenCalled();
   });
+
+  it('enables an MCP server in workspace scope even if user scope fails', async () => {
+    const error = Object.assign(new Error('Server excluded by pattern'), {
+      status: 409,
+      code: 'mcp_excluded_by_pattern',
+    });
+    client.setUserMcpServerEnabled.mockRejectedValueOnce(error);
+    workspaceClient.setMcpServerEnabled.mockResolvedValueOnce({
+      changed: true,
+    });
+    let current!: ReturnType<typeof useDaemonMcp>;
+    function TestComponent() {
+      current = useDaemonMcp({ autoLoad: false, workspaceCwd: '/workspace' });
+      return null;
+    }
+    await act(async () => root.render(<TestComponent />));
+
+    await expect(current.manageServer('docs', 'enable')).rejects.toBe(error);
+    expect(client.setUserMcpServerEnabled).toHaveBeenCalledWith('docs', true);
+    expect(workspaceClient.setMcpServerEnabled).toHaveBeenCalledWith(
+      'docs',
+      true,
+    );
+  });
 });

@@ -1903,6 +1903,28 @@ describe('ToolRegistry', () => {
     const hasFlakyStatus = () => getAllMCPServerStatuses().has('flaky-server');
     const disable = () => toolRegistry.disableMcpServer('flaky-server');
 
+    it('preserves wildcard exclusions when disabling channel_loop', async () => {
+      vi.spyOn(config, 'getExcludedMcpServers').mockReturnValue(['*']);
+      const setExcluded = vi
+        .spyOn(config, 'setExcludedMcpServers')
+        .mockImplementation(() => {});
+      vi.spyOn(
+        McpClientManager.prototype,
+        'disconnectServer',
+      ).mockResolvedValue(undefined);
+
+      await toolRegistry.disableMcpServer('channel_loop');
+      expect(config.setExcludedMcpServers).toHaveBeenLastCalledWith([
+        '*',
+        'channel_loop',
+      ]);
+
+      setExcluded.mockClear();
+      await toolRegistry.disableMcpServer('other');
+      expect(setExcluded).not.toHaveBeenCalled();
+      expect(config.getExcludedMcpServers()).toEqual(['*']);
+    });
+
     it('still removes the registry entry and updates the exclusion list when disconnect throws', async () => {
       flakyServer(new Error('boom'));
       const setExcludedSpy = vi

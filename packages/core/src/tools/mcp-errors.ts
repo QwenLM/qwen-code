@@ -4,6 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export class SupersededPoolAcquireError extends Error {
+  constructor(serverName: string) {
+    super(`MCP pool acquire for '${serverName}' was superseded`);
+    this.name = 'SupersededPoolAcquireError';
+  }
+}
+
 /**
  * T2.8: thrown by `McpClientManager.addRuntimeMcpServer` when adding the
  * server would exceed the workspace MCP budget in `enforce` mode.

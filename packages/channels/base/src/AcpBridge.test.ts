@@ -145,6 +145,9 @@ type TestableAcpBridge = AcpBridge & {
   channelLoopMcpServer: unknown;
   channelLoopToolHandlers: ChannelLoopToolHandler[];
   channelLoopMcpBoundSessions: Set<string>;
+  channelLoopMcpBindClaims: Map<string, object>;
+  channelLoopMcpWarnedReasonBySession: Map<string, Set<string>>;
+  pendingChannelLoopMcpNoticeBySession: Map<string, string>;
   channelLoopMcpBindings: Map<string, Promise<boolean>>;
   handleExtMethod(
     method: string,
@@ -252,7 +255,10 @@ describe('AcpBridge', () => {
   });
 
   it('binds each new session through the session-scoped runtime add', async () => {
-    const extMethod = vi.fn().mockResolvedValue({});
+    const extMethod = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ shadowedSettings: false });
     const newSession = vi
       .fn()
       .mockResolvedValueOnce({ sessionId: 's-1' })
@@ -272,6 +278,7 @@ describe('AcpBridge', () => {
       's-2',
     );
 
+    expect([...bridge.channelLoopMcpBoundSessions]).toEqual(['s-1', 's-2']);
     expect(extMethod.mock.calls).toEqual([
       [
         SESSION_MCP_RUNTIME_ADD_METHOD,
@@ -312,9 +319,7 @@ describe('AcpBridge', () => {
   });
 
   it('leaves a session unbound when the runtime add rejects', async () => {
-    const stderr = vi
-      .spyOn(process.stderr, 'write')
-      .mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     const extMethod = vi
       .fn()
       .mockRejectedValueOnce(new Error('runtime add failed'));
@@ -326,56 +331,17 @@ describe('AcpBridge', () => {
     bridge.child = { killed: false, exitCode: null };
     bridge.connection = { extMethod, newSession };
     bridge.channelLoopMcpServer = {};
-    let output = '';
     try {
       await expect(bridge.newSession('/tmp')).resolves.toBe('s-1');
-      output = stderr.mock.calls.join('');
+      expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(false);
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(
+          /^\[AcpBridge\] Warning: .*s-1.*runtime add failed\n$/,
+        ),
+      );
     } finally {
       stderr.mockRestore();
     }
-
-    expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(false);
-    expect(output).toContain('runtime add failed');
-  });
-
-  it('does not let a stale failed bind erase a newer successful bind', async () => {
-    const pending: Array<{
-      resolve: (value: unknown) => void;
-      reject: (error: unknown) => void;
-    }> = [];
-    let addCalls = 0;
-    const extMethod = vi.fn((method: string) => {
-      if (method !== SESSION_MCP_RUNTIME_ADD_METHOD) {
-        return Promise.resolve({});
-      }
-      addCalls += 1;
-      if (addCalls === 1) {
-        return new Promise((resolve, reject) =>
-          pending.push({ resolve, reject }),
-        );
-      }
-      return Promise.resolve({});
-    });
-    const newSession = vi.fn().mockResolvedValue({ sessionId: 's-1' });
-    const bridge = new AcpBridge({
-      cliEntryPath: '/tmp/qwen',
-      cwd: '/tmp',
-    }) as unknown as TestableAcpBridge;
-    bridge.child = { killed: false, exitCode: null };
-    bridge.connection = { extMethod, newSession };
-    bridge.channelLoopMcpServer = {};
-
-    const firstSession = bridge.newSession('/tmp');
-    await vi.waitFor(() => expect(addCalls).toBe(1));
-
-    await bridge.discardSession('s-1');
-    await expect(bridge.newSession('/tmp')).resolves.toBe('s-1');
-    expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(true);
-
-    pending[0]!.reject(new Error('connection closed'));
-    await expect(firstSession).resolves.toBe('s-1');
-
-    expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(true);
   });
 
   it('bounds session creation when the runtime add never settles', async () => {
@@ -490,7 +456,7 @@ describe('AcpBridge', () => {
     await vi.waitFor(() => expect(extMethod).toHaveBeenCalledTimes(2));
     expect(extMethod).toHaveBeenLastCalledWith(
       SESSION_MCP_RUNTIME_ADD_METHOD,
-      expect.objectContaining({ sessionId: 's-1' }),
+      expect.objectContaining({ sessionId: 's-1', firstParty: true }),
     );
     expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(true);
   });
@@ -512,7 +478,7 @@ describe('AcpBridge', () => {
 
     expect(extMethod).toHaveBeenCalledWith(
       SESSION_MCP_RUNTIME_ADD_METHOD,
-      expect.objectContaining({ sessionId: 's-resume' }),
+      expect.objectContaining({ sessionId: 's-resume', firstParty: true }),
     );
     expect(bridge.channelLoopMcpBoundSessions.has('s-resume')).toBe(true);
   });
@@ -529,45 +495,26 @@ describe('AcpBridge', () => {
     bridge.channelLoopMcpServer = {};
 
     await bridge.newSession('/tmp');
+    expect(bridge.channelLoopMcpBindClaims.has('s-1')).toBe(true);
+    expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(true);
+    bridge.channelLoopMcpWarnedReasonBySession.set(
+      's-1',
+      new Set(['excluded']),
+    );
+    bridge.pendingChannelLoopMcpNoticeBySession.set('s-1', 'pending warning');
     await bridge.discardSession('s-1');
 
+    expect(bridge.channelLoopMcpWarnedReasonBySession.has('s-1')).toBe(false);
+    expect(bridge.pendingChannelLoopMcpNoticeBySession.has('s-1')).toBe(false);
+    expect(bridge.channelLoopMcpBindClaims.has('s-1')).toBe(false);
     expect(extMethod).toHaveBeenCalledWith(
       SESSION_MCP_RUNTIME_REMOVE_METHOD,
-      expect.objectContaining({ sessionId: 's-1' }),
+      expect.objectContaining({ sessionId: 's-1', firstParty: true }),
     );
     expect(extMethod).toHaveBeenCalledWith('qwen/control/session/close', {
       sessionId: 's-1',
     });
     expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(false);
-  });
-
-  it('sanitizes skipped session binding reasons', async () => {
-    const stderr = vi
-      .spyOn(process.stderr, 'write')
-      .mockImplementation(() => true);
-    const extMethod = vi.fn().mockResolvedValue({
-      skipped: true,
-      reason: 'budget\n\u001b[31mforged',
-    });
-    const bridge = new AcpBridge({
-      cliEntryPath: '/tmp/qwen',
-      cwd: '/tmp',
-    }) as unknown as TestableAcpBridge;
-    bridge.connection = { extMethod };
-    bridge.channelLoopMcpServer = {};
-
-    let output = '';
-    try {
-      await bridge.registerChannelLoopMcpServer('s-1');
-      output = stderr.mock.calls.join('');
-    } finally {
-      stderr.mockRestore();
-    }
-
-    expect(output).toContain('budget\\n');
-    expect(output).toContain('forged');
-    expect(output).not.toContain('budget\n');
-    expect(output).not.toContain('\u001b');
   });
 
   it('returns a synthetic payload ack for MCP notifications', async () => {

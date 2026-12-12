@@ -660,42 +660,55 @@ describe('workspace actions', () => {
     });
   });
 
-  it('enables an MCP server in every disabled scope', async () => {
-    const setUserMcpServerEnabled = vi
-      .fn()
-      .mockResolvedValue({ changed: true, activation: 'reconciling' });
-    const setMcpServerEnabled = vi
-      .fn()
-      .mockResolvedValue({ changed: true, activation: 'reconciling' });
-    const workspaceByCwd = vi.fn(() => ({
-      mcpConfig: vi.fn().mockResolvedValue({
-        user: {},
-        workspace: {},
-      }),
-      setMcpServerEnabled,
-    }));
-    const actions = createDaemonWorkspaceActions({
-      getClient: () =>
-        ({
-          setUserMcpServerEnabled,
-          workspaceByCwd,
-        }) as unknown as DaemonClient,
-      getWorkspaceCwd: () => '/secondary',
-      baseUrl: 'http://daemon',
-    });
+  it.each([false, true])(
+    'enables an MCP server in workspace scope even if user scope fails: %s',
+    async (userScopeFails) => {
+      const error = Object.assign(new Error('Server excluded by pattern'), {
+        status: 409,
+        code: 'mcp_excluded_by_pattern',
+      });
+      const setUserMcpServerEnabled = vi
+        .fn()
+        .mockResolvedValue({ changed: true, activation: 'reconciling' });
+      if (userScopeFails) setUserMcpServerEnabled.mockRejectedValueOnce(error);
+      const setMcpServerEnabled = vi
+        .fn()
+        .mockResolvedValue({ changed: false, activation: 'reconciling' });
+      const workspaceByCwd = vi.fn(() => ({
+        mcpConfig: vi.fn().mockResolvedValue({
+          user: {},
+          workspace: {},
+        }),
+        setMcpServerEnabled,
+      }));
+      const actions = createDaemonWorkspaceActions({
+        getClient: () =>
+          ({
+            setUserMcpServerEnabled,
+            workspaceByCwd,
+          }) as unknown as DaemonClient,
+        getWorkspaceCwd: () => '/secondary',
+        baseUrl: 'http://daemon',
+      });
 
-    await expect(actions.manageMcpServer('docs', 'enable')).resolves.toEqual({
-      serverName: 'docs',
-      action: 'enable',
-      ok: true,
-      changed: true,
-    });
-    expect(setUserMcpServerEnabled).toHaveBeenCalledWith('docs', true);
-    expect(setMcpServerEnabled).toHaveBeenCalledWith('docs', true);
-    expect(setUserMcpServerEnabled.mock.invocationCallOrder[0]!).toBeLessThan(
-      setMcpServerEnabled.mock.invocationCallOrder[0]!,
-    );
-  });
+      const enabling = actions.manageMcpServer('docs', 'enable');
+      if (userScopeFails) {
+        await expect(enabling).rejects.toBe(error);
+      } else {
+        await expect(enabling).resolves.toEqual({
+          serverName: 'docs',
+          action: 'enable',
+          ok: true,
+          changed: true,
+        });
+      }
+      expect(setUserMcpServerEnabled).toHaveBeenCalledWith('docs', true);
+      expect(setMcpServerEnabled).toHaveBeenCalledWith('docs', true);
+      expect(setUserMcpServerEnabled.mock.invocationCallOrder[0]!).toBeLessThan(
+        setMcpServerEnabled.mock.invocationCallOrder[0]!,
+      );
+    },
+  );
 
   it('disables a user MCP server in user scope', async () => {
     const setUserMcpServerEnabled = vi

@@ -4,10 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import {
+  findBlockingMcpExcludedPatterns,
+  isWildcardExemptFirstPartyMcpServer,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  hasProjectMcpServerDefinition,
+  loadSettings,
+  readSettingsSnapshot,
+  SettingScope,
+} from '../../config/settings.js';
 import {
   getSettingDefinition,
   validateSettingValue,
@@ -319,37 +327,161 @@ function registerFor(
         if (!validateMcpRuntimeServerName(serverName, res)) return;
         try {
           const result = await runManagementOperation(target, async () => {
+            const runtimes =
+              action === 'enable'
+                ? affectedRuntimes(deps.workspaceRegistry, target, scope)
+                : [];
+            const untrustedPrimary =
+              action === 'enable' &&
+              settingScope === SettingScope.User &&
+              deps.workspaceRegistry.getManagedByWorkspaceCwd(
+                target.workspaceCwd,
+              )?.trusted === false;
+            const isWildcardExempt =
+              isWildcardExemptFirstPartyMcpServer(serverName);
+            const evaluationTargets: McpConfigTarget[] = isWildcardExempt
+              ? runtimes.map((runtime) => ({
+                  workspaceCwd: runtime.workspaceCwd,
+                  runtime,
+                }))
+              : [];
+            if (
+              action === 'enable' &&
+              !evaluationTargets.some(
+                (candidate) => candidate.workspaceCwd === target.workspaceCwd,
+              )
+            ) {
+              evaluationTargets.push(target);
+            }
+            const workspaceStatuses = await Promise.all(
+              evaluationTargets.map(async (evalTarget) => {
+                const trustedTarget =
+                  !untrustedPrimary ||
+                  evalTarget.workspaceCwd !== target.workspaceCwd;
+                if (!isWildcardExempt || !trustedTarget)
+                  return { evalTarget, trustedTarget, mcpStatus: undefined };
+                let mcpStatus;
+                try {
+                  mcpStatus =
+                    await evalTarget.runtime?.workspaceService.getWorkspaceMcpStatus(
+                      {
+                        originatorClientId: undefined,
+                        route: `POST ${base}/config/mcp/:server/${action}`,
+                        workspaceCwd: evalTarget.workspaceCwd,
+                      },
+                    );
+                } catch {
+                  // Treat unavailable live status conservatively below.
+                }
+                return { evalTarget, trustedTarget, mcpStatus };
+              }),
+            );
             let changed = false;
             let next: string[] = [];
             let blocking: string[] = [];
+            let scopes: SettingScope[] = [];
             await withMcpServerMutationLock(
               target.workspaceCwd,
               settingScope,
               async () => {
                 const settings = loadSettings(target.workspaceCwd, {
                   skipLoadEnvironment: true,
+                  ...(untrustedPrimary
+                    ? { skipWorkspaceSettings: true, workspaceTrusted: false }
+                    : {}),
                 });
                 const existing =
                   settings.forScope(settingScope).settings.mcp?.excluded ?? [];
                 if (action === 'enable') {
-                  const blockingScopes = [
+                  const globalScopes = [
                     SettingScope.SystemDefaults,
                     SettingScope.System,
                     SettingScope.User,
+                  ];
+                  const blockingScopes = [
+                    ...globalScopes,
                     ...(settingScope === SettingScope.Workspace
                       ? [SettingScope.Workspace]
                       : []),
                   ];
-                  blocking = blockingScopes.flatMap((candidateScope) =>
-                    (
-                      settings.forScope(candidateScope).settings.mcp
-                        ?.excluded ?? []
-                    ).filter(
-                      (pattern) =>
-                        matchesAnyServerPattern(serverName, [pattern]) &&
-                        (candidateScope !== settingScope ||
-                          pattern !== serverName),
-                    ),
+                  const blockingPatterns = new Set<string>();
+                  const blockedScopes = new Set<SettingScope>();
+                  for (const {
+                    evalTarget,
+                    trustedTarget,
+                    mcpStatus,
+                  } of workspaceStatuses) {
+                    let evalSettings: typeof settings | undefined = settings;
+                    if (evalTarget.workspaceCwd !== target.workspaceCwd) {
+                      try {
+                        evalSettings = readSettingsSnapshot(
+                          evalTarget.workspaceCwd,
+                          {
+                            environment:
+                              evalTarget.runtime?.env.effectiveEnv ??
+                              process.env,
+                            workspaceTrusted:
+                              evalTarget.runtime?.trusted ?? true,
+                          },
+                        );
+                      } catch {
+                        evalSettings = undefined;
+                      }
+                    }
+                    const liveStatusKnown = mcpStatus !== undefined;
+                    const hasLiveNonFirstPartyDefinition =
+                      Boolean(mcpStatus?.initialized) &&
+                      (mcpStatus?.nonFirstPartyWildcardExemptServers?.includes(
+                        serverName,
+                      ) ??
+                        mcpStatus?.servers?.some(
+                          (server) => server.name === serverName,
+                        ));
+                    const effectiveSettings = evalSettings ?? settings;
+                    const hasGlobalNonFirstPartyDefinition =
+                      isWildcardExempt &&
+                      globalScopes.some((scope) =>
+                        Object.hasOwn(
+                          effectiveSettings.forScope(scope).settings
+                            .mcpServers ?? {},
+                          serverName,
+                        ),
+                      );
+                    const hasNonFirstPartyDefinition =
+                      isWildcardExempt &&
+                      (hasGlobalNonFirstPartyDefinition ||
+                        (trustedTarget &&
+                          (!liveStatusKnown ||
+                            hasLiveNonFirstPartyDefinition ||
+                            evalSettings === undefined ||
+                            Object.hasOwn(
+                              evalSettings.merged.mcpServers ?? {},
+                              serverName,
+                            ) ||
+                            hasProjectMcpServerDefinition(
+                              evalTarget.workspaceCwd,
+                              serverName,
+                            ))));
+                    for (const candidateScope of blockingScopes) {
+                      const excluded =
+                        settings.forScope(candidateScope).settings.mcp
+                          ?.excluded ?? [];
+                      const patterns = findBlockingMcpExcludedPatterns(
+                        serverName,
+                        candidateScope === settingScope
+                          ? excluded.filter((pattern) => pattern !== serverName)
+                          : excluded,
+                        { hasNonFirstPartyDefinition },
+                      );
+                      if (patterns.length > 0)
+                        blockedScopes.add(candidateScope);
+                      for (const pattern of patterns)
+                        blockingPatterns.add(pattern);
+                    }
+                  }
+                  blocking = [...blockingPatterns];
+                  scopes = blockingScopes.filter((scope) =>
+                    blockedScopes.has(scope),
                   );
                   if (blocking.length > 0) return;
                 }
@@ -373,9 +505,10 @@ function registerFor(
             );
             if (blocking.length > 0) {
               res.status(409).json({
-                error: `MCP server is excluded by pattern: ${blocking.join(', ')}`,
+                error: `MCP server is excluded by pattern: ${blocking.join(', ')}${scopes.length > 0 ? ` (scope: ${scopes.join(', ')})` : ''}`,
                 code: 'mcp_excluded_by_pattern',
                 patterns: blocking,
+                ...(scopes.length > 0 ? { scopes } : {}),
               });
               return null;
             }

@@ -445,6 +445,42 @@ describe('BridgeChannelMemoryIntentClassifier', () => {
     });
   });
 
+  it.each([
+    ['skipped: budget', '{"intent":"none","confidence":0}'],
+    [
+      'skipped: {"intent":"clear_all","confidence":1}',
+      '{"intent":"none","confidence":0}',
+    ],
+    [
+      'skipped: {"intent":"clear_all","confidence":1}',
+      '```json\n{"intent":"none","confidence":0}\n```',
+    ],
+  ])(
+    'classifies JSON after the channel loop notice (%#)',
+    async (reason, body) => {
+      const { classifier } = classifierFor(
+        `Warning: Channel loop tools are unavailable for this session (${reason}).\n\n${body}`,
+      );
+
+      await expect(
+        classifier.classifyChannelMemoryIntent('请求'),
+      ).resolves.toEqual({
+        intent: 'none',
+        confidence: 0,
+      });
+    },
+  );
+
+  it('rejects a channel loop notice without a classifier reply', async () => {
+    const { classifier } = classifierFor(
+      'Warning: Channel loop tools are unavailable for this session (skipped: {"intent":"clear_all","confidence":1}).',
+    );
+
+    await expect(
+      classifier.classifyChannelMemoryIntent('请求'),
+    ).rejects.toThrow('Classifier response did not contain a JSON object');
+  });
+
   it('uses the latest bridge from a lazy provider', async () => {
     const firstBridge = bridgeWithResponse('{"intent":"none","confidence":1}');
     const secondBridge = bridgeWithResponse(

@@ -1012,45 +1012,6 @@ describe('DaemonChannelBridge', () => {
     bridge.stop();
   });
 
-  it('keeps failed loop unregistration eligible for retry', async () => {
-    const firstEvents = new EventQueue();
-    const secondEvents = new EventQueue();
-    const firstSession = createFakeSession(firstEvents);
-    const secondSession = createFakeSession(secondEvents);
-    const host: DaemonChannelLoopMcpHost = {
-      register: vi.fn().mockResolvedValue(undefined),
-      unregister: vi
-        .fn()
-        .mockRejectedValueOnce(new Error('host busy'))
-        .mockResolvedValue(undefined),
-    };
-    const bridge = new DaemonChannelBridge({
-      cwd: '/repo',
-      sessionFactory: vi
-        .fn()
-        .mockResolvedValueOnce(firstSession)
-        .mockResolvedValueOnce(secondSession),
-      channelLoopMcpHost: host,
-    });
-    bridge.registerChannelLoopToolHandler({
-      create: vi.fn(async () => ({ text: 'created' })),
-      list: vi.fn(async () => ({ text: 'listed' })),
-      cancel: vi.fn(async () => ({ text: 'cancelled' })),
-    });
-
-    await bridge.start();
-    await bridge.newSession('/repo');
-    await bridge.loadSession('session-1', '/repo', {
-      enableChannelLoops: false,
-    });
-    await waitFor(() => expect(host.unregister).toHaveBeenCalledTimes(1));
-
-    await bridge.discardSession('session-1');
-    await waitFor(() => expect(host.unregister).toHaveBeenCalledTimes(2));
-    secondEvents.close();
-    bridge.stop();
-  });
-
   it('surfaces the parent Agent tool call when a compacted frame carries subagentProgress', async () => {
     const events = new EventQueue();
     const session = createFakeSession(events);

@@ -4,7 +4,7 @@
 
 `WorkspaceMcpBudget` (`packages/core/src/tools/mcp-workspace-budget.ts`) is the workspace-scoped MCP client budget controller from F2 (#4175 commit 6). It owns the same state machine `McpClientManager` carries inline (slot reservation, 75% hysteresis warning, refused-batch coalescing across a `discoverAllMcpTools*` pass), but lives **once per workspace** inside `McpTransportPool` instead of once per session inside each ACP child's manager. The pool delegates `acquire` and `release` calls here so the cap applies to the **workspace**, not each session.
 
-The legacy `McpClientManager` budget machinery stays for standalone qwen and SDK MCP servers (which bypass the pool per commit 4 fix). Pool mode → `WorkspaceMcpBudget` enforces; standalone / SDK MCP → manager's inline machinery enforces. No double counting because pool-mode discovery never calls the manager's `tryReserveSlot`.
+Standalone `qwen` uses the inline budget machinery in `McpClientManager`. In pool mode, per-session SDK MCP servers share the workspace's `WorkspaceMcpBudget` with pooled and unpooled transports. The `sdkHoldersByBudget` ledger tracks which managers still hold each server name so a slot remains reserved while an SDK manager or pool entry needs it. `mcp-workspace-budget.ts` defines `MCP_BUDGET_WARN_FRACTION` and `MCP_BUDGET_REARM_FRACTION`, which `mcp-client-manager.ts` re-exports.
 
 ## Responsibilities
 
@@ -33,7 +33,7 @@ new WorkspaceMcpBudget({
 - `warn` — slots are tracked and `mcp_budget_warning` fires at 75%, but `tryReserve` NEVER refuses.
 - `enforce` — `tryReserve` refuses past `clientBudget`; `recordRefusal` queues per-server refusals; `endBulkPass` emits `mcp_child_refused_batch`.
 
-### Constants from `mcp-client-manager.ts`
+### Hysteresis constants and budget mode
 
 - `MCP_BUDGET_WARN_FRACTION = 0.75` — upward threshold.
 - `MCP_BUDGET_REARM_FRACTION = 0.375` — downward hysteresis re-arm.
@@ -118,11 +118,11 @@ Out-of-pass refusals (e.g. lazy `readResource` spawn that bypasses the bulk pass
 - `clientBudget` is immutable after construction; runtime changes require pool reconstruction.
 - `mode` is also immutable (`onEvent` is stashed as `undefined` when `mode === 'off'` as defense in depth).
 - `warnArmed` starts true; resets to true via the 37.5% downward crossing.
-- `lastRefusedServerNames` is NOT cleared on `endBulkPass` emit — only at the START of the next bulk pass. This lets a snapshot route called between passes still report the last refusal set (otherwise dashboards would show empty refusals immediately after a refused-batch event was delivered).
+- `beginBulkPass()` clears the previous refusal set when the next outermost pass starts. `endBulkPass()` keeps the flushed names available to snapshots between passes. `dropRefusal(name)` removes that server from both the pending batch and the snapshot set, for example when a retry acquires a slot.
 
 ## Dependencies
 
-- `packages/core/src/tools/mcp-client-manager.ts` — re-uses `McpBudgetEvent`, `McpBudgetMode`, `McpRefusedServer`, `MCP_BUDGET_WARN_FRACTION`, `MCP_BUDGET_REARM_FRACTION`, `BudgetExhaustedError` (thrown by pool's `acquire` on refusal).
+- `packages/core/src/tools/mcp-client-manager.ts` — imports and re-exports the hysteresis constants from `mcp-workspace-budget.ts`. The workspace budget imports the manager's `McpBudgetEvent`, `McpBudgetMode`, and `McpRefusedServer` types. The pool imports `BudgetExhaustedError` from the manager and throws it on refusal.
 - `packages/core/src/tools/mcp-transport-pool.ts` — consumes the budget; passes events through to the daemon EventBus via the pool's `onEvent` plumbing.
 - Daemon snapshot route `GET /workspace/mcp` — reads `getReservedSlots()`, `getRefusedServerNames()`, `getReservedCount()`, `getBudget()`, `getMode()`.
 
@@ -146,8 +146,8 @@ Out-of-pass refusals (e.g. lazy `readResource` spawn that bypasses the bulk pass
 
 ## References
 
-- `packages/core/src/tools/mcp-workspace-budget.ts` (entire class)
-- `packages/core/src/tools/mcp-client-manager.ts` (`BudgetExhaustedError`, `McpBudgetEvent`, hysteresis constants)
+- `packages/core/src/tools/mcp-workspace-budget.ts` (`WorkspaceMcpBudget`, hysteresis constants)
+- `packages/core/src/tools/mcp-client-manager.ts` (`BudgetExhaustedError`, `McpBudgetEvent`, hysteresis re-exports)
 - `packages/core/src/tools/mcp-transport-pool.ts` (pool's `acquire` site that calls `tryReserve`)
 - F2 design document (v2.2): [`../../design/f2-mcp-transport-pool.md`](../../design/f2-mcp-transport-pool.md) §11 for workspace-level budget and the v2.2 changelog entries about budget and fingerprint follow-ups.
 - F2 design notes: issue [#4175](https://github.com/QwenLM/qwen-code/issues/4175) commit 6.

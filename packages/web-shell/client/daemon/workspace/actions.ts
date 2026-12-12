@@ -577,14 +577,25 @@ export function createDaemonWorkspaceActions({
                   : ('workspace' as const),
               ];
         let changed: boolean | undefined;
+        let firstError: unknown;
+        let hasError = false;
         for (const scope of scopes) {
-          const result = await (scope === 'workspace'
-            ? workspace.setMcpServerEnabled(serverName, action === 'enable')
-            : client.setUserMcpServerEnabled(serverName, action === 'enable'));
-          if (result.changed !== undefined) {
-            changed = (changed ?? false) || result.changed;
+          try {
+            const result = await (scope === 'workspace'
+              ? workspace.setMcpServerEnabled(serverName, action === 'enable')
+              : client.setUserMcpServerEnabled(
+                  serverName,
+                  action === 'enable',
+                ));
+            if (result.changed !== undefined) {
+              changed = (changed ?? false) || result.changed;
+            }
+          } catch (error) {
+            if (!hasError) firstError = error;
+            hasError = true;
           }
         }
+        if (hasError) throw firstError;
         return {
           serverName,
           action,

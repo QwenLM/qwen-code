@@ -276,6 +276,7 @@ export function createChannelWorkerGroup(
             CHANNEL_LOOP_MCP_SERVER_NAME,
             config,
             ownerId,
+            { firstParty: true },
           );
           if ((result as { skipped?: boolean }).skipped) {
             throw new Error(
@@ -311,6 +312,7 @@ export function createChannelWorkerGroup(
                 sessionId,
                 CHANNEL_LOOP_MCP_SERVER_NAME,
                 ownerId,
+                { firstParty: true },
               )
               .catch(() => {});
           }
@@ -332,6 +334,7 @@ export function createChannelWorkerGroup(
             sessionId,
             CHANNEL_LOOP_MCP_SERVER_NAME,
             ownerId,
+            { firstParty: true },
           );
         } catch (error) {
           if (!(error instanceof SessionNotFoundError)) throw error;

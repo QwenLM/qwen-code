@@ -31,7 +31,10 @@ import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { ResourceRegistry } from '../resources/resource-registry.js';
 import type { ToolRegistry } from './tool-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
-import type { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
+import {
+  hasSdkBudgetHolders,
+  type WorkspaceMcpBudget,
+} from './mcp-workspace-budget.js';
 import {
   discoveryTimeoutFor,
   runWithTimeout,
@@ -41,6 +44,9 @@ import {
 // so SDK consumers see the same error class regardless of which path
 // (manager or pool) actually enforced the cap.
 import { BudgetExhaustedError } from './mcp-client-manager.js';
+import { SupersededPoolAcquireError } from './mcp-errors.js';
+
+export { SupersededPoolAcquireError } from './mcp-errors.js';
 
 const debugLogger = createDebugLogger('McpPool');
 
@@ -70,7 +76,7 @@ export interface McpTransportPoolOptions {
    * When present, pool's `acquire` consults `tryReserve` pre-spawn
    * (refused → `BudgetExhaustedError` after `recordRefusal`) and
    * pool releases the slot when an entry transitions to `closed`
-   * with no sibling entry sharing the same `serverName`. Absent →
+   * with no sibling entry, pending spawn, or SDK holder for that name. Absent →
    * pool runs unbounded (the per-session `McpClientManager`'s budget
    * machinery is dormant in pool mode anyway, so absent here means
    * "no enforcement at all" — operators get this when
@@ -97,7 +103,7 @@ export interface McpTransportPoolOptions {
  * Lifecycle invariants:
  *   - Entries are eager: first `acquire` for a key spawns; subsequent acquires reuse
  *   - `spawnInFlight` dedupes concurrent acquires for the same key
- *   - Spawn failure releases the reserved budget slot
+ *   - Spawn failure releases the budget slot when no same-name holder remains
  *   - Drain timer cancelled on attach; restarted on last detach
  *   - `MAX_IDLE_MS` (5min default) hard cap survives drain/attach flap
  *   - Global `serverStatuses` Map written via aggregated status function
@@ -193,6 +199,22 @@ export class McpTransportPool {
     return false;
   }
 
+  hasNameHolder(serverName: string): boolean {
+    return this.hasNameSibling(serverName);
+  }
+
+  evictDrainingEntriesByName(serverName: string): void {
+    for (const [id, entry] of [...this.entries.entries()]) {
+      if (entry.serverName !== serverName || entry.refs.size !== 0) continue;
+      if (entry.currentState === 'draining') {
+        void entry.forceShutdown('manual');
+      } else if (!entry.isTerminated()) {
+        continue;
+      }
+      this.evictEntry(id, entry);
+    }
+  }
+
   /**
    * Acquire a pooled (or unpooled, if `cfg` is not poolable) connection
    * for `sessionId`. Returns the connection handle; caller should call
@@ -214,6 +236,7 @@ export class McpTransportPool {
     sessionToolRegistry: ToolRegistry,
     sessionPromptRegistry: PromptRegistry,
     sessionResourceRegistry: ResourceRegistry,
+    options?: { shouldCommit?: () => boolean },
   ): Promise<PooledConnection> {
     if (this.draining) {
       throw new Error(
@@ -221,9 +244,7 @@ export class McpTransportPool {
       );
     }
 
-    // For pooled transports, fast-path attach to an existing entry
-    // — that entry's prior reservation already covers the slot, no
-    // new tryReserve needed.
+    // A referenced pooled transport already has a budget reservation.
     const poolable = isPoolable(cfg, this.opts.pooledTransports);
     const id = poolable ? connectionIdOf(serverName, cfg) : undefined;
     if (id !== undefined) {
@@ -240,6 +261,12 @@ export class McpTransportPool {
       // session caller. Also handles the leftover stale entry case
       // (any pre-existing zombie not yet evicted by `onClosed`).
       if (existing && !existing.isTerminated()) {
+        if (options?.shouldCommit?.() === false) {
+          throw new SupersededPoolAcquireError(serverName);
+        }
+        if (this.opts.budget !== undefined && existing.refs.size === 0) {
+          this.reserveBudgetSlot(serverName, cfg, this.opts.budget);
+        }
         // index update
         // happens AFTER `attach` succeeds. Pre-fix the order was
         // reversed; an `attach` rejection (e.g., entry transitioned
@@ -320,34 +347,12 @@ export class McpTransportPool {
     // both branches; refusal under enforce mode throws
     // BudgetExhaustedError so the caller's catch translates to
     // `refused_batch` in the snapshot.
-    //
-    // hoist `reservationResult` into outer scope so the catch blocks
-    // below can distinguish `'reserved'` (THIS acquire actually
-    // consumed a slot, must roll back on failure) from
-    // `'already_held'` (a same-name sibling held the slot, this
-    // acquire reserved nothing, must NOT release on failure). Pre-
-    // R24 the catches called `budget.release(serverName)` whenever
-    // `!hasNameSibling()` was true — a sibling concurrently evicted
-    // between this acquire's `tryReserve` and the catch would cause
-    // a phantom release of a slot this acquire never reserved,
-    // drifting the budget counter (false-positive
-    // `BudgetExhaustedError` refusals or under-counted over-spawn).
-    let reservationResult: 'reserved' | 'already_held' | undefined;
-    if (this.opts.budget !== undefined) {
-      const reservation = this.opts.budget.tryReserve(serverName);
-      if (reservation === 'refused') {
-        const transport = mcpTransportOf(cfg);
-        this.opts.budget.recordRefusal(serverName, transport);
-        throw new BudgetExhaustedError(
-          serverName,
-          this.opts.budget.getBudget() ?? 0,
-          this.opts.budget.getReservedCount(),
-        );
-      }
-      // 'reserved' or 'already_held' both proceed — `already_held`
-      // means same-name divergent-fingerprint or a reconnect-after-
-      // drain. Either way no slot is newly consumed.
-      reservationResult = reservation;
+    const reservationResult = this.opts.budget
+      ? this.reserveBudgetSlot(serverName, cfg, this.opts.budget)
+      : undefined;
+    if (options?.shouldCommit?.() === false) {
+      this.rollbackReservationOnSpawnFailure(reservationResult, serverName);
+      throw new SupersededPoolAcquireError(serverName);
     }
 
     // SDK MCP / non-pooled HTTP go through the per-session bypass.
@@ -360,11 +365,9 @@ export class McpTransportPool {
           sessionToolRegistry,
           sessionPromptRegistry,
           sessionResourceRegistry,
+          options?.shouldCommit,
         );
       } catch (err) {
-        // Only release if THIS acquire actually reserved a new slot.
-        // `'already_held'` means the sibling holds it; not ours to
-        // release.
         this.rollbackReservationOnSpawnFailure(reservationResult, serverName);
         throw err;
       }
@@ -394,17 +397,6 @@ export class McpTransportPool {
           this.spawnInFlight.delete(id);
         })
         .catch((err) => {
-          // roll back the slot reservation on
-          // spawn failure so a transient connect failure
-          // doesn't leak the slot until daemon restart.
-          //
-          // Contract (codified as `rollbackReservationOnSpawnFailure`
-          // helper): only release if THIS acquire actually
-          // reserved a new slot (`reservationResult === 'reserved'`).
-          // `'already_held'` means a sibling holds the slot — phantom-
-          // releasing here would decrement the counter if the sibling
-          // were concurrently evicted between `tryReserve` and this
-          // catch.
           this.rollbackReservationOnSpawnFailure(reservationResult, serverName);
           throw err;
         });
@@ -450,6 +442,14 @@ export class McpTransportPool {
       );
     }
 
+    if (options?.shouldCommit?.() === false) {
+      if (!entry.refs.has(sessionId)) this.indexDetach(sessionId, id);
+      if (entry.refs.size === 0) {
+        entry.startDrainTimer(this.opts.drainDelayMs);
+      }
+      throw new SupersededPoolAcquireError(serverName);
+    }
+
     try {
       const conn = this.attachPooledSession(
         entry,
@@ -493,6 +493,23 @@ export class McpTransportPool {
       this.indexDetach(sessionId, id);
       throw err;
     }
+  }
+
+  private reserveBudgetSlot(
+    serverName: string,
+    config: MCPServerConfig,
+    budget: WorkspaceMcpBudget,
+  ): 'reserved' | 'already_held' {
+    const reservation = budget.tryReserve(serverName);
+    if (reservation === 'refused') {
+      budget.recordRefusal(serverName, mcpTransportOf(config));
+      throw new BudgetExhaustedError(
+        serverName,
+        budget.getBudget() ?? 0,
+        budget.getReservedCount(),
+      );
+    }
+    return reservation;
   }
 
   /**
@@ -874,18 +891,8 @@ export class McpTransportPool {
   }
 
   /**
-   * Roll back THIS acquire's slot reservation on
-   * spawn failure. Used by both the unpooled-spawn catch and the
-   * pooled-spawn-in-flight catch — both decisions are identical:
-   *   - `'reserved'` → THIS acquire newly held the slot; release
-   *                        if no sibling holds it
-   *   - `'already_held'` → sibling holds it; never release here (the
-   *                        sibling's own onClosed / evictEntry will
-   *                        handle it). Pre-R24 the bare
-   *                        `!hasNameSibling()` check would phantom-
-   *                        release a slot this acquire never reserved
-   *                        when the sibling was concurrently evicted.
-   *   - `undefined` → no budget configured; nothing to do.
+   * The last holder releases the slot. An `already_held` spawn can inherit
+   * it if the original holder leaves while the spawn is in flight.
    */
   private rollbackReservationOnSpawnFailure(
     reservationResult: 'reserved' | 'already_held' | undefined,
@@ -893,8 +900,9 @@ export class McpTransportPool {
   ): void {
     if (
       this.opts.budget !== undefined &&
-      reservationResult === 'reserved' &&
-      !this.hasNameSibling(serverName)
+      reservationResult !== undefined &&
+      !this.hasNameSibling(serverName) &&
+      !hasSdkBudgetHolders(this.opts.budget, serverName)
     ) {
       this.opts.budget.release(serverName);
     }
@@ -923,18 +931,20 @@ export class McpTransportPool {
    *   the assignment hasn't completed; in production the callback
    *   is never invoked synchronously from the constructor.
    *
-   * Budget release: matches the prior inline logic exactly
-   * `hasNameSibling` keeps the slot reserved when divergent-
-   * fingerprint entries (e.g. multi-OAuth) or in-flight spawns share
-   * the name.
+   * Same-named pool entries, pending spawns, and SDK clients can
+   * independently keep the slot reserved.
    */
   private evictEntry(id: ConnectionId, entry: PoolEntry | undefined): void {
     if (entry === undefined) return;
     const current = this.entries.get(id);
     if (current !== entry) return;
     this.entries.delete(id);
+    this.unpooledIds.delete(id);
     if (this.opts.budget !== undefined) {
-      if (!this.hasNameSibling(entry.serverName)) {
+      if (
+        !this.hasNameSibling(entry.serverName) &&
+        !hasSdkBudgetHolders(this.opts.budget, entry.serverName)
+      ) {
         this.opts.budget.release(entry.serverName);
       }
     }
@@ -1152,6 +1162,7 @@ export class McpTransportPool {
     sessionToolRegistry: ToolRegistry,
     sessionPromptRegistry: PromptRegistry,
     sessionResourceRegistry: ResourceRegistry,
+    shouldCommit?: () => boolean,
   ): Promise<PooledConnection> {
     const entryIndex = this.allocateEntryIndex(serverName);
     const id: ConnectionId =
@@ -1196,24 +1207,7 @@ export class McpTransportPool {
       client,
       this.cliConfig,
       entryOpts,
-      // release the
-      // budget slot when this unpooled entry closes. Pre-fix
-      // unpooled connections (HTTP/SSE not in `pooledTransports`,
-      // SDK MCP) bypassed budget enforcement entirely AND skipped
-      // budget release on close — the slot was never reserved
-      // either, but this hook makes the close-path symmetric for
-      // when budget is now reserved at acquire (follow-on).
-      // `hasNameSibling` keeps the slot reserved if any pooled
-      // entry or in-flight spawn shares the name.
-      (closedId) => {
-        this.entries.delete(closedId);
-        this.unpooledIds.delete(closedId);
-        if (this.opts.budget !== undefined) {
-          if (!this.hasNameSibling(serverName)) {
-            this.opts.budget.release(serverName);
-          }
-        }
-      },
+      (closedId) => this.evictEntry(closedId, entry),
       // aggregator
       // delegates to McpClient.getStatus() instead of hardcoded
       // CONNECTED. After `forceShutdown` flips client to
@@ -1263,7 +1257,7 @@ export class McpTransportPool {
       // prior "avoid double-registration" rationale is obsolete
       // `view.applyTools` calls `removeMcpToolsByServer(serverName)`
       // first, so the snapshot path is idempotent.
-      const snap = await runWithTimeout(
+      const result = await runWithTimeout(
         (async () => {
           await client.connect();
           // same
@@ -1277,6 +1271,9 @@ export class McpTransportPool {
         timeoutMs,
         `unpooled spawn for ${id} ` +
           `(pool will roll back the spawn and free its budget slot)`,
+      ).then(
+        (snapshot) => ({ snapshot }),
+        (error: unknown) => ({ error }),
       );
       // Re-check terminal state after the await — a concurrent
       // `releaseSession(sessionId)` may have invoked `forceShutdown`
@@ -1289,7 +1286,11 @@ export class McpTransportPool {
       // below. `view.teardown` is still defensive in case a future
       // refactor moves registration earlier; it's a cheap no-op when
       // nothing has been registered for this server.
-      if (this.draining || !this.entries.has(id) || entry.isTerminated()) {
+      if (
+        this.draining ||
+        this.entries.get(id) !== entry ||
+        entry.isTerminated()
+      ) {
         try {
           view.teardown();
         } catch {
@@ -1303,9 +1304,17 @@ export class McpTransportPool {
         this.indexDetach(sessionId, id);
         throw new Error(
           `McpTransportPool is draining or unpooled ${id} was cancelled`,
+          'error' in result ? { cause: result.error } : undefined,
         );
       }
-      entry.markActive(snap.tools, snap.prompts, snap.resources);
+      if ('error' in result) throw result.error;
+      if (shouldCommit?.() === false) {
+        this.indexDetach(sessionId, id);
+        await entry.forceShutdown('manual');
+        throw new SupersededPoolAcquireError(serverName);
+      }
+      const { tools, prompts, resources } = result.snapshot;
+      entry.markActive(tools, prompts, resources);
       // Unpooled handle: snapshot replay through `view.applyTools` /
       // `applyPrompts` applies per-session `includeTools` / `excludeTools`
       // filtering and the per-session trust copy (fix). Release
@@ -1319,6 +1328,7 @@ export class McpTransportPool {
       });
       return conn;
     } catch (err) {
+      if (err instanceof SupersededPoolAcquireError) throw err;
       // same listener-
       // leak as the pooled spawn-failure path. The unpooled
       // entry's ctor also registered a `statusChangeListener` via

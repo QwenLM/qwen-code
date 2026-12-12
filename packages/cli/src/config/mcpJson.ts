@@ -14,6 +14,8 @@ import { stripUtf8Bom } from './execution-sandbox-settings.js';
 
 /** Project-scoped MCP config filename, read from the workspace root. */
 export const PROJECT_MCP_FILENAME = '.mcp.json';
+const PROJECT_MCP_READ_ERROR_PREFIX = 'Failed to read ';
+const PROJECT_MCP_PARSE_ERROR_PREFIX = 'Failed to parse ';
 
 export interface LoadProjectMcpServersResult {
   /**
@@ -57,7 +59,9 @@ export function loadProjectMcpServers(
     return {
       servers: {},
       path: filePath,
-      errors: [`Failed to read ${filePath}: ${(e as Error).message}`],
+      errors: [
+        `${PROJECT_MCP_READ_ERROR_PREFIX}${filePath}: ${(e as Error).message}`,
+      ],
     };
   }
   if (raw === undefined) return { servers: {}, path: undefined, errors: [] };
@@ -69,7 +73,9 @@ export function loadProjectMcpServers(
     return {
       servers: {},
       path: filePath,
-      errors: [`Failed to parse ${filePath}: ${(e as Error).message}`],
+      errors: [
+        `${PROJECT_MCP_PARSE_ERROR_PREFIX}${filePath}: ${(e as Error).message}`,
+      ],
     };
   }
 
@@ -104,4 +110,20 @@ export function loadProjectMcpServers(
   }
 
   return { servers, path: filePath, errors };
+}
+
+export function hasProjectMcpServerDefinition(
+  projectRoot: string,
+  serverName: string,
+): boolean {
+  const loaded = loadProjectMcpServers(projectRoot, { strict: true });
+  return (
+    Object.hasOwn(loaded.servers, serverName) ||
+    (loaded.path !== undefined &&
+      loaded.errors.some(
+        (error) =>
+          error.startsWith(PROJECT_MCP_READ_ERROR_PREFIX) ||
+          error.startsWith(PROJECT_MCP_PARSE_ERROR_PREFIX),
+      ))
+  );
 }

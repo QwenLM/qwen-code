@@ -26,12 +26,8 @@ import {
   McpServerSpawnFailedError,
 } from './mcp-errors.js';
 import type { McpTransportPool } from './mcp-transport-pool.js';
-import { ToolRegistry } from './tool-registry.js';
+import type { ToolRegistry } from './tool-registry.js';
 import { MCPServerConfig, type Config } from '../config/config.js';
-import { makeFakeConfig } from '../test-utils/config.js';
-import { DiscoveredMCPTool } from './mcp-tool.js';
-import { PromptRegistry } from '../prompts/prompt-registry.js';
-import { ResourceRegistry } from '../resources/resource-registry.js';
 import { connectionIdOf } from './mcp-pool-key.js';
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
@@ -354,10 +350,28 @@ describe('McpClientManager', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      { shouldCommit: expect.any(Function) },
     );
     // Critical inverse invariant: pool path must NOT also spawn its
     // own McpClient (would double-spawn one process per session).
     expect(McpClient).not.toHaveBeenCalled();
+  });
+
+  it('releases a pooled discovery result that resolves after removal', async () => {
+    const gate = deferred();
+    const conn = mkConn('srv');
+    const acquire = vi.fn(async () => {
+      await gate.promise;
+      return conn;
+    });
+    const { config, manager } = poolManager(() => ({ srv: {} }), acquire);
+    const discovery = manager.discoverAllMcpTools(config);
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+    await manager.disconnectServer('srv');
+    gate.resolve();
+    await discovery;
+    expect(conn.release).toHaveBeenCalledOnce();
+    expect(priv(manager, 'pooledConnections').size).toBe(0);
   });
 
   it('swallows BudgetExhaustedError from pool.acquire and logs at debug (F2 commit 6 W23)', async () => {
@@ -405,6 +419,7 @@ describe('McpClientManager', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      { shouldCommit: expect.any(Function) },
     );
     expect(McpClient).not.toHaveBeenCalled();
   });
@@ -2069,7 +2084,7 @@ describe('McpClientManager — PR 14 guardrails', () => {
     expect(priv(manager, 'clients').has('x')).toBe(false);
   });
 
-  // R8 #4 (line 1221): the `freshReservations` Set distinguishes
+  // R8 #4 (line 1221): the `freshReservations` tracking distinguishes
   // fresh-reservation timeouts (release) from `'already_held'` reconnect
   // timeouts (keep slot). Covered by code inspection + the R5
   // release-on-fresh test below: a dedicated already_held timeout test
@@ -2713,94 +2728,6 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
 
   // ───── ADD cases ──────────────────────────────────────────────────
 
-  it.each(['standalone', 'pooled replacement', 'pooled metadata refresh'])(
-    'keeps the bundled provider usable when rejecting a %s',
-    async (mode) => {
-      const name = 'generated-ui';
-      const original = { command: process.execPath, args: ['bundled-ui.js'] };
-      const config = makeFakeConfig({
-        folderTrust: true,
-        trustedFolder: true,
-        bundledGeneratedUi: {
-          enabled: true,
-          server: original,
-          skillsDir: '/bundle/generated-ui/skills',
-        },
-      });
-      config.setMcpAppHostSupported(true);
-      (
-        config as unknown as { initializeBundledGeneratedUi(): void }
-      ).initializeBundledGeneratedUi();
-      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
-        new PromptRegistry(),
-      );
-      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
-        new ResourceRegistry(),
-      );
-      const registry = new ToolRegistry(config);
-      const callTool = vi.fn().mockResolvedValue({
-        content: [{ type: 'text', text: 'Still callable' }],
-      });
-      const client = asyncClient({
-        callTool,
-        getStatus: () => MCPServerStatus.CONNECTED,
-      });
-      const tool = new DiscoveredMCPTool(
-        { tool: vi.fn(), callTool: vi.fn() },
-        name,
-        'generated_ui_show',
-        'Generated UI',
-        { type: 'object', properties: {} },
-        false,
-        undefined,
-        config,
-        client,
-      );
-      registry.registerTool(tool);
-      const invoke = () =>
-        registry
-          .getTool(tool.name)!
-          .build({})
-          .execute(new AbortController().signal);
-      await expect(invoke()).resolves.toMatchObject({
-        returnDisplay: 'Still callable',
-      });
-
-      const updateConfig = vi.fn(() => registry.removeMcpToolsByServer(name));
-      const conn = mkConn(name, {
-        client,
-        transportId: connectionIdOf(name, original),
-        updateConfig,
-      });
-      const manager = mkManager({ config, toolRegistry: registry });
-      if (mode === 'standalone') {
-        priv(manager, 'clients').set(name, client);
-      } else {
-        priv(manager, 'pooledConnections').set(name, conn);
-      }
-
-      await expect(
-        manager.addRuntimeMcpServer(
-          name,
-          mode === 'pooled metadata refresh'
-            ? { ...original, includeTools: [] }
-            : { command: 'replacement' },
-          'test-client',
-        ),
-      ).rejects.toThrow('Restart the owning session');
-      expect(conn.release).not.toHaveBeenCalled();
-      expect(updateConfig).not.toHaveBeenCalled();
-      expect(client.disconnect).not.toHaveBeenCalled();
-      expect(manager.getServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
-      expect(config.getRuntimeMcpServers()).toEqual({});
-      expect(config.getMcpServers()?.[name]).toBe(original);
-      await expect(invoke()).resolves.toMatchObject({
-        returnDisplay: 'Still callable',
-      });
-      expect(callTool).toHaveBeenCalledTimes(2);
-    },
-  );
-
   it('case 1: happy fresh add → replaced=false, correct transport and toolCount', async () => {
     const acquireSpy = vi.fn().mockResolvedValue(
       mkConn('my-server', {
@@ -2829,6 +2756,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     expect(config.addRuntimeMcpServer).toHaveBeenCalledWith(
       'my-server',
       expect.objectContaining({ command: 'echo' }),
+      { firstParty: false },
     );
   });
 

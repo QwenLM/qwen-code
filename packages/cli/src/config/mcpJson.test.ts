@@ -8,7 +8,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { loadProjectMcpServers, PROJECT_MCP_FILENAME } from './mcpJson.js';
+import {
+  hasProjectMcpServerDefinition,
+  loadProjectMcpServers,
+  PROJECT_MCP_FILENAME,
+} from './mcpJson.js';
 
 describe('loadProjectMcpServers', () => {
   let dir: string;
@@ -23,6 +27,32 @@ describe('loadProjectMcpServers', () => {
 
   const write = (content: string) =>
     fs.writeFileSync(path.join(dir, PROJECT_MCP_FILENAME), content);
+
+  it.each([
+    { scenario: 'missing', content: undefined, expected: false },
+    {
+      scenario: 'valid matching',
+      content: '{"mcpServers":{"channel_loop":{"command":"node"}}}',
+      expected: true,
+    },
+    {
+      scenario: 'valid non-matching',
+      content: '{"mcpServers":{"other":{"command":"node"}}}',
+      expected: false,
+    },
+    { scenario: 'invalid JSON', content: '{', expected: true },
+    { scenario: 'unreadable directory', content: undefined, expected: true },
+  ])(
+    'checks for a project MCP definition with a $scenario file',
+    ({ scenario, content, expected }) => {
+      if (scenario === 'unreadable directory') {
+        fs.mkdirSync(path.join(dir, PROJECT_MCP_FILENAME));
+      } else if (content !== undefined) {
+        write(content);
+      }
+      expect(hasProjectMcpServerDefinition(dir, 'channel_loop')).toBe(expected);
+    },
+  );
 
   it('returns empty (no error) when .mcp.json is absent', () => {
     const result = loadProjectMcpServers(dir);

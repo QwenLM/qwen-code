@@ -2308,7 +2308,7 @@ export type RuntimeMcpServerAddResult =
   | {
       name: string;
       skipped: true;
-      reason: 'budget_warning_only' | 'runtime_name_conflict';
+      reason: 'budget_warning_only' | 'runtime_name_conflict' | 'not_present';
     };
 
 export type RuntimeMcpServerRemoveResult =
@@ -3653,6 +3653,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     name: string,
     config: Record<string, unknown>,
     originatorClientId?: string,
+    options?: { firstParty?: boolean },
   ): Promise<RuntimeMcpServerAddResult>;
 
   /** Remove a runtime MCP server from one live session only. */
@@ -3660,6 +3661,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     name: string,
     originatorClientId?: string,
+    options?: { firstParty?: boolean },
   ): Promise<RuntimeMcpServerRemoveResult>;
 
   manageMcpServer(
