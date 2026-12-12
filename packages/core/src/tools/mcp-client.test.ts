@@ -42,7 +42,9 @@ import {
 } from '../utils/invocation-context.js';
 import {
   _resetMcpFetchDispatcherForTest,
+  _resetNonJsonRpcCapturesForTest,
   _setMcpFetchForTest,
+  _setNonJsonRpcCaptureForTest,
   addMCPStatusChangeListener,
   attemptAutomaticMcpOAuth,
   connectAndDiscover,
@@ -56,6 +58,7 @@ import {
   getMcpOAuthDialogInstruction,
   getMCPServerStatus,
   hasNetworkTransport,
+  improveMcpNonJsonRpcError,
   isEnabled,
   listMcpPrompts,
   listMcpResources,
@@ -967,6 +970,61 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
 
       expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
       expect(getMCPServerStatus(serverName)).toBe(MCPServerStatus.DISCONNECTED);
+      removeMCPServerStatus(serverName);
+    });
+
+    it('R1-7: surfaces a live capture through the onerror carrier', async () => {
+      const mockedClient = {
+        connect: vi.fn(),
+        registerCapabilities: vi.fn(),
+        setRequestHandler: vi.fn(),
+        getInstructions: vi.fn(),
+        onerror: undefined as ((error: Error) => void) | undefined,
+      };
+      vi.mocked(ClientLib.Client).mockReturnValue(
+        mockedClient as unknown as ClientLib.Client,
+      );
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue(
+        {} as SdkClientStdioLib.StdioClientTransport,
+      );
+
+      const serverName = 'onerror-capture-server';
+      const client = new McpClient(
+        serverName,
+        { command: 'test-command' },
+        {} as ToolRegistry,
+        {} as PromptRegistry,
+        {
+          getDirectories: vi.fn().mockReturnValue([]),
+        } as unknown as WorkspaceContext,
+        false,
+      );
+      await client.connect();
+      mockDebugLogger.error.mockClear();
+      _setNonJsonRpcCaptureForTest(serverName, {
+        status: 200,
+        contentType: 'application/json',
+        code: '401',
+      });
+      const zodLike = Object.assign(new Error('parse failed'), {
+        issues: [{ code: 'invalid_union' }],
+      });
+      mockedClient.onerror?.(zodLike);
+
+      const lastError = client.getLastTransportError();
+      expect(lastError).toBeInstanceOf(Error);
+      expect(lastError?.message).toContain('non-JSON-RPC response');
+      expect(lastError?.message).toContain('code=401');
+      expect(lastError?.message).not.toContain('invalid_union');
+      // The user-visible path: the debug log carries the improved message,
+      // never the opaque Zod dump.
+      expect(mockDebugLogger.error).toHaveBeenCalledWith(
+        expect.stringContaining('non-JSON-RPC response'),
+      );
+      expect(mockDebugLogger.error).not.toHaveBeenCalledWith(
+        expect.stringContaining('invalid_union'),
+      );
+      _resetNonJsonRpcCapturesForTest();
       removeMCPServerStatus(serverName);
     });
 
@@ -2865,26 +2923,52 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         await expectPassedThrough(response, 404, 'not found');
       });
 
-      it('bounds the fallback body excerpt read when the 404 body stalls', async () => {
-        // A server that answers the optional GET/SSE probe with 404 headers and
-        // then never sends a body chunk must not park the diagnostics read
-        // forever: the MCP dispatcher runs with `headersTimeout: 0,
-        // bodyTimeout: 0` and nothing above this wrapper bounds the body.
+      it('bounds the POST body excerpt read when a 200 JSON body stalls', async () => {
+        // The compatibility fetch reads a clone of every 2xx JSON POST body to
+        // classify it. A server that sends the headers then never yields a
+        // chunk must not park that read forever: the MCP dispatcher runs with
+        // `headersTimeout: 0, bodyTimeout: 0` and nothing above this wrapper
+        // bounds the body.
         vi.useFakeTimers();
         try {
-          const pending = compatFetch(
-            'stalled-404-body',
+          const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
             // Headers are already delivered; the body never yields.
-            new ReadableStream({ pull: () => new Promise<void>(() => {}) }),
-            404,
+            new Response(
+              new ReadableStream({ pull: () => new Promise<void>(() => {}) }),
+              {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              },
+            ),
           );
+          const pending = createStreamableHttpCompatibilityFetch(
+            'stalled-post-body',
+            fetchFn,
+          )('http://test-server/mcp', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'initialize',
+            }),
+          });
           await vi.advanceTimersByTimeAsync(2_000);
-          const { response } = await pending;
+          const response = await pending;
 
-          expect(response.status).toBe(405);
-          expectNoBodyDiagnostics();
+          expect(response.status).toBe(200);
+          // The body could not be read at all; it is not a cut body.
+          const surfaced = improveMcpNonJsonRpcError(
+            'stalled-post-body',
+            Object.assign(new Error('parse failed'), {
+              issues: [{ code: 'invalid_union' }],
+            }),
+          ) as Error;
+          expect(surfaced.message).toContain('body unreadable');
+          expect(surfaced.message).not.toContain('body truncated');
         } finally {
           vi.useRealTimers();
+          _resetNonJsonRpcCapturesForTest();
         }
       });
 
@@ -2895,21 +2979,20 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         expectNoBodyDiagnostics();
       });
 
-      it('truncates Streamable HTTP GET SSE error body diagnostics', async () => {
+      it('does not log fallback response bodies', async () => {
+        const marker = 'SYNTHETIC-SECRET-DO-NOT-LOG';
         const { response } = await compatFetch(
-          'large-error-body',
-          'x'.repeat(1024),
+          'secret-error-body',
+          marker,
           400,
         );
 
         expect(response.status).toBe(405);
         expect(mockDebugLogger.warn).toHaveBeenCalledWith(
-          expect.stringContaining(
-            `Response body: ${JSON.stringify(`${'x'.repeat(512)}...`)}`,
-          ),
+          expect.stringContaining('HTTP 400'),
         );
         expect(mockDebugLogger.warn).not.toHaveBeenCalledWith(
-          expect.stringContaining('x'.repeat(600)),
+          expect.stringContaining(marker),
         );
       });
 
