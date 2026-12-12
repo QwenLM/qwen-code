@@ -9,8 +9,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 import { DaemonTransportClosedError } from '../../src/daemon/DaemonTransport.js';
 
+function uploadLargeAttachment(client: DaemonClient) {
+  return client.uploadSessionAttachment(
+    's',
+    new Blob([new Uint8Array(1024 * 1024)]),
+    'file',
+    'application/octet-stream',
+  );
+}
+
 const operations: Array<[string, (client: DaemonClient) => Promise<unknown>]> =
   [
+    ['large attachment', uploadLargeAttachment],
     ['health', (client) => client.health()],
     [
       'generation stream',
@@ -231,23 +241,16 @@ describe('DaemonClient disposal', () => {
     },
   );
 
-  it.each([100, 1024])(
-    'rejects a %i KiB attachment after disposal without wrapping',
-    async (size) => {
-      const fetch = vi.fn();
-      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-      client.dispose();
-      await expect(
-        client.uploadSessionAttachment(
-          's',
-          new Blob([new Uint8Array(size * 1024)]),
-          'file',
-          'application/octet-stream',
-        ),
-      ).rejects.toBeInstanceOf(DaemonTransportClosedError);
-      expect(fetch).not.toHaveBeenCalled();
-    },
-  );
+  it('preserves a closed transport error during attachment capability discovery', async () => {
+    const fetch = vi.fn().mockRejectedValue(new DaemonTransportClosedError());
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+    await expect(uploadLargeAttachment(client)).rejects.toBeInstanceOf(
+      DaemonTransportClosedError,
+    );
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(String(fetch.mock.calls[0]![0])).toBe('http://daemon/capabilities');
+  });
 
   it('removes both abort listeners between BTW retries and on exit', async () => {
     vi.useFakeTimers();

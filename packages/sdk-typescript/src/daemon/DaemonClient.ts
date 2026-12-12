@@ -8581,19 +8581,19 @@ export class DaemonClient {
 
   /**
    * Release transport resources (WS close, etc.). Idempotent.
-   * After `dispose()`, further calls to `fetch` / `subscribeEvents`
-   * on the underlying transport throw `DaemonTransportClosedError`.
+   * The client rejects new requests and subscriptions with
+   * `DaemonTransportClosedError` even if a custom transport stays open.
+   * In-flight operations may still use raw fetch for best-effort cleanup
+   * DELETEs, such as releasing a partial attachment upload.
    */
   dispose(): void {
     this.disposed = true;
     this.disposal.abort();
     resetCapabilitiesCache(this.capabilitiesCache);
     this.etagCache.clear();
-    // Dropping in-flight entries makes the next workspace-providers call
-    // start a fresh request, which the disposed transport rejects with
-    // DaemonTransportClosedError — matching how every other post-dispose
-    // request behaves. The settle handlers' identity guard keeps a late
-    // settle from deleting a newer entry after this clear.
+    // Let the client reject new workspace-providers calls instead of
+    // joining a request that started before disposal. The settle handlers'
+    // identity guard keeps a late settle from deleting a newer entry.
     this.workspaceProvidersInFlight.clear();
     this.transport.dispose();
   }
