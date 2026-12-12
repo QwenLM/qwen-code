@@ -539,8 +539,8 @@
       "zh": "控制面是否在纯 Pull 模式的 Hosted Harness 上运行 Session。为 false 时不创建 Harness 连接器，Session 执行以 Harness 已禁用为由失败。为 true 时，启动要求 `qwen.managed-agent.session-store.enabled`、`qwen.managed-agent.session-store.binding-key`，以及 Harness token 和 `sha256:` 格式的能力摘要（直接配置或通过 `qwen.managed-agent.harness.credentials-file`）。每个 Harness 主动轮询 `/internal/managed-harness-work/v1/poll`，认领未放置或已释放的 Session、执行 holder-channel 请求并通过 ingest 推送 Turn 事件。功能约定取自第一个能力协商成功的 poller；在此之前 `harnessContract` 健康检查项报告 down。打包配置让 `qwen.managed-agent.session-store.enabled` 跟随此项。"
     },
     "qwen.managed-agent.harness.heartbeat-interval": {
-      "en": "How often the control plane sends a keepalive heartbeat for each attached Harness Session. `0` turns scheduled heartbeats off; negative values are refused. A number without a unit is read as seconds.",
-      "zh": "控制面为每个已挂接的 Harness Session 发送保活心跳的间隔。`0` 关闭定时心跳，负值会被拒绝。不带单位的数字按秒解析。"
+      "en": "How often the control plane sends a keepalive heartbeat for each attached Harness Session. Off by default (`0`): each heartbeat is a holder-channel exchange, and the control plane already drops an attachment once its placement is released or moves. Negative values are refused. A number without a unit is read as seconds.",
+      "zh": "控制面为每个已挂接的 Harness Session 发送保活心跳的间隔。默认关闭（`0`）：每次心跳都是一次 holder channel 交换，而 placement 被释放或迁移后，控制面已会丢弃对应的挂接。负值会被拒绝。不带单位的数字按秒解析。"
     },
     "qwen.managed-agent.harness.load-timeout": {
       "en": "How long a takeover load of a Harness Session may take, since it can settle parked Runtime executions; ordinary attach loads use `qwen.managed-agent.harness.request-timeout`. Must be positive while `qwen.managed-agent.harness.enabled` is true; a number without a unit is read as seconds.",
