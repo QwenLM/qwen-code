@@ -15,7 +15,39 @@ Hooks are enabled by default. You can temporarily disable all hooks by setting `
 }
 ```
 
-This disables all hooks without deleting their configurations.
+This disables all hooks without deleting their configurations. `disableAllHooks` can be changed without restarting: the interactive CLI and daemon (`qwen serve`) stop or resume hook execution for their live sessions when the settings file changes. If the session started with hooks off, enabling builds them on the same wiring as startup. Unapproved workspace hooks stay withheld until that exact block is approved or explicitly trusted—enabling never manufactures an approval.
+
+### Disabling individual hooks
+
+Add `"enabled": false` to a command, HTTP, or prompt hook to keep that entry configured but non-executing. Toggling `"enabled"` or `hooks.disabled` in `.qwen/settings.json` preserves existing project-hook approval because the executable commands are unchanged. To disable hooks persistently across restarts (including unnamed hooks injected or rewritten by other tools), add the hook's `name` or its stable `hookKey` to `hooks.disabled` in `settings.json`:
+
+```json
+{
+  "hooks": {
+    "disabled": ["audited-shell", "v1:PreToolUse:Bash:0ae4d415c175df71"],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "audited-shell",
+            "command": "bash /opt/team/scripts/audit-named.sh"
+          },
+          {
+            "type": "command",
+            "command": "bash /Users/someone/scripts/audited-shell.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Keys have the form `v1:<Event>:<matcher-or-*>:<16 hex chars>`. In the example above, `"audited-shell"` matches the named hook by name, and `"v1:PreToolUse:Bash:0ae4d415c175df71"` is the exact key of the unnamed command hook. Lists from user, system and approved project settings are UNION-merged; an extension cannot silence hooks through them. A project scope's disabled entries only apply to its own hooks and cannot silence a user or system hook. Runtime session hooks (including SDK and skill hooks) also respect these entries; `/clear` resets their breaker and deduplicated failure notices. Enabling an entry persistently disabled by settings requires changing the setting and reloading, rather than a transient in-memory override.
+
+The command/HTTP/prompt parts of the hook identify it; cosmetic fields such as descriptions and status messages do not affect the key. Environment-expanded command text and exec arguments use the configured literal form when available, so the same identity works across machines. Two hooks differing only by `if` or `onFailure` share this `v1` key: disabling it disables both variants. Give such hooks distinct names when you need to target them individually. Use `/hooks` (the hook detail view or non-interactive `/hooks list`) to inspect the key of a configured hook, view on-demand health diagnosis in the detail view, and distinguish a persistent settings disable from a transient in-memory disable.
 
 ## What are Hooks?
 
@@ -36,7 +68,7 @@ The browser never edits your configuration: to add, change or remove a hook, edi
 
 Reloading requires this explicit menu-open action: saving a file, pulling changes or switching branches does not automatically arm new hook commands. The non-interactive `/hooks list` only displays the registry currently loaded by that process; it does not reload settings. In an interactive terminal, `/hooks list` opens the same menu as `/hooks`.
 
-This reload covers hook definitions, not hook controls or HTTP security settings. Changes to `disableAllHooks`, `stopHookBlockingCap`, `security.allowedHttpHookUrls`, `security.allowPrivateNetworkHooks` and `security.folderTrust` (including trust-store entries) still require a restart. `security.folderTrust` is read from user, system and system-default settings only; a workspace file cannot enable it. Hooks registered at runtime by skills or the SDK are not affected. Project hooks from a project's `.qwen/settings.json` run with either authority, in every mode: your **approval of the exact configuration** (see [Approving project hooks](#approving-project-hooks)) or **explicit folder trust** (enable `security.folderTrust.enabled` in user settings and trust the directory, or grant workspace trust through your IDE). An approved block runs even with the folder-trust feature off. While a block awaits its first decision it is withheld and the interactive approval dialog asks; when the folder is also untrusted the session shows a startup warning and the `/hooks` browser lists the block as disabled (untrusted). With `security.folderTrust.enabled` on and the folder untrusted, workspace settings do not load at all, so the dialog cannot appear — trust the folder first. Settings-file hooks are registered once at startup, so an IDE trust change does not retroactively arm or silence them — reopen the `/hooks` menu or restart to apply it. Non-interactive sessions (`--prompt`/`-p`, piped stdin, ACP/SDK embeddings) follow the same either-or rule; there is no implicit-trust exemption. A fresh default environment with neither an approval nor a trust decision executes no repository hooks; a headless run prints one stderr line when hooks are withheld. Platform embedders record the approval in the home they manage, or enable the feature and pre-trust their directories (a single `TRUST_PARENT` entry can cover a workspace tree). A reload that changes the project hooks asks for approval again. When hooks are turned off by `disableAllHooks`, `--safe-mode` or `--bare`, none load and the browser says so at the top.
+This reload covers hook definitions and their persistent enable/disable states, not hook controls or HTTP security settings. Changes to `disableAllHooks` take effect live in the interactive CLI and daemon; changes to `stopHookBlockingCap`, `security.allowedHttpHookUrls`, `security.allowPrivateNetworkHooks` and `security.folderTrust` (including trust-store entries) still require a restart. `security.folderTrust` is read from user, system and system-default settings only; a workspace file cannot enable it. Hooks registered at runtime by skills or the SDK are not affected. Project hooks from a project's `.qwen/settings.json` run with either authority, in every mode: your **approval of the exact configuration** (see [Approving project hooks](#approving-project-hooks)) or **explicit folder trust** (enable `security.folderTrust.enabled` in user settings and trust the directory, or grant workspace trust through your IDE). An approved block runs even with the folder-trust feature off. While a block awaits its first decision it is withheld and the interactive approval dialog asks; when the folder is also untrusted the session shows a startup warning and the `/hooks` browser lists the block as disabled (untrusted). With `security.folderTrust.enabled` on and the folder untrusted, workspace settings do not load at all, so the dialog cannot appear — trust the folder first. Settings-file hooks are registered once at startup, so an IDE trust change does not retroactively arm or silence them — reopen the `/hooks` menu or restart to apply it. Non-interactive sessions (`--prompt`/`-p`, piped stdin, ACP/SDK embeddings) follow the same either-or rule; there is no implicit-trust exemption. A fresh default environment with neither an approval nor a trust decision executes no repository hooks; a headless run prints one stderr line when hooks are withheld. Platform embedders record the approval in the home they manage, or enable the feature and pre-trust their directories (a single `TRUST_PARENT` entry can cover a workspace tree). A reload that changes the project hooks asks for approval again. When hooks are turned off by `disableAllHooks`, `--safe-mode` or `--bare`, none load and the browser says so at the top.
 
 ### Agent frontmatter scope
 
@@ -141,18 +173,18 @@ HTTP hooks send hook input as POST requests to specified URLs. They support URL 
 
 **Configuration:**
 
-| Field            | Type                     | Required | Description                                               |
-| :--------------- | :----------------------- | :------- | :-------------------------------------------------------- |
-| `type`           | `"http"`                 | Yes      | Hook type                                                 |
-| `url`            | `string`                 | Yes      | Target URL                                                |
-| `headers`        | `Record<string, string>` | No       | Request headers (supports env var interpolation)          |
-| `allowedEnvVars` | `string[]`               | No       | Whitelist of environment variables allowed in URL/headers |
-| `timeout`        | `number`                 | No       | Timeout in seconds, default 600                           |
-| `name`           | `string`                 | No       | Hook name (for logging)                                   |
-| `statusMessage`  | `string`                 | No       | Status message displayed during execution                 |
-| `once`           | `boolean`                | No       | Execute only once per event per session (HTTP hooks only) |
-| `onFailure`      | `"continue" \| "block"`  | No       | Use the event's blocking behavior                         |
-| `if`             | `string`                 | No       | Run only for matching tool calls                          |
+| Field            | Type                     | Required | Description                                                                               |
+| :--------------- | :----------------------- | :------- | :---------------------------------------------------------------------------------------- |
+| `type`           | `"http"`                 | Yes      | Hook type                                                                                 |
+| `url`            | `string`                 | Yes      | Target URL                                                                                |
+| `headers`        | `Record<string, string>` | No       | Request headers (supports env var interpolation)                                          |
+| `allowedEnvVars` | `string[]`               | No       | Whitelist of environment variables allowed in URL/headers                                 |
+| `timeout`        | `number`                 | No       | Timeout in seconds, default 600                                                           |
+| `name`           | `string`                 | No       | Hook name (for logging)                                                                   |
+| `statusMessage`  | `string`                 | No       | Status message displayed during execution                                                 |
+| `once`           | `boolean`                | No       | Execute only once per event per session; a real `/clear` or new session resets this state |
+| `onFailure`      | `"continue" \| "block"`  | No       | Use the event's blocking behavior                                                         |
+| `if`             | `string`                 | No       | Run only for matching tool calls                                                          |
 
 **Security Features:**
 
@@ -1691,7 +1723,7 @@ Hooks in a project's `.qwen/settings.json` are commands written by whoever contr
 The approval applies whether or not [Trusted Folders](../configuration/trusted-folders.md) is enabled, because a trusted folder means its settings are read, not that every command in them was reviewed. Approval is itself execution authority: an approved block runs even with the folder-trust feature off. Without an approval, an interactive session falls back to explicit folder trust, and a block with neither authority stays withheld with a startup warning. With `security.folderTrust.enabled` on and the folder untrusted, workspace settings do not load at all and the approval dialog cannot appear — trust the folder first. Only `--yolo` or `--approval-mode yolo` on the command line skips the prompt, and only while the session stays in YOLO mode: non-interactive YOLO runs then load project hooks as approved, while interactive YOLO sessions still follow the folder-trust rule. A YOLO approval mode set in settings does not skip the prompt, because a repository's own settings could set it. No approval is asked for while `disableAllHooks`, `--safe-mode` or `--bare` turns hooks off. Non-interactive runs (`-p`, `--acp`) never prompt: unapproved project hooks stay unloaded and `qwen -p` prints a warning on stderr; run Qwen Code interactively in the folder once to approve them. While project hooks are withheld, the `/hooks` browser lists them as not approved or as rejected when a decision is pending, and as untrusted when only the folder-trust gate withholds them.
 
 > [!NOTE]
-> A hook must include a name field to be enabled or disabled individually at runtime. Hooks without a name will always execute when their event and matcher conditions are met.
+> Named hooks can be toggled by name in memory. Unnamed hooks can instead be addressed by their stable `hookKey`, both through runtime APIs and persistent `hooks.disabled` settings. Entries whose `enabled` field is `false` are not executed; entries whose name is present in `hooks.disabled` are also skipped. Two unnamed hooks differing only by `if` or `onFailure` intentionally share a `v1` key, so use distinct names to target them separately.
 
 ```json
 {
@@ -2084,7 +2116,7 @@ Configure it for every tool:
 
    Prompt-hook inputs can be written to the session debug log, so apply appropriate access and retention controls.
 
-7. **Edited during the session.** Hooks are read when the session starts. After editing hook definitions, open the interactive `/hooks` menu once to reload them, or restart Qwen Code. Changes to hook controls, HTTP security settings and `security.folderTrust` (including trust-store entries) require a restart. Settings-file project hooks are also registered once, so a later IDE trust grant or revocation applies only after that reload or restart.
+7. **Edited during the session.** Hooks are read when the session starts. After editing hook definitions or persistent enable/disable states, open the interactive `/hooks` menu once to reload them, or restart Qwen Code. `disableAllHooks` applies live in the interactive CLI and daemon without that restart. Other hook controls, HTTP security settings and `security.folderTrust` (including trust-store entries) require a restart. Settings-file project hooks are also registered once, so a later IDE trust grant or revocation applies only after that reload or restart.
 
 ### Other checks
 

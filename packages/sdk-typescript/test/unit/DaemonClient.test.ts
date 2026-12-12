@@ -1001,6 +1001,21 @@ describe('DaemonClient', () => {
       expect(calls[0]?.url).toBe('http://daemon/daemon/status?detail=full');
     });
 
+    it('appends metrics=0 only when includeMetrics is false', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { v: 1, detail: 'summary' }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.daemonStatus('summary', { includeMetrics: false });
+      await client.daemonStatus('full', { includeMetrics: false });
+      await client.daemonStatus('summary', { includeMetrics: true });
+      expect(calls.map((c) => c.url)).toEqual([
+        'http://daemon/daemon/status?metrics=0',
+        'http://daemon/daemon/status?detail=full&metrics=0',
+        'http://daemon/daemon/status',
+      ]);
+    });
+
     it('throws DaemonHttpError on non-2xx', async () => {
       const { fetch } = recordingFetch(() =>
         jsonResponse(500, { error: 'Failed to build daemon status' }),

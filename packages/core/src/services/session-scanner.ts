@@ -305,7 +305,7 @@ export function catalogPromptText(
       displayText: entry.promptText ?? '',
       inputAnnotations: entry.promptInputAnnotations,
     },
-  } as ChatRecord);
+  });
 }
 
 export interface RustCatalogScanResult {

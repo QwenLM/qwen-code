@@ -3024,7 +3024,12 @@ describe('StandaloneSessionService', () => {
       harness.bridge,
       root.canonicalRoot,
       { conversationKind: 'standalone-top-level' },
-      { runtimeBaseDir: '/runtime', worktreeRoot: '.qwen/worktrees' },
+      {
+        runtimeBaseDir: '/runtime',
+        worktreeRoot: '.qwen/worktrees',
+        onLiveSessionsObserved: expect.any(Function),
+        onCatalogVersionsObserved: expect.any(Function),
+      },
     );
   });
 

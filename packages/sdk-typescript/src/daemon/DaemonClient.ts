@@ -37,12 +37,14 @@ import {
 } from './session-artifacts.js';
 import {
   channelEventsQuerySuffix,
+  daemonStatusQuerySuffix,
   sessionListPageSuffix,
   sessionTasksSuffix,
   transcriptPageSuffix,
   turnIndexPageSuffix,
   type DaemonSessionTasksOptions,
 } from './query-suffixes.js';
+import type { DaemonStatusRequestOptions } from './query-suffixes.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 import {
@@ -67,6 +69,7 @@ export type {
 import { RestSseTransport } from './RestSseTransport.js';
 import {
   applyCapabilitiesCacheUpdate,
+  bindTransportMultiplexCapability,
   createCapabilitiesCacheState,
   parseAttachmentChunkCapability,
   resetCapabilitiesCache,
@@ -989,6 +992,7 @@ export interface SubscribeOptions {
    * frames don't trip the warn / eviction path on the first publish.
    */
   maxQueued?: number;
+  workspaceCwd?: string;
   /** Client identity forwarded on REST/SSE subscriptions. */
   clientId?: string;
   /** Diagnostic-only reason for opening this REST/SSE connection. */
@@ -1081,9 +1085,9 @@ export class DaemonClient {
     this.transport =
       opts.transport ??
       new RestSseTransport(this.baseUrl, this.token, this._fetch);
-    if (opts.initialCapabilities) {
+    bindTransportMultiplexCapability(this.capabilitiesCache, this.transport);
+    if (opts.initialCapabilities)
       this.seedCapabilities(opts.initialCapabilities);
-    }
   }
 
   get maxPendingPromptsPerSession(): number {
@@ -1683,17 +1687,13 @@ export class DaemonClient {
     }
   }
 
-  /**
-   * Consolidated daemon status report (`GET /daemon/status`). The default
-   * `summary` detail reads cheap in-memory counters; `full` adds per-session,
-   * ACP-connection, auth, and workspace diagnostics sections.
-   */
+  /** Consolidated daemon status report (`GET /daemon/status`). */
   async daemonStatus(
     detail: DaemonStatusReportDetail = 'summary',
+    options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport> {
-    const query = detail === 'summary' ? '' : `?detail=${detail}`;
     return await this.jsonRequest<DaemonStatusReport>(
-      `/daemon/status${query}`,
+      `/daemon/status${daemonStatusQuerySuffix(detail, options)}`,
       'GET /daemon/status',
     );
   }
@@ -2153,9 +2153,12 @@ export class DaemonClient {
     return request;
   }
 
-  async workspaceHooks(): Promise<DaemonWorkspaceHooksStatus> {
+  async workspaceHooks(options?: {
+    includeHealth?: boolean;
+  }): Promise<DaemonWorkspaceHooksStatus> {
+    const query = options?.includeHealth ? '?includeHealth=true' : '';
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/hooks`,
+      `${this.baseUrl}/workspace/hooks${query}`,
       { headers: this.headers() },
       async (res) => {
         if (!res.ok) throw await this.failOnError(res, 'GET /workspace/hooks');
@@ -2189,9 +2192,13 @@ export class DaemonClient {
     );
   }
 
-  async sessionHooks(sessionId: string): Promise<DaemonSessionHooksStatus> {
+  async sessionHooks(
+    sessionId: string,
+    options?: { includeHealth?: boolean },
+  ): Promise<DaemonSessionHooksStatus> {
+    const query = options?.includeHealth ? '?includeHealth=true' : '';
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/hooks`,
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/hooks${query}`,
       { headers: this.headers() },
       async (res) => {
         if (!res.ok)
@@ -7869,11 +7876,8 @@ export class DaemonClient {
     sessionId: string,
     opts: SubscribeOptions = {},
   ): AsyncGenerator<DaemonEvent> {
-    // Delegate entirely to the transport. The transport handles
-    // connect-phase timeout, Last-Event-ID, epoch pairing, maxQueued,
-    // content-type validation, and SSE parsing (for REST) or JSON-RPC
-    // notification filtering (for ACP transports).
     yield* this.transport.subscribeEvents(sessionId, {
+      workspaceCwd: opts.workspaceCwd,
       lastEventId: opts.lastEventId,
       epoch: opts.epoch,
       onEpoch: opts.onEpoch,
@@ -9897,8 +9901,11 @@ export class WorkspaceDaemonClient {
     );
   }
 
-  workspaceHooks(): Promise<DaemonWorkspaceHooksStatus> {
-    return this.get('/hooks', 'GET /workspaces/:workspace/hooks');
+  workspaceHooks(options?: {
+    includeHealth?: boolean;
+  }): Promise<DaemonWorkspaceHooksStatus> {
+    const query = options?.includeHealth ? '?includeHealth=true' : '';
+    return this.get(`/hooks${query}`, 'GET /workspaces/:workspace/hooks');
   }
 
   approveWorkspaceHooks(

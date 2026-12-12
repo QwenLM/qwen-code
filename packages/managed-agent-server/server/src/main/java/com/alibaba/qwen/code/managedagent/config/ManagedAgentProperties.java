@@ -1238,6 +1238,13 @@ public class ManagedAgentProperties
         // The parent topic the per-Session LiteTopics (journal and public
         // envelopes alike) and the wake bootstrap LiteTopic live under.
         private String topic = "";
+        // Optional RocketMQ 5.x namespace (for example, an Aliyun RocketMQ instance namespace).
+        private String namespace = "";
+        // Whether the RocketMQ gRPC client uses TLS (matches rocketmq-client-java default).
+        private boolean sslEnabled = true;
+        // Optional RocketMQ ACL credentials; both must be set together or left blank.
+        private String accessKey = "";
+        private String secretKey = "";
         // The group the startup capability probe subscribes in; pre-created
         // as a LITE group bound to the topic like the lane groups.
         private String capabilityProbeGroup =
@@ -1256,15 +1263,17 @@ public class ManagedAgentProperties
         private Duration ownerReconcileInterval = Duration.ofSeconds(1);
     }
 
-    /** Built-in optional OpenTelemetry tracing configuration (Phase 1: traces only). */
+    /** Built-in optional OpenTelemetry tracing and OTLP metrics configuration. */
     @Getter
     @Setter
     public static class Telemetry {
         private boolean enabled;
+        private boolean metricsExportEnabled;
         private String serviceName = "qwen-managed-agent-server";
         private String otlpEndpoint = "http://127.0.0.1:4318";
         private String otlpProtocol = "http/protobuf";
         private String otlpTracesEndpoint = "";
+        private String otlpMetricsEndpoint = "";
         private Map<String, String> otlpHeaders = new LinkedHashMap<>();
         private double samplingRatio = 1.0;
         private boolean inboundForceSampled = true;
@@ -1284,16 +1293,29 @@ public class ManagedAgentProperties
         }
 
         public void validate() {
-            if (!enabled) {
+            if (!enabled && !metricsExportEnabled) {
                 return;
             }
-            normalizedProtocol();
-            if (!Double.isFinite(samplingRatio) || samplingRatio < 0.0 || samplingRatio > 1.0) {
-                throw new IllegalStateException(
-                        "qwen.managed-agent.telemetry.sampling-ratio must be between 0.0 and 1.0");
+            String protocol = normalizedProtocol();
+            if (enabled) {
+                if (!Double.isFinite(samplingRatio) || samplingRatio < 0.0 || samplingRatio > 1.0) {
+                    throw new IllegalStateException(
+                            "qwen.managed-agent.telemetry.sampling-ratio must be between 0.0 and 1.0");
+                }
+                validateEndpoint("qwen.managed-agent.telemetry.otlp-traces-endpoint", otlpTracesEndpoint);
             }
             validateEndpoint("qwen.managed-agent.telemetry.otlp-endpoint", otlpEndpoint);
-            validateEndpoint("qwen.managed-agent.telemetry.otlp-traces-endpoint", otlpTracesEndpoint);
+            if (metricsExportEnabled) {
+                validateEndpoint("qwen.managed-agent.telemetry.otlp-metrics-endpoint", otlpMetricsEndpoint);
+                if (StringUtils.isBlank(otlpMetricsEndpoint)
+                        && StringUtils.isNotBlank(otlpEndpoint)
+                        && "grpc".equals(protocol)) {
+                    throw new IllegalStateException(
+                            "qwen.managed-agent.telemetry.otlp-metrics-endpoint is required when"
+                                    + " metrics-export-enabled is true and otlp-protocol is grpc"
+                                    + " (Micrometer OTLP metrics export uses HTTP/protobuf)");
+                }
+            }
         }
 
         private static void validateEndpoint(String name, String value) {

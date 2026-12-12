@@ -328,7 +328,50 @@ describe('QueuedPromptDisplay', () => {
     ).toBe(true);
   });
 
-  it('offers send-now on a queued mid-turn row when the daemon supports it', () => {
+  it('shares one pending send action across queued mid-turn rows only', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const onSendNow = vi.fn(() => pending);
+    const { container } = setup({
+      canSendMidTurnNow: true,
+      onSendNow,
+      prompts: [
+        { id: 1, text: 'local' },
+        { id: 2, text: 'a', midTurnState: 'queued', midTurnMessageId: 'a' },
+        { id: 3, text: 'b', midTurnState: 'queued', midTurnMessageId: 'b' },
+      ],
+    });
+    const buttons = [...container.querySelectorAll('button')];
+    const send = buttons.filter((b) => b.textContent === t('queue.sendAll'));
+    expect(send).toHaveLength(1);
+    const marked = [...container.querySelectorAll('span')].filter(
+      (span) => span.textContent === t('queue.thisTurn'),
+    );
+    expect(marked.map((span) => span.nextElementSibling?.textContent)).toEqual([
+      'a',
+      'b',
+    ]);
+    expect(send[0].parentElement?.textContent).toContain(
+      t('queue.midTurnCount', { count: 2 }),
+    );
+    expect(buttons.map((b) => b.textContent)).not.toContain(t('queue.sendNow'));
+    for (const label of [t('queue.edit'), t('queue.delete')]) {
+      expect(
+        buttons.filter((b) => b.getAttribute('aria-label') === label),
+      ).toHaveLength(3);
+    }
+    act(() => send[0].click());
+    expect(send[0].disabled).toBe(true);
+    act(() => send[0].click());
+    expect(onSendNow).toHaveBeenCalledTimes(1);
+    expect(onSendNow).toHaveBeenCalledWith(2);
+    await act(async () => finish());
+    expect(send[0].disabled).toBe(false);
+  });
+
+  it('offers send-now on a queued mid-turn row when the daemon supports it', async () => {
     const onSendNow = vi.fn();
     const { container } = setup({
       canSendMidTurnNow: true,
@@ -349,7 +392,7 @@ describe('QueuedPromptDisplay', () => {
     ].filter((button) => button.textContent === t('queue.sendNow'));
     expect(sendNow).toHaveLength(1);
     expect(sendNow[0]?.title).toBe(t('queue.sendNowTip'));
-    act(() => sendNow[0]?.click());
+    await act(async () => sendNow[0]?.click());
     expect(onSendNow).toHaveBeenCalledWith(2);
   });
 

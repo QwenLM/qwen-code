@@ -116,7 +116,6 @@ import {
   type DaemonSessionOwnerSnapshot,
   type DaemonReasoningControls,
   type DaemonProductSessionContext,
-  type DaemonScheduledTask,
   type DaemonStreamingState,
   type SendPromptOptions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -578,8 +577,6 @@ import {
   type WebShellSidebarPrimaryNavOptions,
   type WebShellSidebarSessionActionsOptions,
 } from './components/sidebar/WebShellSidebar';
-import { resolveMobileMenuAlert } from './components/sidebar/SidebarHealthStrips';
-import { getDaemonDiskCopy } from './components/dialogs/daemon-disk-copy';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { isSidebarToggleShortcut } from './components/sidebar/sidebarToggleShortcut';
@@ -594,10 +591,8 @@ import {
   workspaceLabelForCwd,
 } from './utils/workspace';
 import { loadReadyWorkspaceSkills } from './daemon/workspace/load-ready-skills';
-import {
-  OVERLOAD_REFUSAL_TTL_MS,
-  useDaemonOverloadPause,
-} from './daemon/workspace/hooks/useDaemonOverloadPause.js';
+import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverloadPause.js';
+import { useAppDaemonHealth } from './daemon/workspace/hooks/useAppDaemonHealth.js';
 import {
   getLocalCommands,
   localizeBuiltinDescriptions,
@@ -11365,76 +11360,6 @@ export function App({
   const sessionLimitScopeRef = useRef<
     { sessionId?: string; workspaceCwd?: string } | undefined
   >(undefined);
-  // Load-admission pause: the proactive poll verdict OR an unexpired
-  // `system_overloaded` refusal. The refusal hint matches the daemon's
-  // Retry-After so the UI never stays paused longer than advised without
-  // poll confirmation.
-  const [overloadRefusal, setOverloadRefusal] = useState<{
-    message: string;
-    expiresAt: number;
-  } | null>(null);
-  const clearOverloadRefusal = useCallback(() => setOverloadRefusal(null), []);
-  const {
-    paused: overloadPaused,
-    pollOverloaded,
-    loadAdmission: pollLoadAdmission,
-    diskSpace: pollDiskSpace,
-    refusalMessage: overloadRefusalMessage,
-  } = useDaemonOverloadPause({
-    enabled: daemonAvailable,
-    refusal: overloadRefusal,
-    onRefusalExpired: clearOverloadRefusal,
-  });
-  const activeDiskSpace = managedMode ? undefined : pollDiskSpace;
-  const overloadDetail =
-    pollOverloaded && pollLoadAdmission
-      ? t('sidebar.overloadDetail', {
-          ratio: pollLoadAdmission.loadRatio.toFixed(2),
-          lag: Math.round(pollLoadAdmission.eventLoopLagP99Ms),
-          reason: pollLoadAdmission.reason ?? 'unknown',
-        })
-      : overloadRefusalMessage;
-  const overloadHintSource: 'poll' | 'refusal' | undefined =
-    pollOverloaded && pollLoadAdmission
-      ? 'poll'
-      : overloadRefusalMessage
-        ? 'refusal'
-        : undefined;
-  // Stable onset announcement for poll-driven overload and disk space alerts:
-  // omits volatile numbers and stays empty on refusal-only pauses where
-  // pushToast already announces via ToastHost (R1-8 / R3-7).
-  const diskLiveAnnouncement =
-    activeDiskSpace?.enabled && activeDiskSpace.level !== 'ok'
-      ? activeDiskSpace.level === 'critical'
-        ? getDaemonDiskCopy(selectedLanguage).liveOnsetCritical
-        : getDaemonDiskCopy(selectedLanguage).liveOnsetWarning
-      : '';
-  const overloadLiveAnnouncement = [
-    pollOverloaded && !managedMode ? t('sidebar.overloadPaused') : '',
-    diskLiveAnnouncement,
-  ]
-    .filter(Boolean)
-    .join(' ');
-  const mobileMenuAlert = resolveMobileMenuAlert({
-    baseLabel: t('sidebar.toggleMenu'),
-    enabled: !managedMode && !mobileDrawerOpen,
-    overloadPaused,
-    diskSpace: activeDiskSpace,
-    language: selectedLanguage,
-  });
-  const mobileMenuAlertDot = mobileMenuAlert.severity ? (
-    <span
-      aria-hidden="true"
-      data-web-shell-mobile-alert-badge={mobileMenuAlert.severity}
-      className={`${styles.mobileMenuAlertDot} ${
-        mobileMenuAlert.severity === 'error'
-          ? styles.mobileMenuAlertDotError
-          : styles.mobileMenuAlertDotWarning
-      }`}
-    />
-  ) : null;
-  overloadPausedRef.current = overloadPaused;
-  overloadDetailRef.current = overloadDetail;
   const [showRewindDialog, setShowRewindDialog] = useState(false);
   const [showThemeDialog, setShowThemeDialog] = useState(false);
   const [showToolsDialog, setShowToolsDialog] = useState(false);
@@ -11856,6 +11781,45 @@ export function App({
     tab: 'overview' | 'metrics';
     key: number;
   }>({ tab: 'overview', key: 0 });
+  const [overloadRefusal, setOverloadRefusal] = useState<{
+    message: string;
+    expiresAt: number;
+  } | null>(null);
+  const clearOverloadRefusal = useCallback(() => setOverloadRefusal(null), []);
+  const {
+    overloadPaused,
+    overloadDetail,
+    overloadHintSource,
+    overloadLiveAnnouncement,
+    activeDiskSpace,
+    daemonHealthStatus,
+    daemonIssueCount,
+    syncDaemonSummary,
+    setStatusDialogPolling,
+    mobileMenuAlert,
+  } = useAppDaemonHealth({
+    daemonAvailable,
+    statusPanelOpen: activePanel === 'status',
+    managedMode,
+    mobileDrawerOpen,
+    selectedLanguage,
+    overloadRefusal,
+    onOverloadRefusalExpired: clearOverloadRefusal,
+    t,
+  });
+  const mobileMenuAlertDot = mobileMenuAlert.severity ? (
+    <span
+      aria-hidden="true"
+      data-web-shell-mobile-alert-badge={mobileMenuAlert.severity}
+      className={`${styles.mobileMenuAlertDot} ${
+        mobileMenuAlert.severity === 'error'
+          ? styles.mobileMenuAlertDotError
+          : styles.mobileMenuAlertDotWarning
+      }`}
+    />
+  ) : null;
+  overloadPausedRef.current = overloadPaused;
+  overloadDetailRef.current = overloadDetail;
   const customSidebarItemsById = useMemo(() => {
     const map = new Map<string, WebShellSidebarCustomItem>();
     const primary = normalizeCustomSidebarItems(sidebarPrimaryNav.customItems);
@@ -21378,19 +21342,16 @@ export function App({
       const startClient = boundRunRuntimeClientRef.current;
       const taskLists = await Promise.all(
         autofixPrWatchWorkspaceIds.map(async (id, index) => {
-          try {
-            const list = await workspaceActions.listScheduledTasks(id);
-            return {
-              cwd:
-                autofixPrOperableWorkspaces[index]?.cwd ??
-                (id === undefined
-                  ? workspace.capabilities?.workspaceCwd
-                  : undefined),
-              tasks: Array.isArray(list) ? list : [],
-            };
-          } catch {
-            return { cwd: undefined, tasks: [] as DaemonScheduledTask[] };
-          }
+          const key = autofixPrWatchesKey(id);
+          const root = sharedAutofixPrWatches.lists.get(key)?.root;
+          if (key !== entry.workspaceKey && (!root || root !== entry.listRoot))
+            return null;
+          const cwd = autofixPrOperableWorkspaces[index]?.cwd;
+          if (id !== undefined && !cwd) return null;
+          const tasks = await workspaceActions
+            .listScheduledTasks(id)
+            .catch(() => []);
+          return { cwd: cwd ?? workspace.capabilities?.workspaceCwd, tasks };
         }),
       );
       if (
@@ -21399,13 +21360,14 @@ export function App({
       ) {
         return;
       }
-      for (const { cwd, tasks } of taskLists) {
+      closeMobileDrawer();
+      for (const list of taskLists) {
+        if (!list || !Array.isArray(list.tasks)) continue;
+        const { cwd, tasks } = list;
         const owning = tasks.find((task) => {
           const match = watchOfTask(task.prompt, [entry.watch]);
           return (
-            match !== null &&
-            !match.stale &&
-            task.sessionId === entry.watch.session
+            match && !match.stale && task.sessionId === entry.watch.session
           );
         });
         if (owning?.sessionId) {
@@ -21423,6 +21385,8 @@ export function App({
     [
       autofixPrOperableWorkspaces,
       autofixPrWatchWorkspaceIds,
+      sharedAutofixPrWatches.lists,
+      closeMobileDrawer,
       loadSidebarSession,
       openPrWatches,
       reportError,
@@ -27083,6 +27047,7 @@ export function App({
     openable: headerPrOpenable,
   } = useHeaderPrSession({
     summary: currentSessionSummary,
+    autofixPr: autofixPrContextValue,
     sessionId: connection.sessionId,
     hasActivePrompt: sessionHasActivePrompt,
     mainView,
@@ -27823,6 +27788,10 @@ export function App({
                   // comes from the Live controls.
                   overloadPaused={overloadPaused && !managedMode}
                   overloadDetail={overloadDetail}
+                  daemonHealthStatus={
+                    managedMode ? undefined : daemonHealthStatus
+                  }
+                  daemonIssueCount={managedMode ? 0 : daemonIssueCount}
                   onInspectOverload={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
@@ -28736,6 +28705,8 @@ export function App({
                             ? overloadHintSource
                             : undefined
                         }
+                        onSummarySync={syncDaemonSummary}
+                        onPollingActiveChange={setStatusDialogPolling}
                         onOpenDaemonSettings={
                           canOpenLocalControlSettings
                             ? handleOpenLocalControlSettings

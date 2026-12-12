@@ -70,4 +70,31 @@ describe('resolveHookSettingsForConfig', () => {
     expect(resolved.userHooks).toBeUndefined();
     expect(resolved.projectHooks).toBeUndefined();
   });
+
+  it('passes the hooks.disabled list through untouched in every scope shape', () => {
+    const userWithDisabled = {
+      PreToolUse: [],
+      disabled: ['v1:PreToolUse:*:0123456789abcdef', 'named-hook'],
+    };
+    const scoped = resolveHookSettingsForConfig(
+      merged,
+      {
+        systemHooks: system,
+        userHooks: userWithDisabled,
+        projectHooks: project,
+      },
+      false,
+    );
+    expect(scoped.userHooks).toBe(userWithDisabled);
+    expect(scoped.userHooks?.['disabled']).toEqual(userWithDisabled.disabled);
+
+    const mergedWithDisabled = { ...merged, disabled: ['named-hook'] };
+    const legacy = resolveHookSettingsForConfig(
+      mergedWithDisabled,
+      undefined,
+      false,
+    );
+    expect(legacy.hooks).toBe(mergedWithDisabled);
+    expect(legacy.hooks?.['disabled']).toEqual(['named-hook']);
+  });
 });

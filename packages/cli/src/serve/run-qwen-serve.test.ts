@@ -5910,7 +5910,7 @@ describe('serve.maxSessions boot resolution', () => {
   });
 
   it('keeps the built-in default for an invalid setting', async () => {
-    await expect(bootAndAdvertise(undefined, -1)).resolves.toBe(32);
+    await expect(bootAndAdvertise(undefined, -1)).resolves.toBe(128);
   });
 });
 
@@ -15733,6 +15733,23 @@ describe('runQwenServe runtime startup failures', () => {
         expect(await response.json()).toMatchObject({
           limits: { eventRingMaxBytes: resolved },
           runtime: { loading: true },
+        });
+        const lightweightBootstrap = await fetch(
+          `${handle.url}/daemon/status?metrics=0`,
+          {
+            headers: { Authorization: 'Bearer secret-token' },
+          },
+        );
+        expect(lightweightBootstrap.status).toBe(200);
+        const invalidBootstrap = await fetch(
+          `${handle.url}/daemon/status?metrics=bogus`,
+          {
+            headers: { Authorization: 'Bearer secret-token' },
+          },
+        );
+        expect(invalidBootstrap.status).toBe(400);
+        expect(await invalidBootstrap.json()).toMatchObject({
+          code: 'invalid_metrics',
         });
         await fetch(`${handle.url}/health`);
         await handle.runtimeReady;

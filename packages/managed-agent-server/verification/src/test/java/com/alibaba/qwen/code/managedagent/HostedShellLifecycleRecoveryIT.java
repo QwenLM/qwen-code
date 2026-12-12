@@ -492,7 +492,7 @@ class HostedShellLifecycleRecoveryIT {
                 assertThat(harness.isAlive()).isTrue();
                 releaseFirst.countDown();
                 await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(jdbc.queryForObject(
-                        "SELECT claim_until <= " + ManagedSchemaTime.SQL_NOW + " FROM ma_operation WHERE operation_id = ?", Boolean.class, operation)).isTrue());
+                        "SELECT claim_until IS NULL OR claim_until <= " + ManagedSchemaTime.SQL_NOW + " FROM ma_operation WHERE operation_id = ?", Boolean.class, operation)).isTrue());
                 startSpring();
                 assertThat(secondPrepare.await(30, TimeUnit.SECONDS)).as("second Spring resource claim").isTrue();
                 long oldGeneration = JSON.readTree(oldRequest.get().body()).at("/authority/claimGeneration").asLong();

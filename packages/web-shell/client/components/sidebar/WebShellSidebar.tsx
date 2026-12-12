@@ -1,3 +1,4 @@
+import { DaemonStatusFooterButton } from './DaemonHealthIndicator';
 import {
   SessionSortMenu,
   readSessionGroupBy,
@@ -45,6 +46,7 @@ import {
   type DaemonSessionGroupHexColor,
   type DaemonSessionGroupPresetColor,
   type DaemonSessionSummary,
+  type DaemonStatusReportLevel,
   type DaemonWorkspaceCapability,
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
@@ -764,6 +766,8 @@ interface WebShellSidebarProps {
   diskSpace?: DaemonDiskSpaceSnapshot;
   /** Opens disk diagnostics when the user clicks the disk warning strip. */
   onInspectDiskSpace?: () => void;
+  daemonHealthStatus?: DaemonStatusReportLevel;
+  daemonIssueCount?: number;
   onNewStandaloneSession?: () => Promise<boolean> | boolean;
   standaloneSessionsReloadToken?: number;
   onLoadSession: (
@@ -1462,6 +1466,8 @@ export function WebShellSidebar({
   onInspectOverload,
   diskSpace,
   onInspectDiskSpace,
+  daemonHealthStatus,
+  daemonIssueCount,
   onNewStandaloneSession,
   standaloneSessionsReloadToken = 0,
   onLoadSession,
@@ -6571,11 +6577,11 @@ export function WebShellSidebar({
     });
   }, []);
 
-  const handleResizePointerDown = useCallback(
+  const startResize = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (collapsed || mobileOpen) return;
+      if (collapsed || mobileOpen || resizeTeardownRef.current) return;
       event.preventDefault();
-      resizeTeardownRef.current?.(true);
+      const { pointerId } = event;
       // Suppress the width transition before measuring so a drag started
       // mid-animation measures the settled width, not an intermediate one.
       sidebarRef.current?.classList.add(styles.resizing);
@@ -6616,6 +6622,7 @@ export function WebShellSidebar({
         onCollapsedChange(true);
       }
       function handlePointerMove(moveEvent: PointerEvent) {
+        if (moveEvent.pointerId !== pointerId) return;
         const rawWidth = getRawWidth(moveEvent.clientX);
         if (rawWidth <= SIDEBAR_COLLAPSE_DRAG_WIDTH) {
           collapseFromDrag();
@@ -6633,10 +6640,12 @@ export function WebShellSidebar({
         window.removeEventListener('pointercancel', handlePointerCancel);
         resizeTeardownRef.current = null;
         if (updateState) {
+          sidebarRef.current?.classList.remove(styles.resizing);
           setIsResizing(false);
         }
       };
       function handlePointerUp(upEvent: PointerEvent) {
+        if (upEvent.pointerId !== pointerId) return;
         // A press-release without movement is a click, not a drag. Persisting
         // here would store the container-capped rendered width over the user's
         // wider preference; pointer moves may also have clamped the state
@@ -6682,15 +6691,15 @@ export function WebShellSidebar({
         writeSidebarWidth(finalWidth);
         teardown(true);
       }
-      function handlePointerCancel() {
+      function handlePointerCancel(cancelEvent: PointerEvent) {
+        if (cancelEvent.pointerId !== pointerId) return;
+        setSidebarWidth(startStateWidth);
         teardown(true);
       }
       resizeTeardownRef.current = teardown;
       window.addEventListener('pointermove', handlePointerMove);
-      window.addEventListener('pointerup', handlePointerUp, { once: true });
-      window.addEventListener('pointercancel', handlePointerCancel, {
-        once: true,
-      });
+      window.addEventListener('pointerup', handlePointerUp);
+      window.addEventListener('pointercancel', handlePointerCancel);
     },
     [
       collapsed,
@@ -9454,19 +9463,14 @@ export function WebShellSidebar({
             </button>
           )}
         {footerItems.has('daemonStatus') && (
-          <button
-            className={styles.collapseButton}
-            type="button"
-            title={t('sidebar.daemonStatus')}
-            aria-label={t('sidebar.daemonStatus')}
-            aria-current={
-              railLayout && activePage === 'status' ? 'page' : undefined
-            }
+          <DaemonStatusFooterButton
+            buttonClassName={styles.collapseButton}
+            railLayout={railLayout}
+            active={activePage === 'status'}
+            healthStatus={daemonHealthStatus}
+            issueCount={daemonIssueCount}
             onClick={() => openNavigation(onOpenDaemonStatus)}
-          >
-            <ActivityIcon size={16} strokeWidth={1.2} />
-            {railLayout && <span>{t('sidebar.daemonStatus')}</span>}
-          </button>
+          />
         )}
         {footerCustomItems.map((item) => {
           const isActive = item.renderContent
@@ -12095,9 +12099,10 @@ export function WebShellSidebar({
           className={styles.resizeHandle}
           role="separator"
           aria-orientation="vertical"
-          onPointerDown={handleResizePointerDown}
+          onPointerDown={startResize}
         />
       </aside>
+      <div className={styles.touchGrip} onPointerDown={startResize} />
       {archivedSection}
     </>
   );

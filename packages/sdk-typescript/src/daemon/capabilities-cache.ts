@@ -26,6 +26,7 @@ export interface CapabilitiesCacheState {
   attachmentCapabilitiesGeneration: number;
   capabilitiesGeneration: number;
   restoreBudgetGeneration: number;
+  onFeaturesUpdated?: (features: ReadonlySet<string> | undefined) => void;
 }
 
 export function createCapabilitiesCacheState(): CapabilitiesCacheState {
@@ -94,6 +95,7 @@ export function applyCapabilitiesCacheUpdate(
       ...update.capabilityFeatures,
       fromSnapshot: source === 'snapshot',
     };
+    state.onFeaturesUpdated?.(update.capabilityFeatures.features);
   }
   if (generation > state.restoreBudgetGeneration) {
     state.restoreBudgetGeneration = generation;
@@ -152,7 +154,18 @@ export function resetCapabilitiesCache(state: CapabilitiesCacheState): void {
   state.restoreBudgetGeneration = ++state.capabilitiesGeneration;
   state.capabilitiesRequest = undefined;
   state.capabilityFeatures = undefined;
+  state.onFeaturesUpdated?.(undefined);
   state.attachmentCapabilitiesGeneration += 1;
   state.attachmentCapabilitiesRequest = undefined;
   state.attachmentCapabilities = undefined;
+}
+
+export function bindTransportMultiplexCapability(
+  state: CapabilitiesCacheState,
+  transport: { setMultiplexEnabled?: (enabled: boolean) => void },
+): void {
+  state.onFeaturesUpdated = (features) =>
+    transport.setMultiplexEnabled?.(
+      features?.has('session_events_multiplex') === true,
+    );
 }

@@ -1522,9 +1522,12 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     }
   });
 
-  it('asks the daemon once while a send-now request is out', async () => {
+  it('asks the daemon once per session while a send-now request is out', async () => {
     sdkMock.actions.getMidTurnMessages.mockResolvedValue({
-      messages: [{ messageId: 'm-urgent', text: 'urgent' }],
+      messages: [
+        { messageId: 'm-urgent', text: 'urgent' },
+        { messageId: 'm-other', text: 'other' },
+      ],
       settledMessageIds: [],
       promotedMessageIds: [],
     });
@@ -1542,6 +1545,8 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         first = harness.result().sendQueuedPromptNow(row.id);
       });
       await act(async () => harness.result().sendQueuedPromptNow(row.id));
+      const other = harness.result().queuedPrompts[1]!;
+      await act(async () => harness.result().sendQueuedPromptNow(other.id));
       expect(sdkMock.actions.sendMidTurnMessagesNow).toHaveBeenCalledTimes(1);
 
       answer.resolve({ requested: true });

@@ -287,6 +287,7 @@ export {
   isDaemonContentHash,
   requireWorkspaceCwd,
 } from './types.js';
+export type { DaemonStatusRequestOptions } from './query-suffixes.js';
 export type {
   DaemonAgentChangedData,
   DaemonAgentChangedEvent,
@@ -691,6 +692,7 @@ export type {
   DaemonSessionPrInfo,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
+  DaemonSessionPrRole,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
@@ -759,6 +761,7 @@ export type {
   DaemonSessionCatalogWorkspace,
   DaemonSessionCatalogRequest,
   DaemonSessionCatalogPage,
+  DaemonSessionCatalogNotModified,
   DaemonSessionCatalogError,
   DaemonSessionCatalogResult,
   DaemonSessionListView,
@@ -915,6 +918,7 @@ export type {
   DaemonHookEntry,
   DaemonHookEventMeta,
   DaemonHookEventName,
+  DaemonHookHealthStatus,
   DaemonHookMatcherKind,
   DaemonHookSource,
   DaemonHttpHookConfig,

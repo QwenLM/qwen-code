@@ -3043,8 +3043,43 @@ button.livePendingSession:hover {
   background: var(--sidebar-ring);
 }
 
-.collapsed .resizeHandle {
+.collapsed .resizeHandle,
+.touchGrip {
   display: none;
+}
+
+@media (any-pointer: coarse) {
+  .sidebar:not(.collapsed, .mobileOpen, [data-compact]) + .touchGrip {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    align-self: center;
+    flex: 0 0 44px;
+    margin-inline: -22px;
+    height: 64px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .sidebar:not(.collapsed, .mobileOpen, [data-compact]) .sessionActions {
+    z-index: 2;
+  }
+
+  .touchGrip::before {
+    content: '';
+    width: 4px;
+    height: 36px;
+    border-radius: 4px;
+    background: var(--muted-foreground);
+    opacity: 0.55;
+  }
+
+  .resizing + .touchGrip::before {
+    width: 6px;
+    background: var(--sidebar-ring);
+    opacity: 1;
+  }
 }
 
 .sessionActionButtonActive,
