@@ -9183,11 +9183,7 @@ async function runQwenServeImpl(
         app,
         serveAppLifecycle,
         workspaceRegistry,
-        (cwd, opts) =>
-          settingsRuntime.settings.readSettingsSnapshot(cwd, {
-            environment: process.env,
-            workspaceTrusted: opts?.workspaceTrusted ?? false,
-          }),
+        settingsRuntime.settings.loadSettings,
         opts.openaiLoggingDir,
       );
     }
