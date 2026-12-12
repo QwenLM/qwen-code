@@ -47,13 +47,18 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
+  openNoFollowAppendRegularFile,
   parseLineTolerantWithIntegrity,
   writeLine,
 } from '../../utils/jsonl-utils.js';
 import { renameWithRetry } from '../../utils/atomicFileWrite.js';
+import {
+  isUnverifiableIdentityError,
+  openNoFollowWithParentIdentity,
+} from '../../utils/no-follow-open.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { isSymlinkedRoot } from './workflow-saved.js';
 import type { WorkflowAgentOpts } from './workflow-sandbox.js';
@@ -307,12 +312,27 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+class WorkflowJournalEntryTypeError extends Error {}
+
+function isPermanentJournalError(cause: unknown): boolean {
+  const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+  return (
+    cause instanceof WorkflowJournalEntryTypeError ||
+    isUnverifiableIdentityError(cause) ||
+    code === 'ELOOP' ||
+    code === 'ENXIO' ||
+    code === 'EISDIR'
+  );
+}
+
 export class WorkflowJournalWriteError extends Error {
   readonly __wfRunFailure = true;
 
   constructor(cause: unknown) {
     super(
-      'Could not persist workflow replay invalidation; subsequent agents were not started. Check storage and retry.',
+      isPermanentJournalError(cause)
+        ? 'The journal cannot be read safely for replay because its type or identity cannot be verified. Do not retry.'
+        : 'Could not persist workflow replay invalidation; subsequent agents were not started. Check storage and retry.',
       { cause },
     );
     this.name = 'WorkflowJournalWriteError';
@@ -320,7 +340,26 @@ export class WorkflowJournalWriteError extends Error {
 }
 
 async function readEntries(journalPath: string): Promise<JournalEntry[]> {
-  const contents = await fs.readFile(journalPath, 'utf8');
+  const handle = await openNoFollowWithParentIdentity(journalPath, {
+    nonBlocking: true,
+  });
+  let contents: string;
+  try {
+    if (!(await handle.stat()).isFile()) {
+      throw new WorkflowJournalEntryTypeError(
+        `Workflow journal is not a regular file: ${journalPath}`,
+      );
+    }
+    contents = await handle.readFile('utf8');
+  } finally {
+    try {
+      await handle.close();
+    } catch (closeError) {
+      debugLogger.warn(
+        `closing workflow journal ${journalPath} failed: ${closeError}`,
+      );
+    }
+  }
   const entries: JournalEntry[] = [];
   for (const line of contents.split('\n')) {
     if (!line.trim()) continue;
@@ -381,15 +420,9 @@ export class WorkflowJournal {
   async ensureExists(): Promise<boolean> {
     try {
       if (await this.hasSymlinkedPath()) return false;
-      await fs.mkdir(path.dirname(this.path), { recursive: true });
-      if (await this.hasSymlinkedPath()) return false;
-      const noFollow = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW;
-      const file = await fs.open(
-        this.path,
-        constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | noFollow,
-        0o600,
-      );
+      const file = await openNoFollowAppendRegularFile(this.path, 0o600);
       try {
+        if (await this.hasSymlinkedPath()) return false;
         await file.chmod(0o600);
       } finally {
         await file.close();
@@ -435,7 +468,9 @@ export class WorkflowJournal {
   async load(): Promise<JournalLoadResult> {
     try {
       if (await this.hasSymlinkedPath())
-        throw new Error('Workflow journal path is symlinked.');
+        throw new WorkflowJournalEntryTypeError(
+          'Workflow journal path is symlinked.',
+        );
       await fs.stat(this.path);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -472,10 +507,19 @@ export class WorkflowJournal {
       let temporaryPath: string | undefined;
       try {
         if (await this.hasSymlinkedPath())
-          throw new Error('Workflow journal path is symlinked.');
+          throw new WorkflowJournalEntryTypeError(
+            'Workflow journal path is symlinked.',
+          );
         const stat = await fs.stat(this.path);
+        if (!stat.isFile()) {
+          throw new WorkflowJournalEntryTypeError(
+            `Workflow journal is not a regular file: ${this.path}`,
+          );
+        }
         if (process.geteuid && stat.uid !== process.geteuid()) {
-          throw new Error('Workflow journal is owned by another user.');
+          throw new WorkflowJournalEntryTypeError(
+            'Workflow journal is owned by another user.',
+          );
         }
         const entries = await readEntries(this.path);
         const replay = buildReplay(entries);
@@ -496,7 +540,9 @@ export class WorkflowJournal {
           await file.close();
         }
         if (await this.hasSymlinkedPath())
-          throw new Error('Workflow journal path is symlinked.');
+          throw new WorkflowJournalEntryTypeError(
+            'Workflow journal path is symlinked.',
+          );
         await renameWithRetry(temporaryPath, this.path, 3, 10, fs.rename);
         temporaryPath = undefined;
       } catch (cause) {
@@ -520,9 +566,30 @@ export class WorkflowJournal {
 
   /** Append one entry; a failed invalidation blocks all later writes. */
   append(entry: JournalEntry): Promise<void> {
-    const operation = this.pending.then(() => {
+    const operation = this.pending.then(async () => {
       if (this.writeError) throw this.writeError;
-      return writeLine(this.path, entry);
+      if (await this.hasSymlinkedPath()) {
+        throw new WorkflowJournalWriteError(
+          new WorkflowJournalEntryTypeError(
+            'Workflow journal path is symlinked.',
+          ),
+        );
+      }
+      try {
+        await writeLine(this.path, entry, { noFollow: true, mode: 0o600 });
+      } catch (cause) {
+        if ((cause as { nonRegularFile?: boolean })?.nonRegularFile === true) {
+          throw new WorkflowJournalWriteError(
+            new WorkflowJournalEntryTypeError(
+              `Workflow journal is not a regular file: ${this.path}`,
+            ),
+          );
+        }
+        if (isPermanentJournalError(cause)) {
+          throw new WorkflowJournalWriteError(cause);
+        }
+        throw cause;
+      }
     });
     this.pending = operation.catch(() => undefined);
     return operation;

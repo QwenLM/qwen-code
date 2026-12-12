@@ -28,7 +28,7 @@ import {
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { getQwenOAuthConfig } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
-import * as jsoncEditor from '../../utils/jsonc-editor.js';
+import * as jsoncEditor from '@qwen-code/settings/utils/jsonc-editor.js';
 
 // The DELETE route resolves the User-scope selection env from the real home
 // (`~/.env`, plus the legacy `~/.qwen/.env` whenever `QWEN_HOME` points
