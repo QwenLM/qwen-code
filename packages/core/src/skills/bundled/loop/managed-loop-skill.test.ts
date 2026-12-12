@@ -228,6 +228,40 @@ describe('managed loop skill parity', () => {
     expect(wakeup).not.toContain('## Fixed-interval recurring path');
   });
 
+  it('carries the stop rule per profile', () => {
+    const pins = [
+      'call TaskStop on any Monitor or background agent this loop started',
+      'is stale: do not resume the task, restart the monitor, or re-arm',
+      'cancel only the wakeup whose prompt matches this loop',
+      'a user request to stop, or repeated monitor auto-stop',
+    ];
+    for (const pin of pins) {
+      expect(asset('union').body).toContain(pin);
+      expect(asset('wakeup').body).toContain(pin);
+      expect(asset('cron').body).not.toContain(pin);
+    }
+    const fixed =
+      'call CronDelete only on the job whose prompt matches this loop';
+    expect(asset('union').body).toContain(fixed);
+    expect(asset('cron').body).toContain(fixed);
+    expect(asset('wakeup').body).not.toContain(fixed);
+    // The fixed-interval stop step also tears down the loop's monitor and
+    // makes later notifications stale, but the cron profile has no monitor.
+    const fixedStop =
+      fixed + '; if none or more than one matches, say so and cancel nothing. ';
+    const teardown =
+      'Also call TaskStop on any Monitor or background agent this loop started.';
+    const stale = 'a `<task-notification>` from its monitor or agent, is stale';
+    for (const profile of ['union'] as const) {
+      const b = asset(profile).body;
+      expect(b).toContain(fixedStop + teardown);
+      expect(b).toContain(stale);
+    }
+    expect(asset('cron').body).not.toContain(teardown);
+    expect(asset('cron').body).not.toContain('<task-notification>');
+    expect(asset('cron').body).not.toContain('TaskStop');
+  });
+
   it('no body claims the workspace project loop.md file', () => {
     for (const profile of MANAGED_LOOP_PROFILES) {
       const b = asset(profile).body;

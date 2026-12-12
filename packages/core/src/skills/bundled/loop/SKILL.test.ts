@@ -21,7 +21,7 @@ function loadLoopSkill() {
 }
 
 describe('bundled loop skill', () => {
-  it('allows both cron tools and the loop wakeup primitive', () => {
+  it('allows both cron tools, the loop wakeup primitive and task_stop', () => {
     const { config } = loadLoopSkill();
 
     expect(config.allowedTools).toEqual([
@@ -29,6 +29,7 @@ describe('bundled loop skill', () => {
       'cron_list',
       'cron_delete',
       'loop_wakeup',
+      'task_stop',
     ]);
   });
 
@@ -42,6 +43,30 @@ describe('bundled loop skill', () => {
       'Call LoopWakeup only if continued follow-up is useful.',
     );
     expect(body).toContain('`prompt`: `/loop ${original prompt}`');
+    expect(body).toContain(
+      'If the user tells you to stop the loop in a live message',
+    );
+    expect(body).toContain('CronDelete reports it was not found');
+    expect(body).toContain('not a negation like "don\'t stop the loop"');
+    expect(body).toContain(
+      "this loop's own replayed `/loop ...` continuation prompt",
+    );
+    expect(body).toContain(
+      'cancel only the wakeup whose prompt matches this loop',
+    );
+    expect(body).toContain(
+      'if none or more than one matches, say so and cancel nothing',
+    );
+    expect(body).toContain('never delete any other job in this fallback');
+    expect(body).toContain(
+      'call TaskStop on any Monitor or background agent this loop started',
+    );
+    expect(body).toContain(
+      'is stale: do not resume the task, restart the monitor, or re-arm',
+    );
+    expect(body).toContain(
+      'a user request to stop, or repeated monitor auto-stop',
+    );
     // Drives the second-resolution wakeup engine — seconds, not minutes.
     expect(body).toContain('`delaySeconds`');
     expect(body).not.toContain('delayMinutes');
@@ -86,6 +111,9 @@ describe('bundled loop skill', () => {
     expect(body).toContain('Leading interval token');
     expect(body).toContain('Trailing "every" clause');
     expect(body).toContain('Call CronCreate with:');
+    expect(body).toContain(
+      'call CronDelete only on the job whose prompt matches this loop',
+    );
     expect(body).toContain('recurring`: `true`');
   });
 
