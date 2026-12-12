@@ -569,19 +569,31 @@ describe('standalone list performance', () => {
     },
   );
 
-  it('does not arm when a raw page row carries worktree metadata that is never durably validated', async () => {
-    const excludedId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
-    const excludedRow = {
-      ...summary(excludedId),
-      worktree: {},
-    } as unknown as BridgeSessionSummary;
-    const harness = createHarness([excludedRow]);
-    const first = await harness.service.listConditional({}, 'W/"miss"');
-    expect(first.result?.sessions).toEqual([]);
-    const second = await harness.service.listConditional({}, first.etag);
-    expect(second.result).toBeDefined();
-    expect(second.result?.sessions).toEqual([]);
-  });
+  it.each(['worktree', 'branch', 'sourceId', 'parentSessionId'] as const)(
+    'does not arm when a fixture-backed raw page row carries %s metadata',
+    async (predicate) => {
+      const fixture = await createFileFixture();
+      try {
+        const excludedRow = {
+          ...summary(sessionId),
+          ...(predicate === 'worktree' ? { worktree: {} } : {}),
+          ...(predicate === 'branch' ? { branch: 'main' } : {}),
+          ...(predicate === 'sourceId' ? { sourceId: 'channel-source' } : {}),
+          ...(predicate === 'parentSessionId'
+            ? { parentSessionId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' }
+            : {}),
+        } as unknown as BridgeSessionSummary;
+        const harness = createHarness([excludedRow]);
+        const first = await harness.service.listConditional({}, 'W/"miss"');
+        expect(first.result?.sessions).toEqual([]);
+        const second = await harness.service.listConditional({}, first.etag);
+        expect(second.result).toBeDefined();
+        expect(second.result?.sessions).toEqual([]);
+      } finally {
+        await removeFixture(fixture);
+      }
+    },
+  );
 
   it('does not arm a conditional record when a page suppresses case conflicts', async () => {
     const harness = createHarness([
@@ -909,6 +921,7 @@ describe('standalone list performance', () => {
       expect(primed).toBe(false);
       expect(listPage).toHaveBeenCalledTimes(1);
       expect(unconditional.result).toBeDefined();
+      expect(harness.deletionJournal.listSessionIds).not.toHaveBeenCalled();
 
       const conditional = await harness.service.listConditional({}, 'W/"miss"');
       expect(conditional.result).toBeDefined();
@@ -945,14 +958,33 @@ describe('standalone list performance', () => {
         (await harness.service.listConditional({}, first.etag)).result,
       ).toBeUndefined();
 
+      const events: string[] = [];
+      const fingerprintService = harness.service as unknown as {
+        readStoredStandaloneFingerprint: (
+          ...args: unknown[]
+        ) => Promise<string | undefined>;
+      };
+      const originalFingerprint =
+        fingerprintService.readStoredStandaloneFingerprint.bind(
+          harness.service,
+        );
+      vi.spyOn(
+        fingerprintService,
+        'readStoredStandaloneFingerprint',
+      ).mockImplementation(async (...args: unknown[]) => {
+        events.push('fingerprint');
+        return originalFingerprint(...args);
+      });
       let reads = 0;
       harness.deletionJournal.listSessionIds.mockImplementation(async () => {
         reads += 1;
+        events.push('journal');
         return reads === 2 ? [sessionId] : [];
       });
       const changed = await harness.service.listConditional({}, first.etag);
       expect(changed.result).toBeDefined();
       expect(reads).toBeGreaterThanOrEqual(2);
+      expect(events.slice(0, 3)).toEqual(['journal', 'fingerprint', 'journal']);
     } finally {
       await removeFixture(fixture);
     }

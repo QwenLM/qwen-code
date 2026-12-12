@@ -868,11 +868,20 @@ export class StandaloneSessionService {
         return { etag: fastEtag };
       }
 
-      const journalBefore = await this.readJournalFingerprint();
-      const { result, observation } = await this.listObserved(runtime, options);
-      const journalAfter = await this.readJournalFingerprint();
+      const armRecord = ifNoneMatch !== undefined;
+      const journalBefore = armRecord
+        ? await this.readJournalFingerprint()
+        : undefined;
+      const { result, observation } = await this.listObserved(
+        runtime,
+        options,
+        armRecord,
+      );
+      const journalAfter = armRecord
+        ? await this.readJournalFingerprint()
+        : undefined;
       const etag = computeSessionListBodyEtag(JSON.stringify(result));
-      if (ifNoneMatch !== undefined) {
+      if (armRecord) {
         await this.recordConditionalList(
           runtime,
           cache,
@@ -907,6 +916,7 @@ export class StandaloneSessionService {
   private async listObserved(
     runtime: WorkspaceRuntime,
     options: ListStandaloneSessionsOptions,
+    armRecord = false,
   ): Promise<{
     result: ListStandaloneSessionsResult;
     observation: StandaloneListObservation;
@@ -987,9 +997,10 @@ export class StandaloneSessionService {
     });
     const dirSnapshots =
       (await this.readChatsDirectorySnapshots(runtime)) ?? null;
-    observation.directoryFingerprint = dirSnapshots
-      ? this.fingerprintChatsDirectorySnapshots(dirSnapshots)
-      : undefined;
+    observation.directoryFingerprint =
+      armRecord && dirSnapshots
+        ? this.fingerprintChatsDirectorySnapshots(dirSnapshots)
+        : undefined;
     await runWithConcurrency(
       candidates,
       STANDALONE_VALIDATION_CONCURRENCY,
