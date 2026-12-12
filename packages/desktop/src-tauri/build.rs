@@ -13,6 +13,8 @@ const COMMANDS: &[&str] = &[
     "open_logs",
     "reset_conversations_dir",
     "restart_runtime",
+    "shell_state_read",
+    "shell_state_write",
 ];
 
 fn main() {
