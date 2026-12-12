@@ -9,7 +9,10 @@ import { tmpdir } from 'node:os';
 import { readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import type { ContentBlock } from '@agentclientprotocol/sdk';
-import { DAEMON_ATTACHMENT_CONTEXT_META_KEY } from './bridgeTypes.js';
+import {
+  DAEMON_ATTACHMENT_CONTEXT_META_KEY,
+  DAEMON_ATTACHMENT_PATH_META_KEY,
+} from './bridgeTypes.js';
 import { getSpecificMimeType } from '@qwen-code/qwen-code-core';
 import {
   SessionAttachmentUploads,
@@ -1286,7 +1289,12 @@ export class SessionAttachmentStore {
       return {
         type: 'resource',
         resource,
-        _meta: context,
+        _meta: {
+          ...context,
+          ...('text' in resource
+            ? { [DAEMON_ATTACHMENT_PATH_META_KEY]: attachment.absolutePath }
+            : {}),
+        },
       } as ContentBlock;
     }
     return {

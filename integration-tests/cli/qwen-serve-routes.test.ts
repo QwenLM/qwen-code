@@ -40,6 +40,7 @@ import {
   DaemonHttpError,
   type DaemonSessionSummary,
 } from '@qwen-code/sdk';
+import { isNonBlockingAccepted } from '@qwen-code/sdk/daemon';
 import { AcpWsTransport } from '@qwen-code/sdk/daemon/transports';
 import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
@@ -384,12 +385,20 @@ describe('qwen serve — capabilities envelope', () => {
     // cannot see, so the tag appears only once the runtime app serves the
     // envelope.
     // `channel_reload` also appears once the runtime channel manager mounts.
+    // `turn_skill_file_snapshot`, `turn_skill_session_effects_check`,
+    // `turn_extension_store_lease`, and `session_retire_if_idle` skew the same
+    // way: each depends on the mounted runtime's trusted local bridge, which
+    // the bootstrap envelope cannot inspect.
     expect(
       caps.features.filter(
         (feature) =>
           feature !== 'scheduled_task_session_reuse' &&
           feature !== 'workspace_runtime_stop' &&
-          feature !== 'channel_reload',
+          feature !== 'channel_reload' &&
+          feature !== 'turn_skill_file_snapshot' &&
+          feature !== 'turn_skill_session_effects_check' &&
+          feature !== 'turn_extension_store_lease' &&
+          feature !== 'session_retire_if_idle',
       ),
     ).toEqual([
       'health',
@@ -405,12 +414,14 @@ describe('qwen serve — capabilities envelope', () => {
       'unstable_session_resume',
       'session_list',
       'session_last_user_prompt_sort',
+      'session_recency_sort',
       'session_catalog_batch',
       'session_info',
       'session_source_metadata',
       'session_side_task',
       'session_sub_session_send',
       'session_prompt',
+      'session_references',
       'session_turn_status',
       'session_turn_feedback',
       'session_attachments',
@@ -463,6 +474,7 @@ describe('qwen serve — capabilities envelope', () => {
       'scheduled_task_owner_selection',
       'scheduled_task_gate',
       'autofix_pr_watches',
+      'autofix_pr_watches_batch',
       'session_monitor_tool_correlation',
       'session_stats',
       'session_lsp',
@@ -471,6 +483,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_close',
       'session_archive',
       'session_archive_idle_guard',
+      'session_delete_idle_guard',
       'session_storage_conflict_repair',
       'session_metadata',
       'session_organization',
@@ -515,15 +528,18 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_github_setup',
       'workspace_github_prs',
       'workspace_github_pr_files',
+      'workspace_github_pr_resolve',
       'workspace_git_log_exclude_refs',
       'workspace_git_worktrees',
       'workspace_git_check_ignore',
       'workspace_input_history',
+      'workspace_input_history_metadata',
       'workspace_mcp_restart',
       'session_recap',
       'session_mod_rows',
       'session_generation',
       'workspace_generation',
+      'workspace_generation_options',
       'session_btw',
       'session_btw_stream',
       'mcp_workspace_pool',
@@ -543,6 +559,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_reload',
       'workspace_model_reload',
       'channel_delivery',
+      'scheduled_task_multi_delivery',
       'channel_control',
       'channel_management',
       'channel_delete_config_loss_convergence',
@@ -565,6 +582,7 @@ describe('qwen serve — capabilities envelope', () => {
       'extension_state',
       'extension_git_credentials',
       'extension_local_path_install',
+      'local_extension_atomic_update_v1',
       'workspace_persisted_transcript',
       'workspace_session_export',
       'workspace_archived_session_export',
@@ -572,6 +590,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_session_live_state_batch',
       'restart_recovery',
       'workspace_session_metadata',
+      'session_pr_refresh',
       'session_worktree_persistence_v1',
       'session_worktree_reset_v1',
       'session_worktree_restore_v1',
@@ -1093,6 +1112,138 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
     expect(missing.status).toBe(404);
   });
 
+  it.each([
+    { saved: 'none', first: 'picker' },
+    { saved: undefined, first: 'picker' },
+    { saved: undefined, first: 'command' },
+  ] as const)(
+    'keeps reasoning effort scoped with default $saved and $first first',
+    async ({ saved, first }) => {
+      const settingsPath = path.join(homeDir, '.qwen', 'settings.json');
+      const original = readFileSync(settingsPath, 'utf-8');
+      writeFileSync(
+        settingsPath,
+        JSON.stringify({
+          ...JSON.parse(original),
+          model: { reasoningEffort: saved },
+        }),
+      );
+      const sessions: string[] = [];
+      const create = async () => {
+        const session = await client.createOrAttachSession({
+          workspaceCwd: REPO_ROOT,
+          sessionScope: 'thread',
+          startupConfig: { modelServiceId: 'qwen-startup-test(openai)' },
+        });
+        sessions.push(session.sessionId);
+        return session;
+      };
+      const readOptions = async (session: Awaited<ReturnType<typeof create>>) =>
+        (await client.sessionContext(session.sessionId, session.clientId)).state
+          .configOptions;
+      const option = (value: string) =>
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'reasoning_effort',
+            currentValue: value,
+          }),
+        ]);
+      const choose = async (
+        session: Awaited<ReturnType<typeof create>>,
+        entry: 'picker' | 'command',
+        value: 'high' | 'low',
+      ) => {
+        const shouldPersist = saved === undefined && value === 'high';
+        if (entry === 'picker') {
+          const result = await client.setSessionConfigOption(
+            session.sessionId,
+            'reasoning_effort',
+            value,
+            { clientId: session.clientId, persistIfUnset: true },
+          );
+          expect(result).toMatchObject({
+            configOptions: option(value),
+            persisted: shouldPersist,
+          });
+        } else {
+          const signal = AbortSignal.timeout(15_000);
+          const accepted = await client.promptNonBlocking(
+            session.sessionId,
+            { prompt: [{ type: 'text', text: `/effort ${value}` }] },
+            signal,
+            session.clientId,
+          );
+          if (!isNonBlockingAccepted(accepted)) {
+            throw new Error('Expected a non-blocking prompt receipt');
+          }
+          const updates: unknown[] = [];
+          let completion;
+          for await (const event of client.subscribeEvents(session.sessionId, {
+            signal,
+            clientId: session.clientId,
+            lastEventId: accepted.lastEventId,
+            epoch: accepted.eventEpoch,
+          })) {
+            if (event.type === 'session_update') updates.push(event.data);
+            if (event.type === 'turn_complete' || event.type === 'turn_error') {
+              completion = event;
+              break;
+            }
+          }
+          expect(completion).toMatchObject({
+            type: 'turn_complete',
+            data: { promptId: accepted.promptId, stopReason: 'end_turn' },
+          });
+          expect(updates).toContainEqual(
+            expect.objectContaining({
+              update: expect.objectContaining({
+                sessionUpdate: 'config_option_update',
+                configOptions: option(value),
+                ...(shouldPersist
+                  ? {
+                      _meta: expect.objectContaining({
+                        'qwenCode/reasoningSelectionPersisted': true,
+                      }),
+                    }
+                  : {}),
+              }),
+            }),
+          );
+        }
+      };
+
+      try {
+        const firstTask = await create();
+        const secondTask = await create();
+        const beforeFirst = readFileSync(settingsPath, 'utf-8');
+        await choose(firstTask, first, 'high');
+        const afterFirst = readFileSync(settingsPath, 'utf-8');
+        if (saved === undefined) {
+          expect(JSON.parse(afterFirst).model.reasoningEffort).toBe('high');
+        } else {
+          expect(afterFirst).toBe(beforeFirst);
+        }
+
+        await choose(
+          secondTask,
+          first === 'picker' ? 'command' : 'picker',
+          'low',
+        );
+        await expect(readOptions(firstTask)).resolves.toEqual(option('high'));
+        await expect(readOptions(secondTask)).resolves.toEqual(option('low'));
+        expect(readFileSync(settingsPath, 'utf-8')).toBe(afterFirst);
+        await expect(readOptions(await create())).resolves.toEqual(
+          option(saved ?? 'high'),
+        );
+      } finally {
+        writeFileSync(settingsPath, original);
+        for (const sessionId of sessions) {
+          await client.closeSession(sessionId);
+        }
+      }
+    },
+  );
+
   it('rolls back rejected standalone startup so its caller id can be reused', async () => {
     const sessionId = randomUUID();
     const modelServiceId = 'qwen-startup-test(openai)';
@@ -1411,12 +1562,13 @@ describe('qwen serve — session approval-mode recovery', () => {
           .toBe(true);
       };
       await client.setSessionApprovalMode(session.sessionId, 'yolo');
-      await client.detachSession(session.sessionId, session.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
 
       const restored = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
       });
+      expect(restored.attached).toBe(false);
       const modes = restored.state.modes as { currentModeId?: string };
       const configOptions = restored.state.configOptions as Array<{
         id: string;
@@ -1438,22 +1590,24 @@ describe('qwen serve — session approval-mode recovery', () => {
       await client.detachSession(session.sessionId, afterReload.clientId);
 
       expect(restored.clientId).toBeTypeOf('string');
-      await client.detachSession(session.sessionId, restored.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
       const overridden = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
         approvalMode: 'default',
       });
+      expect(overridden.attached).toBe(false);
       expect(
         (overridden.state.modes as { currentModeId?: string }).currentModeId,
       ).toBe('default');
 
       expect(overridden.clientId).toBeTypeOf('string');
-      await client.detachSession(session.sessionId, overridden.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
       const restoredOverride = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
       });
+      expect(restoredOverride.attached).toBe(false);
       expect(
         (restoredOverride.state.modes as { currentModeId?: string })
           .currentModeId,
@@ -1467,12 +1621,13 @@ describe('qwen serve — session approval-mode recovery', () => {
         planMode: true,
       });
       expect(restoredOverride.clientId).toBeTypeOf('string');
-      await client.detachSession(session.sessionId, restoredOverride.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
 
       const restoredPlan = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
       });
+      expect(restoredPlan.attached).toBe(false);
       const planModes = restoredPlan.state.modes as {
         currentModeId?: string;
         _meta?: { planExecutionMode?: string };

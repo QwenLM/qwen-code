@@ -18,7 +18,7 @@ import {
   formatFileHistoryRewindFailure,
   getCommandQueueRevision,
   systemPromptToText,
-  sessionStatsService,
+  uiTelemetryService,
   type Config,
   type ConversationRewindPlan,
   type FileHistoryDiffStats,
@@ -426,7 +426,7 @@ export async function rewindFiles(
 /**
  * 汇总当前上下文占用并投影为 SDK 形状。
  *
- * 消息取本会话 runner；token 计数来自进程级 `sessionStatsService`，同进程多会话并发时读数可能串，
+ * 消息取本会话 runner；token 计数来自进程级 `uiTelemetryService`，同进程多会话并发时读数可能串，
  * 属已知缺口。异常抛 `<err.message 或 'get_context_usage failed'>`，不带 code。
  */
 export async function getContextUsage(
@@ -435,8 +435,12 @@ export async function getContextUsage(
 ): Promise<Record<string, unknown>> {
   const config = session.requireConfig();
   try {
-    const messages = session.peekQueryRunner()?.getMessages() ?? [];
-    const requestSnapshot = config.getCacheSafeQuerySnapshot?.() ?? null;
+    const runner = session.peekQueryRunner();
+    const messages = runner?.getMessages() ?? [];
+    const requestSnapshot =
+      config.getCacheSafeQuerySnapshot?.() ??
+      runner?.getLastContextUsageRequestWindow?.() ??
+      null;
     const systemPrompt = config.getSystemPrompt?.();
     const snapshot = await collectContextUsage({
       config,
@@ -448,7 +452,7 @@ export async function getContextUsage(
         : undefined,
       cachedParentToolSchemas: config.getParentToolSchemas?.(),
       session: {
-        stats: sessionStatsService.getStats(),
+        metrics: uiTelemetryService.getMetrics(),
       },
     });
 

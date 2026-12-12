@@ -458,7 +458,7 @@ it('keeps command map overrides atomic and unions only supported command lists',
   write(projectFile, {
     mcpServers: { server: { command: 'python' } },
     blockedMarketplaces: ['one', 'two'],
-    skills: { disabled: ['a', 'b'] },
+    skillOverrides: { a: 'off', b: 'name-only' },
     mcp: { allowed: ['b'], enabledProjectMcpServers: ['b'] },
     extraKnownMarketplaces: { one: { source: 'new', type: 'local' } },
   });
@@ -469,7 +469,7 @@ it('keeps command map overrides atomic and unions only supported command lists',
     source: 'new',
     type: 'local',
   });
-  expect(merged.skills?.disabled).toEqual(['a', 'b']);
+  expect(merged.skillOverrides).toEqual({ a: 'off', b: 'name-only' });
   expect(merged.blockedMarketplaces).toEqual(['one', 'two']);
   expect(merged.mcp?.enabledProjectMcpServers).toEqual(['a', 'b']);
   expect(merged.mcp?.allowed).toEqual(['b']);
@@ -479,14 +479,14 @@ it('isolates defaults, input overrides, file layers and merged output', () => {
   const { service, userConfigDir, projectPath, userFile } = fixture();
   write(userFile, { enabledPlugins: { one: true } });
   service.initialize({ userConfigDir });
-  const flagSettings: SettingsValues = { skills: { disabled: ['a'] } };
+  const flagSettings: SettingsValues = { skillOverrides: { a: 'off' } };
   const a = service.resolve({ projectPath, flagSettings });
-  a.merged.skills!.disabled!.push('private');
+  a.merged.skillOverrides!['a'] = 'on';
   a.merged.enabledPlugins!['one'] = false;
-  a.flag.settings.skills!.disabled!.push('flag-private');
-  expect(flagSettings.skills?.disabled).toEqual(['a']);
+  a.flag.settings.skillOverrides!['a'] = 'name-only';
+  expect(flagSettings.skillOverrides).toEqual({ a: 'off' });
   expect(a.user.settings.enabledPlugins?.['one']).toBe(true);
-  expect(service.resolve({ projectPath }).merged.skills?.disabled).toEqual([]);
+  expect(service.resolve({ projectPath }).merged.skillOverrides).toEqual({});
   expect(service.resolve({ projectPath }).merged.enabledPlugins?.['one']).toBe(
     true,
   );

@@ -18,7 +18,7 @@ import type { Config, TaskRegistry } from '@qwen-code/core';
 import type { SessionQueryRunner } from '../query/sessionQueryRunner.js';
 import type { LoadedSettings, SettingSource } from '../../../config/settings.js';
 import type { CliArgs } from '../../../config/config.js';
-import type { SessionPhaseLog } from '../phase-log/sessionPhaseLog.js';
+import type { SessionPhaseLog } from '../telemetry/sessionPhaseLog.js';
 import type { ThreadHost, ThreadSessionSnapshot } from './hostContext.js';
 import type {
   ThreadInitializeDeclarationProducts,
@@ -154,6 +154,8 @@ export interface ThreadSessionInternals {
   ensureSessionStartHooks(): Promise<void>;
   /** 产出能力快照并作为事件交出去。握手回包之前、以及每轮提交之前各一次。 */
   emitInitSnapshot(): Promise<void>;
+  /** Wait until current command changes have entered the host notice queue. */
+  flushCommandCatalog(signal: AbortSignal): Promise<void>;
   /** 当前能力快照的数据（不产生事件），供回包合并字段用。 */
   sessionSnapshot(): Promise<ThreadSessionSnapshot>;
   /** `side_question` 的按调用 id 取消控制器；同 id 并发要拒绝。 */

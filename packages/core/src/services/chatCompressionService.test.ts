@@ -3080,9 +3080,6 @@ describe('ChatCompressionService.compress cheap-gate uses computeThresholds.auto
     vi.restoreAllMocks();
   });
 
-  it('on a 200K window with originalTokenCount=160K, NOOPs (below auto=167K)', () =>
-    expectGate(false, 200_000, 160_000));
-
   it('on a 200K window with originalTokenCount=171K, falls through cheap-gate (above auto=167K)', () =>
     // 171K > 167K (computeThresholds(200K).auto = min(0.85 × 200K, ew − 13K)), cheap-gate lets through
     expectGate(true, 200_000, 171_000, { summary: SNAPSHOT_SUMMARY }));

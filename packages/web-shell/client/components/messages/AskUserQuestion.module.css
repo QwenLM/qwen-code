@@ -65,7 +65,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .collapseButton {
@@ -162,7 +162,7 @@
   flex-direction: column;
   gap: 4px;
   margin-top: 18px;
-  margin-left: 0;
+  margin-inline-start: 0;
 }
 
 .option {
@@ -181,7 +181,7 @@
   font-size: 14px;
   font-weight: 500;
   line-height: 22px;
-  text-align: left;
+  text-align: start;
   appearance: none;
 }
 
@@ -270,11 +270,31 @@
   gap: 8px;
 }
 
+.optionLabelRow {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .optionLabel {
   color: var(--foreground);
   font-size: 14px;
   font-weight: 500;
   line-height: 22px;
+}
+
+.recommendedBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
 }
 
 .optionPlaceholder {
@@ -329,7 +349,7 @@
   font-size: 14px;
   font-weight: 500;
   line-height: 22px;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   appearance: none;
 }
@@ -346,7 +366,8 @@
 .shortcuts {
   flex: 0 1 auto;
   min-width: 0;
-  margin: 0 auto 0 0;
+  margin-block: 0;
+  margin-inline: 0 auto;
   overflow: hidden;
   color: var(--muted-foreground);
   font-size: 11px;

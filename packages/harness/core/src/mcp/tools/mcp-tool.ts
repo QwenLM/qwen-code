@@ -84,7 +84,7 @@ import {
   resolveMcpToolIdleTimeoutMs,
 } from './mcp-timeouts.js';
 import type { McpProgressReporter } from '../client/progress.js';
-import { inferMcpTransportType } from '../client/mcpClient.js';
+import { inferMcpTransportTelemetryType } from '../client/mcpClient.js';
 
 export {
   MCP_QUALIFIED_NAME_SEPARATOR,
@@ -332,36 +332,40 @@ export class DiscoveredMCPToolInvocation extends BaseToolInvocation<
 
     let rawResponseParts: Part[];
     try {
-      // Race MCP tool call with abort signal to respect cancellation.
-      rawResponseParts = await new Promise<Part[]>((resolve, reject) => {
-        if (signal.aborted) {
-          const error = new Error('Tool call aborted');
-          error.name = 'AbortError';
-          reject(error);
-          return;
-        }
-        const onAbort = () => {
-          cleanup();
-          const error = new Error('Tool call aborted');
-          error.name = 'AbortError';
-          reject(error);
-        };
-        const cleanup = () => {
-          signal.removeEventListener('abort', onAbort);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
+      rawResponseParts = await (async () => {
+        // Race MCP tool call with abort signal to respect cancellation.
+        const parts = await new Promise<Part[]>((resolve, reject) => {
+          if (signal.aborted) {
+            const error = new Error('Tool call aborted');
+            error.name = 'AbortError';
+            reject(error);
+            return;
+          }
+          const onAbort = () => {
+            cleanup();
+            const error = new Error('Tool call aborted');
+            error.name = 'AbortError';
+            reject(error);
+          };
+          const cleanup = () => {
+            signal.removeEventListener('abort', onAbort);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
 
-        (this.mcpTool as SignalAwareCallableTool)
-          .callTool(functionCalls, signal)
-          .then((res) => {
-            cleanup();
-            resolve(res);
-          })
-          .catch((err) => {
-            cleanup();
-            reject(err);
-          });
-      });
+          (this.mcpTool as SignalAwareCallableTool)
+            .callTool(functionCalls, signal)
+            .then((res) => {
+              cleanup();
+              resolve(res);
+            })
+            .catch((err) => {
+              cleanup();
+              reject(err);
+            });
+        });
+
+        return parts;
+      })();
     } catch (error) {
       if (isCancelledError(error, signal)) throw error;
       const result = createMcpToolErrorResult(error);
@@ -1201,7 +1205,7 @@ export async function discoverTools(
             mcpServerConfig.plugin?.name,
             mcpServerConfig.plugin?.id,
             annotations as Record<string, unknown> | undefined,
-            inferMcpTransportType(mcpServerConfig),
+            inferMcpTransportTelemetryType(mcpServerConfig),
             mcpServerConfig.deferred === true
               ? { ...toolOverride, deferred: true }
               : toolOverride,

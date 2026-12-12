@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWakeRecoveryStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.Candidate;
@@ -13,6 +15,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.Mockito.*;
 
 class WakeRecoveryTest {
@@ -98,6 +102,42 @@ class WakeRecoveryTest {
             verify(harness, never()).recoverForWake(anyString(), anyString());
             verify(store).recordPending(child, false);
         }
+    }
+
+    @Test
+    void theWakeSpanIsARootLinkedToTheSessionsLatestTracedTurn() {
+        var row = new Candidate("tenant", "workspace", "session", 40, 80, 0, null, null, true);
+        var parked = TraceContext.parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", null);
+        when(harness.isAvailable()).thenReturn(true);
+        when(store.findPending("workspace", 8)).thenReturn(List.of(row));
+        when(store.claim(row)).thenReturn(true);
+        when(store.latestTurnTraceContext(row)).thenReturn(parked);
+        var spans = new SpanRecorder();
+        var recovery = recovery();
+        recovery.configureTracer(spans.tracer);
+        recovery.scan();
+        var wake = spans.spans("managed_agent.turn.wake");
+        assertEquals(1, wake.size());
+        assertEquals(List.of(parked.spanId()), SpanRecorder.links(wake.getFirst()));
+        assertNotEquals(parked.traceId(), wake.getFirst().getTraceId());
+        verify(harness).recoverForWake("tenant", "session");
+    }
+
+    @Test
+    void aFailedTraceLookupStillWakesTheSessionWithoutALink() {
+        var row = new Candidate("tenant", "workspace", "session", 40, 80, 0, null, null, true);
+        when(harness.isAvailable()).thenReturn(true);
+        when(store.findPending("workspace", 8)).thenReturn(List.of(row));
+        when(store.claim(row)).thenReturn(true);
+        when(store.latestTurnTraceContext(row)).thenThrow(new IllegalStateException("connection lost"));
+        var spans = new SpanRecorder();
+        var recovery = recovery();
+        recovery.configureTracer(spans.tracer);
+        recovery.scan();
+        var wake = spans.spans("managed_agent.turn.wake");
+        assertEquals(1, wake.size());
+        assertEquals(List.of(), SpanRecorder.links(wake.getFirst()));
+        verify(harness).recoverForWake("tenant", "session");
     }
 
     @Test

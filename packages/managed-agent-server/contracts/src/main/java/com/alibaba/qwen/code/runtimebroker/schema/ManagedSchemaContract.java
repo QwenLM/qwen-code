@@ -31,6 +31,8 @@ public final class ManagedSchemaContract {
                     "ma_request_receipt",
                     "ma_memory_store",
                     "ma_memory_entry",
+                    "ma_user_instructions",
+                    "ma_default_user_instructions",
                     "ma_side_query",
                     "ma_operation",
                     "ma_operation_work",
@@ -55,7 +57,13 @@ public final class ManagedSchemaContract {
                     "ma_client_files_binding",
                     "ma_client_files_request",
                     "ma_terminal_ticket",
-                    "ma_harness_request");
+                    "ma_harness_request",
+                    "ma_harness_contract",
+                    "ma_acp_connection",
+                    "ma_acp_session_binding",
+                    "ma_acp_control_request",
+                    "ma_hosted_cleanup_retry",
+                    "ma_wake_recovery_proof");
 
     private ManagedSchemaContract() {}
 

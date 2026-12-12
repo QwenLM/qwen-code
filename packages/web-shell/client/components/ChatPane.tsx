@@ -8,6 +8,7 @@ import { randomUUID } from '../utils/random-uuid.js';
 import { useWorkspaceFileChanges } from './artifacts/useWorkspaceFileChanges';
 import { useModelRefresh } from '../hooks/useModelRefresh';
 import { useSubscriptionLogout } from '../hooks/useSubscriptionLogout';
+import { isCoarsePointerDevice } from '../hooks/useIsTouchComposer';
 import { CapacityRecoveryDialog } from './workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from '../hooks/useCapacityRecovery';
 import {
@@ -23,7 +24,13 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { ExpandIcon, ShrinkIcon } from 'lucide-react';
+import {
+  ArrowUpRightIcon,
+  ExpandIcon,
+  GitBranchIcon,
+  RefreshCwIcon,
+  ShrinkIcon,
+} from 'lucide-react';
 import {
   useActions,
   useConnection,
@@ -56,7 +63,10 @@ import {
   McpAppVisibilityContext,
 } from '../mcpAppHostContext';
 import { getSubagentDetailsUnavailableReason } from './messages/toolFormatting';
-import { useWebShellCustomization } from '../customization';
+import {
+  resolveWebShellBackendCapabilities,
+  useWebShellCustomization,
+} from '../customization';
 import {
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
   SESSION_TRANSCRIPT_PAGINATION_FEATURE,
@@ -65,6 +75,7 @@ import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameT
 import { useMessagesFromBlocks } from '../hooks/useMessages';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { ReportedArtifactRegistration } from './ReportedArtifactRegistration';
+import { useFollowupTranscriptTail } from './FollowupSuggestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
 import { isNamedSubSessionApproval } from '../adapters/toolClassification';
@@ -103,13 +114,25 @@ import {
   getTaskActivityKey,
   hasActiveTaskActivity,
 } from '../utils/taskActivity';
-import { invokeSlashCommandHandler } from '../utils/slash-command-action';
+import {
+  invokeSlashCommandHandler,
+  SLASH_COMMAND_PATTERN,
+} from '../utils/slash-command-action';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
+  canRunDirectPrCommand,
+  dispatchDirectPrCommand,
+} from '../utils/pr-command';
+import {
   useContextUsageControls,
+  type ContextUsageControls,
   type RegisterContextUsageControls,
 } from '../hooks/useContextUsageControls';
+import {
+  isBackendSlashCommandBlocked,
+  runBackendCompressSlashCommand,
+} from '../hooks/useBackendContextUsageSync';
 import { isGoalGateBlocked } from '../utils/goalGate';
 import type { WebShellSlashCommandHandler } from '../App';
 import { getModelDisplayName } from '../utils/modelDisplay';
@@ -129,6 +152,7 @@ import {
   skillDescriptionKey,
 } from '../constants/localCommands';
 import { mergeCommands } from '../hooks/daemonSessionMappers';
+import { getCommandDisplayCategory } from '../utils/commandDisplay';
 import {
   useSessionCatalogController,
   useDaemonActivePromptBridge,
@@ -164,8 +188,16 @@ import {
   getFileChangesByTurn,
   getScheduledTasksByTurn,
 } from './artifacts/turnOutputSelectors';
+import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import { openableSessionPrs } from './SessionPrBadge';
+import { SessionPrStateIcon } from './SessionPrStateIcon';
+import {
+  SESSION_PR_REFRESH_FEATURE,
+  createSessionPrRefreshAction,
+  resolveSessionPrWorkspaceScope,
+} from './sidebar/session-pr-refresh';
 import styles from './ChatPane.module.css';
 import accentStyles from './WorkspaceAccent.module.css';
 
@@ -252,7 +284,11 @@ function matchesPaneUserBlock(
   );
 }
 
+export type ChatPaneStatus = 'idle' | 'running' | 'approval' | 'error';
+
 export interface ChatPaneProps {
+  /** Session ID bound to this pane; used for status reporting and reconnect when initial load fails. */
+  sessionId?: string;
   /** Header label; falls back to the session's own display name / id. */
   title?: string;
   /** Session-list metadata for the shared title details. */
@@ -262,6 +298,10 @@ export interface ChatPaneProps {
   isActive?: boolean;
   /** Must be referentially stable; reports pending state and unmount cleanup. */
   onApprovalChange?: (sessionId: string, pending: boolean) => void;
+  /** Must be referentially stable; reports live pane status for split toolbar UI. */
+  onStatusChange?: (sessionId: string, status: ChatPaneStatus) => void;
+  /** Leave Split View and open this pane's session in the single-chat view. */
+  onOpenInChat?: () => void;
   /**
    * The workspace this pane's session lives in. Passed explicitly by the split
    * view (which knows it per session); falls back to the connection's own
@@ -345,11 +385,14 @@ export interface ChatPaneProps {
  * pane the user clicks into — so there is no cross-pane approval arbitration.
  */
 export function ChatPane({
+  sessionId: explicitSessionId,
   title,
   sessionSummary,
   showSessionDetails = true,
   isActive = false,
   onApprovalChange,
+  onStatusChange,
+  onOpenInChat,
   workspaceCwd,
   renderHeaderActions,
   onClose,
@@ -388,7 +431,23 @@ export function ChatPane({
     askUserFreeTextLabel,
     onRefreshModels,
     allowedApprovalModes,
+    backendCapabilities,
   } = useWebShellCustomization();
+  const backendCaps = useMemo(
+    () => resolveWebShellBackendCapabilities(backendCapabilities),
+    [backendCapabilities],
+  );
+  const {
+    contextUsage: supportsContextUsage,
+    plan: supportsPlan,
+    approval: supportsApproval,
+    compressContext: backendCompressContext,
+  } = backendCaps;
+  // The submit callback is built before the pane's own controls exist, so it
+  // reads them through a ref — the same shape App uses for the primary composer.
+  const contextUsageControlsRef = useRef<ContextUsageControls | undefined>(
+    undefined,
+  );
   const connection = useConnection();
   const modelRefresh = useModelRefresh(onRefreshModels);
   const actions = useActions();
@@ -702,13 +761,24 @@ export function ChatPane({
       SESSION_TRANSCRIPT_PAGINATION_FEATURE,
     ) === true;
   const editorRef = useRef<EditorHandle | null>(null);
+  // A late cancel settlement must not report on an unmounted pane, mirroring
+  // ChatSurface's mountedRef guard (the session owner alone stays current).
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const transcriptViewportRef = useRef<MessageListHandle>(null);
   const {
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    followupSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
+    messages,
     onAccept: (suggestion) => {
       editorRef.current?.insertText(suggestion);
     },
@@ -785,6 +855,21 @@ export function ChatPane({
     onApprovalChange(sessionId, approvalActive);
     return () => onApprovalChange(sessionId, false);
   }, [connection.sessionId, approvalActive, onApprovalChange]);
+  const paneStatus: ChatPaneStatus =
+    Boolean(connection.error) || connection.status === 'error'
+      ? 'error'
+      : approvalActive
+        ? 'approval'
+        : streamingState !== 'idle' || sessionHasActivePrompt
+          ? 'running'
+          : 'idle';
+  const reportedSessionId =
+    connection.sessionId ?? explicitSessionId ?? sessionSummary?.sessionId;
+  useEffect(() => {
+    if (!reportedSessionId || !onStatusChange) return;
+    onStatusChange(reportedSessionId, paneStatus);
+    return () => onStatusChange(reportedSessionId, 'idle');
+  }, [reportedSessionId, paneStatus, onStatusChange]);
   const paneVoiceCwd =
     connection.sessionId &&
     connection.workspaceCwd &&
@@ -816,6 +901,22 @@ export function ChatPane({
     [voiceTarget, voiceUserRevision, voiceWorkspaceRevisions],
   );
   const isResponding = streamingState !== 'idle';
+  const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
+  const { tailContent: followupTailContent, tailKey: followupTailKey } =
+    useFollowupTranscriptTail({
+      suggestions: followupSuggestions,
+      hidden: readOnly,
+      disabled:
+        composerSubmitBlocked ||
+        approvalActive ||
+        connection.runtimeStopped ||
+        shouldBlockComposerSubmit({
+          connectionStatus: connection.status,
+          hasSession: Boolean(connection.sessionId),
+        }),
+      editorRef,
+      onCommitFollowup: clearFollowup,
+    });
   const artifactsByTurn = useMemo(
     () =>
       getArtifactsByTurn(messages, artifacts, connection.workspaceCwd || ''),
@@ -1049,6 +1150,7 @@ export function ChatPane({
         })
       )
         return false;
+      if (!supportsApproval || (enabled && !supportsPlan)) return false;
       if (!isDaemonApprovalMode(modeId) || modeId === 'plan') {
         reportError(
           new Error(`Unsupported execution approval mode: ${modeId}`),
@@ -1093,6 +1195,8 @@ export function ChatPane({
     },
     [
       actions,
+      supportsPlan,
+      supportsApproval,
       connection.loadingTranscript,
       connection.status,
       connection.sessionId,
@@ -1144,6 +1248,25 @@ export function ChatPane({
         return true;
       }
       const planCommand = trimmed.match(/^\/plan(?:\s+(.*))?$/is);
+      const slashCommand = trimmed
+        .match(SLASH_COMMAND_PATTERN)?.[1]
+        ?.toLowerCase();
+      if (
+        slashCommand &&
+        isBackendSlashCommandBlocked(slashCommand, backendCaps)
+      ) {
+        reportError(
+          new Error(t('session.backendActionUnavailable')),
+          t('messageDelete.commandFailed'),
+        );
+        return true;
+      }
+      if (slashCommand === 'compress' && backendCompressContext) {
+        runBackendCompressSlashCommand(contextUsageControlsRef.current, (key) =>
+          reportError(new Error(t(key)), t('messageDelete.commandFailed')),
+        );
+        return true;
+      }
       const planOperation = planCommand
         ? parsePlanCommand(planCommand[1] ?? '', planMode)
         : undefined;
@@ -1180,6 +1303,71 @@ export function ChatPane({
           onImageIngestionNotice?.('warning', t('settings.models.addDisabled'));
           return true;
         }
+      }
+      const prCommandMatch = !planOperation
+        ? trimmed.match(/^\/pr(?:\s+(.*))?$/s)
+        : null;
+      if (
+        prCommandMatch &&
+        Boolean(connectionRef.current.sessionId) &&
+        canRunDirectPrCommand({
+          sessionContextKind: connectionRef.current.sessionContext?.kind,
+          workspaceCwd: connectionRef.current.workspaceCwd,
+          commands: connectionRef.current.commands,
+        })
+      ) {
+        if (
+          shouldBlockComposerSubmit({
+            connectionStatus: connectionRef.current.status,
+            hasSession: Boolean(connectionRef.current.sessionId),
+          })
+        ) {
+          return false;
+        }
+        if (
+          (images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (metadata?.inputAnnotations?.length ?? 0) > 0
+        ) {
+          const message = t('prCommand.attachmentsUnsupported');
+          reportError(new Error(message), message);
+          return false;
+        }
+        const targetSessionId = connectionRef.current.sessionId;
+        const targetWorkspaceCwd = connectionRef.current.workspaceCwd;
+        if (!targetSessionId || !targetWorkspaceCwd) return false;
+        const owner = sessionOwnerGuard.capture();
+        void dispatchDirectPrCommand({
+          inputText: text,
+          rawArgs: prCommandMatch[1] ?? '',
+          echoInput:
+            streamingStateRef.current === 'idle' &&
+            !sessionHasActivePromptRef.current,
+          store,
+          isOwnerCurrent: () => owner.isCurrent(),
+          sessionId: targetSessionId,
+          clientId: connectionRef.current.clientId,
+          workspaceCwd: targetWorkspaceCwd,
+          client: workspace.client,
+          capabilities: workspace.capabilities,
+          t,
+          onBoundPrs: () => {
+            sessionCatalogController.invalidateWorkspace(
+              catalogOwnerCwd ?? targetWorkspaceCwd,
+            );
+          },
+          dispatchStatus: (message, localCommandId) => {
+            store.dispatch([
+              {
+                type: 'status',
+                promptId: localCommandId,
+                text: message,
+                clearActiveText: false,
+              },
+            ]);
+          },
+        });
+        return true;
       }
       if (!planOperation && /^\/goal(?:\s|$)/i.test(trimmed)) {
         // The same guard App.tsx applies before any slash handling: a control
@@ -1423,13 +1611,18 @@ export function ChatPane({
               notifyFirstPromptAdmitted,
               text,
             );
-      if (queued !== false && catalogOwnerCwd) {
-        sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+      if (queued !== false) {
+        clearFollowup();
+        if (catalogOwnerCwd) {
+          sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+        }
       }
       return queued;
     },
     [
       actions,
+      backendCaps,
+      backendCompressContext,
       executionMode,
       planMode,
       setComposerMode,
@@ -1452,6 +1645,8 @@ export function ChatPane({
       store,
       t,
       updateFailedPrompt,
+      workspace.capabilities,
+      workspace.client,
     ],
   );
 
@@ -1700,6 +1895,32 @@ export function ChatPane({
     submitPermission: submitPanePermission,
   });
 
+  // The status-line stop settles like the composer stop: through the
+  // controller (so the turn enters its cancelling phase) and through the same
+  // failure sink, keeping the pending cancel queue paired 1:1. A settlement is
+  // suppressed only when the pane unmounted or the session owner changed —
+  // both reset the failure queue, so nothing is left stranded for a later stop.
+  // A pane has no live turn id (its composer submits via actions.sendPrompt,
+  // not the controller's submit queue), so a late failure cannot be attributed
+  // to a specific turn here; that mirrors the composer path's limitation.
+  const handleStatusLineCancel = useCallback(() => {
+    const owner = sessionOwnerGuard.capture();
+    void surfaceController
+      .cancel()
+      .then((result) => {
+        if (!mountedRef.current || !owner.isCurrent()) return;
+        if (result.admission !== 'accepted') {
+          const message = t('chat.stopNotConfirmed');
+          handleSurfaceError(new Error(message), message);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!mountedRef.current || !owner.isCurrent()) return;
+        const message = t('chat.stopNotConfirmed');
+        handleSurfaceError(new Error(message, { cause }), message);
+      });
+  }, [surfaceController, sessionOwnerGuard, handleSurfaceError, t]);
+
   const reviewSourceRef = useRef({ messages, artifactsByTurn });
   reviewSourceRef.current = { messages, artifactsByTurn };
   const handleRightPanelOpen = useCallback(
@@ -1801,7 +2022,7 @@ export function ChatPane({
           })
           .catch((error: unknown) => {
             if (previewSessionIdRef.current !== sessionId) return;
-            reportError(error, 'Failed to preview attachment');
+            reportError(error, t('files.previewAttachmentFailed'));
           });
         return;
       }
@@ -1813,6 +2034,7 @@ export function ChatPane({
       handleRightPanelOpen,
       paneWorkspaceCwd,
       reportError,
+      t,
     ],
   );
 
@@ -1830,6 +2052,9 @@ export function ChatPane({
       t,
     )
       .filter(
+        (command) => !isBackendSlashCommandBlocked(command.name, backendCaps),
+      )
+      .filter(
         (command) =>
           subscriptionAvailable ||
           !['logout', 'upgrade'].includes(command.name) ||
@@ -1841,16 +2066,17 @@ export function ChatPane({
           !isModelSetupCommand(`/${command.name}`, connection.commands),
       )
       .map((command) => {
+        if (getCommandDisplayCategory(command) !== 'skill') return command;
         const skillKey = skillDescriptionKey(command.name);
         if (!skillKey) return command;
         return {
           ...command,
-          displayCategory: 'skill' as const,
           description: t(skillKey),
         };
       });
   }, [
     connection.commands,
+    backendCaps,
     modelManagementPolicy.allowAdd,
     subscriptionAvailable,
     t,
@@ -1872,10 +2098,19 @@ export function ChatPane({
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [commands, connection.skills]);
-  const contextUsageAvailable = !shouldBlockComposerSubmit({
-    connectionStatus: connection.status,
-    hasSession: Boolean(connection.sessionId),
-  });
+  const contextUsageAvailable =
+    supportsContextUsage &&
+    !shouldBlockComposerSubmit({
+      connectionStatus: connection.status,
+      hasSession: Boolean(connection.sessionId),
+    });
+  const observedContextUsageAvailable =
+    contextUsageAvailable ||
+    ((connection.contextWindow ?? 0) > 0 &&
+      !shouldBlockComposerSubmit({
+        connectionStatus: connection.status,
+        hasSession: Boolean(connection.sessionId),
+      }));
   const handleShowContextUsage = useCallback(() => {
     if (!contextUsageAvailable) {
       return;
@@ -1977,7 +2212,7 @@ export function ChatPane({
     (value: ReasoningSelection) =>
       actions
         .setReasoningEffort(value, {
-          persist: connection.sessionContext?.kind !== 'standalone',
+          persistIfUnset: connection.sessionContext?.kind !== 'standalone',
         })
         .catch((error: unknown) =>
           reportError(error, t('reasoning.updateFailed')),
@@ -2012,6 +2247,7 @@ export function ChatPane({
       approvalActive ||
       modeControlsBusy,
   });
+  contextUsageControlsRef.current = contextUsageControls;
   useEffect(() => {
     if (contextUsageControls)
       return registerContextUsageControls?.(contextUsageControls);
@@ -2024,8 +2260,23 @@ export function ChatPane({
       (embedded && showWorkspaceChip
         ? [...PANE_TOOLBAR_ACTIONS, 'workspace' as const]
         : PANE_TOOLBAR_ACTIONS
-      ).filter((action) => action !== 'plan' || planControlVisible),
-    [embedded, showWorkspaceChip, planControlVisible],
+      ).filter(
+        (action) =>
+          (action !== 'plan' || (planControlVisible && supportsPlan)) &&
+          (action !== 'contextUsage' ||
+            supportsContextUsage ||
+            (connection.contextWindow ?? 0) > 0) &&
+          (action !== 'approvalMode' || supportsApproval),
+      ),
+    [
+      embedded,
+      showWorkspaceChip,
+      planControlVisible,
+      supportsPlan,
+      supportsContextUsage,
+      supportsApproval,
+      connection.contextWindow,
+    ],
   );
   const headerActions =
     !readOnly && connection.sessionId && renderHeaderActions
@@ -2051,11 +2302,165 @@ export function ChatPane({
   const workspaceAccentClass = workspaceAccent
     ? accentStyles[workspaceAccent]
     : undefined;
+  const [reconnecting, setReconnecting] = useState(false);
+  const reconnectingRef = useRef(false);
+  const reconnectAttemptRef = useRef(0);
+  const paneRootRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!connection.error) {
+      reconnectAttemptRef.current += 1;
+      reconnectingRef.current = false;
+      setReconnecting(false);
+    }
+  }, [connection.error, reportedSessionId]);
+  const handleReconnect = useCallback(() => {
+    if (
+      !reportedSessionId ||
+      reconnectingRef.current ||
+      connection.status === 'connecting'
+    ) {
+      return;
+    }
+    const targetContext =
+      connection.sessionContext ??
+      (paneWorkspaceCwd
+        ? { kind: 'workspace' as const, cwd: paneWorkspaceCwd }
+        : undefined);
+    const attempt = ++reconnectAttemptRef.current;
+    reconnectingRef.current = true;
+    setReconnecting(true);
+    // Disabling the button drops its focus, and a successful retry unmounts the
+    // whole banner. Park focus on the pane so the keyboard user keeps their
+    // place instead of falling back to <body>.
+    paneRootRef.current?.focus({ preventScroll: true });
+    void actions
+      .loadSession(
+        reportedSessionId,
+        targetContext ? { sessionContext: targetContext } : undefined,
+      )
+      .catch((error: unknown) => {
+        reportError(error, t('splitView.paneConnectionError'));
+      })
+      .finally(() => {
+        if (reconnectAttemptRef.current !== attempt) return;
+        reconnectingRef.current = false;
+        if (mountedRef.current) setReconnecting(false);
+      });
+  }, [
+    actions,
+    connection.sessionContext,
+    connection.status,
+    paneWorkspaceCwd,
+    reportError,
+    reportedSessionId,
+    t,
+  ]);
+
+  const paneBranch =
+    sessionSummary?.worktree?.branch ||
+    sessionSummary?.worktree?.slug ||
+    sessionSummary?.branch?.name ||
+    connection.gitBranch;
+  const paneLatestPr = useMemo(() => {
+    const prs = sessionSummary?.prs;
+    if (!prs || prs.length === 0) return undefined;
+    return openableSessionPrs([...prs].reverse())[0];
+  }, [sessionSummary?.prs]);
+  const headerMeta =
+    paneBranch || paneLatestPr ? (
+      <>
+        {paneBranch && (
+          <span
+            className={styles.headerMetaChip}
+            title={paneBranch}
+            data-testid="pane-meta-branch"
+          >
+            <GitBranchIcon size={11} aria-hidden="true" />
+            <span className={styles.headerMetaText}>{paneBranch}</span>
+          </span>
+        )}
+        {paneLatestPr && (
+          <span
+            className={styles.headerMetaChip}
+            title={t('sidebar.sessionPr', { number: paneLatestPr.number })}
+            data-testid="pane-meta-pr"
+          >
+            <SessionPrStateIcon
+              state={paneLatestPr.state}
+              isDraft={Boolean(paneLatestPr.activity?.isDraft)}
+            />
+            <span className={styles.headerMetaText}>
+              #{paneLatestPr.number}
+            </span>
+          </span>
+        )}
+      </>
+    ) : null;
+  const paneStatusLabel =
+    paneStatus === 'error'
+      ? t('splitView.paneStatusError')
+      : paneStatus === 'approval'
+        ? t('splitView.paneStatusApproval')
+        : paneStatus === 'running'
+          ? t('splitView.paneStatusRunning')
+          : undefined;
+  const paneStatusClassName =
+    paneStatus === 'error'
+      ? styles.paneStatusError
+      : paneStatus === 'approval'
+        ? styles.paneStatusApproval
+        : styles.paneStatusRunning;
   const showComposerStatus =
     !readOnly && (queuedPrompts.length > 0 || liveGoalSnapshot?.goal);
+  const headerPrWorkspaces =
+    workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
+  const headerPrFeatures =
+    connection.capabilities?.features ?? workspace.capabilities?.features;
+  const headerPrRefreshAction = useMemo(() => {
+    if (!showSessionDetails || !sessionSummary || hidden || readOnly) {
+      return undefined;
+    }
+    return createSessionPrRefreshAction(
+      {
+        scope: resolveSessionPrWorkspaceScope({
+          sessionWorkspaceCwd:
+            nonEmptyCwd(sessionSummary.workspaceCwd) ??
+            nonEmptyCwd(paneWorkspaceCwd),
+          workspaces: headerPrWorkspaces,
+          primaryWorkspaceCwd:
+            headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
+            workspace.capabilities?.workspaceCwd ??
+            connection.capabilities?.workspaceCwd ??
+            workspace.workspaceCwd,
+        }),
+        client: workspace.client,
+        sessionPrRefreshEnabled:
+          headerPrFeatures?.includes(SESSION_PR_REFRESH_FEATURE) === true,
+        standalone: connection.sessionContext?.kind === 'standalone',
+        refreshWorkspace: sessionCatalogController.refreshWorkspace,
+      },
+      sessionSummary.sessionId,
+    );
+  }, [
+    connection.capabilities?.workspaceCwd,
+    connection.sessionContext?.kind,
+    headerPrFeatures,
+    headerPrWorkspaces,
+    hidden,
+    paneWorkspaceCwd,
+    readOnly,
+    sessionCatalogController.refreshWorkspace,
+    sessionSummary,
+    showSessionDetails,
+    workspace.capabilities?.workspaceCwd,
+    workspace.client,
+    workspace.workspaceCwd,
+  ]);
 
   return (
     <section
+      ref={paneRootRef}
+      tabIndex={-1}
       className={`${styles.pane} ${embedded ? styles.paneEmbedded : ''}`.trim()}
       data-testid="chat-pane"
       data-pane-active={isActive ? '' : undefined}
@@ -2087,6 +2492,16 @@ export function ChatPane({
         <header
           className={`${styles.header} ${workspaceAccentClass ?? ''}`.trim()}
         >
+          {paneStatusLabel && (
+            <span
+              role="img"
+              className={`${styles.paneStatusDot} ${paneStatusClassName}`}
+              title={paneStatusLabel}
+              aria-label={paneStatusLabel}
+              data-testid="pane-status-dot"
+              data-web-shell-pane-status={paneStatus}
+            />
+          )}
           {workspaceLabel && (
             <span
               // role="img" so the whole dot+name badge is announced as its
@@ -2106,6 +2521,13 @@ export function ChatPane({
             <SessionDetailsTooltip
               session={{
                 ...sessionSummary,
+                ...(connection.sessionContext?.kind !== 'standalone'
+                  ? {
+                      workspaceCwd:
+                        nonEmptyCwd(sessionSummary.workspaceCwd) ??
+                        nonEmptyCwd(paneWorkspaceCwd),
+                    }
+                  : {}),
                 hasActivePrompt: sessionHasActivePrompt,
               }}
               label={headerLabel}
@@ -2113,6 +2535,7 @@ export function ChatPane({
               completedUnread={false}
               workspaceLabel={workspaceLabel}
               readOnly={connection.sessionContext?.kind === 'standalone'}
+              onRefreshPr={headerPrRefreshAction}
               side="bottom"
             >
               <span className={styles.title}>{headerLabel}</span>
@@ -2123,9 +2546,23 @@ export function ChatPane({
             </span>
           )}
           <PaneHeaderActions
+            meta={headerMeta}
+            status={paneStatus}
             trailing={
-              onToggleMaximize || onClose ? (
+              onOpenInChat || onToggleMaximize || onClose ? (
                 <>
+                  {onOpenInChat && (
+                    <button
+                      type="button"
+                      className={styles.headerActionButton}
+                      onClick={onOpenInChat}
+                      aria-label={t('splitView.openInChat')}
+                      title={t('splitView.openInChat')}
+                      data-testid="pane-open-in-chat"
+                    >
+                      <ArrowUpRightIcon size={16} aria-hidden="true" />
+                    </button>
+                  )}
                   {onToggleMaximize && (
                     <button
                       type="button"
@@ -2189,6 +2626,24 @@ export function ChatPane({
           <span className={styles.connectionErrorText}>
             {t('splitView.paneConnectionError')}: {connection.error}
           </span>
+          {reportedSessionId && (
+            <button
+              type="button"
+              className={styles.connectionRetryButton}
+              onClick={handleReconnect}
+              disabled={reconnecting || connection.status === 'connecting'}
+              data-testid="pane-reconnect"
+            >
+              <RefreshCwIcon size={12} aria-hidden="true" />
+              <span>
+                {t(
+                  reconnecting || connection.status === 'connecting'
+                    ? 'splitView.paneReconnecting'
+                    : 'splitView.paneReconnect',
+                )}
+              </span>
+            </button>
+          )}
         </div>
       )}
 
@@ -2261,6 +2716,8 @@ export function ChatPane({
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
                       transcriptActivity: store,
+                      tailContent: followupTailContent,
+                      tailKey: followupTailKey,
                       onReloadTranscript: transcriptReloadSupported
                         ? reloadTranscript
                         : undefined,
@@ -2355,6 +2812,21 @@ export function ChatPane({
                           }
                           startedAt={activeTurnStartedAt}
                           hasActivePrompt={sessionHasActivePrompt}
+                          onCancel={
+                            readOnly
+                              ? undefined
+                              : () => {
+                                  handleStatusLineCancel();
+                                  // The status line unmounts when the turn
+                                  // settles; hand focus back to the editor so
+                                  // keyboard users do not drop to <body>. Skip
+                                  // coarse pointers: focusing would pop the soft
+                                  // keyboard the user just dismissed by tapping.
+                                  if (!isCoarsePointerDevice()) {
+                                    editorRef.current?.focus();
+                                  }
+                                }
+                          }
                           backgroundLabel={
                             connection.backgroundTurn?.label ??
                             connection.backgroundTurn?.kind
@@ -2412,10 +2884,10 @@ export function ChatPane({
                       queuedMessages: queuedTexts,
                       onPopQueuedMessages: editLastQueuedPrompt,
                       onClearQueuedMessages: clearQueuedPrompts,
-                      tokenCount: contextUsageAvailable
+                      tokenCount: observedContextUsageAvailable
                         ? (connection.tokenCount ?? 0)
                         : 0,
-                      contextWindow: contextUsageAvailable
+                      contextWindow: observedContextUsageAvailable
                         ? (connection.contextWindow ?? 0)
                         : 0,
                       onShowContextUsage: contextUsageAvailable
@@ -2438,7 +2910,7 @@ export function ChatPane({
                       onCycleMode: handleCycleMode,
                       modeControlsDisabled: modeControlsBusy,
                       planMode,
-                      onTogglePlan: handleTogglePlan,
+                      onTogglePlan: supportsPlan ? handleTogglePlan : undefined,
                       sessionWorkflowEnabled,
                       currentModel: connection.currentModel ?? '',
                       modelRefresh,
@@ -2460,6 +2932,7 @@ export function ChatPane({
                       reasoning: connection.reasoning,
                       onSelectReasoningEffort: handleSelectReasoningEffort,
                       disabled: approvalActive,
+                      onSubmitBlockedChange: setComposerSubmitBlocked,
                       voiceTarget: hidden ? undefined : voiceTarget,
                       voiceStatusRevision,
                       composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,

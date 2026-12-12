@@ -14,7 +14,9 @@ Responsibilities (all fail-closed):
   3. Base-pin `.qwen/` inside the workspace from `baseRefOid` via hardened
      `git archive` (removing any PR-branch `.qwen/` even when base has none).
   4. Prepare fresh `agent-home/.qwen/settings.json` + `scratch/` and drop guest
-     root privileges to `node` when running as UID 0 (keeping `inputs/`,
+     root privileges when running as UID 0 (honoring explicit
+     `QWEN_VERIFY_AGENT_USER` fail-closed, or falling back `node` -> `nobody`
+     fail-closed unless `QWEN_VERIFY_KEEP_ROOT=1`, keeping `inputs/`,
      `artifacts/`, `verify-context/`, and `.qwen/` protected from PR code).
   5. Run the released `qwen` CLI against the loopback model proxy in a stripped
      credential-free environment under a bounded process-group timeout.
@@ -41,6 +43,7 @@ import sys
 import tarfile
 import time
 import urllib.parse
+from xml.sax.saxutils import escape as xml_escape
 import zlib
 
 SCHEMA_VERSION = "verify-pr-guest-workload-v1"
@@ -310,6 +313,93 @@ def write_agent_settings(agent_home, *, model, base_url):
     return qwen_home, settings_path
 
 
+def write_maven_settings(agent_home, *, maven_mirror_url):
+    """Writes isolated `$HOME/.m2/settings.xml` routing Maven through port 55."""
+    m2_dir = Path(agent_home) / ".m2"
+    m2_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    escaped_url = xml_escape(maven_mirror_url, {'"': "&quot;", "'": "&apos;"})
+    xml = (
+        '<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"\n'
+        '          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"\n'
+        '          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0'
+        ' https://maven.apache.org/xsd/settings-1.0.0.xsd">\n'
+        "  <mirrors>\n"
+        "    <mirror>\n"
+        "      <id>qwen-dep-gateway</id>\n"
+        "      <name>Qwen Verify Host Dependency Gateway</name>\n"
+        f"      <url>{escaped_url}</url>\n"
+        "      <mirrorOf>*</mirrorOf>\n"
+        "    </mirror>\n"
+        "  </mirrors>\n"
+        "</settings>\n"
+    )
+    settings_path = m2_dir / "settings.xml"
+    settings_path.write_text(xml, encoding="utf-8")
+    os.chmod(settings_path, 0o600)
+    return settings_path
+
+
+def prepare_playwright_cache(agent_home, *, prebaked_dir="/opt/ms-playwright"):
+    """Creates a per-round writable Playwright cache linking read-only pre-baked entries."""
+    src = Path(prebaked_dir)
+    if not src.is_dir():
+        return None
+    cache_dir = Path(agent_home) / ".cache" / "ms-playwright"
+    cache_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+    for entry in sorted(src.iterdir(), key=lambda p: p.name):
+        if entry.name in ("__dirlock", ".links"):
+            continue
+        link_path = cache_dir / entry.name
+        if not link_path.exists() and not link_path.is_symlink():
+            os.symlink(str(entry), str(link_path))
+    return cache_dir
+
+
+def configure_runtime_toolchain_env(
+    agent_env,
+    agent_home,
+    *,
+    maven_mirror_configured=False,
+    playwright_cache_dir=None,
+    java_home_dir="/opt/java/openjdk",
+    maven_home_dir="/opt/maven",
+):
+    """Configures PATH, JAVA_HOME, MAVEN_HOME, MAVEN_OPTS, and PLAYWRIGHT_BROWSERS_PATH."""
+    path_entries = [
+        p for p in (agent_env.get("PATH") or "").split(os.pathsep) if p
+    ]
+    prepend_dirs = []
+    java_bin = os.path.join(java_home_dir, "bin", "java")
+    if os.path.isfile(java_bin) and os.access(java_bin, os.X_OK):
+        agent_env["JAVA_HOME"] = java_home_dir
+        java_bin_dir = os.path.join(java_home_dir, "bin")
+        if java_bin_dir not in path_entries:
+            prepend_dirs.append(java_bin_dir)
+    mvn_bin = os.path.join(maven_home_dir, "bin", "mvn")
+    if os.path.isfile(mvn_bin) and os.access(mvn_bin, os.X_OK):
+        agent_env["MAVEN_HOME"] = maven_home_dir
+        mvn_bin_dir = os.path.join(maven_home_dir, "bin")
+        if mvn_bin_dir not in path_entries:
+            prepend_dirs.append(mvn_bin_dir)
+    if prepend_dirs:
+        agent_env["PATH"] = os.pathsep.join(prepend_dirs + path_entries)
+
+    maven_on_path = shutil.which("mvn", path=agent_env.get("PATH") or "")
+    if (
+        "MAVEN_HOME" in agent_env
+        or maven_on_path is not None
+        or maven_mirror_configured
+    ) and " " not in str(agent_home):
+        # JVM reads user.home from /etc/passwd rather than $HOME; point Maven
+        # at the writable per-round agent_home so it loads .m2/settings.xml
+        # and creates .m2/repository there when running as non-root `node`.
+        agent_env["MAVEN_OPTS"] = f"-Duser.home={agent_home}"
+
+    if playwright_cache_dir is not None:
+        agent_env["PLAYWRIGHT_BROWSERS_PATH"] = str(playwright_cache_dir)
+    return agent_env
+
+
 def _chown_tree(root_path, uid, gid, *, skip_paths=()):
     skip_real = {os.path.realpath(str(p)) for p in skip_paths}
     root_str = str(root_path)
@@ -364,21 +454,47 @@ def ensure_traverse_ancestors(target_dir):
 
 
 def resolve_drop_user():
-    """Returns `(pw_name, uid, gid)` when running as guest root with a non-root user."""
+    """Returns `(pw_name, uid, gid)` when running as guest root with a non-root user.
+
+    When `QWEN_VERIFY_AGENT_USER` is explicitly set, fails closed with
+    RuntimeError if empty, missing, or UID 0 so an explicit privilege-drop
+    request can never silently run as guest root. When unset, prefers `node`
+    (Debian Bookworm Node images), falls back to `nobody` (Alpine/minimal
+    images), and fails closed if neither non-root account exists. Set
+    `QWEN_VERIFY_KEEP_ROOT=1` to opt out explicitly.
+    """
     if os.geteuid() != 0:
         return None
     if os.environ.get("QWEN_VERIFY_KEEP_ROOT") == "1":
         return None
-    username = os.environ.get("QWEN_VERIFY_AGENT_USER", "node").strip()
-    if not username:
-        return None
-    try:
-        pw = pwd.getpwnam(username)
-    except KeyError:
-        return None
-    if pw.pw_uid == 0:
-        return None
-    return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    explicit = os.environ.get("QWEN_VERIFY_AGENT_USER")
+    if explicit is not None:
+        username = explicit.strip()
+        if not username:
+            raise RuntimeError(
+                "QWEN_VERIFY_AGENT_USER is empty; set a non-root username or QWEN_VERIFY_KEEP_ROOT=1"
+            )
+        try:
+            pw = pwd.getpwnam(username)
+        except KeyError as exc:
+            raise RuntimeError(
+                f"QWEN_VERIFY_AGENT_USER={username!r} does not exist in guest image; refusing to run as guest root"
+            ) from exc
+        if pw.pw_uid == 0:
+            raise RuntimeError(
+                f"QWEN_VERIFY_AGENT_USER={username!r} resolves to uid 0; refusing to run as guest root"
+            )
+        return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    for username in ("node", "nobody"):
+        try:
+            pw = pwd.getpwnam(username)
+        except KeyError:
+            continue
+        if pw.pw_uid != 0:
+            return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    raise RuntimeError(
+        "no non-root guest agent user ('node' or 'nobody') exists; refusing to run as guest root (set QWEN_VERIFY_KEEP_ROOT=1 to opt out)"
+    )
 
 
 def _is_regular_file_nofollow(path):
@@ -1028,6 +1144,23 @@ def write_fallback_inconclusive(
     (art / "comment.md").write_text(comment, encoding="utf-8")
 
 
+def read_workspace_shallow_boundaries(workspace_dir):
+    """Returns sorted 40-hex commit OIDs recorded in `<workspace>/.git/shallow`, if present."""
+    shallow_path = Path(workspace_dir) / ".git" / "shallow"
+    try:
+        st = os.lstat(shallow_path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 4 * 1024 * 1024:
+            return []
+        boundaries = []
+        for line in shallow_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            trimmed = line.strip()
+            if OID_RE.fullmatch(trimmed):
+                boundaries.append(trimmed)
+        return sorted(set(boundaries))
+    except OSError:
+        return []
+
+
 def build_agent_prompts(
     *,
     manifest,
@@ -1036,6 +1169,7 @@ def build_agent_prompts(
     output_dir,
     prev_report_path,
     dep_gateway_routes=None,
+    shallow_boundaries=None,
 ):
     pr_number = manifest.get("prNumber")
     repo = manifest.get("repo") or ""
@@ -1062,9 +1196,14 @@ def build_agent_prompts(
         "Keep report.md, verdict.txt, assertions.json, comment.md, and logs free of ANSI escape sequences and control characters.",
         "In report.md under ## Methodology, document **Boundary.** as a hardware-isolated microVM with host-mediated vsock model proxy and no host credentials.",
     ]
+    if shallow_boundaries:
+        shown = ", ".join(b[:12] for b in shallow_boundaries[:8])
+        guidance_parts.append(
+            f"The materialized git workspace is shallow (truncated at {shown}); pre-boundary commit history is omitted, so history-dependent queries such as git blame or git log -S stop at the shallow boundary and must be qualified accordingly."
+        )
     if dep_gateway_routes:
         guidance_parts.append(
-            f"A host-mediated read-only allowlist dependency gateway is active at $QWEN_VERIFY_DEP_GATEWAY_URL (routes: {', '.join(dep_gateway_routes)}); approved package mirrors are pre-configured via npm_config_registry / PLAYWRIGHT_DOWNLOAD_HOST, and any unapproved external host is blocked outside the VM and must be reported under Not covered."
+            f"A host-mediated read-only allowlist dependency gateway is active at $QWEN_VERIFY_DEP_GATEWAY_URL (routes: {', '.join(dep_gateway_routes)}); approved package mirrors are pre-configured via npm_config_registry / $HOME/.m2/settings.xml / PLAYWRIGHT_DOWNLOAD_HOST, and any unapproved external host is blocked outside the VM and must be reported under Not covered."
         )
     if prev_report_path is not None:
         guidance_parts.append(
@@ -1197,6 +1336,7 @@ def run_workload():
         "baseQwenPinned": False,
         "skillSha256": None,
         "droppedRootToUser": None,
+        "mavenMirrorConfigured": False,
         "agentExitCode": None,
         "agentTimedOut": False,
         "elapsedSec": 0.0,
@@ -1270,9 +1410,26 @@ def run_workload():
     summary["baseQwenPinned"] = pin_info["pinned"]
     summary["skillSha256"] = pin_info["skillSha256"]
 
-    # 3. Write clean agent-home settings.json and drop guest root when available
+    # 3. Write clean agent-home settings.json (+ Maven mirror when enabled) and drop guest root
     qwen_home, _ = write_agent_settings(agent_home, model=model, base_url=base_url)
-    drop_user = resolve_drop_user()
+    dep_gw_url = (os.environ.get("QWEN_VERIFY_DEP_GATEWAY_URL") or "").strip()
+    dep_gw_routes = [
+        r.strip()
+        for r in (os.environ.get("QWEN_VERIFY_DEP_GATEWAY_ROUTES") or "").split(",")
+        if r.strip()
+    ]
+    dep_gw_active = dep_gw_url.startswith("http://127.0.0.1:")
+    if dep_gw_active and "maven" in dep_gw_routes:
+        write_maven_settings(
+            agent_home,
+            maven_mirror_url=f"{dep_gw_url.rstrip('/')}/maven",
+        )
+        summary["mavenMirrorConfigured"] = True
+    playwright_cache_dir = prepare_playwright_cache(agent_home)
+    try:
+        drop_user = resolve_drop_user()
+    except Exception as exc:
+        return fail_closed(f"failed to resolve non-root agent user: {exc}")
     popen_user_kwargs = {}
     agent_user_name = os.environ.get("USER", "root")
     if drop_user is not None:
@@ -1322,13 +1479,13 @@ def run_workload():
     }
     if manifest.get("prNumber") is not None:
         agent_env["QWEN_VERIFY_PR_NUMBER"] = str(manifest["prNumber"])
-    dep_gw_url = (os.environ.get("QWEN_VERIFY_DEP_GATEWAY_URL") or "").strip()
-    dep_gw_routes = [
-        r.strip()
-        for r in (os.environ.get("QWEN_VERIFY_DEP_GATEWAY_ROUTES") or "").split(",")
-        if r.strip()
-    ]
-    if dep_gw_url.startswith("http://127.0.0.1:"):
+    configure_runtime_toolchain_env(
+        agent_env,
+        agent_home,
+        maven_mirror_configured=summary["mavenMirrorConfigured"],
+        playwright_cache_dir=playwright_cache_dir,
+    )
+    if dep_gw_active:
         base_dep = dep_gw_url.rstrip("/")
         agent_env["QWEN_VERIFY_DEP_GATEWAY_URL"] = base_dep
         agent_env["QWEN_VERIFY_DEP_GATEWAY_ROUTES"] = ",".join(dep_gw_routes)
@@ -1347,6 +1504,10 @@ def run_workload():
         cli_bin, agent_env, popen_user_kwargs=popen_user_kwargs
     )
 
+    shallow_boundaries = read_workspace_shallow_boundaries(workspace_dir)
+    if shallow_boundaries:
+        summary["shallowBoundaries"] = shallow_boundaries
+
     # 5. Launch released qwen CLI in its own session under bounded timeout
     prompt, system_prompt = build_agent_prompts(
         manifest=manifest,
@@ -1354,7 +1515,8 @@ def run_workload():
         scratch_dir=scratch_dir,
         output_dir=output_dir,
         prev_report_path=prev_report_path,
-        dep_gateway_routes=dep_gw_routes if dep_gw_url.startswith("http://127.0.0.1:") else None,
+        dep_gateway_routes=dep_gw_routes if dep_gw_active else None,
+        shallow_boundaries=shallow_boundaries,
     )
     cmd = [
         cli_bin,

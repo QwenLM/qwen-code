@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.extensions;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
@@ -145,6 +146,21 @@ public class ManagedExtensionManagementService {
         List<ManagedExtensionPackages.Pin> pins = json.convertValue(command.get("extensions"), json.getTypeFactory().constructCollectionType(
                 List.class, ManagedExtensionPackages.Pin.class));
         packages.authorizeSelection(tenant, actor, session.workspace().getWorkspaceId(), pins);
+        if (!harness.supportsSkillAllowedTools()
+                && packages.requiresSkillAllowedToolsCapability(
+                        tenant, session.workspace().getWorkspaceId(), pins)) {
+            throw unsupported();
+        }
+        if (!harness.supportsMcpTrust()
+                && packages.requiresMcpTrustCapability(
+                        tenant, session.workspace().getWorkspaceId(), pins)) {
+            throw unsupported();
+        }
+        if (!harness.supportsSubagentApprovalMode()
+                && packages.requiresSubagentApprovalModeCapability(
+                        tenant, session.workspace().getWorkspaceId(), pins)) {
+            throw unsupported();
+        }
         return invoke(() -> harness.applyExtensions(tenant, sessionId, request), sessionId, operationId);
     }
 
@@ -280,7 +296,7 @@ public class ManagedExtensionManagementService {
 
     private JsonNode invoke(Supplier<Map<String, Object>> request, String sessionId, String operationId) {
         try {
-            JsonNode result = json.valueToTree(request.get());
+            JsonNode result = json.valueToTree(HarnessClaimWait.awaiting(request));
             if (!sessionId.equals(result.path("sessionId").asText()) || !operationId.equals(result.path("operation").path("operationId").asText())) {
                 throw corrupt();
             }
@@ -292,7 +308,7 @@ public class ManagedExtensionManagementService {
                 throw new ManagedAgentException(status.value(), error.getErrorCode(), "Extension configuration was refused.");
             }
             throw unavailable();
-        } catch (HarnessFailure error) {
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw unavailable();
         }
     }

@@ -103,9 +103,10 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   sibling modules required by the base worktree, or copy the repository and
   pass a separate `-Dmaven.repo.local` to the base side. Install HEAD's
   required siblings again before any further HEAD measurement.
-  This is JDK 21 only, with no database. MariaDB/MySQL failsafe integration
+  This is JDK 21 only, with no database. MySQL 8.4 failsafe integration
   tests and the hosted harness need a database and a bundled `dist/cli.js`;
-  leave them under _Not covered_. The Java 11/17 matrix stays on
+  leave them under _Not covered_ (see `references/database.md` for local
+  isolated database runs). The Java 11/17 matrix stays on
   `sdk-java.yml`.
   If the diff touches `packages/sdk-java/` or `packages/managed-agent-server/`
   and `QWEN_VERIFY_JAVA` is unset,
@@ -149,7 +150,7 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   ships no `zstd` binary, which silently changes how `actions/cache`
   identifies an entry. Facts established this way are deterministic, like a
   build result — they need no A/B.
-- **Time budget ≈ 110 minutes** of agent time (hard 120-minute kill; install
+- **Time budget ≈ 250 minutes** of agent time (hard 260-minute kill; install
   and build happen before your clock starts and do not eat it). Pick scope
   first (below); when time runs out, ship the report with what ran.
   This budget is large on purpose. It is enough to bisect a threshold
@@ -507,11 +508,30 @@ Two checkouts are involved, and they are not interchangeable:
   points at an absolute host path the container cannot see. Prepare is given
   this tree as its cwd and refuses any other HEAD.
 
-Never execute a script from `<pr-clone>`: the proxy, the prepare preflight,
-the credential scan, the isolation gate, the publish guard and the checker all
-come from `<trusted-clone>`. A PR can rewrite a script in its own tree, and
-these steps run with the real key, the maintainer's `gh` access, or the
-authority to certify the round.
+Never execute a script from `<pr-clone>`: the clone helper, the proxy, the
+prepare preflight, the credential scan, the isolation gate, the publish guard
+and the checker all come from `<trusted-clone>`. A PR can rewrite a script in
+its own tree, and these steps run with the real key, the maintainer's `gh`
+access, or the authority to certify the round.
+
+Materialize `<pr-clone>` from `<trusted-clone>` before step 1 — never run a
+local `--no-local` clone against a partial (`blob:none`) checkout (it fails in
+`git-upload-pack` on missing historical blobs) and never split `head` and
+`base` across two unreferenced shallow fetches (which downloads the full tree
+pack twice):
+
+```bash
+node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force
+```
+
+The helper maintains a dedicated public, non-promisor shallow bare cache per
+`<owner>/<repo>` under `~/.cache/qwen-verify/repo-cache/` (overridable via
+`--cache` or `$QWEN_VERIFY_REPO_CACHE`, or bypassed with `--no-cache`), fetches
+both PR coordinates in a single HTTPS transfer (default depth 50 with automatic
+deepening whenever `merge-base` is truncated on a stale PR, or `--depth 0` for
+full history), and materializes `<pr-clone>` with fresh, independent pack files
+containing only that PR's reachable objects (no hardlinks, alternates, or
+promisor markers) so untrusted PR code cannot corrupt the host cache.
 
 On local `--publish` rounds, allocate `<round-id>` and capture the per-round
 `guard-start.json` outside the container-mounted verify cache **before**
@@ -878,33 +898,201 @@ no `executionApproval`, and relies on the host launcher's
 
 1. **Build or stage the golden ext4 rootfs once** (outside the PR clone, as
    non-symlink single-link regular files): build an OCI image from
-   `<trusted-clone>/scripts/verify-pr-vm-rootfs.Dockerfile` (passing
-   `QWEN_CLI_SPEC` and optional `APT_MIRROR` / `NPM_REGISTRY` build args), then
-   convert it offline with `<trusted-clone>/scripts/verify-pr-vm-image.mjs`
-   using the `build-golden` subcommand (`--from-docker-image`, `--out`,
-   `--manifest-out`, and matching `--approved-root`). Store the golden kernel
-   (`golden-vmlinuz` or `golden-vmlinuz-virt`), golden rootfs
-   (`golden-node22.ext4`), and manifest (`golden-node22.manifest.json`) in
+   `<trusted-clone>/scripts/verify-pr-vm-rootfs.Dockerfile` (`standard` is the
+   default final target under BuildKit, or pass `--target standard`,
+   `--target java`, `--target browser`, or `--target full` explicitly —
+   required on the classic Docker builder; pin `BASE_IMAGE` to a digest of
+   `node:22-bookworm` matching the Dockerfile header example alongside
+   `QWEN_CLI_SPEC`, plus optional `APT_MIRROR` / `NPM_REGISTRY` /
+   `JDK_DOWNLOAD_URL` + `JDK_SHA256` / `MAVEN_DOWNLOAD_URL` /
+   `PLAYWRIGHT_VERSION` build args), then convert it offline with
+   `<trusted-clone>/scripts/verify-pr-vm-image.mjs` using the `build-golden`
+   subcommand (`--profile standard|java|browser|full`, `--from-docker-image`,
+   `--out`, `--manifest-out`, and matching `--approved-root`; `build-golden`
+   also accepts `minimal` for custom non-`qwen` test images). Store the golden
+   kernel (`golden-vmlinuz`, `golden-vmlinuz-virt`, or `golden-Image`), golden
+   rootfs (`golden-node22.ext4`, `golden-java21.ext4`, `golden-browser.ext4`, or
+   `golden-full.ext4`), sibling `.manifest.json` (required with a matching
+   `profile` for `java`, `browser`, and `full`), and on macOS `vfkit` the golden
+   initramfs (`golden-initramfs.cpio.gz`) in
    `~/.local/share/qwen-verify/vm/` or `/var/lib/qwen-verify/vm/` (or set
-   `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`, and
-   `QWEN_VERIFY_VM_ROOTFS`).
+   `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`,
+   `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`, or generic `QWEN_VERIFY_VM_ROOTFS`;
+   precedence is `--rootfs`, then `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`, then
+   generic `QWEN_VERIFY_VM_ROOTFS`, then profile filename discovery, so prefer
+   `QWEN_VERIFY_VM_ROOTFS_<PROFILE>` when multiple profiles are staged).
 2. **Check host readiness** before touching PR code using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing `--preflight`
-   (exits 0 when KVM/vfkit and golden assets are ready, 1 with missing items
-   otherwise; never silently downgrades to container or host).
+   (and optional `--profile standard|java|browser|full`; standalone
+   `--preflight --profile auto` is unsupported because preflight has no PR
+   diff; exits 0 when KVM/vfkit and matching golden assets with a satisfying
+   profile manifest are ready, 1 with missing items or manifest profile
+   mismatch otherwise; never silently downgrades to container or host). Note
+   that under `--profile auto` in step 3, hardware readiness is checked before
+   prepare, whereas the selected profile's golden rootfs and manifest can only
+   be verified after merge-base diff classification. Staging `java` and
+   `browser` images does not satisfy `full` (only a manifest declaring `full`
+   does), so to guarantee all assets are staged before touching PR code,
+   preflight `standard`, `java`, `browser`, and `full` (including `full` for
+   cross-stack PRs) or pass the same explicit profile in steps 2 and 3.
 3. **Run the full host-orchestrated microVM round** using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing the PR number
-   together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url`. It
+   together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url` (plus
+   `--profile auto|standard|java|browser|full` — omitting `--profile` defaults
+   to `standard` and skips auto-selection; pass `--profile auto` to classify
+   the PR merge-base diff, or name `java`, `browser`, or `full` directly —
+   together with optional `--enable-dep-gateway` to enable the default
+   read-only mirrors over vsock port 55, `--dep-npm-mirror` or
+   `--dep-maven-mirror` to select alternative HTTPS repository upstreams, and
+   `--dep-allow-host` to add a hostname to the gateway's fetch allowlist for
+   both redirects from configured mirrors and direct absolute-URL fetches). It
    reads the upstream API key from `REVIEW_OPENAI_API_KEY` or mode-600
    `~/.config/qwen-verify/review-openai-key` (never CLI argv), chains
    `--execution microvm` host prepare, start guard snapshot, NIC-less vsock
-   ports 52/53/54 execution via `runHardwareRound`, teardown +
-   `execution-record.json` + `boundary.json` (`mode: "microvm"`), the host
-   checker, and end guard comparison. If host prepare already ran with
+   ports 52/53/54 (and optional 55) execution via `runHardwareRound`, teardown
+   with `execution-record.json` and `boundary.json` (`mode: "microvm"`), the
+   host checker, and end guard comparison. If host prepare already ran with
    `--execution microvm` and `--context-out`, pass `--skip-prepare`,
-   `--context`, and `--context-sha256`. Guest rounds are NIC-less (offline):
-   PRs requiring uncached external package downloads stay under _Not covered_
-   until the host dependency gateway lands.
+   `--context`, and `--context-sha256`. Without `--enable-dep-gateway` (or a
+   mirror/allow-host flag that implies it), guest rounds are NIC-less (offline)
+   and PRs needing uncached package downloads stay under _Not covered_; with
+   the gateway enabled, unconfigured private repositories, unapproved hosts,
+   and MySQL/Hosted integration layers stay under _Not covered_.
+
+### Local bwrap recipe (lightweight trusted-shared-kernel, Linux without Docker)
+
+When running on a Linux host with Bubblewrap (`bwrap`) and unprivileged user
+namespaces — without Docker or when lower startup overhead is desired — you can
+run a **trusted-shared-kernel** round (`local-owner` or `collaborator` with
+zero mandatory escalations) through the host-owned launcher instead of the
+Docker recipe. External, fork, unknown, or escalated PRs are refused
+fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
+
+1. **Check host readiness** before touching PR code using
+   `<trusted-clone>/scripts/verify-pr-bwrap-host.mjs`, passing `--preflight`
+   (verifies a non-symlink, non-group/world-writable system `bwrap` and
+   `prlimit` binary, live 6-namespace unsharing of `user`, `mnt`, `pid`,
+   `net`, `ipc`, and `uts`, minimal tmpfs root, dropped capabilities, live
+   seccomp blocking of nested `CLONE_NEWUSER`, and truthful resource-budget
+   reporting (`prlimit-only` in v1, with host cgroup-v2 delegation reported
+   separately); exits 0 when ready, 1 otherwise).
+2. **Prepare host coordinates** using `--execution bwrap` and `--context-out`
+   (host prepare classifies PR trust and refuses with exit 3 if the PR requires
+   `hardware-isolated`; no waiver flags and no in-sandbox `--require-isolation`
+   gate are used; do not synthesize `/.dockerenv` or `/run/.containerenv`
+   inside `bwrap`).
+3. **Run the host-orchestrated bwrap round** using
+   `<trusted-clone>/scripts/verify-pr-bwrap-host.mjs`, passing the `run`
+   subcommand together with `--context`, `--context-sha256`, `--launcher-dir`
+   (must live outside `--pr-clone` and `--artifact-dir`), `--artifact-dir`,
+   `--pr-clone`, optional `--toolchain`, optional `--timeout-sec` (default
+   1800), `--model-upstream` plus `--model-key-file` (for host-side UDS model
+   proxy access without exposing the real API key inside the sandbox), optional
+   `--run-checker`, and the sandboxed command after `--`.
+   - **Toolchain and PATH:** the sandbox `PATH` contains only the two base
+     system directories — /usr/bin and /bin — plus the bin subdirectory of each
+     mounted toolchain when the bound prefix contains one; by default it omits
+     paths under /usr/local/bin. Whenever Node or another runtime lives outside
+     those two directories, such as under /usr/local/bin on GitHub Actions
+     images and source-built hosts, or under a non-dot custom prefix, pass
+     `--toolchain` using `<prefix>:<name>` syntax pointing to the toolchain
+     prefix directory, for example binding /usr/local as local rather than its
+     bin child directory, and never bind a hidden top-level home directory or
+     anything overlapping `--pr-clone` or `--artifact-dir`.
+   - **Launcher exit status vs. command exit status:** the launcher exit code
+     and JSON `ok` field reflect only sandbox lifecycle, teardown, and
+     checker-gate integrity (`outputStatus` equal to complete), not whether the
+     sandboxed verification command succeeded. A failing test command inside
+     the sandbox still exits zero from the launcher with `ok` set to true and
+     records the command status in `exitCode` in the launcher JSON (and as
+     `commandExitCode` in host-owned `execution-record.json`), plus output in
+     `stdout` and `stderr`, so always inspect `exitCode` rather than relying on
+     the launcher exit code alone. This applies only to a command that actually
+     ran: a round whose workload never started is refused (`ok` false,
+     `outputStatus` failed, no `boundary.json`), so a non-zero launcher exit is
+     not always a lifecycle problem.
+   - **Sandbox mount paths:** inside the sandbox, `--pr-clone` is bound
+     read-write at /work as the default working directory, while
+     `--artifact-dir` maps to its relative path inside the work tree when
+     nested under `--pr-clone`, or to the /artifacts mount when disjoint;
+     passing `--artifact-dir` equal to or containing `--pr-clone` is refused.
+   - **Isolation and teardown:** the launcher verifies that `--pr-clone` is
+     checked out at the prepared `headRefOid`, builds a minimal tmpfs root
+     (never bind-mounting host root read-only, never mounting host `$HOME`,
+     and binding only individual public CA certificate bundle files rather than
+     certificate directories or private TLS key subtrees), injects synthesized
+     `passwd`, `group`, `hosts`, and `nsswitch.conf` files via
+     `--ro-bind-data`, clears host env, loads the nested-`CLONE_NEWUSER`
+     seccomp BPF filter, isolates networking (`--unshare-all`), reaps the
+     worker process group and scratch files via
+     `<trusted-clone>/scripts/verify-pr-vm-lifecycle.mjs`, re-validates the
+     artifact directory against post-round symlink replacement, and writes
+     host-owned `execution-record.json` under `--launcher-dir` plus
+     post-teardown `boundary.json` (`mode: "bwrap"`). Do not overwrite that
+     host-written `boundary.json` with a hand-written container declaration
+     from the general container flow, and keep any `--model-key-file` outside
+     `--pr-clone` and `--artifact-dir` with owner-only permissions.
+   - **Launch integrity — what makes a round certifiable:** the launcher refuses
+     to certify a round whose workload never ran, and re-checks the workspace at
+     launch rather than trusting `prepare` alone.
+     - Launch certification is observed directly from kernel execution rather
+       than modelled by a shell text scan: a read-only helper script delivered
+       via `--ro-bind-data` opens an `O_CLOEXEC` pipe, forks, and calls direct
+       execve without shell `ENOEXEC` fallback. The helper writes
+       `.verify-round-started` in the artifact directory if and only if the
+       kernel closes the pipe on a successful execution, so missing binaries,
+       broken ELF dynamic loaders, UTF-8 BOM shebangs, non-executable files,
+       and deep direct shebang chains never certify a round, while a workload
+       that runs and exits 126 or 127 still does. Standard OS env shebangs are
+       unwrapped up to 32 hops before calling execve so an unresolvable or
+       broken target also fails before the marker is written. Options other
+       than `-S` or `--split-string`, empty-name assignments, and `-S` lines
+       carrying quotes, backslashes, or dollar signs are refused rather than
+       guessed.
+     - The checkout must be clean at launch, not only at `prepare`: a tracked
+       edit between the two keeps `HEAD` unchanged while changing the code that
+       runs. Launch re-runs status with case sensitivity pinned on Linux,
+       refuses non-`H` index flags, reuses prepare's ignore-source and
+       info-attributes gates with this round's artifact directory excluded
+       literally, and cryptographically hashes every tracked file and symlink
+       from `HEAD` against raw bytes on disk without relying on index stat
+       caches or clean line-ending conversions, permitting only exact tracked
+       ident and CRLF eol expansions. Commit or stash local edits before
+       running, or the round is refused.
+     - Gitignored credential-shaped files in the checkout are refused, matching
+       the container recipe's scan.
+     - `--bwrap-bin` and `--prlimit-bin` must live outside the PR checkout,
+       artifact directory, and launcher directory before preflight spawns them.
+     - `--model-key-file` is checked against every source the finished plan
+       binds, including the default read-only system binds, not just the
+       caller-supplied mounts.
+     - The validated context bytes and any companion review-threads snapshot
+       are delivered read-only as bind-data at /verify-context.json alongside
+       the companion review-threads file, published as `QWEN_VERIFY_CONTEXT` so
+       later invocations reusing the same output path cannot mutate what the
+       sandbox reads. Read them there rather than from a writable copy under /work.
+   - **Model proxy client path:** the shipped provider speaks HTTP to a
+     `baseURL` and does not read `QWEN_VERIFY_PROXY_SOCKET`. With
+     `--model-upstream` and `--model-key-file`, the launcher starts a host-authored
+     loopback-only TCP-to-UDS bridge inside the sandbox and sets
+     `OPENAI_BASE_URL` to it, so an ordinary HTTP client reaches the host proxy
+     without any route off the host. The URL carries the upstream's own base
+     path, because the proxy relays exactly one path. The launcher also sets
+     `OPENAI_API_KEY` to this round's proxy token — the provider refuses to
+     start without a key — and the host proxy swaps that token for the real
+     upstream key, which never enters the sandbox. Callers cannot supply
+     `OPENAI_API_KEY` themselves. The bridge must signal readiness before the
+     workload starts. If it never does, the round is refused rather than
+     certified with an unreachable model.
+   - **Checker flags:** every self-check or pre-publish checker invocation on a
+     `bwrap` round must pass `--execution-record` (pointing to
+     `execution-record.json` inside `--launcher-dir`) and
+     `--execution-record-sha256` alongside `--context` and `--context-sha256`.
+   - **When to stick with Docker:** `--unshare-all` disables outbound network
+     and hides the host pnpm store under `$HOME`, so rounds needing a fresh
+     dependency install or refresh — as well as rounds needing OCI image
+     isolation, Python 3.11+ on EL8 hosts, Playwright WebKit libraries, MySQL
+     service containers, or multi-UID `chown` — should use Docker instead.
 
 ## Watch mode (local only)
 
@@ -954,9 +1142,43 @@ Build the task in this order and stop at the first failure:
    container, so upgrading the trusted helpers must not reject it after
    delivery. Defaulting never selects a host/VM waiver. Re-creating it through the standard install does not work: step 3 is
    blocked by the probe cursor as well as the claim, and `--release` clears only
-   the claim — so such a watch keeps the old order until it is manually migrated
-   (a residual tracked in #17371). Do not delete another session's live watch to
-   make room; the claim guard forbids it.
+   the claim — so such a watch keeps the old order until it is manually migrated.
+   Do not delete another session's live watch to make room; the claim guard
+   forbids it. To migrate this PR's own `verify-pr`
+   watch in place, first run `cron_delete` for this watch task and confirm the
+   deletion succeeded (do not touch any cursor if deletion fails), and check
+   `cron_list` (not merely absence of `.qwen/tmp/autofix-pr-<n>-state.json`,
+   since `autofix-pr cleanup` deletes the state file while leaving the gate
+   cursor behind) to confirm no `autofix-pr` watch is running. Then run
+   `node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>`
+   (which unlinks the cursor before releasing the `verify-pr` ownership claim,
+   prints the cursor's last `headSha`, and refuses with exit 3 when
+   `.qwen/tmp/autofix-pr-<n>-state.json` exists or the cursor's repository
+   identity mismatches or cannot be verified). If `--release --reset-cursor`
+   exits 3 due to `autofix-pr` state, stop migrating and do **not** remove the
+   cursor or re-run steps 3–4 — run
+   `node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release` to drop only
+   this watch's claim until the `autofix-pr` consumer is retired. If an
+   earlier plain `--release` already removed `verify-pr-watch-<n>.owner.json`
+   and stranded `.qwen/tmp/autofix-pr-<n>-gate.json`, confirm via `cron_list`
+   (and state-file absence) that no `autofix-pr` watch is active before
+   removing `.qwen/tmp/autofix-pr-<n>-gate.json` in `<clone>`'s main worktree.
+   Before re-running steps 3–4, inspect `.qwen/tmp/verify-pr-watch-<n>.json` in
+   `<clone>`'s main worktree for any dead round in `inFlightHeads` and release
+   it with
+   `node <clone>/scripts/verify-pr-watch-state.mjs <n> --release --head <dead head> [--round <r>] --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"`
+   (or `--restart` if immediately resuming that head) so `"one round per PR"`
+   does not block the migrated watch. After re-running steps 3–4, check the
+   live PR head (`gh pr view <n> --repo <owner>/<repo> --json headRefOid`) and
+   the printed `last head` against `.qwen/tmp/verify-pr-watch-<n>.json`: if the
+   live head is neither verified nor in flight — whether it moved during
+   migration or sat unverified under the prior cursor — register and run a
+   round for it with `--start` because a fresh cursor's first tick records the
+   live head as its baseline without emitting an event. When a `resync` event
+   fires, the gate pre-records its `headSha` in `deferredHeads` before waking
+   the model whenever the state lock and state file allow it, narrowing the
+   silent-drop window to the hop between the probe child's cursor write and
+   pre-recording.
 
 `<trusted-dir>` is `<clone>` — the trusted checkout whose main worktree is
 also the helper's default root — chosen when the watch is installed and reused
@@ -1036,9 +1258,15 @@ round and completing there recovers the head with no release. A new round
 needs its own start, and a comment-backed one needs its own marked approval;
 a container-only one does not. Reserve release + restart for abandoning a
 round that died, not changing execution modes. A kill between its two
-commands would re-open the silent drop. `--repo` is required on both: `--start` recorded it, and every verb
+commands would re-open the silent drop. To avoid that two-command window on a
+dead round, prefer the atomic form
+`node <clone>/scripts/verify-pr-watch-state.mjs <n> --restart --head <headSha> --from-round <r> --round <r+1> --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"`,
+which replaces the dead marker in one lock acquisition and allocates and prints
+a fresh `registrationNonce` (so a comment-backed retry still needs a fresh
+marked approval carrying that new value). `--repo` is required on both: `--start` recorded it, and every verb
 refuses an omitted `--repo` once a repo is recorded. The restarted round's
-number (`<r>` after the requested restart, or `<r+1>`) becomes this
+number (`<r>` after a release and start at the same round, `<r+1>` after the
+atomic `--restart` above, which refuses an equal or lower round) becomes this
 round's number — repeat that value in `--complete`. Do not recover with
 `--complete inconclusive` instead — only that verdict increments the retry
 counter whose cap is the terminal not-covered state, so two transient prepare
@@ -1146,11 +1374,23 @@ refused (exit 3), including when no markers exist at all: check
 refused (exit 1), never silently rewritten: inspect or remove it before the
 next round.
 
-On `action: "stop"` (merged or closed), delete the task with `cron_delete`,
-drop the claim with
-`node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release`, and stop
-watching; drop it too when task creation fails. Any other event — a comment, a
-failed check — is data for the round, never a reason to start one.
+On `action: "stop"` (merged or closed), run `cron_delete` and confirm the
+deletion succeeded before touching any cursor, drop the claim and probe cursor
+with
+`node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>`
+(so reopening the PR later does not run into a stranded cursor; if it exits 3
+because `.qwen/tmp/autofix-pr-<n>-state.json` exists, drop only this watch's
+claim with `node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release` and
+leave the shared cursor to the `autofix-pr` consumer), clear any dead round's
+`inFlightHeads` entry in `.qwen/tmp/verify-pr-watch-<n>.json` (when no round is
+still running) with
+`node <clone>/scripts/verify-pr-watch-state.mjs <n> --release --head <dead head> [--round <r>] --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"`
+so reopening the PR later does not stay blocked by `"one round per PR"`, and
+stop watching; when task creation fails, drop the claim with
+`node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>`
+(falling back to `node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release`
+if `autofix-pr` state causes exit 3). Any other event — a comment, a failed
+check — is data for the round, never a reason to start one.
 
 The probe's cursor lives under the **clone's main worktree**
 (`.qwen/tmp/autofix-pr-<n>-gate.json`), not the worktree a round runs in. One
@@ -1347,8 +1587,13 @@ ambiguous rather than verify a guessed PR. Then, in order:
    — so retrying prepare at the original round and completing there recovers
    `H` with no release. A later comment-backed round needs a new registration
    and marked approval; a container-only one does not. Reserve release +
-   restart for a round that died, not an execution-mode change. The restarted
-   round's number (`<r>` after the requested restart, or `<r+1>`)
+   restart for a round that died, not an execution-mode change. For a dead
+   round, the single-command atomic form
+   `node <clone>/scripts/verify-pr-watch-state.mjs <n> --restart --head <H> --from-round <r> --round <r+1> --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"`
+   replaces the marker in one lock acquisition with no unregistered window and
+   allocates and prints a fresh `registrationNonce`. The restarted
+   round's number (`<r>` after a release and start at the same round, `<r+1>`
+   after the atomic `--restart` above, which refuses an equal or lower round)
    becomes this round's number — repeat that value in `--complete`. Do not
    recover with `--complete inconclusive` instead: it increments the retry
    counter whose cap is the terminal not-covered state. If prepare refuses because the head it names is
@@ -1451,7 +1696,7 @@ Use the same uploader as CI, from the trusted checkout:
 node <trusted-clone>/scripts/verify-pr-assets.mjs \
   --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> \
   --reviewed-repo <owner>/<repo> --prefix verify/pr<n>/<unique-round-id> \
-  <evidence-file> ...
+  <evidence-file.png> ...
 ```
 
 It creates a missing branch from the assets repository's default branch,
@@ -1620,7 +1865,8 @@ For runner-backed VM rounds (`microvm` or `provider-vm`, such as Firecracker,
 vfkit, or provider VM), run the same per-round refresh, compare, and
 `guard.sha256` extraction above, then keep the runner's host execution record,
 digest, and vault artifact directory in the same final check together with the
-guard flags:
+guard flags (host-orchestrated `bwrap` rounds pass the same `--execution-record`
+and `--execution-record-sha256` flags):
 
 ```bash
 node <trusted-clone>/scripts/verify-pr-check.mjs \
@@ -1800,7 +2046,10 @@ central claim the verdict is `inconclusive`, never `merge-ready`. Instance:
 MySQL or process-recovery behaviour, so a claim about SQL, transactions,
 locking, writer leases or recovery is not tested by the H2 battery; its real
 runtime is the `mysql-integration`, `hosted-harness-mysql`,
-`hosted-harness-gates` and `o4-mysql-gates` profiles.
+`hosted-harness-gates`, `o4-mysql-gates` and
+`event-transport-multi-node-gates` profiles. Packaged failover arms belong to
+`hosted-failover-e2e`. Read `references/database.md` for the isolated database
+verification recipe.
 
 **Name every triggered suite the round cannot run.** The round's environment
 carries a subset of the repository's toolchains, services and platforms. A
@@ -1815,14 +2064,12 @@ List each one the round did not run under _Not covered_, with its workflow
 and job. Instance: the verify lane provisions a JDK only for diffs under
 `packages/sdk-java/` and `packages/managed-agent-server/`, while
 `.github/scripts/managed-agent-gate-scope.mjs` also gives
-`packages/cli/src/serve/` and `packages/core/src/managed-runtime/` the
-`daemon` coverage that runs the `Real daemon E2E / Java 11` job in
-`sdk-java.yml`, so a round with no JDK lists that job under _Not covered_
-for a diff under those paths even when no Java changed. That script splits
-its input on NUL: the gate pipes it the output of
-`git diff --name-only --no-renames -z`. Measured example: a real commit
-touching `packages/cli/src/serve/` and design docs classified as `daemon`
-that way, and as `none` from a newline-separated list.
+`scripts/check-failsafe-reports.js` the `java` coverage that runs the Linux
+Java 21 SDK job in `sdk-java.yml`. A round with no JDK lists that job under
+_Not covered_ for a diff to that script. The scope script splits its input on
+NUL: the gate pipes it the output of `git diff --name-only --no-renames -z`. A
+mixed diff to `scripts/check-failsafe-reports.js` and design docs classifies
+as `java` that way, and as `none` from a newline-separated list.
 
 **Module instructions bind the round, its budget included.** A nested
 `AGENTS.md` may cap local verification time, sometimes naming invoked skills.
@@ -2944,6 +3191,38 @@ or contract version too.
   run, and how to drive the WebView through CDP. Check the Android workflow's
   trigger filters even for web-shell-only changes; report _lane never ran_
   when untriggered, and name any Android behaviour left _Not covered_.
+- **Database-backed PRs** (SQL, transactions, locking, leases, schema
+  validation or migrations, crash recovery — including
+  `packages/managed-agent-server/` on MySQL 8.4): read
+  [the database verification recipe](references/database.md) before scoping.
+  The CI `node:22-bookworm` verify container ships no database service, so
+  real-engine claims go under _Not covered_ there (and `inconclusive` when
+  central). Locally, before running a host-created seed/sidecar/battery
+  topology, register the round under `--execution host` or `--execution vm`
+  using the full prepare invocation in _Local invocation_ (supplying `--round`,
+  `--context-out`, `--trust-pr-head` or `--approval ... --state-root ...`, plus
+  `--attestation` for `vm`, and a `--reason` naming the seed container and its
+  mirror-egress network alongside the sidecar image, battery image, and
+  `--internal` DB network) — a round already registered under the `container`
+  recipe must **not** declare `mode:"container"` for a host-created battery
+  (re-run prepare with `--execution host|vm` and tear down the old round
+  container/proxy first per step 5, keeping prepare's validated `boundary.json`
+  untouched). Inside that approved round, have the host operator start clean
+  vendor database sidecars on a dedicated per-arm `--internal` network while
+  seeding PR build caches inside a disposable seed container on its dedicated
+  mirror-egress network and running PR tests copied into a separate
+  credential-free battery container attached to the `--internal` network (or
+  run a private local server process inside an approved `vm`/`waived` boundary)
+  with a fresh database per arm and separate instances for server-global state
+  such as multi-fork InnoDB deadlock counters. Under the container-battery
+  topology, PR build code runs in the disposable seed container on its
+  mirror-egress network and PR tests run in the disposable battery container on
+  the `--internal` DB network rather than directly on the host; `--internal`
+  blocks off-subnet `FORWARD` egress for the battery (note it does not filter
+  packets aimed at the host bridge gateway `INPUT`, so keep host services and
+  any model proxy off that bridge while the battery runs); record prepare's
+  approved execution mode alongside the seed container/network, sidecar image,
+  and `--internal` network in `**Boundary.**`.
 - **Java-centred PRs** (`packages/sdk-java/` or
   `packages/managed-agent-server/`) in the CI lane: JDK 21 and Maven are
   provisioned for these diffs, gated on `QWEN_VERIFY_JAVA=1` (see
@@ -3023,6 +3302,14 @@ workflow globs). It must contain:
   # or pipe:  my-harness | node scripts/verify-capture.mjs --out …/02-matrix.png
   ```
 
+  In the local container recipe, run the helper from the host's trusted
+  clone (for example, pipe `docker exec` output into
+  `node <trusted-clone>/scripts/verify-capture.mjs --out …/01-ab.png`) so
+  `@xterm/headless` and `sharp` resolve from `<trusted-clone>/node_modules`
+  rather than the PR-writable `/work` tree; an isolated copy of
+  `verify-capture.mjs` outside a checkout refuses to load modules from
+  `process.cwd()` unless `--allow-cwd-modules` is explicitly passed.
+
   It runs the command, parses its ANSI through `@xterm/headless`, and
   rasterises the cell grid with `sharp` — the 16 base ANSI colours and bold
   preserved (256-colour and truecolor fall back to the default grey), **no
@@ -3048,14 +3335,24 @@ workflow globs). It must contain:
   fails, say so under _Not covered_ in one line and ship the text-only report;
   do not reconstruct the pipeline by hand.
 
-  The publish job hosts what you produce on Aliyun OSS and appends it below the
-  report, capped at **8 images, 2 MB each**; anything
-  beyond stays in the run artifacts. Name each file as a kebab-case caption
-  that binds image to claim (`01-bundle-ab-base-vs-head.png`,
-  `02-repaint-after-sigcont.png`) — the filename becomes the published
-  caption — and reference it from report.md prose by that name. Before/after
-  pairs beat single "after" shots; a screenshot that does not name what to
-  look at proves nothing.
+  The publish job hosts what you produce in the external assets repo, inlines
+  each image right after its first body reference in `report.md`, and appends
+  any unreferenced ones below the report, capped at **8 images, 2 MB each**;
+  anything beyond stays in the run artifacts. **Reference a capture by its
+  round-relative path** — `evidence/01-ab.png`, or `evidence/after/login.png`
+  for a nested one — either as a mention in English body prose outside
+  `<details>` and code blocks, or as an explicit relative Markdown image embed
+  targeting that path. A bare `01-ab.png` also works, but only for a capture
+  sitting directly under `evidence/` whose basename no other capture in the
+  round shares; nested or colliding captures fall to the bottom gallery, and
+  the full artifact path the capture command prints
+  (`verify-results/<round>/evidence/…`) does not inline at all. Mentions inside
+  the `中文摘要` fold or code blocks never inline either. Name each file as a
+  kebab-case caption that binds image to claim
+  (`01-bundle-ab-base-vs-head.png`, `02-repaint-after-sigcont.png`) — the
+  filename becomes the published caption. Before/after pairs beat single
+  "after" shots; a screenshot that does not name what to look at proves
+  nothing.
 
 `verdict.txt` meanings: `merge-ready` = every executed assertion passed, no
 new blocking finding, and no known open blocking review thread left
@@ -3121,11 +3418,14 @@ the report what the count holds.
 2. **中文摘要** in a collapsed `<details>` block, **immediately after the
    verdict**: verdict, A/B 结论, findings, 未覆盖范围. Collapsed, so it costs a
    reader who does not want it exactly one line; placed here rather than at
-   the end, because the whole report is already inside a `<details>` on the
-   PR — burying the Chinese summary under it made a Chinese reader expand a
-   fold and scroll the entire report to reach the one section written for
-   them. Cite the tables below by name instead of restating their numbers in
-   prose: a number written twice is a number that can disagree with itself.
+   the end so a Chinese reader sees it right under the verdict without
+   scrolling the entire English report (when `report.md` renders unfolded and
+   the CI publisher agrees with the agent verdict, the publisher omits its
+   outer Chinese fold so this is the single Chinese summary in both CI and
+   local `--publish` comments; CI-side overrides, distrusted verdicts, and
+   degraded fallbacks still keep a CI-authored Chinese fold above). Cite the
+   tables below by name instead of restating their numbers in prose: a number
+   written twice is a number that can disagree with itself.
 3. **Central claim + A/B table** (cells, oracles, the runtime each cell ran
    on, head vs control counts).
    Reference the capture of those cells here by its filename — a table with
@@ -3239,7 +3539,10 @@ the report what the count holds.
    maintainer's recorded waiver. Write it from what you know at report
    time: on the CI path and the container recipe the operator writes
    `boundary.json` later, so the line names the boundary itself, not a file
-   that does not exist yet.
+   that does not exist yet. On a `bwrap` round the line must name `bwrap` or
+   `bubblewrap`: saying only what the round did not use does not declare where
+   it ran, and the checker warns on a disclosure that never names the recorded
+   backend.
 
 Throughout, label each claim as measured, inferred from code, or not run,
 and when the head moved during the round, label which SHA each result came

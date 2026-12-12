@@ -13,8 +13,8 @@ import type {
 import {
   parseGoalSnapshotV2,
   parseGoalStateCause,
-  projectGoalCard,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
+import { projectGoalCard } from '@qwen-code/qwen-code-core/goals/goal-card.js';
 import {
   createTranscriptReplayMachine,
   MISSING_TRANSCRIPT_TOOL_RESULT_MESSAGE,
@@ -158,6 +158,35 @@ export class HistoryReplayer {
       return undefined;
     }
     return { goalStatus: { ...goalStatus, kind }, goalState };
+  }
+
+  async replayRecord(record: ChatRecord): Promise<void> {
+    for (const emission of this.machine.project(record)) {
+      this.setActiveRecordId(emission.sourceRecordId, emission.sourceTimestamp);
+      await this.sendUpdate(emission.update);
+    }
+  }
+
+  async finalizeReplay(): Promise<void> {
+    let danglingError: unknown;
+    try {
+      for (const emission of this.machine.finalize()) {
+        this.setActiveRecordId(
+          emission.sourceRecordId,
+          emission.sourceTimestamp,
+        );
+        try {
+          await this.sendUpdate(emission.update);
+        } catch (error) {
+          danglingError ??= error;
+        }
+      }
+      const replay = this.machine.snapshot();
+      this.copyCumulativeUsage(replay);
+    } finally {
+      this.setActiveRecordId(null);
+    }
+    if (danglingError) throw danglingError;
   }
 
   async replayPage(

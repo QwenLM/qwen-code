@@ -31,7 +31,15 @@ export function ManagedSessionNavigationRow({
     : t('sidebar.noWorkspace');
   return (
     <SessionDetailsTooltip
-      session={{ sessionId: session.sessionId, workspaceCwd: folder }}
+      // Mirror the row's own dot predicate verbatim so the hover popover
+      // agrees with the row for every phase (including admitted/cancelling,
+      // which the row also paints green); the phase label below carries the
+      // precise state, so the dot only repeats the row's live cue.
+      session={{
+        sessionId: session.sessionId,
+        workspaceCwd: folder,
+        hasActivePrompt: running,
+      }}
       label={label}
       time={formatDateTime(
         new Date(session.updatedAt || session.createdAt).toISOString(),

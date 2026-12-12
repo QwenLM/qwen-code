@@ -198,6 +198,12 @@ export async function searchGlobDirectory(
     );
   }
   if (hitLimit) {
+    // Minipass can emit an async ERR_STREAM_DESTROYED write error after early
+    // destroy while in-flight walker callbacks settle.
+    (stream as { on?: (event: string, listener: () => void) => void }).on?.(
+      'error',
+      () => {},
+    );
     stream.destroy?.();
   }
 

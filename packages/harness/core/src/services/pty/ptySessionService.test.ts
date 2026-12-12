@@ -9,6 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { AgentLoopContext } from '../../config/agent-loop-context.js';
+import { executeBashPtyCommand } from '../../tools/bash-pty.js';
+import { ExecutionLifecycleService as lifecycle } from '../executionLifecycleService.js';
+import { getCommandQueueSnapshot } from '../messageQueueManager.js';
 import type { Config } from '../../config/config.js';
 import { ENV_PID, ENV_CONFIG_DIR } from '../../config/brand.js';
 import {
@@ -21,6 +25,7 @@ import {
 } from '../../utils/shell/pkillSelfProtection.js';
 import {
   MAX_PTY_SESSIONS,
+  PTY_SESSION_IDLE_TIMEOUT_MS,
   parsePtyInputEvents,
   PtySessionService,
 } from './ptySessionService.js';
@@ -499,6 +504,47 @@ describe('PtySessionService', () => {
         config,
       ),
     ).rejects.toMatchObject({ code: 'pty_session_exited' });
+  });
+
+  it('settles a background Bash PTY when the idle timer reclaims it', async () => {
+    const service = PtySessionService.getInstance();
+    const sessionId = 'idle-reclaim';
+    const outputs = new Map<number, string>();
+    const config = createConfig(sessionId);
+    config.getPtyLastOutputs = () => outputs;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const result = await executeBashPtyCommand(
+      { config } as AgentLoopContext,
+      { command: 'sleep 3600', cwd: tmpDir, wait_ms: 0, idle_ms: 0 },
+      new AbortController().signal,
+    );
+    expect(result.isError).not.toBe(true);
+    const terminal = ptyMocks.created[0];
+    const pid = terminal.pid;
+    expect(lifecycle.backgroundShellIdsForSession(sessionId)).toEqual([pid]);
+    let finishKill!: () => void;
+    const closing = new Promise<void>((resolve) => { finishKill = resolve; });
+    const closeByPid = service.closeByPid.bind(service);
+    vi.spyOn(service, 'closeByPid').mockImplementation(async (request, owner) => {
+      await closing;
+      return closeByPid(request, owner);
+    });
+    terminal.kill.mockImplementation(() => terminal.emitExit(0, 15));
+
+    await vi.advanceTimersByTimeAsync(PTY_SESSION_IDLE_TIMEOUT_MS);
+    expect(service.closeByPid).toHaveBeenCalledExactlyOnceWith({ pid, force: false }, config);
+    const overlappingStop = lifecycle.stopShellForUser(pid);
+    finishKill();
+    await overlappingStop;
+    expect(service.findByPid(config, pid)).toBeUndefined();
+    expect(lifecycle.getTelemetryExecutionId(pid)).toBeUndefined();
+    expect(lifecycle.backgroundShellIdsForSession(sessionId)).toEqual([]);
+    await lifecycle.stopShellForUser(pid);
+    expect(terminal.kill).toHaveBeenCalledOnce();
+    const notices = getCommandQueueSnapshot().filter((n) => n.sessionId === sessionId);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.prompt).toContain('<status>killed</status>');
+    expect(outputs.has(pid)).toBe(false);
   });
 
   it('supports pid-based write, snapshot, resize, and close adapters', async () => {

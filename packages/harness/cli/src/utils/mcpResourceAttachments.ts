@@ -15,11 +15,11 @@ import {
 export function createMcpResourceAttachmentSource(
   config: Config,
 ): NonNullable<AttachmentExternalContext['mcpResources']> {
-  const manager = () => config.getMcpClientManager();
+  const manager = () => config.getSessionMcpManager();
   return {
     findResource: (identifier) => manager()?.findResourceByUri(identifier),
     canUseServer: (serverName) =>
-      config.getMcpClientManager()?.canUseMcpServer(serverName) ?? true,
+      config.getSessionMcpManager()?.canUseMcpServer(serverName) ?? true,
     readResource: async (serverName, uri, signal) => {
       const client = manager()?.getClient(serverName);
       if (client?.getStatus() !== MCPServerStatus.CONNECTED) return undefined;

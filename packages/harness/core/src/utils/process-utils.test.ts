@@ -16,6 +16,7 @@ import {
   type MockInstance,
 } from 'vitest';
 import os from 'node:os';
+import { readFile } from 'node:fs/promises';
 import * as childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -26,6 +27,11 @@ import {
 } from './process-utils.js';
 import { spawnAsync } from './shell-utils.js';
 import { runLogger } from './runLogger.js';
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
@@ -495,9 +501,68 @@ describe('process-utils', () => {
       expect(mockProcessKill).not.toHaveBeenCalledWith(2000, 'SIGKILL');
     });
 
+    it('propagates EPERM after attempting every known Unix signal target', async () => {
+      vi.mocked(os.platform).mockReturnValue('linux');
+      mockSpawnAsync.mockResolvedValue({ stdout: '1235 1234', stderr: '' });
+      const denied = Object.assign(new Error('permission denied'), { code: 'EPERM' });
+      mockProcessKill.mockImplementation(() => { throw denied; });
+      const onLeaderSignaled = vi.fn();
+      const failure = expect(killProcessGroup({ pid: 1234, escalate: true, onLeaderSignaled })).rejects.toBe(denied);
+      await vi.advanceTimersByTimeAsync(2 * SIGKILL_TIMEOUT_MS);
+      await failure;
+      expect(onLeaderSignaled).not.toHaveBeenCalled();
+      expect(mockProcessKill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([
+        [1234, 'SIGTERM'], [-1234, 'SIGTERM'], [1235, 'SIGTERM'],
+        [1234, 'SIGKILL'], [-1234, 'SIGKILL'], [1235, 'SIGKILL'],
+      ]);
+    });
+
+    it.each([
+      { extra: '', succeeds: true },
+      { extra: '1236 1234 S', succeeds: false }, // surviving group member
+      { extra: '1237 9999 R', succeeds: false }, // escaped descendant
+    ])('confirms an unreaped Linux tree only if all remaining members are zombies: $extra', async ({ extra, succeeds }) => {
+      vi.mocked(os.platform).mockReturnValue('linux');
+      vi.mocked(readFile).mockResolvedValueOnce('proc /proc proc rw 0 0');
+      mockSpawnAsync.mockImplementation(async (_file, args: string[]) => ({
+        stdout: args.includes('ppid=') ? '1235 1234\n1237 1234' : `1235 1234 Z\n${extra}`,
+      }));
+      mockProcessKill.mockImplementation((pid, signal) => {
+        if (signal === 0 && (pid === 1234 || (pid === 1237 && !extra.includes('1237')))) {
+          throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        }
+        return true;
+      });
+      const stopped = killProcessGroup({ pid: 1234, escalate: true });
+      const checked = succeeds ? expect(stopped).resolves.toBeUndefined()
+        : expect(stopped).rejects.toThrow('Could not confirm process tree exit');
+      await vi.advanceTimersByTimeAsync(2 * SIGKILL_TIMEOUT_MS);
+      await checked;
+    });
+
+    it('rejects when a descendant is still present after SIGKILL', async () => {
+      vi.mocked(os.platform).mockReturnValue('linux');
+      mockSpawnAsync.mockResolvedValue({ stdout: '1235 1234', stderr: '' });
+      mockProcessKill.mockImplementation((pid, signal) => {
+        if (pid !== 1235 && signal === 0) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        return true;
+      });
+      const failure = expect(killProcessGroup({ pid: 1234, escalate: true }))
+        .rejects.toThrow('Could not confirm process tree exit after SIGKILL');
+      await vi.advanceTimersByTimeAsync(2 * SIGKILL_TIMEOUT_MS);
+      await failure;
+      expect(mockProcessKill).toHaveBeenCalledWith(1235, 'SIGKILL');
+    });
+
     it('should use escalation on Unix if requested', async () => {
       vi.mocked(os.platform).mockReturnValue('linux');
 
+      let forced = false;
+      mockProcessKill.mockImplementation((_pid, signal) => {
+        if (signal === 'SIGKILL') forced = true;
+        if (forced && signal === 0) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        return true;
+      });
       const killPromise = killProcessGroup({
         pid: 1234,
         escalate: true,
@@ -552,7 +617,7 @@ describe('process-utils', () => {
     it('still signals the leader when its process group is unavailable', async () => {
       vi.mocked(os.platform).mockReturnValue('linux');
       mockProcessKill.mockImplementation((pid) => {
-        if (pid < 0) throw new Error('ESRCH');
+        if (pid < 0) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
         return true;
       });
 

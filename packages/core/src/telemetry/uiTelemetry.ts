@@ -17,6 +17,10 @@ import type {
   ApiResponseEvent,
   ToolCallEvent,
 } from './types.js';
+import type {
+  ToolApiOverlapAdjustment,
+  ToolApiOverlapDelta,
+} from './tool-duration.js';
 import { MAIN_SOURCE } from '../utils/subagentNameContext.js';
 import { isInternalPromptId } from '../utils/internalPromptIds.js';
 import { outputIncludesThoughts, outputTokenCount } from './gen-ai-usage.js';
@@ -38,6 +42,7 @@ export type UiEvent = (
     subagent_id: string;
     subagent_type: string;
     subagent_task_name: string;
+    tool_api_overlap_adjustment: ToolApiOverlapAdjustment;
   }>;
 
 export {
@@ -51,6 +56,8 @@ export interface ToolCallStats {
   success: number;
   fail: number;
   durationMs: number;
+  /** Measured non-overlapping and overlapping duration. The remainder is unclassified. */
+  timing?: { attributedMs: number; overlapMs: number };
   decisions: {
     [ToolCallDecision.ACCEPT]: number;
     [ToolCallDecision.REJECT]: number;
@@ -264,6 +271,7 @@ const createInitialModelMetrics = (): ModelMetrics => ({
  */
 export const MAX_TRACKED_EXECUTION_IDS = 10_000;
 
+const workflowOutputTokensByMetrics = new WeakMap<SessionMetrics, number>();
 const executionIdsByMetrics = new WeakMap<SessionMetrics, Set<string>>();
 const successfulExecutionIdsByMetrics = new WeakMap<
   SessionMetrics,
@@ -322,6 +330,10 @@ function recordRequestExecutionId(
 
 const cloneSessionMetrics = (metrics: SessionMetrics): SessionMetrics => {
   const clone = structuredClone(metrics);
+  const workflowOutputTokens = workflowOutputTokensByMetrics.get(metrics);
+  if (workflowOutputTokens !== undefined) {
+    workflowOutputTokensByMetrics.set(clone, workflowOutputTokens);
+  }
   if (executionIdsOverflowed.has(metrics)) {
     executionIdsOverflowed.add(clone);
   } else {
@@ -389,6 +401,17 @@ const cloneSessionMetrics = (metrics: SessionMetrics): SessionMetrics => {
   }
   return clone;
 };
+
+function isDaemonModelUsage(event: ApiResponseEvent): boolean {
+  // The daemon tags both IDs with the usage source. A prompt ID alone can
+  // belong to a regular model response.
+  const source = event.prompt_id;
+  return (
+    (source === 'voice' || source === 'live') &&
+    typeof event.response_id === 'string' &&
+    event.response_id.startsWith(`${source}-`)
+  );
+}
 
 const createInitialSkillMetrics = (): SkillMetrics => ({
   totalCalls: 0,
@@ -643,19 +666,18 @@ export class UiTelemetryService extends EventEmitter {
   }
 
   /**
-   * Output tokens this session has been charged for so far, across every
-   * model and every source — the main loop and every subagent, because each
-   * content generator logs its API responses under the session that owns it.
-   * Read straight from the live bucket (no clone): the workflow token budget
-   * polls it on every `agent()` dispatch.
+   * Output tokens counted toward workflow budgets for this session, including
+   * the main loop and subagents. Voice and Live usage still contributes to the
+   * per-model session totals.
    */
   getTotalOutputTokens(sessionId: string): number {
     const metrics = this.#sessionMetrics.get(sessionId);
-    let total = this.#sessionOutputBaselines.get(sessionId) ?? 0;
-    for (const model of Object.values(metrics?.models ?? {})) {
-      total += model.tokens.candidates;
-    }
-    return total;
+    const responseTokens = metrics
+      ? workflowOutputTokensByMetrics.get(metrics)
+      : undefined;
+    return (
+      (this.#sessionOutputBaselines.get(sessionId) ?? 0) + (responseTokens ?? 0)
+    );
   }
 
   restoreSessionOutputTokensBaseline(sessionId: string, total: number): void {
@@ -687,6 +709,7 @@ export class UiTelemetryService extends EventEmitter {
       ...createInitialMetrics(),
       models,
     }).models;
+    workflowOutputTokensByMetrics.set(metrics, restoredTotal);
     // Raw history has no per-event convention. Never replace its full estimate
     // with an authoritative count containing only subsequent live requests.
     delete metrics.billableOutputTokens;
@@ -968,9 +991,17 @@ export class UiTelemetryService extends EventEmitter {
     switch (event['event.name']) {
       case EVENT_API_RESPONSE:
         this.#accumulateApiResponse(metrics, event, sessionId);
+        this.#applyToolApiOverlaps(
+          metrics,
+          event['tool_api_overlap_adjustment'],
+        );
         return true;
       case EVENT_API_ERROR:
         this.#accumulateApiError(metrics, event, sessionId);
+        this.#applyToolApiOverlaps(
+          metrics,
+          event['tool_api_overlap_adjustment'],
+        );
         return true;
       case EVENT_TOOL_CALL:
         this.#accumulateToolCall(metrics, event);
@@ -980,12 +1011,52 @@ export class UiTelemetryService extends EventEmitter {
     }
   }
 
+  #applyToolApiOverlaps(
+    metrics: SessionMetrics,
+    adjustment: ToolApiOverlapAdjustment | undefined,
+  ): void {
+    this.#applyToolApiOverlap(metrics, adjustment);
+    if (!Array.isArray(adjustment?.additional)) return;
+    for (const delta of adjustment.additional)
+      this.#applyToolApiOverlap(metrics, delta);
+  }
+
+  #applyToolApiOverlap(
+    metrics: SessionMetrics,
+    adjustment: ToolApiOverlapDelta | undefined,
+  ): void {
+    if (
+      !adjustment ||
+      !Object.hasOwn(metrics.tools.byName, adjustment.functionName) ||
+      !(adjustment.overlapMs > 0)
+    )
+      return;
+    const tool = metrics.tools.byName[adjustment.functionName];
+    const attributedMs =
+      (tool.timing?.attributedMs ?? 0) + adjustment.attributedDeltaMs;
+    const overlapMs = (tool.timing?.overlapMs ?? 0) + adjustment.overlapMs;
+    if (
+      !Number.isFinite(attributedMs + overlapMs) ||
+      attributedMs < 0 ||
+      attributedMs + overlapMs > tool.durationMs
+    )
+      return;
+    tool.timing = { attributedMs, overlapMs };
+  }
+
   #accumulateApiResponse(
     metrics: SessionMetrics,
     event: ApiResponseEvent,
     sessionId?: string,
   ): void {
     recordRequestExecutionId(metrics, event.execution_id, true);
+    if (sessionId && !isDaemonModelUsage(event)) {
+      workflowOutputTokensByMetrics.set(
+        metrics,
+        (workflowOutputTokensByMetrics.get(metrics) ?? 0) +
+          event.output_token_count,
+      );
+    }
     const modelMetrics = this.#getOrCreateModelMetrics(metrics, event.model);
     const statsModelMetrics = sessionId
       ? this.#getOrCreateStatsModelMetrics(metrics, event.model)
@@ -1219,6 +1290,21 @@ export class UiTelemetryService extends EventEmitter {
     const toolStats = tools.byName[event.function_name];
     toolStats.count++;
     toolStats.durationMs += event.duration_ms;
+    const overlap = event.duration_overlap_ms ?? 0;
+    const attributed =
+      event.duration_attributed_ms ?? event.duration_ms - overlap;
+    if (
+      (event.duration_attributed_ms !== undefined ||
+        event.duration_overlap_ms !== undefined) &&
+      Number.isFinite(attributed + overlap) &&
+      attributed >= 0 &&
+      overlap >= 0 &&
+      attributed + overlap <= event.duration_ms
+    ) {
+      const timing = (toolStats.timing ??= { attributedMs: 0, overlapMs: 0 });
+      timing.attributedMs += attributed;
+      timing.overlapMs += overlap;
+    }
     if (event.success) {
       toolStats.success++;
     } else {

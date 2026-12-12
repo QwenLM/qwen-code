@@ -31,7 +31,7 @@
  *
  * Opacity still matters on its own: at 92% a glyph beneath any overlay bleeds
  * through it, which reads as broken text rather than as a chip. `.chatTip` and
- * `.copyButton` sit over content too (`.chatActions` pulls itself up by -24px)
+ * `.copyButton` sit over content too (`.chatActions` pulls itself up by -22px)
  * and carry the same fix. So does `.toolTimeTip` in SubAgentPanel.module.css,
  * which mirrors this chip over a sub-tool line and had no `background` at all
  * -- but only its background: that row cannot wrap and is about as tall as the
@@ -48,7 +48,7 @@
 .tip {
   position: absolute;
   bottom: 2px;
-  right: 4px;
+  inset-inline-end: 4px;
   z-index: 5;
   color: var(--muted-foreground);
   background: var(--background);
@@ -69,6 +69,13 @@
 
 .row:has(button:hover) > .tip {
   opacity: 0;
+}
+
+@media (hover: hover) {
+  .row:has([data-inline-hook-footer]:not(:empty)) > .tip {
+    /* Leave the 1.25rem Hook button clear on single-line replies. */
+    inset-inline-end: calc(1.25rem + 4px);
+  }
 }
 
 /* Chat mode: timestamp shown at bottom-right on hover */
@@ -97,8 +104,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-top: -24px;
-  margin-right: 4px;
+  margin-top: -22px;
+  margin-inline-end: 4px;
   z-index: 5;
   opacity: 0;
   transition: opacity 0.12s ease;

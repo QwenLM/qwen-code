@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import { createChildAbortController } from '../utils/abortController.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { PROMPT_HOOK_ID } from '../telemetry/tool-duration.js';
 import { HookAbortError, HookTimeoutError } from './hook-errors.js';
 import { DEFAULT_PROMPT_HOOK_TIMEOUT_SECONDS } from './hook-timeout.js';
 import type {
@@ -331,7 +332,7 @@ export class PromptHookRunner {
             contents,
             config: requestConfig,
           },
-          'prompt_hook',
+          PROMPT_HOOK_ID,
         ),
         timeoutPromise,
         ...(signal ? [abortPromise] : []),

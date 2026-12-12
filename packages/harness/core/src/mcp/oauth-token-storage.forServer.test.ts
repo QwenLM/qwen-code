@@ -221,7 +221,7 @@ describe.each([
     const storage = MCPOAuthTokenStorage.forServer('github', config);
     await storage.saveToken(
       'github',
-      { ...token('expired'), refreshToken: 'refresh', expiresAt: 1 },
+      { ...token('expired'), issuer: 'https://auth.example.com', refreshToken: 'refresh', expiresAt: 1 },
       'client',
       `http://127.0.0.1:${port}/token`,
     );
@@ -249,6 +249,7 @@ describe.each([
     const storage = MCPOAuthTokenStorage.forServer('github', config);
     const expired = {
       ...token('expired'),
+      issuer: 'https://auth.example.com',
       refreshToken: 'refresh',
       expiresAt: 1,
     };
@@ -262,7 +263,7 @@ describe.each([
     let release!: () => void;
     const refresh = vi
       .spyOn(provider, 'refreshAccessToken')
-      .mockImplementationOnce(async (_config, _token, _url, signal) => {
+      .mockImplementationOnce(async (_config, _token, _url, _resource, signal) => {
         expect(signal).toBe(controller.signal);
         await new Promise<void>((resolve) => {
           release = resolve;
@@ -289,7 +290,10 @@ describe.each([
   it('does not save an SDK transport refresh after its connection was cancelled', async () => {
     const config = { ...user, [MCP_ENTERPRISE_SOURCE]: 'org-user' };
     const storage = MCPOAuthTokenStorage.forServer('github', config);
-    await storage.saveToken('github', token('original'));
+    await storage.saveToken('github', {
+      ...token('original'),
+      issuer: 'https://auth.example.com',
+    });
     const controller = new AbortController();
     const provider = new McpOAuthTokenProvider('github', {}, storage, controller.signal);
     expect((await provider.tokens())?.access_token).toBe('original');
@@ -790,7 +794,7 @@ describe.each([
     );
     await raw().saveToken(
       keyOf(user),
-      { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', expiresAt: Date.now() - 1 },
+      { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', issuer: 'https://auth.example.com', expiresAt: Date.now() - 1 },
       'client',
       'https://auth.example.com/token',
       URL_,
@@ -809,7 +813,7 @@ describe.each([
   it('uses a token another process stored while it waited for the refresh lock', async () => {
     await raw().saveToken(
       keyOf(user),
-      { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', expiresAt: Date.now() - 1 },
+      { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', issuer: 'https://auth.example.com', expiresAt: Date.now() - 1 },
       'client',
       'https://auth.example.com/token',
       URL_,
@@ -839,7 +843,7 @@ describe.each([
 
   describe('a refresh still on the wire', () => {
     const tokenUrl = 'https://auth.example.com/token';
-    const expired = { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', expiresAt: Date.now() - 1 };
+    const expired = { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', issuer: 'https://auth.example.com', expiresAt: Date.now() - 1 };
     /** Starts a refresh of the stored A1 and holds it until `finish()`. */
     async function refreshing(
       storage: MCPOAuthTokenStorage,
@@ -931,6 +935,7 @@ describe.each([
   describe('a refresh the SDK made', () => {
     const valid = (accessToken: string) => ({
       accessToken,
+      issuer: 'https://auth.example.com',
       refreshToken: `R-${accessToken}`,
       tokenType: 'Bearer',
       expiresAt: Date.now() + 3_600_000,

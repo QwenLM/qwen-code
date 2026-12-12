@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -36,12 +38,16 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -188,6 +194,8 @@ class ExternalWorkspaceProvisionerTest {
         assertEquals("workspace", client.boot().get("isolationClass"));
         assertEquals(expected, client.boot().get("managedExtensions"));
         assertEquals(expected, placement.handle().getValue().get("managedExtensions"));
+        assertEquals(placement.handle(), join(provisioner.ensureResource(
+                placement.request(), placement.seed(), placement.handle())));
     }
 
     @Test
@@ -508,6 +516,175 @@ class ExternalWorkspaceProvisionerTest {
         assertFalse(subject.supportsStartupRecovery(scratchShaped));
     }
 
+    @Test
+    void historicalWorkspaceTerminalIdentityNeedsNoCurrentBootOrProviderTraffic() {
+        provisioner = new ExternalWorkspaceProvisioner(client, (tenant, alias) -> {
+            throw new AssertionError("Terminal validation must not reconstruct the historical boot");
+        }, PROVIDER, Duration.ofSeconds(5));
+        var original = historicalTerminalOriginal();
+
+        assertTrue(WorkspaceExecutionProfile.isExternalWorkspaceRetirementRequest(original.getRequest()));
+        assertTrue(WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(original.getRequest()));
+        assertDoesNotThrow(() -> provisioner.validateTerminalOriginal(original));
+        assertDoesNotThrow(() -> provisioner.validateTerminalOriginal(original.withState(
+                RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, Instant.now())));
+        assertTrue(client.provisions.isEmpty());
+        assertTrue(client.observes.isEmpty());
+        assertTrue(client.reattaches.isEmpty());
+    }
+
+    @Test
+    void historicalTerminalValidationRequiresAllFourCanonicalHandleFields() {
+        var subject = provisioner(null);
+        var original = historicalTerminalOriginal("sha256:" + "c".repeat(64));
+        var handle = original.getResourceHandle();
+
+        assertFalse(ExternalWorkspaceProvisioner.isWorkspaceRequest(original.getRequest()));
+        assertEquals(4, handle.getValue().size());
+        assertDoesNotThrow(() -> subject.validateTerminalOriginal(original));
+
+        var values = new LinkedHashMap<>(handle.getValue());
+        values.remove("provider");
+        values.put("unexpected", "field");
+        var malformed = new RuntimeResourceHandle(handle.getKind(), handle.getVersion(), values);
+        var failure = assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(
+                original.withResourceHandle(malformed, Instant.now())));
+        assertEquals(409, failure.getStatusCode());
+        assertEquals("runtime_broker_resource_conflict", failure.getCode());
+        assertFalse(failure.isRetryable());
+    }
+
+    @Test
+    void admittedWorkspaceTerminalValidationStillRecomputesIdentity() throws Exception {
+        var subject = provisioner(registration(PROVIDER, 1, MOUNT));
+        var request = residentRequest();
+        var seed = seed("admitted-terminal");
+        var handle = join(subject.ensureResource(request, seed, null));
+        var original = draining(request, seed, handle, null, false).withState(
+                RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, Instant.now());
+        assertDoesNotThrow(() -> subject.validateTerminalOriginal(original));
+
+        var values = new LinkedHashMap<>(handle.getValue());
+        values.put("identity", "a".repeat(64));
+        var changed = new RuntimeResourceHandle(handle.getKind(), handle.getVersion(), values);
+        assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(
+                original.withResourceHandle(changed, Instant.now())));
+        assertTrue(client.provisions.isEmpty());
+        assertTrue(client.observes.isEmpty());
+    }
+
+    @Test
+    void historicalTerminalValidationDoesNotAdmitProvisionReconcileOrAcquisition() throws Exception {
+        var subject = provisioner(registration(PROVIDER, 1, MOUNT));
+        var original = historicalTerminalOriginal("sha256:" + "c".repeat(64));
+        subject.validateTerminalOriginal(original);
+
+        failure(subject.ensureResource(original.getRequest(), original.getProvisionSeed(), original.getResourceHandle()));
+        failure(subject.provision(original.getRequest(), original.getProvisionSeed()));
+        assertEquals(RuntimeObservation.Outcome.CONFLICT, join(subject.reconcile(original.getRequest(),
+                original.getProvisionSeed(), original.getResourceHandle(), original.getLease())).getOutcome());
+        failure(subject.verifyAcquisition(original.withState(
+                RuntimeBindingRecord.State.READY, original.getLease(), Instant.now())));
+        assertThrows(RuntimeBrokerException.class, () -> subject.recoveryProviderRequest(original));
+        assertTrue(client.provisions.isEmpty());
+        assertTrue(client.observes.isEmpty());
+        assertTrue(client.reattaches.isEmpty());
+    }
+
+    @Test
+    void historicalTerminalValidationRejectsForeignMalformedAndMismatchedOriginals() {
+        var subject = provisioner(null);
+        var original = historicalTerminalOriginal();
+        var handle = original.getResourceHandle();
+        for (var change : List.<Map<String, Object>>of(
+                Map.of("providerId", "other-provider"),
+                Map.of("provisionRequestId", "other-request"),
+                Map.of("provider", Map.of("requestId", "other-request")),
+                Map.of("identity", "not-a-digest"),
+                Map.of("managedExtensions", Map.of("enabled", true, "mode", "developer-process-group",
+                        "cacheDirectory", "relative")),
+                Map.of("managedExtensions", Map.of("enabled", true, "mode", "developer-process-group",
+                        "cacheDirectory", "/var/cache/\0extensions")),
+                Map.of("managedExtensions", Map.of("enabled", false, "mode", "developer-process-group",
+                        "cacheDirectory", "/var/cache/extensions")),
+                Map.of("unexpected", "field"))) {
+            var values = new LinkedHashMap<>(handle.getValue());
+            values.putAll(change);
+            var changed = new RuntimeResourceHandle(handle.getKind(), handle.getVersion(), values);
+            assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(
+                    original.withResourceHandle(changed, Instant.now())));
+        }
+        var wrongVersion = new RuntimeResourceHandle(handle.getKind(), 2, handle.getValue());
+        assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(
+                original.withResourceHandle(wrongVersion, Instant.now())));
+        var wrongKind = new RuntimeResourceHandle("external-scratch", 1, handle.getValue());
+        assertThrows(IllegalArgumentException.class, () -> original.withResourceHandle(wrongKind, Instant.now()));
+        var seed = original.getProvisionSeed();
+        var wrongLease = new RuntimeLease(seed.getProvisionalRuntimeId(), original.getLease().getEndpoint(),
+                "other-token", seed.getLeaseId(), seed.getEpoch());
+        assertThrows(IllegalArgumentException.class, () -> original.withState(
+                RuntimeBindingRecord.State.RECOVERY_BLOCKED, wrongLease, Instant.now()));
+        assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(
+                original.withResourceHandle(null, Instant.now())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"C:/workspace", "/workspace/../elsewhere", "/workspace/."})
+    void historicalTerminalValidationRefusesANoncanonicalExternalMount(String mount) {
+        var subject = provisioner(null);
+        var original = historicalTerminalOriginal();
+        var request = new RuntimeProvisionRequest(new RuntimeScope(TENANT, ALIAS, "1", mount,
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), null,
+                ExternalWorkspaceProvisioner.KIND, ALIAS);
+        var malformed = draining(request, original.getProvisionSeed(), original.getResourceHandle(),
+                original.getLease(), false).withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED,
+                        original.getLease(), Instant.now());
+
+        var refusal = assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(malformed));
+
+        assertEquals("runtime_broker_resource_conflict", refusal.getCode());
+    }
+
+    @Test
+    void historicalTerminalValidationRefusesAnEpochOutsideTheWireRange() {
+        var subject = provisioner(null);
+        var original = historicalTerminalOriginal();
+        var seed = original.getProvisionSeed();
+        var outOfRange = new RuntimeProvisionSeed(seed.getProvisionRequestId(), seed.getProvisionalRuntimeId(),
+                seed.getGatewayIncarnation(), seed.getLeaseId(), 9_007_199_254_740_992L, seed.getToken());
+        var malformed = draining(original.getRequest(), outOfRange, original.getResourceHandle(), null, false)
+                .withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, Instant.now());
+
+        var refusal = assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(malformed));
+
+        assertEquals("runtime_broker_resource_conflict", refusal.getCode());
+    }
+
+    private static RuntimeBindingRecord historicalTerminalOriginal() {
+        return historicalTerminalOriginal(ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+    }
+
+    private static RuntimeBindingRecord historicalTerminalOriginal(String digest) {
+        var request = new RuntimeProvisionRequest(new RuntimeScope(TENANT, ALIAS, "1", MOUNT,
+                digest, "workspace"), null, ExternalWorkspaceProvisioner.KIND, ALIAS);
+        var seed = RuntimeProvisionSeed.create("binding-a", 1);
+        // The original digest is opaque here; the retirement service must demand
+        // an independent match against the trusted host's persisted launch.
+        var values = new LinkedHashMap<String, Object>(Map.of(
+                "providerId", PROVIDER, "provisionRequestId", seed.getProvisionRequestId(),
+                "identity", "a".repeat(64), "provider", Map.of("requestId", seed.getProvisionRequestId())));
+        if (ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest)) {
+            values.put("managedExtensions",
+                    Map.of("enabled", true, "mode", "developer-process-group",
+                            "cacheDirectory", "/var/cache/extensions"));
+        }
+        var handle = new RuntimeResourceHandle(ExternalWorkspaceProvisioner.KIND, 1, values);
+        var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create(RecordingClient.ENDPOINT),
+                seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+        return draining(request, seed, handle, lease, false).withState(
+                RuntimeBindingRecord.State.RECOVERY_BLOCKED, lease, Instant.now());
+    }
+
     private static RuntimeBindingRecord draining(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, RuntimeLease lease, boolean drainRequested) {
         Instant now = Instant.now();
@@ -591,6 +768,64 @@ class ExternalWorkspaceProvisionerTest {
             assertEquals("3", stopHeaders.get().getFirst("X-Qwen-Managed-Storage-Revision"));
             assertTrue(client.provisions.isEmpty());
             assertTrue(client.observes.isEmpty());
+        } finally {
+            worker.stop(0);
+        }
+    }
+
+    @Test
+    void stopDrainedFreesPlacementSlotAtCapacityAndAllowsIdempotentRetry() throws Exception {
+        var registered = registration(PROVIDER, 3, MOUNT);
+        var subject = provisioner(registered);
+        var request = request();
+        var seed = RuntimeProvisionSeed.create("binding-stop-slot", 1);
+        var handle = join(subject.ensureResource(request, seed, null));
+        for (int n = 1; n < ExternalRuntimeProvisioner.MAX_PLACEMENTS; n++) {
+            join(subject.ensureResource(request, RuntimeProvisionSeed.create("binding-fill-" + n, 1), null));
+        }
+        var boot = ManagedContextProtocol.boot(request, seed, null);
+        HttpServer worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        worker.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] bytes = JsonCodec.encode(ManagedContextProtocol.attestationResponse(boot.toWire()));
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        worker.createContext("/internal/managed-runtime/v2/publication:stop-drained", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] bytes = JsonCodec.encode(Map.of("protocolVersion", 2, "state", "drained", "receipts", List.of(),
+                    "proof", Map.of("resourceId", "f120dc54-3d91-4dbb-84e3-3ca1127a883c", "kind", "external-publication",
+                            "schemaVersion", 1, "byteLength", 231, "digest", "a".repeat(64))));
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        worker.start();
+        try {
+            client.endpoint = "http://127.0.0.1:" + worker.getAddress().getPort();
+            client.observeState = "RUNNING";
+            client.storage = evidence("confirms", 3);
+            client.provisionResponse = Map.of("protocolVersion", 1, "handle", handle.getValue().get("provider"));
+            var lease = join(subject.provision(request, seed));
+            assertTrue(subject.isUsable(lease));
+
+            var overflow = RuntimeProvisionSeed.create("binding-overflow", 1);
+            assertEquals("runtime_external_capacity",
+                    failure(subject.ensureResource(request, overflow, null)).getCode());
+
+            var binding = draining(request, seed, handle, lease, true);
+            RuntimeDrainReceipt receipt = join(subject.stopDrained(binding));
+            assertTrue(receipt.matches(binding));
+            assertFalse(subject.isUsable(lease));
+
+            // The freed slot is immediately reusable, and retrying stopDrained still succeeds without placements.
+            join(subject.ensureResource(request, overflow, null));
+            assertTrue(join(subject.stopDrained(binding)).matches(binding));
         } finally {
             worker.stop(0);
         }
@@ -898,6 +1133,93 @@ class ExternalWorkspaceProvisionerTest {
             failure(subject.verifyAcquisition(ready));
             assertEquals(2, attestations.get(), "Missing continuity refuses before worker acquisition attestation");
         } finally {
+            worker.stop(0);
+        }
+    }
+
+    @Test
+    void verifyAcquisitionPropagatesCallerTraceContextAcrossObserveThread() throws Exception {
+        SpanRecorder spans = new SpanRecorder();
+        var registration = registration(PROVIDER, 1, MOUNT);
+        var request = request();
+        var seed = seed("acquisition-trace");
+        var initial = provisioner(registration);
+        var handle = join(initial.ensureResource(request, seed, null));
+        initial.close();
+
+        CompletableFuture<Map<String, Object>> deferredObserve = new CompletableFuture<>();
+        ExternalRuntimeClient asyncObserveClient = new ExternalRuntimeClient() {
+            @Override
+            public CompletionStage<Map<String, Object>> provision(Map<String, Object> body) {
+                return client.provision(body);
+            }
+
+            @Override
+            public CompletionStage<Map<String, Object>> observe(Map<String, Object> body) {
+                return deferredObserve;
+            }
+
+            @Override
+            public CompletionStage<Map<String, Object>> reattach(Map<String, Object> body) {
+                return client.reattach(body);
+            }
+        };
+        provisioner = new ExternalWorkspaceProvisioner(asyncObserveClient,
+                (tenant, alias) -> Optional.of(registration), PROVIDER, Duration.ofSeconds(5));
+        provisioner.configureTracer(spans.tracer);
+
+        AtomicReference<String> receivedTraceparent = new AtomicReference<>();
+        AtomicReference<String> receivedTracestate = new AtomicReference<>();
+        Map<String, Object> attestation = ManagedContextProtocol.attestationResponse(
+                ManagedContextProtocol.boot(request, seed).toWire());
+        HttpServer worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        worker.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            receivedTraceparent.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACEPARENT));
+            receivedTracestate.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACESTATE));
+            byte[] bytes = JsonCodec.encode(attestation);
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        worker.start();
+        ExecutorService observeCallbackPool = Executors.newSingleThreadExecutor();
+        try {
+            String endpoint = "http://127.0.0.1:" + worker.getAddress().getPort();
+            var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create(endpoint),
+                    seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+            var ready = draining(request, seed, handle, lease, false)
+                    .withState(RuntimeBindingRecord.State.READY, lease, Instant.now());
+
+            String traceId = "9f1e2d3c4b5a69788796a5b4c3d2e1f0";
+            TraceContext inbound = TraceContext.parse("00-" + traceId + "-1122334455667788-01", "vendor=acq");
+            AtomicReference<CompletionStage<Void>> verificationRef = new AtomicReference<>();
+            String callerSpanId = spans.tracer.spanBuilder("acquisition-caller")
+                    .parent(inbound)
+                    .call(span -> {
+                        verificationRef.set(provisioner.verifyAcquisition(ready));
+                        return span.traceContext().orElseThrow().spanId();
+                    });
+
+            // Complete observe on a separate untraced thread after the caller scope has exited.
+            observeCallbackPool.execute(() -> deferredObserve.complete(Map.of(
+                    "protocolVersion", 1,
+                    "state", "RUNNING",
+                    "endpoint", endpoint,
+                    "storage", evidence("confirms", 1))));
+            join(verificationRef.get());
+
+            var workerCalls = spans.spans("managed_agent.runtime.worker_call");
+            assertEquals(1, workerCalls.size());
+            var workerCall = workerCalls.getFirst();
+            assertEquals(traceId, workerCall.getTraceId());
+            assertEquals(callerSpanId, workerCall.getParentSpanId());
+            assertEquals("00-" + traceId + "-" + workerCall.getSpanId() + "-01", receivedTraceparent.get());
+            assertEquals("vendor=acq", receivedTracestate.get());
+        } finally {
+            observeCallbackPool.shutdownNow();
             worker.stop(0);
         }
     }

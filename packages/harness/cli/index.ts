@@ -148,7 +148,7 @@ export async function startTerminalCommand(
   return start(...args);
 }
 
-/** Exit through the host cleanup pipeline so cleanup and hooks still run. */
+/** Exit through the host cleanup pipeline so telemetry and hooks still run. */
 export async function exitCli(
   ...args: Parameters<typeof import('./src/utils/exitCli.js').exitCli>
 ): Promise<void> {

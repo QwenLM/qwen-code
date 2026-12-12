@@ -23,6 +23,9 @@ import java.util.Set;
  * exactly one rule class.
  */
 public enum SurfaceRegistry {
+    PUBLIC_ACP_POST(Method.POST, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
+    PUBLIC_ACP_STREAM(Method.GET, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
+    PUBLIC_ACP_CLOSE(Method.DELETE, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
     PUBLIC_SIDE_QUERY_CREATE(Method.POST, "/v1/agents/sessions/{sessionId}/side-queries",
             Surface.PUBLIC, RuleClass.SIDE_QUERY_OPERATOR, EnumSet.of(Capability.SIDE_QUERY_CREATE)),
     WEBSHELL_SIDE_QUERY_CREATE(Method.POST, "/api/agent/web-shell/v1/session-side-queries/create",
@@ -63,6 +66,8 @@ public enum SurfaceRegistry {
             Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_POLL)),
     INTERNAL_HARNESS_WORK_REPLY(Method.POST, "/internal/managed-harness-work/v1/requests/{requestId}:reply",
             Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_REPLY)),
+    INTERNAL_HARNESS_WORK_ABANDON(Method.POST, "/internal/managed-harness-work/v1/claims:abandon",
+            Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_ABANDON)),
     INTERNAL_SIDE_QUERY_INPUT(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/side-queries/{queryId}/input",
             Surface.INTERNAL, RuleClass.INTERNAL_SIDE_QUERY, EnumSet.of(Capability.STORE_SIDE_QUERY)),
@@ -94,6 +99,16 @@ public enum SurfaceRegistry {
             Surface.PUBLIC, RuleClass.PERSONAL_MEMORY, EnumSet.of(Capability.MEMORY_STORE_CREATE)),
     PUBLIC_MEMORY_STORE_LIST(Method.GET, "/v1/agents/memory-stores",
             Surface.PUBLIC, RuleClass.PERSONAL_MEMORY, EnumSet.of(Capability.MEMORY_STORE_LIST)),
+    PUBLIC_WORKSPACE_INSTRUCTIONS_GET(Method.GET, "/v1/agents/workspaces/{workspaceId}/instructions",
+            Surface.PUBLIC, RuleClass.WORKSPACE_INSTRUCTIONS_READER,
+            EnumSet.of(Capability.WORKSPACE_INSTRUCTIONS_GET)),
+    PUBLIC_WORKSPACE_INSTRUCTIONS_SET(Method.POST, "/v1/agents/workspaces/{workspaceId}/instructions",
+            Surface.PUBLIC, RuleClass.WORKSPACE_INSTRUCTIONS_OPERATOR,
+            EnumSet.of(Capability.WORKSPACE_INSTRUCTIONS_SET)),
+    PUBLIC_USER_INSTRUCTIONS_GET(Method.GET, "/v1/agents/me/instructions",
+            Surface.PUBLIC, RuleClass.PERSONAL_INSTRUCTIONS, EnumSet.of(Capability.USER_INSTRUCTIONS_GET)),
+    PUBLIC_USER_INSTRUCTIONS_SET(Method.POST, "/v1/agents/me/instructions",
+            Surface.PUBLIC, RuleClass.PERSONAL_INSTRUCTIONS, EnumSet.of(Capability.USER_INSTRUCTIONS_SET)),
     INTERNAL_MEMORY_QUERY(Method.POST, "/internal/managed-session-store/v1/sessions/{sessionId}/memory:query",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER, EnumSet.of(Capability.STORE_MEMORY_QUERY)),
     INTERNAL_AUTOMATION_CREATE(Method.POST, "/internal/managed-session-store/v1/sessions/{sessionId}/automations:create",
@@ -507,6 +522,10 @@ public enum SurfaceRegistry {
             "/api/agent/web-shell/v1/sessions/create",
             Surface.WEBSHELL, RuleClass.WORKSPACE_CREATE,
             EnumSet.of(Capability.SESSION_CREATE)),
+    WEBSHELL_SESSION_USER_SHELL(Method.POST,
+            "/api/agent/web-shell/v1/sessions/shell",
+            Surface.WEBSHELL, RuleClass.OPERATOR,
+            EnumSet.of(Capability.SESSION_USER_SHELL)),
     WEBSHELL_SESSION_TERMINAL_TICKET(Method.POST,
             "/api/agent/web-shell/v1/sessions/terminal-ticket",
             Surface.WEBSHELL, RuleClass.OPERATOR,
@@ -664,10 +683,30 @@ public enum SurfaceRegistry {
             "/internal/managed-workspaces/v1/workspace:materialize-external",
             Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
             EnumSet.of(Capability.EXTERNAL_WORKSPACE_MATERIALIZE)),
+    INTERNAL_DEFAULT_USER_INSTRUCTIONS_GET(Method.GET,
+            "/internal/managed-workspaces/v1/default-user-instructions",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.DEFAULT_USER_INSTRUCTIONS_GET)),
+    INTERNAL_DEFAULT_USER_INSTRUCTIONS_SET(Method.POST,
+            "/internal/managed-workspaces/v1/default-user-instructions",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.DEFAULT_USER_INSTRUCTIONS_SET)),
+    INTERNAL_WORKSPACE_INSTRUCTIONS_GET(Method.GET,
+            "/internal/managed-workspaces/v1/workspaces/{workspaceId}/instructions",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.OPERATOR_WORKSPACE_INSTRUCTIONS_GET)),
+    INTERNAL_WORKSPACE_INSTRUCTIONS_SYNC(Method.POST,
+            "/internal/managed-workspaces/v1/workspaces/{workspaceId}/instructions",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.WORKSPACE_INSTRUCTIONS_SYNC)),
     INTERNAL_APPROVAL_QUERY(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/approval:query",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
             EnumSet.of(Capability.STORE_APPROVAL_QUERY)),
+    INTERNAL_SKILL_GRANTS_QUERY(Method.POST,
+            "/internal/managed-session-store/v1/sessions/{sessionId}/skill-grants:query",
+            Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
+            EnumSet.of(Capability.STORE_SKILL_GRANTS_QUERY)),
     INTERNAL_MODEL_CONFIG_QUERY(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/model-config:query",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
@@ -748,6 +787,10 @@ public enum SurfaceRegistry {
     INTERNAL_RESOURCE_GET(Method.GET,
             "/internal/managed-session-store/v1/sessions/{sessionId}"
                     + "/resources/{resourceId}",
+            Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
+            EnumSet.of(Capability.STORE_RESOURCE_GET)),
+    INTERNAL_RESOURCE_READ_BATCH(Method.POST,
+            "/internal/managed-session-store/v1/sessions/{sessionId}/resources:read-batch",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
             EnumSet.of(Capability.STORE_RESOURCE_GET)),
     INTERNAL_RESOURCE_ALLOCATE(Method.POST,
@@ -923,17 +966,21 @@ public enum SurfaceRegistry {
      * carries both {@link #TURN_SUBMIT} and {@link #TURN_CANCEL}.
      */
     public enum Capability {
+        MANAGED_ACP,
         SIDE_QUERY_CREATE, SIDE_QUERY_LIST, SIDE_QUERY_CONTEXT, SIDE_QUERY_GET, SIDE_QUERY_CANCEL, SIDE_QUERY_STREAM,
         STORE_SIDE_QUERY,
         CLIENT_FILES_REGISTER, CLIENT_FILES_UNREGISTER, CLIENT_FILES_STATUS, CLIENT_FILES_STREAM, CLIENT_FILES_RESPOND,
         INTERNAL_CLIENT_FILES_MCP,
-        HARNESS_WORK_POLL, HARNESS_WORK_REPLY,
+        HARNESS_WORK_POLL, HARNESS_WORK_REPLY, HARNESS_WORK_ABANDON,
         MEMORY_STORE_CREATE, MEMORY_STORE_LIST, STORE_MEMORY_QUERY,
         SESSION_CONTEXT_USAGE, SESSION_MODEL_STATISTICS, SESSION_RESOURCES, SESSION_AGENT_TRACE,
         SESSION_ACTIVITY_STATS, SESSION_ACTIVITY,
         SESSION_WORKTREE,
         EXTERNAL_STORAGE_REGISTER,
         EXTERNAL_WORKSPACE_MATERIALIZE,
+        WORKSPACE_INSTRUCTIONS_GET, WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_GET, USER_INSTRUCTIONS_SET,
+        DEFAULT_USER_INSTRUCTIONS_GET, DEFAULT_USER_INSTRUCTIONS_SET, OPERATOR_WORKSPACE_INSTRUCTIONS_GET,
+        WORKSPACE_INSTRUCTIONS_SYNC,
         USER_MESSAGE_QUERY, USER_MESSAGE_COMMAND, STORE_USER_MESSAGE_CLAIM,
         SESSION_CREATE,
         SESSION_LIST,
@@ -948,6 +995,7 @@ public enum SurfaceRegistry {
         SESSION_OPERATION_GET,
         SESSION_CONTEXT_COMPRESSION,
         SESSION_TERMINAL_TICKET,
+        SESSION_USER_SHELL,
         TURN_SUBMIT,
         TURN_CANCEL,
         TAIL_EVENTS,
@@ -1027,6 +1075,7 @@ public enum SurfaceRegistry {
         STORE_AUTOMATION_LIST,
         STORE_AUTOMATION_RETIRE,
         STORE_APPROVAL_QUERY,
+        STORE_SKILL_GRANTS_QUERY,
         STORE_MODEL_CONFIG_QUERY,
         STORE_EXECUTION_AUTHORIZE,
         STORE_LIFECYCLE_AUTHORIZE,
@@ -1067,6 +1116,8 @@ public enum SurfaceRegistry {
      * acceptance suite walks these classes to build its probe matrix.
      */
     public enum RuleClass {
+        /** An authenticated actor whose identity owns the ACP connection. */
+        ACP_ACTOR,
         /** Current execution authority; busy Turns and Runtime placement do not apply. */
         SIDE_QUERY_OPERATOR,
         /** Current Session visibility and exact actor-private query ownership. */
@@ -1108,6 +1159,16 @@ public enum SurfaceRegistry {
         INTERNAL_HARNESS_WORK,
         /** Authenticated tenant actor, restricted to that actor's personal Store. */
         PERSONAL_MEMORY,
+        /** Authenticated tenant actor, restricted to that actor's own user instructions. */
+        PERSONAL_INSTRUCTIONS,
+        /** Trusted actor with a read grant on the root Workspace ({@code 404 workspace_not_found} below). */
+        WORKSPACE_INSTRUCTIONS_READER,
+        /**
+         * Trusted actor with an operator grant on the root Workspace: {@code
+         * 404 workspace_not_found} below read, {@code 403 workspace_forbidden}
+         * below operator.
+         */
+        WORKSPACE_INSTRUCTIONS_OPERATOR,
         SESSION_WORKTREE,
         /** Trusted actor with a read grant on the persisted Workspace; operation reads also retain actor ownership. */
         SESSION_EXTENSION_READER,

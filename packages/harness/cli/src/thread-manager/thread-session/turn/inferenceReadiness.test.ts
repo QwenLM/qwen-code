@@ -14,7 +14,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/core';
 import type { LoadedSettings } from '../../../config/settings.js';
 import type { ThreadInferencePreparation } from '../contract/hostContext.js';
-import { SessionPhaseLog } from '../phase-log/sessionPhaseLog.js';
+import { SessionPhaseLog } from '../telemetry/sessionPhaseLog.js';
 import { createInferenceReadiness } from './inferenceReadiness.js';
 
 function setup(

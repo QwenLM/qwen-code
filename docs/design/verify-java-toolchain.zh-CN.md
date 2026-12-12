@@ -77,8 +77,9 @@ GitHub 和 Actions 凭据。
 `java -version` / `mvn -version` 都成功之后才写 `/opt/verify-java/ready`。
 `mvn -version` 之前会导出 `JAVA_HOME` 和 `PATH`：Maven 启动脚本不会自己去找刚解压的
 JDK，否则它会在 `ready` 写出来之前退出。
-`curl` 使用 `--max-time 300` 并重试。失败时删掉前缀、打出 warning、以 0
-退出。
+每次下载都在外层 `timeout -k 5 300`（总计 305 秒）内运行
+`curl --retry 2 --retry-delay 2 --max-time 120` 重试。失败时删掉前缀、打出
+warning、以 0 退出。
 
 `/opt` 在容器本地且属 root，`node` 用户不能投放 `ready`。容器每个 job 都是
 新的，`ready` 不会从上一次运行漏过来。
@@ -141,8 +142,14 @@ SNAPSHOT），以及把依赖数据库的集成测试写进 _Not covered_。Java
 Java diff 上发生。最坏情况从约 180 分钟变为约 200 分钟。`timeout-minutes`
 改为 210，仍留 10 分钟余量。后来加深历史的步骤又加了一行 3 分钟（213），
 `packages/web-shell/` 路径门控的 Playwright WebKit 安装又增加最多约 10 分钟
-（apt 依赖与二进制下载各封顶 5 分钟），因此最坏情况约为 213 分钟，任务上限现为
-223。
+（apt 依赖与二进制下载各封顶 5 分钟），因此最坏情况达到约 213 分钟，任务上限
+223。后来 verify 代理预算抬到 260 分钟（skill 软预算 ≈250）；Java 下载保留
+`--retry` 以维持韧性，但套外层 `timeout -k 5 300`（每下载 305s 上限，约 16m
+行），Chromium 两条腿都加上 `timeout -k 30 300`（每腿 330s，约 11m 行）。
+install/build 步以 30 分钟硬封顶（2026-11-30 的 23 个 verify job 实测中位约
+14.5 分钟、p90 约 14.8 分钟），留出 install 重试完成所需的时间；apt 与全局
+npm 安装各自封顶 330 秒。按 TERM+KILL 上限计入每条 `-k` 腿，最坏情况现为约
+397 分钟，任务上限为 405。
 
 ## 设计决定
 
@@ -186,9 +193,10 @@ Java diff 上发生。最坏情况从约 180 分钟变为约 200 分钟。`timeo
 - `scripts/tests/qwen-triage-workflow.test.js` 钉住路径开关、步骤顺序、校验和、
   与 `sdk-java.yml` 及生产者共享的 Maven 钉子、只恢复的缓存（相同的 path、
   key、runner 和容器）、被剥离的 artifact 集合、`runuser` 加 `timeout`、
-  有条件的代理环境，以及任务上限（现为 223 分钟）。
-- `.github/scripts/qwen-triage-workflow.test.mjs` 要求
-  `timeout-minutes >= 223`。
+  有条件的代理环境，以及任务上限（现为 405 分钟）。
+- `.github/scripts/qwen-triage-workflow.test.mjs` 从代理预算、prepare cap 与各行
+  派生 `timeout-minutes > AGENT_BUDGET_M + 137`，而非手算字面量；并核对公布的
+  最坏情况、任务上限和余量与实际读数一致。
 - 本地 `node:22-bookworm` 演练跑下载、以 `node` 安装同级模块，以及只用代理
   环境变量跑 `mvn test`。
 - 合并之后：对同一个 Java PR 连续两次 `/verify`。第二次的步骤摘要显示

@@ -16,16 +16,23 @@ import {
 } from 'react';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { WebShellProps } from './App';
+import { useOptionalWorkspaceRuntime } from './utils/workspace-context';
 import {
   buildNavigationUrl,
   normalizeNavigationBasePath,
+  parseSettingsScope,
   readNavigationUrl,
   type SessionUrlTarget,
+  type SettingsScope,
   type WebShellPage,
   type WebShellRoute,
 } from './utils/navigationUrl';
 
-export type { WebShellPage } from './utils/navigationUrl';
+export type { SettingsScope, WebShellPage } from './utils/navigationUrl';
+export interface WebShellSettingsRouteOptions {
+  category?: string;
+  scope?: SettingsScope;
+}
 export interface WebShellUrlNavigationOptions {
   /** URL pathname containing the shell, e.g. /agentic-code. Defaults to root. */
   basePath?: string;
@@ -46,14 +53,26 @@ interface NavigationController {
   route: WebShellRoute;
   revision: number;
   historyRevision?: number;
-  openPage: (page: WebShellPage) => void;
+  openPage: (
+    page: WebShellPage,
+    options?: WebShellSettingsRouteOptions,
+  ) => void;
+  replaceSettingsParams: (params: WebShellSettingsRouteOptions) => void;
   returnToChat: () => void;
   reconcilePage: (page: WebShellPage | undefined) => void;
   beginSessionNavigation: (
     sessionId?: string,
     workspaceId?: string,
     sessionContext?: DaemonProductSessionContext,
+    historyMode?: 'replace',
   ) => void;
+  holdSessionForMove: (
+    sessionId: string,
+  ) => ((follow: boolean) => boolean) | undefined;
+  trackSessionMove: (
+    sessionId: string,
+    sourceWorkspaceId: string | undefined,
+  ) => (targetWorkspaceId: string | undefined) => void;
   cancelSessionNavigation: () => void;
   finishNewChat: (context?: DaemonProductSessionContext) => void;
 }
@@ -79,7 +98,7 @@ function sessionRoute(target: NavigationSessionProps): WebShellRoute {
     context: kind === 'standalone' || kind === 'live' ? kind : undefined,
   };
 }
-function returnTarget(basePath: string): NavigationSessionProps | undefined {
+function readReturnSource(basePath: string): URL | undefined {
   const value: unknown = window.history.state?.[STATE_KEY];
   if (!value || typeof value !== 'object') return undefined;
   const entry = value as { basePath?: unknown; source?: unknown };
@@ -88,9 +107,47 @@ function returnTarget(basePath: string): NavigationSessionProps | undefined {
   }
   try {
     const source = new URL(entry.source, window.location.origin);
-    if (source.origin !== window.location.origin) return undefined;
-    const route = readNavigationUrl(source, basePath);
-    return route?.page === 'chat' ? sessionTarget(route) : undefined;
+    return source.origin === window.location.origin ? source : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sessionMoveKey(
+  basePath: string,
+  baseUrl: string | undefined,
+  url: URL,
+  sessionId: string,
+): string {
+  return `${STATE_KEY}:moves:${JSON.stringify([
+    basePath,
+    baseUrl,
+    url.searchParams.get('daemon'),
+    sessionId,
+  ])}`;
+}
+
+type WorkspaceMoves = Map<string | undefined, string | undefined>;
+
+function readStoredMoves(key: string): WorkspaceMoves | undefined {
+  try {
+    const value: unknown = JSON.parse(
+      window.sessionStorage.getItem(key) ?? 'null',
+    );
+    if (!Array.isArray(value)) return undefined;
+    const moves: WorkspaceMoves = new Map();
+    for (const entry of value) {
+      if (!Array.isArray(entry) || entry.length !== 2) return undefined;
+      const [from, to]: unknown[] = entry;
+      if (
+        (from !== null && typeof from !== 'string') ||
+        (to !== null && typeof to !== 'string')
+      ) {
+        return undefined;
+      }
+      moves.set(from ?? undefined, to ?? undefined);
+    }
+    return moves;
   } catch {
     return undefined;
   }
@@ -112,9 +169,47 @@ export function WebShellNavigationBoundary({
 }) {
   const enabled = options !== undefined;
   const basePath = normalizeNavigationBasePath(options?.basePath);
+  const daemonBaseUrl = useOptionalWorkspaceRuntime()?.baseUrl;
+  const sessionMoves = useRef(new Map<string, WorkspaceMoves>());
+  const resolveMovedRoute = useCallback(
+    (url: URL, route: WebShellRoute | undefined) => {
+      if (route?.page !== 'chat' || !route.sessionId || route.context) {
+        return route;
+      }
+      const key = sessionMoveKey(basePath, daemonBaseUrl, url, route.sessionId);
+      const moves = sessionMoves.current.get(key) ?? readStoredMoves(key);
+      if (!moves?.has(route.workspaceId)) return route;
+      return { ...route, workspaceId: moves.get(route.workspaceId) };
+    },
+    [basePath, daemonBaseUrl],
+  );
+  const readReturnTarget = useCallback(
+    (repairHistory = false) => {
+      const source = readReturnSource(basePath);
+      if (!source) return undefined;
+      const savedRoute = readNavigationUrl(source, basePath);
+      const route = resolveMovedRoute(source, savedRoute);
+      if (route?.page !== 'chat') return undefined;
+      if (repairHistory && route !== savedRoute) {
+        window.history.replaceState(
+          {
+            ...window.history.state,
+            [STATE_KEY]: {
+              basePath,
+              source: buildNavigationUrl(source, route, basePath).href,
+            },
+          },
+          '',
+        );
+      }
+      return sessionTarget(route);
+    },
+    [basePath, resolveMovedRoute],
+  );
   const [state, setState] = useState<NavigationState>(() => {
-    const urlRoute = enabled
-      ? readNavigationUrl(new URL(window.location.href), basePath)
+    const url = enabled ? new URL(window.location.href) : undefined;
+    const urlRoute = url
+      ? resolveMovedRoute(url, readNavigationUrl(url, basePath))
       : undefined;
     const explicitTarget =
       externalTarget.sessionId !== undefined ||
@@ -129,7 +224,7 @@ export function WebShellNavigationBoundary({
       : urlRoute?.page === 'chat'
         ? sessionTarget(urlRoute)
         : enabled
-          ? (returnTarget(basePath) ?? {})
+          ? (readReturnTarget() ?? {})
           : externalTarget;
     return {
       route: explicit ? sessionRoute(target) : (urlRoute ?? { page: 'chat' }),
@@ -142,6 +237,13 @@ export function WebShellNavigationBoundary({
   const pendingSession = useRef<{ sessionId?: string } | undefined>({
     sessionId: state.target.sessionId,
   });
+  const movingSession = useRef<
+    | {
+        isCurrent: () => boolean;
+        reportClose?: () => void;
+      }
+    | undefined
+  >(undefined);
   const userSessionNavigation = useRef(false);
   const restoringHistory = useRef(false);
   const externalKey = JSON.stringify(externalTarget);
@@ -175,7 +277,7 @@ export function WebShellNavigationBoundary({
                     before,
                     current.current.route.page === 'chat'
                       ? current.current.route
-                      : sessionRoute(returnTarget(basePath) ?? {}),
+                      : sessionRoute(readReturnTarget() ?? {}),
                     basePath,
                   ).href
                 : undefined,
@@ -204,13 +306,14 @@ export function WebShellNavigationBoundary({
       current.current = next;
       setState(next);
     },
-    [basePath, enabled],
+    [basePath, enabled, readReturnTarget],
   );
 
   useEffect(() => {
     if (!enabled) return;
+    if (current.current.route.page !== 'chat') readReturnTarget(true);
     commit(current.current.route, current.current.target, 'replace');
-  }, [commit, enabled]);
+  }, [commit, enabled, readReturnTarget]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -231,14 +334,23 @@ export function WebShellNavigationBoundary({
   useEffect(() => {
     if (!enabled) return;
     const handlePopState = () => {
-      const route = readNavigationUrl(new URL(window.location.href), basePath);
+      const url = new URL(window.location.href);
+      const savedRoute = readNavigationUrl(url, basePath);
+      const route = resolveMovedRoute(url, savedRoute);
       userSessionNavigation.current = false;
       restoringHistory.current = true;
       if (!route) return;
+      if (route !== savedRoute) {
+        window.history.replaceState(
+          window.history.state,
+          '',
+          buildNavigationUrl(url, route, basePath),
+        );
+      }
       const target =
         route.page === 'chat'
           ? sessionTarget(route)
-          : (returnTarget(basePath) ?? {});
+          : (readReturnTarget(true) ?? {});
       const changed =
         JSON.stringify(sessionRoute(target)) !==
         JSON.stringify(sessionRoute(current.current.target));
@@ -250,13 +362,30 @@ export function WebShellNavigationBoundary({
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [basePath, commit, enabled]);
+  }, [basePath, commit, enabled, readReturnTarget, resolveMovedRoute]);
 
   const handleSessionChange = useCallback<
     NonNullable<WebShellProps['onSessionIdChange']>
   >(
-    (sessionId, workspaceId, workspaceCwd, sessionContext) => {
+    function reportSessionChange(
+      sessionId,
+      workspaceId,
+      workspaceCwd,
+      sessionContext,
+    ) {
       if (enabled) {
+        const move = movingSession.current;
+        if (sessionId === undefined && move?.isCurrent()) {
+          // The source attachment can close before the move response arrives.
+          move.reportClose = () =>
+            reportSessionChange(
+              sessionId,
+              workspaceId,
+              workspaceCwd,
+              sessionContext,
+            );
+          return;
+        }
         if (
           pendingSession.current &&
           pendingSession.current.sessionId !== sessionId
@@ -308,16 +437,66 @@ export function WebShellNavigationBoundary({
             route: state.route,
             revision: state.revision,
             historyRevision: state.historyRevision,
-            openPage: (page) => {
+            openPage: (page, options) => {
               restoringHistory.current = false;
               userSessionNavigation.current = false;
+              if (page === 'settings') {
+                if (current.current.route.page === 'settings' && !options) {
+                  return;
+                }
+                const category = options?.category?.trim() || undefined;
+                const scope = parseSettingsScope(options?.scope);
+                const next: WebShellRoute = {
+                  page: 'settings',
+                  ...(category ? { category } : {}),
+                  ...(scope ? { scope } : {}),
+                };
+                if (current.current.route.page === 'settings') {
+                  if (
+                    current.current.route.category === next.category &&
+                    current.current.route.scope === next.scope
+                  ) {
+                    return;
+                  }
+                  commit(next, current.current.target, 'replace');
+                  return;
+                }
+                commit(next, current.current.target, 'push');
+                return;
+              }
               if (current.current.route.page === page) return;
               commit({ page }, current.current.target, 'push');
+            },
+            replaceSettingsParams: (params) => {
+              if (current.current.route.page !== 'settings') return;
+              const category =
+                'category' in params
+                  ? params.category?.trim() || undefined
+                  : current.current.route.category;
+              const scope =
+                'scope' in params
+                  ? parseSettingsScope(params.scope)
+                  : current.current.route.scope;
+              if (
+                current.current.route.category === category &&
+                current.current.route.scope === scope
+              ) {
+                return;
+              }
+              commit(
+                {
+                  page: 'settings',
+                  ...(category ? { category } : {}),
+                  ...(scope ? { scope } : {}),
+                },
+                current.current.target,
+                'replace',
+              );
             },
             returnToChat: () => {
               restoringHistory.current = false;
               userSessionNavigation.current = false;
-              const target = returnTarget(basePath) ?? {};
+              const target = readReturnTarget() ?? {};
               pendingSession.current =
                 JSON.stringify(sessionRoute(target)) !==
                 JSON.stringify(sessionRoute(current.current.target))
@@ -358,6 +537,7 @@ export function WebShellNavigationBoundary({
               sessionId,
               workspaceId,
               sessionContext,
+              historyMode,
             ) => {
               restoringHistory.current = false;
               userSessionNavigation.current = true;
@@ -365,15 +545,74 @@ export function WebShellNavigationBoundary({
               commit(
                 sessionRoute({ sessionId, workspaceId, sessionContext }),
                 current.current.target,
-                'push',
+                historyMode ?? 'push',
               );
+            },
+            holdSessionForMove: (sessionId) => {
+              const { route, revision } = current.current;
+              if (route.page !== 'chat' || route.sessionId !== sessionId)
+                return;
+              const move: NonNullable<typeof movingSession.current> = {
+                isCurrent: () => {
+                  const latest = current.current;
+                  return (
+                    latest.revision === revision &&
+                    latest.route.page === 'chat' &&
+                    latest.route.sessionId === sessionId &&
+                    latest.route.workspaceId === route.workspaceId &&
+                    latest.route.context === route.context
+                  );
+                },
+              };
+              movingSession.current = move;
+              return (follow) => {
+                if (movingSession.current !== move) return false;
+                movingSession.current = undefined;
+                if (!move.isCurrent()) return false;
+                if (!follow) move.reportClose?.();
+                return true;
+              };
+            },
+            trackSessionMove: (sessionId, from) => {
+              const key = sessionMoveKey(
+                basePath,
+                daemonBaseUrl,
+                new URL(window.location.href),
+                sessionId,
+              );
+              return (to) => {
+                if (from === to) return;
+                const moves =
+                  sessionMoves.current.get(key) ??
+                  readStoredMoves(key) ??
+                  new Map();
+                for (const [oldSource, destination] of moves) {
+                  if (destination === from) moves.set(oldSource, to);
+                }
+                moves.set(from, to);
+                moves.delete(to);
+                sessionMoves.current.set(key, moves);
+                try {
+                  window.sessionStorage.setItem(
+                    key,
+                    JSON.stringify([...moves]),
+                  );
+                } catch {
+                  // Navigation still uses the in-memory aliases in this shell.
+                }
+                if (current.current.route.page !== 'chat') {
+                  readReturnTarget(true);
+                }
+              };
             },
           }
         : undefined,
     [
       basePath,
       commit,
+      daemonBaseUrl,
       enabled,
+      readReturnTarget,
       state.revision,
       state.route,
       state.historyRevision,

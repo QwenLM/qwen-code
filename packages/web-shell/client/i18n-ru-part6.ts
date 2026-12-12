@@ -369,6 +369,16 @@ export const RU_PART6: Record<
   'splitView.noOtherSessions': 'Других сессий нет',
   'splitView.empty': 'В разделении нет сессий. Добавьте одну, чтобы начать.',
   'splitView.composerPlaceholder': 'Сообщение этой сессии…',
+  'splitView.openInChat': 'Открыть в чате',
+  'splitView.paneReconnect': 'Переподключить',
+  'splitView.paneReconnecting': 'Переподключение…',
+  'splitView.paneStatusRunning': 'Выполняется',
+  'splitView.paneStatusApproval': 'Ожидает ввода',
+  'splitView.paneStatusError': 'Ошибка соединения',
+  'splitView.paneTabs': 'Панели разделённого вида',
+  'splitView.pickerSearchPlaceholder': 'Поиск сессий…',
+  'splitView.pickerSearchLabel': 'Фильтр сессий для добавления',
+  'splitView.pickerNoMatches': 'Подходящих сессий нет',
   'channels.title': 'Каналы',
   'channels.description':
     'Подключите Qwen Code к местам, где уже работает ваша команда.',
@@ -996,8 +1006,11 @@ export const RU_PART6: Record<
   'localControl.openSettings': 'Открыть настройки',
   'welcome.changeModel': '(/model — сменить)',
   'welcome.defaultModel': 'неизвестная модель',
+  'welcome.exitShellForSuggestion':
+    'Выйдите из режима командной оболочки, чтобы использовать предложенную задачу.',
   'welcome.modeHint': 'Shift+Tab или /approval-mode',
   'welcome.prompt': 'Что вы хотите сделать?',
+  'welcome.taskSuggestions': 'Предлагаемые задачи',
   'welcome.titlePrefix': 'Добро пожаловать в',
   'welcome.tipLabel': 'Подсказки:',
 };

@@ -4,9 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { findGitRoot } from './gitUtils.js';
-import { ghEnv, ghErrorMessage, resolveGhBinary } from './github-prs.js';
+import {
+  execTrackedGhSubprocess,
+  ghEnv,
+  ghErrorMessage,
+  isSafeGhRepoArg,
+  resolveGhBinary,
+} from './github-prs.js';
 
 const GH_TIMEOUT_MS = 10_000;
 const GH_MAX_BUFFER = 16 * 1024 * 1024;
@@ -16,9 +22,10 @@ export const GITHUB_PR_ISSUES_BATCH_SIZE = 100;
 
 /**
  * Closing references fetched per PR, and the bound on the issues a session
- * PR sidecar entry keeps: the sidecar reader voids the whole file above it,
- * so the fetch and the schema must share one constant (declared here, the
- * leaf layer, and imported by the sidecar service).
+ * PR sidecar entry keeps: the sidecar reader drops an over-limit `issues`
+ * snapshot on read (and writers decline it), so the fetch and the schema
+ * must share one constant (declared here, the leaf layer, and imported by
+ * the sidecar service).
  */
 export const SESSION_PR_ISSUE_LIST_LIMIT = 10;
 
@@ -55,6 +62,16 @@ export type FetchGitHubPullRequestIssuesResult =
 // transient failure, never a reason to retire bindings.
 const GH_REPO_UNRESOLVED_PATTERN =
   /no git remotes found|point to a known GitHub host/i;
+
+/**
+ * The same structural classification for the sibling `gh pr list` wrapper,
+ * whose result union reports gh's diagnostic as a `failed` message. Shared so
+ * the two legs of one sweep cannot disagree on what "this workspace resolves
+ * no repository" means.
+ */
+export function isGhRepoUnresolvedMessage(message: string): boolean {
+  return GH_REPO_UNRESOLVED_PATTERN.test(message);
+}
 
 /**
  * One aliased `pullRequest(number:)` lookup per number against the repository
@@ -184,48 +201,54 @@ export function parsePullRequestIssuesResponse(
   return result;
 }
 
-function runGhGraphql(
+async function runGhGraphql(
   gitRoot: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
   query: string,
+  repo?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const childEnv = ghEnv(env);
-  return new Promise((resolve, reject) => {
-    execFile(
-      resolveGhBinary(childEnv, gitRoot),
-      [
-        'api',
-        'graphql',
-        '-F',
-        'owner={owner}',
-        '-F',
-        'name={repo}',
-        '-f',
-        `query=${query}`,
-      ],
-      {
-        cwd: gitRoot,
-        timeout: GH_TIMEOUT_MS,
-        maxBuffer: GH_MAX_BUFFER,
-        windowsHide: true,
-        encoding: 'utf8',
-        env: childEnv,
-      },
-      (error, stdout, stderr) => {
-        // gh exits non-zero whenever the response carries GraphQL errors,
-        // even with the data of every other alias intact (a NOT_FOUND on
-        // one number). Hand the payload back and let the parser decide; a
-        // timeout kill leaves a truncated payload and must keep its message.
-        if (error && (error.killed || !stdout.trim())) {
-          // execFile's error carries no stderr of its own; the caller
-          // classifies gh's repository-resolution diagnostics from it.
-          reject(Object.assign(error, { stderr }));
-        } else {
-          resolve(stdout);
-        }
-      },
+  // `gh api` takes no --repo: an explicit repository travels as literal
+  // owner/name variables (plus --hostname for an Enterprise host) instead of
+  // the {owner}/{repo} placeholders, which only resolve from a checkout's
+  // remotes. `-f` keeps them strings; `-F` would type-coerce a numeric name
+  // into a GraphQL Int and fail the String! variable.
+  const args = ['api', 'graphql'];
+  if (repo !== undefined) {
+    const parts = repo.split('/');
+    if (parts.length === 3) args.push('--hostname', parts[0]!);
+    args.push(
+      '-f',
+      `owner=${parts[parts.length - 2]!}`,
+      '-f',
+      `name=${parts[parts.length - 1]!}`,
     );
-  });
+  } else {
+    args.push('-F', 'owner={owner}', '-F', 'name={repo}');
+  }
+  args.push('-f', `query=${query}`);
+  const { error, stdout, stderr, aborted } = await execTrackedGhSubprocess(
+    resolveGhBinary(childEnv, gitRoot),
+    args,
+    {
+      cwd: gitRoot,
+      timeout: GH_TIMEOUT_MS,
+      maxBuffer: GH_MAX_BUFFER,
+      env: childEnv,
+      signal,
+    },
+  );
+  // gh exits non-zero whenever the response carries GraphQL errors, even with
+  // the data of every other alias intact (a NOT_FOUND on one number). Hand the
+  // payload back and let the parser decide; a timeout kill or abort leaves no
+  // usable payload and must reject.
+  if (error && (aborted || error.killed || !stdout.trim())) {
+    // The tracked subprocess's error carries no stderr of its own; the caller
+    // classifies gh's repository-resolution diagnostics from it.
+    throw Object.assign(error, { stderr });
+  }
+  return stdout;
 }
 
 /**
@@ -234,13 +257,28 @@ function runGhGraphql(
  * user's existing `gh auth` login applies; the discriminated union mirrors
  * {@link fetchGitHubPullRequests}. Numbers are looked up in chunks of
  * {@link GITHUB_PR_ISSUES_BATCH_SIZE}; a failing chunk fails the call.
+ * `repo` names the repository explicitly (`[HOST/]OWNER/REPO`) for callers
+ * whose workspace resolves none, and then needs no checkout either. Its host
+ * must be portless: this leg travels through `gh api --hostname`, which rejects
+ * a port, so a caller holding a `host:port/owner/repo` selector must decline
+ * this leg rather than spend a spawn on a query gh refuses.
  */
 export async function fetchGitHubPullRequestIssues(
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
   numbers: readonly number[],
+  repo?: string,
+  options?: { signal?: AbortSignal },
 ): Promise<FetchGitHubPullRequestIssuesResult> {
-  const gitRoot = findGitRoot(cwd);
+  if (repo !== undefined && !isSafeGhRepoArg(repo)) {
+    return {
+      kind: 'failed',
+      message: 'invalid pull request repository',
+      gitRoot: findGitRoot(cwd) ?? cwd,
+    };
+  }
+  const gitRoot =
+    findGitRoot(cwd) ?? (repo !== undefined && existsSync(cwd) ? cwd : null);
   if (!gitRoot) return { kind: 'not_a_repo' };
   // Safe integers only: an integer-valued double at or beyond 1e21 renders
   // in exponential notation, an invalid GraphQL Int literal that would fail
@@ -250,6 +288,13 @@ export async function fetchGitHubPullRequestIssues(
   ];
   const pullRequests = new Map<number, GitHubPullRequestIssues>();
   for (let i = 0; i < valid.length; i += GITHUB_PR_ISSUES_BATCH_SIZE) {
+    if (options?.signal?.aborted) {
+      return {
+        kind: 'failed',
+        message: 'The operation was aborted',
+        gitRoot,
+      };
+    }
     const chunk = valid.slice(i, i + GITHUB_PR_ISSUES_BATCH_SIZE);
     let stdout: string;
     try {
@@ -257,6 +302,8 @@ export async function fetchGitHubPullRequestIssues(
         gitRoot,
         env,
         buildPullRequestIssuesQuery(chunk),
+        repo,
+        options?.signal,
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {

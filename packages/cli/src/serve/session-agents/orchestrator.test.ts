@@ -30,7 +30,7 @@ import {
   MAX_EXTERNAL_RECORD_STEP_TITLE_LENGTH,
   MAX_EXTERNAL_RECORD_STEPS,
   MAX_EXTERNAL_RECORD_TEXT_LENGTH,
-} from '../../acp-integration/session-external-record-params.js';
+} from '@qwen-code/serve/support/acp-integration/session-external-record-params.js';
 import { SessionAgentEventHub } from './events.js';
 import {
   RECORD_RECOVERY_WATCH_MAX_MS,
@@ -670,6 +670,11 @@ describe('SessionAgentOrchestrator', () => {
       clientMessageId: 'm1',
     });
     const runId = runs[0]!.runId;
+    expect(frames.at(-1)).toMatchObject({
+      runId,
+      executionMode: 'managed-host',
+      status: 'queued',
+    });
     const first = await orchestrator.pickupForHost('h1', ['claude']);
     const lease = {
       sessionId: SESSION,
@@ -712,6 +717,8 @@ describe('SessionAgentOrchestrator', () => {
       ok: true,
     });
     expect((await orchestrator.snapshot(SESSION))[0]).toMatchObject({
+      runId,
+      executionMode: 'managed-host',
       status: 'queued',
     });
     const second = await orchestrator.pickupForHost('h1', ['claude']);

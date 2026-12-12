@@ -108,8 +108,8 @@ function mergeInto(
         for (const [name, entry] of Object.entries(value)) {
           if (
             name === '__proto__' ||
-            name === 'constructor' ||
-            name === 'prototype'
+            (field !== 'skillOverrides' &&
+              (name === 'constructor' || name === 'prototype'))
           )
             continue;
           next[name] = structuredClone(entry);

@@ -75,6 +75,7 @@ export {
   DateChangeAttachment,
   CriticalSystemReminderAttachment,
   StreamInterruptionAttachment,
+  CodeModeReceiptAttachment,
   WorkflowKeywordRequestAttachment,
   UltraEffortEnterAttachment,
   UltraEffortExitAttachment,
@@ -83,6 +84,7 @@ export {
   // Queue & Commands
   QueuedCommandAttachment,
   // Task & Agent
+  BackgroundTaskStatusAttachment,
   TaskReminderAttachment,
   TodoReminderAttachment,
   AgentMentionAttachment,
@@ -102,7 +104,9 @@ export {
   HookStoppedContinuationAttachment,
   HookSystemMessageAttachment,
   HookPermissionDecisionAttachment,
+  AsyncHookResponseAttachment,
   TeamContextAttachment,
+  TeammateMailboxAttachment,
   // Post-compact restore
   PostCompactRestoredFilesAttachment,
 } from './types.js';
@@ -149,6 +153,7 @@ export {
 
 export {
   getSkillListingConfig,
+  formatSkillListing,
   getSkillListingAttachments,
   resetSkillListingState,
   buildInvokedSkillsAttachment,
@@ -160,6 +165,7 @@ export {
   getCriticalSystemReminderAttachment,
   getTokenUsageAttachment,
   getCompactionReminderAttachment,
+  getCodeModeReceiptAttachments,
 } from './generators/system-generators.js';
 export { getEnvironmentAttachments } from './generators/environment-generators.js';
 export { getSessionContextAttachments } from './generators/session-context-generators.js';

@@ -33,8 +33,8 @@ public final class SshRuntimeProviderFactory implements RuntimeProviderFactory, 
         if (!settings.getHarness().isWorkspaceFilesEnabled() || broker.getSsh().getNodes().isEmpty()) {
             throw new IllegalStateException("SSH Runtime requires Workspace files and configured nodes");
         }
-        if (!"session".equals(broker.getIsolationClass()) || broker.isSessionCreateWarm()) {
-            throw new IllegalStateException("SSH Runtime requires Session isolation without Session-create warm");
+        if (!"session".equals(broker.getIsolationClass())) {
+            throw new IllegalStateException("SSH Runtime requires Session isolation");
         }
         Set<String> nodeIds = new HashSet<>();
         for (var node : broker.getSsh().getNodes()) {

@@ -13,6 +13,7 @@
  *   - getCriticalSystemReminderAttachment(): Build a critical reminder
  *   - getTokenUsageAttachment(): Report token budget status
  *   - getCompactionReminderAttachment(): Prompt compaction reminder
+ *   - getCodeModeReceiptAttachments(): Receipts of undelivered CodeMode scripts
  */
 
 import {
@@ -22,7 +23,9 @@ import {
   CriticalSystemReminderAttachment,
   TokenUsageAttachment,
   CompactionReminderAttachment,
+  CodeModeReceiptAttachment,
 } from '../types.js';
+import { drainCodeModeReceipts } from '../../codemode/session.js';
 import { getCurrentLocalDate } from '../../utils/date.js';
 import type { Message } from '../../protocol/transcript/message.js';
 
@@ -118,4 +121,19 @@ export function getTokenUsageAttachment(
  */
 export function getCompactionReminderAttachment(): CompactionReminderAttachment {
   return new CompactionReminderAttachment({ type: 'compaction_reminder' });
+}
+
+/**
+ * Receipts of CodeMode scripts whose results never reached the model. Pass the
+ * agent's id for a subagent; the main agent's receipts are keyed without one.
+ */
+export function getCodeModeReceiptAttachments(
+  ctx: AttachmentToolUseContext,
+  agentId?: string,
+): CodeModeReceiptAttachment[] {
+  if (!ctx.config) return [];
+  const receipts = drainCodeModeReceipts(ctx.config, agentId);
+  return receipts.length
+    ? [new CodeModeReceiptAttachment({ type: 'code_mode_receipt', receipts })]
+    : [];
 }

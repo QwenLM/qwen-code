@@ -43,6 +43,9 @@ test('full standalone keeps More and its theme action @smoke', async ({
   await page.goto('/?language=en-US');
   await ready(page);
   await expect(page.locator(rail)).toBeVisible();
+  await expect(
+    page.locator(rail).getByRole('button', { name: 'Settings', exact: true }),
+  ).toBeVisible();
   await page
     .locator(rail)
     .getByRole('button', { name: 'More', exact: true })
@@ -50,7 +53,7 @@ test('full standalone keeps More and its theme action @smoke', async ({
   const menu = page.locator('[data-web-shell-sidebar-more]');
   await expect(
     menu.getByRole('button', { name: 'Settings', exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await menu
     .getByRole('button', { name: 'Switch to light theme', exact: true })
     .click();
