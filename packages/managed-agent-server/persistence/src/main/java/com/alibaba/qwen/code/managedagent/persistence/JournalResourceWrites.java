@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Set;
 
 final class JournalResourceWrites {
+    static final String DEFAULT_USER_PREFIX = "tenant-default-instructions-";
     private final JournalFencing fencing;
     private final JournalStoreRows storeRows;
     private final JdbcTemplate jdbc;
@@ -63,13 +64,15 @@ final class JournalResourceWrites {
         JournalStoreRows.validateScope(tenantId, workspaceId, sessionId);
         String prefix = switch (kind) {
             case InstructionTexts.WORKSPACE_KIND -> "workspace-instructions-";
+            case DEFAULT_USER_PREFIX -> DEFAULT_USER_PREFIX;
             case InstructionTexts.USER_KIND -> "user-instructions-";
             default -> throw JournalStoreRows.invalid("Unknown instruction resource kind.");
         };
         if (InstructionTexts.requireText(text).isEmpty()) {
             throw JournalStoreRows.invalid("An empty instruction layer publishes no resource.");
         }
-        return publishAgentResource(tenantId, workspaceId, sessionId, kind, prefix,
+        String storedKind = DEFAULT_USER_PREFIX.equals(kind) ? InstructionTexts.USER_KIND : kind;
+        return publishAgentResource(tenantId, workspaceId, sessionId, storedKind, prefix,
                 text.getBytes(StandardCharsets.UTF_8));
     }
 

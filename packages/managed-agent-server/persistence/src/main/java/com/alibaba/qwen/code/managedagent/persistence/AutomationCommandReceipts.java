@@ -22,6 +22,24 @@ final class AutomationCommandReceipts {
         this.commands = commands;
     }
 
+    // Called under the Session lock. A delayed create must not become the recipient's schedule.
+    String projectionActor(String tenantId, String sessionId, String scheduleId) {
+        String owner = jdbc.query("SELECT COALESCE(owner_actor_key, creator_actor_key) FROM ma_session"
+                        + " WHERE tenant_id = ? AND session_id = ?",
+                (row, index) -> row.getString(1) == null ? "" : row.getString(1), tenantId, sessionId)
+                .stream().findFirst().orElse("");
+        if (!jdbc.queryForList("SELECT 1 FROM ma_request_receipt r JOIN ma_session s"
+                + " ON r.tenant_id = s.tenant_id AND r.session_id = s.session_id"
+                + " WHERE r.tenant_id = ? AND r.session_id = ? AND r.schedule_id = ?"
+                + " AND r.namespace = 'AUTOMATION' AND r.state = 'PENDING'"
+                + " AND s.execution_actor_key IS NOT NULL AND r.actor_id <> s.execution_actor_key"
+                + " LIMIT 1 FOR UPDATE", tenantId, sessionId, scheduleId).isEmpty()) {
+            throw new ManagedAgentException(403, "session_operation_forbidden",
+                    "The automation was requested by a previous Session owner.");
+        }
+        return owner;
+    }
+
     Optional<CommandRow> findCommand(String tenantId,
             String idempotencyKey) {
         return jdbc

@@ -141,12 +141,7 @@ public class JdbcAutomationLedgerStore
                     "Schedule projection requires the journal transaction.");
         }
         ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
-        String actorId = jdbc.query("SELECT COALESCE(owner_actor_key, creator_actor_key) AS actor_id FROM ma_session"
-                        + " WHERE tenant_id = ? AND session_id = ?",
-                (result, row) -> {
-                    String actor = result.getString("actor_id");
-                    return actor == null ? "" : actor;
-                }, tenantId, sessionId).stream().findFirst().orElse("");
+        String actorId = receipts.projectionActor(tenantId, sessionId, record.required("scheduleId").asText());
         JsonNode limit = record.required("catchUpLimit");
         JsonNode gate = record.required("gate");
         String gateCommand = gate.isTextual() ? gate.textValue() : null;

@@ -476,7 +476,7 @@ use the recipient's live Workspace grant for execution. Automation management fo
 Harness and its runtime attachment to release and settle pending work before
 requesting handover. The first release supports the `qwen-code` agent with the
 local files tool profile and excludes child lineages,
-owner-only Sessions, and Sessions with bound schedules, personal memory, MCP servers, or pinned user instructions.
+owner-only Sessions, and Sessions with live schedules, unresolved schedule firings, personal memory, MCP servers, or pinned personal instructions. Newly identified tenant defaults allow transfer. Older user pins of unknown origin still block it.
 
 
 Close, archive and delete are durable `ma_operation` execution units. Each answers

@@ -10,9 +10,9 @@
 
 ## 首版范围
 
-先支持本地 Workspace 中处于活跃、空闲状态的共享公开根会话。接收人必须已具备该 Workspace 的 `OPERATOR` 或 `OWNER`。当前 owner 才能发起移交，只有旧数据缺少 owner 时才回退到记录的 creator。两者都查不到的会话不可移交。移交保留原 Session ID、Workspace 绑定和 creator 记录，Workspace 角色由现有授权机制管理。
+先支持本地 Workspace 中处于活跃、空闲状态的共享公开根会话。接收人必须已具备该 Workspace 的 `OPERATOR` 或 `OWNER`。当前 owner 才能发起移交，只有旧数据缺少 owner 时才回退到记录的 creator。两者都查不到的会话不可移交。移交保留原 Session ID、Workspace 绑定和 creator 记录，移交不会授予任何 Workspace 角色。
 
-首版排除子会话、已有子会话的根会话、`owner-only` 会话、绑定个人记忆或定时执行的会话、配置了 MCP 服务器或已固定用户指令的会话、使用前台 Shell 工具配置的会话，以及外部和 SSH Workspace。移交前检查排队输入、准备中或运行中的侧查询、未完成的审批或操作，以及仍保留的运行时。现有存储无法证明安全边界时，应在交付前进一步缩小支持范围。首版入口是 Managed Agent 公共 HTTP API，WebShell UI 和 ACP 入口可独立推进。
+首版排除子会话、已有子会话的根会话、`owner-only` 会话、绑定个人记忆、仍有生效的定时任务或尚未完成触发结果核对的会话、配置了 MCP 服务器或已固定用户指令的会话、使用前台 Shell 工具配置的会话，以及外部和 SSH Workspace。移交前检查排队输入、准备中或运行中的侧查询、未完成的审批或操作，以及仍保留的运行时。现有存储无法证明安全边界时，应在交付前进一步缩小支持范围。首版入口是 Managed Agent 公共 HTTP API，WebShell UI 和 ACP 入口可独立推进。
 
 已就绪的会话工作树在同一事务中随会话一起移交。尚未移除且不处于就绪态的工作树会阻止会话移交。清理工作树仍须满足现有 Git 安全检查，且会话已结束、新 owner 具备当前有效的 Workspace 写权限。
 
@@ -28,6 +28,10 @@
 首版采用的规则是，符合范围的根会话移交后，新 Turn 使用新 owner 当时有效的 Workspace 授权来执行。维护者欢迎提交 PR，并未确认具体执行语义。请求发起人仍须通过自己的 `OPERATOR` 检查。旧 owner 如果仍具备普通 Workspace operator 权限，可保留这些权限，但失去以会话 owner 身份发起新移交的资格。用 `execution_actor_key` 持久化移交后的执行身份。creator 字段和历史创建回执继续用于记录原始创建者。未设置执行身份的会话继续依据 creator 授权。
 
 让 `AgentSessionQueries` 的准入与能力读取、带锁命令准入及 `WorkspaceAttachmentAuthorizer` 的实际执行使用同一条根会话执行身份规则。保留现有 Workspace 绑定和 generation 校验。提交 Turn 和重命名都要求调用者仍是 Workspace operator，且当前执行身份仍有执行权限。已有 CWD 操作在结算时重查执行身份和操作发起者的权限。取消 Turn 保留调用者的 operator 检查，使执行身份被撤权后仍可停止已受理的 Turn。生命周期与自动化操作按当前 owner 校验。保留共享 Workspace 指令，下次创建 Harness 时解析接收人的用户指令，Action 应答沿用现有的 Workspace operator 规则。撤销新 owner 的授权后，新 Turn 的准入和执行都必须失败。需验证空闲、可复用的 Hosted 运行时不会继续保留旧 actor 的凭据。首版在运行时 attachment 尚未释放时拒绝移交。后续版本可以在验证绑定可安全复用、或先隔离并替换绑定后，再支持这类移交。修改共享执行校验前要检查现有调用方，以免改变其他路径的行为。
+
+回放提交、取消和重命名命令时，调用者仍须通过 Workspace 可见性和角色校验。无论命令记录于移交前还是移交后，原请求记录者或会话当前所有者均可回放。因此，原所有者仍能重试自己的请求。创建和移交回执各自沿用独立的回放规则。
+
+新固定的租户默认指令使用独立的资源 ID 前缀。无法确认来源的旧用户指令仍会阻止移交。自动化请求的认领窗口过期后保留幂等绑定。延迟到达的定时任务在写入时持有会话锁，并核对请求者与移交后的执行身份。
 
 ## 文件与验证
 

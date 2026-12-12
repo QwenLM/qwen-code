@@ -1101,12 +1101,12 @@ public class ManagedAgentService implements UserMessagePolicy {
         // recorded submit still answers after a delete and through a
         // Harness outage. See createSession. The gates above pass every
         // operator, but the recorded outcome stays scoped to its recorder
-        // and the Session's creator — and the gate runs when the key
+        // and the Session's current owner — and the gate runs when the key
         // exists, before any digest comparison: a reused key's
         // idempotency_conflict would otherwise name the live key. The
         // gate's own refusal still differs from a fresh key's for a
         // fellow OPERATOR; only the below-OPERATOR arms answer uniformly.
-        Admission replay = replayForCreator(tenantId, SUBMIT,
+        Admission replay = replayForRecorderOrOwner(tenantId, SUBMIT,
                 idempotencyKey, requestDigest, session, actorId);
         if (replay != null) {
             CommandAdmission body = response(tenantId, replay);
@@ -1118,7 +1118,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         // delete. beginLifecycle orders its DELETED 404 the same way,
         // below its replay return. The facts gate follows the replay: it
         // certifies new work only, so a recorded outcome always answers —
-        // a re-registration, a DRAINING row or a creator demotion must not
+        // a re-registration, a DRAINING row or an execution actor demotion must not
         // retire it.
         inputPolicy.requireVisibleSession(session);
         inputPolicy.requireSubmitterFacts(session, actorId);
@@ -1150,12 +1150,12 @@ public class ManagedAgentService implements UserMessagePolicy {
         SessionRecord session = store.requireSession(tenantId, sessionId);
         // The same split as submitTurn, on cancel's narrower rule — the
         // caller's OPERATOR and the Session's executable shape, never the
-        // creator-keyed facts: the role stays above the replay, so a
+        // root execution facts: the role stays above the replay, so a
         // recorded cancel still answers after the Session leaves ACTIVE or
         // Workspace files turn off, and only a fresh key meets the refusals
         // below.
         requireCancellerRole(session, actorId);
-        Admission replay = replayForCreator(tenantId, CANCEL,
+        Admission replay = replayForRecorderOrOwner(tenantId, CANCEL,
                 idempotencyKey, requestDigest, session, actorId);
         if (replay != null) {
             CommandAdmission body = response(tenantId, replay);
@@ -1234,7 +1234,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         // which answers idempotency_conflict. The actor gates stay ahead
         // of the outcome, exactly as the fresh path applies them — the
         // OPERATOR role, whose 404 arm covers the read grant, and the
-        // creator half, because the recorded outcome stays creator-scoped —
+        // owner fallback for a caller who did not record the outcome —
         // and the read-only probe never writes the receipt
         // settleRenameSync would create for a fresh key.
         StoreModels.CommandRecord recorded = store.findCommand(tenantId,
@@ -1258,7 +1258,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     sessionId);
             inputPolicy.requireSubmitterRole(session, actorId);
             if (!recordedByCaller(recorded, actorId)) {
-                requireReplayCreator(session, actorId);
+                requireReplayOwner(session, actorId);
             }
             // The replay comparison digests the title as sent, never the
             // validated form: a title that fails validation cannot match a
@@ -1766,7 +1766,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                         || actorId.isEmpty() ? Map.of()
                         : submitterGrants(tenantId, actorId, grantWorkspaces);
         // The admission conjunct this mirrors: the caller's role above,
-        // and the creator-keyed execution facts of each candidate Session,
+        // and the root execution facts of each candidate Session,
         // batched exactly like the close state — skipped when the grant
         // read already proved nothing on the page can be admitted, the
         // zero-query shape the removed creator chain provided.
@@ -2104,17 +2104,17 @@ public class ManagedAgentService implements UserMessagePolicy {
                 validRenameTitle(title)));
     }
 
-    // The creator half of the replay gate, deferred into the replay arm:
+    // The owner half of the replay gate, deferred into the replay arm:
     // the read-grant and role halves already ran above the replay, and a
     // recorded outcome answers to the actor who recorded it or to the
-    // Session's creator. A legacy Session has no per-actor mutation gate
+    // Session's current owner. A legacy Session has no per-actor mutation gate
     // at all.
-    private void requireReplayCreator(SessionRecord session,
+    private void requireReplayOwner(SessionRecord session,
             String actorId) {
         if (session.workspace() != null
-                && !workspaces.createdSession(session.tenantId(), actorId,
+                && !workspaces.isSessionOwner(session.tenantId(), actorId,
                         session.sessionId())) {
-            // Below the recorder/creator pass, so a recorded outcome still
+            // Below the recorder/owner pass, so a recorded outcome still
             // answers its own actors on a tombstone; every other actor
             // meets the reads' 404 there, never the live-Session 409 that
             // would name the row.
@@ -2130,7 +2130,7 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     // Cancelling aborts work that is already running, so it needs the
     // caller's OPERATOR and the Session's executable shape, not the
-    // creator-keyed execution facts new work certifies: the delivery
+    // root execution facts new work certifies: the delivery
     // reuses the admitted attachment and re-checks no grants. The role half
     // runs above the replay and the shape half below it, so a recorded
     // cancel still answers through an outage — the same split as submit.
@@ -2342,13 +2342,13 @@ public class ManagedAgentService implements UserMessagePolicy {
                 .orElse(null);
     }
 
-    // The creator-gated twin: the moment the key exists the caller must
-    // be the actor its receipt recorded or the Session's creator, before
+    // The owner-gated twin: the moment the key exists the caller must
+    // be the actor its receipt recorded or the Session's current owner, before
     // the digest comparison runs — its idempotency_conflict would
     // otherwise confirm to another actor that the key is live. A fresh key
     // never gates here; it meets the visibility and shape refusals below
     // the replay.
-    private Admission replayForCreator(String tenantId, String operation,
+    private Admission replayForRecorderOrOwner(String tenantId, String operation,
             String idempotencyKey, String requestDigest,
             SessionRecord session, String actorId) {
         StoreModels.CommandRecord command = store.findCommand(tenantId,
@@ -2360,7 +2360,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             requireReceiptVisibility(command, actorId);
         }
         if (!recordedByCaller(command, actorId)) {
-            requireReplayCreator(session, actorId);
+            requireReplayOwner(session, actorId);
         }
         return store.replayCommand(tenantId, operation, idempotencyKey,
                 requestDigest);
@@ -2380,13 +2380,13 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         store.findCommand(tenantId, operation, idempotencyKey)
                 .filter(command -> !recordedByCaller(command, actorId))
-                .ifPresent(command -> requireReplayCreator(session,
+                .ifPresent(command -> requireReplayOwner(session,
                         actorId));
     }
 
     // The recorder half of the replay admission: a command receipt names
     // the actor whose own retry the recorded outcome answers. An
-    // unattributed or unstamped receipt leaves the creator gate in place.
+    // unattributed or unstamped receipt leaves the owner gate in place.
     private boolean recordedByCaller(StoreModels.CommandRecord command,
             String actorId) {
         return command.admitsReplayBy(actorId);

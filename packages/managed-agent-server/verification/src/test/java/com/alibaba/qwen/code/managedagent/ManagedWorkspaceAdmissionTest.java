@@ -2340,6 +2340,36 @@ class ManagedWorkspaceAdmissionTest {
     }
 
     @Test
+    void handoverMovesReplayAuthorityButPreservesTheRecorder() {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage-a");
+        grant(tenant, "ws-a", "recipient", true);
+        grant(tenant, "ws-a", "recorder", true);
+        ManagedAgentService enabled = boundServiceWithWorkingHarness();
+        enabled.renameSession(tenant, "actor-a", "before", session, "Original");
+        enabled.handoverSession(tenant, "actor-a", "transfer", session, "recipient");
+        assertThat(enabled.renameSession(tenant, "actor-a", "before", session, "Original").replayed()).isTrue();
+        assertThat(enabled.renameSession(tenant, "recipient", "before", session, "Original").replayed()).isTrue();
+
+        enabled.renameSession(tenant, "recorder", "rename", session, "Updated");
+        String digest = new RequestDigests().digest(Map.of("sessionId", session, "title", "Updated"));
+        assertRefused(() -> store.settleRenameSync(tenant, "rename", digest, session, "Updated", "actor-a"),
+                "workspace_unavailable");
+        var input = List.of(new InputBlock("text", "go"));
+        String turn = enabled.submitTurn(tenant, "recorder", "submit", session, input).turnId();
+        enabled.cancelTurn(tenant, "recorder", "cancel", session, turn);
+        for (String actor : List.of("recipient", "recorder")) {
+            assertThat(enabled.renameSession(tenant, actor, "rename", session, "Updated").replayed()).isTrue();
+            assertThat(enabled.submitTurn(tenant, actor, "submit", session, input).replayed()).isTrue();
+            assertThat(enabled.cancelTurn(tenant, actor, "cancel", session, turn).replayed()).isTrue();
+        }
+        assertRefused(() -> enabled.renameSession(tenant, "actor-a", "rename", session, "Updated"), "workspace_unavailable");
+        assertRefused(() -> enabled.submitTurn(tenant, "actor-a", "submit", session, input), "workspace_unavailable");
+        assertRefused(() -> enabled.cancelTurn(tenant, "actor-a", "cancel", session, turn), "workspace_unavailable");
+    }
+
+    @Test
     void handoverMovesExecutionAuthorityAndReplaysTheOriginalReceipt() throws Exception {
         String tenant = UUID.randomUUID().toString();
         String sessionId = boundSession(tenant);
@@ -2579,6 +2609,8 @@ class ManagedWorkspaceAdmissionTest {
     @ParameterizedTest
     @CsvSource({
         "approval, turn_active",
+        "child-run, session_context_busy",
+        "pending-command, session_context_busy",
         "operation, session_context_busy",
         "queued-input, session_context_busy",
         "turn-recovery, session_context_busy",
@@ -2595,6 +2627,18 @@ class ManagedWorkspaceAdmissionTest {
                     + "revision,gmt_create,record_kind,state,action_id,action_version,options_json)"
                     + " VALUES (?,?,'action','approval',1,1,'ACTION','requested','approval',1,?)",
                     tenant, session, "{\"expiresAt\":" + (System.currentTimeMillis() + 100_000) + "}");
+            case "child-run" -> jdbc.update("INSERT INTO ma_session_record"
+                    + " (tenant_id, session_id, domain, record_id, revision, gmt_create, record_kind, workspace_id, record_resource_id)"
+                    + " VALUES (?, ?, 'child_run', 'unfinished', 1, 1, 'DOMAIN', 'ws-a', 'child-ref')", tenant, session);
+            case "pending-command" -> {
+                ManagedAgentProperties settings = new ManagedAgentProperties();
+                settings.getHarness().setWorkspaceFilesEnabled(true);
+                var enabled = VerificationFixtures.managedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {},
+                        registry, settings, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+                new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                        enabled.beginSessionMutation(tenant, "RENAME_SESSION", "pending",
+                                "digest", session, SessionMutationKind.RENAME, "actor-a"));
+            }
             case "operation" -> LegacyCwdOperations.seed(jdbc, store, tenant, session, "actor-a", "actor-digest",
                     "pending-cwd", "digest", "child", 1);
             case "queued-input" -> jdbc.update("INSERT INTO ma_user_message (tenant_id,session_id,message_id,"
@@ -2676,6 +2720,9 @@ class ManagedWorkspaceAdmissionTest {
 
         service.handoverSession(tenant, "actor-a", "transfer", session, "operator2");
         assertThat(ledger.findCommand(tenant, "former")).contains(former);
+        var late = mapper.createObjectNode().put("scheduleId", "schedule");
+        assertRefused(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                ledger.projectSchedule(tenant, "ws-a", session, 1, late, 3)), "session_operation_forbidden");
         assertThat(jdbc.queryForObject("SELECT resource_id FROM ma_resource WHERE tenant_id = ?"
                         + " AND session_id = ? AND kind = ?", String.class, tenant, session, InstructionTexts.WORKSPACE_KIND))
                 .isEqualTo(pinned.resourceId());
@@ -2704,6 +2751,8 @@ class ManagedWorkspaceAdmissionTest {
     @CsvSource({
         "unbound, handover_unsupported",
         "archived, session_state_conflict",
+        "memory, handover_unsupported",
+        "mcp-settings, handover_unsupported",
         "private, handover_unsupported",
         "shell, handover_unsupported",
         "mcp, handover_unsupported",
@@ -2754,6 +2803,9 @@ class ManagedWorkspaceAdmissionTest {
                 jdbc.update("UPDATE ma_workspace SET workspace_kind = 'CHILD_GIT', parent_workspace_id = 'ws-parent',"
                         + " is_default = FALSE WHERE tenant_id = ? AND workspace_id = 'ws-a'", tenant);
             }
+            case "memory" -> jdbc.update("UPDATE ma_session SET owner_only = TRUE, memory_store_id = 'personal'"
+                    + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
+            case "mcp-settings" -> installHandoverMcpSettings(tenant, session);
             case "private" -> jdbc.update("UPDATE ma_session SET owner_only = TRUE WHERE tenant_id = ? AND session_id = ?",
                     tenant, session);
             case "shell", "mcp" -> jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE tenant_id = ? AND session_id = ?",
@@ -2774,9 +2826,68 @@ class ManagedWorkspaceAdmissionTest {
         assertHandoverRefusedWithoutMutation(tenant, session, expectedCode);
         if ("scheduled".equals(shape)) {
             jdbc.update("UPDATE ma_schedule SET state = 'retired' WHERE tenant_id = ? AND session_id = ?", tenant, session);
+            jdbc.update("INSERT INTO ma_schedule_occurrence (tenant_id, schedule_id, occurrence_key, run_id,"
+                    + " session_id, trigger_kind, outcome, definition_revision, fence, gmt_create, gmt_modified)"
+                    + " VALUES (?, 'handover-schedule', 'slot', 'run', ?, 'schedule', 'firing', 1, 1, 1, 1)", tenant, session);
+            assertHandoverRefusedWithoutMutation(tenant, session, "handover_unsupported");
+            jdbc.update("UPDATE ma_schedule_occurrence SET outcome = 'skipped' WHERE tenant_id = ?", tenant);
             service.handoverSession(tenant, "actor-a", "after-retirement", session, "operator2");
             assertThat(registry.isSessionOwner(tenant, "operator2", session)).isTrue();
         }
+    }
+
+    private void installHandoverMcpSettings(String tenant, String session) {
+        String operation = UUID.randomUUID().toString();
+        String body = """
+                {"kind":"hosted-mcp-settings","schemaVersion":1,"operationId":"%1$s","revision":1,
+                 "previousRecordRef":null,"servers":[{"serverId":"docs","serverRevision":1,
+                 "definitionDigest":"%2$s","state":"enabled"}],"command":{"operationId":"%1$s",
+                 "actorKey":"%2$s","action":"add","serverId":"docs","expectedRevision":0,
+                 "server":{"serverId":"docs","serverRevision":1,"definitionDigest":"%2$s"}}}
+                """.formatted(operation, "a".repeat(64));
+        byte[] bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version,"
+                + " byte_length, sha256, storage_kind, inline_bytes, state, gmt_create, last_verified_at)"
+                + " VALUES (?, 'ws-a', ?, 'mcp', 'managed-config_install', 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1, 1)",
+                tenant, session, bytes.length, org.apache.commons.codec.digest.DigestUtils.sha256Hex(bytes), bytes);
+        jdbc.update("INSERT INTO ma_session_record (record_kind, tenant_id, workspace_id, session_id, domain,"
+                + " record_id, revision, record_resource_id, gmt_create, settled_at, first_sequence)"
+                + " VALUES ('DOMAIN', ?, 'ws-a', ?, 'config_install', 'hosted-mcp-settings', 1, 'mcp', 1, 1, 1)", tenant, session);
+    }
+
+    @Test
+    void handoverPreservesTenantDefaultProvenanceAndLoadsRecipientInstructions() {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage-a");
+        grant(tenant, "ws-a", "operator2", true);
+        var instructions = new com.alibaba.qwen.code.managedagent.persistence.ManagedInstructionStore(
+                jdbc, registry, null);
+        instructions.setWorkspace(tenant, "actor-a", "ws-a", null, "workspace");
+        instructions.setDefaultUser(tenant, null, "tenant default");
+        instructions.setUser(tenant, "operator2", null, "recipient");
+        var pins = new com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionInstructions(
+                jdbc, transactionManager, instructions, sessionStore);
+        var before = pins.pin(tenant, session, "ws-a");
+        assertThat(before.user().kind()).isEqualTo(InstructionTexts.USER_KIND);
+        service.handoverSession(tenant, "actor-a", "transfer", session, "operator2");
+        var after = pins.pin(tenant, session, "ws-a");
+        assertThat(after.workspace()).isEqualTo(before.workspace());
+        assertThat(after.user().resourceId()).isNotEqualTo(before.user().resourceId());
+        assertThat(pins.pin(tenant, session, "ws-a")).isEqualTo(after);
+        assertRefused(() -> service.handoverSession(tenant, "operator2", "return", session, "actor-a"),
+                "handover_unsupported");
+    }
+
+    @Test
+    void handoverIgnoresRemovedWorktrees() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage-a");
+        grant(tenant, "ws-a", "operator2", true);
+        persistWorktree(tenant, session, "REMOVED");
+        service.handoverSession(tenant, "actor-a", "transfer", session, "operator2");
+        assertThat(registry.isSessionOwner(tenant, "operator2", session)).isTrue();
     }
 
     private void assertHandoverRefusedWithoutMutation(String tenant, String session, String code) {

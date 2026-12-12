@@ -91,8 +91,9 @@ final class WorkspaceSessionHandover {
                     "The Session worktree must be ready before handover.");
         }
         if (!owner.equals(recipientActorId) && !jdbc.queryForList("SELECT 1 FROM ma_resource"
-                + " WHERE tenant_id = ? AND session_id = ? AND kind = ? LIMIT 1 FOR UPDATE",
-                tenantId, sessionId, InstructionTexts.USER_KIND).isEmpty()) {
+                + " WHERE tenant_id = ? AND session_id = ? AND kind = ?"
+                + " AND resource_id NOT LIKE ? LIMIT 1 FOR UPDATE",
+                tenantId, sessionId, InstructionTexts.USER_KIND, JournalResourceWrites.DEFAULT_USER_PREFIX + "%").isEmpty()) {
             throw new ManagedAgentException(409, "handover_unsupported",
                     "Sessions with pinned user instructions do not support ownership handover.");
         }

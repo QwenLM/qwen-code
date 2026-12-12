@@ -60,7 +60,7 @@ final class AgentSessionCommands {
 
     // A bound Session may be renamed under the Workspace-files opt-in
     // (the service checks the caller's Workspace role and the Session's
-    // creator-keyed execution facts); unarchive stays gated.
+    // root execution facts); unarchive stays gated.
     boolean boundRenameAllowed(SessionMutationKind kind) {
         return kind == SessionMutationKind.RENAME && workspaceFilesEnabled;
     }
@@ -82,8 +82,8 @@ final class AgentSessionCommands {
         sessionPolicies.requirePublicChildImmutable(session);
         // A bound Session's later Turn needs the same deployment opt-in as
         // its initial one; the service admits any caller holding OPERATOR
-        // on the bound Workspace while the Session's creator-keyed
-        // execution facts hold.
+        // on the bound Workspace while the root execution actor retains
+        // access to that binding.
         if (session.workspace() != null && !workspaceFilesEnabled) {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
@@ -230,10 +230,10 @@ final class AgentSessionCommands {
                 operationId);
     }
 
-    // The discovery arm of the replay's recorder/creator rule: once this
+    // The discovery arm of the replay's recorder/owner rule: once this
     // method finds an existing RENAME command receipt under the Session
     // lock, the request may only reuse it when the caller is its recorder
-    // (the receipt's actor) or the Session's creator. The alternatives —
+    // (the receipt's actor) or the Session's current owner. The alternatives —
     // replaying the recorder's receipt, or failing a digest comparison
     // against a different title — would hand the recorder's recorded
     // outcome to the racer or name the live key before authorization.
@@ -243,7 +243,7 @@ final class AgentSessionCommands {
     // live-Session refusal.
     void requireRenameReplayOwner(SessionRecord session, CommandRecord previous, String actorId) {
         if (!previous.admitsReplayBy(actorId) && session.workspace() != null
-                && !workspaces.createdSession(session.tenantId(), actorId,
+                && !workspaces.isSessionOwner(session.tenantId(), actorId,
                         session.sessionId())) {
             if ("DELETED".equals(session.status())) {
                 throw new ManagedAgentException(404, "session_not_found",

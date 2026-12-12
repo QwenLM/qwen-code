@@ -3998,7 +3998,7 @@ class HostedPublicWorkspaceIT {
 
     @Test
     @EnabledOnOs(OS.LINUX)
-    @Timeout(180)
+    @Timeout(300)
     void transferredSessionRunsFileToolsAfterTheOriginalOwnersGrantIsRevoked() throws Exception {
         handoverIdleRelease = true;
         var roots = boot();

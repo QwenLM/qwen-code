@@ -2230,7 +2230,9 @@ class ManagedAgentApiContractTest {
         WorkspaceTestStorage.register(jdbc, tenant, "storage");
         jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
                 + " display_name, config_ref, policy_ref, state)"
-                + " VALUES (?, 'handover', 1, 'storage', 'Handover', 'config', 'policy', 'ACTIVE')", tenant);
+                + " VALUES (?, 'handover', 1, 'storage', 'Handover', ?, ?, 'ACTIVE')", tenant,
+                com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.CONFIG_REF,
+                com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.POLICY_REF);
         for (String actorId : List.of("actor-a", "recipient")) {
             jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                     + " VALUES (?, 'handover', ?, 'OPERATOR')", tenant, actorId);

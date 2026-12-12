@@ -174,7 +174,16 @@ class WorkspaceSessionRetentionMySqlIT {
                     }
                 });
                 awaitLatch(started);
-                assertThrows(TimeoutException.class, () -> pending.get(100, TimeUnit.MILLISECONDS));
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (jdbc.queryForList("SELECT 1 FROM performance_schema.data_lock_waits w"
+                        + " JOIN performance_schema.data_locks l ON l.engine_lock_id = w.blocking_engine_lock_id"
+                        + " JOIN performance_schema.threads t ON t.thread_id = w.blocking_thread_id"
+                        + " WHERE t.processlist_id = CONNECTION_ID() AND l.object_schema = DATABASE()"
+                        + " AND l.object_name = 'ma_session' LIMIT 1").isEmpty()) {
+                    assertThat(pending.isDone()).isFalse();
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+                }
                 return pending;
             });
             assertThat(contender.get(5, TimeUnit.SECONDS)).isEqualTo(handoverFirst ? "workspace_unavailable" : "turn_active");
