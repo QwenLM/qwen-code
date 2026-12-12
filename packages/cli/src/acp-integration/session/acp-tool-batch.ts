@@ -22,7 +22,12 @@ import {
   canonicalToolName,
   ToolNames,
 } from '@qwen-code/qwen-code-core/tools/tool-names.js';
-import { enforceFunctionResponseBudget } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
+import { getToolOutputRecovery } from '@qwen-code/qwen-code-core/tools/tool-output-recovery.js';
+import {
+  enforceFunctionResponseBudget,
+  finalizeToolResponses,
+  type ToolResponseBudgetEntry,
+} from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
 import {
   isShellProgressData,
   ToolConfirmationOutcome,
@@ -665,6 +670,7 @@ export async function runAcpToolBatch(
   const recordWithoutContext = (
     { request, executionRequest, response, status }: AgentLoopToolResult,
     responseParts: Part[],
+    finalized: ToolResponseBudgetEntry,
   ) => {
     const provenance = goalToolResultProvenance(
       executionRequest,
@@ -676,8 +682,13 @@ export async function runAcpToolBatch(
         callId: request.callId,
         status,
         resultDisplay: response.resultDisplay,
-        persistedOutputFiles: response.persistedOutputFiles,
-        artifacts: response.artifacts,
+        persistedOutputFiles:
+          finalized.persistedOutputFiles ??
+          responseParts
+            .map(getToolOutputRecovery)
+            .find((recovery) => recovery?.persistedOutputFiles)
+            ?.persistedOutputFiles,
+        artifacts: finalized.artifacts,
         error: response.error,
         errorType: response.errorType,
         executionStatus: response.executionStatus,
@@ -850,24 +861,33 @@ export async function runAcpToolBatch(
     );
     const responses = batch.responses ?? [];
     // A turn aborted while the client was told about the results keeps the
-    // output but not the PreToolUse context.
+    // output but not the PreToolUse context. Like the legacy session, redo the
+    // whole finalization (budget, persisted output, recovery notices) over the
+    // context-free parts. A context-bearing call's `persistedOutputFiles` may
+    // come from finalizing the parts with context, so it is dropped here; the
+    // files the tool or an earlier context-free pass produced still ride on the
+    // parts' recovery handle, and anything else is persisted again.
     const withoutContext =
       signal.aborted &&
       ordered.length === responses.length &&
       ordered.some(({ response }) => response.responsePartsWithoutHookContext)
-        ? enforceFunctionResponseBudget(
-            ordered.map(({ response, executionRequest }, index) => ({
-              callId: response.callId,
-              toolName: executionRequest.name,
-              responseParts:
-                response.responsePartsWithoutHookContext ??
-                responses[index].parts,
-              persistedOutputFiles: response.persistedOutputFiles,
-              artifacts: response.artifacts,
-            })),
-            config.getToolOutputBatchBudget?.() ?? Number.POSITIVE_INFINITY,
-            false,
-            false,
+        ? await finalizeToolResponses(
+            config,
+            ordered.map(({ response, executionRequest }, index) => {
+              const contextFree = response.responsePartsWithoutHookContext;
+              return {
+                callId: response.callId,
+                toolName: executionRequest.name,
+                responseParts: contextFree ?? responses[index].parts,
+                persistedOutputFiles: contextFree
+                  ? undefined
+                  : response.persistedOutputFiles,
+                artifacts: response.artifacts,
+              };
+            }),
+            new Map(
+              ordered.map(({ request }) => [request.callId, request.prompt_id]),
+            ),
           )
         : undefined;
     responses.forEach(({ callId, record }, index) => {
@@ -876,6 +896,7 @@ export async function runAcpToolBatch(
         recordWithoutContext(
           ordered[index],
           withoutContext[index].responseParts,
+          withoutContext[index],
         );
       } else {
         record?.();

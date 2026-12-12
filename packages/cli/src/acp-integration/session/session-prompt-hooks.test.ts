@@ -35,6 +35,10 @@ import { StreamInactivityTimeoutError } from '@qwen-code/qwen-code-core/core/str
 import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { REPETITIVE_TOOL_CALLS_HINT } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
 
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
 import type { FunctionCall, Part } from '@google/genai';
 
 import {
@@ -3322,6 +3326,89 @@ describe('Session', () => {
             ).not.toContain('P02A_PRE');
           },
         );
+
+        it('persists an oversized result without PreToolUse context when the turn is cancelled while notifying it', async () => {
+          const toolResultsDir = await fs.mkdtemp(
+            path.join(os.tmpdir(), 'acp-tool-results-'),
+          );
+          try {
+            let bytesWritten = 0;
+            Object.assign(mockConfig.storage, {
+              getToolResultsDir: () => toolResultsDir,
+            });
+            mockConfig.getToolOutputBatchBudget = vi
+              .fn()
+              .mockReturnValue(1_000);
+            mockConfig.getToolResultBytesWritten = vi
+              .fn()
+              .mockImplementation(() => bytesWritten);
+            mockConfig.trackToolResultBytes = vi
+              .fn()
+              .mockImplementation((bytes: number) => {
+                bytesWritten += bytes;
+              });
+            const execute = vi.fn().mockResolvedValue({
+              llmContent: 'x'.repeat(5_000),
+              returnDisplay: 'done',
+            });
+            let cancel: Promise<void> | undefined;
+            let cancelRequested = false;
+            vi.mocked(mockClient.sessionUpdate).mockImplementation(
+              async (params) => {
+                const update = params.update as {
+                  sessionUpdate?: string;
+                  status?: string;
+                };
+                if (
+                  !cancelRequested &&
+                  update.sessionUpdate === 'tool_call_update' &&
+                  update.status === 'completed'
+                ) {
+                  cancelRequested = true;
+                  // Cancel only once the scheduler has finalized the output
+                  // with the hook context, so the batch must redo it.
+                  await new Promise((resolve) => setTimeout(resolve, 200));
+                  cancel = session.cancelPendingPrompt();
+                }
+              },
+            );
+            mockChat.addHistory = vi.fn();
+
+            await runReadFile(
+              contextBus({ PreToolUse: preContext() }),
+              execute,
+              25_000,
+              1,
+            );
+            await cancel;
+
+            expect(cancel).toBeDefined();
+            const [recordedParts, recordedResult] =
+              mockChatRecordingService.recordToolResult.mock.calls.find(
+                ([, result]) => result.callId === 'call-ctx',
+              )!;
+            expect(recordedResult.persistedOutputFiles).toHaveLength(1);
+            expect(JSON.stringify(recordedParts)).toContain(
+              recordedResult.persistedOutputFiles![0],
+            );
+            expect(
+              JSON.stringify(
+                mockChatRecordingService.recordToolResult.mock.calls,
+              ),
+            ).not.toContain('P02A_PRE');
+            const persisted = await fs.readFile(
+              recordedResult.persistedOutputFiles![0],
+              'utf8',
+            );
+            expect(persisted).not.toContain('P02A_PRE');
+            expect(persisted).toBe('x'.repeat(5_000));
+            expect(
+              JSON.stringify(vi.mocked(mockChat.sendMessageStream).mock.calls),
+            ).not.toContain('P02A_PRE');
+          } finally {
+            await fs.rm(toolResultsDir, { recursive: true, force: true });
+          }
+        });
 
         it('leaves results unchanged when hooks return no context', async () => {
           const execute = vi.fn().mockResolvedValue({
