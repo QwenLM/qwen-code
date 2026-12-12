@@ -401,24 +401,26 @@ describe('qualified worktree Git status caching', () => {
   });
 
   it('shares one in-flight probe across concurrent unavailable reads', async () => {
-    let finish!: (status: GitWorkingTreeStatus | null) => void;
-    getGitWorkingTreeStatusMock.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
+    let finish!: (status: null) => void;
+    getGitWorkingTreeStatusMock.mockReturnValue(
+      new Promise<null>((resolve) => {
+        finish = resolve;
+      }),
     );
-    const { app, getStatus } = mountWorktreeRoute();
+    const { app, getStatus, resolveGitCwd } = mountWorktreeRoute();
     const pending = Array.from({ length: 5 }, () =>
       request(app)
         .get('/workspaces/primary/git')
         .then((response) => response),
     );
 
-    await vi.waitFor(() => {
+    try {
+      await vi.waitFor(() => expect(resolveGitCwd).toHaveBeenCalledTimes(5));
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(1);
-    });
-    finish(null);
+    } finally {
+      finish(null);
+    }
     const responses = await Promise.all(pending);
 
     expect(responses.map((response) => response.status)).toEqual([
@@ -467,76 +469,67 @@ describe('qualified worktree Git status caching', () => {
     expect(getStatus).not.toHaveBeenCalled();
   });
 
-  it('does not resurrect an evicted entry when its in-flight Git result arrives', async () => {
-    vi.spyOn(Date, 'now').mockReturnValue(1_000);
-    const evictedPath = '/work/main/.qwen/worktrees/evicted';
-    const resolvers = new Map<
-      string,
-      Array<(status: GitWorkingTreeStatus | null) => void>
-    >();
-    getGitWorkingTreeStatusMock.mockImplementation(
-      (cwd) =>
-        new Promise((resolve) => {
-          const pending = resolvers.get(cwd) ?? [];
-          pending.push(resolve);
-          resolvers.set(cwd, pending);
-        }),
-    );
-    const { app, getStatus, resolveGitCwd } = mountWorktreeRoute();
-    const requests: Array<Promise<unknown>> = [];
-    const start = (cwd: string) => {
-      const pending = request(app)
-        .get('/workspaces/primary/git')
-        .query({ cwd })
-        .then((response) => response);
-      requests.push(pending);
-      return pending;
-    };
+  it.each(['late-evicted', null])(
+    'preserves the replacement when an evicted probe returns %s',
+    async (branch) => {
+      const cwd = '/work/main/.qwen/worktrees/evicted';
+      let finishFirst!: (status: GitWorkingTreeStatus | null) => void;
+      let release!: () => void;
+      const original = new Promise<GitWorkingTreeStatus | null>((resolve) => {
+        finishFirst = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      getGitWorkingTreeStatusMock
+        .mockReturnValueOnce(original)
+        .mockImplementation(async () => {
+          await gate;
+          return workingTreeStatus();
+        });
+      const { app, getStatus, resolveGitCwd } = mountWorktreeRoute();
+      const requests: Array<Promise<unknown>> = [];
+      const start = (path: string) => {
+        const pending = request(app)
+          .get('/workspaces/primary/git')
+          .query({ cwd: path })
+          .then((response) => response);
+        requests.push(pending);
+        return pending;
+      };
+      const waitForProbes = (count: number) =>
+        vi.waitFor(() => {
+          expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(count);
+        });
 
-    const first = start(evictedPath);
-    await vi.waitFor(() => {
-      expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(1);
-    });
-    for (let index = 0; index < 64; index += 1) {
-      start(`/work/main/.qwen/worktrees/pending-${index}`);
-    }
-    await vi.waitFor(() => {
-      expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(65);
-    });
-
-    const revisited = start(evictedPath);
-    await vi.waitFor(() => {
-      expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(66);
-    });
-    resolvers.get(evictedPath)!.shift()!(
-      workingTreeStatus({ branch: 'late-evicted' }),
-    );
-    expect((await first).body.branch).toBe('late-evicted');
-    const third = start(evictedPath);
-    try {
-      await vi.waitFor(
-        () => {
-          expect(resolveGitCwd).toHaveBeenCalledTimes(67);
-        },
-        { timeout: 5_000 },
-      );
-    } finally {
-      for (const pending of resolvers.values()) {
-        for (const resolve of pending.splice(0)) {
-          resolve(workingTreeStatus());
+      try {
+        const first = start(cwd);
+        await waitForProbes(1);
+        for (let index = 0; index < 64; index += 1) {
+          start(`/work/main/.qwen/worktrees/pending-${index}`);
         }
+        await waitForProbes(65);
+        const revisited = start(cwd);
+        await waitForProbes(66);
+        finishFirst(branch === null ? null : workingTreeStatus({ branch }));
+        expect((await first).body.branch).toBe(branch);
+        const third = start(cwd);
+        await vi.waitFor(() => expect(resolveGitCwd).toHaveBeenCalledTimes(67));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(66);
+        release();
+        const [fresh, shared] = await Promise.all([revisited, third]);
+        expect(fresh.body.branch).toBe('feature');
+        expect(shared.body.branch).toBe('feature');
+        expect(shared.headers['etag']).toBe(fresh.headers['etag']);
+        expect(getStatus).not.toHaveBeenCalled();
+      } finally {
+        finishFirst(null);
+        release();
+        await Promise.allSettled(requests);
       }
-      await Promise.all(requests);
-    }
-
-    expect((await revisited).body.branch).toBe('feature');
-    expect((await third).body.branch).toBe('feature');
-    expect((await third).headers['etag']).toBe(
-      (await revisited).headers['etag'],
-    );
-    expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(66);
-    expect(getStatus).not.toHaveBeenCalled();
-  });
+    },
+  );
 
   it('shares one in-flight Git computation across concurrent requests', async () => {
     let finish!: (status: GitWorkingTreeStatus | null) => void;

@@ -280,9 +280,7 @@ export function registerWorkspaceQualifiedGitRoutes(
           .get(
             gitCwd,
             async () => {
-              const status = await getGitWorkingTreeStatus(gitCwd).catch(
-                () => null,
-              );
+              const status = await getGitWorkingTreeStatus(gitCwd);
               // Do not let a transient failure become a cached null branch.
               // Per-request retry is intentional: a negative cache would delay
               // recovery, and concurrent reads already share one in-flight probe.
