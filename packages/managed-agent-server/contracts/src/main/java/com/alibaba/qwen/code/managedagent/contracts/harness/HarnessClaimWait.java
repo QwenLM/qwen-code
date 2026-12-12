@@ -9,6 +9,7 @@ import java.util.function.Supplier;
  * recorded, from which the dispatcher bounds a Turn's wait.
  */
 public final class HarnessClaimWait extends ManagedAgentException {
+    public static final long CLAIM_WAIT_MILLIS = 2_000;
     private static final ThreadLocal<Boolean> AWAITING = new ThreadLocal<>();
     private final long demandAgeMillis;
 

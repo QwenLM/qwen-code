@@ -35,7 +35,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SyncRename;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
-import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,8 +47,6 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -63,7 +60,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     private final AgentMessageProjection messageProjection;
     private final AgentSessionPolicies sessionPolicies;
     private final AgentSessionCommands sessionCommands;
-    private final AgentSessionQueries sessionQueries;
+    private final WorkspaceSessionHandover sessionHandover;
     private final AgentLifecycleOperations lifecycleOperations;
     private final AgentSessionAdmissions sessionAdmissions;
     private final AgentTurnExecution turnExecution;
@@ -126,7 +123,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         this.messageProjection = assembly.messageProjection();
         this.sessionPolicies = assembly.sessionPolicies();
         this.sessionCommands = assembly.sessionCommands();
-        this.sessionQueries = assembly.sessionQueries();
+        this.sessionHandover = assembly.sessionHandover();
         this.lifecycleOperations = assembly.lifecycleOperations();
         this.sessionAdmissions = assembly.sessionAdmissions();
         this.turnExecution = assembly.turnExecution();
@@ -384,6 +381,14 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Transactional
     public SessionMutation unarchiveWorkspaceSession(String tenantId, String sessionId, String actorId, String scopedKey, String requestDigest) {
         return lifecycleOperations.unarchiveWorkspaceSession(tenantId, sessionId, actorId, scopedKey, requestDigest);
+    }
+
+    @Override
+    @Transactional
+    public void handoverWorkspaceSession(String tenantId, String sessionId, String actorId,
+            String recipientActorId, String scopedKey, String requestDigest) {
+        sessionHandover.handoverWorkspaceSession(tenantId, sessionId, actorId,
+                recipientActorId, scopedKey, requestDigest);
     }
 
     static final String SUBMIT_INPUT_UNCONFIRMED = AgentSessionCommands.SUBMIT_INPUT_UNCONFIRMED;
@@ -874,11 +879,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String sessionId, String type, Map<String, Object> data,
             String sourceKey) {
         eventJournal.appendLiveSessionEventIfAbsent(tenantId, sessionId, type, data, sourceKey);
-    }
-
-    public static ContextBinding readBinding(ResultSet result)
-            throws SQLException {
-        return AgentStoreRows.readBinding(result);
     }
 
     @Override

@@ -22,7 +22,10 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -70,6 +73,11 @@ class ManagedAgentReadEntries {
 
     public Optional<SessionRecord> findSession(String tenantId, String sessionId) {
         return sessionQueries.findSession(tenantId, sessionId);
+    }
+
+    public static ContextBinding readBinding(ResultSet result)
+            throws SQLException {
+        return AgentStoreRows.readBinding(result);
     }
 
     public Optional<SessionRecord> findSessionById(String sessionId) {

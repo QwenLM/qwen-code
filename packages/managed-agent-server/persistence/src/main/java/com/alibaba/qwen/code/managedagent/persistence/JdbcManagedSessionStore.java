@@ -155,12 +155,15 @@ public class JdbcManagedSessionStore
     }
 
     /**
-     * The Session's creator actor, for the internal writer-binding routes that
-     * have no user principal: the automation mutations act as the creator.
-     * Empty when the Session has no creator key.
+     * The recorded Session creator. Empty when the Session has no creator key.
      */
     public String creatorActor(String tenantId, String sessionId) {
-        return storeRows.creatorActor(tenantId, sessionId);
+        return storeRows.sessionActor(tenantId, sessionId, false);
+    }
+
+    @Override
+    public String ownerActor(String tenantId, String sessionId) {
+        return storeRows.sessionActor(tenantId, sessionId, true);
     }
 
     public Map<String, Object> approvalSelection(String tenantId, String sessionId, String writerToken,

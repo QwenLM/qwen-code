@@ -59,8 +59,6 @@ public class HarnessPoolConnector implements HarnessConnector {
     private static final Logger LOG = LoggerFactory.getLogger(HarnessPoolConnector.class);
     // A pull holder is reached through its work poll, never at an address.
     private static final URI CHANNEL_URI = URI.create("http://holder-channel.invalid");
-    // A caller waits this long for a claim before it answers the wait code and retries.
-    private static final long CLAIM_WAIT_MILLIS = 2_000;
     // A poller polls at least every 20 seconds, so an older document belongs to a process that stopped.
     private static final long HOLDER_POLL_MILLIS = 60_000;
     private static final long CONTRACT_LEASE_MILLIS = 60_000;
@@ -255,7 +253,7 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     /** The claim a poller commits while the caller waits, reached through its channel; null when none came. */
     private Selected awaitClaim(String tenant, String session) {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CLAIM_WAIT_MILLIS);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(HarnessClaimWait.CLAIM_WAIT_MILLIS);
         try (var span = tracer.spanBuilder("managed_agent.turn.claim_wait")
                 .attribute("managed_agent.tenant_id", tenant)
                 .attribute("session.id", session)

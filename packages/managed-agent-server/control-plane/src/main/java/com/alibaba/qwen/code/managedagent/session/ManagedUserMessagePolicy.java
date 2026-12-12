@@ -44,16 +44,16 @@ public class ManagedUserMessagePolicy implements UserMessagePolicy {
         return worktree == null || "ready".equals(worktree.state());
     }
 
-    // Later Turns of a Workspace-bound Session run under the creator's
+    // Later Turns of a Workspace-bound Session run under the root execution actor's
     // Workspace grants (WorkspaceExecutionStore.authorize), so new-work
     // admission certifies two conjuncts: the caller holds OPERATOR
-    // (requireSubmitterRole), and the Session's creator-keyed execution
+    // (requireSubmitterRole), and the Session's root execution
     // facts still hold (requireSubmitterFacts). The command family's
     // replay is NOT actor-scoped (#13619), so the role gate runs before
     // the replay: below-OPERATOR never reaches a recorded key. The facts
     // gate follows the replay: it certifies new work only, so a recorded
     // completed outcome always answers — a Workspace re-registration, a
-    // DRAINING row or a creator demotion must not retire it. Cancelling
+    // DRAINING row or an execution actor demotion must not retire it. Cancelling
     // has its own, narrower rule (requireCancellerRole/Shape).
     void requireSubmitterRole(SessionRecord session,
             String actorId) {
@@ -93,9 +93,9 @@ public class ManagedUserMessagePolicy implements UserMessagePolicy {
             return false;
         }
         // The caller's role and registry state, and on top of them the
-        // creator-keyed facts the execution authority re-verifies: the
+        // root execution facts the execution authority re-verifies: the
         // Registry still backs the binding exactly and stays ACTIVE, and
-        // the create-command actor keeps OPERATOR or above — after a
+        // the root execution actor keeps OPERATOR or above — after a
         // demotion or re-registration admission refuses first instead of
         // accepting a Turn that can only fail.
         return summary != null && summary.canCreateSession()
@@ -105,7 +105,7 @@ public class ManagedUserMessagePolicy implements UserMessagePolicy {
 
     // The page rule also requires readiness; its permission facts use the
     // batch reads the assembler already made — the caller's role from the
-    // grant batch, the creator-keyed facts of each submit-shaped Session
+    // grant batch, the root execution facts of each submit-shaped Session
     // from the facts batch.
     boolean maySubmitWorkspaceTurn(SessionRecord session,
             Map<String, ManagedWorkspaceRegistry.ReadableGrant> grants,
@@ -144,7 +144,7 @@ public class ManagedUserMessagePolicy implements UserMessagePolicy {
     // The submitter family's bound-refusal split: an actor without a read
     // grant gets the invisible 404, a readable actor below OPERATOR the
     // 403 of the sibling lifecycle refusal, and an OPERATOR blocked by the
-    // shape gates or the creator-keyed facts the family's domain 409.
+    // shape gates or the root execution facts the family's domain 409.
     void requireLegacyWorkspace(SessionRecord session,
             String actorId) {
         ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);

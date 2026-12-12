@@ -89,6 +89,23 @@ class JdbcManagedSessionInstructionsTest {
     }
 
     @Test
+    void handedOverWorkspaceOnlyPinKeepsItsWorkspaceAndLoadsTheRecipientUserLayer() {
+        store.setWorkspace("tenant", "alice", "ws", null, "shared rules");
+        store.setUser("tenant", "bob", null, "recipient rules");
+        session("root", "ws", "alice", null);
+        var original = sessions.pin("tenant", "root", "ws");
+        assertThat(original.user()).isNull();
+
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'bob', execution_actor_key = 'bob'"
+                + " WHERE tenant_id = 'tenant' AND session_id = 'root'");
+        var transferred = sessions.pin("tenant", "root", "ws");
+        assertThat(transferred.workspace()).isEqualTo(original.workspace());
+        assertThat(text("root", transferred.user())).isEqualTo("recipient rules");
+        store.setUser("tenant", "bob", 1L, "changed later");
+        assertThat(sessions.pin("tenant", "root", "ws")).isEqualTo(transferred);
+    }
+
+    @Test
     void sessionsWithoutOwnTextGetTheDefaultAndEmptyLayersPublishNothing() {
         store.setDefaultUser("tenant", null, "house");
         store.setUser("tenant", "bob", null, "");
@@ -152,8 +169,14 @@ class JdbcManagedSessionInstructionsTest {
     private ToolResultResourceRef publish(String tenant, String workspace, String session, String kind, String text) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         String digest = DigestUtils.sha256Hex(bytes);
-        String id = (InstructionTexts.WORKSPACE_KIND.equals(kind) ? "workspace-instructions-" : "user-instructions-")
-                + digest;
+        String id = switch (kind) {
+            case InstructionTexts.WORKSPACE_KIND -> "workspace-instructions-" + digest;
+            case JournalResourceWrites.DEFAULT_USER_PREFIX -> JournalResourceWrites.DEFAULT_USER_PREFIX + digest;
+            default -> "user-instructions-" + digest;
+        };
+        if (JournalResourceWrites.DEFAULT_USER_PREFIX.equals(kind)) {
+            kind = InstructionTexts.USER_KIND;
+        }
         jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version,"
                 + " byte_length, sha256, storage_kind, inline_bytes, publish_command_id, state, gmt_create, last_verified_at)"
                 + " VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, ?, 'PUBLISHED', 1, 1)",

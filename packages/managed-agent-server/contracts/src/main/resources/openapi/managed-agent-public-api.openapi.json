@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.141.0",
+    "version": "1.142.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -2355,6 +2355,34 @@
             "$ref": "#/components/parameters/IdempotencyKey"
           }
         ]
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/handover": {
+      "parameters": [{ "$ref": "#/components/parameters/SessionId" }],
+      "post": {
+        "tags": ["Public Sessions"],
+        "operationId": "handoverSession",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Transfers an idle shared local Workspace root Session using the qwen-code agent and files tool profile to an existing Workspace operator. The current owner can transfer, with the recorded creator as fallback when a bound Session has no owner. A Session with neither identity is refused with owner_unattributable. An identical retry by the original actor returns the recorded result while the Session remains visible. An ownership change requires the Hosted Harness and its runtime attachment to be released. Sessions with MCP servers or pinned user instructions cannot change ownership. Shared Workspace instructions are retained. A ready Session worktree transfers with the Session. Other retained worktree states block handover. A non-owner receives 403 session_operation_forbidden and an ineligible recipient receives 403 handover_recipient_forbidden. Conflicts include handover_unsupported for an excluded session shape or live schedule, session_context_busy for pending work, turn_active for active turns or approvals, and idempotency_conflict for incompatible key reuse. Retired schedules must finish reconciliation. A separately identified tenant default does not count as a personal instruction.",
+        "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoverSessionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Handover completed or replayed." },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
       }
     },
     "/v1/agents/sessions/{sessionId}/unarchive": {
@@ -11485,6 +11513,18 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 64
+          }
+        }
+      },
+      "HandoverSessionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["recipient_actor_id"],
+        "properties": {
+          "recipient_actor_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36
           }
         }
       },

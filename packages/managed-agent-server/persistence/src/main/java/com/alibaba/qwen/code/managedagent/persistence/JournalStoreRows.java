@@ -134,12 +134,11 @@ final class JournalStoreRows {
         return source != null && jdbc.getDataSource() == source;
     }
 
-    /** The Session's creator actor id; empty when the row or its key is absent. */
-    String creatorActor(String tenantId, String sessionId) {
-        return jdbc.query("SELECT creator_actor_key FROM ma_session"
-                        + " WHERE tenant_id = ? AND session_id = ?",
+    String sessionActor(String tenantId, String sessionId, boolean currentOwner) {
+        String column = currentOwner ? "COALESCE(owner_actor_key, creator_actor_key)" : "creator_actor_key";
+        return jdbc.query("SELECT " + column + " AS actor FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 (result, row) -> {
-                    String actor = result.getString("creator_actor_key");
+                    String actor = result.getString("actor");
                     return actor == null ? "" : actor;
                 }, tenantId, sessionId).stream().findFirst().orElse("");
     }

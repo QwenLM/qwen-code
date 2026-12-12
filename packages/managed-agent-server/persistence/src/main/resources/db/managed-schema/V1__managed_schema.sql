@@ -31,6 +31,7 @@ CREATE TABLE ma_session (
     tool_profile VARCHAR(64) DEFAULT 'hosted-workspace-files/1' COMMENT 'Hosted tool capability profile admitted for the Session.',
     creator_actor_key VARCHAR(36) NULL COMMENT 'Raw identity of the actor that created the Session.',
     owner_actor_key VARCHAR(36) NULL COMMENT 'Raw identity of the actor that owns the Session.',
+    execution_actor_key VARCHAR(36) NULL COMMENT 'Actor established by Session handover; NULL retains the original execution identity.',
     memory_store_id VARCHAR(64) NULL COMMENT 'Immutable optional personal memory Store binding.',
     owner_only TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether only the Session owner may access this Session.',
     CONSTRAINT ck_ma_session_memory CHECK ((owner_only = 0 AND memory_store_id IS NULL) OR (owner_only = 1 AND owner_actor_key IS NOT NULL)),
