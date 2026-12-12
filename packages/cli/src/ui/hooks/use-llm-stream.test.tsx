@@ -22596,6 +22596,19 @@ describe('useLlmStream', () => {
       await act(async () => {
         await result.current.submitQuery('sandbox query');
       });
+      // Gate on this turn's own error so a turn that never reached the
+      // cleanup decision cannot pass the spy check below vacuously.
+      await waitFor(() =>
+        expect(result.current.pendingHistoryItems).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: 'error',
+              hint: 'Press Ctrl+Y to retry',
+            }),
+          ]),
+        ),
+      );
+      expect(mockConfig.getShellExecutionSandbox).toHaveBeenCalled();
       expect(mockCleanupReviewWorktreeLeases).not.toHaveBeenCalled();
     });
 
