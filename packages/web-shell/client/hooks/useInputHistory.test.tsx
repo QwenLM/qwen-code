@@ -569,7 +569,9 @@ it('preserves a pre-existing local entry when its newer pending copy expires', (
   act(() => history.push('repeat'));
   const version = history.getMutationVersion();
 
-  expect(history.applyRemoteEntries(['other'], version, 'r1')).toBe(true);
+  // One canonical raw slot already matches this pending state, so no history
+  // or metadata rewrite is needed yet; accounting continues in pending-remote.
+  expect(history.applyRemoteEntries(['other'], version, 'r1')).toBe(false);
   render('other', undefined, true);
   render('workspace', undefined, true);
   expect(JSON.parse(localStorage.getItem('workspace:pending-remote')!)).toEqual(
@@ -1827,7 +1829,7 @@ it('does not confirm pending usage merely because an unrelated entry advanced th
   expect(history.getLastEntry()).toBe('pin');
 });
 
-it('retains an old high-frequency remote entry ahead of newer one-off prompts', () => {
+it('retains an old frequent remote entry while its frecency remains competitive', () => {
   localStorage.setItem(
     'workspace-old-hot-remote',
     JSON.stringify(['local-only']),
@@ -1862,7 +1864,7 @@ it('retains an old high-frequency remote entry ahead of newer one-off prompts', 
   expect(items.find((item) => item.text === 'hot')?.count).toBe(100);
 });
 
-it('does not confirm a pending reuse from the same old revision', () => {
+it('keeps a pending reuse when equal usage replays its already-seen revision', () => {
   const key = 'workspace-pending-reuse-revision';
   render(key, undefined, true);
   const first = [
@@ -1885,12 +1887,13 @@ it('does not confirm a pending reuse from the same old revision', () => {
     count: 2,
     lastUsedAt: 1000,
   });
+  const caughtUp = [first[1]!, { ...first[0]!, count: 2, lastUsedAt: 1000 }];
   act(() => {
     history.applyRemoteEntries(
-      first.map((item) => item.text),
+      caughtUp.map((item) => item.text),
       history.getMutationVersion(),
       'r1',
-      first,
+      caughtUp,
     );
   });
   expect(history.getItems().find((item) => item.text === 'pin')).toMatchObject({
@@ -1898,8 +1901,13 @@ it('does not confirm a pending reuse from the same old revision', () => {
     lastUsedAt: 1000,
   });
   expect(history.getLastEntry()).toBe('pin');
+  expect(
+    JSON.parse(localStorage.getItem(`${key}:pending-remote`)!).map(
+      (entry: { text: string }) => entry.text,
+    ),
+  ).toEqual(['pin']);
 
-  const advanced = [first[1]!, { ...first[0]!, count: 2, lastUsedAt: 1000 }];
+  const advanced = caughtUp;
   act(() => {
     history.applyRemoteEntries(
       advanced.map((item) => item.text),
@@ -1909,6 +1917,9 @@ it('does not confirm a pending reuse from the same old revision', () => {
     );
   });
   expect(history.getLastEntry()).toBe('pin');
+  expect(JSON.parse(localStorage.getItem(`${key}:pending-remote`)!)).toEqual(
+    [],
+  );
 });
 
 it.each([0, 50])(
@@ -1943,7 +1954,7 @@ it.each([0, 50])(
   },
 );
 
-it('does not confirm a recordUsage:false draft from unchanged usage metadata on an unrelated revision', () => {
+it('settles preservation when a newer snapshot contains its non-counting metadata', () => {
   const key = 'workspace-draft-revision-confirmation';
   render(key, undefined, true);
   const first = [
@@ -1975,14 +1986,14 @@ it('does not confirm a recordUsage:false draft from unchanged usage metadata on 
   });
   expect(
     JSON.parse(localStorage.getItem(`${key}:pending-remote`)!),
-  ).toHaveLength(1);
+  ).toHaveLength(0);
   expect(
     history.getItems().find((item) => item.text === 'alpha'),
   ).toMatchObject({
     count: 2,
     lastUsedAt: 100,
   });
-  expect(history.getLastEntry()).toBe('alpha');
+  expect(history.getLastEntry()).toBe('gamma');
 });
 
 it('retries a previously unsaved metadata write even when the remote snapshot is unchanged', () => {

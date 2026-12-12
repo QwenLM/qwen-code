@@ -30,13 +30,14 @@ function Harness({
   return <div ref={latest.containerRef} />;
 }
 
-function makeAltKeyEvent(key: string, code: string) {
+function makeAltKeyEvent(key: string, code: string, shiftKey = false) {
   return {
     key,
     code,
     altKey: true,
     ctrlKey: false,
     metaKey: false,
+    shiftKey,
     nativeEvent: { isComposing: false },
     preventDefault: vi.fn(),
   } as unknown as React.KeyboardEvent<HTMLInputElement>;
@@ -216,16 +217,29 @@ it('navigates history search with ArrowDown/ArrowUp, supports multi-token querie
   expect(latest!.searchState.searchMatches).toEqual([]);
 });
 
-it('resolves Dvorak Option+P through the layout available before mount', async () => {
-  const getLayoutMap = vi.fn(
-    async () =>
+it('resolves Dvorak Option+P and refreshes a changed native layout', async () => {
+  let onLayoutChange = () => {};
+  const addEventListener = vi.fn((_type: string, listener: () => void) => {
+    onLayoutChange = listener;
+  });
+  const removeEventListener = vi.fn();
+  const getLayoutMap = vi
+    .fn()
+    .mockResolvedValueOnce(
       new Map([
         ['KeyP', 'l'],
         ['KeyR', 'p'],
       ]),
-  );
-  // The hook reads the OS layout on mount, not on each key event.
-  vi.stubGlobal('navigator', { keyboard: { getLayoutMap } });
+    )
+    .mockResolvedValueOnce(
+      new Map([
+        ['KeyP', 'p'],
+        ['KeyR', 'l'],
+      ]),
+    );
+  vi.stubGlobal('navigator', {
+    keyboard: { getLayoutMap, addEventListener, removeEventListener },
+  });
   const workspaceCwd = '/workspace/dvorak-layout';
   localStorage.setItem(
     getPromptHistoryStorageKey(workspaceCwd),
@@ -240,10 +254,42 @@ it('resolves Dvorak Option+P through the layout available before mount', async (
   expect(otherCharacter.preventDefault).not.toHaveBeenCalled();
   expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBeFalsy();
 
+  const mapWinsOverCharacter = makeAltKeyEvent('p', 'KeyP');
+  act(() => latest!.searchState.handleSearchKeyDown(mapWinsOverCharacter));
+  expect(mapWinsOverCharacter.preventDefault).not.toHaveBeenCalled();
+  expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBeFalsy();
+
+  const splitViewChord = makeAltKeyEvent('p', 'KeyR', true);
+  act(() => latest!.searchState.handleSearchKeyDown(splitViewChord));
+  expect(splitViewChord.preventDefault).not.toHaveBeenCalled();
+  expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBeFalsy();
+
   const mappedP = makeAltKeyEvent('p', 'KeyR');
   act(() => latest!.searchState.handleSearchKeyDown(mappedP));
   expect(mappedP.preventDefault).toHaveBeenCalled();
   expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBe(true);
+
+  await act(async () => {
+    onLayoutChange();
+    await Promise.resolve();
+  });
+  expect(getLayoutMap).toHaveBeenCalledTimes(2);
+  const newPPosition = makeAltKeyEvent('p', 'KeyP');
+  act(() => latest!.searchState.handleSearchKeyDown(newPPosition));
+  expect(newPPosition.preventDefault).toHaveBeenCalled();
+  expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBeFalsy();
+  const oldPPosition = makeAltKeyEvent('p', 'KeyR');
+  act(() => latest!.searchState.handleSearchKeyDown(oldPPosition));
+  expect(oldPPosition.preventDefault).not.toHaveBeenCalled();
+
+  act(() => {
+    root?.unmount();
+    root = null;
+  });
+  expect(removeEventListener).toHaveBeenCalledWith(
+    'layoutchange',
+    onLayoutChange,
+  );
 });
 
 it('uses character fallback when Chromium returns an empty layout map', async () => {

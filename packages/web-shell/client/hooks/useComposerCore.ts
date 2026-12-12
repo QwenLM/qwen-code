@@ -3788,7 +3788,7 @@ export function useComposerCore(
 
   const keyboardLayoutRef = useRef<ReadonlyMap<string, string> | null>(null);
   useEffect(() => {
-    let mounted = true;
+    let generation = 0;
     const keyboard =
       typeof navigator === 'undefined'
         ? undefined
@@ -3796,19 +3796,33 @@ export function useComposerCore(
             navigator as Navigator & {
               keyboard?: {
                 getLayoutMap?: () => Promise<ReadonlyMap<string, string>>;
+                addEventListener?: (
+                  type: 'layoutchange',
+                  listener: () => void,
+                ) => void;
+                removeEventListener?: (
+                  type: 'layoutchange',
+                  listener: () => void,
+                ) => void;
               };
             }
           ).keyboard;
-    if (keyboard?.getLayoutMap) {
-      void keyboard.getLayoutMap().then(
+    if (!keyboard?.getLayoutMap) return;
+    const refresh = () => {
+      const request = ++generation;
+      keyboardLayoutRef.current = null;
+      void keyboard.getLayoutMap?.().then(
         (map) => {
-          if (mounted) keyboardLayoutRef.current = map;
+          if (generation === request) keyboardLayoutRef.current = map;
         },
         () => {},
       );
-    }
+    };
+    keyboard.addEventListener?.('layoutchange', refresh);
+    refresh();
     return () => {
-      mounted = false;
+      generation++;
+      keyboard.removeEventListener?.('layoutchange', refresh);
     };
   }, []);
 
@@ -6784,6 +6798,7 @@ export function useComposerCore(
       e.altKey &&
       !e.ctrlKey &&
       !e.metaKey &&
+      !e.shiftKey &&
       !shellModeRef.current &&
       // Resolve one character from the active OS layout, not from code OR key:
       // the physical QWERTY-P position emits 'l' under Dvorak. When the API is

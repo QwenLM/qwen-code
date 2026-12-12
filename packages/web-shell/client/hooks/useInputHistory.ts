@@ -715,7 +715,7 @@ export function useInputHistory(
     ) => {
       const now = Date.now();
       const snapshot = readCurrentSnapshot();
-      const h = snapshot.entries;
+      let h = snapshot.entries;
       const nextMeta = recordUsage
         ? recordMetaUsage(snapshot.meta, snapshot.entries, text, now)
         : snapshot.meta;
@@ -777,6 +777,7 @@ export function useInputHistory(
         unsavedMetaRef.current = !saveMeta(storageKeyRef.current, nextMeta);
         return;
       }
+      h = h.filter((entry) => entry.trim() !== text.trim());
       h.push(text);
       const pruned =
         h.length > MAX_HISTORY
@@ -1022,22 +1023,11 @@ export function useInputHistory(
           const localInfo = currentMeta[entry.text];
           if (
             entry.recordUsage === false &&
-            remoteItem &&
-            (remoteItem.count > (localInfo?.count ?? 1) ||
-              remoteItem.lastUsedAt > (localInfo?.lastUsedAt ?? 0)) &&
-            (!normalizedRevision ||
-              !entry.seenRemoteRevision ||
-              entry.seenRemoteRevision !== normalizedRevision)
+            remoteSet.has(entry.text) &&
+            normalizedRevision &&
+            entry.seenRemoteRevision === normalizedRevision
           ) {
-            // Count/time cannot change for a preservation write. A strict
-            // increase is genuine reuse, so its authoritative MRU now wins.
-            confirmedPending.add(entry.text);
-            preservedDraftCandidates.delete(entry.text);
-            continue;
-          }
-          if (entry.recordUsage === false && remoteSet.has(entry.text)) {
-            // Keep the candidate pending: unchanged count/time alone cannot
-            // prove that this draft-preserving write reached the daemon.
+            // A replay of the pre-push snapshot cannot confirm this write.
             pending.push({ ...entry });
             continue;
           }
@@ -1059,6 +1049,9 @@ export function useInputHistory(
               entry.seenRemoteRevision !== normalizedRevision)
           ) {
             confirmedPending.add(entry.text);
+            // A non-counting preservation write no longer owns local MRU once
+            // the authoritative copy is present; this does not imply a send.
+            preservedDraftCandidates.delete(entry.text);
             continue;
           }
           const entryLength = entry.text.trim().length;
@@ -1250,7 +1243,7 @@ export function useInputHistory(
               merged,
               pinnedText,
               visibleRemoteEntries,
-              remoteItem?.lastUsedAt === 0 ? 0 : merged.length,
+              remoteItem?.lastUsedAt === 0 ? 0 : Math.max(0, localIndex),
             );
           }
         }

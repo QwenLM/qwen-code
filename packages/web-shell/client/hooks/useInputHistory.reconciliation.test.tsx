@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { pushInputHistoryEntry, useInputHistory } from './useInputHistory';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -20,6 +20,7 @@ function mount(storageKey: string) {
 }
 afterEach(() => {
   act(() => root?.unmount());
+  vi.restoreAllMocks();
   container?.remove();
   localStorage.clear();
 });
@@ -98,7 +99,7 @@ it('derives a legacy count from duplicate v1 entries without metadata', () => {
   });
   act(() => current.push('hot'));
   const meta = JSON.parse(localStorage.getItem('probe:meta')!);
-  expect(meta.hot.count).toBeGreaterThan(2);
+  expect(meta.hot.count).toBe(3);
   expect(meta.hot.lastUsedAt).toBeGreaterThan(0);
 });
 
@@ -109,4 +110,93 @@ it('continues a duplicate v1 count in the standalone browser-history writer', ()
     count: 3,
     lastUsedAt: 500,
   });
+});
+
+it('settles a preserved draft when a newer snapshot carries it behind a real send', () => {
+  mount('probe');
+  vi.spyOn(Date, 'now').mockReturnValue(1000);
+  act(() => {
+    current.applyRemoteEntries(['older'], 0, 'r1', [
+      { text: 'older', count: 1, lastUsedAt: 10 },
+    ]);
+  });
+  act(() => current.push('draft', { recordUsage: false }));
+  act(() => current.push('sent'));
+  act(() => {
+    current.applyRemoteEntries(
+      ['older', 'draft', 'sent'],
+      current.getMutationVersion(),
+      'r2',
+      [
+        { text: 'older', count: 1, lastUsedAt: 10 },
+        { text: 'draft', count: 1, lastUsedAt: 0 },
+        { text: 'sent', count: 1, lastUsedAt: 2000 },
+      ],
+    );
+  });
+  expect(current.getLastEntry()).toBe('sent');
+  expect(current.getItems().map((item) => item.text)).toContain('draft');
+  expect(JSON.parse(localStorage.getItem('probe:pending-remote')!)).toEqual([]);
+});
+
+it('restores a demoted missing entry before equally unstamped peers', () => {
+  localStorage.setItem('probe', JSON.stringify(['peer']));
+  localStorage.setItem(
+    'probe:meta',
+    JSON.stringify({
+      missing: { count: 1, lastUsedAt: 0, pinned: true, pinnedAt: 100 },
+      peer: { count: 1, lastUsedAt: 0 },
+    }),
+  );
+  mount('probe');
+  act(() => expect(current.setPinned('missing', false, 200)).toBe(true));
+  expect(JSON.parse(localStorage.getItem('probe')!)).toEqual([
+    'missing',
+    'peer',
+  ]);
+  expect(current.getLastEntry()).toBe('peer');
+});
+
+it('records one raw entry after a pin-seeded prompt is really sent', () => {
+  localStorage.setItem('probe', JSON.stringify(['older', 'newer']));
+  mount('probe');
+  act(() => expect(current.setPinned('never-sent', true, 100)).toBe(true));
+  act(() => current.push('never-sent'));
+  expect(JSON.parse(localStorage.getItem('probe')!)).toEqual([
+    'older',
+    'newer',
+    'never-sent',
+  ]);
+  expect([
+    current.navigateUp(),
+    current.navigateUp(),
+    current.navigateUp(),
+  ]).toEqual(['never-sent', 'newer', 'older']);
+  expect(
+    current.getItems().find((item) => item.text === 'never-sent'),
+  ).toMatchObject({ count: 1, pinned: true });
+});
+
+it('does not put an unanchored old remote pin after a newly sent prompt', () => {
+  localStorage.setItem('probe', JSON.stringify(['local-only']));
+  mount('probe');
+  act(() => current.push('fresh-send'));
+  const remote = [
+    {
+      text: 'old-pin',
+      count: 3,
+      lastUsedAt: 500,
+      pinned: true,
+      pinnedAt: 100,
+    },
+  ];
+  act(() => {
+    current.applyRemoteEntries(['old-pin'], 1, 'r1', remote);
+  });
+  expect(JSON.parse(localStorage.getItem('probe')!)).toEqual([
+    'old-pin',
+    'local-only',
+    'fresh-send',
+  ]);
+  expect(current.getLastEntry()).toBe('fresh-send');
 });

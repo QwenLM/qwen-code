@@ -260,10 +260,16 @@ describe('HistorySearchPanel', () => {
     // later equal-specificity override inside a trailing @media block are both
     // invisible to a textual first-match scan, so every occurrence is checked.
     const root = postcss.parse(css);
-    const declarations = (selector: string): Record<string, string>[] => {
+    const declarations = (
+      selector: string,
+      parentType?: string,
+    ): Record<string, string>[] => {
       const found: Record<string, string>[] = [];
       root.walkRules((rule) => {
-        if (rule.selectors.some((s) => s.split(/\s+/).join(' ') === selector)) {
+        if (
+          (!parentType || rule.parent?.type === parentType) &&
+          rule.selectors.some((s) => s.split(/\s+/).join(' ') === selector)
+        ) {
           const props: Record<string, string> = {};
           rule.walkDecls((decl) => {
             props[decl.prop] = decl.value;
@@ -277,16 +283,18 @@ describe('HistorySearchPanel', () => {
 
     // R1-2: merge matching rules in source order. An unrelated override must
     // not have to repeat the floor, while a later lowering must still fail.
-    const effective = (selector: string) =>
-      Object.assign({}, ...declarations(selector));
-    const input = effective('.searchPanelMobile .searchInput');
+    // This floor is unconditional because isMobile is attached by JS: a
+    // viewport-scoped @media rule cannot supply it on every mobile panel.
+    const effective = (selector: string, parentType?: string) =>
+      Object.assign({}, ...declarations(selector, parentType));
+    const input = effective('.searchPanelMobile .searchInput', 'root');
     expect(input['min-height']).toBe('44px');
     expect(input['font-size']).toBe('16px');
     for (const selector of [
       '.searchPanelMobile .searchResultRow',
       '.searchPanelMobile .searchResult',
     ]) {
-      expect(effective(selector)['min-height']).toBe('44px');
+      expect(effective(selector, 'root')['min-height']).toBe('44px');
     }
     // R1-10: Only the list's first section header collapses top padding.
     expect(css).not.toMatch(/\.sectionHeader:first-child\b/);
