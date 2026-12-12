@@ -18,9 +18,13 @@ import { registerCreateSubSessionTool } from './Session.js';
 describe('Session — sub-session query and deferred tool registration', () => {
   setupSessionTests();
 
-  it('returns the per-prompt task id from create', async () => {
+  it('returns the per-prompt task id alongside worktree metadata', async () => {
     const spawn = vi.mocked(mockConfig.setSubSessionSpawner).mock.calls[0][0];
-    const result = { sessionId: 'worker', taskId: 'prompt-2' };
+    const result = {
+      sessionId: 'worker',
+      taskId: 'prompt-2',
+      worktreePath: '/repo/.qwen/worktrees/task',
+    };
     vi.mocked(mockClient.extMethod).mockResolvedValueOnce(result);
     await expect(spawn?.({ prompt: 'p', completion: 'sent' })).resolves.toEqual(
       result,
