@@ -50,6 +50,7 @@ import { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 import {
   addAttachmentProxyLimitHint,
   DaemonAttachmentUploadError,
+  waitForAttachmentRequest,
 } from './DaemonAttachmentUploadError.js';
 import type {
   DaemonSseConnectReason,
@@ -746,6 +747,8 @@ export interface CreateSessionRequest {
    */
   sessionScope?: 'single' | 'thread';
   approvalMode?: string;
+  /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
+  planMode?: boolean;
   /** Immutable creator attribution stored with a newly created session. */
   sourceType?: string;
   /** Optional source-specific identifier. Requires `sourceType`. */
@@ -3671,6 +3674,7 @@ export class DaemonClient {
           ...(req.approvalMode !== undefined
             ? { approvalMode: req.approvalMode }
             : {}),
+          ...(req.planMode !== undefined ? { planMode: req.planMode } : {}),
           ...(req.sourceType !== undefined
             ? { sourceType: req.sourceType }
             : {}),
@@ -9226,6 +9230,10 @@ export class WorkspaceDaemonClient {
     return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
   }
 
+  modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
+    return this.get('/models', 'GET /workspaces/:workspace/models');
+  }
+
   workspaceVoice(
     clientId?: string,
     options?: { refreshModels?: boolean },
@@ -11062,22 +11070,4 @@ export function isNonBlockingAccepted(
   result: NonBlockingPromptAccepted | PromptResult,
 ): result is NonBlockingPromptAccepted {
   return 'promptId' in result && 'lastEventId' in result;
-}
-
-function waitForAttachmentRequest<T>(
-  request: Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (!signal) return request;
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    request
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener('abort', onAbort));
-    if (signal.aborted) {
-      signal.removeEventListener('abort', onAbort);
-      onAbort();
-    }
-  });
 }
