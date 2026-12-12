@@ -675,6 +675,7 @@ describe('Gemini Client (client.ts)', () => {
     resetMemoryBodyStateForSession: ReturnType<typeof vi.fn>;
     resetExhaustedBodyRefsForCurrentTurn: ReturnType<typeof vi.fn>;
     invalidatePendingExtract: ReturnType<typeof vi.fn>;
+    invalidateExtractWindow: ReturnType<typeof vi.fn>;
     restoreMemoryBodiesPresentInHistory: ReturnType<typeof vi.fn>;
     reconcileMemoryBodiesPresentInHistory: ReturnType<typeof vi.fn>;
     markMemoryBodiesEvictedFromHistory: ReturnType<typeof vi.fn>;
@@ -864,6 +865,7 @@ describe('Gemini Client (client.ts)', () => {
       resetMemoryBodyStateForSession: vi.fn(),
       resetExhaustedBodyRefsForCurrentTurn: vi.fn(),
       invalidatePendingExtract: vi.fn(),
+      invalidateExtractWindow: vi.fn(),
       restoreMemoryBodiesPresentInHistory: vi.fn(),
       reconcileMemoryBodiesPresentInHistory: vi.fn(),
       markMemoryBodiesEvictedFromHistory: vi.fn(),
@@ -10433,6 +10435,7 @@ Other open files:
         sessionId: 'test-session-id',
         history: recordedHistory,
         config: mockConfig,
+        getCuratedHistory: expect.any(Function),
       });
       expect(mockMemoryManager.scheduleMetadataMigration).toHaveBeenCalledTimes(
         2,
