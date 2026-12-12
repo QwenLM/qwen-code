@@ -463,6 +463,35 @@ public final class JdbcRuntimeSessionRepository
         }
     }
 
+    /**
+     * A locking read of a missing key gap-locks the business key index, so
+     * two Sessions inserting into one gap deadlock (#20190): insert first and
+     * let the unique key decide. A duplicate leaves a shared lock on the
+     * winner's row, and two losers upgrading it would deadlock, so the winner
+     * is read under a shared lock too.
+     */
+    static RuntimeSessionRecord insertOrFindShared(Connection connection,
+            RuntimeSessionRecord candidate) throws SQLException {
+        RuntimeSessionRecord existing;
+        try {
+            insertSession(connection, candidate);
+            return candidate;
+        } catch (SQLException failure) {
+            if (!JdbcRepositorySupport.isConstraintViolation(failure)) {
+                throw failure;
+            }
+            existing = selectSession(connection, candidate.getSession().getScope(),
+                    candidate.getRuntimeSessionId(), LockMode.SHARE, 0);
+            if (existing == null) {
+                throw failure;
+            }
+        }
+        if (!existing.sameIdentity(candidate)) {
+            throw new IllegalArgumentException("Session identity differs");
+        }
+        return existing;
+    }
+
     static RuntimeSessionRecord mapSession(ResultSet result)
             throws SQLException {
         RuntimeScope scope = new RuntimeScope(result.getString("tenant_id"),
