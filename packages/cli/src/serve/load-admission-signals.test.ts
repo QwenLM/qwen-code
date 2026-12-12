@@ -7,7 +7,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createLoadAdmissionMonitor,
+  EVENT_LOOP_LAG_ENTER_MS,
   LOAD_ADMISSION_SAMPLE_MS,
+  LOAD_ADMISSION_SUSTAIN_SAMPLES,
 } from './load-admission.js';
 
 const histogram = vi.hoisted(() => ({
@@ -39,6 +41,7 @@ describe('load admission default signal reader', () => {
     histogram.reset.mockClear();
     histogram.disable.mockClear();
     histogram.percentile.mockClear();
+    histogram.percentile.mockImplementation(() => 5_000_000);
     osMock.loadavg.mockReturnValue([4, 2, 1]);
     osMock.cpus.mockReturnValue(new Array(2));
     osMock.availableParallelism.mockReturnValue(2);
@@ -89,5 +92,41 @@ describe('load admission default signal reader', () => {
     expect(histogram.disable).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(LOAD_ADMISSION_SAMPLE_MS * 3);
     expect(histogram.reset).toHaveBeenCalledTimes(1);
+  });
+
+  const sustain = LOAD_ADMISSION_SAMPLE_MS * LOAD_ADMISSION_SUSTAIN_SAMPLES;
+
+  it('latches cpu_load through the default reader when cores are readable', () => {
+    osMock.loadavg.mockReturnValue([8, 8, 8]);
+    histogram.percentile.mockImplementation(() => 300_000_000);
+    const monitor = createLoadAdmissionMonitor();
+    vi.advanceTimersByTime(sustain);
+    expect(monitor.snapshot().reason).toBe('cpu_load');
+    monitor.dispose();
+  });
+
+  it('keeps the lag gate armed while the core count is unreadable', () => {
+    osMock.cpus.mockReturnValue([]);
+    histogram.percentile.mockImplementation(
+      () => EVENT_LOOP_LAG_ENTER_MS * 1_000_000,
+    );
+    const monitor = createLoadAdmissionMonitor();
+    vi.advanceTimersByTime(sustain);
+    const snapshot = monitor.snapshot();
+    expect(snapshot.reason).toBe('event_loop_lag');
+    expect(snapshot.loadReadable).toBe(false);
+    monitor.dispose();
+  });
+
+  it('retries the core count until it becomes readable', () => {
+    osMock.cpus.mockReturnValueOnce([]);
+    const monitor = createLoadAdmissionMonitor();
+    vi.advanceTimersByTime(LOAD_ADMISSION_SAMPLE_MS);
+    expect(monitor.snapshot().loadReadable).toBe(false);
+    vi.advanceTimersByTime(LOAD_ADMISSION_SAMPLE_MS);
+    const snapshot = monitor.snapshot();
+    expect(snapshot.loadRatio).toBe(2);
+    expect(snapshot).not.toHaveProperty('loadReadable');
+    monitor.dispose();
   });
 });

@@ -69,6 +69,7 @@ export function createTotalSessionAdmissionController({
             load.reason ?? 'cpu_load',
             load.loadRatio,
             load.eventLoopLagP99Ms,
+            load.loadReadable,
           ),
           {
             operation: context.operation,
