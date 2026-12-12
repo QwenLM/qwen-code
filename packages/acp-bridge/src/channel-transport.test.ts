@@ -227,6 +227,10 @@ describe('channel transport', () => {
     const handle = makeChannel();
     const channelFailure = new Error('raw exit was not confirmed');
     const cleanupFailure = new Error('attachment cleanup EACCES');
+    const shutdownFailure = {
+      message: 'ACP bridge shutdown failed',
+      errors: [channelFailure, cleanupFailure],
+    };
     const kill = vi.fn().mockRejectedValue(channelFailure);
     handle.channel = { ...handle.channel, kill };
     const close = vi
@@ -236,15 +240,11 @@ describe('channel transport', () => {
     try {
       await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       const first = bridge.shutdown();
-      await expect(first).rejects.toMatchObject({
-        errors: [channelFailure, cleanupFailure],
-      });
+      await expect(first).rejects.toMatchObject(shutdownFailure);
       // A failed session cleanup rules out a retry even when the channel
       // teardown failed too: the failure is replayed and the kill is not re-run.
       expect(bridge.shutdown()).toBe(first);
-      await expect(bridge.shutdown()).rejects.toMatchObject({
-        errors: [channelFailure, cleanupFailure],
-      });
+      await expect(bridge.shutdown()).rejects.toMatchObject(shutdownFailure);
       expect(kill).toHaveBeenCalledOnce();
     } finally {
       close.mockRestore();
