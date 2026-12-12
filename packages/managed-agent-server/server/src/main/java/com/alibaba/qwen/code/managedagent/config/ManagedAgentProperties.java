@@ -1238,6 +1238,13 @@ public class ManagedAgentProperties
         // The parent topic the per-Session LiteTopics (journal and public
         // envelopes alike) and the wake bootstrap LiteTopic live under.
         private String topic = "";
+        // Optional RocketMQ 5.x namespace (for example, an Aliyun RocketMQ instance namespace).
+        private String namespace = "";
+        // Whether the RocketMQ gRPC client uses TLS (matches rocketmq-client-java default).
+        private boolean sslEnabled = true;
+        // Optional RocketMQ ACL credentials; both must be set together or left blank.
+        private String accessKey = "";
+        private String secretKey = "";
         // The group the startup capability probe subscribes in; pre-created
         // as a LITE group bound to the topic like the lane groups.
         private String capabilityProbeGroup =

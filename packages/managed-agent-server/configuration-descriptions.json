@@ -341,6 +341,10 @@
       "zh": "派发恢复任务两次运行之间的间隔。每次运行会重新推进到期的工作：可重试或租约过期的 Turn、Session 生命周期操作、Action 应答、任务取消、重命名、上下文压缩、挂起的操作以及待完成的 Hosted 清理。接受 `1s` 这类时长；不带单位的数字按毫秒计。",
       "type": "duration"
     },
+    "qwen.managed-agent.event-transport.access-key": {
+      "en": "Optional RocketMQ ACL access key paired with `qwen.managed-agent.event-transport.secret-key`. Set both to authenticate gRPC requests with static session credentials, or leave both blank for unauthenticated proxies; setting only one fails startup.",
+      "zh": "可选的 RocketMQ ACL access key，须与 `qwen.managed-agent.event-transport.secret-key` 成对配置。两者同时设置时以静态会话凭据认证 gRPC 请求，同时留空时不启用客户端认证；只设置其中一项会在启动时失败。"
+    },
     "qwen.managed-agent.event-transport.capability-probe-group": {
       "en": "The RocketMQ consumer group the startup LiteTopic capability probe subscribes in. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`; startup fails when the probe cannot subscribe.",
       "zh": "启动时 LiteTopic 能力探测所使用的 RocketMQ 消费组。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；探测无法订阅时启动失败。"
@@ -353,6 +357,10 @@
       "en": "The RocketMQ proxy gRPC endpoint the event transport connects to, as `host:port` (for example `host:8081`). Required when `qwen.managed-agent.event-transport.enabled` is true; if the broker is unreachable at startup the node starts degraded and reconnects in the background after re-running capability probes, whereas a reachable broker that refuses LiteTopics or is not a compatible gRPC (RocketMQ 5) proxy fails startup fast.",
       "zh": "事件传输连接的 RocketMQ proxy gRPC 端点，格式为 `host:port`（例如 `host:8081`）。`qwen.managed-agent.event-transport.enabled` 为 true 时必填；启动时若 broker 不可达，节点会软降级启动并在后台重跑能力探针后自动重连，而可达但拒绝 LiteTopic 或非兼容 gRPC（RocketMQ 5）proxy 的 broker 仍会启动快速失败。"
     },
+    "qwen.managed-agent.event-transport.namespace": {
+      "en": "Optional RocketMQ 5.x namespace applied to the event transport producer and LiteTopic consumers (for example, an Aliyun RocketMQ instance namespace). Blank uses the broker's default namespace.",
+      "zh": "可选的 RocketMQ 5.x namespace，应用于事件传输的 producer 与 LiteTopic consumer（例如阿里云 RocketMQ 实例 namespace）。留空时使用 broker 默认 namespace。"
+    },
     "qwen.managed-agent.event-transport.owner-group": {
       "en": "The RocketMQ consumer group, shared by every node, in which each node subscribes to the LiteTopics of the Sessions it holds, so a Session's notices reach its owner. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`.",
       "zh": "所有节点共用的 RocketMQ 消费组；每个节点在其中订阅自己持有的 Session 的 LiteTopic，使 Session 的通知送达其所有者。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组。"
@@ -360,6 +368,14 @@
     "qwen.managed-agent.event-transport.owner-reconcile-interval": {
       "en": "How often a node re-aligns its owner-group subscriptions with the Sessions it holds, subscribing to newly held ones and dropping released ones. A plain number is seconds.",
       "zh": "节点将其在 owner 消费组中的订阅与自己持有的 Session 对齐的频率：订阅新持有的 Session，退订已释放的 Session。不带单位的数字按秒计。"
+    },
+    "qwen.managed-agent.event-transport.secret-key": {
+      "en": "Optional RocketMQ ACL secret key paired with `qwen.managed-agent.event-transport.access-key`. Must be set whenever `access-key` is set and left blank whenever `access-key` is blank; setting only one fails startup. Never exposed in health details or logs.",
+      "zh": "可选的 RocketMQ ACL secret key，须与 `qwen.managed-agent.event-transport.access-key` 成对配置。配置了 `access-key` 时必须同时设置，未配置时必须留空；只设置其中一项会在启动时失败。不会暴露在健康检查详情或日志中。"
+    },
+    "qwen.managed-agent.event-transport.ssl-enabled": {
+      "en": "Whether the RocketMQ gRPC client connects over TLS. Defaults to `true` (matching the RocketMQ Java client default); set to `false` only when connecting to a plaintext internal proxy on a trusted network.",
+      "zh": "RocketMQ gRPC 客户端是否通过 TLS 连接。默认为 `true`（与 RocketMQ Java 客户端默认值一致）；仅在受信内网中连接明文 proxy 时设为 `false`。"
     },
     "qwen.managed-agent.event-transport.topic": {
       "en": "The parent RocketMQ topic under which each Session's LiteTopic and the wake bootstrap LiteTopic live. Required when `qwen.managed-agent.event-transport.enabled` is true. Pre-create it as a LITE topic (`message.type=LITE`); startup fails when it refuses a LiteTopic message.",

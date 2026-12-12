@@ -7,8 +7,10 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.client.apis.ClientConfiguration;
+import org.apache.rocketmq.client.apis.ClientConfigurationBuilder;
 import org.apache.rocketmq.client.apis.ClientException;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
+import org.apache.rocketmq.client.apis.StaticSessionCredentialsProvider;
 import org.apache.rocketmq.client.apis.consumer.ConsumeResult;
 import org.apache.rocketmq.client.apis.consumer.LitePushConsumer;
 import org.apache.rocketmq.client.apis.producer.Producer;
@@ -72,18 +74,34 @@ public final class RocketMqEventClients {
     private record EndpointConfig(
             String endpoints,
             String topic,
+            String namespace,
+            boolean sslEnabled,
+            String accessKey,
+            String secretKey,
             String capabilityProbeGroup,
             String wakeBootstrapLiteTopic,
             String wakeBootstrapGroup,
             String ownerGroup) {
         static EndpointConfig from(ManagedAgentSettings.EventTransport config) {
             return new EndpointConfig(
-                    config.getEndpoints(),
-                    config.getTopic(),
+                    StringUtils.trimToEmpty(config.getEndpoints()),
+                    StringUtils.trimToEmpty(config.getTopic()),
+                    StringUtils.trimToEmpty(config.getNamespace()),
+                    config.isSslEnabled(),
+                    StringUtils.defaultString(config.getAccessKey()),
+                    StringUtils.defaultString(config.getSecretKey()),
                     config.getCapabilityProbeGroup(),
                     config.getWakeBootstrapLiteTopic(),
                     config.getWakeBootstrapGroup(),
                     config.getOwnerGroup());
+        }
+
+        @Override
+        public String toString() {
+            return "EndpointConfig[endpoints=" + endpoints + ", topic=" + topic
+                    + ", namespace=" + namespace + ", sslEnabled=" + sslEnabled
+                    + ", aclConfigured=" + (StringUtils.isNotBlank(accessKey) && StringUtils.isNotBlank(secretKey))
+                    + "]";
         }
     }
 
@@ -226,14 +244,14 @@ public final class RocketMqEventClients {
 
     public LiteTopicEventTransport journal(Publisher publisher, ManagedAgentSettings properties) {
         var config = properties.getEventTransport();
-        return new LiteTopicEventTransport(publisher::current, provider, config.getTopic(),
+        return new LiteTopicEventTransport(publisher::current, provider, StringUtils.trimToEmpty(config.getTopic()),
                 config.getWakeBootstrapLiteTopic());
     }
 
     public LiteTopicPublicEventTransport publicEvents(Publisher publisher, ManagedAgentSettings properties,
             ObjectMapper json, BiFunction<String, String, Optional<String>> workspaceOf) {
         return new LiteTopicPublicEventTransport(publisher::current, provider,
-                properties.getEventTransport().getTopic(), json, workspaceOf);
+                StringUtils.trimToEmpty(properties.getEventTransport().getTopic()), json, workspaceOf);
     }
 
     public Publisher producer(ManagedAgentSettings properties) throws ClientException {
@@ -538,9 +556,31 @@ public final class RocketMqEventClients {
     }
 
     private static ClientConfiguration clientConfiguration(EndpointConfig config) {
-        return ClientConfiguration.newBuilder()
+        if (StringUtils.isBlank(config.endpoints())) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.event-transport.endpoints must be set when event-transport is enabled");
+        }
+        if (StringUtils.isBlank(config.topic())) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.event-transport.topic must be set when event-transport is enabled");
+        }
+        boolean hasAccessKey = StringUtils.isNotBlank(config.accessKey());
+        boolean hasSecretKey = StringUtils.isNotBlank(config.secretKey());
+        if (hasAccessKey != hasSecretKey) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.event-transport.access-key and secret-key must both be set or both be blank");
+        }
+        ClientConfigurationBuilder builder = ClientConfiguration.newBuilder()
                 .setEndpoints(config.endpoints())
-                .build();
+                .enableSsl(config.sslEnabled());
+        if (StringUtils.isNotBlank(config.namespace())) {
+            builder.setNamespace(config.namespace());
+        }
+        if (hasAccessKey) {
+            builder.setCredentialProvider(
+                    new StaticSessionCredentialsProvider(config.accessKey(), config.secretKey()));
+        }
+        return builder.build();
     }
 
     private static void closeQuietly(Closeable closeable, Throwable failure) {

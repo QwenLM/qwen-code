@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.event.TransportWakeActivator;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcTransportConsumerStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.rocketmq.client.apis.ClientConfiguration;
 import org.apache.rocketmq.client.apis.ClientException;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
 import org.apache.rocketmq.client.apis.consumer.LitePushConsumer;
@@ -320,5 +321,42 @@ class EventTransportConfigurationTest {
         verify(owner).close();
         verify(bootstrap).close();
         verify(producer).close();
+    }
+
+    @Test
+    void bindsNamespaceSslToggleAndAclCredentialsWithoutExposingSecretsInHealth() throws Exception {
+        enabled().withPropertyValues(
+                "qwen.managed-agent.event-transport.namespace=rmq-ns-1",
+                "qwen.managed-agent.event-transport.ssl-enabled=false",
+                "qwen.managed-agent.event-transport.access-key=ak-secret-id",
+                "qwen.managed-agent.event-transport.secret-key=sk-secret-value")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    Health health = started.getBean("eventTransportHealthIndicator",
+                            HealthIndicator.class).health();
+                    assertThat(health.getStatus()).isEqualTo(
+                            org.springframework.boot.actuate.health.Status.UP);
+                    assertThat(health.getDetails().toString())
+                            .doesNotContain("ak-secret-id")
+                            .doesNotContain("sk-secret-value");
+                });
+        ArgumentCaptor<ClientConfiguration> captor = ArgumentCaptor.forClass(ClientConfiguration.class);
+        verify(probeBuilder).setClientConfiguration(captor.capture());
+        ClientConfiguration cfg = captor.getValue();
+        assertThat(cfg.getNamespace()).isEqualTo("rmq-ns-1");
+        assertThat(cfg.isSslEnabled()).isFalse();
+        assertThat(cfg.getCredentialsProvider()).isPresent();
+        assertThat(cfg.getCredentialsProvider().get().getSessionCredentials().getAccessKey())
+                .isEqualTo("ak-secret-id");
+        assertThat(cfg.getCredentialsProvider().get().getSessionCredentials().getAccessSecret())
+                .isEqualTo("sk-secret-value");
+    }
+
+    @Test
+    void halfConfiguredAclFailsStartup() {
+        enabled().withPropertyValues(
+                "qwen.managed-agent.event-transport.access-key=ak-only")
+                .run(started -> assertThat(started).hasFailed()
+                        .getFailure().hasStackTraceContaining("access-key and secret-key"));
     }
 }
