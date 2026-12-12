@@ -88,7 +88,7 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
 - 数据单元格 `touchstart` 不再立即设置 `draggingRef.current = true`，而是记录触点坐标并启动 `300ms` 长按计时器。
 - 若 `300ms` 内手指位移超过 `8px`，取消计时器并允许原生滚动。旋转全屏时，弹窗滚动锁按物理轴判断，因此普通滑动在旋转对话框停止冒泡，长按拖选仍传至窗口监听器。Chromium CDP 用例分别检查长表格和嵌套单元格详情的实际滚动位置。
 - 若 `300ms` 内抬手且位移 `<= 8px`，选中单格。旋转全屏时，若在抬手后 `350ms` 内再次轻点同一单元格，则直接打开详情。取消第二次 `touchend` 的默认行为，防止兼容鼠标事件关闭新弹层，不依赖 WebKit 合成 `dblclick`。
-- 若在 `8px` 范围内按住满 `300ms`，在长按回调内同步挂接原生非 passive `window` `touchmove` 监听以阻止页面滚动，同时进入框选拖拽态（`startSelectionAtCell`），后续 `touchmove` 沿单元格扩选。
+- 若在 `8px` 范围内按住满 `300ms`，在长按回调内同步挂接原生非 passive `window` `touchmove` 监听与 passive `window` `touchstart` 多指守卫，并进入框选拖拽态（`startSelectionAtCell`）。激活拖选期间若第二根手指落下（`touches.length > 1`），立即调用 `stopDragging()` 拆掉监听并停止自动滚动，避免拦截缩放手势。
 
 ## 设计决策与依据
 
@@ -136,6 +136,7 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
    - **覆盖加固。** 首帧提交即旋转（layout vs passive effect）、媒体查询与 `visualViewport` 重新求值、标准帧自动滚动方向、两帧命中测试 fail-closed 守卫、非零旋转阴影偏移、旋转下界的内容宽度项、RTL 配对下界、640px 上限值、旋转冻结阴影与键盘缩放接线、同视口只变指针的压缩对照、同一挂载树上的流式→落定、基础表格身份、低于上限的自适应宽、touchmove 监听移除同一性，以及 window `pointermove` 解除抑制序列。
 
 7. **补充验证。** 整行仅含可打印 ASCII 和常用汉字时跳过字素分割，其他行仍按字素簇处理，回归用例覆盖国旗与键帽。仅在首次移动超过 2px 前忽略调宽抖动，因此拖拽可以回到起始宽度。两个移动端冒烟测试项目均验证双轻点和全屏滚动容器的计算样式 `overscroll-behavior: contain`。针对表格与嵌套单元格详情，Chromium 通过 CDP 滑动并检查 `scrollTop` 增长；移动 WebKit 检查合成的触摸移动事件未被取消，且未传到文档滚动锁。这不等于实测 iOS 原生滚动。
+8. **激活拖选遇多指取消（第 9 轮）：** 300ms 长按进入拖选态后若有第二根手指落下，现立即停止拖选并在多指 `touchmove` 到达前拆掉 `window` 上的 `touchstart` 与 `touchmove` 监听；由单测与三条已杀变异钉住（删注册、阈值改 `> 2`、删清理）。
 
 ## 验收标准
 

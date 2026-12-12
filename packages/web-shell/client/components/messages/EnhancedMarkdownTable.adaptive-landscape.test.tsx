@@ -1228,6 +1228,55 @@ describe('touch scroll vs tap vs long-press range selection', () => {
     expect(removed[0]![1]).toBe(added[0]![1]);
   });
 
+  it('cancels active long-press drag selection when a second finger lands', () => {
+    vi.useFakeTimers();
+    const { container } = renderSimpleTable();
+    const first = container.querySelector<HTMLTableCellElement>(
+      'td[data-row-index="0"][data-column-index="0"]',
+    )!;
+    const second = container.querySelector<HTMLTableCellElement>(
+      'td[data-row-index="1"][data-column-index="1"]',
+    )!;
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: vi.fn(() => second),
+    });
+
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    const finger1 = { clientX: 10, clientY: 10 };
+    const finger2 = { clientX: 80, clientY: 80 };
+    const pinchMove = touchEvent('touchmove', [finger1, finger2]);
+    act(() => {
+      first.dispatchEvent(touchEvent('touchstart', [finger1]));
+      vi.advanceTimersByTime(300);
+      window.dispatchEvent(touchEvent('touchstart', [finger1, finger2]));
+    });
+    // The non-passive touchmove and touchstart listeners and dragging state
+    // must be torn down on the second finger's touchstart itself, before any
+    // touchmove arrives.
+    for (const type of ['touchstart', 'touchmove'] as const) {
+      const added = addSpy.mock.calls.filter(
+        ([eventType]) => eventType === type,
+      );
+      const removed = removeSpy.mock.calls.filter(
+        ([eventType]) => eventType === type,
+      );
+      expect(added).toHaveLength(1);
+      expect(removed).toHaveLength(1);
+      expect(removed[0]![1]).toBe(added[0]![1]);
+    }
+    expect(container.querySelector('[class*="dragging"]')).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(pinchMove);
+    });
+    expect(pinchMove.defaultPrevented).toBe(false);
+    expect(container.querySelectorAll('[class*="selectedCell"]')).toHaveLength(
+      1,
+    );
+  });
+
   it('cancels a pending touch-hold timer on touchcancel, window blur, and hidden visibilitychange', () => {
     vi.useFakeTimers();
     const { container } = renderSimpleTable();

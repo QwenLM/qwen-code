@@ -2572,6 +2572,9 @@ export function EnhancedTable({
 
   const attachTouchDragMoveListener = useCallback(() => {
     if (touchDragCleanupRef.current) return;
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length > 1) stopDragging();
+    };
     const onTouchMove = (event: TouchEvent) => {
       const touch = event.touches[0];
       if (!touch) return;
@@ -2584,10 +2587,12 @@ export function EnhancedTable({
     const onTouchEndOrCancel = () => {
       stopDragging();
     };
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
     window.addEventListener('touchmove', onTouchMove, { passive: false });
     window.addEventListener('touchend', onTouchEndOrCancel);
     window.addEventListener('touchcancel', onTouchEndOrCancel);
     touchDragCleanupRef.current = () => {
+      window.removeEventListener('touchstart', onTouchStart);
       window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchend', onTouchEndOrCancel);
       window.removeEventListener('touchcancel', onTouchEndOrCancel);
