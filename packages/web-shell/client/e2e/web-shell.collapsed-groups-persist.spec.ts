@@ -77,8 +77,9 @@ test('keeps long session details inside a constrained WebShell @smoke', async ({
   const daemon = await installScenario(page, scenario, testInfo);
 
   // Hover details belong to the docked sidebar: inside the mobile drawer the
-  // Action Sheet owns row details, so this containment invariant is exercised
-  // on a docked shell that is constrained by height and sidebar width instead.
+  // Action Sheet owns row details, so vertical/wrapping containment is checked
+  // on docked shells first and horizontal available-width clamping (<360px) is
+  // checked below on a collapsed widened-sidebar Home preview at 764px.
   await page.setViewportSize({ width: 1000, height: 500 });
   await gotoSession(page, scenario, daemon);
 
@@ -155,6 +156,64 @@ test('keeps long session details inside a constrained WebShell @smoke', async ({
   await copyAction.click();
   await expect(details).toContainText('Session ID copied');
   await expectDetailsInsideRoot(webShellRoot, details);
+
+  // Exercise the `--radix-popover-content-available-width` horizontal clamp
+  // below its 360px ceiling in a docked shell: a docked expanded sidebar caps
+  // itself at container/2 (> 380px above the 760px breakpoint), so the right
+  // half always exceeds 360px. Collapsing a user-widened (420px) sidebar into
+  // the rail at 764px and hovering a session inside its Home preview popover
+  // leaves < 360px to the right, forcing the details popover to clamp horizontally.
+  await page.evaluate(() => {
+    window.localStorage.setItem('qwen-code-web-shell-sidebar-width', '420');
+  });
+  await page.reload();
+  await expect(webShellRoot).toBeVisible();
+  await completeReplay(
+    page,
+    daemon,
+    scenario.sessionId,
+    scenario.events.length,
+  );
+  await page.setViewportSize({ width: 764, height: 320 });
+  const collapseButton = webShellRoot
+    .locator(
+      'aside[aria-label="Workspace sidebar"] button[aria-label*="Collapse"]',
+    )
+    .first();
+  await expect(collapseButton).toBeVisible();
+  await collapseButton.click();
+  const homeTrigger = webShellRoot
+    .locator(
+      '[data-web-shell-home-trigger], [data-web-shell-collapsed-session-trigger]',
+    )
+    .first();
+  await expect(homeTrigger).toBeVisible();
+  await homeTrigger.hover();
+  const preview = page
+    .locator(
+      '[data-web-shell-home-popover], [data-web-shell-collapsed-session-switcher]',
+    )
+    .first();
+  await expect(preview).toBeVisible();
+  await preview.getByText(longTitle, { exact: true }).hover();
+  await expect(details).toBeVisible();
+  await expectDetailsInsideRoot(webShellRoot, details);
+  // Measure offsetWidth (layout box), not getBoundingClientRect().width: the
+  // popover opens with a 100ms zoom-in-95 transform whose mid-animation rect
+  // reads < 360px even for an unclamped 360px box.
+  const clampedWidth = await details.evaluate((el) => ({
+    width: (el as HTMLElement).offsetWidth,
+    availableWidth: Number.parseFloat(
+      getComputedStyle(el).getPropertyValue(
+        '--radix-popover-content-available-width',
+      ),
+    ),
+  }));
+  expect(clampedWidth.availableWidth).toBeLessThan(360);
+  expect(clampedWidth.width).toBeLessThan(360);
+  expect(clampedWidth.width).toBeLessThanOrEqual(
+    clampedWidth.availableWidth + 1,
+  );
 });
 
 async function expectDetailsInsideRoot(

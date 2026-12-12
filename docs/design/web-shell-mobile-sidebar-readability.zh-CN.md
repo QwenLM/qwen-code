@@ -342,3 +342,45 @@ coarse 停靠臂。
 因此产出逐字节相同的采集，一次 60s 超时也被误看成预算问题。上面所有 E2E 与 A/B
 结果都在「已验证服务端模块含本 PR 代码」的 server 上重取；由那次误判引出的超时
 上调，也在该用例于正确 server 上实测 37.6s 后撤回。
+
+## 第 8–9 轮 —— 剩余评审闭环与上游会话树对齐收口（2026-12-12）
+
+第 8–9 轮闭合了全部剩余第 3 轮评审线程与维护者对 rail 预览的跟进意见，并修复了由
+兄弟移动端 spec 暴露出的两处布局回归：
+
+- **树折叠按钮级联（R2-9）。** 将紧凑 toggle 规则改为键在 `[data-ultra-narrow]`，
+  与靠后的 `[data-action-sheet]:not([data-ultra-narrow])`（28px）按构造互斥，消除
+  320/390px 抽屉上的特异性打平，同时在 `<=280px` 嵌入式宿主上保留 24px 紧凑规则。
+  双引擎相对 merge base 比对 90 个计算/盒值零差异，并配级联唯一性单测。
+- **RTL 方向修复（R3-3）。** 删除 `.sessionSecondaryMeta [data-web-shell-pr-badge]`
+  上多余的物理属性 `margin-left: 0`，并将 RTL 样式表测试扩为覆盖整个触摸行布局族的
+  方向 fail-closed 扫描（含非对称盒简写）。
+- **Rail Home 预览触摸尺寸（R3-45 / 维护者 P2）。** 通过 `SidebarSessionSurface` 的
+  `home` prop 透传 `useActionSheet`，使 Home 预览弹层的 `.sidebar` 根同样带
+  `data-action-sheet`，恢复预览内的 36px More 控件与两行行高匹配，同时保持
+  `WebShellSidebar.tsx` 相对 `main` 净增行数为 0。
+- **零重叠的 36px PR 徽标命中盒（R3-39）。** 在
+  `.sidebar[data-action-sheet]:not([data-ultra-narrow])` 下使用透明块边框
+  （`border-block: 8px solid transparent`）配合 `background-clip: padding-box` 与
+  `height: 36px` 提供 36px 命中盒。此前采用的负外边距方案（`margin-block: -10px -6px`）
+  在 `web-shell.session-list.mobile.spec.ts` 中暴露出两处真实重叠——在 260px 超窄宿主上
+  撞上 26px More 按钮，并在多行换行的第二行元数据间相互重叠；改为透明块边框后，Flexbox
+  按真实 36px 布局（零重叠），同时药丸绘制高度仍保持 20px 且保留 5px 左右内边距。
+- **30px 工作区名称轴对齐（`web-shell.session-tree.mobile.spec.ts`）。** 删除在合并
+  #19852 后残留的旧触摸覆写（`padding-inline-start: 16px` 与状态槽
+  `inset-inline-start: 1px`），该规则把顶层标题拉偏到工作区文件夹名左侧 13px。顶层
+  触摸行现沿用基础 30px 逻辑主轴（`padding-inline: 30px 0`，状态槽
+  `inset-inline-start: 8px; width: 16px`），`.selectionRow` 保持
+  `padding-inline-start: 32px` 多选间距；`web-shell.session-tree.mobile.spec.ts` 与
+  390px/320px 标题宽度门槛在双引擎均通过。
+- **测试文件按主题拆分与其余见证闭合（R3-2、R3-5、R3-8、R3-9、R3-17、R3-23–32、
+  R3-35、R3-38、R3-43、R3-48）。** 将本 PR 新增用例从
+  `WebShellSidebar.touch-actions.test.tsx`（1822 → 1081 行，相对 `main` 净 +4；测试
+  体积门禁现 0 red / 0 yellow）拆入三个主题文件
+  （`WebShellSidebar.mobile-readability.test.tsx`、
+  `WebShellSidebar.rail-hint.test.tsx`、`WebShellSidebar.pr-badge.test.tsx`），并补齐
+  全部剩余见证：停靠 coarse 下 `actionSheetTarget` 悬停抑制（R3-2）、`pointermove` 与
+  `onInteractOutside` 双子菜单守卫（R3-8）、视口 resize 监听（R3-9）、未读/后台态互斥
+  与不凭空造未读（R3-17）、折叠预览下以 `offsetWidth` 度量的 `<360px` 可用宽度夹紧
+  （R3-25）、单行基线行数与高度省略号见证（R3-32）、Escape 关闭抽屉后的残留 tooltip
+  检查与停靠 coarse 悬停正对照（R3-38）及 shadow-root Escape 守卫（R3-48）。

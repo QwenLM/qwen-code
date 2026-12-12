@@ -448,3 +448,57 @@ budget problem. Every E2E and A/B result above was re-taken against a server
 whose served module was verified to contain this PR's code, and the speculative
 timeout increase it prompted was reverted once the test measured 37.6s on the
 correct server.
+
+## Rounds 8–9 — Remaining review closure and upstream tree-alignment reconciliation (2026-12-12)
+
+Rounds 8–9 closed the remaining Round 3 review threads plus the maintainer
+follow-up on the rail Home preview, and reconciled two layout regressions caught
+by sibling mobile specs:
+
+- **Tree toggle cascade (R2-9).** Keying the compact toggle rule on
+  `[data-ultra-narrow]` makes it mutually exclusive with the later
+  `[data-action-sheet]:not([data-ultra-narrow])` rule (28px), eliminating the
+  specificity tie on 320/390px drawers while keeping the 24px compact rule live
+  on `<=280px` embedded hosts. Verified across 90 computed/box values in both
+  engines against the merge base (0 differences) and pinned by a cascade
+  uniqueness unit test.
+- **RTL direction fix (R3-3).** Dropped the redundant physical `margin-left: 0`
+  on `.sessionSecondaryMeta [data-web-shell-pr-badge]` and widened the RTL
+  stylesheet test into a direction-fail-closed sweep (including asymmetric box
+  shorthands) across the entire touch row layout.
+- **Rail Home preview touch sizing (R3-45 / maintainer P2).** Threaded
+  `useActionSheet` into `SidebarSessionSurface`'s `home` prop so the Home
+  preview popover's `.sidebar` root also carries `data-action-sheet`, restoring
+  36px More controls and matching two-line row sizing inside the preview while
+  keeping `WebShellSidebar.tsx` at 0 net lines against `main`.
+- **PR badge touch hit box without overlap (R3-39).** Gave the secondary-line PR
+  badge a 36px hit box on `.sidebar[data-action-sheet]:not([data-ultra-narrow])`
+  using transparent block borders (`border-block: 8px solid transparent`) with
+  `background-clip: padding-box` and `height: 36px`. An earlier negative-margin
+  attempt (`margin-block: -10px -6px`) overlapped the 26px More button on 260px
+  ultra-narrow hosts and overlapped wrapped sibling metadata pills in
+  `web-shell.session-list.mobile.spec.ts`; transparent block borders let Flexbox
+  allocate the true 36px box (zero overlap) while keeping the painted pill 20px
+  tall with its 5px inline padding.
+- **30px workspace-name axis alignment (`web-shell.session-tree.mobile.spec.ts`).**
+  Removed the legacy touch override (`padding-inline-start: 16px` / status slot
+  `inset-inline-start: 1px`) that had survived the merge of #19852 and shifted
+  top-level titles 13px left of workspace folder names. Top-level touch rows now
+  keep the base 30px logical axis (`padding-inline: 30px 0`, status slot
+  `inset-inline-start: 8px; width: 16px`), while `.selectionRow` keeps
+  `padding-inline-start: 32px` for multiselect clearance; both
+  `web-shell.session-tree.mobile.spec.ts` and the 390px/320px title-width gates
+  pass in both engines.
+- **Test-suite topic split & remaining witnesses (R3-2, R3-5, R3-8, R3-9,
+  R3-17, R3-23–32, R3-35, R3-38, R3-43, R3-48).** Split the new PR cases out of
+  `WebShellSidebar.touch-actions.test.tsx` (1822 → 1081 lines, net +4 against
+  `main`; test-file-size gate now 0 red / 0 yellow) into three focused files
+  (`WebShellSidebar.mobile-readability.test.tsx`,
+  `WebShellSidebar.rail-hint.test.tsx`, `WebShellSidebar.pr-badge.test.tsx`),
+  and closed every remaining witness: docked-coarse `actionSheetTarget` hover
+  suppression (R3-2), both `pointermove` and `onInteractOutside` submenu guards
+  (R3-8), viewport resize listener (R3-9), unread/background displacement and
+  non-manufacture (R3-17), collapsed-preview `<360px` available-width clamping
+  measured via `offsetWidth` (R3-25), single-line baseline count + height
+  ellipsis witness (R3-32), Escape-closed drawer stale-tooltip check + docked
+  coarse hover positive control (R3-38), and shadow-root Escape guard (R3-48).

@@ -227,13 +227,27 @@ async function verifyViewportReadability(
         const tRect = title.getBoundingClientRect();
         const iRect = inner.getBoundingClientRect();
         const mRect = more.getBoundingClientRect();
+        const innerStyle = getComputedStyle(inner);
+        const range = document.createRange();
+        range.selectNodeContents(inner);
+        // Group client rects by vertical baseline: Chromium can split a single
+        // line into multiple horizontal rects across punctuation/ellipsis, so
+        // counting distinct line tops measures real wrapping.
+        const innerLineCount = new Set(
+          Array.from(range.getClientRects()).map((rect) =>
+            Math.round(rect.top / 2),
+          ),
+        ).size;
         return {
           titleText: title.textContent?.trim() ?? '',
           rowOverflow: row.scrollWidth - row.clientWidth,
           titleWidth: tRect.width,
           innerWidth: iRect.width,
+          innerHeight: iRect.height,
+          innerLineHeight: Number.parseFloat(innerStyle.lineHeight),
+          innerLineCount,
           innerOverflow: inner.scrollWidth - inner.clientWidth,
-          innerTextOverflow: getComputedStyle(inner).textOverflow,
+          innerTextOverflow: innerStyle.textOverflow,
           badgeTag: badge?.tagName ?? null,
           badgeBelowTitle:
             badge !== null
@@ -280,6 +294,18 @@ async function verifyViewportReadability(
       expect(row.innerTextOverflow, `${label}: ${row.titleText}`).toBe(
         'ellipsis',
       );
+      // Pin single-line rendering directly: `text-overflow: ellipsis` still
+      // computes to 'ellipsis' and `innerOverflow > 0` can still hold when a
+      // wrapped title contains a long token, whereas line count / box height
+      // jumps immediately if `white-space: nowrap` is dropped.
+      expect(
+        row.innerLineCount,
+        `${label}: ${row.titleText} stays on one line`,
+      ).toBe(1);
+      expect(
+        row.innerHeight,
+        `${label}: ${row.titleText} single-line height`,
+      ).toBeLessThanOrEqual(row.innerLineHeight + 1);
       expect(
         row.moreWidth,
         `${label}: ${row.titleText}`,
@@ -302,10 +328,8 @@ async function verifyViewportReadability(
       }
     }
 
-    // `text-overflow: ellipsis` still computes to 'ellipsis' when the text wraps,
-    // so the truncation claim needs real overflow. Dropping `white-space: nowrap`
-    // would leave scrollWidth === clientWidth and every other assertion green
-    // while titles are guillotined by the row height.
+    // Real overflow alongside the single-line assertions above proves long
+    // titles genuinely truncate rather than fitting untruncated.
     const truncated = geometry.filter(
       (row) => row.titleText.length >= 40 && row.innerOverflow > 0,
     );
@@ -389,6 +413,16 @@ async function verifyViewportReadability(
       await expect(sheet).toHaveCount(0);
       await expect(prBadge).toBeFocused();
     }
+
+    // Close the drawer via Escape while the rail Home trigger holds focus.
+    // Unlike the drawer-open smoke check (where no anchor is mounted), closing
+    // the drawer tests the stale-portal defect: a hint left open against a
+    // detached/hidden button would stay mounted after the drawer disappears.
+    await aside.locator('[data-web-shell-home-trigger]').focus();
+    await page.keyboard.press('Escape');
+    await expect(aside).toBeHidden();
+    await page.waitForTimeout(600);
+    await expect(page.locator('[role="tooltip"]')).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -467,6 +501,50 @@ test('a 430px drawer stays wide because the column clears the 280px threshold @s
     expect(measured.homeWidth).toBeCloseTo(309.5, 1);
     await expect(aside).not.toHaveAttribute('data-narrow');
     await expect(aside).not.toHaveAttribute('data-ultra-narrow');
+  } finally {
+    await context.close();
+  }
+});
+
+test('docked coarse-pointer rail still renders the Home tooltip on mouse hover (positive control) @smoke', async ({
+  browser,
+  browserName,
+}, testInfo) => {
+  // Positive control for the `[role="tooltip"]` locator used in the drawer
+  // suppression checks above, and real-browser proof that coarse media alone
+  // does not disable rail hints when the sidebar is docked.
+  const baseURL = String(testInfo.project.use.baseURL);
+  const baseDevice =
+    browserName === 'webkit' ? devices['iPhone 13'] : devices['Pixel 7'];
+  const context = await browser.newContext({
+    ...baseDevice,
+    viewport: { width: 1024, height: 720 },
+    reducedMotion: 'reduce',
+    baseURL,
+  });
+  const page = await context.newPage();
+  try {
+    const scenario = createReadabilityScenario();
+    const daemon = await installMockDaemon(page, scenario, { baseURL });
+    await page.goto(`/session/${scenario.sessionId}?lang=en`);
+    await daemon.sse.waitForConnection(scenario.sessionId);
+    await daemon.sendEvent(
+      replayCompleteEvent({
+        sessionId: scenario.sessionId,
+        replayedCount: scenario.events.length,
+      }),
+    );
+    const aside = page.locator('aside[aria-label="Workspace sidebar"]');
+    await expect(aside).toBeVisible();
+    const homeTrigger = aside.locator('[data-web-shell-home-trigger]');
+    await expect(homeTrigger).toBeVisible();
+    await homeTrigger.dispatchEvent('pointerover', {
+      bubbles: true,
+      pointerType: 'mouse',
+    });
+    const tooltip = page.locator('[role="tooltip"]');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText('Home');
   } finally {
     await context.close();
   }

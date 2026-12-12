@@ -2011,26 +2011,40 @@ button.livePendingSession:hover {
   padding-inline-end: 4px;
 }
 
-/* This badge is the row's Action Sheet trigger, so it needs the same 36px hit
-   box as the More button beside it. The block padding is cancelled by the
-   negative block margin, so the metadata line keeps its 20px layout height and
-   the row does not grow; `background-clip` keeps the pill painted at the content
-   height. The 10px/6px split borrows exactly the gap below the title text and
-   the row's own block-end padding, so the box neither covers the title nor
-   reaches into the next row. */
 .sessionSecondaryMeta [data-web-shell-pr-badge] {
   margin-inline-start: 0;
-  min-width: 36px;
-  min-height: 36px;
-  padding: 10px 5px 6px;
-  margin-block: -10px -6px;
-  background-clip: content-box;
+  padding: 0 5px;
   border-radius: 999px;
   background: color-mix(
     in srgb,
     var(--muted-foreground, #6b7280) 10%,
     transparent
   );
+}
+
+.sessionSecondaryMeta [data-web-shell-pr-badge]:hover {
+  padding: 0 5px;
+  background: color-mix(
+    in srgb,
+    var(--muted-foreground, #6b7280) 16%,
+    transparent
+  );
+}
+
+/* On touch/drawer rows that use 36px controls (i.e. not <=280px ultra-narrow
+   embedded hosts, whose More button is 26px), the PR badge is an Action Sheet
+   trigger and needs the same 36px hit box. Using transparent block borders +
+   padding-box background-clip keeps the painted pill 20px tall with its 5px
+   inline padding, while Flexbox lays out the real 36px box — no negative
+   margins, so wrapped metadata lines and adjacent controls never overlap. */
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .sessionSecondaryMeta
+  [data-web-shell-pr-badge] {
+  min-width: 36px;
+  min-height: 36px;
+  height: 36px;
+  border-block: 8px solid transparent;
+  background-clip: padding-box;
 }
 
 .sessionSecondaryMeta .sessionSourceIcon {
@@ -2301,21 +2315,9 @@ button.livePendingSession:hover {
   padding-inline-end: 0;
 }
 
-.sidebar[data-action-sheet]:not([data-ultra-narrow])
-  .sessionRow:not(.archivedRow):not(.sessionTreeRow):not(.selectionRow) {
-  padding-inline-start: 16px;
-}
-
 .sidebar[data-action-sheet] .sessionRow.selectionRow {
   padding-inline-start: 32px;
   padding-inline-end: 8px;
-}
-
-.sidebar[data-action-sheet]:not([data-ultra-narrow])
-  .sessionRow:not(.archivedRow):not(.sessionTreeRow)
-  .sessionStatusSlot {
-  inset-inline-start: 1px;
-  width: 14px;
 }
 
 .sidebar[data-action-sheet][data-ultra-narrow]

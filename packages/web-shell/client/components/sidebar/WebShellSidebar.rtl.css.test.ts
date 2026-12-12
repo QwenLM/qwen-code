@@ -52,19 +52,21 @@ describe('mobile and narrow drawer session layout in RTL', () => {
   // union, so these rules cover phones, tablets and narrow desktop drawers alike.
   const ACTION_SHEET = '.sidebar[data-action-sheet]';
   const ROW = '.sessionRow:not(.archivedRow)';
-  const WIDE = `${ACTION_SHEET}:not([data-ultra-narrow])`;
 
   it('uses logical inline properties so status indicators, selection rows, and in-flow actions mirror cleanly in RTL', () => {
-    const mobileRowPadding = collectRules(
-      atRoot(`${WIDE} ${ROW}:not(.sessionTreeRow):not(.selectionRow)`),
-    )[0];
-    expect(mobileRowPadding?.decls.get('padding-inline-start')).toBe('16px');
+    // Top-level touch rows keep the 30px workspace-name axis and centered
+    // 8..24px status slot from the base logical rules rather than overriding
+    // them to 16px/1px.
+    const baseRow = collectRules(atRoot('.sessionRow')).find((rule) =>
+      rule.decls.has('padding-inline'),
+    );
+    expect(baseRow?.decls.get('padding-inline')).toBe('30px 0');
 
-    const mobileStatusSlot = collectRules(
-      atRoot(`${WIDE} ${ROW}:not(.sessionTreeRow) .sessionStatusSlot`),
-    )[0];
-    expect(mobileStatusSlot?.decls.get('inset-inline-start')).toBe('1px');
-    expect(mobileStatusSlot?.decls.get('width')).toBe('14px');
+    const baseStatusSlot = collectRules(atRoot('.sessionStatusSlot')).find(
+      (rule) => rule.decls.has('inset-inline-start'),
+    );
+    expect(baseStatusSlot?.decls.get('inset-inline-start')).toBe('8px');
+    expect(baseStatusSlot?.decls.get('width')).toBe('16px');
 
     const selectionRow = collectRules(
       atRoot(`${ACTION_SHEET} .sessionRow.selectionRow`),

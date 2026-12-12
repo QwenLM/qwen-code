@@ -348,6 +348,13 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       /\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*8px;[^}]*width:\s*16px;/,
     );
     expect(sidebarCss).not.toMatch(/padding-left:\s*16px;/);
+    // Logical-property form of the same 16px drift breaks the 30px
+    // workspace-name alignment axis on touch rows too.
+    expect(
+      declsOf(`${WIDE} ${ROW}:not(.sessionTreeRow):not(.selectionRow)`).get(
+        'padding-inline-start',
+      ),
+    ).toBeUndefined();
     // Parent rows must NOT carry a separate left-padding override; only depth-1 children indent.
     expect(sidebarCss).not.toMatch(/\.sessionRow\.sessionTreeRow\s*\{/);
     expect(sidebarCss).toMatch(
@@ -550,9 +557,16 @@ describe('session tree toggle cascade', () => {
         !rule.selectors.some((s) => s.includes('.sessionTreeToggle'))
       )
         return;
-      for (let parent = rule.parent; parent; parent = parent.parent!) {
-        if (parent.type === 'atrule' && parent.name === 'media') {
-          if (!mediaApplies(parent.params, state)) return;
+      for (
+        let parent: postcss.Node | undefined = rule.parent;
+        parent;
+        parent = parent.parent
+      ) {
+        if (
+          parent.type === 'atrule' &&
+          (parent as postcss.AtRule).name === 'media'
+        ) {
+          if (!mediaApplies((parent as postcss.AtRule).params, state)) return;
         }
       }
       if (rule.selectors.some((s) => toggle.matches(s))) {
