@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator } from './utils/test';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
