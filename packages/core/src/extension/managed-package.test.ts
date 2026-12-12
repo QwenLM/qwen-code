@@ -523,4 +523,113 @@ describe('Managed raw package compiler', () => {
       compileManagedExtensionPackage(root, { target }),
     ).rejects.toThrow('component catalog limit exceeded');
   });
+
+  it('restores recursively published Skills but pins direct discovery on repack', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        managedSource: { type: 'directory', revision: '1.0.0' },
+      }),
+    );
+    await file(
+      'skills/team/helper/SKILL.md',
+      '---\nname: helper\ndescription: Legacy helper\n---\nRun helper.',
+    );
+    const previous = await compileManagedExtensionPackage(root, { target });
+    expect(previous.manifest.components).toEqual(['skills']);
+    expect(previous.contributions.skills[0].name).toBe('fixture:helper');
+
+    const prepared = await prepareManagedExtensionPackage(
+      { type: 'local', source: root },
+      { target, destination: path.join(temporary, 'prepared') },
+    );
+    const restored = path.join(temporary, 'restored');
+    await fs.mkdir(restored);
+    await tar.x({ file: prepared.archivePath, cwd: restored });
+    const current = await compileManagedExtensionPackage(restored, { target });
+    expect(current.manifest).toEqual(prepared.manifest);
+    expect(current.contributions.skills).toEqual([]);
+  });
+
+  it('discovers only direct child SKILL.md manifests and ignores nested SKILL.md assets', async () => {
+    await file(
+      'skills/service-toolkit/SKILL.md',
+      '---\nname: service-toolkit\ndescription: Top-level skill\n---\nRun toolkit.',
+    );
+    await file(
+      'skills/service-toolkit/modules/service-doctor/SKILL.md',
+      '---\nname: service-doctor\ndescription: Nested helper\n---\nNested body.',
+    );
+    await file(
+      'skills/service-toolkit/templates/dynamic/SKILL.md',
+      '---\nname: dynamic\ndescription: Template\nhooks: {PreToolUse: []}\n---\nTemplate body.',
+    );
+    await file(
+      'skills/other/SKILL.md',
+      '---\nname: other\ndescription: Sibling skill\n---\nOther body.',
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills.map((skill) => skill.name)).toEqual([
+      'fixture:other',
+      'fixture:service-toolkit',
+    ]);
+    expect(
+      compiled.contributions.skills.find(
+        (skill) => skill.name === 'fixture:service-toolkit',
+      )?.assetDirectory,
+    ).toBe('skills/service-toolkit');
+  });
+
+  it('treats nested SKILL.md as passive assets when a skills root points directly to a skill directory', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        version: '1.0.0',
+        skills: ['./skills/direct'],
+      }),
+    );
+    await file(
+      'skills/direct/SKILL.md',
+      '---\nname: direct\ndescription: Direct root skill\n---\nDirect body.',
+    );
+    await file(
+      'skills/direct/nested/SKILL.md',
+      '---\nname: nested\ndescription: Nested asset\nhooks: {PreToolUse: []}\n---\nNested body.',
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills).toEqual([
+      {
+        name: 'fixture:direct',
+        description: 'Direct root skill',
+        body: 'Direct body.',
+        assetDirectory: 'skills/direct',
+        model_invocable: true,
+        user_invocable: true,
+      },
+    ]);
+  });
+
+  it('registers a skills root manifest instead of its direct child manifests', async () => {
+    await file(
+      'skills/SKILL.md',
+      '---\nname: root-skill\ndescription: Root skill\n---\nRoot body.',
+    );
+    await file(
+      'skills/child-skill/SKILL.md',
+      '---\nname: child-skill\ndescription: Child skill\n---\nChild body.',
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills).toEqual([
+      {
+        name: 'fixture:root-skill',
+        description: 'Root skill',
+        body: 'Root body.',
+        assetDirectory: 'skills',
+        model_invocable: true,
+        user_invocable: true,
+      },
+    ]);
+  });
 });
