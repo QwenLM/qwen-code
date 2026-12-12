@@ -11,7 +11,7 @@ import {
 import { PRIVATE_CONVERSATIONS_RUNTIME_ENV } from '@qwen-code/qwen-code-core/conversationsRuntimeMarker';
 import { EXTRACT_NOOP_SKIP_TURNS_ENV } from '@qwen-code/qwen-code-core/memory/extract-cadence.js';
 
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/settings/utils/stderr-line.js';
 import {
   PRIVATE_RELAUNCH_ENV_PROVENANCE,
   RELAUNCH_SUPERVISED_ENV,

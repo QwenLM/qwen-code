@@ -297,6 +297,137 @@ describe('session-scan split audit lexing', () => {
     ).toBe(false);
   });
 
+  it('ignores a block-commented-out attribute instead of eating the file', () => {
+    const baseline = [
+      '/*',
+      '#[cfg(feature = "legacy")]',
+      '*/',
+      '/// First.',
+      'fn current() -> u32 {',
+      '    1',
+      '}',
+      '/// Second.',
+      'fn other() -> u32 {',
+      '    2',
+      '}',
+    ];
+    expect(keys(baseline, swapLastDocPair(baseline))).toEqual([
+      'fn current',
+      'fn other',
+    ]);
+    expect(keys(baseline, baseline)).toEqual([]);
+  });
+
+  it('skips the opening quote of a hashes-less raw string', () => {
+    for (const decl of ['const R: &str = r"/*";', 'const R: &[u8] = br"x";']) {
+      const baseline = [
+        decl,
+        '/// First.',
+        'struct A {',
+        '    a: u32,',
+        '}',
+        '/// Second.',
+        'struct B {',
+        '    b: u32,',
+        '}',
+      ];
+      expect(keys(baseline, swapLastDocPair(baseline))).toEqual([
+        'struct A',
+        'struct B',
+      ]);
+      expect(keys(baseline, baseline)).toEqual([]);
+    }
+  });
+
+  it('records both attributes when two share one line', () => {
+    const attr = '#[cfg(unix)] #[allow(dead_code)]';
+    const baseline = [
+      attr,
+      'struct A {',
+      '    a: u32,',
+      '}',
+      'struct B {',
+      '    b: u32,',
+      '}',
+    ];
+    const moved = [
+      'struct A {',
+      '    a: u32,',
+      '}',
+      attr,
+      'struct B {',
+      '    b: u32,',
+      '}',
+    ];
+    // Moving the line swaps which item owns both attributes.
+    expect(keys(baseline, moved)).toEqual(['struct A', 'struct B']);
+    const single = attr.replace(' #[allow(dead_code)]', '');
+    expect(
+      keys(
+        baseline.map((l) => (l === attr ? single : l)),
+        moved.map((l) => (l === attr ? single : l)),
+      ),
+    ).toEqual(['struct A', 'struct B']);
+  });
+
+  it('indexes tuple fields whose lines carry trailing comments', () => {
+    const baseline = [
+      'struct S(',
+      '    /// First.',
+      '    u32, // first',
+      '    /// Second.',
+      '    u64, // second',
+      ');',
+    ];
+    expect(keys(baseline, swapLastDocPair(baseline))).toEqual([
+      'field S::0',
+      'field S::1',
+    ]);
+    expect(keys(baseline, baseline)).toEqual([]);
+  });
+
+  it('opens a body only at a top-level brace on the signature line', () => {
+    const baseline = [
+      'fn f() -> [u8; { N }]',
+      '{',
+      '    #[cfg(unix)]',
+      '    1',
+      '    #[cfg(windows)]',
+      '    2',
+      '}',
+    ];
+    const swapped = baseline
+      .join('\n')
+      .replace('#[cfg(unix)]', '#[cfg(__T__)]')
+      .replace('#[cfg(windows)]', '#[cfg(unix)]')
+      .replace('#[cfg(__T__)]', '#[cfg(windows)]')
+      .split('\n');
+    expect(findings(baseline, baseline)).toEqual([]);
+    expect(
+      findings(baseline, swapped).some((f) => f.startsWith('fn-body: f')),
+    ).toBe(true);
+  });
+
+  it('does not carry an escape across a line boundary', () => {
+    const baseline = [
+      'const S: &str = "abc \\',
+      '";',
+      '/// First.',
+      'struct A {',
+      '    a: u32,',
+      '}',
+      '/// Second.',
+      'struct B {',
+      '    b: u32,',
+      '}',
+    ];
+    expect(keys(baseline, swapLastDocPair(baseline))).toEqual([
+      'struct A',
+      'struct B',
+    ]);
+    expect(keys(baseline, baseline)).toEqual([]);
+  });
+
   it('fails closed on a container left open at end of file', () => {
     expect(() => keys(['struct S {', '    a: u32,'], [])).toThrow(
       /declaration struct S is still open at end of file/,

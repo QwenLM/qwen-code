@@ -11,6 +11,8 @@ import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   isValidSessionPrMergeStateStatus,
+  SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+  SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
   type SessionPrCommentActivity,
@@ -75,6 +77,13 @@ export interface PrWatchState {
   pendingChecks?: string[];
   pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
+  /**
+   * Undefined means this snapshot never learned approvers (the comment query
+   * did not run, failed, or pre-dates the field); `[]` means a comment read
+   * observed no active approval and clears stored approvers.
+   */
+  approvedBy?: string[];
+  approvedByTotal?: number;
   mergeable?: 'mergeable' | 'conflicting';
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: SessionPrMergeStateStatus;
@@ -390,6 +399,25 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.approvedBy !== undefined &&
+    (!Array.isArray(state.approvedBy) ||
+      state.approvedBy.length > SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT ||
+      !state.approvedBy.every((login) =>
+        isSafeText(login, SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH),
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.approvedByTotal !== undefined &&
+    (typeof state.approvedByTotal !== 'number' ||
+      !Number.isInteger(state.approvedByTotal) ||
+      state.approvedByTotal <= 0 ||
+      state.approvedByTotal > 10_000)
+  ) {
+    return null;
+  }
+  if (
     state.latestComment !== undefined &&
     !isCommentActivity(state.latestComment)
   ) {
@@ -473,6 +501,12 @@ export function parsePrWatchState(
       : {}),
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }
+      : {}),
+    ...(state.approvedBy !== undefined
+      ? { approvedBy: [...state.approvedBy] }
+      : {}),
+    ...(state.approvedByTotal !== undefined
+      ? { approvedByTotal: state.approvedByTotal }
       : {}),
     ...(state.mergeable !== undefined ? { mergeable: state.mergeable } : {}),
     ...(state.mergeableObserved !== undefined

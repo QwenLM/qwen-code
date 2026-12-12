@@ -171,11 +171,14 @@ function maskComments(lines) {
         else if (ch === '"') inStr = false;
         continue;
       }
-      if (ch === 'r' && /^r#*"/.test(line.slice(i))) {
-        const m = line.slice(i).match(/^r(#*)"/);
+      if (ch === 'r' && /^(?:b)?r#*"/.test(line.slice(i))) {
+        const m = line.slice(i).match(/^(?:b)?r(#*)"/);
         rawHashes = m[1].length;
-        for (let k = 0; k <= rawHashes; k++) out[i + k] = ' ';
-        i += rawHashes;
+        // Blank the opening quote too. Leaving it in place re-examined it as
+        // the close, which is vacuously true for a hashes-less raw string and
+        // inverted string parity for the rest of the file.
+        for (let k = 0; k <= rawHashes + 1; k++) out[i + k] = ' ';
+        i += rawHashes + 1;
         continue;
       }
       if (ch === '"') {
@@ -200,6 +203,10 @@ function maskComments(lines) {
         break;
       }
     }
+    // A trailing backslash consumes the newline itself in Rust (a string
+    // continuation), so the escape never survives the line end. Carrying it
+    // made the next line's closing quote read as escaped and blanked the file.
+    esc = false;
     return out.join('');
   });
 }
@@ -387,17 +394,26 @@ function items(lines) {
     let curCode = code[i];
     let curDecl = decl[i];
     let l = cur.trim();
-    if (l.startsWith('#[')) {
+    // Detect attributes on the masked line: a block-commented-out attribute's
+    // raw text also starts with `#[`, and entering the continuation loop on it
+    // eats the rest of the file. The loop is re-entrant because two attributes
+    // may share one line — replaying ` #[allow(dead_code)]` as if it were a
+    // declaration discarded the stack it had just recorded.
+    while (curCode.trim().startsWith('#[')) {
       let text = l;
       let j = i;
       let bal = 0;
       let close = -1;
       for (;;) {
-        const r = attrClose(code[j], bal);
+        // Balance on the masked *remainder*, not the original line: after a
+        // replay the close found would otherwise be the first attribute's
+        // close again, and the loop would never advance.
+        const r = attrClose(curCode, bal);
         bal = r.bal;
         close = r.close;
         if (close !== -1 || j + 1 >= lines.length) break;
         j++;
+        curCode = code[j];
         text += ' ' + lines[j].trim();
       }
       stack.push(text.replace(/\s+/g, ' '));
@@ -406,13 +422,17 @@ function items(lines) {
         throw new Error(
           `attribute ${text.slice(0, 40)} never closes its bracket`,
         );
-      const rem = code[j].slice(close + 1);
-      if (!rem.trim()) continue;
+      const rem = curCode.slice(close + 1);
+      if (!rem.trim()) {
+        curCode = '';
+        break;
+      }
       cur = lines[j].slice(close + 1);
       curCode = rem;
       curDecl = maskGenerics(rem);
       l = cur.trim();
     }
+    if (!curCode.trim()) continue;
     if (l.startsWith('///')) {
       stack.push(l);
       continue;
@@ -513,10 +533,11 @@ function items(lines) {
           } else if (
             container.delim === 'paren' &&
             container.payloadDepth === 0 &&
-            !/^[>)\],]/.test(l) &&
-            (l.endsWith(',') ||
-              /[<([]\s*$/.test(l) ||
-              (scanCodeLine(curCode).squareBrackets > 0 && l.endsWith(';'))) &&
+            !/^[>)\],]/.test(curCode.trim()) &&
+            (curCode.trim().endsWith(',') ||
+              /[<([]\s*$/.test(curCode) ||
+              (scanCodeLine(curCode).squareBrackets > 0 &&
+                curCode.trim().endsWith(';'))) &&
             TUPLE_FIELD_RE.test(curCode)
           ) {
             record(`field ${container.name}::${tupleIdx++}`, i + 1, '');
@@ -594,15 +615,19 @@ function fnBodies(lines) {
     // comment must not turn a one-liner into a multi-line body, and a wrapped
     // bodyless signature must not swallow the next function.
     let j = i;
-    let bal = scanCodeLine(code[i]).braces;
-    const opensHere = code[i].includes('{');
+    // Only a top-level `{` opens the body. `fn f() -> [u8; { N }]` carries a
+    // balanced const-generic group on the signature line, and counting it left
+    // the real body unindexed for every comparator.
+    const sig = scanCodeLine(code[i]);
+    let bal = sig.braces;
+    const opensHere = sig.top.brace !== null;
     if (!opensHere) {
       let k = i;
-      let sawSemi = scanCodeLine(code[i]).top.semi !== null;
+      let sawSemi = sig.top.semi !== null;
       while (!sawSemi && k + 1 < lines.length) {
         k++;
         const s = scanCodeLine(code[k]);
-        if (s.braces > 0) break;
+        if (s.top.brace !== null) break;
         if (s.top.semi !== null) sawSemi = true;
       }
       if (sawSemi && (k === i || scanCodeLine(code[k]).braces <= 0)) {

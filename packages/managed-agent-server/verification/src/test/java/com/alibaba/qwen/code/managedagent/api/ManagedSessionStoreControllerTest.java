@@ -55,6 +55,7 @@ class ManagedSessionStoreControllerTest {
             assertThat(advertised.backgroundActionParking()).isTrue();
             assertThat(advertised.wakeActionParking()).isTrue();
             assertThat(advertised.suspensionPlacementRelease()).isTrue();
+            assertThat(advertised.ephemeralTextDeltas()).isTrue();
         }
         ReflectionTestUtils.setField(controller, "wakeDispatch", false);
         assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders())
@@ -65,6 +66,7 @@ class ManagedSessionStoreControllerTest {
         assertThat(grant.backgroundActionParking()).isFalse();
         assertThat(grant.wakeActionParking()).isFalse();
         assertThat(grant.suspensionPlacementRelease()).isFalse();
+        assertThat(grant.ephemeralTextDeltas()).isFalse();
     }
 
     @Test
