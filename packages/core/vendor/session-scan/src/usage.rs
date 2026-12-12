@@ -2263,7 +2263,7 @@ fn scan_one_usage_file(
     stop: &AtomicBool,
     scratch: &mut UsageWorkerScratch,
     readline_unicode_separators: bool,
-    single_file_threads: usize,
+    partition_slots: &AtomicUsize,
 ) -> UsageFileResult {
     let file = match open_regular_nofollow(Path::new(path_str)) {
         SafeOpen::Opened(f, _) => f,
@@ -2271,30 +2271,46 @@ fn scan_one_usage_file(
         SafeOpen::Fallback => return UsageFileResult::Fallback { idx },
     };
     #[cfg(unix)]
-    if single_file_threads > 1 {
+    let available = partition_slots.load(Ordering::Relaxed);
+    #[cfg(unix)]
+    if available >= 2 {
         let expected_size = match file.metadata() {
             Ok(meta) => meta.len(),
             Err(_) => return UsageFileResult::Fallback { idx },
         };
         if expected_size >= USAGE_SINGLE_FILE_MT_MIN_BYTES {
-            if let Some(result) = scan_usage_file_mt_unix(
-                idx,
-                &file,
-                expected_size,
-                single_file_threads,
-                after_ms,
-                omit_exec_ids_default,
-                force_keep_exec_ids,
-                keep_exec_id_sessions,
-                stop,
-                readline_unicode_separators,
-            ) {
-                return result;
+            // Never wait for another file: use sequential I/O when the batch is busy.
+            let reserved = available.min(8);
+            if partition_slots
+                .compare_exchange(
+                    available,
+                    available - reserved,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                let result = scan_usage_file_mt_unix(
+                    idx,
+                    &file,
+                    expected_size,
+                    reserved,
+                    after_ms,
+                    omit_exec_ids_default,
+                    force_keep_exec_ids,
+                    keep_exec_id_sessions,
+                    stop,
+                    readline_unicode_separators,
+                );
+                partition_slots.fetch_add(reserved, Ordering::Relaxed);
+                if let Some(result) = result {
+                    return result;
+                }
             }
         }
     }
     #[cfg(not(unix))]
-    let _ = single_file_threads;
+    let _ = partition_slots;
     scan_usage_file_source(
         idx,
         &file,
@@ -2991,6 +3007,7 @@ fn cmd_summarize_usage_projects_dir(
     let stop = AtomicBool::new(false);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
     let scan_workers = threads.max(1).min(task_count.max(1));
+    let partition_slots = &AtomicUsize::new(threads);
 
     if task_count > 0 {
         thread::scope(|s| {
@@ -3022,7 +3039,7 @@ fn cmd_summarize_usage_projects_dir(
                             stop_ref,
                             &mut scratch,
                             readline_unicode_separators,
-                            threads,
+                            partition_slots,
                         );
                         if stop_ref.load(Ordering::Relaxed) {
                             break;
@@ -3144,6 +3161,7 @@ pub(crate) fn cmd_summarize_usage(
     let stop = AtomicBool::new(false);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
     let worker_count = threads.max(1).min(total.max(1));
+    let partition_slots = &AtomicUsize::new(threads);
 
     thread::scope(|s| {
         for _ in 0..worker_count {
@@ -3173,7 +3191,7 @@ pub(crate) fn cmd_summarize_usage(
                         stop_ref,
                         &mut scratch,
                         readline_unicode_separators,
-                        threads,
+                        partition_slots,
                     );
                     if stop_ref.load(Ordering::Relaxed) {
                         break;
@@ -3753,7 +3771,7 @@ mod tests {
             };
             let ts = format!("2026-12-01T10:00:{:02}.000Z", i % 60);
             text.push_str(&format!(
-                "{{\"sessionId\":\"s-mt\",\"cwd\":\"/p\",\"timestamp\":\"{ts}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"{event_name}\",\"event.timestamp\":\"{ts}\",\"execution_id\":\"id-{}\",\"model\":\"m-{}\",\"function_name\":\"tool-{}\",\"duration_ms\":10,\"success\":true,\"input_token_count\":10,\"output_token_count\":5,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":15}}}}\n",
+                "{{\"sessionId\":\"s-mt\",\"cwd\":\"/p\",\"timestamp\":\"{ts}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"{event_name}\",\"event.timestamp\":\"{ts}\",\"execution_id\":\"id-{}\",\"model\":\"m-{}\",\"function_name\":\"tool-{}\",\"duration_ms\":10,\"success\":true,\"input_token_count\":10,\"output_token_count\":5,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":15}}}}}}\n",
                 i % 40,
                 i % 2,
                 i % 3,
@@ -3780,22 +3798,32 @@ mod tests {
             &stop,
             &mut sequential_scratch,
             true,
-            1,
+            &AtomicUsize::new(1),
         );
-        let mut mt_scratch = UsageWorkerScratch::new();
-        let mt = scan_one_usage_file(
-            0,
-            path.to_str().unwrap(),
-            Some(0),
-            false,
-            false,
-            None,
-            &stop,
-            &mut mt_scratch,
-            true,
-            4,
-        );
+        let file = File::open(&path).unwrap();
+        let len = file.metadata().unwrap().len();
+        let mt =
+            scan_usage_file_mt_unix(0, &file, len, 4, Some(0), false, false, None, &stop, true)
+                .expect("expected a parallel scan without sequential retry");
+        let tools =
+            scan_usage_file_mt_unix(0, &file, len, 4, None, false, false, None, &stop, true);
         fs::remove_file(&path).unwrap();
+        for result in [&sequential, &mt] {
+            let UsageFileResult::Ok { accum, .. } = result else {
+                panic!("expected native summary");
+            };
+            assert!(accum.has_events);
+            assert_eq!(
+                accum.models.values().map(|m| m.requests).sum::<f64>(),
+                4000.0
+            );
+            assert_eq!(accum.post_run_api_events.len(), 4000);
+            assert_eq!(accum.request_execution_ids.len(), 40);
+        }
+        let Some(UsageFileResult::Ok { accum, .. }) = tools else {
+            panic!("expected native tool summary");
+        };
+        assert_eq!(accum.tool_total_calls, 2000.0);
         assert_eq!(usage_result_bytes(&sequential), usage_result_bytes(&mt));
     }
 
@@ -3940,7 +3968,7 @@ mod tests {
             &stop,
             &mut seq_scratch,
             false,
-            1,
+            &AtomicUsize::new(1),
         );
         let mut mt_scratch = UsageWorkerScratch::new();
         let chunked = scan_one_usage_file(
@@ -3953,7 +3981,7 @@ mod tests {
             &stop,
             &mut mt_scratch,
             false,
-            4,
+            &AtomicUsize::new(4),
         );
         fs::remove_file(&path).unwrap();
         assert_eq!(
@@ -4029,7 +4057,7 @@ mod tests {
             &stop,
             &mut seq_scratch,
             false,
-            1,
+            &AtomicUsize::new(1),
         );
         let mut mt_scratch = UsageWorkerScratch::new();
         let mt = scan_one_usage_file(
@@ -4042,7 +4070,7 @@ mod tests {
             &stop,
             &mut mt_scratch,
             false,
-            4,
+            &AtomicUsize::new(4),
         );
         fs::remove_file(&path).unwrap();
         assert_eq!(usage_result_bytes(&seq), usage_result_bytes(&mt));
@@ -4092,7 +4120,7 @@ mod tests {
             &stop,
             &mut seq_scratch,
             false,
-            1,
+            &AtomicUsize::new(1),
         );
         let mut mt_scratch = UsageWorkerScratch::new();
         let mt = scan_one_usage_file(
@@ -4105,7 +4133,7 @@ mod tests {
             &stop,
             &mut mt_scratch,
             false,
-            4,
+            &AtomicUsize::new(4),
         );
         fs::remove_file(&path).unwrap();
         match &mt {
@@ -4324,6 +4352,7 @@ mod tests {
             scan_usage_file_mt_unix(0, &f2, len2, 4, None, false, false, None, &stop, false);
         assert!(mt_res2.is_none());
         let mut scratch = UsageWorkerScratch::new();
+        let slots = AtomicUsize::new(12);
         let final_res = scan_one_usage_file(
             0,
             headerless_path.to_str().unwrap(),
@@ -4334,8 +4363,9 @@ mod tests {
             &stop,
             &mut scratch,
             false,
-            4,
+            &slots,
         );
+        assert_eq!(slots.load(Ordering::Relaxed), 12);
         assert!(matches!(final_res, UsageFileResult::Empty { idx: 0 }));
         let _ = fs::remove_dir_all(&dir);
     }

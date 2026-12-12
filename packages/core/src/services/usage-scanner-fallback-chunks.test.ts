@@ -8,6 +8,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
+import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
 import { resolveSessionScanner } from './session-scanner.js';
@@ -26,10 +28,15 @@ import {
 const describeWithBinary =
   resolveSessionScanner() !== undefined ? describe : describe.skip;
 
-// Node 26 readline splits raw U+2028/U+2029; older majors keep them inside the
-// record. Expectations that depend on the split must follow the running host.
-const HOST_SPLITS_UNICODE_LINES =
-  Number(process.versions.node.split('.')[0]) >= 26;
+async function hostSplitsUnicodeLines() {
+  const lines = readline.createInterface({
+    input: Readable.from([Buffer.from('a\u2028b\u2029c\n')]),
+    crlfDelay: Infinity,
+  });
+  const rows = [];
+  for await (const line of lines) rows.push(line);
+  return rows.length === 3;
+}
 
 function apiLine(
   sessionId: string,
@@ -251,7 +258,7 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     ]);
     const records = await expectNativeParity(
       [filePath, nestedSplitPath],
-      HOST_SPLITS_UNICODE_LINES ? [nestedSplitPath] : [],
+      (await hostSplitsUnicodeLines()) ? [nestedSplitPath] : [],
     );
     expect(records).toHaveLength(1);
     expect(
@@ -374,6 +381,24 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     expect(dataOf(spacedPath).lastTsFallback).toBe('2026-12-01T00:00:05.000Z');
   });
 
+  it('counts only telemetry rows kept intact by the host readline', async () => {
+    const sessionId = '50000000-0000-4000-8000-000000000014';
+    const cwd = '/repo/separators';
+    const ts = '2026-12-01T00:00:01.000Z';
+    const event = apiLine(sessionId, cwd, ts);
+    const file = transcript(sessionId, [
+      JSON.stringify({ sessionId, cwd, timestamp: ts }),
+      event,
+      ...['\u2028', '\u2029'].map(
+        (sep) => `${event.slice(0, -1)},"text":"a${sep}b"}`,
+      ),
+    ]);
+    const records = await expectNativeParity([file]);
+    expect(records[0]?.models['m-test']?.requests).toBe(
+      (await hostSplitsUnicodeLines()) ? 1 : 3,
+    );
+  });
+
   it('honors the readline flag in both directions on any host', async () => {
     const sessionId = '50000000-0000-4000-8000-000000000013';
     const cwd = '/repo/forced-flag';
@@ -395,15 +420,22 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     ]);
     const candidates = [{ filePath, size: fs.statSync(filePath).size }];
     try {
-      // Splitting tears the forked row, so the fork guard must fail closed.
-      setUsageReadlineUnicodeSeparatorsForTesting(true);
-      const split = await summarizeUsageTranscriptsWithRust(candidates);
-      expect(split?.get(filePath)?.status).toBe('fallback');
-
-      // Unsplit, the row is one legal JSON record and stays native.
-      setUsageReadlineUnicodeSeparatorsForTesting(false);
-      const whole = await summarizeUsageTranscriptsWithRust(candidates);
-      expect(whole?.get(filePath)?.status).toBe('ok');
+      for (const split of [true, false]) {
+        setUsageReadlineUnicodeSeparatorsForTesting(split);
+        const expected = split ? 'fallback' : 'ok';
+        const direct = await summarizeUsageTranscriptsWithRust(candidates);
+        expect(direct?.get(filePath)?.status).toBe(expected);
+        const discovered = await discoverAndSummarizeUsageWithRust({
+          projectsDir: path.join(qwenDir, 'projects'),
+        });
+        expect(discovered?.entries).toMatchObject([
+          {
+            kind: 'scanned',
+            meta: { path: filePath },
+            outcome: { status: expected },
+          },
+        ]);
+      }
     } finally {
       setUsageReadlineUnicodeSeparatorsForTesting(undefined);
     }

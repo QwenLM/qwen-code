@@ -50,7 +50,7 @@ JSON duplicate discriminants use last-wins behavior. However, a telemetry event 
 
 ### 3.2 Host-equivalent physical line boundaries
 
-Node 22 and Node 26 differ: recent readline versions split on raw U+2028/U+2029; older versions retain them in the record. The native helper cannot guess its host's rule. `usage-scanner.ts` therefore supplies `--readline-unicode-separators` when the host Node major is 26 or newer.
+Node 22.23.4 retains raw U+2028/U+2029 inside a record, while both Node 24.22.1 and 26.12.1 split on them. The bridge probes the host's actual readline behavior once with an in-memory stream and supplies `--readline-unicode-separators` to both entry points only when it observes the split.
 
 - With the flag, the byte dispatcher splits complete physical records on the UTF-8 sequences `E2 80 A8` and `E2 80 A9`, matching Node 26 readline.
 - Without it, those sequences remain inside a JSON string and follow the regular JSON parser, as in Node 22.
@@ -86,7 +86,7 @@ Other fail-closed fixtures, including glued telemetry that needs retained-object
 
 ### 4.1 Eligibility and partition layout
 
-On Unix, a file is eligible when `threads > 1` and its opened, regular-file length is at least **16 MiB**. A file gets at most eight partitions and never more than the command's thread count. Every non-first boundary advances to the next `\n`, probing at most **1 MiB**. If no complete line boundary is found, the file uses the original sequential native scanner.
+On Unix, a file is eligible when `threads > 1` and its opened, regular-file length is at least **16 MiB**. The batch shares a pool of `threads` partition slots in addition to the file workers. A file reserves up to eight slots without waiting, or scans sequentially if fewer than two are available or another file wins the reservation. Slots are returned before any sequential retry. This bounds scan workers by `2 × threads` rather than multiplying the two levels of parallelism. Every non-first boundary advances to the next `\n`, probing at most **1 MiB**. If no complete line boundary is found, the file uses the original sequential native scanner.
 
 The same open file is used with positional reads (`pread`), so workers never share or seek a single file cursor. Each part has its own read and line scratch buffers, including the 128 MiB line bound. A short read before a planned range ends is an error, not a successful partial result.
 

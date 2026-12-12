@@ -6,6 +6,7 @@
 
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
+import { PassThrough } from 'node:stream';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   MAX_EMPTY_STDOUT_LINES,
@@ -21,8 +22,16 @@ const RUST_USAGE_REPLAY_DEFAULT_MIN_FILES = 16;
 const RUST_USAGE_REPLAY_DEFAULT_MIN_BYTES = 1024 * 1024;
 const RUST_USAGE_DISCOVERY_DEFAULT_MIN_DIRS = 32;
 const RUST_TOKEN_LEDGER_DEFAULT_MIN_BYTES = 256 * 1024;
-const HOST_READLINE_UNICODE_SEPARATORS =
-  Number(process.versions.node.split('.')[0]) >= 26;
+// Readline changes can be backported to an LTS release.
+const HOST_READLINE_UNICODE_SEPARATORS = (() => {
+  const input = new PassThrough();
+  const reader = readline.createInterface({ input, crlfDelay: Infinity });
+  let lines = 0;
+  reader.on('line', () => lines++);
+  input.end('a\u2028b\u2029c\n');
+  reader.close();
+  return lines === 3;
+})();
 
 const MAX_LEDGER_STDOUT_BYTES = 64 * 1024 * 1024;
 const PERMANENT_SPAWN_ERROR_CODES = new Set([
