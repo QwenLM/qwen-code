@@ -50,6 +50,7 @@ function session(cwd = root, customSkillDirs: string[] = [], disabled = false) {
   return {
     config,
     list,
+    listOutsideSession: () => manager.listSkills({ level: 'project' }),
     scans: () => scan.mock.calls.filter(([d]) => d === dir).length,
   };
 }
@@ -73,6 +74,14 @@ it('skips the whole project directory scan without sharing tool permissions or e
   expect((await session().list())[0].allowedTools).toEqual(['read_file']);
   await b.list(true);
   expect(b.scans()).toBe(1);
+});
+it('does not reuse a warm snapshot outside a session context', async () => {
+  const warm = session();
+  await warm.list();
+  expect(warm.scans()).toBe(1);
+  const outside = session();
+  await outside.listOutsideSession();
+  expect(outside.scans()).toBe(1);
 });
 it('partitions a common discovery root by cwd, settings and runtime', async () => {
   await session().list();
@@ -124,6 +133,32 @@ it('does not stamp a concurrent edit as the content already read', async () => {
   });
   await discoverWorkspaceSkills(dir, dir, true, scan, vi.fn());
   await discoverWorkspaceSkills(dir, dir, true, scan, vi.fn());
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+it('detects a same-size edit whose mtime is restored, because ctime moved', async () => {
+  const file = path.join(dir, 'one', 'SKILL.md');
+  // Integer seconds survive utimes exactly, so size and mtimeNs are identical
+  // across the edit and only ctimeNs can expose it. The kernel stamps ctime
+  // from a coarse clock, so the edit has to land in a later tick.
+  const epoch = 1_700_000_000;
+  fs.utimesSync(file, epoch, epoch);
+  const scan = vi.fn(async (observe: (p: string) => Promise<void>) => {
+    await observe(file);
+    return [];
+  });
+  const load = () => discoverWorkspaceSkills(dir, dir, true, scan, vi.fn());
+  await load();
+  await load();
+  expect(scan).toHaveBeenCalledTimes(1);
+  const before = fs.statSync(file, { bigint: true });
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  fs.writeFileSync(file, content.replace('hello', 'world'));
+  fs.utimesSync(file, epoch, epoch);
+  const after = fs.statSync(file, { bigint: true });
+  expect(after.size).toBe(before.size);
+  expect(after.mtimeNs).toBe(before.mtimeNs);
+  expect(after.ctimeNs).not.toBe(before.ctimeNs);
+  await load();
   expect(scan).toHaveBeenCalledTimes(2);
 });
 it('evicts the least recently used directory, not the recently hit one', async () => {
