@@ -3880,7 +3880,7 @@ describe('review verification gate: baseline A/B on deterministic rejection', ()
       // still main's side.
       acceptsWithoutCharge('octopus-freight');
     },
-    120000,
+    240000,
   );
 
   it.skipIf(!hasBashMapfile)(

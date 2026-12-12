@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import {
   GLOBAL_BUILD_SCRIPTS,
   GLOBAL_ROOT_FILES,
@@ -396,6 +397,44 @@ function makeFixture() {
 }
 
 describe('ci-build-cache CLI', () => {
+  it('reuses only a freshly packed tree for the shard artifact', () => {
+    const fixture = makeFixture();
+    try {
+      const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+      const archive = ci.jobs.test_build.steps.find(
+        (step) => step.name === 'Archive the built tree',
+      );
+      const cache = join(fixture.repo, '.qwen-build-cache');
+      fixture.run('pack', cache);
+      const output = 'packages/a/dist/out.js';
+      writeFileSync(join(fixture.repo, output), 'rebuilt');
+      const runnerTemp = dirname(fixture.repo);
+      const artifact = join(runnerTemp, 'unit-test-tree.tgz');
+      const run = (outcome) => {
+        execFileSync('bash', ['-eo', 'pipefail', '-c', archive.run], {
+          cwd: fixture.repo,
+          env: {
+            ...process.env,
+            RUNNER_TEMP: runnerTemp,
+            PACK_OUTCOME: outcome,
+          },
+        });
+        return execFileSync('tar', ['-xOzf', artifact, output], {
+          encoding: 'utf8',
+        });
+      };
+      expect(run('success')).toBe('a built\n');
+      mkdirSync(join(fixture.repo, 'scripts'));
+      copyFileSync(
+        scriptPath,
+        join(fixture.repo, 'scripts/ci-build-cache.mjs'),
+      );
+      expect(run('skipped')).toBe('rebuilt');
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   it('packs the built tree without node_modules', () => {
     const fixture = makeFixture();
     try {
