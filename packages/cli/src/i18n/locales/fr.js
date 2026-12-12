@@ -2184,12 +2184,14 @@ export default {
   'A new version of Qwen Code is available! {{current}} → {{latest}}':
     'Une nouvelle version de Qwen Code est disponible ! {{current}} → {{latest}}',
   'Qwen Code {{version}} is up to date!': 'Qwen Code {{version}} est à jour !',
-  'Failed to check for updates ({{reason}}). Please check your network or registry configuration.':
-    'Échec de la vérification des mises à jour ({{reason}}). Vérifiez votre réseau ou la configuration du registre.',
+  'Failed to check for updates ({{reason}}).':
+    'Échec de la vérification des mises à jour ({{reason}}).',
   'Update check skipped ({{reason}}) — run /update to retry.':
     'Vérification des mises à jour ignorée ({{reason}}) — exécutez /update pour réessayer.',
-  'registry did not respond within {{seconds}}s':
-    "le registre n'a pas répondu en {{seconds}}s",
+  'update check timed out after {{seconds}}s':
+    'délai de vérification des mises à jour dépassé après {{seconds}} s',
+  'npm did not produce output within {{seconds}}s':
+    'npm n’a produit aucune sortie en {{seconds}} s',
   'registry unreachable': 'registre inaccessible',
   'registry error': 'erreur du registre',
   'Unable to check for updates: {{reason}}':

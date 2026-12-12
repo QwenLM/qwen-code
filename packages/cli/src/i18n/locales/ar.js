@@ -2788,12 +2788,14 @@ export default {
   'A new version of Qwen Code is available! {{current}} → {{latest}}':
     'يتوفر إصدار جديد من Qwen Code! {{current}} ← {{latest}}',
   'Qwen Code {{version}} is up to date!': 'Qwen Code {{version}} محدّث!',
-  'Failed to check for updates ({{reason}}). Please check your network or registry configuration.':
-    'فشل التحقق من التحديثات ({{reason}}). يرجى التحقق من الشبكة أو إعدادات السجل.',
+  'Failed to check for updates ({{reason}}).':
+    'فشل التحقق من التحديثات ({{reason}}).',
   'Update check skipped ({{reason}}) — run /update to retry.':
     'تم تخطي التحقق من التحديثات ({{reason}}) — شغّل ‎/update لإعادة المحاولة.',
-  'registry did not respond within {{seconds}}s':
-    'لم يستجب السجل خلال {{seconds}} ثانية',
+  'update check timed out after {{seconds}}s':
+    'انتهت مهلة التحقق من التحديث بعد {{seconds}} ثانية',
+  'npm did not produce output within {{seconds}}s':
+    'لم يُنتج npm أي مخرجات خلال {{seconds}} ثانية',
   'registry unreachable': 'تعذر الوصول إلى السجل',
   'registry error': 'خطأ في السجل',
   'Unable to check for updates: {{reason}}':
