@@ -1239,15 +1239,39 @@ export function matchesCommandPattern(
   pattern: string,
   command: string,
 ): boolean {
-  // This function matches a single pattern against a single simple command.
-  // Compound command splitting is handled by the caller (PermissionManager).
-  const normalizedCommand = stripLeadingVariableAssignments(command);
-
   // Special case: lone `*` matches any single command
   if (pattern === '*') {
     return true;
   }
 
+  // Match on either the preserved-expansion form or the legacy collapsed form,
+  // and try both the raw pattern and its normalized form (so quoted or
+  // brace-less patterns like `Bash("${QWEN_CODE_CLI:-qwen}" review:*)` or
+  // `Bash($HOME/bin/qwen review:*)` align with normalized commands).
+  // Keeping both forms ensures allow rules gain the as-written `${VAR}`
+  // spelling without losing deny/ask coverage when expansions collapse
+  // (`git ${X}push` still hits `Bash(git push:*)`). Since this is a strict
+  // superset of the legacy matcher, existing allow rules do not regress.
+  const normalizedPattern = normalizeCommandPattern(pattern);
+  const matchesPattern = (normalizedCommand: string): boolean =>
+    matchesNormalizedCommand(pattern, normalizedCommand) ||
+    (normalizedPattern !== pattern &&
+      matchesNormalizedCommand(normalizedPattern, normalizedCommand));
+
+  const preserved = stripLeadingVariableAssignments(command, true);
+  const collapsed = stripLeadingVariableAssignments(command, false);
+  return (
+    matchesPattern(preserved) ||
+    (collapsed !== preserved && matchesPattern(collapsed))
+  );
+}
+
+function matchesNormalizedCommand(
+  pattern: string,
+  normalizedCommand: string,
+): boolean {
+  // This function matches a single pattern against a single normalized simple command.
+  // Compound command splitting is handled by the caller (PermissionManager).
   if (!pattern.includes('*')) {
     // No wildcards: prefix matching (backward compat).
     // "git commit" matches "git commit" and "git commit -m test"
@@ -1409,8 +1433,60 @@ function evaluateParamMatchers(
 }
 
 const ENV_ASSIGNMENT_REGEX = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const SPECIAL_PARAMETER_REGEX = /^(?:[?$@#!*-]|\d+)$/;
 
-function stripLeadingVariableAssignments(command: string): string {
+function preserveExpansion(name: string): string {
+  // shell-quote passes `$(` as the empty name: keep `$` so "$(date)" still normalizes to `$(date)`.
+  if (name === '') return '$';
+  // Special/positional parameters ($?, $$, $1…) keep their short form.
+  if (SPECIAL_PARAMETER_REGEX.test(name)) return `$${name}`;
+  return `\${${name}}`;
+}
+
+function normalizeCommandPattern(pattern: string): string {
+  if (!/["'$]/.test(pattern)) {
+    return pattern;
+  }
+
+  const trimmed = pattern.trim();
+  if (!trimmed) {
+    return pattern;
+  }
+
+  const leadingWhitespace = pattern.slice(0, pattern.indexOf(trimmed[0]!));
+  const trailingStart = pattern.lastIndexOf(trimmed[trimmed.length - 1]!) + 1;
+  const trailingWhitespace = pattern.slice(trailingStart);
+
+  try {
+    const tokens: string[] = [];
+    for (const token of parse(trimmed, preserveExpansion)) {
+      if (typeof token === 'string') {
+        tokens.push(token);
+      } else if (token && typeof token === 'object' && 'op' in token) {
+        if (
+          token.op === 'glob' &&
+          'pattern' in token &&
+          typeof token.pattern === 'string'
+        ) {
+          tokens.push(token.pattern);
+        } else if (typeof token.op === 'string') {
+          tokens.push(token.op);
+        }
+      }
+    }
+    if (tokens.length === 0) {
+      return pattern;
+    }
+    return `${leadingWhitespace}${tokens.join(' ')}${trailingWhitespace}`;
+  } catch {
+    return pattern;
+  }
+}
+
+function stripLeadingVariableAssignments(
+  command: string,
+  preserveExpansions: boolean,
+): string {
   const trimmed = command.trim();
   if (!trimmed) {
     return trimmed;
@@ -1419,7 +1495,14 @@ function stripLeadingVariableAssignments(command: string): string {
   try {
     const tokens: string[] = [];
 
-    for (const token of parse(trimmed)) {
+    // When `preserveExpansions` is true, keep `${...}` parameter expansions
+    // instead of collapsing them to empty strings so patterns like
+    // `Shell(${QWEN_CODE_CLI:-qwen} review:*)` match the real invocation, while
+    // preserving `$(...)` and special parameters (`$?`, `$$`, `$1`, …) verbatim.
+    const parsed = preserveExpansions
+      ? parse(trimmed, preserveExpansion)
+      : parse(trimmed);
+    for (const token of parsed) {
       if (typeof token === 'string') {
         tokens.push(token);
       } else if (
@@ -1440,7 +1523,10 @@ function stripLeadingVariableAssignments(command: string): string {
       firstCommandToken++;
     }
 
-    return tokens.slice(firstCommandToken).join(' ');
+    const remaining = tokens.slice(firstCommandToken);
+    return (
+      preserveExpansions ? remaining : remaining.filter((t) => t !== '')
+    ).join(' ');
   } catch {
     return trimmed;
   }

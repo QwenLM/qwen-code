@@ -44,6 +44,8 @@ import {
   parsePositiveIntegerEnv,
   isSafeModeEnv,
   isToolEnabled,
+  parseRule,
+  toolMatchesRuleToolName,
   isTlsVerificationDisabled,
   resolveUsageStatisticsEnabled,
   SchemaValidator,
@@ -1723,8 +1725,24 @@ export async function loadCliConfig(
   // to preserve the original behaviour where "ShellTool", "Shell", and
   // "run_shell_command" are all accepted as the same tool.
   const isExplicitlyAllowed = (toolName: ToolName): boolean => {
-    // 1. Check permissions.allow / allowedTools rules.
-    if (mergedAllow.some((rule) => isToolEnabled(toolName, [rule], []))) {
+    // 1. Check permissions.allow / allowedTools rules (both canonical names and aliases like Bash/Write).
+    if (
+      mergedAllow.some((rule) => {
+        const parsed = parseRule(rule);
+        if (parsed.invalid) {
+          return false;
+        }
+        if (isToolEnabled(toolName, [rule], [])) {
+          return true;
+        }
+        // Keep Monitor exact: a one-shot run does not wait for monitors (see
+        // the YOLO branch below), so only a rule naming Monitor itself keeps
+        // it — a `Bash(...)` allow rule must not re-enable Monitor in one-shot runs.
+        return toolName === ToolNames.MONITOR
+          ? parsed.toolName === toolName
+          : toolMatchesRuleToolName(parsed.toolName, toolName);
+      })
+    ) {
       return true;
     }
     // 2. Check coreTools whitelist (with alias matching).

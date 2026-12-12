@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  matchesCommandPattern,
   matchesToolPattern,
   splitCompoundCommandSegments,
 } from './rule-parser.js';
@@ -71,5 +72,63 @@ describe('matchesToolPattern', () => {
   // Patterns are an MCP-only form: a built-in tool is matched by exact name.
   it('does not treat a pattern-shaped entry as a pattern for a built-in tool', () => {
     expect(matchesToolPattern('run_*', 'run_shell_command')).toBe(false);
+  });
+});
+
+describe('matchesCommandPattern parameter expansion preservation', () => {
+  it('preserves ${VAR:-default} parameter expansions instead of collapsing them to empty strings', () => {
+    expect(
+      matchesCommandPattern(
+        '${QWEN_CODE_CLI:-qwen} review *',
+        '"${QWEN_CODE_CLI:-qwen}" review capture-local --effort high',
+      ),
+    ).toBe(true);
+    expect(
+      matchesCommandPattern(
+        '${QWEN_CODE_CLI:-qwen} review *',
+        '"${QWEN_CODE_CLI:-qwen}" status',
+      ),
+    ).toBe(false);
+  });
+
+  it('keeps legacy collapsed expansion matching for deny/ask rules', () => {
+    expect(matchesCommandPattern('rm -rf *', '${NOTHING}rm -rf /')).toBe(true);
+    expect(
+      matchesCommandPattern('git push *', 'git ${X}push --force origin main'),
+    ).toBe(true);
+    expect(
+      matchesCommandPattern('git push *', 'git ${X} push --force origin main'),
+    ).toBe(true);
+  });
+
+  it('normalizes quoted and brace-less variable patterns to match invocations', () => {
+    expect(
+      matchesCommandPattern(
+        '"${QWEN_CODE_CLI:-qwen}" review *',
+        '"${QWEN_CODE_CLI:-qwen}" review capture-local',
+      ),
+    ).toBe(true);
+    expect(
+      matchesCommandPattern(
+        '"${QWEN_CODE_CLI:-qwen}" review *',
+        '"${QWEN_CODE_CLI:-qwen}" status',
+      ),
+    ).toBe(false);
+    expect(
+      matchesCommandPattern(
+        '$HOME/bin/qwen review *',
+        '$HOME/bin/qwen review capture-local',
+      ),
+    ).toBe(true);
+    expect(
+      matchesCommandPattern('$HOME/bin/qwen review *', '$HOME/bin/qwen status'),
+    ).toBe(false);
+    expect(matchesCommandPattern('ls *', 'lsof')).toBe(false);
+    expect(matchesCommandPattern('git commit', 'gitcommit')).toBe(false);
+  });
+
+  it('keeps command substitution and special/positional parameters unchanged', () => {
+    expect(matchesCommandPattern('echo $(date)', 'echo "$(date)"')).toBe(true);
+    expect(matchesCommandPattern('echo $?', 'echo "$?"')).toBe(true);
   });
 });
