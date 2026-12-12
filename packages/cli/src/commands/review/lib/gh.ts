@@ -9,6 +9,9 @@
 // and escaping is consistent across macOS, Linux, and Windows.
 
 import { execFileSync } from 'node:child_process';
+import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
+
+export { HOSTNAME_RE };
 
 // ---------------------------------------------------------------------------
 // Transient-error retry
@@ -80,12 +83,6 @@ function execGhWithRetry(
 }
 
 let ghHost: string | undefined;
-
-// First char must be alphanumeric: without it the class admits flag-shaped
-// values like `--help`/`-x`, which are interpolated into CLI invocations
-// downstream and misparsed as options (measured: a tampered plan carrying
-// host "--help" turned the welded issue-context call into a help print).
-export const HOSTNAME_RE = /^[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?$/;
 
 // A leading dash makes the value flag-shaped on the command line
 // (`--repo -evil/repo` misparses as flags). Only the OWNER half bans it:

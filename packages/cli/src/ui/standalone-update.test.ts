@@ -26,7 +26,7 @@ import {
 import { getInstallationInfo } from '../utils/installationInfo.js';
 
 const mockFetch = vi.hoisted(() => vi.fn());
-vi.mock('../utils/load-undici.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/load-undici.js', () => ({
   loadUndici: async () => ({ fetch: mockFetch }),
 }));
 
@@ -496,7 +496,10 @@ describe('standalone-update', () => {
 
       await expect(
         performStandaloneUpdate(standaloneDir, '1.0.0'),
-      ).rejects.toThrow('Another update is already in progress');
+      ).rejects.toMatchObject({
+        code: 'QWEN_UPDATE_IN_PROGRESS',
+        message: 'Another update is already in progress',
+      });
 
       // Clean up lock
       fs.unlinkSync(lockPath);

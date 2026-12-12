@@ -303,12 +303,14 @@ tightened over time.
   `permissions.deny`.
 - **MCP tools are judged on their arguments, not verified behaviour.**
   Third-party MCP tools (`mcp__*`) are never on the fast-path allowlist;
-  every call from a server that is not marked `trust: true` goes to the
-  classifier with the server name, the tool name, the server's
-  self-reported annotations (`readOnlyHint` / `destructiveHint` /
-  `idempotentHint` / `openWorldHint`) and a bounded copy of the
-  arguments. The classifier is told the annotations are unverified. It
-  cannot see what the server actually does with the call, so a
+  every call goes to the classifier, including calls to a server marked
+  `trust: true` (server trust skips confirmation prompts in the other
+  modes, but it also covers tools the server adds later, so Auto Mode
+  still reviews them). The classifier gets the server name, the tool
+  name, the server's self-reported annotations (`readOnlyHint` /
+  `destructiveHint` / `idempotentHint` / `openWorldHint`) and a bounded
+  copy of the arguments. The classifier is told the annotations are
+  unverified. It cannot see what the server actually does with the call, so a
   misleading tool name plus benign arguments can still pass. If you
   trust a specific MCP tool, add
   `permissions.allow: ["mcp__server__tool"]` so it bypasses the

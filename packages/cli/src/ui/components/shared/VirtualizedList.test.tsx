@@ -1213,10 +1213,10 @@ describe('<VirtualizedList /> VP collapsed thought groups', () => {
       expect(offeredThought()).toBe(false);
 
       ref.current?.scrollTo(0);
-      await tick();
-      await tick();
-      expect(harness.lastFrame()).toContain('head thought line 0');
-      expect(offeredThought()).toBe(true);
+      await vi.waitFor(() => {
+        expect(harness.lastFrame()).toContain('head thought line 0');
+        expect(offeredThought()).toBe(true);
+      });
     } finally {
       modRow.mockRestore();
     }

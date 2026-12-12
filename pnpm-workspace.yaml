@@ -119,6 +119,10 @@ overrides:
   # repository already installs, exports the same `stdout` (false without a
   # TTY, which turns colours off).
   'openapi-typescript>supports-color': '7.2.0'
+  'protobufjs@8': '^8.4.1'
+  'cross-spawn@7': '^7.1.1'
+  'ws@7': '^7.5.14'
+  'ws@8': '^8.23.0'
 
 allowBuilds:
   '@google/genai': true

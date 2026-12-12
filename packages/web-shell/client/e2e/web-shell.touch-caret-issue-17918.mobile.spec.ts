@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -148,7 +148,7 @@ async function setTouchSelection(
   direction: 'forward' | 'backward' | 'none' = 'forward',
 ) {
   await textarea.evaluate(
-    (el, selection) => {
+    (el: HTMLTextAreaElement, selection) => {
       el.focus();
       el.setSelectionRange(selection.start, selection.end, selection.direction);
       el.dispatchEvent(new Event('select', { bubbles: true }));
@@ -178,7 +178,7 @@ test('@smoke touch caret accounts for fractional layout widths', async ({
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
   const readWidths = () =>
-    textarea.evaluate((el) => {
+    textarea.evaluate((el: HTMLTextAreaElement) => {
       const mirror = document.querySelector<HTMLElement>(
         '[data-web-shell-caret-mirror]',
       );
@@ -197,7 +197,7 @@ test('@smoke touch caret accounts for fractional layout widths', async ({
   expect(first.count).toBe(1);
   expect(Math.abs(first.mirror! - first.source)).toBeLessThan(1 / 16);
 
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.style.setProperty('width', '99.8px', 'important');
   });
   await setTouchSelection(textarea, 0, 0);
@@ -212,7 +212,7 @@ test('@smoke touch caret separates layout width from painted transforms', async 
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
   await setTouchLayoutStyle(textarea);
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.style.transform = 'scale(0.95)';
   });
   await textarea.fill('a'.repeat(80));
@@ -245,7 +245,7 @@ test('@smoke touch caret copies inherited text indentation', async ({
   expect(native).toBeGreaterThan(touch);
   expect(native).toBeLessThan(17);
 
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.style.textIndent = '0px';
   });
   await textarea.fill('a'.repeat(150));
@@ -268,19 +268,19 @@ test('@smoke touch caret reveal uses the target among consecutive empty lines', 
     document.body.appendChild(control);
   });
   const control = page.locator('[data-empty-line-caret-control]');
-  await control.evaluate((el) => {
+  await control.evaluate((el: HTMLTextAreaElement) => {
     el.focus();
     el.setSelectionRange(9, 9);
     el.scrollTop = 0;
   });
   await control.press('ArrowUp');
-  const native = await control.evaluate((el) => ({
+  const native = await control.evaluate((el: HTMLTextAreaElement) => ({
     caret: el.selectionStart,
     scroll: el.scrollTop,
     clientHeight: el.clientHeight,
     scrollHeight: el.scrollHeight,
   }));
-  const direct = await control.evaluate(async (el) => {
+  const direct = await control.evaluate(async (el: HTMLTextAreaElement) => {
     const entry = performance
       .getEntriesByType('resource')
       .map((item) => item.name)
@@ -300,7 +300,7 @@ test('@smoke touch caret reveal uses the target among consecutive empty lines', 
   // Native character rects can report a fractional line position.
   expect(Math.abs(direct.scroll - native.scroll)).toBeLessThanOrEqual(1);
 
-  const negative = await control.evaluate((el) => {
+  const negative = await control.evaluate((el: HTMLTextAreaElement) => {
     el.focus();
     el.setSelectionRange(4, 4);
     el.scrollTop = 0;
@@ -309,16 +309,19 @@ test('@smoke touch caret reveal uses the target among consecutive empty lines', 
   expect(negative).toBe(4);
   await control.press('ArrowUp');
   expect(
-    await control.evaluate((el) => [el.selectionStart, el.scrollTop]),
+    await control.evaluate((el: HTMLTextAreaElement) => [
+      el.selectionStart,
+      el.scrollTop,
+    ]),
   ).toEqual([3, 0]);
-  await control.evaluate((el) => el.remove());
+  await control.evaluate((el: HTMLTextAreaElement) => el.remove());
 });
 
 test('@smoke touch caret reveals a blank-line caret inside a capped scrollport', async ({
   page,
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.style.position = 'fixed';
     el.style.left = '0';
     el.style.top = '0';
@@ -334,7 +337,9 @@ test('@smoke touch caret reveals a blank-line caret inside a capped scrollport',
   });
   await textarea.fill('l0\nl1\nl2\nl3\nl4\n\nzzz');
   await setTouchSelection(textarea, 0, 0);
-  await expect.poll(() => textarea.evaluate((el) => el.clientHeight)).toBe(58);
+  await expect
+    .poll(() => textarea.evaluate((el: HTMLTextAreaElement) => el.clientHeight))
+    .toBe(58);
   for (const caret of [3, 6, 9, 12, 15]) {
     await page.locator('[data-web-shell-mobile-caret-down]').tap();
     expect(await caretAtStart(textarea)).toBe(caret);
@@ -374,21 +379,23 @@ test('@smoke touch caret reveals a blank-line caret inside a capped scrollport',
   );
 
   // A logical-line end must keep the previous-line affinity instead.
-  const affinityScroll = await textarea.evaluate(async (el) => {
-    const entry = performance
-      .getEntriesByType('resource')
-      .map((item) => item.name)
-      .find((name) => name.includes('/useComposerCore.ts'));
-    if (!entry) throw new Error('useComposerCore module URL not found');
-    const { revealCaret, discardMirror } = await import(
-      new URL('../utils/touchCaret.ts', entry).href
-    );
-    el.scrollTop = 0;
-    revealCaret(el, el.value, 14);
-    const scroll = el.scrollTop;
-    discardMirror(el);
-    return scroll;
-  });
+  const affinityScroll = await textarea.evaluate(
+    async (el: HTMLTextAreaElement) => {
+      const entry = performance
+        .getEntriesByType('resource')
+        .map((item) => item.name)
+        .find((name) => name.includes('/useComposerCore.ts'));
+      if (!entry) throw new Error('useComposerCore module URL not found');
+      const { revealCaret, discardMirror } = await import(
+        new URL('../utils/touchCaret.ts', entry).href
+      );
+      el.scrollTop = 0;
+      revealCaret(el, el.value, 14);
+      const scroll = el.scrollTop;
+      discardMirror(el);
+      return scroll;
+    },
+  );
   expect(Math.abs(affinityScroll - 46)).toBeLessThanOrEqual(1);
 });
 
@@ -397,7 +404,7 @@ test('@smoke touch caret recalculates after font size changes at fixed width', a
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
   await textarea.fill('a'.repeat(25));
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.style.setProperty('width', '100px', 'important');
     el.style.position = 'fixed';
     el.style.left = '0';
@@ -409,13 +416,13 @@ test('@smoke touch caret recalculates after font size changes at fixed width', a
   await expect(textarea).toHaveCSS('font-size', '16px');
   await textarea.evaluate(() => document.fonts.ready);
   const before = await visualStarts(textarea);
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.style.fontSize = '20px';
     el.style.lineHeight = '24px';
   });
   await expect(textarea).toHaveCSS('font-size', '20px');
   const cached = await visualStarts(textarea);
-  const fresh = await textarea.evaluate(async (el) => {
+  const fresh = await textarea.evaluate(async (el: HTMLTextAreaElement) => {
     const sibling = document.createElement('textarea');
     sibling.style.cssText = el.style.cssText;
     sibling.value = el.value;
@@ -441,7 +448,7 @@ test('@smoke touch caret recalculates word spacing under cached layout', async (
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
   await textarea.fill('a '.repeat(25));
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.style.setProperty('width', '100px', 'important');
     el.style.position = 'fixed';
     el.style.left = '0';
@@ -453,13 +460,13 @@ test('@smoke touch caret recalculates word spacing under cached layout', async (
     el.setSelectionRange(5, 5);
   });
   await visualStarts(textarea);
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.style.wordSpacing = '24px';
   });
   await expect(textarea).toHaveCSS('word-spacing', '24px');
   await page.locator('[data-web-shell-mobile-caret-down]').tap();
   const touch = await caretAtStart(textarea);
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.setSelectionRange(5, 5);
     el.focus();
     el.dispatchEvent(new Event('select', { bubbles: true }));
@@ -473,7 +480,7 @@ test('@smoke touch caret accounts for horizontal textarea borders', async ({
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
   await textarea.fill('a'.repeat(25));
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.style.setProperty('width', '100px', 'important');
     el.style.position = 'fixed';
     el.style.left = '0';
@@ -488,7 +495,9 @@ test('@smoke touch caret accounts for horizontal textarea borders', async ({
   });
   await page.locator('[data-web-shell-mobile-caret-down]').tap();
   const touch = await caretAtStart(textarea);
-  await textarea.evaluate((el) => el.setSelectionRange(5, 5));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(5, 5),
+  );
   await textarea.press('ArrowDown');
   expect(touch).toBe(await caretAtStart(textarea));
 });
@@ -544,39 +553,49 @@ test.describe('native scrollbar geometry', () => {
       });
 
       for (const boxSizing of ['border-box', 'content-box']) {
-        await control.evaluate((el, nextBoxSizing) => {
+        await control.evaluate((el: HTMLTextAreaElement, nextBoxSizing) => {
           el.style.boxSizing = nextBoxSizing;
           el.focus();
           el.setSelectionRange(0, 0);
         }, boxSizing);
         await control.press('ArrowDown');
         await expect
-          .poll(() => control.evaluate((el) => el.offsetWidth - el.clientWidth))
+          .poll(() =>
+            control.evaluate(
+              (el: HTMLTextAreaElement) => el.offsetWidth - el.clientWidth,
+            ),
+          )
           .toBeGreaterThan(0);
-        expect(await control.evaluate((el) => el.clientWidth)).toBe(85);
-        expect(await control.evaluate((el) => el.scrollHeight)).toBeGreaterThan(
-          await control.evaluate((el) => el.clientHeight),
+        expect(
+          await control.evaluate((el: HTMLTextAreaElement) => el.clientWidth),
+        ).toBe(85);
+        expect(
+          await control.evaluate((el: HTMLTextAreaElement) => el.scrollHeight),
+        ).toBeGreaterThan(
+          await control.evaluate((el: HTMLTextAreaElement) => el.clientHeight),
         );
-        const result = await control.evaluate(async (el) => {
-          const entry = performance
-            .getEntriesByType('resource')
-            .map((item) => item.name)
-            .find((name) => name.includes('/useComposerCore.ts'));
-          if (!entry) throw new Error('useComposerCore module URL not found');
-          const { visualLineStartsAround, discardMirror } = await import(
-            new URL('../utils/touchCaret.ts', entry).href
-          );
-          const result = {
-            computedWidth: getComputedStyle(el).width,
-            caret: el.selectionStart,
-            starts: visualLineStartsAround(el, el.value, 0),
-            mirrorWidth: document.querySelector<HTMLElement>(
-              '[data-web-shell-caret-mirror]',
-            )?.style.width,
-          };
-          discardMirror(el);
-          return result;
-        });
+        const result = await control.evaluate(
+          async (el: HTMLTextAreaElement) => {
+            const entry = performance
+              .getEntriesByType('resource')
+              .map((item) => item.name)
+              .find((name) => name.includes('/useComposerCore.ts'));
+            if (!entry) throw new Error('useComposerCore module URL not found');
+            const { visualLineStartsAround, discardMirror } = await import(
+              new URL('../utils/touchCaret.ts', entry).href
+            );
+            const result = {
+              computedWidth: getComputedStyle(el).width,
+              caret: el.selectionStart,
+              starts: visualLineStartsAround(el, el.value, 0),
+              mirrorWidth: document.querySelector<HTMLElement>(
+                '[data-web-shell-caret-mirror]',
+              )?.style.width,
+            };
+            discardMirror(el);
+            return result;
+          },
+        );
         expect(result.computedWidth).toBe(
           boxSizing === 'content-box' ? '85px' : '100px',
         );
@@ -584,7 +603,7 @@ test.describe('native scrollbar geometry', () => {
         expect(result.starts).toEqual([0, 8, 16]);
         expect(result.mirrorWidth).toBe('85px');
       }
-      await control.evaluate((el) => el.remove());
+      await control.evaluate((el: HTMLTextAreaElement) => el.remove());
     },
   );
 });
@@ -594,7 +613,7 @@ test('@smoke touch caret reveal includes the top padding', async ({
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
   await textarea.fill('a\nb\nc\nd\ne');
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.style.height = '100px';
     el.style.fontSize = '16px';
     el.style.lineHeight = '20px';
@@ -606,8 +625,12 @@ test('@smoke touch caret reveal includes the top padding', async ({
   await page.locator('[data-web-shell-mobile-caret-down]').tap();
   // Reveal the 100px of text after the 20px top padding. The bottom
   // padding need not scroll into view too, so the intended target is 20.
-  expect(await textarea.evaluate((el) => el.clientHeight)).toBe(100);
-  expect(await textarea.evaluate((el) => el.scrollTop)).toBe(20);
+  expect(
+    await textarea.evaluate((el: HTMLTextAreaElement) => el.clientHeight),
+  ).toBe(100);
+  expect(
+    await textarea.evaluate((el: HTMLTextAreaElement) => el.scrollTop),
+  ).toBe(20);
 });
 
 test('@smoke touch caret drops expanded textarea mirrors on close', async ({
@@ -619,7 +642,9 @@ test('@smoke touch caret drops expanded textarea mirrors on close', async ({
   await page.getByRole('button', { name: 'Expand editor', exact: true }).tap();
   const expanded = page.locator('[data-web-shell-expanded-editor] textarea');
   await expanded.fill('abc\ndef');
-  await expanded.evaluate((el) => el.setSelectionRange(3, 3));
+  await expanded.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(3, 3),
+  );
   // Expanded textarea takes precedence even while this inline control is
   // covered. Invoke its handler without faking a pointer gesture at the overlay.
   await page
@@ -630,7 +655,9 @@ test('@smoke touch caret drops expanded textarea mirrors on close', async ({
   await expect(page.locator('[data-web-shell-expanded-editor]')).toHaveCount(0);
   expect(await mirrorCount()).toBe(0);
   await page.getByRole('button', { name: 'Expand editor', exact: true }).tap();
-  await expanded.evaluate((el) => el.setSelectionRange(3, 3));
+  await expanded.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(3, 3),
+  );
   await page
     .locator('[data-web-shell-mobile-caret-down]')
     .evaluate((el: HTMLButtonElement) => el.click());
@@ -644,7 +671,7 @@ test('touch caret right reveals a caret that programmatic selection alone leaves
   await textarea.fill(
     Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n'),
   );
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.style.height = '100px';
     el.style.fontSize = '16px';
     el.style.lineHeight = '20px';
@@ -652,7 +679,7 @@ test('touch caret right reveals a caret that programmatic selection alone leaves
     el.scrollTop = 0;
   });
   const read = () =>
-    textarea.evaluate((el) => ({
+    textarea.evaluate((el: HTMLTextAreaElement) => ({
       scrollTop: el.scrollTop,
       caret: el.selectionStart,
       clientHeight: el.clientHeight,
@@ -661,7 +688,7 @@ test('touch caret right reveals a caret that programmatic selection alone leaves
   expect((await read()).scrollTop).toBe(0);
   await textarea.press('ArrowRight');
   expect((await read()).scrollTop).toBeGreaterThan(0);
-  await textarea.evaluate((el) => {
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.scrollTop = 0;
     el.setSelectionRange(el.value.length - 1, el.value.length - 1);
     el.focus();
@@ -703,7 +730,7 @@ async function openLayoutComposer(page: Page, baseURL: unknown) {
 async function visualStarts(
   textarea: ReturnType<Page['locator']>,
 ): Promise<number[]> {
-  return textarea.evaluate(async (el) => {
+  return textarea.evaluate(async (el: HTMLTextAreaElement) => {
     const entry = performance
       .getEntriesByType('resource')
       .map((item) => item.name)

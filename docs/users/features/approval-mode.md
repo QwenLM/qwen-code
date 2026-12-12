@@ -62,6 +62,8 @@ Regular planning requests do not switch modes by themselves. If you want the rea
 
 When you exit Plan Mode with `/plan exit`, your previous approval mode is automatically restored (e.g., if you were in Auto-Edit before entering Plan Mode, you'll return to Auto-Edit).
 
+Shell and Monitor commands retain the selected execution approval policy while Plan remains active. Commands classified as state-modifying are still blocked. For commands whose read-only status is unknown, YOLO skips the additional confirmation and Auto uses its normal classifier and manual fallback. Default and Auto-Edit still require one-time confirmation. Explicit deny rules and requests that require a user decision remain enforced; final plan approval is not automatically accepted.
+
 **Start a new session in Plan Mode**
 
 To start a new session in Plan Mode, use the `/approval-mode` then select `plan`

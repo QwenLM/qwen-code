@@ -183,13 +183,58 @@ export function hashProjectHooks(
   return hashHookBlock(approval, hasExecFormHook(approval.hooks));
 }
 
+function stripPerHookEnabledFlag(eventDefinitions: unknown): unknown {
+  if (!Array.isArray(eventDefinitions)) {
+    return eventDefinitions;
+  }
+  return eventDefinitions.map((definition) => {
+    if (!isRecord(definition) || !Array.isArray(definition['hooks'])) {
+      return definition;
+    }
+    const clonedDef: Record<string, unknown> = Object.create(null);
+    for (const [key, value] of Object.entries(definition)) {
+      if (key === 'hooks') {
+        clonedDef[key] = (value as unknown[]).map((hook) => {
+          if (!isRecord(hook)) return hook;
+          const clonedHook: Record<string, unknown> = Object.create(null);
+          for (const [hk, hv] of Object.entries(hook)) {
+            // `summarizeProjectHooks` displays every runnable hook regardless
+            // of `enabled`, so toggling `enabled` on a reviewed hook never
+            // introduces an unreviewed command and must keep approval intact.
+            if (hk !== 'enabled') {
+              clonedHook[hk] = hv;
+            }
+          }
+          return clonedHook;
+        });
+      } else {
+        clonedDef[key] = value;
+      }
+    }
+    return clonedDef;
+  });
+}
+
 function hashHookBlock(
   approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
   execForm: boolean,
 ): string {
+  // Remove non-executable disable metadata (`hooks.disabled` and nested
+  // per-hook `enabled`) while preserving every other raw key (including own
+  // `__proto__`) for the reviewed-block identity.
+  const reviewedHooks: Record<string, unknown> = Object.create(null);
+  for (const [event, definition] of Object.entries(approval.hooks)) {
+    if (event === 'disabled') continue;
+    reviewedHooks[event] = HOOK_EVENTS.has(event)
+      ? stripPerHookEnabledFlag(definition)
+      : definition;
+  }
   const stable = JSON.stringify(
     {
-      hooks: approval.hooks,
+      // Approval covers commands that run, not metadata like hooks.disabled.
+      // It can never create a runnable hook, and must not silently invalidate
+      // a reviewed list while leaving the dialog byte-identical.
+      hooks: reviewedHooks,
       env: approval.env,
       // Before exec form, a command hook with `args` was skipped and left out
       // of the approval prompt, or run through the shell. Binding exec form
@@ -522,11 +567,16 @@ export function getProjectHooksApprovalState(
 export function applyProjectHooksApproval(
   config: {
     setProjectHooksPendingApproval(pending: boolean, rejected?: boolean): void;
+    setProjectHooksApproval?(
+      approval: ProjectHooksApproval | undefined,
+      state: HookApprovalState | undefined,
+    ): void;
     isExplicitlyTrustedFolder?(): boolean;
   },
   approval: ProjectHooksApproval | undefined,
 ): HookApprovalState | undefined {
   const state = getProjectHooksApprovalState(approval);
+  config.setProjectHooksApproval?.(approval, state);
   // Explicit folder trust is the co-equal authority (same rule as the
   // startup gate): re-applying the store must not re-pend a trusted
   // folder's hooks on a `/hooks` reload or a YOLO exit. Only an explicit

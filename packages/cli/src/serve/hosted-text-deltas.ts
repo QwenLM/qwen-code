@@ -7,25 +7,40 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { managedCommandId } from '@qwen-code/qwen-code-core/managed-runtime/managed-command-id.js';
+import type { HostedPromptDeltaBuffer } from './hosted-ephemeral-deltas.js';
 
-// Commit each chunk immediately. The 3 KiB cap leaves headroom below the
-// journal's 4 KiB text limit.
+// The 3 KiB cap leaves headroom below the journal's 4 KiB text limit.
 const DELTA_MAX_BYTES = 3072;
+const DELTA_WINDOW_MS = 200;
 
 /**
  * Commits streamed assistant text as activation-scoped `message.delta` journal
- * events so a published prefix survives its writer and a dead owner's prefix
- * stays attributable to its epoch. The final `message.committed` record
- * carries the same pre-assigned messageId and does not project again.
+ * events — or queues anchored ephemeral deltas onto `HostedPromptDeltaBuffer`
+ * when negotiated with the control plane — so a published prefix survives its
+ * writer and a dead owner's prefix stays attributable to its epoch. The final
+ * `message.committed` record carries the same pre-assigned messageId and does
+ * not project again.
+ *
+ * A message's first text commits immediately. Later text commits at most once
+ * per window, so the number of journal transactions does not follow the
+ * provider's chunk count.
  */
 export class HostedTextDeltaStream {
   private messageId: string | undefined;
   private ordinal = 0;
   private firstSequence: number | undefined;
+  private pending = '';
+  private nextCommitAt = 0;
+  private timer: NodeJS.Timeout | undefined;
+  private committing: Promise<void> = Promise.resolve();
+  private failed = false;
+  private ephemeralMessageActive = false;
 
   constructor(
     private readonly session: ManagedSession,
     private readonly turnId: string,
+    private readonly onFirstDelta?: () => void,
+    private readonly ephemeralBuffer?: HostedPromptDeltaBuffer,
   ) {}
 
   bindMessageId(messageId: string): void {
@@ -33,6 +48,7 @@ export class HostedTextDeltaStream {
       throw new Error('Stream message still owns published deltas.');
     this.messageId = messageId;
     this.ordinal = 0;
+    this.ephemeralMessageActive = false;
   }
 
   async retractOriginal(
@@ -42,6 +58,7 @@ export class HostedTextDeltaStream {
       sourceEventEpoch: string;
       sourceActivation: ManagedSession['activation'];
     },
+    ephemeralMode = false,
   ): Promise<void> {
     const authority = this.session.authority;
     const events = authority.eventsInSequenceRange(
@@ -62,18 +79,41 @@ export class HostedTextDeltaStream {
         event.payload['messageId'] === messageId &&
         event.payload['turnId'] === this.turnId,
     );
-    if (!deltas.length) return;
-    if (
-      deltas.some(
-        (event) =>
-          event.subject?.type !== 'activation' ||
-          event.subject.activationId !== source.sourceActivation.activationId ||
-          event.subject.epoch !== source.sourceActivation.epoch,
+    let fromSequence: number;
+    let throughSequence: number;
+    if (deltas.length > 0) {
+      if (
+        deltas.some(
+          (event) =>
+            event.subject?.type !== 'activation' ||
+            event.subject.activationId !==
+              source.sourceActivation.activationId ||
+            event.subject.epoch !== source.sourceActivation.epoch,
+        )
       )
-    )
-      throw new Error('Original stream owner conflicts.');
-    const fromSequence = deltas[0].sequence;
-    const throughSequence = deltas.at(-1)!.sequence;
+        throw new Error('Original stream owner conflicts.');
+      fromSequence = deltas[0].sequence;
+      throughSequence = deltas.at(-1)!.sequence;
+    } else if (ephemeralMode && authority.committedSequence >= 1) {
+      const started = events.findLast(
+        (event) =>
+          event.kind === 'model.attempt' &&
+          typeof event.payload['attemptId'] === 'string' &&
+          event.payload['attemptId'].startsWith(`${this.turnId}:main:`) &&
+          event.payload['state'] === 'started',
+      );
+      if (!started) return;
+      if (
+        started.subject?.type !== 'activation' ||
+        started.subject.activationId !== source.sourceActivation.activationId ||
+        started.subject.epoch !== source.sourceActivation.epoch
+      )
+        throw new Error('Original stream owner conflicts.');
+      fromSequence = started.sequence;
+      throughSequence = authority.committedSequence;
+    } else {
+      return;
+    }
     const activation = this.session.activation;
     const commandId = managedCommandId(
       `assistant-retract:${this.turnId}:${messageId}`,
@@ -112,11 +152,17 @@ export class HostedTextDeltaStream {
     );
   }
 
-  /** The messageId the in-flight assistant message must commit under. */
-  takeMessageId(): string | undefined {
+  /**
+   * The messageId the in-flight assistant message must commit under. Its text
+   * commits first: the message record does not project it again, so text
+   * still buffered here would never reach a client.
+   */
+  async takeMessageId(): Promise<string | undefined> {
+    await this.flush();
     const id = this.messageId;
     this.messageId = undefined;
     this.firstSequence = undefined;
+    this.ephemeralMessageActive = false;
     return id;
   }
 
@@ -128,12 +174,18 @@ export class HostedTextDeltaStream {
    * replay publishes under a fresh message identity.
    */
   async retract(): Promise<void> {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pending = '';
+    await this.committing;
     const messageId = this.messageId;
     const fromSequence = this.firstSequence;
     this.messageId = undefined;
     this.ordinal = 0;
     this.firstSequence = undefined;
+    this.ephemeralMessageActive = false;
     if (messageId === undefined || fromSequence === undefined) return;
+    this.ephemeralBuffer?.dropUnsentForMessage(messageId);
     const authority = this.session.authority;
     const activation = this.session.activation;
     const commandId = managedCommandId(
@@ -173,6 +225,38 @@ export class HostedTextDeltaStream {
   async delta(text: string): Promise<void> {
     if (!text) return;
     this.messageId ??= randomUUID();
+    this.pending += text;
+    if (
+      this.failed ||
+      this.firstSequence === undefined ||
+      Buffer.byteLength(this.pending, 'utf8') >= DELTA_MAX_BYTES
+    )
+      return this.flush();
+    // Not awaited: text that arrives during a slow commit joins the next one.
+    this.timer ??= setTimeout(
+      () =>
+        void this.flush().catch(() => {
+          this.failed = true;
+        }),
+      Math.max(0, this.nextCommitAt - performance.now()),
+    );
+  }
+
+  /** Commits the buffered text. Rejects once any earlier commit has failed. */
+  flush(): Promise<void> {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.committing = this.committing.then(async () => {
+      const text = this.pending;
+      if (!text) return;
+      this.pending = '';
+      this.nextCommitAt = performance.now() + DELTA_WINDOW_MS;
+      await this.commitText(text);
+    });
+    return this.committing;
+  }
+
+  private async commitText(text: string): Promise<void> {
     let rest = text;
     while (rest.length > 0) {
       // Binary-search the longest prefix within the byte cap: walking one
@@ -207,6 +291,33 @@ export class HostedTextDeltaStream {
     const messageId = this.messageId;
     if (messageId === undefined) return;
     const authority = this.session.authority;
+    if (
+      this.ephemeralBuffer !== undefined &&
+      !this.ephemeralBuffer.isAbandoned
+    ) {
+      let anchorSequence = authority.committedSequence;
+      const deltaSeq = await this.ephemeralBuffer.append(
+        () => {
+          anchorSequence = authority.committedSequence;
+          return anchorSequence;
+        },
+        messageId,
+        text,
+      );
+      if (deltaSeq > 0) {
+        this.ordinal += 1;
+        this.ephemeralMessageActive = true;
+        const isFirst = this.firstSequence === undefined;
+        this.firstSequence ??= Math.max(1, anchorSequence);
+        if (isFirst) this.onFirstDelta?.();
+        return;
+      }
+      if (!this.ephemeralBuffer.isAbandoned || this.ephemeralMessageActive) {
+        return;
+      }
+    } else if (this.ephemeralMessageActive) {
+      return;
+    }
     const activation = this.session.activation;
     const ordinal = this.ordinal;
     this.ordinal += 1;
@@ -241,8 +352,10 @@ export class HostedTextDeltaStream {
       }),
       { class: 'harness', activation },
     );
+    const isFirst = this.firstSequence === undefined;
     // The first delta's journal sequence keys the retraction range a later
     // restarted attempt publishes through `retract()`.
     this.firstSequence ??= receipt.firstSequence;
+    if (isFirst) this.onFirstDelta?.();
   }
 }

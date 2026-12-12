@@ -25,7 +25,7 @@ import {
   setMemoryFilename,
 } from '@qwen-code/qwen-code-core';
 import { createMutationGate } from './auth.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 import {
   InvalidClientIdError,
   type WorkspaceEventBridge,

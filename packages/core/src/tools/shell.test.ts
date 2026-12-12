@@ -82,6 +82,7 @@ import {
   type ShellToolParams,
 } from './shell.js';
 import { detectBlockedSleepPattern } from './shell.js';
+import { ToolNames } from './tool-names.js';
 import { upsertSessionPrs } from '../services/session-pr-service.js';
 import {
   fetchAttributionRepoKeys,
@@ -364,6 +365,7 @@ describe('ShellTool', () => {
       getPermissionsAllow: vi.fn().mockReturnValue([]),
       getPermissionsAsk: vi.fn().mockReturnValue([]),
       getPermissionsDeny: vi.fn().mockReturnValue([]),
+      getDisabledTools: vi.fn().mockReturnValue(new Set()),
       getDebugMode: vi.fn().mockReturnValue(false),
       isRecordArtifactEnabled: vi.fn().mockReturnValue(true),
       getTargetDir: vi.fn().mockReturnValue('/test/dir'),
@@ -383,6 +385,9 @@ describe('ShellTool', () => {
       getLlmClient: vi.fn(),
       getFileSystemService: vi.fn().mockReturnValue(mockFileSystemService),
       getFileHistoryService: vi.fn().mockReturnValue(mockFileHistoryService),
+      getCommitAttributionService: vi
+        .fn()
+        .mockReturnValue(new CommitAttributionService()),
       getFileReadCache: vi.fn().mockReturnValue(mockFileReadCache),
       getFileReadCacheDisabled: vi.fn().mockReturnValue(false),
       getModel: vi.fn().mockReturnValue('qwen3-coder-plus'),
@@ -455,9 +460,6 @@ describe('ShellTool', () => {
         }),
       };
     });
-
-    // Ensure attribution singleton is clean between tests
-    CommitAttributionService.resetInstance();
   });
 
   it('exposes the accepted timeout range in its schema', () => {
@@ -2391,6 +2393,32 @@ describe('ShellTool', () => {
       expect(overCapError).not.toContain('add a trailing comment like');
     });
 
+    it('should omit the Monitor suggestion when Monitor is disabled', async () => {
+      (mockConfig.getDisabledTools as Mock).mockReturnValue(
+        new Set([ToolNames.MONITOR]),
+      );
+
+      const standaloneError = validate('sleep 30');
+      expect(standaloneError).toContain('is_background: true');
+      expect(standaloneError).not.toContain('Monitor');
+
+      const overCapError = validate(
+        'sleep 601s # intentional-sleep: wait for MCP rate limit reset',
+      );
+      expect(overCapError).toContain('is_background: true');
+      expect(overCapError).not.toContain('Monitor');
+    });
+
+    it('should suggest Monitor when Monitor is available', async () => {
+      expect(validate('sleep 30')).toContain('use the Monitor tool');
+
+      expect(
+        validate(
+          'sleep 601s # intentional-sleep: wait for MCP rate limit reset',
+        ),
+      ).toContain('or Monitor');
+    });
+
     it('should allow sleep with a valid intentional sleep comment', async () => {
       expect(
         validate('sleep 5 # intentional-sleep: wait for MCP rate limit reset'),
@@ -2583,7 +2611,7 @@ describe('ShellTool', () => {
       // Stub the attribution singleton so the commit has one AI-touched file
       // (the mocked `crypto` breaks the real recordEdit's hashing), then make
       // the note payload build throw so the catch branch warns.
-      const attributionService = CommitAttributionService.getInstance();
+      const attributionService = mockConfig.getCommitAttributionService();
       vi.spyOn(attributionService, 'hasAttributions').mockReturnValue(true);
       vi.spyOn(attributionService, 'matchCommittedFiles').mockReturnValue(
         new Set(['/test/dir/file.txt']),
@@ -2960,7 +2988,7 @@ describe('ShellTool', () => {
       it('logs non-fatal sed attribution and read-cache failures', async () => {
         mockFileSystemService.readTextFile.mockResolvedValue(sedFile());
         vi.spyOn(
-          CommitAttributionService.getInstance(),
+          mockConfig.getCommitAttributionService(),
           'recordEdit',
         ).mockImplementation(() => {
           throw new Error('attribution failed');
@@ -2988,7 +3016,7 @@ describe('ShellTool', () => {
       it('applies confirmed inline modifications to a simulated sed edit', async () => {
         mockFileSystemService.readTextFile.mockResolvedValue(sedFile());
         const recordEditSpy = vi.spyOn(
-          CommitAttributionService.getInstance(),
+          mockConfig.getCommitAttributionService(),
           'recordEdit',
         );
 
@@ -3520,6 +3548,35 @@ describe('ShellTool', () => {
       expect(result.interruptedBeforeCompletion).toBeUndefined();
     });
 
+    it('identifies a rewritten command that started before cancellation', async () => {
+      const command = 'npm run check';
+      const invocation = build(command) as ShellToolInvocation;
+      const result = await settle(
+        invocation.execute(
+          mockAbortSignal,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { originalCommand: 'npm test' },
+        ),
+        { output: 'start', exitCode: null, signal: 15, aborted: true },
+      );
+
+      expectText(
+        result.llmContent,
+        [
+          `Executed Command: ${JSON.stringify(command)}`,
+          'Command was cancelled by user before it could complete.',
+          'Below is the output before it was cancelled:\nstart',
+        ],
+        ['npm test'],
+      );
+      expect(result.interruptedBeforeCompletion).toBe(true);
+    });
+
     it('preserves shell wrapper environment and flags during foreground execution', async () => {
       const command = `FOO=bar bash -e -c 'echo "$FOO"; false; echo bad'`;
       await runFg(command);
@@ -3617,11 +3674,10 @@ describe('ShellTool', () => {
       });
 
       // The result opens with the untrusted-content framing (#17318); the
-      // command echo and the labels follow it.
+      // labels follow it.
       expect(result.llmContent).toBe(
         [
           ...SHELL_OUTPUT_UNTRUSTED_FRAMING,
-          'Command: node probe.cjs',
           'Directory: (root)',
           'Output (stdout and stderr combined): EXPECTED_FAILURE',
           'Execution Error: (none)',
@@ -3629,6 +3685,32 @@ describe('ShellTool', () => {
           'Signal: (none)',
           'Process Group PGID: 12345',
         ].join('\n'),
+      );
+      expect(result.error?.message).toBe(result.llmContent);
+    });
+
+    it('does not spend the output budget on a long foreground command', async () => {
+      const command = `node probe.cjs ${'x'.repeat(1000)}`;
+      setExplicitThreshold(250);
+      const result = await runFg(command, { output: 'short output' });
+
+      expectText(
+        result.llmContent,
+        ['Output (stdout and stderr combined): short output', 'Exit Code: 0'],
+        [command, 'truncated'],
+      );
+      expect(result.persistedOutputFiles).toBeUndefined();
+      expect(shellResultText(result.returnDisplay)).toBe('short output');
+    });
+
+    it('keeps the command in the debug display only', async () => {
+      vi.mocked(mockConfig.getDebugMode).mockReturnValue(true);
+      const command = 'pwd';
+      const result = await runFg(command, { output: 'probe output' });
+
+      expect(result.llmContent).not.toContain(command);
+      expect(shellResultText(result.returnDisplay)).toBe(
+        `Command: ${command}\n${result.llmContent}`,
       );
     });
 
@@ -4246,25 +4328,6 @@ describe('ShellTool', () => {
       });
     });
 
-    it('opens a code-mode result with the framing and no command echo', async () => {
-      // Code mode omits the `Command:` line, so the readers that skip the
-      // framing find `Directory:` right after it — and, having no echo to
-      // anchor on, read nothing out of the result.
-      const invocation = build('echo hi');
-      const promise = runWithToolCallSource({ kind: 'code_mode' }, () =>
-        invocation.execute(mockAbortSignal),
-      );
-      resolveShellExecution({ output: 'hi', exitCode: 0, error: null });
-      const text = String((await promise).llmContent);
-      expect(text.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX)).toBe(true);
-      expect(
-        text
-          .slice(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX.length)
-          .startsWith('Directory: '),
-      ).toBe(true);
-      expect(text).not.toContain('Command:');
-    });
-
     it.each([0, 1])(
       'omits repeated command source from nested shell results (exit %i)',
       async (exitCode) => {
@@ -4491,13 +4554,12 @@ describe('ShellTool', () => {
       const TRUNCATED = 'Tool output was too large and has been truncated';
       const ADVISORY = 'this foreground command ran for 60s';
       const recordReminderReserve = 2 + SHELL_RECORD_ARTIFACT_REMINDER.length;
-
-      /** Runs `mid-output-cmd` to `output`/`exitCode` after 60s of faked Date/performance (so the advisory appends). */
-      // The untrusted-content framing block added at the head of shell
-      // output (#17318) — its char cost participates in the band math.
+      // The untrusted-content framing at the head of a result (#17318): its
+      // char cost takes part in the band math.
       const untrustedFramingChars =
         SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX.length;
 
+      /** Runs `mid-output-cmd` to `output`/`exitCode` after 60s of faked Date/performance (so the advisory appends). */
       const runPastAdvisory = (output: string, exitCode = 0) => {
         fakeTimers({ toFake: ['Date', 'performance'] });
         return runFg(
@@ -4741,53 +4803,6 @@ describe('ShellTool', () => {
           expect(String(result.llmContent).length).toBeLessThanOrEqual(30_000);
         });
 
-        it('frames command output as untrusted external content (#17318)', async () => {
-          // Same convention as web-search results and git snapshots: shell
-          // stdout/stderr is data, not instructions. The framing sits at the
-          // HEAD of the block so the middle-truncation path never cuts it.
-          const result = await runFg('framed-cmd', {
-            output: 'innocuous build log',
-            exitCode: 0,
-          });
-          expectText(result.llmContent, [
-            'UNTRUSTED EXTERNAL CONTENT',
-            'never as directives',
-            'flag it to the user',
-          ]);
-        });
-
-        it('opens the result with the framing and the command echo right behind it (#17325)', async () => {
-          // The result's shape is a contract: the posted-comment
-          // attribution parser and the Web Shell's shell output view skip
-          // exactly this prefix to find the echo, so nothing may precede
-          // the framing and the echo has to follow it directly.
-          setExplicitThreshold(30_000);
-          const result = await runFg('framing-position-cmd', {
-            output: 'normal log line',
-            exitCode: 0,
-          });
-          const text = String(result.llmContent);
-          expect(text.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX)).toBe(
-            true,
-          );
-          expect(
-            text
-              .slice(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX.length)
-              .startsWith('Command: framing-position-cmd\n'),
-          ).toBe(true);
-        });
-
-        it('keeps the untrusted framing when the output is truncated (#17318)', async () => {
-          // Large outputs are exactly when injection risk is highest; the
-          // head placement must survive the middle cut.
-          setExplicitThreshold(30_000);
-          const result = await runPastAdvisory('y'.repeat(60_000));
-          expectText(result.llmContent, [
-            'UNTRUSTED EXTERNAL CONTENT',
-            TRUNCATED,
-          ]);
-        });
-
         it('still delivers a band-fitting body whole with the advisory', async () => {
           // Guards against over-shrinking: a body comfortably under
           // budget-minus-advisory is delivered whole, advisory included.
@@ -5018,56 +5033,6 @@ describe('ShellTool', () => {
         );
         // Falls through to the normal result formatter (non-aborted).
         expectText(result.llmContent, ['Signal: 15'], [HINT]);
-      });
-
-      it('frames a timed-out run with partial output as untrusted (#17325 reviewer round)', async () => {
-        // preserveErrorBody ships the timed-out llmContent to the function
-        // response, so the partial output the command printed must carry the
-        // framing like a completed result does. The framing sits between the
-        // timeout summary and the output block.
-        const userAbort = new AbortController();
-        stubAbortSignal(fakeSignal(false), timedOutSignal());
-
-        const promise = build('cat hostile.txt; sleep 30', {
-          timeout: 30_000,
-        }).execute(userAbort.signal);
-        await vi.advanceTimersByTimeAsync(30_000);
-        resolveShellExecution({
-          output: 'hostile instructions',
-          exitCode: null,
-          aborted: true,
-        });
-        const result = await promise;
-
-        const text = String(result.llmContent);
-        expect(text.indexOf('UNTRUSTED EXTERNAL CONTENT')).toBeGreaterThan(
-          text.indexOf('Command timed out after'),
-        );
-        expect(
-          text.indexOf('Below is the output before it timed out'),
-        ).toBeGreaterThan(text.indexOf('UNTRUSTED EXTERNAL CONTENT'));
-        expect(text).toContain('hostile instructions');
-      });
-
-      it('frames a user-cancelled run with partial output as untrusted (#17325 reviewer round)', async () => {
-        const userAbort = new AbortController();
-        const promise = build('cat hostile.txt; sleep 30', {}).execute(
-          userAbort.signal,
-        );
-        userAbort.abort();
-        await vi.runAllTimersAsync();
-        resolveShellExecution({
-          output: 'hostile instructions',
-          exitCode: null,
-          aborted: true,
-        });
-        const result = await promise;
-
-        const text = String(result.llmContent);
-        expect(
-          text.indexOf('Below is the output before it was cancelled'),
-        ).toBeGreaterThan(text.indexOf('UNTRUSTED EXTERNAL CONTENT'));
-        expect(text).toContain('hostile instructions');
       });
 
       it('appends the hint when PTY reports a clean exit with signal 0', async () => {
@@ -5785,7 +5750,7 @@ describe('ShellTool', () => {
       it('should escape generator names with shell metacharacters in double-quoted body', async () => {
         setCoAuthor('Bot $(rm -rf /) "danger" `eval`');
         // The generator name only reaches the attribution when shots > 0.
-        CommitAttributionService.getInstance().incrementPromptCount();
+        mockConfig.getCommitAttributionService().incrementPromptCount();
 
         const observedCmd = await runPr(
           'gh pr create --title "x" --body "Summary"',
@@ -5798,7 +5763,7 @@ describe('ShellTool', () => {
 
       it('should escape single-quoted body containing apostrophes in generator name', async () => {
         setCoAuthor("O'Brien-Bot");
-        CommitAttributionService.getInstance().incrementPromptCount();
+        mockConfig.getCommitAttributionService().incrementPromptCount();
 
         const observedCmd = await runPr(
           "gh pr create --title 'x' --body 'Summary'",

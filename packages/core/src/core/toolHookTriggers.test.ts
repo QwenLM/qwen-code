@@ -108,6 +108,7 @@ async function createHookSystem(
     getSessionSourceId: () => undefined,
     getTranscriptPath: () => '/fixture/transcript',
     getWorkingDir: () => '/fixture',
+    getProjectRoot: () => '/fixture',
     getApprovalMode: () => PermissionMode.Default,
     getUsageStatisticsEnabled: () => false,
     getMessageBus: () => bus,
@@ -279,10 +280,14 @@ describe('toolHookTriggers', () => {
         onFailure,
         completedOutput,
         sequentialOnceConsumed,
+        queuedCondition,
+        pendingCondition,
       }: {
         onFailure?: HookOnFailure;
         completedOutput?: HookOutput;
         sequentialOnceConsumed?: boolean;
+        queuedCondition?: string;
+        pendingCondition?: string;
       } = {},
     ) {
       const bus = new MessageBus();
@@ -290,6 +295,7 @@ describe('toolHookTriggers', () => {
         type: HookType.Command,
         command: 'pending-fixture-hook',
         onFailure,
+        if: pendingCondition,
       };
       const hooks: HookConfig[] = completedOutput
         ? [
@@ -310,6 +316,7 @@ describe('toolHookTriggers', () => {
           name: 'Next fixture policy',
           onFailure: 'block',
           once: true,
+          if: queuedCondition,
         });
         vi.spyOn(HookRunner.prototype, 'hasExecutedOnce').mockImplementation(
           (hook) =>
@@ -507,6 +514,51 @@ describe('toolHookTriggers', () => {
         expect(result).toMatchObject(expected);
       },
     );
+
+    it.each([
+      { condition: 'Read(fixture.txt)', shouldProceed: false },
+      { condition: 'Read(other.txt)', shouldProceed: true },
+    ])(
+      'checks a queued sequential condition against the original input on timeout ($condition)',
+      async ({ condition, shouldProceed }) => {
+        const { bus, executeHook } = await deadlineBus(
+          HookEventName.PreToolUse,
+          {
+            sequentialOnceConsumed: false,
+            queuedCondition: condition,
+          },
+        );
+        const result = await decisionAtDeadline(
+          firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+        );
+
+        expect(executeHook).toHaveBeenCalledOnce();
+        expect(result).toMatchObject({ shouldProceed });
+      },
+    );
+
+    it('honors the timeout policy of a hook started after an input rewrite', async () => {
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
+        onFailure: 'block',
+        pendingCondition: 'Read(updated.txt)',
+        sequentialOnceConsumed: true,
+        completedOutput: {
+          hookSpecificOutput: {
+            hookEventName: HookEventName.PreToolUse,
+            updatedInput: { file_path: 'updated.txt' },
+          },
+        },
+      });
+      const result = await decisionAtDeadline(
+        firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({
+        shouldProceed: false,
+        blockType: 'denied',
+      });
+    });
 
     it('does not synthesize a policy denial after cancellation', async () => {
       const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {

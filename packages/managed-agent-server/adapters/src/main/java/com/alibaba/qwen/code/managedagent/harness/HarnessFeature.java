@@ -22,6 +22,7 @@ enum HarnessFeature {
     CONTEXT_COMPRESSION("context-compression/1", null),
     INPUT_ATTACHMENTS("input-attachments/1", null),
     SESSION_SKILLS("session-skills/2", null),
+    MANAGED_INSTRUCTIONS("managed-instructions/1", null),
     MCP_MANAGEMENT("session-mcp-management/1", null),
     CLIENT_FILES("client-files/1", null),
     SESSION_EXTENSIONS("session-extension-packages/1", null),

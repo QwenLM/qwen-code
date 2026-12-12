@@ -1,8 +1,9 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   type MockDaemonController,
+  type SessionPrWithRole,
 } from './utils/mockDaemon';
 
 const workspaceCwd = '/tmp/bind-session-pr-e2e/project';
@@ -248,9 +249,9 @@ test('preserves omitted state/role on re-bind and clears role:null @smoke', asyn
       },
       { cwd: workspaceCwd, pr },
     );
-  const readPrs = () =>
-    daemon.scenario.sessions.find((s) => s.sessionId === 'bind-current')?.prs ??
-    [];
+  const readPrs = (): SessionPrWithRole[] =>
+    (daemon.scenario.sessions.find((s) => s.sessionId === 'bind-current')
+      ?.prs as SessionPrWithRole[] | undefined) ?? [];
 
   // A: explicit state + role are stored.
   await patch({ number: 123, url, state: 'open', role: 'review' });
