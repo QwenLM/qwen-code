@@ -47,6 +47,8 @@ class ManagedSchemaTest {
             Map.entry("ma_request_receipt", List.of("receipt_key")),
             Map.entry("ma_memory_store", List.of("tenant_id", "memory_store_id")),
             Map.entry("ma_memory_entry", List.of("tenant_id", "memory_store_id", "memory_id")),
+            Map.entry("ma_user_instructions", List.of("tenant_id", "actor_key")),
+            Map.entry("ma_default_user_instructions", List.of("tenant_id")),
             Map.entry("ma_side_query", List.of("tenant_id", "query_id")),
             Map.entry("ma_operation", List.of("operation_ref")),
             Map.entry("ma_operation_work", List.of("operation_ref", "work_kind", "target_id")),
@@ -77,6 +79,12 @@ class ManagedSchemaTest {
             Map.entry("ma_client_files_request", List.of("tenant_id", "session_id", "binding_generation", "request_id")),
             Map.entry("ma_terminal_ticket", List.of("ticket_hash")),
             Map.entry("ma_harness_request", List.of("tenant_id", "request_id")),
+            Map.entry("ma_harness_contract", List.of("capability_digest")),
+            Map.entry("ma_acp_connection", List.of("connection_hash")),
+            Map.entry("ma_acp_session_binding", List.of("connection_hash", "session_id")),
+            Map.entry("ma_acp_control_request", List.of("connection_hash", "request_key")),
+            Map.entry("ma_hosted_cleanup_retry", List.of("tenant_id", "owner_ref")),
+            Map.entry("ma_wake_recovery_proof", List.of("tenant_id", "session_id")),
             Map.entry("ma_journal_pack", List.of("pack_id")));
 
     @Test

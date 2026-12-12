@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 
 test('updates the current model badge when selecting from welcome settings', async ({
   page,
@@ -220,7 +220,6 @@ async function openModelSettings(
       .getByRole('button', { name: 'Toggle menu', exact: true })
       .click();
   }
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page
     .getByRole('button', { name: 'Settings', exact: true })
     .first()
@@ -817,15 +816,16 @@ test('edits a persisted context window, retries a failure, and resets to automat
   const { configurations } = await openModelSettings(page, testInfo);
   const reloadSettings = async () => {
     await page.reload();
-    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page).toHaveURL(/\/settings\?category=Model$/);
     await expect(page.getByTestId('inline-panel')).toHaveAttribute(
       'aria-label',
       'Settings',
     );
-    await page
-      .getByRole('navigation', { name: 'Settings' })
-      .getByRole('button', { name: /^Model/ })
-      .click();
+    await expect(
+      page
+        .getByRole('navigation', { name: 'Settings' })
+        .getByRole('button', { name: /^Model/ }),
+    ).toHaveAttribute('aria-current', 'page');
   };
   const configuration = configurations.find(
     (item) => item.key === 'configured-test-key',

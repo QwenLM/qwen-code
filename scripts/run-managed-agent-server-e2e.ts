@@ -366,6 +366,7 @@ const temporary = realpathSync(
 );
 const workspace = path.join(temporary, 'workspace');
 const harnessHome = path.join(temporary, 'harness-home');
+const harnessSettingsPath = path.join(harnessHome, '.qwen', 'settings.json');
 const replacementHarnessHome = path.join(temporary, 'replacement-harness-home');
 const runtimeHome = path.join(temporary, 'runtime-home');
 const replacementRuntimeHome = path.join(temporary, 'replacement-runtime-home');
@@ -379,6 +380,7 @@ const replacementRuntimeState = path.join(
 const mysqlData = path.join(temporary, 'mysql-data');
 const mysqlSocket = path.join(temporary, 'mysql.sock');
 const mysqlError = path.join(temporary, 'mysql-error.log');
+const mysqlClientHome = path.join(temporary, 'mysql-client-home');
 const trustedFolders = path.join(temporary, 'trusted-folders.json');
 const delayedNode = path.join(temporary, 'delayed-node');
 const sideEffectName = 'managed-agent-real-e2e.txt';
@@ -1042,6 +1044,15 @@ const workspaceId = createHash('sha256')
   .update(workspace)
   .digest('hex')
   .slice(0, 16);
+function cleanTemporaryDirectory(unsuccessful: boolean): void {
+  if (unsuccessful && process.env['QWEN_MANAGED_E2E_KEEP_TMP'] === '1') {
+    rmSync(harnessSettingsPath, { force: true });
+    console.error(`Keeping temporary directory: ${temporary}`);
+  } else {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
 try {
   for (const directory of [
     workspace,
@@ -1060,6 +1071,7 @@ try {
       : []),
     ...(frozenControlPlane ? [replacementRuntimeState] : []),
     mysqlData,
+    mysqlClientHome,
   ]) {
     // The durable local-Runtime store refuses a directory not private to its
     // owner, so the state directory gets owner-only permissions.
@@ -1148,11 +1160,9 @@ try {
         : { security: sourceSettings['security'] }),
       ui: { enableFollowupSuggestions: false },
     };
-    writeFileSync(
-      path.join(harnessHome, '.qwen', 'settings.json'),
-      JSON.stringify(harnessSettings),
-      { mode: 0o600 },
-    );
+    writeFileSync(harnessSettingsPath, JSON.stringify(harnessSettings), {
+      mode: 0o600,
+    });
   }
   writeFileSync(
     path.join(runtimeHome, '.qwen', 'settings.json'),
@@ -1177,7 +1187,7 @@ try {
     { mode: 0o700 },
   );
 } catch (error) {
-  rmSync(temporary, { recursive: true, force: true });
+  cleanTemporaryDirectory(true);
   throw error;
 }
 
@@ -1788,8 +1798,6 @@ async function waitUntil(
 // inheriting the real one: an empty HOME under the runner's one scratch
 // root, so the finally reclaims it and QWEN_MANAGED_E2E_KEEP_TMP=1 keeps
 // it for inspection, with both credential variables stripped.
-const mysqlClientHome = path.join(temporary, 'mysql-client-home');
-mkdirSync(mysqlClientHome, { recursive: true });
 const mysqlClientEnv: NodeJS.ProcessEnv = {
   ...process.env,
   HOME: mysqlClientHome,
@@ -2945,6 +2953,7 @@ let fencedWriterJson: string | undefined;
 try {
   const harnessToken = randomBytes(24).toString('base64url');
   const brokerToken = randomBytes(24).toString('base64url');
+  const sessionStoreBindingKey = randomBytes(32).toString('hex');
   const credentialKey = randomBytes(32).toString('base64');
   const capabilityDigest = `sha256:${randomBytes(32).toString('hex')}`;
   const tenant = continuationFailover
@@ -3313,7 +3322,36 @@ try {
   dumpPort = mysqlPort;
   const springPort = await freePort();
   const springUrl = `http://127.0.0.1:${springPort}`;
-  const harnessPort = await freePort();
+  const harnessHealthFile = path.join(
+    harnessHome,
+    'hosted-harness-health.json',
+  );
+  const replacementHarnessHealthFile = path.join(
+    replacementHarnessHome,
+    'hosted-harness-health.json',
+  );
+  const readHostedHarnessHealth = (
+    filePath: string,
+  ): {
+    format?: unknown;
+    bootId?: unknown;
+    state?: unknown;
+    pollStatus?: unknown;
+    updatedAt?: unknown;
+  } | null => {
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      if (parsed['format'] !== 'qwen-hosted-harness-health/1') {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
   // C1/C2 replace the Harness's Session Store reply/write after the
   // payable checkpoint, so the store URL the control plane advertises
   // must point at this proxy from the first load onward. Other arms keep
@@ -3405,10 +3443,13 @@ try {
         QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
           verificationMode === 'expiry' ? '30s' : '5m',
         QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
-        QWEN_MANAGED_AGENT_HARNESS_BASE_URL: `http://127.0.0.1:${harnessPort}`,
         QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
         QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
         QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
+        QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY: sessionStoreBindingKey,
+        MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
+        MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
+          'readinessState,db,harnessContract',
         // Failover replaces processes on the same boot.
         QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
         ...(registerStorage
@@ -3478,7 +3519,7 @@ try {
   await waitUntil(
     'Spring Managed Agent Server',
     async () => {
-      const response = await fetch(`${springUrl}/actuator/health`);
+      const response = await fetch(`${springUrl}/actuator/health/liveness`);
       return response.ok;
     },
     60_000,
@@ -3550,10 +3591,6 @@ try {
       'serve',
       '--profile',
       'hosted-harness',
-      '--port',
-      String(harnessPort),
-      '--hostname',
-      '127.0.0.1',
       '--require-auth',
       '--no-web',
       '--workspace',
@@ -3573,6 +3610,9 @@ try {
         QWEN_HOME: path.join(harnessHome, '.qwen'),
         QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
         QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
+        QWEN_HOSTED_HARNESS_HEALTH_FILE: harnessHealthFile,
+        QWEN_HOSTED_HARNESS_INSTANCE_ID: 'e2e-harness',
+        QWEN_MANAGED_HARNESS_WORK_URL: springUrl,
         QWEN_SERVER_TOKEN: harnessToken,
         ...(durableFailover || loopSkill || loopFire
           ? {
@@ -3591,13 +3631,12 @@ try {
   await waitUntil(
     'Hosted Harness',
     async () => {
-      const response = await fetch(
-        `http://127.0.0.1:${harnessPort}/health?deep=1`,
-        {
-          headers: { authorization: `Bearer ${harnessToken}` },
-        },
-      );
-      return response.ok;
+      const health = readHostedHarnessHealth(harnessHealthFile);
+      if (health?.state !== 'ACCEPTING' || health.pollStatus !== 'ok') {
+        return false;
+      }
+      const readiness = await fetch(`${springUrl}/actuator/health/readiness`);
+      return readiness.ok;
     },
     60_000,
     harness,
@@ -4599,16 +4638,15 @@ try {
         'Spring Managed Agent Server (original)',
       );
     } else if (frozenControlPlane) {
-      // Unlike --freeze, the former Spring survives too: no Workspace is
-      // bound, so no Runtime reclaim needs its death. Its claim is the stale
-      // authority the wake must not be able to use.
+      // Neither process needs to release a Workspace binding in this arm.
+      // The model prefix was published after the Turn moved to the Harness.
       formerDispatchOwner = runMysql(
         mysqlPort,
         `SELECT dispatch_owner FROM qwen_managed_agent.ma_turn WHERE ${sessionFilter}`,
       );
-      if (!/^[0-9a-f-]{36}$/.test(formerDispatchOwner)) {
+      if (formerDispatchOwner !== `harness:${firstBootId}`) {
         throw new Error(
-          `The original control plane held no dispatch claim to freeze: owner=${formerDispatchOwner || 'none'}`,
+          `The original Harness did not hold the Turn at the freeze: owner=${formerDispatchOwner || 'none'}`,
         );
       }
       const formerPair = [
@@ -4704,15 +4742,12 @@ try {
 
     let replacementSpring: typeof spring;
     let replacementSpringUrl: string;
-    let replacementHarnessPort: number;
     let replacementBrokerUrl: string;
     if (harnessOnly) {
-      // The live Spring keeps its fixed Harness base URL, so the next
-      // generation must answer on the same port; the same audit selectors
-      // then read the original control plane.
+      // The live control plane stays up and accepts the replacement Harness
+      // over pull scheduling; the same audit selectors read it directly.
       replacementSpring = spring;
       replacementSpringUrl = springUrl;
-      replacementHarnessPort = harnessPort;
       // The two pre-dispatch crash barriers hold the approved execution's
       // :start before the Broker sees it: after-prepare waits for the
       // durable PREPARED row, while after-decision only needs the decision
@@ -4741,7 +4776,6 @@ try {
       // a live, fencing control plane instead of a dead socket — otherwise
       // every post-wake assertion would hold by disconnection, not fencing.
       const replacementSpringPort = freeze ? springPort : await freePort();
-      replacementHarnessPort = await freePort();
       replacementSpringUrl = `http://127.0.0.1:${replacementSpringPort}`;
       replacementSpring = start(
         java,
@@ -4766,10 +4800,14 @@ try {
             QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
               verificationMode === 'expiry' ? '30s' : '5m',
             QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
-            QWEN_MANAGED_AGENT_HARNESS_BASE_URL: `http://127.0.0.1:${replacementHarnessPort}`,
             QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
             QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
             QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
+            QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY:
+              sessionStoreBindingKey,
+            MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
+            MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
+              'readinessState,db,harnessContract',
             QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
             ...(registerStorage
               ? {
@@ -4806,7 +4844,7 @@ try {
         'Replacement Spring Managed Agent Server',
         async () => {
           const response = await fetch(
-            `${replacementSpringUrl}/actuator/health`,
+            `${replacementSpringUrl}/actuator/health/liveness`,
           );
           return response.ok;
         },
@@ -4824,14 +4862,15 @@ try {
         replacementBrokerProxy?.baseUrl ?? replacementSpringUrl;
     }
 
-    // Every replacement generation answers on the same port with a fresh
-    // home: the Harness-only model-round arm starts a third one after the
+    // Every replacement generation starts in pull mode with a fresh home:
+    // the Harness-only model-round arm starts a third one after the
     // second dies mid-round.
     const startReplacementHarness = async (
       name: string,
       crashBeforeAssistantCommit = false,
       holdPendingSiblingApproval = false,
     ): Promise<Child> => {
+      rmSync(replacementHarnessHealthFile, { force: true });
       const next = start(
         process.execPath,
         [
@@ -4839,10 +4878,6 @@ try {
           'serve',
           '--profile',
           'hosted-harness',
-          '--port',
-          String(replacementHarnessPort),
-          '--hostname',
-          '127.0.0.1',
           '--require-auth',
           '--no-web',
           '--workspace',
@@ -4864,6 +4899,9 @@ try {
             QWEN_HOME: path.join(replacementHarnessHome, '.qwen'),
             QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
             QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
+            QWEN_HOSTED_HARNESS_HEALTH_FILE: replacementHarnessHealthFile,
+            QWEN_HOSTED_HARNESS_INSTANCE_ID: 'e2e-harness-replacement',
+            QWEN_MANAGED_HARNESS_WORK_URL: replacementSpringUrl,
             QWEN_SERVER_TOKEN: harnessToken,
             OPENAI_API_KEY: 'fake-key',
             OPENAI_BASE_URL: fakeBaseUrl,
@@ -4896,11 +4934,14 @@ try {
       await waitUntil(
         name,
         async () => {
-          const response = await fetch(
-            `http://127.0.0.1:${replacementHarnessPort}/health?deep=1`,
-            { headers: { authorization: `Bearer ${harnessToken}` } },
+          const health = readHostedHarnessHealth(replacementHarnessHealthFile);
+          if (health?.state !== 'ACCEPTING' || health.pollStatus !== 'ok') {
+            return false;
+          }
+          const readiness = await fetch(
+            `${replacementSpringUrl}/actuator/health/readiness`,
           );
-          return response.ok;
+          return readiness.ok;
         },
         60_000,
         next,
@@ -6625,22 +6666,28 @@ try {
           `SELECT COUNT(*) FROM qwen_managed_agent.ma_session_journal_tx WHERE ${sessionFilter} AND writer_generation < (SELECT writer_generation FROM qwen_managed_agent.ma_session_head WHERE ${sessionFilter})`,
         );
         // Non-vacuity, proven live rather than by signal-existence: the
-        // frozen Harness must stop answering /health now and answer it
-        // again after SIGCONT, or the wake never happened and every
-        // fencing assertion below reports against nothing.
-        const frozenSilent = await fetch(
-          `http://127.0.0.1:${harnessPort}/health`,
-          {
-            headers: { authorization: `Bearer ${harnessToken}` },
-            signal: AbortSignal.timeout(1_000),
-          },
-        ).then(
-          () => false,
-          () => true,
-        );
-        if (!frozenSilent) {
+        // frozen Harness must stop refreshing its 5s health heartbeat before
+        // SIGCONT and advance updatedAt again after SIGCONT, or the wake
+        // never happened and every fencing assertion below reports against
+        // nothing.
+        const frozenHealthBefore = readHostedHarnessHealth(harnessHealthFile);
+        const frozenUpdatedAt =
+          typeof frozenHealthBefore?.updatedAt === 'number'
+            ? frozenHealthBefore.updatedAt
+            : null;
+        if (frozenUpdatedAt === null) {
           throw new Error(
-            'Frozen Harness still answers /health before SIGCONT; the freeze did not take effect',
+            'Frozen Harness health file is missing before SIGCONT',
+          );
+        }
+        const staleGapMs = 5_500 - (Date.now() - frozenUpdatedAt);
+        if (staleGapMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, staleGapMs));
+        }
+        const frozenHealthCheck = readHostedHarnessHealth(harnessHealthFile);
+        if (frozenHealthCheck?.updatedAt !== frozenUpdatedAt) {
+          throw new Error(
+            'Frozen Harness still refreshes its health file before SIGCONT; the freeze did not take effect',
           );
         }
         if (!processTreeExists(harness.child)) {
@@ -6650,20 +6697,17 @@ try {
         }
         signalProcessTree(harness.child, 'SIGCONT');
         let resumed = false;
-        for (let attempt = 0; attempt < 10 && !resumed; attempt += 1) {
-          resumed = await fetch(`http://127.0.0.1:${harnessPort}/health`, {
-            headers: { authorization: `Bearer ${harnessToken}` },
-            signal: AbortSignal.timeout(1_000),
-          }).then(
-            (response) => response.ok,
-            () => false,
-          );
+        for (let attempt = 0; attempt < 50 && !resumed; attempt += 1) {
+          const afterWake = readHostedHarnessHealth(harnessHealthFile);
+          resumed =
+            typeof afterWake?.updatedAt === 'number' &&
+            afterWake.updatedAt > frozenUpdatedAt;
           if (!resumed)
             await new Promise((resolve) => setTimeout(resolve, 200));
         }
         if (!resumed) {
           throw new Error(
-            'Frozen Harness never resumed /health after SIGCONT; the wake never happened and the fencing assertions would be vacuous',
+            'Frozen Harness never resumed refreshing its health file after SIGCONT; the wake never happened and the fencing assertions would be vacuous',
           );
         }
         await new Promise((resolve) => setTimeout(resolve, 5_000));
@@ -7060,25 +7104,44 @@ try {
             `The replacement did not move the Session binding: ${beforeWake.session}`,
           );
         }
-        const formerProbes = [
-          [`${springUrl}/actuator/health`, 'former Spring'],
-          [`http://127.0.0.1:${harnessPort}/health`, 'former Harness'],
-        ] as const;
+        const formerSpringHealthUrl = `${springUrl}/actuator/health`;
         const answers = (url: string) =>
           fetch(url, {
-            headers: { authorization: `Bearer ${harnessToken}` },
             signal: AbortSignal.timeout(1_000),
           }).then(
             () => true,
             () => false,
           );
-        // Non-vacuity: alive but silent before SIGCONT, answering after.
-        for (const [url, name] of formerProbes) {
-          if (await answers(url)) {
-            throw new Error(
-              `The ${name} answered before SIGCONT; the freeze did not take effect`,
-            );
-          }
+        // Non-vacuity: former Spring silent on HTTP and former Harness silent
+        // on its 5s health heartbeat before SIGCONT, both resuming after.
+        if (await answers(formerSpringHealthUrl)) {
+          throw new Error(
+            'The former Spring answered before SIGCONT; the freeze did not take effect',
+          );
+        }
+        const frozenHarnessHealth = readHostedHarnessHealth(harnessHealthFile);
+        const frozenHarnessUpdatedAt =
+          typeof frozenHarnessHealth?.updatedAt === 'number'
+            ? frozenHarnessHealth.updatedAt
+            : null;
+        if (frozenHarnessUpdatedAt === null) {
+          throw new Error(
+            'The former Harness health file is missing before SIGCONT',
+          );
+        }
+        const harnessStaleGapMs = 5_500 - (Date.now() - frozenHarnessUpdatedAt);
+        if (harnessStaleGapMs > 0) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, harnessStaleGapMs),
+          );
+        }
+        if (
+          readHostedHarnessHealth(harnessHealthFile)?.updatedAt !==
+          frozenHarnessUpdatedAt
+        ) {
+          throw new Error(
+            'The former Harness refreshed its health file before SIGCONT; the freeze did not take effect',
+          );
         }
         for (const child of frozenChildren) {
           if (!processTreeExists(child.child)) {
@@ -7092,13 +7155,10 @@ try {
             'Frozen control-plane arm lost the Harness home the wake depends on',
           );
         }
-        // The writer axis has its own witness: the woken Harness still holds
-        // its stale writer grant, and only the store's writer-grant check
-        // answers with this refusal. It must not appear before the wake.
-        // After the wake the Harness's whole output is kept, not the log's
-        // rolling tail, so a busy Harness cannot push the refusal out.
+        // The resumed Harness still carries its old placement credential.
+        // Record its entire output after wake so the refusal stays visible.
         const staleWriterRefusal =
-          'The Managed Session writer grant is stale or unavailable';
+          'The writer credential is not valid for this Session';
         if (harness.log().includes(staleWriterRefusal)) {
           throw new Error(
             `The former Harness met the writer fence before the wake:\n${harness.log()}`,
@@ -7112,39 +7172,20 @@ try {
         harness.child.stderr?.on('data', recordSinceWake);
         const staleWriterRefusals = () =>
           harnessOutputSinceWake.split(staleWriterRefusal).length - 1;
-        // The general log names every statement the woken Spring sends, so
-        // a claim UPDATE carrying the former owner id proves the wake really
-        // exercised the stale authority instead of idling past the check.
-        runMysql(mysqlPort, "SET GLOBAL log_output = 'TABLE'");
-        runMysql(mysqlPort, "SET GLOBAL general_log = 'ON'");
-        const wokeAt = runMysql(mysqlPort, 'SELECT NOW(6)');
         const modelRequestsBeforeWake = fake?.requests.length ?? 0;
         for (const child of frozenChildren.splice(0)) {
           signalProcessTree(child.child, 'SIGCONT');
         }
         await waitUntil(
           'Former control plane wake',
-          async () =>
-            (
-              await Promise.all(formerProbes.map(([url]) => answers(url)))
-            ).every(Boolean),
-          30_000,
-          owners,
-        );
-        // The witness is a renewal or retry the woken coordinator still sends
-        // on its stale claim; a coordinator that stopped sending a write it
-        // knows is stale would need another witness, not a skipped one.
-        const staleClaimUpdates = (timeoutMs = 10_000) =>
-          Number(
-            runMysql(
-              mysqlPort,
-              `SELECT COUNT(*) FROM mysql.general_log WHERE event_time >= ${sqlString(wokeAt)} AND command_type = 'Query' AND CONVERT(argument USING utf8mb4) REGEXP 'UPDATE[[:space:]]+ma_turn[[:space:]]' AND CONVERT(argument USING utf8mb4) NOT LIKE '%general_log%' AND LOCATE(${sqlString(formerDispatchOwner)}, CONVERT(argument USING utf8mb4)) > 0`,
-              timeoutMs,
-            ),
-          );
-        await waitUntil(
-          'Woken control plane exercises its stale claim',
-          (remainingMs) => staleClaimUpdates(remainingMs) > 0,
+          async () => {
+            const springAwake = await answers(formerSpringHealthUrl);
+            const afterWake = readHostedHarnessHealth(harnessHealthFile);
+            const harnessAwake =
+              typeof afterWake?.updatedAt === 'number' &&
+              afterWake.updatedAt > frozenHarnessUpdatedAt;
+            return springAwake && harnessAwake;
+          },
           30_000,
           owners,
         );
@@ -7170,16 +7211,6 @@ try {
         const moved = (
           Object.keys(afterWake) as Array<keyof typeof afterWake>
         ).filter((key) => !isDeepStrictEqual(beforeWake[key], afterWake[key]));
-        const staleAttempts = staleClaimUpdates();
-        // Evidence, not a gate: every write the woken Spring sent on the
-        // connections that carried its stale owner id, by statement head.
-        const staleConnectionWrites = runMysql(
-          mysqlPort,
-          `SELECT LEFT(CONVERT(argument USING utf8mb4), 48), COUNT(*) FROM mysql.general_log WHERE event_time >= ${sqlString(wokeAt)} AND command_type = 'Query' AND CONVERT(argument USING utf8mb4) REGEXP '^[[:space:]]*(UPDATE|INSERT|DELETE|REPLACE)' AND thread_id IN (SELECT thread_id FROM (SELECT DISTINCT thread_id FROM mysql.general_log WHERE event_time >= ${sqlString(wokeAt)} AND CONVERT(argument USING utf8mb4) NOT LIKE '%general_log%' AND LOCATE(${sqlString(formerDispatchOwner)}, CONVERT(argument USING utf8mb4)) > 0) AS stale) GROUP BY 1 ORDER BY 1`,
-        )
-          .split('\n')
-          .filter(Boolean);
-        runMysql(mysqlPort, "SET GLOBAL general_log = 'OFF'");
         const awake = await publicTranscript(
           replacementSpringUrl,
           tenant,
@@ -7200,9 +7231,7 @@ try {
           {
             fencedFormerControlPlane: true,
             formerDispatchOwner,
-            staleClaimUpdates: staleAttempts,
             staleWriterRefusals: staleWriterRefusals(),
-            staleConnectionWrites,
             harnessBootId: afterWake.session.split('\t')[0],
             journalHead: afterWake.head,
             staleWriterTx: afterWake.staleWriterTx,
@@ -7839,6 +7868,17 @@ try {
     );
   }
 } finally {
+  try {
+    await stopResources();
+  } catch (error) {
+    failure = error;
+  }
+  cleanTemporaryDirectory(Boolean(failure || receivedSignal));
+  process.removeListener('SIGINT', handleSignal);
+  process.removeListener('SIGTERM', handleSignal);
+}
+
+async function stopResources(): Promise<void> {
   // Abort any pending B2 SSE capture so an early arm failure exits promptly
   // instead of waiting out the capture's budget on an open socket.
   for (const observer of b2SseObservers) observer.controller.abort();
@@ -7878,19 +7918,6 @@ try {
   releaseContinuationHold();
   for (const hold of modelRoundHolds) hold.release();
   await fake?.close();
-  // An interrupt during teardown is a non-pass: the keep switch must still
-  // hold, or a stopped run deletes its own evidence before the post-finally
-  // throw reports it.
-  if (
-    (failure || receivedSignal) &&
-    process.env['QWEN_MANAGED_E2E_KEEP_TMP'] === '1'
-  ) {
-    console.error(`Keeping temporary directory: ${temporary}`);
-  } else {
-    rmSync(temporary, { recursive: true, force: true });
-  }
-  process.removeListener('SIGINT', handleSignal);
-  process.removeListener('SIGTERM', handleSignal);
 }
 
 if (failure) throw failure;

@@ -70,6 +70,7 @@ public final class JdbcRepositoryContract {
             throws Exception {
         verifySchema(dataSource);
         verifyBinding(dataSource, prefix);
+        verifyActiveProvisionRequests(dataSource, prefix);
         verifyProvisionerKindRoundTrip(dataSource, prefix);
         verifySeedCiphertextIsImmutable(dataSource, prefix);
         verifySession(dataSource, prefix);
@@ -1405,6 +1406,31 @@ public final class JdbcRepositoryContract {
                 Map.of("sessionId", prefix + "-runtime-session",
                         "promptId", prefix + "-turn", "callId",
                         prefix + "-tool", "argsDigest", digest));
+    }
+
+    private static void verifyActiveProvisionRequests(DataSource dataSource, String prefix) {
+        JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(dataSource, protector(prefix));
+        RuntimeScope activeScope = scope(prefix + "-apr");
+        RuntimeScope failedScope = scope(prefix + "-aprf");
+        RuntimeBindingRecord active = bindings.findOrCreate(
+                new RuntimeProvisionRequest(activeScope, prefix + "-apr-a", "external-scratch"));
+        RuntimeBindingRecord released = bindings.findOrCreate(
+                new RuntimeProvisionRequest(activeScope, prefix + "-apr-r", "external-scratch"));
+        RuntimeBindingRecord failed = bindings.findOrCreate(
+                new RuntimeProvisionRequest(failedScope, prefix + "-apr-f", "external-scratch"));
+
+        RuntimeBindingRecord claimedReleased = bindings.claimOperation(
+                released.getBindingId(), "owner", Duration.ofMinutes(1));
+        assertNotNull(bindings.compareAndSet(claimedReleased,
+                claimedReleased.withState(RuntimeBindingRecord.State.RELEASED, null, HEALTH)));
+        RuntimeBindingRecord claimedFailed = bindings.claimOperation(
+                failed.getBindingId(), "owner", Duration.ofMinutes(1));
+        assertNotNull(bindings.compareAndSet(claimedFailed,
+                claimedFailed.withState(RuntimeBindingRecord.State.FAILED, null, HEALTH)));
+
+        Map<String, String> found = bindings.findActiveProvisionRequests(List.of(
+                active.getBindingId(), released.getBindingId(), failed.getBindingId(), prefix + "-apr-missing"));
+        assertEquals(Map.of(active.getBindingId(), active.getProvisionSeed().getProvisionRequestId()), found);
     }
 
     private static Map<String, Object> result(String status) {

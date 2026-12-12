@@ -8,6 +8,7 @@ import type { ToolArtifact } from '../tools/tools.js';
 import type { TaskStatus } from '../agents/tasks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isCommandHookArgs } from '../utils/exec-hook-config.js';
+import { isHookIfRule } from './hook-if-rule.js';
 
 export {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
@@ -113,6 +114,8 @@ export interface CommandHookConfig {
   shell?: 'bash' | 'powershell';
   /** Custom status message to display while hook is executing */
   statusMessage?: string;
+  onFailure?: HookOnFailure;
+  if?: string;
 }
 
 /**
@@ -130,7 +133,14 @@ export interface HttpHookConfig {
   statusMessage?: string;
   once?: boolean;
   source?: HooksConfigSource;
+  onFailure?: HookOnFailure;
 }
+
+/**
+ * What happens to the action when a command or HTTP hook fails: `block`
+ * treats the failure as the hook's exit code 2.
+ */
+export type HookOnFailure = 'continue' | 'block';
 
 /**
  * Hook execution outcome - describes the result of hook execution
@@ -210,6 +220,7 @@ export interface PromptHookConfig {
   description?: string;
   source?: HooksConfigSource;
   statusMessage?: string;
+  if?: string;
 }
 
 /**
@@ -270,18 +281,93 @@ export function formatCommandHook(
     .join(' ');
 }
 
+const ON_FAILURE_BLOCKING_EVENTS: ReadonlySet<HookEventName> = new Set([
+  HookEventName.PreToolUse,
+  HookEventName.PostToolUse,
+  HookEventName.PostToolBatch,
+  HookEventName.UserPromptSubmit,
+  HookEventName.UserPromptExpansion,
+  HookEventName.PreCompact,
+  HookEventName.PermissionRequest,
+  HookEventName.TodoCreated,
+]);
+
+export function onFailureNoEffectReason(
+  config: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string | undefined {
+  if (config.type !== HookType.Command && config.type !== HookType.Http) {
+    return `${config.type} hooks`;
+  }
+  if (config.type === HookType.Command && config.async === true) {
+    return 'async hooks';
+  }
+  if (
+    eventName !== undefined &&
+    (!ON_FAILURE_BLOCKING_EVENTS.has(eventName) ||
+      (eventName === HookEventName.TodoCreated &&
+        phase === HookPhase.PostWrite))
+  ) {
+    return `${eventName} hooks`;
+  }
+  return undefined;
+}
+
+export function withOnFailure(
+  hook: CommandHookConfig | HttpHookConfig,
+  key: string,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
+  return hook.onFailure === 'block' &&
+    onFailureNoEffectReason(hook, eventName, phase) === undefined
+    ? `${key}:onFailure=block`
+    : key;
+}
+
 /**
  * Generate a unique key for a hook configuration
  */
-export function getHookKey(hook: HookConfig): string {
+export function getHookKey(
+  hook: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
+  return withIf(hook, getHookKeyWithoutIf(hook, eventName, phase));
+}
+
+/**
+ * Keeps copies of one hook with different `if` conditions apart. A malformed
+ * `if` is ignored, so it does not set its hook apart either.
+ */
+export function withIf(hook: HookConfig, key: string): string {
+  return 'if' in hook && isHookIfRule(hook.if) ? `${key}:if=${hook.if}` : key;
+}
+
+function getHookKeyWithoutIf(
+  hook: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
   const name = hook.name ?? '';
   switch (hook.type) {
     case HookType.Command: {
       const identity = commandHookIdentity(hook);
-      return name ? `${name}:${identity}` : identity;
+      return withOnFailure(
+        hook,
+        name ? `${name}:${identity}` : identity,
+        eventName,
+        phase,
+      );
     }
     case HookType.Http:
-      return name ? `${name}:${hook.url}` : hook.url;
+      return withOnFailure(
+        hook,
+        name ? `${name}:${hook.url}` : hook.url,
+        eventName,
+        phase,
+      );
     case HookType.Function:
       return name
         ? `${name}:${hook.id ?? 'function'}`

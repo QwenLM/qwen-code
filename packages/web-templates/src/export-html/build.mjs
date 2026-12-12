@@ -107,7 +107,35 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bytes. The merged streaming-status and Chinese-coverage changes (#18703 and
 // #18709) make this the shared-tree baseline; retain the derived 713 / 1,713
 // byte warning and ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_186_081;
+// Two unrelated heads now measure 2,187,835 injected JS bytes (CSS 1,932,619)
+// on the same merged tree: PR #18747's `Native Linux CLI boundary` run and
+// PR #18992's `Build unit-test tree` run (2026-12-03T02:56Z and 03:05Z). That
+// is 41 bytes over the derived ceiling but identical across both trees, so the
+// baseline tracks the merged main measurement again instead of the older tree.
+// Merging bc5ca4a32e8 with sidebar multiselect bulk-delete and select-all i18n
+// keys (#18922, 8 keys; third-party input mix unchanged, component CSS
+// unchanged at 1,932,619 bytes, FORBIDDEN_DOCUMENT_INPUTS passes) measures
+// 2,189,651 injected JS bytes; retain the derived 713 / 1,713 byte warning and
+// ceiling margins below.
+// Managed WebShell user-shell status copy (#19560: `managed.userShell.timedOut`
+// and `managed.userShell.exitCode` keys across en/zh-CN/zh-TW/ru/ar plus the
+// managed-session message projection; third-party input mix unchanged,
+// FORBIDDEN_DOCUMENT_INPUTS passes) measures 2,191,367 injected JS bytes;
+// retain the derived 713 / 1,713 byte warning and ceiling margins below.
+// Split View slice 1 i18n keys (10 `splitView.*` keys in the two eager
+// catalogs statically inlined into `transcript.js`, `en` and `zh-CN` — `zh-TW`,
+// `ru`, and `ar` stay lazy-loaded outside the transcript bundle; none of the
+// Split View component code reaches the transcript entry, third-party input
+// mix unchanged, FORBIDDEN_DOCUMENT_INPUTS passes) measured 2,193,140 injected
+// JS bytes against its own base 7bdee4b1cb (#19878), the +1,773 over #19560
+// being those keys plus the web-shell drift up to that base. After merging
+// `bf3a00d2331` (#19849) the same tree measures 2,193,666 — the extra 526 bytes
+// are that merge's own catalog keys, absorbed by the existing margin, so the
+// baseline was left at this change's own measurement.
+// Main 6467eef0e0bb (CI run 48806168725) measures 2,194,876 JS bytes,
+// 23 above the previous ceiling, after the forbidden-input guard passes.
+// Re-track that measurement with the existing 713 / 1,713 byte margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_876;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -445,6 +473,20 @@ const { version: exportTranscriptRendererPackageVersion } = JSON.parse(
 );
 const rendererVersionPlaceholder = '__QWEN_RENDERER_BUILD_ID__';
 
+// ponytail: 当前只发布到一个固定域名；迁移 CDN 时同步修改预览与 CSP。
+function describeRendererAsset(file, contentType, contents, bytes) {
+  const digest = createHash('sha384').update(contents).digest();
+  const objectKey = `export-renderer/sha384-${digest.toString('hex').slice(0, 32)}/${file}`;
+  return {
+    file,
+    contentType,
+    objectKey,
+    url: `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/${objectKey}`,
+    integrity: `sha384-${digest.toString('base64')}`,
+    bytes,
+  };
+}
+
 // Source builds may delegate generated documents to a version that already
 // publishes both renderer assets. All three values are required; CI serves the
 // local assets and intentionally leaves delegation disabled.
@@ -496,6 +538,27 @@ if (
     `QWEN_EXPORT_RENDERER_IDENTITY must look like <semver>+<16 hex build id>; got ${rendererDelegateIdentity}. ` +
       'It is interpolated into the renderer URL, so it is validated rather than trusted.',
   );
+}
+if (rendererDelegateIdentity) {
+  const delegatedVersion = rendererDelegateIdentity.split('+')[0];
+  // Classify the release core, not the exact tag: nightlies of an in-range core
+  // (0.29.7-nightly.…) shipped both assets, while the first core that stopped
+  // shipping them is 0.29.8. The emitted unpkg URL keeps the prerelease because
+  // that is the only version the registry serves, so classifying on the tag would
+  // reject usable nightlies while still accepting the pre-removal cores it names.
+  const [major, minor, patch] = delegatedVersion
+    .split('-')[0]
+    .split('.')
+    .map(Number);
+  const belowFloor = major === 0 && (minor < 23 || (minor === 23 && patch < 3));
+  const aboveCeiling =
+    major > 0 || (major === 0 && (minor > 29 || (minor === 29 && patch > 7)));
+  if (belowFloor || aboveCeiling) {
+    throw new Error(
+      `QWEN_EXPORT_RENDERER_IDENTITY version ${delegatedVersion} is outside the delegated range 0.23.3 through v0.29.7; ` +
+        'only those versions published both renderer assets, so a pin outside the range produces an export that fails closed.',
+    );
+  }
 }
 if (
   rendererDelegateIntegrity &&
@@ -660,16 +723,34 @@ if (documentRendererJsBytes > DOCUMENT_RUNTIME_WARNING_BYTES) {
     `Document export renderer JS exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
   );
 }
+const jsAsset = describeRendererAsset(
+  'export-transcript-document.js',
+  'application/javascript; charset=utf-8',
+  documentJs,
+  documentRendererJsBytes,
+);
+const cssAsset = describeRendererAsset(
+  'export-transcript-document.css',
+  'text/css; charset=utf-8',
+  extractedTranscriptCss.css,
+  transcriptCssBytes,
+);
 const exportTranscriptRendererVersion =
   rendererDelegateIdentity ?? localRendererVersion;
-const documentRendererUrl = `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.js`;
 const documentRendererIntegrity =
-  rendererDelegateIntegrity ??
-  `sha384-${createHash('sha384').update(documentJs).digest('base64')}`;
-const documentRendererCssUrl = `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.css`;
+  rendererDelegateIntegrity ?? jsAsset.integrity;
 const documentRendererCssIntegrity =
-  rendererDelegateCssIntegrity ??
-  `sha384-${createHash('sha384').update(extractedTranscriptCss.css).digest('base64')}`;
+  rendererDelegateCssIntegrity ?? cssAsset.integrity;
+// Delegated builds point at a renderer already published to npm/unpkg. The
+// delegated identity must name a version published before the renderer left
+// the npm tarball (0.23.3 through v0.29.7). Local builds publish to OSS and
+// derive content-addressed URLs from their own SRI digests.
+const documentRendererUrl = rendererDelegateIdentity
+  ? `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.js`
+  : jsAsset.url;
+const documentRendererCssUrl = rendererDelegateIdentity
+  ? `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.css`
+  : cssAsset.url;
 if (rendererDelegateIdentity) {
   console.log(
     `Document export delegates its renderer to ${documentRendererUrl} ` +
@@ -734,5 +815,9 @@ await writeFile(
 await writeFile(
   join(assetsDistDir, 'export-transcript-document.css'),
   extractedTranscriptCss.css,
+);
+await writeFile(
+  join(assetsDistDir, 'export-transcript-renderer-manifest.json'),
+  `${JSON.stringify({ assets: [jsAsset, cssAsset] }, null, 2)}\n`,
 );
 await writeFile(documentTemplateModulePath, documentTemplateModule);

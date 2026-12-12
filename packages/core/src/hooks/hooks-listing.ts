@@ -234,7 +234,8 @@ function toRow(
   const runsInBackground =
     config.type === HookType.Command && config.async === true;
   const runsOnce = config.type === HookType.Http && config.once === true;
-  const condition = config.type === HookType.Http ? config.if : undefined;
+  const condition =
+    config.type === HookType.Function ? undefined : config.if || undefined;
   return {
     eventName: placement.eventName,
     ...(placement.matcher ? { matcher: placement.matcher } : {}),
@@ -359,7 +360,9 @@ function settingsRows(
     definition: Record<string, unknown>,
   ): boolean => {
     const parts = [
-      keyPart(hookRegistryIdentity(raw as HookConfig)),
+      keyPart(
+        hookRegistryIdentity(raw as HookConfig, eventName as HookEventName),
+      ),
       keyPart(definition['matcher']),
       keyPart(definition['sequential']),
     ];

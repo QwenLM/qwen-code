@@ -40,14 +40,12 @@ final class ManagedModelDiagnosticProjection {
         this.store = store;
     }
 
-    static boolean hasActivityDiagnostics(byte[] records,
+    static boolean hasActivityDiagnostics(List<JsonNode> records,
             List<JournalResourceWrites.ValidatedResource> validated) {
         boolean activity = validated.stream().anyMatch(resource ->
                 ManagedActivityDiagnostics.KIND.equals(resource.resource().kind()));
-        boolean measured = new String(records, StandardCharsets.UTF_8).lines().anyMatch(line -> {
-            JsonNode envelope = ManagedExtensionRecordStore.parse(line);
-            return envelope != null && "tool.measured".equals(envelope.path("managedSession").path("kind").asText());
-        });
+        boolean measured = records.stream().anyMatch(envelope ->
+                envelope != null && "tool.measured".equals(envelope.path("managedSession").path("kind").asText()));
         return activity || measured;
     }
 

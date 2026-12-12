@@ -293,6 +293,9 @@ class ManagedSessionModelConfigTest {
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(body)))
                 .andExpect(status().isOk()).andReturn().getResponse();
         assertThat(response.getHeaders(HttpHeaders.CACHE_CONTROL)).containsExactly("no-store");
+        verify(authority).authorizeOrdinaryReadOnly(tenant, "session", token,
+                new com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                        "ws", "writer", 1, null));
     }
 
     @Test
@@ -306,8 +309,8 @@ class ManagedSessionModelConfigTest {
         ReflectionTestUtils.setField(controller, "modelConfigs", configs);
         var request = new ManagedSessionStoreController.ModelConfigQuery("ws", "writer", 1, config.digest(), null);
         var response = new MockHttpServletResponse();
-        var result = new TransactionTemplate(manager).execute(status -> controller.modelConfig(new TenantContext(tenant, null), session,
-                token, request, new HttpHeaders(), response));
+        var result = controller.modelConfig(new TenantContext(tenant, null), session,
+                token, request, new HttpHeaders(), response);
         assertThat(response.getHeaders(HttpHeaders.CACHE_CONTROL)).containsExactly("no-store");
         assertThat(result.getBody()).isEqualTo(Map.of("digest", config.digest(), "config", config.wireValue()));
         for (var invalid : List.of(

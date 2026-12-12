@@ -69,7 +69,9 @@ final class HookAdmissionHistory {
                                                 tenantId,
                                                 workspaceId,
                                                 sessionId)
-                                        .open());
+                                        // Admitting thousands of revisions can outlive the
+                                        // default 60 s grant on a busy MySQL.
+                                        .open(300_000L));
         JsonNode templates = ManagedHookRecordContractTest.fixtures().get("templates");
         byte[] data = "{}".getBytes(StandardCharsets.UTF_8);
         CommitResource resource =

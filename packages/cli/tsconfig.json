@@ -66,7 +66,9 @@
         "../sdk-typescript/src/daemon/ui/transcript.ts"
       ],
       "@qwen-code/sdk/daemon/types": ["../sdk-typescript/src/daemon/types.ts"],
-      "@qwen-code/sdk/*": ["../sdk-typescript/src/*"]
+      "@qwen-code/sdk/*": ["../sdk-typescript/src/*"],
+      "@qwen-code/serve/*": ["../serve/src/*"],
+      "@qwen-code/settings/*": ["../settings/src/*"]
     }
   },
   "include": [
@@ -155,6 +157,8 @@
     { "path": "../acp-bridge" },
     { "path": "../audio-capture" },
     { "path": "../sdk-typescript/tsconfig.reference.json" },
+    { "path": "../serve" },
+    { "path": "../settings" },
     { "path": "../channels/base" },
     { "path": "../channels/telegram" },
     { "path": "../channels/weixin" },

@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.autoconfigure.web.servlet.WebMvcProperties;
+import org.springframework.boot.web.server.Ssl;
 import org.springframework.stereotype.Component;
 
 import java.net.InetAddress;
@@ -158,6 +159,7 @@ public class BrokerSecurity {
                             + " from server.port; the surface routing is"
                             + " port-based.");
         }
+        validateInternalServerSsl(internal);
         if (properties.getRuntimeBroker().isEnabled() && !publicLoopback
                 && internal.getPort() <= 0) {
             throw new IllegalStateException(
@@ -204,10 +206,10 @@ public class BrokerSecurity {
         if (internal.getPort() > 0
                 && properties.getSessionStore().isEnabled()) {
             checkStoreBaseUrlPort(properties.getSessionStore().getBaseUrl(),
-                    internal.getPort());
+                    internal.getPort(), internal.isTlsEnabled());
         }
         checkStoreBaseUrlTransport(properties.getSessionStore());
-        checkHarnessTransport(properties, skippedGuards);
+        checkHarnessTransport(properties);
         checkPublicationTransport(properties, skippedGuards);
         this.maxSignedBodyBytes = auth.getMaxSignedBodyBytes();
         if (mode == Mode.SIGNED && maxSignedBodyBytes < 1) {
@@ -225,10 +227,39 @@ public class BrokerSecurity {
                 allowInsecureBind, allowedDrift);
     }
 
+    static Ssl.ClientAuth validateInternalServerSsl(
+            ManagedAgentProperties.InternalServer internal) {
+        String configuredAuth = StringUtils.trimToEmpty(
+                internal.getSsl().getClientAuth()).toLowerCase(Locale.ROOT);
+        Ssl.ClientAuth clientAuth = switch (configuredAuth) {
+            case "", "none" -> Ssl.ClientAuth.NONE;
+            case "want" -> Ssl.ClientAuth.WANT;
+            case "need" -> Ssl.ClientAuth.NEED;
+            default -> throw new IllegalStateException(
+                    "qwen.managed-agent.internal-server.ssl.client-auth"
+                            + " must be none, want or need.");
+        };
+        boolean tls = internal.isTlsEnabled();
+        if (tls && internal.getPort() <= 0) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.internal-server.ssl.bundle requires"
+                            + " qwen.managed-agent.internal-server.port.");
+        }
+        if (clientAuth != Ssl.ClientAuth.NONE && !tls) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.internal-server.ssl.client-auth"
+                            + " requires qwen.managed-agent.internal-server"
+                            + ".ssl.bundle.");
+        }
+        return clientAuth;
+    }
+
     // The attach payload sends harnesses to session-store.base-url; with a
     // dedicated internal listener a loopback URL naming another port 404s
-    // every store call.
-    private void checkStoreBaseUrlPort(String baseUrl, int internalPort) {
+    // every store call, and plaintext http on a TLS internal port fails the
+    // handshake.
+    private void checkStoreBaseUrlPort(String baseUrl, int internalPort,
+            boolean internalTls) {
         if (StringUtils.isBlank(baseUrl)) {
             return;
         }
@@ -241,6 +272,14 @@ public class BrokerSecurity {
         int advertised = uri.getPort() > 0 ? uri.getPort()
                 : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
         if (advertised == internalPort) {
+            if (internalTls && isLoopback(hostOf(uri))
+                    && "http".equalsIgnoreCase(uri.getScheme())) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-store.base-url uses"
+                                + " plaintext http on the TLS internal"
+                                + " listener port " + internalPort
+                                + "; use https.");
+            }
             return;
         }
         if (isLoopback(hostOf(uri))) {
@@ -283,46 +322,14 @@ public class BrokerSecurity {
         }
     }
 
-    // The broker→harness attach leg carries the issued writer credential.
-    static void checkHarnessTransport(ManagedAgentProperties properties,
-            List<String> skippedGuards) {
+    // Pull-only Harness scheduling binds every placement with a writer credential.
+    static void checkHarnessTransport(ManagedAgentProperties properties) {
         if (!properties.getHarness().isEnabled()) {
             return;
         }
-        if (properties.getHarness().getPool().isEnabled()) {
-            if (!properties.getSessionStore().isEnabled() || StringUtils.isBlank(properties.getSessionStore().getBindingKey())) {
-                throw new IllegalStateException("Harness pool requires an enabled Session Store and binding key");
-            }
-            for (var instance : properties.getHarness().getPool().getInstances()) {
-                URI endpoint = URI.create(instance.getBaseUrl());
-                if (!"https".equals(endpoint.getScheme())
-                        && !("http".equals(endpoint.getScheme()) && isLoopback(hostOf(endpoint)))) {
-                    throw new IllegalStateException("Harness pool requires TLS for remote endpoints");
-                }
-            }
-            return;
-        }
-        String baseUrl = properties.getHarness().getBaseUrl();
-        if (StringUtils.isBlank(baseUrl)) {
-            return;
-        }
-        URI uri;
-        try {
-            uri = URI.create(baseUrl);
-        } catch (IllegalArgumentException error) {
-            return;
-        }
-        if ("http".equalsIgnoreCase(uri.getScheme())
-                && !isLoopback(hostOf(uri))) {
-            if (!properties.getAuth().isAllowInsecureBind()) {
-                throw new IllegalStateException(
-                        "qwen.managed-agent.harness.base-url uses plaintext"
-                                + " http on a non-loopback host, exposing"
-                                + " provisioned writer credentials; use https"
-                                + " or set auth.allow-insecure-bind=true to"
-                                + " override.");
-            }
-            skippedGuards.add("harness-transport");
+        if (!properties.getSessionStore().isEnabled()
+                || StringUtils.isBlank(properties.getSessionStore().getBindingKey())) {
+            throw new IllegalStateException("Hosted Harness requires an enabled Session Store and binding key");
         }
     }
 

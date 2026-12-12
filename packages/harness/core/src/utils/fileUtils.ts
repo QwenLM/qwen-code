@@ -507,7 +507,7 @@ export async function processSingleFileContent(
         const startLine = offset ?? 1;
 
         // Handle empty file
-        if (totalLines <= 1 && content === '') {
+        if (totalLines <= 1 && content === '' && lineOffset === 0) {
           return {
             llmContent:
               '<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>',
@@ -521,7 +521,7 @@ export async function processSingleFileContent(
         if (lineCount === 0 && lineOffset >= totalLines) {
           return {
             llmContent: `<system-reminder>Warning: the file exists but is shorter than the provided offset (${startLine}). The file has ${totalLines} lines.</system-reminder>`,
-            returnDisplay: '',
+            returnDisplay: 'Read 0 lines',
             originalLineCount: totalLines,
             mtimeMs,
           };

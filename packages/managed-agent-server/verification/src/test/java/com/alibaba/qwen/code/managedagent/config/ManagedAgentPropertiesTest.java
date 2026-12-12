@@ -370,10 +370,10 @@ public class ManagedAgentPropertiesTest {
         }
         // The walk must not pass vacuously: extracting a group out of
         // the properties class empties it and the millisecond
-        // exceptions would go unchecked. 41 is the current field
+        // exceptions would go unchecked. 43 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(41);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(43);
     }
 
     @Test
@@ -413,6 +413,42 @@ public class ManagedAgentPropertiesTest {
                     assertThat(started.getBean(ManagedAgentProperties.class)
                             .getEvents().getBatchInterval())
                             .isEqualTo(java.time.Duration.ofMillis(150));
+                });
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    public void retiredRetentionEnabledKeyWarnsWithoutFailingStartup(
+            CapturedOutput output) {
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output)
+                            .doesNotContain("qwen.managed-agent.runtime-broker.retention.enabled")
+                            .doesNotContain("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED");
+                });
+        int beforeProperty = output.getAll().length();
+        new ApplicationContextRunner()
+                .withPropertyValues("qwen.managed-agent.runtime-broker.retention.enabled=false")
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output.getAll().substring(beforeProperty))
+                            .contains("qwen.managed-agent.runtime-broker.retention.enabled=false")
+                            .contains("qwen.managed-agent.runtime-broker.enabled")
+                            .contains("qwen.managed-agent.runtime-broker.retention.max-age");
+                });
+        int beforeEnv = output.getAll().length();
+        new ApplicationContextRunner()
+                .withPropertyValues("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED=false")
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output.getAll().substring(beforeEnv))
+                            .contains("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED=false")
+                            .contains("qwen.managed-agent.runtime-broker.enabled")
+                            .contains("qwen.managed-agent.runtime-broker.retention.max-age");
                 });
     }
 
@@ -579,10 +615,28 @@ public class ManagedAgentPropertiesTest {
         // cadence.
         assertThat(applicationYmlValues()).containsEntry(
                 "qwen.managed-agent.events.materialize-interval", "100ms");
+        assertThat(new ManagedAgentProperties().getEvents()
+                .getDeltaMaterializeDelay())
+                .isEqualTo(java.time.Duration.ofSeconds(2));
+        assertThat(applicationYmlValues()).containsEntry(
+                "qwen.managed-agent.events.delta-materialize-delay", "2s");
         // An empty fragment matches every schedule attribute on every
         // declared method, so any reintroduced @Scheduled — package-private
         // or repeated — fails here.
         assertThat(schedulesOn(MessageMaterializer.class, "")).isEmpty();
+    }
+
+    @Test
+    public void deltaMaterializeDelayAcceptsZeroAndRejectsNegative() {
+        ManagedAgentProperties zero = new ManagedAgentProperties();
+        zero.getEvents().setDeltaMaterializeDelay(java.time.Duration.ZERO);
+        assertThatCode(zero::validateWorkspaceFiles).doesNotThrowAnyException();
+
+        ManagedAgentProperties negative = new ManagedAgentProperties();
+        negative.getEvents().setDeltaMaterializeDelay(java.time.Duration.ofMillis(-1));
+        assertThatThrownBy(negative::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("delta-materialize-delay");
     }
 
     @Test

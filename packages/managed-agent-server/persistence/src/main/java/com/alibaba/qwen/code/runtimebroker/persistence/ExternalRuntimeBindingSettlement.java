@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 
 import java.sql.Connection;
@@ -37,6 +38,7 @@ final class ExternalRuntimeBindingSettlement {
             throw new IllegalStateException(
                     "Original terminated external binding is unavailable");
         }
+        String shareLock = JdbcLockClauses.share(connection);
         for (String table : List.of("ma_runtime_session", "ma_tool_execution")) {
             String nonterminal = "ma_runtime_session".equals(table)
                     ? " AND session_state NOT IN ('RELEASED', 'FAILED')"
@@ -45,7 +47,7 @@ final class ExternalRuntimeBindingSettlement {
                     "SELECT binding_id FROM " + table
                             + " WHERE binding_id = ?"
                             + " AND runtime_generation = ?" + nonterminal
-                            + " LIMIT 1 FOR UPDATE")) {
+                            + " LIMIT 1" + shareLock)) {
                 JdbcRepositorySupport.setIdentity(
                         statement, 1, current.getBindingId());
                 statement.setLong(2, current.getGeneration());
@@ -148,10 +150,11 @@ final class ExternalRuntimeBindingSettlement {
                 || !current.getBindingId().equals(slot.activeBindingId) && slot.lastGeneration <= current.getGeneration()) {
             throw new IllegalStateException("Original unallocated binding changed");
         }
+        String shareLock = JdbcLockClauses.share(connection);
         for (String table : List.of("ma_runtime_session", "ma_tool_execution")) {
             // Never allocated means no execution history at all, including terminal history.
             try (var statement = connection.prepareStatement("SELECT binding_id FROM " + table
-                    + " WHERE binding_id = ? LIMIT 1 FOR UPDATE")) {
+                    + " WHERE binding_id = ? LIMIT 1" + shareLock)) {
                 JdbcRepositorySupport.setIdentity(statement, 1, current.getBindingId());
                 try (var rows = statement.executeQuery()) {
                     if (rows.next()) {

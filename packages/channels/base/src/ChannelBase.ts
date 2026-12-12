@@ -1,5 +1,6 @@
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { normalizeChannelUserQuestions } from './user-question-normalizer.js';
 import type {
   ChannelBoundSessions,
   ChannelConfig,
@@ -1401,76 +1402,7 @@ export abstract class ChannelBase {
   private normalizeUserQuestions(
     pending: PendingPermission,
   ): ChannelUserQuestion[] | undefined {
-    const toolCall = pending.request.toolCall as unknown as Record<
-      string,
-      unknown
-    >;
-    const meta = isRecord(toolCall['_meta']) ? toolCall['_meta'] : undefined;
-    const canonical = meta?.['qwenInteractionKind'] === 'user_question';
-    const identifiedLegacy =
-      meta?.['toolName'] === 'ask_user_question' ||
-      toolCall['kind'] === 'ask_user_question';
-    const rawInput = isRecord(toolCall['rawInput'])
-      ? toolCall['rawInput']
-      : undefined;
-    const rawQuestions = canonical
-      ? meta?.['qwenQuestions']
-      : identifiedLegacy
-        ? rawInput?.['questions']
-        : undefined;
-    if (
-      !Array.isArray(rawQuestions) ||
-      rawQuestions.length < 1 ||
-      rawQuestions.length > 4
-    ) {
-      return undefined;
-    }
-
-    const questions: ChannelUserQuestion[] = [];
-    for (const [index, rawQuestion] of rawQuestions.entries()) {
-      if (!isRecord(rawQuestion)) {
-        return undefined;
-      }
-      const header = rawQuestion['header'];
-      const question = rawQuestion['question'];
-      const rawOptions = rawQuestion['options'];
-      const multiSelect = rawQuestion['multiSelect'];
-      if (
-        typeof header !== 'string' ||
-        header.trim().length === 0 ||
-        typeof question !== 'string' ||
-        question.trim().length === 0 ||
-        !Array.isArray(rawOptions) ||
-        rawOptions.length < 2 ||
-        rawOptions.length > 4 ||
-        (multiSelect !== undefined && typeof multiSelect !== 'boolean')
-      ) {
-        return undefined;
-      }
-      const options: ChannelUserQuestion['options'] = [];
-      for (const rawOption of rawOptions) {
-        if (
-          !isRecord(rawOption) ||
-          typeof rawOption['label'] !== 'string' ||
-          rawOption['label'].trim().length === 0 ||
-          typeof rawOption['description'] !== 'string'
-        ) {
-          return undefined;
-        }
-        options.push({
-          label: rawOption['label'],
-          description: rawOption['description'],
-        });
-      }
-      questions.push({
-        answerKey: String(index),
-        header,
-        question,
-        options,
-        multiSelect: multiSelect ?? false,
-      });
-    }
-    return questions;
+    return normalizeChannelUserQuestions(pending.request.toolCall);
   }
 
   private async respondToUserInput(
@@ -1693,7 +1625,7 @@ export abstract class ChannelBase {
       this.router.setRotationActivityChecker(this.name, (sessionId) =>
         this.isNamedSessionBusy(sessionId),
       );
-      this.router.setRotationListener(this.name, (sessionId, target) => {
+      this.router.setRotationListener(this.name, (sessionId, target, limit) => {
         try {
           this.onSessionRetiring(sessionId);
         } catch (error) {
@@ -1709,10 +1641,14 @@ export abstract class ChannelBase {
         this.removePendingPermissionsForSession(sessionId);
         this.sessionQueues.delete(sessionId);
         this.sessionGenerations.delete(sessionId);
+        const reached =
+          limit.maxTurns !== undefined
+            ? `${limit.maxTurns}-message`
+            : `${limit.maxAgeHours}-hour`;
         void this.sendThreadMessage(
           target.chatId,
           target.threadId,
-          'This conversation reached its configured limit. Starting a fresh session.',
+          `This conversation reached its ${reached} limit, so your message is being handled in a new session. I'll reply here once it's done. Earlier messages aren't carried over.`,
         ).catch((error: unknown) => {
           process.stderr.write(
             `[${this.name}] Failed to announce session rotation: ${this.lifecycleError(error)}\n`,

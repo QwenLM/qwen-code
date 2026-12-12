@@ -119,6 +119,21 @@ describe('SettingsSchema', () => {
       ).toMatch(/also stops the models.dev catalog refresh/);
     });
 
+    it('declares the workspace-restricted IDE auto-connect switch', () => {
+      expect(getSettingsSchema().ide.properties.enabled).toMatchObject({
+        type: 'boolean',
+        default: false,
+        requiresRestart: true,
+        showInDialog: true,
+      });
+      // The key is workspace-restricted; the description is the only
+      // in-editor signal, so it must say so (mirrored verbatim into the
+      // VSCode schema).
+      expect(getSettingsSchema().ide.properties.enabled.description).toMatch(
+        /values set in Workspace settings are ignored/,
+      );
+    });
+
     it('should describe prompt hooks supported by the runtime', () => {
       const hookProperties =
         getSettingsSchema().hooks.properties.PreToolUse.items.properties?.[
@@ -901,6 +916,9 @@ describe('SettingsSchema', () => {
       expect(showToolCallDetails.default).toBe(true);
       expect(showToolCallDetails.showInDialog).toBe(true);
       expect(showToolCallDetails.requiresRestart).toBe(false);
+      expect(showToolCallDetails.description).toContain(
+        'click the summary to expand it and the first row of the expanded group to collapse it again',
+      );
     });
 
     it('should have showToolCallArgs in ui settings', () => {

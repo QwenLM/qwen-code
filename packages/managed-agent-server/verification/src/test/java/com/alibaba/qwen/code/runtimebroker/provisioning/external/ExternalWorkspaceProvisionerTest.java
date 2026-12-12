@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -36,6 +38,8 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -770,6 +774,64 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     @Test
+    void stopDrainedFreesPlacementSlotAtCapacityAndAllowsIdempotentRetry() throws Exception {
+        var registered = registration(PROVIDER, 3, MOUNT);
+        var subject = provisioner(registered);
+        var request = request();
+        var seed = RuntimeProvisionSeed.create("binding-stop-slot", 1);
+        var handle = join(subject.ensureResource(request, seed, null));
+        for (int n = 1; n < ExternalRuntimeProvisioner.MAX_PLACEMENTS; n++) {
+            join(subject.ensureResource(request, RuntimeProvisionSeed.create("binding-fill-" + n, 1), null));
+        }
+        var boot = ManagedContextProtocol.boot(request, seed, null);
+        HttpServer worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        worker.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] bytes = JsonCodec.encode(ManagedContextProtocol.attestationResponse(boot.toWire()));
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        worker.createContext("/internal/managed-runtime/v2/publication:stop-drained", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] bytes = JsonCodec.encode(Map.of("protocolVersion", 2, "state", "drained", "receipts", List.of(),
+                    "proof", Map.of("resourceId", "f120dc54-3d91-4dbb-84e3-3ca1127a883c", "kind", "external-publication",
+                            "schemaVersion", 1, "byteLength", 231, "digest", "a".repeat(64))));
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        worker.start();
+        try {
+            client.endpoint = "http://127.0.0.1:" + worker.getAddress().getPort();
+            client.observeState = "RUNNING";
+            client.storage = evidence("confirms", 3);
+            client.provisionResponse = Map.of("protocolVersion", 1, "handle", handle.getValue().get("provider"));
+            var lease = join(subject.provision(request, seed));
+            assertTrue(subject.isUsable(lease));
+
+            var overflow = RuntimeProvisionSeed.create("binding-overflow", 1);
+            assertEquals("runtime_external_capacity",
+                    failure(subject.ensureResource(request, overflow, null)).getCode());
+
+            var binding = draining(request, seed, handle, lease, true);
+            RuntimeDrainReceipt receipt = join(subject.stopDrained(binding));
+            assertTrue(receipt.matches(binding));
+            assertFalse(subject.isUsable(lease));
+
+            // The freed slot is immediately reusable, and retrying stopDrained still succeeds without placements.
+            join(subject.ensureResource(request, overflow, null));
+            assertTrue(join(subject.stopDrained(binding)).matches(binding));
+        } finally {
+            worker.stop(0);
+        }
+    }
+
+    @Test
     void ephemeralFilesWorkspaceRequiresRecoveryForDrainedStop() throws Exception {
         var subject = provisioner(ephemeralRegistration(3));
         var request = request();
@@ -1071,6 +1133,93 @@ class ExternalWorkspaceProvisionerTest {
             failure(subject.verifyAcquisition(ready));
             assertEquals(2, attestations.get(), "Missing continuity refuses before worker acquisition attestation");
         } finally {
+            worker.stop(0);
+        }
+    }
+
+    @Test
+    void verifyAcquisitionPropagatesCallerTraceContextAcrossObserveThread() throws Exception {
+        SpanRecorder spans = new SpanRecorder();
+        var registration = registration(PROVIDER, 1, MOUNT);
+        var request = request();
+        var seed = seed("acquisition-trace");
+        var initial = provisioner(registration);
+        var handle = join(initial.ensureResource(request, seed, null));
+        initial.close();
+
+        CompletableFuture<Map<String, Object>> deferredObserve = new CompletableFuture<>();
+        ExternalRuntimeClient asyncObserveClient = new ExternalRuntimeClient() {
+            @Override
+            public CompletionStage<Map<String, Object>> provision(Map<String, Object> body) {
+                return client.provision(body);
+            }
+
+            @Override
+            public CompletionStage<Map<String, Object>> observe(Map<String, Object> body) {
+                return deferredObserve;
+            }
+
+            @Override
+            public CompletionStage<Map<String, Object>> reattach(Map<String, Object> body) {
+                return client.reattach(body);
+            }
+        };
+        provisioner = new ExternalWorkspaceProvisioner(asyncObserveClient,
+                (tenant, alias) -> Optional.of(registration), PROVIDER, Duration.ofSeconds(5));
+        provisioner.configureTracer(spans.tracer);
+
+        AtomicReference<String> receivedTraceparent = new AtomicReference<>();
+        AtomicReference<String> receivedTracestate = new AtomicReference<>();
+        Map<String, Object> attestation = ManagedContextProtocol.attestationResponse(
+                ManagedContextProtocol.boot(request, seed).toWire());
+        HttpServer worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        worker.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            receivedTraceparent.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACEPARENT));
+            receivedTracestate.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACESTATE));
+            byte[] bytes = JsonCodec.encode(attestation);
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        worker.start();
+        ExecutorService observeCallbackPool = Executors.newSingleThreadExecutor();
+        try {
+            String endpoint = "http://127.0.0.1:" + worker.getAddress().getPort();
+            var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create(endpoint),
+                    seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+            var ready = draining(request, seed, handle, lease, false)
+                    .withState(RuntimeBindingRecord.State.READY, lease, Instant.now());
+
+            String traceId = "9f1e2d3c4b5a69788796a5b4c3d2e1f0";
+            TraceContext inbound = TraceContext.parse("00-" + traceId + "-1122334455667788-01", "vendor=acq");
+            AtomicReference<CompletionStage<Void>> verificationRef = new AtomicReference<>();
+            String callerSpanId = spans.tracer.spanBuilder("acquisition-caller")
+                    .parent(inbound)
+                    .call(span -> {
+                        verificationRef.set(provisioner.verifyAcquisition(ready));
+                        return span.traceContext().orElseThrow().spanId();
+                    });
+
+            // Complete observe on a separate untraced thread after the caller scope has exited.
+            observeCallbackPool.execute(() -> deferredObserve.complete(Map.of(
+                    "protocolVersion", 1,
+                    "state", "RUNNING",
+                    "endpoint", endpoint,
+                    "storage", evidence("confirms", 1))));
+            join(verificationRef.get());
+
+            var workerCalls = spans.spans("managed_agent.runtime.worker_call");
+            assertEquals(1, workerCalls.size());
+            var workerCall = workerCalls.getFirst();
+            assertEquals(traceId, workerCall.getTraceId());
+            assertEquals(callerSpanId, workerCall.getParentSpanId());
+            assertEquals("00-" + traceId + "-" + workerCall.getSpanId() + "-01", receivedTraceparent.get());
+            assertEquals("vendor=acq", receivedTracestate.get());
+        } finally {
+            observeCallbackPool.shutdownNow();
             worker.stop(0);
         }
     }

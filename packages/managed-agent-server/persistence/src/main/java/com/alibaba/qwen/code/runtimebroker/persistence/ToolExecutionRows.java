@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONReader;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 
@@ -40,6 +41,30 @@ final class ToolExecutionRows {
         }
     }
 
+    record LockedExecution(ToolExecutionRecord record, String sharedDispatchClass) {
+    }
+
+    static LockedExecution selectByExecutionIdWithClassForUpdate(
+            Connection connection, String executionCallId) throws SQLException {
+        String sql = "SELECT " + EXECUTION_COLUMNS + ", shared_dispatch_class"
+                + " FROM ma_tool_execution WHERE execution_call_id = ? FOR UPDATE";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setQueryTimeout(10);
+            JdbcRepositorySupport.setIdentity(statement, 1, executionCallId);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    return null;
+                }
+                if (!executionCallId.equals(result.getString("execution_call_id"))) {
+                    throw new IllegalStateException("Tool execution-call hash collision");
+                }
+                return new LockedExecution(
+                        mapExecution(result),
+                        result.getString("shared_dispatch_class"));
+            }
+        }
+    }
+
     static ToolExecutionRecord selectByExecutionId(
             Connection connection, String executionCallId, boolean forUpdate)
             throws SQLException {
@@ -65,17 +90,36 @@ final class ToolExecutionRows {
 
     static void insertExecution(Connection connection,
             ToolExecutionRecord record) throws SQLException {
+        insertExecution(connection, record, null);
+    }
+
+    static void insertExecution(Connection connection,
+            ToolExecutionRecord record, TraceContext trace) throws SQLException {
         String sql = "INSERT INTO ma_tool_execution (" + EXECUTION_COLUMNS
-                + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                + "?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                + ", traceparent, tracestate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                + "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             setExecution(statement, record);
+            statement.setString(25, trace == null ? null : trace.traceparent());
+            statement.setString(26, trace == null ? null : trace.tracestate());
             statement.executeUpdate();
         }
     }
 
     static void updateExecution(Connection connection,
             ToolExecutionRecord record) throws SQLException {
+        if (!updateExecution(connection, record, null)) {
+            throw new SQLException("Tool execution update failed");
+        }
+    }
+
+    static boolean updateExecutionIfVersion(Connection connection,
+            ToolExecutionRecord record, long expectedVersion) throws SQLException {
+        return updateExecution(connection, record, expectedVersion);
+    }
+
+    private static boolean updateExecution(Connection connection,
+            ToolExecutionRecord record, Long expectedVersion) throws SQLException {
         String sql = "UPDATE ma_tool_execution SET execution_state = ?, "
                 + "execution_status = ?, result_json = ?, "
                 + "last_sequence = ?, is_cancel_requested = ?, "
@@ -83,7 +127,8 @@ final class ToolExecutionRows {
                 + "dispatch_generation = ?, record_version = ?, "
                 + "settled_at = ?, abandoned_at = ?, loss_evidence_id = ?, "
                 + "authorized_dispatch_generation = ?, authorized_binding_version = ? "
-                + "WHERE execution_call_id = ?";
+                + "WHERE execution_call_id = ?"
+                + (expectedVersion == null ? "" : " AND record_version = ?");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, record.getState().name());
             statement.setString(2, record.getExecutionStatus());
@@ -102,9 +147,10 @@ final class ToolExecutionRows {
             statement.setObject(13, record.getAuthorizedDispatchGeneration(), java.sql.Types.BIGINT);
             statement.setObject(14, record.getAuthorizedBindingVersion(), java.sql.Types.BIGINT);
             JdbcRepositorySupport.setIdentity(statement, 15, record.getExecutionCallId());
-            if (statement.executeUpdate() != 1) {
-                throw new SQLException("Tool execution update failed");
+            if (expectedVersion != null) {
+                statement.setLong(16, expectedVersion);
             }
+            return statement.executeUpdate() == 1;
         }
     }
 

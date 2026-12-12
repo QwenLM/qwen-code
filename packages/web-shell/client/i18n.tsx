@@ -20,6 +20,9 @@ import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
+import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
+import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -326,6 +329,8 @@ const EN: Messages = {
   'managed.discarded': 'Request discarded. The draft is back in the composer.',
   'managed.newRequired': 'Start a new task to send another message.',
   'managed.truncated': '[Details truncated]',
+  'managed.userShell.timedOut': 'Timed out',
+  'managed.userShell.exitCode': (v) => `Exit code: ${v?.code}`,
   'managed.actions.title': 'Pending requests',
   'managed.actions.root': 'This session',
   'managed.actions.child': (v) => `Child session · ${v?.session}`,
@@ -609,10 +614,10 @@ const EN: Messages = {
   'branchPicker.remotes.namePlaceholder': 'Remote name',
   'branchPicker.remotes.urlPlaceholder': 'Remote URL',
   'branchPicker.remotes.add': 'Add',
-  'branchPicker.remotes.remove': (v) => `Remove ${v?.name ?? ''}`,
+  'branchPicker.remotes.remove': (v) => `Remove ${v?.['name'] ?? ''}`,
   'branchPicker.remotes.removeConfirm': 'Confirm',
   'branchPicker.remotes.removeConfirmFor': (v) =>
-    `Confirm removing ${v?.name ?? ''}${v?.extras ? ` (${v.extras})` : ''}`,
+    `Confirm removing ${v?.['name'] ?? ''}${v?.extras ? ` (${v.extras})` : ''}`,
   'branchPicker.remotes.invisibleName': '(invisible name)',
   'branchPicker.remotes.hiddenChars': '(hidden characters)',
   'branchPicker.remotes.lookalikeName': '(lookalike name)',
@@ -626,8 +631,8 @@ const EN: Messages = {
     `+${v?.count ?? 0} ${v?.count === 1 ? 'URL' : 'URLs'}`,
   'branchPicker.remotes.otherSettings': (v) =>
     `${v?.count ?? 0} ${v?.count === 1 ? 'other setting' : 'other settings'}`,
-  'branchPicker.remotes.added': (v) => `Added remote ${v?.name ?? ''}`,
-  'branchPicker.remotes.removed': (v) => `Removed remote ${v?.name ?? ''}`,
+  'branchPicker.remotes.added': (v) => `Added remote ${v?.['name'] ?? ''}`,
+  'branchPicker.remotes.removed': (v) => `Removed remote ${v?.['name'] ?? ''}`,
   'branchPicker.remotes.invalidInput':
     'Enter a remote name and URL (no leading -)',
   'gitCommit.title': 'Commit',
@@ -726,7 +731,7 @@ const EN: Messages = {
   'gitWorktrees.dirty': (v) => `${v?.count ?? 0} change(s)`,
   'gitWorktrees.statusError': 'status unavailable',
   'gitWorktrees.remove': 'Remove',
-  'gitWorktrees.removeLabel': (v) => `Remove worktree ${v?.name ?? ''}`,
+  'gitWorktrees.removeLabel': (v) => `Remove worktree ${v?.['name'] ?? ''}`,
   'gitWorktrees.removing': 'Removing…',
   'gitWorktrees.cancel': 'Cancel',
   'gitWorktrees.confirm':
@@ -765,11 +770,11 @@ const EN: Messages = {
   'gitWorktrees.removeAnyway': 'Remove anyway',
   'gitWorktrees.removeFailed': 'Failed to remove the worktree',
   'gitWorktrees.keptDirectory': (v) =>
-    `Git no longer tracks ${v?.name ?? ''}, but its directory is still on disk.`,
+    `Git no longer tracks ${v?.['name'] ?? ''}, but its directory is still on disk.`,
   'gitWorktrees.refusedElsewhere': (v) =>
     v?.reason
-      ? `Removing ${v?.name ?? ''} was refused while you were looking elsewhere: ${v.reason}`
-      : `Removing ${v?.name ?? ''} was refused while you were looking elsewhere.`,
+      ? `Removing ${v?.['name'] ?? ''} was refused while you were looking elsewhere: ${v.reason}`
+      : `Removing ${v?.['name'] ?? ''} was refused while you were looking elsewhere.`,
   'githubPrs.title': 'Pull requests',
   'githubPrs.subtitle': (v) => `${v?.count ?? 0} open`,
   'githubPrs.loading': 'Loading pull requests…',
@@ -796,7 +801,7 @@ const EN: Messages = {
   'sessionsOverview.bindPrFailed': 'Bind PR failed',
   'sessionsOverview.bindPrUnavailable':
     'This workspace is not a git repository, so PR numbers cannot be looked up. Paste the full PR URL instead.',
-  'workspace.paneLabel': (v) => `Workspace: ${v?.name ?? ''}`,
+  'workspace.paneLabel': (v) => `Workspace: ${v?.['name'] ?? ''}`,
   'about.auth': 'Auth',
   'about.baseUrl': 'Base URL',
   'about.fastModel': 'Fast Model',
@@ -815,10 +820,10 @@ const EN: Messages = {
   'agent.action.delete': 'Delete Agent',
   'agent.action.edit': 'Edit Agent',
   'agent.action.view': 'View Agent',
-  'agent.chooseAction': (v) => `Choose action for ${v?.name ?? ''}`,
+  'agent.chooseAction': (v) => `Choose action for ${v?.['name'] ?? ''}`,
   'agent.chooseActionTitle': 'Choose Action',
   'agent.colorLabel': 'Color: ',
-  'agent.colorUpdated': (v) => `Updated color for ${v?.name ?? ''}`,
+  'agent.colorUpdated': (v) => `Updated color for ${v?.['name'] ?? ''}`,
   'agent.create': 'Create a new subagent',
   'agent.create.button': 'Create',
   'agent.create.confirm': 'Confirm and Save',
@@ -901,7 +906,7 @@ const EN: Messages = {
   'agent.create.tools.initializing': 'Initializing tool catalogs...',
   'agent.create.tools.preheatFailed': 'ACP preheating did not complete.',
   'agent.create.tools.loadFailed': 'Failed to load built-in tools.',
-  'agent.create.removeSelection': (v) => `Remove ${v?.name ?? ''}`,
+  'agent.create.removeSelection': (v) => `Remove ${v?.['name'] ?? ''}`,
   'agent.create.toolsSelectHelp':
     'Select the tools this subagent may use. Leave all unchecked to inherit all tools.',
   'agent.create.toolsSelection': 'Select Tools',
@@ -933,23 +938,23 @@ const EN: Messages = {
     'Forward tool approval requests to the parent session.',
   'agent.createFirstHint':
     "Use '/agents create' to create your first subagent.",
-  'agent.created': (v) => `Created ${v?.name ?? ''}`,
+  'agent.created': (v) => `Created ${v?.['name'] ?? ''}`,
   'agent.edit.save': 'Save changes',
-  'agent.updated': (v) => `Updated ${v?.name ?? ''}`,
+  'agent.updated': (v) => `Updated ${v?.['name'] ?? ''}`,
   'agent.turnsBadge': (v) => `${v?.count ?? 0} turns`,
   'agent.delete': 'Delete',
   'agent.delete.confirm': (v) =>
-    `Are you sure you want to delete "${v?.name ?? ''}"?`,
+    `Are you sure you want to delete "${v?.['name'] ?? ''}"?`,
   'agent.delete.loading': 'Deleting...',
   'agent.delete.no': 'No',
-  'agent.delete.title': (v) => `Delete ${v?.name ?? ''}`,
+  'agent.delete.title': (v) => `Delete ${v?.['name'] ?? ''}`,
   'agent.delete.yes': 'Yes, delete',
-  'agent.deleted': (v) => `Deleted ${v?.name ?? ''}`,
+  'agent.deleted': (v) => `Deleted ${v?.['name'] ?? ''}`,
   'agent.edit': 'Edit',
   'agent.edit.color': 'Edit Color',
   'agent.edit.tools': 'Edit Tools',
-  'agent.editColorTitle': (v) => `Edit Color: ${v?.name ?? ''}`,
-  'agent.editTitle': (v) => `Edit ${v?.name ?? ''}`,
+  'agent.editColorTitle': (v) => `Edit Color: ${v?.['name'] ?? ''}`,
+  'agent.editTitle': (v) => `Edit ${v?.['name'] ?? ''}`,
   'agent.empty': 'No subagents found.',
   'agent.noMatches': 'No matching subagents found.',
   'agent.footer.back': 'Esc to go back',
@@ -995,7 +1000,7 @@ const EN: Messages = {
   'agent.detail.mcp': 'MCP',
   'agent.detail.hooks': 'Hooks',
   'agent.detail.systemPrompt': 'System Prompt',
-  'agent.toolsUpdated': (v) => `Updated tools for ${v?.name ?? ''}`,
+  'agent.toolsUpdated': (v) => `Updated tools for ${v?.['name'] ?? ''}`,
   'agent.usingCount': (v) => `Using: ${v?.count ?? 0} agents`,
   'agent.view': 'View',
   'agents.closed': 'Agents panel closed.',
@@ -1104,7 +1109,7 @@ const EN: Messages = {
   'artifact.badge': 'artifact',
   'artifact.closeTab': (v) => `Close ${v?.title ?? ''}`,
   'artifact.closeTabTitle': 'Close',
-  'artifact.downloadFile': (v) => `Download ${v?.name ?? ''}`,
+  'artifact.downloadFile': (v) => `Download ${v?.['name'] ?? ''}`,
   'artifact.previewTitle': (v) => `Preview ${v?.path ?? ''}`,
   'artifact.value.kind.Audio': 'Audio',
   'artifact.value.kind.HTML': 'HTML',
@@ -1183,6 +1188,10 @@ const EN: Messages = {
   'approval.goal.failed': 'Could not submit your choice. Please try again.',
   'approval.execQuestion': (v) => `Allow execution of: '${v?.tool ?? ''}'?`,
   'approval.changeQuestion': 'Apply this change?',
+  'approval.localOnly.hint':
+    'This daemon accepts approvals only on its own machine, so a choice made here may be refused.',
+  'approval.localOnly.refused':
+    'This daemon accepts approvals only on its own machine. Approve this request there; from here you can only reject it.',
   'approval.launchAgentQuestion': 'Launch this agent?',
   'approval.explain': 'Explain',
   'approval.explanation': 'Command explanation',
@@ -1260,7 +1269,7 @@ const EN: Messages = {
   'agentMessage.status.offline': 'Runtime offline',
   'agentMessage.tokens': (v) => `${v?.count ?? 0} tokens`,
   'agentMessage.steps': 'Steps',
-  'agentMessage.noAction': (v) => `${v?.name ?? ''} had nothing to do`,
+  'agentMessage.noAction': (v) => `${v?.['name'] ?? ''} had nothing to do`,
   'agentMessage.step.running': 'Running',
   'agentMessage.step.completed': 'Done',
   'agentMessage.step.failed': 'Failed',
@@ -1269,6 +1278,8 @@ const EN: Messages = {
   'at.category.extensions.description': 'Reference active extensions',
   'at.category.files': 'Files',
   'at.category.files.description': 'Reference workspace files',
+  'at.category.sessions': 'Sessions',
+  'at.category.sessions.description': 'Reference past workspace sessions',
   'at.files.upload': 'Upload file',
   'at.files.upload.description': 'Upload a file into this folder',
   'composer.upload.pending': 'Waiting',
@@ -1284,7 +1295,7 @@ const EN: Messages = {
   'composer.upload.dismiss': 'Dismiss',
   'composer.upload.renamed': 'Saved as',
   'composer.upload.drop': 'Drop files',
-  'composer.removeTag': (v) => `Remove ${v?.name ?? ''}`,
+  'composer.removeTag': (v) => `Remove ${v?.['name'] ?? ''}`,
   'composer.removeImage': 'Remove image',
   'composer.dropChoice.title': (v) =>
     Number(v?.count) === 1
@@ -1304,6 +1315,9 @@ const EN: Messages = {
   'composerMobile.collapseComposer': 'Hide input',
   'composerMobile.expandComposer': 'Show input',
   'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
+  'composerMobile.expandComposerRunning': 'Show input (response in progress)',
+  'composerMobile.expandComposerRunningWithDraft':
+    'Show input (response in progress, unsent draft)',
   'composerMobile.done': 'Done',
   'composerMobile.photos': 'Photos',
   'composerMobile.camera': 'Take photo',
@@ -1317,6 +1331,7 @@ const EN: Messages = {
   'composerMobile.caretDown': 'Move cursor down',
   'composerMobile.caretRight': 'Move cursor right',
   'composerMobile.insertSlash': 'Insert slash',
+  'composerMobile.insertAt': 'Insert @',
   'composerMobile.stop': 'Stop',
   'composerMobile.attachments': (v) =>
     `Attached files/images: ${v?.count ?? 0}`,
@@ -1355,6 +1370,8 @@ const EN: Messages = {
   'send.noAttachments': '/send takes text only; remove the attachments first',
   'send.workspaceLocked':
     'This view can only send to and open sessions in its workspace.',
+  'send.remoteSessionUnavailable': (v) =>
+    `This sub-session runs on the linked daemon "${v?.['name'] ?? ''}". Connect this browser to that daemon to open it.`,
   'send.missingMessage':
     'Add the message after the options: /send [--workspace <name>] [--session-id <id>] <message>',
   'send.missingValue': (v) => `${v?.option ?? ''} needs a value`,
@@ -1472,6 +1489,8 @@ const EN: Messages = {
   'session.unarchiveFailed': 'Failed to unarchive this conversation.',
   'session.workspaceActionUnavailable':
     'This action is available only in project conversations.',
+  'session.backendActionUnavailable':
+    'This action is not supported by the current session backend.',
   'common.save': 'save',
   'common.navigate': '↑↓ to navigate',
   'common.next': 'next',
@@ -1493,18 +1512,22 @@ const EN: Messages = {
   'askUser.askDetailsHint':
     'Open a side task that explains this question before you answer',
   'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.questions ?? ''}
 
 The main session is waiting for me to answer the questions above. I want to understand the details before answering. Read the relevant code and context first. Base every claim on what you verify, and mark anything unverified.
 
 Write the explanation as a self-contained single-file HTML (inline CSS, no external resources). Language requirement: write the entire page in English — every heading, body sentence, list item, and label must be in English; do not mix in another language. Borrow the ASD-STE100 controlled-language sentence rules: one idea per sentence, active voice, short sentences (about 20 words max), one term per concept, conditions before actions, lists for three or more items, no metaphors or exclamations. Keep code, commands, paths, and config keys verbatim. Cover the background of each question, every option's meaning, differences, impact and risks, and a recommendation with reasons. Do not answer the questions for me and do not change the main session. Save the file under .qwen/tmp/ (for example .qwen/tmp/ask-details.html), then reply with its path and a one-sentence summary.`,
   'askUser.multiHint': 'multiple choice',
+  'askUser.recommended': 'Recommended',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} questions`,
   'askUser.selectAnswer': 'Select an answer',
   'askUser.typePlaceholder': 'Type something...',
   'chat.promptNotConfirmed': 'Prompt not confirmed',
   'chat.promptNotAdmitted': 'Prompt not accepted',
   'chat.failedToSend': 'Failed to send message',
+  'chat.followupSuggestions': 'You might also ask',
   'chat.approvalNotAccepted': 'Approval was not accepted',
   'chat.acknowledgeUnknown': 'I have checked the session',
   'chat.stopNotConfirmed': 'Stop request not confirmed',
@@ -1873,6 +1896,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'daemon.charts.tokensIn': 'Input',
   'daemon.charts.tokensOut': 'Output',
   'daemon.charts.peak': 'peak',
+  'daemon.charts.syncBarLabel': 'Synchronized timeline',
+  'daemon.charts.syncLive': 'Live',
+  'daemon.charts.syncComparing': 'Comparing',
+  'daemon.charts.syncPinned': 'Pinned',
+  'daemon.charts.syncHint': 'Hover or tap any chart to align timelines',
+  'daemon.charts.syncClear': 'Clear',
   'daemon.charts.concurrency.help':
     'Live load at each sample: prompts running now, prompts queued (accepted but not yet dispatched), and active sessions. Queued rising above active is backpressure.',
   'daemon.charts.requests.help':
@@ -2048,9 +2077,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Connection interrupted. Please try again after it reconnects.',
   'editor.sessionLoading': 'Session is still loading. Try again in a moment.',
   'editor.processing': 'Processing. New messages will be queued.',
-  'editor.searchHint': 'ctrl+r next · tab accept · enter send · esc cancel',
+  'editor.searchHint': '↑/↓ select · tab insert · enter send · esc cancel',
   'editor.searchLabel': 'reverse-i-search:',
   'editor.searchPlaceholder': 'type to search...',
+  'editor.historySection.pinned': 'Pinned',
+  'editor.historySection.frequent': 'Frequent',
+  'editor.historySection.recent': 'Recent',
+  'editor.historyPin': 'Pin',
+  'editor.historyUnpin': 'Unpin',
+  'editor.historySend': 'Send now',
+  'editor.historyDelete': 'Remove from history',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -2132,7 +2168,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'workflowRuns.userDescription': 'Available across projects',
   'workflowRuns.extension': 'Extension',
   'workflowRuns.extensionDescription': 'Provided by an installed extension',
-  'workflowRuns.detail.toggle': (v) => `Show details for ${v?.name ?? ''}`,
+  'workflowRuns.detail.toggle': (v) => `Show details for ${v?.['name'] ?? ''}`,
   'workflowRuns.detail.loading': 'Loading workflow definition…',
   'workflowRuns.detail.unavailable':
     'This workflow definition is no longer available.',
@@ -2151,7 +2187,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'workflowRuns.detail.hideSource': 'Hide source',
   'workflowRuns.run': 'Run',
   'workflowRuns.starting': 'Starting…',
-  'workflowRuns.runNamed': (v) => `Run ${v?.name ?? ''}`,
+  'workflowRuns.runNamed': (v) => `Run ${v?.['name'] ?? ''}`,
   'workflowRuns.startFailed':
     'The saved workflow could not be started. Refresh and try again.',
   'scheduledTasks.reference.extension': 'Extensions',
@@ -2190,7 +2226,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.delete': 'Delete',
   'scheduledTasks.deleteConfirmTitle': 'Delete scheduled task',
   'scheduledTasks.deleteConfirm': (v) =>
-    `Delete scheduled task "${v?.name ?? ''}"?`,
+    `Delete scheduled task "${v?.['name'] ?? ''}"?`,
   'scheduledTasks.deletedSnapshot':
     'This scheduled task has been deleted. Showing the snapshot from when it was created.',
   'scheduledTasks.sessionScopedSnapshot':
@@ -2262,6 +2298,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.group.nameRequired': 'Enter a name for the new group.',
   'scheduledTasks.routing.loading': 'Loading models and groups…',
   'scheduledTasks.delivery.channel': 'Delivery Channel',
+  'scheduledTasks.delivery.addChannel': 'Add delivery channel',
+  'scheduledTasks.delivery.chooseChannel': 'Choose a Channel',
+  'scheduledTasks.delivery.removeChannel': (v) => `Remove ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    'Send the final response of a successful scheduled run to each selected destination.',
+  'scheduledTasks.delivery.limit': (v) =>
+    `You can select up to ${v?.count ?? 0} Channels.`,
   'scheduledTasks.delivery.configuredGroupHint':
     'Messages are sent to the group configured for this Channel.',
   'scheduledTasks.delivery.configuredEndpointHint':
@@ -2368,6 +2411,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPr.action.start': 'Autofix',
   'autofixPr.action.startHint': (v) =>
     `Start /autofix-pr for PR #${v?.number ?? ''} in a new session`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `Start /autofix-pr for PR #${v?.number ?? ''} in this session`,
   'autofixPr.action.resume': 'Resume',
   'autofixPr.action.resumeHint': (v) =>
     `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,
@@ -2842,9 +2887,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.forceRemoveWorkspace': 'Force remove',
   'sidebar.removeWorkspaceTitle': 'Remove workspace',
   'sidebar.removeWorkspaceConfirm': (v) =>
-    `Remove the runtime and persistent registration for “${v?.name ?? ''}”? Files, settings, and session history will not be deleted.`,
+    `Remove the runtime and persistent registration for “${v?.['name'] ?? ''}”? Files, settings, and session history will not be deleted.`,
   'sidebar.removeWorkspaceBusy': (v) =>
-    `“${v?.name ?? ''}” still has active runtime resources. Force removal will terminate them.`,
+    `“${v?.['name'] ?? ''}” still has active runtime resources. Force removal will terminate them.`,
   'sidebar.removeWorkspaceCurrentSession':
     'Switch to another workspace or close the current session before forcing removal.',
   'sidebar.removeWorkspaceInProgress':
@@ -2895,6 +2940,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.showAllSessions': 'Show all',
   'sidebar.showMoreSessions': (v) => `Show ${v?.['count'] ?? 0} more`,
   'sidebar.subSessions': (v) => plural(v?.['count'], 'sub-session'),
+  'sidebar.parentSession': 'Parent session',
+  'sidebar.parentSessionNamed': (v) => `Parent: ${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': 'Error',
   'sidebar.collapseProject': 'Collapse workspace',
   'sidebar.expandProject': 'Expand workspace',
   'sidebar.search': 'Search sessions',
@@ -2932,6 +2980,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.unarchiveFailed': 'Failed to restore session',
   'sidebar.loadFailed': 'Failed to load sessions. Click to retry.',
   'sidebar.renameFailed': 'Failed to rename session',
+  'sidebar.renameAiSuggest': 'Generate title with AI',
+  'sidebar.renameAiSuggesting': 'Generating title…',
+  'sidebar.renameAiSuggestEmpty': 'Not enough conversation to generate a title',
+  'sidebar.renameAiSuggestTooLarge':
+    'Conversation is too large to generate a title',
+  'sidebar.renameAiSuggestFailed': 'Failed to generate title',
   'sidebar.deleteFailed': 'Failed to delete session',
   'sidebar.newSessionFailed': 'Failed to create a new session',
   'sidebar.switchFailed': 'Failed to switch session',
@@ -2940,7 +2994,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.currentStandaloneDeleteDisabled':
     'Open another chat first to delete the current no-workspace session',
   'sidebar.deleteConfirmDescription': (v) =>
-    `Delete "${v?.name ?? ''}"? This cannot be undone.`,
+    `Delete "${v?.['name'] ?? ''}"? This cannot be undone.`,
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',
   'sidebar.activeWork': 'Active work',
@@ -2967,6 +3021,24 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.exitSelection': 'Exit selection',
   'sidebar.selectedSessions': (v) =>
     `${v?.count ?? 0} ${v?.count === 1 ? 'session' : 'sessions'} selected`,
+  'sidebar.selectAll': 'Select all',
+  'sidebar.deselectAll': 'Deselect all',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `Select all visible sessions in ${v?.['name'] ?? ''}`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `Deselect all visible sessions in ${v?.['name'] ?? ''}`,
+  'sidebar.bulkDeleteConfirmTitle': (v) =>
+    v?.count === 1 ? 'Delete 1 session?' : `Delete ${v?.count ?? 0} sessions?`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    v?.count === 1
+      ? '1 selected session and its conversation history will be permanently deleted. This cannot be undone.'
+      : `${v?.count ?? 0} selected sessions and their conversation history will be permanently deleted. This cannot be undone.`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    'Includes the current conversation, which will be closed after deletion.',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    v?.count === 1
+      ? '1 selected session is running or cannot be deleted and will be skipped.'
+      : `${v?.count ?? 0} selected sessions are running or cannot be deleted and will be skipped.`,
   'sidebar.unpin': 'Unpin',
   'sidebar.sessionGroup': 'Group',
   'sidebar.moveToWorkspace': 'Move to workspace…',
@@ -2985,7 +3057,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.groupDelete': 'Delete group',
   'sidebar.groupColor': 'Group color',
   'sidebar.groupNamePrompt': 'Group name',
-  'sidebar.groupDeleteConfirm': (v) => `Delete group "${v?.name ?? ''}"?`,
+  'sidebar.groupDeleteConfirm': (v) => `Delete group "${v?.['name'] ?? ''}"?`,
   'sidebar.groupsLoadFailed': 'Failed to load session groups',
   'sidebar.groupCreateFailed': 'Failed to create group',
   'sidebar.groupAssignFailedAfterCreate':
@@ -3142,7 +3214,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'branch.staleUnsupported':
     'This response is no longer on the active history path. Branching from this point is not supported by the current session.',
   'branch.success': (v) =>
-    `Copied session. New session name: "${v?.name ?? ''}". Switched to the new session.`,
+    `Copied session. New session name: "${v?.['name'] ?? ''}". Switched to the new session.`,
   'branch.dialog.title': 'Branch session',
   'branch.dialog.current.title': 'Current workspace',
   'branch.dialog.current.description':
@@ -3159,7 +3231,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'fork.failed': (v) => `Failed to launch fork: ${v?.reason ?? ''}`,
   'fork.notStarted': 'Background agent was not launched.',
   'fork.started': (v) =>
-    `Started background agent: "${v?.name ?? ''}". Track it in background tasks.`,
+    `Started background agent: "${v?.['name'] ?? ''}". Track it in background tasks.`,
   'command.hidden': 'This command is not available.',
   'help.shortcut.approvals': 'Cycle approval modes',
   'help.shortcut.cancel': 'Close dialogs or cancel operation',
@@ -3177,6 +3249,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'error.loopDetected.providerDuplicateId':
     'The model service sent a tool call that had already run, so this turn was stopped instead of running it again. Your session is still open—send a new message to continue.',
   'shell.command': 'Shell Command',
+  'managed.shell.unavailable':
+    'Shell commands are unavailable for this session.',
+  'managed.shell.idle':
+    'Wait until this session is idle before running a shell command.',
+  'managed.shell.textOnly': 'Enter a command without attachments.',
   'shell.result.timedOut': 'Timed out',
   'shell.result.notices': 'Notices',
   'shell.result.truncated': 'Output preview truncated',
@@ -3309,7 +3386,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'skilldesc.goalDraft':
     'Turn a fuzzy intention into a verifiable /goal objective',
   'skilldesc.loop': 'Run a prompt on a schedule or self-paced wakeups',
-  'skilldesc.newApp': 'Workflow for building a new app from scratch',
   'skilldesc.qcHelper': 'Answer questions about using Qwen Code',
   'skilldesc.review': 'Review changed code for bugs, security, and quality',
   'skilldesc.simplify': 'Clean up recent changes for reuse and simplicity',
@@ -3442,7 +3518,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.rename': 'Rename current session',
   'rename.empty':
     'Please enter a session name, for example /rename project debugging, or use /rename --auto.',
-  'rename.success': (v) => `Session renamed to ${v?.name ?? ''}`,
+  'rename.success': (v) => `Session renamed to ${v?.['name'] ?? ''}`,
   'local.reset': 'Reset current conversation',
   'local.resume': 'Resume a previous session',
   'local.skills': 'View available skills',
@@ -3617,7 +3693,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.annotations': 'Annotations',
   'mcp.oauth.server': 'Server',
   'mcp.oauth.starting': (v) =>
-    `Starting OAuth authentication for MCP server '${v?.name ?? ''}'...`,
+    `Starting OAuth authentication for MCP server '${v?.['name'] ?? ''}'...`,
   'mcp.oauth.title': 'OAuth Authentication',
   'mcp.oauth.timeout': 'Authentication timed out. Refresh to check the status.',
   'mcp.oauth.authenticationFailed': 'Authentication failed.',
@@ -3682,9 +3758,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.action.remove': 'Delete',
   'mcp.remove.title': 'Delete MCP Server',
   'mcp.remove.description': (v) =>
-    `Remove MCP server “${v?.name ?? ''}” from this workspace?`,
+    `Remove MCP server “${v?.['name'] ?? ''}” from this workspace?`,
   'mcp.remove.description.global': (v) =>
-    `Remove MCP server “${v?.name ?? ''}” from global settings?`,
+    `Remove MCP server “${v?.['name'] ?? ''}” from global settings?`,
   'mcp.remove.done': (v) => `Deleted ${v?.name ?? 'MCP server'}.`,
   'mcp.remove.notWorkspace':
     'This MCP server is not defined in workspace settings.',
@@ -3694,7 +3770,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.serverTool': 'Server tool',
   'mcp.servers': (v) => `${v?.count ?? 0} servers`,
   'mcp.configuredServers': 'Configured MCP servers:',
-  'mcp.fromExtension': (v) => `(from ${v?.name ?? ''})`,
+  'mcp.fromExtension': (v) => `(from ${v?.['name'] ?? ''})`,
   'mcp.extensionMcp': 'Extension MCP',
   'mcp.invalidReason': (v) => `invalid: ${v?.reason ?? ''}`,
   'mcp.invalidReasonLabel': 'Reason:',
@@ -3724,15 +3800,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.shortcut.selectBack': '↑↓ to navigate · Enter to select · Esc to back',
   'mcp.shortcut.selectClose': '↑↓ to navigate · Enter to select · Esc to close',
   'mcp.settings': 'Settings',
-  'mcp.extension': (v) => `Extension: ${v?.name ?? ''}`,
+  'mcp.extension': (v) => `Extension: ${v?.['name'] ?? ''}`,
   'mcp.starting': (v) =>
     `⏳ MCP servers are starting up (${v?.count ?? 0} initializing)...`,
   'mcp.startingNote':
     'Note: First startup may take longer. Tool availability will update automatically.',
-  'mcp.restartSkipped': (v) => `Skipped ${v?.name ?? ''}: ${v?.reason ?? ''}`,
-  'mcp.restarted': (v) => `Restarted ${v?.name ?? ''} in ${v?.duration ?? 0}ms`,
+  'mcp.restartSkipped': (v) =>
+    `Skipped ${v?.['name'] ?? ''}: ${v?.reason ?? ''}`,
+  'mcp.restarted': (v) =>
+    `Restarted ${v?.['name'] ?? ''} in ${v?.duration ?? 0}ms`,
   'mcp.restartEntries': (v) =>
-    `Restarted ${v?.restarted ?? 0}/${v?.total ?? 0} ${v?.name ?? ''} entries${v?.failedReasons ? ` (failed: ${v.failedReasons})` : ''}`,
+    `Restarted ${v?.restarted ?? 0}/${v?.total ?? 0} ${v?.['name'] ?? ''} entries${v?.failedReasons ? ` (failed: ${v.failedReasons})` : ''}`,
   'mcp.source': 'Source',
   'mcp.source.extension': 'Extension',
   'mcp.source.project': 'Project MCP (.mcp.json)',
@@ -4117,14 +4195,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'skills.install.selectZip': 'Select a ZIP archive.',
   'skills.install.title': 'Upload skill',
   'skills.install.succeeded': (v) =>
-    `Skill “${v?.name ?? ''}” installed successfully.`,
-  'skills.install.zipSelected': (v) => `Selected: ${v?.name ?? ''}`,
+    `Skill “${v?.['name'] ?? ''}” installed successfully.`,
+  'skills.install.zipSelected': (v) => `Selected: ${v?.['name'] ?? ''}`,
   'skills.delete.action': 'Delete skill',
   'skills.delete.description': (v) =>
-    `Delete “${v?.name ?? ''}” from disk? This cannot be undone.`,
+    `Delete “${v?.['name'] ?? ''}” from disk? This cannot be undone.`,
   'skills.delete.failed': 'Failed to delete skill.',
   'skills.delete.succeeded': (v) =>
-    `Skill “${v?.name ?? ''}” deleted successfully.`,
+    `Skill “${v?.['name'] ?? ''}” deleted successfully.`,
   'skills.delete.title': 'Delete skill?',
   'skills.empty': 'No skills available.',
   'skills.count': (v) =>
@@ -4317,8 +4395,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'trajectory.range.status': (v) =>
     `Visible records ${v?.shown ?? 0} / window records ${v?.total ?? 0} (including context)`,
   'trajectory.collapsed': (v) => `${v?.count ?? 0} records collapsed`,
-  'trajectory.expand': (v) => `Expand ${v?.name ?? ''}`,
-  'trajectory.collapse': (v) => `Collapse ${v?.name ?? ''}`,
+  'trajectory.expand': (v) => `Expand ${v?.['name'] ?? ''}`,
+  'trajectory.collapse': (v) => `Collapse ${v?.['name'] ?? ''}`,
   'trajectory.parentUnresolved': 'Parent call not located',
   'trajectory.contextRow': 'Context',
   'trajectory.inspector.hiddenByCollapse':
@@ -4559,6 +4637,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.mode': 'Approval mode',
   'chat.scrollToBottom': 'Scroll to bottom',
   'chatHeader.toggleEnvironment': 'Toggle environment information',
+  'chatHeader.backToParentSession': (v) =>
+    `Back to parent session: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'Toggle right panel',
   'chatHeader.openArtifacts': (v) => `Artifacts (${v?.count ?? 0})`,
   'chatHeader.openScheduledTasks': (v) => `Scheduled tasks (${v?.count ?? 0})`,
@@ -4945,18 +5025,18 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sessionsOverview.filter.running': 'Running',
   'sessionsOverview.filter.idle': 'Idle',
   'sessionsOverview.status.idle': 'Idle',
-  'sessionsOverview.details': (v) => `Details for ${v?.name ?? ''}`,
+  'sessionsOverview.details': (v) => `Details for ${v?.['name'] ?? ''}`,
   'sessionsOverview.sessionCount': (v) => `${v?.total ?? 0} session(s)`,
   'sessionsOverview.confirmArchiveTitle': 'Archive session?',
   'sessionsOverview.confirmArchive': (v) =>
-    `"${v?.name ?? ''}" will be moved to archived sessions.`,
+    `"${v?.['name'] ?? ''}" will be moved to archived sessions.`,
   'sessionsOverview.confirmArchiveBulkTitle': (v) =>
     `Archive ${v?.count ?? 0} sessions?`,
   'sessionsOverview.confirmArchiveBulk': (v) =>
     `${v?.count ?? 0} selected sessions will be moved to archived sessions.`,
   'sessionsOverview.confirmDeleteTitle': 'Delete session?',
   'sessionsOverview.confirmDelete': (v) =>
-    `"${v?.name ?? ''}" and its conversation history will be permanently deleted. This cannot be undone.`,
+    `"${v?.['name'] ?? ''}" and its conversation history will be permanently deleted. This cannot be undone.`,
   'sessionsOverview.deleteFailed': 'Failed to delete session',
   'sessionsOverview.archiveFailed': 'Failed to archive session',
   'sessionsOverview.actionUnavailable':
@@ -4971,7 +5051,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Delete ${v?.count ?? 0} sessions?`,
   'sessionsOverview.confirmDeleteBulk': (v) =>
     `${v?.count ?? 0} selected sessions and their conversation history will be permanently deleted. This cannot be undone.`,
-  'sessionsOverview.selectSession': (v) => `Select ${v?.name ?? ''}`,
+  'sessionsOverview.selectSession': (v) => `Select ${v?.['name'] ?? ''}`,
   'sessionsOverview.status.askUserQuestion': 'User input needed',
   'sessionsOverview.status.needsApproval': 'Needs approval',
   'sessionsOverview.status.running': 'Running',
@@ -5016,6 +5096,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'splitView.noOtherSessions': 'No other sessions',
   'splitView.empty': 'No sessions in the split. Add one to get started.',
   'splitView.composerPlaceholder': 'Message this session…',
+  'splitView.openInChat': 'Open in chat',
+  'splitView.paneReconnect': 'Reconnect',
+  'splitView.paneReconnecting': 'Reconnecting…',
+  'splitView.paneStatusRunning': 'Running',
+  'splitView.paneStatusApproval': 'Awaiting input',
+  'splitView.paneStatusError': 'Connection error',
+  'splitView.paneTabs': 'Split view panes',
+  'splitView.pickerSearchPlaceholder': 'Search sessions…',
+  'splitView.pickerSearchLabel': 'Filter sessions to add',
+  'splitView.pickerNoMatches': 'No matching sessions',
   'channels.title': 'Channels',
   'channels.description':
     'Connect Qwen Code to the places where your team already works.',
@@ -5100,7 +5190,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.action.delete': 'Delete',
   'channels.action.deleteNamed': (v) => `Delete ${v?.name ?? 'Channel'}`,
   'channels.action.startWithServeNamed': (v) =>
-    `Start ${v?.name ?? ''} with serve`,
+    `Start ${v?.['name'] ?? ''} with serve`,
   'channels.delete.title': (v) => `Delete ${v?.name ?? 'Channel'}?`,
   'channels.delete.description':
     'The Channel will be stopped and removed from this workspace. This action cannot be undone.',
@@ -5633,8 +5723,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localControl.openSettings': 'Open Settings',
   'welcome.changeModel': '(/model to change)',
   'welcome.defaultModel': 'unknown model',
+  'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',
   'welcome.modeHint': 'Shift+Tab or /approval-mode',
   'welcome.prompt': 'What would you like to do?',
+  'welcome.taskSuggestions': 'Task suggestions',
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
@@ -5654,6 +5746,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_FILTER_MESSAGES_EN,
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
+  ...PR_ATTENTION_MESSAGES_EN,
+  ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
+  ...DAEMON_STATUS_MESSAGES_EN,
 };
 
 /**

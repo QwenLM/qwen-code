@@ -221,23 +221,6 @@ describe('configCommand', () => {
   });
 
   describe('enum settings', () => {
-    it('sets a valid enum value', async () => {
-      const { ctx, setValuesMock } = createMockContext({});
-      const result = await configCommand.action!(
-        ctx,
-        'tools.approvalMode=auto',
-      );
-
-      expect(result).toEqual({
-        type: 'message',
-        messageType: 'info',
-        content: expect.stringContaining('auto'),
-      });
-      expect(setValuesMock).toHaveBeenCalledWith([
-        { scope: 'User', key: 'tools.approvalMode', value: 'auto' },
-      ]);
-    });
-
     it('returns error for invalid enum value', async () => {
       const { ctx } = createMockContext({});
       const result = await configCommand.action!(

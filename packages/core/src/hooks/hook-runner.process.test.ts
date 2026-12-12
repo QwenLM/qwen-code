@@ -233,6 +233,86 @@ describe.skipIf(process.platform === 'win32')('HookRunner exec form', () => {
   );
 });
 
+describe.skipIf(process.platform === 'win32')('HookRunner onFailure', () => {
+  const runGuard = async (
+    args: string[],
+    extra: { onFailure?: 'block'; timeout?: number; command?: string },
+  ) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'qwen-on-failure-'));
+    try {
+      return await new HookRunner().executeHook(
+        {
+          type: HookType.Command,
+          command: process.execPath,
+          args,
+          source: HooksConfigSource.Project,
+          ...extra,
+        },
+        HookEventName.PreToolUse,
+        {
+          session_id: 'on-failure-test',
+          transcript_path: join(cwd, 'transcript.jsonl'),
+          cwd,
+          hook_event_name: HookEventName.PreToolUse,
+          timestamp: new Date().toISOString(),
+        },
+      );
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  };
+  const missingScript = ['${QWEN_PROJECT_DIR}/missing-guard.js'];
+
+  it('denies the call when the hook script is missing', async () => {
+    const result = await runGuard(missingScript, { onFailure: 'block' });
+
+    expect(result.outcome).toBe('blocking');
+    const reason = String(
+      result.output?.hookSpecificOutput?.['permissionDecisionReason'],
+    );
+    expect(result.output?.hookSpecificOutput?.['permissionDecision']).toBe(
+      'deny',
+    );
+    expect(reason).toMatch(
+      /^Command hook failed; blocking because onFailure is "block"\n/,
+    );
+    expect(reason).toContain('missing-guard.js');
+  }, 30_000);
+
+  it('lets the call go ahead when the script is missing without onFailure', async () => {
+    const result = await runGuard(missingScript, {});
+
+    expect(result.outcome).toBe('non_blocking_error');
+    expect(result.output?.hookSpecificOutput).toBeUndefined();
+  }, 30_000);
+
+  it('denies the call when the hook times out', async () => {
+    const result = await runGuard(['-e', 'setTimeout(() => {}, 60_000)'], {
+      onFailure: 'block',
+      timeout: 1,
+    });
+
+    expect(result.outcome).toBe('blocking');
+    expect(
+      result.output?.hookSpecificOutput?.['permissionDecisionReason'],
+    ).toBe('Command hook timed out; blocking because onFailure is "block"');
+  }, 30_000);
+
+  it('denies the call when the executable is missing, without quoting it', async () => {
+    const result = await runGuard([], {
+      onFailure: 'block',
+      command: join(tmpdir(), 'synthetic-hook-credential', 'missing-guard'),
+    });
+
+    expect(result.outcome).toBe('blocking');
+    expect(
+      result.output?.hookSpecificOutput?.['permissionDecisionReason'],
+    ).toBe(
+      'Command hook failed; blocking because onFailure is "block"\nError code ENOENT',
+    );
+  }, 30_000);
+});
+
 it.skipIf(process.platform !== 'win32')(
   'resolves Windows exec hooks through PATH or an explicit relative path',
   async () => {

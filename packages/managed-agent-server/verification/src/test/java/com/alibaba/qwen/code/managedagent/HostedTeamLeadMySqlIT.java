@@ -769,32 +769,28 @@ class HostedTeamLeadMySqlIT {
         Files.createDirectory(workspace.resolve("child"));
         // Keep initialized-root mtime distinct from birth time without relying on sleeps.
         Files.setLastModifiedTime(workspace, FileTime.fromMillis(1));
-        int harnessPort;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         // Held member replies must not block the lead's requests.
         modelThreads = Executors.newCachedThreadPool();
         model.setExecutor(modelThreads);
         model.createContext("/v1/chat/completions", this::modelReply);
         model.start();
-        // A reserved number can still be taken before its consumer binds it
+        // A reserved number can still be taken before Spring binds it
         // (see HostedGateTestSupport#bootWithFreshPorts); retry the whole
-        // attempt with fresh ports when one is. The Harness exits on a taken
-        // port instead of moving, so startHarness reports that exit as the
-        // same conflict. A retry re-runs storage registration, which only
-        // replays idempotently for a stable operationId.
+        // attempt with fresh ports when one is. A retry re-runs storage
+        // registration, which only replays idempotently for a stable operationId.
         String storageOperation = UUID.randomUUID().toString();
         for (int attempt = 0; ; attempt++) {
             port = reservePort();
-            harnessPort = reservePort();
             try {
-                startSpring(cli, node, decoy, workspace, harnessPort, storageOperation);
+                startSpring(cli, node, decoy, workspace, storageOperation);
                 jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
                         + " storage_id, display_name, config_ref, policy_ref, state) VALUES (?, 'workspace-0', 1,"
                         + " 'storage-0', 'H4e-b1', ?, ?, 'ACTIVE')", tenant, WorkspaceExecutionProfile.CONFIG_REF,
                         WorkspaceExecutionProfile.POLICY_REF);
                 jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                         + " VALUES (?, 'workspace-0', ?, 'OPERATOR')", tenant, "actor".getBytes(StandardCharsets.UTF_8));
-                startHarness(cli, node, decoy, harnessPort, port);
+                startHarness(cli, node, decoy, port);
                 break;
             } catch (RuntimeException error) {
                 try {
@@ -810,7 +806,7 @@ class HostedTeamLeadMySqlIT {
         }
     }
 
-    private void startSpring(Path cli, String node, Path decoy, Path workspace, int harnessPort,
+    private void startSpring(Path cli, String node, Path decoy, Path workspace,
             String storageOperation) throws IOException {
         List<String> arguments = new ArrayList<>(List.of("--server.address=127.0.0.1", "--server.port=" + port,
                 "--spring.datasource.url=" + System.getProperty("mysql.url"),
@@ -819,10 +815,10 @@ class HostedTeamLeadMySqlIT {
                 "--spring.datasource.password=" + System.getProperty("mysql.password", ""),
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.runtime-broker.enabled=true",
@@ -861,9 +857,11 @@ class HostedTeamLeadMySqlIT {
         }
     }
 
-    private void startHarness(Path cli, String node, Path decoy, int harnessPort, int brokerPort) throws Exception {
+    private void startHarness(Path cli, String node, Path decoy, int brokerPort) throws Exception {
         Path home = Files.createDirectories(temporary.resolve("home"));
         Path config = Files.createDirectories(home.resolve(".qwen"));
+        Path healthFile = temporary.resolve("runtime").resolve("hosted-harness-health.json");
+        Files.deleteIfExists(healthFile);
         String modelUrl = "http://127.0.0.1:" + model.getAddress().getPort() + "/v1";
         Files.writeString(config.resolve("settings.json"), json.writeValueAsString(Map.of(
                 "security", Map.of("auth", Map.of("selectedType", "openai")), "model", Map.of("name", "h4eb1-fixture"),
@@ -871,8 +869,8 @@ class HostedTeamLeadMySqlIT {
                         "id", "h4eb1-fixture", "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
         Path log = temporary.resolve("harness.log");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
-                "serve", "--profile", "hosted-harness", "--http-bridge", "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web", "--workspace", decoy.toString(),
+                "serve", "--profile", "hosted-harness", "--http-bridge",
+                "--require-auth", "--no-web", "--workspace", decoy.toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:" + brokerPort,
                 "--managed-runtime-broker-token", TOKEN)
                 .directory(decoy.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
@@ -882,8 +880,12 @@ class HostedTeamLeadMySqlIT {
             environment.put("PATH", System.getenv("PATH"));
         }
         environment.putAll(Map.of("HOME", home.toString(), "USERPROFILE", home.toString(), "QWEN_HOME", config.toString(),
-                "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(), "OPENAI_API_KEY", "fake-local-key",
+                "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
+                "OPENAI_API_KEY", "fake-local-key",
                 "OPENAI_BASE_URL", modelUrl, "QWEN_SERVER_TOKEN", TOKEN, "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -892,27 +894,8 @@ class HostedTeamLeadMySqlIT {
             environment.put(name, temporary.resolve(name + ".json").toString());
         }
         harness = builder.start();
-        // --profile hosted-harness prints this and exits rather than moving.
-        Pattern taken = Pattern.compile("port " + harnessPort + " is in use; ");
-        waiting().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
-            boolean alive = harness.isAlive();
-            String output = Files.readString(log);
-            if (taken.matcher(output).find()) {
-                throw new HarnessPortConflict("Hosted Harness lost the port race on " + harnessPort);
-            }
-            if (!alive) {
-                throw new IllegalStateException("Hosted Harness exited: " + output);
-            }
-            int status;
-            try {
-                status = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort
-                        + "/capabilities")).timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + TOKEN)
-                        .build(), HttpResponse.BodyHandlers.discarding()).statusCode();
-            } catch (IOException notListening) {
-                status = -1;
-            }
-            assertThat(status).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, log);
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private FilterRegistrationBean<Filter> authentication() {
@@ -952,18 +935,11 @@ class HostedTeamLeadMySqlIT {
     private static boolean bindConflict(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof BindException
-                    || cause instanceof HarnessPortConflict
                     || String.valueOf(cause.getMessage()).contains("Address already in use")) {
                 return true;
             }
         }
         return false;
-    }
-
-    private static final class HarnessPortConflict extends RuntimeException {
-        HarnessPortConflict(String message) {
-            super(message);
-        }
     }
 
     private void destroyHarness() throws InterruptedException {
