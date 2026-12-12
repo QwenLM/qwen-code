@@ -607,7 +607,7 @@ describe('qwen-realtime-session', () => {
     );
   });
 
-  it('normalizes empty-string response.id to missing for anonymous VAD cancellations and stale duplicates', async () => {
+  it('normalizes empty and whitespace-only response.id to missing for anonymous VAD cancellations, top-level fallback, and stale duplicates', async () => {
     const socket = new FakeSocket();
     const callbacks = {
       onUsage: vi.fn(),
@@ -627,31 +627,61 @@ describe('qwen-realtime-session', () => {
         usage: { input_tokens: 10, output_tokens: 0, total_tokens: 10 },
       },
     });
+    socket.message({
+      type: 'response.done',
+      event_id: 'vad-blank-id-1',
+      response: {
+        id: '   ',
+        status: 'cancelled',
+        status_details: { type: 'cancelled', reason: 'turn_detected' },
+        usage: { input_tokens: 11, output_tokens: 0, total_tokens: 11 },
+      },
+    });
+    socket.message({
+      type: 'response.done',
+      event_id: 'vad-blank-id-2',
+      response: {
+        id: '   ',
+        status: 'cancelled',
+        status_details: { type: 'cancelled', reason: 'turn_detected' },
+        usage: { input_tokens: 12, output_tokens: 0, total_tokens: 12 },
+      },
+    });
     expect(callbacks.onError).not.toHaveBeenCalled();
-    expect(callbacks.onIgnoredEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventId: 'vad-empty-id',
-        reason: 'cancelled_response',
-      }),
-    );
-    expect(callbacks.onUsage).toHaveBeenCalledTimes(1);
-    expect(callbacks.onUsage.mock.calls[0]![0].usage.totalTokens).toBe(10);
+    expect(callbacks.onIgnoredEvent).toHaveBeenCalledTimes(3);
+    expect(
+      callbacks.onUsage.mock.calls.map(([event]) => event.usage.totalTokens),
+    ).toEqual([10, 11, 12]);
 
+    // Blank nested response.id falls back to a valid top-level response_id.
     responseCreated(socket, 'resp-1');
     socket.message({
       type: 'response.done',
       event_id: 'resp-1-done',
+      response_id: 'resp-1',
       response: {
-        id: 'resp-1',
+        id: '   ',
+        status: 'completed',
+        usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
+      },
+    });
+    expect(
+      callbacks.onResponseDone.mock.calls.map(([done]) => done.responseId),
+    ).toEqual(['resp-1']);
+    socket.message({
+      type: 'response.done',
+      event_id: 'resp-1-dup-empty-id',
+      response: {
+        id: '',
         status: 'completed',
         usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
       },
     });
     socket.message({
       type: 'response.done',
-      event_id: 'resp-1-dup-empty-id',
+      event_id: 'resp-1-dup-blank-id',
       response: {
-        id: '',
+        id: '   ',
         status: 'completed',
         usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
       },
@@ -663,7 +693,15 @@ describe('qwen-realtime-session', () => {
         reason: 'stale_response',
       }),
     );
-    expect(callbacks.onUsage).toHaveBeenCalledTimes(2);
+    expect(callbacks.onIgnoredEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'resp-1-dup-blank-id',
+        reason: 'stale_response',
+      }),
+    );
+    expect(
+      callbacks.onUsage.mock.calls.map(([event]) => event.usage.totalTokens),
+    ).toEqual([10, 11, 12, 8]);
     expect(socket.readyState).toBe(1);
   });
 

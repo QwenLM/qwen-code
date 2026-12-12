@@ -2158,10 +2158,11 @@ export function openQwenRealtimeSession(
           break;
         }
         case 'response.done': {
+          const nonBlankId = (value: string | undefined) =>
+            value && value.trim().length > 0 ? value : undefined;
           const frameResponseId =
-            readResponseId(message, true) ||
-            readResponseId(message) ||
-            undefined;
+            nonBlankId(readResponseId(message, true)) ??
+            nonBlankId(readResponseId(message));
           const responseRecord = isRecord(message['response'])
             ? message['response']
             : undefined;

@@ -847,7 +847,10 @@ describe('lazy-route lifecycle and safety primitives', () => {
         '/internal/hosted-harness/v1/instance',
       );
       expect(res.status).toBe(200);
-      await nonPullMounted.drainHostedHarness?.();
+      await Promise.all([
+        nonPullMounted.drainHostedHarness?.(),
+        nonPullMounted.drainHostedHarness?.(),
+      ]);
       expect(stopPkgPrep).toHaveBeenCalledTimes(1);
       expect(stopWorkPoll).toHaveBeenCalledTimes(1);
       expect(stopHandbacks).toHaveBeenCalledTimes(1);

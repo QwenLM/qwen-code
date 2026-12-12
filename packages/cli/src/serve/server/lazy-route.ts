@@ -325,26 +325,30 @@ export function mountHostedHarnessRoutes(
     const resolved = await mountedPromise.catch(() => undefined);
     await resolved?.mounted.stopHostedWorkPoll?.();
   };
-  const drainHostedHarness = async (): Promise<void> => {
+  let drainPromise: Promise<void> | undefined;
+  const drainHostedHarness = (): Promise<void> => {
     stopped = true;
-    if (!mountedPromise) return;
-    const resolved = await mountedPromise.catch(() => undefined);
-    if (!resolved) return;
-    if (resolved.mounted.drainHostedHarness) {
-      await resolved.mounted.drainHostedHarness();
-    } else {
-      try {
-        await resolved.mounted.stopHostedPackagePreparation?.();
-      } finally {
+    drainPromise ??= (async () => {
+      if (!mountedPromise) return;
+      const resolved = await mountedPromise.catch(() => undefined);
+      if (!resolved) return;
+      if (resolved.mounted.drainHostedHarness) {
+        await resolved.mounted.drainHostedHarness();
+      } else {
         try {
-          await resolved.mounted.stopHostedWorkPoll?.();
+          await resolved.mounted.stopHostedPackagePreparation?.();
         } finally {
-          (
-            app.locals as { stopHostedMountHandbacks?: () => void }
-          ).stopHostedMountHandbacks?.();
+          try {
+            await resolved.mounted.stopHostedWorkPoll?.();
+          } finally {
+            (
+              app.locals as { stopHostedMountHandbacks?: () => void }
+            ).stopHostedMountHandbacks?.();
+          }
         }
       }
-    }
+    })();
+    return drainPromise;
   };
   const sendDraining = (res: express.Response) => {
     res.status(503).json({
