@@ -145,6 +145,7 @@ import { GeneratedUiStateError } from '@qwen-code/qwen-code-core/services/genera
 import type { DaemonStatusProvider } from '@qwen-code/acp-bridge';
 import {
   BridgeTimeoutError,
+  HOOK_PUBLIC_PROJECTION,
   SERVE_CONTROL_EXT_METHODS,
 } from '@qwen-code/acp-bridge/status';
 import {
@@ -8300,6 +8301,7 @@ describe('createServeApp', () => {
             eventName: 'PreToolUse',
             config: { type: 'command', command: 'echo hi' },
             source: 'project',
+            publicProjection: HOOK_PUBLIC_PROJECTION,
             matcher: 'Bash',
             enabled: true,
             hookKey: 'v1:PreToolUse:Bash:680a506a7592e1fb',
@@ -8328,15 +8330,107 @@ describe('createServeApp', () => {
         .set('Host', `127.0.0.1:${baseOpts.port}`);
 
       expect(res.status).toBe(200);
+      const projectedEntry = {
+        ...hooks.hooks[0],
+        health: { status: 'ok' as const },
+      };
+      delete projectedEntry.publicProjection;
       expect(res.body).toEqual({
         ...hooks,
-        hooks: [{ ...hooks.hooks[0], health: { status: 'ok' } }],
+        hooks: [projectedEntry],
         allHooksDisabled: false,
         disabledHookKeys: undefined,
         brokenCount: 0,
         writable: false,
       });
       expect(bridge.workspaceHooksCalls).toBe(1);
+    });
+
+    it('strips the internal projection and legacy secrets from session hooks', async () => {
+      const secret = 'legacy-session-secret';
+      const hooks: ServeSessionHooksStatus = {
+        v: 1,
+        sessionId: 's-1',
+        workspaceCwd: WS_BOUND,
+        disabled: false,
+        hooks: [
+          {
+            kind: 'hook',
+            eventName: 'Notification',
+            source: 'session',
+            enabled: true,
+            publicProjection: HOOK_PUBLIC_PROJECTION,
+            config: {
+              type: 'command',
+              command: 'echo safe',
+              name: 'literal-session',
+            },
+          },
+          {
+            kind: 'hook',
+            eventName: 'Notification',
+            source: 'session',
+            enabled: true,
+            matcher: secret,
+            hookKey: `v1:Notification:${secret}:aaaaaaaaaaaaaaaa`,
+            disabledReason: secret,
+            hookId: secret,
+            config: {
+              type: 'command',
+              command: `/resolved/${secret}/hook`,
+              commandText: `/resolved/${secret}/hook ${secret}`,
+              env: { TOKEN: secret },
+              name: secret,
+            },
+            health: {
+              status: 'broken',
+              code: 'missing_executable',
+              message: secret,
+            },
+            muteMessage: `spawn ${secret} ENOENT`,
+          },
+        ] as unknown as ServeSessionHooksStatus['hooks'],
+      };
+      const bridge = fakeBridge({ sessionHooksImpl: async () => hooks });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      const res = await request(app)
+        .get('/session/s-1/hooks')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain(secret);
+      expect(res.body).toEqual({
+        ...hooks,
+        hooks: [
+          {
+            kind: 'hook',
+            eventName: 'Notification',
+            source: 'session',
+            enabled: true,
+            config: {
+              type: 'command',
+              command: 'echo safe',
+              name: 'literal-session',
+            },
+          },
+          {
+            kind: 'hook',
+            eventName: 'Notification',
+            source: 'session',
+            enabled: true,
+            hookKey: undefined,
+            matcher: undefined,
+            config: { type: 'command', command: '' },
+            health: { status: 'broken', code: 'missing_executable' },
+            muteMessage: undefined,
+          },
+        ],
+      });
+      expect(bridge.sessionHooksCalls).toEqual(['s-1']);
     });
 
     it('returns session hooks status from the bridge', async () => {

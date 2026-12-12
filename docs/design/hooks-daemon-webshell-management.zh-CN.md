@@ -115,8 +115,18 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 `packages/cli/src/serve/workspace-hooks-status.ts` 对 facade 既有返回（活
 ACP 子进程列表或 idle 占位）做增强：
 
-- 每条 entry 附带 `health`。ACP 子进程在隐去 exec 参数前计算 `hookKey`。
-  旧子进程未提供键的 hook 只读：`commandText` 仅供展示，不足以还原键；
+- 仅在已有诊断依据时提供 `health`，不根据缺失或无法证明的数据伪造 `ok`。
+  ACP 子进程在隐去 exec 参数前计算 `hookKey`，
+  并向 daemon 内部标记已经完成的字面原文安全投影，此标记不进入管理响应。
+  缺少该标记的旧 child payload 即使带 key，也一律保守降级为只读：可能展开的
+  command/URL/prompt/文本、matcher、自由诊断文本与破坏性身份全部隐藏。
+  协议必需的文本字段保留空占位，绝不由此还原管理键或推断出 `ok` 健康状态；
+  事件、来源、启用状态与健康枚举仍可见，总开关仍可使用。`commandText`
+  永远不足以还原管理键；
+- 两种序列化都执行运行时白名单，不只依赖 TypeScript 声明：有限数字、真实布尔、
+  已知 shell/event/source/health 枚举和纯字符串数组可以保留；复合或未知值被省略，
+  不做字符串化。无效的必需 command/URL/prompt 文本变为空占位，不能生成管理键，
+  也不能推断健康状态；
 - primary 和 qualified 的 GET、DELETE 都用所选工作区的 `runtime.env.effectiveEnv` 解析
   settings 占位符，确保即使 primary 工作区的环境变量值不同，读和删也能识别
   同一条 hook；
@@ -135,11 +145,15 @@ ACP 子进程列表或 idle 占位）做增强：
 - 健康合并保留 child 的 `broken`，不做降级；只有设置位置唯一匹配时，才以
   文件、脚本、跨平台路径与 legacy timeout 静态探测补全 `ok`。
   歧义键不依赖已脱敏参数追加错误诊断。child 与服务端推导的 health 自由文本，
-  只要可能带展开值就不在 HTTP 输出；
+  以及 circuit breaker 的 `muteMessage`，只要可能带展开值就不在 HTTP 输出；
+  仅在不涉及 exec 参数、matcher 展开、`$` 命令占位或 resolver 原文元数据时，
+  才显示 literal shell-form spawn 错误；
 - `brokenCount` 统计健康为 `broken` 的 entry。
 
 facade 的 `getWorkspaceHooksStatus` 对 primary 与 qualified 两个 GET 都调用
-增强，两个面不会漂移。
+增强，两个面不会漂移。它在读取设置及任何 fallback 之前先投影 child 输入，
+异常不会把未处理的 child payload 原样返回。session hooks GET 在响应前也应用
+相同投影。被隐藏的值绝不用于推导破坏性身份。
 
 ### 写路由
 
@@ -314,9 +328,10 @@ runtime。bridge 会把重载转发给存活的兄弟 ACP 分片，并要求每�
 
 ## 验收标准
 
-1. 两个 GET 面返回 `health`、`disabledHookKeys`、`allHooksDisabled`、
-   开关已设置时的来源作用域和 `brokenCount`。可管理条目有 `hookKey`；旧
-   子进程未提供键的 hook 保持只读。
+1. 两个 GET 面返回 `health`、`allHooksDisabled`、开关已设置时的来源作用域和
+   `brokenCount`，不公开原始 `disabledHookKeys` 列表。具有安全原文键的条目
+   仍可管理；matcher 发生展开，或未标记安全投影的旧 payload（即使携带 key）
+   也保持只读。
 2. primary 面的 PATCH/DELETE 写 user 或 workspace 作用域；qualified 面以 400
    拒绝 user 作用域，绝不触碰全局文件。
 3. 外部写入器把原条目加回事件数组后，持久化的禁用列表依然保留（列表与事件
@@ -504,6 +519,34 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   第 5 轮容器一致）。4 条 `acp-bridge` shutdown 失败为 #16771 真继承（与 env
   无关；仅还原 `session-control-plane.ts` 到 `6ea8e197c3d^` 即转绿 1173/1173）。
 - **228fc93f3ca 上的验证。** 全量 build 与 typecheck exit 0；cli 八文件电池 1694/1694（含 wire 边界与 process-env-guard）；Web Shell 七套件电池 811/811（含 chat-core 源图边界）；serve-boundary + acp-boundary + 棘轮门 45 过 / 1 跳过；SDK hooks 4/4；lint 0、Prettier 干净；managed-host 0/8 daemon 标记且正例齐全；transcript 无 daemon 标记；配对导出 base 2,194,876 / head 2,194,757（merge-base a9a529b4a5c）；Chromium E2E 3/3、容器 WebKit 1/1 于本 head 刷新；真实 daemon 探针 16/16 且整 body 无 secret 断言。第 5 轮增量：command env 与 http headers 完全不过 hook wire（wire 边界用例；加回任一即杀）；hooks 管理弹窗移入 daemon-free 能力注册表、仅 daemon app entry 注册（build-time stub 撤回；chat-core 边界用例钉住源图）；hook 键契约按 serve import 边界门置于 packages/serve/src/support/runtime。归因纠正：78 条 managed-parent 失败为本地 QWEN_CODE_SERVE=1 环境泄漏假红（清除后 1030/1030）；4 条 acp-bridge shutdown 失败仍为 #16771 真继承（单文件对照臂）。d78260ffb9a 的 CI：Lint ENOLOCK 隔离 HOME 缓存瞬时问题加两条聚合门级联；已发起全量重跑。
+
+## 修订（2026-12-13，对抗隐私审计）
+
+- **旧 payload 需要独立的准入边界。** 旧 child 序列化器会发送命令 `env`、
+  HTTP `headers` 与已经解析的文本。daemon 原样展开 entry 时，即使新的序列化器
+  已经脱敏，这些值仍可能泄漏；而 settings 读取异常时的 fallback 也可能直接返回
+  未处理的 child 数据。现在 daemon 在该路径和 session-hook 响应之前统一投影输入。
+- **投影证据不是授权输入。** 当前 child 仅在真实序列化器之后写入
+  `HOOK_PUBLIC_PROJECTION`，不从 settings 读取，也不根据 `hookKey` 推断。
+  未标记 payload 只保留类型明确的事件、来源、启用状态与健康状态，以及协议必需的
+  空 command/URL/prompt 字段。文本、matcher、hookId/disabledReason 自由文本、
+  mute 诊断和破坏性管理键全部隐藏。marker 在公开响应前剥离，总开关及原有写入、
+  generation 守卫不变。旧 key 或被脱敏数据都不能让旧客户端恢复写权限。
+- **circuit breaker 诊断同样可能带出 secret。** 真实失败可能把展开后的可执行
+  路径写进 mute 原因。现在只要 hook 可能有展开值，或 matcher 已被展开，就不再公开
+  `muteMessage`。core 内部仍保留原始错误；不涉及 exec 参数、matcher 展开、
+  `$` 命令占位或 resolver 原文元数据的 literal shell-form spawn 错误仍可显示。
+  当前投影中的普通 literal command、URL、prompt 仍可展示。
+- **回归臂刻意区分信息保留与隐私。** 一臂让带 key 的展开 command/env/header/text
+  故意缺少当前 marker；另一臂证明当前 literal 投影仍保留，同时 transport marker
+  不泄漏。真实 `spawn` ENOENT 驱动真实 `HookCircuitBreaker`，先证明原始诊断确实
+  存在，再检查两个公开状态形状都不再包含它。这些测试不修改原设置、命令身份或
+  审批 hash。独立daemon与浏览器场景仍作为单独验收腿运行。
+
+- **运行时校验，而非仅有类型声明。** 后续审计确认，弱校验嵌套设置可能在 timeout
+  甚至 command 本身携带展开后的 secret。当前与 legacy 序列化现在都只保留有限数字、
+  真实布尔、已知枚举值和对应位置所需的纯字符串数组。未知 event/source/health 枚举
+  与复合值均隐藏；空占位不支持 key 或推断出 `ok`。正常 literal 字段仍然保留。
 
 ## 后续
 

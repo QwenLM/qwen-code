@@ -19,6 +19,11 @@
 
 import type { ServeHookConfig } from '@qwen-code/acp-bridge/status';
 import {
+  hookBoolean,
+  hookFiniteNumber,
+  hookShell,
+} from '@qwen-code/serve/support/runtime/hook-wire-shape.js';
+import {
   getHookOriginalStringArray,
   getHookOriginalText,
 } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
@@ -30,59 +35,84 @@ import {
 function displayHookText(
   config: HookConfig,
   field: string,
-  fallback: string | undefined,
+  fallback: unknown,
 ): string | undefined {
-  return getHookOriginalText(config, field) ?? fallback;
+  const original = getHookOriginalText(config, field);
+  if (original !== undefined) return original;
+  return typeof fallback === 'string' ? fallback : undefined;
+}
+
+function literalStringArray(
+  config: HookConfig,
+  field: string,
+  fallback: unknown,
+): string[] | undefined {
+  const original = getHookOriginalStringArray(config, field);
+  if (original !== undefined) return original;
+  if (!Array.isArray(fallback)) return undefined;
+  const list: unknown[] = fallback;
+  return list.every((item) => typeof item === 'string')
+    ? (list as string[])
+    : undefined;
+}
+
+// Keep optional fields absent: presence alone can signal exec-form to callers.
+function definedFields<T extends Record<string, unknown>>(
+  fields: T,
+): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== undefined),
+  ) as Partial<T>;
 }
 
 export function serializeHookConfig(config: HookConfig): ServeHookConfig {
   switch (config.type) {
     case 'command': {
-      const command =
-        'commandForDisplay' in config &&
-        typeof config.commandForDisplay === 'string'
+      const command = displayHookText(
+        config,
+        'command',
+        'commandForDisplay' in config
           ? config.commandForDisplay
-          : config.command;
+          : config.command,
+      );
+      const args = literalStringArray(
+        config,
+        'args',
+        'argsForDisplay' in config ? config.argsForDisplay : config.args,
+      );
       return {
         type: 'command',
-        command,
-        ...(config.env &&
-        Object.keys(config.env).some((key) =>
-          process.platform === 'win32' ? /^path$/i.test(key) : key === 'PATH',
-        )
-          ? { hasCustomPath: true }
-          : {}),
-        // Raw exec-form args can carry resolved secrets; the wire carries
-        // only the redacted display text (argsForDisplay preferred).
-        ...(config.args !== undefined
-          ? { commandText: formatCommandHook({ ...config, command }) }
-          : {}),
-        ...(displayHookText(config, 'name', config.name) !== undefined
-          ? { name: displayHookText(config, 'name', config.name) }
-          : {}),
-        ...(displayHookText(config, 'description', config.description) !==
-        undefined
-          ? {
-              description: displayHookText(
-                config,
-                'description',
-                config.description,
-              ),
-            }
-          : {}),
-        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(config.async !== undefined ? { async: config.async } : {}),
-        ...(config.shell ? { shell: config.shell } : {}),
-        ...(displayHookText(config, 'statusMessage', config.statusMessage) !==
-        undefined
-          ? {
-              statusMessage: displayHookText(
-                config,
-                'statusMessage',
-                config.statusMessage,
-              ),
-            }
-          : {}),
+        command: command ?? '',
+        ...definedFields({
+          commandText:
+            command !== undefined && args !== undefined
+              ? formatCommandHook({ ...config, command, args })
+              : undefined,
+          hasCustomPath:
+            config.env &&
+            typeof config.env === 'object' &&
+            Object.keys(config.env).some((key) =>
+              process.platform === 'win32'
+                ? /^path$/i.test(key)
+                : key === 'PATH',
+            )
+              ? true
+              : undefined,
+          name: displayHookText(config, 'name', config.name),
+          description: displayHookText(
+            config,
+            'description',
+            config.description,
+          ),
+          timeout: hookFiniteNumber(config.timeout),
+          async: hookBoolean(config.async),
+          shell: hookShell(config.shell),
+          statusMessage: displayHookText(
+            config,
+            'statusMessage',
+            config.statusMessage,
+          ),
+        }),
       };
     }
     case 'http': {
@@ -92,88 +122,57 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
       return {
         type: 'http',
         url:
-          getHookOriginalText(config, 'url') ??
-          (typeof urlForDisplay === 'string' ? urlForDisplay : config.url),
-        ...(displayHookText(config, 'name', config.name) !== undefined
-          ? { name: displayHookText(config, 'name', config.name) }
-          : {}),
-        ...(displayHookText(config, 'description', config.description) !==
-        undefined
-          ? {
-              description: displayHookText(
-                config,
-                'description',
-                config.description,
-              ),
-            }
-          : {}),
-        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(getHookOriginalStringArray(config, 'allowedEnvVars') !== undefined
-          ? {
-              allowedEnvVars: getHookOriginalStringArray(
-                config,
-                'allowedEnvVars',
-              ),
-            }
-          : config.allowedEnvVars
-            ? { allowedEnvVars: config.allowedEnvVars }
-            : {}),
-        ...(displayHookText(config, 'if', config.if) !== undefined
-          ? { if: displayHookText(config, 'if', config.if) }
-          : {}),
-        ...(displayHookText(config, 'statusMessage', config.statusMessage) !==
-        undefined
-          ? {
-              statusMessage: displayHookText(
-                config,
-                'statusMessage',
-                config.statusMessage,
-              ),
-            }
-          : {}),
-        ...(config.once !== undefined ? { once: config.once } : {}),
+          displayHookText(
+            config,
+            'url',
+            typeof urlForDisplay === 'string' ? urlForDisplay : config.url,
+          ) ?? '',
+        ...definedFields({
+          name: displayHookText(config, 'name', config.name),
+          description: displayHookText(
+            config,
+            'description',
+            config.description,
+          ),
+          timeout: hookFiniteNumber(config.timeout),
+          allowedEnvVars: literalStringArray(
+            config,
+            'allowedEnvVars',
+            config.allowedEnvVars,
+          ),
+          if: displayHookText(config, 'if', config.if),
+          statusMessage: displayHookText(
+            config,
+            'statusMessage',
+            config.statusMessage,
+          ),
+          once: hookBoolean(config.once),
+        }),
       };
     }
     case 'function':
       return {
         type: 'function',
-        ...(displayHookText(config, 'id', config.id) !== undefined
-          ? { id: displayHookText(config, 'id', config.id) }
-          : {}),
-        ...(displayHookText(config, 'name', config.name) !== undefined
-          ? { name: displayHookText(config, 'name', config.name) }
-          : {}),
-        ...(displayHookText(config, 'description', config.description) !==
-        undefined
-          ? {
-              description: displayHookText(
-                config,
-                'description',
-                config.description,
-              ),
-            }
-          : {}),
-        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(displayHookText(config, 'errorMessage', config.errorMessage) !==
-        undefined
-          ? {
-              errorMessage: displayHookText(
-                config,
-                'errorMessage',
-                config.errorMessage,
-              ),
-            }
-          : {}),
-        ...(displayHookText(config, 'statusMessage', config.statusMessage) !==
-        undefined
-          ? {
-              statusMessage: displayHookText(
-                config,
-                'statusMessage',
-                config.statusMessage,
-              ),
-            }
-          : {}),
+        ...definedFields({
+          id: displayHookText(config, 'id', config.id),
+          name: displayHookText(config, 'name', config.name),
+          description: displayHookText(
+            config,
+            'description',
+            config.description,
+          ),
+          timeout: hookFiniteNumber(config.timeout),
+          errorMessage: displayHookText(
+            config,
+            'errorMessage',
+            config.errorMessage,
+          ),
+          statusMessage: displayHookText(
+            config,
+            'statusMessage',
+            config.statusMessage,
+          ),
+        }),
       };
     case 'prompt': {
       const { promptForDisplay } = config as typeof config & {
@@ -182,40 +181,31 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
       return {
         type: 'prompt',
         prompt:
-          getHookOriginalText(config, 'prompt') ??
-          (typeof promptForDisplay === 'string'
-            ? promptForDisplay
-            : config.prompt),
-        ...(displayHookText(config, 'name', config.name) !== undefined
-          ? { name: displayHookText(config, 'name', config.name) }
-          : {}),
-        ...(displayHookText(config, 'description', config.description) !==
-        undefined
-          ? {
-              description: displayHookText(
-                config,
-                'description',
-                config.description,
-              ),
-            }
-          : {}),
-        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(displayHookText(config, 'model', config.model)
-          ? { model: displayHookText(config, 'model', config.model) }
-          : {}),
-        ...(displayHookText(config, 'statusMessage', config.statusMessage) !==
-        undefined
-          ? {
-              statusMessage: displayHookText(
-                config,
-                'statusMessage',
-                config.statusMessage,
-              ),
-            }
-          : {}),
+          displayHookText(
+            config,
+            'prompt',
+            typeof promptForDisplay === 'string'
+              ? promptForDisplay
+              : config.prompt,
+          ) ?? '',
+        ...definedFields({
+          name: displayHookText(config, 'name', config.name),
+          description: displayHookText(
+            config,
+            'description',
+            config.description,
+          ),
+          timeout: hookFiniteNumber(config.timeout),
+          model: displayHookText(config, 'model', config.model),
+          statusMessage: displayHookText(
+            config,
+            'statusMessage',
+            config.statusMessage,
+          ),
+        }),
       };
     }
     default:
-      return { type: (config as { type: string }).type };
+      return { type: 'unknown' };
   }
 }

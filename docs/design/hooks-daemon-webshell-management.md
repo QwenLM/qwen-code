@@ -131,9 +131,23 @@ against the workspace cwd, and never execute anything.
 `packages/cli/src/serve/workspace-hooks-status.ts` enriches the status the
 facade already returns (live ACP child listing, or the idle placeholder):
 
-- every entry gains `health`. The ACP child computes `hookKey` before redacting
-  exec arguments. A hook from an older child without a key is read-only:
-  `commandText` is for display, not enough to reconstruct the key;
+- health is emitted only when a diagnosis exists; missing proof does not
+  fabricate an `ok`. The ACP child computes `hookKey` before redacting
+  exec arguments and marks its literal-safe projection internally for the
+  daemon. The marker is stripped from management responses. A legacy child
+  payload without that marker is conservatively projected read-only, even if
+  it already carries a key: potentially expanded command/URL/prompt/text,
+  matcher, free-form diagnostics and destructive identities are withheld.
+  Required text fields are empty placeholders and do not become management
+  keys or support an inferred `ok` health; event/source/enabled/health state
+  remains available and the global toggle remains usable. `commandText` is
+  never enough to reconstruct a key;
+- both serializers apply a runtime whitelist instead of trusting TypeScript
+  types alone. Finite numbers, real booleans, known shell/event/source/health
+  enums and pure string arrays can be retained; compound or unknown values are
+  omitted, never stringified. Invalid required command/URL/prompt text becomes
+  an empty placeholder and cannot support a management key or an inferred
+  healthy status;
 - primary and qualified GET and DELETE resolve placeholders with the selected
   `runtime.env.effectiveEnv` so both identify the same hook even when the
   primary workspace has different environment values;
@@ -155,12 +169,19 @@ facade already returns (live ACP child listing, or the idle placeholder):
 - for health, retain a child `broken` and never downgrade it. A unique
   settings match can refine a plain `ok` (missing file/script, platform,
   and legacy timeout checks); ambiguous keys are not upgraded from masked
-  data. Both child- and serve-derived free-form diagnostics are stripped
-  when they could carry expanded values;
+  data. Both child- and serve-derived free-form diagnostics, including
+  circuit-breaker `muteMessage` text, are stripped when they could carry
+  expanded values. Literal shell-form spawn errors remain visible only when
+  no exec arguments, matcher expansion, `$` command placeholders, or
+  resolver-original-value metadata can be involved;
 - `brokenCount` counts entries whose health is `broken`.
 
 The facade's `getWorkspaceHooksStatus` calls the enrichment for both the
-primary and the qualified GET, so the two surfaces cannot drift.
+primary and the qualified GET, so the two surfaces cannot drift. It projects
+incoming child data before the settings read/fallback path, so an exception
+cannot expose the unprocessed child payload. The session hooks GET applies the
+same projection before returning its response. Withheld values are never used
+to infer a destructive identity.
 
 ### Write routes
 
@@ -376,9 +397,10 @@ New interactive copy is available in EN, zh-CN, zh-TW, ru and ar.
 
 ## Acceptance criteria
 
-1. Both GET surfaces return `health`, `disabledHookKeys`, `allHooksDisabled`,
-   its source scope when set, and `brokenCount`. Manageable entries have a
-   `hookKey`; hooks without a key from an older child stay read-only.
+1. Both GET surfaces return `health`, `allHooksDisabled`, its source scope
+   when set, and `brokenCount`, while withholding the raw `disabledHookKeys`
+   list. Entries with a safe literal key remain manageable; an expanded matcher
+   or an unmarked legacy payload (even one already carrying a key) is read-only.
 2. PATCH/DELETE on the primary surface write user or workspace scope; the
    qualified surface refuses user scope with 400 and never touches the global
    file.
@@ -625,6 +647,47 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   failures are genuinely inherited from #16771 (env-independent; reverting only
   `session-control-plane.ts` to `6ea8e197c3d^` turns them green, 1173/1173).
 - **Verification at 228fc93f3ca.** Full build and typecheck exit 0; CLI eight-file battery 1694/1694 (incl. wire-boundary and process-env-guard); Web Shell seven-suite battery 811/811 (incl. the chat-core source-graph boundary); serve-boundary + acp-boundary + ratchet gates 45 passed / 1 skipped; SDK hooks 4/4; lint 0 and Prettier clean; managed-host 0/8 daemon markers with positives; transcript clean of daemon markers; paired export base 2,194,876 / head 2,194,757 (merge-base a9a529b4a5c); Chromium E2E 3/3 and container WebKit 1/1 refreshed at this head; real-daemon probe 16/16 with whole-body secret-absence assertions. Round-5 deltas: command env and http headers fully off the hook wire (wire-boundary tests; re-adding either kills them); the hooks manage dialog moved to a daemon-free capability registry registered only by the daemon app entry (build-time stub withdrawn; the chat-core boundary test pins the source graph); the hook key contract lives in packages/serve/src/support/runtime per the serve import-boundary gate. Attribution correction: the 78 managed-parent failures are a local QWEN_CODE_SERVE=1 env-leak false red (cleared: 1030/1030); the 4 acp-bridge shutdown failures remain inherited from #16771 (single-file control arm). CI at d78260ffb9a: Lint ENOLOCK isolated-home cache transient plus two aggregation-gate cascades; full rerun issued.
+
+## Revision (2026-12-13, adversarial privacy audit)
+
+- **Legacy payloads needed a separate admission boundary.** The old child
+  serializer sends command `env`, HTTP `headers`, and resolved text. The
+  daemon's spread of a child entry could therefore leak these values even when
+  the new serializer was secret-free. Enrichment alone also allowed the
+  settings-failure fallback to return unprocessed child data. The daemon now
+  normalizes child status before that path and before session-hook responses.
+- **Projection evidence is not an authorization input.** The current child
+  adds `HOOK_PUBLIC_PROJECTION` only after its real serializer; it is not read
+  from settings or inferred from `hookKey`. Unmarked payloads are reduced to
+  typed event/source/enabled/health state and required empty command/URL/prompt
+  fields. Text, matcher, hookId and disabled-reason text, mute diagnostics and
+  the destructive management key are withheld. The marker is removed before
+  public responses, and the global toggle and normal write/generation guards
+  remain unchanged. Older clients cannot be made writable on the strength of a
+  redacted payload or an old key.
+- **Runtime validation, not just type declarations.** Follow-up review found
+  that weakly validated nested settings could put expanded secrets in fields
+  such as timeout, or even command itself. Both current and legacy serializers
+  now retain only finite numbers, real booleans, known enum values and pure
+  string arrays where those types are expected. Unknown event/source/health
+  enums and compound values are withheld; placeholders never support a key or
+  an inferred `ok`. Healthy literal fields remain present.
+- **Circuit-breaker diagnostics are another secret-bearing surface.** A real
+  failure can put the expanded executable path in the mute reason. Public
+  `muteMessage` is now omitted whenever the hook may have expanded values or
+  its matcher was expanded. Core retains the original error internally. Literal
+  shell-form spawn errors remain visible only when no exec arguments, matcher
+  expansion, `$` command placeholders, or resolver-original-value metadata can
+  be involved. Ordinary literal commands, URLs, and prompts remain visible
+  through the current projection.
+- **The regression arms are deliberately asymmetric.** One arm has a legacy
+  key alongside expanded command/env/header/text despite having no current
+  marker; another proves that a current literal projection survives while the
+  transport marker does not escape. A real `spawn` ENOENT feeds a real
+  `HookCircuitBreaker`, first demonstrating the raw diagnostic and then checking
+  that both public status shapes omit it. These tests do not change the
+  original raw settings, command identity, or approval hash. The independently
+  executed daemon and browser scenarios remain separate acceptance legs.
 
 ## Follow-up
 

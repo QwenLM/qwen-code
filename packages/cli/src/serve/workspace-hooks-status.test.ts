@@ -8,10 +8,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { ServeWorkspaceHooksStatus } from '@qwen-code/acp-bridge/status';
+import {
+  HOOK_PUBLIC_PROJECTION,
+  type ServeWorkspaceHooksStatus,
+} from '@qwen-code/acp-bridge/status';
 import { loadSettings } from '../config/settings.js';
 import { computeHookKey } from './hooks-management-contract.js';
-import { enrichWorkspaceHooksStatus } from './workspace-hooks-status.js';
+import {
+  enrichWorkspaceHooksStatus,
+  sanitizeChildHooksStatus,
+} from './workspace-hooks-status.js';
 
 const mockedHome = vi.hoisted(() => ({ dir: '' }));
 vi.mock('node:os', async (importOriginal) => {
@@ -48,6 +54,7 @@ function baseStatus(): ServeWorkspaceHooksStatus {
         enabled: true,
         config: command,
         hookKey: key,
+        publicProjection: HOOK_PUBLIC_PROJECTION,
       },
       {
         kind: 'hook',
@@ -57,6 +64,7 @@ function baseStatus(): ServeWorkspaceHooksStatus {
         enabled: true,
         config: brokenCommand,
         hookKey: brokenKey,
+        publicProjection: HOOK_PUBLIC_PROJECTION,
       },
     ],
     events: {},
@@ -105,8 +113,10 @@ describe('enrichWorkspaceHooksStatus', () => {
       const shell = { type: 'command' as const, command: 'node' };
       status.hooks[0].config = { ...shell, ...display };
       delete status.hooks[0].hookKey;
+      delete status.hooks[0].publicProjection;
       status.hooks.push({
         ...status.hooks[0],
+        publicProjection: HOOK_PUBLIC_PROJECTION,
         config: shell,
         hookKey: computeHookKey('PreToolUse', 'Bash', shell),
       });
@@ -439,6 +449,165 @@ describe('enrichWorkspaceHooksStatus', () => {
       }
     },
   );
+
+  it('retains current child literal data without exposing its transport marker', () => {
+    const result = sanitizeChildHooksStatus(baseStatus());
+    expect(result.hooks[0].config).toEqual(command);
+    expect(result.hooks[0].matcher).toBe('Bash');
+    expect(result.hooks[0].hookKey).toBe(key);
+    expect(result.hooks[0].enabled).toBe(true);
+    expect(result.hooks[0].publicProjection).toBeUndefined();
+  });
+
+  it('fails closed on secret-bearing text and management identity from a legacy child', () => {
+    const secret = 'legacy-child-secret';
+    const status = baseStatus();
+    status.hooks = [
+      {
+        kind: 'hook',
+        eventName: 'PreToolUse',
+        source: 'user',
+        enabled: false,
+        matcher: secret,
+        hookKey: `v1:PreToolUse:${secret}:aaaaaaaaaaaaaaaa`,
+        disabledReason: `disabled ${secret}`,
+        hookId: secret,
+        config: {
+          type: 'command',
+          command: `/resolved/${secret}/hook`,
+          commandText: `/resolved/${secret}/hook ${secret}`,
+          env: { TOKEN: secret },
+          name: secret,
+          description: secret,
+          timeout: 30,
+          async: true,
+        },
+        health: { status: 'broken', code: 'missing_script', message: secret },
+        muteMessage: `Last error: spawn ${secret} ENOENT`,
+      },
+      {
+        kind: 'hook',
+        eventName: 'PreToolUse',
+        source: 'user',
+        enabled: true,
+        config: {
+          type: 'http',
+          url: `https://${secret}@example.invalid`,
+          headers: { Authorization: `Bearer ${secret}` },
+          name: secret,
+          timeout: 30,
+        },
+      },
+    ] as unknown as ServeWorkspaceHooksStatus['hooks'];
+    expect(JSON.stringify(status)).toContain(secret);
+
+    const result = sanitizeChildHooksStatus(status);
+    expect(JSON.stringify(result)).not.toContain(secret);
+    expect(result.hooks[0].config).toEqual({
+      type: 'command',
+      command: '',
+      timeout: 30,
+      async: true,
+    });
+    expect(result.hooks[0].hookKey).toBeUndefined();
+    expect(result.hooks[0].matcher).toBeUndefined();
+    expect(result.hooks[0].disabledReason).toBeUndefined();
+    expect(result.hooks[0].hookId).toBeUndefined();
+    expect(result.hooks[0].muteMessage).toBeUndefined();
+    expect(result.hooks[0].health).toEqual({
+      status: 'broken',
+      code: 'missing_script',
+    });
+    expect(result.hooks[1].config).toEqual({
+      type: 'http',
+      url: '',
+      timeout: 30,
+    });
+    expect(status.hooks[0]).toHaveProperty('config.env.TOKEN', secret);
+
+    const withoutHealth = enrichWorkspaceHooksStatus(
+      sanitizeChildHooksStatus({ ...status, hooks: [status.hooks[1]] }),
+      load(),
+    );
+    expect(withoutHealth.hooks[0].health).toBeUndefined();
+    expect(withoutHealth.brokenCount).toBe(0);
+  });
+
+  it('drops compound legacy metadata without dropping validated scalar state', () => {
+    const secret = 'nested-legacy-secret';
+    const status = baseStatus();
+    const entry = {
+      ...status.hooks[0],
+      source: { token: secret },
+      eventName: { token: secret },
+      enabled: { token: secret },
+      sequential: { token: secret },
+      config: {
+        type: 'command',
+        command: secret,
+        timeout: { token: secret },
+        async: { token: secret },
+        shell: { token: secret },
+      },
+      health: {
+        status: 'broken',
+        code: { token: secret },
+        message: { token: secret },
+      },
+    } as unknown as ServeWorkspaceHooksStatus['hooks'][number];
+    // This is deliberately an older payload without the current projection.
+    delete entry.publicProjection;
+    const result = sanitizeChildHooksStatus({
+      ...status,
+      hooks: [entry],
+    });
+    expect(JSON.stringify(result)).not.toContain(secret);
+    expect(result.hooks[0].config).toEqual({
+      type: 'command',
+      command: '',
+    });
+    expect(result.hooks[0].source).toBe('session');
+    expect(result.hooks[0].eventName).toBe('unknown');
+    expect(result.hooks[0].enabled).toBe(false);
+    expect(result.hooks[0].sequential).toBeUndefined();
+    expect(result.hooks[0].health).toEqual({ status: 'broken' });
+
+    const valid = sanitizeChildHooksStatus({
+      ...status,
+      hooks: [
+        {
+          ...entry,
+          source: 'user',
+          eventName: 'PreToolUse',
+          enabled: true,
+          sequential: true,
+          config: {
+            type: 'command',
+            command: 'literal',
+            timeout: 30,
+            async: false,
+            shell: 'bash',
+          },
+          health: { status: 'broken', code: 'missing_script' },
+        },
+      ],
+    });
+    expect(valid.hooks[0].source).toBe('user');
+    expect(valid.hooks[0].enabled).toBe(true);
+    expect(valid.hooks[0].sequential).toBe(true);
+    expect(valid.hooks[0].config).toEqual({
+      type: 'command',
+      command: '',
+      timeout: 30,
+      async: false,
+      shell: 'bash',
+    });
+    expect(valid.hooks[0].health).toEqual({
+      status: 'broken',
+      code: 'missing_script',
+    });
+    expect(entry.config.timeout).toEqual({ token: secret });
+  });
 
   it('keeps the approval fields and idle placeholder shape intact', () => {
     const idle: ServeWorkspaceHooksStatus = {

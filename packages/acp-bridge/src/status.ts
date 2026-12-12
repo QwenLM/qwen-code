@@ -1718,6 +1718,8 @@ export interface ServeHookHealthStatus {
   message?: string;
 }
 
+export const HOOK_PUBLIC_PROJECTION = 'redacted-v1' as const;
+
 export interface ServeHookEntry {
   kind: 'hook';
   eventName: string;
@@ -1728,6 +1730,8 @@ export interface ServeHookEntry {
   enabled: boolean;
   /** Why a disabled hook is off; absent when enabled or the reason is entry-local. */
   disabledReason?: string;
+  /** Child-to-daemon marker for already-redacted data; not a management field. */
+  publicProjection?: typeof HOOK_PUBLIC_PROJECTION;
   /** Stable management key (v1 contract shared with hooks-core). */
   hookKey?: string;
   disabledScopes?: Array<'user' | 'workspace' | 'system' | 'systemDefaults'>;

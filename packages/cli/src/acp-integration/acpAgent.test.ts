@@ -1392,6 +1392,7 @@ import {
   registerCreateSubSessionTool,
 } from './session/Session.js';
 import {
+  HOOK_PUBLIC_PROJECTION,
   IDLE_HOOK_EVENTS,
   SERVE_STATUS_EXT_METHODS,
   SERVE_CONTROL_EXT_METHODS,
@@ -2700,6 +2701,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     vi.clearAllMocks();
     delete process.env['QWEN_CODE_PRIVATE_ACP_CAPABILITY'];
     delete process.env['QWEN_SERVE_MCP_CLIENT_BUDGET'];
+    delete process.env['QWEN_SERVE_MCP_BUDGET_MODE'];
     mockExtractDaemonTraceContext.mockReturnValue(undefined);
     mockMcpApprovals.getState.mockReturnValue('approved');
     mockMcpApprovals.setState.mockResolvedValue(undefined);
@@ -2781,6 +2783,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   afterEach(() => {
     delete process.env['QWEN_CODE_PRIVATE_ACP_CAPABILITY'];
     delete process.env['QWEN_SERVE_MCP_CLIENT_BUDGET'];
+    delete process.env['QWEN_SERVE_MCP_BUDGET_MODE'];
     processExitSpy.mockRestore();
     stdinDestroySpy.mockRestore();
     stdoutDestroySpy.mockRestore();
@@ -12811,6 +12814,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       },
     }) as AgentLike;
     delete process.env['QWEN_SERVE_MCP_CLIENT_BUDGET'];
+    delete process.env['QWEN_SERVE_MCP_BUDGET_MODE'];
 
     mockMcpApprovals.getState.mockReturnValue('pending');
 
@@ -13554,6 +13558,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             // `env` is deliberately absent: resolved secrets stay off the wire.
           },
           hookKey: 'v1:PreToolUse:run_shell_command:befe8aea78303b11',
+          publicProjection: HOOK_PUBLIC_PROJECTION,
           source: 'user',
           matcher: 'run_shell_command',
           sequential: true,
@@ -13571,6 +13576,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             once: true,
           },
           hookKey: 'v1:Stop:*:6d73f9365ff94c09',
+          publicProjection: HOOK_PUBLIC_PROJECTION,
           source: 'project',
           enabled: true,
           health: { status: 'ok' },
@@ -44248,6 +44254,11 @@ describe('createWorkspaceMcpBudget — env parsing', () => {
   const KEY = 'QWEN_SERVE_MCP_CLIENT_BUDGET';
   const MODE = 'QWEN_SERVE_MCP_BUDGET_MODE';
   const onEvent = vi.fn();
+
+  beforeEach(() => {
+    delete process.env[KEY];
+    delete process.env[MODE];
+  });
 
   afterEach(() => {
     delete process.env[KEY];

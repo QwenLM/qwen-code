@@ -8,9 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  ServeHookHealthStatus,
-  ServeWorkspaceHooksStatus,
+import {
+  HOOK_PUBLIC_PROJECTION,
+  type ServeHookHealthStatus,
+  type ServeWorkspaceHooksStatus,
 } from '@qwen-code/acp-bridge/status';
 import { loadSettings } from '../config/settings.js';
 import { computeHookKey } from './hooks-management-contract.js';
@@ -70,6 +71,7 @@ function health(
       matcher: 'Bash',
       source: 'user',
       enabled: true,
+      publicProjection: HOOK_PUBLIC_PROJECTION,
       config: definition,
       hookKey: key,
       ...(hook ? { health: hook } : {}),

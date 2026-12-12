@@ -213,4 +213,104 @@ describe('serializeHookConfig wire boundary', () => {
       }),
     ).toEqual({ type: 'prompt', prompt: 'bye', model: 'm' });
   });
+
+  it('rejects expanded object-shaped config fields without dropping valid scalars', () => {
+    const secret = 'nested-runtime-secret';
+    const resolved = resolveEnvVarsInObjectWithHooks(
+      {
+        hooks: {
+          type: HookType.Command,
+          command: 'echo ok',
+          timeout: { token: '$HOOK_SECRET' },
+          async: { token: '$HOOK_SECRET' },
+          shell: 'bash',
+        },
+      },
+      { HOOK_SECRET: secret },
+      { processEnvFallback: false },
+    ).hooks as {
+      timeout: { token: string };
+      async: { token: string };
+    };
+    expect(resolved.timeout.token).toBe(secret);
+    expect(resolved.async.token).toBe(secret);
+    const wire = serializeHookConfig(resolved as unknown as HookConfig);
+    expect(wire).toEqual({
+      type: HookType.Command,
+      command: 'echo ok',
+      shell: 'bash',
+    });
+    const normal = serializeHookConfig({
+      type: HookType.Command,
+      command: 'echo ok',
+      timeout: 30,
+      async: true,
+      shell: 'bash',
+    });
+    expect(normal).toEqual({
+      type: HookType.Command,
+      command: 'echo ok',
+      timeout: 30,
+      async: true,
+      shell: 'bash',
+    });
+  });
+
+  it('does not serialize an object command or arguments containing objects', () => {
+    const secret = 'nested-command-secret';
+    const resolved = resolveEnvVarsInObjectWithHooks(
+      {
+        hooks: {
+          type: HookType.Command,
+          command: { token: '$HOOK_SECRET' },
+          args: ['--check', { token: '$HOOK_SECRET' }],
+          timeout: 30,
+          async: false,
+          shell: 'powershell',
+        },
+      },
+      { HOOK_SECRET: secret },
+      { processEnvFallback: false },
+    ).hooks as { command: { token: string } };
+    expect(resolved.command.token).toBe(secret);
+    const wire = serializeHookConfig(resolved as unknown as HookConfig);
+    expect(wire).toEqual({
+      type: HookType.Command,
+      command: '',
+      timeout: 30,
+      async: false,
+      shell: 'powershell',
+    });
+    expect(JSON.stringify(wire)).not.toContain(secret);
+  });
+
+  it('rejects nested HTTP metadata but preserves literal text and ordinary numbers', () => {
+    const secret = 'nested-http-secret';
+    const resolved = resolveEnvVarsInObjectWithHooks(
+      {
+        hooks: {
+          type: HookType.Http,
+          url: 'https://example.invalid/hook',
+          timeout: { token: '$HOOK_SECRET' },
+          once: { token: '$HOOK_SECRET' },
+          allowedEnvVars: ['SAFE_NAME', { token: '$HOOK_SECRET' }],
+        },
+      },
+      { HOOK_SECRET: secret },
+      { processEnvFallback: false },
+    ).hooks;
+    const wire = serializeHookConfig(resolved as unknown as HookConfig);
+    expect(wire).toEqual({
+      type: HookType.Http,
+      url: 'https://example.invalid/hook',
+    });
+    expect(JSON.stringify(wire)).not.toContain(secret);
+    expect(
+      serializeHookConfig({
+        type: HookType.Prompt,
+        prompt: 'literal prompt',
+        timeout: 30,
+      }),
+    ).toEqual({ type: HookType.Prompt, prompt: 'literal prompt', timeout: 30 });
+  });
 });

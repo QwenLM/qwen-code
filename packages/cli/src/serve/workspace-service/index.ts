@@ -94,7 +94,10 @@ import {
   installWorkspaceSkill,
   WorkspaceSkillManagementError,
 } from '../workspace-skill-management.js';
-import { enrichWorkspaceHooksStatus } from '../workspace-hooks-status.js';
+import {
+  enrichWorkspaceHooksStatus,
+  sanitizeChildHooksStatus,
+} from '../workspace-hooks-status.js';
 
 import {
   WorkspacePermissionRulesSessionRequiredError,
@@ -842,6 +845,8 @@ export function createDaemonWorkspaceService(
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
         includeHealth !== undefined ? { includeHealth } : undefined,
       );
+      // Project child data before any fallback that could return it directly.
+      status = sanitizeChildHooksStatus(status);
       // Management enrichment (hookKey, health, persisted disable state) is
       // best-effort: a settings read failure still answers the base status.
       try {

@@ -5,7 +5,16 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
 import type { Config } from '@qwen-code/qwen-code-core';
+import {
+  getCircuitBreakerKey,
+  HookCircuitBreaker,
+} from '@qwen-code/qwen-code-core/hooks/hook-circuit-breaker.js';
+import { HOOK_PUBLIC_PROJECTION } from '@qwen-code/acp-bridge/status';
 import {
   HookEventName,
   HookType,
@@ -200,5 +209,117 @@ describe('hook status original-text projection', () => {
       ),
     );
     expect(JSON.stringify({ workspace, session })).not.toContain(secret);
+  });
+});
+
+describe('hook error text projection', () => {
+  async function afterSpawnFailure(config: CommandHookConfig, dir: string) {
+    const spawnError = await new Promise<NodeJS.ErrnoException>((resolve) => {
+      const child = spawn(config.command, config.args ?? [], {
+        stdio: 'ignore',
+      });
+      child.once('error', resolve);
+    });
+    expect(spawnError.code).toBe('ENOENT');
+    const breaker = new HookCircuitBreaker(1);
+    const key = getCircuitBreakerKey(config, HookEventName.Notification);
+    breaker.recordOutcome(key, config, {
+      hookConfig: config,
+      eventName: HookEventName.Notification,
+      success: false,
+      outcome: 'non_blocking_error',
+      error: spawnError,
+      duration: 1,
+    });
+    const rawMuteMessage = breaker.getMuteState(
+      key,
+      config,
+      HookEventName.Notification,
+    )?.message;
+    const entry = {
+      eventName: HookEventName.Notification,
+      hookId: 'spawn-failure',
+      source: 'user',
+      config,
+    };
+    const hookSystem = {
+      getHookCircuitBreaker: () => breaker,
+      getAllHooks: () => [entry],
+      getSessionHooksManager: () => ({
+        getAllSessionHooks: () => [entry],
+      }),
+    };
+    const world = {
+      getSessionId: () => 'test-session',
+      getTargetDir: () => dir,
+      getDisableAllHooks: () => false,
+      getBareMode: () => false,
+      isSafeMode: () => false,
+      isTrustedFolder: () => true,
+      getHookSystem: () => hookSystem,
+    } as unknown as Config;
+    return {
+      rawMuteMessage,
+      workspace: buildWorkspaceHooksStatus(world, true, {}),
+      session: buildSessionHooksStatus(world, 'test-session'),
+    };
+  }
+
+  it('suppresses expanded spawn paths in mute messages while keeping literal display', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-mute-secret-'));
+    try {
+      const secret = 'resolved-hook-path-secret';
+      const config = resolveEnvVarsInObject(
+        {
+          type: HookType.Command,
+          command: '${PRIVATE_HOOK_BIN}',
+          args: [],
+        },
+        { PRIVATE_HOOK_BIN: path.join(dir, secret) },
+        { resolveCommandHooks: true, processEnvFallback: false },
+      ) as CommandHookConfig;
+      const result = await afterSpawnFailure(config, dir);
+      expect(result.rawMuteMessage).toContain(secret);
+      expect(result.workspace.hooks[0].muteMessage).toBeUndefined();
+      expect(result.session.hooks[0].muteMessage).toBeUndefined();
+      expect(
+        JSON.stringify({
+          workspace: result.workspace,
+          session: result.session,
+        }),
+      ).not.toContain(secret);
+      expect(result.workspace.hooks[0].publicProjection).toBe(
+        HOOK_PUBLIC_PROJECTION,
+      );
+      expect(result.session.hooks[0].publicProjection).toBe(
+        HOOK_PUBLIC_PROJECTION,
+      );
+      expect(result.workspace.hooks[0].config).toMatchObject({
+        command: '${PRIVATE_HOOK_BIN}',
+        commandText: '${PRIVATE_HOOK_BIN}',
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves literal spawn errors when no expansion is possible', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-mute-literal-'));
+    try {
+      const config: CommandHookConfig = {
+        type: HookType.Command,
+        command: path.join(dir, 'literal-missing-hook'),
+      };
+      const result = await afterSpawnFailure(config, dir);
+      expect(result.rawMuteMessage).toContain('literal-missing-hook');
+      expect(result.workspace.hooks[0].muteMessage).toContain(
+        'literal-missing-hook',
+      );
+      expect(result.session.hooks[0].muteMessage).toContain(
+        'literal-missing-hook',
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
