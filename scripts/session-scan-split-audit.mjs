@@ -1021,19 +1021,23 @@ export function runCli(
     fs.existsSync(args.monolithDir) &&
     fs.existsSync(srcDir)
   ) {
-    // Containment, not equality: readSourceFiles recurses, so the crate root,
-    // `src/..` and a symlink to the crate all read the crate's own file set and
-    // would certify a self-comparison as clean.
+    // Containment in both directions, not equality: readSourceFiles recurses,
+    // so the crate root, `src/..` and a symlink to the crate read the crate's
+    // own file set, and so does an ancestor that holds no other .rs files
+    // (`packages/core/vendor` in this repo). Either way the audit would
+    // certify a self-comparison as clean.
     const crateReal = fs.realpathSync(args.crateDir);
-    const rel = path.relative(crateReal, fs.realpathSync(args.monolithDir));
-    const inside =
-      rel === '' ||
-      (rel !== '..' &&
-        !rel.startsWith(`..${path.sep}`) &&
-        !path.isAbsolute(rel));
-    if (inside)
+    const baseReal = fs.realpathSync(args.monolithDir);
+    const contains = (from, to) => {
+      const r = path.relative(from, to);
+      return (
+        r === '' ||
+        (r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r))
+      );
+    };
+    if (contains(crateReal, baseReal) || contains(baseReal, crateReal))
       throw new Error(
-        `--monolith-dir resolves to the crate under test (${crateReal}) or a directory inside it; pass the baseline crate's src/ directory`,
+        `--monolith-dir resolves to the crate under test (${crateReal}), a directory inside it, or an ancestor of it; pass the baseline crate's src/ directory`,
       );
   }
   const monolith = args.monolithDir

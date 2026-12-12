@@ -423,6 +423,15 @@ describe('session-scan split audit CLI', () => {
     );
     const sym = path.join(symParent, 'src-link');
     fs.symlinkSync(path.join(crate, 'src'), sym);
+    // An ancestor holding no other .rs files is the shape that actually
+    // certifies a self-comparison as clean. os.tmpdir() holds unrelated
+    // entries, so it is not a deterministic witness for that.
+    const ancParent = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-anc-'),
+    );
+    const ancCrate = path.join(ancParent, 'crate');
+    fs.mkdirSync(path.join(ancCrate, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(ancCrate, 'src', 'json.rs'), lines.join('\n'));
     try {
       const direct = spawnSync(
         process.execPath,
@@ -450,12 +459,15 @@ describe('session-scan split audit CLI', () => {
       // R9-1: readSourceFiles recurses, so the crate root, `src/..` and a
       // symlink to the crate read the same file set as `src` and must be
       // refused too — otherwise the reverse gate certifies a self-comparison.
+      // The mirror direction is an ancestor of the crate, which recurses into
+      // the same files.
       const crateLink = path.join(symParent, 'crate-link');
       fs.symlinkSync(crate, crateLink, 'dir');
       for (const tautology of [
         crate,
         path.join(crate, 'src', '..'),
         crateLink,
+        path.join(crate, '..'),
       ]) {
         const via = spawnSync(
           process.execPath,
@@ -465,6 +477,23 @@ describe('session-scan split audit CLI', () => {
         expect(via.status).not.toBe(0);
         expect(via.stderr).toContain('resolves to the crate under test');
       }
+
+      // An ancestor holding only the crate under test reads exactly its file
+      // set, so it used to print clean and exit 0.
+      const viaAncestor = spawnSync(
+        process.execPath,
+        [
+          script,
+          '--monolith-dir',
+          ancParent,
+          '--crate-dir',
+          ancCrate,
+          '--json',
+        ],
+        opts,
+      );
+      expect(viaAncestor.status).not.toBe(0);
+      expect(viaAncestor.stderr).toContain('resolves to the crate under test');
 
       // An independent directory with byte-identical contents is a genuine
       // clean reverse run and must still exit 0.
@@ -490,6 +519,7 @@ describe('session-scan split audit CLI', () => {
       fs.rmSync(crate, { recursive: true, force: true });
       fs.rmSync(otherCopy, { recursive: true, force: true });
       fs.rmSync(symParent, { recursive: true, force: true });
+      fs.rmSync(ancParent, { recursive: true, force: true });
     }
   });
 
