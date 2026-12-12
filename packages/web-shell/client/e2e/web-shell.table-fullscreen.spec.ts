@@ -55,6 +55,12 @@ async function clickAtCenter(page: Page, control: Locator) {
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 }
 
+async function collapseLongText(page: Page) {
+  await page
+    .getByRole('button', { name: 'Collapse text', exact: true })
+    .click();
+}
+
 async function openFixture(
   page: Page,
   testInfo: TestInfo,
@@ -133,9 +139,7 @@ test.describe('enhanced table fullscreen', () => {
     page,
   }, testInfo) => {
     await openFixture(page, testInfo);
-    await page
-      .getByRole('button', { name: 'Collapse text', exact: true })
-      .click();
+    await collapseLongText(page);
     await page.locator('tbody [data-overflow-tooltip="cell"]').first().hover();
     await expect(
       page.locator('[data-overflow-tooltip-content]'),
@@ -166,9 +170,7 @@ test.describe('enhanced table fullscreen', () => {
         width: 1000,
         markdown: tooltipFixture,
       });
-      await page
-        .getByRole('button', { name: 'Collapse text', exact: true })
-        .click();
+      await collapseLongText(page);
       const button = page.getByRole('button', { name: control });
       await expect(button).toHaveAttribute('aria-expanded', 'false');
       await page.locator(target).hover();
@@ -188,9 +190,7 @@ test.describe('enhanced table fullscreen', () => {
       width: 1000,
       markdown: tooltipFixture,
     });
-    await page
-      .getByRole('button', { name: 'Collapse text', exact: true })
-      .click();
+    await collapseLongText(page);
     const target = page.locator(
       'td[data-row-index="2"] [data-overflow-tooltip="cell"]',
     );
