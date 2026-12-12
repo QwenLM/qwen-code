@@ -2038,4 +2038,74 @@ describe('daemon-housekeeping', () => {
     expect(fs.existsSync(staleTranscriptReplay)).toBe(false);
     expect(fs.existsSync(unrelatedNote)).toBe(true);
   });
+
+  it.each([
+    ['readable-then-unreadable', false],
+    ['unreadable-then-readable', true],
+  ])(
+    'fails closed on a shared projectDir and same-workspace OpenAI logs when one entry has unreadable settings (%s)',
+    async (_label, unreadableFirst) => {
+      const wsDash = path.join(tempRoot, 'collide-app-a');
+      const wsUnderscore = path.join(tempRoot, 'collide-app_a');
+      fs.mkdirSync(wsDash, { recursive: true });
+      fs.mkdirSync(wsUnderscore, { recursive: true });
+
+      const sharedProjectDir = new Storage(wsDash, fakeQwenDir).getProjectDir();
+      expect(new Storage(wsUnderscore, fakeQwenDir).getProjectDir()).toBe(
+        sharedProjectDir,
+      );
+      const subagentDir = path.join(
+        getSubagentsRootDir(sharedProjectDir),
+        '33333333-3333-4333-8333-333333333333',
+      );
+      seedDirWithAge(subagentDir, 45 * MS_PER_DAY, 'agent-1.jsonl');
+
+      const sameWsOpenAI = path.join(
+        wsDash,
+        'logs',
+        'openai',
+        'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+      );
+      seedFileWithAge(sameWsOpenAI, 45 * MS_PER_DAY, 'must-survive-openai');
+
+      const readableSibling = {
+        workspaceCwd: wsUnderscore,
+        trusted: true,
+        sessionRuntimeBaseDir: fakeQwenDir,
+      };
+      const drainingUntrustedTwin = {
+        workspaceCwd: wsDash,
+        trusted: false,
+        sessionRuntimeBaseDir: fakeQwenDir,
+      };
+      const unreadableTrustedTwin = {
+        workspaceCwd: wsDash,
+        trusted: true,
+        sessionRuntimeBaseDir: fakeQwenDir,
+      };
+      const entries = unreadableFirst
+        ? [unreadableTrustedTwin, readableSibling, drainingUntrustedTwin]
+        : [readableSibling, drainingUntrustedTwin, unreadableTrustedTwin];
+
+      await runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () => entries,
+          loadSettings: (cwd, opts) => {
+            if (cwd === wsDash && opts?.workspaceTrusted === true) {
+              throw new Error('corrupted trusted workspace settings');
+            }
+            return makeSettings({
+              cleanupPeriodDays: 1,
+              openAILogRetentionDays: 1,
+              isTrusted: opts?.workspaceTrusted !== false,
+            });
+          },
+        },
+        new AbortController().signal,
+      );
+
+      expect(fs.existsSync(subagentDir)).toBe(true);
+      expect(fs.existsSync(sameWsOpenAI)).toBe(true);
+    },
+  );
 });

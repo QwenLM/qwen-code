@@ -11,6 +11,7 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
 import { cleanupEmptyProjectDirs } from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
+import { resolveOpenAILogDir } from '@qwen-code/qwen-code-core/utils/openaiLogger.js';
 import {
   cleanupOldDebugLogs,
   cleanupOldFileHistoryBackups,
@@ -324,7 +325,9 @@ export async function runDaemonHousekeepingPass(
   }
 
   const subagentTargets = new Map<string, SubagentTarget>();
+  const skippedSubagentProjectDirs = new Set<string>();
   const openAILogTargets = new Map<string, OpenAILogCleanupTarget>();
+  const skippedOpenAILogDirs = new Set<string>();
 
   for (const ws of workspaces) {
     if (signal.aborted) return;
@@ -345,15 +348,41 @@ export async function runDaemonHousekeepingPass(
       !ws.trusted,
     );
 
-    if (!wsSettings) continue;
+    if (!wsSettings) {
+      // Fail closed across every colliding target: a sibling workspace mapping
+      // to the same slugged projectDir (or a draining twin during a trust
+      // transition) must not sweep shared subagents or known OpenAI logs with a
+      // shorter retention when this workspace's settings are unreadable.
+      skippedSubagentProjectDirs.add(projectDir);
+      subagentTargets.delete(projectDir);
+      let canonicalWsCwd = resolve(ws.workspaceCwd);
+      try {
+        canonicalWsCwd = realpathSync.native(canonicalWsCwd);
+      } catch {
+        // Keep resolved path when workspace root does not exist on disk.
+      }
+      let knownOpenAILogDir = resolve(
+        resolveOpenAILogDir(ws.openAILoggingDir, canonicalWsCwd),
+      );
+      try {
+        knownOpenAILogDir = realpathSync.native(knownOpenAILogDir);
+      } catch {
+        // Keep nominal path when log directory does not exist yet.
+      }
+      skippedOpenAILogDirs.add(knownOpenAILogDir);
+      openAILogTargets.delete(knownOpenAILogDir);
+      continue;
+    }
     const wsDays = wsSettings.merged.general?.cleanupPeriodDays ?? globalDays;
     const wsCutoff = getCutoffDate(wsDays);
-    const existingSubagent = subagentTargets.get(projectDir);
-    if (
-      !existingSubagent ||
-      wsCutoff.getTime() < existingSubagent.cutoffDate.getTime()
-    ) {
-      subagentTargets.set(projectDir, { projectDir, cutoffDate: wsCutoff });
+    if (!skippedSubagentProjectDirs.has(projectDir)) {
+      const existingSubagent = subagentTargets.get(projectDir);
+      if (
+        !existingSubagent ||
+        wsCutoff.getTime() < existingSubagent.cutoffDate.getTime()
+      ) {
+        subagentTargets.set(projectDir, { projectDir, cutoffDate: wsCutoff });
+      }
     }
 
     const openaiTarget = resolveOpenAILogCleanupTarget(
@@ -363,6 +392,7 @@ export async function runDaemonHousekeepingPass(
     );
     if (openaiTarget) {
       const key = resolve(openaiTarget.logDir);
+      if (skippedOpenAILogDirs.has(key)) continue;
       const existingOpenAI = openAILogTargets.get(key);
       const confinedToDir =
         existingOpenAI?.confinedToDir && openaiTarget.confinedToDir

@@ -227,11 +227,12 @@ describe('runThrottledOnce', () => {
     expect(fs.existsSync(lockPath)).toBe(false);
   });
 
-  it('unlinks the lockfile and propagates ENOSPC when fh.close() fails on initial or stale acquisition', async () => {
+  it('unlinks the lockfile and propagates ENOSPC when fh.writeFile() or fh.close() fails on initial or stale acquisition', async () => {
     const { open: realOpen } =
       await vi.importActual<typeof import('node:fs/promises')>(
         'node:fs/promises',
       );
+    let closeCalls = 0;
     const makeFailingCloseHandle = async (
       ...args: Parameters<typeof fsPromises.open>
     ) => {
@@ -239,6 +240,7 @@ describe('runThrottledOnce', () => {
       return {
         writeFile: realHandle.writeFile.bind(realHandle),
         close: async () => {
+          closeCalls++;
           await realHandle.close();
           throw Object.assign(new Error('no space left on device'), {
             code: 'ENOSPC',
@@ -247,12 +249,36 @@ describe('runThrottledOnce', () => {
       } as unknown as FileHandle;
     };
 
-    // Initial acquisition: flush-on-close ENOSPC must clean up the new lockfile
-    // and surface the error instead of stranding a 1h lock.
+    // Initial acquisition: flush-on-close ENOSPC must clean up the new lockfile,
+    // not double-close the handle, and surface the error instead of stranding a 1h lock.
+    closeCalls = 0;
     vi.mocked(fsPromises.open).mockImplementationOnce(makeFailingCloseHandle);
     await expect(
       runThrottledOnce({ name: 'test', markerPath, lockPath }, async () => {}),
     ).rejects.toMatchObject({ code: 'ENOSPC' });
+    expect(closeCalls).toBe(1);
+    expect(fs.existsSync(lockPath)).toBe(false);
+
+    // writeFile failure: must close the handle exactly once and unlink lockPath.
+    let writeFailCloseCalls = 0;
+    vi.mocked(fsPromises.open).mockImplementationOnce(async (...args) => {
+      const realHandle = await realOpen(...args);
+      return {
+        writeFile: async () => {
+          throw Object.assign(new Error('no space left on device'), {
+            code: 'ENOSPC',
+          });
+        },
+        close: async () => {
+          writeFailCloseCalls++;
+          await realHandle.close();
+        },
+      } as unknown as FileHandle;
+    });
+    await expect(
+      runThrottledOnce({ name: 'test', markerPath, lockPath }, async () => {}),
+    ).rejects.toMatchObject({ code: 'ENOSPC' });
+    expect(writeFailCloseCalls).toBe(1);
     expect(fs.existsSync(lockPath)).toBe(false);
 
     // Stale-takeover acquisition: flush-on-close ENOSPC must not be swallowed
@@ -260,6 +286,7 @@ describe('runThrottledOnce', () => {
     fs.writeFileSync(lockPath, 'stale-token');
     const past = new Date(Date.now() - 2 * MS_PER_HOUR);
     fs.utimesSync(lockPath, past, past);
+    closeCalls = 0;
     vi.mocked(fsPromises.open)
       .mockImplementationOnce(realOpen)
       .mockImplementationOnce(makeFailingCloseHandle);
@@ -269,6 +296,7 @@ describe('runThrottledOnce', () => {
         async () => {},
       ),
     ).rejects.toMatchObject({ code: 'ENOSPC' });
+    expect(closeCalls).toBe(1);
     expect(fs.existsSync(lockPath)).toBe(false);
   });
 
