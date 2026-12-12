@@ -115,7 +115,6 @@ import {
   type DaemonSessionOwnerSnapshot,
   type DaemonReasoningControls,
   type DaemonProductSessionContext,
-  type DaemonScheduledTask,
   type DaemonStreamingState,
   type SendPromptOptions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -166,7 +165,10 @@ import {
   type SplitSessionOutcome,
 } from './utils/standalone-session-routing';
 import { setBoundedMapEntry } from './utils/bounded-map';
-import { type SessionGitIntent } from './components/GitModePopover';
+import {
+  type GitModePopoverDraft,
+  type SessionGitIntent,
+} from './components/GitModePopover';
 import { gitModeIntentMustReset } from './utils/gitModeIntent';
 import { LocalControlQrButton } from './components/LocalControlQrButton';
 import {
@@ -350,7 +352,8 @@ import type {
   ManagedAgentWorkspace,
 } from './components/managed/managed-agent-provider';
 import type { WorkspaceSelectorOption } from './components/WorkspaceSelector';
-import { DropdownMenuItem } from './components/ui/dropdown-menu';
+import { MobileNewSessionHeaderContext } from './components/MobileNewSessionHeaderContext';
+import { composerWorkspaceSelectorProps } from './composerWorkspaceSelector';
 import {
   managedSelectionFromRoute,
   managedSelectionFromUrl,
@@ -4113,6 +4116,8 @@ export function App({
   }, []);
   // Split view still needs desktop-scale horizontal room.
   const largeViewport = useIsLargeScreen();
+  const isNarrowMobileViewport = useIsLargeScreen('(max-width: 459px)');
+  const isExtraNarrowMobileViewport = useIsLargeScreen('(max-width: 359px)');
   const isLargeScreen =
     sidebarLayoutWidth === undefined
       ? largeViewport
@@ -5039,6 +5044,13 @@ export function App({
   /** Git mode intent for the next lazily-created session (branch or worktree). */
   const [gitModeIntent, setGitModeIntent] = useState<SessionGitIntent>({
     mode: 'current',
+  });
+  const [activeContextMenu, setActiveContextMenu] = useState<
+    'workspace' | 'git' | 'branch' | null
+  >(null);
+  const [gitModeDraft, setGitModeDraft] = useState<GitModePopoverDraft>({
+    selectedMode: 'current',
+    branchName: '',
   });
   const gitModeIntentRef = useRef(gitModeIntent);
   useEffect(() => {
@@ -14654,6 +14666,7 @@ export function App({
           retry: opts?.retry,
           optimisticUserMessage: opts?.optimisticUserMessage,
           hasInFlightCreate: createSessionPromiseRef.current !== null,
+          overloadPaused: overloadPausedRef.current && !managedModeRef.current,
           text: preparedPrompt,
           images,
           files,
@@ -18702,7 +18715,7 @@ export function App({
           ...(dropSessionContextOnClear ? { dropSessionContext: true } : {}),
           preserveFirstPrompt: true,
         });
-        focusRequest = scheduleChatFocus(() => editorRef.current?.focus());
+        focusRequest = scheduleChatFocus(focusChatAfterNavigation);
         await clearPromise;
         if (
           sessionOpenInvocationRef.current === invocation &&
@@ -18734,6 +18747,7 @@ export function App({
     [
       closeMobileDrawer,
       closePanel,
+      focusChatAfterNavigation,
       lockedWorkspaceCwd,
       pushToast,
       reportError,
@@ -18868,7 +18882,13 @@ export function App({
         // intent. Compared before the ref is overwritten below. `undefined`
         // is the primary selection on both sides.
         const sameTarget = workspaceCwd === selectedWorkspaceCwdRef.current;
+        const changingTarget =
+          !sameTarget ||
+          pendingSessionContextRef.current?.kind === 'standalone';
         if (!sameTarget) pendingManualTitleRef.current = undefined;
+        if (changingTarget && targetCwd) {
+          await editorRef.current?.carryDraftToWorkspace?.(targetCwd);
+        }
         const subscriptionDraft = subscriptionDraftModelRef.current;
         if (
           sameTarget &&
@@ -19293,13 +19313,16 @@ export function App({
     },
     [closeMobileDrawer, returnToChat],
   );
-  const handleSelectComposerStandalone = useCallback(() => {
+  const handleSelectComposerStandalone = useCallback(async () => {
     if (connectionRef.current.sessionId) {
       void createNewSession({ kind: 'global' });
       return;
     }
     const sameTarget = pendingSessionContextRef.current?.kind === 'standalone';
-    if (!sameTarget) pendingManualTitleRef.current = undefined;
+    if (!sameTarget) {
+      pendingManualTitleRef.current = undefined;
+      await editorRef.current?.carryDraftToWorkspace?.('standalone');
+    }
     composerSourceVersionRef.current += 1;
     selectedWorkspaceCwdRef.current = undefined;
     setSelectedWorkspaceCwd(undefined);
@@ -21320,19 +21343,16 @@ export function App({
       const startClient = boundRunRuntimeClientRef.current;
       const taskLists = await Promise.all(
         autofixPrWatchWorkspaceIds.map(async (id, index) => {
-          try {
-            const list = await workspaceActions.listScheduledTasks(id);
-            return {
-              cwd:
-                autofixPrOperableWorkspaces[index]?.cwd ??
-                (id === undefined
-                  ? workspace.capabilities?.workspaceCwd
-                  : undefined),
-              tasks: Array.isArray(list) ? list : [],
-            };
-          } catch {
-            return { cwd: undefined, tasks: [] as DaemonScheduledTask[] };
-          }
+          const key = autofixPrWatchesKey(id);
+          const root = sharedAutofixPrWatches.lists.get(key)?.root;
+          if (key !== entry.workspaceKey && (!root || root !== entry.listRoot))
+            return null;
+          const cwd = autofixPrOperableWorkspaces[index]?.cwd;
+          if (id !== undefined && !cwd) return null;
+          const tasks = await workspaceActions
+            .listScheduledTasks(id)
+            .catch(() => []);
+          return { cwd: cwd ?? workspace.capabilities?.workspaceCwd, tasks };
         }),
       );
       if (
@@ -21341,13 +21361,14 @@ export function App({
       ) {
         return;
       }
-      for (const { cwd, tasks } of taskLists) {
+      closeMobileDrawer();
+      for (const list of taskLists) {
+        if (!list || !Array.isArray(list.tasks)) continue;
+        const { cwd, tasks } = list;
         const owning = tasks.find((task) => {
           const match = watchOfTask(task.prompt, [entry.watch]);
           return (
-            match !== null &&
-            !match.stale &&
-            task.sessionId === entry.watch.session
+            match && !match.stale && task.sessionId === entry.watch.session
           );
         });
         if (owning?.sessionId) {
@@ -21365,6 +21386,8 @@ export function App({
     [
       autofixPrOperableWorkspaces,
       autofixPrWatchWorkspaceIds,
+      sharedAutofixPrWatches.lists,
+      closeMobileDrawer,
       loadSidebarSession,
       openPrWatches,
       reportError,
@@ -26361,6 +26384,117 @@ export function App({
           selectedWorkspaceGitStatus?.branch ??
           undefined)
         : (selectedWorkspaceGitStatus?.branch ?? undefined);
+  const composerWorkspaceMenuItems =
+    composerWorkspaceSelectEnabled &&
+    !lockedWorkspaceCwd &&
+    managedAgentProvider &&
+    managedWorkspaceCatalog &&
+    managedWorkspaceCatalog.providerKey === managedProviderKey &&
+    managedWorkspaceCatalog.workspaces.map((item) => ({
+      key: item.workspaceId,
+      disabled: !item.canCreateSession,
+      searchText: `${item.displayName} ${t('managed.managedMode')}`,
+      onSelect: () => handleSelectManagedWorkspace(item.workspaceId),
+      label: `${item.displayName} · ${t('managed.managedMode')}`,
+    }));
+  const composerWorkspaceSelector = composerWorkspaceSelectorProps({
+    enabled: composerWorkspaceSelectEnabled,
+    workspaceActionVisible: visibleComposerToolbarActions.includes('workspace'),
+    workspaces: composerWorkspaces,
+    menuItems: composerWorkspaceMenuItems,
+    hasManagedProvider: Boolean(managedAgentProvider),
+    workspaceContextActive,
+    hasSession: Boolean(connection.sessionId),
+    sessionWorkspaceCwd: connection.workspaceCwd,
+    ordinaryWorkspaces,
+    selectedWorkspaceCwd,
+    sessionContextKind: effectiveSessionContext?.kind,
+    standaloneSessionsSupported,
+    lockedWorkspaceCwd,
+    scratchWorkspaceRegistrationSupported,
+    dynamicWorkspaceRegistrationSupported,
+    workspaceMutationBusy,
+    onSelectWorkspace: handleSelectComposerWorkspace,
+    onSelectHostedWorkspace: handleSelectHostedWorkspace,
+    onSelectStandaloneTarget: handleSelectComposerStandalone,
+    onCreateScratchWorkspace: handleCreateComposerScratchWorkspace,
+    onOpenExistingWorkspace: handleOpenExistingWorkspace,
+  });
+  const headerGitBranchEligible =
+    workspaceContextActive &&
+    Boolean(activeGitBranch) &&
+    visibleComposerToolbarActions.includes('gitBranch');
+  const mobileHeaderGitContext =
+    headerGitBranchEligible && gitModeEligible
+      ? {
+          branch: activeGitBranch,
+          status: selectedWorkspaceGitStatus,
+          intent: gitModeIntent,
+          onIntentChange: handleGitModeIntentChange,
+          worktreeRoot: effectiveWorktreeRoot,
+          draft: gitModeDraft,
+          onDraftChange: setGitModeDraft,
+        }
+      : undefined;
+  const headerNewSessionAction =
+    !isChatEmptyState &&
+    mainView === 'chat' &&
+    !managedMode &&
+    !approvalOverlayActive &&
+    !isExtraNarrowMobileViewport &&
+    (isTouchComposer || isNarrowMobileViewport)
+      ? () => void createNewSession({ kind: 'inherit', leaveLive: true })
+      : undefined;
+  const headerWorkspaceMenuRenderable = Boolean(
+    composerWorkspaceSelector.workspaces &&
+      composerWorkspaceSelector.onSelectWorkspace &&
+      (composerWorkspaceSelector.workspaceSelectorAlwaysVisible ||
+        (Array.isArray(composerWorkspaceMenuItems)
+          ? composerWorkspaceMenuItems.length > 0
+          : Boolean(composerWorkspaceMenuItems))),
+  );
+  const mobileEmptyHeaderContextActive =
+    isChatEmptyState &&
+    chatHeaderEnabled &&
+    !managedMode &&
+    !renderChatHeader &&
+    mainView === 'chat' &&
+    !activePanel &&
+    composerVariant !== 'simple' &&
+    isTouchComposer &&
+    isNarrowMobileViewport &&
+    !(headerGitBranchEligible && !gitModeEligible) &&
+    (composerNamesWorkspace ||
+      (headerGitBranchEligible && gitModeEligible) ||
+      headerWorkspaceMenuRenderable);
+  useEffect(() => {
+    setActiveContextMenu(null);
+    setGitModeDraft({ selectedMode: 'current', branchName: '' });
+  }, [connection.sessionId, activeWorkspaceCwd, effectiveSessionContext?.kind]);
+  useEffect(() => {
+    if (
+      activeContextMenu !== null &&
+      (Boolean(activePanel) ||
+        mainView !== 'chat' ||
+        managedMode ||
+        (activeContextMenu === 'workspace' &&
+          !composerWorkspaceSelector.onSelectWorkspace) ||
+        (activeContextMenu === 'git' &&
+          !(headerGitBranchEligible && gitModeEligible)))
+    ) {
+      setActiveContextMenu(null);
+    }
+  }, [
+    activeContextMenu,
+    activePanel,
+    mainView,
+    managedMode,
+    composerWorkspaceSelector.onSelectWorkspace,
+    headerGitBranchEligible,
+    gitModeEligible,
+  ]);
+  const showEmptyStateChatHeader =
+    emptyStateChatHeader || mobileEmptyHeaderContextActive;
   // The rail adds 56px of persistent navigation chrome beside the Home
   // column. Exclude it from the dock budget so the environment panel keeps
   // docking at the same window widths hosts had before the rail (1440px
@@ -27026,6 +27160,7 @@ export function App({
     openable: headerPrOpenable,
   } = useHeaderPrSession({
     summary: currentSessionSummary,
+    autofixPr: autofixPrContextValue,
     sessionId: connection.sessionId,
     hasActivePrompt: sessionHasActivePrompt,
     mainView,
@@ -28059,7 +28194,7 @@ export function App({
               )}
               {chatHeaderEnabled &&
                 !managedMode &&
-                (!isChatEmptyState || emptyStateChatHeader) &&
+                (!isChatEmptyState || showEmptyStateChatHeader) &&
                 !activePanel &&
                 (mainView === 'chat' || mainView === 'cockpit') && (
                 <div className={styles.chatHeaderRow}>
@@ -28167,9 +28302,16 @@ export function App({
                         ) : undefined
                       }
                       content={
-                        titleHeaderItemVisible && !isChatEmptyState
-                          ? (sessionDisplayName ?? t('session.new'))
-                          : null
+                        mobileEmptyHeaderContextActive ? (
+                          <MobileNewSessionHeaderContext
+                            {...composerWorkspaceSelector}
+                            git={mobileHeaderGitContext}
+                            activeContextMenu={activeContextMenu}
+                            onActiveContextMenuChange={setActiveContextMenu}
+                          />
+                        ) : titleHeaderItemVisible && !isChatEmptyState ? (
+                          (sessionDisplayName ?? t('session.new'))
+                        ) : null
                       }
                       secondaryContent={
                         !compactShell && headerPrSession ? (
@@ -28185,7 +28327,11 @@ export function App({
                       parentSession={headerParentSession}
                       workspaceName={headerWorkspaceName}
                       workspacePath={activeWorkspaceCwd}
-                      hideWorkspaceIcon={isChatEmptyState && composerNamesWorkspace}
+                      hideWorkspaceIcon={
+                        mobileEmptyHeaderContextActive ||
+                        (isChatEmptyState && composerNamesWorkspace)
+                      }
+                      onNewSession={headerNewSessionAction}
                       environmentOpen={environmentPanelVisible}
                       environmentAvailable={
                         !isChatEmptyState &&
@@ -28337,7 +28483,7 @@ export function App({
                 !managedMode &&
                 sidebarOptions.showCompactToggle &&
                 (!chatHeaderEnabled ||
-                  (isChatEmptyState && !emptyStateChatHeader)) &&
+                  (isChatEmptyState && !showEmptyStateChatHeader)) &&
                 !activePanel &&
                 mainView === 'chat' && (
                   <button
@@ -30534,6 +30680,10 @@ export function App({
                           onGitModeIntentChange: gitModeEligible
                             ? handleGitModeIntentChange
                             : undefined,
+                          activeContextMenu,
+                          onActiveContextMenuChange: setActiveContextMenu,
+                          gitModeDraft,
+                          onGitModeDraftChange: setGitModeDraft,
                           gitWorktreeRoot: gitModeEligible
                             ? effectiveWorktreeRoot
                             : undefined,
@@ -30576,7 +30726,9 @@ export function App({
                           // they describe; once it does, the header owns the
                           // workspace and the composer keeps only git.
                           contextChipPlacement: isChatEmptyState
-                            ? 'below'
+                            ? mobileEmptyHeaderContextActive
+                              ? 'external'
+                              : 'below'
                             : 'header',
                           mobileControlsRow: isChatEmptyState,
                           tokenCount: observedContextUsageAvailable
@@ -30619,74 +30771,8 @@ export function App({
                               : welcomeReasoningPreview && !sessionWriteBlocked
                                 ? handleWelcomeReasoningEffort
                                 : undefined,
-                          workspaces: composerWorkspaceSelectEnabled
-                            ? composerWorkspaces
-                            : undefined,
-                          workspaceSelectorAlwaysVisible:
-                            Boolean(managedAgentProvider) &&
-                            composerWorkspaceSelectEnabled,
-                          workspaceMenuItems:
-                            composerWorkspaceSelectEnabled &&
-                            !lockedWorkspaceCwd &&
-                            managedAgentProvider &&
-                            managedWorkspaceCatalog &&
-                            managedWorkspaceCatalog.providerKey ===
-                              managedProviderKey &&
-                            managedWorkspaceCatalog.workspaces.map((item) => (
-                              <DropdownMenuItem
-                                key={item.workspaceId}
-                                disabled={!item.canCreateSession}
-                                onSelect={() =>
-                                  handleSelectManagedWorkspace(item.workspaceId)
-                                }
-                              >
-                                {item.displayName} · {t('managed.managedMode')}
-                              </DropdownMenuItem>
-                            )),
-                          selectedWorkspaceCwd: workspaceContextActive
-                            ? connection.sessionId
-                              ? ordinaryWorkspaces.find(
-                                  (entry) =>
-                                    entry.cwd === connection.workspaceCwd &&
-                                    !entry.primary,
-                                )?.cwd
-                              : selectedWorkspaceCwd
-                            : undefined,
-                          workspaceSelectionDisabled:
-                            !composerWorkspaceSelectEnabled,
+                          ...composerWorkspaceSelector,
                           attachmentsEnabled: composerAttachmentsEnabled,
-                          onSelectWorkspace: composerWorkspaceSelectEnabled
-                            ? handleSelectComposerWorkspace
-                            : undefined,
-                          onSelectHostedWorkspace:
-                            composerWorkspaceSelectEnabled
-                              ? handleSelectHostedWorkspace
-                              : undefined,
-                          standaloneTargetSupported:
-                            composerWorkspaceSelectEnabled &&
-                            standaloneSessionsSupported &&
-                            !lockedWorkspaceCwd,
-                          selectedStandaloneTarget:
-                            effectiveSessionContext?.kind === 'standalone',
-                          onSelectStandaloneTarget:
-                            composerWorkspaceSelectEnabled
-                              ? handleSelectComposerStandalone
-                              : undefined,
-                          scratchWorkspaceSupported:
-                            composerWorkspaceSelectEnabled &&
-                            scratchWorkspaceRegistrationSupported,
-                          existingFolderWorkspaceSupported:
-                            composerWorkspaceSelectEnabled &&
-                            dynamicWorkspaceRegistrationSupported,
-                          workspaceMutationBusy,
-                          onCreateScratchWorkspace:
-                            composerWorkspaceSelectEnabled
-                              ? handleCreateComposerScratchWorkspace
-                              : undefined,
-                          onOpenExistingWorkspace:
-                            composerWorkspaceSelectEnabled
-                              ? handleOpenExistingWorkspace
-                              : undefined,
                           onChatWidthModeChange: handleChatWidthModeChange,
                           sessionId: connection.sessionId,
                           sessionName: sessionDisplayName,

@@ -506,10 +506,10 @@ export function WorkspaceDetailsTooltip({
         )}
         {branch &&
           (gitActions ? (
-            // Nested layer: both contents carry the same popover z-index, and
-            // the picker's portal mounts after this popover's, so it paints on
-            // top by document order alone. Portal something between the two
-            // and that order no longer holds.
+            // Nested layer: on desktop both popovers share --web-shell-popover-z-index
+            // and rely on portal mount order; on narrow/touch viewports the branch
+            // picker opens as a Drawer whose z-index explicitly exceeds
+            // --web-shell-popover-z-index so it still paints above this card.
             <BranchPickerPopover
               open={pickerOpen}
               onOpenChange={handlePickerOpenChange}

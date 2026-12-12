@@ -501,6 +501,7 @@ export class TeamManager {
       let subagentModelRoute: SubagentModelRoute | undefined;
       let subagentRunConfig: Record<string, unknown> | undefined;
       let toolConfig: ToolConfig | undefined;
+      let subagentMcpServers: Record<string, unknown> | undefined;
       if (config.agentType && this.subagentManager) {
         const subagentConfig = await this.subagentManager.loadSubagent(
           config.agentType,
@@ -514,6 +515,11 @@ export class TeamManager {
         subagentModel = runtimeCfg.modelConfig.model;
         subagentRunConfig = runtimeCfg.runConfig as Record<string, unknown>;
         toolConfig = runtimeCfg.toolConfig;
+        subagentMcpServers =
+          subagentConfig.mcpServers &&
+          Object.keys(subagentConfig.mcpServers).length > 0
+            ? subagentConfig.mcpServers
+            : undefined;
         // Resolve the definition's model selector with the runtime context,
         // the same way the ordinary-subagent path does (#10071).
         // convertToRuntimeConfig is called without a context, so it keeps
@@ -569,6 +575,9 @@ export class TeamManager {
           tools: [...tools],
           executionAllowedTools: [...tools],
         };
+        // Enforced read-only teammates can only run the built-in inspection
+        // and coordination tools above, so do not start per-agent MCP servers.
+        subagentMcpServers = undefined;
       }
 
       // Build system prompt: subagent prompt (if any) or user prompt + team addendum.
@@ -627,6 +636,7 @@ export class TeamManager {
           authOverrides: dedicatedRoute
             ? { authType: dedicatedRoute.authType }
             : undefined,
+          ...(subagentMcpServers ? { mcpServers: subagentMcpServers } : {}),
           runtimeConfig: {
             promptConfig: {
               systemPrompt,

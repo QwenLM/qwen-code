@@ -1,0 +1,103 @@
+.bar {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.workspaceBtn {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  height: 30px;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.workspaceBtn:hover:not(:disabled),
+.workspaceBtn:focus-visible {
+  background: var(--accent);
+  outline: none;
+}
+
+.workspaceBtn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.workspaceBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.workspaceBtn > svg {
+  flex-shrink: 0;
+}
+
+.workspaceBtn [data-slot='select-value'] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspaceBtn:has(+ *) {
+  max-width: 56%;
+}
+
+.gitSlot {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  align-items: center;
+  overflow: hidden;
+}
+
+.gitSlot > span {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .workspaceBtn,
+  .gitSlot button {
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+
+  /* Deliberate exception to the 44px floor: the reset affordance is secondary
+     to the two pickers, and a 44px-wide button here would eat the workspace and
+     branch label width at 320-390px. It keeps the 44px height from .gitSlot. */
+  .gitSlot button[data-testid='git-mode-clear'] {
+    width: 28px;
+    min-width: 28px;
+  }
+}
+
+@supports (container-type: inline-size) {
+  @container (max-width: 150px) {
+    .workspaceBtn:has(+ *) [data-slot='select-value'],
+    .gitSlot [data-web-shell-git-branch-label] {
+      display: none;
+    }
+  }
+}

@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { DaemonUserMessage } from '../adapters/messageTypes.js';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes.js';
@@ -17,6 +23,7 @@ export function shouldShowPendingWelcomePrompt(params: {
   retry?: boolean;
   optimisticUserMessage?: boolean;
   hasInFlightCreate: boolean;
+  overloadPaused?: boolean;
   text: string;
   images?: PromptImage[];
   files?: PromptFile[];
@@ -26,7 +33,8 @@ export function shouldShowPendingWelcomePrompt(params: {
     params.preserveComposer ||
     params.retry ||
     params.optimisticUserMessage === false ||
-    params.hasInFlightCreate
+    params.hasInFlightCreate ||
+    params.overloadPaused
   ) {
     return false;
   }

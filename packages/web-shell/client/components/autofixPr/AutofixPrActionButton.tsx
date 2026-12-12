@@ -29,6 +29,7 @@ import {
   isAutofixWatchStateReady,
   useAutofixPrOptional,
 } from './AutofixPrContext';
+import { AutofixPrWatchDetails } from './AutofixPrWatchDetails';
 import styles from './AutofixPrActionButton.module.css';
 
 export interface AutofixPrTargetSession {
@@ -58,7 +59,7 @@ export interface AutofixPrActionButtonProps {
 
 /**
  * State-aware `/autofix-pr` trigger shared by PR surfaces:
- * - active watch → status pill that jumps to the watch session / PR watches page
+ * - active watch → inspect before navigating or dispatching
  * - idle watch → Resume button running `/autofix-pr resume <n>`
  * - unwatched or ended open PR → Autofix button running `/autofix-pr <url>`
  *   (in a new session on cross-session PR lists, or in place inside
@@ -225,24 +226,31 @@ export function AutofixPrActionButton({
     }
     const hint = t('autofixPr.action.openWatchHint', { number: prNumber });
     return (
-      <button
-        type="button"
-        tabIndex={tabIndex}
-        disabled={busy}
-        className={`${styles.button} ${toneClass}${compact ? ` ${styles.compact}` : ''}`}
-        data-testid="autofix-pr-action"
-        data-autofix-pr-state={needsHumanCount > 0 ? 'needsHuman' : entry.phase}
-        aria-label={`${label} — ${hint}`}
-        title={hint}
-        onClick={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          runAction(() => ctx.openWatch(entry));
-        }}
+      <AutofixPrWatchDetails
+        key={`${entry.workspaceKey}:${surfaceCwd ?? ''}:${targetSession?.sessionId ?? ''}:${entry.watch.url}:${entry.watch.session}:${entry.watch.watch?.task}`}
+        entry={entry}
+        ctx={ctx}
+        session={targetSession}
+        cwd={surfaceCwd}
+        run={runAction}
       >
-        <Icon className={styles.icon} aria-hidden="true" />
-        <span>{label}</span>
-      </button>
+        <button
+          type="button"
+          tabIndex={tabIndex}
+          disabled={busy}
+          className={`${styles.button} ${toneClass}${compact ? ` ${styles.compact}` : ''}`}
+          data-testid="autofix-pr-action"
+          data-autofix-pr-state={
+            needsHumanCount > 0 ? 'needsHuman' : entry.phase
+          }
+          aria-label={`${label} — ${hint}`}
+          title={hint}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <Icon className={styles.icon} aria-hidden="true" />
+          <span>{label}</span>
+        </button>
+      </AutofixPrWatchDetails>
     );
   }
 

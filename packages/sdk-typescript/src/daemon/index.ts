@@ -769,6 +769,16 @@ export type {
   DaemonSessionSearchMatch,
   DaemonSessionSearchOptions,
   DaemonSessionSearchResult,
+} from './types.js';
+export type {
+  DaemonSessionSearchStreamRequest,
+  DaemonSessionSearchStreamEvent,
+  DaemonSessionSearchStreamHit,
+  DaemonSessionSearchStreamProgress,
+  DaemonSessionSearchStreamWorkspace,
+  DaemonSessionSearchStreamWorkspaceDone,
+} from './stream-event-parsers.js';
+export type {
   DaemonWorkspaceSessionInfo,
   DaemonSessionCatalogVersion,
   DaemonSessionLiveState,

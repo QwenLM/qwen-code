@@ -77,6 +77,7 @@ import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRes
 import {
   DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD,
   deriveShardRssHighWaterBytes,
+  resolveMaxSessionsPerChild,
 } from '@qwen-code/acp-bridge/channelSharding';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
@@ -609,7 +610,7 @@ const PRE_TRANSPORT_UPGRADE_HOLD_MAX = 32;
 const PRE_TRANSPORT_UPGRADE_HEAD_MAX = 64 * 1024;
 const RUNTIME_STARTUP_TIMEOUT_ENV = 'QWEN_SERVE_RUNTIME_STARTUP_TIMEOUT_MS';
 const MAX_EVENT_RING_SIZE = 1_000_000;
-const DEFAULT_MAX_SESSIONS = 32;
+const DEFAULT_MAX_SESSIONS = 128;
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 90_000;
@@ -2116,9 +2117,11 @@ function resolvedServeMaxSessionsPerChild(
   opts: Pick<ServeOptions, 'maxSessionsPerChild' | 'experimentalPairedEngines'>,
 ): number | undefined {
   if (opts.experimentalPairedEngines) return undefined;
-  const raw = opts.maxSessionsPerChild;
-  if (raw === undefined) return DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD;
-  return raw === 0 || raw === Infinity ? undefined : raw;
+  if (opts.maxSessionsPerChild === undefined) {
+    return DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD;
+  }
+  const resolved = resolveMaxSessionsPerChild(opts.maxSessionsPerChild);
+  return resolved === Infinity ? undefined : resolved;
 }
 
 function currentServeFeaturesForRunQwenServe(
@@ -2361,7 +2364,7 @@ function runtimeStartupEnvelope(runtimeError: string | undefined) {
     : RUNTIME_STARTUP_STARTING_ENVELOPE;
 }
 
-function createBootstrapServeApp(input: {
+export function createBootstrapServeApp(input: {
   opts: ServeOptions;
   getPort: () => number;
   boundWorkspace: string;
@@ -4334,15 +4337,7 @@ async function runQwenServeImpl(
     }
   }
   if (opts.maxSessionsPerChild !== undefined) {
-    if (
-      opts.maxSessionsPerChild !== Infinity &&
-      (!Number.isSafeInteger(opts.maxSessionsPerChild) ||
-        opts.maxSessionsPerChild < 0)
-    ) {
-      throw new TypeError(
-        `Invalid maxSessionsPerChild: ${opts.maxSessionsPerChild}. Must be a non-negative integer (0 = disabled).`,
-      );
-    }
+    resolveMaxSessionsPerChild(opts.maxSessionsPerChild);
   }
   if (opts.initializeTimeoutMs !== undefined) {
     if (!isPositiveIntegerMs(opts.initializeTimeoutMs)) {

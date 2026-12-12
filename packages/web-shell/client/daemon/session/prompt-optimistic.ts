@@ -1,5 +1,10 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type {
-  CreateSessionRequest,
   DaemonInputAnnotation,
   DaemonSessionAttachmentReference,
   DaemonTranscriptStore,
@@ -68,6 +73,10 @@ export function appendLocalPromptMessage(
     : undefined;
 }
 
+// Accepted uploads always carry a reference per file, so patching with
+// `includeData = false` is what releases the optimistic block's local Blob.
+// Without any reference the prompt never left this client: keep the Blob so the
+// draft can be retried.
 export function syncOptimisticPromptFiles(
   store: DaemonTranscriptStore,
   blockId: string | undefined,
@@ -78,64 +87,4 @@ export function syncOptimisticPromptFiles(
   store.updateLocalUserMessage?.(blockId, {
     files: promptFilesForTranscript(files, fileReferences),
   });
-}
-
-export type DetachedCreateSessionOverrides = Pick<
-  CreateSessionRequest,
-  | 'approvalMode'
-  | 'planMode'
-  | 'sourceType'
-  | 'worktree'
-  | 'branch'
-  | 'startupConfig'
->;
-
-export function buildCreateSessionOverrides(
-  options?: DetachedCreateSessionOverrides,
-): DetachedCreateSessionOverrides {
-  return {
-    ...(options?.approvalMode !== undefined
-      ? { approvalMode: options.approvalMode }
-      : {}),
-    ...(options?.planMode !== undefined ? { planMode: options.planMode } : {}),
-    ...(options?.sourceType !== undefined
-      ? { sourceType: options.sourceType }
-      : {}),
-    ...(options?.worktree !== undefined ? { worktree: options.worktree } : {}),
-    ...(options?.branch !== undefined ? { branch: options.branch } : {}),
-    ...(options?.startupConfig ? { startupConfig: options.startupConfig } : {}),
-  };
-}
-
-export function buildStandaloneCreateOverrides(options?: {
-  modelServiceId?: string;
-  approvalMode?: CreateSessionRequest['approvalMode'];
-  startupConfig?: CreateSessionRequest['startupConfig'];
-}): {
-  modelServiceId?: string;
-  approvalMode?: CreateSessionRequest['approvalMode'];
-  startupConfig?: CreateSessionRequest['startupConfig'];
-} {
-  return {
-    ...(options?.modelServiceId !== undefined
-      ? { modelServiceId: options.modelServiceId }
-      : {}),
-    ...(options?.approvalMode !== undefined
-      ? { approvalMode: options.approvalMode }
-      : {}),
-    ...(options?.startupConfig ? { startupConfig: options.startupConfig } : {}),
-  };
-}
-
-export function buildDetachedSessionCreateRequest(
-  baseRequest: Partial<CreateSessionRequest> | undefined,
-  workspaceCwd: string | undefined,
-  overrides?: DetachedCreateSessionOverrides,
-): CreateSessionRequest {
-  return {
-    ...baseRequest,
-    sessionScope: 'thread',
-    workspaceCwd,
-    ...buildCreateSessionOverrides(overrides),
-  };
 }

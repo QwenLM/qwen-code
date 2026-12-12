@@ -969,6 +969,15 @@ function ManagedSessionsContent({
         recovery.value === undefined
       ? recoveryText('managed.recovery.explanation.recovering')
       : undefined;
+  const previousOptimisticSessionIdRef = useRef(sessionId);
+  useEffect(() => {
+    if (previousOptimisticSessionIdRef.current !== sessionId) {
+      previousOptimisticSessionIdRef.current = sessionId;
+      setOptimisticMessage((current) =>
+        current && current.sessionId !== sessionId ? undefined : current,
+      );
+    }
+  }, [sessionId]);
   useEffect(() => {
     if (
       optimisticMessage &&
@@ -1786,25 +1795,38 @@ function ManagedSessionsContent({
                 },
                 opts,
               );
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted) {
+        if (!attempt.queued) {
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId ? undefined : current,
+          );
+        }
+        return;
+      }
       if (!attempt.queued) {
-        const turnId =
-          'turnId' in admission && typeof admission.turnId === 'string'
-            ? admission.turnId
-            : undefined;
-        setOptimisticMessage((current) =>
-          current?.id === optimisticId
-            ? {
-                ...current,
-                sessionId: admission.sessionId,
-                turnId,
-                afterEventId:
-                  admission.sessionId === attempt.sessionId
-                    ? current.afterEventId
-                    : 0,
-              }
-            : current,
-        );
+        if (selection.current !== selectedAtSubmit) {
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId ? undefined : current,
+          );
+        } else {
+          const turnId =
+            'turnId' in admission && typeof admission.turnId === 'string'
+              ? admission.turnId
+              : undefined;
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId
+              ? {
+                  ...current,
+                  sessionId: admission.sessionId,
+                  turnId,
+                  afterEventId:
+                    admission.sessionId === attempt.sessionId
+                      ? current.afterEventId
+                      : 0,
+                }
+              : current,
+          );
+        }
       }
       sideQueries.mainInputAccepted();
       if (attempt.queued) void userMessages.refresh();
@@ -1837,12 +1859,12 @@ function ManagedSessionsContent({
         detail.reload();
       }
     } catch (failure) {
-      if (abort.signal.aborted) return;
       if (!attempt.queued) {
         setOptimisticMessage((current) =>
           current?.id === optimisticId ? undefined : current,
         );
       }
+      if (abort.signal.aborted) return;
       if (isNonRetryableClientError(failure)) {
         pendingRef.current = undefined;
         setPending(undefined);
