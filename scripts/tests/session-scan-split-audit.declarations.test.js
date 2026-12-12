@@ -691,6 +691,29 @@ describe('session-scan split audit declarations', () => {
       .sort();
   };
 
+  it('never indexes an orphan closing token with a comma as a field', () => {
+    // This is deliberately malformed input, not a claimed legal Rust shape.
+    // Payload accounting can reject valid nested types first; each orphan must
+    // still be rejected here so best-effort parsing cannot invent field slots.
+    for (const close of ['>', ']', ',']) {
+      const wrapped = [
+        'pub(crate) struct P(',
+        `    ${close},`,
+        '    /// First.',
+        '    bool,',
+        '    /// Second.',
+        '    char,',
+        ');',
+      ];
+      const flat = wrapped.filter((l) => l !== `    ${close},`);
+      expect(attrKeys(wrapped, flat), close).toEqual([]);
+      expect(attrKeys(wrapped, swapDocs(wrapped)), close).toEqual([
+        'field P::0',
+        'field P::1',
+      ]);
+    }
+  });
+
   it('opens a variant field container when its brace or paren is on the next line', () => {
     const braceNextLine = [
       'enum E {',

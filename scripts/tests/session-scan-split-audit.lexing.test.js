@@ -480,6 +480,12 @@ describe('session-scan split audit lexing', () => {
     expect(keys(baseline, baseline)).toEqual([]);
   });
 
+  it('fails closed on an attribute that never closes its bracket', () => {
+    expect(() =>
+      keys(['#[cfg(unix)', 'struct S {', 'a: u32,', '}'], []),
+    ).toThrow(/attribute .* never closes its bracket/);
+  });
+
   it('fails closed on a container left open at end of file', () => {
     expect(() => keys(['struct S {', '    a: u32,'], [])).toThrow(
       /declaration struct S is still open at end of file/,
