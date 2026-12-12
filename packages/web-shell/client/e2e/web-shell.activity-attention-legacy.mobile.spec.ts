@@ -139,7 +139,11 @@ test('sends zero closed-Activity compatibility roots on modern daemons with sour
   await expect(
     page.getByRole('button', { name: 'View activity', exact: true }),
   ).toBeVisible();
-  await expect(page.getByText('Current chat', { exact: true })).toBeVisible();
+  await expect(
+    page
+      .locator(`[data-sidebar-workspace="${primary}"]`)
+      .getByText('Current chat', { exact: true }),
+  ).toBeVisible();
   await expect(page.locator('[data-activity-attention]')).toHaveCount(0);
   expect(attentionRoots(primary)).toHaveLength(0);
   expect(attentionRoots(collapsed)).toHaveLength(0);
