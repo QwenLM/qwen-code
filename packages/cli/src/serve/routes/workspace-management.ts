@@ -680,7 +680,11 @@ export function registerWorkspaceManagementRoutes(
             runtime,
             undefined,
             () => {
-              runtimeRemoval.completeDrain(runtime);
+              try {
+                runtimeRemoval.completeDrain(runtime);
+              } catch (error) {
+                failures.push(error);
+              }
               workspaceRegistry.completeDrain(runtime);
               deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
             },

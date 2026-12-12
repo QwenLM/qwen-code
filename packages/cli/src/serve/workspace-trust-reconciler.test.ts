@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { makeRetentionRepo } from '../test-utils/worktree-session-retention-fixtures.js';
 import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js';
 import { TrustLevel } from '../config/trustedFolders.js';
+import { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
@@ -441,7 +442,9 @@ describe('workspace trust reconciler', () => {
           generationGuard,
         }));
       const drainRuntime = vi.fn(async () => undefined);
-      const disposeRuntime = vi.fn(async () => undefined);
+      const disposeRuntime = vi.fn<
+        WorkspaceTrustReconcilerOptions['disposeRuntime']
+      >(async () => undefined);
       const reconciler = createWorkspaceTrustReconciler({
         registry,
         readLatestSnapshot: async () => nextPolicy,
@@ -465,6 +468,188 @@ describe('workspace trust reconciler', () => {
       expect(registry.primaryEntry.state).toBe('active');
       expect(registry.primary.trusted).toBe(false);
     } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('contains a trust decrease when snapshot history cannot be persisted', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-trust-history-failure-'),
+    );
+    try {
+      const target = makeRetentionRepo(root, 'primary');
+      const initial = {
+        ...target.runtime,
+        trusted: true,
+        trustMaterialization: 'true',
+      };
+      const registry = createWorkspaceRegistry([initial]);
+      const nextPolicy = policy('decrease', {
+        [target.repo]: TrustLevel.DO_NOT_TRUST,
+      });
+      const historyError = new Error('snapshot history write refused');
+      const record = vi
+        .spyOn(
+          WorkspaceRegistrationStore.prototype,
+          'recordSnapshotConsumerDirectories',
+        )
+        .mockRejectedValue(historyError);
+      const buildRuntime = vi.fn(
+        async ({
+          trusted,
+          generationGuard,
+        }: Parameters<WorkspaceTrustReconcilerOptions['buildRuntime']>[0]) => ({
+          ...initial,
+          trusted,
+          trustMaterialization: String(trusted),
+          generationGuard,
+        }),
+      );
+      const disposeRuntime = vi.fn<
+        WorkspaceTrustReconcilerOptions['disposeRuntime']
+      >(async () => undefined);
+      const reconciler = createWorkspaceTrustReconciler({
+        registry,
+        readLatestSnapshot: async () => nextPolicy,
+        buildRuntime,
+        drainRuntime: async () => undefined,
+        disposeRuntime,
+      });
+
+      await reconciler.reconcile(nextPolicy);
+
+      expect(record).toHaveBeenCalledTimes(2);
+      expect(disposeRuntime).toHaveBeenNthCalledWith(
+        1,
+        initial,
+        'trust_reconfigured',
+      );
+      expect(buildRuntime).toHaveBeenCalledOnce();
+      expect(registry.primaryEntry.current).toBeUndefined();
+      expect(registry.primaryEntry.state).toBe('blocked');
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not turn a decrease into an increase after initial history fails', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-trust-history-revision-'),
+    );
+    try {
+      const target = makeRetentionRepo(root, 'primary');
+      const secondaryTarget = makeRetentionRepo(root, 'secondary');
+      const initial = {
+        ...target.runtime,
+        trusted: true,
+        trustMaterialization: 'true',
+      };
+      const registry = createWorkspaceRegistry([
+        initial,
+        {
+          ...secondaryTarget.runtime,
+          trusted: true,
+          trustMaterialization: 'true',
+        },
+      ]);
+      const decrease = policy('decrease', {
+        [target.repo]: TrustLevel.DO_NOT_TRUST,
+        [secondaryTarget.repo]: TrustLevel.TRUST_FOLDER,
+      });
+      const increase = policy('increase', {
+        [target.repo]: TrustLevel.TRUST_FOLDER,
+        [secondaryTarget.repo]: TrustLevel.TRUST_FOLDER,
+      });
+      const originalRecord =
+        WorkspaceRegistrationStore.prototype.recordSnapshotConsumerDirectories;
+      vi.spyOn(
+        WorkspaceRegistrationStore.prototype,
+        'recordSnapshotConsumerDirectories',
+      ).mockImplementation(async function (
+        this: WorkspaceRegistrationStore,
+        repoCommonDir,
+        directories,
+      ) {
+        if (directories[0].includes('storage-secondary')) {
+          throw new Error('secondary snapshot history write refused');
+        }
+        return originalRecord.call(this, repoCommonDir, directories);
+      });
+      const trustedBuilds: boolean[] = [];
+      const buildRuntime = vi.fn(
+        async ({
+          trusted,
+          generationGuard,
+        }: Parameters<WorkspaceTrustReconcilerOptions['buildRuntime']>[0]) => {
+          trustedBuilds.push(trusted);
+          return {
+            ...initial,
+            trusted,
+            trustMaterialization: String(trusted),
+            generationGuard,
+          };
+        },
+      );
+      const disposeRuntime = vi.fn<
+        WorkspaceTrustReconcilerOptions['disposeRuntime']
+      >(async () => undefined);
+      const reconciler = createWorkspaceTrustReconciler({
+        registry,
+        readLatestSnapshot: async () => increase,
+        buildRuntime,
+        drainRuntime: async () => undefined,
+        disposeRuntime,
+      });
+
+      await reconciler.reconcile(decrease);
+
+      expect(trustedBuilds).toEqual([false]);
+      expect(disposeRuntime).toHaveBeenCalledTimes(2);
+      expect(registry.primaryEntry.current).toBeUndefined();
+      expect(registry.primaryEntry.state).toBe('blocked');
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not allow a trust increase after initial history registration fails', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-trust-history-increase-'),
+    );
+    try {
+      const target = makeRetentionRepo(root, 'primary');
+      const initial = {
+        ...target.runtime,
+        trusted: false,
+        trustMaterialization: 'false',
+      };
+      const registry = createWorkspaceRegistry([initial]);
+      const nextPolicy = policy('increase', {
+        [target.repo]: TrustLevel.TRUST_FOLDER,
+      });
+      vi.spyOn(
+        WorkspaceRegistrationStore.prototype,
+        'recordSnapshotConsumerDirectories',
+      ).mockRejectedValue(new Error('snapshot history write refused'));
+      const buildRuntime =
+        vi.fn<WorkspaceTrustReconcilerOptions['buildRuntime']>();
+      const reconciler = createWorkspaceTrustReconciler({
+        registry,
+        readLatestSnapshot: async () => nextPolicy,
+        buildRuntime,
+        drainRuntime: async () => undefined,
+        disposeRuntime: async () => undefined,
+      });
+
+      await reconciler.reconcile(nextPolicy);
+
+      expect(registry.primaryEntry.current?.runtime).toBe(initial);
+      expect(registry.primaryEntry.state).toBe('active');
+      expect(buildRuntime).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

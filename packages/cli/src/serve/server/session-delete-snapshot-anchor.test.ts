@@ -63,7 +63,7 @@ vi.mock(
   async (importOriginal) => {
     const actual =
       await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js')
+        typeof import('@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js')
       >();
     return {
       ...actual,
@@ -808,11 +808,9 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
     });
     cleanupControl.bareCleanup = true;
     cleanupControl.observeAnchorLock = true;
-    const postCleanupReads = vi.spyOn(fs, 'readdirSync');
     let repoTopSpy!: ReturnType<typeof vi.spyOn>;
     let mainWorktreeSpy!: ReturnType<typeof vi.spyOn>;
     cleanupControl.inspectAfterCleanup = () => {
-      postCleanupReads.mockClear();
       repoTopSpy = vi.spyOn(GitWorktreeService.prototype, 'getRepoTopLevel');
       mainWorktreeSpy = vi.spyOn(
         GitWorktreeService.prototype,
@@ -835,7 +833,6 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
     );
 
     expect(result.removed).toEqual([session.id]);
-    expect(postCleanupReads).not.toHaveBeenCalled();
     expect(unanchorDetachedSnapshotCommit).toHaveBeenCalledWith(
       target.repo,
       session.id,

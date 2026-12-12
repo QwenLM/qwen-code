@@ -464,6 +464,33 @@ describe('owned Conversations runtime quarantine', () => {
     ).toBeUndefined();
   });
 
+  it('finishes registry removal if adapter completion fails', async () => {
+    const runtime = makeRuntime('/owned-live', {
+      provenance: 'live-conversation',
+      removable: false,
+    });
+    const registry = createMockRegistry([runtime]);
+    const runtimeRemoval = createRemovalController();
+    vi.mocked(runtimeRemoval.completeDrain).mockImplementationOnce(() => {
+      throw new Error('adapter completion failed');
+    });
+    const onWorkspaceRemoved = vi.fn();
+    const { handle } = createApp({
+      workspaceRegistry: registry,
+      runtimeRemoval,
+      onWorkspaceRemoved,
+    });
+    await expect(handle.quarantineOwnedRuntime(runtime)).rejects.toThrow(
+      'Failed to quarantine the Conversations runtime',
+    );
+    expect(runtimeRemoval.completeDrain).toHaveBeenCalledWith(runtime);
+    expect(registry.completeDrain).toHaveBeenCalledWith(runtime);
+    expect(onWorkspaceRemoved).toHaveBeenCalledWith(runtime.workspaceCwd);
+    expect(
+      registry.getManagedByWorkspaceId(runtime.workspaceId),
+    ).toBeUndefined();
+  });
+
   it('keeps the runtime draining when disposal cannot be proven', async () => {
     const runtime = makeRuntime('/owned-live', {
       provenance: 'live-conversation',

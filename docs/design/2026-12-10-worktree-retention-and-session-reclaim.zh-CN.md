@@ -254,7 +254,7 @@
    含 integration 的根类型检查均通过。
 8. **旧式归档保留、诊断与删除成本的边界：** 剪枝语法仍只识别数字 generation stem，但恢复选择器同时接受 `older` 这类合法的非数字 stem。删除会话锚点前，异步检查 active 与 archive 两个目录。保留由既有剪枝谓词识别的 regular 成员、不能被当成无意义 metadata 的实际 regular archive、以及未知快照状态对应的 ref。单独的误导性 notes JSON、快照形状目录或 symlink 不单独钉住 ref；仅有名字前缀相同并不构成可恢复性证明。未知目录状态现在通过既有 preserve 通道并明确以 snapshot anchor 为 subject，记录 session ID、经过现有长度限制的 directory 表示与错误；目录和错误分别有界，避免合并到单个通用 reason 后截掉实际错误。形成 cleanup plan 时若省略 runtime，也记录 runtime 不可用而保锚的决定。原 checkout 保留日志不变，也不扩大全局日志长度。一份删除前实际存在且可被选择的 legacy 快照对，在删除后仍可选择，并在激进 Git GC 后逐字恢复。移除新的保锚判断会让同一个真实 ref 断言重新失败，而非只观察 mock 调用。
 
-   新增 cleanup 后扫描先按 sessionId 精确前缀缩小候选，再异步读取目录和 archive。干净删除回归发现 cleanup 后新增的 `readdirSync` 调用为零。既有 core sidecar 删除路径自己的同步目录读取仍然存在，不能宣称一并消除；也不使用 cleanup 前的旧缓存证明 cleanup 未产生新的归档。普通 archive 归属和 symlink 拒绝均由独立的真实文件系统夹具验证。重点 CLI 套件通过 **189/189**，两个 core 快照套件通过 **106/106**；新增判断落地前，legacy 用例确实产生了真实 ref 缺失。保锚测试在删除前用真实 capture API 创建快照对，并在激进 GC 后验证 tracked 修改、tracked 删除和 untracked 二进制内容。目录读取失败是往异步 fs 边界注入的故障，不冒充操作系统权限故障实测。平台执行仅覆盖 Linux；文件系统 symlink 用例在 Windows 上跳过。
+   新增 cleanup 后扫描先按 sessionId 精确前缀缩小候选；目录枚举和 legacy archive 的 lstat 异步执行，每个候选的归属 stat 仍同步执行，但受过滤后的候选数量限制。干净删除回归断言不会新增仓库根探测。既有 core sidecar 删除路径自己的同步目录读取仍然存在，不能宣称一并消除；也不使用 cleanup 前的旧缓存证明 cleanup 未产生新的归档。普通 archive 归属和 symlink 拒绝均由独立的真实文件系统夹具验证。重点 CLI 套件通过 **189/189**，两个 core 快照套件通过 **106/106**；新增判断落地前，legacy 用例确实产生了真实 ref 缺失。保锚测试在删除前用真实 capture API 创建快照对，并在激进 GC 后验证 tracked 修改、tracked 删除和 untracked 二进制内容。目录读取失败是往异步 fs 边界注入的故障，不冒充操作系统权限故障实测。平台执行仅覆盖 Linux；文件系统 symlink 用例在 Windows 上跳过。
 
 9. **删除与剪枝的完整锚生命周期：** 后续对抗审查确认，只保护已经形成
    cleanup-plan 的分支并不充分。每条成功删除会话记录的路径现在都统一检查
@@ -341,3 +341,26 @@
     时保留 ref。本增量下两个完整 core 快照套件通过 **114/114**。单测故障注入
     不冒充真实操作系统权限拒绝或跨 daemon 同步；绑定最终 head 的 daemon 验证
     仍是独立的执行要求。
+
+12. **恢复记账与信任隔离分离：** 无法持久化初始消费者目录，不能在已经
+    确定降权时继续保留旧 trusted runtime。需在内存中将该 registry 的历史标为
+    不可用，尽力持久化 `complete:false` 并报告原始错误。后续策略应用允许执行
+    已确定的降权隔离，但不允许信任提升。blocked 重试和替换激活仍需要可用的
+    成员历史存储；持续写入失败应令其保持 blocked 且没有 current runtime，不能
+    绕过登记，也不能继续保留旧权限。历史不可用时，若激活前最新策略 revision
+    已变化，应携带新 revision 重新规划，但先中止本次 replacement 并保持 blocked，
+    不能按新决策继续构建 trusted candidate。历史已知时仍保留原重试和重规划行为。
+    不宣称不完整历史会自动变为完整。
+
+    quarantine 已经释放资源后，adapter 的 `completeDrain` 失败单独记录，不能
+    阻止 registry 的 `completeDrain` 和移除通知；汇总结果仍报告 adapter 失败。
+    回归先移除这个 catch，确认 registry 回调消失，再用修复后的实现验证两项
+    独立收尾均已完成。
+
+    两项评审覆盖缺口均有负向见证：capture 中的不可豁免空目录被删除，以及
+    capture 之外新增的空目录，都必须使 delta 验证失败；不变 checkout 使用 capture
+    中记录的真实分支，并要求正对照通过。整组快照在扫描与 unlink 之间消失时，
+    只计入容量抵扣，不计入实际 unlink 或已删除组数；后续被引用的快照对仍保留，
+    并直接查询确认 detached ref 已释放。测试适配器先真实删除文件，再返回 ENOENT，
+    不会让仍留在盘上的文件在删除后扫描中伪造保锚理由。这些是确定性的文件系统
+    故障适配，不冒充真实跨进程竞态、跨 daemon 同步或操作系统权限拒绝。

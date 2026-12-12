@@ -15,6 +15,7 @@ import { worktreeHasWork } from './gitWorktreeService.js';
 const unlinkControl = vi.hoisted(() => ({
   enoentPath: undefined as string | undefined,
   eaccesPath: undefined as string | undefined,
+  alreadyRemovedPaths: [] as string[],
 }));
 
 const scanControl = vi.hoisted(() => ({
@@ -105,7 +106,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       }
       return actual.lstat(...args);
     }) as typeof actual.lstat,
-    unlink: ((file: Parameters<typeof actual.unlink>[0]) => {
+    unlink: (async (file: Parameters<typeof actual.unlink>[0]) => {
+      if (unlinkControl.alreadyRemovedPaths.includes(String(file))) {
+        await actual.unlink(file);
+        throw Object.assign(new Error('file removed concurrently'), {
+          code: 'ENOENT',
+        });
+      }
       if (
         unlinkControl.enoentPath !== undefined &&
         String(file) === unlinkControl.enoentPath
@@ -190,6 +197,7 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     anchorRaceControl.refMutations = [];
     anchorRaceControl.capture = undefined;
     anchorRaceControl.capturePromise = undefined;
+    unlinkControl.alreadyRemovedPaths = [];
     await fs.rm(root, { recursive: true, force: true });
   });
 
@@ -410,6 +418,36 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
         meta: { ...readMeta, branch: '' },
       }),
     ).toBe(false);
+  });
+
+  it('rejects captured and newly added non-disposable empty directory drift', async () => {
+    const capturedEmptyDir = path.join(repo, 'captured-empty');
+    await fs.mkdir(capturedEmptyDir);
+    const meta = await buildWorktreeSnapshotMeta(repo, {
+      sessionId: 'sess-empty-dir-drift',
+      slug: 'empty-dir-drift',
+      baseCommit: git(repo, 'rev-parse', 'HEAD'),
+    });
+    const result = await captureWorktreeSnapshot({
+      worktreePath: repo,
+      snapshotDir,
+      meta,
+    });
+    expect(result.checkoutMatchesCapture).toBe(true);
+    const readMeta = await readWorktreeSnapshotMeta(result.metaPath);
+    const verify = () =>
+      verifyRestoredWorktreeSnapshot({
+        worktreePath: repo,
+        snapshotPath: result.snapshotPath,
+        meta: readMeta,
+      });
+
+    await expect(verify()).resolves.toBe(true);
+    await fs.rmdir(capturedEmptyDir);
+    await expect(verify()).resolves.toBe(false);
+    await fs.mkdir(capturedEmptyDir);
+    await fs.mkdir(path.join(repo, 'fresh-empty'));
+    await expect(verify()).resolves.toBe(false);
   });
 
   it('archives only changed/untracked files in v3 delta mode and omits untouched tracked files', async () => {
@@ -887,6 +925,73 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
       await expect(fs.access(active.jsonPath)).resolves.toBeUndefined();
     } finally {
       unlinkControl.enoentPath = undefined;
+    }
+  });
+
+  it('credits a concurrently removed pair without overcounting or retaining its anchor', async () => {
+    const chatsDir = path.join(root, 'chats');
+    await fs.mkdir(chatsDir, { recursive: true });
+    const now = Date.now();
+    const writePair = async (
+      sessionId: string,
+      index: number,
+      ageMs: number,
+    ) => {
+      const archiveKey = `${sessionId}.${index + 1}.1.worktree-snapshot.tar.gz`;
+      const tarPath = path.join(chatsDir, archiveKey);
+      const jsonPath = path.join(
+        chatsDir,
+        archiveKey.replace('.tar.gz', '.json'),
+      );
+      const mtimeMs = now - ageMs;
+      for (const filePath of [tarPath, jsonPath]) {
+        await fs.writeFile(filePath, Buffer.alloc(250));
+        await fs.utimes(filePath, mtimeMs / 1000, mtimeMs / 1000);
+      }
+      return { archiveKey, tarPath, jsonPath };
+    };
+    const vanished = await writePair('gone-pair', 0, 40 * 60_000);
+    const referenced = await writePair('referenced-pair', 1, 20 * 60_000);
+    const detached = path.join(root, 'detached-all-gone');
+    const baseHead = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'worktree', 'add', '--detach', detached, baseHead);
+    await fs.writeFile(path.join(detached, 'orphan.txt'), 'base to retain\n');
+    git(detached, 'add', '.');
+    git(detached, 'commit', '-qm', 'detached all-gone', '--no-verify');
+    const detachedHead = git(detached, 'rev-parse', 'HEAD');
+    git(repo, 'worktree', 'remove', '--force', detached);
+    expect(
+      await anchorDetachedSnapshotCommit(repo, 'gone-pair', detachedHead),
+    ).toBe(true);
+    unlinkControl.alreadyRemovedPaths = [vanished.tarPath, vanished.jsonPath];
+    try {
+      const report = await pruneWorktreeSnapshots({
+        directories: [{ dir: chatsDir, archiveState: 'active' }],
+        referencedArchiveKeys: new Set([referenced.archiveKey]),
+        maxTotalBytes: 500,
+        graceWindowMs: 10 * 60_000,
+        nowMs: now,
+        repoDir: repo,
+      });
+      expect(report).toEqual({
+        removedGroups: 0,
+        removedFiles: 0,
+        freedBytes: 0,
+      });
+      await expect(fs.access(vanished.tarPath)).rejects.toThrow();
+      await expect(fs.access(vanished.jsonPath)).rejects.toThrow();
+      await expect(fs.access(referenced.tarPath)).resolves.toBeUndefined();
+      await expect(fs.access(referenced.jsonPath)).resolves.toBeUndefined();
+      expect(
+        git(
+          repo,
+          'for-each-ref',
+          '--format=%(objectname)',
+          'refs/qwen-worktree-snapshots/gone-pair',
+        ),
+      ).toBe('');
+    } finally {
+      unlinkControl.alreadyRemovedPaths = [];
     }
   });
 

@@ -17,6 +17,7 @@ import {
   type WorkspaceRuntime,
 } from './workspace-registry.js';
 import {
+  markWorkspaceSnapshotConsumerHistoryUnavailable,
   prepareWorkspaceSnapshotRegistrationStore,
   withWorkspaceSnapshotConsumerMutation,
 } from './workspace-runtime-storage.js';
@@ -84,7 +85,7 @@ export function createWorkspaceTrustReconciler(
   prepareWorkspaceSnapshotRegistrationStore(options.registry);
   let pendingSnapshot: DaemonTrustPolicySnapshot | undefined;
   let running: Promise<void> | undefined;
-  let initializedConsumers: Promise<void> | undefined;
+  let initializedConsumers: Promise<boolean> | undefined;
 
   const materializationKey = (
     entry: WorkspaceEntry,
@@ -108,6 +109,7 @@ export function createWorkspaceTrustReconciler(
   const replace = async (
     planned: PlannedReplacement,
     snapshot: DaemonTrustPolicySnapshot,
+    initialConsumersRecorded: boolean,
   ): Promise<void> => {
     const { entry, previous } = planned;
     if (planned.decrease) {
@@ -142,12 +144,17 @@ export function createWorkspaceTrustReconciler(
             const latest = await options.readLatestSnapshot();
             if (latest.revision !== desiredSnapshot.revision) {
               pendingSnapshot = latest;
+              entry.configuredRevision = latest.revision;
+              if (!initialConsumersRecorded) {
+                throw new WorkspaceRegistrationStoreError(
+                  'Snapshot consumer history is unavailable during a trust policy revision change',
+                );
+              }
               desiredSnapshot = latest;
               desiredDecision = evaluateDaemonWorkspaceTrust(
                 latest,
                 entry.workspaceCwd,
               );
-              entry.configuredRevision = latest.revision;
               return false;
             }
             options.registry.activateReplacement(
@@ -243,6 +250,7 @@ export function createWorkspaceTrustReconciler(
 
   const applySnapshot = async (
     snapshot: DaemonTrustPolicySnapshot,
+    initialConsumersRecorded: boolean,
   ): Promise<void> => {
     const planned: PlannedReplacement[] = [];
     for (const entry of options.registry.listAllEntries()) {
@@ -315,56 +323,64 @@ export function createWorkspaceTrustReconciler(
       }
     }
     for (const item of planned) {
-      await replace(item, snapshot);
+      // Bookkeeping failure must not prevent an already safe trust decrease.
+      if (!initialConsumersRecorded && !item.decrease) continue;
+      await replace(item, snapshot, initialConsumersRecorded);
     }
   };
 
-  const recordInitialConsumers = async (): Promise<void> => {
+  const recordInitialConsumers = async (): Promise<boolean> => {
     for (const entry of options.registry.listAllEntries()) {
       if (entry.internal) continue;
-      const runtime = entry.current?.runtime;
-      if (!runtime) {
-        const store = prepareWorkspaceSnapshotRegistrationStore(
+      try {
+        const runtime = entry.current?.runtime;
+        if (!runtime) {
+          const store = prepareWorkspaceSnapshotRegistrationStore(
+            options.registry,
+          );
+          if (store) await store.recordSnapshotConsumerHistoryUnavailable();
+          throw new WorkspaceRegistrationStoreError(
+            'Snapshot consumer directories require a known workspace runtime',
+          );
+        }
+        await withWorkspaceSnapshotConsumerMutation(
           options.registry,
+          runtime,
+          undefined,
+          () => undefined,
         );
-        if (store) await store.recordSnapshotConsumerHistoryUnavailable();
-        throw new WorkspaceRegistrationStoreError(
-          'Snapshot consumer directories require a known workspace runtime',
-        );
+      } catch (error) {
+        markWorkspaceSnapshotConsumerHistoryUnavailable(options.registry);
+        try {
+          await prepareWorkspaceSnapshotRegistrationStore(
+            options.registry,
+          )?.recordSnapshotConsumerHistoryUnavailable();
+        } catch {
+          // The in-memory marker preserves anchors even if this write also fails.
+        }
+        options.onError?.(entry, error);
+        return false;
       }
-      await withWorkspaceSnapshotConsumerMutation(
-        options.registry,
-        runtime,
-        undefined,
-        () => undefined,
-      );
     }
+    return true;
   };
 
-  const drain = async (): Promise<void> => {
+  const drain = async (initialConsumersRecorded: boolean): Promise<void> => {
     while (pendingSnapshot) {
       const snapshot = pendingSnapshot;
       pendingSnapshot = undefined;
-      await applySnapshot(snapshot);
+      await applySnapshot(snapshot, initialConsumersRecorded);
     }
   };
 
   const ensureRunning = (): Promise<void> => {
     if (!running) {
       initializedConsumers ??= recordInitialConsumers();
-      running = initializedConsumers
-        .catch((error: unknown) => {
-          // A persistent initialization failure must not replay immediately.
-          initializedConsumers = undefined;
-          pendingSnapshot = undefined;
-          throw error;
-        })
-        .then(drain)
-        .finally(() => {
-          running = undefined;
-          if (pendingSnapshot) return ensureRunning();
-          return undefined;
-        });
+      running = initializedConsumers.then(drain).finally(() => {
+        running = undefined;
+        if (pendingSnapshot) return ensureRunning();
+        return undefined;
+      });
     }
     return running;
   };

@@ -81,6 +81,12 @@ const snapshotMembershipTails = new WeakMap<
 
 const snapshotHistoryUnavailable = new WeakSet<WorkspaceRegistry>();
 
+export function markWorkspaceSnapshotConsumerHistoryUnavailable(
+  registry: WorkspaceRegistry,
+): void {
+  snapshotHistoryUnavailable.add(registry);
+}
+
 function isMissingSnapshotGitBackend(error: unknown): boolean {
   const candidate = error as {
     code?: unknown;

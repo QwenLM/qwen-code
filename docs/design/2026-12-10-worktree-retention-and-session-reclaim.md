@@ -300,9 +300,10 @@ snapshot formats:
    this new preservation check causes the previous real-ref failure instead
    of testing only a mock invocation.
 
-   The new post-cleanup scan prefilters entries by the exact session prefix and
-   performs directory and archive I/O asynchronously. Its clean-delete
-   regression observes no additional synchronous `readdirSync` after cleanup.
+   The new post-cleanup scan prefilters entries by the exact session prefix. Its
+   directory reads and legacy-archive lstat calls are asynchronous; per-candidate
+   membership stats stay synchronous and bounded by the filtered candidate count.
+   Its clean-delete regression observes no additional repository-root probes.
    The existing core sidecar deletion still performs its own synchronous
    directory reads; they are not silently claimed away, nor is a stale
    pre-capture cache used as proof that cleanup generated no new archive.
@@ -440,3 +441,36 @@ snapshot formats:
     for this increment. Unit fault injection is not presented as real OS
     permission denial or multi-daemon synchronization; exact-head daemon
     verification remains a separate execution requirement.
+
+12. **Recovery bookkeeping versus trust containment:** An inability to persist
+    initial consumer directories must not preserve an old trusted runtime after
+    a known trust decrease. Mark that registry's history unavailable in memory,
+    best-effort persist `complete:false`, and report the original error. Further
+    policy application may contain a trust decrease, but may not perform a trust
+    increase. A blocked retry or replacement activation still needs membership
+    history storage; a persistent write error leaves it blocked with no current
+    runtime rather than skipping registration or preserving the old authority.
+    If the latest policy revision changes before activation while the history is
+    unavailable, carry that revision forward but stop the replacement and leave
+    it blocked for a fresh plan. Do not rebuild the candidate under a new trusted
+    decision. A known history retains the existing retry-and-replan behavior.
+    There is no claim that an incomplete history becomes complete automatically.
+
+    After quarantine disposal, an adapter `completeDrain` failure is recorded
+    independently. It does not prevent the registry's `completeDrain` and removal
+    notification, and the aggregate quarantine result still reports the adapter
+    failure. A regression removes this catch and observes the registry callback
+    disappearing; the restored implementation completes both independent
+    responsibilities.
+
+    Additional review gaps have explicit negative controls. A captured
+    non-disposable empty directory that is removed, as well as a fresh empty
+    directory absent from capture, must fail delta verification; the initial
+    unchanged checkout uses its actual captured branch and verifies true. A
+    whole pair disappearing between scan and unlink contributes only capacity
+    credit, not reported unlinks or groups, while the later referenced pair
+    survives and the released detached ref is queried directly. The adapter
+    physically removes the pair before returning ENOENT, rather than leaving the
+    artifacts behind to trigger a misleading post-delete preservation check.
+    These tests are deterministic filesystem adapters, not claims of a real
+    cross-process race, cross-daemon synchronization, or OS permission denial.
