@@ -346,8 +346,33 @@ persisted session-file shape; `metadata_unreadable` means creation metadata coul
 `workspace_not_found`, `untrusted_workspace`, `workspace_runtime_unavailable`,
 `session_not_found`, `daemon_draining`, `session_archiving`,
 `session_id_conflict`, `session_workspace_conflict`,
-`session_id_admission_unavailable`, or `continue_failed`. Draining and archiving
-are transient conflict codes rather than a permanent continuation failure.
+`session_id_admission_unavailable`, `restore_in_progress`, or `continue_failed`.
+Draining, archiving, and `restore_in_progress` are transient conflict codes rather
+than a permanent continuation failure. `restore_in_progress` covers the fences
+the restore core raises — an in-flight restore, or an abandoned registration
+whose cleanup has not settled — and carries the same `reason` discriminator as
+the single-session mappers, `retryable: true`, and `retryAfterSeconds`. The
+single-session `409` sends that hint as a `Retry-After` header and also carries
+`activeAction`/`requestedAction`; the batch member puts the hint inline because
+one response covers many sessions. On this route `session_id_conflict` is always
+a pending caller-supplied-id create, answered by the shared admission layer
+before the restore core's fence, and it clears once the create finishes — retry
+the member then. A live owner in another runtime is reported as
+`session_workspace_conflict`, and a concurrent same-id restore is the
+`restore_in_progress` fence above, not a conflict. `retryable` is set only on
+`restore_in_progress`, so a client must not gate its retry loop on that field
+alone.
+
+A cold entry is loaded unpaged first, so an ordinary session seeds its whole
+replay into the in-memory replay window that an unpaged attach and rewind both
+read, rather than a 100-record page. The window stays byte-capped by
+`--compacted-replay-max-bytes` and carries a `compactedReplay[0]`
+`history_truncated` marker when the replay does not fit, so this is not a
+completeness guarantee. Only a transcript the unpaged envelope refuses — the
+all-replay ceiling, or the envelope's own byte/update budget reported as
+`transcript_page_too_large` — retries once with a bounded recent page, which
+seeds recent history plus a pagination anchor for clients attaching during the
+continued turn.
 
 One failure does not stop the remaining entries. No client remains attached
 and no SSE subscription is created; the turn runs under normal prompt

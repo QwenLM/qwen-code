@@ -2376,6 +2376,21 @@ export interface DaemonRestartRecoveryContinueResult {
     | 'degraded_history';
   interruption?: 'none' | 'interrupted_prompt' | 'interrupted_turn';
   code?: string;
+  /**
+   * Discriminator for `restore_in_progress`: `restore_in_progress` for an
+   * ordinary in-flight restore, `awaiting_abandoned_cleanup` when an abandoned
+   * registration's cleanup has not settled. Matches the single-session REST and
+   * ACP mappers.
+   */
+  reason?: 'restore_in_progress' | 'awaiting_abandoned_cleanup';
+  /**
+   * Set only on `restore_in_progress` results. `daemon_draining` and
+   * `session_archiving` are retryable in nature but carry no flag, matching the
+   * single-session mappers, so do not gate a retry loop on this field alone.
+   */
+  retryable?: boolean;
+  /** Retry hint for `restore_in_progress`; the REST 409 carries it as a header. */
+  retryAfterSeconds?: number;
   promptId?: string;
   lastEventId?: number;
   eventEpoch?: string;

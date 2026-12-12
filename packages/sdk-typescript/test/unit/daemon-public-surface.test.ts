@@ -919,6 +919,15 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       | 'rejected'
       | 'error'
     >();
+    expectTypeOf<DaemonRestartRecoveryContinueResult['reason']>().toEqualTypeOf<
+      'restore_in_progress' | 'awaiting_abandoned_cleanup' | undefined
+    >();
+    expectTypeOf<
+      DaemonRestartRecoveryContinueResult['retryable']
+    >().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<
+      DaemonRestartRecoveryContinueResult['retryAfterSeconds']
+    >().toEqualTypeOf<number | undefined>();
     expectTypeOf<DaemonClient['getRestartRecoveries']>().toEqualTypeOf<
       (
         request: DaemonRestartRecoveryBatchRequest,

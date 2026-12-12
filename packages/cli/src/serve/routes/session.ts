@@ -129,7 +129,6 @@ import {
   InvalidSessionMetadataError,
   SessionArtifactValidationError,
   SessionArchivedError,
-  SessionArchivingError,
   SessionConflictError,
   SessionBusyError,
   SessionLimitExceededError,
@@ -165,10 +164,7 @@ import {
   BtwStreamRequests,
   streamBtwSnapshots,
 } from '../btw-stream.js';
-import {
-  errorMessage,
-  type SendBridgeError,
-} from '../server/error-response.js';
+import { type SendBridgeError } from '../server/error-response.js';
 import { isClientDisconnected } from '../server/client-disconnect.js';
 import {
   registerAgentTranscriptRoute,
@@ -179,6 +175,11 @@ import {
   parseSessionPrBody,
 } from './session-pr-bindings.js';
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
+import {
+  HiddenRestartRecoverySessionError,
+  isOversizedReplayRejection,
+  mapRestartRecoveryContinueError,
+} from './session-restart-recovery-continue-error.js';
 import {
   refuseStaleWorkspaceGeneration,
   type ParsedSessionRestoreFields,
@@ -223,7 +224,6 @@ import {
   logSessionArchiveWarning,
   moveDaemonSession,
   resolveSessionIdForRestore,
-  DaemonDrainingError,
   type SessionArchiveCoordinator,
   unarchiveDaemonSessions,
 } from '../server/session-archive.js';
@@ -12553,12 +12553,6 @@ export function registerSessionRoutes(
     }
   };
 
-  class HiddenRestartRecoverySessionError extends Error {
-    constructor() {
-      super('Restart recovery session became hidden before dispatch.');
-    }
-  }
-
   app.post('/sessions/recovery', async (req, res) => {
     const route = 'POST /sessions/recovery';
     const parsed = restartRecoveryBatchRequest.safeParse(req.body);
@@ -12875,31 +12869,49 @@ export function registerSessionRoutes(
             | undefined;
           let restoredSessionId: string | undefined;
           if (!loaded) {
-            const outcome = await restoreSessionCore({
-              action: 'load',
-              runtime,
-              workspaceCwd: runtime.workspaceCwd,
-              sessionId: requested.sessionId,
-              archiveCoordinator,
-              requestedSessionIdAdmission,
-              assertRuntimeGenerationOpen:
-                captureRuntimeGenerationAssertion(runtime),
-              daemonLog,
-              materializeLiveConversationDirectory:
-                deps.materializeLiveConversationDirectory,
-              // Request a bounded recent replay page rather than unpaged
-              // full-history replay: unpaged loads reject transcripts above the
-              // 256 MiB all-replay cap even though this route returns no replay
-              // payload, while a bounded page still seeds recent history and a
-              // pagination anchor for clients attaching during continuation.
-              historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
-              liveReplayMode: undefined,
-              compactedReplayMode: undefined,
-              clientId: undefined,
-              approvalMode: undefined,
-              restoreSource: {},
-              isCancelled: () => false,
-            });
+            const restoreFor = (historyPageSize: number | undefined) =>
+              restoreSessionCore({
+                action: 'load',
+                runtime,
+                workspaceCwd: runtime.workspaceCwd,
+                sessionId: requested.sessionId,
+                archiveCoordinator,
+                requestedSessionIdAdmission,
+                assertRuntimeGenerationOpen:
+                  captureRuntimeGenerationAssertion(runtime),
+                daemonLog,
+                materializeLiveConversationDirectory:
+                  deps.materializeLiveConversationDirectory,
+                historyPageSize,
+                liveReplayMode: undefined,
+                compactedReplayMode: undefined,
+                clientId: undefined,
+                approvalMode: undefined,
+                restoreSource: {},
+                isCancelled: () => false,
+              });
+            // Unpaged first: ordinary sessions seed their whole replay into the
+            // window an unpaged attach and rewind both read, instead of a
+            // 100-record page. Only a transcript the unpaged envelope refuses —
+            // the all-replay cap or the envelope's own byte/update budget —
+            // retries with a bounded recent page, which still seeds recent
+            // history and a pagination anchor for clients attaching during
+            // continuation.
+            const outcome = await restoreFor(undefined).catch(
+              (error: unknown) => {
+                if (!isOversizedReplayRejection(error)) throw error;
+                daemonLog?.info(
+                  'restart recovery retrying with a bounded page',
+                  {
+                    route,
+                    workspaceId: entry.workspaceId,
+                    sessionId: requested.sessionId,
+                    historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
+                  },
+                );
+                return restoreFor(SESSION_TRANSCRIPT_DEFAULT_LIMIT);
+              },
+            );
             if (outcome.kind === 'cancelled') {
               return { ...base, status: 'error', code: 'cancelled' };
             }
@@ -13056,39 +13068,14 @@ export function registerSessionRoutes(
           if (isSessionNotFoundError(error)) {
             return { ...base, status: 'error', code: 'session_not_found' };
           }
-          if (error instanceof HiddenRestartRecoverySessionError) {
-            return {
-              ...base,
-              status: 'not_continuable',
-              code: 'hidden_session',
-            };
-          }
-          if (error instanceof DaemonDrainingError) {
-            return { ...base, status: 'error', code: 'daemon_draining' };
-          }
-          if (error instanceof SessionArchivingError) {
-            return { ...base, status: 'error', code: 'session_archiving' };
-          }
-          if (error instanceof RequestedSessionIdAdmissionError) {
-            return { ...base, status: 'error', code: error.code };
-          }
-          if (isGenerationClosedError(error) || !isCurrent()) {
-            return {
-              ...base,
-              status: 'error',
-              code: 'workspace_runtime_unavailable',
-            };
-          }
-          daemonLog?.error(
-            errorMessage(error),
-            error instanceof Error ? error : undefined,
-            {
-              route,
-              workspaceId: entry.workspaceId,
-              sessionId: requested.sessionId,
-            },
-          );
-          return { ...base, status: 'error', code: 'continue_failed' };
+          return mapRestartRecoveryContinueError(error, {
+            base,
+            workspaceId: entry.workspaceId,
+            sessionId: requested.sessionId,
+            route,
+            runtimeUnavailable: isGenerationClosedError(error) || !isCurrent(),
+            daemonLog,
+          });
         }
       };
 
