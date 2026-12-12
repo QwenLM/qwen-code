@@ -342,3 +342,40 @@ it('retries a failed history write independently of a metadata write', () => {
   expect(save.mock.calls.map(([key]) => key)).toEqual(['probe']);
   expect(JSON.parse(localStorage.getItem('probe')!)).toEqual(['retry-history']);
 });
+
+it('preserves duplicate legacy counts in a non-counting draft push', () => {
+  localStorage.setItem('probe', JSON.stringify(['hot', 'hot', 'other']));
+  mount('probe');
+  act(() =>
+    current.push('hot', { keepLocalOnRemoteMiss: true, recordUsage: false }),
+  );
+  expect(JSON.parse(localStorage.getItem('probe')!)).toEqual(['other', 'hot']);
+  expect(JSON.parse(localStorage.getItem('probe:meta')!).hot).toEqual({
+    count: 2,
+    lastUsedAt: 0,
+  });
+  expect(current.getItems().find((item) => item.text === 'hot')).toMatchObject({
+    count: 2,
+    lastUsedAt: 0,
+  });
+});
+
+it('preserves a retained duplicate count through standalone cap pruning', () => {
+  localStorage.setItem(
+    'probe',
+    JSON.stringify([
+      'hot',
+      ...Array.from({ length: 98 }, (_, i) => `other-${i}`),
+      'hot',
+    ]),
+  );
+  pushInputHistoryEntry('probe', 'newest', undefined, 1000);
+  const retained = JSON.parse(localStorage.getItem('probe')!);
+  const meta = JSON.parse(localStorage.getItem('probe:meta')!);
+  expect(retained).toHaveLength(100);
+  expect(retained.filter((entry: string) => entry === 'hot')).toHaveLength(1);
+  expect(retained).toContain('newest');
+  expect(meta.hot).toEqual({ count: 2, lastUsedAt: 0 });
+  expect(meta.newest).toEqual({ count: 1, lastUsedAt: 1000 });
+  expect(Object.keys(meta).sort()).toEqual(['hot', 'newest']);
+});

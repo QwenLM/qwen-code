@@ -734,6 +734,17 @@ export function useInputHistory(
         ? recordMetaUsage(snapshot.meta, snapshot.entries, text, now)
         : snapshot.meta;
       const normalized = text.trim();
+      if (recordUsage === false) {
+        const legacyCount =
+          legacyOccurrenceCounts(snapshot.entries).get(normalized) ?? 0;
+        if (
+          legacyCount > 1 &&
+          !Object.prototype.hasOwnProperty.call(nextMeta, normalized)
+        ) {
+          // Consolidation must not erase usage that only raw v1 rows carried.
+          nextMeta[normalized] = { count: legacyCount, lastUsedAt: 0 };
+        }
+      }
       if (
         normalized.length > 0 &&
         deletedTombstonesRef.current.delete(normalized)
