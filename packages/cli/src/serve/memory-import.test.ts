@@ -272,6 +272,37 @@ describe('selected-workspace memory import HTTP', () => {
     expect(response.body.code).toBe('workspace_runtime_unavailable');
     expect(h.secondary.bridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
   });
+  it('rejects direct HTTP requests after stop resolves', async () => {
+    const h = await setup();
+    const app = express();
+    app.use(express.json());
+    const stop = mountMemoryImportRoutes(app, {
+      workspaceRegistry: h.registry,
+      mutate: () => (_req, _res, next) => next(),
+    });
+    await stop();
+
+    const response = await request(app)
+      .post('/workspaces/secondary/memory/import/preview')
+      .send(source);
+    expect(response.status).toBe(503);
+    expect(response.body.code).toBe('workspace_runtime_unavailable');
+  });
+  it('skips startup runtime enumeration when direct mounting is already stopped', async () => {
+    const h = await setup();
+    const list = vi.spyOn(h.registry, 'list');
+    const stopped = new AbortController();
+    stopped.abort();
+    const app = express();
+    const stop = mountMemoryImportRoutes(app, {
+      workspaceRegistry: h.registry,
+      mutate: () => (_req, _res, next) => next(),
+      stopSignal: stopped.signal,
+    });
+
+    expect(list).not.toHaveBeenCalled();
+    await stop();
+  });
   it.each(['EIO', 'ENOENT'])(
     'reports collection storage %s as server failure',
     async (code) => {

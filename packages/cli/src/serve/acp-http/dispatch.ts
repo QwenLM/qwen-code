@@ -155,6 +155,7 @@ import {
 } from '../conversations/standalone-session-service.js';
 import { collectWorkspaceMemoryStatus } from '../workspace-memory.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import { createWorkspaceAgentsLoader } from '../workspace-agents-lazy.js';
 import {
   InvalidCursorError,
   listWorkspaceSessionsForResponse,
@@ -172,11 +173,9 @@ import {
   SessionArchiveCoordinator,
   unarchiveDaemonSessions,
 } from '../server/session-archive.js';
-import type {
-  DaemonWorkspaceService,
-  WorkspaceRequestContext,
-} from '../workspace-service/types.js';
 import {
+  type DaemonWorkspaceService,
+  type WorkspaceRequestContext,
   WorkspacePermissionRulesSessionRequiredError,
   WorkspaceSettingsPartialPersistError,
 } from '../workspace-service/types.js';
@@ -1354,13 +1353,7 @@ function parseRequestedApprovalMode(
  * session stream (see the design doc §4 translation table).
  */
 export class AcpDispatcher {
-  private agentRuntimePromise?: Promise<{
-    manager: ReturnType<
-      (typeof import('../workspace-agents.js'))['createDaemonSubagentManager']
-    >;
-    toSummary: (typeof import('../workspace-agents.js'))['toSummary'];
-    toDetail: (typeof import('../workspace-agents.js'))['toDetail'];
-  }>;
+  private readonly loadWorkspaceAgents;
 
   constructor(
     private readonly bridge: HttpAcpBridge,
@@ -1385,22 +1378,8 @@ export class AcpDispatcher {
       sessionRuntimeBaseDir,
     }),
     private readonly standaloneSessionService?: LegacyStandaloneSessionRestorer,
-  ) {}
-
-  private loadWorkspaceAgents() {
-    if (!this.agentRuntimePromise) {
-      this.agentRuntimePromise = import('../workspace-agents.js')
-        .then((mod) => ({
-          manager: mod.createDaemonSubagentManager(this.boundWorkspace),
-          toSummary: mod.toSummary,
-          toDetail: mod.toDetail,
-        }))
-        .catch((err) => {
-          this.agentRuntimePromise = undefined;
-          throw err;
-        });
-    }
-    return this.agentRuntimePromise;
+  ) {
+    this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
   }
 
   private sessionListCache() {

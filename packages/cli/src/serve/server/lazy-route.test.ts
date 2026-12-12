@@ -587,6 +587,26 @@ describe('lazy-route lifecycle and safety primitives', () => {
       wsClosing.emit('close');
       expect(wsClosing.listenerCount('error')).toBe(0);
     });
+
+    it('keeps absorbing late errors after attaching a handler with no error listener', async () => {
+      const attached = vi.fn();
+      mockState.voiceCreateHandler.mockReturnValue(attached);
+      const onConnection = createLazyVoiceWsConnectionHandler(
+        '/ws',
+        {} as never,
+      );
+      const ws = new FakeSocket();
+      onConnection(ws as never, {} as never);
+      await vi.waitFor(() => expect(attached).toHaveBeenCalledTimes(1));
+
+      expect(ws.listenerCount('error')).toBe(1);
+      expect(() =>
+        ws.emit('error', new Error('late malformed frame')),
+      ).not.toThrow();
+      ws.readyState = ws.CLOSED;
+      ws.emit('close');
+      expect(ws.listenerCount('error')).toBe(0);
+    });
   });
 
   describe('createLazyWorkspaceSkillsStatusProvider', () => {
@@ -729,6 +749,28 @@ describe('lazy-route lifecycle and safety primitives', () => {
       expect((await request(app).get('/capabilities')).status).toBe(200);
       expect((await request(app).get('/health')).status).toBe(200);
       expect(mockState.hostedMountSubsystem).not.toHaveBeenCalled();
+    });
+
+    it('preserves the plain-text 404 fallthrough with a preloaded mounter', async () => {
+      const app = express();
+      const preloadedMount = vi.fn(() => ({}));
+      mountHostedHarnessRoutes(
+        app,
+        {
+          hostedHarness: { instanceId: 'h1', bootId: 'b1' } as never,
+          opts: { hostname: '127.0.0.1', port: 0, token: 'tok' } as never,
+          getPort: () => 0,
+          primaryBoundWorkspace: '/ws',
+          configuredWorkUrl: undefined,
+          sseAdmissionCaps: {} as never,
+        },
+        preloadedMount as never,
+      );
+
+      const fallback = await request(app).get('/not-registered');
+      expect(preloadedMount).toHaveBeenCalledTimes(1);
+      expect(fallback.status).toBe(404);
+      expect(fallback.text).toBe('Not Found');
     });
 
     it('throws synchronously on an invalid configuredWorkUrl and mounts strictly once when eager pull-mode races HTTP traffic', async () => {

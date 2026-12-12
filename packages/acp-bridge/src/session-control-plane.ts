@@ -12,6 +12,10 @@ import {
   parseStartupOptions,
   type SessionStartupConfig,
 } from './session-startup-config.js';
+import {
+  hasControlCharacter,
+  validateSessionDisplayName,
+} from './session-metadata.js';
 import { createTranscriptPageReader } from './local-transcript-read.js';
 import {
   createSameHostStagingManager,
@@ -1197,8 +1201,6 @@ function writeServeDebugLine(message: string): void {
   writeStderrLine(`qwen serve debug: ${message}`);
 }
 
-const MAX_DISPLAY_NAME_LENGTH = 256;
-
 /**
  * Upper bound on how many prompt content blocks the bridge echoes per
  * prompt. A programmatically-generated prompt with thousands of small
@@ -2245,37 +2247,6 @@ function flushPromptTerminals(
     } catch {
       /* listeners must not break teardown */
     }
-  }
-}
-
-function hasControlCharacter(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function validateSessionDisplayName(displayName: string): void {
-  if (
-    typeof displayName !== 'string' ||
-    displayName.length > MAX_DISPLAY_NAME_LENGTH
-  ) {
-    throw new InvalidSessionMetadataError(
-      'displayName',
-      `must be a string of at most ${MAX_DISPLAY_NAME_LENGTH} characters`,
-    );
-  }
-  if (hasControlCharacter(displayName)) {
-    throw new InvalidSessionMetadataError(
-      'displayName',
-      'must not contain control characters',
-    );
-  }
-  if (displayName.trim() === '') {
-    throw new InvalidSessionMetadataError('displayName', 'must not be empty');
   }
 }
 
