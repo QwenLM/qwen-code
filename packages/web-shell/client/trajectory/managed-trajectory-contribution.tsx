@@ -12,8 +12,10 @@ import { ManagedTrajectoryView } from './ManagedTrajectoryView';
 /**
  * The S3 contribution to the shared Managed right panel: one entry, owned
  * here, rendering the same trajectory panel the daemon entry uses. The host
- * carries no session summary, so the view gates its diagnostics reads on the
- * provider surface; the entry itself gates on the transcript read surface.
+ * carries the session capability declarations (undefined while the summary
+ * loads); they are forwarded to the view for server-declared gating, with the
+ * provider diagnostics surface as the loading-window fallback. The entry
+ * itself gates on the transcript read surface.
  */
 export function managedTrajectoryContribution(
   t: (key: string) => string,
