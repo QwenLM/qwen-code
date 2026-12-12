@@ -52,6 +52,12 @@
   line-height: 16px;
 }
 
+@media (pointer: coarse) {
+  .button[data-autofix-pr-state] {
+    min-height: 44px;
+  }
+}
+
 .prominent {
   border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
   background: color-mix(in srgb, var(--primary) 12%, transparent);

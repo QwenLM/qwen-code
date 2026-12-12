@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { hashDaemonWorkspace, Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import type {
   SessionRouter,
   ChannelAgentBridge,
@@ -16,7 +17,6 @@ import type {
 import { sanitizeLogText } from '@qwen-code/channel-base';
 import { loadSettings, type LoadedSettings } from '../../config/settings.js';
 import { writeStderrLine, writeStdoutLine } from '../../utils/stdioHelpers.js';
-import { getExtensionManager } from '../extensions/utils.js';
 import { getPlugin, registerPlugin } from './channel-registry.js';
 import { parseChannelConfig } from './config-utils.js';
 
@@ -109,6 +109,10 @@ export function resolveExtensionChannelEntrySpecifier(
  * Extensions declare channels in their qwen-extension.json manifest.
  */
 export async function loadChannelsFromExtensions(): Promise<number> {
+  // A failed module load is a broken build, not a missing extension. Kept out
+  // of the catch below so it propagates to the caller and fails startup loudly
+  // instead of reporting a successful start with zero extension channels.
+  const { getExtensionManager } = await import('../extensions/utils.js');
   let loaded = 0;
   try {
     const extensionManager = await getExtensionManager();

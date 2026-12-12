@@ -186,6 +186,7 @@ function buildIgnoredTopLevelGenerationConfigWarning(
 export interface CliGenerationConfigInputs {
   argv: {
     model?: string | undefined;
+    authType?: string | undefined;
     openaiApiKey?: string | undefined;
     openaiBaseUrl?: string | undefined;
     openaiLogging?: boolean | undefined;
@@ -276,6 +277,80 @@ export function getAuthTypeFromEnv(
  * When model is resolved from an auth-specific env var, only that env var is
  * kept in the filtered env so core can access the provider metadata.
  */
+const VALID_AUTH_TYPES: ReadonlySet<string> = new Set(Object.values(AuthType));
+
+function isSameOrCompatibleAuthType(
+  a: AuthType | string | undefined,
+  b: AuthType | string | undefined,
+): boolean {
+  if (!a || !b) {
+    return false;
+  }
+  if (a === b) {
+    return true;
+  }
+  const openAiFamily =
+    (a === AuthType.USE_OPENAI || a === AuthType.USE_OPENAI_RESPONSES) &&
+    (b === AuthType.USE_OPENAI || b === AuthType.USE_OPENAI_RESPONSES);
+  return openAiFamily;
+}
+
+function parseAuthTypePrefixedModel(
+  rawModel: string,
+): { authType: AuthType; modelId: string } | undefined {
+  const colonIdx = rawModel.indexOf(':');
+  if (colonIdx <= 0 || colonIdx === rawModel.length - 1) {
+    return undefined;
+  }
+  const prefix = rawModel.slice(0, colonIdx);
+  if (!VALID_AUTH_TYPES.has(prefix)) {
+    return undefined;
+  }
+  return {
+    authType: prefix as AuthType,
+    modelId: rawModel.slice(colonIdx + 1),
+  };
+}
+
+function findUniqueCrossProtocolModel(
+  modelId: string,
+  excludedAuthType: AuthType | undefined,
+  modelProviders: ModelProvidersConfig,
+  providerProtocol: ProviderProtocolConfig | undefined,
+): { protocol: AuthType; provider: ProviderModelConfig } | undefined {
+  const matchesByProtocol = new Map<AuthType, ProviderModelConfig>();
+  for (const [providerId, models] of Object.entries(modelProviders)) {
+    if (!Array.isArray(models)) {
+      continue;
+    }
+    for (const model of models) {
+      if (model.id !== modelId) {
+        continue;
+      }
+      const protocol = tryResolveModelProtocol(
+        providerId,
+        model,
+        providerProtocol,
+      );
+      if (
+        !protocol ||
+        protocol === AuthType.QWEN_OAUTH ||
+        protocol === excludedAuthType
+      ) {
+        continue;
+      }
+      if (!matchesByProtocol.has(protocol)) {
+        matchesByProtocol.set(protocol, model);
+      }
+    }
+  }
+  if (matchesByProtocol.size !== 1) {
+    return undefined;
+  }
+  const [[protocol, provider]] = matchesByProtocol.entries();
+  return { protocol, provider };
+}
+
 export function resolveCliGenerationConfig(
   inputs: CliGenerationConfigInputs,
 ): ResolvedCliGenerationConfig {
@@ -286,12 +361,25 @@ export function resolveCliGenerationConfig(
   // argv.model > settings.model.name > auth-specific env model vars
   // Env vars are ONLY considered when neither argv.model nor settings.model.name is set.
   let resolvedModel: string | undefined;
+  let cliModel: string | undefined = argv.model;
+  let explicitModelAuthType: AuthType | undefined;
   let sourceEnvVar: string | undefined;
   // Whether the model came from settings.model.name (vs argv/env). The persisted
   // settings.model.baseUrl disambiguator only applies to this case.
   let resolvedFromSettings = false;
   if (argv.model) {
-    resolvedModel = argv.model;
+    const parsedPrefixed = parseAuthTypePrefixedModel(argv.model);
+    if (
+      parsedPrefixed &&
+      (!argv.authType ||
+        isSameOrCompatibleAuthType(argv.authType, parsedPrefixed.authType))
+    ) {
+      explicitModelAuthType = parsedPrefixed.authType;
+      resolvedModel = parsedPrefixed.modelId;
+      cliModel = parsedPrefixed.modelId;
+    } else {
+      resolvedModel = argv.model;
+    }
   } else if (settings.model?.name) {
     // Self-heal configs already corrupted by older builds.
     resolvedModel = stripRuntimeSnapshotPrefix(settings.model.name);
@@ -312,16 +400,17 @@ export function resolveCliGenerationConfig(
   // entry anywhere in the map flip an `openai` selection to openai-responses,
   // which has no DEFAULT_MODELS entry — the session would then start on a
   // wire and a fallback model id no config file contains.
-  const authType =
-    selectedAuthType && resolvedModel !== undefined
+  const baseAuthType = explicitModelAuthType ?? selectedAuthType;
+  let authType =
+    baseAuthType && resolvedModel !== undefined
       ? resolveModelSelectionAuthType(
-          selectedAuthType,
+          baseAuthType,
           resolvedModel,
           settings.modelProviders,
           settings.providerProtocol,
           resolvedFromSettings ? settings.model?.baseUrl : undefined,
         )
-      : selectedAuthType;
+      : baseAuthType;
 
   // Find a matching provider for the resolved model (for metadata: generationConfig, envKey, etc.)
   // When resolvedModel is from settings and matches a provider, modelProvider.id == settings.model.name,
@@ -384,6 +473,32 @@ export function resolveCliGenerationConfig(
     }
   }
 
+  // When CLI `-m <model>` names a model registered under a different protocol
+  // (and the caller did not pin `--auth-type` or `--openai-base-url`), adopt
+  // that unique protocol instead of pairing the model id with the inherited
+  // settings.security.auth.{selectedType,baseUrl}.
+  if (
+    argv.model &&
+    !argv.authType &&
+    !argv.openaiBaseUrl &&
+    !explicitModelAuthType &&
+    authType &&
+    !modelProvider &&
+    resolvedModel &&
+    settings.modelProviders
+  ) {
+    const crossMatch = findUniqueCrossProtocolModel(
+      resolvedModel,
+      authType,
+      settings.modelProviders,
+      settings.providerProtocol,
+    );
+    if (crossMatch) {
+      authType = crossMatch.protocol;
+      modelProvider = crossMatch.provider;
+    }
+  }
+
   // Filter env to prevent auth-specific model env vars from overriding higher-priority sources.
   // sourceEnvVar is only set when the model was actually resolved from an env var (lines 119-128),
   // so this is source-based filtering, not value-based. If model came from argv or settings,
@@ -405,10 +520,14 @@ export function resolveCliGenerationConfig(
     }
   }
 
+  const settingsAuthType = settings.security?.auth?.selectedType;
+  const settingsAuthMatches =
+    !settingsAuthType || isSameOrCompatibleAuthType(settingsAuthType, authType);
+
   const configSources: ModelConfigSourcesInput = {
     authType,
     cli: {
-      model: argv.model,
+      model: cliModel,
       apiKey: argv.openaiApiKey,
       baseUrl: argv.openaiBaseUrl,
     },
@@ -416,8 +535,10 @@ export function resolveCliGenerationConfig(
       model: settings.model?.name
         ? stripRuntimeSnapshotPrefix(settings.model.name)
         : undefined,
-      apiKey: settings.security?.auth?.apiKey,
-      baseUrl: settings.security?.auth?.baseUrl,
+      apiKey: settingsAuthMatches ? settings.security?.auth?.apiKey : undefined,
+      baseUrl: settingsAuthMatches
+        ? settings.security?.auth?.baseUrl
+        : undefined,
       generationConfig: settings.model?.generationConfig as
         | Partial<ContentGeneratorConfig>
         | undefined,

@@ -17,7 +17,7 @@ import {
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
-} from '../../runtime/agent-session-source.js';
+} from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,

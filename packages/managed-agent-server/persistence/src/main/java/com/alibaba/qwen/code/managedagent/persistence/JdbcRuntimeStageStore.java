@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
@@ -60,6 +62,12 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     private final TransactionTemplate transactions;
     private final long stagedBytesWatermark;
     private final long stagedBytesHardCap;
+    private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
+
+    @Autowired(required = false)
+    public void configureActionParkingMetrics(ActionParkingMetrics value) {
+        this.actionParkingMetrics = value == null ? ActionParkingMetrics.NOOP : value;
+    }
 
     @Autowired
     public JdbcRuntimeStageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
@@ -89,7 +97,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     public List<PullableRun> findPullableRuns() {
         return jdbc.query(
                 "SELECT b.tenant_id, b.workspace_id, e.harness_session_id, e.runtime_session_id,"
-                        + " e.binding_id, e.runtime_generation, e.execution_call_id"
+                        + " e.binding_id, e.runtime_generation, e.execution_call_id, e.traceparent, e.tracestate"
                         + " FROM ma_tool_execution e"
                         + " JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
                         + " AND b.runtime_generation = e.runtime_generation"
@@ -113,7 +121,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                             rs.getString("runtime_session_id"),
                             rs.getString("binding_id"),
                             rs.getLong("runtime_generation"),
-                            invocationId);
+                            invocationId,
+                            TraceContext.parse(rs.getString("traceparent"), rs.getString("tracestate")));
                 }).stream().filter(item -> item != null).toList();
     }
 
@@ -356,7 +365,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                         nowMs,
                         request.tenantId(),
                         request.harnessSessionId());
-                AgentActionParking.unparkActionTurns(jdbc, request.tenantId(), request.harnessSessionId(), nowMs);
+                AgentActionParking.unparkActionTurns(jdbc, request.tenantId(), request.harnessSessionId(),
+                        nowMs, "background_stage", actionParkingMetrics);
             }
             return new StageOutcome(true, stagedThrough, terminalSettled, batchWakeWorthy, hardCapReached);
         });

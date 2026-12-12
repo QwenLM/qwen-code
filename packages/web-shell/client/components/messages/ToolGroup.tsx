@@ -50,7 +50,7 @@ import { TodoEventSummary, TodoFullList } from './TodoView';
 import { WorkflowExecutionView } from './WorkflowExecutionView';
 import { Markdown } from './Markdown';
 import { ThinkingBody, useThinkingBodyRewrite } from './ThinkingBody';
-import { openSessionLink } from './session-link';
+import { useSessionLinkOpener } from './session-link';
 import { ThinkingDoneIcon, ThinkingTranslateButton } from './AssistantMessage';
 import {
   formatDurationMs,
@@ -1305,16 +1305,35 @@ function areSubToolsEqual(
   return true;
 }
 
-/** Parse `[text](qwen-session://id)` links in plain-text tool output and
- * replace them with clickable `<a>` elements that dispatch a DOM event.
+/** Parse `[text](qwen-session://id)` and `qwen-remote-session://` links in
+ * plain-text tool output and replace them with clickable `<a>` elements that
+ * open the session through the app shell.
  * Keeps the rendering pipeline plain-text-compatible for all other tools. */
-const SESSION_LINK_RE = /\[([^\]]+)\]\(qwen-session:\/\/([^)]+)\)/g;
+const SESSION_LINK_RE = /\[([^\]]+)\]\((qwen-(?:remote-)?session:\/\/[^)]+)\)/g;
+
+function SessionLink({ href, label }: { href: string; label: string }) {
+  const openSessionHref = useSessionLinkOpener();
+  return (
+    <a
+      href="#"
+      role="button"
+      style={{ textDecoration: 'underline', cursor: 'pointer' }}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openSessionHref(href);
+      }}
+    >
+      {label}
+    </a>
+  );
+}
 
 function renderWithSessionLinks(
   text: string,
   renderMode: TranscriptRenderMode,
 ): ReactNode {
-  if (!text || !text.includes('qwen-session://')) return text;
+  if (!text || !/qwen-(?:remote-)?session:\/\//.test(text)) return text;
   const parts: ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -1323,26 +1342,13 @@ function renderWithSessionLinks(
     if (match.index > lastIndex) {
       parts.push(text.slice(lastIndex, match.index));
     }
-    const target = match[2];
     parts.push(
       renderMode !== 'interactive' ? (
         <span key={match.index} style={{ textDecoration: 'underline' }}>
           {match[1]}
         </span>
       ) : (
-        <a
-          key={match.index}
-          href="#"
-          role="button"
-          style={{ textDecoration: 'underline', cursor: 'pointer' }}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            openSessionLink(target);
-          }}
-        >
-          {match[1]}
-        </a>
+        <SessionLink key={match.index} href={match[2]} label={match[1]} />
       ),
     );
     lastIndex = match.index + match[0].length;
@@ -1405,8 +1411,11 @@ export const ToolLine = memo(function ToolLine({
   const isWorkflow = isWorkflowToolName(tool.toolName);
 
   useEffect(() => {
+    // Row identity resets the manual-toggle latch. A lock flip (an approval
+    // arriving or resolving) must not: it silently collapsed a row the user
+    // had opened (#10585 R3-10).
     userToggledRef.current = false;
-  }, [locksPendingEditApproval, tool.callId, tool.toolName]);
+  }, [tool.callId, tool.toolName]);
 
   useEffect(
     () => {
@@ -1431,6 +1440,18 @@ export const ToolLine = memo(function ToolLine({
       tool.toolName,
     ],
   );
+  // While the approval is still pending, releasing the lock keeps its diff on
+  // screen: clear the latch and expand regardless of the user's toggle. Once
+  // the approval is gone the latch is left alone, so the user's own toggle
+  // wins (#10585 R3-10).
+  const hadApprovalLockRef = useRef(false);
+  useEffect(() => {
+    const wasLocked = hadApprovalLockRef.current;
+    hadApprovalLockRef.current = locksPendingEditApproval;
+    if (!wasLocked || locksPendingEditApproval || !hasApproval) return;
+    userToggledRef.current = false;
+    setExpanded(true);
+  }, [hasApproval, locksPendingEditApproval]);
   const isAgent = isSubAgentToolCall(tool);
   const hasSubToolApproval =
     !hasApproval &&

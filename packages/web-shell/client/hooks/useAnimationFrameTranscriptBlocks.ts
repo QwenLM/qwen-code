@@ -86,11 +86,22 @@ export function useAnimationFrameTranscriptSnapshot(
       let previousSummary = store.getBlockChangeSummary?.();
       const unsubscribe = store.subscribe(() => {
         const nextSummary = store.getBlockChangeSummary?.();
-        const tailOnly =
-          structuralOnly &&
-          isSameTranscriptStructure(previousSummary, nextSummary);
+        const hasSummary =
+          previousSummary !== undefined && nextSummary !== undefined;
+        const sameStructure =
+          hasSummary && isSameTranscriptStructure(previousSummary, nextSummary);
         previousSummary = nextSummary;
-        if (tailOnly) return;
+        if (structuralOnly && sameStructure) return;
+        if (hasSummary && !sameStructure) {
+          if (frame !== null) {
+            window.cancelAnimationFrame(frame);
+            frame = null;
+          }
+          lastNotifyTs = performance.now();
+          pendingSinceTs = null;
+          notify();
+          return;
+        }
         if (frame !== null) return;
         pendingSinceTs = performance.now();
         frame = window.requestAnimationFrame(dispatchWhenDue);

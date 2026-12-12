@@ -232,9 +232,13 @@ i18n：`client/i18n.tsx` 的 EN 与 ZH 两份字典各加 `sessionsOverview.bind
   是手改 `<chatsDir>/<sessionId>.pr.json`。这是原始绑定设计的无清除语义，
   现在可被自由输入触达——清除路径（`--clear` 或可空 `pr`）是刻意的后续范
   围，不在本次改动内。
-- **刷新定时器只修复同仓库 URL。** `session-pr-refresh` 跳过仓库不属于本
-  工作区的绑定（`isForeign`），因此跨仓库 URL 的无 state 绑定会一直无
-  state；badge 仍正常渲染与链接。
+- **刷新定时器修复同仓库 URL——而在解析不出 GitHub 仓库的工作区里，修复绑定
+  自己命名的那个仓库。** `session-pr-refresh` 跳过仓库不属于本工作区的绑定
+  （`isForeign`），因此在 GitHub 检出里，跨仓库 URL 的无 state 绑定会一直无
+  state；badge 仍正常渲染与链接。解析不出 GitHub 仓库的工作区——不是检出的目
+  录，或只有非 GitHub 主机 remote 的检出——没有自己的仓库可比，sweep 于是按轮
+  转窗口去查绑定自己的仓库，且只限 `gh` 可服务的主机
+  （[设计](2026-12-02-session-pr-refresh-fallback-repo.zh-CN.md)）。
 - **两个写入方的重绑语义有意不同。** `/pr`（`upsertSessionPrs`）同 URL 重
   绑保持位置与 `createdAt`；对话框/REST 路径（`upsertSessionPr`）刷新
   `createdAt` 并把条目移到队尾——即 Git 对话框已在用的既有元数据路由语义。

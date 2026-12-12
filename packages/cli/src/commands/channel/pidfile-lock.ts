@@ -64,3 +64,72 @@ export function withChannelPidfileLock<T>(
     release();
   }
 }
+
+/**
+ * Async counterpart of {@link withChannelPidfileLock}. Uses proper-lockfile's
+ * non-blocking `lock()` and async backoff delays so callers on the daemon
+ * event loop never block the main thread on disk I/O or `Atomics.wait`.
+ */
+export async function withChannelPidfileLockAsync<T>(
+  filePath: string,
+  operation: () => Promise<T>,
+  options: { dirMode?: number } = {},
+): Promise<T> {
+  const dir = path.dirname(filePath);
+  await fs.promises.mkdir(dir, {
+    recursive: true,
+    ...(options.dirMode !== undefined ? { mode: options.dirMode } : {}),
+  });
+
+  let release: (() => Promise<void>) | undefined;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      release = await lockfile.lock(filePath, {
+        realpath: false,
+        stale: STALE_LOCK_MS,
+        onCompromised: (err) => {
+          process.stderr.write(
+            `[pidfile-lock] lock compromised for ${filePath}: ${err instanceof Error ? err.message : String(err)}\n`,
+          );
+        },
+      });
+      break;
+    } catch (error) {
+      const lockError = error as NodeJS.ErrnoException;
+      if (lockError.code !== 'ELOCKED') {
+        throw error;
+      }
+      if (attempt >= RETRY_DELAYS_MS.length) {
+        throw Object.assign(
+          new Error(
+            `Channel pidfile lock ${filePath}.lock is held; an abandoned lock recovers automatically after ${STALE_LOCK_MS / 1000} seconds.`,
+            { cause: error },
+          ),
+          { code: 'ELOCKED' },
+        );
+      }
+      const delayMs = RETRY_DELAYS_MS[attempt]!;
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  let result: T;
+  try {
+    result = await operation();
+  } catch (opError) {
+    try {
+      await release();
+    } catch {
+      // Preserve the primary operation error.
+    }
+    throw opError;
+  }
+  try {
+    await release();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ERELEASED') {
+      throw err;
+    }
+  }
+  return result;
+}

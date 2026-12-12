@@ -17,7 +17,7 @@ import * as tar from 'tar';
 import type { ReadEntry } from 'tar';
 import semver from 'semver';
 import type { JsRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   hasStandaloneArchiveLayout,
   standaloneRuntimePaths,
@@ -757,7 +757,9 @@ export function acquireLock(lockPath: string, standaloneDir?: string): boolean {
 
     const pid = parseInt(pidStr, 10);
     if (!Number.isNaN(pid) && isProcessAlive(pid)) {
-      return false;
+      throw Object.assign(new Error('Another update is already in progress'), {
+        code: 'QWEN_UPDATE_IN_PROGRESS',
+      });
     }
 
     if (standaloneDir) {

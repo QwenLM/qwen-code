@@ -109,6 +109,9 @@ describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
     expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
       'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
     );
+    expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
+      'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
+    );
   });
 
   // QWEN_CLI_ENTRY is the spawned session-process entrypoint; a project file
@@ -326,6 +329,18 @@ describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
   // that guards the daemon the operator launches.
   it('keeps QWEN_SERVER_TOKEN in the hardcoded exclusions', () => {
     expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain('QWEN_SERVER_TOKEN');
+  });
+
+  it('excludes IDE companion connection env vars from project .env files', () => {
+    for (const key of [
+      'QWEN_CODE_IDE_SERVER_PORT',
+      'QWEN_CODE_IDE_WORKSPACE_PATH',
+      'QWEN_CODE_IDE_SERVER_STDIO_COMMAND',
+      'QWEN_CODE_IDE_SERVER_STDIO_ARGS',
+    ]) {
+      expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(key);
+      expect(isHardcodedProjectEnvExclusion(key.toLowerCase())).toBe(true);
+    }
   });
 
   it('does not bootstrap attribution markers from a home .env', () => {

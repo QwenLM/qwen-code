@@ -566,8 +566,17 @@ public interface HarnessConnector extends AutoCloseable {
     public record Admission(long lastEventId, String eventEpoch) {
     }
 
-    public record SourceEvent(Long id, String type, Object data, String promptId,
+    public record SourceEvent(Long id, long deltaSeq, String messageId,
+            String type, Object data, String promptId,
             Map<String, Object> metadata) {
+        public SourceEvent(Long id, String type, Object data, String promptId,
+                Map<String, Object> metadata) {
+            this(id, 0L, null, type, data, promptId, metadata);
+        }
+
+        public boolean ephemeralDelta() {
+            return deltaSeq > 0;
+        }
     }
 
     public interface SourceStream extends AutoCloseable {

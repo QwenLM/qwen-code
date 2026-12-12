@@ -946,4 +946,13 @@ describe('prettier lane', () => {
     );
     expect(gateIsExperimental).toBe(formatIsExperimental);
   });
+
+  it('uses a repo-relative content cache path for full Prettier scans', () => {
+    expect(lintSource).toContain(
+      "PRETTIER_CACHE_LOCATION =\n  'node_modules/.cache/prettier-cli-cache.json'",
+    );
+    expect(lintSource).toContain(
+      'prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION}',
+    );
+  });
 });

@@ -2,8 +2,8 @@
 
 [English](2026-11-11-streaming-tool-dispatch.md) | [简体中文](2026-11-11-streaming-tool-dispatch.zh-CN.md)
 
-- **Status**: decided 2026-11-13: not implemented in #17045; the implementation moves to its follow-up issue with the design below. This is the third slice of the [event-bus agent loop](2026-11-11-event-bus-agent-loop.md) port (PR 1 #16935 merged, PR 2 #16938 merged). It records the parity differences, the decisions and the design for the follow-up, and keeps the recommendation of 2026-11-11 to defer.
-- **Date**: 2026-11-11, decisions 2026-11-13. Line citations verified on `main` `0207b03518`.
+- **Status**: implemented behind opt-in `experimental.streamingToolDispatch` (default `false`) in follow-up issue #18147 (building on the 2026-11-13 decision and design below, which moved implementation out of #17045). This is the third slice of the [event-bus agent loop](2026-11-11-event-bus-agent-loop.md) port (PR 1 #16935 merged, PR 2 #16938 merged).
+- **Date**: 2026-11-11, decisions 2026-11-13, implemented 2026-12-10 (#18147). Historical line citations verified on `main` `0207b03518`.
 - **Source of the behavior**: `v1.0.0-preview` `587e3429cabf`, `event-bus/llm/inference-round.ts`, `event-bus/tool-handler.ts`, `tool-executor/`.
 
 ## The behavior difference
@@ -82,5 +82,13 @@ The design above keeps both contracts, retry still discards and approval still h
 
 ## Scope
 
-- In: this evaluation, the parity-difference record, the decisions and the design for the follow-up.
-- Out (the follow-up issue): the implementation, the setting and its tests.
+- In: this evaluation, the parity-difference record, the decisions, the design for the follow-up, and the #18147 opt-in implementation notes below.
+- Out: widening beyond the narrow local read-only built-in allowlist or enabling by default.
+
+## Implementation notes (#18147)
+
+- **Opt-in flag and env override**: `experimental.streamingToolDispatch` (default `false`), overridable via `QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1|0` (excluded from project `.env` / `settings.env`). Active only on the event-bus kernel (`experimental.eventBusAgentLoop`).
+- **Authoritative provider boundary**: OpenAI Responses `response.output_item.done` marks cleanly parsed object-argument `function_call` items via a non-enumerable symbol (`streaming-tool-call-boundary.ts`) carried through `normalizeModelToolCallIds` into `ToolCallRequestInfo.streamingReady`. Chat Completions, Anthropic, XML fallbacks, malformed/repaired JSON, and `custom_tool_call` items stay on the end-of-stream path.
+- **Narrow initial allowlist & prefix barrier**: Only leading calls in `{ read_file, grep_search, glob, list_directory }` (excluding PDF reads when Vision Bridge is active, MCP tools, `code_mode` calls, approval-gated or AUTO-review calls, and any run with tool lifecycle hooks, Mod tool hooks, managed remote execution, or finite headless `--max-tool-calls` / `model.maxToolCalls` budgets) start early. The first ineligible call closes the prefix for that attempt. Eligibility checks serialize per attempt so later calls cannot race ahead of an earlier barrier while approved read-only executions run concurrently up to `QWEN_CODE_MAX_TOOL_CONCURRENCY`.
+- **Reconciliation & staged `FileReadCache`**: Speculative reads execute inside `runWithStagedFileReadCache` (`FileReadCacheStage`), leaving the shared `FileReadCache` untouched until `CoreToolScheduler` claims and accepts the call (`claimPreDispatchedToolExecution`), honoring mid-attempt invalidations, evictions (including time-based and FIFO evictions), writes, and newer same-inode reads via `mutationGeneration`, `clearGeneration`, and per-inode `entryRevision`. A sibling stage's own accepted commit is the batch's work rather than an external newer read, so it raises neither that revision nor the mutation generation a capacity eviction would otherwise advance: two concurrent early reads — of one file (including a `read_file` plus `grep_search` pair) or of distinct files, even at the 4096-entry cache ceiling — both commit and keep the `file_unchanged` fast path instead of forcing a re-read. `startSharedLoopRound` preserves the active dispatch context across `AsyncLocalStorage.snapshot()` so ACP / Web Shell and Ink TUI claim early results seamlessly without re-execution.
+- **Events & bounded cleanup**: `LlmHandler` emits `llm.tool_call` and `tool.cancel` scoped by `(round, attempt)`; `ToolHandler` manages `StreamingToolDispatchController`; `runAgentLoopOnBus` cancels outstanding early calls and bounds terminal cleanup at 10 s (even on a live run signal) while preserving the original thrown error.

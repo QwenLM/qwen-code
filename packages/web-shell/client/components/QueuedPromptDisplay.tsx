@@ -7,7 +7,7 @@
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 import deleteIconUrl from '../assets/icons/delete.svg';
 import editIconUrl from '../assets/icons/edit.svg';
 import insertIconUrl from '../assets/icons/insert.svg';
@@ -182,7 +182,7 @@ export function QueuedPromptDisplay({
   canSendMidTurnNow?: boolean;
   onDelete: (id: number) => void;
   onInsert: (id: number) => void;
-  onSendNow?: (id: number) => void;
+  onSendNow?: (id: number) => void | Promise<void>;
   onEdit: (id: number) => void;
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
@@ -194,7 +194,50 @@ export function QueuedPromptDisplay({
     renderComposerTagTooltip,
     onComposerTagClick,
   } = useWebShellCustomization();
+  const [sending, setSending] = useState<QueuedPrompt | null>(null);
   if (prompts.length === 0) return null;
+  const queued = prompts.filter(
+    (prompt) => prompt.midTurnState === 'queued' && prompt.midTurnMessageId,
+  );
+  const first = queued[0];
+  const sendAll = queued.length > 1;
+  const sendDisabled =
+    (sending !== null && sending.sessionId === first?.sessionId) ||
+    queued.some(
+      (prompt) =>
+        prompt.isEditing ||
+        prompt.isRemoving ||
+        prompt.isInserting ||
+        prompt.serverState === 'submitting' ||
+        prompt.serverState === 'running',
+    );
+  const sendButton =
+    canMutateMidTurn && canSendMidTurnNow && onSendNow && first ? (
+      <button
+        type="button"
+        className={styles.queuedPromptAction}
+        onClick={async () => {
+          setSending(first);
+          try {
+            await onSendNow(first.id);
+          } finally {
+            setSending((current) => (current === first ? null : current));
+          }
+        }}
+        disabled={sendDisabled}
+        aria-label={t(sendAll ? 'queue.sendAll' : 'queue.sendNow')}
+        title={
+          sendDisabled ? t('queue.submittingDisabled') : t('queue.sendNowTip')
+        }
+      >
+        <span
+          className={styles.queuedPromptActionIcon}
+          style={cssUrlVar('--queued-icon-url', sendNowIconUrl)}
+          aria-hidden="true"
+        />
+        {t(sendAll ? 'queue.sendAll' : 'queue.sendNow')}
+      </button>
+    ) : null;
   const latestPrompt = prompts[prompts.length - 1];
   const showQueueShortcuts =
     latestPrompt !== undefined &&
@@ -208,6 +251,14 @@ export function QueuedPromptDisplay({
 
   return (
     <div className={styles.queuedPrompts} data-web-shell-queued-prompts="">
+      {sendAll && sendButton && (
+        <div className={styles.queuedPrompt}>
+          <span className={styles.queuedPromptText}>
+            {t('queue.midTurnCount', { count: queued.length })}
+          </span>
+          {sendButton}
+        </div>
+      )}
       {prompts.map((prompt) => {
         const preview = truncateQueuedPromptParts(
           getQueuedPromptParts(prompt, parseUserMessageContent),
@@ -244,11 +295,6 @@ export function QueuedPromptDisplay({
           imageCount === 0 &&
           fileCount === 0 &&
           (prompt.inputAnnotations?.length ?? 0) === 0;
-        const canSendNow =
-          canSendMidTurnNow &&
-          onSendNow !== undefined &&
-          prompt.midTurnState === 'queued' &&
-          prompt.midTurnMessageId !== undefined;
         const hasStateSpinner =
           isSubmitting ||
           prompt.midTurnState === 'submitting' ||
@@ -286,6 +332,10 @@ export function QueuedPromptDisplay({
                 style={cssUrlVar('--queued-icon-url', queueIconUrl)}
               />
             </span>
+            {sendAll &&
+              sendButton &&
+              queued.length < prompts.length &&
+              queued.includes(prompt) && <span>{t('queue.thisTurn')}</span>}
             <span className={styles.queuedPromptText}>
               {preview.parts.map((part, index) =>
                 part.type === 'text' ? (
@@ -440,27 +490,7 @@ export function QueuedPromptDisplay({
                       {t('queue.insert')}
                     </button>
                   )}
-                  {canSendNow && (
-                    <button
-                      type="button"
-                      className={styles.queuedPromptAction}
-                      onClick={() => onSendNow?.(prompt.id)}
-                      disabled={isBusy}
-                      aria-label={t('queue.sendNow')}
-                      title={
-                        isBusy
-                          ? t('queue.submittingDisabled')
-                          : t('queue.sendNowTip')
-                      }
-                    >
-                      <span
-                        className={styles.queuedPromptActionIcon}
-                        style={cssUrlVar('--queued-icon-url', sendNowIconUrl)}
-                        aria-hidden="true"
-                      />
-                      {t('queue.sendNow')}
-                    </button>
-                  )}
+                  {!sendAll && prompt === first && sendButton}
                   <button
                     type="button"
                     className={styles.queuedPromptAction}

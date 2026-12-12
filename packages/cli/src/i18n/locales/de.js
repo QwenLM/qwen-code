@@ -703,6 +703,7 @@ export default {
     'Erweiterung "{{name}}" hat keine zu konfigurierenden Einstellungen.',
   'Settings for "{{name}}":': 'Einstellungen für "{{name}}":',
   '(workspace)': '(Arbeitsbereich)',
+  '(workspace default)': '(Arbeitsbereichsstandard)',
   '(user)': '(Benutzer)',
   '[not set]': '[nicht gesetzt]',
   '[value stored in keychain]': '[Wert in Schlüsselbund gespeichert]',
@@ -1840,9 +1841,16 @@ export default {
   Cancel: 'Abbrechen',
   'Your answers:': 'Ihre Antworten:',
   '(not answered)': '(nicht beantwortet)',
+  '(Recommended)': '(Empfohlen)',
   'Ready to submit your answers?': 'Bereit, Ihre Antworten zu senden?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navigieren | ←/→: Tabs wechseln | Enter: Auswählen',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigieren | ←/→: Tabs wechseln | Space: Umschalten | Enter: Bestätigen | Esc: Abbrechen',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Navigieren | ←/→: Tabs wechseln | Enter: Auswählen | Esc: Abbrechen',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigieren | Space: Umschalten | Enter: Bestätigen | Esc: Abbrechen',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navigieren | Enter: Auswählen | Esc: Abbrechen',
   'Authenticate using Qwen OAuth': 'Mit Qwen OAuth authentifizieren',
@@ -2187,6 +2195,8 @@ export default {
     'Updates können nicht geprüft werden: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Update erfolgreich! Die neue Version wird beim nächsten Start verwendet.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Ein Update läuft bereits. Starten Sie Qwen Code nach Abschluss des Updates neu.',
   'Update downloaded. It will be applied after you exit this session.':
     'Update heruntergeladen. Es wird nach dem Beenden dieser Sitzung angewendet.',
   'Update failed: {{error}}': 'Update fehlgeschlagen: {{error}}',

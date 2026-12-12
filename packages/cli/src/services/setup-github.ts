@@ -13,7 +13,7 @@ import {
   getLatestGitHubRelease,
   isGitHubRepositoryAsync,
 } from '../utils/gitUtils.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { loadUndici } from '../utils/load-undici.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 
