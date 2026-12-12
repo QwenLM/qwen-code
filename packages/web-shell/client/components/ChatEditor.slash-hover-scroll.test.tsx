@@ -262,5 +262,17 @@ describe('ChatEditor slash hover scroll', () => {
     anchor.mockReturnValue(rect(320, 340));
     act(() => list.dispatchEvent(new Event('scroll', { bubbles: true })));
     expect(document.querySelector('[data-web-shell-slash-detail]')).toBeNull();
+
+    // Re-open on hover and verify scrolling above the top edge also closes it.
+    anchor.mockReturnValue(rect(100, 130));
+    act(() =>
+      option.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+    );
+    expect(
+      document.querySelector('[data-web-shell-slash-detail]'),
+    ).not.toBeNull();
+    anchor.mockReturnValue(rect(-40, -10));
+    act(() => list.dispatchEvent(new Event('scroll', { bubbles: true })));
+    expect(document.querySelector('[data-web-shell-slash-detail]')).toBeNull();
   });
 });
