@@ -73,6 +73,24 @@ new session machinery: the rig composes existing helpers.
   consecutive nightly runs), and demoted back on a flake. Same process as
   upstream.
 
+### Result contract
+
+A case settles to one of three outcomes, and only `FAIL` counts against the
+model:
+
+- `PASS` / `FAIL`: the run completed and the assertion or the judge reached a
+  decision.
+- `INDETERMINATE`: the harness or the judge could not decide — the run timed
+  out, the judge call errored, or a self-consistency vote split evenly. It is
+  reported apart from `FAIL`, so a CI flake or an API outage is never read as a
+  behavioral regression, and it neither extends nor breaks a promotion streak:
+  the next nightly run measures the case again.
+
+A result record keeps what the run produced apart from whether that was
+accepted. `produced` is filled in as soon as the run settles; `accepted` stays
+`null` until an assertion or the judge grades it, and remains `null` on an
+`INDETERMINATE` outcome. Pass rates and streaks count graded cases only.
+
 ### Cost and keys
 
 Evals call real models. Controls:
@@ -111,13 +129,14 @@ Evals call real models. Controls:
 
 ## Risks and mitigations
 
-| Risk                  | Mitigation                                                                                             |
-| --------------------- | ------------------------------------------------------------------------------------------------------ |
-| API spend             | nightly-only for the volatile tier; small-tier judge; short prompts; budget gate                       |
-| Flakiness blocks work | new evals can never gate CI (`USUALLY_PASSES`); promotion requires a measured streak                   |
-| CI time               | `ALWAYS_PASSES` ≤ 10 fast cases; `USUALLY_PASSES` never in the PR lane                                 |
-| Key management        | skip-without-key locally; CI-only execution via secret                                                 |
-| Judge misjudges       | strict YES/NO contract, self-consistency voting on contested cases, nightly reports reviewed by humans |
+| Risk                       | Mitigation                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------ |
+| API spend                  | nightly-only for the volatile tier; small-tier judge; short prompts; budget gate                       |
+| Flakiness blocks work      | new evals can never gate CI (`USUALLY_PASSES`); promotion requires a measured streak                   |
+| Flake read as a regression | `INDETERMINATE` is its own outcome; pass rates and streaks count graded cases only                     |
+| CI time                    | `ALWAYS_PASSES` ≤ 10 fast cases; `USUALLY_PASSES` never in the PR lane                                 |
+| Key management             | skip-without-key locally; CI-only execution via secret                                                 |
+| Judge misjudges            | strict YES/NO contract, self-consistency voting on contested cases, nightly reports reviewed by humans |
 
 ## Acceptance criteria
 
@@ -126,6 +145,9 @@ Evals call real models. Controls:
 - Without an API key, the eval suites skip cleanly and every existing lane
   stays green.
 - With a key, the three seed evals run and produce per-eval results.
+- A run timeout, a judge API error, and an even self-consistency vote each
+  settle `INDETERMINATE` with `accepted: null`, and leave the pass rate
+  unchanged.
 - Nightly workflow publishes the pass-rate artifact; promotion/demotion rules
   are documented and followed.
 - The PR CI lane runs only promoted (`ALWAYS_PASSES`) evals.
