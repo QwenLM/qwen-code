@@ -411,6 +411,28 @@ describe('isLocalFilePath', () => {
     '\\\\server\\share\\shot.png',
     '~/shot.png',
     '~\\shot.png',
+    '~alice/pic.png',
+    '~alice\\pic.png',
+    '~john-doe/pic.png',
+    '~jane.doe/pic.png',
+    '~张三/pic.png',
+    // The normalized form the component actually receives: micromark
+    // percent-encodes every non-ASCII code point in the destination.
+    '~%E5%BC%A0%E4%B8%89/pic.png',
+    '/usr/share/shot.png',
+    '/etc/shot.png',
+    '/root/shot.png',
+    '/data/shot.png',
+    '/dev/shot.png',
+    '/proc/shot.png',
+    '/sys/shot.png',
+    '/boot/shot.png',
+    '/bin/shot.png',
+    '/sbin/shot.png',
+    '/lib/shot.png',
+    '/lib64/shot.png',
+    '/run/shot.png',
+    '/workspace/shot.png',
   ])('detects %s', (src) => {
     expect(isLocalFilePath(src)).toBe(true);
   });
@@ -424,6 +446,8 @@ describe('isLocalFilePath', () => {
     '//evil.com/img.png',
     'data:image/png;base64,iVBOR',
     'images/logo.png',
+    '~user',
+    '~.config/shot.png',
     undefined,
     '',
   ])('does not flag %s', (src) => {
@@ -525,6 +549,31 @@ describe('markdown image fallback', () => {
       cleanup(view);
     }
   });
+
+  it.each([
+    ['![shot](</data/my shot.png>)', '/data/my shot.png'],
+    ['![shot](<~alice/my shot.png>)', '~alice/my shot.png'],
+    ['![shot](<~john-doe/My Shots/a.png>)', '~john-doe/My Shots/a.png'],
+    ['![shot](/workspace/shot.png)', '/workspace/shot.png'],
+    // Non-ASCII user: arrives percent-encoded after the pipeline, must
+    // decode back to the path the user wrote.
+    ['![shot](<~张三/a.png>)', '~张三/a.png'],
+  ])(
+    'shows the decoded path for extended local roots (%s)',
+    (markdown, path) => {
+      // Same-origin roots like /data pass isSafeImageSrc and would 404 as an
+      // img; ~user paths fail the gate but still deserve the decoded path.
+      const view = renderMd(markdown);
+      try {
+        expect(view.querySelector('img')).toBeNull();
+        expect(
+          view.querySelector('[class*="imageFallback"]')?.textContent,
+        ).toBe(path);
+      } finally {
+        cleanup(view);
+      }
+    },
+  );
 
   it.each([
     'C:\\temp\\shot.png',
