@@ -160,6 +160,21 @@ const STRUCTURED_SHUTDOWN_HOLDBACK_MS = 500;
  */
 const ONE_SHOT_MEMORY_WAIT_TIMEOUT_MS = 5_000;
 
+function completedTurnReason(reason: FinishReason | undefined): string {
+  switch (reason) {
+    case FinishReason.SAFETY:
+    case FinishReason.RECITATION:
+    case FinishReason.BLOCKLIST:
+    case FinishReason.PROHIBITED_CONTENT:
+    case FinishReason.SPII:
+      return 'model_refusal';
+    case FinishReason.MAX_TOKENS:
+      return 'max_tokens';
+    default:
+      return 'completed';
+  }
+}
+
 function isHeadlessLoopSentinel(prompt: string): boolean {
   return (
     detectLoopSentinel(prompt) !== null ||
@@ -2664,13 +2679,9 @@ export async function runNonInteractive(
             },
           );
           terminalReason =
-            result.reason !== 'completed'
-              ? result.reason
-              : finishReason === FinishReason.SAFETY
-                ? 'model_refusal'
-                : finishReason === FinishReason.MAX_TOKENS
-                  ? 'max_tokens'
-                  : 'completed';
+            result.reason === 'completed'
+              ? completedTurnReason(finishReason)
+              : result.reason;
           switch (result.reason) {
             case 'surface_ended':
               // Awaited, so the run's finally closes the Mods after it.

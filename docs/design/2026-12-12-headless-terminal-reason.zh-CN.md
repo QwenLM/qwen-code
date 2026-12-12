@@ -8,7 +8,7 @@
 
 ## 分类规则
 
-采用前台循环的终止决定，包括 `hook_stopped`、`tool_ended_turn`、`session_token_limit` 和 `user_prompt_blocked`。模型轮正常结束时，SAFETY 记为 `model_refusal`，MAX_TOKENS 记为 `max_tokens`，其他情况记为 `completed`。重试或模型回退时丢弃中间尝试的原因。结构化提交视为任务完成。循环检测和供应商重复调用均记为 `loop_detected`。
+采用前台循环的终止决定，包括 `hook_stopped`、`tool_ended_turn`、`session_token_limit` 和 `user_prompt_blocked`。模型轮正常结束时，SAFETY、RECITATION、BLOCKLIST、PROHIBITED_CONTENT 和 SPII 均记为 `model_refusal`，即使供应商已返回部分文本。MAX_TOKENS 记为 `max_tokens`，其他情况记为 `completed`。重试或模型回退时丢弃中间尝试的原因。结构化提交视为任务完成。循环检测和供应商重复调用均记为 `loop_detected`。
 
 在格式化前对最终的供应商错误分类。上下文溢出记为 `prompt_too_long`，其他 API 错误事件记为 `api_error`。取消和预算耗尽优先。缺少结构化提交记为 `structured_output_missing`。这些原因用于解释结果，保留现有恢复和重试策略。
 

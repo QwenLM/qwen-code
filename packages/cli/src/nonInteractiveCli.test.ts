@@ -570,6 +570,12 @@ describe('runNonInteractive', () => {
     );
   }
 
+  function expectJsonSuccess(reason: string) {
+    const output = String(processStdoutSpy.mock.calls.at(-1)?.[0]);
+    const result = JSON.parse(output).at(-1);
+    expect(result).toMatchObject({ terminal_reason: reason, is_error: false });
+  }
+
   async function* createStreamFromEvents(
     events: ServerLlmStreamEvent[],
   ): AsyncGenerator<ServerLlmStreamEvent> {
@@ -1096,7 +1102,7 @@ describe('runNonInteractive', () => {
       setupMetricsMock();
       const finished: ServerLlmStreamEvent = {
         type: LlmEventType.Finished,
-        value: { reason: undefined, usageMetadata: { totalTokenCount: 1 } },
+        value: { reason: FinishReason.MAX_TOKENS, usageMetadata: undefined },
       };
       if (drain) {
         mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
@@ -1118,9 +1124,9 @@ describe('runNonInteractive', () => {
       mockLlmClient.sendMessageStream.mockReturnValueOnce(
         createStreamFromEvents([
           { type: LlmEventType.Content, value: 'prefix ' },
+          finished,
           { type: LlmEventType.Retry, isContinuation: true },
           { type: LlmEventType.Content, value: 'suffix' },
-          finished,
         ]),
       );
 
@@ -1140,6 +1146,7 @@ describe('runNonInteractive', () => {
               .split('\n')
               .map((line) => JSON.parse(line));
       expect(JSON.stringify(messages)).toContain('prefix suffix');
+      if (!drain) expect(messages.at(-1).terminal_reason).toBe('completed');
       if (format === OutputFormat.STREAM_JSON) {
         const assistantMessages = messages.filter(
           (message: { type?: string; message?: { content?: unknown[] } }) =>
@@ -1336,16 +1343,16 @@ describe('runNonInteractive', () => {
         },
         { type: LlmEventType.Content, value: 'abandoned fallback-a' },
         {
+          type: LlmEventType.Finished,
+          value: { reason: FinishReason.SAFETY, usageMetadata: undefined },
+        },
+        {
           type: LlmEventType.ModelFallback,
           fromModel: 'fallback-a',
           toModel: 'fallback-b',
           fallbackIndex: 1,
         },
         { type: LlmEventType.Content, value: 'final answer' },
-        {
-          type: LlmEventType.Finished,
-          value: { reason: undefined, usageMetadata: { totalTokenCount: 1 } },
-        },
       ]),
     );
 
@@ -1361,6 +1368,7 @@ describe('runNonInteractive', () => {
         message.type === 'system' && message.subtype === 'model_fallback',
     );
     expect(fallbacks).toHaveLength(2);
+    expect(messages.at(-1).terminal_reason).toBe('completed');
     expect(
       messages.filter(
         (message: { type?: string; subtype?: string }) =>
@@ -2807,12 +2815,7 @@ describe('runNonInteractive', () => {
           'A hook stopped the turn: budget spent\n',
         );
       } else {
-        expect(
-          JSON.parse(String(processStdoutSpy.mock.calls.at(-1)?.[0])).at(-1),
-        ).toMatchObject({
-          terminal_reason: 'hook_stopped',
-          is_error: false,
-        });
+        expectJsonSuccess('hook_stopped');
       }
     },
   );
@@ -9814,6 +9817,11 @@ describe('runNonInteractive', () => {
   it.each([
     [FinishReason.STOP, 'completed'],
     [FinishReason.SAFETY, 'model_refusal'],
+    [FinishReason.RECITATION, 'model_refusal'],
+    [FinishReason.BLOCKLIST, 'model_refusal'],
+    [FinishReason.PROHIBITED_CONTENT, 'model_refusal'],
+    [FinishReason.SPII, 'model_refusal'],
+    [FinishReason.MAX_TOKENS, 'max_tokens'],
   ] as const)(
     'reports a %s finish in JSON results',
     async (reason, expected) => {
@@ -9821,6 +9829,7 @@ describe('runNonInteractive', () => {
       vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
       mockLlmClient.sendMessageStream.mockReturnValue(
         createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'partial answer' },
           {
             type: LlmEventType.Finished,
             value: { reason, usageMetadata: undefined },
@@ -9828,12 +9837,7 @@ describe('runNonInteractive', () => {
         ]),
       );
       await runNonInteractive(mockConfig, mockSettings, 'Test', 'finish');
-      expect(
-        JSON.parse(String(processStdoutSpy.mock.calls.at(-1)?.[0])).at(-1),
-      ).toMatchObject({
-        terminal_reason: expected,
-        is_error: false,
-      });
+      expectJsonSuccess(expected);
     },
   );
 

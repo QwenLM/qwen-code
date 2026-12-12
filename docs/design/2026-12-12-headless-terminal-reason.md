@@ -8,7 +8,7 @@ For #20160 (C32 in #17284), the headless CLI adds an optional string `terminal_r
 
 ## Classification
 
-Use the foreground loop's terminal decision, including `hook_stopped`, `tool_ended_turn`, `session_token_limit` and `user_prompt_blocked`. For a completed round report `model_refusal` on SAFETY, `max_tokens` on MAX_TOKENS and `completed` otherwise. Discard intermediate attempts on retry or fallback. A structured submission completes the task. Loop detection and duplicate provider calls both report `loop_detected`.
+Use the foreground loop's terminal decision, including `hook_stopped`, `tool_ended_turn`, `session_token_limit` and `user_prompt_blocked`. For a completed round, SAFETY, RECITATION, BLOCKLIST, PROHIBITED_CONTENT and SPII report `model_refusal` even when the provider returned partial text. MAX_TOKENS reports `max_tokens`. Other finishes report `completed`. Discard intermediate attempts on retry or fallback. A structured submission completes the task. Loop detection and duplicate provider calls both report `loop_detected`.
 
 Classify terminal provider errors before formatting. Context overflow reports `prompt_too_long`, other API error events report `api_error`. Cancellation and budget exhaustion take priority. A missing structured submission reports `structured_output_missing`. These reasons explain the outcome without changing recovery or retry policy.
 
