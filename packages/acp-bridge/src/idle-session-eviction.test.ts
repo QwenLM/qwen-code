@@ -17,6 +17,7 @@ import {
   BridgeChannelQuarantinedError,
   RestoreInProgressError,
   SessionLimitExceededError,
+  SessionNotFoundError,
   TotalSessionLimitExceededError,
 } from './bridgeErrors.js';
 import { SessionArtifactStore } from './sessionArtifacts.js';
@@ -1565,7 +1566,7 @@ describe('maxSessions LRU idle session eviction', () => {
     }
   });
 
-  it('rejects new subscribers while conditional close is awaiting the child', async () => {
+  it('allows a subscribe during a conditional-close probe and refuses it once teardown begins', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
     const closeStarted = deferred<void>();
@@ -1602,12 +1603,75 @@ describe('maxSessions LRU idle session eviction', () => {
       );
       const spawning = bridge.spawnOrAttach({ workspaceCwd: WS_A });
       await closeStarted.promise;
-      expect(() => bridge.subscribeEvents(old.sessionId)).toThrow(
-        'session is closing',
-      );
+      // The child has not answered yet, so the session may still survive the
+      // probe: a reconnecting client must not be handed a terminal 404.
+      const duringProbe = openSseSubscription(bridge, old.sessionId);
       closeFinish.resolve();
       await spawning;
+      await duringProbe.close();
+      expect(() => bridge.subscribeEvents(old.sessionId)).toThrow(
+        SessionNotFoundError,
+      );
     } finally {
+      closeFinish.resolve();
+      await bridge.shutdown();
+    }
+  });
+
+  it('keeps a session subscribable after the child refuses the conditional close', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const closeStarted = deferred<void>();
+    const closeFinish = deferred<void>();
+    const handle = makeChannel({
+      sessionIdPrefix: 'refused-subscriber',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeStarted.resolve();
+          await closeFinish.promise;
+          return {
+            closed: false,
+            holds: [{ id: 'shell-1', category: 'shell' }],
+          };
+        }
+        return {};
+      },
+    });
+    let channelSeq = 0;
+    const bridge = makeBridge({
+      channelFactory: async () => {
+        channelSeq++;
+        if (channelSeq === 1) return handle.channel;
+        return makeChannel({
+          initializeImpl: () => activeWorkInitializeResponse(),
+        }).channel;
+      },
+      maxSessions: 1,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const old = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+      const spawning = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const spawnResult = spawning.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await closeStarted.promise;
+      const duringProbe = openSseSubscription(bridge, old.sessionId);
+      closeFinish.resolve();
+      expect(await spawnResult).toBeInstanceOf(SessionLimitExceededError);
+      expect(bridge.sessionCount).toBe(1);
+      expect(() => bridge.getSessionSummary(old.sessionId)).not.toThrow();
+      const afterRefusal = openSseSubscription(bridge, old.sessionId);
+      await afterRefusal.close();
+      await duringProbe.close();
+    } finally {
+      closeFinish.resolve();
       await bridge.shutdown();
     }
   });

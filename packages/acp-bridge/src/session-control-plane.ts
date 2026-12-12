@@ -12844,7 +12844,11 @@ export function createSessionControlPlane(
     subscribeEvents(sessionId, subOpts) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
-      if (isClosingOrAuthorizingClose(entry)) {
+      // Only real teardown refuses a subscribe. `activeWorkCloseInFlight` also
+      // spans a conditional-close probe the child may REFUSE, after which the
+      // session is still live; a 404 there is terminal for EventSource and the
+      // web-shell provider, so it would permanently abandon a usable session.
+      if (entry.closing) {
         throw new SessionNotFoundError(
           sessionId,
           'The session is closing',

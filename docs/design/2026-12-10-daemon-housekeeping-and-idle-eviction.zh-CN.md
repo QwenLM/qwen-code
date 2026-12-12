@@ -95,6 +95,7 @@
 - 合格候选按 `lastActiveAt` 升序排列（最久未活跃优先），相同时按 `createdAt`、`sessionId` 确定性决胜。
 - 选中最旧候选后调用 `closeIfChildUnheld(candidate, { trigger: 'max_sessions_eviction', closeReason: 'max_sessions_eviction', allowCondemnedOwnerClose: true })`：
   - 完全复用 idle reaper 的子进程关闭门控契约（`qwen/control/session/close` 携带 `onlyIfUnheld: true`），若子进程存在运行中的后台 shell、subagent、cron 或 goal 任务，子进程原子拒绝关闭，绝不误杀运行中任务。
+  - 探测被拒绝后会话仍然存活且可订阅：`subscribeEvents` 只在 `entry.closing` 置位（真正开始拆除）时拒绝，绝不在 `activeWorkCloseInFlight` 仅标记一次尚未答复的探测期间拒绝。`session_closing` 会渲染为 404，而 `EventSource` 与 web-shell provider 把 404 当作终态，因此在探测期间拒绝会让一个被子进程保留下来的会话被永久放弃。
   - 仅关闭内存活跃会话，**保留磁盘 `.jsonl` 转录**，后续可随时通过 `loadSession` / `resumeSession` 恢复。
   - 若首条候选因存在子进程后台任务拒绝关闭或关闭失败，将其加入 `attemptedIds` 并顺延尝试下一条最旧合格候选。
   - 一旦有 1 条会话关闭且占用槽位降到 `maxSessions` 以下即立即停止（每次准入至多关闭 1 条）；若无合格候选可释放槽位，仍按原契约抛出 `SessionLimitExceededError(maxSessions)`（HTTP 503）。
