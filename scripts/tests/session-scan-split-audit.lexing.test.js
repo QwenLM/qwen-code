@@ -408,6 +408,34 @@ describe('session-scan split audit lexing', () => {
     ).toBe(true);
   });
 
+  it('treats brackets inside an attribute string as text, not as its close', () => {
+    for (const attr of [
+      '#[doc = "see [u8"]',
+      '#[doc = "returns ] on error"]',
+    ]) {
+      const baseline = [
+        attr,
+        'fn f() -> u32 {',
+        '    1',
+        '}',
+        'fn g() -> u32 {',
+        '    2',
+        '}',
+      ];
+      const moved = [
+        'fn f() -> u32 {',
+        '    1',
+        '}',
+        attr,
+        'fn g() -> u32 {',
+        '    2',
+        '}',
+      ];
+      expect(keys(baseline, moved)).toEqual(['fn f', 'fn g']);
+      expect(keys(baseline, baseline)).toEqual([]);
+    }
+  });
+
   it('does not carry an escape across a line boundary', () => {
     const baseline = [
       'const S: &str = "abc \\',
