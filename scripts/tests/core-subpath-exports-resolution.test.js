@@ -292,6 +292,8 @@ describe('sdk-routed core subpaths bundle from the core src tree', () => {
 // packages/serve/tsconfig.json per importing file.
 const expectedServeSrcTargets = {
   ...expectedSrcTargets,
+  '@qwen-code/qwen-code-core/agents/session-agents/contract.js':
+    'packages/core/src/agents/session-agents/contract.ts',
   '@qwen-code/qwen-code-core/config/storage.js':
     'packages/core/src/config/storage.ts',
   '@qwen-code/qwen-code-core/memory/import-budget.js':
@@ -316,20 +318,35 @@ const expectedServeSrcTargets = {
     'packages/core/src/services/cronTasksFile.ts',
   '@qwen-code/qwen-code-core/utils/auth-type.js':
     'packages/core/src/utils/auth-type.ts',
+  '@qwen-code/qwen-code-core/utils/debugLogger.js':
+    'packages/core/src/utils/debugLogger.ts',
+  '@qwen-code/qwen-code-core/utils/input-history.js':
+    'packages/core/src/utils/input-history.ts',
   '@qwen-code/qwen-code-core/utils/terminalSafe.js':
     'packages/core/src/utils/terminalSafe.ts',
 };
 
-describe('serve-routed core subpaths bundle from the core src tree', () => {
-  it('resolves every serve-routed subpath under packages/core/src', () => {
+// The same check from packages/settings, whose tsconfig copies the same
+// entries.
+const expectedSettingsSrcTargets = {
+  ...expectedSrcTargets,
+  '@qwen-code/qwen-code-core/utils/debugLogger.js':
+    'packages/core/src/utils/debugLogger.ts',
+};
+
+describe.each([
+  ['serve', expectedServeSrcTargets],
+  ['settings', expectedSettingsSrcTargets],
+])('%s-routed core subpaths bundle from the core src tree', (pkg, targets) => {
+  it(`resolves every ${pkg}-routed subpath under packages/core/src`, () => {
     const result = buildSync({
       absWorkingDir: root,
       stdin: {
-        contents: Object.keys(expectedServeSrcTargets)
+        contents: Object.keys(targets)
           .map((specifier) => `import ${JSON.stringify(specifier)};`)
           .join('\n'),
-        resolveDir: join(root, 'packages', 'serve', 'src'),
-        sourcefile: 'core-subpath-bundle-probe-serve.ts',
+        resolveDir: join(root, 'packages', pkg, 'src'),
+        sourcefile: `core-subpath-bundle-probe-${pkg}.ts`,
         loader: 'ts',
       },
       bundle: true,
@@ -348,7 +365,7 @@ describe('serve-routed core subpaths bundle from the core src tree', () => {
     expect(
       inputs.filter((input) => input.includes('packages/core/dist/')),
     ).toEqual([]);
-    for (const target of Object.values(expectedServeSrcTargets)) {
+    for (const target of Object.values(targets)) {
       expect(inputs).toContain(target);
     }
   });

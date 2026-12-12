@@ -111,6 +111,12 @@ export interface HarnessChannel {
   };
   channelLiveness?: ChannelLivenessMonitor;
   handshakeComplete: boolean;
+  /**
+   * Pending shard acquisitions holding this live channel before the caller
+   * registers its session/spawn/restore counter. Prevents idle reaping in the
+   * microtask gap between shard acquisition and counter increment.
+   */
+  shardReservations?: number;
 }
 
 export interface ChannelLifecycle {
@@ -118,6 +124,7 @@ export interface ChannelLifecycle {
   readonly starting: Promise<HarnessChannel> | undefined;
   readonly size: number;
   currentFor(engine?: BridgeExecutionEngine): HarnessChannel | undefined;
+  liveChannelsFor(engine?: BridgeExecutionEngine): HarnessChannel[];
   startingFor(
     engine?: BridgeExecutionEngine,
   ): Promise<HarnessChannel> | undefined;
@@ -185,6 +192,19 @@ export function createChannelLifecycle(
       return starting.get(defaultEngine);
     },
     currentFor: (engine = defaultEngine) => channels.get(engine),
+    liveChannelsFor(engine = defaultEngine) {
+      const out: HarnessChannel[] = [];
+      for (const candidate of aliveChannels) {
+        if (
+          candidate.executionEngine === engine &&
+          candidate.handshakeComplete &&
+          !candidate.isDying
+        ) {
+          out.push(candidate);
+        }
+      }
+      return out;
+    },
     startingFor: (engine = defaultEngine) => starting.get(engine),
     startups: () => starting.values(),
     get size() {
@@ -200,12 +220,28 @@ export function createChannelLifecycle(
       aliveChannels.add(info);
     },
     publish(info) {
-      channels.set(info.executionEngine, info);
+      const existing = channels.get(info.executionEngine);
+      if (!existing || existing.isDying || !aliveChannels.has(existing)) {
+        channels.set(info.executionEngine, info);
+      }
     },
     remove(info) {
       aliveChannels.delete(info);
-      if (channels.get(info.executionEngine) === info)
-        channels.delete(info.executionEngine);
+      if (channels.get(info.executionEngine) === info) {
+        let replacement: HarnessChannel | undefined;
+        for (const candidate of aliveChannels) {
+          if (
+            candidate.executionEngine === info.executionEngine &&
+            candidate.handshakeComplete &&
+            !candidate.isDying
+          ) {
+            replacement = candidate;
+            break;
+          }
+        }
+        if (replacement) channels.set(info.executionEngine, replacement);
+        else channels.delete(info.executionEngine);
+      }
     },
     startSpawn(spawn, engine = defaultEngine) {
       let promise = starting.get(engine);

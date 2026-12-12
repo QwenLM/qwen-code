@@ -305,7 +305,7 @@ export function catalogPromptText(
       displayText: entry.promptText ?? '',
       inputAnnotations: entry.promptInputAnnotations,
     },
-  } as ChatRecord);
+  });
 }
 
 export interface RustCatalogScanResult {
@@ -466,6 +466,11 @@ export function resolveSessionScanner(
   return resolved;
 }
 
+export type SessionScannerUnavailableReason =
+  | 'missing_package'
+  | 'env_override'
+  | 'retired';
+
 export interface SessionScannerHealth {
   available: boolean;
   disabled: boolean;
@@ -478,6 +483,7 @@ export interface SessionScannerHealth {
   expectedPackage?: string;
   expectedPath?: string;
   resolvedPath?: string;
+  unavailableReason?: SessionScannerUnavailableReason;
   retired?: true;
   retiredReason?: string;
 }
@@ -533,12 +539,25 @@ export function inspectSessionScannerHealth(
   const resolvedPath = candidate ? resolveSessionScanner(candidate) : undefined;
   const retiredReason =
     resolvedPath === undefined ? lookupRetiredReason(candidate) : undefined;
+  // An unshipped target still reports an override failure for diagnosis,
+  // without raising the shipped-helper rollup warning.
+  const unavailableReason: SessionScannerUnavailableReason | undefined =
+    resolvedPath !== undefined
+      ? undefined
+      : retiredReason !== undefined
+        ? 'retired'
+        : envOverride !== undefined
+          ? 'env_override'
+          : sessionScanShipped
+            ? 'missing_package'
+            : undefined;
   return {
     available: resolvedPath !== undefined,
     disabled: false,
     ...shipped,
     ...(expectedPath ? { expectedPath } : {}),
     ...(resolvedPath ? { resolvedPath } : {}),
+    ...(unavailableReason ? { unavailableReason } : {}),
     ...(retiredReason !== undefined ? { retired: true, retiredReason } : {}),
   };
 }
@@ -961,8 +980,9 @@ export class RustTranscriptLineTooLargeError extends Error {
 }
 
 export interface RustPrunedTranscriptHashMeta {
-  sha256: string;
-  linearMidstate: string;
+  sha256?: string;
+  linearMidstate?: string;
+  linearOmitted?: boolean;
   chunkSize: number;
   deltaFullChunkHashes: string;
   tailMidstate: string;
@@ -984,6 +1004,8 @@ export interface RustPruneTranscriptOptions {
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
   emitHash?: boolean;
+  chunkOnly?: boolean;
+  compactTurnProjection?: boolean;
   chunkSize?: number;
   initialLinearMidstate?: string;
   initialTailMidstate?: string;
@@ -1015,6 +1037,7 @@ const MIDSTATE_SPEC_RE = /^[0-9a-f]{64}:[0-9]+:[0-9a-f]*$/;
 
 function parsePruneHashTrailer(
   jsonText: string,
+  chunkOnly: boolean,
 ): RustPrunedTranscriptHashMeta | undefined {
   try {
     const parsed = JSON.parse(jsonText) as Record<string, unknown>;
@@ -1025,12 +1048,9 @@ function parsePruneHashTrailer(
     const tailMidstate = parsed['tailMidstate'];
     const chunkRoot = parsed['chunkRoot'];
     const snapshotStable = parsed['snapshotStable'];
+    const linearOmitted = parsed['linearOmitted'];
     if (
       parsed['version'] !== 1 ||
-      typeof sha256 !== 'string' ||
-      !HEX_64_RE.test(sha256) ||
-      typeof linearMidstate !== 'string' ||
-      !MIDSTATE_SPEC_RE.test(linearMidstate) ||
       typeof chunkSize !== 'number' ||
       !Number.isSafeInteger(chunkSize) ||
       chunkSize < 64 ||
@@ -1042,6 +1062,32 @@ function parsePruneHashTrailer(
       typeof snapshotStable !== 'boolean' ||
       (chunkRoot !== undefined &&
         (typeof chunkRoot !== 'string' || !HEX_64_RE.test(chunkRoot)))
+    ) {
+      return undefined;
+    }
+    if (chunkOnly) {
+      if (
+        linearOmitted !== true ||
+        sha256 !== undefined ||
+        linearMidstate !== undefined
+      ) {
+        return undefined;
+      }
+      return {
+        linearOmitted: true,
+        chunkSize,
+        deltaFullChunkHashes,
+        tailMidstate,
+        snapshotStable,
+        ...(chunkRoot !== undefined ? { chunkRoot } : {}),
+      };
+    }
+    if (
+      linearOmitted !== undefined ||
+      typeof sha256 !== 'string' ||
+      !HEX_64_RE.test(sha256) ||
+      typeof linearMidstate !== 'string' ||
+      !MIDSTATE_SPEC_RE.test(linearMidstate)
     ) {
       return undefined;
     }
@@ -1243,15 +1289,22 @@ function parseLineTooLargeStderr(stderr: string): number | undefined {
   return undefined;
 }
 
-function parsePruneHeader(line: string): RustPrunedTranscriptMeta | undefined {
+function parsePruneHeader(
+  line: string,
+  compactTurnProjection: boolean,
+): RustPrunedTranscriptMeta | undefined {
   try {
     const parsed = JSON.parse(line) as Record<string, unknown>;
+    const projection = parsed['projection'];
     if (
       parsed['version'] !== 1 ||
       typeof parsed['bytesRead'] !== 'number' ||
       !Number.isSafeInteger(parsed['bytesRead']) ||
       parsed['bytesRead'] < 0 ||
-      typeof parsed['endsWithNewline'] !== 'boolean'
+      typeof parsed['endsWithNewline'] !== 'boolean' ||
+      (compactTurnProjection
+        ? projection !== 'compact-turn-v1'
+        : projection !== undefined)
     ) {
       return undefined;
     }
@@ -1277,6 +1330,12 @@ export async function forEachPrunedTranscriptLine(
   if (isRustTranscriptIndexDisabled()) {
     return undefined;
   }
+  if (
+    options.chunkOnly &&
+    (!options.emitHash || options.initialLinearMidstate !== undefined)
+  ) {
+    return undefined;
+  }
   const binary = resolveSessionScanner();
   if (!binary) return undefined;
 
@@ -1293,8 +1352,14 @@ export async function forEachPrunedTranscriptLine(
   if (options.threads !== undefined) {
     args.push('--threads', String(options.threads));
   }
+  if (options.compactTurnProjection) {
+    args.push('--compact-turn-projection');
+  }
   if (options.emitHash) {
     args.push('--emit-hash');
+    if (options.chunkOnly) {
+      args.push('--chunk-only');
+    }
     if (options.chunkSize !== undefined) {
       args.push('--chunk-size', String(options.chunkSize));
     }
@@ -1438,7 +1503,7 @@ export async function forEachPrunedTranscriptLine(
 
   const handleRecordLine = async (rawLine: string): Promise<void> => {
     if (meta === undefined) {
-      meta = parsePruneHeader(rawLine);
+      meta = parsePruneHeader(rawLine, options.compactTurnProjection === true);
       if (!meta) {
         protocolError = true;
         abandonChild();
@@ -1464,7 +1529,10 @@ export async function forEachPrunedTranscriptLine(
         abandonChild();
         return;
       }
-      hashMeta = parsePruneHashTrailer(rawLine.slice('#hash\t'.length));
+      hashMeta = parsePruneHashTrailer(
+        rawLine.slice('#hash\t'.length),
+        options.chunkOnly === true,
+      );
       if (!hashMeta) {
         debugLogger.debug(
           `prune-transcript protocol error: malformed or incompatible #hash trailer file=${filePath}`,

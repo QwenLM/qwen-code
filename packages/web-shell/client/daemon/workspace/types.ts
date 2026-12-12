@@ -114,6 +114,7 @@ import type {
   DaemonSessionExportResult,
   DaemonStatusReport,
   DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
   DaemonUsageDashboard,
   DaemonUsageRange,
   DaemonWriteMemoryRequest,
@@ -766,6 +767,7 @@ export interface DaemonWorkspaceActions
   // Daemon status (read-only)
   loadDaemonStatus(
     detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport>;
 
   // Token-usage dashboard (read-only)

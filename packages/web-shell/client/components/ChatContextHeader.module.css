@@ -12,12 +12,35 @@
 .content {
   min-width: 0;
   flex: 1 1 auto;
-  overflow: hidden;
   color: var(--foreground);
   font-size: 14px;
   font-weight: 600;
+}
+
+.primaryContent {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.contentWithSecondary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-end: 8px;
+}
+
+.contentWithSecondary .primaryContent {
+  flex: 1 1 0%;
+}
+
+.secondaryContent {
+  display: flex;
+  min-width: 0;
+  max-width: 60%;
+  flex: 0 1 auto;
+  align-items: center;
 }
 
 .titleLine {
@@ -287,5 +310,15 @@ button.workspaceIcon {
 @media (prefers-reduced-motion: reduce) {
   .activityDot {
     animation: none;
+  }
+}
+
+@media (max-width: 420px) {
+  .header {
+    padding-inline: 4px 8px;
+  }
+
+  .actions {
+    gap: 2px;
   }
 }

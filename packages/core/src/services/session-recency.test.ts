@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,9 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   initializeSessionRecency,
   readSessionRecency,
+  readSessionRecencyAsync,
+  readSessionRecencyOutcomeAsync,
   recordSessionRecency,
   sessionRecencyPath,
 } from './session-recency.js';
+import * as recencyModule from './session-recency.js';
 import { SessionService } from './sessionService.js';
 import { Storage } from '../config/storage.js';
 
@@ -108,20 +112,23 @@ describe('session recency', () => {
     expect(fs.existsSync(file)).toBe(false);
   });
 
-  it('never follows a sidecar symlink when reading or writing', () => {
+  it('never follows a sidecar symlink when reading or writing', async () => {
     const outside = path.join(root, 'outside');
     fs.writeFileSync(outside, 'untouched');
     fs.symlinkSync(outside, file);
     expect(readSessionRecency(file)).toBeUndefined();
+    await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
     expect(initializeSessionRecency(file, CREATED)).toBeUndefined();
     expect(recordSessionRecency(file, 'one', Date.parse(PROMPT))).toBe(PROMPT);
+    await expect(readSessionRecencyAsync(file)).resolves.toBe(PROMPT);
     expect(fs.readFileSync(outside, 'utf8')).toBe('untouched');
     expect(fs.lstatSync(file).isSymbolicLink()).toBe(false);
   });
 
-  it('rejects malformed and oversized sidecars', () => {
+  it('rejects malformed, oversized, and non-regular sidecars in both readers', async () => {
     fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: 'no' }));
     expect(readSessionRecency(file)).toBeUndefined();
+    await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
     fs.writeFileSync(
       file,
       JSON.stringify({
@@ -131,6 +138,345 @@ describe('session recency', () => {
       }),
     );
     expect(readSessionRecency(file)).toBeUndefined();
+    await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+  });
+
+  it('accepts an exact 4096-byte sidecar and rejects a 4097-byte sidecar', async () => {
+    const base = JSON.stringify({
+      version: 1,
+      recencyAt: PROMPT,
+      turnId: '',
+    });
+    const padLength = 4096 - Buffer.byteLength(base);
+    const exact = JSON.stringify({
+      version: 1,
+      recencyAt: PROMPT,
+      turnId: 'a'.repeat(padLength),
+    });
+    expect(Buffer.byteLength(exact)).toBe(4096);
+    fs.writeFileSync(file, exact);
+    expect(readSessionRecency(file)).toBe(PROMPT);
+    await expect(readSessionRecencyAsync(file)).resolves.toBe(PROMPT);
+
+    const overByOne = JSON.stringify({
+      version: 1,
+      recencyAt: PROMPT,
+      turnId: 'a'.repeat(padLength + 1),
+    });
+    expect(Buffer.byteLength(overByOne)).toBe(4097);
+    fs.writeFileSync(file, overByOne);
+    expect(readSessionRecency(file)).toBeUndefined();
+    await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+  });
+
+  it('rejects a prefilled FIFO without reading its valid recency payload', async () => {
+    if (process.platform === 'win32') return;
+    fs.rmSync(file, { force: true });
+    execFileSync('mkfifo', [file]);
+    const pipe = fs.openSync(file, fs.constants.O_RDWR);
+    try {
+      fs.writeSync(
+        pipe,
+        JSON.stringify({ version: 1, recencyAt: PROMPT, turnId: 'piped' }),
+      );
+      await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+    } finally {
+      fs.closeSync(pipe);
+    }
+  });
+
+  it('settles quickly on a writer-less FIFO (non-blocking open)', async () => {
+    if (process.platform === 'win32') return;
+    fs.rmSync(file, { force: true });
+    execFileSync('mkfifo', [file]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const outcome = await Promise.race([
+        readSessionRecencyAsync(file).then(() => 'settled'),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve('hung'), 1_500);
+        }),
+      ]);
+      expect(outcome).toBe('settled');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  });
+
+  it('assembles a successful read across multiple handle.read chunks', async () => {
+    const raw = JSON.stringify({
+      version: 1,
+      recencyAt: PROMPT,
+      turnId: 'x'.repeat(120),
+    });
+    fs.writeFileSync(file, raw);
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          vi.spyOn(handle, 'read').mockImplementation((async (opts: {
+            buffer: Buffer;
+            offset: number;
+            length: number;
+            position: number;
+          }) => {
+            const chunk = Math.min(10, opts.length);
+            const slice = Buffer.from(raw).subarray(
+              opts.position,
+              opts.position + chunk,
+            );
+            slice.copy(opts.buffer, opts.offset);
+            return { bytesRead: slice.length, buffer: opts.buffer };
+          }) as unknown as typeof handle.read);
+          return handle;
+        },
+      );
+    try {
+      await expect(readSessionRecencyAsync(file)).resolves.toBe(PROMPT);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('rejects valid payload from a non-regular descriptor before reading it', async () => {
+    const raw = JSON.stringify({ version: 1, recencyAt: PROMPT });
+    fs.writeFileSync(file, raw);
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let readCalled = false;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          const stat = await handle.stat();
+          vi.spyOn(handle, 'stat').mockResolvedValue({
+            ...stat,
+            isFile: () => false,
+          });
+          vi.spyOn(handle, 'read').mockImplementation(async () => {
+            readCalled = true;
+            return { bytesRead: 0, buffer: Buffer.alloc(0) };
+          });
+          return handle;
+        },
+      );
+    try {
+      await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+      expect(readCalled).toBe(false);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('rejects a file that grows past the 4096-byte cap after stat without reading unbounded data', async () => {
+    // Valid JSON followed by trailing whitespace stays valid JSON even when
+    // truncated to 4097 bytes, so only the post-read byte-cap check rejects it.
+    const oversized =
+      JSON.stringify({ version: 1, recencyAt: PROMPT }) + ' '.repeat(5000);
+    fs.writeFileSync(file, oversized);
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let maxRequestedLength = 0;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          const stat = await handle.stat();
+          vi.spyOn(handle, 'stat').mockResolvedValue({
+            ...stat,
+            isFile: () => true,
+            size: 64,
+          });
+          const realRead = handle.read.bind(handle);
+          vi.spyOn(handle, 'read').mockImplementation((async (opts: {
+            length?: number;
+          }) => {
+            if (typeof opts.length === 'number') {
+              maxRequestedLength = Math.max(maxRequestedLength, opts.length);
+            }
+            return realRead(opts as Parameters<typeof realRead>[0]);
+          }) as typeof handle.read);
+          return handle;
+        },
+      );
+    try {
+      await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+      expect(maxRequestedLength).toBe(4097);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('skips reading a 0-byte sidecar file', async () => {
+    fs.writeFileSync(file, '');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let readCalled = false;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          vi.spyOn(handle, 'read').mockImplementation(async () => {
+            readCalled = true;
+            return { bytesRead: 0, buffer: Buffer.alloc(0) };
+          });
+          return handle;
+        },
+      );
+    try {
+      await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+      expect(readCalled).toBe(false);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('rejects an abort that lands inside handle.read without issuing another read', async () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: PROMPT }));
+    const controller = new AbortController();
+    const reason = new Error('stop inside read');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let readCalls = 0;
+    let close: ReturnType<typeof vi.spyOn> | undefined;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          const stat = await handle.stat();
+          vi.spyOn(handle, 'stat').mockResolvedValue({
+            ...stat,
+            isFile: () => true,
+            size: 100,
+          });
+          close = vi.spyOn(handle, 'close');
+          vi.spyOn(handle, 'read').mockImplementation(async () => {
+            readCalls += 1;
+            if (readCalls === 1) {
+              controller.abort(reason);
+              return { bytesRead: 10, buffer: Buffer.alloc(10) };
+            }
+            return { bytesRead: 90, buffer: Buffer.alloc(90) };
+          });
+          return handle;
+        },
+      );
+    try {
+      await expect(
+        readSessionRecencyAsync(file, { signal: controller.signal }),
+      ).rejects.toBe(reason);
+      expect(readCalls).toBe(1);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('rejects an abort that lands during JSON parsing after the read completed', async () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: PROMPT }));
+    const controller = new AbortController();
+    const reason = new Error('stop during parse');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const realParse = JSON.parse.bind(JSON);
+    let close: ReturnType<typeof vi.spyOn> | undefined;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          close = vi.spyOn(handle, 'close');
+          return handle;
+        },
+      );
+    const parse = vi.spyOn(JSON, 'parse').mockImplementation(((
+      text: string,
+    ) => {
+      if (typeof text === 'string' && text.includes('"recencyAt"')) {
+        controller.abort(reason);
+      }
+      return realParse(text);
+    }) as typeof JSON.parse);
+    try {
+      await expect(
+        readSessionRecencyAsync(file, { signal: controller.signal }),
+      ).rejects.toBe(reason);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      parse.mockRestore();
+      open.mockRestore();
+    }
+  });
+
+  it('rejects promptly when abort lands during a stalled read', async () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: PROMPT }));
+    const controller = new AbortController();
+    const reason = new Error('stop during stalled read');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let close: ReturnType<typeof vi.spyOn> | undefined;
+    let readStarted = false;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          close = vi.spyOn(handle, 'close');
+          // A wedged read that never settles and ignores any signal: only the
+          // reader's own abort race can reject before the I/O lands.
+          vi.spyOn(handle, 'read').mockImplementation((() => {
+            readStarted = true;
+            return new Promise<{ bytesRead: number; buffer: Buffer }>(() => {});
+          }) as unknown as typeof handle.read);
+          return handle;
+        },
+      );
+    try {
+      const pending = readSessionRecencyAsync(file, {
+        signal: controller.signal,
+      });
+      await vi.waitFor(() => expect(readStarted).toBe(true));
+      controller.abort(reason);
+      await expect(pending).rejects.toBe(reason);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('keeps abort observable and closes an async handle opened before cancellation', async () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: PROMPT }));
+    const controller = new AbortController();
+    const reason = new Error('stop recency read');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let close: ReturnType<typeof vi.spyOn> | undefined;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          close = vi.spyOn(handle, 'close');
+          controller.abort(reason);
+          return handle;
+        },
+      );
+    try {
+      await expect(
+        readSessionRecencyAsync(file, { signal: controller.signal }),
+      ).rejects.toBe(reason);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+    }
+
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort(reason);
+    await expect(
+      readSessionRecencyAsync(file, { signal: alreadyAborted.signal }),
+    ).rejects.toBe(reason);
   });
 
   function setupTranscript() {
@@ -179,6 +525,21 @@ describe('session recency', () => {
       record,
     };
   }
+
+  it('uses async reads and reports only fallback sidecar initialization', async () => {
+    const { service } = setupTranscript();
+    const onSidecarWrite = vi.fn();
+    await expect(
+      service.getSessionRecencyAt(SESSION_ID, 'active', { onSidecarWrite }),
+    ).resolves.toBe(PROMPT);
+    expect(onSidecarWrite).toHaveBeenCalledOnce();
+    const syncRead = vi.spyOn(recencyModule, 'readSessionRecency');
+    await expect(
+      service.getSessionRecencyAt(SESSION_ID, 'active', { onSidecarWrite }),
+    ).resolves.toBe(PROMPT);
+    expect(syncRead).not.toHaveBeenCalled();
+    expect(onSidecarWrite).toHaveBeenCalledOnce();
+  });
 
   it('checkpoints canonical old prompt time and ignores later internal writes across restarts', async () => {
     const { service, transcript, record } = setupTranscript();
@@ -298,5 +659,115 @@ describe('session recency', () => {
     ).rejects.toThrow();
     expect(read).toHaveBeenCalledOnce();
     expect(fs.existsSync(sessionRecencyPath(chats, SESSION_ID))).toBe(false);
+  });
+
+  it('classifies missing, unreadable, valid, and transient-error outcomes', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-recency-outcome-'));
+    try {
+      const target = sessionRecencyPath(dir, SESSION_ID);
+      await expect(readSessionRecencyOutcomeAsync(target)).resolves.toEqual({
+        kind: 'missing',
+      });
+
+      fs.writeFileSync(target, '');
+      await expect(readSessionRecencyOutcomeAsync(target)).resolves.toEqual({
+        kind: 'unreadable',
+      });
+
+      fs.writeFileSync(target, '{broken');
+      await expect(readSessionRecencyOutcomeAsync(target)).resolves.toEqual({
+        kind: 'unreadable',
+      });
+
+      fs.writeFileSync(
+        target,
+        JSON.stringify({ version: 1, recencyAt: PROMPT }),
+      );
+      await expect(readSessionRecencyOutcomeAsync(target)).resolves.toEqual({
+        kind: 'valid',
+        value: PROMPT,
+      });
+
+      const emfile = Object.assign(new Error('too many open files'), {
+        code: 'EMFILE',
+      });
+      const openSpy = vi
+        .spyOn(fs.promises, 'open')
+        .mockRejectedValueOnce(emfile);
+      try {
+        await expect(readSessionRecencyOutcomeAsync(target)).resolves.toEqual({
+          kind: 'error',
+        });
+      } finally {
+        openSpy.mockRestore();
+      }
+
+      if (process.platform !== 'win32') {
+        const linked = sessionRecencyPath(
+          dir,
+          '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+        );
+        fs.symlinkSync(target, linked);
+        await expect(readSessionRecencyOutcomeAsync(linked)).resolves.toEqual({
+          kind: 'unreadable',
+        });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports unreadable sidecars without invoking sync initialization', async () => {
+    const { service, chats } = setupTranscript();
+    const sidecar = sessionRecencyPath(chats, SESSION_ID);
+    const initSpy = vi.spyOn(service, 'initializeSessionRecencyAt');
+    for (const payload of ['', '{malformed']) {
+      fs.writeFileSync(sidecar, payload);
+      const onSidecarRead = vi.fn();
+      const onSidecarWrite = vi.fn();
+      const onSidecarUnreadable = vi.fn();
+      const onTransientReadError = vi.fn();
+      await expect(
+        service.getSessionRecencyAt(SESSION_ID, 'active', {
+          onSidecarRead,
+          onSidecarWrite,
+          onSidecarUnreadable,
+          onTransientReadError,
+        }),
+      ).resolves.toBe(PROMPT);
+      expect(onSidecarUnreadable).toHaveBeenCalledOnce();
+      expect(onSidecarRead).not.toHaveBeenCalled();
+      expect(onSidecarWrite).not.toHaveBeenCalled();
+      expect(onTransientReadError).not.toHaveBeenCalled();
+    }
+    expect(initSpy).not.toHaveBeenCalled();
+  });
+
+  it('reports transient read errors instead of marking the sidecar unreadable', async () => {
+    const { service, chats } = setupTranscript();
+    const sidecar = sessionRecencyPath(chats, SESSION_ID);
+    fs.writeFileSync(
+      sidecar,
+      JSON.stringify({ version: 1, recencyAt: '2026-06-01T00:00:00.000Z' }),
+    );
+    const emfile = Object.assign(new Error('too many open files'), {
+      code: 'EMFILE',
+    });
+    const openSpy = vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(emfile);
+    const onSidecarUnreadable = vi.fn();
+    const onTransientReadError = vi.fn();
+    try {
+      await expect(
+        service.getSessionRecencyAt(SESSION_ID, 'active', {
+          allowSidecarWrite: false,
+          onSidecarUnreadable,
+          onTransientReadError,
+        }),
+      ).resolves.toBe(PROMPT);
+      expect(onTransientReadError).toHaveBeenCalledOnce();
+      expect(onSidecarUnreadable).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

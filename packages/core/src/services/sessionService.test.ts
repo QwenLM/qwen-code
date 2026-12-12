@@ -1583,7 +1583,10 @@ describe('SessionService', () => {
       expect(loaded?.conversation.messages).toHaveLength(2);
       expect(vi.mocked(jsonl.read)).toHaveBeenCalledWith(
         expect.stringContaining(`/chats/archive/${sessionIdB}.jsonl`),
-        { onIncompleteRead: expect.any(Function) },
+        {
+          maxBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+          onIncompleteRead: expect.any(Function),
+        },
       );
       expect(statSyncSpy).toHaveBeenCalledTimes(1);
     });

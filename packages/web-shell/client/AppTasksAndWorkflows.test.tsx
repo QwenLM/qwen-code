@@ -1557,6 +1557,7 @@ describe('App session callbacks', () => {
         workspaceCwd: '/tmp/project',
         items: [
           'title',
+          'sessionPr',
           'environment',
           'rightPanel',
           'scheduledTasks',

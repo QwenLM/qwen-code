@@ -15,7 +15,7 @@
 // the direct empty/prefix Send path; a model-completed slash command is first
 // filled for review and requires a second deliberate Send to submit.
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,

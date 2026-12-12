@@ -40,6 +40,7 @@ pub(crate) const EXIT_CODE_LINE_TOO_LARGE: i32 = 3;
 // Any malformed line, multi-JSON line, duplicate/escaped key, or unrecognized
 // structure is emitted verbatim.
 
+#[derive(Debug)]
 pub(crate) enum PruneError {
     Io(io::Error),
     LineTooLarge(usize),
@@ -267,13 +268,24 @@ fn p_long_json_str_clearly_non_blank(val: &[u8]) -> bool {
     false
 }
 
-fn p_prune_part(part: &[u8], record_type: &[u8], out: &mut Vec<u8>) -> Option<()> {
+fn p_prune_part(
+    part: &[u8],
+    record_type: &[u8],
+    compact_turn: bool,
+    out: &mut Vec<u8>,
+) -> Option<()> {
     let mut members = Vec::new();
     p_parse_object_members(part, &mut members)?;
     let start_out = out.len();
     out.push(b'{');
     let mut first = true;
     for &(k, v) in &members {
+        if compact_turn
+            && !((record_type == b"assistant" && matches!(k, b"text" | b"thought"))
+                || (record_type == b"user" && matches!(k, b"text" | b"inlineData")))
+        {
+            continue;
+        }
         match k {
             b"functionCall" | b"functionResponse" => {
                 if !first {
@@ -334,13 +346,21 @@ fn p_prune_part(part: &[u8], record_type: &[u8], out: &mut Vec<u8>) -> Option<()
     Some(())
 }
 
-fn p_prune_message(msg: &[u8], record_type: &[u8], out: &mut Vec<u8>) -> Option<()> {
+fn p_prune_message(
+    msg: &[u8],
+    record_type: &[u8],
+    compact_turn: bool,
+    out: &mut Vec<u8>,
+) -> Option<()> {
     let mut members = Vec::new();
     p_parse_object_members(msg, &mut members)?;
     let start_out = out.len();
     out.push(b'{');
     let mut first = true;
     for &(k, v) in &members {
+        if compact_turn && k != b"parts" {
+            continue;
+        }
         if k == b"parts" && v.first() == Some(&b'[') {
             if !first {
                 out.push(b',');
@@ -369,7 +389,7 @@ fn p_prune_message(msg: &[u8], record_type: &[u8], out: &mut Vec<u8>) -> Option<
                     pfirst = false;
                     if part.first() == Some(&b'{') {
                         let pstart = out.len();
-                        if p_prune_part(part, record_type, out).is_none() {
+                        if p_prune_part(part, record_type, compact_turn, out).is_none() {
                             out.truncate(pstart);
                             out.extend_from_slice(part);
                         }
@@ -502,7 +522,7 @@ fn prune_transcript_line(line: &[u8], out: &mut Vec<u8>) -> bool {
                         out.push(b',');
                     }
                     out.extend_from_slice(b"\"message\":");
-                    if p_prune_message(v, typ, out).is_some() {
+                    if p_prune_message(v, typ, false, out).is_some() {
                         first = false;
                     } else {
                         out.truncate(save);
@@ -520,11 +540,165 @@ fn prune_transcript_line(line: &[u8], out: &mut Vec<u8>) -> bool {
     true
 }
 
+fn p_prune_selected_members(
+    obj: &[u8],
+    allowed: &[&[u8]],
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    let mut members = Vec::new();
+    p_parse_object_members(obj, &mut members)?;
+    out.push(b'{');
+    let mut first = true;
+    for &(k, v) in &members {
+        if allowed.contains(&k) {
+            p_emit_kv(out, &mut first, k, v);
+        }
+    }
+    out.push(b'}');
+    Some(())
+}
+
+fn prune_compact_turn_line(line: &[u8], out: &mut Vec<u8>) -> bool {
+    let mut members = Vec::new();
+    if p_parse_object_members(line, &mut members).is_none() {
+        return false;
+    }
+    let mut typ: &[u8] = b"";
+    let mut subtype: &[u8] = b"";
+    for &(k, v) in &members {
+        if k == b"type" && v.len() >= 2 && v[0] == b'"' {
+            typ = &v[1..v.len() - 1];
+            if typ.contains(&b'\\') {
+                return false;
+            }
+        } else if k == b"subtype" && v.len() >= 2 && v[0] == b'"' {
+            subtype = &v[1..v.len() - 1];
+            if subtype.contains(&b'\\') {
+                return false;
+            }
+        }
+    }
+
+    out.push(b'{');
+    let mut first = true;
+    for &(k, v) in &members {
+        match k {
+            b"uuid"
+            | b"parentUuid"
+            | b"sessionId"
+            | b"type"
+            | b"subtype"
+            | b"timestamp"
+            | b"daemonPromptId"
+            | b"promptId"
+            | b"forkedFrom"
+            | b"deletedTelemetryPromptIds"
+            | b"deletedTelemetryAgentLaunchIds" => p_emit_kv(out, &mut first, k, v),
+            b"message" if matches!(typ, b"user" | b"assistant") => {
+                if v.first() == Some(&b'{') {
+                    let save = out.len();
+                    if !first {
+                        out.push(b',');
+                    }
+                    out.extend_from_slice(b"\"message\":");
+                    if p_prune_message(v, typ, true, out).is_some() {
+                        first = false;
+                    } else {
+                        out.truncate(save);
+                        return false;
+                    }
+                } else {
+                    p_emit_kv(out, &mut first, k, v);
+                }
+            }
+            b"systemPayload" => match (typ, subtype) {
+                (_, b"turn_result") => p_emit_kv(out, &mut first, k, v),
+                (b"system", b"ui_telemetry") => {
+                    let save = out.len();
+                    if !first {
+                        out.push(b',');
+                    }
+                    out.extend_from_slice(b"\"systemPayload\":");
+                    if p_prune_ui_telemetry(v, out).is_some() {
+                        first = false;
+                    } else {
+                        out.truncate(save);
+                        p_emit_kv(out, &mut first, k, v);
+                    }
+                }
+                (b"system", b"file_history_snapshot") => {
+                    let save = out.len();
+                    if !first {
+                        out.push(b',');
+                    }
+                    out.extend_from_slice(b"\"systemPayload\":");
+                    if p_prune_file_history(v, out).is_some() {
+                        first = false;
+                    } else {
+                        out.truncate(save);
+                        p_emit_kv(out, &mut first, k, v);
+                    }
+                }
+                (b"system", b"session_source") => {
+                    if v.first() == Some(&b'{') {
+                        let save = out.len();
+                        if !first {
+                            out.push(b',');
+                        }
+                        out.extend_from_slice(b"\"systemPayload\":");
+                        if p_prune_selected_members(v, &[b"sourceType"], out).is_some() {
+                            first = false;
+                        } else {
+                            out.truncate(save);
+                            return false;
+                        }
+                    }
+                }
+                (b"user", _) => {
+                    if v.first() == Some(&b'{') {
+                        let save = out.len();
+                        if !first {
+                            out.push(b',');
+                        }
+                        out.extend_from_slice(b"\"systemPayload\":");
+                        if p_prune_selected_members(
+                            v,
+                            &[b"displayText", b"hookContext", b"attachmentReferences"],
+                            out,
+                        )
+                        .is_some()
+                        {
+                            first = false;
+                        } else {
+                            out.truncate(save);
+                            return false;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    out.push(b'}');
+    true
+}
+
+fn take_pruned_output(out: &mut Vec<u8>, batch_open: &mut bool) -> Vec<u8> {
+    if *batch_open {
+        out.extend_from_slice(b"]\n");
+        *batch_open = false;
+    }
+    std::mem::replace(out, Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES))
+}
+
 fn emit_pruned_physical_line(
     raw_before_lf: &[u8],
     line_offset: u64,
     max_line_bytes: usize,
     out: &mut Vec<u8>,
+    compact_turn: bool,
+    batch_open: &mut bool,
 ) -> Result<(), PruneError> {
     if raw_before_lf.len() > max_line_bytes {
         return Err(PruneError::LineTooLarge(raw_before_lf.len()));
@@ -544,13 +718,29 @@ fn emit_pruned_physical_line(
         .map(|p| p + 1)
         .unwrap_or(trimmed_start);
     let trimmed = &line_no_cr[trimmed_start..trimmed_end];
-    let _ = write!(out, "{}\t{}\t", line_offset, line_no_cr.len());
-    let before = out.len();
-    if !prune_transcript_line(trimmed, out) {
-        out.truncate(before);
-        out.extend_from_slice(trimmed);
+    if compact_turn {
+        if *batch_open {
+            out.push(b',');
+        } else {
+            out.extend_from_slice(b"0\t0\t[");
+            *batch_open = true;
+        }
+        let _ = write!(out, "[{},{},", line_offset, line_no_cr.len());
+        let before = out.len();
+        if !prune_compact_turn_line(trimmed, out) {
+            out.truncate(before);
+            out.extend_from_slice(b"null");
+        }
+        out.push(b']');
+    } else {
+        let _ = write!(out, "{}\t{}\t", line_offset, line_no_cr.len());
+        let before = out.len();
+        if !prune_transcript_line(trimmed, out) {
+            out.truncate(before);
+            out.extend_from_slice(trimmed);
+        }
+        out.push(b'\n');
     }
-    out.push(b'\n');
     Ok(())
 }
 
@@ -562,12 +752,14 @@ fn prune_partition_unix_with_sink<F>(
     p_start: u64,
     p_end: u64,
     max_line_bytes: usize,
+    compact_turn: bool,
     mut sink: F,
 ) -> Result<(), PruneError>
 where
     F: FnMut(Vec<u8>) -> Result<bool, PruneError>,
 {
     let mut out = Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES);
+    let mut batch_open = false;
     let mut buf = vec![0u8; PRUNE_READ_BUF_SIZE];
     let mut pending: Vec<u8> = Vec::new();
     let mut pending_offset = p_start;
@@ -598,6 +790,8 @@ where
                         pos + cursor as u64,
                         max_line_bytes,
                         &mut out,
+                        compact_turn,
+                        &mut batch_open,
                     )?;
                 } else {
                     if pending.len() + piece.len() > max_line_bytes {
@@ -609,12 +803,13 @@ where
                         pending_offset,
                         max_line_bytes,
                         &mut out,
+                        compact_turn,
+                        &mut batch_open,
                     )?;
                     pending.clear();
                 }
                 if out.len() >= PRUNE_CHUNK_FLUSH_BYTES {
-                    let flushed =
-                        std::mem::replace(&mut out, Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES));
+                    let flushed = take_pruned_output(&mut out, &mut batch_open);
                     if !sink(flushed)? {
                         return Ok(());
                     }
@@ -641,18 +836,47 @@ where
         )));
     }
     if !pending.is_empty() {
-        emit_pruned_physical_line(&pending, pending_offset, max_line_bytes, &mut out)?;
+        emit_pruned_physical_line(
+            &pending,
+            pending_offset,
+            max_line_bytes,
+            &mut out,
+            compact_turn,
+            &mut batch_open,
+        )?;
     }
     if !out.is_empty() {
-        let _ = sink(out)?;
+        let finished = take_pruned_output(&mut out, &mut batch_open);
+        let _ = sink(finished)?;
     }
     Ok(())
 }
 
 
+fn write_prune_header<W: Write>(
+    out: &mut W,
+    bytes_read: u64,
+    ends_with_newline: bool,
+    compact_turn: bool,
+) -> io::Result<()> {
+    if compact_turn {
+        writeln!(
+            out,
+            "{{\"version\":1,\"bytesRead\":{},\"endsWithNewline\":{},\"projection\":\"compact-turn-v1\"}}",
+            bytes_read, ends_with_newline
+        )
+    } else {
+        writeln!(
+            out,
+            "{{\"version\":1,\"bytesRead\":{},\"endsWithNewline\":{}}}",
+            bytes_read, ends_with_newline
+        )
+    }
+}
+
 fn write_prune_hash_trailer<W: Write>(
     out: &mut W,
-    linear: &Sha256,
+    linear: Option<&Sha256>,
     chunk_size: u64,
     delta_full_chunks: &[[u8; 32]],
     tail_hasher: &Sha256,
@@ -660,8 +884,14 @@ fn write_prune_hash_trailer<W: Write>(
     total_prefix_size: u64,
     snapshot_stable: bool,
 ) -> io::Result<()> {
-    let sha256_hex = hex_encode(&linear.clone().finalize());
-    let linear_mid = linear.export_midstate();
+    let linear_fields = match linear {
+        Some(hasher) => format!(
+            "\"sha256\":\"{}\",\"linearMidstate\":\"{}\",",
+            hex_encode(&hasher.clone().finalize()),
+            hasher.export_midstate()
+        ),
+        None => "\"linearOmitted\":true,".to_string(),
+    };
     let delta_hex = encode_chunk_hashes_hex(delta_full_chunks);
     let tail_mid = tail_hasher.export_midstate();
     if include_chunk_root && total_prefix_size > 0 {
@@ -678,14 +908,14 @@ fn write_prune_hash_trailer<W: Write>(
         ));
         writeln!(
             out,
-            "#hash\t{{\"version\":1,\"sha256\":\"{}\",\"linearMidstate\":\"{}\",\"chunkSize\":{},\"deltaFullChunkHashes\":\"{}\",\"tailMidstate\":\"{}\",\"chunkRoot\":\"{}\",\"snapshotStable\":{}}}",
-            sha256_hex, linear_mid, chunk_size, delta_hex, tail_mid, root_hex, snapshot_stable
+            "#hash\t{{\"version\":1,{}\"chunkSize\":{},\"deltaFullChunkHashes\":\"{}\",\"tailMidstate\":\"{}\",\"chunkRoot\":\"{}\",\"snapshotStable\":{}}}",
+            linear_fields, chunk_size, delta_hex, tail_mid, root_hex, snapshot_stable
         )
     } else {
         writeln!(
             out,
-            "#hash\t{{\"version\":1,\"sha256\":\"{}\",\"linearMidstate\":\"{}\",\"chunkSize\":{},\"deltaFullChunkHashes\":\"{}\",\"tailMidstate\":\"{}\",\"snapshotStable\":{}}}",
-            sha256_hex, linear_mid, chunk_size, delta_hex, tail_mid, snapshot_stable
+            "#hash\t{{\"version\":1,{}\"chunkSize\":{},\"deltaFullChunkHashes\":\"{}\",\"tailMidstate\":\"{}\",\"snapshotStable\":{}}}",
+            linear_fields, chunk_size, delta_hex, tail_mid, snapshot_stable
         )
     }
 }
@@ -695,11 +925,13 @@ fn prune_sequential_streaming<W: Write>(
     start_offset: u64,
     end_offset: u64,
     max_line_bytes: usize,
+    compact_turn: bool,
     out_writer: &mut W,
-    mut hash_ctx: Option<(&mut Sha256, &mut ChunkHashAccumulator)>,
+    mut hash_ctx: Option<(Option<&mut Sha256>, &mut ChunkHashAccumulator)>,
 ) -> Result<(), PruneError> {
     file.seek(SeekFrom::Start(start_offset))?;
     let mut out = Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES);
+    let mut batch_open = false;
     let mut buf = vec![0u8; PRUNE_READ_BUF_SIZE];
     let mut pending: Vec<u8> = Vec::new();
     let mut pending_offset = start_offset;
@@ -715,7 +947,9 @@ fn prune_sequential_streaming<W: Write>(
         bytes_read += n as u64;
         let chunk = &buf[..n];
         if let Some((ref mut linear, ref mut chunks)) = hash_ctx {
-            linear.update(chunk);
+            if let Some(hasher) = linear {
+                hasher.update(chunk);
+            }
             chunks.update(chunk);
         }
         let mut cursor = 0usize;
@@ -729,6 +963,8 @@ fn prune_sequential_streaming<W: Write>(
                         pos + cursor as u64,
                         max_line_bytes,
                         &mut out,
+                        compact_turn,
+                        &mut batch_open,
                     )?;
                 } else {
                     if pending.len() + piece.len() > max_line_bytes {
@@ -740,12 +976,14 @@ fn prune_sequential_streaming<W: Write>(
                         pending_offset,
                         max_line_bytes,
                         &mut out,
+                        compact_turn,
+                        &mut batch_open,
                     )?;
                     pending.clear();
                 }
                 if out.len() >= PRUNE_CHUNK_FLUSH_BYTES {
-                    out_writer.write_all(&out)?;
-                    out.clear();
+                    let flushed = take_pruned_output(&mut out, &mut batch_open);
+                    out_writer.write_all(&flushed)?;
                 }
                 cursor = nl + 1;
             } else {
@@ -769,10 +1007,18 @@ fn prune_sequential_streaming<W: Write>(
         )));
     }
     if !pending.is_empty() {
-        emit_pruned_physical_line(&pending, pending_offset, max_line_bytes, &mut out)?;
+        emit_pruned_physical_line(
+            &pending,
+            pending_offset,
+            max_line_bytes,
+            &mut out,
+            compact_turn,
+            &mut batch_open,
+        )?;
     }
     if !out.is_empty() {
-        out_writer.write_all(&out)?;
+        let finished = take_pruned_output(&mut out, &mut batch_open);
+        out_writer.write_all(&finished)?;
     }
     Ok(())
 }
@@ -809,10 +1055,19 @@ struct PruneHashOutput {
 fn execute_prune_hash_task(
     task: PruneHashTask,
     max_line_bytes: usize,
+    compact_turn: bool,
 ) -> Result<PruneHashOutput, PruneError> {
     let mut out = Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES);
+    let mut batch_open = false;
     if let Some((offset, line)) = task.carry_line {
-        emit_pruned_physical_line(&line, offset, max_line_bytes, &mut out)?;
+        emit_pruned_physical_line(
+            &line,
+            offset,
+            max_line_bytes,
+            &mut out,
+            compact_turn,
+            &mut batch_open,
+        )?;
     }
     if task.inner_start < task.inner_end {
         let slice = &task.raw[task.inner_start..task.inner_end];
@@ -826,6 +1081,8 @@ fn execute_prune_hash_task(
                     line_offset,
                     max_line_bytes,
                     &mut out,
+                    compact_turn,
+                    &mut batch_open,
                 )?;
                 cursor = nl + 1;
             } else {
@@ -834,7 +1091,14 @@ fn execute_prune_hash_task(
         }
     }
     if let Some((offset, line)) = task.final_tail {
-        emit_pruned_physical_line(&line, offset, max_line_bytes, &mut out)?;
+        emit_pruned_physical_line(
+            &line,
+            offset,
+            max_line_bytes,
+            &mut out,
+            compact_turn,
+            &mut batch_open,
+        )?;
     }
     let (full_chunk, tail_midstate) = match task.chunk_role {
         ChunkHashRole::FullFresh => {
@@ -860,7 +1124,7 @@ fn execute_prune_hash_task(
         }
     };
     Ok(PruneHashOutput {
-        pruned: out,
+        pruned: take_pruned_output(&mut out, &mut batch_open),
         full_chunk,
         tail_midstate,
     })
@@ -970,12 +1234,13 @@ fn prune_parallel_single_pass_with_hash<W: Write>(
     start_offset: u64,
     actual_end: u64,
     max_line_bytes: usize,
+    compact_turn: bool,
     worker_count: usize,
     chunk_size: u64,
-    initial_linear: Sha256,
+    initial_linear: Option<Sha256>,
     initial_tail: Sha256,
     out: &mut W,
-) -> Result<(Sha256, Vec<[u8; 32]>, Sha256), PruneError> {
+) -> Result<(Option<Sha256>, Vec<[u8; 32]>, Sha256), PruneError> {
     let cancel = AtomicBool::new(false);
     let cancel_ref = &cancel;
     let linear_result: Mutex<Option<Sha256>> = Mutex::new(None);
@@ -985,52 +1250,70 @@ fn prune_parallel_single_pass_with_hash<W: Write>(
     let mut stream_err: Option<PruneError> = None;
 
     let queue_bound = (worker_count * 2).clamp(4, 16);
+    let compute_linear = initial_linear.is_some();
 
     thread::scope(|s| {
         let (linear_tx, linear_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(queue_bound);
         let (order_tx, order_rx) =
             mpsc::sync_channel::<mpsc::Receiver<Result<PruneHashOutput, PruneError>>>(queue_bound);
+        let (task_tx, task_rx) = mpsc::sync_channel::<(
+            PruneHashTask,
+            mpsc::SyncSender<Result<PruneHashOutput, PruneError>>,
+        )>(queue_bound);
+        let shared_task_rx = Arc::new(Mutex::new(task_rx));
 
-        let mut worker_txs = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
-            let (wtx, wrx) = mpsc::sync_channel::<(
-                PruneHashTask,
-                mpsc::SyncSender<Result<PruneHashOutput, PruneError>>,
-            )>(2);
-            worker_txs.push(wtx);
-            s.spawn(move || {
-                for (task, res_tx) in wrx {
-                    if cancel_ref.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let res = execute_prune_hash_task(task, max_line_bytes);
-                    let _ = res_tx.send(res);
-                }
-            });
-        }
-
-        // Dedicated linear SHA-256 thread consuming the exact same Arc<Vec<u8>>
-        // buffers read once by the reader thread (zero duplicate disk reads).
-        s.spawn(move || {
-            let mut linear = initial_linear;
-            for block in linear_rx {
+            let rx_ref = Arc::clone(&shared_task_rx);
+            s.spawn(move || loop {
                 if cancel_ref.load(Ordering::Relaxed) {
                     break;
                 }
-                linear.update(&block);
-            }
-            if !cancel_ref.load(Ordering::Relaxed) {
-                if let Ok(mut guard) = linear_result_ref.lock() {
-                    *guard = Some(linear);
+                let next = match rx_ref.lock() {
+                    Ok(guard) => guard.recv(),
+                    Err(_) => break,
+                };
+                let Ok((task, res_tx)) = next else {
+                    break;
+                };
+                if cancel_ref.load(Ordering::Relaxed) {
+                    break;
                 }
-            }
-        });
+                let res = execute_prune_hash_task(task, max_line_bytes, compact_turn);
+                let _ = res_tx.send(res);
+            });
+        }
+        drop(shared_task_rx);
+
+        // The legacy/full hash keeps its dedicated linear worker. Chunk-only
+        // callers drop the receiver instead of filling an unconsumed queue.
+        if let Some(initial) = initial_linear {
+            s.spawn(move || {
+                let mut linear = initial;
+                for block in linear_rx {
+                    if cancel_ref.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    linear.update(&block);
+                }
+                if !cancel_ref.load(Ordering::Relaxed) {
+                    if let Ok(mut guard) = linear_result_ref.lock() {
+                        *guard = Some(linear);
+                    }
+                }
+            });
+        } else {
+            drop(linear_rx);
+        }
+        let linear_tx = if compute_linear {
+            Some(linear_tx)
+        } else {
+            None
+        };
 
         // Single sequential reader thread: reads [start_offset, actual_end) once,
         // aligned to prefix chunk boundaries, and fans out zero-copy Arc blocks.
         s.spawn(move || {
             let mut pos = start_offset;
-            let mut block_idx = 0usize;
             let mut carry: Vec<u8> = Vec::new();
             let mut carry_offset = start_offset;
             let mut carry_active = false;
@@ -1105,8 +1388,10 @@ fn prune_parallel_single_pass_with_hash<W: Write>(
                 };
 
                 let raw_arc = Arc::new(buf);
-                if linear_tx.send(Arc::clone(&raw_arc)).is_err() {
-                    break;
+                if let Some(tx) = &linear_tx {
+                    if tx.send(Arc::clone(&raw_arc)).is_err() {
+                        break;
+                    }
                 }
 
                 let task = PruneHashTask {
@@ -1119,8 +1404,7 @@ fn prune_parallel_single_pass_with_hash<W: Write>(
                     chunk_role,
                 };
                 let (rtx, rrx) = mpsc::sync_channel(1);
-                let target_worker = block_idx % worker_txs.len();
-                if worker_txs[target_worker].send((task, rtx)).is_err() {
+                if task_tx.send((task, rtx)).is_err() {
                     break;
                 }
                 if order_tx.send(rrx).is_err() {
@@ -1128,10 +1412,9 @@ fn prune_parallel_single_pass_with_hash<W: Write>(
                 }
 
                 pos += n as u64;
-                block_idx += 1;
             }
             drop(linear_tx);
-            drop(worker_txs);
+            drop(task_tx);
             drop(order_tx);
         });
 
@@ -1173,16 +1456,22 @@ fn prune_parallel_single_pass_with_hash<W: Write>(
     if let Some(err) = stream_err {
         return Err(err);
     }
-    let linear = linear_result
-        .into_inner()
-        .ok()
-        .flatten()
-        .ok_or_else(|| {
-            PruneError::Io(io::Error::new(
-                io::ErrorKind::Other,
-                "linear SHA-256 worker did not produce a digest",
-            ))
-        })?;
+    let linear = if compute_linear {
+        Some(
+            linear_result
+                .into_inner()
+                .ok()
+                .flatten()
+                .ok_or_else(|| {
+                    PruneError::Io(io::Error::new(
+                        io::ErrorKind::Other,
+                        "linear SHA-256 worker did not produce a digest",
+                    ))
+                })?,
+        )
+    } else {
+        None
+    };
     Ok((linear, delta_full_chunks, final_tail_hasher))
 }
 
@@ -1192,6 +1481,8 @@ pub(crate) struct PruneTranscriptOptions<'a> {
     pub(crate) max_line_bytes: usize,
     pub(crate) threads: usize,
     pub(crate) emit_hash: bool,
+    pub(crate) chunk_only: bool,
+    pub(crate) compact_turn: bool,
     pub(crate) chunk_size: u64,
     pub(crate) initial_linear_midstate: Option<&'a str>,
     pub(crate) initial_tail_midstate: Option<&'a str>,
@@ -1200,6 +1491,16 @@ pub(crate) struct PruneTranscriptOptions<'a> {
 pub(crate) fn cmd_prune_transcript(
     file_path: &str,
     opts: PruneTranscriptOptions<'_>,
+) -> Result<(), PruneError> {
+    let stdout = io::stdout();
+    let mut out = BufWriter::with_capacity(256 * 1024, stdout.lock());
+    cmd_prune_transcript_with_writer(file_path, opts, &mut out)
+}
+
+fn cmd_prune_transcript_with_writer<W: Write>(
+    file_path: &str,
+    opts: PruneTranscriptOptions<'_>,
+    mut out: &mut W,
 ) -> Result<(), PruneError> {
     if (opts.emit_hash || opts.initial_tail_midstate.is_some())
         && !is_valid_prefix_chunk_size(opts.chunk_size)
@@ -1210,7 +1511,9 @@ pub(crate) fn cmd_prune_transcript(
         )));
     }
 
-    let initial_linear = if let Some(spec) = opts.initial_linear_midstate {
+    let initial_linear = if opts.chunk_only {
+        None
+    } else if let Some(spec) = opts.initial_linear_midstate {
         let parsed = Sha256::from_midstate(spec).ok_or_else(|| {
             PruneError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1223,9 +1526,9 @@ pub(crate) fn cmd_prune_transcript(
                 "initial linear midstate length does not match start_offset",
             )));
         }
-        parsed
+        Some(parsed)
     } else {
-        Sha256::new()
+        Some(Sha256::new())
     };
 
     let initial_tail = if let Some(spec) = opts.initial_tail_midstate {
@@ -1271,9 +1574,6 @@ pub(crate) fn cmd_prune_transcript(
     let file_len = meta.len();
     let before_mtime = meta.modified().ok();
     let actual_end = opts.end_offset.min(file_len);
-    let stdout = io::stdout();
-    let mut out = BufWriter::with_capacity(256 * 1024, stdout.lock());
-
     let check_snapshot_stable = |f: &File| -> bool {
         let Some(before_m) = before_mtime else {
             return false;
@@ -1288,15 +1588,12 @@ pub(crate) fn cmd_prune_transcript(
     };
 
     if actual_end <= opts.start_offset {
-        writeln!(
-            out,
-            "{{\"version\":1,\"bytesRead\":0,\"endsWithNewline\":false}}"
-        )?;
+        write_prune_header(&mut out, 0, false, opts.compact_turn)?;
         if opts.emit_hash {
             let stable = check_snapshot_stable(&file);
             write_prune_hash_trailer(
                 &mut out,
-                &initial_linear,
+                initial_linear.as_ref(),
                 opts.chunk_size,
                 &[],
                 &initial_tail,
@@ -1322,10 +1619,11 @@ pub(crate) fn cmd_prune_transcript(
             )));
         }
         let ends_with_newline = last[0] == b'\n';
-        writeln!(
-            out,
-            "{{\"version\":1,\"bytesRead\":{},\"endsWithNewline\":{}}}",
-            expected_bytes, ends_with_newline
+        write_prune_header(
+            &mut out,
+            expected_bytes,
+            ends_with_newline,
+            opts.compact_turn,
         )?;
 
         if opts.emit_hash {
@@ -1340,6 +1638,7 @@ pub(crate) fn cmd_prune_transcript(
                     opts.start_offset,
                     actual_end,
                     opts.max_line_bytes,
+                    opts.compact_turn,
                     worker_count,
                     opts.chunk_size,
                     initial_linear,
@@ -1349,7 +1648,7 @@ pub(crate) fn cmd_prune_transcript(
                 let stable = check_snapshot_stable(&file);
                 write_prune_hash_trailer(
                     &mut out,
-                    &linear,
+                    linear.as_ref(),
                     opts.chunk_size,
                     &delta_chunks,
                     &final_tail,
@@ -1365,13 +1664,14 @@ pub(crate) fn cmd_prune_transcript(
                     opts.start_offset,
                     actual_end,
                     opts.max_line_bytes,
+                    opts.compact_turn,
                     &mut out,
-                    Some((&mut linear, &mut chunks)),
+                    Some((linear.as_mut(), &mut chunks)),
                 )?;
                 let stable = check_snapshot_stable(&file);
                 write_prune_hash_trailer(
                     &mut out,
-                    &linear,
+                    linear.as_ref(),
                     opts.chunk_size,
                     &chunks.full_chunks,
                     &chunks.current,
@@ -1416,6 +1716,7 @@ pub(crate) fn cmd_prune_transcript(
                 bounds[0],
                 bounds[1],
                 opts.max_line_bytes,
+                opts.compact_turn,
                 |chunk| {
                     out.write_all(&chunk)?;
                     Ok(true)
@@ -1440,6 +1741,7 @@ pub(crate) fn cmd_prune_transcript(
                         ps,
                         pe,
                         opts.max_line_bytes,
+                        opts.compact_turn,
                         |chunk| Ok(tx.send(Ok(chunk)).is_ok()),
                     );
                     if let Err(err) = res {
@@ -1488,10 +1790,11 @@ pub(crate) fn cmd_prune_transcript(
             )));
         }
         let ends_with_newline = last[0] == b'\n';
-        writeln!(
-            out,
-            "{{\"version\":1,\"bytesRead\":{},\"endsWithNewline\":{}}}",
-            expected_bytes, ends_with_newline
+        write_prune_header(
+            &mut out,
+            expected_bytes,
+            ends_with_newline,
+            opts.compact_turn,
         )?;
         if opts.emit_hash {
             let mut linear = initial_linear;
@@ -1501,13 +1804,14 @@ pub(crate) fn cmd_prune_transcript(
                 opts.start_offset,
                 actual_end,
                 opts.max_line_bytes,
+                opts.compact_turn,
                 &mut out,
-                Some((&mut linear, &mut chunks)),
+                Some((linear.as_mut(), &mut chunks)),
             )?;
             let stable = check_snapshot_stable(&file);
             write_prune_hash_trailer(
                 &mut out,
-                &linear,
+                linear.as_ref(),
                 opts.chunk_size,
                 &chunks.full_chunks,
                 &chunks.current,
@@ -1521,12 +1825,242 @@ pub(crate) fn cmd_prune_transcript(
                 opts.start_offset,
                 actual_end,
                 opts.max_line_bytes,
+                opts.compact_turn,
                 &mut out,
                 None,
             )?;
         }
         out.flush()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json_string_field(output: &[u8], key: &str) -> Option<String> {
+        let text = std::str::from_utf8(output).ok()?;
+        let marker = format!("\"{key}\":\"");
+        let start = text.find(&marker)? + marker.len();
+        text[start..]
+            .find('"')
+            .map(|end| text[start..start + end].to_string())
+    }
+
+    fn compact_items(output: &[u8]) -> String {
+        std::str::from_utf8(output)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("0\t0\t["))
+            .map(|batch| batch[..batch.len() - 1].to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn legacy_record_frames(output: &[u8]) -> String {
+        std::str::from_utf8(output)
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                !line.starts_with("{\"version\"") && !line.starts_with("#hash\t")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn run_prune(
+        path: &str,
+        threads: usize,
+        chunk_only: bool,
+        compact_turn: bool,
+        max_line_bytes: usize,
+    ) -> Result<Vec<u8>, PruneError> {
+        let mut out = Vec::new();
+        cmd_prune_transcript_with_writer(
+            path,
+            PruneTranscriptOptions {
+                start_offset: 0,
+                end_offset: u64::MAX,
+                max_line_bytes,
+                threads,
+                emit_hash: true,
+                chunk_only,
+                compact_turn,
+                chunk_size: 128 * 1024,
+                initial_linear_midstate: None,
+                initial_tail_midstate: None,
+            },
+            &mut out,
+        )?;
+        Ok(out)
+    }
+
+    #[test]
+    fn compact_turn_gates_and_batch_boundaries_are_exact() {
+        let turn_result = br#"{"uuid":"r","parentUuid":"a","sessionId":"s","type":"system","subtype":"turn_result","systemPayload":{"promptId":"p","state":"completed","endedAt":2,"resultText":"keep-all"},"usageMetadata":{"drop":true}}"#;
+        let mut out = Vec::new();
+        assert!(prune_compact_turn_line(turn_result, &mut out));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("\"resultText\":\"keep-all\""));
+        assert!(!text.contains("usageMetadata"));
+        assert!(!prune_compact_turn_line(
+            br#"{"uuid":"a","uuid":"b"}"#,
+            &mut Vec::new()
+        ));
+        assert!(!prune_compact_turn_line(
+            br#"{not-json"#,
+            &mut Vec::new()
+        ));
+
+        // A user record carrying a system-named subtype must still retain its
+        // user displayText/hookContext/attachmentReferences payload fields.
+        let user_with_sys_subtype = br#"{"uuid":"u","parentUuid":null,"sessionId":"s","type":"user","subtype":"session_source","message":null,"systemPayload":{"displayText":"visible","hookContext":"ctx","attachmentReferences":[{"type":"resource","attachmentId":"a1","mimeType":"text/plain","size":3}],"sourceType":"ignored","extra":1}}"#;
+        let mut out = Vec::new();
+        assert!(prune_compact_turn_line(user_with_sys_subtype, &mut out));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("\"message\":null"));
+        assert!(text.contains("\"displayText\":\"visible\""));
+        assert!(text.contains("\"hookContext\":\"ctx\""));
+        assert!(text.contains("\"attachmentReferences\":["));
+        assert!(!text.contains("\"sourceType\""));
+        assert!(!text.contains("\"extra\""));
+
+        // Non-system turn_result records still preserve full systemPayload.
+        let user_turn_result = br#"{"uuid":"u2","parentUuid":"u","sessionId":"s","type":"assistant","subtype":"turn_result","systemPayload":{"promptId":"p2","state":"completed","endedAt":9}}"#;
+        let mut out = Vec::new();
+        assert!(prune_compact_turn_line(user_turn_result, &mut out));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("\"promptId\":\"p2\""));
+        assert!(text.contains("\"state\":\"completed\""));
+
+        // Escaped key in user systemPayload fails closed instead of silently dropping displayText.
+        let escaped_user_payload = br#"{"uuid":"u3","parentUuid":"u2","sessionId":"s","type":"user","systemPayload":{"\u0064isplayText":"x","hookContext":"c"}}"#;
+        assert!(!prune_compact_turn_line(escaped_user_payload, &mut Vec::new()));
+
+        let raw = b"{\"uuid\":\"\xe6\x96\x87\",\"type\":\"user\",\"message\":{\"parts\":[{\"text\":\"x\"}]}}\r";
+        let mut out = Vec::new();
+        let mut open = false;
+        emit_pruned_physical_line(raw, 42, 1024, &mut out, true, &mut open).unwrap();
+        let first = String::from_utf8(take_pruned_output(&mut out, &mut open)).unwrap();
+        assert!(first.starts_with("0\t0\t[["));
+        assert!(first.ends_with("]]\n"));
+        assert!(first.contains(&format!("[42,{},", raw.len() - 1)));
+        assert!(!open);
+        emit_pruned_physical_line(b"\n", raw.len() as u64, 1024, &mut out, true, &mut open)
+            .unwrap();
+        assert!(take_pruned_output(&mut out, &mut open).is_empty());
+    }
+
+    #[test]
+    fn production_chunk_only_and_compact_paths_preserve_legacy_and_chunk_hashes() {
+        let path = std::env::temp_dir().join(format!(
+            "qwen-prune-chunk-only-test-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut lines = Vec::new();
+        for i in 0..65 {
+            lines.push(format!(
+                "{{\"uuid\":\"record-{i}\",\"parentUuid\":{},\"sessionId\":\"s\",\"type\":\"{}\",\"toolCallResult\":{{\"big\":\"{}\"}},\"message\":{{\"parts\":[{{\"text\":\"line-{i}\"}}]}}}}",
+                if i == 0 {
+                    "null".to_string()
+                } else {
+                    format!("\"record-{}\"", i - 1)
+                },
+                if i % 3 == 0 { "tool_result" } else { "user" },
+                "x".repeat(if i == 12 { 80 * 1024 } else { 24 * 1024 })
+            ));
+        }
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let path_text = path.to_str().unwrap();
+        let bytes = std::fs::metadata(&path).unwrap().len() as usize;
+        assert!(bytes > 1024 * 1024);
+
+        let legacy_1 = run_prune(path_text, 1, false, false, 32 * 1024 * 1024).unwrap();
+        let legacy_4 = run_prune(path_text, 4, false, false, 32 * 1024 * 1024).unwrap();
+        assert_eq!(legacy_1, legacy_4);
+
+        let compact_1 = run_prune(path_text, 1, true, true, 32 * 1024 * 1024).unwrap();
+        let compact_4 = run_prune(path_text, 4, true, true, 32 * 1024 * 1024).unwrap();
+        assert_eq!(compact_items(&compact_1), compact_items(&compact_4));
+        let compact_text = std::str::from_utf8(&compact_1).unwrap();
+        assert!(compact_text.contains("\"projection\":\"compact-turn-v1\""));
+        assert!(compact_text.contains("\"linearOmitted\":true"));
+        assert!(!compact_text.contains("\"sha256\":"));
+        assert!(!compact_text.contains("\"linearMidstate\":"));
+        assert_eq!(
+            json_string_field(&legacy_1, "chunkRoot"),
+            json_string_field(&compact_1, "chunkRoot")
+        );
+        assert_eq!(
+            json_string_field(&legacy_1, "deltaFullChunkHashes"),
+            json_string_field(&compact_1, "deltaFullChunkHashes")
+        );
+        assert_eq!(
+            json_string_field(&legacy_1, "tailMidstate"),
+            json_string_field(&compact_1, "tailMidstate")
+        );
+
+        // Orthogonal shape: compact projection WITH the legacy linear hash.
+        let compact_linear_1 = run_prune(path_text, 1, false, true, 32 * 1024 * 1024).unwrap();
+        let compact_linear_4 = run_prune(path_text, 4, false, true, 32 * 1024 * 1024).unwrap();
+        assert_eq!(compact_items(&compact_linear_1), compact_items(&compact_1));
+        assert_eq!(compact_items(&compact_linear_4), compact_items(&compact_1));
+        let compact_linear_text = std::str::from_utf8(&compact_linear_1).unwrap();
+        assert!(compact_linear_text.contains("\"projection\":\"compact-turn-v1\""));
+        assert!(!compact_linear_text.contains("\"linearOmitted\":true"));
+        for output in [&compact_linear_1, &compact_linear_4] {
+            assert_eq!(
+                json_string_field(&legacy_1, "sha256"),
+                json_string_field(output, "sha256")
+            );
+            assert_eq!(
+                json_string_field(&legacy_1, "linearMidstate"),
+                json_string_field(output, "linearMidstate")
+            );
+        }
+
+        // Orthogonal shape: chunk-only hash WITHOUT compact projection.
+        let chunk_legacy_1 = run_prune(path_text, 1, true, false, 32 * 1024 * 1024).unwrap();
+        let chunk_legacy_4 = run_prune(path_text, 4, true, false, 32 * 1024 * 1024).unwrap();
+        assert_eq!(chunk_legacy_1, chunk_legacy_4);
+        assert_eq!(
+            legacy_record_frames(&chunk_legacy_1),
+            legacy_record_frames(&legacy_1)
+        );
+        let chunk_legacy_text = std::str::from_utf8(&chunk_legacy_1).unwrap();
+        assert!(!chunk_legacy_text.contains("\"projection\":\"compact-turn-v1\""));
+        assert!(chunk_legacy_text.contains("\"linearOmitted\":true"));
+        assert!(!chunk_legacy_text.contains("\"sha256\":"));
+        assert!(!chunk_legacy_text.contains("\"linearMidstate\":"));
+        assert_eq!(
+            json_string_field(&legacy_1, "chunkRoot"),
+            json_string_field(&chunk_legacy_1, "chunkRoot")
+        );
+        assert_eq!(
+            json_string_field(&legacy_1, "deltaFullChunkHashes"),
+            json_string_field(&chunk_legacy_1, "deltaFullChunkHashes")
+        );
+        assert_eq!(
+            json_string_field(&legacy_1, "tailMidstate"),
+            json_string_field(&chunk_legacy_1, "tailMidstate")
+        );
+
+        let err_1 = run_prune(path_text, 1, true, true, 70 * 1024).unwrap_err();
+        let err_4 = run_prune(path_text, 4, true, true, 70 * 1024).unwrap_err();
+        match (err_1, err_4) {
+            (PruneError::LineTooLarge(m1), PruneError::LineTooLarge(m4)) => {
+                assert!(m1 > 70 * 1024);
+                assert_eq!(m1, m4);
+            }
+            other => panic!("expected identical LineTooLarge errors, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_file(path);
     }
 }
 

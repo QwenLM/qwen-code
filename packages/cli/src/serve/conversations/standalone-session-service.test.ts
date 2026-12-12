@@ -114,6 +114,7 @@ interface Harness {
       | 'getSessionLastEventId'
       | 'sendPrompt'
       | 'updateSessionMetadata'
+      | 'suggestSessionTitle'
       | 'killSession'
       | 'detachClient'
       | 'deleteSessionAttachments'
@@ -201,6 +202,10 @@ function createHarness(exportChannel?: string): Harness {
       return Promise.resolve({ stopReason: 'end_turn' });
     }),
     updateSessionMetadata: vi.fn((_id, metadata) => metadata),
+    suggestSessionTitle: vi.fn(async (id: string) => ({
+      sessionId: id,
+      title: 'Suggested standalone title',
+    })),
     killSession: vi.fn(async () => true),
     detachClient: vi.fn(async () => undefined),
     deleteSessionAttachments: vi.fn(async () => undefined),
@@ -1081,6 +1086,27 @@ describe('StandaloneSessionService', () => {
     expect(harness.bridge.updateSessionMetadata).toHaveBeenCalledWith(
       sessionId,
       { displayName: 'Named session' },
+      { clientId: 'client-1' },
+    );
+  });
+
+  it('suggests a title for a stored standalone session forwarding storageSessionId, archiveState, and signal', async () => {
+    const id = '11111111-1111-4111-8111-aaaaaaaaaaaa';
+    mockActiveStandalone(id.toUpperCase());
+    const harness = createHarness();
+    const controller = new AbortController();
+
+    await expect(
+      harness.service.suggestTitle(id, 'client-1', controller.signal),
+    ).resolves.toEqual({ sessionId: id, title: 'Suggested standalone title' });
+
+    expect(harness.bridge.suggestSessionTitle).toHaveBeenCalledWith(
+      id,
+      {
+        archiveState: 'active',
+        storageSessionId: id.toUpperCase(),
+        signal: controller.signal,
+      },
       { clientId: 'client-1' },
     );
   });
@@ -2998,7 +3024,12 @@ describe('StandaloneSessionService', () => {
       harness.bridge,
       root.canonicalRoot,
       { conversationKind: 'standalone-top-level' },
-      { runtimeBaseDir: '/runtime', worktreeRoot: '.qwen/worktrees' },
+      {
+        runtimeBaseDir: '/runtime',
+        worktreeRoot: '.qwen/worktrees',
+        onLiveSessionsObserved: expect.any(Function),
+        onCatalogVersionsObserved: expect.any(Function),
+      },
     );
   });
 

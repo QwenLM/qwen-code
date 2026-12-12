@@ -18,6 +18,7 @@ export * from './bridgeTypes.js';
 export * from './session-source.js';
 export * from './session-startup-config.js';
 export * from './bridgeOptions.js';
+export * from './channel-sharding.js';
 export * from './workflow-ancestor-trust.js';
 export * from './prompt-ledger.js';
 export * from './session-restore-timeout.js';
@@ -33,3 +34,4 @@ export * from './workflow-history.js';
 export * from './generation-stream.js';
 
 export { summarizeReplay } from './replay-summary.js';
+export { SESSION_TITLE_SUGGESTION_TIMEOUT_MS } from './session-title-suggestion.js';

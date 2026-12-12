@@ -1556,17 +1556,21 @@ export async function tryRunRustTranscriptIndexPass(params: {
   snapshotSize: number;
   maxLineBytes: number;
   verifiedBase?: VerifiedIncrementalPrefix;
+  chunkOnly?: boolean;
+  compactTurnProjection?: boolean;
   verifySnapshotStable: () => Promise<boolean>;
   signal?: AbortSignal;
   afterUnit: (bytes: number, signal?: AbortSignal) => Promise<void>;
   onLine: (text: string, offset: number, length: number) => void;
+  onRecord?: (value: unknown, offset: number, length: number) => boolean | void;
 }): Promise<RustTranscriptIndexPassResult | undefined> {
   const expectedDeltaBytes = params.snapshotSize - params.scanStartOffset;
   if (
     expectedDeltaBytes <= 0 ||
     expectedDeltaBytes < getRustTranscriptIndexMinBytes() ||
     isRustTranscriptIndexDisabled() ||
-    !hasPruneTranscriptHelper()
+    !hasPruneTranscriptHelper() ||
+    (params.compactTurnProjection && !params.onRecord)
   ) {
     return undefined;
   }
@@ -1589,6 +1593,7 @@ export async function tryRunRustTranscriptIndexPass(params: {
       ? params.verifiedBase.chunkState
       : undefined;
   const chunkSize = baseChunk ? baseChunk.chunkSize : PREFIX_CHUNK_SIZE;
+  const linearBase = params.chunkOnly ? undefined : baseMid;
   const rustMeta = await forEachPrunedTranscriptLine(
     params.filePath,
     {
@@ -1596,14 +1601,16 @@ export async function tryRunRustTranscriptIndexPass(params: {
       endOffset: params.snapshotSize,
       maxLineBytes: params.maxLineBytes,
       emitHash: true,
+      chunkOnly: params.chunkOnly,
+      compactTurnProjection: params.compactTurnProjection,
       chunkSize,
-      ...(baseMid
+      ...(linearBase
         ? {
             initialLinearMidstate: serializeSha256Midstate(
-              baseMid.linearMidstate,
+              linearBase.linearMidstate,
             ),
             initialTailMidstate: serializeSha256Midstate(
-              baseMid.chunkState.tailMidstate,
+              linearBase.chunkState.tailMidstate,
             ),
           }
         : baseChunk
@@ -1616,8 +1623,48 @@ export async function tryRunRustTranscriptIndexPass(params: {
       signal: params.signal,
     },
     async (text, offset, length) => {
-      params.onLine(text.trim(), offset, length);
-      await params.afterUnit(length, params.signal);
+      if (!params.compactTurnProjection) {
+        params.onLine(text.trim(), offset, length);
+        await params.afterUnit(length, params.signal);
+        return;
+      }
+      if (offset !== 0 || length !== 0) {
+        throw new Error('invalid compact-turn batch frame');
+      }
+      let batch: unknown;
+      try {
+        batch = JSON.parse(text);
+      } catch {
+        throw new Error('invalid compact-turn batch JSON');
+      }
+      if (!Array.isArray(batch) || batch.length === 0) {
+        throw new Error('invalid compact-turn batch');
+      }
+      let batchBytes = 0;
+      for (const entry of batch) {
+        if (!Array.isArray(entry) || entry.length !== 3) {
+          throw new Error('invalid compact-turn batch entry');
+        }
+        const [entryOffset, entryLength, value] = entry;
+        if (
+          typeof entryOffset !== 'number' ||
+          !Number.isSafeInteger(entryOffset) ||
+          entryOffset < params.scanStartOffset ||
+          typeof entryLength !== 'number' ||
+          !Number.isSafeInteger(entryLength) ||
+          entryLength < 0 ||
+          entryOffset + entryLength > params.snapshotSize ||
+          (value !== null &&
+            (typeof value !== 'object' || Array.isArray(value)))
+        ) {
+          throw new Error('invalid compact-turn batch entry');
+        }
+        if (params.onRecord!(value, entryOffset, entryLength) === false) {
+          return;
+        }
+        batchBytes += entryLength;
+      }
+      await params.afterUnit(batchBytes, params.signal);
     },
   );
   if (!rustMeta || rustMeta.bytesRead !== expectedDeltaBytes) {
@@ -1665,7 +1712,7 @@ export async function tryRunRustTranscriptIndexPass(params: {
     baseChunk,
     params.snapshotSize,
   );
-  if (params.verifiedBase?.kind === 'chunk_only') {
+  if (params.chunkOnly || params.verifiedBase?.kind === 'chunk_only') {
     if (!chunkState) {
       debugLogger.debug(
         `rust transcript index chunk_only hash metadata rejected file=${params.filePath} snapshotSize=${params.snapshotSize}`,
@@ -1683,6 +1730,12 @@ export async function tryRunRustTranscriptIndexPass(params: {
     };
   }
 
+  if (
+    typeof rustHash.linearMidstate !== 'string' ||
+    typeof rustHash.sha256 !== 'string'
+  ) {
+    return undefined;
+  }
   const linearMidstate = parseSha256Midstate(rustHash.linearMidstate);
   if (
     !linearMidstate ||
