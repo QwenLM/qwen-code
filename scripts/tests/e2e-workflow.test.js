@@ -35,6 +35,36 @@ describe('specialized workflow triggers', () => {
     },
   );
 
+  it.each(['pull_request', 'push'])(
+    'validates the settings writer in the settings package on %s',
+    (event) => {
+      const workflow = parse(
+        readFileSync('.github/workflows/verify-landlock-helper.yml', 'utf8'),
+      );
+      expect(workflow.on[event].paths).toContain(
+        'packages/settings/src/utils/write-with-backup*',
+      );
+    },
+  );
+
+  it('runs each native Windows test from the package that holds it', () => {
+    const workflow = parse(
+      readFileSync('.github/workflows/verify-landlock-helper.yml', 'utf8'),
+    );
+    const files = workflow.jobs.windows.steps
+      .filter((step) => step.run?.startsWith('npx vitest run '))
+      .flatMap((step) =>
+        step.run
+          .slice('npx vitest run '.length)
+          .split(' ')
+          .map((file) => join(step['working-directory'], file)),
+      );
+    expect(files).toContain(
+      join('packages/settings', 'src/utils/write-with-backup.windows.test.ts'),
+    );
+    for (const file of files) expect(existsSync(file), file).toBe(true);
+  });
+
   it.each(['mobile-shell', 'sdk-python', 'verify-landlock-helper'])(
     'groups %s PR updates together and keeps distinct push commits queued',
     (file) => {
@@ -184,6 +214,11 @@ describe('TUI product evidence', () => {
     [
       'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
       ['component'],
+    ],
+    ['packages/settings/src/utils/jsonc-editor.ts', ['component', 'input']],
+    [
+      'packages/settings/src/utils/jsonc-editor.test.ts',
+      ['component', 'input'],
     ],
     ['packages/cli/src/ui/opentui/clipboard.ts', ['component', 'input']],
     [
