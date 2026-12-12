@@ -138,8 +138,8 @@ Web Shell 移动端侧栏抽屉存在 8 项影响可读性、视觉对齐与 iOS
   因此 pen 悬停由 helper 的 `pointerType !== 'touch'` 分支决定，而不是被调用方过滤掉。
 - `onFocusCapture` 仅在按钮匹配 `:focus-visible` 时显示提示（对不支持该伪类的测试环境
   做好降级保护）。**实测边界：** 真实 daemon 上，**Chromium** 在两种指针类型下都不会因
-  键盘聚焦显示 rail 标签；**WebKit 则会渲染**（最新一次真实跑 `keyboardTooltip: 1`），
-  故该缺口是引擎相关而非普遍。更早一次 WebKit 也记为 0，两个方向都不宜当作保证。在真实 daemon 上的三臂探针（coarse 键盘、coarse 指针、fine-pointer 桌面
+  键盘聚焦显示 rail 标签；**WebKit** 实测既有 `keyboardTooltip: 0`，也有
+  `keyboardTooltip: 1`，不能保证键盘聚焦时一定渲染。真实 daemon 上的三臂探针（coarse 键盘、coarse 指针、fine-pointer 桌面
   键盘）显示：谓词判定为 `true` 且事件时刻 `:focus-visible` 已匹配，但弹层始终不渲染
   ——这是与本次改动无关的既有限制。本次改动可证明恢复的是 coarse 停靠宿主上的**指针**
   路径：鼠标悬停 rail 按钮重新显示标签，Chromium 与 WebKit 双引擎均实测通过。谓词本身由
@@ -182,10 +182,9 @@ Web Shell 移动端侧栏抽屉存在 8 项影响可读性、视觉对齐与 iOS
 
 ### 7. 去重 `SessionActionSheet` PR 卡片 `primaryItem` 并收紧间距
 
-- 在 `SessionDetailsTooltip.tsx` 的 `isSheet && primaryItem` 分支，将
-  `{ ...described, items: described.items.filter((item) => item.kind !== primaryItem.kind),
-ariaLabels: described.ariaLabels.filter((label) => label !== primaryItem.label) }`
-  传给 `<PrAttentionDetailList />`，并用同一个已过滤对象拼 PR 链接的 sr-only 后缀。
+- 在 `SessionDetailsTooltip.tsx` 的 `isSheet && primaryItem` 分支，从 `items` 中按类型移除
+  被提升的信号，并从 `ariaLabels` 中移除其标签，包括审批通过时的 `label: detail` 形式。
+  将结果传给 `<PrAttentionDetailList />`，并用同一个已过滤对象拼 PR 链接的 sr-only 后缀。
   只过滤可见条目会让被提升的主信号在相邻链接里被再播报一次，读屏用户仍会听到两遍。
   `PrAttentionDetailList` 在 `items` 与 `metaLines` 均空时不渲染容器，仅剩 `metaLines`
   时只渲染元信息行。popover 变体原样透传 `described`，桌面输出完全不变。
@@ -234,7 +233,8 @@ ariaLabels: described.ariaLabels.filter((label) => label !== primaryItem.label) 
    - `SessionDetailsTooltip.sheet-dedup.test.tsx`：`variant="sheet"` 从
      `<PrAttentionDetailList />` 与 PR 链接 sr-only 后缀中同时去重 `primaryItem`
      （含其余信号、仅剩 `metaLines`、全空三种情况）；`variant="popover"` 两处都保留全部信号。
-   - `WebShellSidebar.touch-actions.test.tsx` 与 `WebShellSidebar.css.test.ts`：覆盖
+   - `WebShellSidebar.mobile-readability.test.tsx`、`WebShellSidebar.pr-badge.test.tsx`、
+     `WebShellSidebar.rail-hint.test.tsx` 与 `WebShellSidebar.css.test.ts`：覆盖
      `390px`/`320px` 窄侧栏判定、单一运行指示器（含 unread 行恢复活跃工作）、点击 PR 徽章
      打开 `SessionActionSheet`、收窄 `sessionActions.items` 时保留 anchor、抽屉内抑制
      `navigationHint` 但粗指针停靠宿主上鼠标与键盘仍可用、非 `:focus-visible` 焦点、
@@ -375,7 +375,7 @@ coarse 停靠臂。
   390px/320px 标题宽度门槛在双引擎均通过。
 - **测试文件按主题拆分与其余见证闭合（R3-2、R3-5、R3-8、R3-9、R3-17、R3-23–32、
   R3-35、R3-38、R3-43、R3-48）。** 将本 PR 新增用例从
-  `WebShellSidebar.touch-actions.test.tsx`（1822 → 1081 行，相对 `main` 净 +4；测试
+  `WebShellSidebar.touch-actions.test.tsx`（1822 → 1080 行，相对 `main` 净 +3；测试
   体积门禁现 0 red / 0 yellow）拆入三个主题文件
   （`WebShellSidebar.mobile-readability.test.tsx`、
   `WebShellSidebar.rail-hint.test.tsx`、`WebShellSidebar.pr-badge.test.tsx`），并补齐

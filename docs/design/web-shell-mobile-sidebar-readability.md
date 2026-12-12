@@ -175,10 +175,9 @@ Shell mobile sidebar drawer:
 - On `onFocusCapture`, only show the hint when the button matches
   `:focus-visible` (guarded for environments without `:focus-visible` support).
   **Measured boundary:** on a real daemon the rail label does not surface on
-  keyboard focus in **Chromium**, on either pointer type. **WebKit does render
-  it** (`keyboardTooltip: 1` in the latest real-daemon run), so the gap is
-  engine-specific, not universal; an earlier run recorded 0 on WebKit too, so
-  neither direction is stable enough to claim as a guarantee. A three-arm probe on a real daemon
+  keyboard focus in **Chromium**, on either pointer type. **WebKit** runs
+  recorded both `keyboardTooltip: 0` and `keyboardTooltip: 1`, so keyboard
+  rendering is not guaranteed. A three-arm probe on a real daemon
   (coarse keyboard, coarse pointer, fine-pointer desktop keyboard) showed the
   predicate deciding `true` with `:focus-visible` matching at event time, while
   no popover renders — a pre-existing limitation independent of this change.
@@ -238,11 +237,10 @@ Shell mobile sidebar drawer:
 
 ### 7. Deduplicate `primaryItem` and Tighten `SessionActionSheet` PR Card
 
-- In `SessionDetailsTooltip.tsx`, when `isSheet && primaryItem`, pass
-  `{ ...described, items: described.items.filter((item) => item.kind !== primaryItem.kind),
-ariaLabels: described.ariaLabels.filter((label) => label !== primaryItem.label) }`
-  to `<PrAttentionDetailList />`, and build the PR link's sr-only suffix from the
-  same filtered object. Filtering only the visible items would leave the
+- In `SessionDetailsTooltip.tsx`, when `isSheet && primaryItem`, remove the
+  promoted kind from `items` and its label from `ariaLabels`, including the
+  `label: detail` form used for approvals. Pass this result to
+  `<PrAttentionDetailList />` and use it for the PR link's sr-only suffix. Filtering only the visible items would leave the
   promoted signal re-announced in the adjacent link, so a screen-reader user
   would still hear it twice. `PrAttentionDetailList` already omits empty
   containers when both `items` and `metaLines` are empty and renders only
@@ -305,7 +303,8 @@ ShadowRoot` fallback can see them. Default embeddings have no such host and are
      `primaryItem` from `<PrAttentionDetailList />` and from the PR link's sr-only
      suffix, with/without remaining signals and with/without `metaLines`;
      `variant="popover"` keeps every signal in both places.
-   - `WebShellSidebar.touch-actions.test.tsx` & `WebShellSidebar.css.test.ts`:
+   - `WebShellSidebar.mobile-readability.test.tsx`, `WebShellSidebar.pr-badge.test.tsx`,
+     `WebShellSidebar.rail-hint.test.tsx` and `WebShellSidebar.css.test.ts`:
      narrow detection on `390px`/`320px` rail drawers, single running indicator
      (including an unread row that resumes active work), PR badge click opening
      `SessionActionSheet`, a restricted `sessionActions.items` keeping the anchor,
@@ -491,7 +490,7 @@ by sibling mobile specs:
   pass in both engines.
 - **Test-suite topic split & remaining witnesses (R3-2, R3-5, R3-8, R3-9,
   R3-17, R3-23–32, R3-35, R3-38, R3-43, R3-48).** Split the new PR cases out of
-  `WebShellSidebar.touch-actions.test.tsx` (1822 → 1081 lines, net +4 against
+  `WebShellSidebar.touch-actions.test.tsx` (1822 → 1080 lines, net +3 against
   `main`; test-file-size gate now 0 red / 0 yellow) into three focused files
   (`WebShellSidebar.mobile-readability.test.tsx`,
   `WebShellSidebar.rail-hint.test.tsx`, `WebShellSidebar.pr-badge.test.tsx`),
