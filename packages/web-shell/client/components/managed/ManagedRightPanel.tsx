@@ -25,7 +25,10 @@ import {
 import shellStyles from '../artifacts/ArtifactPanel.module.css';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
-import type { ManagedAgentProvider } from './managed-agent-provider';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentSessionSummary,
+} from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
 
 /**
@@ -43,6 +46,10 @@ import type { ManagedToolResultReader } from './managed-tool-result-types';
 export interface ManagedRightPanelHost {
   reader: ManagedToolResultReader;
   provider: ManagedAgentProvider;
+  /** Session capability flags for contribution gating; absent while loading. */
+  capabilities?: ManagedAgentSessionSummary['capabilities'];
+  /** Whether the session is running, for contribution polling cadence. */
+  running: boolean;
   sessionId: string;
   clientId: string;
 }
@@ -65,6 +72,8 @@ export interface ManagedRightPanelContribution {
 export interface ManagedRightPanelProps {
   reader: ManagedToolResultReader;
   provider: ManagedAgentProvider;
+  capabilities?: ManagedAgentSessionSummary['capabilities'];
+  running: boolean;
   sessionId: string;
   clientId: string;
   initialItemId?: string;
@@ -82,6 +91,8 @@ const DRAWER_FULLSCREEN_CLASSES =
 export function ManagedRightPanel({
   reader,
   provider,
+  capabilities,
+  running,
   sessionId,
   clientId,
   initialItemId,
@@ -102,6 +113,8 @@ export function ManagedRightPanel({
   const host: ManagedRightPanelHost = {
     reader,
     provider,
+    capabilities,
+    running,
     sessionId,
     clientId,
   };

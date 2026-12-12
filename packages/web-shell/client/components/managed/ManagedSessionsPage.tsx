@@ -3791,6 +3791,8 @@ function ManagedSessionsContent({
               key={sessionId}
               reader={provider.toolResults}
               provider={provider}
+              capabilities={summary?.capabilities}
+              running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}
               initialItemId={outputTarget.itemId}

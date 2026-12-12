@@ -140,14 +140,17 @@ export interface ManagedRightPanelContribution {
 export interface ManagedRightPanelHost {
   reader: ManagedToolResultReader; // 工具结果 reader（S1 消费者）
   provider: ManagedAgentProvider; // 供其它切片使用的中立 Managed provider
+  capabilities?: ManagedAgentSessionSummary['capabilities']; // 会话能力标志
+  running: boolean; // 会话运行态，供贡献轮询节奏
   sessionId: string;
   clientId: string;
 }
 ```
 
 门控通过在贡献列表里条件性加入条目表达，如
-`...(provider.trajectory ? [trajectoryContribution] : [])`；门控输入必须加入
-列表 `useMemo` 的依赖。规则：
+`...(provider.trajectory ? [trajectoryContribution] : [])` 或
+`...(capabilities?.diagnostics && provider.diagnostics ? [usageContribution] : [])`；
+门控输入必须加入列表 `useMemo` 的依赖。规则：
 
 - 按 capability/provider 字段门控，绝不按 `managedMode` 之类的宿主判断；不可用
   的贡献不渲染标签、菜单项或空态动作。沿用现有惯例：可选 provider reader（如
