@@ -253,9 +253,8 @@ describe('JUnit report upload paths', () => {
     ).toEqual([]);
     const laneReports = laneWorkspaces.map((name) => `${name}/junit.xml`);
     const declaredReports = declared.map((dir) => `${dir}/junit.xml`);
-    // Cover the whole declared workspace set, not only the lane ones: the
-    // artifact step reaches all of them through `packages/**`, so the badge
-    // must agree with the raw evidence a workspace reports into.
+    // The badge and raw XML upload share these patterns. Keep every
+    // declared workspace in reach even before it enables test:ci.
     expect(
       declaredReports.filter(
         (path) => !segments.some((segment) => matchesGlob(path, segment)),
