@@ -1459,16 +1459,6 @@ export function SplitView({
             {t('splitView.pendingCount', { count: pendingIds.length })}
           </button>
         )}
-        <SplitViewSessionPicker
-          open={pickerOpen}
-          onOpenChange={setPickerOpen}
-          disabled={!canAdd}
-          sessions={available}
-          showWorkspaceTag={multiWorkspace}
-          workspaceLabelFor={pickerWorkspaceLabelFor}
-          titleFor={pickerTitleFor}
-          onSelectSession={addPane}
-        />
         <div
           className={styles.toolbarActions}
           data-testid="split-toolbar-actions"
@@ -1519,6 +1509,16 @@ export function SplitView({
             onCreateSession={createNewPaneSession}
           />
           <SplitShareControls paneIds={paneIds} onError={onError} />
+          <SplitViewSessionPicker
+            open={pickerOpen}
+            onOpenChange={setPickerOpen}
+            disabled={!canAdd}
+            sessions={available}
+            showWorkspaceTag={multiWorkspace}
+            workspaceLabelFor={pickerWorkspaceLabelFor}
+            titleFor={pickerTitleFor}
+            onSelectSession={addPane}
+          />
           {toolbarActions}
         </div>
       </header>

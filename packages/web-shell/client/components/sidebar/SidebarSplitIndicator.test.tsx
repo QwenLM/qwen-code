@@ -93,6 +93,7 @@ describe('SidebarSplitIndicator', () => {
           <div onClick={onRowClick}>
             <SidebarSplitIndicator
               sessionId="s4"
+              sessionLabel="Refactor API"
               splitSessionIds={['s1', 's2']}
               canAddToSplit
               onAddToSplit={onAddToSplit}
@@ -105,6 +106,12 @@ describe('SidebarSplitIndicator', () => {
     const addBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="sidebar-split-quick-add"]',
     )!;
+    expect(addBtn.getAttribute('aria-label')).toBe(
+      'Add to Split View — Refactor API',
+    );
+    expect(addBtn.getAttribute('title')).toBe(
+      'Add to Split View — Refactor API',
+    );
     act(() => addBtn.click());
     expect(onAddToSplit).toHaveBeenCalledExactlyOnceWith('s4');
     expect(onRowClick).not.toHaveBeenCalled();

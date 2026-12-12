@@ -3145,6 +3145,7 @@ vi.doMock('../components/SplitView', async () => {
         sessionActions?: typeof mockSessionActions;
       }) => unknown;
       workspaces?: readonly unknown[];
+      overloadPaused?: boolean;
     }) => {
       testState.latestSplitViewProps = props;
       const artifact = {

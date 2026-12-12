@@ -13,6 +13,10 @@ const SESSION_C = 'split-session-c';
 test('keeps keyboard focus on the moved pane drag handle across columns reorders @smoke', async ({
   page,
 }, testInfo) => {
+  // Four sequential StrictMode pane placements each re-mount the displaced
+  // composer's effects; on a cold Vite server the chain exceeds 60s while
+  // remaining normal UI work, so budget 120s rather than retrying a partial chain.
+  test.setTimeout(120_000);
   await page.setViewportSize({ width: 1600, height: 960 });
   const at = '2026-07-03T00:00:00.000Z';
   const scenario = createWebShellDaemonScenario({
@@ -123,4 +127,79 @@ test('keeps keyboard focus on the moved pane drag handle across columns reorders
       `[data-pane-session-id="${MAIN}"] [data-testid="pane-drag-handle"]`,
     ),
   ).toBeFocused();
+});
+
+test('keeps the add-session picker panel inside the viewport on narrow split toolbars @smoke', async ({
+  page,
+}, testInfo) => {
+  // Give the narrow-toolbar case its full cold Vite startup before opening the
+  // picker; a timeout while loading is not evidence of panel clipping.
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1100, height: 900 });
+  const at = '2026-07-03T00:00:00.000Z';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd: WORKSPACE_CWD,
+    sessionId: MAIN,
+    sessions: [
+      {
+        sessionId: MAIN,
+        workspaceCwd: WORKSPACE_CWD,
+        createdAt: at,
+        updatedAt: at,
+        displayName: 'Main Session',
+        clientCount: 1,
+        hasActivePrompt: false,
+      },
+      {
+        sessionId: SESSION_A,
+        workspaceCwd: WORKSPACE_CWD,
+        createdAt: at,
+        updatedAt: at,
+        displayName: 'Session A',
+        clientCount: 0,
+        hasActivePrompt: false,
+      },
+      {
+        sessionId: SESSION_B,
+        workspaceCwd: WORKSPACE_CWD,
+        createdAt: at,
+        updatedAt: at,
+        displayName: 'Session B',
+        clientCount: 0,
+        hasActivePrompt: false,
+      },
+      {
+        sessionId: SESSION_C,
+        workspaceCwd: WORKSPACE_CWD,
+        createdAt: at,
+        updatedAt: at,
+        displayName:
+          'Long session title that expands the add-session picker panel toward its 560px maximum width',
+        clientCount: 0,
+        hasActivePrompt: false,
+      },
+    ],
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(`/?split=${MAIN},${SESSION_A},${SESSION_B}`);
+  await expect(page.locator('[data-pane-session-id]')).toHaveCount(3, {
+    timeout: 30_000,
+  });
+
+  await page.getByRole('button', { name: /^\+ Add/i }).click();
+  const panel = page.getByTestId('split-session-picker');
+  await expect(panel).toBeVisible();
+  const splitBox = await page.getByTestId('split-view').boundingBox();
+  const panelBox = await panel.boundingBox();
+  const searchBox = await page.getByTestId('split-picker-search').boundingBox();
+  expect(splitBox).not.toBeNull();
+  expect(panelBox).not.toBeNull();
+  expect(searchBox).not.toBeNull();
+  expect(panelBox!.x).toBeGreaterThanOrEqual(splitBox!.x);
+  expect(panelBox!.x + panelBox!.width).toBeLessThanOrEqual(
+    splitBox!.x + splitBox!.width + 1,
+  );
+  expect(searchBox!.x).toBeGreaterThanOrEqual(splitBox!.x);
 });

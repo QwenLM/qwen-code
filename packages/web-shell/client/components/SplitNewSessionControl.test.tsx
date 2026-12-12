@@ -115,6 +115,12 @@ describe('SplitNewSessionControl', () => {
     expect(items).toHaveLength(2);
     expect(items[0]!.textContent).toContain('app (team-a)');
     expect(items[1]!.textContent).toContain('app (team-b)');
+    const primaryDescId = items[0]!.getAttribute('aria-describedby');
+    expect(primaryDescId).toBeTruthy();
+    expect(document.getElementById(primaryDescId!)?.textContent).toBe(
+      'Primary',
+    );
+    expect(items[1]!.getAttribute('aria-describedby')).toBeNull();
 
     // ArrowDown moves keyboard focus between menu items.
     await act(async () => {

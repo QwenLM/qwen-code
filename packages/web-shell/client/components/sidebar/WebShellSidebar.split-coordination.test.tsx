@@ -189,10 +189,13 @@ describe('WebShellSidebar split coordination', () => {
     expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('pane-two');
     expect(onLoadSession).not.toHaveBeenCalled();
 
-    // Non-split session exposes a one-click add-to-split action.
+    // Non-split session exposes a one-click add-to-split action naming its row.
     const quickAdd = container.querySelector<HTMLButtonElement>(
       '[data-testid="sidebar-split-quick-add"]',
     )!;
+    expect(quickAdd.getAttribute('aria-label')).toBe(
+      'Add to Split View — Candidate session',
+    );
     await act(async () => click(quickAdd));
     expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith(
       'candidate',

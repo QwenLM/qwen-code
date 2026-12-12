@@ -7614,6 +7614,7 @@ export function WebShellSidebar({
                   !standalone && !recent?.isStandalone && !selectionMode ? (
                     <SidebarSplitIndicator
                       sessionId={session.sessionId}
+                      sessionLabel={label}
                       splitSessionIds={splitSessionIds}
                       canAddToSplit={showSplit && !useActionSheet && !busy}
                       onFocusSplitPane={onFocusSplitPane}

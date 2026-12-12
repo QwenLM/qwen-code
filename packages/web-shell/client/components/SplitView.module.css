@@ -19,6 +19,7 @@
 }
 
 .toolbarActions {
+  margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -50,10 +51,6 @@
 .count {
   color: var(--muted-foreground);
   font-size: 12px;
-}
-
-.toolbarActions {
-  margin-inline-start: auto;
 }
 
 .layoutToggle {

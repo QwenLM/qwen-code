@@ -100,6 +100,7 @@ export function buildSidebarSplitActionSheetItems({
 
 export interface SidebarSplitIndicatorProps {
   sessionId: string;
+  sessionLabel?: string;
   splitSessionIds?: readonly string[];
   canAddToSplit?: boolean;
   onFocusSplitPane?: (sessionId: string) => void;
@@ -116,6 +117,7 @@ export interface SidebarSplitIndicatorProps {
  */
 export function SidebarSplitIndicator({
   sessionId,
+  sessionLabel,
   splitSessionIds,
   canAddToSplit = false,
   onFocusSplitPane,
@@ -171,13 +173,16 @@ export function SidebarSplitIndicator({
     splitSessionIds.length < MAX_SPLIT_PANES
   ) {
     const addLabel = t('sidebar.addToSplitView');
+    const accessibleLabel = sessionLabel
+      ? `${addLabel} — ${sessionLabel}`
+      : addLabel;
     return (
       <button
         type="button"
         className={styles.quickAdd}
         data-testid="sidebar-split-quick-add"
-        aria-label={addLabel}
-        title={addLabel}
+        aria-label={accessibleLabel}
+        title={accessibleLabel}
         onClick={(event) => {
           event.stopPropagation();
           onAddToSplit(sessionId);

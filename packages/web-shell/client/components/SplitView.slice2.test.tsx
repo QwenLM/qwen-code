@@ -144,6 +144,7 @@ vi.mock('./ChatPane', () => ({
             title={props.title ?? sessionId ?? ''}
             canMoveEarlier={props.paneOrderIndex > 0}
             canMoveLater={props.paneOrderIndex + 1 < props.paneOrderCount}
+            keyboardReorderEnabled={props.keyboardReorderEnabled}
             onMove={props.onMovePane}
             onDragStart={props.onPaneDragStart}
             onDragEnd={props.onPaneDragEnd}
@@ -281,8 +282,14 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     const panesEl = container.querySelector<HTMLDivElement>('[data-layout]')!;
     expect(panesEl.getAttribute('data-layout')).toBe('columns');
 
-    // 4 panes: toggle appears; switching to grid yields 2 columns.
+    // 4 panes: toggle appears; switching to grid yields 2 columns and disables
+    // horizontal arrow shortcuts on drag handles while keeping columns enabled.
     renderSplit({ sessionIds: ['s1', 's2', 's3', 's4'] });
+    expect(
+      container
+        .querySelector('[data-testid="pane-drag-handle"]')!
+        .getAttribute('aria-keyshortcuts'),
+    ).toBe('ArrowLeft ArrowRight');
     const gridBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="split-layout-grid"]',
     )!;
@@ -292,6 +299,24 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     expect(
       container.querySelectorAll('[data-testid="split-view-divider"]'),
     ).toHaveLength(0);
+    const gridHandles = container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="pane-drag-handle"]',
+    );
+    expect(
+      Array.from(gridHandles).every(
+        (h) => h.getAttribute('aria-keyshortcuts') === null,
+      ),
+    ).toBe(true);
+    act(() => {
+      gridHandles[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'ArrowRight',
+        }),
+      );
+    });
+    expect(paneOrder()).toEqual(['s1', 's2', 's3', 's4']);
 
     // 5 panes: auto-expands grid to 3 columns.
     renderSplit({ sessionIds: ['s1', 's2', 's3', 's4', 's5'] });

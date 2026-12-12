@@ -437,4 +437,21 @@ describe('useSplitLayout hook', () => {
     expect(narrowed.s1).toBeCloseTo(2 - widened.s1!, 6);
     expect(narrowed.s2).toBeCloseTo(2 - widened.s2!, 6);
   });
+
+  it('preserves tuned survivor ratios when removing a pane at a narrow viewport where floor math would reset', () => {
+    let viewportWidth = 1600;
+    const hook = mountHook(['s1', 's2', 's3'], () => viewportWidth);
+    act(() => hook.latest().nudgeDivider(0, 1, 1600));
+    const beforeRemove = hook.latest().weights;
+    expect(beforeRemove.s1).toBeGreaterThan(beforeRemove.s2!);
+
+    // At 610px for 2 panes (effective width 600px, minBound === 1), calling
+    // enforcePaneWidthFloor on removal would fall into resetPaneWeights ({1,1}).
+    viewportWidth = 610;
+    hook.rerender(['s1', 's2']);
+    const afterRemove = hook.latest().weights;
+    expect(afterRemove.s1! + afterRemove.s2!).toBeCloseTo(2, 6);
+    expect(afterRemove.s1).toBeGreaterThan(afterRemove.s2!);
+    expect(afterRemove.s1).toBeCloseTo(beforeRemove.s1!, 6);
+  });
 });

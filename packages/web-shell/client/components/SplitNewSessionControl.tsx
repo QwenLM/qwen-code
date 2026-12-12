@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, SquarePlus } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../i18n';
@@ -36,6 +36,7 @@ export function SplitNewSessionControl({
   onCreateSession,
 }: SplitNewSessionControlProps) {
   const { t } = useI18n();
+  const primaryTagId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
   const selectedWorkspaceRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -144,6 +145,7 @@ export function SplitNewSessionControl({
               className={styles.menuItem}
               title={ws.cwd}
               aria-label={itemLabel}
+              aria-describedby={ws.primary ? primaryTagId : undefined}
               onSelect={() => {
                 selectedWorkspaceRef.current = true;
                 setMenuOpen(false);
@@ -152,7 +154,7 @@ export function SplitNewSessionControl({
             >
               <span className={styles.menuItemName}>{itemLabel}</span>
               {ws.primary && (
-                <span className={styles.menuItemTag}>
+                <span id={primaryTagId} className={styles.menuItemTag}>
                   {t('channels.workspace.primary')}
                 </span>
               )}

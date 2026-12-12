@@ -164,6 +164,12 @@ The first floor-on-add approach applied `enforcePaneWidthFloor` only in the rend
 - `enforcePaneWidthFloor` enforces the pixel floor directly without wrapping in `SPLIT_MIN_WEIGHT_FLOOR`: resize producers already clamp weights to `SPLIT_MIN_WEIGHT_FLOOR` and adding panes via `reconcilePaneWeights` never shrinks existing weights, so the extra wrapper was unreachable on the add path.
 - `SplitView` integrates cleanly with Slice 3's outer SSE deduplication (`PaneLiveReporter` and `useSuspendDaemonSessionEventStream`), keeping per-pane live reporting and outer stream suspension intact alongside Slice 2 layout, resize, reorder, creation, and share controls.
 
+### 3.14 Toolbar Picker Geometry And Control Accessibility
+
+- `.toolbarActions` owns the only `margin-inline-start: auto` declaration, with no duplicate rule. `SplitViewSessionPicker` renders inside that actions row immediately left of `{toolbarActions}` (the QR/open-chat affordance), keeping its `position:absolute; inset-inline-end:0` panel clear of `.fullPage { overflow:hidden }` even on narrow desktop splits. A real `@smoke` geometry assertion at 1100px with a long session title checks the picker and search box stay inside the split viewport.
+- Grid drag handles omit horizontal `aria-keyshortcuts` and do not intercept unmodified arrow moves, covered at full SplitView level (not just the leaf control). `SplitNewSessionControl` gives its primary workspace tag a stable HTML id via `useId` and points only the primary menu item's `aria-describedby` at it, so the disambiguated workspace label never hides its Primary badge from assistive technology. Sidebar quick-add names `${addLabel} — ${sessionLabel}` so every row is distinguishable in voice control, while the call site forwards the row's localized label.
+- Modifier keys are returned before `preventDefault`/`stopPropagation`; tests prove modified arrows are not default-prevented and bubble to an ancestor listener. A freshly mounted control does not focus until an actual move is scheduled. Removing a pane at a narrow viewport cannot produce a new pixel-floor violation, so it preserves tuned survivor ratios instead of calling `enforcePaneWidthFloor` and resetting them to equal weights.
+
 ## 4. Accessibility, i18n, and CSS Conventions
 
 - All new UI labels, tooltips, and `aria-label`s live in `split-view-messages.ts` across all 5 shipped Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`), are stubbed in the document-export transcript build to preserve its byte budget, and are verified by `i18n.test.ts`.

@@ -148,16 +148,20 @@ describe('SplitPaneOrderControls', () => {
         </I18nProvider>,
       );
     });
+    const parentKeyDown = vi.fn();
+    container.addEventListener('keydown', parentKeyDown);
     for (const modifier of ['altKey', 'ctrlKey', 'metaKey']) {
-      handle.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          bubbles: true,
-          cancelable: true,
-          key: 'ArrowLeft',
-          [modifier]: true,
-        }),
-      );
+      const event = new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        key: 'ArrowLeft',
+        [modifier]: true,
+      });
+      handle.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
     }
+    container.removeEventListener('keydown', parentKeyDown);
+    expect(parentKeyDown).toHaveBeenCalledTimes(3);
     expect(onMove).not.toHaveBeenCalled();
   });
 
@@ -198,6 +202,7 @@ describe('SplitPaneOrderControls', () => {
       );
     }
     act(() => root.render(<ReorderFixture />));
+    expect(focusSpy).not.toHaveBeenCalled();
     const earlier = container.querySelectorAll<HTMLButtonElement>(
       '[data-testid="pane-move-earlier"]',
     )[1]!;

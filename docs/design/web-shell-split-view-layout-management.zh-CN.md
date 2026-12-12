@@ -164,6 +164,12 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - `enforcePaneWidthFloor` 直接按像素下限计算，不再叠加 `SPLIT_MIN_WEIGHT_FLOOR` 包装：调宽入口已强制 `SPLIT_MIN_WEIGHT_FLOOR`，而 `reconcilePaneWeights` 在新增窗格时不会缩小既有权重，该外层包装在新增路径上不可达。
 - `SplitView` 已与切片 3 的外层 SSE 去重（`PaneLiveReporter` 与 `useSuspendDaemonSessionEventStream`）完整融合，在保留外层流挂起与崩溃恢复的同时提供切片 2 的布局、调宽、重排、新建窗格与分享能力。
 
+### 3.14 工具栏选择器几何与控件无障碍
+
+- `.toolbarActions` 仅承担一份 `margin-inline-start: auto` 声明，不重复定义。`SplitViewSessionPicker` 位于该操作组内、紧跟在 `{toolbarActions}`（QR/打开聊天入口）左侧，使其按 `position:absolute; inset-inline-end:0` 展开的面板即使在窄桌面分屏下也不会被 `.fullPage { overflow:hidden }` 裁掉。真实 `@smoke` 在 1100px 视口使用长标题会话，断言面板及搜索框都完整位于分屏视口内。
+- 网格中的拖拽抓手不再宣告水平 `aria-keyshortcuts`，也不拦截未修饰方向键；该不变量在完整 SplitView 层覆盖而非仅底层控件。`SplitNewSessionControl` 用 `useId` 给主工作区标签分配唯一 id，仅让对应主工作区菜单项通过 `aria-describedby` 引用它，因此名称消歧后的可访问标签不会把「主工作区」徽标对读屏隐藏。侧栏快速添加按钮用 `${addLabel} — ${sessionLabel}` 命名，使每行都能被读屏和语音控制区分，调用点传入该行本地化标题。
+- 修饰方向键在 `preventDefault`/`stopPropagation` 之前返回；单测断言该事件未被阻止默认行为且可冒泡至祖先监听器。初次挂载时若未安排移动不得抢焦。窄视口下移除窗格只会增大幸存份额，不产生新的像素下限违背，因此保留调好的幸存比例，不再调用 `enforcePaneWidthFloor` 将其重置为等宽。
+
 ## 4. 无障碍、i18n 与 CSS 规范
 
 - 新增文案集中在 `split-view-messages.ts`，覆盖 Web Shell 全部 5 种内置语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），并在导出文档 transcript 构建中替换为空 stub 以守住字节预算，由 `i18n.test.ts` 验证。
