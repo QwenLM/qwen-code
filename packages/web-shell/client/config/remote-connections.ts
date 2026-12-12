@@ -6,15 +6,18 @@ import {
   navigateToDaemon,
   persistDaemonToken,
 } from './daemon';
-import { readShellState, writeShellState } from './shell-state';
+import {
+  REMOTE_CONNECTIONS_KEY,
+  readShellState,
+  writeShellState,
+} from './shell-state';
 import { forgetWorkspaceHost } from './workspace-hosts';
 
-const STORAGE_KEY = 'qwen-remote-connections';
 const ADD_FLOW_PARAM = 'addRemoteConnection';
 const ADD_RETURN_URL_KEY = 'qwen-remote-connection-return';
 const SETTINGS_PARAM = 'settings';
 const CONNECTIONS_SETTINGS = 'Connections';
-export const REMOTE_CONNECTIONS_CHANGE_EVENT = STORAGE_KEY;
+export const REMOTE_CONNECTIONS_CHANGE_EVENT = REMOTE_CONNECTIONS_KEY;
 
 export function formatOriginHost(origin: string): string {
   try {
@@ -25,7 +28,7 @@ export function formatOriginHost(origin: string): string {
 }
 
 function storeRemoteConnections(origins: string[]): void {
-  writeShellState(STORAGE_KEY, JSON.stringify(origins));
+  writeShellState(REMOTE_CONNECTIONS_KEY, JSON.stringify(origins));
   window.dispatchEvent(new Event(REMOTE_CONNECTIONS_CHANGE_EVENT));
 }
 
@@ -37,7 +40,9 @@ function storeRemoteConnections(origins: string[]): void {
  */
 function readStoredRemoteConnections(): string[] {
   try {
-    const value: unknown = JSON.parse(readShellState(STORAGE_KEY) || '[]');
+    const value: unknown = JSON.parse(
+      readShellState(REMOTE_CONNECTIONS_KEY) || '[]',
+    );
     if (!Array.isArray(value)) return [];
     return Array.from(
       new Set(

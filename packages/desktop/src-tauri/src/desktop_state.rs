@@ -22,7 +22,9 @@ const DISABLE_SETTINGS_PERSISTENCE_ENV: &str = "QWEN_DESKTOP_DISABLE_SETTINGS_PE
 /// The only keys the daemon-served Web Shell may persist through
 /// `shell_state_*`. Everything else is rejected so this surface cannot become a
 /// general-purpose file store.
-pub const SHELL_STATE_KEYS: &[&str] = &["qwen-remote-connections", "qwen-workspace-hosts"];
+pub const REMOTE_CONNECTIONS_KEY: &str = "qwen-remote-connections";
+pub const WORKSPACE_HOSTS_KEY: &str = "qwen-workspace-hosts";
+const SHELL_STATE_KEYS: &[&str] = &[REMOTE_CONNECTIONS_KEY, WORKSPACE_HOSTS_KEY];
 /// Caps one catalog's value so a runaway page cannot grow it without bound. This
 /// measures the string; `desktop-state.json` holds its JSON-escaped form, which
 /// can be larger.

@@ -647,7 +647,7 @@ fn change_zoom(
 // and workspace-host catalogs. That page's origin changes every launch because
 // the runtime binds an ephemeral loopback port, so browser storage cannot carry
 // the catalogs across restarts. The capability already restricts this command
-// to `http://127.0.0.1:*`; `require_runtime_origin` then pins it to the origin
+// to `http://127.0.0.1:*`; `require_shell_access` then pins it to the origin
 // this launch actually recorded.
 #[tauri::command]
 fn shell_state_read(
@@ -656,8 +656,7 @@ fn shell_state_read(
     key: String,
     nonce: String,
 ) -> Result<Option<String>, String> {
-    require_runtime_origin(&webview, state.inner())?;
-    require_shell_nonce(state.inner(), &nonce)?;
+    require_shell_access(&webview, state.inner(), &nonce)?;
     if !is_shell_state_key_allowed(&key) {
         return Err(format!("Unsupported desktop shell state key: {key}"));
     }
@@ -672,8 +671,7 @@ fn shell_state_write(
     value: String,
     nonce: String,
 ) -> Result<(), String> {
-    require_runtime_origin(&webview, state.inner())?;
-    require_shell_nonce(state.inner(), &nonce)?;
+    require_shell_access(&webview, state.inner(), &nonce)?;
     state.settings.set_shell_state(&key, &value)
 }
 
@@ -2472,41 +2470,20 @@ mod tests {
     }
 
     #[test]
-    fn fanout_keys_stay_allowlisted() {
-        for key in [REMOTE_CONNECTIONS_KEY, WORKSPACE_HOSTS_KEY] {
-            assert!(is_shell_state_key_allowed(key), "{key}");
-        }
-    }
-
-    #[test]
-    fn shell_state_commands_accept_only_the_runtime_origin() {
-        let origin = Url::parse("http://127.0.0.1:49152/").expect("origin");
-        assert!(is_runtime_origin(
-            &Url::parse("http://127.0.0.1:49152/session/123").expect("same origin"),
-            Some(&origin),
-        ));
-        assert!(!is_runtime_origin(
-            &Url::parse("http://127.0.0.1:49153/").expect("different port"),
-            Some(&origin),
-        ));
-        assert!(!is_runtime_origin(
-            &Url::parse(BOOTSTRAP_URL).expect("bootstrap"),
-            Some(&origin),
-        ));
-        assert!(!is_runtime_origin(
-            &Url::parse("http://127.0.0.1:49152/").expect("runtime"),
-            None,
-        ));
-    }
-
-    #[test]
-    fn shell_state_commands_require_the_launch_nonce() {
-        assert!(is_shell_nonce(Some("launch-nonce"), "launch-nonce"));
-        assert!(!is_shell_nonce(Some("launch-nonce"), "other-nonce"));
-        assert!(!is_shell_nonce(Some("launch-nonce"), ""));
-        assert!(!is_shell_nonce(None, "launch-nonce"));
-        // A launch that never recorded one must not authorise anyone.
-        assert!(!is_shell_nonce(Some(""), ""));
+    fn shell_access_requires_both_runtime_origin_and_launch_nonce() {
+        let origin = Url::parse("http://127.0.0.1:49152/").unwrap();
+        let page = origin.join("session/123").unwrap();
+        let foreign = Url::parse("http://127.0.0.1:49153/").unwrap();
+        let bootstrap = Url::parse(BOOTSTRAP_URL).unwrap();
+        let allowed = |url, nonce| shell_access_allowed(url, Some(&origin), Some("launch"), nonce);
+        assert!(allowed(&page, "launch"));
+        assert!(!allowed(&foreign, "launch"));
+        assert!(!allowed(&bootstrap, "launch"));
+        assert!(!allowed(&page, "other"));
+        assert!(!allowed(&page, ""));
+        assert!(!shell_access_allowed(&page, None, Some("launch"), "launch"));
+        assert!(!shell_access_allowed(&page, Some(&origin), None, "launch"));
+        assert!(!shell_access_allowed(&page, Some(&origin), Some(""), ""));
     }
 
     #[test]

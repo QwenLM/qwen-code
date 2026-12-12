@@ -1053,6 +1053,7 @@ mod tests {
             "https://remote.example".to_string(),
             "http://10.0.0.2:4170".to_string(),
             "https://remote.example".to_string(),
+            format!("https://{}.example", "a".repeat(8192)),
         ]);
         let parsed = Url::parse(url.as_str()).expect("boot URL");
         assert_eq!(

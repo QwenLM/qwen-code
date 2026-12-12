@@ -35,9 +35,9 @@ WebView2 按 origin 隔离 `localStorage` 与 `sessionStorage`，因此每次启
 
 ### IPC 边界
 
-新增两个命令：`shell_state_read(key)` 和 `shell_state_write(key, value)`。
+新增两个命令：`shell_state_read(key, nonce)` 和 `shell_state_write(key, value, nonce)`。
 
-两者都会调用 `require_runtime_origin`，把调用方 webview 的 URL origin 与本次启动记录的运行时 origin 比较。bootstrap 页面和其他 origin 都会被拒绝。该 URL 是顶层文档，因此 Web Shell 内部跨源子框架（网页预览会嵌入任意 http(s) 页面）同样能通过；因此两个命令还要求本次启动的 nonce——它随 `token=` 一起放在启动 URL 的 fragment 中。子框架读不到顶层文档自身的 fragment，但沙箱化的 `srcdoc` 框架会继承本文档的 base URL（包含 fragment），因此外壳只在读一次之后、在同一步里重写掉该 fragment；值同时存进 session storage，使丢失 fragment 的应用内重载仍然可用。命令在 `build.rs` 中注册，并且只授予 daemon 提供的 `web-shell-external-url` capability；其 `remote.urls` 已经是 `http://127.0.0.1:*`。
+两者都会调用 `require_shell_access`，把调用方 webview 的 URL origin 与本次启动记录的运行时 origin 比较。bootstrap 页面和其他 origin 都会被拒绝。该 URL 是顶层文档，因此 Web Shell 内部跨源子框架（网页预览会嵌入任意 http(s) 页面）同样能通过；因此两个命令还要求本次启动的 nonce——它随 `token=` 一起放在启动 URL 的 fragment 中。子框架读不到顶层文档自身的 fragment，但沙箱化的 `srcdoc` 框架会继承本文档的 base URL（包含 fragment），因此外壳只在读一次之后、在同一步里重写掉该 fragment；值同时存进 session storage，使丢失 fragment 的应用内重载仍然可用。命令在 `build.rs` 中注册，并且只授予 daemon 提供的 `web-shell-external-url` capability；其 `remote.urls` 已经是 `http://127.0.0.1:*`。
 
 `shell_state_read` 对缺失的键返回 `null`。`shell_state_write` 不返回负载。
 
@@ -45,15 +45,15 @@ WebView2 按 origin 隔离 `localStorage` 与 `sessionStorage`，因此每次启
 
 `packages/web-shell/client/config/shell-state.ts` 负责桌面分支：
 
-- `hydrateShellState()` 在首次渲染前运行。它通过 IPC 读取两个键并缓存到内存。与原生值相同的 `localStorage` 副本会被删除。与之不同的副本在带有**本次启动的标记**时会被采纳——`writeShellState` 会把启动 nonce 与镜像一起写入，**每个目录一个标记**，因此另一个目录的写入不能为本次启动从未写过的副本背书。属于其它启动的副本可能在其启动结束后留在磁盘上，并在临时端口被复用时重新出现。除标记外，`writeShellState` 还会把镜像派生自的原生值——即最后一次确认已在原生存储中的值（只有水合读取或成功返回的写入才会更新它，因此已落盘写入对应的镜像记录的是之后原生持有的值，目录日后回到旧值时该镜像会被删除而不是被复活；本次读取失败时则保留上一次启动留下的记录）——作为每个目录一份的基准记录在 `localStorage` 中；原生值有大小上限，其键白名单也不允许任何元数据键。带外部标记的镜像只有在其记录的基准仍等于当前原生值时才会被采纳并回推：此时它是某次未能落盘的写入唯一幸存的副本。一旦基准不再匹配，说明目录已经前进，镜像会被删除，保留原生值；没有记录基准的镜像在存在原生值时同样被删除。若完全没有原生副本则无可损失，因此桌面端之前的镜像仍会被迁移。
+- 首次渲染前，`hydrateShellState()` 通过 IPC 分别读取两个目录。原生存储是桌面端的唯一持久化来源。只有原生存储明确返回 `null` 时才迁移旧数据。
 - 迁移只取当前 origin 的 `localStorage` 条目。更早的启动写入的是已无法解析的端口，无法恢复。本次改动之前的构建没有仅限桌面外壳的页面 origin 规则，会把页面 origin 存进工作区主机目录，因此迁移在回推前剔除该条目，若其余为空则不写入。
-- `readShellState` 在桌面外壳中优先使用已水合的缓存，在其他环境中退回 `localStorage`。
-- `writeShellState` 同时写入 `localStorage`（浏览器路径与会话内回退）和 IPC。IPC 写入是 fire-and-forget：失败时当前会话仍可用，镜像在同源重载下存活；只要原生目录仍与记录的基准一致，下一次同源水合就会回推它。在全新 origin 上启动会丢失该值，而期间已落盘的原生写入会取代它。
+- 桌面端从内存读取目录。浏览器仍然只使用 `localStorage`，不处理桌面 nonce。
+- `writeShellState()` 立即更新内存，并按目录串行写入 IPC。桌面端不再写入本地镜像，避免旧副本覆盖新数据。
 - `remote-connections.ts` 与 `workspace-hosts.ts` 调用该适配器；它们读取侧的校验保持不变。`rememberWorkspaceHost` 新增了仅限桌面外壳的写入路径拒绝，同时会跳过其变更事件派发；详见下方工作区主机目录规则。已保存连接的写入方落盘的是存储中的列表，而不是它们展示用的、过滤掉页面 origin 的视图：隐藏本次启动的 origin 只是展示规则，若用该视图回写持久化目录，就会删掉恰好与本次启动临时端口相同的已保存条目。
 
 ### 启动导航
 
-`start_runtime` 在导航前读取两个目录，为每个 daemon 可接受的已保存主机（仅 http/https、不接受方括号 IPv6 字面量、无账号密码、根路径、无 query 与 fragment）追加一个 `fanout=<origin>`，跳过页面 origin，并把列表上限设为三十二个。daemon 只根据请求 URL 生成 `connect-src`，因此缺少这些参数时，已保存主机在整个首次文档期间都会被拦截；而水合必然发生在该文档下发之后。这个上限让 URL 远低于 daemon 的请求头上限——超过上限的文档会被直接拒绝，外壳根本无法加载；超出上限的主机走原先的重载路径。
+`start_runtime` 在导航前读取两个目录，为每个 daemon 可接受的已保存主机（仅 http/https、不接受方括号 IPv6 字面量、无账号密码、根路径、无 query 与 fragment）追加一个 `fanout=<origin>`，跳过页面 origin，最多使用 32 个 origin，编码后的启动 URL 不超过 8 KiB。daemon 只根据请求 URL 生成 `connect-src`，因此缺少这些参数时，已保存主机在整个首次文档期间都会被拦截；而水合必然发生在该文档下发之后。这个上限让 URL 远低于 daemon 的请求头上限——超过上限的文档会被直接拒绝，外壳根本无法加载；超出上限的主机走原先的重载路径。
 
 ### 工作区主机目录规则
 
@@ -69,9 +69,9 @@ WebView2 按 origin 隔离 `localStorage` 与 `sessionStorage`，因此每次启
 
 ## 失败模式
 
-- `QWEN_DESKTOP_DISABLE_SETTINGS_PERSISTENCE=1` 会让 `update()` 变成空操作，因此回推会报告成功但不会落盘。水合随后会消费并删除镜像：第一次同源重载仍能读到目录，若期间没有新的写入，第二次重载就会丢失，重启同样会丢失。
-- 水合失败时该键不进入缓存，读取退回当前 origin 的 `localStorage`。
-- 原生写入失败时，内存副本和 `localStorage` 镜像仍然存在，镜像记录了它派生自的原生值。只要原生目录仍与该记录的基准一致，下一次同源水合就会回推镜像；一旦目录已经前进，镜像会被删除，保留更新的原生值，而在全新 origin 上启动会丢失该变更。
+- `QWEN_DESKTOP_DISABLE_SETTINGS_PERSISTENCE=1` 使设置更新成为空操作。
+- IPC 读取失败后重试一次。如果仍失败，该目录仅在当前页面内存中可用，避免不完整的数据覆盖磁盘内容。
+- 写入失败后重试一次。再次失败时记录警告，未保存的更改在重新加载后丢失。迁移写入失败时保留原有本地数据。
 - 畸形的目录 JSON 会被既有目录读取器过滤。损坏的设置文件仍像以前一样回退到默认值。
 
 ## 验收标准
@@ -90,8 +90,8 @@ WebView2 按 origin 隔离 `localStorage` 与 `sessionStorage`，因此每次启
 - `cargo clippy --all-targets -- -D warnings`：干净。
 - `npm run typecheck --workspace=@qwen-code/web-shell`：干净。
 - 对改动文件运行 ESLint 与 Prettier：干净。
-- `vitest run client/config client/components/workspaces client/main-boot.test.tsx --no-file-parallelism`：覆盖桌面水合、镜像回推、迁移、写穿、水合先于首渲的启动顺序、仅限桌面外壳的页面 origin 规则、目录已命名主机跳过确认门，以及浏览器的离线快照。
-- `node packages/desktop/scripts/test-release.js`：通过，其中包括三项钉住：capability 授予两个 shell-state 命令、每个命令体在触达存储前先调用 `require_runtime_origin`，以及 `shell_state_read` 在读取前校验键白名单。
+- `vitest run client/config client/components/workspaces client/main-boot.test.tsx --no-file-parallelism`：覆盖桌面水合、读取失败和有序重试、迁移、写穿、水合先于首渲的启动顺序、仅限桌面外壳的页面 origin 规则、目录已命名主机跳过确认门，以及浏览器的离线快照。
+- `node packages/desktop/scripts/test-release.js` 检查两个命令的注册和权限。Rust 单元测试检查运行时 origin 和启动 nonce。
 - 在 Windows 上使用隔离的应用 identifier 进行手动实跑：通过 IPC 写入目录，重启进程，确认页面 origin 已变化，读回目录，打开 Settings → Connections 并看到已保存主机。同一次实跑先复现了每次启动累积工作区主机的问题，随后验证了修复。
 
 ## 限制与后续

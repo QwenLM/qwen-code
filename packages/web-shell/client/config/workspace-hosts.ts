@@ -6,10 +6,13 @@ import {
   confirmDaemonTarget,
   getAllowedDaemonOrigin,
 } from './daemon';
-import { readShellState, writeShellState } from './shell-state';
+import {
+  WORKSPACE_HOSTS_KEY,
+  readShellState,
+  writeShellState,
+} from './shell-state';
 
 export const WorkspaceHostsEnabled = createContext(false);
-const STORAGE_KEY = 'qwen-workspace-hosts';
 export const WORKSPACE_HOSTS_CHANGE_EVENT = 'qwen-workspace-hosts';
 const CHANGE_EVENT = WORKSPACE_HOSTS_CHANGE_EVENT;
 export interface WorkspaceHost {
@@ -19,7 +22,9 @@ export interface WorkspaceHost {
 
 export function readWorkspaceHosts(): WorkspaceHost[] {
   try {
-    const value: unknown = JSON.parse(readShellState(STORAGE_KEY) || '[]');
+    const value: unknown = JSON.parse(
+      readShellState(WORKSPACE_HOSTS_KEY) || '[]',
+    );
     if (!Array.isArray(value)) return [];
     return value.filter(
       (host): host is WorkspaceHost =>
@@ -67,7 +72,7 @@ export function rememberWorkspaceHost(
   } else {
     hosts.push(host);
   }
-  writeShellState(STORAGE_KEY, JSON.stringify(hosts));
+  writeShellState(WORKSPACE_HOSTS_KEY, JSON.stringify(hosts));
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
@@ -77,14 +82,8 @@ export function rememberWorkspaceHost(
  * not just on the next load.
  */
 export function forgetWorkspaceHost(origin: string): void {
-  const hosts = readWorkspaceHosts().filter(
-    (host) =>
-      host.origin !== origin &&
-      // A read that fell back to a pre-change mirror can still name the page
-      // origin; the durable catalog must not carry it.
-      !(isDesktopShell() && host.origin === window.location.origin),
-  );
-  writeShellState(STORAGE_KEY, JSON.stringify(hosts));
+  const hosts = readWorkspaceHosts().filter((host) => host.origin !== origin);
+  writeShellState(WORKSPACE_HOSTS_KEY, JSON.stringify(hosts));
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 

@@ -35,9 +35,9 @@ Persist the two catalogs in `desktop-state.json` through a small, allowlisted Ta
 
 ### IPC boundary
 
-Two commands are added: `shell_state_read(key)` and `shell_state_write(key, value)`.
+Two commands are added: `shell_state_read(key, nonce)` and `shell_state_write(key, value, nonce)`.
 
-Both call `require_runtime_origin`, which compares the calling webview's URL origin with the runtime origin recorded for this launch. The bootstrap page and any other origin are rejected. That URL is the top-level document, so a cross-origin frame inside the Web Shell — the web preview frames arbitrary http(s) pages — satisfies it too; both commands therefore also require the launch nonce, which the boot URL carries in its fragment beside `token=`. A frame cannot read the top document's own fragment, but a sandboxed `srcdoc` frame inherits this document's base URL, fragment included, so the shell reads the nonce once and rewrites the fragment without it in the same step; session storage keeps the value, so an in-app reload that drops the fragment still works. The commands are registered in `build.rs` and granted only to the daemon-served capability `web-shell-external-url`, whose `remote.urls` is already `http://127.0.0.1:*`.
+Both call `require_shell_access`, which compares the calling webview's URL origin with the runtime origin recorded for this launch. The bootstrap page and any other origin are rejected. That URL is the top-level document, so a cross-origin frame inside the Web Shell — the web preview frames arbitrary http(s) pages — satisfies it too; both commands therefore also require the launch nonce, which the boot URL carries in its fragment beside `token=`. A frame cannot read the top document's own fragment, but a sandboxed `srcdoc` frame inherits this document's base URL, fragment included, so the shell reads the nonce once and rewrites the fragment without it in the same step; session storage keeps the value, so an in-app reload that drops the fragment still works. The commands are registered in `build.rs` and granted only to the daemon-served capability `web-shell-external-url`, whose `remote.urls` is already `http://127.0.0.1:*`.
 
 `shell_state_read` returns `null` for a missing key. `shell_state_write` returns no payload.
 
@@ -45,15 +45,15 @@ Both call `require_runtime_origin`, which compares the calling webview's URL ori
 
 `packages/web-shell/client/config/shell-state.ts` owns the desktop branch:
 
-- `hydrateShellState()` runs before the first render. It reads both keys over IPC and caches them in memory. A `localStorage` copy that matches the native value is dropped. One that differs is adopted when it carries this launch's stamp — `writeShellState` records the launch nonce beside the mirror, one stamp per catalog, so a sibling catalog's write cannot vouch for a copy this launch never wrote. A foreign-stamped copy can outlive its launch on disk and reappear when an ephemeral port is reused. Beside the stamp, `writeShellState` records the native value the mirror was derived from — the value last confirmed to be in the native store, which only a hydration read or a resolved write advances, so a mirror whose write landed names the value native holds afterwards and a catalog that later returns to the older value drops that mirror instead of reviving it, and which a launch whose read failed leaves as the previous launch left it — as a per-catalog base in `localStorage`; the native value is size-capped and its key allowlist admits no metadata key. A foreign mirror is adopted and re-pushed only while its recorded base still equals the current native value: it is then the only surviving copy of a write that never landed. Once the base no longer matches, the catalog has moved on, so the mirror is dropped and the native value kept; a mirror with no recorded base is dropped the same way when a native value exists. With no native copy at all there is nothing to lose, so a pre-desktop mirror is still migrated.
+- Before rendering, `hydrateShellState()` reads each catalog over IPC. The desktop store is authoritative. Only an explicit `null` permits migration from the current origin.
 - Migration takes only the current origin's `localStorage` entries. Older launches wrote under ports that no longer resolve and are not recoverable. A build before this change had no desktop-only page-origin rule and saved the page origin in the workspace-host catalog, so migration drops that entry before re-pushing and writes nothing when nothing else remains.
-- `readShellState` prefers the hydrated cache in the desktop shell and falls back to `localStorage` elsewhere.
-- `writeShellState` writes through to `localStorage` (the browser path and an in-session fallback) and to IPC. The IPC write is fire-and-forget: a failure leaves the session working and the mirror survives a same-origin reload; the next same-origin hydration re-pushes it while the native catalog still matches the recorded base. A launch on a fresh origin loses the value, and a native write that landed since supersedes it.
+- Desktop reads use the in-memory catalogs. Browsers use only `localStorage` and leave the desktop nonce untouched.
+- `writeShellState()` updates memory immediately and serializes IPC writes per catalog. Desktop stops writing local mirrors so a stale copy cannot roll back a successful save.
 - `remote-connections.ts` and `workspace-hosts.ts` call the adapter; their readers' validation is unchanged. `rememberWorkspaceHost` adds a desktop-only write-path rejection that also skips its change-event dispatch; see the workspace-host catalog rule below. The saved-connection writers persist the stored list, not the page-origin-filtered view they display: hiding this launch's origin is a display rule, and rewriting the durable catalog through it would delete a saved entry that happens to match this launch's ephemeral port.
 
 ### Boot navigation
 
-`start_runtime` reads both catalogs before navigating and appends one `fanout=<origin>` per saved host the daemon accepts (http/https, no host that is a bracketed IPv6 literal, no credentials, root path, no query or fragment), skipping the page origin and capping the list at thirty-two origins. The daemon derives `connect-src` from the request URL alone, so without those parameters a saved host would stay blocked for the whole first document of a launch; hydration necessarily runs after that document is served. The cap keeps the URL far below the daemon's header limit, past which the document is refused before the shell can load at all; hosts beyond it keep the older reload path.
+`start_runtime` reads both catalogs before navigating and appends one `fanout=<origin>` per saved host the daemon accepts (http/https, no host that is a bracketed IPv6 literal, no credentials, root path, no query or fragment), skipping the page origin and limiting the list to 32 origins and the encoded boot URL to 8 KiB. The daemon derives `connect-src` from the request URL alone, so without those parameters a saved host would stay blocked for the whole first document of a launch; hydration necessarily runs after that document is served. The cap keeps the URL far below the daemon's header limit, past which the document is refused before the shell can load at all; hosts beyond it keep the older reload path.
 
 ### Workspace-host catalog rule
 
@@ -69,9 +69,9 @@ Both call `require_runtime_origin`, which compares the calling webview's URL ori
 
 ## Failure modes
 
-- `QWEN_DESKTOP_DISABLE_SETTINGS_PERSISTENCE=1` makes `update()` a no-op, so a re-push reports success without landing. Hydration then consumes the mirror and deletes it: one same-origin reload still reads the catalog, a second reload without an intervening write loses it, and a restart loses it as well.
-- A hydration failure leaves the key uncached, so reads fall back to the current origin's `localStorage`.
-- A native write failure leaves the in-memory copy and the `localStorage` mirror, which records the native value it was derived from. The next same-origin hydration re-pushes the mirror while the native catalog still matches that recorded base; once the catalog has moved on, the mirror is dropped in favor of the newer native value, and a launch on a fresh origin loses the change.
+- `QWEN_DESKTOP_DISABLE_SETTINGS_PERSISTENCE=1` makes settings updates a no-op.
+- A failed IPC read is retried once. If the catalog remains unavailable, edits stay in memory until reload to protect the unread data on disk.
+- A failed write is retried once. A second failure logs a warning and unsaved changes are lost on reload. A failed migration leaves its source intact.
 - Malformed catalog JSON is filtered by the existing catalog readers. A corrupt settings file still falls back to defaults as before.
 
 ## Acceptance criteria
@@ -90,8 +90,8 @@ Both call `require_runtime_origin`, which compares the calling webview's URL ori
 - `cargo clippy --all-targets -- -D warnings`: clean.
 - `npm run typecheck --workspace=@qwen-code/web-shell`: clean.
 - ESLint and Prettier on the touched files: clean.
-- `vitest run client/config client/components/workspaces client/main-boot.test.tsx --no-file-parallelism`: covers desktop hydration, mirror re-push, migration, write-through, the hydrate-before-render boot ordering, the desktop-only page-origin rule, the catalog-named host skipping the confirmation gate, and the browser offline snapshot.
-- `node packages/desktop/scripts/test-release.js`: passes, including the pins that the capability grants both shell-state commands, that each command body calls `require_runtime_origin` before touching the store, and that `shell_state_read` checks the key allowlist before it reads.
+- `vitest run client/config client/components/workspaces client/main-boot.test.tsx --no-file-parallelism`: covers desktop hydration, read failures and ordered retries, migration, write-through, the hydrate-before-render boot ordering, the desktop-only page-origin rule, the catalog-named host skipping the confirmation gate, and the browser offline snapshot.
+- `node packages/desktop/scripts/test-release.js` checks command registration and permissions. Rust unit tests exercise the runtime origin and launch nonce together.
 - Manual live run on Windows with an isolated app identifier: wrote a catalog over IPC, restarted the process, confirmed the page origin changed, read the catalog back, opened Settings → Connections, and saw the saved host. The same run reproduced, and then verified the fix for, the per-launch workspace-host accumulation.
 
 ## Limitations and follow-ups
