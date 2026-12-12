@@ -9,6 +9,7 @@ import type { LlmClient, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
+import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { CANCEL_SETTLEMENT_CAP_MS } from '@qwen-code/qwen-code-core/event-bus/conversation.js';
 import type {
   AgentLoopToolExecutor,
@@ -21,6 +22,7 @@ import {
 } from '../../ui/hooks/shared-loop-round.js';
 import {
   deferredToolUpdateContext,
+  managedOutcomeUnknownError,
   runAcpToolBatch,
   type AcpToolBatchHost,
 } from './acp-tool-batch.js';
@@ -1210,5 +1212,37 @@ describe('runAcpToolBatch', () => {
     expect(batch.options.readOnlyRefusalMessage).toBe(
       'read-only host refusal for __name__',
     );
+  });
+
+  it('rethrows a failure that is not an unknown Managed outcome as it is', async () => {
+    const failure = new Error('scheduler failed');
+    batch.run = async () => {
+      throw failure;
+    };
+
+    await expect(
+      runAcpToolBatch(host, {
+        requests: [read],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      }),
+    ).rejects.toBe(failure);
+  });
+});
+
+describe('managedOutcomeUnknownError', () => {
+  it('keeps the message as it is when the outcome has no cause', () => {
+    const error = managedOutcomeUnknownError(
+      new ManagedRuntimeOutcomeUnknownError(
+        'A cancelled Runtime tool call did not settle.',
+      ),
+    );
+
+    expect(error).toMatchObject({
+      code: -32603,
+      message: 'A cancelled Runtime tool call did not settle.',
+      data: { errorKind: 'managed_runtime_outcome_unknown' },
+    });
   });
 });
