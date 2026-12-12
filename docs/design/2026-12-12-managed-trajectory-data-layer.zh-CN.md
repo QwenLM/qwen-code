@@ -74,7 +74,14 @@ S2 不碰 UI 文件（`App.tsx`、`ArtifactPanel.tsx`、`ManagedSessionsPage.tsx
   `turnId`）。完整对齐需要改摄入保留策略，或为 `model.attempt` 用量资源新增
   日志读取 API——属于新基础设施，超出 S2 范围，已上报协调者。
 - **实时事件没有模型轮粒度。** Managed 实时事件描述的是轮次与工具调用，不是
-  单次模型请求；因此适配器不发 `executionLifecycle`（请求）帧。
+  单次模型请求；因此适配器不发 `executionLifecycle`（请求）帧。消费方不得
+  把统计 `recent` 样本按时间 join 到转录事件来合成请求行：样本不带轮次身份，
+  这种 join 会在并发轮次（main/hook/compression 与子代理请求交错）之间错误
+  归因测量。
+- **工具时长只认执行器实测。** 记录的 `tool_started`/`tool_completed` 事件
+  时间戳之间的墙钟差不是测量——它包含准入与排队等待——不得当作执行时长
+  展示。历史 client 与实时落定携带的是活动投影的
+  `measurements.executionDurationMs`；没有测量时计时保持缺失。
 - **工具执行起点没有记录。** `requestedAt` 是准入时刻而非执行起点；历史工具
   计时帧省略 `startedAt`。实时 ended 帧只在「观测到的 `tool_started` 时间戳 +
   执行器实测时长」两者齐备时才组合发出。
@@ -102,11 +109,15 @@ S3 用这些声明门控面板入口，取代 `managedMode` 判断。仅有 `his
 ### 历史分页
 
 ```ts
-createManagedTrajectoryTranscriptClient(provider, options?): TrajectoryTranscriptClient
+createManagedTrajectoryTranscriptClient(provider, request, options?): TrajectoryTranscriptClient
+readManagedTrajectoryBootstrap(provider, sessionId, request, options?): Promise<{ page, lastEventId }>
 ```
 
-实现 `trajectory/transcriptPageLoader.ts` 里**现有**的窄接口，因此 S3 的转换
-恰好就是 `createTrajectoryPageLoader(client, sessionId, scope)`。
+`request` 是 provider 的 `ManagedAgentRequestOptions`（clientId、可选
+signal）——与聊天面传的选项一致。client 实现
+`trajectory/transcriptPageLoader.ts` 里**现有**的窄接口，因此 S3 的转换恰好
+就是 `createTrajectoryPageLoader(client, sessionId, scope)`；bootstrap
+helper 返回最新页与实时流续传所需的覆盖序列号。
 
 - `limit` 收敛到 `MANAGED_TRAJECTORY_PAGE_LIMIT = 100`（服务端硬上限）；S3 给
   `useTrajectoryWindow` 传的 `pageSize` 应 ≤ 100。
@@ -115,9 +126,17 @@ createManagedTrajectoryTranscriptClient(provider, options?): TrajectoryTranscrip
   `assistant_delta` → `agent_message_chunk`；`assistant_thought` →
   `agent_thought_chunk`；`tool_requested` → `tool_call`（status `pending`）；
   `tool_started` → `tool_call_update`（`in_progress`）；`tool_completed` →
-  `tool_call_update`（`completed`/`failed`）。`tool_result_updated`、
+  `tool_call_update`（`completed`/`failed`/`cancelled`）。`tool_result_updated`、
   `user_shell`、生命周期与上下文事件不产生块帧（结果文本归 S6 面；shell 归
   S8；轮次边界由 user 行推导）。
+- **行身份**：文本帧从物化 `itemId` 打 `_meta['qwen.session.recordId']`，并打
+  `_meta.qwenTranscript`（`segmentId = contentPartId`，缺省回退 `itemId`；
+  `sourceRecordIds = [itemId]`），与 daemon 的 record/segment 印记一致。
+  reducer 只在同 segment 内合并 delta，轨迹行键取
+  `segmentId ?? sourceRecordIds[0] ?? block.id`，因此前插更旧页时行键——
+  以及选择/折叠状态——保持稳定。同一条 accepted 消息的多个 prompt 块共享
+  record id、各带独立 segment，reducer 将其合并为单个 user 行并以换行分隔。
+  工具行按 `toolCallId` 键控，无需印记。
 - **工具计时帧**：`toolTiming` 可用时，在有界页预算（默认 4 页 × 100）内 newest-
   first 走 `diagnostics.listActivity('tools')` 覆盖本页的 `toolCallId`，按
   `functionCallId` 连接，仅当 `measurements.availability === 'available'` 且
@@ -148,7 +167,9 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   违反 `endedAt ≥ startedAt` 的帧直接丢弃，绝不修正。没有测量时，overlay 由
   S3 在 `onTurnSettled` 触发的窗口刷新落定。
 - `stream_gap` → `state_resync_required`（live store 失效；S3 重载转录并按
-  `coveredSequence` 续传）。
+  `coveredSequence` 续传）。provider 也把 `stream.reconciled`（Harness 恢复
+  撤回了早先的 delta）投影成 `stream_gap`，因此 reconciliation 触发同一条
+  重载路径，而不是保留被撤回的文本。
 - 流建立时产出一条合成 `replay_complete` 传输信号，使 store 在 S3 的 epoch 下
   转入 `live`。它不携带数据。
 - S3 用同一 client 的最新转录页驱动 `trajectoryLiveStore.begin`
@@ -159,8 +180,8 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
 ### 会话级用量与覆盖读取
 
 ```ts
-readManagedTrajectoryUsage(provider, sessionId, opts): Promise<ManagedDiagnosticStats | undefined>
-readManagedTrajectoryToolCoverage(provider, sessionId, opts): Promise<ManagedTrajectoryToolCoverage | undefined>
+readManagedTrajectoryUsage(provider, sessionId, request): Promise<ManagedDiagnosticStats | undefined>
+readManagedTrajectoryToolCoverage(provider, sessionId, request): Promise<ManagedTrajectoryToolCoverage | undefined>
 ```
 
 - 用量**原样**返回生成的 `ManagedDiagnosticStats` schema（availability、
@@ -184,8 +205,11 @@ readManagedTrajectoryToolCoverage(provider, sessionId, opts): Promise<ManagedTra
 
 - `packages/web-shell/client/components/managed/managed-trajectory.ts`（新增）
 - `packages/web-shell/client/components/managed/managed-trajectory.test.ts`（新增）
+- `packages/web-shell/client/components/managed/managed-trajectory.real-link.test.ts`（新增）
 - `docs/design/2026-12-12-managed-trajectory-data-layer{.md,.zh-CN.md}`（新增）
-- `.qwen/e2e-tests/managed-trajectory-data-layer.md`（测试计划 + 结果）
+
+E2E 测试计划/结果（`.qwen/e2e-tests/`）是 git 忽略的工作产物，在 PR 验证
+评论中报告。
 
 无 Java 改动：现有路由已供出契约携带的每个字段。无 UI 改动。
 
@@ -193,8 +217,9 @@ readManagedTrajectoryToolCoverage(provider, sessionId, opts): Promise<ManagedTra
 
 - 适配器定向 vitest 套件（分页、映射、计时连接、实时落定、错误映射、能力门控、
   降级）。
-- 真实链路 rig：真实 `JavaManagedAgentClient` + provider 走真实 HTTP，对本地
-  契约忠实服务器驱动真实 SDK reducer 与轨迹投影（投影路径无 mock）。
+- 提交的真实链路测试（`managed-trajectory.real-link.test.ts`）：真实
+  `JavaManagedAgentClient` + provider 走真实回环 HTTP，对契约忠实服务器驱动
+  真实 SDK reducer、轨迹投影与真实 live store（链路无 mock）。
 - 仓库根 `npm run build && npm run typecheck`。
 - 完整 hosted-harness E2E 与 Java 套件仍归 CI（SDK Java fast/full 车道）；本切片
   未改 Java 源码。

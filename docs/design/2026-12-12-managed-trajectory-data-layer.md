@@ -83,7 +83,17 @@ as "not recorded", never as zero or fabricated rows.
   infrastructure, out of S2 scope, reported to the coordinator.
 - **No model-round granularity in live events.** Managed live events describe
   turns and tool calls, not individual model requests; the adapter therefore
-  emits no `executionLifecycle` (request) frames.
+  emits no `executionLifecycle` (request) frames. Consumers must not
+  synthesize request rows by time-joining statistics `recent` samples onto
+  transcript events: samples carry no turn identity, and such joins
+  misattribute measurements across concurrent rounds (main/hook/compression
+  and subagent requests interleave).
+- **Tool duration is executor-measured only.** The wall-clock span between
+  the recorded `tool_started`/`tool_completed` event timestamps is not a
+  measurement — it includes admission and queueing wait — and must not be
+  presented as execution duration. The history client and live settlement
+  carry `measurements.executionDurationMs` from the activity projection
+  instead; where no measurement exists the timing stays absent.
 - **Tool execution start is not recorded.** `requestedAt` is admission time,
   not execution start; historical tool timing frames omit `startedAt`. Live
   ended frames combine the observed `tool_started` timestamp with the
@@ -115,12 +125,16 @@ token surfaces degrade per the coverage reads below.
 ### History paging
 
 ```ts
-createManagedTrajectoryTranscriptClient(provider, options?): TrajectoryTranscriptClient
+createManagedTrajectoryTranscriptClient(provider, request, options?): TrajectoryTranscriptClient
+readManagedTrajectoryBootstrap(provider, sessionId, request, options?): Promise<{ page, lastEventId }>
 ```
 
-Implements the **existing** narrow interface from
-`trajectory/transcriptPageLoader.ts`, so S3's conversion is exactly
-`createTrajectoryPageLoader(client, sessionId, scope)`.
+`request` is the provider's `ManagedAgentRequestOptions` (clientId, optional
+signal) — the same options the chat surface passes. The client implements the
+**existing** narrow interface from `trajectory/transcriptPageLoader.ts`, so
+S3's conversion is exactly `createTrajectoryPageLoader(client, sessionId,
+scope)`; the bootstrap helper returns the latest page plus the coverage
+sequence the live stream resumes after.
 
 - `limit` is clamped to `MANAGED_TRAJECTORY_PAGE_LIMIT = 100` (server hard
   cap); S3 should pass `pageSize ≤ 100` to `useTrajectoryWindow`.
@@ -129,9 +143,19 @@ Implements the **existing** narrow interface from
   text block; `assistant_delta` → `agent_message_chunk`; `assistant_thought` →
   `agent_thought_chunk`; `tool_requested` → `tool_call` (status `pending`);
   `tool_started` → `tool_call_update` (`in_progress`); `tool_completed` →
-  `tool_call_update` (`completed`/`failed`). `tool_result_updated`,
+  `tool_call_update` (`completed`/`failed`/`cancelled`). `tool_result_updated`,
   `user_shell`, lifecycle and context events produce no block frames (result
   text is S6's surface; shell is S8's; turn boundaries derive from user rows).
+- **Row identity**: text frames stamp `_meta['qwen.session.recordId']` from
+  the materialized `itemId` and `_meta.qwenTranscript` with
+  `segmentId = contentPartId` (falling back to `itemId`) and
+  `sourceRecordIds = [itemId]`, mirroring the daemon's record/segment stamps.
+  The reducer merges deltas only within a segment and the trajectory keys
+  rows by `segmentId ?? sourceRecordIds[0] ?? block.id`, so prepending older
+  pages keeps row keys — and selection/collapse state — stable. Prompt blocks
+  of one accepted message share the record id with per-block segments, which
+  the reducer merges into one user row with newline separation. Tool rows are
+  keyed by `toolCallId` and need no stamp.
 - **Tool timing frames**: when `toolTiming` is available, walks
   `diagnostics.listActivity('tools')` newest-first within a bounded page budget
   (default 4 pages × 100) to cover the page's `toolCallId`s, joins on
@@ -168,7 +192,10 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   `endedAt ≥ startedAt` are dropped, never adjusted. Without a measurement the
   overlay settles through the window refresh S3 triggers on `onTurnSettled`.
 - `stream_gap` → `state_resync_required` (the live store invalidates; S3
-  reloads the transcript and resumes after `coveredSequence`).
+  reloads the transcript and resumes after `coveredSequence`). The provider
+  also projects `stream.reconciled` (Harness recovery retracted earlier
+  deltas) onto `stream_gap`, so reconciliation forces the same reload rather
+  than keeping retracted text.
 - Stream establishment yields one synthetic `replay_complete` transport signal
   so the store transitions to `live` under S3's epoch. It carries no data.
 - S3 drives `trajectoryLiveStore.begin` with the latest transcript page from
@@ -179,8 +206,8 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
 ### Session-level usage and coverage reads
 
 ```ts
-readManagedTrajectoryUsage(provider, sessionId, opts): Promise<ManagedDiagnosticStats | undefined>
-readManagedTrajectoryToolCoverage(provider, sessionId, opts): Promise<ManagedTrajectoryToolCoverage | undefined>
+readManagedTrajectoryUsage(provider, sessionId, request): Promise<ManagedDiagnosticStats | undefined>
+readManagedTrajectoryToolCoverage(provider, sessionId, request): Promise<ManagedTrajectoryToolCoverage | undefined>
 ```
 
 - Usage returns the generated `ManagedDiagnosticStats` schema **verbatim**
@@ -209,8 +236,11 @@ readManagedTrajectoryToolCoverage(provider, sessionId, opts): Promise<ManagedTra
 
 - `packages/web-shell/client/components/managed/managed-trajectory.ts` (new)
 - `packages/web-shell/client/components/managed/managed-trajectory.test.ts` (new)
+- `packages/web-shell/client/components/managed/managed-trajectory.real-link.test.ts` (new)
 - `docs/design/2026-12-12-managed-trajectory-data-layer{.md,.zh-CN.md}` (new)
-- `.qwen/e2e-tests/managed-trajectory-data-layer.md` (test plan + results)
+
+The E2E test plan/results (`.qwen/e2e-tests/`) are a git-ignored working
+artifact, reported in the PR's verification comment.
 
 No Java changes: the existing routes already serve every field the contract
 carries. No UI changes.
@@ -219,9 +249,10 @@ carries. No UI changes.
 
 - Focused vitest suites for the adapter (paging, mapping, timing join, live
   settlement, error mapping, capability gate, degradation).
-- Real-link rig: real `JavaManagedAgentClient` + provider over real HTTP
-  against a local contract-faithful server, driving the real SDK reducer and
-  trajectory projections (no mocks in the projection path).
+- Committed real-link test (`managed-trajectory.real-link.test.ts`): real
+  `JavaManagedAgentClient` + provider over real loopback HTTP against a
+  contract-faithful server, driving the real SDK reducer and trajectory
+  projections and the real live store (no mocks in the chain).
 - `npm run build && npm run typecheck` at the repository root.
 - Full hosted-harness E2E and the Java suites remain CI-owned (SDK Java
   fast/full tiers); no Java source changed in this slice.
