@@ -564,8 +564,12 @@ describe('cleanupOldOpenAILogs', () => {
     const eacces = Object.assign(new Error('permission denied'), {
       code: 'EACCES',
     });
+    const queuedName = 'openai-2025-01-01T00-00-00.000Z-deadbeef.json';
+    const queuedPath = path.join(logDir, queuedName);
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(queuedPath, '{}');
     const entry = {
-      name: 'openai-2025-01-01T00-00-00.000Z-deadbeef.json',
+      name: queuedName,
       isFile: () => true,
       isDirectory: () => false,
       isSymbolicLink: () => false,
@@ -587,6 +591,10 @@ describe('cleanupOldOpenAILogs', () => {
     const r = await cleanupOldOpenAILogs({ logDir, cutoffDate: cutoff });
 
     expect(r.completed).toBe(false);
+    // The queued batch must be drained before returning, so no unlink or
+    // counter update escapes the sweep's lifetime.
+    expect(r.removed).toBe(1);
+    expect(fs.existsSync(queuedPath)).toBe(false);
   });
 });
 

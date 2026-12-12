@@ -2608,7 +2608,7 @@ export function createSessionControlPlane(
   // `0` → explicitly unlimited (operator opt-out).
   // `Infinity` → unlimited (programmatic opt-out — accepted as a
   //              long-standing alias since the cap check is `>= max`).
-  // `NaN` / negative → throw. A typo / parse error in CLI/config
+  // `NaN` / negative / fractional → throw. A typo / parse error in CLI/config
   //                    silently disabling the daemon's only resource
   //                    guard is fail-OPEN behavior — we'd rather fail
   //                    boot than serve unbounded.

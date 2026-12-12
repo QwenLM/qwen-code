@@ -334,7 +334,6 @@ export async function cleanupOldOpenAILogs(
         batch = [];
       }
     }
-    await Promise.all(batch);
   } catch (e) {
     // A mid-iteration dir.read() failure (EACCES/EIO) must report an
     // incomplete sweep like the opendir/realpath paths do, not throw out of
@@ -343,6 +342,10 @@ export async function cleanupOldOpenAILogs(
       result.completed = false;
       debugLogger.error(`OpenAI log dir ${targetDir} iteration failed`, e);
     }
+  } finally {
+    // Drain the queued batch even when iteration threw, so no unlink or
+    // counter update escapes the sweep's lifetime. Each item self-catches.
+    await Promise.all(batch);
   }
   if (opts.signal?.aborted || escaped) {
     result.completed = false;
