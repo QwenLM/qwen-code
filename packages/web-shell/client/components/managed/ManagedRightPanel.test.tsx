@@ -70,7 +70,12 @@ describe('ManagedRightPanel', () => {
     for (let i = 0; i < 30; i++) await Promise.resolve();
   };
 
-  async function render(sessionId = 'session-1', initialItemId?: string) {
+  async function render(
+    sessionId = 'session-1',
+    initialItemId?: string,
+    openRequestId?: number,
+    floating = false,
+  ) {
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -82,6 +87,8 @@ describe('ManagedRightPanel', () => {
             sessionId={sessionId}
             clientId="client"
             initialItemId={initialItemId}
+            openRequestId={openRequestId}
+            floating={floating}
             onClose={onClose}
           />
         </I18nProvider>,
@@ -262,6 +269,85 @@ describe('ManagedRightPanel', () => {
     const after = [...document.body.querySelectorAll('[role="tab"]')];
     expect(after.length).toBe(2);
     expect(after[1]?.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('opens a new scoped tab on same-key re-render when initialItemId changes', async () => {
+    await render('session-1', 'item-1', 1);
+    expect(document.body.querySelectorAll('[role="tab"]').length).toBe(1);
+    await render('session-1', 'item-2', 2);
+    const tabs = [...document.body.querySelectorAll('[role="tab"]')];
+    expect(tabs.length).toBe(2);
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('false');
+    expect(tabs[1]?.getAttribute('aria-selected')).toBe('true');
+    expect(reader.getResult).toHaveBeenCalledWith(
+      'session-1',
+      'item-2',
+      expect.objectContaining({ clientId: 'client' }),
+    );
+  });
+
+  it('refocuses and reopens the same item when openRequestId advances', async () => {
+    await render('session-1', 'item-1', 1);
+    const add = buttonByName('Add panel');
+    await act(async () => {
+      add!.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      await flush();
+    });
+    const menuItem = [
+      ...document.body.querySelectorAll('[role="menuitem"]'),
+    ].find((node) => node.textContent === 'Outputs')!;
+    await act(async () => {
+      menuItem.click();
+      await flush();
+    });
+    let tabs = [...document.body.querySelectorAll('[role="tab"]')];
+    expect(tabs.length).toBe(2);
+    expect(tabs[1]?.getAttribute('aria-selected')).toBe('true');
+
+    // Re-requesting item-1 with a new token refocuses its tab without duplicating it.
+    await render('session-1', 'item-1', 2);
+    tabs = [...document.body.querySelectorAll('[role="tab"]')];
+    expect(tabs.length).toBe(2);
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
+
+    // Closing item-1 falls back to the neighbour tab; re-requesting item-1 reopens it.
+    const closeButtons = [
+      ...document.body.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="Close Outputs"]',
+      ),
+    ];
+    await act(async () => {
+      closeButtons[0]!.click();
+      await flush();
+    });
+    tabs = [...document.body.querySelectorAll('[role="tab"]')];
+    expect(tabs.length).toBe(1);
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
+
+    await render('session-1', 'item-1', 3);
+    tabs = [...document.body.querySelectorAll('[role="tab"]')];
+    expect(tabs.length).toBe(2);
+    expect(tabs[1]?.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('resets drawer fullscreen when transitioning back to docked', async () => {
+    await render('session-1', undefined, 1, true);
+    const fullscreenButton = buttonByName('Fullscreen');
+    expect(fullscreenButton).toBeTruthy();
+    await act(async () => {
+      fullscreenButton!.click();
+      await flush();
+    });
+    expect(document.body.querySelector('aside')?.className).toContain(
+      'panelFullscreen',
+    );
+    await render('session-1', undefined, 1, false);
+    const dockedAside = document.body.querySelector('aside');
+    expect(dockedAside?.className).not.toContain('panelDrawer');
+    expect(dockedAside?.className).not.toContain('panelFullscreen');
+    expect(buttonByName('Exit fullscreen')).toBeUndefined();
   });
 
   it('renders the drawer variant below the dock breakpoint and closes on Escape', async () => {

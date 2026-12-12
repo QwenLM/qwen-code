@@ -724,9 +724,11 @@ function ManagedSessionsContent({
       summary?.sessionId === sessionId && summary?.capabilities.recap === true,
   });
   const [pendingRestoreFailed, setPendingRestoreFailed] = useState(false);
+  const outputRequestSeq = useRef(0);
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
+    requestId: number;
   }>();
   useEffect(() => setOutputTarget(undefined), [provider, sessionId]);
   useEffect(() => {
@@ -745,8 +747,7 @@ function ManagedSessionsContent({
   // The wide task panel owns the dock; the right panel floats over it rather
   // than squeezing the chat column, mirroring the daemon split-view choice.
   const rightPanelFloating = taskPanelOpen && wideTasks;
-  const rightPanelDocked =
-    outputPanelVisible && canDockRightPanel && !rightPanelFloating;
+  const rightPanelDocked = outputPanelVisible && canDockRightPanel;
   // The library belongs to the workspace, not the open session: it survives
   // session selection and clears only when the provider identity changes.
   const [artifactLibraryWorkspace, setArtifactLibraryWorkspace] = useState<{
@@ -773,7 +774,12 @@ function ManagedSessionsContent({
   }, [provider, sessionId, clientId, t]);
   const openResult = useCallback(
     (itemId: string) => {
-      if (sessionId) setOutputTarget({ sessionId, itemId });
+      if (sessionId)
+        setOutputTarget({
+          sessionId,
+          itemId,
+          requestId: ++outputRequestSeq.current,
+        });
     },
     [sessionId],
   );
@@ -2667,7 +2673,7 @@ function ManagedSessionsContent({
       <div
         className={`grid min-h-0 flex-1 gap-4 ${home ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
         style={
-          taskPanelOpen && wideTasks
+          rightPanelFloating
             ? {
                 gridTemplateColumns: home
                   ? 'minmax(0,1fr) 360px'
@@ -2757,7 +2763,12 @@ function ManagedSessionsContent({
                 )}
                 onToggleRightPanel={() =>
                   setOutputTarget(
-                    outputTarget ? undefined : { sessionId: summary.sessionId },
+                    outputTarget
+                      ? undefined
+                      : {
+                          sessionId: summary.sessionId,
+                          requestId: ++outputRequestSeq.current,
+                        },
                   )
                 }
               />
@@ -2827,7 +2838,10 @@ function ManagedSessionsContent({
                   variant="outline"
                   size="sm"
                   onClick={() =>
-                    setOutputTarget({ sessionId: summary.sessionId })
+                    setOutputTarget({
+                      sessionId: summary.sessionId,
+                      requestId: ++outputRequestSeq.current,
+                    })
                   }
                 >
                   {t('managed.result.outputs')}
@@ -3825,6 +3839,7 @@ function ManagedSessionsContent({
               sessionId={sessionId}
               clientId={clientId}
               initialItemId={outputTarget.itemId}
+              openRequestId={outputTarget.requestId}
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
               restoreFocus={() =>

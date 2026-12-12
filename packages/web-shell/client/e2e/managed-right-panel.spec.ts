@@ -5,7 +5,7 @@ import {
   RP_SESSION_1,
 } from './utils/managedRightPanel';
 
-test('Managed tool results open in the shared docked right panel', async ({
+test('Managed tool results open in the shared docked right panel @smoke', async ({
   page,
 }, testInfo) => {
   await mockManagedRightPanelRoutes(page);

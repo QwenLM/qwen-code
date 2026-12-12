@@ -76,6 +76,8 @@ export interface ManagedRightPanelProps {
   sessionId: string;
   clientId: string;
   initialItemId?: string;
+  /** Monotonic request token so re-requesting the same item refocuses or reopens its tab. */
+  openRequestId?: number;
   onClose: () => void;
   restoreFocus?: () => void;
   /** Render as a drawer even on large screens (the wide task panel owns the dock). */
@@ -95,6 +97,7 @@ export function ManagedRightPanel({
   sessionId,
   clientId,
   initialItemId,
+  openRequestId,
   onClose,
   restoreFocus,
   floating = false,
@@ -157,16 +160,26 @@ export function ManagedRightPanel({
     [contributions],
   );
 
-  // Open on mount and when the requested scope changes — not when a lazy
-  // catalog rebuilds `t` (and thus openTab), which would yank the user's
-  // active tab back to the initial one.
-  const openedInitialRef = useRef<{ itemId?: string } | undefined>(undefined);
+  // Open on mount, when the requested scope changes, or when the host issues a
+  // new open request for the same scope — not when a lazy catalog rebuilds `t`
+  // (and thus openTab), which would yank the user's active tab back.
+  const openedInitialRef = useRef<
+    { itemId?: string; requestId?: number } | undefined
+  >(undefined);
   useEffect(() => {
     const opened = openedInitialRef.current;
-    if (opened && opened.itemId === initialItemId) return;
-    openedInitialRef.current = { itemId: initialItemId };
+    if (
+      opened &&
+      opened.itemId === initialItemId &&
+      opened.requestId === openRequestId
+    )
+      return;
+    openedInitialRef.current = {
+      itemId: initialItemId,
+      requestId: openRequestId,
+    };
     openTab('tool_results', initialItemId);
-  }, [openTab, initialItemId]);
+  }, [openTab, initialItemId, openRequestId]);
 
   const closeTab = (tabId: string) => {
     const index = tabs.findIndex((tab) => tab.id === tabId);

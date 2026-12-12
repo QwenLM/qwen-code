@@ -144,7 +144,19 @@ describe('RightPanelShell', () => {
           testId: 'empty-a',
           onSelect,
         },
-        { key: 'b', title: 'Open B', disabled: true, busy: true },
+        {
+          key: 'b',
+          title: 'Open B',
+          disabled: true,
+          busy: true,
+          chevronStrokeWidth: 2,
+        },
+        {
+          key: 'idle',
+          title: 'Open Idle',
+          busy: false,
+          testId: 'empty-idle',
+        },
         { key: 'c', node: <button data-testid="custom-node">Custom</button> },
       ],
     });
@@ -153,6 +165,8 @@ describe('RightPanelShell', () => {
     ).toBeTruthy();
     const a = document.body.querySelector('[data-testid="empty-a"]')!;
     expect(a.textContent).toContain('hint a');
+    expect(a.getAttribute('aria-busy')).toBeNull();
+    expect(a.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.6');
     await act(async () => {
       (a as HTMLButtonElement).click();
       await flush();
@@ -163,6 +177,9 @@ describe('RightPanelShell', () => {
     )!;
     expect(b.disabled).toBe(true);
     expect(b.getAttribute('aria-busy')).toBe('true');
+    expect(b.querySelector('svg')?.getAttribute('stroke-width')).toBe('2');
+    const idle = document.body.querySelector('[data-testid="empty-idle"]')!;
+    expect(idle.getAttribute('aria-busy')).toBe('false');
     expect(
       document.body.querySelector('[data-testid="custom-node"]'),
     ).toBeTruthy();
