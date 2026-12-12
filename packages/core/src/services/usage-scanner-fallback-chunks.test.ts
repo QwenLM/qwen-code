@@ -429,7 +429,9 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
         fs.writeFileSync(file, `${lines.join('\n')}\n`);
         return file;
       });
-      expect(fs.statSync(paths[3]!).size).toBeGreaterThan(16 * 1024 * 1024);
+      expect(fs.statSync(paths[ids.indexOf('big')]!).size).toBeGreaterThan(
+        16 * 1024 * 1024,
+      );
       const parseNormalized = (stdout: string) => {
         const frames = stdout
           .trim()
@@ -484,12 +486,13 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
             .map((file) => file.idx)
             .sort((a, b) => Number(a) - Number(b)),
         ).toEqual(ids.map((_, idx) => idx));
-        // Discovery order is directory order, not the manifest order.
-        const bySession = [...actual.files].sort((a, b) =>
-          String(a.sessionId).localeCompare(String(b.sessionId)),
+        // Discovery emits directory order, so align frames to the manifest.
+        const bySession = [...actual.files].sort(
+          (a, b) =>
+            ids.indexOf(String(a.sessionId)) - ids.indexOf(String(b.sessionId)),
         );
         expect(bySession).toMatchObject(
-          [...ids].sort().map((sessionId) => {
+          ids.map((sessionId) => {
             const rows =
               sessionId === 'big' ? bigRows : ids.indexOf(sessionId) + 1;
             return {
