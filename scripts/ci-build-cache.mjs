@@ -100,15 +100,16 @@ function globalInputHash(files) {
 /**
  * @param {{name: string, dir: string, deps: string[]}[]} workspaces
  * @param {{path: string, blob: string}[]} files tracked files and blob ids
+ * @param {boolean} [includeTests] Isolated builds can typecheck test sources.
  * @returns {Record<string, string>} workspace name -> input hash
  */
-export function hashWorkspaces(workspaces, files) {
+export function hashWorkspaces(workspaces, files, includeTests = false) {
   const globalHash = globalInputHash(files);
   const own = new Map(workspaces.map((w) => [w.name, createHash('sha256')]));
   // Longest directory first, so a nested workspace claims its own files.
   const byDir = [...workspaces].sort((a, b) => b.dir.length - a.dir.length);
   for (const { path, blob } of files) {
-    if (isTestFile(path)) continue;
+    if (!includeTests && isTestFile(path)) continue;
     const owner = byDir.find((w) => path.startsWith(`${w.dir}/`));
     if (owner) own.get(owner.name).update(`${path}\0${blob}\n`);
   }
@@ -273,7 +274,7 @@ export async function main(argv) {
     // graph differed changed a package.json, which its own hash covers.
     const workspaces = selectedWorkspaces(scope);
     const files = trackedFiles(argv[2]);
-    const hashes = hashWorkspaces(workspaces, files);
+    const hashes = hashWorkspaces(workspaces, files, Boolean(scope));
     if (!scope && !argv[2] && process.env.QWEN_CI_KEYS_OUTPUT) {
       // Core and CLI compile tests. Include those inputs in the workspace's
       // exact output key without forcing a rebuild of every dependent.
@@ -323,7 +324,7 @@ export async function main(argv) {
   }
   const cacheDir = resolve(dir);
   const workspaces = selectedWorkspaces(scope);
-  const hashes = hashWorkspaces(workspaces, trackedFiles());
+  const hashes = hashWorkspaces(workspaces, trackedFiles(), Boolean(scope));
 
   if (mode === 'pack') {
     mkdirSync(cacheDir, { recursive: true });

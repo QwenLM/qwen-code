@@ -127,6 +127,14 @@ describe('standalone workspace CI', () => {
     expect(select([changed('packages/channels/msteams/src/t.ts')])).toBe(
       'packages/channels/msteams',
     );
+    const companion = 'packages/vscode-ide-companion';
+    expect(
+      select([
+        changed(companion + '/src/extension.ts'),
+        changed(companion + '/src/extension.test.ts'),
+      ]),
+    ).toBe(companion);
+    expect(select([changed(companion + '/esbuild.js')])).toBe('');
     const chrome = 'packages/chrome-extension';
     const worker = changed(chrome + '/src/background/service-worker.ts');
     expect(select([worker])).toBe(chrome);
@@ -506,8 +514,12 @@ describe('ci-build-cache CLI', () => {
       expect(readFileSync(join(repo, 'packages/a/dist/out.js'), 'utf8')).toBe(
         'a built\n',
       );
+      stage('packages/a/src/index.test.ts');
+      const testKey = run('key').stdout;
+      expect(testKey).not.toBe(key);
+      expect(run('build', cache).calls).toContain('run build');
       stage('packages/a/src/index.ts');
-      expect(run('key').stdout).not.toBe(key);
+      expect(run('key').stdout).not.toBe(testKey);
       expect(run('build', cache).calls).toContain('run build');
       expect(run('family').stdout).toBe(family);
       stage('tsconfig.json');

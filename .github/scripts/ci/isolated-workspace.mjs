@@ -15,6 +15,7 @@ const leaves = [
   'packages/channels/aone',
   'packages/channels/msteams',
   'packages/chrome-extension',
+  'packages/vscode-ide-companion',
 ];
 
 export function isolatedWorkspace(files, root) {
