@@ -591,7 +591,9 @@ export function registerWorkspaceQualifiedDiagnosticStatusRoutes(
             break;
           case 'getWorkspaceHooksStatus':
             result = await runInRuntimeGeneration(runtime, () =>
-              runtime.workspaceService.getWorkspaceHooksStatus(ctx),
+              runtime.workspaceService.getWorkspaceHooksStatus(ctx, {
+                includeHealth: req.query['includeHealth'] === 'true',
+              }),
             );
             break;
           default:

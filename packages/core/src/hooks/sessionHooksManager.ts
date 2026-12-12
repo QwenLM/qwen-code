@@ -428,3 +428,67 @@ export class SessionHooksManager {
     return allHooks;
   }
 }
+
+/**
+ * Returns true when `manager` has at least one session hook for `sessionId`
+ * that is not switched off by per-hook `enabled: false` or `hooks.disabled`.
+ * Accepts partial test doubles that implement only `getAllSessionHooks`.
+ */
+export function hasExecutableSessionHooks(
+  manager:
+    | (Pick<SessionHooksManager, 'getAllSessionHooks'> &
+        Partial<Pick<SessionHooksManager, 'isSessionHookDisabledBySettings'>>)
+    | undefined,
+  sessionId: string,
+): boolean {
+  if (!manager) {
+    return false;
+  }
+  return manager.getAllSessionHooks(sessionId).some((entry) => {
+    if (
+      entry?.config &&
+      'enabled' in entry.config &&
+      entry.config.enabled === false
+    ) {
+      return false;
+    }
+    return !manager.isSessionHookDisabledBySettings?.(entry);
+  });
+}
+
+/**
+ * Returns true when `config` currently has any enabled host hook (either in
+ * the registry or registered for the active session).
+ */
+export function hasEnabledHostHooks(config: {
+  getDisableAllHooks?: () => boolean;
+  getSessionId: () => string;
+  getHookSystem?: () =>
+    | {
+        getRegistry(): { getAllHooks(): Array<{ enabled: boolean }> };
+        getSessionHooksManager(): Pick<
+          SessionHooksManager,
+          'getAllSessionHooks'
+        > &
+          Partial<Pick<SessionHooksManager, 'isSessionHookDisabledBySettings'>>;
+      }
+    | undefined;
+}): boolean {
+  if (config.getDisableAllHooks?.()) {
+    return false;
+  }
+  const hookSystem = config.getHookSystem?.();
+  if (!hookSystem) {
+    return false;
+  }
+  return (
+    hookSystem
+      .getRegistry()
+      .getAllHooks()
+      .some((entry) => entry.enabled) ||
+    hasExecutableSessionHooks(
+      hookSystem.getSessionHooksManager(),
+      config.getSessionId(),
+    )
+  );
+}

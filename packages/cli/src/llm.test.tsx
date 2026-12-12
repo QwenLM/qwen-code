@@ -4179,9 +4179,9 @@ describe('llm.tsx main function kitty protocol', () => {
       expect.any(Object),
       expect.any(Object),
       expect.any(Object),
-      {
+      expect.objectContaining({
         privateParentCapability: undefined,
-      },
+      }),
     );
     expect(mockStartEarlyStartupPrefetches).toHaveBeenCalledWith(
       expect.any(Object),

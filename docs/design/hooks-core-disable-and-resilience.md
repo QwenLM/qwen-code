@@ -120,24 +120,32 @@ interface HookHealthStatus {
 Probes are filesystem existence checks and text inspection only — no hook is
 ever executed. For command hooks (exec or shell form):
 
-- `platform_path_mismatch` (broken): `/Users/` or `.app/Contents/` references
-  on non-darwin platforms. Checked first, because it is the root cause of the
-  missing-file symptom.
+- `platform_path_mismatch` (broken): `/Users/` or `.app/Contents/` in an
+  executable or interpreter-script position on non-darwin platforms (excluding
+  URLs, Windows drive paths, unrelated command arguments, and comments). Checked
+  first, because it is the root cause of the missing-file symptom. Even globbed
+  macOS script paths (`bash /Users/alice/*.sh`) are reported without expansion
+  or filesystem probing.
 - `missing_executable` (broken): an absolute-path executable that does not
   exist (exec-form `command`, or the leading non-env-assignment word of a shell
-  command segment).
+  command segment). Exec-form hooks never apply shell-syntax filters, so a
+  missing absolute binary with glob arguments (`--include=*.ts`) is still
+  diagnosed.
 - `missing_script` (broken): an absolute script path referenced by
   `bash/sh/zsh/node/python/python3` that does not exist, including quoted paths
-  with spaces, interpreter flags (`bash -eu /abs/script.sh`), mid-command
+  with spaces, positively known no-argument flags (`bash -eu /abs/script.sh`,
+  `bash -o errexit`, `python3 -u`), `env` / `env -S` wrappers, mid-command
   references (`cd x && bash /abs/script.sh`), and exec-form interpreter args.
-  Shell operators (`;`, `&&`, `||`, `|`, redirections), inline-code flags
-  (`-c`, `-e`/`--eval`, `-m`), and paths containing unexpanded shell variables
-  (`$VAR`, `${VAR}`) are handled so healthy commands do not false-positive.
+  The probe fails closed on any unrecognized interpreter or `env` flag (such as
+  `bash --init-file`), unclosed quotes, dangling/newline redirections, heredocs,
+  command/process substitutions, and unexpanded shell variables (`$VAR`,
+  `${VAR}`), returning no path error rather than misclassifying healthy hooks.
 - `legacy_ms_timeout` (warning): read via `describeHookTimeout`, including
   numeric-string legacy milliseconds, not only numeric `timeout` values.
-- Globs, heredocs and command substitution skip probing with an "ok" fallback:
-  runtime-only expansions are not safe to inspect by `existsSync`, and command
-  substitution must never run during a supposedly read-only diagnosis.
+- Shell globs/braces skip `existsSync` probing (after the pure platform-path
+  check), and heredocs / command or process substitutions skip probing
+  altogether: runtime-only expansions are not safe to inspect statically, and
+  command substitution must never run during a read-only diagnosis.
 
 Non-command hooks report `{ status: 'ok' }`.
 
@@ -148,9 +156,11 @@ Non-command hooks report `{ status: 'ok' }`.
 `HookRegistry` UNIONs only the trusted system and user scopes' `disabled` lists
 (via shared `collectDisabledHookEntries`). A project scope's entries are kept
 separate and apply only to project hooks, never cross scope to user/system
-hooks; extensions cannot contribute them at all. The approval hash includes
-only executable event definitions, so changing `hooks.disabled` neither creates
-an approval subject nor invalidates a previously reviewed command list. At
+hooks; extensions cannot contribute them at all. The approval hash includes only executable event definitions — stripping both
+top-level `hooks.disabled` and nested per-hook `enabled` (safe because
+`summarizeProjectHooks` displays every runnable hook regardless of `enabled`) —
+so toggling a reviewed hook off or back on neither creates an approval subject
+nor invalidates a previously reviewed command list. At
 load, an entry is disabled when `enabled === false` or the corresponding list
 matches it (agent-scoped ephemeral entries ignore the list but honor their own
 `enabled`); non-boolean `enabled` values emit a validation warning. Reload
@@ -173,22 +183,26 @@ keeps three invariants:
 
 For session hooks, `SessionHooksManager.getAllSessionHooks(sessionId)` stays
 unfiltered so listings and skill-hook dedup see `enabled: false` entries, while
-execution accessors filter both own `enabled: false` and persistent-list entries
-(with `trustGated` controlling project-scope matching). Listing/session status
+execution accessors and the subagent container-execution guard
+(`hasEnabledHostHooks`) check executable state (`enabled !== false` and
+`!isSessionHookDisabledBySettings(entry)`, with `trustGated` controlling
+project-scope matching). Listing/session status
 uses the same `isSessionHookDisabledBySettings` predicate. HookSystem forwards
 the lists on initialize and every reload. `HookSystem.setHookEnabled(nameOrKey,
-true)` clears their auto-mute by name or stable key too, and `Config.startNewSession`
-clears the breaker and dedup signatures on a real session transition (not for a
-same-id resume), and resets HTTP `once` tracking on that same boundary. The
+true)` clears their auto-mute by name or stable key too (refusing entries
+disabled by settings), and `Config.startNewSession`
+clears the breaker, dedup signatures, missing-command warnings, and HTTP `once`
+tracking on a real session transition (not for a same-id resume). The
 ACP Session also rebinds a trusted transport-scoped invocation context to the
 rotated Config id after `/clear`, so a later daemon prompt does not fail stale
 id validation; a context belonging to another session is still rejected.
 
 ### Execution resilience
 
-- `executeCommandHookInBackground` now builds a clear error when the result
-  has no error object: `Hook failed with exit code <N>: <first non-empty
-stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
+- `executeCommandHookInBackground` uses the sanitized single-line failure
+  detail (`systemMessage`, stderr, stdout, or `Hook exited with code <N>`)
+  instead of degrading to `Unknown error`, and records the outcome with the
+  circuit breaker even when a repeated missing-command notice is suppressed.
 - `AsyncHookRegistry` deduplicates failure notices by session + per-hook
   execution identity (`dedupKey`, falling back to the name) + message: the first
   occurrence reaches the model context, identical repeats stay in the debug log.
@@ -196,10 +210,14 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
   signatures, and `HookSystem.reload()` clears all signatures so a reloaded hook
   that still fails reports a fresh error.
 - `HookCircuitBreaker` (new module) mutes non-blocking command/http hooks for
-  the session: immediately on deterministic missing errors (spawn `ENOENT` or
-  exit 127), or after 3 consecutive failures (configurable threshold).
-  Successes clear the streak but never an active mute. Cancellations and
-  synchronous exit-2 blocking outcomes are not operational failures (async
+  the session: immediately on deterministic missing errors (spawn `ENOENT`, or
+  shell-form exit 127 when the hook's own leading executable does not resolve),
+  or after 3 consecutive failures (configurable threshold). When a shell hook's
+  own executable resolves (for example `bash audit.sh` failing inside with exit
+  127), exit 127 counts as an ordinary failure toward the threshold and uses a
+  message naming an invoked command rather than telling the user to fix a valid
+  hook path. Successes clear the streak but never an active mute. Cancellations
+  and synchronous exit-2 blocking outcomes are not operational failures (async
   exit-2 errors cannot block and still count). `HookEventHandler` filters
   already-muted hooks before progress/telemetry events and `if` checks, and
   `HookRunner.executeHook` defensively skips them with a bare success result
@@ -207,12 +225,16 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
   synthetic outputs; async outcomes are recorded when the background execution
   completes, not at launch.
 - Fail-closed guard: any hook with `onFailure: 'block'` is never auto-muted,
-  on any event, no matter how often it fails. A key that has returned a
-  deliberate blocking decision (synchronous exit-2 or HTTP deny) is also
-  protected until an explicit reset/reload; the blocking outcome clears the
-  ordinary failure streak. Function and prompt hooks are likewise ineligible.
-  Every lookup (`isMuted` / `getMuteState`) re-checks `isEligible(config)` and
-  that blocking history as defense in depth.
+  on any event, no matter how often it fails. Synchronous command and HTTP
+  hooks on denial-capable events (`PreToolUse`, `PermissionRequest`) are also
+  exempt a priori even without `onFailure: 'block'` (since exit 2 or an HTTP
+  deny response blocks tool execution there), while async hooks on those events
+  cannot block and remain eligible. On any other event, a key that has returned
+  a deliberate synchronous blocking decision is protected until an explicit
+  reset/reload; the blocking outcome clears the ordinary failure streak.
+  Function and prompt hooks are likewise ineligible. Every lookup (`isMuted` /
+  `getMuteState`) re-checks `isEligible(config, eventName)` and blocking
+  history as defense in depth.
 - Recovery: in today's CLI, the user-facing recovery path is reloading hooks
   (for example via `/hooks`), which calls `HookSystem.reload()` and resets the
   breaker plus async dedup signatures; the `autoMuted` message points directly
@@ -244,10 +266,13 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
   unapproved/pending subject stays withheld after enabling. The daemon applies
   this to its bootstrap Config, every in-progress session Config and published
   sessions, reading each session's own workspace settings rather than leaking
-  the primary workspace's switch across workspaces. A final apply of freshly
-  re-read workspace settings immediately before publication covers a reload
-  that raced session creation; approval decisions also join an initializing
-  HookSystem before reloading it.
+  the primary workspace's switch across workspaces. A final apply of freshly re-read workspace settings immediately before
+  publication covers a reload that raced session creation; approval decisions
+  also join an initializing HookSystem before reloading it. `runAcpAgent` also
+  runs a `SettingsWatcher` over the bootstrap settings (disposed on managed
+  shutdown, signals, and EOF) that re-reads fresh disk settings and calls the
+  shared `applyHooksReloadToKnownConfigs` helper so daemon/ACP children hot-toggle
+  `disableAllHooks` on disk edits without an explicit `workspaceReload` RPC.
 - When startup skipped the hook system (`disableAllHooks: true`), enabling
   builds it through the same wiring as startup, preserving the startup
   `skipFileWatching` option and rolling back cleanly on initialization error or
@@ -273,19 +298,24 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
 `buildHooksListing` computes `hookKey` for every row and only computes a
 read-only `health` diagnosis when `includeHealth(config)` explicitly returns
 true; omitted predicates skip probing, so the read-only dialog does no
-filesystem work merely to display a list. ACP/daemon status accepts
-`includeHealth: true` to opt into and serialize the diagnosis, while ordinary
-status calls remain probe-free. This keeps synchronous existence checks off
+filesystem work merely to display a list. ACP/daemon status accepts `includeHealth: true` on all three routes
+(`GET /workspace/hooks`, `GET /workspaces/:workspace/hooks`, and
+`GET /session/:id/hooks`) and forwards it through the ACP bridge and TypeScript
+SDK clients (`DaemonClient` / `WorkspaceDaemonClient`), while ordinary status
+calls remain probe-free. This keeps synchronous existence checks off
 unexpanded and unrequested paths (important on network-backed filesystems).
 It consumes the persistent list and per-hook `enabled` on the settings-only path, reads
 unfiltered `getAllSessionHooks(sessionId)` so `enabled: false` session rows
 remain visible as `settingsDisabled`, and marks breaker-muted entries
 `enabled: false, disabledReason: 'autoMuted'` with the breaker's message.
 Reason priority stays outermost-first: bare > safe > disableAllHooks > trust >
-approval > entry switch > auto-mute. The openTUI dialog's exhaustive switch
-gains `'settingsDisabled'` and `'autoMuted'` cases (compile-forced); the i18n key was added for en,
-zh, zh-TW, ar, and ru (the latter two have key-parity tests), other locales
-fall back to English.
+approval > settings disable > entry switch > auto-mute. The openTUI dialog's
+exhaustive switch gains `'settingsDisabled'` and `'autoMuted'` cases
+(compile-forced), its read-only detail view shows `Key:` (plus `Mute:` and an
+on-demand single-row `Health:` check when non-ok without probing the list),
+and non-interactive `/hooks list` prints each hook's `hookKey`; the i18n keys
+were added for en, zh, zh-TW, ar, and ru (the latter two have key-parity
+tests), other locales fall back to English.
 
 ## Design decisions and rationale
 
@@ -322,10 +352,10 @@ fall back to English.
 
 ## Risks
 
-- The health diagnosis is heuristic: a `/Users/` substring in an unrelated
-  argument is flagged on non-darwin platforms. This matches the injected-hook
-  signature the feature targets; false positives are warnings to the user, not
-  execution changes.
+- The health diagnosis is conservative and fail-closed: hooks using unrecognized
+  interpreter/`env` flags, heredocs, command/process substitutions, or globs
+  report `ok` rather than risking false positives, so broken paths hidden behind
+  those constructs are not statically flagged.
 - Message-exact dedup suppresses a repeat whose message is byte-identical even
   if the underlying cause differs; the first notice still names the failure.
   Dedup keys include the per-hook execution identity (`dedupKey` /

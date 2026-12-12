@@ -451,7 +451,7 @@ describe('Config.setDisableAllHooks hot toggle', () => {
     const onceReset = vi.spyOn(HookRunner.prototype, 'resetOnceHooks');
     const hook: CommandHookConfig = {
       type: HookType.Command,
-      command: 'exit 127',
+      command: '/nonexistent/hook-pr1-transition-missing.sh',
       async: true,
     };
     const key = getCircuitBreakerKey(hook, HookEventName.PreToolUse);

@@ -153,12 +153,17 @@ describe('buildHooksListing resilience fields', () => {
 
   it('an auto-muted entry is disabled with reason autoMuted and a message', () => {
     const breaker = new HookCircuitBreaker();
+    const missingHook: CommandHookConfig = {
+      type: HookType.Command,
+      command: '/nonexistent/hook-pr1-listing.sh',
+      name: 'listed',
+    };
     breaker.recordFailure(
-      getCircuitBreakerKey(hook, HookEventName.PreToolUse),
-      hook,
+      getCircuitBreakerKey(missingHook, HookEventName.PostToolUse),
+      missingHook,
       {
-        hookConfig: hook,
-        eventName: HookEventName.PreToolUse,
+        hookConfig: missingHook,
+        eventName: HookEventName.PostToolUse,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
@@ -166,7 +171,12 @@ describe('buildHooksListing resilience fields', () => {
       },
     );
     const listing = buildHooksListing(
-      makeConfig({ entries: [entry()], breaker }),
+      makeConfig({
+        entries: [
+          entry({ config: missingHook, eventName: HookEventName.PostToolUse }),
+        ],
+        breaker,
+      }),
     );
     const row = listing.rows[0];
     expect(row.enabled).toBe(false);
@@ -191,12 +201,17 @@ describe('buildHooksListing resilience fields', () => {
 
   it('the entry switch outranks the auto-mute reason', () => {
     const breaker = new HookCircuitBreaker();
+    const missingHook: CommandHookConfig = {
+      type: HookType.Command,
+      command: '/nonexistent/hook-pr1-listing.sh',
+      name: 'listed',
+    };
     breaker.recordFailure(
-      getCircuitBreakerKey(hook, HookEventName.PreToolUse),
-      hook,
+      getCircuitBreakerKey(missingHook, HookEventName.PostToolUse),
+      missingHook,
       {
-        hookConfig: hook,
-        eventName: HookEventName.PreToolUse,
+        hookConfig: missingHook,
+        eventName: HookEventName.PostToolUse,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
@@ -204,19 +219,33 @@ describe('buildHooksListing resilience fields', () => {
       },
     );
     const listing = buildHooksListing(
-      makeConfig({ entries: [entry({ enabled: false })], breaker }),
+      makeConfig({
+        entries: [
+          entry({
+            config: missingHook,
+            eventName: HookEventName.PostToolUse,
+            enabled: false,
+          }),
+        ],
+        breaker,
+      }),
     );
     expect(listing.rows[0].disabledReason).toBe('registryDisabled');
   });
 
   it('disableAllHooks outranks the auto-mute reason', () => {
     const breaker = new HookCircuitBreaker();
+    const missingHook: CommandHookConfig = {
+      type: HookType.Command,
+      command: '/nonexistent/hook-pr1-listing.sh',
+      name: 'listed',
+    };
     breaker.recordFailure(
-      getCircuitBreakerKey(hook, HookEventName.PreToolUse),
-      hook,
+      getCircuitBreakerKey(missingHook, HookEventName.PostToolUse),
+      missingHook,
       {
-        hookConfig: hook,
-        eventName: HookEventName.PreToolUse,
+        hookConfig: missingHook,
+        eventName: HookEventName.PostToolUse,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
@@ -224,7 +253,13 @@ describe('buildHooksListing resilience fields', () => {
       },
     );
     const listing = buildHooksListing(
-      makeConfig({ entries: [entry()], breaker, disableAll: true }),
+      makeConfig({
+        entries: [
+          entry({ config: missingHook, eventName: HookEventName.PostToolUse }),
+        ],
+        breaker,
+        disableAll: true,
+      }),
     );
     expect(listing.rows[0].disabledReason).toBe('allHooksDisabled');
   });

@@ -838,9 +838,13 @@ export class HookRunner {
         ? HookPhase.PostWrite
         : undefined;
     const breakerKey = getCircuitBreakerKey(hookConfig, eventName);
-    if (this.circuitBreaker.isMuted(breakerKey, hookConfig)) {
+    if (this.circuitBreaker.isMuted(breakerKey, hookConfig, eventName)) {
+      const label =
+        hookConfig.type === HookType.Command
+          ? this.getMissingCommandLabel(hookConfig)
+          : hookConfig.name || hookConfig.type;
       debugLogger.debug(
-        `Hook ${breakerKey} is auto-muted for this session; skipping execution for ${eventName}`,
+        `Hook ${label} is auto-muted for this session; skipping execution for ${eventName}`,
       );
       return {
         hookConfig,

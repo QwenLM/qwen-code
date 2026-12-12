@@ -109,20 +109,24 @@ interface HookHealthStatus {
 探测只做文件存在性检查与文本检查——绝不执行任何 hook。对 command hook（exec
 形式或 shell 形式）：
 
-- `platform_path_mismatch`（broken）：非 darwin 平台上引用 `/Users/` 或
-  `.app/Contents/`。最先检查，因为它是缺失文件症状的根因。
+- `platform_path_mismatch`（broken）：非 darwin 平台上，可执行文件或解释器脚本
+  位置中引用 `/Users/` 或 `.app/Contents/`（排除 URL、Windows 盘符路径、无关
+  命令参数与注释）。最先检查，因为它是缺失文件症状的根因；即使脚本路径含 glob
+  （如 `bash /Users/alice/*.sh`）也会在不展开、不探测文件系统的前提下报告。
 - `missing_executable`（broken）：绝对路径可执行文件不存在（exec 形式的
-  `command`，或 shell 命令段首个非环境变量赋值的词）。
+  `command`，或 shell 命令段首个非环境变量赋值的词）。exec 形式绝不套用 shell
+  语法过滤，因此带 glob 参数（`--include=*.ts`）的缺失绝对路径仍能被诊断。
 - `missing_script`（broken）：`bash/sh/zsh/node/python/python3` 引用的绝对路径
-  脚本不存在，包括带空格的引号路径、解释器参数（`bash -eu /abs/script.sh`）、
-  命令中段引用（`cd x && bash /abs/script.sh`）以及 exec 形式的解释器参数。
-  会正确切分 shell 操作符（`;`、`&&`、`||`、`|`、重定向）、识别内联代码参数
-  （`-c`、`-e`/`--eval`、`-m`），并跳过含未展开 shell 变量（`$VAR`、
-  `${VAR}`）的路径，避免对健康命令误报。
+  脚本不存在，包括带空格的引号路径、明确无参/固定元数解释器标志
+  （`bash -eu /abs/script.sh`、`bash -o errexit`、`python3 -u`）、`env` /
+  `env -S` 包装、命令中段引用（`cd x && bash /abs/script.sh`）以及 exec 形式
+  参数。对任何未识别的解释器或 `env` 标志（如 `bash --init-file`）、未闭合
+  引号、悬挂或跨行重定向、heredoc、命令/进程替换以及未展开 shell 变量
+  （`$VAR`、`${VAR}`），探针一律 fail-closed 不报错，避免误伤健康命令。
 - `legacy_ms_timeout`（warning）：统一走 `describeHookTimeout`，包括数字字符串
   形式的遗留毫秒 timeout，而不只接受数值型 `timeout`。
-- glob、heredoc 与命令替换直接以 `ok` 代表无法静态判定：运行时才能展开的路径
-  不能用 `existsSync` 静态探测，且命令替换在所谓只读诊断中绝不执行。
+- shell glob 与花括号在完成纯文本平台路径检查后跳过 `existsSync` 探测；heredoc
+  与命令/进程替换则直接跳过静态探测，避免在只读诊断里误判运行时展开或执行替换。
 
 非 command hook 报告 `{ status: 'ok' }`。
 
@@ -132,9 +136,10 @@ interface HookHealthStatus {
 
 `HookRegistry` 通过共享的 `collectDisabledHookEntries` 只对受信任的
 system/user 作用域做 UNION。project 的禁用列表单独保存且只作用于 project 自身的
-hook，绝不跨作用域关掉用户或系统 hook；扩展也不能提供禁用条目。审批哈希只
-包含可执行的事件定义，所以修改 `hooks.disabled` 既不创造也不需要新的审批主体，
-更不会让已审核的命令列表失效。加载时，条目在 `enabled === false` 或相应列表命中它时
+hook，绝不跨作用域关掉用户或系统 hook；扩展也不能提供禁用条目。审批哈希只包含可执行的事件定义——同时剥离顶层 `hooks.disabled` 与嵌套单条
+`enabled`（安全前提是 `summarizeProjectHooks` 无论 `enabled` 取值都会展示每条
+可执行 hook），因此切换已审核 hook 的启停既不创造审批主体，也不会让已审核的
+命令列表失效。加载时，条目在 `enabled === false` 或相应列表命中它时
 被禁用（agent 作用域的临时条目忽略该列表，但尊重自身的 `enabled`）；非布尔
 `enabled` 会发出校验警告。reload 保持三条不变量：
 
@@ -149,36 +154,45 @@ hook，绝不跨作用域关掉用户或系统 hook；扩展也不能提供禁�
   可按 name 回退继承状态；一旦存在同名兄弟就禁用该回退。
 
 对于 session hook，`SessionHooksManager.getAllSessionHooks(sessionId)` 保持
-不过滤，listing 与技能 hook 去重仍能看到 `enabled: false` 条目；执行期访问器
-既过滤自身的 `enabled: false`，也过滤持久列表命中项（`trustGated` 决定匹配
-project 作用域）。listing/session status 同样通过
-`isSessionHookDisabledBySettings` 判定，HookSystem 在初始化与每次 reload 时
-同步这些列表。`HookSystem.setHookEnabled(nameOrKey, true)` 也能按 name 或稳定
-key 清除 session hook 的静音；`Config.startNewSession` 仅在真实会话切换时清零
-熔断、去重签名与 HTTP `once` 记录（同 id resume 不会误清除）。ACP Session
-也会把 transport 作用域的可信调用上下文重新绑定到 `/clear` 后的 Config id，
-后续 daemon prompt 不会因旧 id 校验而失败；属于其他 session 的上下文仍被拒绝。
+不过滤，listing 与技能 hook 去重仍能看到 `enabled: false` 条目；执行期访问器与
+子代理容器执行门控（`hasEnabledHostHooks`）均检查可执行状态（过滤自身的
+`enabled: false` 与持久列表命中项，`trustGated` 决定匹配 project 作用域）。
+listing/session status 同样通过 `isSessionHookDisabledBySettings` 判定，
+HookSystem 在初始化与每次 reload 时同步这些列表。
+`HookSystem.setHookEnabled(nameOrKey, true)` 也能按 name 或稳定 key 清除
+session hook 的静音（并拒绝清除被设置持久禁用的条目）；`Config.startNewSession`
+仅在真实会话切换时清零熔断、去重签名、缺失命令告警与 HTTP `once` 记录（同 id
+resume 不会误清除）。ACP Session 也会把 transport 作用域的可信调用上下文重新绑定
+到 `/clear` 后的 Config id，后续 daemon prompt 不会因旧 id 校验而失败；属于其他
+session 的上下文仍被拒绝。
 
 ### 执行期容错
 
-- `executeCommandHookInBackground` 在结果没有错误对象时构造清晰错误：
-  `Hook failed with exit code <N>: <剥除 ANSI/控制字符后的 stderr 首个非空行，截断到 200 字符>`。
+- `executeCommandHookInBackground` 采用净化后的单行失败明细（`systemMessage`、
+  stderr、stdout 或 `Hook exited with code <N>`），不再退化为 `Unknown error`；
+  即使重复缺失命令通知被去重抑制，仍向熔断器记入失败结果。
 - `AsyncHookRegistry` 按 会话 + 单条 hook 的执行身份（`dedupKey`，未提供时
   回退 name）+ 消息 去重失败通知：首次出现进入模型上下文，相同重复只留在 debug
   日志。超时警告走同一路径。`clearSession` 遗忘该会话的签名，`HookSystem.reload()`
   清空全部签名，确保用户 reload 后若仍失败能收到新鲜通知。
 - `HookCircuitBreaker`（新模块）在会话内静音非阻塞 command/http hook：遇到
-  确定性缺失错误（spawn `ENOENT` 或退出 127）立即静音，或连续失败 3 次后静音
-  （阈值可配）。成功清零连击但绝不解开已生效的静音。取消与同步退出码 2 阻塞
-  结果不算运维失败（异步退出码 2 不能阻塞，仍计入失败）。`HookEventHandler`
-  在进度/遥测事件与 `if` 求值前跳过已静音 hook，`HookRunner.executeHook` 也
-  做防御性跳过并返回无 `output` 的成功结果，避免虚增 `stopHookCount` 或产出
-  合成输出；异步结果在后台执行完成时记录，而非启动时。
+  确定性缺失错误（spawn `ENOENT`，或 shell 形式退出 127 且 hook 自身的首个
+  可执行文件无法解析）立即静音，或连续失败 3 次后静音（阈值可配）。若 shell
+  hook 自身的可执行文件存在（例如 `bash audit.sh` 内部调用的命令退出 127），
+  则按普通失败计入 3 次阈值，并在静音文案中指明「hook 调用的命令未找到」而非
+  误导用户修改正常的 hook 路径。成功清零连击但绝不解开已生效的静音。取消与
+  同步退出码 2 阻塞结果不算运维失败（异步退出码 2 不能阻塞，仍计入失败）。
+  `HookEventHandler` 在进度/遥测事件与 `if` 求值前跳过已静音 hook，
+  `HookRunner.executeHook` 也做防御性跳过并返回无 `output` 的成功结果，避免
+  虚增 `stopHookCount` 或产出合成输出；异步结果在后台执行完成时记录，而非启动时。
 - Fail-closed 守卫：任何 `onFailure: 'block'` 的 hook 在任何事件上、无论失败
-  多少次都绝不自动静音。曾返回明确阻塞决定（同步 exit-2 或 HTTP deny）的 key
-  在显式 reset/reload 前也受保护，阻塞结果同时清零普通失败连击。function 与
-  prompt hook 同样不合格。每次查询（`isMuted` / `getMuteState`）都会复核
-  `isEligible(config)` 与该阻塞历史做纵深防御。
+  多少次都绝不自动静音。可拒绝工具执行事件（`PreToolUse`、`PermissionRequest`）
+  上的同步 command/HTTP hook 即使未设 `onFailure: 'block'` 也先验豁免（因其退出码
+  2 或 HTTP deny 即可拦截工具执行），而同事件上的异步 hook 不能阻塞、仍可自动
+  静音。其他事件上曾返回明确同步阻塞决定的 key 在显式 reset/reload 前也受保护，
+  阻塞结果同时清零普通失败连击。function 与 prompt hook 同样不合格。每次查询
+  （`isMuted` / `getMuteState`）都会复核 `isEligible(config, eventName)` 与该
+  阻塞历史做纵深防御。
 - 恢复路径：在当前 CLI 中，面向用户的恢复方式是重载 hooks（如运行 `/hooks`），
   会触发 `HookSystem.reload()` 重置熔断器与异步去重签名；`autoMuted` 文案直接
   指向重载 hooks，不承诺 PR 2 / PR 3 才落地的交互按钮。编程接口方面，
@@ -203,7 +217,10 @@ key 清除 session hook 的静音；`Config.startNewSession` 仅在真实会话�
   仍然 withheld。daemon 对 bootstrap Config、每个在建会话 Config 与已发布会话
   都执行这一流程，并读取各会话自己的 workspace 设置，避免主工作区开关串到
   其他工作区；发布前重新读取该 workspace 并再应用一次，覆盖创建时的旧快照。
-  审批路由也会 join 正在构造的 HookSystem 后再 reload。
+  审批路由也会 join 正在构造的 HookSystem 后再 reload。`runAcpAgent` 也为
+  bootstrap settings 持有 `SettingsWatcher`（在托管关闭、信号退出与连接关闭时释放），
+  文件变化时从磁盘重读最新设置并调用共享 `applyHooksReloadToKnownConfigs`，
+  因此 daemon/ACP 子进程无需显式 `workspaceReload` 即可热切换 `disableAllHooks`。
 - 初始化尚未完成时，setter 记住最新请求值：它立即参与执行门控，并在启动成功后
   收敛到该值，因此 watcher 已启动而 Config 尚在初始化时的编辑不会丢失。
 - 启动时跳过了 hook system（`disableAllHooks: true`）的情况下，启用会通过与
@@ -225,17 +242,22 @@ key 清除 session hook 的静音；`Config.startNewSession` 仅在真实会话�
 
 `buildHooksListing` 为每行计算 `hookKey`，仅当 `includeHealth(config)` 显式返回
 true 时才生成只读 `health` 诊断；未提供谓词就跳过探测，因此只读对话框不会
-仅为显示列表而访问文件系统。ACP/daemon 状态请求可用 `includeHealth: true`
+仅为显示列表而访问文件系统。ACP/daemon 状态请求在全部三个路由（`GET /workspace/hooks`、
+`GET /workspaces/:workspace/hooks`、`GET /session/:id/hooks`）与 TypeScript SDK
+客户端（`DaemonClient` / `WorkspaceDaemonClient`）上均支持 `includeHealth: true`
 显式获取并序列化诊断，普通状态调用不探测，避免在未展开、未请求的路径上执行
 同步 existsSync（在网络文件系统上尤其重要）。在纯设置路径上消费持久
 列表与单条 `enabled`，对 session 行读取不过滤的
 `getAllSessionHooks(sessionId)` 使 `enabled: false` 条目保持以
 `settingsDisabled` 可见，并把被熔断器静音的条目标记为
 `enabled: false, disabledReason: 'autoMuted'` 附带熔断器消息。原因优先级保持
-最外层优先：bare > safe > disableAllHooks > 信任 > 审批 > 条目开关 > 自动
-静音。openTUI 对话框的 exhaustive switch 新增 `'settingsDisabled'` 与
-`'autoMuted'` 分支（编译强制）；
-i18n 键已加 en、zh、zh-TW、ar、ru（后两者有键对齐测试），其余语言回退英文。
+最外层优先：bare > safe > disableAllHooks > 信任 > 审批 > 设置禁用 > 内存开关
+
+> 自动静音。openTUI 对话框的 exhaustive switch 新增 `'settingsDisabled'` 与
+> `'autoMuted'` 分支（编译强制），其只读详情页展示 `Key:`（并在存在静音或按需
+> 单行健康异常时展示 `Mute:` / `Health:`，列表页仍不触发探测），非交互
+> `/hooks list` 也会打印每条 hook 的稳定 `hookKey`；
+> i18n 键已加 en、zh、zh-TW、ar、ru（后两者有键对齐测试），其余语言回退英文。
 
 ## 设计决策与理由
 
@@ -263,8 +285,9 @@ i18n 键已加 en、zh、zh-TW、ar、ru（后两者有键对齐测试），其�
 
 ## 风险
 
-- 健康诊断是启发式的：非 darwin 平台上无关参数里的 `/Users/` 子串也会被标记。
-  这与本功能针对的注入 hook 签名一致；误报只是给用户的警告，不改变执行。
+- 健康诊断采用保守 fail-closed 策略：含未识别解释器/`env` 标志、heredoc、
+  命令/进程替换或 glob 的 hook 会保守返回 `ok` 而不冒误报风险，因此藏在这些
+  结构之后的坏路径不会被静态标出。
 - 消息精确去重会压制字节相同的重复，即使底层原因不同；首条通知仍点名失败。
   去重键包含按条执行身份（`dedupKey` / `getCircuitBreakerKey`），因此共享同
   一可执行文件但 `args` 不同的两条 hook（例如两条不同的 `node` 脚本）会各自

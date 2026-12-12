@@ -23,7 +23,6 @@ import {
   type SessionAgentNativeBinding,
 } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import {
-  buildHooksListing,
   type ContentGeneratorConfig,
   APPROVAL_MODE_INFO,
   APPROVAL_MODES,
@@ -142,7 +141,6 @@ import {
   type DeviceAuthorizationData,
   type DiscoveredMCPPrompt,
   type DiscoveredMCPResource,
-  type HookConfig,
   type McpBudgetEvent,
   type McpBudgetMode,
   type McpClientManager,
@@ -335,7 +333,15 @@ import {
   getDisplayMcpServerConfig,
 } from '../config/mcpServers.js';
 import { applyHooksReload, recomputeMcpGating } from '../config/hot-reload.js';
-import { buildSessionHooksStatus } from './session-hooks-status.js';
+import {
+  applyHooksReloadToConfigs,
+  startAcpHooksSettingsWatcher,
+} from './hooks-settings-reload.js';
+import {
+  buildSessionHooksStatus,
+  buildWorkspaceHooksStatus,
+  serializeHookConfig,
+} from './session-hooks-status.js';
 import {
   REDACTED_MCP_SECRET,
   redactMcpServerSecrets,
@@ -532,9 +538,6 @@ import {
   type ServeWorkspaceToolsStatus,
   type ServeSessionContextUsageStatus,
   type ServeSessionStatsStatus,
-  type ServeHookConfig,
-  type ServeHookEntry,
-  type ServeHookSource,
   type ServeSessionHooksStatus,
   type ServeWorkspaceHooksStatus,
   type ServeExtensionEntry,
@@ -636,7 +639,6 @@ import type { HistoryItemContextUsage } from '../ui/types.js';
 import { fireSessionDeleteHook } from '../hooks/session-delete-hook.js';
 import * as initialCwd from './initial-cwd.js';
 import {
-  formatCommandHook,
   isCommandHookArgs,
   isNonBlankHookCommand,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
@@ -3280,6 +3282,7 @@ export async function runAcpAgent(
     managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'];
     externalToolGuardRequired?: boolean;
     externalToolGuardProviderAttached?: boolean;
+    settingsWatcher?: import('../config/settingsWatcher.js').SettingsWatcher;
   },
 ) {
   if (config.getShellExecutionSandbox?.()) {
@@ -3487,6 +3490,16 @@ export async function runAcpAgent(
     throw err;
   }
 
+  const stopHooksSettingsWatcher = startAcpHooksSettingsWatcher(
+    settings,
+    () =>
+      agentInstance
+        ? agentInstance.applyHooksReloadToKnownConfigs(true)
+        : Promise.resolve(),
+    options?.settingsWatcher,
+  );
+  registerCleanup(stopHooksSettingsWatcher);
+
   // Both the SIGTERM handler and the IDE-initiated close path need
   // to drain the MCP pool before runExitCleanup. Single helper
   // closure keeps the timeout + log labels consistent.
@@ -3619,6 +3632,7 @@ export async function runAcpAgent(
       );
     }
     const terminal = agent.beginManagedShutdown();
+    stopHooksSettingsWatcher();
     managedShutdownPromise = (async () => {
       const failures: unknown[] = [];
       try {
@@ -3693,6 +3707,7 @@ export async function runAcpAgent(
         exitCode = 1;
         debugLogger.error('[ACP] Managed shutdown error:', err);
       } finally {
+        stopHooksSettingsWatcher();
         eventLoopMonitor.dispose();
       }
       try {
@@ -3774,6 +3789,7 @@ export async function runAcpAgent(
     }
     process.off('SIGTERM', shutdownHandler);
     process.off('SIGINT', shutdownHandler);
+    stopHooksSettingsWatcher();
     eventLoopMonitor.dispose();
   }
   if (shutdownFailures.length === 1) throw shutdownFailures[0];
@@ -4425,6 +4441,23 @@ class QwenAgent implements Agent {
         `Managed external tool guard v1 does not support ${operation}.`,
       );
     }
+  }
+
+  applyHooksReloadToKnownConfigs(
+    reloadPrimaryFromDisk = false,
+  ): Promise<Set<Config>> {
+    const primarySettings = reloadPrimaryFromDisk
+      ? loadRequestSettings(sessionWorkspaceRoot(this.config))
+      : this.settings;
+    return applyHooksReloadToConfigs(
+      this.config,
+      primarySettings,
+      [
+        ...this.initializingHookConfigs,
+        ...[...this.sessions.values()].map((session) => session.getConfig()),
+      ],
+      (config) => loadRequestSettings(sessionWorkspaceRoot(config)),
+    );
   }
 
   beginManagedShutdown(): {
@@ -10440,126 +10473,16 @@ class QwenAgent implements Agent {
     };
   }
 
-  private serializeHookConfig(config: HookConfig): ServeHookConfig {
-    switch (config.type) {
-      case 'command':
-        return {
-          type: 'command',
-          command: config.command,
-          ...(config.args !== undefined
-            ? { commandText: formatCommandHook(config) }
-            : {}),
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.env ? { env: config.env } : {}),
-          ...(config.async !== undefined ? { async: config.async } : {}),
-          ...(config.shell ? { shell: config.shell } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      case 'http':
-        return {
-          type: 'http',
-          url: config.url,
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.headers ? { headers: config.headers } : {}),
-          ...(config.allowedEnvVars
-            ? { allowedEnvVars: config.allowedEnvVars }
-            : {}),
-          ...(config.if !== undefined ? { if: config.if } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-          ...(config.once !== undefined ? { once: config.once } : {}),
-        };
-      case 'function':
-        return {
-          type: 'function',
-          ...(config.id !== undefined ? { id: config.id } : {}),
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.errorMessage !== undefined
-            ? { errorMessage: config.errorMessage }
-            : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      case 'prompt':
-        return {
-          type: 'prompt',
-          prompt: config.prompt,
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.model ? { model: config.model } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      default:
-        return { type: (config as { type: string }).type };
-    }
-  }
-
   private buildWorkspaceHooksStatus(
     config: Config,
     includeHealth = false,
   ): ServeWorkspaceHooksStatus {
     try {
-      const workspaceCwd = liveWorkspaceCwd(config);
-      const listing = buildHooksListing(config, {
-        includeHealth: () => includeHealth,
-      });
-      // The workspace view lists the registry only; session hooks have their
-      // own per-session status method. Entries a subagent attached while it
-      // runs sit in the registry too, but they are not workspace
-      // configuration.
-      const hooks: ServeHookEntry[] = listing.rows
-        .filter(
-          (row) => row.origin === 'registry' && row.agentScope === undefined,
-        )
-        .map(
-          (row): ServeHookEntry => ({
-            kind: 'hook',
-            eventName: row.eventName,
-            config: this.serializeHookConfig(row.config),
-            source: row.source as ServeHookSource,
-            ...(row.matcher ? { matcher: row.matcher } : {}),
-            ...(row.sequential !== undefined
-              ? { sequential: row.sequential }
-              : {}),
-            enabled: row.enabled,
-            ...(row.disabledReason
-              ? { disabledReason: row.disabledReason }
-              : {}),
-            hookKey: row.hookKey,
-            ...(row.health ? { health: row.health } : {}),
-            ...(row.muteMessage ? { muteMessage: row.muteMessage } : {}),
-          }),
-        );
-      return {
-        v: STATUS_SCHEMA_VERSION,
-        workspaceCwd,
-        initialized: true,
-        disabled: listing.allDisabled,
-        hooks,
-        events: IDLE_HOOK_EVENTS,
-        ...this.projectHooksApprovalCell(),
-      };
+      return buildWorkspaceHooksStatus(
+        config,
+        includeHealth,
+        this.projectHooksApprovalCell(),
+      );
     } catch (error) {
       let disabled = false;
       try {
@@ -10632,7 +10555,7 @@ class QwenAgent implements Agent {
       return buildSessionHooksStatus(
         config,
         sessionId,
-        (hookConfig) => this.serializeHookConfig(hookConfig),
+        serializeHookConfig,
         includeHealth,
       );
     } catch (error) {
@@ -16884,28 +16807,7 @@ class QwenAgent implements Agent {
         const sessions = [...this.sessions.entries()];
         const refreshed: string[] = [];
         const skipped: string[] = [];
-        const hookConfigs = new Set<Config>([
-          this.config,
-          ...this.initializingHookConfigs,
-          ...sessions.map(([, session]) => session.getConfig()),
-        ]);
-        const hookFailures = new Set<Config>();
-        await Promise.all(
-          [...hookConfigs].map(async (config) => {
-            try {
-              const settings =
-                config === this.config
-                  ? this.settings
-                  : loadRequestSettings(sessionWorkspaceRoot(config));
-              await applyHooksReload(config, settings);
-            } catch (error) {
-              hookFailures.add(config);
-              debugLogger.warn(
-                `reload: hooks failed for ${config.getSessionId()}: ${error}`,
-              );
-            }
-          }),
-        );
+        const hookFailures = await this.applyHooksReloadToKnownConfigs();
 
         const results = await Promise.allSettled(
           sessions.map(async ([id, session]) => {

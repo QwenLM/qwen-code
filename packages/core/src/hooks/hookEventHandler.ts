@@ -1106,8 +1106,11 @@ export class HookEventHandler {
       const candidates = [...registryHookConfigs, ...sessionHookConfigs];
       const breaker = this.hookRunner.getCircuitBreaker?.();
       const isAutoMuted = (config: HookConfig): boolean =>
-        breaker?.isMuted(getCircuitBreakerKey(config, eventName), config) ??
-        false;
+        breaker?.isMuted(
+          getCircuitBreakerKey(config, eventName),
+          config,
+          eventName,
+        ) ?? false;
       const hasIf = candidates.some((config) => 'if' in config && config.if);
       const checkBeforeStart =
         hasIf && sequential && eventName === HookEventName.PreToolUse;

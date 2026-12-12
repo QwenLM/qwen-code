@@ -70,12 +70,6 @@ function makeStub(options: {
   return stub;
 }
 
-const hook: CommandHookConfig = {
-  type: HookType.Command,
-  command: 'exit 1',
-  name: 'noisy',
-};
-
 async function makeSystem(options: Parameters<typeof makeStub>[0] = {}) {
   const stub = makeStub(options);
   const system = new HookSystem(stub as unknown as Config);
@@ -92,7 +86,7 @@ describe.skipIf(process.platform === 'win32')(
     it('reload() clears session auto-mutes and async failure dedup signatures', async () => {
       const asyncBroken: CommandHookConfig = {
         type: HookType.Command,
-        command: 'exit 127',
+        command: '/nonexistent/hook-pr1-reload-missing.sh',
         async: true,
         name: 'noisy-async',
       };
@@ -111,11 +105,15 @@ describe.skipIf(process.platform === 'win32')(
         () => expect(system.getPendingAsyncHooks()).toHaveLength(0),
         { timeout: 15000, interval: 25 },
       );
-      expect(breaker.isMuted(key, asyncBroken)).toBe(true);
+      expect(breaker.isMuted(key, asyncBroken, HookEventName.PreToolUse)).toBe(
+        true,
+      );
       expect(system.getPendingAsyncOutput().messages).toHaveLength(1);
 
       await system.reload();
-      expect(breaker.isMuted(key, asyncBroken)).toBe(false);
+      expect(breaker.isMuted(key, asyncBroken, HookEventName.PreToolUse)).toBe(
+        false,
+      );
 
       // After reload, if it still fails, the user receives a fresh failure notice.
       await system.firePreToolUseEvent(
@@ -132,28 +130,36 @@ describe.skipIf(process.platform === 'win32')(
     });
 
     it('programmatically re-enabling a hook by name or stable key clears its auto-mute', async () => {
+      const missingNamed: CommandHookConfig = {
+        type: HookType.Command,
+        command: '/nonexistent/hook-pr1-named.sh',
+        name: 'noisy',
+      };
       const unnamed: CommandHookConfig = {
         type: HookType.Command,
-        command: 'exit 127',
+        command: '/nonexistent/hook-pr1-unnamed.sh',
       };
       const { system } = await makeSystem({
         userHooks: {
-          [HookEventName.PreToolUse]: [{ hooks: [hook, unnamed] }],
+          [HookEventName.PostToolUse]: [{ hooks: [missingNamed, unnamed] }],
         },
       });
       const breaker = system.getHookCircuitBreaker();
-      const namedKey = getCircuitBreakerKey(hook, HookEventName.PreToolUse);
+      const namedKey = getCircuitBreakerKey(
+        missingNamed,
+        HookEventName.PostToolUse,
+      );
       const unnamedBreakerKey = getCircuitBreakerKey(
         unnamed,
-        HookEventName.PreToolUse,
+        HookEventName.PostToolUse,
       );
       const unnamedStableKey = computeHookKey(
         unnamed,
-        HookEventName.PreToolUse,
+        HookEventName.PostToolUse,
       );
-      breaker.recordFailure(namedKey, hook, {
-        hookConfig: hook,
-        eventName: HookEventName.PreToolUse,
+      breaker.recordFailure(namedKey, missingNamed, {
+        hookConfig: missingNamed,
+        eventName: HookEventName.PostToolUse,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
@@ -161,21 +167,31 @@ describe.skipIf(process.platform === 'win32')(
       });
       breaker.recordFailure(unnamedBreakerKey, unnamed, {
         hookConfig: unnamed,
-        eventName: HookEventName.PreToolUse,
+        eventName: HookEventName.PostToolUse,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
         duration: 1,
       });
-      expect(breaker.isMuted(namedKey, hook)).toBe(true);
-      expect(breaker.isMuted(unnamedBreakerKey, unnamed)).toBe(true);
+      expect(
+        breaker.isMuted(namedKey, missingNamed, HookEventName.PostToolUse),
+      ).toBe(true);
+      expect(
+        breaker.isMuted(unnamedBreakerKey, unnamed, HookEventName.PostToolUse),
+      ).toBe(true);
 
       system.setHookEnabled('noisy', true);
-      expect(breaker.isMuted(namedKey, hook)).toBe(false);
-      expect(breaker.isMuted(unnamedBreakerKey, unnamed)).toBe(true);
+      expect(
+        breaker.isMuted(namedKey, missingNamed, HookEventName.PostToolUse),
+      ).toBe(false);
+      expect(
+        breaker.isMuted(unnamedBreakerKey, unnamed, HookEventName.PostToolUse),
+      ).toBe(true);
 
       system.setHookEnabled(unnamedStableKey, true);
-      expect(breaker.isMuted(unnamedBreakerKey, unnamed)).toBe(false);
+      expect(
+        breaker.isMuted(unnamedBreakerKey, unnamed, HookEventName.PostToolUse),
+      ).toBe(false);
     });
 
     it('re-enabling named and unnamed async hooks clears the dedup notice too', async () => {
@@ -183,7 +199,7 @@ describe.skipIf(process.platform === 'win32')(
         const marker = join(tmpRoot(), `recovery-${hookName ?? 'unnamed'}.log`);
         const asyncBroken: CommandHookConfig = {
           type: HookType.Command,
-          command: `echo ran >> "${marker}"; exit 127`,
+          command: `echo ran >> "${marker}"; exit 1`,
           async: true,
           ...(hookName ? { name: hookName } : {}),
         };
@@ -192,23 +208,29 @@ describe.skipIf(process.platform === 'win32')(
         });
         const breaker = system.getHookCircuitBreaker();
         const key = getCircuitBreakerKey(asyncBroken, HookEventName.PreToolUse);
-        await system.firePreToolUseEvent(
-          'Bash',
-          {},
-          `recovery-before-${hookName ?? 'unnamed'}`,
-          PermissionMode.Default,
-        );
-        await vi.waitFor(
-          () => expect(system.getPendingAsyncHooks()).toHaveLength(0),
-          { timeout: 15000, interval: 25 },
-        );
-        expect(breaker.isMuted(key, asyncBroken)).toBe(true);
+        for (let i = 0; i < 3; i++) {
+          await system.firePreToolUseEvent(
+            'Bash',
+            {},
+            `recovery-before-${hookName ?? 'unnamed'}-${i}`,
+            PermissionMode.Default,
+          );
+          await vi.waitFor(
+            () => expect(system.getPendingAsyncHooks()).toHaveLength(0),
+            { timeout: 15000, interval: 25 },
+          );
+        }
+        expect(
+          breaker.isMuted(key, asyncBroken, HookEventName.PreToolUse),
+        ).toBe(true);
         expect(system.getPendingAsyncOutput().messages).toHaveLength(1);
 
         const identifier =
           hookName ?? computeHookKey(asyncBroken, HookEventName.PreToolUse);
         system.setHookEnabled(identifier, true);
-        expect(breaker.isMuted(key, asyncBroken)).toBe(false);
+        expect(
+          breaker.isMuted(key, asyncBroken, HookEventName.PreToolUse),
+        ).toBe(false);
 
         // Both named and unnamed hooks must report a fresh failure notice on the
         // next invocation after recovery, not stay silently deduplicated.
@@ -223,7 +245,7 @@ describe.skipIf(process.platform === 'win32')(
           { timeout: 15000, interval: 25 },
         );
         expect(system.getPendingAsyncOutput().messages).toHaveLength(1);
-        expect(readFileSync(marker, 'utf8').trim().split('\n')).toHaveLength(2);
+        expect(readFileSync(marker, 'utf8').trim().split('\n')).toHaveLength(4);
       }
     });
 
@@ -282,27 +304,35 @@ describe.skipIf(process.platform === 'win32')(
       const { system } = await makeSystem();
       const config: CommandHookConfig = {
         type: HookType.Command,
-        command: 'exit 127',
+        command: '/nonexistent/hook-pr1-skill-guard.sh',
         name: 'skill-guard',
       };
       system
         .getSessionHooksManager()
-        .addSessionHook('session-1', HookEventName.PreToolUse, 'Bash', config);
-      const key = getCircuitBreakerKey(config, HookEventName.PreToolUse);
+        .addSessionHook('session-1', HookEventName.PostToolUse, 'Bash', config);
+      const key = getCircuitBreakerKey(config, HookEventName.PostToolUse);
       system.getHookCircuitBreaker().recordFailure(key, config, {
         hookConfig: config,
-        eventName: HookEventName.PreToolUse,
+        eventName: HookEventName.PostToolUse,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
         duration: 1,
       });
-      expect(system.getHookCircuitBreaker().isMuted(key, config)).toBe(true);
+      expect(
+        system
+          .getHookCircuitBreaker()
+          .isMuted(key, config, HookEventName.PostToolUse),
+      ).toBe(true);
       system.setHookEnabled(
-        computeHookKey(config, HookEventName.PreToolUse, 'Bash'),
+        computeHookKey(config, HookEventName.PostToolUse, 'Bash'),
         true,
       );
-      expect(system.getHookCircuitBreaker().isMuted(key, config)).toBe(false);
+      expect(
+        system
+          .getHookCircuitBreaker()
+          .isMuted(key, config, HookEventName.PostToolUse),
+      ).toBe(false);
     });
 
     it('clears a recovered session hook async failure notice', async () => {
@@ -345,7 +375,7 @@ describe.skipIf(process.platform === 'win32')(
                 hooks: [
                   {
                     type: HookType.Command,
-                    command: 'exit 127',
+                    command: '/nonexistent/hook-pr1-stop-missing.sh',
                     name: 'bad-stop',
                   },
                 ],
@@ -447,6 +477,64 @@ describe.skipIf(process.platform === 'win32')(
         PermissionMode.Default,
       );
       expect(existsSync(marker)).toBe(true);
+    });
+
+    it('retains async failure signatures when setHookEnabled refuses a persistently disabled hook', async () => {
+      const asyncBroken: CommandHookConfig = {
+        type: HookType.Command,
+        command: 'exit 1',
+        async: true,
+        name: 'persisted-off',
+      };
+      const userHooks: {
+        [K in HookEventName]?: HookDefinition[];
+      } & { disabled?: string[] } = {
+        [HookEventName.PreToolUse]: [{ hooks: [asyncBroken] }],
+      };
+      const { system } = await makeSystem({ userHooks });
+      await system.firePreToolUseEvent(
+        'Bash',
+        {},
+        's2-before',
+        PermissionMode.Default,
+      );
+      await vi.waitFor(
+        () => expect(system.getPendingAsyncHooks()).toHaveLength(0),
+        { timeout: 15000, interval: 25 },
+      );
+      const asyncRegistry = (
+        system as unknown as {
+          hookRunner: {
+            getAsyncRegistry(): {
+              emittedFailureSignatures: Set<string>;
+            };
+          };
+        }
+      ).hookRunner.getAsyncRegistry();
+      expect(asyncRegistry.emittedFailureSignatures.size).toBe(1);
+
+      // Persistently disable via settings and reload (simulate a fresh
+      // signature recorded while persistently disabled).
+      userHooks.disabled = ['persisted-off'];
+      await system.reload();
+      const breakerKey = getCircuitBreakerKey(
+        asyncBroken,
+        HookEventName.PreToolUse,
+      );
+      asyncRegistry.emittedFailureSignatures.add(
+        `session-1\0${breakerKey}\0synthetic`,
+      );
+      system.setHookEnabled('persisted-off', true);
+      expect(asyncRegistry.emittedFailureSignatures.size).toBe(1);
+
+      // Removing the persistent disable and reloading lets recovery clear it.
+      userHooks.disabled = [];
+      await system.reload();
+      asyncRegistry.emittedFailureSignatures.add(
+        `session-1\0${breakerKey}\0synthetic`,
+      );
+      system.setHookEnabled('persisted-off', true);
+      expect(asyncRegistry.emittedFailureSignatures.size).toBe(0);
     });
   },
 );

@@ -191,13 +191,16 @@ function resolveEnvVarsInObjectInternal<T>(
     if (isCommandHook) {
       const hook = newObj as Record<string, unknown>;
       if (typeof raw['command'] === 'string') {
-        hook['commandForDisplay'] = raw['command'];
-        hook['command'] = resolveEnvVarsInString(
+        const resolved = resolveEnvVarsInString(
           raw['command'],
           customEnv,
           options,
           isExecHook,
         );
+        hook['command'] = resolved;
+        if (resolved !== raw['command']) {
+          hook['commandForDisplay'] = raw['command'];
+        }
       }
       if (isExecHook) {
         const expand = (value: string) =>

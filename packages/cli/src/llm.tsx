@@ -1217,12 +1217,13 @@ export async function main() {
 
       // Same plumbing for disableAllHooks edits: toggle hooks live without a
       // session restart (fail-closed in bare/safe/policy-locked sessions).
-      const disposeDisableAllHooksHotReload = registerDisableAllHooksHotReload(
-        settingsWatcher,
-        settings,
-        config,
-      );
-      registerCleanup(disposeDisableAllHooksHotReload);
+      // In ACP mode, runAcpAgent attaches the listener to this shared watcher
+      // so live sessions reconcile before the bootstrap config flips.
+      if (!config.getExperimentalZedIntegration()) {
+        const disposeDisableAllHooksHotReload =
+          registerDisableAllHooksHotReload(settingsWatcher, settings, config);
+        registerCleanup(disposeDisableAllHooksHotReload);
+      }
     }
 
     registerLspHotReload(config, registerCleanup);
@@ -1432,6 +1433,7 @@ export async function main() {
             privateAcpParentCapability !== undefined &&
             privateExternalToolGuardProvider ===
               EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
+          settingsWatcher,
         });
       } finally {
         // Clean up child processes even when ACP setup or shutdown fails.

@@ -5,9 +5,17 @@
  */
 
 import { existsSync } from 'node:fs';
-import path from 'node:path';
-import { HookType, type CommandHookConfig, type HookConfig } from './types.js';
+import * as path from 'node:path';
 import { describeHookTimeout } from './hook-timeout.js';
+import { HookType, type CommandHookConfig, type HookConfig } from './types.js';
+
+export type HookHealthLevel = 'ok' | 'warning' | 'broken';
+
+export type HookHealthCode =
+  | 'missing_executable'
+  | 'missing_script'
+  | 'platform_path_mismatch'
+  | 'legacy_ms_timeout';
 
 /**
  * Read-only local health diagnosis of a configured hook. Never executes the
@@ -15,16 +23,11 @@ import { describeHookTimeout } from './hook-timeout.js';
  * inspection only, so a listing can render them without side effects.
  */
 export interface HookHealthStatus {
-  status: 'ok' | 'warning' | 'broken';
-  code?:
-    | 'missing_executable'
-    | 'missing_script'
-    | 'platform_path_mismatch'
-    | 'legacy_ms_timeout';
+  status: HookHealthLevel;
+  code?: HookHealthCode;
   message?: string;
 }
 
-/** Interpreters whose first non-flag absolute-path argument is a script. */
 const SCRIPT_INTERPRETERS = new Set([
   'bash',
   'sh',
@@ -34,186 +37,198 @@ const SCRIPT_INTERPRETERS = new Set([
   'python3',
 ]);
 
-/**
- * Interpreter flags that switch the invocation from "run a script file" to
- * inline code or module execution, so later positional args are not script
- * paths.
- */
-const INLINE_CODE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
-  bash: new Set(['-c']),
-  sh: new Set(['-c']),
-  zsh: new Set(['-c']),
-  node: new Set(['-e', '--eval', '-p', '--print']),
-  python: new Set(['-c', '-m']),
-  python3: new Set(['-c', '-m']),
-};
+// Positively known no-argument / fixed-arity flags per interpreter. Any other
+// flag fails closed (returns no script) so unknown value-taking flags such as
+// `bash --init-file <rc>` are never misread as the script path.
+const SHELL_NO_ARG_SHORT_FLAGS = /^[+-][aefhmnuvxlp]+$/;
+const PYTHON_NO_ARG_SHORT_FLAGS = /^-[BEIOsSuvqP]+$/;
+const NODE_NO_ARG_FLAGS = new Set([
+  '--experimental-strip-types',
+  '--no-warnings',
+  '--enable-source-maps',
+  '--trace-warnings',
+  '--preserve-symlinks',
+  '--expose-gc',
+  '--no-deprecation',
+]);
 
-/**
- * Interpreter flags that consume the next argument as their own value rather
- * than a script path (so `bash -o errexit /abs/script.sh` probes the script,
- * not `errexit`).
- */
-const VALUE_TAKING_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
-  bash: new Set(['-o', '+o']),
-  sh: new Set(['-o', '+o']),
-  zsh: new Set(['-o', '+o']),
-  node: new Set(['-r', '--require', '--import', '--loader', '--conditions']),
-  python: new Set(['-W', '-X']),
-  python3: new Set(['-W', '-X']),
-};
+const ENV_NO_ARG_FLAGS = new Set([
+  '-i',
+  '--ignore-environment',
+  '-0',
+  '--null',
+  '-v',
+  '--debug',
+]);
+const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir']);
 
 const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /**
- * Matches a macOS `/Users/...` path token without false-positiving on URLs
- * (`https://example.com/Users/me`) or POSIX-slash Windows drive paths
- * (`C:/Users/alice/...`).
+ * Static, read-only health check for a configured hook. Never executes the
+ * hook or makes network calls. Non-command hooks always report `{ status: 'ok' }`.
  */
-const MACOS_USERS_PATH_RE = /(?:^|[\s"'(;|&])\/Users\//;
-const MACOS_APP_CONTENTS_PATH_RE = /(?:^|[\s"'(;|&])\/[^\s]*\.app\/Contents\//;
-
-const OK: HookHealthStatus = { status: 'ok' };
-
-function hasUncertainShellSyntax(text: string): boolean {
-  if (/<<-?\s*['"]?[A-Za-z_][\w-]*/.test(text)) return true;
-  if (text.includes('$(') || text.includes('`')) return true;
-  return ['*', '?', '[', ']', '{', '}'].some((token) => text.includes(token));
-}
-
 export function inspectHookHealth(config: HookConfig): HookHealthStatus {
-  if (config.type !== HookType.Command) return OK;
-
-  const pathProblem = inspectCommandPaths(config);
-  if (pathProblem) return pathProblem;
-
-  // Match the runner's timeout reading, including numeric string values.
-  if (
-    describeHookTimeout(HookType.Command, config.timeout).source ===
-    'legacy-milliseconds'
-  ) {
-    return {
-      status: 'warning',
-      code: 'legacy_ms_timeout',
-      message:
-        `Timeout ${config.timeout} is interpreted as legacy milliseconds; ` +
-        'use seconds (for example 10) for new configurations.',
-    };
+  if (config.type !== HookType.Command) {
+    return { status: 'ok' };
   }
-  return OK;
-}
 
-function inspectCommandPaths(
-  config: CommandHookConfig,
-): HookHealthStatus | undefined {
-  const command = typeof config.command === 'string' ? config.command : '';
+  const command = config.command;
   const args = Array.isArray(config.args)
     ? config.args.filter((arg): arg is string => typeof arg === 'string')
     : undefined;
-  const text = args ? [command, ...args].join(' ') : command;
+  const text = formatCommandText(command, args);
 
-  // Globs and heredocs require runtime expansion, and $(...) executes a
-  // command to obtain the path. We cannot probe those safely and read-only,
-  // so report no diagnosis instead of claiming a healthy hook is broken.
-  if (hasUncertainShellSyntax(text)) return undefined;
+  const pathProblem =
+    args !== undefined
+      ? inspectExecForm(command, args, text)
+      : inspectShellForm(command, text);
+  if (pathProblem) {
+    return pathProblem;
+  }
 
-  if (args) {
-    // Exec form: the command itself is the executable.
-    const platformProblem = platformPathProblem(command, text);
-    if (platformProblem) return platformProblem;
-    if (isProbeableAbsolutePath(command) && !existsSync(command)) {
-      return {
-        status: 'broken',
-        code: 'missing_executable',
-        message: `Executable not found: ${command}`,
-      };
-    }
-    const unwrapped = unwrapEnvCommand(command, args);
-    const unwrappedPlatformProblem = platformPathProblem(
-      unwrapped.executable,
-      text,
-    );
-    if (unwrappedPlatformProblem) return unwrappedPlatformProblem;
-    if (
-      unwrapped.executable !== command &&
-      isProbeableAbsolutePath(unwrapped.executable) &&
-      !existsSync(unwrapped.executable)
-    ) {
-      return {
-        status: 'broken',
-        code: 'missing_executable',
-        message: `Executable not found: ${unwrapped.executable}`,
-      };
-    }
-    const script = findInterpreterScriptArg(
-      unwrapped.executable,
-      unwrapped.args,
-    );
-    if (script) {
-      const scriptPlatformProblem = platformPathProblem(script, text);
-      if (scriptPlatformProblem) return scriptPlatformProblem;
-      if (!existsSync(script)) {
-        return {
-          status: 'broken',
-          code: 'missing_script',
-          message: `Script not found: ${script}`,
-        };
-      }
-    }
+  const timeoutProblem = inspectTimeout(config);
+  if (timeoutProblem) {
+    return timeoutProblem;
+  }
+
+  return { status: 'ok' };
+}
+
+function formatCommandText(command: string, args?: string[]): string {
+  return args && args.length > 0 ? `${command} ${args.join(' ')}` : command;
+}
+
+function inspectExecForm(
+  command: string,
+  args: string[],
+  text: string,
+): HookHealthStatus | undefined {
+  const platformProblem = inspectInvocationPlatformPaths(command, args, text);
+  if (platformProblem) {
+    return platformProblem;
+  }
+  return inspectInvocationMissingPaths(command, args);
+}
+
+function inspectShellForm(
+  command: string,
+  text: string,
+): HookHealthStatus | undefined {
+  if (hasUnsupportedShellConstruct(command)) {
+    return undefined;
+  }
+  const segments = shellCommandSegments(command);
+  if (!segments) {
     return undefined;
   }
 
-  // Shell form: split into unquoted command segments (stripping shell
-  // operators like `;`, `&&`, `||`, `|`, and redirection targets) so a
-  // healthy `bash /tmp/real.sh; echo ok` is never misread as `/tmp/real.sh;`.
-  const segments = shellCommandSegments(command);
   for (const segment of segments) {
-    let idx = 0;
-    while (idx < segment.length && ENV_ASSIGNMENT_RE.test(segment[idx])) {
-      idx++;
-    }
-    const head = segment[idx];
-    if (!head) continue;
-    const platformProblem = platformPathProblem(head, text);
-    if (platformProblem) return platformProblem;
-    if (isProbeableAbsolutePath(head) && !existsSync(head)) {
-      return {
-        status: 'broken',
-        code: 'missing_executable',
-        message: `Executable not found: ${head}`,
-      };
-    }
-    const unwrapped = unwrapEnvCommand(head, segment.slice(idx + 1));
-    const unwrappedPlatformProblem = platformPathProblem(
-      unwrapped.executable,
+    const split = splitSegmentHead(segment);
+    if (!split) continue;
+    const platformProblem = inspectInvocationPlatformPaths(
+      split.head,
+      split.rest,
       text,
     );
-    if (unwrappedPlatformProblem) return unwrappedPlatformProblem;
-    if (
-      unwrapped.executable !== head &&
-      isProbeableAbsolutePath(unwrapped.executable) &&
-      !existsSync(unwrapped.executable)
-    ) {
-      return {
-        status: 'broken',
-        code: 'missing_executable',
-        message: `Executable not found: ${unwrapped.executable}`,
-      };
+    if (platformProblem) {
+      return platformProblem;
     }
-    const script = findInterpreterScriptArg(
-      unwrapped.executable,
-      unwrapped.args,
+  }
+
+  if (hasShellGlobOrBrace(command)) {
+    return undefined;
+  }
+
+  for (const segment of segments) {
+    const split = splitSegmentHead(segment);
+    if (!split) continue;
+    const missingProblem = inspectInvocationMissingPaths(
+      split.head,
+      split.rest,
     );
-    if (script) {
-      const scriptPlatformProblem = platformPathProblem(script, text);
-      if (scriptPlatformProblem) return scriptPlatformProblem;
-      if (!existsSync(script)) {
-        return {
-          status: 'broken',
-          code: 'missing_script',
-          message: `Script not found: ${script}`,
-        };
-      }
+    if (missingProblem) {
+      return missingProblem;
     }
+  }
+  return undefined;
+}
+
+function splitSegmentHead(
+  segment: string[],
+): { head: string; rest: string[] } | undefined {
+  const headIndex = segment.findIndex(
+    (token) => !ENV_ASSIGNMENT_RE.test(token),
+  );
+  if (headIndex === -1) return undefined;
+  return {
+    head: segment[headIndex],
+    rest: segment.slice(headIndex + 1),
+  };
+}
+
+function inspectInvocationPlatformPaths(
+  head: string,
+  rest: string[],
+  text: string,
+): HookHealthStatus | undefined {
+  const headPlatform = platformPathProblem(head, text);
+  if (headPlatform) {
+    return headPlatform;
+  }
+  const unwrapped = unwrapEnvCommand(head, rest);
+  if (!unwrapped) {
+    return undefined;
+  }
+  if (unwrapped.executable !== head) {
+    const unwrappedPlatform = platformPathProblem(unwrapped.executable, text);
+    if (unwrappedPlatform) {
+      return unwrappedPlatform;
+    }
+  }
+  const script = findInterpreterScriptArg(unwrapped.executable, unwrapped.args);
+  if (script) {
+    const scriptPlatform = platformPathProblem(script, text);
+    if (scriptPlatform) {
+      return scriptPlatform;
+    }
+  }
+  return undefined;
+}
+
+function inspectInvocationMissingPaths(
+  head: string,
+  rest: string[],
+): HookHealthStatus | undefined {
+  if (isProbeableAbsolutePath(head) && !existsSync(head)) {
+    return {
+      status: 'broken',
+      code: 'missing_executable',
+      message: `Executable not found: ${head}`,
+    };
+  }
+  const unwrapped = unwrapEnvCommand(head, rest);
+  if (!unwrapped) {
+    return undefined;
+  }
+  if (
+    unwrapped.executable !== head &&
+    isProbeableAbsolutePath(unwrapped.executable) &&
+    !existsSync(unwrapped.executable)
+  ) {
+    return {
+      status: 'broken',
+      code: 'missing_executable',
+      message: `Executable not found: ${unwrapped.executable}`,
+    };
+  }
+  const script = findInterpreterScriptArg(unwrapped.executable, unwrapped.args);
+  if (script && isProbeableAbsolutePath(script) && !existsSync(script)) {
+    return {
+      status: 'broken',
+      code: 'missing_script',
+      message: `Script not found: ${script}`,
+    };
   }
   return undefined;
 }
@@ -222,30 +237,93 @@ function platformPathProblem(
   candidate: string,
   text: string,
 ): HookHealthStatus | undefined {
-  if (
-    process.platform === 'darwin' ||
-    (!MACOS_USERS_PATH_RE.test(candidate) &&
-      !MACOS_APP_CONTENTS_PATH_RE.test(candidate))
-  ) {
+  if (!hasMacPlatformPath(candidate)) {
     return undefined;
   }
   return {
     status: 'broken',
     code: 'platform_path_mismatch',
-    message: `Command references a macOS-style path on ${process.platform}: ${text}`,
+    message: `Hook references a macOS path on ${process.platform}: ${text}`,
   };
 }
 
+function hasMacPlatformPath(candidate: string): boolean {
+  if (process.platform === 'darwin') {
+    return false;
+  }
+  if (!candidate || candidate.includes('$') || candidate.includes('`')) {
+    return false;
+  }
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(candidate)) {
+    return false;
+  }
+  // Windows drive paths such as `C:/Users/...` are native Windows paths, not macOS.
+  if (/^[A-Za-z]:[\\/]/.test(candidate)) {
+    return false;
+  }
+  return (
+    candidate.startsWith('/Users/') ||
+    candidate === '/Users' ||
+    (candidate.startsWith('/') && candidate.includes('.app/Contents/'))
+  );
+}
+
+function hasUnsupportedShellConstruct(command: string): boolean {
+  return (
+    command.includes('<<') ||
+    command.includes('$(') ||
+    command.includes('`') ||
+    command.includes('<(') ||
+    command.includes('>(')
+  );
+}
+
+function hasShellGlobOrBrace(command: string): boolean {
+  return /[*?[\]{}]/.test(command);
+}
+
+function inspectTimeout(
+  config: CommandHookConfig,
+): HookHealthStatus | undefined {
+  const described = describeHookTimeout(HookType.Command, config.timeout);
+  if (described.source !== 'legacy-milliseconds') {
+    return undefined;
+  }
+  return {
+    status: 'warning',
+    code: 'legacy_ms_timeout',
+    message: `Timeout ${described.timeoutMs} looks like milliseconds; command hook timeouts are in seconds.`,
+  };
+}
+
+function isProbeableAbsolutePath(token: string): boolean {
+  if (!token || token.includes('$') || token.includes('`')) {
+    return false;
+  }
+  if (path.isAbsolute(token)) {
+    return true;
+  }
+  return process.platform === 'win32' && path.win32.isAbsolute(token);
+}
+
+function commandBasename(token: string): string {
+  const normalized = token.replace(/\\/g, '/');
+  const slash = normalized.lastIndexOf('/');
+  const base = slash === -1 ? normalized : normalized.slice(slash + 1);
+  return base.toLowerCase().replace(/\.exe$/, '');
+}
+
 /**
- * Unwrap `/usr/bin/env [-S] [KEY=VAL ...] <cmd> <args...>` so hooks written as
- * `env bash /abs/script.sh` or `/usr/bin/env python3 /abs/script.py` probe the
- * underlying command and script.
+ * Unwrap `env [options] [VAR=VAL ...] <command> [args...]`, including `-S`.
+ * Returns `undefined` (fail closed) on unrecognized flags or malformed `-S`.
  */
 function unwrapEnvCommand(
   executable: string,
-  args: readonly string[],
-): { executable: string; args: readonly string[] } {
-  if (path.basename(executable) !== 'env') return { executable, args };
+  args: string[],
+): { executable: string; args: string[] } | undefined {
+  if (commandBasename(executable) !== 'env') {
+    return { executable, args };
+  }
   let i = 0;
   while (i < args.length) {
     const arg = args[i];
@@ -254,80 +332,104 @@ function unwrapEnvCommand(
       break;
     }
     if (arg === '-S' || arg === '--split-string') {
-      const segments = shellCommandSegments(args[i + 1] ?? '');
-      const [executable, ...splitArgs] = segments[0] ?? [];
+      const splitSpec = args[i + 1];
+      if (!splitSpec || hasUnsupportedShellConstruct(splitSpec)) {
+        return undefined;
+      }
+      const splitSegments = shellCommandSegments(splitSpec);
+      if (!splitSegments || splitSegments.length !== 1) {
+        return undefined;
+      }
+      const split = splitSegmentHead(splitSegments[0]);
+      if (!split) {
+        return undefined;
+      }
       return {
-        executable: executable ?? '',
-        args: [...splitArgs, ...args.slice(i + 2)],
+        executable: split.head,
+        args: [...split.rest, ...args.slice(i + 2)],
       };
     }
-    if (arg === '-u' || arg === '-C' || arg === '--chdir') {
+    if (ENV_NO_ARG_FLAGS.has(arg)) {
+      i++;
+      continue;
+    }
+    if (ENV_VALUE_FLAGS.has(arg)) {
+      if (i + 1 >= args.length) {
+        return undefined;
+      }
       i += 2;
       continue;
     }
-    if (arg.startsWith('-') || ENV_ASSIGNMENT_RE.test(arg)) {
+    if (arg.startsWith('--unset=') || arg.startsWith('--chdir=')) {
+      i++;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      return undefined;
+    }
+    if (ENV_ASSIGNMENT_RE.test(arg)) {
       i++;
       continue;
     }
     break;
   }
-  if (i >= args.length) return { executable, args };
+  if (i >= args.length) {
+    return undefined;
+  }
   return { executable: args[i], args: args.slice(i + 1) };
 }
 
 /**
- * Only probe literal absolute paths: unexpanded shell variables (`$VAR`,
- * `${VAR}`, `` `cmd` ``) and exec-form project-dir placeholders are resolved
- * at runtime, not on disk as literal text.
+ * Returns the script-path argument for a known script interpreter, failing
+ * closed (`undefined`) on any unrecognized flag.
  */
-function isProbeableAbsolutePath(candidate: string): boolean {
-  if (!path.isAbsolute(candidate) && !path.win32.isAbsolute(candidate)) {
-    return false;
-  }
-  if (candidate.includes('$') || candidate.includes('`')) {
-    return false;
-  }
-  return true;
-}
-
 function findInterpreterScriptArg(
   executable: string,
-  args: readonly string[],
+  args: string[],
 ): string | undefined {
-  const interpreter = path.basename(executable);
-  if (!SCRIPT_INTERPRETERS.has(interpreter)) return undefined;
-  const inlineFlags = INLINE_CODE_FLAGS[interpreter];
-  const valueFlags = VALUE_TAKING_FLAGS[interpreter];
+  const base = commandBasename(executable);
+  if (!SCRIPT_INTERPRETERS.has(base)) {
+    return undefined;
+  }
+  const isShell = base === 'bash' || base === 'sh' || base === 'zsh';
+  const isPython = base === 'python' || base === 'python3';
 
-  let endOfOptions = false;
+  let afterDoubleDash = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (!endOfOptions) {
-      if (arg === '--') {
-        endOfOptions = true;
-        continue;
-      }
-      if (inlineFlags?.has(arg)) {
-        return undefined;
-      }
-      if (valueFlags?.has(arg)) {
+    if (afterDoubleDash) {
+      return arg;
+    }
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!arg.startsWith('-') && !(isShell && arg.startsWith('+'))) {
+      return arg;
+    }
+    if (isShell) {
+      if (arg === '-o' || arg === '+o') {
+        if (i + 1 >= args.length) {
+          return undefined;
+        }
         i++;
         continue;
       }
-      if (arg.startsWith('-') && arg.length > 1) {
-        // Combined short shell flags such as `-eu` or `-ec`: if `-c` is
-        // bundled (`-ec`), the next token is inline code, not a script file.
-        if (
-          !arg.startsWith('--') &&
-          inlineFlags?.has('-c') &&
-          arg.includes('c')
-        ) {
-          return undefined;
-        }
+      if (SHELL_NO_ARG_SHORT_FLAGS.test(arg)) {
         continue;
       }
+      return undefined;
     }
-    return isProbeableAbsolutePath(arg) ? arg : undefined;
+    if (isPython) {
+      if (PYTHON_NO_ARG_SHORT_FLAGS.test(arg)) {
+        continue;
+      }
+      return undefined;
+    }
+    if (NODE_NO_ARG_FLAGS.has(arg)) {
+      continue;
+    }
+    return undefined;
   }
   return undefined;
 }
@@ -338,46 +440,62 @@ type ShellToken =
   | { kind: 'redir' };
 
 /**
- * Split a shell command into per-command word lists, honoring single/double
- * quotes and backslash escapes outside single quotes. Unquoted separators
- * (`;`, `&&`, `||`, `|`, `&`, `(`, `)`, newlines) start a new command
- * segment, and redirection targets (`>`, `>>`, `<`, `2>`) are dropped so
- * they are never mistaken for executables or scripts.
+ * Splits a shell command line into simple command segments (`;` / `&&` / `||`
+ * / `|` / newline), dropping redirection targets. Returns `undefined` (fail
+ * closed) on unclosed quotes or malformed/dangling redirections.
  */
-function shellCommandSegments(command: string): string[][] {
+function shellCommandSegments(command: string): string[][] | undefined {
   const tokens = tokenizeShell(command);
+  if (!tokens) {
+    return undefined;
+  }
   const segments: string[][] = [];
   let current: string[] = [];
-  let skipNextWord = false;
-
+  let expectRedirTarget = false;
   for (const token of tokens) {
     if (token.kind === 'sep') {
-      skipNextWord = false;
+      if (expectRedirTarget) {
+        return undefined;
+      }
       if (current.length > 0) {
         segments.push(current);
         current = [];
       }
-    } else if (token.kind === 'redir') {
-      skipNextWord = true;
-    } else if (skipNextWord) {
-      skipNextWord = false;
-    } else {
-      current.push(token.value);
+      continue;
     }
+    if (token.kind === 'redir') {
+      if (expectRedirTarget) {
+        return undefined;
+      }
+      expectRedirTarget = true;
+      continue;
+    }
+    if (expectRedirTarget) {
+      expectRedirTarget = false;
+      continue;
+    }
+    current.push(token.value);
   }
-  if (current.length > 0) segments.push(current);
+  if (expectRedirTarget) {
+    return undefined;
+  }
+  if (current.length > 0) {
+    segments.push(current);
+  }
   return segments;
 }
 
-function tokenizeShell(command: string): ShellToken[] {
+function tokenizeShell(command: string): ShellToken[] | undefined {
   const tokens: ShellToken[] = [];
   let current = '';
-  let quote: string | undefined;
+  let hasQuote = false;
+  let quote: '"' | "'" | undefined;
 
-  const flushWord = () => {
-    if (current) {
+  const flush = () => {
+    if (current.length > 0 || hasQuote) {
       tokens.push({ kind: 'word', value: current });
       current = '';
+      hasQuote = false;
     }
   };
 
@@ -387,60 +505,105 @@ function tokenizeShell(command: string): ShellToken[] {
       if (ch === quote) {
         quote = undefined;
       } else if (
-        quote === '"' &&
         ch === '\\' &&
+        quote === '"' &&
         i + 1 < command.length &&
-        '"\\$`'.includes(command[i + 1])
+        process.platform !== 'win32'
       ) {
-        current += command[++i];
+        if (command[i + 1] === '\n') {
+          i++;
+        } else {
+          current += command[++i];
+        }
       } else {
         current += ch;
       }
       continue;
     }
-    if (process.platform !== 'win32' && ch === '\\' && i + 1 < command.length) {
-      current += command[++i];
-      continue;
-    }
     if (ch === '"' || ch === "'") {
       quote = ch;
+      hasQuote = true;
       continue;
     }
-    if (ch === '\n' || ch === ';' || ch === '(' || ch === ')') {
-      flushWord();
-      tokens.push({ kind: 'sep' });
-      continue;
-    }
-    if (ch === '&' || ch === '|') {
-      flushWord();
-      if (command[i + 1] === ch) i++;
-      tokens.push({ kind: 'sep' });
-      continue;
-    }
-    if (ch === '>' || ch === '<') {
-      // Drop leading fd digits (for example `2>` in `2>/dev/null`).
-      if (/^\d+$/.test(current)) {
-        current = '';
-      } else {
-        flushWord();
-      }
-      if (command[i + 1] === ch || command[i + 1] === '&') {
+    if (ch === '\\' && i + 1 < command.length && process.platform !== 'win32') {
+      if (command[i + 1] === '\n') {
         i++;
-        // `2>&1` has its target inline; do not eat the next command word.
-        if (command[i] === '&' && /\d/.test(command[i + 1] ?? '')) {
-          while (i + 1 < command.length && /\d/.test(command[i + 1])) i++;
-          continue;
-        }
+      } else {
+        current += command[++i];
+      }
+      continue;
+    }
+    if (ch === '#' && current.length === 0 && !hasQuote) {
+      while (i < command.length && command[i] !== '\n') {
+        i++;
+      }
+      if (i < command.length && command[i] === '\n') {
+        tokens.push({ kind: 'sep' });
+      }
+      continue;
+    }
+    if (ch === '\n' || ch === ';') {
+      flush();
+      tokens.push({ kind: 'sep' });
+      continue;
+    }
+    if (ch === '&' && command[i + 1] === '>') {
+      flush();
+      i++;
+      if (command[i + 1] === '>') {
+        i++;
       }
       tokens.push({ kind: 'redir' });
       continue;
     }
+    if (ch === '|' || ch === '&') {
+      flush();
+      if (command[i + 1] === ch) {
+        i++;
+      }
+      tokens.push({ kind: 'sep' });
+      continue;
+    }
+    if (ch === '>' || ch === '<') {
+      if (command[i + 1] === '(') {
+        return undefined;
+      }
+      if (ch === '<' && command[i + 1] === '<') {
+        return undefined;
+      }
+      // Drop unquoted fd number immediately preceding a redirection (`2>/dev/null`).
+      if (!hasQuote && /^\d+$/.test(current)) {
+        current = '';
+      } else {
+        flush();
+      }
+      if (command[i + 1] === ch || (ch === '<' && command[i + 1] === '>')) {
+        i++;
+        tokens.push({ kind: 'redir' });
+      } else if (command[i + 1] === '&') {
+        i++;
+        const afterAmp = command[i + 1];
+        if (afterAmp && /[\d-]/.test(afterAmp)) {
+          while (i + 1 < command.length && /[\d-]/.test(command[i + 1])) {
+            i++;
+          }
+        } else {
+          tokens.push({ kind: 'redir' });
+        }
+      } else {
+        tokens.push({ kind: 'redir' });
+      }
+      continue;
+    }
     if (/\s/.test(ch)) {
-      flushWord();
+      flush();
       continue;
     }
     current += ch;
   }
-  flushWord();
+  if (quote) {
+    return undefined;
+  }
+  flush();
   return tokens;
 }

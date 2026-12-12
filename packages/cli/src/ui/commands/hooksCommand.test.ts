@@ -595,8 +595,10 @@ describe('hooksCommand', () => {
       expect(content).toContain('### PreToolUse');
       expect(content).toContain('#### Matcher: Bash');
       expect(content).toContain('/check-bash.sh');
+      expect(content).toMatch(/`v1:PreToolUse:Bash:[0-9a-f]{16}`/);
       expect(content).toContain('#### Matcher: Edit|Write');
       expect(content).toContain('/format.sh');
+      expect(content).toMatch(/`v1:PreToolUse:Edit\|Write:[0-9a-f]{16}`/);
     });
 
     it('renders missing matcher as *', async () => {

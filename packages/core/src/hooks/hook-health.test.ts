@@ -418,4 +418,65 @@ describe('inspectHookHealth', () => {
     } as unknown as CommandHookConfig;
     expect(inspectHookHealth(malformed).code).toBe('missing_script');
   });
+
+  it('fails closed on unknown interpreter/env flags, newline redirects, and unclosed quotes', () => {
+    const existingScript = join(tmpRoot(), 'real.sh');
+    const absentRc = join(tmpRoot(), 'absent.rc');
+    const absentLog = join(tmpRoot(), 'nonexistent.log');
+    writeFileSync(existingScript, 'exit 0\n');
+
+    expect(
+      inspectHookHealth(
+        command({ command: `bash --init-file ${absentRc} ${existingScript}` }),
+      ),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(
+        command({ command: `bash ${existingScript} >\n${absentLog}` }),
+      ),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(command({ command: `bash "${absentRc}` })),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(
+        command({
+          command: `env --unknown-flag ${absentRc} ${existingScript}`,
+        }),
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
+  it('still diagnoses a missing exec-form binary when its literal args contain globs or braces', () => {
+    const missingBin = join(tmpRoot(), 'missing-exec-bin');
+    expect(
+      inspectHookHealth(
+        command({ command: missingBin, args: ['--include=*.ts', '{a,b}'] }),
+      ),
+    ).toMatchObject({
+      status: 'broken',
+      code: 'missing_executable',
+      message: `Executable not found: ${missingBin}`,
+    });
+  });
+
+  it('ignores macOS paths inside heredoc bodies while catching globbed macOS scripts', () => {
+    expect(
+      withPlatform('linux', () =>
+        inspectHookHealth(
+          command({
+            command: "cat > /tmp/out <<'EOF'\n/Users/alice/ignored.sh\nEOF",
+          }),
+        ),
+      ),
+    ).toEqual({ status: 'ok' });
+    expect(
+      withPlatform('linux', () =>
+        inspectHookHealth(command({ command: 'bash /Users/alice/*.sh' })),
+      ),
+    ).toMatchObject({
+      status: 'broken',
+      code: 'platform_path_mismatch',
+    });
+  });
 });

@@ -780,6 +780,9 @@ export default {
   'Stopped because': 'Stopped because',
   'Version:': 'Version:',
   'Status:': 'Status:',
+  'Key:': 'Key:',
+  'Mute:': 'Mute:',
+  'Health:': 'Health:',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Are you sure you want to uninstall extension "{{name}}"?',
   'This action cannot be undone.': 'This action cannot be undone.',

@@ -15477,10 +15477,14 @@ export function createSessionControlPlane(
       );
     },
 
-    async getSessionHooksStatus(sessionId) {
+    async getSessionHooksStatus(
+      sessionId,
+      options?: { includeHealth?: boolean },
+    ) {
       return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionHooks,
+        options,
       );
     },
 

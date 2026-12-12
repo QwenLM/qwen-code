@@ -183,15 +183,51 @@ export function hashProjectHooks(
   return hashHookBlock(approval, hasExecFormHook(approval.hooks));
 }
 
+function stripPerHookEnabledFlag(eventDefinitions: unknown): unknown {
+  if (!Array.isArray(eventDefinitions)) {
+    return eventDefinitions;
+  }
+  return eventDefinitions.map((definition) => {
+    if (!isRecord(definition) || !Array.isArray(definition['hooks'])) {
+      return definition;
+    }
+    const clonedDef: Record<string, unknown> = Object.create(null);
+    for (const [key, value] of Object.entries(definition)) {
+      if (key === 'hooks') {
+        clonedDef[key] = (value as unknown[]).map((hook) => {
+          if (!isRecord(hook)) return hook;
+          const clonedHook: Record<string, unknown> = Object.create(null);
+          for (const [hk, hv] of Object.entries(hook)) {
+            // `summarizeProjectHooks` displays every runnable hook regardless
+            // of `enabled`, so toggling `enabled` on a reviewed hook never
+            // introduces an unreviewed command and must keep approval intact.
+            if (hk !== 'enabled') {
+              clonedHook[hk] = hv;
+            }
+          }
+          return clonedHook;
+        });
+      } else {
+        clonedDef[key] = value;
+      }
+    }
+    return clonedDef;
+  });
+}
+
 function hashHookBlock(
   approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
   execForm: boolean,
 ): string {
-  // Remove only the non-executable disable list while preserving every other
-  // raw key (including own __proto__) for the reviewed-block identity.
+  // Remove non-executable disable metadata (`hooks.disabled` and nested
+  // per-hook `enabled`) while preserving every other raw key (including own
+  // `__proto__`) for the reviewed-block identity.
   const reviewedHooks: Record<string, unknown> = Object.create(null);
   for (const [event, definition] of Object.entries(approval.hooks)) {
-    if (event !== 'disabled') reviewedHooks[event] = definition;
+    if (event === 'disabled') continue;
+    reviewedHooks[event] = HOOK_EVENTS.has(event)
+      ? stripPerHookEnabledFlag(definition)
+      : definition;
   }
   const stable = JSON.stringify(
     {

@@ -54,8 +54,9 @@ export interface HooksListingRow {
    */
   hookKey: string;
   /**
-   * Read-only local diagnosis; never executes the hook. Omitted when the
-   * listing's `includeHealth` predicate opts this hook in.
+   * Read-only local diagnosis; never executes the hook. Populated only when
+   * the listing's `includeHealth` predicate returns `true` for this hook;
+   * omitted otherwise.
    */
   health?: HookHealthStatus;
   /** Set when the session circuit breaker auto-muted this hook. */
@@ -145,8 +146,9 @@ export type HooksListingConfig = Pick<
   > & {
     /**
      * Optional predicate for opting into synchronous local health probes. When
-     * absent every row is probed (default). Management UIs should return true
-     * only for an expanded row, avoiding network-filesystem stalls per row.
+     * absent, no row is probed; return `true` for the rows that should be
+     * diagnosed (for example an expanded row, avoiding network-filesystem
+     * stalls per row).
      */
     includeHealth?: (config: HookConfig) => boolean;
   };
@@ -227,8 +229,9 @@ export interface HooksListingGates {
 /**
  * Whether a hook with this placement would run, and if not, the outermost
  * reason: bare mode, then safe mode, then `disableAllHooks`, then folder trust
- * for trust-gated entries, then project hooks approval, then the entry's own
- * switch, then the session circuit breaker's auto-mute.
+ * for trust-gated entries, then project hooks approval, then persistent
+ * settings disable (`hooks.disabled` or `enabled: false`), then the entry's
+ * own in-memory switch, then the session circuit breaker's auto-mute.
  */
 export function resolveRowEnabled(
   placement: {
@@ -512,8 +515,11 @@ export function buildHooksListing(
     config: HookConfig,
     eventName: HookEventName,
   ): string | undefined =>
-    breaker?.getMuteState(getCircuitBreakerKey(config, eventName), config)
-      ?.message;
+    breaker?.getMuteState(
+      getCircuitBreakerKey(config, eventName),
+      config,
+      eventName,
+    )?.message;
 
   for (const entry of hookSystem.getAllHooks()) {
     listing.rows.push(

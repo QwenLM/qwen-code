@@ -1816,6 +1816,9 @@ export default {
   'Press Enter to confirm, Esc to cancel':
     'Enter для подтверждения, Esc для отмены',
   'Status:': 'Статус:',
+  'Key:': 'Ключ:',
+  'Mute:': 'Отключение:',
+  'Health:': 'Состояние:',
   'Command:': 'Команда:',
   'Working Directory:': 'Рабочий каталог:',
   'No server selected': 'Сервер не выбран',

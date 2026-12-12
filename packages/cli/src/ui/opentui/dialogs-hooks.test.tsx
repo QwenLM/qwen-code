@@ -304,7 +304,9 @@ describe('hooks dialog helpers', () => {
       'untrusted',
       'pendingApproval',
       'rejected',
+      'settingsDisabled',
       'registryDisabled',
+      'autoMuted',
     ] as const;
     const texts = reasons.map((disabledReason) =>
       new Map(hookDetailFields(row({ enabled: false, disabledReason }))).get(
@@ -319,9 +321,40 @@ describe('hooks dialog helpers', () => {
       'disabled (folder not trusted)',
       'disabled (not approved)',
       'disabled (rejected)',
+      'disabled (persistently disabled in settings)',
       'disabled (turned off for this session)',
+      'disabled (auto-muted after repeated failures)',
     ]);
     expect(new Set(texts).size).toBe(reasons.length);
+  });
+
+  it('includes the stable hookKey, plus mute and non-ok health diagnostics in detail fields', () => {
+    const baseRow = row({
+      hookKey: 'v1:PreToolUse:Bash:0ae4d415c175df71',
+      health: { status: 'ok' },
+    });
+    const baseFields = new Map(hookDetailFields(baseRow));
+    expect(baseFields.get('Key:')).toBe('v1:PreToolUse:Bash:0ae4d415c175df71');
+    expect(baseFields.has('Mute:')).toBe(false);
+    expect(baseFields.has('Health:')).toBe(false);
+
+    const brokenRow = row({
+      hookKey: 'v1:PreToolUse:Bash:0ae4d415c175df71',
+      enabled: false,
+      disabledReason: 'autoMuted',
+      muteMessage: 'Hook auto-muted for this session.',
+      health: {
+        status: 'broken',
+        code: 'missing_script',
+        message: 'Script not found: /missing.sh',
+      },
+    });
+    const brokenFields = new Map(hookDetailFields(brokenRow));
+    expect(brokenFields.get('Key:')).toBe(
+      'v1:PreToolUse:Bash:0ae4d415c175df71',
+    );
+    expect(brokenFields.get('Mute:')).toBe('Hook auto-muted for this session.');
+    expect(brokenFields.get('Health:')).toBe('Script not found: /missing.sh');
   });
 });
 

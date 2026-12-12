@@ -19,16 +19,21 @@ This disables all hooks without deleting their configurations. `disableAllHooks`
 
 ### Disabling individual hooks
 
-Add `"enabled": false` to a command, HTTP, or prompt hook to keep that entry configured but non-executing. To disable hooks persistently across restarts (including unnamed hooks injected or rewritten by other tools), add the hook's name or its stable `hookKey` to `hooks.disabled` in `settings.json`:
+Add `"enabled": false` to a command, HTTP, or prompt hook to keep that entry configured but non-executing. Toggling `"enabled"` or `hooks.disabled` in `.qwen/settings.json` preserves existing project-hook approval because the executable commands are unchanged. To disable hooks persistently across restarts (including unnamed hooks injected or rewritten by other tools), add the hook's `name` or its stable `hookKey` to `hooks.disabled` in `settings.json`:
 
 ```json
 {
   "hooks": {
-    "disabled": ["audited-shell", "v1:PreToolUse:Bash:6af95cc2896e936a"],
+    "disabled": ["audited-shell", "v1:PreToolUse:Bash:0ae4d415c175df71"],
     "PreToolUse": [
       {
         "matcher": "Bash",
         "hooks": [
+          {
+            "type": "command",
+            "name": "audited-shell",
+            "command": "bash /opt/team/scripts/audit-named.sh"
+          },
           {
             "type": "command",
             "command": "bash /Users/someone/scripts/audited-shell.sh"
@@ -40,9 +45,9 @@ Add `"enabled": false` to a command, HTTP, or prompt hook to keep that entry con
 }
 ```
 
-Keys have the form `v1:<Event>:<matcher-or-*>:<16 hex chars>`. Lists from user, system and approved project settings are UNION-merged; an extension cannot silence hooks through them. A project scope's disabled entries only apply to its own hooks and cannot silence a user or system hook. Runtime session hooks (including SDK and skill hooks) also respect these entries; `/clear` resets their breaker and deduplicated failure notices. Enabling an entry persistently disabled by settings requires changing the setting and reloading, rather than a transient in-memory override.
+Keys have the form `v1:<Event>:<matcher-or-*>:<16 hex chars>`. In the example above, `"audited-shell"` matches the named hook by name, and `"v1:PreToolUse:Bash:0ae4d415c175df71"` is the exact key of the unnamed command hook. Lists from user, system and approved project settings are UNION-merged; an extension cannot silence hooks through them. A project scope's disabled entries only apply to its own hooks and cannot silence a user or system hook. Runtime session hooks (including SDK and skill hooks) also respect these entries; `/clear` resets their breaker and deduplicated failure notices. Enabling an entry persistently disabled by settings requires changing the setting and reloading, rather than a transient in-memory override.
 
-The command/HTTP/prompt parts of the hook identify it; cosmetic fields such as descriptions and status messages do not affect the key. Environment-expanded command text and exec arguments use the configured literal form when available, so the same identity works across machines. Two hooks differing only by `if` or `onFailure` share this `v1` key: disabling it disables both variants. Give such hooks distinct names when you need to target them individually. Prefer `/hooks` to inspect the key of a configured hook, opt into per-row health diagnosis if needed, and distinguish a persistent settings disable from a transient in-memory disable.
+The command/HTTP/prompt parts of the hook identify it; cosmetic fields such as descriptions and status messages do not affect the key. Environment-expanded command text and exec arguments use the configured literal form when available, so the same identity works across machines. Two hooks differing only by `if` or `onFailure` share this `v1` key: disabling it disables both variants. Give such hooks distinct names when you need to target them individually. Use `/hooks` (the hook detail view or non-interactive `/hooks list`) to inspect the key of a configured hook, view on-demand health diagnosis in the detail view, and distinguish a persistent settings disable from a transient in-memory disable.
 
 ## What are Hooks?
 

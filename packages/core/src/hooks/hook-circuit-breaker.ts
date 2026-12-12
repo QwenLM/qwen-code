@@ -4,37 +4,99 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { statSync } from 'node:fs';
+import * as path from 'node:path';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { stripAnsiAndControl } from '../utils/textUtils.js';
 import {
   getHookKey,
+  HookEventName,
   HookType,
+  type CommandHookConfig,
   type HookConfig,
-  type HookEventName,
   type HookExecutionResult,
 } from './types.js';
 
 const debugLogger = createDebugLogger('HOOK_CIRCUIT_BREAKER');
 
-/** Consecutive non-blocking failures before a hook is auto-muted. */
 export const DEFAULT_HOOK_FAILURE_THRESHOLD = 3;
 
 export type HookMuteReason = 'missing' | 'consecutiveFailures';
 
 export interface HookMuteState {
-  /** In-session circuit-breaker key of the muted hook. */
   key: string;
   reason: HookMuteReason;
-  message: string;
-  mutedAt: number;
   failureCount: number;
+  lastError?: string;
+  mutedAt: number;
+  message: string;
 }
 
+const HOOK_EVENT_VALUES = new Set<string>(Object.values(HookEventName));
+
 /**
- * In-session identity used by {@link HookCircuitBreaker}. Prefixes the
- * event name ahead of {@link getHookKey} so the same command configured on
- * two different events (for example a failing non-blocking PostToolUse hook
- * and a PreToolUse safety hook) never shares mute state across events.
+ * Synchronous command/HTTP hooks on these events can deny tool execution via
+ * exit code 2 or a deny response even without `onFailure: "block"`. They are
+ * never auto-muted so transient failures cannot silently disable a safety guard.
+ */
+const DENIAL_CAPABLE_EVENTS: ReadonlySet<HookEventName> = new Set([
+  HookEventName.PreToolUse,
+  HookEventName.PermissionRequest,
+]);
+
+const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+const SHELL_BUILTINS = new Set([
+  ':',
+  '.',
+  '[',
+  'alias',
+  'bg',
+  'break',
+  'builtin',
+  'cd',
+  'command',
+  'continue',
+  'declare',
+  'echo',
+  'eval',
+  'exec',
+  'exit',
+  'export',
+  'false',
+  'fg',
+  'for',
+  'hash',
+  'if',
+  'jobs',
+  'kill',
+  'let',
+  'local',
+  'printf',
+  'pwd',
+  'read',
+  'readonly',
+  'return',
+  'set',
+  'shift',
+  'source',
+  'test',
+  'times',
+  'trap',
+  'true',
+  'type',
+  'typeset',
+  'ulimit',
+  'umask',
+  'unalias',
+  'unset',
+  'wait',
+  'while',
+]);
+
+/**
+ * Event-scoped circuit-breaker key. Combines `eventName` with the hook's full
+ * execution identity (`getHookKey`, which includes `if` and `onFailure`) so a
+ * failure on one event or variant never mutes another.
  */
 export function getCircuitBreakerKey(
   config: HookConfig,
@@ -43,89 +105,295 @@ export function getCircuitBreakerKey(
   return `${eventName}:${getHookKey(config, eventName)}`;
 }
 
+function eventNameFromKey(key: string): HookEventName | undefined {
+  const colon = key.indexOf(':');
+  if (colon === -1) return undefined;
+  const prefix = key.slice(0, colon);
+  return HOOK_EVENT_VALUES.has(prefix) ? (prefix as HookEventName) : undefined;
+}
+
+function isEnoent(result: HookExecutionResult): boolean {
+  return (result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
+function firstShellCommandToken(command: string): string | undefined {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | undefined;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = undefined;
+      } else if (
+        ch === '\\' &&
+        quote === '"' &&
+        i + 1 < command.length &&
+        process.platform !== 'win32'
+      ) {
+        current += command[++i];
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < command.length && process.platform !== 'win32') {
+      current += command[++i];
+      continue;
+    }
+    if (
+      /\s/.test(ch) ||
+      ch === ';' ||
+      ch === '|' ||
+      ch === '&' ||
+      ch === '\n'
+    ) {
+      if (current.length > 0) {
+        tokens.push(current);
+        if (!ENV_ASSIGNMENT_RE.test(current)) {
+          return current;
+        }
+        current = '';
+      }
+      if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
+        break;
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current.length > 0 && !ENV_ASSIGNMENT_RE.test(current)) {
+    return current;
+  }
+  return tokens.find((token) => !ENV_ASSIGNMENT_RE.test(token));
+}
+
+function isExistingFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function commandTokenResolves(token: string): boolean {
+  if (!token) return true;
+  if (SHELL_BUILTINS.has(token)) return true;
+  if (token.includes('$') || token.includes('`')) return true;
+  if (path.isAbsolute(token) || path.win32.isAbsolute(token)) {
+    return isExistingFile(token);
+  }
+  if (token.includes('/') || token.includes('\\')) {
+    // Relative path depends on the hook's working directory; treat as
+    // resolvable rather than assuming the hook path itself is broken.
+    return true;
+  }
+  const pathEnv = process.env['PATH'] ?? '';
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const exts =
+    process.platform === 'win32'
+      ? (process.env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
+          .split(';')
+          .filter(Boolean)
+      : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(
+        dir,
+        ext && !token.toLowerCase().endsWith(ext.toLowerCase())
+          ? `${token}${ext}`
+          : token,
+      );
+      if (isExistingFile(candidate)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isOwnCommandMissingOn127(
+  config: HookConfig,
+  result: HookExecutionResult,
+): boolean {
+  if (result.exitCode !== 127 || config.type !== HookType.Command) {
+    return false;
+  }
+  const cmdConfig = config as CommandHookConfig;
+  // Exec-form hooks fail with spawn ENOENT when their own binary is missing;
+  // exit 127 means the binary launched and returned 127 itself.
+  if (Array.isArray(cmdConfig.args)) {
+    return false;
+  }
+  const token = firstShellCommandToken(cmdConfig.command);
+  if (!token) {
+    return false;
+  }
+  return !commandTokenResolves(token);
+}
+
+function isDeterministicMissing(
+  config: HookConfig,
+  result: HookExecutionResult,
+): boolean {
+  return isEnoent(result) || isOwnCommandMissingOn127(config, result);
+}
+
+function isAsyncCommandHook(config: HookConfig): boolean {
+  return config.type === HookType.Command && config.async === true;
+}
+
+function isOperationalFailure(
+  config: HookConfig,
+  result: HookExecutionResult,
+): boolean {
+  if (result.outcome === 'cancelled') {
+    return false;
+  }
+  // Synchronous blocking outcomes (exit 2 / HTTP deny) are deliberate policy
+  // decisions, never operational failures. Async hooks cannot block, so an
+  // async hook exiting 2 is still a broken hook and counts as a failure.
+  if (result.outcome === 'blocking') {
+    return isAsyncCommandHook(config);
+  }
+  if (result.outcome === 'non_blocking_error' || result.outcome === 'timeout') {
+    return true;
+  }
+  return !result.success;
+}
+
+function formatMuteMessage(
+  reason: HookMuteReason,
+  failureCount: number,
+  result: HookExecutionResult,
+  lastError?: string,
+): string {
+  const detail = lastError ? ` Last error: ${lastError}` : '';
+  if (reason === 'missing') {
+    const cause = isEnoent(result)
+      ? 'executable not found (ENOENT)'
+      : 'hook command not found (exit 127)';
+    return (
+      `Hook auto-muted for this session: ${cause}. ` +
+      `Fix the path, then reload hooks (for example via /hooks) to retry.${detail}`
+    );
+  }
+  if (result.exitCode === 127) {
+    return (
+      `Hook auto-muted for this session after ${failureCount} consecutive failures ` +
+      `(exit 127: a command invoked by the hook was not found). ` +
+      `Reload hooks (for example via /hooks) to retry.${detail}`
+    );
+  }
+  return (
+    `Hook auto-muted for this session after ${failureCount} consecutive failures. ` +
+    `Reload hooks (for example via /hooks) to retry.${detail}`
+  );
+}
+
 /**
- * Session-scoped circuit breaker for non-blocking command/http hooks.
- * A hook that keeps failing operationally (missing executable, repeated
- * errors) is muted for the rest of the session so it stops consuming
- * execution slots and flooding the model context with failure notices.
+ * Session-scoped circuit breaker that auto-mutes persistently failing
+ * non-blocking command/HTTP hooks.
  *
- * Fail-closed guard: a hook with `onFailure: 'block'` is NEVER auto-muted —
- * blocking hooks are safety decisions and must keep running (and keep
- * blocking) no matter how often they fail. Function and prompt hooks are
- * likewise ineligible.
- *
- * Muting survives successes and resets only on `reset()` — wired to hook
- * reload (`/hooks`) and to programmatic re-enable (`HookSystem.setHookEnabled`).
+ * Fail-closed invariants:
+ * - Hooks with `onFailure: 'block'` are NEVER eligible on any event.
+ * - Synchronous command/HTTP hooks on denial-capable events (`PreToolUse`,
+ *   `PermissionRequest`) are NEVER eligible, even without `onFailure: 'block'`.
+ * - Any hook that has produced a synchronous blocking decision is immune for
+ *   the session until explicit reset.
+ * - Function and prompt hooks are NEVER eligible.
  */
 export class HookCircuitBreaker {
-  private readonly muted = new Map<string, HookMuteState>();
+  private readonly threshold: number;
   private readonly consecutiveFailures = new Map<string, number>();
+  private readonly muted = new Map<string, HookMuteState>();
   private readonly blockingKeys = new Set<string>();
 
-  constructor(
-    private readonly failureThreshold: number = DEFAULT_HOOK_FAILURE_THRESHOLD,
-  ) {}
+  constructor(threshold = DEFAULT_HOOK_FAILURE_THRESHOLD) {
+    this.threshold = Math.max(1, threshold);
+  }
 
-  /** Only non-blocking command/http hooks may ever be auto-muted. */
-  isEligible(config: HookConfig): boolean {
+  isEligible(config: HookConfig, eventName?: HookEventName): boolean {
     if (config.type !== HookType.Command && config.type !== HookType.Http) {
       return false;
     }
-    return config.onFailure !== 'block';
+    if (config.onFailure === 'block') {
+      return false;
+    }
+    if (
+      !isAsyncCommandHook(config) &&
+      eventName !== undefined &&
+      DENIAL_CAPABLE_EVENTS.has(eventName)
+    ) {
+      return false;
+    }
+    return true;
   }
 
-  /**
-   * Whether `key` is auto-muted. Passing `config` re-checks eligibility as
-   * defense in depth so an ineligible hook (for example `onFailure: 'block'`)
-   * can never be skipped even if another hook shared its key.
-   */
-  isMuted(key: string, config?: HookConfig): boolean {
-    if (this.blockingKeys.has(key)) return false;
-    if (config !== undefined && !this.isEligible(config)) return false;
+  isMuted(
+    key: string,
+    config?: HookConfig,
+    eventName?: HookEventName,
+  ): boolean {
+    const resolvedEvent = eventName ?? eventNameFromKey(key);
+    if (config && !this.isEligible(config, resolvedEvent)) {
+      return false;
+    }
+    if (this.blockingKeys.has(key)) {
+      return false;
+    }
     return this.muted.has(key);
   }
 
-  getMuteState(key: string, config?: HookConfig): HookMuteState | undefined {
-    if (this.blockingKeys.has(key)) return undefined;
-    if (config !== undefined && !this.isEligible(config)) return undefined;
+  getMuteState(
+    key: string,
+    config?: HookConfig,
+    eventName?: HookEventName,
+  ): HookMuteState | undefined {
+    const resolvedEvent = eventName ?? eventNameFromKey(key);
+    if (config && !this.isEligible(config, resolvedEvent)) {
+      return undefined;
+    }
+    if (this.blockingKeys.has(key)) {
+      return undefined;
+    }
     return this.muted.get(key);
   }
 
   getMutedStates(): HookMuteState[] {
-    return [...this.muted.values()];
+    return Array.from(this.muted.values());
   }
 
-  /** A success clears the consecutive-failure streak, never an active mute. */
   recordSuccess(key: string): void {
     this.consecutiveFailures.delete(key);
   }
 
   /**
-   * Classify a finished hook execution and update the breaker. Unlike a raw
-   * `result.success` check, this handles HTTP hooks whose operational errors
-   * (5xx, timeout, connection refusal) report `success: true` with
-   * `outcome: 'non_blocking_error' | 'timeout'`, and keeps cancellations
-   * neutral so a cancelled call neither trips nor resets the streak.
+   * Classify a completed execution by outcome so HTTP hooks (whose runner sets
+   * `success: true` even on `non_blocking_error` and `timeout`) are tracked
+   * accurately while cancellations stay neutral.
    */
   recordOutcome(
     key: string,
     config: HookConfig,
     result: HookExecutionResult,
   ): void {
-    if (result.outcome === 'cancelled') return;
-    if (
-      result.outcome === 'blocking' &&
-      !(config.type === HookType.Command && config.async === true)
-    ) {
+    if (result.outcome === 'cancelled') {
+      return;
+    }
+    if (result.outcome === 'blocking' && !isAsyncCommandHook(config)) {
       this.blockingKeys.add(key);
+      this.muted.delete(key);
       this.recordSuccess(key);
       return;
     }
     if (isOperationalFailure(config, result)) {
       this.recordFailure(key, config, result);
-      return;
-    }
-    if (result.success) {
+    } else if (result.success) {
       this.recordSuccess(key);
     }
   }
@@ -135,90 +403,56 @@ export class HookCircuitBreaker {
     config: HookConfig,
     result: HookExecutionResult,
   ): void {
-    if (
-      !isOperationalFailure(config, result) ||
-      !this.isEligible(config) ||
-      this.blockingKeys.has(key) ||
-      this.muted.has(key)
-    ) {
+    const resolvedEvent = result.eventName ?? eventNameFromKey(key);
+    if (!this.isEligible(config, resolvedEvent)) {
+      return;
+    }
+    if (this.blockingKeys.has(key)) {
+      return;
+    }
+    if (!isOperationalFailure(config, result)) {
+      return;
+    }
+    if (this.muted.has(key)) {
       return;
     }
 
-    const missing = isDeterministicMissing(result);
-    const failureCount = (this.consecutiveFailures.get(key) ?? 0) + 1;
-    this.consecutiveFailures.set(key, failureCount);
-    if (!missing && failureCount < this.failureThreshold) return;
+    const nextCount = (this.consecutiveFailures.get(key) ?? 0) + 1;
+    this.consecutiveFailures.set(key, nextCount);
+
+    const missing = isDeterministicMissing(config, result);
+    if (!missing && nextCount < this.threshold) {
+      return;
+    }
 
     const reason: HookMuteReason = missing ? 'missing' : 'consecutiveFailures';
-    const stderrFirstLine = result.stderr
-      ?.split('\n')
-      .map((line) => stripAnsiAndControl(line).trim())
-      .find((line) => line !== '');
-    const rawError =
-      result.error?.message ??
-      (stderrFirstLine
-        ? `exit code ${result.exitCode}: ${stderrFirstLine}`
-        : `exit code ${result.exitCode}`);
-    const lastError = stripAnsiAndControl(rawError)
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 200);
-    const message = missing
-      ? `Hook auto-muted for this session: command or script not found ` +
-        `(ENOENT / exit 127). Fix the path, then reload hooks (for example ` +
-        `via /hooks) to retry. Last error: ${lastError}`
-      : `Hook auto-muted for this session after ${failureCount} consecutive ` +
-        `failures. Reload hooks (for example via /hooks) to retry. ` +
-        `Last error: ${lastError}`;
-    this.muted.set(key, {
+    const lastError =
+      result.error?.message ||
+      (result.exitCode !== undefined
+        ? `exit code ${result.exitCode}`
+        : undefined);
+    const state: HookMuteState = {
       key,
       reason,
-      message,
+      failureCount: nextCount,
+      lastError,
       mutedAt: Date.now(),
-      failureCount,
-    });
-    debugLogger.warn(
-      `Hook ${config.name || key} auto-muted (${reason}): ${message}`,
-    );
+      message: formatMuteMessage(reason, nextCount, result, lastError),
+    };
+    this.muted.set(key, state);
+    const label = config.name || 'unnamed hook';
+    debugLogger.warn(`Auto-muted hook (${label}): ${state.message}`);
   }
 
-  /** Reset one hook (manual recovery) or the whole breaker (reload). */
   reset(key?: string): void {
     if (key === undefined) {
-      this.muted.clear();
       this.consecutiveFailures.clear();
+      this.muted.clear();
       this.blockingKeys.clear();
       return;
     }
-    this.muted.delete(key);
     this.consecutiveFailures.delete(key);
+    this.muted.delete(key);
     this.blockingKeys.delete(key);
   }
-}
-
-/**
- * Whether a hook result represents an operational failure for breaker
- * accounting. Cancellations are user intent; a synchronous blocking outcome
- * (exit 2 or HTTP deny) is a deliberate decision. HTTP hooks report 5xx,
- * timeouts, and transport failures with `success: true` plus a failing
- * `outcome`, so `outcome` is inspected before `result.success`.
- */
-function isOperationalFailure(
-  config: HookConfig,
-  result: HookExecutionResult,
-): boolean {
-  if (result.outcome === 'cancelled') return false;
-  if (result.outcome === 'blocking') {
-    return config.type === HookType.Command && config.async === true;
-  }
-  if (result.outcome === 'non_blocking_error' || result.outcome === 'timeout') {
-    return true;
-  }
-  return !result.success;
-}
-
-/** ENOENT spawn errors and shell exit 127 both mean "not found", deterministically. */
-function isDeterministicMissing(result: HookExecutionResult): boolean {
-  const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
-  return code === 'ENOENT' || result.exitCode === 127;
 }

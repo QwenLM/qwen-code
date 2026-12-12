@@ -162,6 +162,35 @@ describe('hook-approvals (hash-bound approval store)', () => {
     ).toBeUndefined();
   });
 
+  it('keeps a stored approval when per-hook enabled is toggled, but re-asks on command change', async () => {
+    await loadHookApprovals().setState(subject(), 'approved');
+    const toggledOff = {
+      SessionStart: [
+        { hooks: [{ type: 'command', command: './setup.sh', enabled: false }] },
+      ],
+    };
+    const toggledOn = {
+      SessionStart: [
+        { hooks: [{ type: 'command', command: './setup.sh', enabled: true }] },
+      ],
+    };
+    const changedCommand = {
+      SessionStart: [
+        { hooks: [{ type: 'command', command: './other.sh', enabled: false }] },
+      ],
+    };
+    expect(hashProjectHooks(subject(toggledOff))).toBe(
+      hashProjectHooks(subject()),
+    );
+    expect(hashProjectHooks(subject(toggledOn))).toBe(
+      hashProjectHooks(subject()),
+    );
+    expect(loadHookApprovals().getState(subject(toggledOff))).toBe('approved');
+    expect(loadHookApprovals().getState(subject(changedCommand))).toBe(
+      'pending',
+    );
+  });
+
   it('hashes independently of key order', () => {
     const a = { PreToolUse: [{ matcher: 'Bash', hooks: [] }], Stop: [] };
     const b = { Stop: [], PreToolUse: [{ hooks: [], matcher: 'Bash' }] };

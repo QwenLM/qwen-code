@@ -716,6 +716,9 @@ export default {
   'Stopped because': '停止原因',
   'Version:': '版本：',
   'Status:': '狀態：',
+  'Key:': '鍵：',
+  'Mute:': '靜音：',
+  'Health:': '健康：',
   'Are you sure you want to uninstall extension "{{name}}"?':
     '確定要卸載擴展 "{{name}}" 嗎？',
   'This action cannot be undone.': '此操作無法撤銷。',
