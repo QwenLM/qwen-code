@@ -662,6 +662,7 @@ function ManagedSessionsContent({
   const [raisedError, setRaisedError] = useState<{
     sessionId?: string;
     message: string;
+    httpError?: JavaManagedAgentHttpError;
     pageLevel?: boolean;
   }>();
   const setError = useCallback(
@@ -960,6 +961,7 @@ function ManagedSessionsContent({
         recovery.value === undefined
       ? recoveryText('managed.recovery.explanation.recovering')
       : undefined;
+  const submitError = requestError ? raisedError?.httpError : undefined;
   const messages = useMemo<Message[]>(() => {
     // Only the unconfirmed request itself can be retried. A transcript read
     // failure or a recovery verdict describes a different condition, and
@@ -967,6 +969,19 @@ function ManagedSessionsContent({
     const requestFailure =
       requestError ??
       (pendingHere && !busy ? t('managed.uncertain') : undefined);
+    const submitMessage = submitError
+      ? [
+          t('chat.failedToSend'),
+          submitError.serverMessage,
+          t('managed.errorDetails', {
+            status: submitError.status,
+            code: submitError.code,
+            requestId: submitError.requestId ?? '',
+          }),
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : undefined;
     const failures = [
       ...new Set(
         [
@@ -989,14 +1004,21 @@ function ManagedSessionsContent({
     return [
       ...transcriptMessages,
       ...failures
-        .filter((message) => !existingErrors.has(message))
+        .filter(
+          (message) =>
+            (submitError && message === requestFailure) ||
+            !existingErrors.has(message),
+        )
         .map(
           (content): Message => ({
             id: `managed-error:${sessionId ?? 'new'}:${content}`,
             role: 'system',
             variant: 'error',
             retryable: content === requestFailure,
-            content,
+            content:
+              content === requestFailure && submitMessage
+                ? submitMessage
+                : content,
             timestamp: Date.now(),
           }),
         ),
@@ -1006,6 +1028,7 @@ function ManagedSessionsContent({
     detail.stoppedReason,
     detail.error,
     requestError,
+    submitError,
     failureMessage,
     recoveryError,
     recoveryNotice,
@@ -1787,11 +1810,12 @@ function ManagedSessionsContent({
           restoreManagedAttachments(composerRef.current, attempt.input);
       }
       if (selection.current === selectedAtSubmit)
-        setError(
-          failure instanceof Error ? failure.message : String(failure),
-          false,
-          attempt.sessionId,
-        );
+        setRaisedError({
+          sessionId: attempt.sessionId,
+          message: failure instanceof Error ? failure.message : String(failure),
+          httpError:
+            failure instanceof JavaManagedAgentHttpError ? failure : undefined,
+        });
     } finally {
       if (!abort.signal.aborted) setBusy(false);
     }

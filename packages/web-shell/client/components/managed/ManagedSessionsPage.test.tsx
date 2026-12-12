@@ -4,7 +4,10 @@ import { act, useContext, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
-import { JavaManagedAgentHttpError } from './java-managed-agent-client';
+import {
+  JavaManagedAgentClient,
+  JavaManagedAgentHttpError,
+} from './java-managed-agent-client';
 import { getManagedClientId } from './managed-session-storage';
 import { webcrypto } from 'node:crypto';
 import { pendingQuestion } from './managed-question.test-fixtures';
@@ -8443,6 +8446,52 @@ describe('ManagedSessionsPage', () => {
     },
   );
 
+  it('localizes a gateway submit failure with its request ID in the retry message', async () => {
+    const client = new JavaManagedAgentClient({
+      baseUrl: 'https://product.example',
+      fetch: async () =>
+        new Response('Gateway error', {
+          status: 500,
+          headers: { 'X-Request-Id': 'request-submit-500' },
+        }),
+    });
+    mocks.client.submitPrompt.mockImplementationOnce(() =>
+      client.submitTurn({
+        sessionId: 's1',
+        requestId: 'outgoing',
+        idempotencyKey: 'key-submit',
+        input: [{ type: 'input_text', text: 'Keep this prompt' }],
+      }),
+    );
+    await render('s1', 'zh-CN');
+    await input('Keep this prompt');
+    await click('Send');
+
+    expect(messageErrorTexts()).toEqual([
+      '发送消息失败\nHTTP 500 · http_500 · 请求 ID：request-submit-500',
+    ]);
+    expect(messageErrors()[0].retryable).toBe(true);
+  });
+
+  it('keeps a new submit retry when an earlier turn failed with the same message', async () => {
+    mocks.client.getTranscript.mockResolvedValue({
+      events: [{ ...event(1, ''), type: 'failed', data: { message: 'Busy' } }],
+      lastEventId: 1,
+    });
+    mocks.client.submitPrompt.mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(503, 'unavailable', 'Busy', 'new-request'),
+    );
+    await render('s1');
+    await input('Try again');
+    await click('Send');
+
+    expect(messageErrorTexts()).toEqual([
+      'Busy',
+      'Failed to send message\nBusy\nHTTP 503 · unavailable · Request ID: new-request',
+    ]);
+    expect(messageErrors()[1].retryable).toBe(true);
+  });
+
   it('shows a fresh action error alongside a sticky terminal stop', async () => {
     vi.useFakeTimers();
     mocks.client.getSession
@@ -8458,7 +8507,12 @@ describe('ManagedSessionsPage', () => {
     });
     expect(messageErrorTexts()).toContain('Not found');
     mocks.client.submitPrompt.mockRejectedValueOnce(
-      new JavaManagedAgentHttpError(409, 'turn_active', 'Turn already active'),
+      new JavaManagedAgentHttpError(
+        409,
+        'turn_active',
+        'Turn already active',
+        'request-409',
+      ),
     );
     await input('Is anything there?');
     await click('Send');
@@ -8466,16 +8520,18 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Not found', 'Turn already active']);
+    const actionError =
+      'Failed to send message\nTurn already active\nHTTP 409 · turn_active · Request ID: request-409';
+    expect(alerts).toEqual(['Not found', actionError]);
     const actionId = messageErrors().find(
-      (message) => message.content === 'Turn already active',
+      (message) => message.content === actionError,
     )!.id;
     // 读取恢复后移除停止原因，但仍存在的操作错误保留稳定消息 ID。
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6_000);
       await flush();
     });
-    expect(messageErrorTexts()).toEqual(['Turn already active']);
+    expect(messageErrorTexts()).toEqual([actionError]);
     expect(messageErrors()[0].id).toBe(actionId);
   });
 
@@ -8530,7 +8586,9 @@ describe('ManagedSessionsPage', () => {
     await input('Is anything there?');
     await click('Send');
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Not found']);
+    expect(alerts).toEqual([
+      'Failed to send message\nNot found\nHTTP 404 · session_not_found',
+    ]);
     // 后续读取恢复时，同一错误保留消息 ID，避免重复追加消息。
     const standingId = messageErrors()[0].id;
     await act(async () => {
@@ -8538,7 +8596,7 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
     const healed = messageErrorTexts();
-    expect(healed).toEqual(['Not found']);
+    expect(healed).toEqual(alerts);
     expect(messageErrors()[0].id).toBe(standingId);
   });
 
@@ -8591,7 +8649,9 @@ describe('ManagedSessionsPage', () => {
     await input('Is anything there?');
     await click('Send');
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Bad gateway']);
+    expect(alerts).toEqual([
+      'Failed to send message\nBad gateway\nHTTP 502 · bad_gateway',
+    ]);
   });
 
   it('merges a gapped stream with a durable snapshot and keeps paged history', async () => {
