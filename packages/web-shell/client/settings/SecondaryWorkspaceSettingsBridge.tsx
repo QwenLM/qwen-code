@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { useEffect, useRef, type ReactNode } from 'react';
 import { useSettings } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { SettingsMessageSettingsState } from '../components/messages/SettingsMessage';

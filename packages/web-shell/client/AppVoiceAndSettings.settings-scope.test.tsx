@@ -773,6 +773,80 @@ describe('Settings model pickers honour the persist scope', () => {
     );
   });
 
+  it('gates the scoped image picker while loading or errored and refuses clearing to Disabled', async () => {
+    twoWorkspaces();
+    let resolveImage!: (value: { models: unknown[] }) => void;
+    let rejectImage!: (error: Error) => void;
+    const secondaryImage = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveImage = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectImage = reject;
+          }),
+      );
+    const baseByCwd =
+      mockWorkspace.client.workspaceByCwd.getMockImplementation();
+    mockWorkspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...(baseByCwd ? baseByCwd(cwd) : {}),
+      imageModelConfigurations:
+        cwd === '/work/secondary'
+          ? secondaryImage
+          : vi.fn().mockResolvedValue({ models: [] }),
+    }));
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    // While secondary image catalog is loading: empty models list, loading=true,
+    // and no Disabled row to accidentally clear imageModel.
+    await click(container, 'open-imageModel-workspace');
+    const loadingDialog = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(loadingDialog?.getAttribute('data-loading')).toBe('true');
+    expect(
+      JSON.parse(loadingDialog?.getAttribute('data-models') ?? '[]'),
+    ).toEqual([]);
+
+    // Settle first load so we can close and reopen into an error load.
+    await act(async () => {
+      resolveImage({ models: [] });
+    });
+    await flush();
+    expect(loadingDialog?.getAttribute('data-loading')).toBe('false');
+    expect(offeredIds(container)).toEqual(['']);
+
+    // Reopen into a failed secondary image catalog load: error surfaces,
+    // models stay empty (no selectable Disabled row), and no write fires.
+    await click(container, 'open-imageModel-workspace');
+    // Force a reload failure by switching to a fresh render with a rejecting mock.
+    const { container: errContainer } = renderApp();
+    await openSettingsOnSecondary(errContainer);
+    await click(errContainer, 'open-imageModel-workspace');
+    await act(async () => {
+      rejectImage(new Error('secondary image catalog failed'));
+    });
+    await flush();
+    const errDialog = errContainer.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(errDialog?.getAttribute('data-error')).toBe(
+      'secondary image catalog failed',
+    );
+    expect(JSON.parse(errDialog?.getAttribute('data-models') ?? '[]')).toEqual(
+      [],
+    );
+    qualifiedSetWorkspaceSetting.mockClear();
+    await click(errContainer, 'model-select');
+    expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+  });
+
   it('does not reload the unmounted secondary bridge after a User-tab fast pick', async () => {
     twoWorkspaces();
     const { container } = renderApp();

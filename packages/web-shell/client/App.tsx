@@ -16801,6 +16801,7 @@ export function App({
     workspaceSettings,
   ]);
   const {
+    bumpVoiceRevision,
     writeModelSetting,
     setValue: setTargetedSettingValue,
     unsetValue: unsetTargetedSettingValue,
@@ -17043,8 +17044,7 @@ export function App({
     setWorkspaceSetting,
     reloadWorkspaceSettings,
     reloadQualifiedWorkspaceSettings,
-    setVoiceUserRevision,
-    setVoiceWorkspaceRevisions,
+    bumpVoiceRevision,
     setVoiceModels,
     setModelSettingScope,
     setModelSettingWorkspaceCwd,
@@ -25418,6 +25418,10 @@ export function App({
     ],
   );
 
+  const imageModelsReady =
+    !imageModelConfigurations.loading &&
+    !imageModelConfigurations.error &&
+    imageModelConfigurations.data !== undefined;
   const handleRoleModelSelect = (
     key: 'advisorModel' | 'imageModel',
     value: string,
@@ -25425,6 +25429,7 @@ export function App({
     if (
       !projectFeaturesAvailable ||
       (key === 'advisorModel' && !roleModelsReady) ||
+      (key === 'imageModel' && !imageModelsReady) ||
       !(
         key === 'advisorModel'
           ? advisorModels
@@ -25497,23 +25502,23 @@ export function App({
     ...(scopedCatalogActive
       ? { fast: fastPickerModels, vision: visionPickerModels }
       : {}),
-    image: [
-      { id: '', label: t('model.disabled') },
-      ...(!imageModelConfigurations.loading &&
-      (imageModelConfigurations.data || imageModelConfigurations.error) &&
-      typeof currentImageModel === 'string' &&
-      currentImageModel &&
-      !imageModels.some((model) => model.id === currentImageModel)
-        ? [
-            {
-              id: currentImageModel,
-              label: currentImageModel.split('\0')[0],
-              disabled: true,
-            },
-          ]
-        : []),
-      ...imageModels,
-    ],
+    image: imageModelsReady
+      ? [
+          { id: '', label: t('model.disabled') },
+          ...(typeof currentImageModel === 'string' &&
+          currentImageModel &&
+          !imageModels.some((model) => model.id === currentImageModel)
+            ? [
+                {
+                  id: currentImageModel,
+                  label: currentImageModel.split('\0')[0],
+                  disabled: true,
+                },
+              ]
+            : []),
+          ...imageModels,
+        ]
+      : [],
   };
   const modelDialogCurrent: Partial<Record<ModelDialogMode, string>> = {
     voice: currentVoiceModel,
@@ -27076,19 +27081,23 @@ export function App({
                 loading={
                   modelDialogMode === 'advisor'
                     ? providersState.loading || modelConfigurations.loading
-                    : scopedCatalogActive &&
-                      (modelDialogMode === 'fast' ||
-                        modelDialogMode === 'vision') &&
-                      pickerProvidersState.loading
+                    : modelDialogMode === 'image'
+                      ? imageModelConfigurations.loading
+                      : scopedCatalogActive &&
+                        (modelDialogMode === 'fast' ||
+                          modelDialogMode === 'vision') &&
+                        pickerProvidersState.loading
                 }
                 error={
                   modelDialogMode === 'advisor'
                     ? (providersState.error ?? modelConfigurations.error)
-                    : scopedCatalogActive &&
-                        (modelDialogMode === 'fast' ||
-                          modelDialogMode === 'vision')
-                      ? pickerProvidersState.error
-                      : undefined
+                    : modelDialogMode === 'image'
+                      ? imageModelConfigurations.error
+                      : scopedCatalogActive &&
+                          (modelDialogMode === 'fast' ||
+                            modelDialogMode === 'vision')
+                        ? pickerProvidersState.error
+                        : undefined
                 }
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined

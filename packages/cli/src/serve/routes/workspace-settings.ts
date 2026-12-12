@@ -237,10 +237,35 @@ function decideWorkspaceTightenOnlyWrite(
   key: string,
   value: unknown,
   workspaceCwd: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  workspaceTrusted: boolean,
+  routeLabel: string,
 ): 'allow' | 'clear' | 'reject' {
   if (scope !== 'workspace') return 'allow';
   if (!WORKSPACE_TIGHTEN_ONLY_KEYS.has(key)) return 'allow';
-  const loaded = loadSettings(workspaceCwd, { skipLoadEnvironment: true });
+  let loaded: ReturnType<typeof readSettingsSnapshot>;
+  try {
+    // Snapshot read keeps a refused write non-destructive (no corruption
+    // rewrite or `.corrupted` backup), evaluates ${VAR} against the runtime's
+    // environment to match GET, and keeps load failures inside the route's
+    // JSON error contract.
+    loaded = readSettingsSnapshot(workspaceCwd, {
+      environment,
+      workspaceTrusted,
+      tolerateUnsupportedVersion: true,
+    });
+  } catch (error) {
+    writeStderrLine(
+      `qwen serve: ${routeLabel} failed to load settings for tighten-only check: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    res.status(500).json({
+      error: 'Failed to load settings',
+      code: 'internal_error',
+    });
+    return 'reject';
+  }
   const verdict = workspaceTightenOnlyVerdict(key, value, {
     system: loaded.system.settings,
     systemDefaults: loaded.systemDefaults.settings,
@@ -877,6 +902,9 @@ export function registerWorkspaceSettingsRoutes(
             key,
             value,
             boundWorkspace,
+            deps.env,
+            deps.isWorkspaceTrusted?.() ?? true,
+            routeLabel,
           )
         : 'allow';
     if (tightenOnlyWrite === 'reject') return;
@@ -1240,6 +1268,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             key,
             value,
             runtime.workspaceCwd,
+            runtime.env.effectiveEnv ?? {},
+            runtime.trusted !== false,
+            routeLabel,
           )
         : 'allow';
     if (tightenOnlyWrite === 'reject') return;

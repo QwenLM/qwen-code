@@ -49,7 +49,7 @@ describe('tighten-only clear against the real settings loader', () => {
     );
   }
 
-  function makeRealApp() {
+  function makeRealApp(envOverride?: Readonly<NodeJS.ProcessEnv>) {
     const app = express();
     app.use(express.json());
     const persistSetting = vi.fn(
@@ -76,7 +76,7 @@ describe('tighten-only clear against the real settings loader', () => {
     );
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: workspace,
-      env: { QWEN_HOME: join(home, '.qwen') },
+      env: envOverride ?? { QWEN_HOME: join(home, '.qwen') },
       isWorkspaceTrusted: () => true,
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
@@ -257,4 +257,102 @@ describe('tighten-only clear against the real settings loader', () => {
     expect(persistSetting).not.toHaveBeenCalled();
     expect(readFileSync(workspaceFile, 'utf8')).toBe(before);
   });
+
+  it.each(['/workspace/settings', '/workspaces/primary/settings'])(
+    'POST %s tighten-only guard never rewrites a malformed workspace file and returns JSON 500',
+    async (url) => {
+      seed({ tools: { workflowNameOnly: true } }, {});
+      const invalid = '{ "tools": { "workflowNameOnly": true,';
+      writeFileSync(workspaceFile, invalid);
+      const { app, persistSetting } =
+        url === '/workspace/settings'
+          ? makeRealApp()
+          : makeQualifiedApp({
+              workspaceCwd: workspace,
+              effectiveEnv: { QWEN_HOME: join(home, '.qwen') },
+            });
+
+      const res = await request(app).post(url).send({
+        scope: 'workspace',
+        key: 'tools.workflowNameOnly',
+        value: false,
+      });
+
+      expect(res.status).toBe(500);
+      expect(res.headers['content-type']).toMatch(/application\/json/);
+      expect(res.body).toMatchObject({ code: 'internal_error' });
+      expect(persistSetting).not.toHaveBeenCalled();
+      expect(readFileSync(workspaceFile, 'utf8')).toBe(invalid);
+      expect(readdirSync(join(workspace, '.qwen'))).toEqual(['settings.json']);
+    },
+  );
+
+  it.each(['/workspace/settings', '/workspaces/primary/settings'])(
+    'POST %s tighten-only guard returns structured JSON 500 for a malformed user file',
+    async (url) => {
+      seed({}, {});
+      const userFile = join(home, '.qwen', 'settings.json');
+      writeFileSync(userFile, '[]');
+      const { app, persistSetting } =
+        url === '/workspace/settings'
+          ? makeRealApp()
+          : makeQualifiedApp({
+              workspaceCwd: workspace,
+              effectiveEnv: { QWEN_HOME: join(home, '.qwen') },
+            });
+
+      const res = await request(app).post(url).send({
+        scope: 'workspace',
+        key: 'tools.workflowNameOnly',
+        value: false,
+      });
+
+      expect(res.status).toBe(500);
+      expect(res.headers['content-type']).toMatch(/application\/json/);
+      expect(res.body).toMatchObject({ code: 'internal_error' });
+      expect(persistSetting).not.toHaveBeenCalled();
+      expect(readFileSync(userFile, 'utf8')).toBe('[]');
+      expect(readdirSync(join(home, '.qwen'))).toEqual(['settings.json']);
+    },
+  );
+
+  it.each(['/workspace/settings', '/workspaces/primary/settings'])(
+    'POST %s tighten-only guard resolves user baseline from the runtime env rather than process.env',
+    async (url) => {
+      // process.env.QWEN_HOME has workflowNameOnly: false while workspace holds
+      // true (so against process.env, incoming false would return 200 unset).
+      // The runtime overlay sets workflowNameOnly: true, so the guard must use
+      // the runtime overlay and reject workspace false with 400 loosening.
+      seed(
+        { tools: { workflowNameOnly: false } },
+        { tools: { workflowNameOnly: true } },
+      );
+      const overlayHome = join(root, 'tighten-overlay-home');
+      mkdirSync(overlayHome, { recursive: true });
+      writeFileSync(
+        join(overlayHome, 'settings.json'),
+        JSON.stringify({
+          $version: SETTINGS_VERSION,
+          tools: { workflowNameOnly: true },
+        }),
+      );
+      const { app, persistSetting } =
+        url === '/workspace/settings'
+          ? makeRealApp({ QWEN_HOME: overlayHome })
+          : makeQualifiedApp({
+              workspaceCwd: workspace,
+              effectiveEnv: { QWEN_HOME: overlayHome },
+            });
+
+      const res = await request(app).post(url).send({
+        scope: 'workspace',
+        key: 'tools.workflowNameOnly',
+        value: false,
+      });
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('workspace_tighten_only_setting');
+      expect(persistSetting).not.toHaveBeenCalled();
+    },
+  );
 });

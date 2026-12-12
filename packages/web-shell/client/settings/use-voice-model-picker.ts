@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import {
   useCallback,
   useEffect,
@@ -58,8 +64,10 @@ export function useVoiceModelPicker(params: {
   ) => Promise<DaemonSettingUpdateResult>;
   reloadWorkspaceSettings: () => Promise<unknown>;
   reloadQualifiedWorkspaceSettings: () => Promise<unknown>;
-  setVoiceUserRevision: Dispatch<SetStateAction<number>>;
-  setVoiceWorkspaceRevisions: Dispatch<SetStateAction<Record<string, number>>>;
+  bumpVoiceRevision: (
+    target: VoiceWorkspaceTarget | null | undefined,
+    scope: 'workspace' | 'user',
+  ) => void;
   setVoiceModels: Dispatch<SetStateAction<VoiceModelOption[]>>;
   setModelSettingScope: Dispatch<SetStateAction<'workspace' | 'user'>>;
   setModelSettingWorkspaceCwd: Dispatch<SetStateAction<string | undefined>>;
@@ -94,8 +102,7 @@ export function useVoiceModelPicker(params: {
     setWorkspaceSetting,
     reloadWorkspaceSettings,
     reloadQualifiedWorkspaceSettings,
-    setVoiceUserRevision,
-    setVoiceWorkspaceRevisions,
+    bumpVoiceRevision,
     setVoiceModels,
     setModelSettingScope,
     setModelSettingWorkspaceCwd,
@@ -157,21 +164,6 @@ export function useVoiceModelPicker(params: {
       pendingVoicePickerScopeRef.current = undefined;
     },
     [],
-  );
-
-  const bumpVoiceRevision = useCallback(
-    (target: VoiceWorkspaceTarget | undefined, scope: 'workspace' | 'user') => {
-      if (!target) return;
-      if (scope === 'user') {
-        setVoiceUserRevision((revision) => revision + 1);
-        return;
-      }
-      setVoiceWorkspaceRevisions((revisions) => ({
-        ...revisions,
-        [target.workspaceKey]: (revisions[target.workspaceKey] ?? 0) + 1,
-      }));
-    },
-    [setVoiceUserRevision, setVoiceWorkspaceRevisions],
   );
 
   const writeVoiceModelForTarget = useCallback(
