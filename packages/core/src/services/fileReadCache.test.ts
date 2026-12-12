@@ -1056,6 +1056,17 @@ describe('FileReadCache', () => {
       expect(stageB.commit()).toBe(true);
       expect(localCache.check(statsA).state).toBe('fresh');
       expect(localCache.check(statsB).state).toBe('fresh');
+      // Both commits inserted at the ceiling, so each must have evicted the
+      // oldest entry: suppressing the generation bump must not suppress the
+      // eviction itself, or the cache grows past MAX_ENTRIES unnoticed.
+      expect(localCache.size()).toBe(4096);
+      expect(localCache.check(makeStats({ ino: 20_001 })).state).toBe(
+        'unknown',
+      );
+      expect(localCache.check(makeStats({ ino: 20_002 })).state).toBe(
+        'unknown',
+      );
+      expect(localCache.check(makeStats({ ino: 24_096 })).state).toBe('fresh');
     });
   });
 });
