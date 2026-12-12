@@ -16478,7 +16478,7 @@ describe('qwen-triage verify Java toolchain', () => {
       /elif timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_WEBKIT_CLI" install webkit/,
     );
     expect(tools).toContain(
-      'timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip',
+      'timeout -k 30 300 qwen-apt-retry apt-get install -y --no-install-recommends util-linux zip',
     );
     expect(tools).toContain(
       "timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'",
