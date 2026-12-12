@@ -3606,16 +3606,18 @@ export function createServeApp(
   };
 
   if (deps.persistSetting) {
-    const persistSetting = deps.persistSetting;
+    const persist = deps.persistSetting;
+    const persistSetting = async (...args: Parameters<typeof persist>) => {
+      await persist(...args);
+    };
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: primaryBoundWorkspace,
+      env: primaryRuntimeEffectiveEnv,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
       captureGenerationAssertion: capturePrimaryGenerationAssertion,
       mutate,
       safeBody,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       syncImageModel: (scope) =>
         syncModelProvidersRuntime('POST /workspace/settings imageModel', scope),
       updateSessionWorkflow: (enabled) =>
@@ -3672,9 +3674,7 @@ export function createServeApp(
       workspaceRegistry,
       mutate,
       safeBody,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       persistSettings: deps.persistSettings,
       invalidateServeFeaturesCache,
     });
@@ -3697,9 +3697,7 @@ export function createServeApp(
       mutate,
       safeBody,
       languageCodes,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       workspaceRegistry,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, [
@@ -3711,9 +3709,7 @@ export function createServeApp(
       workspaceRegistry,
       mutate,
       safeBody,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       sendBridgeError,
       invalidateServeFeaturesCache,
       broadcastSettingsChanged,
