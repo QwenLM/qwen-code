@@ -80,7 +80,9 @@ async function openDaemonSession(
   });
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   await page.goto(`/session/${scenario.sessionId}?theme=dark&language=en`);
-  await daemon.sse.waitForConnection(scenario.sessionId);
+  // First-test Vite cold transform of App.tsx on a busy host can exceed
+  // waitForConnection's 20s default while still well under the 60s test cap.
+  await daemon.sse.waitForConnection(scenario.sessionId, { timeout: 45_000 });
   await daemon.sendEvent(
     replayCompleteEvent({
       sessionId: scenario.sessionId,
