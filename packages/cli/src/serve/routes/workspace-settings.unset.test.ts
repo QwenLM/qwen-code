@@ -45,6 +45,9 @@ describe('needsMcpServerMutationLock', () => {
         'mcpServers',
       ),
     ).toBe(true);
+    expect(needsMcpServerMutationLock(undefined, 'set', 'mcpServers')).toBe(
+      false,
+    );
     expect(needsMcpServerMutationLock(undefined, 'set', 'ui.theme')).toBe(
       false,
     );
@@ -632,8 +635,6 @@ describe('DELETE /workspaces/:workspace/settings', () => {
     expect(nullScope.body.code).toBe('invalid_scope');
 
     const nullKey = await request(app)
-      // Same fixture correction as on the primary route: without a valid key
-      // in the query the fallback is undefined and the test proves nothing.
       .delete('/workspaces/secondary/settings?scope=workspace&key=ui.theme')
       .send({ key: null });
     expect(nullKey.status).toBe(400);

@@ -107,10 +107,9 @@ export function makeApp(
           next();
         },
     );
-  // Compose the arrival hook around whichever mutate handler a caller picks:
-  // wiring it only into the default one silently dropped it when a test also
-  // supplied its own `mutate`, and makeQualifiedApp already composes it here.
-  const mutate = (opts?: { strict?: boolean }) => {
+  // Wrap whichever mutate handler is active so custom mutate overrides still
+  // fire onArrive, while keeping the returned `mutate` a Vitest spy.
+  const mutate = vi.fn((opts?: { strict?: boolean }) => {
     const inner = baseMutate(opts);
     return (
       req: express.Request,
@@ -120,7 +119,7 @@ export function makeApp(
       overrides.onArrive?.(req.method, req.path);
       inner(req, res, next);
     };
-  };
+  });
 
   registerWorkspaceSettingsRoutes(app, {
     boundWorkspace: '/workspace',

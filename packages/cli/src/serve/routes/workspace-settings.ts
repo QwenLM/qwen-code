@@ -128,14 +128,15 @@ const LIVE_MANAGED_SETTINGS = new Set<string>(LIVE_WEB_SHELL_SETTINGS);
 // workspace-only by design.
 const VALID_WRITE_SCOPES = new Set(['workspace', 'user'] as const);
 const QUALIFIED_WRITE_SCOPES = new Set(['workspace'] as const);
-type SettingWriteScope =
-  typeof VALID_WRITE_SCOPES extends ReadonlySet<infer T> ? T : never;
-// Derives the union from the route's own accepted scopes rather than from the
-// SDK declaration, so narrowing the SDK union still makes a call site invalid.
-function isSettingWriteScope(value: unknown): value is SettingWriteScope {
+// Derive each narrowed scope union from the route's own accepted-scope set
+// rather than from the SDK declaration, so narrowing the SDK union still fails
+// at the call site and each route has a single scope source of truth.
+function isWriteScope<T extends string>(
+  allowed: ReadonlySet<T>,
+  value: unknown,
+): value is T {
   return (
-    typeof value === 'string' &&
-    (VALID_WRITE_SCOPES as ReadonlySet<string>).has(value)
+    typeof value === 'string' && (allowed as ReadonlySet<string>).has(value)
   );
 }
 const mcpServerMutationQueues = new Map<string, Promise<void>>();
@@ -790,7 +791,7 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
-    if (!isSettingWriteScope(scope)) {
+    if (!isWriteScope(VALID_WRITE_SCOPES, scope)) {
       res.status(400).json({
         error: `scope must be one of: ${[...VALID_WRITE_SCOPES].join(', ')}`,
         code: 'invalid_scope',
@@ -1145,7 +1146,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       }
     }
 
-    if (!isSettingWriteScope(scope) || scope !== 'workspace') {
+    if (!isWriteScope(QUALIFIED_WRITE_SCOPES, scope)) {
       res.status(400).json({
         error: `scope must be one of: ${[...QUALIFIED_WRITE_SCOPES].join(', ')}`,
         code: 'invalid_scope',
