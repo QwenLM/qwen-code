@@ -7,13 +7,15 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { describe, expect, it } from 'vitest';
+import { Readable } from 'node:stream';
+import { describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
 import { readSessionRestoreTranscript } from './session-restore-transcript.js';
 
 describe('readSessionRestoreTranscript byte budgets', () => {
   it('accepts input exactly at maxBytes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'session-restore-exact-'));
+    const from = vi.spyOn(Readable, 'from');
     try {
       await mkdir(join(root, '.qwen'), { recursive: true });
       const filePath = join(root, 'exact.jsonl');
@@ -31,13 +33,16 @@ describe('readSessionRestoreTranscript byte budgets', () => {
       );
       expect(result.records[0]).toEqual({ type: 'user', padding });
       expect(result.sourceReadComplete).toBe(true);
+      expect(from).not.toHaveBeenCalled();
     } finally {
+      from.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });
 
   it('rejects oversized input before parsing its remainder', async () => {
     const root = await mkdtemp(join(tmpdir(), 'session-restore-large-'));
+    const from = vi.spyOn(Readable, 'from');
     try {
       await mkdir(join(root, '.qwen'), { recursive: true });
       const filePath = join(root, 'oversize.jsonl');
@@ -59,7 +64,9 @@ describe('readSessionRestoreTranscript byte budgets', () => {
         sessionId: 'oversize',
         maxBytes,
       });
+      expect(from).not.toHaveBeenCalled();
     } finally {
+      from.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });

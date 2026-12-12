@@ -50,7 +50,7 @@
   - **冷会话 / 归档会话路径**：若会话未在内存中活跃（或内存历史尚为空），在 `runWithPinnedRuntimeBaseDirForRequest(this.config.getTargetDir(), ...)` 内通过 `SessionService` 只读加载：
     - 优先按显式传入的 `archiveState` 加载，否则通过 `sessionService.getSessionLocation(lookupId)` 定位。
     - 遇 `'conflict'` 返回结构化 `session_conflict`（409），缺失时返回 `resourceNotFound`（404）。
-    - 对冷活跃与归档统一施加对称的 16 MiB 字节上限（`COLD_TITLE_SUGGESTION_MAX_BYTES`）。冷活跃保留 `fs.stat` 预检，活跃与归档恢复均向共享的有界读取器传递 `maxBytes`；读取器最多读取 `maxBytes + 1` 字节，并在解析超限内容前拒绝，因此 stat 之后追加内容也不能绕过载荷预算。超限与 `SessionTranscriptTooLargeError` 均映射为 `{ sessionId, title: null, reason: 'transcript_too_large' }`。
+    - 对冷活跃与归档统一施加对称的 16 MiB 字节上限（`COLD_TITLE_SUGGESTION_MAX_BYTES`）。冷活跃保留 `fs.stat` 预检，活跃与归档恢复均向共享的有界读取器传递 `maxBytes`；有界流逐块计数，最多读取 `maxBytes + 1` 字节，并在解析超限内容前拒绝，不再为受限转录聚合全量缓冲副本，因此 stat 之后追加内容不能绕过载荷预算，允许的大文件也不再付出双份瞬态内存。超限与 `SessionTranscriptTooLargeError` 均映射为 `{ sessionId, title: null, reason: 'transcript_too_large' }`。
     - 用 `extractSessionTitleInputs` 提取输入后，使用 `this.config` 以 `preferOpening: false`、`allowMainModelFallback: true` 调用 `tryGenerateSessionTitleFromHistory`。
 - 在 `packages/acp-bridge/src/session-title-suggestion.ts` 中实现：
   - 只要存在活跃 entry 就校验 `resolveTrustedClientId`——该校验上提到健康通道分支之上，使得通道缺失或垂死时走的工作区控制回退不会把活跃会话的转录提供给从未附着该会话的客户端。

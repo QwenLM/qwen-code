@@ -26,7 +26,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from './atomicFileWrite.js';
 import readline from 'node:readline';
-import { addAbortSignal, Readable } from 'node:stream';
+import type { Readable} from 'node:stream';
+import { addAbortSignal, pipeline, Transform } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { Mutex } from 'async-mutex';
 import {
@@ -323,39 +324,55 @@ export async function read<T = unknown>(
   let fileStream: fs.ReadStream | undefined;
   let rl: readline.Interface | undefined;
   try {
-    fileStream =
+    const stream =
       options.maxBytes !== undefined
         ? fs.createReadStream(filePath, { end: options.maxBytes })
         : fs.createReadStream(filePath);
-    let replay: Readable | undefined;
+    fileStream = stream;
+    let input: Readable = stream;
+    let budgetFailure: Promise<never> | undefined;
     if (options.maxBytes !== undefined) {
-      // Stat checks alone cannot protect a transcript that grows afterward.
-      const chunks: Uint8Array[] = [];
       let byteLength = 0;
-      for await (const chunk of fileStream as AsyncIterable<Uint8Array>) {
-        chunks.push(chunk);
-        byteLength += chunk.byteLength;
-      }
-      if (byteLength > options.maxBytes) {
-        throw new JsonlTooLargeError(options.maxBytes);
-      }
-      replay = Readable.from(Buffer.concat(chunks, byteLength));
+      const maxBytes = options.maxBytes;
+      const limiter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          byteLength += chunk.byteLength;
+          if (byteLength > maxBytes) {
+            callback(new JsonlTooLargeError(maxBytes));
+            return;
+          }
+          callback(null, chunk);
+        },
+      });
+      input = limiter;
+      budgetFailure = new Promise((_resolve, reject) => {
+        pipeline(stream, limiter, (error) => {
+          if (error) reject(error);
+        });
+      });
     }
     rl = readline.createInterface({
-      input: replay ?? fileStream,
+      input,
       crlfDelay: Infinity,
     });
+    const lineReader = rl;
 
-    const results: T[] = [];
-    for await (const line of rl) {
-      const trimmed = line.trim();
-      if (trimmed.length === 0) continue;
-      const parsed = parseLineTolerantWithIntegrity<T>(trimmed, filePath);
-      if (!parsed.complete) options.onIncompleteRead?.();
-      for (const obj of parsed.records) results.push(obj);
+    const parseRecords = async () => {
+      const results: T[] = [];
+      for await (const line of lineReader) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0) continue;
+        const parsed = parseLineTolerantWithIntegrity<T>(trimmed, filePath);
+        if (!parsed.complete) options.onIncompleteRead?.();
+        for (const obj of parsed.records) results.push(obj);
+      }
+      return results;
+    };
+
+    if (budgetFailure) {
+      return await Promise.race([parseRecords(), budgetFailure]);
     }
-
-    return results;
+    return await parseRecords();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       options.onIncompleteRead?.();
