@@ -1817,34 +1817,29 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
     });
   });
 
-  it('forwards a linked daemon with its workspace, and refuses it otherwise', async () => {
+  it('forwards linked launches and follow-ups only with a workspace', async () => {
     const onCreate = vi.fn(async () => ({ sessionId: 'child-1' }));
     const client = makeClientWithCreateSubSession(onCreate);
     const workspaceGeneration = '5103aa8c-9a6e-4ad6-9b3b-7c765cdcbee5';
-    await client.extMethod(METHOD, {
+    const linked = {
       prompt: 'go',
       completion: 'first-turn',
       workspace: 'repo',
       workspaceGeneration,
       daemon: 'devbox',
       callerSessionId: 'caller-1',
-    });
-    expect(onCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspace: 'repo',
-        workspaceGeneration,
-        daemon: 'devbox',
-      }),
-    );
+    };
+    await client.extMethod(METHOD, linked);
+    expect(onCreate).toHaveBeenCalledWith(linked);
+    const followUp = { ...linked, sessionId: 'child-1' };
+    await client.extMethod(METHOD, followUp);
+    expect(onCreate).toHaveBeenLastCalledWith(followUp);
     for (const params of [
       { daemon: 'devbox' },
       { daemon: 'dev box', workspace: 'repo', workspaceGeneration },
-      {
-        daemon: 'devbox',
-        workspace: 'repo',
-        workspaceGeneration,
-        sessionId: 'kid',
-      },
+      { ...followUp, model: 'other' },
+      { ...followUp, name: 'other' },
+      { ...followUp, workspaceGeneration: undefined },
     ]) {
       await expect(
         client.extMethod(METHOD, {
@@ -1855,7 +1850,7 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
         }),
       ).rejects.toThrow();
     }
-    expect(onCreate).toHaveBeenCalledTimes(1);
+    expect(onCreate).toHaveBeenCalledTimes(2);
   });
 
   it('forwards a target workspace and its YOLO requirement', async () => {
