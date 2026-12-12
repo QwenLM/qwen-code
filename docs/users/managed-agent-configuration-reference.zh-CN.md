@@ -21,6 +21,7 @@ mvn -f packages/managed-agent-server/pom.xml -DskipTests clean process-classes &
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
+| `management.tracing.enabled` | — | 布尔 | `false` | Spring Boot Micrometer Tracing 开关，用于控制 HTTP 与 JDBC 自动插桩。默认跟随 `qwen.managed-agent.telemetry.enabled`，未显式开启时保持完全关闭。 |
 | `server.address` | `QWEN_MANAGED_AGENT_SERVER_ADDRESS` | 字符串 | `127.0.0.1` | 公共 HTTP 监听器绑定的地址。非回环地址需要 `qwen.managed-agent.auth.mode=signed`；在 `auto` 或 `open` 模式下，除非 `qwen.managed-agent.auth.allow-insecure-bind` 为 true，否则启动时拒绝。启用 Runtime Broker 时，非回环地址还必须设置独立的 `qwen.managed-agent.internal-server.port`：Broker 的 Spring 路由必须留在内部接口上，不能经公共入口暴露。内部路由与该监听器共用（未设置 `qwen.managed-agent.internal-server.port`）且开启了 Session Store 或工具发布时，非回环地址还需要 `qwen.managed-agent.session-store.binding-key`，除非 `qwen.managed-agent.auth.allow-insecure-bind` 为 true。`managed-local` profile 下非回环地址一律启动时拒绝。 |
 | `server.port` | `SERVER_PORT` | 整数 | `8080` | 公共监听端口，API 和 `/actuator/health` 都在该端口上提供。Spring Boot 从 `SERVER_PORT` 读取。 |
 | `spring.datasource.druid.max-active` | `QWEN_MANAGED_AGENT_DB_MAX_POOL_SIZE` | 整数 | `20` | 控制面 Druid 数据库连接池最多可持有的连接数。连接全部占用时，获取连接的请求最多等待 30 秒，随后失败。`managed-local` profile 下不生效，其连接池固定为 20。 |
@@ -34,14 +35,13 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
+| `acp.agent-id` | — | 字符串 | `qwen-code` | ACP 客户端通过 `session/new` 创建 Session 时选用的 Managed Agent ID。 |
 | `action-parking.enabled` | — | 布尔 | `false` | 允许 Hosted Harness 在 Session 唯一活跃的 Turn 正等待可恢复的审批或提问 Action 时挂起该 Session。Session Store 会在 writer grant 中公告该能力，挂起时的 seal 携带停靠 Turn 证书，控制面据此释放派发租约，直到决定、取消、审批模式变更或到期。需要同时开启 `qwen.managed-agent.wake-dispatch.enabled`，只开启 Action parking 会在启动时拒绝。默认关闭。关闭后不再产生新的停靠；已停靠的 Turn 仍经现有派发扫描恢复。 |
 | `agent-revision` | `QWEN_MANAGED_AGENT_REVISION` | 字符串 | `1` | 内置 `qwen-code` agent 的修订号标签，会固定在使用它的每个 Session 上；请求中指定 `qwen-code` 的其他修订号会被拒绝。长度必须为 1 到 128 个字符（否则启动时拒绝）。 |
 | `child-relay.scan-delay` | — | 时长 | `2s` | 子结果中继两次运行之间的间隔；每次运行推进尚未完成创建或尚未将结果回传父 Session 的子 agent 与 workflow 运行。仅在 `qwen.managed-agent.runtime-broker.enabled` 为 true 时生效。接受 `2s` 这类时长；不带单位的数字按毫秒计。 |
 | `child-workspace.scan-delay` | — | 时长 | `2s` | 子 Workspace 任务两次运行之间的间隔；每次运行继续未完成的子 Workspace Git 步骤（准备、合并、应用、丢弃）。仅在 `qwen.managed-agent.runtime-broker.child-workspaces-enabled` 为 true 时生效。接受 `2s` 这类时长；不带单位的数字按毫秒计。 |
 | `definition-models` | `QWEN_MANAGED_AGENT_DEFINITION_MODELS` | 列表 | *（空）* | 存储的 AgentDefinition 可在 `model.id` 中指定的模型 ID，以逗号分隔；定义中指定其他模型的 Session 会在准入时被拒绝。每个 ID 应对应 Harness 中配置的一个模型提供方路由。为空时只接受未指定模型的定义。 |
 | `definition-tool-profiles` | `QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES` | 列表 | `hosted-workspace-files/1` | 存储的 AgentDefinition 可在 `tools` 中选择的托管工具配置，以逗号分隔（如 `hosted-workspace-files/1`、`hosted-workspace-files/4`、`hosted-workspace-shell/1`、`hosted-workspace-shell/4` 或 `hosted-workspace-mcp/1`）；定义选择其他配置的 Session 会在准入时被拒绝。内部的 `hosted-workspace-team-lead/1`、`hosted-workspace-team-lead/2` 配置，`hosted-workspace-shell/1`、`hosted-workspace-shell/3`、`hosted-workspace-shell/4` 以外的 Shell 配置，以及审批模式为 `yolo` 的 Shell 配置始终被拒绝。预检会确认 Harness 支持所列的每个配置。 |
-| `event-ingest.enabled` | `QWEN_MANAGED_AGENT_EVENT_INGEST_ENABLED` | 布尔 | `false` | 把一次全新提交的 Turn 的事件投递交给受理它的 Hosted Harness。在 Session Store 已开启且 Harness 声明 `event-ingest/1` 时，派发器记录受理后把该 Turn 的派发租约交给这个 Harness，不再打开事件流；Harness 经 Session Store 把已提交的事件推送给任一服务端实例，每次请求都会续租。恢复、续跑和取消仍走事件流，取消会立即收回 Harness 持有的 Turn。请在所有服务端实例都提供 ingest 路由之后再开启。默认关闭。关闭只影响新的受理；Harness 已持有的 Turn 仍经 ingest 完成。 |
-| `harness-pull.enabled` | `QWEN_MANAGED_AGENT_HARNESS_PULL_ENABLED` | 布尔 | `false` | 允许 Hosted Harness 通过向外的工作轮询认领已释放的 Session，而不是由 Java 按轮询分配。池成员的 `QWEN_MANAGED_HARNESS_WORK_URL` 设为本服务的内部 origin 时，它会声明 `work-pull/1` 并开始轮询；池要求各成员能力完全一致，所以每个成员都要设置。开启且池声明 `work-pull/1` 时，推送路径若要接管一个非活跃的 placement，会改为记录认领需求并等待；带着空闲冷启动槽位来轮询的已协商池成员会在 30 秒的预留下认领该 Session。30 秒内无人认领的需求按原来的方式分配。只有开启时，内部监听器上才提供 poll 路由。持有 Harness token 的每个 Harness 都必须同等可信。 |
 | `message-relay.scan-delay` | — | 时长 | `2s` | Session 消息中继两次运行之间的间隔；每次运行推进 Session 之间待投递的消息（移交、回执、接受），并结算无法投递的消息。没有可用 Hosted Harness 的节点会跳过。接受 `2s` 这类时长；不带单位的数字按毫秒计。 |
 | `model-catalog` | — | YAML 列表 | *（空）* | 为内置 `qwen-code` agent 的 Session 提供的可选模型，可在创建 Session 时选择，之后也可由 Workspace operator 更改。元素为对象列表，包含 `model-id`（Harness 中配置的模型 ID；必填、唯一、最多 128 个字符）和 `label`（显示名称，默认等于 `model-id`，最多 512 个字符）；条目无效或重复时启动时拒绝。需在 YAML 配置文件中设置，没有对应的环境变量。模型选择还要求开启 `qwen.managed-agent.harness.workspace-files-enabled`，且 Harness 支持模型选择。 |
 | `model-config-base-urls` | — | YAML 列表 | *（空）* | 允许完整 Session 模型配置使用的 HTTP(S) API 地址，按完整字符串精确匹配，以 YAML 列表设置。为空时禁止准入新配置。公共创建接口接受 `model_config`，WebShell 创建接口接受 `modelConfig`。要求启用 Session Store、Harness 能力 `session-model-config/1` 和 `SecretProtector`（标准服务由已启用的 Runtime Broker 及其凭据密钥环提供）。模型 ID 和 API key 无需在 Harness 注册。参见 [Session 模型配置设计](../design/managed-session-model-config.zh-CN.md)。 |
@@ -73,7 +73,7 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `allow-insecure-bind` | `QWEN_MANAGED_AGENT_AUTH_ALLOW_INSECURE_BIND` | 布尔 | `false` | 是否绕过针对未认证或明文暴露的启动检查：允许 `open` 或 `auto` 模式在非回环 `server.address` 上提供服务、内部接口在未配置 `qwen.managed-agent.session-store.binding-key` 时离开回环地址，以及 `qwen.managed-agent.harness.base-url` 或 `qwen.managed-agent.tool-publication.service-base-url` 对远程主机使用明文 `http`。它不解除 Harness 池的 TLS 要求，也不解除本地目录导入的回环要求。设置后预检会给出警告。 |
+| `allow-insecure-bind` | `QWEN_MANAGED_AGENT_AUTH_ALLOW_INSECURE_BIND` | 布尔 | `false` | 是否绕过针对未认证或明文暴露的启动检查：允许 `open` 或 `auto` 模式在非回环 `server.address` 上提供服务、内部接口在未配置 `qwen.managed-agent.session-store.binding-key` 时离开回环地址，以及 `qwen.managed-agent.tool-publication.service-base-url` 对远程主机使用明文 `http`。它不解除本地目录导入的回环要求。设置后预检会给出警告。 |
 | `allowed-drift` | `QWEN_MANAGED_AGENT_AUTH_ALLOWED_DRIFT` | 时长 | `5m` | 签名请求的 `X-Qwen-Signature-Timestamp` 与服务器时钟（任一方向）允许相差的最大时长，超出则以 `401` 拒绝请求。仅在 `signed` 模式下使用，按整秒比较。小于 `1s` 时启动时拒绝。不带单位的数字按毫秒解析。 |
 | `max-signed-body-bytes` | — | 整数 | `10485760` | `signed` 模式为校验签名而缓冲的请求体最大字节数；更大的请求体返回 `413 payload_too_large`。扩展归档上传有单独的 100 MiB 上限。`signed` 模式下小于 1 时启动时拒绝。 |
 | `mode` | `QWEN_MANAGED_AGENT_AUTH_MODE` | 字符串 | `auto` | 公共 API 请求的认证方式，不区分大小写：`open` 信任 tenant 请求头（以及可选的受信 actor 请求头）；`signed` 要求使用 `qwen.managed-agent.auth.signing-key` 计算的 HMAC-SHA256 签名；`auto` 在 `server.address` 为回环地址时等同 `open`（未设置地址视为非回环）。`auto` 或 `open` 用于其他地址时启动时拒绝，除非 `qwen.managed-agent.auth.allow-insecure-bind` 为 true；其他取值同样启动时拒绝。`managed-local` profile 要求 `signed`。 |
@@ -140,7 +140,7 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 | --- | --- | --- | --- | --- |
 | `capability-probe-group` | — | 字符串 | `qwen-managed-journal-capability-probe` | 启动时 LiteTopic 能力探测所使用的 RocketMQ 消费组。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；探测无法订阅时启动失败。 |
 | `enabled` | — | 布尔 | `false` | 是否将已提交的 Session 日志记录和公开事件同时发布到 RocketMQ LiteTopic broker，由其消费者在节点间传递唤醒与物化通知。需要 RocketMQ 5.5.0 及以上版本并开启 `enableLmq`，且须预先创建 LITE 主题和消费组；broker 无法提供时启动失败。 |
-| `endpoints` | — | 字符串 | *（空）* | 事件传输连接的 RocketMQ proxy gRPC 端点，格式为 `host:port`（例如 `host:8081`）。`qwen.managed-agent.event-transport.enabled` 为 true 时必填；broker 不可达或不是 gRPC（RocketMQ 5）proxy 时启动失败。 |
+| `endpoints` | — | 字符串 | *（空）* | 事件传输连接的 RocketMQ proxy gRPC 端点，格式为 `host:port`（例如 `host:8081`）。`qwen.managed-agent.event-transport.enabled` 为 true 时必填；启动时若 broker 不可达，节点会软降级启动并在后台重跑能力探针后自动重连，而可达但拒绝 LiteTopic 或非兼容 gRPC（RocketMQ 5）proxy 的 broker 仍会启动快速失败。 |
 | `owner-group` | — | 字符串 | `qwen-managed-session-owner` | 所有节点共用的 RocketMQ 消费组；每个节点在其中订阅自己持有的 Session 的 LiteTopic，使 Session 的通知送达其所有者。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组。 |
 | `owner-reconcile-interval` | — | 时长 | `1s` | 节点将其在 owner 消费组中的订阅与自己持有的 Session 对齐的频率：订阅新持有的 Session，退订已释放的 Session。不带单位的数字按秒计。 |
 | `topic` | — | 字符串 | *（空）* | 父级 RocketMQ 主题，每个 Session 的 LiteTopic 与唤醒引导 LiteTopic 都位于其下。`qwen.managed-agent.event-transport.enabled` 为 true 时必填。需预先创建为 LITE 主题（`message.type=LITE`）；该主题拒收 LiteTopic 消息时启动失败。 |
@@ -156,6 +156,7 @@ Session 事件流（SSE）、Harness 输出写入 Session 事件时的批处理�
 | `batch-interval` | — | 时长 | `75ms` | Hosted Harness 流式输出的文本在作为一个批次写入 Session 事件前缓冲的时长；批次达到 `qwen.managed-agent.events.batch-max-events` 或 `qwen.managed-agent.events.batch-max-bytes` 时会提前写入。零或负值启动时拒绝。不带单位的数字按毫秒计。 |
 | `batch-max-bytes` | — | 整数 | `65536` | 单个事件批次在提前写入前可累积的流式文本字节数，按每个增量的 UTF-8 文本长度加 128 字节估算。零或负值启动时拒绝。 |
 | `batch-max-events` | — | 整数 | `64` | 单个事件批次在提前写入前可累积的流式文本增量条数；读取 Harness 流的队列容量也取该值的两倍，最少 128。零或负值启动时拒绝。 |
+| `delta-materialize-delay` | — | 时长 | `2s` | 后台消息物化任务将已打开 assistant 内容片段的续写文本或推理增量归并进消息视图前的等待时长；设为 `0s` 可关闭降频。新内容片段的首条增量、非增量事件以及 Turn 终态事件仍会在下一个 `qwen.managed-agent.events.materialize-interval` 周期立即物化。负值启动时拒绝。不带单位的数字按秒计。 |
 | `heartbeat-interval` | — | 时长 | `15s` | 空闲的 Session 事件流（SSE）发送 `keepalive` 注释的频率。不带单位的数字按秒计。 |
 | `materialize-interval` | — | 时长 | `100ms` | 消息物化任务将新提交的 Session 事件归并进消息视图（供消息与对话记录查询读取）的频率。不带单位的数字按毫秒计。 |
 | `poll-interval` | — | 时长 | `5s` | 打开的 Session 事件流等待进程内事件通知的最长时间，超时后从数据库重新读取该 Session 的事件，以补上通知遗漏的部分。它也决定空闲事件流最迟多久察觉读取授权已被撤销。不带单位的数字按秒计。 |
@@ -173,53 +174,62 @@ Workspace 扩展包的发布与管理，以及哪些 actor 有权执行这些操
 | `allowed-actors` | `QWEN_MANAGED_AGENT_EXTENSION_ALLOWED_ACTORS` | 列表 | *（空）* | 允许发布扩展包、保存其设置以及为 Session 选择或应用扩展包的 actor ID，以逗号分隔；`*` 表示允许所有 actor。该 actor 还需具备 Workspace OPERATOR 权限。为空时不允许任何人。 |
 | `artifact-directory` | `QWEN_MANAGED_AGENT_EXTENSION_ARTIFACT_DIRECTORY` | 字符串 | *（空）* | 存放已发布扩展包归档的目录，每个租户与 Workspace 各占一个私有（`0700`）子目录。为空时禁用扩展管理。根目录或子目录为符号链接时归档不可用。多个副本必须共享该目录。 |
 | `enabled` | `QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED` | 布尔 | `false` | 是否允许通过公开扩展 API 为 Workspace 发布和管理扩展包。管理操作还需要设置 `qwen.managed-agent.extensions.artifact-directory`、actor 位于 `qwen.managed-agent.extensions.allowed-actors` 中，并具备 Workspace OPERATOR 权限。开启 `qwen.managed-agent.runtime-broker.enabled` 时，开启 `qwen.managed-agent.managed-extensions.enabled` 而未开启本项会在启动时拒绝；否则扩展执行只是保持关闭。 |
+| `mcp-trust-allowed-actors` | — | 列表 | — | 以逗号分隔的发布者 actor ID 列表，允许其直接上传扩展授予 MCP `trust: true`；`*` 表示信任当前仍具备 Workspace OPERATOR 权限的任意发布者。为空时拒绝所有直接上传扩展的 MCP 信任请求。 |
+| `mcp-trust-allowed-servers` | — | 列表 | — | 以逗号分隔的允许授予 `trust: true` 的扩展 MCP 服务名列表（如 `browser` 或 `<extensionId>:browser`），或 `*` 表示允许来自受信任发布者的任意 MCP 服务。为空时拒绝所有 MCP 信任请求。 |
+| `mcp-trust-allowed-sources` | — | 列表 | — | 以逗号分隔的受信任 `ManagedExtensionSource` provider ID 列表，允许其来源绑定包授予 MCP `trust: true`；`*` 表示信任所有来源提供方。为空时拒绝所有来源绑定包的 MCP 信任请求。 |
+| `mcp-trust-enabled` | — | 布尔 | `false` | 是否允许声明 `trust: true` 的扩展 MCP 服务在经策略授权后免确认执行其工具。默认为 false（fail-closed：MCP 工具调用走正常审批，并以 `policy_disabled` 报告拒绝）。启用后应用含 MCP `trust: true` 的扩展包时要求 Hosted 支持 `mcp-trust/1` 能力。 |
 | `runtime-skill-import-enabled` | — | 布尔 | `false` | 是否允许符合条件的 Session 从原始 ready 执行 Runtime 显式发现项目 Skill 并制作快照。需要开启 `qwen.managed-agent.extensions.self-service-enabled`，且 Hosted 支持 `managed-runtime-skill-import/1`。owner 变化或不可用时直接失败，不回退或申请新实例。关闭本项不会删除已发布包，也不会监视或自动更新来源目录。 |
 | `self-service-enabled` | — | 布尔 | `false` | 是否允许在没有 daemon 时准备和导入上传的 Skill/扩展归档及用户编写的 MCP 配置。需要启用扩展管理、配置归档目录、actor 位于 allowlist 且具备 Workspace OPERATOR 权限，并要求 Hosted 支持 `managed-package-preparation/1`。关闭此入口保留已发布内容及现有包应用/恢复能力。 |
+| `skill-allowed-tools-enabled` | — | 布尔 | `false` | 是否允许扩展 Skill 声明的 `allowedTools` 在 Skill 显式调用后授予 Session 级可移植 allow 规则。默认为 false（fail-closed：Skill 仅作指令加载，声明的授权以 `policy_disabled` 拒绝）。启用后应用含 Skill `allowedTools` 的扩展包时要求 Hosted 支持 `skill-allowed-tools/1` 能力。 |
+| `skill-grant-allowed-actors` | — | 列表 | — | 以逗号分隔的发布者 actor ID 列表（或 `*` 表示任意发布者），允许其直接上传包或 Runtime Skill 快照授予 Skill `allowedTools`；所有受信任发布者均须当前仍具备 Workspace OPERATOR 权限。为空时拒绝所有直接上传包的 Skill 授权。 |
+| `skill-grant-allowed-rules` | — | 列表 | — | 以逗号分隔的允许扩展 Skill 授予的可移植 `permission-rules/1` 规则列表，或 `*` 表示允许所有非 Shell、非高危的可移植规则（Shell、Monitor、Agent、Skill 与 Exec 规则始终需要显式列出）。为空时拒绝所有 Skill 授权。启动时拒绝非法规则语法。 |
+| `skill-grant-allowed-sources` | — | 列表 | — | 以逗号分隔的受信任 `ManagedExtensionSource` provider ID 列表，允许其来源绑定包授予 Skill `allowedTools`；`*` 表示信任所有来源提供方。为空时拒绝所有来源绑定包的 Skill 授权。 |
+| `skill-grant-denied-rules` | — | 列表 | — | 以逗号分隔的可移植 `permission-rules/1` 规则黑名单，即使在 `skill-grant-allowed-rules` 中列出或被 `*` 覆盖也会拒绝 Skill 授予。启动时拒绝非法规则语法。 |
+| `subagent-approval-mode-allowed-actors` | — | 列表 | — | 以逗号分隔的发布者 actor ID 列表，允许其扩展子 Agent 声明高于 `default` 的 `approvalMode`；`*` 表示信任当前仍具备 Workspace OPERATOR 权限的任意发布者。为空时声明的子 Agent 模式统一封顶为 `default`。 |
+| `subagent-approval-mode-allowed-sources` | — | 列表 | — | 以逗号分隔的受信任 `ManagedExtensionSource` provider ID 列表，允许其来源绑定包的扩展子 Agent 声明高于 `default` 的 `approvalMode`；`*` 表示信任所有来源提供方。为空时统一封顶为 `default`。 |
+| `subagent-approval-mode-enabled` | — | 布尔 | `false` | 是否允许受信任扩展子 Agent 通过声明 `approvalMode` 获得高于 `default`、最高不超过 `subagent-approval-mode-max` 的子会话审批模式（始终受父会话自身审批模式封顶）。默认为 false（fail-closed：已声明的子 Agent 模式封顶为 `default`，未声明的子 Agent 沿用父会话模式）。 |
+| `subagent-approval-mode-max` | — | 字符串 | `default` | 开启 `subagent-approval-mode-enabled` 且发布者受信任时允许的子会话最高审批模式（`default`、`auto-edit` 或 `yolo`），始终受父会话自身审批模式封顶。默认为 `default`。启动时拒绝非法取值。 |
 
 ## `qwen.managed-agent.harness`
 
-与运行 Session 的 Hosted Harness（`qwen serve --profile hosted-harness`）之间的连接：地址与共享凭据、调用超时、审批策略，以及 Session 创建时可获得哪些 Workspace 工具。
+纯 Pull 模式的 Hosted Harness（`qwen serve --profile hosted-harness`）调度配置：共享凭据、认领截止时间、调用超时、审批策略，以及 Session 创建时可获得哪些 Workspace 工具。
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `approval-mode` | `QWEN_MANAGED_AGENT_APPROVAL_MODE` | 字符串 | `yolo` | 新建 Hosted Session 的初始审批模式，不区分大小写：`yolo`、`default` 或 `auto-edit`；Workspace 文件关闭时还可用 `plan` 与 `auto`。未绑定 Workspace 的内置 Session 始终使用当前值，绑定 Workspace 的 Session 在创建时固定该值。`qwen.managed-agent.harness.workspace-files-enabled` 为 true 时，前三者以外的取值启动时拒绝；`qwen.managed-agent.harness.workspace-shell-enabled` 为 true 时，`yolo` 也会启动时拒绝。其他取值会使 Harness 连接器创建失败，单个 Harness 时在启动时失败。 |
 | `approval-timeout` | `QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT` | 时长 | `10m` | 工具权限请求在过期、该工具调用被拒绝之前等待答复的时长。创建 Session 时发送给 Harness。取值不在 `1s` 到 `24h` 之间时启动时拒绝；不带单位的数字按秒解析。 |
-| `base-url` | `QWEN_MANAGED_AGENT_HARNESS_BASE_URL` | 字符串 | `http://127.0.0.1:4170` | 控制面调用的单个 Hosted Harness 的 URL。`qwen.managed-agent.harness.enabled` 为 true 时必须是不含凭据、查询串和片段的绝对 `http` 或 `https` URL：单个 Harness 时启动时拒绝；开启 `qwen.managed-agent.harness.pool.enabled` 时则改为所有池成员都无法加入，因此即使池不按它路由，也要保留有效值。指向非回环主机的明文 `http` 启动时拒绝，除非 `qwen.managed-agent.auth.allow-insecure-bind` 为 true。`managed-local` profile 要求回环 `http` URL。 |
 | `capability-digest` | `QWEN_MANAGED_AGENT_CAPABILITY_DIGEST` | 字符串 | *（空）* | Harness 必须声明的能力摘要，格式为 `sha256:` 加 64 位小写十六进制字符，须与 Harness 的 `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` 一致；不一致时协商失败。`qwen.managed-agent.harness.enabled` 为 true 时必填，除非由 `qwen.managed-agent.harness.credentials-file` 提供；两者同时设置时启动时拒绝。 |
-| `connect-timeout` | — | 时长 | `5s` | 控制面与 Hosted Harness（包括 Harness 池成员）建立连接时的等待时长。必须为正值；不带单位的数字按秒解析。 |
-| `credentials-file` | `QWEN_MANAGED_AGENT_HARNESS_CREDENTIALS_FILE` | 字符串 | *（空）* | Harness 自身环境文件的路径，用于代替在此处直接配置共享凭据：文件必须设置 `QWEN_SERVER_TOKEN` 和 `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST`，可成对设置 `QWEN_MANAGED_RUNTIME_BROKER_URL` 与 `QWEN_MANAGED_RUNTIME_BROKER_TOKEN`。仅在 `qwen.managed-agent.harness.enabled` 为 true 时读取。与 `qwen.managed-agent.harness.token` 或 `qwen.managed-agent.harness.capability-digest` 同时设置、文件中的 Broker token 与 `qwen.managed-agent.runtime-broker.token` 同时设置、文件不可读，或文件中有 systemd 与 shell 解读不一致的行时，均启动时拒绝。 |
-| `enabled` | `QWEN_MANAGED_AGENT_HARNESS_ENABLED` | 布尔 | `false` | 控制面是否在 Hosted Harness 上运行 Session。为 false 时不创建 Harness 连接器，Session 执行以 Harness 已禁用为由失败。为 true 时，启动要求 `qwen.managed-agent.session-store.enabled`、Harness token 与能力摘要（直接配置或通过 `qwen.managed-agent.harness.credentials-file`），单个 Harness 时还要求有效的 `qwen.managed-agent.harness.base-url`。打包配置让 `qwen.managed-agent.session-store.enabled` 跟随此项。 |
+| `claim-deadline` | `QWEN_MANAGED_AGENT_HARNESS_CLAIM_DEADLINE` | 时长 | `120s` | 一个尚未提交的 Turn 等待 Hosted Harness poller 认领其 Session 的最长时间，超过后以 `hosted_harness_capacity_unavailable` 失败。等待从 Turn 受理时间与该 Session 当前认领需求的记录时间中较晚的一个开始计时，因此排在先前工作之后的 Turn 只在需求被记录后才开始计时。唤醒恢复、决策、转发和自动化扫描会继续等待，因为它们的工作在认领到达后继续。在此时间内没有被声明 `managed-package-preparation-link/1` 的 poller 接收的 package preparation、inspection 或 preview 以 `package_preparation_unavailable` 失败；它们只在启用 `qwen.managed-agent.object-storage.enabled` 时运行，字节通过 tool publication bucket 中 `extension-preparation/` 下的签名链接传输。应设为大于部署扩容所需的时间。必须为正值；不带单位的数字按秒解析。 |
+| `connect-timeout` | — | 时长 | `5s` | Hosted Harness SDK 配置保留的连接超时时长。必须为正值；不带单位的数字按秒解析。 |
+| `credentials-file` | `QWEN_MANAGED_AGENT_HARNESS_CREDENTIALS_FILE` | 字符串 | *（空）* | Harness 自身环境文件的路径，用于代替在此处直接配置共享凭据：文件必须设置 `QWEN_SERVER_TOKEN` 和 `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST`，可设置 `QWEN_HOSTED_HARNESS_INSTANCE_ID`、`QWEN_MANAGED_HARNESS_WORK_URL`，并可成对设置 `QWEN_MANAGED_RUNTIME_BROKER_URL` 与 `QWEN_MANAGED_RUNTIME_BROKER_TOKEN`。仅在 `qwen.managed-agent.harness.enabled` 为 true 时读取。与 `qwen.managed-agent.harness.token` 或 `qwen.managed-agent.harness.capability-digest` 同时设置、文件中的 Broker token 与 `qwen.managed-agent.runtime-broker.token` 同时设置、文件不可读，或文件中有 systemd 与 shell 解读不一致的行时，均启动时拒绝。 |
+| `enabled` | `QWEN_MANAGED_AGENT_HARNESS_ENABLED` | 布尔 | `false` | 控制面是否在纯 Pull 模式的 Hosted Harness 上运行 Session。为 false 时不创建 Harness 连接器，Session 执行以 Harness 已禁用为由失败。为 true 时，启动要求 `qwen.managed-agent.session-store.enabled`、`qwen.managed-agent.session-store.binding-key`，以及 Harness token 和 `sha256:` 格式的能力摘要（直接配置或通过 `qwen.managed-agent.harness.credentials-file`）。每个 Harness 主动轮询 `/internal/managed-harness-work/v1/poll`，认领未放置或已释放的 Session、执行 holder-channel 请求并通过 ingest 推送 Turn 事件。功能约定取自第一个能力协商成功的 poller；在此之前 `harnessContract` 健康检查项报告 down。打包配置让 `qwen.managed-agent.session-store.enabled` 跟随此项。 |
+| `external-workspace-shell-enabled` | `QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED` | 布尔 | `false` | 外部 workspace Runtime 上的 Session 是否可以使用 `hosted-workspace-external-shell/1` profile 创建：已注册的外部文件工具，加上前台 Shell，其输出经工具发布通道传输。默认关闭。该开关选择外部前台 Shell profile。扩展执行 profile 使用 `qwen.managed-agent.harness.workspace-shell-enabled` 及其配套配置。启动要求外部 workspace 文件配置合格、`qwen.managed-agent.tool-publication.enabled`、`qwen.managed-agent.runtime-broker.bound-session-isolation-class=session`，且审批模式为 `default` 或 `auto-edit`；该 profile 永不包含后台命令与 monitor。未开启时，请求该 profile 的新 Session 会被拒绝。 |
 | `heartbeat-interval` | — | 时长 | `30s` | 控制面为每个已挂接的 Harness Session 发送保活心跳的间隔。`0` 关闭定时心跳，负值会被拒绝。不带单位的数字按秒解析。 |
-| `load-timeout` | `QWEN_MANAGED_AGENT_HARNESS_LOAD_TIMEOUT` | 时长 | `120s` | Harness Session 接管加载允许的最长时长（接管加载可能需要了结挂起的 Runtime 执行）；普通挂接加载使用 `qwen.managed-agent.harness.request-timeout`。`qwen.managed-agent.harness.enabled` 为 true 时必须为正值：单个 Harness 时启动时拒绝；开启 `qwen.managed-agent.harness.pool.enabled` 时则改为所有池成员都无法加入；不带单位的数字按秒解析。 |
+| `load-timeout` | `QWEN_MANAGED_AGENT_HARNESS_LOAD_TIMEOUT` | 时长 | `120s` | Harness Session 接管加载允许的最长时长（接管加载可能需要了结挂起的 Runtime 执行）；普通挂接加载使用 `qwen.managed-agent.harness.request-timeout`。`qwen.managed-agent.harness.enabled` 为 true 时必须为正值；不带单位的数字按秒解析。 |
 | `request-timeout` | — | 时长 | `30s` | 对 Hosted Harness 的单次普通调用（包括非接管的挂接加载）允许的最长时长。任务取消尝试的时限至少为该值的四倍，且不少于 5 分钟。必须为正值；不带单位的数字按秒解析。 |
-| `token` | `QWEN_MANAGED_AGENT_HARNESS_TOKEN` | 字符串 | *（空）* | 控制面发送给 Hosted Harness 的 bearer token，须与 Harness 的 `QWEN_SERVER_TOKEN` 相同；属于机密。`qwen.managed-agent.harness.enabled` 为 true 时必填，除非由 `qwen.managed-agent.harness.credentials-file` 提供；两者同时设置时启动时拒绝。预检会对仍以模板占位符 `replace-` 开头的值报失败。 |
-| `turn-deadline` | `QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE` | 时长 | `30m` | 已受理的 Turn 在被 Harness 以超时失败结束之前允许运行的时长，避免停滞的模型流永久占用 Session。随每个 Turn 发送。`qwen.managed-agent.harness.enabled` 为 true 时，取值不在 `1ms` 到约 24.8 天之间会被拒绝：单个 Harness 时启动时拒绝；开启 `qwen.managed-agent.harness.pool.enabled` 时则改为所有池成员都无法加入；不带单位的数字按秒解析。 |
+| `token` | `QWEN_MANAGED_AGENT_HARNESS_TOKEN` | 字符串 | *（空）* | Hosted Harness 调用 `/internal/managed-harness-work/v1/*` 时提供的 bearer token，须与 Harness 的 `QWEN_SERVER_TOKEN` 相同；属于机密。`qwen.managed-agent.harness.enabled` 为 true 时必填，除非由 `qwen.managed-agent.harness.credentials-file` 提供；两者同时设置时启动时拒绝。预检会对仍以模板占位符 `replace-` 开头的值报失败。 |
+| `turn-deadline` | `QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE` | 时长 | `30m` | 已受理的 Turn 在被 Harness 以超时失败结束之前允许运行的时长，避免停滞的模型流永久占用 Session。随每个 Turn 发送。`qwen.managed-agent.harness.enabled` 为 true 时，取值不在 `1ms` 到约 24.8 天之间会被拒绝；不带单位的数字按秒解析。 |
 | `workspace-child-agents-enabled` | `QWEN_MANAGED_AGENT_WORKSPACE_CHILD_AGENTS_ENABLED` | 布尔 | `true` | 是否允许在其开启期间创建的、符合条件的 Workspace Shell Session 将工作委派给公共子 agent：内置 `qwen-code` Session，以及开启托管扩展执行时的 AgentDefinition Session。仅在启用 `qwen.managed-agent.harness.workspace-shell-enabled`、`qwen.managed-agent.runtime-broker.bound-session-isolation-class=session`、持久 `local-process` Broker（`qwen.managed-agent.runtime-broker.durable-local-process`）或 SSH Broker（`qwen.managed-agent.runtime-broker.provisioner=ssh-process`、已配置节点且 `session` 隔离），且单个或池化 Harness 广告该能力时生效，否则不报错、保持关闭。常驻/CSI Workspace 始终不符合条件。设为 false 会停止后续的子 agent 启动。 |
-| `workspace-files-enabled` | `QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED` | 布尔 | `false` | 绑定 Workspace 的 Session 是否获得 Hosted Workspace 文件工具（`hosted-workspace-files/1`）及 Workspace 文件路由（关闭时这些路由返回 `409 workspace_files_disabled`）。启动要求启用 Harness、Session Store 与 `qwen.managed-agent.runtime-broker.enabled`；Broker 须为 `local-process`、`session` 隔离，并具备 Workspace 挂载、创建根目录、已验证的 Workspace 恢复或 SSH 节点之一；审批模式须为 `yolo`、`default` 或 `auto-edit`。外部 Runtime provisioner 下启动时拒绝此项。 |
-| `workspace-shell-enabled` | `QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED` | 布尔 | `false` | 新建的内置 `qwen-code` Workspace Session 是否使用 `hosted-workspace-shell/1` profile：文件工具加前台 Shell。启动要求 `qwen.managed-agent.harness.workspace-files-enabled` 且审批模式为 `default` 或 `auto-edit`；与外部 Runtime provisioner 同时使用时启动时拒绝。关闭后，现有 Shell Session 的新 Turn 以 `409 workspace_unavailable` 被拒绝。 |
-
-## `qwen.managed-agent.harness.pool`
-
-将 Session 分配到多个 Hosted Harness 实例上（而不是单一的 `qwen.managed-agent.harness.base-url`），支持静态发现，并与成员之间使用双向 TLS。
-
-| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
-| --- | --- | --- | --- | --- |
-| `discovery` | — | 字符串 | `static` | Harness 池发现成员的方式：`static` 读取 `qwen.managed-agent.harness.pool.instances`。其他取值启动时拒绝。仅支持 `static` 发现方式。 |
-| `enabled` | — | 布尔 | `false` | 是否将 Session 分配到由多个 Hosted Harness 实例组成的池中（每个 Session 固定在其所在成员上），而不是调用单一的 `qwen.managed-agent.harness.base-url`。仅在 `qwen.managed-agent.harness.enabled` 为 true 时读取。启动要求 `qwen.managed-agent.session-store.enabled`、`qwen.managed-agent.session-store.binding-key`、Harness token 以及 `sha256:` 格式的能力摘要。成员必须声明 `harness-pool-owner/1` 与 `harness-instance-lifecycle/1`，且各成员能力完全一致。 |
-| `instances` | — | YAML 列表 | *（空）* | 静态池成员列表，在 `qwen.managed-agent.harness.pool.discovery` 为 `static` 时使用；需在配置文件（YAML）中设置。每项包含 `instance-id`（1 到 128 个字母、数字、`.`、`_`、`:` 或 `-`，不可重复，且须等于该 Harness 报告的实例 ID）和 `base-url`（不含路径、凭据、查询串和片段的 `http` 或 `https` 源地址）。列表为空、超过 256 项，或非回环成员未使用 `https` 和池的 mTLS 证书库时，均启动时拒绝。 |
-| `key-store-file` | — | 字符串 | *（空）* | PKCS12 密钥库路径，包含控制面向 Harness 池成员出示的客户端证书和私钥（双向 TLS）。必须与 `qwen.managed-agent.harness.pool.trust-store-file` 同时设置，否则启动时拒绝。任何非回环成员都需要它；两个证书库都为空时不发送客户端证书。 |
-| `key-store-password-file` | — | 字符串 | *（空）* | 保存 `qwen.managed-agent.harness.pool.key-store-file` 密码的文件路径，该密码也用作私钥密码。文件内容属于机密。最多 4096 字节，末尾空白会被去除；为空表示空密码。文件不可读或过大时启动时拒绝。 |
-| `trust-store-file` | — | 字符串 | *（空）* | PKCS12 信任库路径，包含用于校验 Harness 池成员服务端证书的 CA 证书。必须与 `qwen.managed-agent.harness.pool.key-store-file` 同时设置，否则启动时拒绝；何时必须配置证书库见该属性。 |
-| `trust-store-password-file` | — | 字符串 | *（空）* | 保存 `qwen.managed-agent.harness.pool.trust-store-file` 密码的文件路径。文件内容属于机密。最多 4096 字节，末尾空白会被去除；为空表示空密码。文件不可读或过大时启动时拒绝。 |
+| `workspace-files-enabled` | `QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED` | 布尔 | `false` | 绑定 Workspace 的 Session 是否获得 Hosted Workspace 文件工具（`hosted-workspace-files/1`）及 Workspace 文件路由（关闭时这些路由返回 `409 workspace_files_disabled`）。启动要求启用 Harness、Session Store 与 `qwen.managed-agent.runtime-broker.enabled`；Broker 须为 `local-process`、`session` 隔离，并具备 Workspace 挂载、创建根目录、已验证的 Workspace 恢复或 SSH 节点之一；审批模式须为 `yolo`、`default` 或 `auto-edit`。使用 `external-workspace` provisioner 时，Workspace 文件工具使用已登记的外部存储和外部文件 profile。 |
+| `workspace-shell-enabled` | `QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED` | 布尔 | `false` | 新建的内置 `qwen-code` Workspace Session 是否使用 `hosted-workspace-shell/1` profile：文件工具加前台 Shell。启动要求 `qwen.managed-agent.harness.workspace-files-enabled` 且审批模式为 `default` 或 `auto-edit`。使用 `external-workspace` provisioner 时，还要求外部文件配置合格、启用 `qwen.managed-agent.managed-extensions.enabled` 和 `qwen.managed-agent.extensions.enabled`，使用 `developer-process-group` 模式及绝对路径的扩展缓存目录，开启工具发布，Runtime 采用 `session` 隔离，绑定 Session 采用 `session` 或 `workspace` 隔离。关闭后，现有 Shell Session 的新 Turn 以 `409 workspace_unavailable` 被拒绝。 |
 
 ## `qwen.managed-agent.internal-server`
 
-可选的独立 Spring 监听器，用于承载内部路由（`/internal/**`，包括 Session Store 与启用后的 Runtime Broker 路由），使其不与公共监听器共用。主连接器绑定非回环地址时，启用 Broker 必须配置此监听器；远端 Harness 通过 TLS 保护的内部入口访问。
+可选的独立 Spring 监听器，用于承载内部路由（`/internal/**`，包括 Session Store 与启用后的 Runtime Broker 路由），使其不与公共监听器共用。主连接器绑定非回环地址时，启用 Broker 必须配置此监听器；可配置 `qwen.managed-agent.internal-server.ssl.bundle` 启用原生 TLS，或由内部入口终结 TLS。
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `address` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_ADDRESS` | 字符串 | `127.0.0.1` | 设置 `qwen.managed-agent.internal-server.port` 时，独立内部监听器绑定的地址；为空表示 `127.0.0.1`。该监听器承载 Session Store，以及启用后的 Runtime Broker Spring 路由。无法解析的地址，以及未配置 `qwen.managed-agent.session-store.binding-key` 时的非回环地址（除非开启 `qwen.managed-agent.auth.allow-insecure-bind`），均启动时拒绝。该监听器始终为明文，因此远端 Harness 必须通过 TLS 保护的内部入口访问；离开回环地址时服务会发出警告。`managed-local` profile 要求回环地址。 |
-| `port` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_PORT` | 整数 | `0` | 内部路由（`/internal/**`，包括 Session Store 与启用后的 Runtime Broker）独立监听器的端口；`0` 或更小的值表示这些路由由公共监听器提供。设置后，两个监听器对彼此的路由都返回 404。与 `server.port` 相同时启动时拒绝；Broker 启用且 `server.address` 为非回环地址时必须配置独立内部监听器；`qwen.managed-agent.channels.enabled` 也需要设置此端口。该监听器不会继承 `server.ssl`。 |
+| `address` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_ADDRESS` | 字符串 | `127.0.0.1` | 设置 `qwen.managed-agent.internal-server.port` 时，独立内部监听器绑定的地址；为空表示 `127.0.0.1`。该监听器承载 Session Store，以及启用后的 Runtime Broker Spring 路由。无法解析的地址，以及未配置 `qwen.managed-agent.session-store.binding-key` 时的非回环地址（除非开启 `qwen.managed-agent.auth.allow-insecure-bind`），均启动时拒绝。未配置 `qwen.managed-agent.internal-server.ssl.bundle` 时，该监听器以明文运行并在离开回环地址时发出警告，因此远端 Harness 调用需要启用原生内部 TLS 或通过 TLS 保护的内部入口访问。`managed-local` profile 要求回环地址。 |
+| `port` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_PORT` | 整数 | `0` | 内部路由（`/internal/**`，包括 Session Store 与启用后的 Runtime Broker）独立监听器的端口；`0` 或更小的值表示这些路由由公共监听器提供。设置后，两个监听器对彼此的路由都返回 404。与 `server.port` 相同时启动时拒绝；Broker 启用且 `server.address` 为非回环地址时必须配置独立内部监听器；`qwen.managed-agent.channels.enabled` 也需要设置此端口。该监听器不会继承 `server.ssl`，如需 TLS 请配置 `qwen.managed-agent.internal-server.ssl.bundle`。 |
+
+## `qwen.managed-agent.internal-server.ssl`
+
+独立内部监听器的原生 TLS 设置，基于 Spring Boot SSL bundle（`spring.ssl.bundle.*`），与 `server.ssl` 相互独立。
+
+| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `bundle` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_SSL_BUNDLE` | 字符串 | *（空）* | 用于为独立内部监听器提供 HTTPS 的 Spring Boot SSL bundle 名称（`spring.ssl.bundle.pem.*` 或 `spring.ssl.bundle.jks.*`）。为空时内部监听器保持明文。未设置 `qwen.managed-agent.internal-server.port`、bundle 不存在或 bundle 未配置 keystore 时启动时拒绝。若 bundle 启用了热重载（`reload-on-update=true`），证书更新会自动刷新内部连接器。 |
+| `client-auth` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_SSL_CLIENT_AUTH` | 字符串 | `none` | TLS 内部监听器的客户端证书要求：`none`、`want` 或 `need`（大小写不敏感，空值视为 `none`）。其他值启动时拒绝；未配置 `qwen.managed-agent.internal-server.ssl.bundle` 或所选 bundle 未配置 truststore 时设置 `want` 或 `need` 均启动时拒绝。 |
 
 ## `qwen.managed-agent.managed-extensions`
 
@@ -227,10 +237,10 @@ Workspace 扩展包的发布与管理，以及哪些 actor 有权执行这些操
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `cache-directory` | `QWEN_MANAGED_AGENT_EXTENSION_CACHE_DIRECTORY` | 字符串 | *（空）* | Runtime worker 缓存其所运行扩展包的绝对目录，应保持私有并位于所有 Workspace 之外。`qwen.managed-agent.managed-extensions.enabled` 为 true 时必填：当 Runtime Broker 使用 local-process 或 SSH worker 时，相对路径或空值会在启动时被拒绝。 |
-| `cgroup-root` | `QWEN_MANAGED_AGENT_EXTENSION_CGROUP_ROOT` | 字符串 | *（空）* | 可写且已委派的 cgroup v2 子树的绝对路径，Linux Runtime worker 会把扩展进程限制在其下。`qwen.managed-agent.managed-extensions.enabled` 为 true 时 Linux worker 必须设置（缺失时 Runtime 启动失败）；`developer-process-group` 模式下必须为空。 |
-| `enabled` | `QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_ENABLED` | 布尔 | `false` | Workspace Runtime 是否以托管扩展执行配置运行，使所选扩展包能在 Runtime worker 中运行其进程（如 Hook 和 MCP 服务器）。需要开启 `qwen.managed-agent.extensions.enabled`（否则启动时拒绝）并设置 `qwen.managed-agent.managed-extensions.cache-directory`，Linux 上还需设置 `qwen.managed-agent.managed-extensions.cgroup-root`。 |
-| `mode` | `QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_MODE` | 字符串 | `linux-cgroup` | 扩展执行模式：`linux-cgroup` 将扩展进程限制在已委派的 cgroup v2 子树中；`developer-process-group` 是面向原生 macOS 开发、隔离较弱的进程组模式。Linux worker 始终使用 `linux-cgroup`；macOS worker 只有在该值为 `developer-process-group` 时才被接受。 |
+| `cache-directory` | `QWEN_MANAGED_AGENT_EXTENSION_CACHE_DIRECTORY` | 字符串 | *（空）* | Runtime worker 缓存扩展包的绝对目录，应保持私有并位于所有 Workspace 之外。`qwen.managed-agent.managed-extensions.enabled` 为 true 时，local-process、SSH 和 external-workspace 扩展执行均须配置。 |
+| `cgroup-root` | `QWEN_MANAGED_AGENT_EXTENSION_CGROUP_ROOT` | 字符串 | *（空）* | 可写且已委派的 cgroup v2 子树的绝对路径，Linux Runtime worker 会把扩展进程限制在其下。`qwen.managed-agent.managed-extensions.enabled` 为 true 时，Linux 上的 local-process 和 SSH worker 必须设置（缺失时 Runtime 启动失败）；`developer-process-group` 模式下必须为空。 |
+| `enabled` | `QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_ENABLED` | 布尔 | `false` | Workspace Runtime 是否以托管扩展执行配置运行，使所选扩展包能在 Runtime worker 中运行其进程（如 Hook 和 MCP 服务器）。需要开启 `qwen.managed-agent.extensions.enabled`（否则启动时拒绝）并设置 `qwen.managed-agent.managed-extensions.cache-directory`。Linux 上的 local-process 和 SSH worker 还需设置 `qwen.managed-agent.managed-extensions.cgroup-root`。使用 `external-workspace` provisioner 时，正因开启此项，除完整 `developer-process-group` 配置以外的任何模式都会被拒绝；关闭后只提供文件能力的外部 Workspace 仍被准入，而单独开启 `qwen.managed-agent.extensions.enabled` 仍可管理扩展包。 |
+| `mode` | `QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_MODE` | 字符串 | `linux-cgroup` | 扩展执行模式：`linux-cgroup` 将扩展进程限制在已委派的 cgroup v2 子树中；`developer-process-group` 为原生 macOS 开发和外部 Workspace 扩展 worker 提供进程组隔离。Linux 上的 local-process 和 SSH worker 使用 `linux-cgroup`。原生 macOS 扩展执行需要 `developer-process-group`。外部 Workspace 启用托管扩展执行时，预检要求使用 `developer-process-group`，其他取值（包括 `content-only`）均无法通过预检。仅提供扩展内容而不在 worker 上执行进程的功能由 #17424 跟踪。 |
 
 ## `qwen.managed-agent.memory`
 
@@ -256,7 +266,7 @@ tool publication 与 Session 资源 / journal 冷存储共用的通用 Aliyun OS
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `bound-session-isolation-class` | — | 字符串 | `session` | 绑定到本地挂载 Workspace 的 Session 如何共享 Runtime worker：`session` 为每个 Session 单独启动 worker，`workspace` 让同一 Workspace 的 Session 共用一个 worker。其他取值启动时拒绝。`workspace` 要求使用 `local-process` provisioner 并开启 `qwen.managed-agent.runtime-broker.durable-local-process`，且不能与 `qwen.managed-agent.runtime-broker.child-workspaces-enabled` 同时使用；Session worktree 与公开子 agent 需要 `session`。SSH 绑定的 Session 始终使用 `session`。 |
+| `bound-session-isolation-class` | — | 字符串 | `session` | Workspace 绑定的 Session 如何共享 Runtime worker。`session` 为每个 Session 使用独立 worker，`workspace` 让同一 Workspace 共享 worker。关闭外部前台 Shell 开关时，external-workspace 文件与扩展执行支持共享。关闭子 Workspace 的持久 local-process Broker 也支持共享。外部前台 Shell profile、SSH 绑定的 Session、Session worktree 和公开子 agent 要求 `session`。 |
 | `child-snapshots-enabled` | — | 布尔 | `false` | 是否允许 Hosted Session 额外启动只读的快照子 agent：子 agent 通过不含写入工具的工具 profile 读取父 Workspace 的冻结副本，该副本总会被丢弃。需要 `qwen.managed-agent.runtime-broker.child-workspaces-enabled`；单独开启时启动时拒绝，使用外部 provisioner 时也启动时拒绝。 |
 | `child-workspace-git` | — | 字符串 | `git` | 子 Workspace 与 Session worktree 步骤所调用的 Git 可执行文件；只写名称时在服务端的 `PATH` 中查找。须为 Git 2.40 及以上。开启 `qwen.managed-agent.runtime-broker.child-workspaces-enabled` 时，启动会探测其版本，更旧的 Git 启动时拒绝。 |
 | `child-workspace-git-timeout` | — | 时长 | `2m` | 子 Workspace 或 Session worktree 步骤中每条 Git 命令最长可运行多久，超时即被终止。不带单位的数字按毫秒绑定，请写明单位。开启 `qwen.managed-agent.runtime-broker.child-workspaces-enabled` 时，超出 1s 到 1h 范围的值启动时拒绝。 |
@@ -271,6 +281,7 @@ tool publication 与 Session 资源 / journal 冷存储共用的通用 Aliyun OS
 | `external-provider-url` | `QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL` | 字符串 | *（空）* | 由运维方运行的外部 Runtime provider 的基础 URL；Broker 向该路径下的 `provision` 与 `observe` 路由发送 POST 请求，且不跟随重定向。使用 `external-scratch` 与 `external-workspace` provisioner 时必填：除带主机名且不含凭据、查询串或片段的 HTTP(S) URL 外，其他取值启动时拒绝。可信网络之外请使用 HTTPS。 |
 | `external-request-timeout` | `QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_REQUEST_TIMEOUT` | 时长 | `30s` | 对外部 Runtime provider 的单次 HTTP 调用最长可用多久，超时即失败；建立连接另有固定的 5 秒上限。不带单位的数字按秒绑定。仅在使用外部 provisioner 时读取，此时小于 1ms 的值启动时拒绝。 |
 | `external-startup-timeout` | `QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_STARTUP_TIMEOUT` | 时长 | `2m` | 调用 `provision` 后，Broker 轮询外部 provider 的 `observe` 路由、等待所放置的 worker 就绪的最长时间；超时后本次放置以可重试的 `runtime_external_unavailable` 失败。不带单位的数字按秒绑定。仅在使用外部 provisioner 时读取，此时小于 1ms 的值启动时拒绝。 |
+| `external-user-shell` | — | 布尔 | `false` | 外部 Shell Worker（hosted-workspace-external-shell/1 与 developer-capability hosted-workspace-shell/1）是否接受用户直接发起的 `!cmd` shell 命令。默认 false。与 `qwen.managed-agent.runtime-broker.web-terminal` 分开，使外部宿主在显式开启的同时不暴露交互式 WebSocket PTY；两个开关彼此独立。参见 [Managed 会话用户 Shell 设计](../design/2026-12-08-managed-user-shell.zh-CN.md)。 |
 | `isolation-class` | `QWEN_MANAGED_AGENT_RUNTIME_ISOLATION` | 字符串 | `session` | Broker 如何在未绑定 Workspace 的 Session 之间共享 Runtime worker：`session` 为每个 Hosted Session 单独启动 worker，`workspace` 让配置的整个 Workspace 共用一个 worker。在 `local-process` 上启用 Hosted Workspace 文件、启用子 Workspace 或使用外部 provisioner 时，`workspace` 启动时拒绝；使用 `static` provisioner 时，`session` 启动时拒绝。绑定 Workspace 的 Session 改用 `qwen.managed-agent.runtime-broker.bound-session-isolation-class`。 |
 | `local-directory-import-enabled` | `QWEN_MANAGED_AGENT_LOCAL_DIRECTORY_IMPORT_ENABLED` | 布尔 | `false` | 是否允许 WebShell 将本机上已有的目录导入为 Workspace：导入时把其父目录登记为存储，并授予发起导入的 actor OWNER 权限。仅适用于可信的单用户主机：要求 `server.address` 为回环地址并使用 signed 认证或 `qwen.managed-agent.trusted-actor-header`，同时开启 `qwen.managed-agent.harness.workspace-files-enabled`、`qwen.managed-agent.runtime-broker.durable-local-process` 和 `qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled`，否则启动时拒绝。 |
 | `node-executable` | `QWEN_MANAGED_AGENT_NODE_EXECUTABLE` | 字符串 | *（空）* | Node.js 可执行文件的路径，用于运行本地 Runtime worker（`qwen.managed-agent.runtime-broker.worker-entry`）以及本地 Workspace 文件读取和上传的辅助进程。使用 `local-process` provisioner 时必填，留空时启动时拒绝。预检会检查它是否可执行。 |
@@ -278,7 +289,6 @@ tool publication 与 Session 资源 / journal 冷存储共用的通用 Aliyun OS
 | `previous-credential-keys` | — | YAML 映射 | *（空）* | 密钥轮换后保留的旧 Runtime 凭据密钥，形式为 key ID 到 base64 编码 32 字节密钥的映射，使以旧密钥加密的行仍可读取，而写入始终只使用当前密钥。属于机密。须在配置文件（YAML）中设置，并用方括号包住每个 ID，例如 `'[old-v1]': <key>`；无法通过环境变量提供。密钥不是 32 字节，或 ID 与 `qwen.managed-agent.runtime-broker.credential-key-id` 相同时启动时拒绝。 |
 | `provider-options` | — | YAML 映射 | `{}` | 传递给选中 Runtime 工厂的专用字符串配置，以 YAML 映射设置。其含义及校验由该 provider 决定；内置后端继续使用原有配置项。默认为空映射。 |
 | `provisioner` | `QWEN_MANAGED_AGENT_RUNTIME_PROVISIONER` | 字符串 | `local-process` | 放置 Runtime worker 所用的已安装工厂 kind：`local-process`（本机 Node.js worker）、`ssh-process`（已注册 SSH Workspace）、`static`（预配置 worker）、`external-scratch` 或 `external-workspace`（运维方 HTTP provider）。其他可信 provider 可以注册自己的 kind。Broker 启用时，缺失或重复的 kind 在创建资源前拒绝。嵌入服务须显式添加所选后端产物。 |
-| `session-create-warm` | — | 布尔 | `false` | 创建不带初始输入的 Workspace 绑定 Session 时，是否立即启动其 Runtime worker，而不是等到第一个 Turn。要求 `qwen.managed-agent.runtime-broker.bound-session-isolation-class` 为 `workspace` 且未配置 `qwen.managed-agent.runtime-broker.ssh.nodes`，否则启动时拒绝；使用外部 provisioner 时同样启动时拒绝。Workspace 文件不可用时不起作用。 |
 | `session-worktrees-enabled` | — | 布尔 | `false` | 是否允许 Workspace Session 在 Workspace 仓库的独立 Git worktree 中创建：从可选的本地 base ref 检出到 `.qwen-managed-worktrees` 下，并新建 `worktree-managed-<id>` 分支。仅当启用 `qwen.managed-agent.runtime-broker.enabled` 和 `qwen.managed-agent.runtime-broker.durable-local-process`、使用 `local-process` provisioner、`qwen.managed-agent.runtime-broker.bound-session-isolation-class` 为 `session`，且主机不是 Windows、JVM 文件名编码为 UTF-8 时才生效；否则 worktree 请求以 `worktree_unsupported` 拒绝。 |
 | `state-directory` | `QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY` | 字符串 | *（空）* | local-process Broker 存放 worker 登记和恢复记录的目录；worker 也以它作为工作目录。`qwen.managed-agent.runtime-broker.provisioner` 为 `local-process` 时必填。目录不存在时会自动创建：启用 `qwen.managed-agent.runtime-broker.durable-local-process` 时在启动期创建（单层创建，其父目录须已存在）；否则在首次 Runtime spawn 时创建（含缺失的各级父目录）。启用 `qwen.managed-agent.runtime-broker.durable-local-process` 时，该目录必须为规范路径且仅所有者可访问（归服务账号所有、权限 `0700`），路径中不含符号链接，并位于 `qwen.managed-agent.runtime-broker.workspace-cwd`、`qwen.managed-agent.runtime-broker.workspace-creation-root` 和每个 `qwen.managed-agent.runtime-broker.workspace-mounts` 根目录之外，否则启动时拒绝。未启用时，缺失的目录以仅所有者可访问的权限创建；已存在的目录不会被重新设权，但 workspace 文件上传要求其为规范路径且仅所有者可访问，否则首次上传即拒绝。对可创建的缺失目录，preflight 报警告而非失败。相对路径按服务端的工作目录解析。 |
 | `static-endpoint` | `QWEN_MANAGED_AGENT_STATIC_RUNTIME_ENDPOINT` | 字符串 | *（空）* | `static` provisioner 交给每个 Session 的已在运行的 Runtime worker 的 HTTP(S) 源地址；只能是源（origin），不得包含路径、凭据、查询串或片段。`qwen.managed-agent.runtime-broker.provisioner` 为 `static` 时，与 `qwen.managed-agent.runtime-broker.static-token` 一起必填；该模式还要求 `qwen.managed-agent.runtime-broker.isolation-class` 为 `workspace`、`qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery` 为 false。 |
@@ -316,10 +326,9 @@ tool publication 与 Session 资源 / journal 冷存储共用的通用 Aliyun OS
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `batch-size` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_BATCH_SIZE` | 整数 | `100` | 每轮保留期清理最多处理的记录数：同时限制每轮扫描的绑定数、扫描的子记录数和删除的总行数。取值须在 1 到 1000 之间；即使未启用清理也会在启动时校验，越界则启动时拒绝。 |
-| `enabled` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED` | 布尔 | `false` | 是否在独立调度线程上按有限批次，定期从数据库删除已终结的旧 Runtime 记录（工具执行、Runtime Session 和绑定）。仅当 `qwen.managed-agent.runtime-broker.enabled` 也为 true 时生效。它不会停止 worker，也不删除 Workspace 文件，并保留仍被引用的记录，例如恢复记录、Workspace 持有者和尚未结算的子 Session 谱系。 |
-| `max-age` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_MAX_AGE` | 时长 | `30d` | 已终结的 Runtime 记录至少要闲置多久才可被保留期清理删除：绑定和 Runtime Session 从最后活动时间算起，工具执行从结算或放弃的时间算起。不带单位的数字按天解析。至少为 `1ms`；即使未启用清理也会在启动时校验，不满足则启动时拒绝。 |
-| `scan-delay` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_SCAN_DELAY` | 时长 | `1m` | 保留期清理任务在一轮结束后、开始下一轮前的等待时间。不带单位的数字按毫秒解析。至少为 `1ms`；即使未启用清理也会在启动时校验，不满足则启动时拒绝。 |
+| `batch-size` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_BATCH_SIZE` | 整数 | `100` | 每轮保留期清理最多处理的记录数：同时限制每轮扫描的绑定数、扫描的子记录数和删除的总行数。只要 `qwen.managed-agent.runtime-broker.enabled` 为 true，保留期清理就会在独立调度线程上自动运行。取值须在 1 到 1000 之间；即使未启用 Runtime Broker 也会在启动时校验，越界则启动时拒绝。 |
+| `max-age` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_MAX_AGE` | 时长 | `30d` | 已终结的 Runtime 记录至少要闲置多久才可被保留期清理删除：绑定和 Runtime Session 从最后活动时间算起，工具执行从结算或放弃的时间算起。只要 `qwen.managed-agent.runtime-broker.enabled` 为 true，保留期清理就会自动运行；它不会停止 worker，也不删除 Workspace 文件，并保留仍被引用的记录（恢复记录、Workspace 持有者、待确认的 Hosted cleanup 引用、删除压缩前 cleanup 水位缺失或落后于 journal 版本的未校验清理历史，以及尚未结算的子 Session 谱系）。不带单位的数字按天解析。至少为 `1ms`；即使未启用 Runtime Broker 也会在启动时校验，不满足则启动时拒绝。 |
+| `scan-delay` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_SCAN_DELAY` | 时长 | `1m` | 保留期清理任务在一轮结束后、开始下一轮前的等待时间。不带单位的数字按毫秒解析。至少为 `1ms`；即使未启用 Runtime Broker 也会在启动时校验，不满足则启动时拒绝。 |
 
 ## `qwen.managed-agent.runtime-broker.ssh`
 
@@ -364,11 +373,27 @@ SSH Runtime 节点：服务端通过 SSH 访问的主机，用户可以在这些
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `allow-insecure-http` | `QWEN_MANAGED_AGENT_SESSION_STORE_ALLOW_INSECURE_HTTP` | 布尔 | `false` | 是否接受指向非回环主机的明文 `http` `qwen.managed-agent.session-store.base-url`。未开启时此类 URL 启动时拒绝（所有 Harness 都会拒绝它）；开启后该标志会随每个 Session 的 Store 描述发送给 Harness，使其客户端接受该 URL。 |
-| `base-url` | `QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL` | 字符串 | *（空）* | Hosted Harness 访问本服务 Session Store 路由所用的 URL。为空时，若提供这些路由的监听器（设置了 `qwen.managed-agent.internal-server.port` 时为内部监听器）在固定端口上绑定空、通配、`127.0.0.1` 或 `::1` 地址且未启用 TLS，则自动推导为其回环 `http` URL；否则必须显式设置。指向非回环主机的明文 `http`（除非开启 `qwen.managed-agent.session-store.allow-insecure-http`），以及未指向内部端口的回环 URL，均启动时拒绝。`managed-local` profile 要求回环 `http` URL。 |
+| `base-url` | `QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL` | 字符串 | *（空）* | Hosted Harness 访问本服务 Session Store 路由所用的 URL。为空时，若提供这些路由的监听器（设置了 `qwen.managed-agent.internal-server.port` 时为内部监听器）在固定端口上绑定空、通配、`127.0.0.1` 或 `::1` 地址且未启用 TLS，则自动推导为其回环 `http` URL；否则必须显式设置。指向非回环主机的明文 `http`（除非开启 `qwen.managed-agent.session-store.allow-insecure-http`）、未指向内部端口的回环 URL，以及指向 TLS 内部端口的回环明文 `http` URL，均启动时拒绝。`managed-local` profile 要求回环 `http` URL。 |
 | `binding-key` | `QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY` | 字符串 | *（空）* | 机密 HMAC 密钥，控制面据此为每个 Session 向 Harness 签发 Store 写入凭据；配置后 Store 拒绝其他任何 token，未配置时由 Harness 自行生成（先写者获胜）。至少 32 字节。Harness 池需要它；内部接口离开回环地址前也需要它（除非开启 `qwen.managed-agent.auth.allow-insecure-bind`）；必须与 `qwen.managed-agent.auth.signing-key` 不同。 |
 | `enabled` | `QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED` | 布尔 | 同 `qwen.managed-agent.harness.enabled` | 本服务是否提供 `/internal/managed-session-store/v1/` 下的私有 Session Store 路由，并为 Hosted Session 下发 Store 描述。`qwen.managed-agent.harness.enabled` 为 true 时必须开启，否则启动时拒绝；Workspace 文件功能和 Harness 池也依赖它。开启后会暴露内部接口，因此离开回环地址需要 `qwen.managed-agent.session-store.binding-key`，除非 `qwen.managed-agent.auth.allow-insecure-bind` 为 true。未显式设置时，打包配置跟随 `qwen.managed-agent.harness.enabled`。 |
 | `workspace-id` | `QWEN_MANAGED_AGENT_WORKSPACE_ID` | 字符串 | *（空）* | 未绑定 Workspace 的 Session 在 Store 中使用的 workspace ID 作用域；绑定 Workspace 的 Session 使用其自身的 Workspace ID。为空时取 `qwen.managed-agent.runtime-broker.workspace-id`，否则取 `local-process` Broker 从 `qwen.managed-agent.runtime-broker.workspace-cwd` 推导出的 ID。Harness 使用 Store 时为空，或与已设置的 Runtime Broker ID 不同，均启动时拒绝。已有部署不要修改此值。 |
 | `writer-lease-duration` | `QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION` | 时长 | `60s` | Harness 对 Session 的 Store 日志持有的写入租约在必须续约之前的有效时长；也是受理 Session 关闭或删除时保留已有活跃写入者的时长。必须在 `1s` 到 `300s` 之间：超出范围不会在启动时报错，而是使每个 Session 的 Harness 创建或加载失败。不带单位的数字按秒解析。 |
+
+## `qwen.managed-agent.telemetry`
+
+Managed Agent 控制面、Session Store 与 Runtime Broker 的可选内置 OpenTelemetry 分布式追踪，支持通过 HTTP/protobuf 或 gRPC 导出 OTLP traces。
+
+| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `enabled` | `QWEN_MANAGED_AGENT_TELEMETRY_ENABLED` | 布尔 | `false` | 开启内置 OpenTelemetry traces 导出与 Micrometer Tracing 自动插桩。默认 false（零开销 no-op tracer）。需要 classpath 上存在可选依赖 `micrometer-tracing-bridge-otel` 与 `opentelemetry-exporter-otlp`。 |
+| `inbound-force-sampled` | `QWEN_MANAGED_AGENT_TELEMETRY_INBOUND_FORCE_SAMPLED` | 布尔 | `true` | 为 true 时，即使入站合法 W3C `traceparent` 的采样位为 `00`，也会在本服务内提升为采样状态，避免在 `ParentBased` 采样器下静默丢失下游 span（与 `qwen serve` 行为一致）。 |
+| `otlp-endpoint` | `QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT` | 字符串 | 同 `OTEL_EXPORTER_OTLP_ENDPOINT` | 当 `qwen.managed-agent.telemetry.otlp-traces-endpoint` 为空时使用的基础 OTLP collector 地址。在 `http/protobuf` 协议下若未以 `/v1/traces` 结尾会自动补全。依次回退到 `OTEL_EXPORTER_OTLP_ENDPOINT` 与 `http://127.0.0.1:4318`。 |
+| `otlp-headers` | — | YAML 映射 | *（空）* | 发送到 OTLP traces 端点的附加 HTTP 或 gRPC 请求头（如鉴权头）。覆盖合并于 `OTEL_EXPORTER_OTLP_HEADERS`（`k1=v1,k2=v2` 格式，支持百分号解码）之上。属于机密：请通过私有环境文件或私有配置提供。 |
+| `otlp-protocol` | `QWEN_MANAGED_AGENT_TELEMETRY_OTLP_PROTOCOL` | 字符串 | 同 `OTEL_EXPORTER_OTLP_PROTOCOL` | OTLP traces 传输协议：`http/protobuf`（默认，兼容阿里云 AgentLoop/ARMS 与标准 collector）、`http`（`http/protobuf` 别名）或 `grpc`。回退到 `OTEL_EXPORTER_OTLP_PROTOCOL`。 |
+| `otlp-traces-endpoint` | `QWEN_MANAGED_AGENT_TELEMETRY_OTLP_TRACES_ENDPOINT` | 字符串 | 同 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | 信号级 OTLP traces 完整上报地址，按原样使用且不会拼接 `/v1/traces`（例如阿里云 AgentLoop/ARMS 的完整接入点 URL）。优先于 `qwen.managed-agent.telemetry.otlp-endpoint`。回退到 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`。 |
+| `resource-attributes` | — | YAML 映射 | *（空）* | 附加到所有导出 span 的额外 OpenTelemetry Resource 属性（如 `deployment.environment` 或 `service.namespace`；`service.name`、`service.version` 与 `session.id` 为保留键）。覆盖合并于 `OTEL_RESOURCE_ATTRIBUTES`（`k1=v1,k2=v2` 格式，支持百分号解码）之上。 |
+| `sampling-ratio` | `QWEN_MANAGED_AGENT_TELEMETRY_SAMPLING_RATIO` | 数值 | `1.0` | `ParentBased(TraceIdRatioBased)` 使用的头部根采样比例，取值范围 `[0.0, 1.0]`。开启遥测时，超出范围或非有限数值会在启动时拒绝。 |
+| `service-name` | `QWEN_MANAGED_AGENT_TELEMETRY_SERVICE_NAME` | 字符串 | 同 `OTEL_SERVICE_NAME` | 本控制面实例上报的 OpenTelemetry `service.name` 资源属性。依次回退到 `OTEL_SERVICE_NAME` 与 `qwen-managed-agent-server`。 |
 
 ## `qwen.managed-agent.tool-publication`
 

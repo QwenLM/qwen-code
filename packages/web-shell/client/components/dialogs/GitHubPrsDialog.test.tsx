@@ -319,6 +319,7 @@ describe('GitHubPrsContent', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession,
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch,
     };
 

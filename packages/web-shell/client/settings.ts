@@ -26,8 +26,12 @@ const SETTING_KEYS = {
   'setting:status-in-title': 'ui.showStatusInTitle',
   'setting:response-speed': 'ui.showResponseTokensPerSecond',
   'setting:followup-suggestions': 'ui.enableFollowupSuggestions',
+  'setting:followup-suggestion-count': 'ui.followupSuggestionCount',
   'setting:tool-call-details': 'ui.showToolCallDetails',
   'setting:shell-output-limit': 'ui.shellOutputMaxLines',
+  'setting:sidebar-pr-watches': 'ui.sidebar.showPrWatches',
+  'setting:sidebar-goals': 'ui.sidebar.showGoals',
+  'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
   'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
   'setting:fast-model': 'fastModel',
   'setting:advisor-model': 'advisorModel',
@@ -38,7 +42,7 @@ const SETTING_KEYS = {
   'setting:respect-git-ignore': 'context.fileFiltering.respectGitIgnore',
   'setting:respect-qwen-ignore': 'context.fileFiltering.respectQwenIgnore',
   'setting:fuzzy-file-search': 'context.fileFiltering.enableFuzzySearch',
-  'setting:code-mode-only': 'tools.codeModeOnly',
+  'setting:code-mode-only': 'tools.mode',
   'setting:web-search': 'tools.webSearch.enabled',
   'setting:web-search-model': 'tools.webSearch.model',
   'setting:web-extractor': 'tools.webSearch.webExtractor',
@@ -71,6 +75,7 @@ const SETTING_KEYS = {
   'setting:mods': 'experimental.mods',
   'setting:unified-agent-loop': 'experimental.unifiedAgentLoop',
   'setting:event-bus-agent-loop': 'experimental.eventBusAgentLoop',
+  'setting:streaming-tool-dispatch': 'experimental.streamingToolDispatch',
   'setting:model-availability-tracking':
     'experimental.modelAvailabilityTracking',
   'setting:voice-model': 'voiceModel',
@@ -86,6 +91,7 @@ const BUILTIN_IDS = [
   'builtin:connections',
   'builtin:archived-sessions',
   'builtin:workspace-directories',
+  'builtin:desktop-conversations',
   'builtin:model-management',
 ] as const;
 

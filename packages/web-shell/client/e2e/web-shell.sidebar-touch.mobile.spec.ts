@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -51,7 +51,7 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
         workspaceCwd,
         displayName: 'Long title for touch sidebar actions testing',
         updatedAt: '2026-11-28T10:00:00Z',
-        branch: { name: 'feat/touch-actions' },
+        branch: { name: 'feat/touch-actions', baseBranch: 'main' },
         clientCount: 0,
       },
     ],

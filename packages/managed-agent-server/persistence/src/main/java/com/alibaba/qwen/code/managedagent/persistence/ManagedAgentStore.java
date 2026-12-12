@@ -7,6 +7,8 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationComma
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.CwdChangeOutcome;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.TaskCancelOutcome;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
@@ -18,16 +20,13 @@ import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResult;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationCommand;
@@ -89,9 +88,8 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             JdbcWorkspaceLifecycleStore lifecycle, JdbcManagedAgentDefinitionStore definitions,
             JdbcSessionWorktreeStore sessionWorktrees,
             JdbcManagedExtensionRecordStore configRecords) {
-        this(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules,
-                worktreeFiles, creationSkills, extensionPackages, lifecycle, definitions,
-                sessionWorktrees, configRecords, null, null);
+        this(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules, worktreeFiles,
+                creationSkills, extensionPackages, lifecycle, definitions, sessionWorktrees, configRecords, null, null, null, null);
     }
 
     public ManagedAgentStore(JdbcTemplate jdbc, ObjectMapper objectMapper,
@@ -103,29 +101,27 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             JdbcWorkspaceLifecycleStore lifecycle, JdbcManagedAgentDefinitionStore definitions,
             JdbcSessionWorktreeStore sessionWorktrees,
             JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs) {
-        this(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules,
-                worktreeFiles, creationSkills, extensionPackages, lifecycle, definitions,
-                sessionWorktrees, configRecords, modelConfigs, null);
+        this(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules, worktreeFiles,
+                creationSkills, extensionPackages, lifecycle, definitions, sessionWorktrees, configRecords, modelConfigs, null, null, null);
     }
 
     @Autowired
     public ManagedAgentStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, @Qualifier("managedAgentObjectMapper") ObjectMapper objectMapper,
             @Qualifier("managedAgentClock") Clock clock, CommittedEventPublisher eventPublisher,
             JdbcManagedWorkspaceRegistry workspaces, ManagedAgentSettings properties, HarnessRules harnessRules,
-            WorktreeFiles worktreeFiles,
-            JdbcManagedSessionSkills creationSkills,
-            ExtensionPackages extensionPackages,
+            WorktreeFiles worktreeFiles, JdbcManagedSessionSkills creationSkills, ExtensionPackages extensionPackages,
             @Nullable JdbcWorkspaceLifecycleStore lifecycle, @Nullable JdbcManagedAgentDefinitionStore definitions,
             @Nullable JdbcSessionWorktreeStore sessionWorktrees,
             @Lazy @Nullable JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
-            @Nullable JdbcJournalPacks journalPacks) {
+            @Nullable JdbcJournalPacks journalPacks, @Nullable ManagedTracer tracer, @Nullable ActionParkingMetrics actionParkingMetrics) {
         this(new ManagedStoreAssembly(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules,
                 worktreeFiles, creationSkills, extensionPackages, lifecycle, definitions,
-                sessionWorktrees, configRecords, modelConfigs, journalPacks));
+                sessionWorktrees, configRecords, modelConfigs, journalPacks, tracer, actionParkingMetrics));
     }
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {
-        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal());
+        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal(),
+                assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows());
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
         this.sessionPolicies = assembly.sessionPolicies();
@@ -137,16 +133,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         this.turnHandOff = assembly.turnHandOff();
         this.actionParking = assembly.actionParking();
         this.executionOperations = assembly.executionOperations();
-    }
-
-    @Override
-    public JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
-        return sessionQueries.findSessionWorktree(tenantId, sessionId);
-    }
-
-    @Override
-    public Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
-        return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
     }
 
     @Override
@@ -221,11 +207,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    public String findChildWorkspaceCwd(String tenantId, String parentSessionId, String childRunId) {
-        return sessionQueries.findChildWorkspaceCwd(tenantId, parentSessionId, childRunId);
-    }
-
-    @Override
     @Transactional
     public Admission insertPublicChildSessionCommand(String tenantId, String parentSessionId,
             String idempotencyKey, String requestDigest, String title, List<Map<String, Object>> input,
@@ -239,11 +220,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String parentSessionId, String idempotencyKey,
             String requestDigest) {
         return sessionAdmissions.replayChildSessionCommand(tenantId, parentSessionId, idempotencyKey, requestDigest);
-    }
-
-    @Override
-    public StoreModels.SessionLineage findChildLineage(String tenantId, String sessionId) {
-        return sessionQueries.findChildLineage(tenantId, sessionId);
     }
 
     @Override
@@ -261,6 +237,12 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Override
     public boolean hasMcpServers(SessionRecord session) {
         return sessionPolicies.hasMcpServers(session);
+    }
+
+    @Override
+    @Transactional
+    public String requireIdleForUserShell(String tenantId, String sessionId, String executionId) {
+        return UserShellAdmission.requireIdleForUserShell(sessionPolicies, tenantId, sessionId, executionId);
     }
 
     @Override
@@ -670,57 +652,33 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return messageProjection.findMessagePage(tenantId, sessionId, cursor, limit, backward, afterSequence);
     }
 
-    public Map<String, Long> findMessageCoveredSequences(String tenantId, List<String> sessionIds) {
-        return messageProjection.findMessageCoveredSequences(tenantId, sessionIds);
-    }
-
-    public ReplayWindow findReplayWindow(String tenantId, String sessionId) {
-        return messageProjection.findReplayWindow(tenantId, sessionId);
-    }
-
-    public List<ReplayFloorTarget> findReplayFloorTargets(int limit) {
-        return messageProjection.findReplayFloorTargets(limit);
-    }
-
     @Transactional
     public ReplayWindow advanceReplayFloor(String tenantId, String sessionId, long floorSequence) {
         return messageProjection.advanceReplayFloor(tenantId, sessionId, floorSequence);
     }
 
-    public List<MaterializationTarget> findMaterializationTargets(int limit) {
-        return messageProjection.findMaterializationTargets(limit);
-    }
-
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public MaterializationResult materializeNextBatch(String tenantId, String sessionId, int limit) {
         return messageProjection.materializeNextBatch(tenantId, sessionId, limit);
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deferMaterializationTarget(String tenantId, String sessionId) {
         messageProjection.deferMaterializationTarget(tenantId, sessionId);
     }
 
-    public List<DispatchTarget> findDispatchable(long now, int limit) {
-        return turnExecution.findDispatchable(now, limit);
-    }
-
-    public List<DispatchTarget> findRuntimeRecoveryParked(long now, int limit) {
-        return turnExecution.findRuntimeRecoveryParked(now, limit);
-    }
-
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
         return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
         return turnExecution.renewTurn(tenantId, sessionId, turnId, owner, leaseDuration);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
         turnExecution.releaseTurnLease(tenantId, sessionId, turnId, owner);
     }
@@ -747,10 +705,10 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public boolean parkTurnForRuntimeRecovery(String tenantId,
-            String sessionId, String turnId, String owner, String message,
-            long retryAfter) {
-        return turnExecution.parkTurnForRuntimeRecovery(tenantId, sessionId, turnId, owner, message, retryAfter);
+    public boolean parkTurnForRuntimeRecovery(String tenantId, String sessionId, String turnId,
+            String owner, String message, long recheckDelayMillis) {
+        return turnExecution.parkTurnForRuntimeRecovery(tenantId, sessionId, turnId, owner, message,
+                recheckDelayMillis);
     }
 
     @Override
@@ -762,15 +720,15 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public void deferTurnRetry(String tenantId, String sessionId, String turnId, String owner, long retryAfter) {
-        turnExecution.deferTurnRetry(tenantId, sessionId, turnId, owner, retryAfter);
+    public void deferTurnRetry(String tenantId, String sessionId, String turnId, String owner, long retryDelayMillis) {
+        turnExecution.deferTurnRetry(tenantId, sessionId, turnId, owner, retryDelayMillis);
     }
 
     @Transactional
     public void scheduleTurnRetry(String tenantId, String sessionId,
-            String turnId, String owner, long retryAfter,
+            String turnId, String owner, long retryDelayMillis,
             boolean budgetExempt) {
-        turnExecution.scheduleTurnRetry(tenantId, sessionId, turnId, owner, retryAfter, budgetExempt);
+        turnExecution.scheduleTurnRetry(tenantId, sessionId, turnId, owner, retryDelayMillis, budgetExempt);
     }
 
     @Transactional
@@ -816,6 +774,30 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
                 eventEpoch, lastEventId, harnessOwner, leaseDuration);
     }
 
+    @Override
+    @Transactional
+    public boolean adoptIngestAdmission(String tenantId, String sessionId,
+            String turnId, String promptId, String writerId, String eventEpoch,
+            long lastEventId, Duration leaseDuration) {
+        return turnHandOff.adoptIngestAdmission(tenantId, sessionId, turnId, promptId, writerId,
+                eventEpoch, lastEventId, leaseDuration);
+    }
+
+    @Override
+    @Transactional
+    public boolean recordStreamHandOff(String tenantId, String sessionId,
+            String turnId, String owner, String eventEpoch, String harnessOwner,
+            Duration leaseDuration) {
+        return turnHandOff.recordStreamHandOff(tenantId, sessionId, turnId, owner, eventEpoch,
+                harnessOwner, leaseDuration);
+    }
+
+    @Override
+    @Transactional
+    public boolean paceHeldCancel(String tenantId, String sessionId, String turnId, Duration pace) {
+        return turnHandOff.paceHeldCancel(tenantId, sessionId, turnId, pace);
+    }
+
     @Transactional
     public void recordRecoveryAdmission(String tenantId, String sessionId,
             String turnId, String owner, String expectedTurnEventEpoch,
@@ -832,19 +814,19 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Transactional
-    public void retractHarnessTurnOutput(String tenantId, String sessionId,
-            String turnId, String owner, String eventEpoch,
-            long fromSourceId, long retractionSourceId) {
-        turnExecution.retractHarnessTurnOutput(tenantId, sessionId, turnId, owner, eventEpoch, fromSourceId,
-                retractionSourceId, null, null, null);
+    public void retractHarnessTurnOutput(String tenantId, String sessionId, String turnId, String owner, String eventEpoch, long fromSourceId, long retractionSourceId) {
+        turnExecution.retractHarnessTurnOutput(tenantId, sessionId, turnId, owner, eventEpoch, fromSourceId, retractionSourceId, null, null, null, null);
     }
 
     @Transactional
-    public void retractHarnessTurnOutput(String tenantId, String sessionId,
-            String turnId, String owner, String eventEpoch,
-            long fromSourceId, long retractionSourceId, String sourceBootId,
-            String sourceEventEpoch, Long throughSourceId) {
-        turnExecution.retractHarnessTurnOutput(tenantId, sessionId, turnId, owner, eventEpoch, fromSourceId, retractionSourceId, sourceBootId, sourceEventEpoch, throughSourceId);
+    public void retractHarnessTurnOutput(String tenantId, String sessionId, String turnId, String owner, String eventEpoch, long fromSourceId, long retractionSourceId, String sourceBootId, String sourceEventEpoch, Long throughSourceId) {
+        turnExecution.retractHarnessTurnOutput(tenantId, sessionId, turnId, owner, eventEpoch, fromSourceId, retractionSourceId, sourceBootId, sourceEventEpoch, throughSourceId, null);
+    }
+
+    @Override
+    @Transactional
+    public void retractHarnessTurnOutput(String tenantId, String sessionId, String turnId, String owner, String eventEpoch, long fromSourceId, long retractionSourceId, String sourceBootId, String sourceEventEpoch, Long throughSourceId, @Nullable String messageId) {
+        turnExecution.retractHarnessTurnOutput(tenantId, sessionId, turnId, owner, eventEpoch, fromSourceId, retractionSourceId, sourceBootId, sourceEventEpoch, throughSourceId, messageId);
     }
 
     @Transactional

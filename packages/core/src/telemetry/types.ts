@@ -192,6 +192,10 @@ export class ToolCallEvent implements BaseTelemetryEvent {
   function_name: string;
   function_args: Record<string, unknown>;
   duration_ms: number;
+  /** Measured duration that is not recorded elsewhere. */
+  duration_attributed_ms?: number;
+  /** Part of duration_ms already measured by nested tool or API calls. */
+  duration_overlap_ms?: number;
   /**
    * Epoch ms at which `duration_ms` started counting: when the call was
    * scheduled, before any approval wait. Set only when the producer measured
@@ -247,6 +251,8 @@ export class ToolCallEvent implements BaseTelemetryEvent {
         ? { ...STRUCTURED_OUTPUT_REDACTED_ARGS }
         : call.request.args;
     this.duration_ms = call.durationMs ?? 0;
+    const attributed = call.invocation?.getAttributedDurationMs?.();
+    if (attributed !== undefined) this.duration_attributed_ms = attributed;
     if (call.startTime !== undefined) this.started_at_ms = call.startTime;
     this.status = call.status;
     this.execution_status = call.response.executionStatus;

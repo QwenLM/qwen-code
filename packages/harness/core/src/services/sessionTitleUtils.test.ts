@@ -5,14 +5,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { beginResumeRead } from './transcript/resume-read-budget.js';
+import { COMPACT_TAIL_THRESHOLD_BYTES } from './transcript/scanner.js';
+import { TranscriptStore } from './transcript/store.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import {
   createAssistantMessage,
+  createSystemMessage,
   createUserMessage,
 } from '../protocol/transcript/conversions.js';
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
 import {
+  getResumeTitleState,
   resolveTitleBusiness,
   generateRemoteSessionTitleForMessages,
   generateSessionTitleForCurrentSession,
@@ -24,9 +32,11 @@ const { mockReadForResume, mockGenerateTitle } = vi.hoisted(() => ({
 }));
 
 vi.mock('./sessionTitleService.js', () => ({
-  SessionTitleService: vi.fn().mockImplementation(() => ({
-    generateTitle: mockGenerateTitle,
-  })),
+  SessionTitleService: vi.fn().mockImplementation(function Mock () {
+    return {
+      generateTitle: mockGenerateTitle,
+    };
+  }),
 }));
 
 describe('sessionTitleUtils', () => {
@@ -149,6 +159,132 @@ describe('sessionTitleUtils', () => {
       expect(options.attempt.signal.aborted).toBe(true);
     }
     expect(writer.recordAiTitle).toHaveBeenCalledWith('Bounded title');
+  });
+
+  it.each([
+    { scenario: 'unchanged', reads: 0, generates: true, saved: true },
+    { scenario: 'tag-before-config', reads: 1, generates: true, saved: true },
+    { scenario: 'rename-before-config', reads: 1, generates: false, saved: false },
+    { scenario: 'rename-after-config', reads: 1, generates: false, saved: false },
+    { scenario: 'rename-during-generation', reads: 1, generates: true, saved: false },
+  ])(
+    'checks the resumed title after a runtime-config append ($scenario)',
+    async ({ scenario, reads, generates, saved }) => {
+      const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-title-'));
+      const filePath = path.join(cwd, SESSION_ID + '.jsonl');
+      const store = new TranscriptStore();
+      try {
+        const writer = await store.acquireSessionWriter({
+          filePath,
+          sessionId: SESSION_ID,
+          cwd,
+          entrypoint: 'test',
+        });
+        await writer.recordMessages(
+          createEmptyLoadResult().messages,
+          undefined,
+          { immediate: true },
+        );
+        const repository = store.repository();
+        const attempt = await beginResumeRead();
+        const resumed = await repository
+          .readForResume(filePath, { sessionId: SESSION_ID, attempt })
+          .finally(() => attempt.finish());
+        const externalRename = () => fs.appendFile(filePath, JSON.stringify({
+          type: 'custom-title', sessionId: SESSION_ID, customTitle: 'manual title',
+        }) + '\n');
+        if (scenario === 'rename-before-config') await externalRename();
+        if (scenario === 'tag-before-config') await writer.recordTag('review');
+        await writer.recordRuntimeConfig({ model: 'test-model' });
+        if (scenario === 'rename-after-config') await externalRename();
+        const read = vi.spyOn(repository, 'readForResume');
+        vi.mocked(mockConfig.getTranscriptStore).mockReturnValue(store);
+        let manualWrite: Promise<void> | undefined;
+        mockGenerateTitle.mockImplementationOnce(async () => {
+          // Leave the rename queued when generation finishes.
+          if (scenario === 'rename-during-generation') manualWrite = writer.recordCustomTitle('manual title');
+          return 'generated title';
+        });
+        await generateSessionTitleForCurrentSession({
+          config: mockConfig,
+          writer,
+          leafUuidAtSubmit: LEAF_UUID,
+          signal: new AbortController().signal,
+          resumeTitleState: getResumeTitleState(resumed!),
+        });
+        await manualWrite;
+        expect(mockGenerateTitle).toHaveBeenCalledTimes(generates ? 1 : 0);
+        expect(read).toHaveBeenCalledTimes(reads);
+        const index = await repository.loadIndex(filePath);
+        expect(index!.metadata.customTitles.get(SESSION_ID)).toBe(
+          saved ? undefined : 'manual title',
+        );
+        expect(index!.metadata.aiTitles.get(SESSION_ID)).toBe(
+          saved ? 'generated title' : undefined,
+        );
+      } finally {
+        await store.close();
+        await fs.rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('rechecks the active leaf when a config append crosses the compact threshold', async () => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-title-'));
+    const filePath = path.join(cwd, SESSION_ID + '.jsonl');
+    const store = new TranscriptStore();
+    try {
+      const writer = await store.acquireSessionWriter({
+        filePath,
+        sessionId: SESSION_ID,
+        cwd,
+        entrypoint: 'test',
+      });
+      await writer.recordMessages(createEmptyLoadResult().messages, undefined, {
+        immediate: true,
+      });
+      const summary = createUserMessage('summary');
+      summary.isCompactSummary = true;
+      await writer.recordMessages(
+        [createSystemMessage('compact_boundary', 'compacted'), summary],
+        undefined,
+        { immediate: true },
+      );
+      await writer.recordActiveLeaf(LEAF_UUID, {
+        explicit: true, rewound: true, durable: true,
+      });
+      // At exactly the threshold the rewind can still select the pre-compact leaf.
+      const remaining = COMPACT_TAIL_THRESHOLD_BYTES - (await fs.stat(filePath)).size;
+      const tag = JSON.stringify({ type: 'tag', sessionId: SESSION_ID, tag: 'review' });
+      await fs.appendFile(filePath, tag.padEnd(remaining - 1) + '\n');
+
+      const repository = store.repository();
+      const attempt = await beginResumeRead();
+      const resumed = await repository
+        .readForResume(filePath, { sessionId: SESSION_ID, attempt })
+        .finally(() => attempt.finish());
+      expect(resumed?.snapshot.size).toBe(COMPACT_TAIL_THRESHOLD_BYTES);
+      expect(resumed?.writerState.mainParentUuid).toBe(LEAF_UUID);
+      await writer.recordRuntimeConfig({ model: 'test-model' });
+
+      vi.mocked(mockConfig.getTranscriptStore).mockReturnValue(store);
+      const read = vi.spyOn(repository, 'readForResume');
+      await generateSessionTitleForCurrentSession({
+        config: mockConfig,
+        writer,
+        leafUuidAtSubmit: LEAF_UUID,
+        signal: new AbortController().signal,
+        resumeTitleState: getResumeTitleState(resumed!),
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+      await expect(read.mock.results[0].value).resolves.toMatchObject({
+        writerState: { mainParentUuid: summary.uuid },
+      });
+      expect(mockGenerateTitle).not.toHaveBeenCalled();
+    } finally {
+      await store.close();
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
   });
 
   it('writes the generated ai-title on the happy path', async () => {

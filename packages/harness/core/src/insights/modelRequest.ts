@@ -28,8 +28,7 @@ import {
   snapshotCustomContext,
 } from '../utils/sessionIdContext.js';
 import { SessionIdInvariantError } from '../utils/sessionIdInvariantError.js';
-import { getVersion } from '../utils/version.js';
-import { getConfiguredBusinessVersion } from '../config/brand.js';
+import { getClientMetadata } from '../config/brand.js';
 
 interface InsightRequest {
   sessionId: string;
@@ -73,14 +72,15 @@ export async function generateInsight(
       ? `\n\nReturn only a JSON object that conforms to this JSON Schema.\nDo not wrap the JSON in Markdown.\n${JSON.stringify(schema, null, 2)}`
       : '');
   const parent = getBusinessInfoFromContext();
-  const businessVersion =
-    parent?.version ?? getConfiguredBusinessVersion() ?? (await getVersion());
+  const businessVersion = parent
+    ? parent.version
+    : getClientMetadata().business_version;
   const subTask = resolveBusinessSubTask();
   const business = parent
     ? applyBusinessSubTask({ ...parent })
     : {
         ...resolveBusinessIdentity(),
-        version: businessVersion,
+        ...(businessVersion !== undefined ? { version: businessVersion } : {}),
         id: randomUUID(),
         model_key: config.getModel(),
         name: subTask ?? 'insights',

@@ -6,13 +6,12 @@
  */
 
 import type { Config } from '../../config/config.js';
-import type { McpPluginOwner } from '../../mcp/mcpServerConfig.js';
 import { CoreEvent, coreEvents } from '../../utils/events.js';
 import { runLogger } from '../../utils/runLogger.js';
 import stableStringify from 'json-stable-stringify';
 import { clearAllPluginCaches } from '../refresh.js';
 import type { LoadedPlugin, PluginError } from '../types.js';
-import { getLoadedPluginId } from './pluginDependencies.js';
+import { toMcpPluginOwner } from './pluginMcpOwner.js';
 
 export interface RefreshActivePluginsOptions {
   config: Config;
@@ -27,15 +26,6 @@ export interface RefreshActivePluginsResult {
   errors: PluginError[];
 }
 
-function toMcpPluginOwner(plugin: LoadedPlugin): McpPluginOwner {
-  return {
-    name: plugin.name,
-    path: plugin.path,
-    mcpServers: plugin.mcpServers,
-    id: getLoadedPluginId(plugin),
-  };
-}
-
 function mcpSignature(plugin: LoadedPlugin): string {
   // Key order changes across reloads are not a config change; JSON.stringify
   // would restart an unchanged (possibly failed) MCP for no reason.
@@ -44,16 +34,14 @@ function mcpSignature(plugin: LoadedPlugin): string {
 
 /** Start a plugin's MCP without making the caller wait for each connection. */
 function startPluginInBackground(
-  mcp: NonNullable<ReturnType<Config['getMcpClientManager']>>,
+  mcp: NonNullable<ReturnType<Config['getSessionMcpManager']>>,
   plugin: LoadedPlugin,
 ): void {
-  void mcp
-    .startPlugin(toMcpPluginOwner(plugin), { waitForConnections: false })
-    .catch((e: unknown) => {
-      runLogger.warn(
-        `[Plugin Refresh] Failed to start MCP for "${plugin.name}": ${e instanceof Error ? e.message : String(e)}`,
-      );
-    });
+  void mcp.startPlugins([toMcpPluginOwner(plugin)]).catch((e: unknown) => {
+    runLogger.warn(
+      `[Plugin Refresh] Failed to start MCP for "${plugin.name}": ${e instanceof Error ? e.message : String(e)}`,
+    );
+  });
 }
 
 /**
@@ -110,7 +98,7 @@ export async function refreshActivePlugins(
 
     const activeReloaded = reloaded.filter((p) => p.enabled !== false);
 
-    const mcp = config.getMcpClientManager();
+    const mcp = config.getSessionMcpManager();
     if (mcp) {
       const newPluginIds = new Set(
         activeReloaded.map((p) => `${p.name}@${p.source}`),

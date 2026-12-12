@@ -193,7 +193,7 @@ export function WorkspaceDetailsTooltip({
   manageableItems,
   children,
 }: WorkspaceDetailsTooltipProps) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
   const [open, setOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -203,6 +203,11 @@ export function WorkspaceDetailsTooltip({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const hoverSuppressedRef = useRef(hoverSuppressed);
   hoverSuppressedRef.current = hoverSuppressed;
+  // Suppression targets hover only. This popover carries actions with no
+  // action-sheet equivalent (open folder, terminal, sessions breakdown), and an
+  // open drawer is a layout state a desktop keyboard user also reaches, so a
+  // click/keyboard open must stay available there.
+  const openedByHoverRef = useRef(false);
   // The picker's state is mirrored in a ref because Radix focuses the picker
   // as it opens: the focus/blur handlers that follow must already see it as
   // open, or they close the details out from under the picker.
@@ -243,7 +248,9 @@ export function WorkspaceDetailsTooltip({
     <>
       <GitBranchIcon aria-hidden="true" />
       <span className={sidebarStyles.sessionDetailsBranch}>
-        <span title={branch ?? undefined}>{branch}</span>
+        <span title={branch ?? undefined} dir="ltr">
+          {branch}
+        </span>
         {gitDotTone && (
           <span
             className={sidebarStyles.sessionDetailsGitDot}
@@ -265,12 +272,14 @@ export function WorkspaceDetailsTooltip({
     () => window.clearTimeout(closeTimerRef.current),
     [],
   );
-  const openAfterDelay = () => {
+  const openAfterDelay = (byHover = true) => {
     cancelClose();
-    if (hoverSuppressedRef.current || open) return;
+    if ((byHover && hoverSuppressedRef.current) || open) return;
     window.clearTimeout(openTimerRef.current);
     openTimerRef.current = window.setTimeout(() => {
-      if (!hoverSuppressedRef.current) setOpen(true);
+      if (byHover && hoverSuppressedRef.current) return;
+      openedByHoverRef.current = byHover;
+      setOpen(true);
     }, 300);
   };
   const close = useCallback(
@@ -305,7 +314,7 @@ export function WorkspaceDetailsTooltip({
       cancelClose();
     }
     if (!hoverSuppressed || !open || pickerOpenRef.current) return;
-    close(false);
+    if (openedByHoverRef.current) close(false);
   }, [cancelClose, close, hoverSuppressed, open]);
   const closeAfterDelay = () => {
     window.clearTimeout(openTimerRef.current);
@@ -368,9 +377,14 @@ export function WorkspaceDetailsTooltip({
   return (
     <Popover
       open={open}
-      onOpenChange={(nextOpen) =>
-        nextOpen ? !hoverSuppressed && setOpen(true) : close(!hoverSuppressed)
-      }
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          close(!hoverSuppressed);
+          return;
+        }
+        openedByHoverRef.current = false;
+        setOpen(true);
+      }}
     >
       <PopoverAnchor
         ref={anchorRef}
@@ -393,7 +407,7 @@ export function WorkspaceDetailsTooltip({
           lastPointerDownTypeRef.current = null;
           if (pointerType === 'touch') return;
           if (event.currentTarget.contains(event.target as Node)) {
-            openAfterDelay();
+            openAfterDelay(false);
           }
         }}
         onBlur={(event) => {
@@ -415,7 +429,7 @@ export function WorkspaceDetailsTooltip({
       </PopoverAnchor>
       <PopoverContent
         ref={contentRef}
-        side="right"
+        side={isRtl ? 'left' : 'right'}
         align="start"
         sideOffset={0}
         collisionBoundary={collisionBoundary ?? undefined}
@@ -462,6 +476,7 @@ export function WorkspaceDetailsTooltip({
               className={sidebarStyles.sessionDetailsPath}
               title={cwd}
               data-web-shell-workspace-path
+              dir="ltr"
             >
               {cwd}
             </span>
@@ -499,7 +514,7 @@ export function WorkspaceDetailsTooltip({
               open={pickerOpen}
               onOpenChange={handlePickerOpenChange}
               workspaceCwd={gitActions.workspaceCwd}
-              side="right"
+              side={isRtl ? 'left' : 'right'}
               status={gitStatus}
               onBranchChanged={gitActions.onBranchChanged}
               onStatusRefreshed={gitActions.onStatusRefreshed}
@@ -522,7 +537,10 @@ export function WorkspaceDetailsTooltip({
                 }}
               >
                 {branchRowContent}
-                <ChevronRightIcon aria-hidden="true" />
+                <ChevronRightIcon
+                  className="rtl:-scale-x-100"
+                  aria-hidden="true"
+                />
               </button>
             </BranchPickerPopover>
           ) : (

@@ -25,11 +25,10 @@ import {
   sendTeamMessage,
 } from './agent-team-runtime.js';
 
-function makeInnerCoordinator(asyncContext?: string): HookCoordinatorAdapter {
+function makeInnerCoordinator(): HookCoordinatorAdapter {
   return {
     fireBefore: vi.fn(async () => null),
     fireAfter: vi.fn(async () => null),
-    drainPendingAsyncContext: vi.fn(() => asyncContext),
     fireStopFailure: vi.fn(async () => {}),
     dispose: vi.fn(),
   };
@@ -83,7 +82,7 @@ describe('AgentTeamHookCoordinator', () => {
     });
     try {
       await coordinator.pollNow();
-      expect(coordinator.drainPendingAsyncContext()).toBeUndefined();
+      expect(coordinator.drainMailboxAttachments()).toEqual([]);
       expect(
         await readTeamInbox({
           teamName: 'billing',
@@ -105,7 +104,7 @@ describe('AgentTeamHookCoordinator', () => {
       text: 'Task #1 is ready for review.',
       summary: 'review ready',
     });
-    const inner = makeInnerCoordinator('existing hook context');
+    const inner = makeInnerCoordinator();
     const coordinator = createAgentTeamHookCoordinator(
       inner,
       {
@@ -127,13 +126,13 @@ describe('AgentTeamHookCoordinator', () => {
       undefined,
       'request-set-1',
     );
-    const context = coordinator.drainPendingAsyncContext();
+    const attachments = coordinator.drainMailboxAttachments();
 
-    expect(context).toContain('existing hook context');
-    expect(context).toContain(
+    expect(attachments).toHaveLength(1);
+    expect(attachments[0].content).toContain(
       '<teammate-message teammate_id="researcher" summary="review ready">',
     );
-    expect(context).toContain('Task #1 is ready for review.');
+    expect(attachments[0].content).toContain('Task #1 is ready for review.');
     await vi.waitFor(async () => {
       await expect(
         readTeamInbox({

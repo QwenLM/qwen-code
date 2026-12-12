@@ -39,7 +39,7 @@ export function openUsageStatusPanel(
         currentModel={currentModel}
         sessionStartTime={context.session.stats.sessionStartTime ?? undefined}
         sessionId={currentSessionId}
-        sessionStats={context.session.stats.stats}
+        sessionMetrics={context.session.stats.metrics}
         cliVersion={CLI_VERSION}
         onClose={() => context.ui.removeComponent()}
       />

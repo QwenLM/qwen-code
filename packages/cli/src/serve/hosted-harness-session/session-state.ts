@@ -19,6 +19,10 @@ import type {
   ManagedExtensionApplyCommand,
   ManagedExtensionEffectiveBundle,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
+import type {
+  ManagedSessionSkillGrantAuthorization,
+  ManagedSkillActivationContent,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-skill-activation.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { DaemonLogger } from '../daemon-logger.js';
@@ -64,6 +68,7 @@ import type {
   HostedShellTurnOptions,
   HostedWorkspaceToolProfile,
 } from '../hosted-workspace-tool-turn.js';
+import type { HostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import type { HostedEventIngest } from './event-ingest.js';
 
 export interface HostedSession {
@@ -93,6 +98,8 @@ export interface HostedSession {
   sessionSkillsRef?: ManagedSessionDurableRef;
   skills?: HostedSkillCatalog;
   baseSkills?: HostedSkillCatalog;
+  skillActivations?: ManagedSkillActivationContent;
+  skillGrantAuthorization?: ManagedSessionSkillGrantAuthorization;
   extensions?: HostedExtensionSession;
   extensionBundle?: ManagedExtensionEffectiveBundle;
   extensionPackages?: readonly HostedExtensionPackage[];
@@ -103,12 +110,26 @@ export interface HostedSession {
   extensionAgentPins?: ManagedExtensionApplyCommand['extensions'];
   extensionAgentTools?: readonly string[];
   extensionAgentPrompt?: string;
+  extensionAgentMaxTurns?: number;
   clientId: string;
   cwd: string;
   streams: Set<() => void>;
   /** Event-ingest pushers by prompt; each also stops through `streams`. */
   eventIngests?: Map<string, HostedEventIngest>;
-  active?: { promptId: string; digest: string; abort: AbortController };
+  /** Bounded in-memory coalesced text deltas by prompt for ephemeral ingest. */
+  ephemeralDeltas?: Map<string, HostedPromptDeltaBuffer>;
+  /**
+   * `settling` is set once the Turn's result exists, and resolves when the
+   * run releases the Session.
+   */
+  active?: {
+    promptId: string;
+    digest: string;
+    abort: AbortController;
+    settling?: Promise<void>;
+    /** Foreground child results the Turn waits for; while any, it takes no Turn slot. */
+    childWaits?: number;
+  };
   deadlineTimer?: NodeJS.Timeout;
   admissions: Map<string, { digest: string; lastEventId: number }>;
   blocked: boolean;
@@ -186,6 +207,8 @@ export interface HostedSession {
   replyPlanRetries?: Map<string, ReturnType<typeof setTimeout>>;
   /** One-shot flag: the first MCP readiness of this load was measured. */
   mcpReadyMeasured?: boolean;
+  /** Records recovery-driver setup latency for a resumed approval batch. */
+  onApprovalRecoveryStart?: (durationMs: number) => void;
   hooksBusy?: boolean;
   mcpBusy?: boolean;
   mcpClosing?: boolean;
@@ -201,8 +224,10 @@ export interface HostedSession {
   cleanupRetry?: Promise<void>;
   recoveryCleanupOnly?: boolean;
   lifecycleProtocolVersion?: 1 | 2;
-  /** Fetched Workspace instructions; undefined until the first fetch. */
+  /** The Workspace instructions the Session pinned at creation; '' when none. */
   workspaceContext?: string;
+  /** The user instructions the Session pinned at creation, if any. */
+  userInstructions?: string;
   monitorWake?: HostedMonitorWakeScheduler;
   /** The shared aftermath of a wake turn that died inside its attempt:
    * settles its run, its parked Runtime executions and the consume write,
@@ -259,14 +284,31 @@ export interface HostedHarnessSessionOptions {
   suspendRetryCap?: number;
   suspendReconcileMs?: number;
   coldOpenLimit?: number;
+  maxSessions?: number;
+  maxTurns?: number;
   sseAdmissionCaps?: SseAdmissionCaps;
   daemonLog?: DaemonLogger;
+  insecureSessionStoreOrigin?: string;
 }
 
 export interface HostedSessionOpenings {
   inFlight: Set<string>;
   unresolved: Set<string>;
   reconciliations: number;
+}
+
+export interface HostedSuspensionPollReport {
+  readonly cleanSuspensions: number;
+  readonly revertedAttempts: number;
+  readonly eligibilityFailures: number;
+  readonly blockedTeardowns: number;
+  readonly reconciledGates: number;
+  readonly openBusyRefusals: number;
+  readonly coldOpens: number;
+  readonly parkRefusals: Partial<Record<HostedActionParkRefusal, number>>;
+  readonly approvalColdOpenStoreSamplesMs: readonly number[];
+  readonly approvalColdOpenTotalSamplesMs: readonly number[];
+  readonly approvalRecoveryStartSamplesMs: readonly number[];
 }
 
 export interface HostedSuspensionStats {
@@ -280,6 +322,53 @@ export interface HostedSuspensionStats {
   coldOpenTotalMs: number;
   coldOpenStoreMs: number;
   mcpReadyMs: number;
+  approvalColdOpens: number;
+  approvalColdOpenTotalMs: number;
+  approvalColdOpenStoreMs: number;
+  approvalRecoveryStarts: number;
+  approvalRecoveryStartMs: number;
   /** Per suspension attempt over a waiting Turn that could not park. */
   parkRefusals: Partial<Record<HostedActionParkRefusal, number>>;
+}
+
+export const MAX_HOSTED_ADMISSIONS = 128;
+
+/**
+ * How long a status read or the next prompt waits for a finished Turn's
+ * cleanup; a longer cleanup still reads as busy.
+ */
+const HOSTED_SETTLING_WAIT_MS = 2_000;
+
+export async function awaitHostedSettling(
+  settling: Promise<void>,
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    settling,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, HOSTED_SETTLING_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
+export function rememberHostedAdmission(
+  session: HostedSession,
+  promptId: string,
+  admission: { digest: string; lastEventId: number },
+): void {
+  session.admissions.delete(promptId);
+  session.admissions.set(promptId, admission);
+  if (session.admissions.size <= MAX_HOSTED_ADMISSIONS) return;
+  for (const key of session.admissions.keys()) {
+    if (session.admissions.size <= MAX_HOSTED_ADMISSIONS) break;
+    if (
+      key === promptId ||
+      key === session.active?.promptId ||
+      key === session.recoveredTurn
+    ) {
+      continue;
+    }
+    session.admissions.delete(key);
+  }
 }

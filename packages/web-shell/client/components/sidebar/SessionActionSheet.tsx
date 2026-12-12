@@ -20,6 +20,7 @@ import {
   DownloadIcon,
   EyeIcon,
   FolderInputIcon,
+  FolderSymlinkIcon,
   GitPullRequestIcon,
   PencilIcon,
   PinIcon,
@@ -32,7 +33,11 @@ import {
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
-import { SessionDetailsContent } from './SessionDetailsTooltip';
+import {
+  SessionDetailsContent,
+  type SessionDetailsContentProps,
+  type SessionDetailsParentInfo,
+} from './SessionDetailsTooltip';
 import styles from './WebShellSidebar.module.css';
 
 export type SessionActionSheetItemId =
@@ -43,6 +48,7 @@ export type SessionActionSheetItemId =
   | 'autofixResume'
   | 'autofixStart'
   | 'group'
+  | 'move'
   | 'archive'
   | 'unarchive'
   | 'export'
@@ -89,7 +95,10 @@ export interface SessionActionSheetProps {
   completedUnread: boolean;
   statusLabel?: string;
   workspaceLabel?: string;
+  parentSession?: SessionDetailsParentInfo;
+  childSessionCount?: number;
   readOnly?: boolean;
+  onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   showDetails: boolean;
   actions: readonly SessionActionSheetItem[];
   groupPicker?: SessionActionSheetGroupPicker;
@@ -148,6 +157,10 @@ function ActionIcon({ id }: { id: SessionActionSheetItemId }) {
       return <WrenchIcon className="size-4 shrink-0" aria-hidden="true" />;
     case 'group':
       return <FolderInputIcon className="size-4 shrink-0" aria-hidden="true" />;
+    case 'move':
+      return (
+        <FolderSymlinkIcon className="size-4 shrink-0" aria-hidden="true" />
+      );
     case 'archive':
       return <ArchiveIcon className="size-4 shrink-0" aria-hidden="true" />;
     case 'unarchive':
@@ -172,7 +185,10 @@ export function SessionActionSheet({
   completedUnread,
   statusLabel,
   workspaceLabel,
+  parentSession,
+  childSessionCount,
   readOnly = false,
+  onRefreshPr,
   showDetails,
   actions,
   groupPicker,
@@ -321,7 +337,7 @@ export function SessionActionSheet({
           finishClose();
         }}
       >
-        <div className="flex items-start gap-2 px-3 pt-1 pb-2">
+        <div className="flex items-start gap-2 px-3 pt-1 pb-1.5">
           {page === 'group' && (
             <Button
               type="button"
@@ -361,7 +377,10 @@ export function SessionActionSheet({
                   completedUnread={completedUnread}
                   statusLabel={statusLabel}
                   workspaceLabel={workspaceLabel}
+                  parentSession={parentSession}
+                  childSessionCount={childSessionCount}
                   readOnly={readOnly}
+                  onRefreshPr={onRefreshPr}
                   variant="sheet"
                   resetSignal={open}
                   onActionTriggered={() => handleOpenChange(false)}

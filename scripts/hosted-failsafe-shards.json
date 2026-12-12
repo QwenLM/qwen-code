@@ -1,0 +1,44 @@
+{
+  "workspace": [
+    "com.alibaba.qwen.code.managedagent.HostedAcpIT",
+    "com.alibaba.qwen.code.managedagent.HostedClientFilesRelayIT",
+    "com.alibaba.qwen.code.managedagent.HostedPublicWorkspaceIT",
+    "com.alibaba.qwen.code.managedagent.HostedSideQueryProcessIT",
+    "com.alibaba.qwen.code.managedagent.HostedWorkspaceToolTurnIT",
+    "com.alibaba.qwen.code.managedagent.persistence.HostedWorkspaceConcurrencyIT",
+    "com.alibaba.qwen.code.managedagent.persistence.HostedWorkspaceStorageGuardMySqlIT",
+    "com.alibaba.qwen.code.managedagent.workspace.runtime.HostedWorkspaceRecoveryWorkerIT"
+  ],
+  "runtime-relay": [
+    "com.alibaba.qwen.code.managedagent.HostedCleanupRetentionMySqlIT",
+    "com.alibaba.qwen.code.managedagent.HostedCommittedEventLineReplayIT",
+    "com.alibaba.qwen.code.managedagent.HostedConcurrentTurnBurstMySqlIT",
+    "com.alibaba.qwen.code.managedagent.HostedHarnessMySqlIT",
+    "com.alibaba.qwen.code.managedagent.HostedMonitorRunFaultGatesIT",
+    "com.alibaba.qwen.code.managedagent.HostedMySqlIsolationIT",
+    "com.alibaba.qwen.code.managedagent.HostedProcessCrashIT",
+    "com.alibaba.qwen.code.managedagent.HostedSessionRelayFaultGatesIT",
+    "com.alibaba.qwen.code.managedagent.HostedShellLifecycleRecoveryIT",
+    "com.alibaba.qwen.code.managedagent.HostedTeamLeadMySqlIT",
+    "com.alibaba.qwen.code.managedagent.HostedTeamMemberCommandMySqlIT"
+  ],
+  "workflow-extensions": [
+    "com.alibaba.qwen.code.managedagent.HostedAutomationFaultGatesIT",
+    "com.alibaba.qwen.code.managedagent.HostedAutomationSpringCrashIT",
+    "com.alibaba.qwen.code.managedagent.HostedChannelFaultGatesIT",
+    "com.alibaba.qwen.code.managedagent.HostedChannelProcessCrashIT",
+    "com.alibaba.qwen.code.managedagent.HostedExtensionsIT",
+    "com.alibaba.qwen.code.managedagent.HostedHookCancelFaultGatesIT",
+    "com.alibaba.qwen.code.managedagent.HostedHookFaultGatesIT",
+    "com.alibaba.qwen.code.managedagent.HostedHookMessageDisplayReloadIT",
+    "com.alibaba.qwen.code.managedagent.HostedHookReplyLossFaultGatesIT",
+    "com.alibaba.qwen.code.managedagent.HostedHookStreamGapIT",
+    "com.alibaba.qwen.code.managedagent.HostedMcpReplyLossIT",
+    "com.alibaba.qwen.code.managedagent.HostedMcpRestartFaultGatesIT",
+    "com.alibaba.qwen.code.managedagent.HostedMcpResultDeliveryIT",
+    "com.alibaba.qwen.code.managedagent.HostedMcpStoreFaultGatesIT",
+    "com.alibaba.qwen.code.managedagent.HostedMcpStreamGapIT",
+    "com.alibaba.qwen.code.managedagent.HostedWorkflowFaultGatesIT",
+    "com.alibaba.qwen.code.managedagent.HostedWorkflowRelayFaultGatesIT"
+  ]
+}

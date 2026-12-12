@@ -18,4 +18,21 @@ public interface HostedCleanupDebtStore {
     }
 
     ScanPage findOwed(int limit, long afterCreate, String afterOwnerKey);
+
+    /** Claims exclusive retry ownership of an owed debt for {@code leaseMillis} in database time. */
+    default boolean claim(CleanupDebt debt, long leaseMillis) {
+        return true;
+    }
+
+    /** Records an accepted retry so all replicas wait {@code delayMillis} for confirmation. */
+    default void recordAccepted(CleanupDebt debt, long delayMillis) {
+    }
+
+    /**
+     * Advances the shared backoff ladder for a failed/declined retry and returns the new
+     * consecutive failure count, or {@code 0} when the debt has already been confirmed.
+     */
+    default int recordFailure(CleanupDebt debt, long initialDelayMillis, long maxDelayMillis) {
+        return 0;
+    }
 }

@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -152,7 +152,6 @@ test('settings can turn off arrow-key prompt history across reloads @smoke', asy
     exact: true,
   });
   const openUiSettings = async () => {
-    await page.getByRole('button', { name: 'More', exact: true }).click();
     await page
       .getByRole('button', { name: 'Settings', exact: true })
       .first()

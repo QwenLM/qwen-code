@@ -52,6 +52,7 @@ import type {
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   DaemonSessionLspStatus,
   DaemonSessionResourcesStatus,
   DaemonSessionRecapResult,
@@ -60,6 +61,7 @@ import type {
   DaemonSessionSummary,
   DaemonShellCommandResult,
   DaemonSessionArtifactInput,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactsEnvelope,
   SessionSourceInput,
@@ -901,6 +903,7 @@ export class DaemonSessionClient {
     name: string,
     mimeType: string,
     signal?: AbortSignal,
+    onProgress?: (acknowledgedBytes: number) => void,
   ): Promise<DaemonSessionAttachmentReference> {
     return await this.withClientIdSelfHeal(() =>
       this.client.uploadSessionAttachment(
@@ -911,6 +914,7 @@ export class DaemonSessionClient {
         {
           ...(signal ? { signal } : {}),
           ...(this.clientId ? { clientId: this.clientId } : {}),
+          ...(onProgress ? { onProgress } : {}),
         },
       ),
     );
@@ -1132,8 +1136,14 @@ export class DaemonSessionClient {
     );
   }
 
-  artifacts(): Promise<DaemonSessionArtifactsEnvelope> {
-    return this.client.listSessionArtifacts(this.sessionId, this.clientId);
+  artifacts(
+    filter?: DaemonSessionArtifactListFilter,
+  ): Promise<DaemonSessionArtifactsEnvelope> {
+    return this.client.listSessionArtifacts(
+      this.sessionId,
+      this.clientId,
+      filter,
+    );
   }
 
   addArtifact(
@@ -1180,7 +1190,7 @@ export class DaemonSessionClient {
   setConfigOption(
     configId: 'reasoning_effort',
     value: ReasoningSelection,
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ): Promise<DaemonSessionConfigOptionResult>;
   setConfigOption(
     configId: 'workflow_mode',
@@ -1189,7 +1199,7 @@ export class DaemonSessionClient {
   async setConfigOption(
     configId: 'reasoning_effort' | 'workflow_mode',
     value: ReasoningSelection | 'on' | 'off',
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ): Promise<DaemonSessionConfigOptionResult> {
     if (configId === 'workflow_mode') {
       if ((value !== 'on' && value !== 'off') || opts !== undefined) {
@@ -1211,6 +1221,7 @@ export class DaemonSessionClient {
       {
         clientId: this.clientId,
         persist: opts?.persist,
+        ...(opts?.persistIfUnset === true ? { persistIfUnset: true } : {}),
       },
     );
   }
@@ -1504,7 +1515,10 @@ export class DaemonSessionClient {
   }
 
   tasks(
-    opts: { includeSubSessions?: boolean } = {},
+    opts: {
+      includeSubSessions?: boolean;
+      includeRemoteSubSessions?: boolean;
+    } = {},
   ): Promise<DaemonSessionTasksStatus> {
     return this.client.sessionTasks(this.sessionId, this.clientId, opts);
   }
@@ -1636,15 +1650,15 @@ export class DaemonSessionClient {
     return await this.client.closeSession(this.sessionId, this.clientId);
   }
 
-  async detach(): Promise<void> {
-    return await this.client.detachSession(this.sessionId, this.clientId);
+  async detach(opts?: { keepalive?: boolean }): Promise<void> {
+    return await this.client.detachSession(this.sessionId, this.clientId, opts);
   }
 
   async updateMetadata(metadata: {
     displayName?: string;
     /** Best-effort initial title for a session without a custom title. */
     initialDisplayName?: string;
-    pr?: Omit<DaemonSessionPrInfo, 'issues'>;
+    pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
   }): Promise<SessionMetadataResult> {
     return await this.client.updateSessionMetadata(
       this.sessionId,

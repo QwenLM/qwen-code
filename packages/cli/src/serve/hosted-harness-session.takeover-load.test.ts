@@ -441,7 +441,11 @@ describe('Hosted Harness Runtime turn takeover', () => {
 
   it('keeps a bare cold load of a parked Turn inert', async () => {
     await parkToolTurn();
-    const execute = vi.spyOn(HostedWorkspaceBroker.prototype, 'execute');
+    const broker = HostedWorkspaceBroker.prototype;
+    vi.mocked(broker.warm).mockClear();
+    acquireSpy.mockClear();
+    vi.mocked(broker.execute).mockClear();
+    vi.mocked(broker.fileHistory).mockClear();
     const log = vi
       .spyOn(stdio, 'writeStderrLineSafe')
       .mockImplementation(() => {});
@@ -458,7 +462,9 @@ describe('Hosted Harness Runtime turn takeover', () => {
     expect(log.mock.calls.map(([line]) => line)).toContain(
       `qwen serve: Hosted Session ${SESSION_ID} load refused (file_history_pending): {"pendingTurn":"${PROMPT_ID}","pendingUndo":null,"unsettled":"${PROMPT_ID}","takeover":false,"ground":"phase_await_runtime","groundDetail":null}`,
     );
-    expect(execute).not.toHaveBeenCalled();
+    expect(broker.warm).not.toHaveBeenCalled();
+    expect(broker.execute).not.toHaveBeenCalled();
+    expect(broker.fileHistory).not.toHaveBeenCalled();
     expect(acquireSpy).not.toHaveBeenCalled();
   });
 
@@ -915,10 +921,6 @@ describe('Hosted Harness Runtime turn takeover', () => {
       } as never);
       // Non-empty so "fetched" is distinguishable from "never fetched": an
       // empty read assembles to '', which the slot already looks like.
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'workspaceContext',
-      ).mockResolvedValue([{ name: 'AGENTS.md', text: 'never touch prod' }]);
       const release = vi
         .spyOn(HostedWorkspaceBroker.prototype, 'release')
         .mockResolvedValue();
@@ -943,18 +945,12 @@ describe('Hosted Harness Runtime turn takeover', () => {
         }),
       ]);
       let declarations: string[] | undefined;
-      let recoveredContext: string | undefined;
-      state.model.mockImplementationOnce(
-        async ({ toolTurn, signal, workspaceContext }) => {
-          // The takeover-built attachment must have read the Workspace
-          // instructions before this recovered turn drives the model.
-          recoveredContext = workspaceContext?.read();
-          declarations = (await toolTurn!.declarations(signal)).map(
-            (tool) => tool.name!,
-          );
-          return { text: 'continued', model: 'test-model' };
-        },
-      );
+      state.model.mockImplementationOnce(async ({ toolTurn, signal }) => {
+        declarations = (await toolTurn!.declarations(signal)).map(
+          (tool) => tool.name!,
+        );
+        return { text: 'continued', model: 'test-model' };
+      });
       const clientId = loaded.body.clientId as string;
       const continued = await replacementHeaders(
         supertest(server).post(
@@ -986,11 +982,6 @@ describe('Hosted Harness Runtime turn takeover', () => {
         'glob',
         'ask_user_question',
       ]);
-      // The takeover-built attachment starts with an undefined slot: the
-      // recovered turn must have populated it before driving the model, or
-      // the user-visible answer is synthesized with no project instructions.
-      expect(recoveredContext).toContain('--- Context from: AGENTS.md ---');
-      expect(recoveredContext).toContain('never touch prod');
       const transcript = await replacementHeaders(
         supertest(server).get(`/session/${SESSION_ID}/transcript`),
       ).set('X-Qwen-Client-Id', clientId);

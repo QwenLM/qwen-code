@@ -4,26 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { RequestHandler } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  AcpHttpConnectionDiagnostic,
-  AcpHttpHandle,
-  AcpHttpSnapshot,
-} from './acp-http/index.js';
-import type {
-  AcpSessionBridge,
-  BridgeDaemonStatusSnapshot,
-} from './acp-session-bridge.js';
-import { DeviceFlowRegistry } from './auth/device-flow.js';
+import { resetSessionScannerCacheForTesting } from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import type { AcpHttpConnectionDiagnostic } from './acp-http/index.js';
+import type { AcpSessionBridge } from './acp-session-bridge.js';
 import {
   buildDaemonStatusResponse,
   sseMaxConnections,
   type BuildDaemonStatusOptions,
   type DaemonMetricsBucket,
 } from './daemon-status.js';
-import type { ChannelWorkerSnapshot } from './channel-worker-supervisor.js';
-import type { RateLimiterInstance, RateLimitTier } from './rate-limit.js';
+import {
+  BASE_BRIDGE_SNAPSHOT,
+  BASE_WORKSPACE,
+  makeOptions,
+  okStatus,
+} from './daemon-status.test-helpers.js';
+import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 import type { DaemonWorkspaceService } from './workspace-service/index.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import {
@@ -33,31 +30,10 @@ import {
 import { createChildHeapPolicy } from '@qwen-code/acp-bridge/childHeapPolicy';
 import { resolveDaemonMemoryBudget } from '@qwen-code/acp-bridge/daemonMemoryBudget';
 
-const BASE_WORKSPACE = '/work/status';
-
-const BASE_BRIDGE_SNAPSHOT: BridgeDaemonStatusSnapshot = {
-  limits: {
-    maxSessions: 20,
-    maxPendingPromptsPerSession: 5,
-    eventRingSize: 8_000,
-    eventRingMaxBytes: 8 * 1024 * 1024,
-    compactedReplayMaxBytes: 4 * 1024 * 1024,
-    maxJournalEvents: 10_000,
-    maxJournalBytes: 8 * 1024 * 1024,
-    journalGrowth: null,
-    channelIdleTimeoutMs: 0,
-    sessionIdleTimeoutMs: 1_800_000,
-    sessionPromptSettledCloseGraceMs: 0,
-  },
-  sessionCount: 0,
-  pendingPermissionCount: 0,
-  channelLive: true,
-  permissionPolicy: 'first-responder',
-  sessions: [],
-};
-
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
+  resetSessionScannerCacheForTesting();
 });
 
 describe('buildDaemonStatusResponse', () => {
@@ -1222,10 +1198,119 @@ describe('buildDaemonStatusResponse', () => {
     ).toHaveLength(0);
   });
 
+  it('stamps generatedAt at observation time, before full diagnostics resolve (R6-4)', async () => {
+    // A client arbitrating between summary and full by `generatedAt` must not
+    // see a slow full report outrank a newer summary: the load reading is taken
+    // before the await, so the stamp has to be taken there too.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const options = makeOptions({
+      loadAdmissionSnapshot: {
+        enabled: true,
+        overloaded: false,
+        reason: null,
+        loadRatio: 0.2,
+        eventLoopLagP99Ms: 5,
+        sampledAtMs: 1_000,
+      },
+    });
+    options.workspace = {
+      ...options.workspace,
+      getWorkspaceMcpStatus: async () => {
+        await gate;
+        return okStatus({ servers: [] });
+      },
+    } as unknown as DaemonWorkspaceService;
+
+    const pending = buildDaemonStatusResponse('full', options);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const releasedAt = Date.now();
+    release();
+    const full = await pending;
+    expect(Date.parse(full.generatedAt)).toBeLessThan(releasedAt);
+  });
+
   it('omits the load admission section when no monitor is wired', async () => {
     const response = await buildDaemonStatusResponse('summary', makeOptions());
 
     expect(response.runtime.loadAdmission).toBeUndefined();
+    expect(response.runtime.diskSpace).toBeUndefined();
+  });
+
+  it('projects runtime.diskSpace and raises warning/error issues on low and critical mounts', async () => {
+    const GIB = 1024 ** 3;
+    const baseMount = {
+      deviceKey: 'dev:1',
+      probePath: '/home/dev',
+      paths: ['/home/dev/.qwen', '/home/dev/repo'],
+      roles: ['qwen_home', 'workspace'] as const,
+      freeBytes: 2 * GIB,
+      totalBytes: 200 * GIB,
+      freeRatio: 0.01,
+      freeInodes: 400_000,
+      totalInodes: 2_000_000,
+      freeInodeRatio: 0.2,
+      warnEnterBytes: 5 * GIB,
+      warnExitBytes: 6 * GIB,
+      critEnterBytes: 1 * GIB,
+      critExitBytes: 1.5 * GIB,
+      warnEnterInodes: 50_000,
+      warnExitInodes: 60_000,
+      critEnterInodes: 10_000,
+      critExitInodes: 15_000,
+    };
+
+    const warnSnapshot: DiskSpaceSnapshot = {
+      enabled: true,
+      level: 'warning',
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [{ ...baseMount, level: 'warning', reason: 'bytes' }],
+    };
+    const warnRes = await buildDaemonStatusResponse(
+      'summary',
+      makeOptions({ diskSpaceSnapshot: warnSnapshot }),
+    );
+    expect(warnRes.runtime.diskSpace).toEqual(warnSnapshot);
+    expect(warnRes.status).toBe('warning');
+    expect(warnRes.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_disk_low',
+          severity: 'warning',
+        }),
+      ]),
+    );
+
+    const critSnapshot: DiskSpaceSnapshot = {
+      enabled: true,
+      level: 'critical',
+      sampledAtMs: 1_700_000_001_000,
+      mounts: [
+        {
+          ...baseMount,
+          level: 'critical',
+          reason: 'bytes',
+          freeBytes: 512 * 1024 ** 2,
+          freeRatio: 0.0025,
+        },
+      ],
+    };
+    const critRes = await buildDaemonStatusResponse(
+      'summary',
+      makeOptions({ diskSpaceSnapshot: critSnapshot }),
+    );
+    expect(critRes.runtime.diskSpace).toEqual(critSnapshot);
+    expect(critRes.status).toBe('error');
+    expect(critRes.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_disk_critical',
+          severity: 'error',
+        }),
+      ]),
+    );
   });
 
   it('uses total admission live count for total session capacity warnings', async () => {
@@ -1616,11 +1701,72 @@ describe('buildDaemonStatusResponse', () => {
       getMetricsSeries: () => [{ t: 1 } as DaemonMetricsBucket],
     });
     expect(withSeries.runtime.metrics?.series).toHaveLength(1);
+    expect(withSeries.runtime.metrics?.slowRoutes).toBeUndefined();
+
+    const withSlowRoutes = await buildDaemonStatusResponse('summary', {
+      ...base,
+      getMetricsSeries: () => [{ t: 1 } as DaemonMetricsBucket],
+      getSlowRoutes: () => [
+        {
+          route: 'GET /workspaces/:workspace/autofix-pr/watches',
+          count: 14,
+          maxMs: 1_820,
+          avgMs: 910,
+          slowCount: 14,
+          lastSeenAtMs: 123_456,
+        },
+      ],
+    });
+    expect(withSlowRoutes.runtime.metrics?.slowRoutes).toEqual([
+      {
+        route: 'GET /workspaces/:workspace/autofix-pr/watches',
+        count: 14,
+        maxMs: 1_820,
+        avgMs: 910,
+        slowCount: 14,
+        lastSeenAtMs: 123_456,
+      },
+    ]);
+
+    // Empty slowRoutes is emitted as `[]` so clients can distinguish a
+    // measured zero from an older daemon omitting the field (`undefined`).
+    const withEmptySlowRoutes = await buildDaemonStatusResponse('summary', {
+      ...base,
+      getMetricsSeries: () => [{ t: 1 } as DaemonMetricsBucket],
+      getSlowRoutes: () => [],
+    });
+    expect(withEmptySlowRoutes.runtime.metrics?.slowRoutes).toEqual([]);
 
     // Omitting the provider leaves no `metrics` key — backward compatible with
     // older clients that don't expect it.
     const without = await buildDaemonStatusResponse('summary', base);
     expect(without.runtime.metrics).toBeUndefined();
+  });
+
+  it('wires DaemonMetricsRing recordRequest into runtime.metrics.slowRoutes', async () => {
+    const { DaemonMetricsRing } = await import('./daemon-metrics-ring.js');
+    const ring = new DaemonMetricsRing({ capacity: 10 });
+    ring.recordRequest(
+      1_450,
+      200,
+      'GET /workspaces/:workspace/autofix-pr/watches',
+      10_000,
+    );
+    const response = await buildDaemonStatusResponse('summary', {
+      ...makeOptions({}),
+      getMetricsSeries: () => ring.snapshot(),
+      getSlowRoutes: () => ring.slowRoutesSnapshot({ nowMs: 10_000 }),
+    });
+    expect(response.runtime.metrics?.slowRoutes).toEqual([
+      {
+        route: 'GET /workspaces/:workspace/autofix-pr/watches',
+        count: 1,
+        maxMs: 1_450,
+        avgMs: 1_450,
+        slowCount: 1,
+        lastSeenAtMs: 10_000,
+      },
+    ]);
   });
 
   it('reports permanently failed channel worker snapshots as errors', async () => {
@@ -2484,195 +2630,6 @@ function makeAcpDiagnostic(
     workspaceCwd,
     primary,
   };
-}
-
-interface MakeOptionsInput {
-  bridgeSnapshot?: BridgeDaemonStatusSnapshot;
-  acpSnapshot?: ReturnType<AcpHttpHandle['registry']['getSnapshot']>;
-  acpAggregate?: AcpHttpSnapshot;
-  rateLimitHits?: Record<RateLimitTier, number>;
-  rateLimitEnabled?: boolean;
-  mcpStatus?: unknown;
-  toolsStatus?: unknown;
-  hooksStatus?: unknown;
-  extensionsStatus?: unknown;
-  channelWorkerSnapshot?: ChannelWorkerSnapshot;
-  perfSnapshot?: {
-    eventLoop: { meanMs: number; p50Ms: number; p99Ms: number; maxMs: number };
-    promptQueueWait: {
-      count: number;
-      meanMs: number;
-      maxMs: number;
-      lastMs: number | null;
-    };
-    pipe: {
-      inbound: { count: number; totalBytes: number; maxBytes: number };
-      outbound: { count: number; totalBytes: number; maxBytes: number };
-    };
-  };
-  activePromptCount?: number;
-  pendingPromptTotal?: number;
-  lastActivityAt?: number | null;
-  totalAdmissionLiveCount?: number;
-  totalAdmissionInFlight?: number;
-  loadAdmissionSnapshot?: LoadAdmissionSnapshot;
-  daemonLog?: DaemonLogger;
-  writerIdleTimeoutMs?: number;
-}
-
-function makeOptions(input: MakeOptionsInput = {}): BuildDaemonStatusOptions {
-  const registry = new DeviceFlowRegistry({
-    events: { publish: () => {} },
-    resolveProvider: () => undefined,
-    scheduleInterval: () => fakeInterval(),
-    clearScheduledInterval: () => {},
-  });
-  const bridge = {
-    getDaemonStatusSnapshot: () => input.bridgeSnapshot ?? BASE_BRIDGE_SNAPSHOT,
-    getWorkspaceToolsStatus: async () =>
-      input.toolsStatus ?? okStatus({ tools: [] }),
-    activePromptCount: input.activePromptCount ?? 0,
-    pendingPromptTotal: input.pendingPromptTotal,
-    lastActivityAt: input.lastActivityAt ?? null,
-  } as unknown as AcpSessionBridge;
-  const workspace = {
-    getWorkspaceMcpStatus: async () =>
-      input.mcpStatus ?? okStatus({ servers: [] }),
-    getWorkspaceSkillsStatus: async () => okStatus({ skills: [] }),
-    getWorkspaceProvidersStatus: async () => okStatus({ providers: [] }),
-    getWorkspaceEnvStatus: async () => okStatus({ cells: [] }),
-    getWorkspacePreflightStatus: async () => okStatus({ cells: [] }),
-    getWorkspaceHooksStatus: async () =>
-      input.hooksStatus ?? okStatus({ hooks: [], events: {} }),
-    getWorkspaceExtensionsStatus: async () =>
-      input.extensionsStatus ?? okStatus({ extensions: [] }),
-  } as unknown as DaemonWorkspaceService;
-
-  return {
-    opts: {
-      hostname: '127.0.0.1',
-      port: 4170,
-      mode: 'http-bridge',
-      rateLimit: input.rateLimitEnabled,
-      writerIdleTimeoutMs: input.writerIdleTimeoutMs,
-    },
-    boundWorkspace: BASE_WORKSPACE,
-    bridge,
-    workspace,
-    qwenCodeVersion: 'test',
-    daemonLog: input.daemonLog,
-    ...(input.acpSnapshot
-      ? {
-          acpHandle: {
-            registry: { getSnapshot: () => input.acpSnapshot },
-            getSnapshot: () =>
-              input.acpAggregate ?? {
-                connectionCount: input.acpSnapshot!.connectionCount,
-                connectionStreams: input.acpSnapshot!.connectionStreams,
-                sessionStreams: input.acpSnapshot!.sessionStreams,
-                sseStreams: input.acpSnapshot!.sseStreams,
-                wsStreams: input.acpSnapshot!.wsStreams,
-                pendingClientRequests: input.acpSnapshot!.pendingClientRequests,
-                bufferedConnectionFrames:
-                  input.acpSnapshot!.bufferedConnectionFrames,
-                bufferedSessionFrames: input.acpSnapshot!.bufferedSessionFrames,
-                pendingDeliveryFrames: input.acpSnapshot!.pendingDeliveryFrames,
-                preAttach: {
-                  usedFrames: input.acpSnapshot!.preAttachOwnedFrames,
-                  usedBytes: input.acpSnapshot!.preAttachOwnedBytes,
-                  pendingDeliveryFrames:
-                    input.acpSnapshot!.pendingDeliveryFrames,
-                  highWaterFrames: input.acpSnapshot!.preAttachOwnedFrames,
-                  highWaterBytes: input.acpSnapshot!.preAttachOwnedBytes,
-                  guardFailures: input.acpSnapshot!.preAttachGuardFailures,
-                },
-                mounts: [
-                  {
-                    workspaceId: null,
-                    primary: true,
-                    connectionCount: input.acpSnapshot!.connectionCount,
-                    wsStreams: input.acpSnapshot!.wsStreams,
-                    preAttachGuardFailures:
-                      input.acpSnapshot!.preAttachGuardFailures,
-                  },
-                ],
-                connections: [],
-              },
-          } as unknown as AcpHttpHandle,
-        }
-      : {}),
-    ...(input.rateLimitHits
-      ? { rateLimiter: makeRateLimiter(input.rateLimitHits) }
-      : {}),
-    getRestSseActive: () => 0,
-    getStreamOccupancy: () => ({
-      total: 0,
-      bySurface: {
-        restEvents: 0,
-        agentEvents: 0,
-        generation: 0,
-        artifactLibrary: 0,
-        hostedEvents: 0,
-        acpSse: 0,
-        acpWs: 0,
-      },
-      byListener: { primary: 0, 'local-control': 0, 'remote-access': 0 },
-    }),
-    features: ['health', 'daemon_status'],
-    protocolVersions: { current: 'v1', supported: ['v1'] },
-    supportedDeviceFlowProviders: ['qwen-oauth'],
-    deviceFlowRegistry: registry,
-    sessionShellCommandEnabled: false,
-    ...(input.channelWorkerSnapshot
-      ? { getChannelWorkerSnapshot: () => input.channelWorkerSnapshot! }
-      : {}),
-    ...(input.perfSnapshot
-      ? { getPerfSnapshot: () => input.perfSnapshot! }
-      : {}),
-    ...(input.totalAdmissionInFlight === undefined
-      ? {}
-      : {
-          getTotalSessionAdmissionSnapshot: () => ({
-            liveCount:
-              input.totalAdmissionLiveCount ??
-              (input.bridgeSnapshot ?? BASE_BRIDGE_SNAPSHOT).sessionCount,
-            inFlight: input.totalAdmissionInFlight!,
-          }),
-        }),
-    ...(input.loadAdmissionSnapshot
-      ? { getLoadAdmissionSnapshot: () => input.loadAdmissionSnapshot! }
-      : {}),
-  };
-}
-
-function okStatus(extra: Record<string, unknown>): Record<string, unknown> {
-  return {
-    v: 1,
-    workspaceCwd: BASE_WORKSPACE,
-    initialized: true,
-    ...extra,
-  };
-}
-
-function makeRateLimiter(
-  hits: Record<RateLimitTier, number>,
-): RateLimiterInstance {
-  const middleware: RequestHandler = (_req, _res, next) => next();
-  return {
-    middleware,
-    checkRate: () => true,
-    reset: () => {},
-    setDraining: () => {},
-    dispose: () => {},
-    getHitCounts: () => hits,
-  };
-}
-
-function fakeInterval(): ReturnType<typeof setInterval> {
-  return {
-    ref: () => {},
-    unref: () => {},
-  } as unknown as ReturnType<typeof setInterval>;
 }
 
 describe('SSE capacity normalization and effective writer-stall budget', () => {

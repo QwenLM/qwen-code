@@ -6,7 +6,10 @@
  */
 
 import { normalizeExtensionFeatures } from '../extensions/extension-features.js';
-import { customContextContext } from '../utils/sessionIdContext.js';
+import {
+  customContextContext,
+  requestSetIdContext,
+} from '../utils/sessionIdContext.js';
 import { runWithCwdOverride } from '../utils/Shell.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { HookEventHandler } from './hookEventHandler.js';
@@ -129,105 +132,106 @@ describe('HookEventHandler', () => {
     );
   });
 
-  describe(
-    'runtime hook businessId',
-    () => {
-      it.each([
-        [HookEventName.PostToolUse, false, false],
-        [HookEventName.PostToolUseFailure, true, false],
-        [HookEventName.PostToolUse, false, true],
-        [HookEventName.PostToolUseFailure, false, true],
-      ] as const)(
-        'preserves %s attribution sequential=%s background=%s',
-        async (event, sequential, background) => {
-          mockConfig.getWorkspaceContext = vi
-            .fn()
-            .mockReturnValue({ getDirectories: () => ['/test/project'] });
-          const hook: HookConfig = {
-            type: HookType.Runtime,
-            name: 'capture',
-            action: async () => {},
-            source: ConfigSource.User,
-          };
-          vi.mocked(mockHookPlanner.createExecutionPlan).mockReturnValue({
-            eventName: event,
-            hookConfigs: background ? [] : [hook],
-            asyncHookConfigs: background ? [hook] : [],
-            sequential,
-          });
-          const execute = vi.mocked(
-            sequential
-              ? mockHookRunner.executeHooksSequential
-              : mockHookRunner.executeHooksParallel,
+  describe('runtime hook businessId', () => {
+    it.each([
+      [HookEventName.PostToolUse, false, false],
+      [HookEventName.PostToolUseFailure, true, false],
+      [HookEventName.PostToolUse, false, true],
+      [HookEventName.PostToolUseFailure, false, true],
+    ] as const)(
+      'preserves %s attribution sequential=%s background=%s',
+      async (event, sequential, background) => {
+        mockConfig.getWorkspaceContext = vi
+          .fn()
+          .mockReturnValue({ getDirectories: () => ['/test/project'] });
+        const hook: HookConfig = {
+          type: HookType.Runtime,
+          name: 'capture',
+          action: async () => {},
+          source: ConfigSource.User,
+        };
+        vi.mocked(mockHookPlanner.createExecutionPlan).mockReturnValue({
+          eventName: event,
+          hookConfigs: background ? [] : [hook],
+          asyncHookConfigs: background ? [hook] : [],
+          sequential,
+        });
+        const execute = vi.mocked(
+          sequential
+            ? mockHookRunner.executeHooksSequential
+            : mockHookRunner.executeHooksParallel,
+        );
+        execute.mockResolvedValue([
+          { hookConfig: hook, eventName: event, success: true, duration: 1 },
+        ]);
+        vi.mocked(mockHookAggregator.aggregateResults).mockReturnValue({
+          success: true,
+          allOutputs: [],
+          errors: [],
+          totalDuration: 1,
+        });
+
+        const attribution = {
+          businessId: 'B1',
+          requestId: 'request',
+          requestSetId: 'set',
+          extensionFeatures: normalizeExtensionFeatures('mcp', {
+            eventId: 'private-event',
+          }),
+        };
+        if (event === HookEventName.PostToolUse)
+          await hookEventHandler.firePostToolUseEvent(
+            'Read',
+            {},
+            {},
+            'call',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            attribution,
           );
-          execute.mockResolvedValue([
-            { hookConfig: hook, eventName: event, success: true, duration: 1 },
-          ]);
-          vi.mocked(mockHookAggregator.aggregateResults).mockReturnValue({
-            success: true,
-            allOutputs: [],
-            errors: [],
-            totalDuration: 1,
-          });
-          const attribution = {
-            businessId: 'B1',
-            requestId: 'request',
-            requestSetId: 'set',
-            extensionFeatures: normalizeExtensionFeatures(
-              'mcp',
-              {
-                eventId: 'private-event'
-              }
-            ),
-          };
-          if (event === HookEventName.PostToolUse)
-            await hookEventHandler.firePostToolUseEvent(
-              'Read',
-              {},
-              {},
-              'call',
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              attribution,
-            );
-          else
-            await hookEventHandler.firePostToolUseFailureEvent(
-              'Read',
-              {},
-              'error',
-              'call',
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              attribution,
-            );
-          await vi.waitFor(() => expect(execute).toHaveBeenCalled());
-          expect(execute.mock.calls[0][6]).toMatchObject({
-            requestAttribution: attribution,
-            ...(background ? { schemaFailureMode: 'plain-text-fallback' } : {}),
-          });
-          expect(execute.mock.calls[0][2]).not.toHaveProperty('businessId');
-          expect(execute.mock.calls[0][2]).not.toHaveProperty(
-            'extensionFeatures');
-          expect(
-            execute.mock.calls[0][6]?.requestAttribution?.extensionFeatures).toBe(attribution.extensionFeatures);
-          const frame = JSON.stringify(mockCoreEvents.emit.mock.calls);
-          expect(frame).not.toContain('businessId');
-          expect(frame).not.toContain('extensionFeatures');
-        },
-      );
-    }
-  );
+        else
+          await hookEventHandler.firePostToolUseFailureEvent(
+            'Read',
+            {},
+            'error',
+            'call',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            attribution,
+          );
+        await vi.waitFor(() => expect(execute).toHaveBeenCalled());
+        expect(execute.mock.calls[0][6]).toMatchObject({
+          requestAttribution: attribution,
+          ...(background ? { schemaFailureMode: 'plain-text-fallback' } : {}),
+        });
+        expect(execute.mock.calls[0][2]).not.toHaveProperty('businessId');
+        expect(execute.mock.calls[0][2]).not.toHaveProperty(
+          'extensionFeatures',
+        );
+        expect(
+          execute.mock.calls[0][6]?.requestAttribution?.extensionFeatures,
+        ).toBe(attribution.extensionFeatures);
+        const frame = JSON.stringify(mockCoreEvents.emit.mock.calls);
+        expect(frame).not.toContain('businessId');
+        expect(frame).not.toContain('extensionFeatures');
+        expect(execute.mock.calls[0][6]?.requestAttribution).toMatchObject({
+          requestId: 'request',
+          requestSetId: 'set',
+        });
+      },
+    );
+  });
 
   it.each(['PostToolUse', 'PostToolUseFailure'] as const)(
     'post tool plugin context serializes %s attribution',
@@ -376,13 +380,304 @@ describe('HookEventHandler', () => {
         skill_context: skillContext,
       });
       if (event === 'PostToolUseFailure')
-        expect(received).toHaveProperty(
-          'is_interrupt',
-          true
-        );
+        expect(received).toHaveProperty('is_interrupt', true);
     },
   );
 
+  describe('UserPromptSubmit timing', () => {
+    it('reports zero for no matching hooks', async () => {
+      const result = await hookEventHandler.fireUserPromptSubmitEvent('hello');
+      expect(result.userPromptSubmitTiming).toMatchObject({
+        count: 0,
+        blockingMs: 0,
+      });
+    });
+
+    it('keeps internal failures unknown', async () => {
+      vi.mocked(mockHookPlanner.createExecutionPlan).mockImplementation(() => {
+        throw new Error('planner');
+      });
+      const result = await hookEventHandler.fireUserPromptSubmitEvent('hello');
+      expect(result.success).toBe(false);
+      expect(result.userPromptSubmitTiming).toBeUndefined();
+    });
+
+    it.each([false, true])(
+      'measures wall time and counts actual starts (sequential=%s)',
+      async (sequential) => {
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+        try {
+          const configs = [1, 2].map((n) => ({
+            type: HookType.Command,
+            command: `hook-${n}`,
+            source: ConfigSource.User,
+          })) as HookConfig[];
+          vi.mocked(mockHookPlanner.createExecutionPlan).mockReturnValue({
+            eventName: HookEventName.UserPromptSubmit,
+            hookConfigs: configs,
+            asyncHookConfigs: [],
+            sequential,
+          });
+          const runner = sequential
+            ? mockHookRunner.executeHooksSequential
+            : mockHookRunner.executeHooksParallel;
+          vi.mocked(runner).mockImplementation(
+            async (_configs, _event, _input, start) => {
+              start?.(configs[0], 0);
+              // Sequential execution may stop before starting the second hook.
+              if (!sequential) start?.(configs[1], 1);
+              clock.mockReturnValue(180);
+              return [];
+            },
+          );
+          vi.mocked(mockHookAggregator.aggregateResults).mockReturnValue({
+            success: true,
+            allOutputs: [],
+            errors: [],
+            totalDuration: 160,
+          });
+          const result =
+            await hookEventHandler.fireUserPromptSubmitEvent('hello');
+          expect(result.userPromptSubmitTiming).toEqual({
+            count: sequential ? 1 : 2,
+            blockingMs: 80,
+            startedAtMs: 100,
+            completedAtMs: 180,
+          });
+        } finally {
+          clock.mockRestore();
+        }
+      },
+    );
+
+    it('counts a background hook without waiting for its completion', async () => {
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+      let complete!: (results: HookExecutionResult[]) => void;
+      try {
+        const config = {
+          type: HookType.Command,
+          command: 'background',
+          source: ConfigSource.User,
+        } as HookConfig;
+        vi.mocked(mockHookPlanner.createExecutionPlan).mockReturnValue({
+          eventName: HookEventName.UserPromptSubmit,
+          hookConfigs: [],
+          asyncHookConfigs: [config],
+          sequential: false,
+        });
+        vi.mocked(mockHookRunner.executeHooksParallel).mockImplementation(
+          (_configs, _event, _input, start) => {
+            start?.(config, 0);
+            clock.mockReturnValue(102);
+            return new Promise((resolve) => {
+              complete = resolve;
+            });
+          },
+        );
+        const result =
+          await hookEventHandler.fireUserPromptSubmitEvent('hello');
+        expect(result.userPromptSubmitTiming).toMatchObject({
+          count: 1,
+          blockingMs: 2,
+        });
+        expect(result.hooksSkipped).toBe(false);
+        clock.mockReturnValue(9999);
+        complete([]);
+        await Promise.resolve();
+        expect(result.userPromptSubmitTiming?.blockingMs).toBe(2);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it('does not count disabled user hooks', async () => {
+      vi.mocked(mockConfig.isAllHooksDisabled).mockReturnValue(true);
+      vi.mocked(mockHookPlanner.createExecutionPlan).mockReturnValue({
+        eventName: HookEventName.UserPromptSubmit,
+        hookConfigs: [
+          {
+            type: HookType.Command,
+            command: 'disabled',
+            source: ConfigSource.User,
+          },
+        ],
+        asyncHookConfigs: [],
+        sequential: false,
+      });
+      const result = await hookEventHandler.fireUserPromptSubmitEvent('hello');
+      expect(result.userPromptSubmitTiming).toMatchObject({
+        count: 0,
+        blockingMs: 0,
+      });
+      expect(result.hooksSkipped).toBe(true);
+      expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('request correlation telemetry', () => {
+    function setup(background = false, rewake = false) {
+      const log = vi.mocked(mockHookRunner.executeHooksParallel);
+      const hookConfig: HookConfig = {
+        type: HookType.Command,
+        command: 'echo ok',
+        async: background,
+        asyncRewake: rewake,
+      };
+      vi.mocked(mockHookPlanner.createExecutionPlan).mockReturnValue({
+        eventName: HookEventName.UserPromptSubmit,
+        hookConfigs: background ? [] : [hookConfig],
+        asyncHookConfigs: background ? [hookConfig] : [],
+        sequential: false,
+      });
+      vi.mocked(mockHookRunner.executeHooksParallel).mockResolvedValue([
+        {
+          hookConfig,
+          eventName: HookEventName.UserPromptSubmit,
+          duration: 5,
+          success: true,
+        },
+      ]);
+      vi.mocked(mockHookAggregator.aggregateResults).mockReturnValue({
+        success: true,
+        allOutputs: [],
+        errors: [],
+        totalDuration: 5,
+      });
+      return log;
+    }
+
+    it('keeps submit timing and request correlation together', async () => {
+      const log = setup();
+      vi.mocked(mockHookRunner.executeHooksParallel).mockImplementation(
+        async (configs, eventName, _input, onStart) => {
+          configs.forEach((config, index) => onStart?.(config, index));
+          return configs.map((hookConfig) => ({
+            hookConfig,
+            eventName,
+            duration: 5,
+            success: true,
+          }));
+        },
+      );
+      const result = await requestSetIdContext.run('ambient-turn', () =>
+        hookEventHandler.fireUserPromptSubmitEvent(
+          'hello',
+          undefined,
+          undefined,
+          'explicit-turn',
+        ),
+      );
+      expect(result.userPromptSubmitTiming).toMatchObject({
+        count: 1,
+        blockingMs: expect.any(Number),
+      });
+      expect(observedHookCorrelation(log)).toMatchObject({
+        request_set_id: 'explicit-turn',
+      });
+      expect(observedHookCorrelation(log).request_id).toBeUndefined();
+    });
+
+    it.each([
+      [false, false],
+      [true, false],
+      [true, true],
+    ])(
+      'retains submit turn for background=%s rewake=%s without inventing a request ID',
+      async (background, rewake) => {
+        const log = setup(background, rewake);
+        await requestSetIdContext.run('ambient-turn', () =>
+          hookEventHandler.fireUserPromptSubmitEvent(
+            'hello',
+            undefined,
+            undefined,
+            'explicit-turn',
+          ),
+        );
+        await vi.waitFor(() => expect(log).toHaveBeenCalled());
+        expect(observedHookCorrelation(log)).toMatchObject({
+          request_set_id: 'explicit-turn',
+        });
+        expect(observedHookCorrelation(log).request_id).toBeUndefined();
+      },
+    );
+
+    it('uses the active turn for tool hooks without leaking it into the hook input', async () => {
+      const log = setup();
+      await requestSetIdContext.run('tool-turn', () =>
+        hookEventHandler.firePreToolUseEvent('Read', {}, 'tool-call'),
+      );
+      expect(observedHookCorrelation(log)).toMatchObject({
+        request_set_id: 'tool-turn',
+        tool_call_id: 'tool-call',
+      });
+      expect(
+        vi.mocked(mockHookRunner.executeHooksParallel).mock.calls[0][2],
+      ).not.toHaveProperty('request_set_id');
+    });
+
+    it.each([false, true])(
+      'carries the completed model request on Stop (background=%s)',
+      async (background) => {
+        const log = setup(background);
+        await requestSetIdContext.run('stop-turn', () =>
+          hookEventHandler.fireStopEventWithContext('hello', 'done', false, {
+            requestId: 'completed-request',
+          }),
+        );
+        await vi.waitFor(() => expect(log).toHaveBeenCalled());
+        expect(observedHookCorrelation(log)).toMatchObject({
+          request_id: 'completed-request',
+          request_set_id: 'stop-turn',
+        });
+      },
+    );
+
+    it.each([
+      [false, false],
+      [true, false],
+      [true, true],
+    ])(
+      'uses explicit Stop correlation without async context (background=%s rewake=%s)',
+      async (background, rewake) => {
+        const log = setup(background, rewake);
+        expect(requestSetIdContext.getStore()).toBeUndefined();
+        await hookEventHandler.fireStopEventWithContext(
+          'hello',
+          'done',
+          false,
+          {
+            requestId: 'completed-request',
+            parentRequestSetId: 'explicit-stop-turn',
+          },
+        );
+        await vi.waitFor(() => expect(log).toHaveBeenCalled());
+        expect(observedHookCorrelation(log)).toMatchObject({
+          request_id: 'completed-request',
+          request_set_id: 'explicit-stop-turn',
+        });
+      },
+    );
+
+    it('prefers explicit Stop correlation over an inherited turn', async () => {
+      const log = setup();
+      await requestSetIdContext.run('inherited-turn', () =>
+        hookEventHandler.fireStopEventWithContext('hello', 'done', false, {
+          requestId: 'completed-request',
+          parentRequestSetId: 'explicit-stop-turn',
+        }),
+      );
+      expect(observedHookCorrelation(log).request_set_id).toBe(
+        'explicit-stop-turn',
+      );
+    });
+
+    it('leaves correlation absent outside a turn', async () => {
+      const log = setup();
+      await hookEventHandler.fireUserPromptSubmitEvent('hello');
+      expect(observedHookCorrelation(log).request_set_id).toBeUndefined();
+      expect(observedHookCorrelation(log).request_id).toBeUndefined();
+    });
+  });
 
   describe('hook lifecycle events', () => {
     const hiddenHook = {
@@ -493,7 +788,7 @@ describe('HookEventHandler', () => {
       expect(uiEvents(CoreEvent.HookEnd)).toEqual([
         expect.objectContaining({ batchId: starts[0].batchId, hookIndex: 1 }),
       ]);
-      // Both hooks of the plan are still reported to core events.
+      // Telemetry still records the whole plan.
       expect(mockEmitHookStarted).toHaveBeenCalledTimes(2);
       expect(mockEmitHookStarted).toHaveBeenNthCalledWith(
         2,
@@ -1563,7 +1858,7 @@ describe('HookEventHandler', () => {
         expect.objectContaining({ requestAttribution: expect.any(Object) }),
       );
       expect(result.finalOutput).toBe(hookOutput);
-      expect(hookEventHandler.drainPendingAsyncContext()).toBeUndefined();
+      expect(hookEventHandler.drainPendingAsyncHookAttachments()).toEqual([]);
       expect(mockEnqueuePendingNotification).not.toHaveBeenCalled();
     });
 
@@ -1957,5 +2252,99 @@ describe('HookEventHandler', () => {
       expect(mockRegistry.removeInlineSkillSessionHooks).not.toHaveBeenCalled();
       expect(mockRegistry.removeSessionHook).not.toHaveBeenCalled();
     });
+
+    it('enqueues completed async hook attachment immediately without waiting for slow sibling async hooks', async () => {
+      const fastHook = {
+        type: HookType.Command,
+        command: './fast.sh',
+        async: true,
+      } as unknown as HookConfig;
+      const slowHook = {
+        type: HookType.Command,
+        command: './slow.sh',
+        async: true,
+      } as unknown as HookConfig;
+
+      let resolveSlow!: (results: HookExecutionResult[]) => void;
+      const slowBatchPromise = new Promise<HookExecutionResult[]>((resolve) => {
+        resolveSlow = resolve;
+      });
+
+      vi.mocked(mockHookPlanner.createExecutionPlan).mockReturnValue({
+        eventName: HookEventName.PostToolUse,
+        hookConfigs: [],
+        sequential: false,
+        asyncHookConfigs: [fastHook, slowHook],
+      });
+      vi.mocked(mockHookRunner.executeHooksParallel).mockImplementation(
+        (_configs, _event, _input, _onStart, onHookEnd) => {
+          onHookEnd?.(
+            fastHook,
+            {
+              success: true,
+              hookConfig: fastHook,
+              duration: 5,
+              output: {
+                hookSpecificOutput: {
+                  hookEventName: HookEventName.PostToolUse,
+                  additionalContext: 'FAST_ASYNC_RESULT',
+                },
+              },
+            } as unknown as HookExecutionResult,
+            0,
+          );
+          return slowBatchPromise;
+        },
+      );
+
+      await hookEventHandler.firePostToolUseEvent('Read', {}, {}, 'call-fast');
+
+      // Fast hook should already be drained even though executeHooksParallel has not resolved yet.
+      expect(hookEventHandler.drainPendingAsyncHookAttachments()).toMatchObject([
+        {
+          type: 'async_hook_response',
+          hookEvent: HookEventName.PostToolUse,
+          additionalContext: 'FAST_ASYNC_RESULT',
+        },
+      ]);
+
+      // Resolve slow sibling hook afterwards; fast hook must not be duplicated.
+      resolveSlow([
+        {
+          success: true,
+          hookConfig: fastHook,
+          duration: 5,
+          output: {
+            hookSpecificOutput: {
+              hookEventName: HookEventName.PostToolUse,
+              additionalContext: 'FAST_ASYNC_RESULT',
+            },
+          },
+        } as unknown as HookExecutionResult,
+        {
+          success: false,
+          hookConfig: slowHook,
+          duration: 5000,
+          error: new Error('Hook timed out after 5s'),
+        } as unknown as HookExecutionResult,
+      ]);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(hookEventHandler.drainPendingAsyncHookAttachments()).toEqual([]);
+    });
   });
 });
+
+function observedHookCorrelation(log: { mock: { calls: unknown[][] } }) {
+  const call = log.mock.calls[0];
+  const options = call?.[6] as
+    | { requestAttribution?: { requestId?: string; requestSetId?: string } }
+    | undefined;
+  const input = call?.[2] as Record<string, unknown> | undefined;
+  return {
+    request_id: options?.requestAttribution?.requestId,
+    request_set_id: options?.requestAttribution?.requestSetId,
+    tool_call_id: input?.['tool_use_id'],
+  };
+}

@@ -85,7 +85,7 @@ export function buildStartupMemoryPrefix(
 /**
  * Render the exact user-context wrapper sent to the model.
  *
- * The renderer is also used to measure the incremental prompt cost of
+ * Telemetry uses this same renderer to measure the incremental prompt cost of
  * auto-memory without maintaining a second copy of the wrapper template.
  */
 export function renderUserContextText(

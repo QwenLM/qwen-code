@@ -30,13 +30,49 @@ import {
 } from '../../../config/settings.js';
 import type { ThreadCallContext } from '../contract/hostContext.js';
 import type { ThreadSessionInternals } from '../contract/handlerContract.js';
-import { applyFlagSettings, getSettings } from './configurationHandlers.js';
+import {
+  applyFlagSettings,
+  getSettings,
+  reloadSkills,
+} from './configurationHandlers.js';
 const publicService = new SettingsService();
 publicService.configureDefaults(
   { defaults: SETTINGS_DEFAULTS, createValidation: getSettingsZodSchema },
   {},
 );
 afterAll(() => publicService.dispose());
+
+it.each([
+  ['timeout', { code: 'SKILL_CATALOG_BUSY' }],
+  ['cancel', { message: 'caller cancelled' }],
+] as const)(
+  'bounds a stalled reload catalog flush on %s',
+  async (reason, expected) => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const flushCommandCatalog = vi.fn(() => new Promise<void>(() => {}));
+      const session = {
+        requireConfig: () => ({
+          reloadSkills: async () => undefined,
+          waitForSkillState: async () => undefined,
+          getSkillStateRevision: () => 1,
+        }),
+        flushCommandCatalog,
+      } as unknown as ThreadSessionInternals;
+      const result = reloadSkills(session, {
+        signal: controller.signal,
+      } as ThreadCallContext).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(flushCommandCatalog).toHaveBeenCalledOnce();
+      if (reason === 'cancel') controller.abort(new Error('caller cancelled'));
+      else await vi.runOnlyPendingTimersAsync();
+      expect(await result).toMatchObject(expected);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 it('uses the current session product schema for dynamic flag updates', async () => {
   class ProductService extends SettingsService {
@@ -382,7 +418,7 @@ it('keeps flag settings isolated between sessions in one process', async () => {
   }
 });
 
-it('keeps applied flag settings and continues with ultracode when reloads fail', async () => {
+it('keeps the flag layer but fails the request when skill reload fails', async () => {
   const workspace = mkdtempSync(join(tmpdir(), 'session-flag-settings-'));
   const file = (settings: Settings): SettingsFile => ({
     path: '',
@@ -447,9 +483,7 @@ it('keeps applied flag settings and continues with ultracode when reloads fail',
         context: { fileName: 'flag.md' },
         ultracode: true,
       }),
-    ).resolves.toEqual({
-      applied: { effort: 'xhigh', ultracode: true },
-    });
+    ).rejects.toThrow('skill reload failed');
 
     expect(currentSettings.merged.context.fileName).toBe('flag.md');
     expect(reloadHooks).toHaveBeenCalledWith('settings-event');
@@ -461,13 +495,9 @@ it('keeps applied flag settings and continues with ultracode when reloads fail',
     expect(logError).toHaveBeenCalledWith(
       expect.stringContaining('skill reload failed'),
     );
-    expect(setModelConfig).toHaveBeenCalledExactlyOnceWith(listed, {
-      reasoning: { effort: 'xhigh' },
-    });
-    expect(setUltracode).toHaveBeenCalledWith(true);
-    expect(refreshRuntimeContext).toHaveBeenCalledWith({
-      resetModelRouting: true,
-    });
+    expect(setModelConfig).not.toHaveBeenCalled();
+    expect(setUltracode).not.toHaveBeenCalled();
+    expect(refreshRuntimeContext).not.toHaveBeenCalled();
   } finally {
     logError.mockRestore();
     rmSync(workspace, { recursive: true, force: true });

@@ -8,6 +8,7 @@
  * task_update tool — update an existing task's fields.
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type {
   ToolCallConfirmationDetails,
   ToolInfoConfirmationDetails,
@@ -283,7 +284,11 @@ class TaskUpdateInvocation extends BaseToolInvocation<
         };
       }
       const msg = `Task #${taskId} deleted.`;
-      return { llmContent: msg, returnDisplay: msg };
+      return {
+        ...codeModeFields(() => ({ task_id: taskId, task_status: 'deleted' })),
+        llmContent: msg,
+        returnDisplay: msg,
+      };
     }
 
     // Reject self-edges. They pass the existence check below (the
@@ -637,7 +642,15 @@ class TaskUpdateInvocation extends BaseToolInvocation<
       `Task #${taskId} updated (status: ${task.status}` +
       (task.owner ? `, owner: ${task.owner}` : '') +
       ').';
-    return { llmContent, returnDisplay: llmContent };
+    return {
+      ...codeModeFields(() => ({
+        task_id: taskId,
+        task_status: task.status,
+        ...(task.owner ? { owner: task.owner } : {}),
+      })),
+      llmContent,
+      returnDisplay: llmContent,
+    };
   }
 }
 
@@ -645,6 +658,8 @@ export class TaskUpdateTool extends BaseDeclarativeTool<
   TaskUpdateParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'task_id?: string; task_status?: string; owner?: string; truncated?: boolean';
   static readonly Name = ToolNames.TASK_UPDATE;
 
   constructor(private config: Config) {

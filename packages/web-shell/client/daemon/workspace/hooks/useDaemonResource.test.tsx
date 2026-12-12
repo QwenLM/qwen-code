@@ -251,6 +251,25 @@ describe('useDaemonResource', () => {
     }
   });
 
+  it('keeps replacement data when an in-flight read settles', async () => {
+    const pending = createDeferred<string>();
+    const load = vi.fn(() => pending.promise);
+    let result: ReturnType<typeof useDaemonResource<string>> | undefined;
+    function TestComponent() {
+      result = useDaemonResource(load, { autoLoad: true });
+      return null;
+    }
+    await act(async () => root.render(<TestComponent />));
+    expect(result?.loading).toBe(true);
+
+    act(() => result!.replaceData('saved values'));
+    await act(async () => pending.resolve('stale values'));
+
+    expect(result?.data).toBe('saved values');
+    expect(result?.loading).toBe(false);
+    expect(result?.error).toBeUndefined();
+  });
+
   it('stale response does not overwrite fresh data', async () => {
     const deferred1 = createDeferred<string>();
     const deferred2 = createDeferred<string>();

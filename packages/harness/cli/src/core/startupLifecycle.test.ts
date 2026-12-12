@@ -7,13 +7,17 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/core';
-import { runAfterConfigInitializedStartup } from './startupLifecycle.js';
+import {
+  flushStartupMetrics,
+  runAfterConfigInitializedStartup,
+} from './startupLifecycle.js';
 import {
   AuthType,
   getSystemContext,
   createConfigStartupRuntime,
   prewarmShellProvider,
   runLogger,
+  startupProfiler,
 } from '@qwen-code/core';
 import { registerCleanup } from '../utils/cleanup.js';
 
@@ -27,6 +31,10 @@ vi.mock('@qwen-code/core', async (importOriginal) => {
       log: vi.fn(),
       debug: vi.fn(),
       warn: vi.fn(),
+    },
+    startupProfiler: {
+      start: vi.fn(() => ({ end: vi.fn() })),
+      flush: vi.fn(),
     },
   };
 });
@@ -64,11 +72,22 @@ describe('startupLifecycle', () => {
     } as unknown as Config;
   });
 
-  it('skips startup work while config is not initialized', async () => {
+  it('reports the config preference snapshot only after config initialization', async () => {
     vi.mocked(config.isInitialized).mockReturnValueOnce(false);
 
     await expect(runAfterConfigInitializedStartup(config)).resolves.toBe(false);
+
     await expect(runAfterConfigInitializedStartup(config)).resolves.toBe(true);
+  });
+
+  it('settles available tool configuration before reporting the startup snapshot and retries after interactive login', async () => {
+    const prepare = (config.preparePendingSessionTools = vi.fn());
+    await runAfterConfigInitializedStartup(config);
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(undefined, 'initialize');
+
+    await runAfterConfigInitializedStartup(config, { authenticated: true });
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(prepare).toHaveBeenNthCalledWith(2, undefined, 'authenticated');
   });
 
   it('prewarms Bash and aborts unfinished work during cleanup', async () => {
@@ -178,5 +197,12 @@ describe('startupLifecycle', () => {
     await expect(runAfterConfigInitializedStartup(config)).resolves.toBe(true);
 
     expect(getSystemContext).toHaveBeenCalledOnce();
+  });
+
+  it('flushes startup metrics independently', async () => {
+    await expect(flushStartupMetrics(config)).resolves.toBe(true);
+    await expect(flushStartupMetrics(config)).resolves.toBe(true);
+
+    expect(startupProfiler.flush).toHaveBeenCalledOnce();
   });
 });

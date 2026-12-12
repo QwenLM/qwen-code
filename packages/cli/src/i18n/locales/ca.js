@@ -774,6 +774,7 @@ export default {
     'L\'extensió "{{name}}" no té cap configuració.',
   'Settings for "{{name}}":': 'Configuració per a "{{name}}":',
   '(workspace)': '(espai de treball)',
+  '(workspace default)': '(per defecte de l’espai de treball)',
   '(user)': '(usuari)',
   '[not set]': '[no establert]',
   '[value stored in keychain]': '[valor emmagatzemat al clauer]',
@@ -1396,10 +1397,6 @@ export default {
     "Premeu qualsevol tecla per tornar a la selecció del tipus d'autenticació.",
   'Waiting for Qwen OAuth authentication...':
     "Esperant l'autenticació Qwen OAuth...",
-  'Authentication timed out. Please try again.':
-    "L'autenticació ha expirat. Torneu-ho a intentar.",
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    "Esperant l'autenticació... (Premeu ESC o CTRL+C per cancel·lar)",
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     "Manca l'API Key per a l'autenticació compatible amb OpenAI. Establiu settings.security.auth.apiKey o la variable d'entorn {{envKeyHint}}.",
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1890,10 +1887,17 @@ export default {
   Cancel: 'Cancel·la',
   'Your answers:': 'Les vostres respostes:',
   '(not answered)': '(sense resposta)',
+  '(Recommended)': '(Recomanat)',
   'Ready to submit your answers?':
     'Preparats per enviar les vostres respostes?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navegar | ←/→: Canviar de pestanya | Return: Seleccionar',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navegar | ←/→: Canviar de pestanya | Space: Alternar | Return: Confirmar | Esc: Cancel·lar',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Navegar | ←/→: Canviar de pestanya | Return: Seleccionar | Esc: Cancel·lar',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navegar | Space: Alternar | Return: Confirmar | Esc: Cancel·lar',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navegar | Return: Seleccionar | Esc: Cancel·lar',
   'Authenticate using Qwen OAuth': "Autentica't amb Qwen OAuth",
