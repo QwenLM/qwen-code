@@ -150,6 +150,94 @@ afterEach(() => {
 });
 
 describe('useAtMentionMenu', () => {
+  it('switches from file search to sessions for a typed prefix and inserts the selected UUID', async () => {
+    vi.useFakeTimers();
+    const view = makeView('@lookup');
+    const sessionId = '479b3d4a-684d-4645-8e31-2f911021d8d6';
+    const lastUserPromptAt = '2026-12-02T00:00:00.000Z';
+    const listSessionReferences = vi.fn().mockResolvedValue([
+      {
+        sessionId: 'current',
+        displayName: 'Fix current tools',
+        lastUserPromptAt,
+      },
+      { sessionId, displayName: 'Fix tools', lastUserPromptAt },
+      { sessionId: 'unrelated', displayName: 'Other work', lastUserPromptAt },
+      { sessionId: 'empty', displayName: 'Fix new draft' },
+    ]);
+    mount({
+      view,
+      actions: {
+        currentSessionId: 'current',
+        listSessionReferences,
+        globWorkspace: vi.fn().mockResolvedValue({ matches: [] }),
+      },
+    });
+
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(latest!.state?.selectedProviderId).toBe('files');
+    expect(listSessionReferences).not.toHaveBeenCalled();
+
+    setViewState(view, '@session:fix');
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(latest!.state?.selectedProviderId).toBe('sessions');
+    expect(latest!.state?.items.map(({ label }) => label)).toEqual([
+      'Fix tools',
+    ]);
+
+    act(() => latest!.accept(0));
+    expect(view.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        changes: {
+          from: 0,
+          to: '@session:fix'.length,
+          insert: `@session:${sessionId} `,
+        },
+      }),
+    );
+  });
+
+  it('offers sessions only when the composer has a workspace listing action', () => {
+    const view = makeView('@');
+    mount({ view });
+    act(() => latest!.refreshForView(view));
+    expect(latest!.state?.providers.map(({ id }) => id)).not.toContain(
+      'sessions',
+    );
+  });
+
+  it('retains a host Sessions provider when the built-in provider is unavailable', async () => {
+    vi.useFakeTimers();
+    const view = makeView('@sessions:custom');
+    const search = vi.fn().mockResolvedValue([]);
+    mount({
+      view,
+      providers: [{ id: 'sessions', label: 'Host Sessions', search }],
+    });
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({ query: 'custom' }),
+    );
+  });
+
+  it('closes a Sessions picker when the workspace loses access', async () => {
+    vi.useFakeTimers();
+    const view = makeView('@session:');
+    const request = Promise.withResolvers<never[]>();
+    const listSessionReferences = vi.fn(() => request.promise);
+    mount({ view, actions: { listSessionReferences } });
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(listSessionReferences).toHaveBeenCalledOnce();
+
+    act(() => root!.render(<Harness view={view} />));
+    await act(async () => request.resolve([]));
+    expect(latest!.state).toBeNull();
+  });
+
   it('prepares a Managed snapshot before inserting its file chip', async () => {
     vi.useFakeTimers();
     const view = makeView('@');

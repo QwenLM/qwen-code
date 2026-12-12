@@ -27,8 +27,9 @@ async function packCharacters(locale: 'zh' | 'zh-TW'): Promise<Set<string>> {
 }
 
 // Valid Traditional glyphs the CLI pack renders with another word (克隆→複製,
-// 套餐→方案, 宿主→主機, 捕獲→擷取, 逐項→詳細, 折疊→摺疊) or drops (那裡), so the
-// corpus difference alone would red on correct Web Shell copy that uses them.
+// 套餐→方案, 宿主→主機, 捕獲→擷取, 逐項→詳細, 折疊→摺疊, 光標→游標, 抓取→擷取,
+// 身份驗證→驗證) or drops (那裡), so the corpus difference alone would red on
+// correct Web Shell copy that uses them.
 const TRADITIONAL_GLYPHS_THE_CLI_PACK_OMITS = new Set([
   '隆',
   '那',
@@ -37,6 +38,9 @@ const TRADITIONAL_GLYPHS_THE_CLI_PACK_OMITS = new Set([
   '捕',
   '逐',
   '折',
+  '光',
+  '抓',
+  '身',
 ]);
 
 const simplified = await packCharacters('zh');

@@ -14,7 +14,7 @@ import { createSidebarMocks } from '../../test/sidebarHarness';
 const mocks = createSidebarMocks({
   workspaceCapabilities: {
     qwenCodeVersion: '1.2.3',
-    features: [STANDALONE_SESSIONS_CAPABILITY],
+    features: [STANDALONE_SESSIONS_CAPABILITY, 'session_title_suggestion'],
   },
 });
 const { connection, workspace } = mocks;
@@ -23,6 +23,7 @@ const archive = vi.fn();
 const unarchive = vi.fn();
 const deleteSession = vi.fn();
 const rename = vi.fn();
+const suggest = vi.fn();
 const exportSession = vi.fn();
 const t = vi.fn((key: string) => key);
 let streamingState = 'idle';
@@ -35,6 +36,7 @@ Object.assign(workspace.client, {
   unarchiveStandaloneSessions: unarchive,
   deleteStandaloneSessions: deleteSession,
   renameStandaloneSession: rename,
+  suggestStandaloneSessionTitle: suggest,
   exportStandaloneSession: exportSession,
 });
 
@@ -80,6 +82,8 @@ describe('StandaloneRecents', () => {
     unarchive.mockReset();
     deleteSession.mockReset();
     rename.mockReset();
+    suggest.mockReset();
+    suggest.mockResolvedValue({ sessionId: 'active', title: 'AI title' });
     exportSession.mockReset();
     streamingState = 'idle';
     connection.sessionContext = { kind: 'standalone' };
@@ -935,6 +939,25 @@ describe('StandaloneRecents', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:standalone-export');
   });
 
+  it('requests an AI title for the standalone session being renamed', async () => {
+    await render();
+    const renameButton = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'sidebar.rename',
+    );
+    await act(async () => renameButton?.click());
+    const button = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="sidebar.renameAiSuggest"]',
+    );
+    expect(button).not.toBeNull();
+
+    await act(async () => button?.click());
+
+    expect(suggest).toHaveBeenCalledWith('active', {
+      signal: expect.any(AbortSignal),
+    });
+    expect(document.querySelector('input')?.value).toBe('AI title');
+  });
+
   it('reports a confirmed rename', async () => {
     const { onRenameSession } = await render();
     const renameButton = Array.from(container.querySelectorAll('button')).find(
@@ -1322,4 +1345,103 @@ describe('StandaloneRecents', () => {
       expect(onError).not.toHaveBeenCalled();
     },
   );
+
+  it('supports hideWhenSearchEmpty, matchedCount/hasMore, clientSort, and uncapped archived cards', async () => {
+    const many = Array.from({ length: 7 }, (_, index) =>
+      summary(
+        `arch-${index + 1}`,
+        index === 0
+          ? 'Zeta task'
+          : index === 1
+            ? 'Alpha task'
+            : `Task ${index + 1}`,
+        {
+          isArchived: true,
+          createdAt:
+            index === 1
+              ? '2026-10-05T00:00:00Z'
+              : `2026-10-01T0${index}:00:00Z`,
+          updatedAt: `2026-10-10T0${index}:00:00Z`,
+        },
+      ),
+    );
+    list.mockResolvedValue({ sessions: many, nextCursor: 'more-cursor' });
+    const statuses: Array<{
+      count: number;
+      matchedCount?: number;
+      hasMore?: boolean;
+    }> = [];
+
+    const onLoadSession = vi.fn();
+    const onMutated = vi.fn();
+    const onError = vi.fn();
+    const onNotice = vi.fn();
+    const renderArchived = async (
+      overrides: {
+        searchQuery?: string;
+        hideWhenSearchEmpty?: boolean;
+        clientSort?: 'updatedAt' | 'createdAt' | 'alphabetical';
+      } = {},
+    ) => {
+      await act(async () =>
+        root.render(
+          <StandaloneRecents
+            archiveState="archived"
+            searchQuery={overrides.searchQuery ?? ''}
+            hideWhenSearchEmpty={overrides.hideWhenSearchEmpty ?? true}
+            clientSort={overrides.clientSort ?? 'updatedAt'}
+            groupCountLabel={(count, hasMore) =>
+              hasMore ? `${count}+ items` : `${count} items`
+            }
+            renderSession={(item) => (
+              <div key={item.sessionId} data-testid="standalone-row">
+                {item.displayName}
+              </div>
+            )}
+            onLoadSession={onLoadSession}
+            onMutated={onMutated}
+            onStatusChange={(status) => statuses.push(status)}
+            onError={onError}
+            onNotice={onNotice}
+          />,
+        ),
+      );
+    };
+
+    await renderArchived();
+    expect(
+      container.querySelectorAll('[data-testid="standalone-row"]'),
+    ).toHaveLength(7);
+    expect(container.textContent).toContain('7+ items');
+    expect(statuses.at(-1)).toMatchObject({
+      count: 7,
+      matchedCount: 7,
+      hasMore: true,
+    });
+
+    await renderArchived({ clientSort: 'alphabetical' });
+    const rowNames = Array.from(
+      container.querySelectorAll('[data-testid="standalone-row"]'),
+    ).map((el) => el.textContent);
+    expect(rowNames[0]).toBe('Alpha task');
+    expect(rowNames.at(-1)).toBe('Zeta task');
+
+    await renderArchived({
+      searchQuery: 'nonexistent',
+      hideWhenSearchEmpty: true,
+    });
+    expect(
+      container.querySelector('[data-testid="standalone-archived-group"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="standalone-row"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('sidebar.showAllSessions');
+    expect(container.textContent).not.toContain('sidebar.archivedEmpty');
+    expect(statuses.at(-1)).toMatchObject({
+      count: 7,
+      matchedCount: 0,
+      hasMore: true,
+    });
+  });
 });

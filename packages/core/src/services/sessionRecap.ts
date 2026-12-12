@@ -81,7 +81,9 @@ export async function generateSessionRecap(
         ...recentHistory,
         { role: 'user', parts: [{ text: RECAP_USER_PROMPT }] },
       ],
-      systemInstruction: RECAP_SYSTEM_PROMPT,
+      systemInstruction: `${RECAP_SYSTEM_PROMPT}
+
+The recap is shown to the user. Apply the output language preference to the text inside the tags. For this preference, the user's input means the human messages in the conversation. The example shows the format and the final request only triggers recap generation.`,
       config: {
         maxOutputTokens: 300,
         temperature: 0.3,

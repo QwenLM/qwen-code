@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.event;
 
+import com.alibaba.qwen.code.managedagent.contracts.event.EventMessageListener;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.TransportConsumerStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -36,7 +38,7 @@ import java.util.concurrent.RejectedExecutionException;
  * never one per notice in parallel, and the listener thread never waits on
  * the store's row locks.
  */
-public class EventTransportConsumer implements Closeable, com.alibaba.qwen.code.managedagent.contracts.event.EventMessageListener {
+public class EventTransportConsumer implements Closeable, EventMessageListener {
     private static final Logger LOG = LoggerFactory.getLogger(
             EventTransportConsumer.class);
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -62,6 +64,7 @@ public class EventTransportConsumer implements Closeable, com.alibaba.qwen.code.
     private final Executor materializations;
     // Sessions with a queued, not yet started, batch.
     private final Set<String> queued = ConcurrentHashMap.newKeySet();
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public EventTransportConsumer(TransportWakeActivator wakes,
             TransportConsumerStore store, MessageMaterializer materializer) {
@@ -79,6 +82,10 @@ public class EventTransportConsumer implements Closeable, com.alibaba.qwen.code.
         this.store = store;
         this.materializer = materializer;
         this.materializations = materializations;
+    }
+
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     /** Stops the materialization thread; the scheduled pass carries on. */
@@ -143,12 +150,12 @@ public class EventTransportConsumer implements Closeable, com.alibaba.qwen.code.
             return MaterializeOutcome.COALESCED;
         }
         try {
-            materializations.execute(() -> {
+            materializations.execute(tracer.wrap(() -> {
                 // Leaving the queued set first: a notice that arrives while
                 // this batch runs queues one more, which reads its rows.
                 queued.remove(key);
                 materializer.materializeNotified(tenantId, sessionId);
-            });
+            }));
             return MaterializeOutcome.QUEUED;
         } catch (RejectedExecutionException full) {
             queued.remove(key);
