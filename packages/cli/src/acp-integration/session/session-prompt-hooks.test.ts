@@ -2590,7 +2590,6 @@ describe('Session', () => {
 
       describe('Managed Runtime outcome', () => {
         it('fails the turn, reporting no result, when a call outcome is unknown', async () => {
-          pinLegacyLoop();
           mockConfig.getApprovalMode = vi
             .fn()
             .mockReturnValue(ApprovalMode.YOLO);
