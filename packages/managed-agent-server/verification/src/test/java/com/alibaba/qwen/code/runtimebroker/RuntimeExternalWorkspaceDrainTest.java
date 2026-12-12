@@ -44,6 +44,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -241,13 +242,31 @@ class RuntimeExternalWorkspaceDrainTest {
             assertEquals("runtime_close_claim_pending", ((RuntimeBrokerException) pending.getCause()).getCode());
             assertTrue(fixture.events.isEmpty());
             fixture.bindings.releaseOperation(original.getBindingId(), "other-broker", warm.getOperationGeneration());
+
+            // The provider accepted the original request but never returned a lease.
+            fixture.service.close();
+            fixture.service = fixture.newService(Duration.ofSeconds(1));
+            fixture.pendingProvision = new CompletableFuture<>();
+            var stalled = fixture.service.drainHarnessSession("tenant", "harness").toCompletableFuture();
+            var timeout = assertThrows(CompletionException.class, () -> stalled.orTimeout(12, TimeUnit.SECONDS).join());
+            assertEquals("runtime_broker_provision_timeout", ((RuntimeBrokerException) timeout.getCause()).getCode());
+            var parked = fixture.binding();
+            assertEquals(RuntimeBindingRecord.State.PROVISIONING, parked.getState());
+            assertNotNull(parked.getResourceHandle());
+            assertNull(parked.getLease());
+            assertNull(parked.getDrainReceipt());
+            assertFalse(parked.isDrainRequested());
+            assertNull(parked.getOperationOwner());
+
+            fixture.pendingProvision = null;
             fixture.drain();
 
             var released = fixture.binding();
             assertEquals(RuntimeBindingRecord.State.RELEASED, released.getState());
             assertEquals(original.getProvisionSeed(), released.getProvisionSeed());
-            assertEquals(List.of(original.getProvisionSeed()), fixture.provisionedSeeds);
-            assertEquals(List.of("ensure", "provision", "attest", "stop"), fixture.events);
+            assertEquals(parked.getResourceHandle(), released.getResourceHandle());
+            assertEquals(List.of(original.getProvisionSeed(), original.getProvisionSeed()), fixture.provisionedSeeds);
+            assertEquals(List.of("ensure", "provision", "ensure", "provision", "attest", "stop"), fixture.events);
             assertEquals(fixture.lease(original.getProvisionSeed()).getLeaseId(), fixture.stopped.getLease().getLeaseId());
             assertNotNull(released.getDrainReceipt());
             assertTrue(released.getDrainReceipt().matches(released));
@@ -545,6 +564,7 @@ class RuntimeExternalWorkspaceDrainTest {
         private HttpServer providerServer;
         private ExternalHttpRuntimeClient providerClient;
         private CompletableFuture<RuntimeDrainReceipt> pendingStop;
+        private CompletableFuture<RuntimeLease> pendingProvision;
         private final RuntimeProvisioner provider = new RuntimeProvisioner() {
             public String kind() { return ExternalWorkspaceProvisioner.KIND; }
             public RuntimeProvisionRequest createRequest(RuntimeScope selected, String isolation) {
@@ -570,6 +590,9 @@ class RuntimeExternalWorkspaceDrainTest {
             public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
                 events.add("provision");
                 provisionedSeeds.add(seed);
+                if (pendingProvision != null) {
+                    return pendingProvision;
+                }
                 return providerClient == null ? CompletableFuture.completedFuture(lease(seed))
                         : providerClient.provision(Map.of("protocolVersion", 1,
                                 "provisionRequestId", seed.getProvisionRequestId())).thenApply(ignored -> lease(seed));
@@ -713,10 +736,13 @@ class RuntimeExternalWorkspaceDrainTest {
         }
 
         RuntimeBrokerService newService() {
+            return newService(Duration.ofMinutes(1));
+        }
+        RuntimeBrokerService newService(Duration operationLease) {
             return RuntimeBrokerTestAccess.service(
                     ignored -> CompletableFuture.completedFuture(scope),
                     provider, transport, repository, sessions, executions, "broker",
-                    Duration.ofMinutes(1), Duration.ofMinutes(1), clock,
+                    operationLease, Duration.ofMinutes(1), clock,
                     () -> UUID.randomUUID().toString());
         }
         // Lifecycle authorization is an external repository boundary here; MySQL tests
