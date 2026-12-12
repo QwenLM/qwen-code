@@ -1556,6 +1556,43 @@ describe('ToolApproval accessibility', () => {
     expect(onConfirm).toHaveBeenCalledWith('req-1', 'proceed');
   });
 
+  it('does not confirm a held chord auto-repeat (modified digit)', () => {
+    // The options are ranked reject-first, so a modified digit that
+    // reaches the panel (a held chord the shell chord did not consume)
+    // would commit the destructive choice.
+    render(undefined);
+    act(() => {
+      optionButtons()[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: '1',
+          code: 'Digit1',
+          metaKey: true,
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('does not confirm the Shift chain (Ctrl+Shift+digit)', () => {
+    render(undefined);
+    act(() => {
+      optionButtons()[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: '1',
+          code: 'Digit1',
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
   it('rejects on Escape', () => {
     render(undefined);
     pressKey(optionButtons()[0]!, 'Escape');
