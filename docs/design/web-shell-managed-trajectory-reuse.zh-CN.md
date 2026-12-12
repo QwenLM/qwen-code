@@ -120,6 +120,25 @@ provider 字段门控；stub provider 无转录面的宿主自然不出现该入
 `trajectory.description`）；不新增 locale 键。daemon 接线（`main.tsx` 右栏
 项、`openTrajectoryPanel`、`ArtifactPanel`）不动。
 
+挂载示例（贡献项的 render；宿主自行挂载面板）：
+
+```tsx
+render: (_tab, host) => (
+  <ManagedTrajectoryView
+    provider={host.provider}
+    sessionId={host.sessionId}
+    clientId={host.clientId}
+    session={
+      host.capabilities ? { capabilities: host.capabilities } : undefined
+    }
+  />
+);
+```
+
+tab id 为命名空间化常量 `trajectory`（每个挂载会话一个轨迹 tab；容器按
+sessionId 键控面板，跨会话 id 不冲突）。菜单项与空态动作由贡献列表自动
+推导。
+
 ## 渲染的数据边界（来自 S2 契约）
 
 - 工具时长是执行器测量（`measurements.executionDurationMs`），按

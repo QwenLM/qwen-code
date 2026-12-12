@@ -142,6 +142,26 @@ The entry title/hint reuse the daemon panel's existing i18n keys
 The daemon wiring (`main.tsx` right-panel items, `openTrajectoryPanel`,
 `ArtifactPanel`) is untouched.
 
+Mount example (the contribution's render; the host mounts the panel itself):
+
+```tsx
+render: (_tab, host) => (
+  <ManagedTrajectoryView
+    provider={host.provider}
+    sessionId={host.sessionId}
+    clientId={host.clientId}
+    session={
+      host.capabilities ? { capabilities: host.capabilities } : undefined
+    }
+  />
+);
+```
+
+The tab id is the namespaced constant `trajectory` (one trajectory tab per
+mounted session; the container keys the panel by sessionId, so ids never
+collide across sessions). Menu entries and empty-state actions derive from
+the contribution list automatically.
+
 ## Data boundaries rendered (from the S2 contract)
 
 - Tool durations are executor-measured (`measurements.executionDurationMs`),
