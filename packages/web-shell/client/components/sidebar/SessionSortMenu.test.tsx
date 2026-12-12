@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { SIDEBAR_NESTED_OVERLAY_SELECTOR } from './sidebar-drawer-overlays';
 import {
   SessionSortMenu,
   readSessionGroupBy,
@@ -207,6 +208,24 @@ describe('SessionSortMenu', () => {
     expect(menuItem('Group by')?.textContent).toContain('Activity date');
     await openSubmenu('Group by');
     expect(radioItems()[1]!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('emits a submenu slot the sidebar nested-overlay selector matches', async () => {
+    // The sidebar's hover-close guard and its interact-outside guard both ask
+    // SIDEBAR_NESTED_OVERLAY_SELECTOR whether the pointer is in a nested
+    // overlay. Pin that contract against a real Radix submenu: if the slot name
+    // drifts on either side, moving into an open sort submenu would classify as
+    // outside and close the surface under the cursor.
+    await renderMenu();
+    await openMenu();
+    await openSubmenu('Group by');
+    const subContent = document.body.querySelector(
+      '[data-slot="dropdown-menu-sub-content"]',
+    );
+    expect(subContent).not.toBeNull();
+    const item = radioItems()[0]!;
+    expect(subContent!.contains(item)).toBe(true);
+    expect(item.closest(SIDEBAR_NESTED_OVERLAY_SELECTOR)).toBe(subContent);
   });
 
   it('pushes every submenu value label to the inline end', async () => {
