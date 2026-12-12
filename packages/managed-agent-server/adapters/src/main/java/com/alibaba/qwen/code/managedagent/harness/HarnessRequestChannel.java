@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.harness;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -131,6 +132,7 @@ final class HarnessRequestChannel extends HttpClient {
     private final Runnable queued;
     private final Supplier<byte[]> capabilities;
     private final ManagedTracer tracer;
+    private final ManagedMetrics metrics;
     private final ExecutorService waiters = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-request-channel");
         thread.setDaemon(true);
@@ -142,12 +144,19 @@ final class HarnessRequestChannel extends HttpClient {
 
     HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
             HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities) {
-        this(instanceId, bootId, placements, requests, waits, queued, capabilities, ManagedTracer.NOOP);
+        this(instanceId, bootId, placements, requests, waits, queued, capabilities,
+                ManagedTracer.NOOP, ManagedMetrics.NOOP);
     }
 
     HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
             HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities,
             ManagedTracer tracer) {
+        this(instanceId, bootId, placements, requests, waits, queued, capabilities, tracer, ManagedMetrics.NOOP);
+    }
+
+    HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
+            HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities,
+            ManagedTracer tracer, ManagedMetrics metrics) {
         this.instanceId = instanceId;
         this.bootId = bootId;
         this.placements = placements;
@@ -156,6 +165,7 @@ final class HarnessRequestChannel extends HttpClient {
         this.queued = queued;
         this.capabilities = capabilities;
         this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
+        this.metrics = metrics == null ? ManagedMetrics.NOOP : metrics;
     }
 
     /** Runs an action whose exchanges without a Session in their path are queued on this Session. */
@@ -286,16 +296,39 @@ final class HarnessRequestChannel extends HttpClient {
                 timeout = Duration.ofMillis(Math.min(timeout.toMillis(), remaining));
             }
             String requestId = UUID.randomUUID().toString();
+            long enqueuedAt = System.nanoTime();
+            long[] observedDeliveredAt = {-1L};
             requests.enqueue(placement, requestId, exchange, timeout.toMillis());
             queued.run();
-            Wait wait = await(placement, requestId, timeout, negotiation, deadlineNanos, leased);
+            Wait wait;
+            try {
+                wait = await(placement, requestId, timeout, negotiation, deadlineNanos, leased, observedDeliveredAt);
+            } catch (InterruptedException interrupted) {
+                long finishedAt = System.nanoTime();
+                if (observedDeliveredAt[0] >= 0) {
+                    metrics.recordHarnessExchangeQueueWait(canonicalRoute, "delivered",
+                            Math.max(0L, observedDeliveredAt[0] - enqueuedAt));
+                    metrics.recordHarnessExchangeExecution(canonicalRoute, "interrupted",
+                            Math.max(0L, finishedAt - observedDeliveredAt[0]));
+                } else {
+                    metrics.recordHarnessExchangeQueueWait(canonicalRoute, "interrupted",
+                            Math.max(0L, finishedAt - enqueuedAt));
+                }
+                throw interrupted;
+            }
+            long finishedAt = System.nanoTime();
             if (wait.document() != null) {
+                metrics.recordHarnessExchangeQueueWait(canonicalRoute, "negotiated",
+                        Math.max(0L, finishedAt - enqueuedAt));
                 span.setAttribute("http.response.status_code", 200);
                 return response(request, new HarnessRequestStore.Reply(200,
                         Map.of("content-type", "application/json"), wait.document()), handler);
             }
             if (wait.outcome().state() == HarnessRequestStore.State.ANSWERED) {
                 int status = wait.outcome().reply().status();
+                String execOutcome = status >= 500 ? "server_error" : (status >= 400 ? "client_error" : "ok");
+                recordExchangeDurations(canonicalRoute, wait.outcome(), "delivered", execOutcome,
+                        enqueuedAt, observedDeliveredAt[0], finishedAt);
                 span.setAttribute("http.response.status_code", status);
                 if (status >= 500) {
                     span.setError("harness_http_" + status, "Harness answered HTTP " + status);
@@ -304,13 +337,44 @@ final class HarnessRequestChannel extends HttpClient {
             }
             if (!wait.timedOut() && !wait.outcome().delivered()) {
                 // A takeover expired it before any poll received it, so it never ran.
+                recordExchangeDurations(canonicalRoute, wait.outcome(), "holder_changed", null,
+                        enqueuedAt, observedDeliveredAt[0], finishedAt);
                 var changed = changed();
                 span.recordError(changed);
                 throw changed;
             }
+            String failOutcome = wait.timedOut() ? "timed_out" : "expired";
+            if (wait.outcome().delivered()) {
+                recordExchangeDurations(canonicalRoute, wait.outcome(), "delivered", failOutcome,
+                        enqueuedAt, observedDeliveredAt[0], finishedAt);
+            } else {
+                recordExchangeDurations(canonicalRoute, wait.outcome(), failOutcome, null,
+                        enqueuedAt, observedDeliveredAt[0], finishedAt);
+            }
             var unknown = new HttpTimeoutException("The holder answered no reply; its outcome is unknown");
             span.recordError(unknown);
             throw unknown;
+        }
+    }
+
+    private void recordExchangeDurations(String route, Outcome outcome, String queueOutcome,
+            String executionOutcome, long enqueuedAt, long observedDeliveredAt, long finishedAt) {
+        if (outcome.queueWaitMillis() != null) {
+            metrics.recordHarnessExchangeQueueWait(route, queueOutcome,
+                    TimeUnit.MILLISECONDS.toNanos(Math.max(0L, outcome.queueWaitMillis())));
+        } else if (observedDeliveredAt >= 0) {
+            metrics.recordHarnessExchangeQueueWait(route, queueOutcome,
+                    Math.max(0L, observedDeliveredAt - enqueuedAt));
+        } else if (executionOutcome == null) {
+            metrics.recordHarnessExchangeQueueWait(route, queueOutcome,
+                    Math.max(0L, finishedAt - enqueuedAt));
+        }
+        if (executionOutcome != null) {
+            long executionNanos = outcome.executionMillis() != null
+                    ? TimeUnit.MILLISECONDS.toNanos(Math.max(0L, outcome.executionMillis()))
+                    : (observedDeliveredAt >= 0 ? Math.max(0L, finishedAt - observedDeliveredAt)
+                            : Math.max(0L, finishedAt - enqueuedAt));
+            metrics.recordHarnessExchangeExecution(route, executionOutcome, executionNanos);
         }
     }
 
@@ -369,7 +433,7 @@ final class HarnessRequestChannel extends HttpClient {
      * shows the holder lost ownership, or on timeout, the item is closed so no later poll delivers or answers it.
      */
     private Wait await(Placement placement, String requestId, Duration timeout, boolean negotiation,
-            Long dispatchDeadline, BooleanSupplier leased) throws InterruptedException {
+            Long dispatchDeadline, BooleanSupplier leased, long[] observedDeliveredAt) throws InterruptedException {
         String tenant = placement.tenantId();
         String sessionId = placement.sessionId();
         long timeoutNanos = timeout.toNanos();
@@ -400,6 +464,11 @@ final class HarnessRequestChannel extends HttpClient {
                     // A delivery restarted the stored deadline up to one wait before this read, and a return to the
                     // queue kept it. A dead holder's open poll also takes items, so waiting longer delays the retry.
                     delivered = outcome.delivered();
+                    if (delivered) {
+                        observedDeliveredAt[0] = now;
+                    } else {
+                        observedDeliveredAt[0] = -1L;
+                    }
                     long remainingMillis = requests.remainingMillis(tenant, requestId);
                     now = System.nanoTime();
                     deadline = now + TimeUnit.MILLISECONDS.toNanos(remainingMillis);

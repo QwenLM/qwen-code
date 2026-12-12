@@ -9060,10 +9060,12 @@ export function registerSessionRoutes(
     '/session/:id/hooks',
     withOwnerReadSession(
       'GET /session/:id/hooks',
-      async (_req, res, sessionId, runtime) => {
-        res
-          .status(200)
-          .json(await runtime.bridge.getSessionHooksStatus(sessionId));
+      async (req, res, sessionId, runtime) => {
+        res.status(200).json(
+          await runtime.bridge.getSessionHooksStatus(sessionId, {
+            includeHealth: req.query['includeHealth'] === 'true',
+          }),
+        );
       },
     ),
   );
