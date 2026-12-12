@@ -2116,7 +2116,19 @@ async function coldTailSupportsCompact(
     try {
       const parsed = JSON.parse(trimmed) as unknown;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        records.push(parsed as Record<string, unknown>);
+        const obj = parsed as Record<string, unknown>;
+        if (obj['type'] === 'system') {
+          for (const field of TELEMETRY_DELETION_FIELDS) {
+            const deletedIds = readDeletedTelemetryIds(
+              obj as { type: string },
+              field,
+            );
+            if (deletedIds && deletedIds.length > 0) {
+              return false;
+            }
+          }
+        }
+        records.push(obj);
       }
     } catch {
       return true;
@@ -2412,6 +2424,9 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
     }
 
     if (base && !isFrozen) {
+      // Warm incremental extensions omit computeHeapBudgets/createTooLargeError
+      // to preserve pre-PR availability under transient heap pressure; only
+      // cold construction enforces the new heap/estimate ceilings below.
       const extended = await tryExtendCompactTurnHookProjection({
         sessionId,
         filePath,
@@ -2423,8 +2438,6 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
         forEachLineInRange,
         verifySnapshotStable: () => hasSnapshotSignature(false),
         afterUnit,
-        computeHeapBudgets,
-        createTooLargeError,
         signal,
       });
       if (extended) {

@@ -61,8 +61,8 @@ snapshot header 显式声明所选投影模式。模式不匹配、batch 畸形�
 
 在 spawn 之前，两道形态预检会拒绝可证明不支持的冷建形态，使其不必付出一次被丢弃的原生扫描：
 
-- 有界的 256 KiB 尾部窗口以填充循环读取，合法短读只会从前端缩短窗口而不会截掉尾部。当整份快照都落在窗口内（`start === 0`）时，从索引 0 起按完整冷建 leaf 规则重放；当 `start > 0` 时，以窗口内第一条非 re-anchor 会话记录为种子（跳过窗口前 base leaf 未知的前导 re-anchor），重放窗口内其余全部会话记录。这能抓住窗口内任意位置的普通分叉、末条记录分叉以及不支持的尾部 re-anchor 形态，同时不会把共享窗口前 base leaf 的兄弟 re-anchor 误判为发散。
-- 对整个快照做原始字节扫描，查找 `"subtype":"rewind"` 与 `"forkedFrom":` 两个标记：1 MiB 分块、带重叠携带、命中即提前退出并响应中止信号。由于 JSON 字符串值内部的引号均以反斜杠转义，这两个字面量不会误命中消息或工具输出里的转义文本。该扫描从不 JSON.parse。需要继续验证 Rust payload 保留的形态（`side_task`、`deletedTelemetry*`）以及无标记深部分歧（重复 UUID、损坏）仍在扫描中途 fail-closed 并回退 dense。
+- 有界的 256 KiB 尾部窗口以填充循环读取，合法短读只会从前端缩短窗口而不会截掉尾部。当整份快照都落在窗口内（`start === 0`）时，从索引 0 起按完整冷建 leaf 规则重放；当 `start > 0` 时，以窗口内第一条非 re-anchor 会话记录为种子（跳过窗口前 base leaf 未知的前导 re-anchor），重放窗口内其余全部会话记录。窗口内若出现携带非空 `deletedTelemetryPromptIds` 或 `deletedTelemetryAgentLaunchIds` 墓碑的 `system` 记录亦直接拒绝。这能抓住窗口内任意位置的普通分叉、末条记录分叉、尾部遥测墓碑以及不支持的尾部 re-anchor 形态，同时不会把共享窗口前 base leaf 的兄弟 re-anchor 误判为发散。
+- 对整个快照做原始字节扫描，查找 `"subtype":"rewind"` 与 `"forkedFrom":` 两个标记：1 MiB 分块、带重叠携带、命中即提前退出并响应中止信号。由于 JSON 字符串值内部的引号均以反斜杠转义，这两个字面量不会误命中消息或工具输出里的转义文本。该扫描从不 JSON.parse。其余 fail-closed 形态（`side_task`、窗口前的 `deletedTelemetry*` 及重复 UUID、损坏等无标记深部分歧）仍在扫描中途 fail-closed 并回退 dense。
 
 预检只负责拒绝；准入仍要求完整原生扫描成功，dense 对所有被拒绝形态保持正确性 oracle 地位。
 

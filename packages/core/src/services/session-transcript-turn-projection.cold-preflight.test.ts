@@ -870,4 +870,99 @@ describe('session-transcript-turn-projection cold preflight and guard witnesses'
       );
     },
   );
+
+  it.skipIf(!resolveSessionScanner())(
+    'declines the cold compact attempt without a native scan for a tail deletedTelemetryPromptIds tombstone',
+    async () => {
+      const pad = 'd'.repeat(1400);
+      const records = [
+        makeRecord({
+          uuid: 'dt-u1',
+          parentUuid: null,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'root prompt' }] },
+        }),
+      ];
+      let parentUuid = 'dt-u1';
+      for (let i = 0; i < 220; i += 1) {
+        const uuid = `dt-a-${i}`;
+        records.push(
+          makeRecord({
+            uuid,
+            parentUuid,
+            type: 'assistant',
+            message: { role: 'model', parts: [{ text: pad }] },
+          }),
+        );
+        parentUuid = uuid;
+      }
+      records.push(
+        makeRecord({
+          uuid: 'dt-tombstone',
+          parentUuid,
+          type: 'system',
+          subtype: 'ui_telemetry',
+          deletedTelemetryPromptIds: [`${SESSION_ID}########1`],
+        }),
+      );
+      await fs.writeFile(filePath, `${records.join('\n')}\n`, 'utf8');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+      const counter = countCompactSpawns();
+      const events: TurnProjectionModeEvent[] = [];
+      setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+        events.push(event),
+      );
+      const page = await newTrustedReader().readTurnIndexPage(SESSION_ID);
+      expect(events.map((event) => event.mode)).toEqual(['fallback']);
+      expect(counter.compactSpawns()).toBe(0);
+      await forceDenseOracle();
+      expect(page).toEqual(
+        await newDenseOracleReader().readTurnIndexPage(SESSION_ID),
+      );
+    },
+  );
+
+  it.skipIf(!resolveSessionScanner())(
+    'keeps warm incremental extension serving under tight heap budget while cold construction still rejects',
+    async () => {
+      await fs.writeFile(
+        filePath,
+        `${makeRecord({
+          uuid: 'w-u1',
+          parentUuid: null,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'first prompt' }] },
+        })}\n`,
+        'utf8',
+      );
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+      const reader = newTrustedReader();
+      const events: TurnProjectionModeEvent[] = [];
+      setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+        events.push(event),
+      );
+      const initial = await reader.readTurnIndexPage(SESSION_ID);
+      expect(initial.totalTurns).toBe(1);
+      expect(events.map((event) => event.mode)).toEqual(['compact_cold']);
+
+      // Simulate transient heap pressure below the projection estimate after
+      // the warm projection is already resident in memory: warm extension must
+      // keep serving instead of throwing 413.
+      setSessionTranscriptAvailableHeapBudgetForTest(1024);
+      await fs.appendFile(
+        filePath,
+        `${makeRecord({
+          uuid: 'w-u2',
+          parentUuid: 'w-u1',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'warm append' }] },
+        })}\n`,
+        'utf8',
+      );
+      events.length = 0;
+      const extended = await reader.readTurnIndexPage(SESSION_ID);
+      expect(events.map((event) => event.mode)).toEqual(['incremental']);
+      expect(extended.totalTurns).toBe(2);
+    },
+  );
 });

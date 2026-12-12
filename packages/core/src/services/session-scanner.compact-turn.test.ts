@@ -661,4 +661,192 @@ describe('compact-turn native protocol', () => {
       }
     },
   );
+
+  it.skipIf(!resolveSessionScanner())(
+    'enforces compact-turn message.parts selection and retains fail-closed system fields',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-compact-parts-'));
+      try {
+        const filePath = path.join(dir, 'parts.jsonl');
+        const longInline = 'B'.repeat(120);
+        const longText = 't'.repeat(300);
+        const lines = [
+          JSON.stringify({
+            uuid: 'u-parts',
+            parentUuid: null,
+            sessionId: 's',
+            timestamp: '2026-12-12T00:00:00.000Z',
+            type: 'user',
+            message: {
+              role: 'user',
+              parts: [
+                { text: 'hello user' },
+                {
+                  inlineData: { mimeType: 'image/png', data: longInline },
+                },
+                { thought: true },
+                { functionCall: { id: 'fc-u', name: 'read', args: { x: 1 } } },
+                {
+                  functionResponse: {
+                    id: 'fc-u',
+                    name: 'read',
+                    response: { ok: true },
+                  },
+                },
+              ],
+            },
+          }),
+          JSON.stringify({
+            uuid: 'a-parts',
+            parentUuid: 'u-parts',
+            sessionId: 's',
+            timestamp: '2026-12-12T00:00:01.000Z',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [
+                { text: 'short reply' },
+                { text: longText },
+                { thought: true },
+                { functionCall: { id: 'fc-a', name: 'edit', args: { y: 2 } } },
+                {
+                  inlineData: { mimeType: 'image/png', data: longInline },
+                },
+              ],
+            },
+          }),
+          JSON.stringify({
+            uuid: 'sys-side',
+            parentUuid: 'a-parts',
+            sessionId: 's',
+            timestamp: '2026-12-12T00:00:02.000Z',
+            type: 'system',
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'side_task', extraField: 'drop-me' },
+          }),
+          JSON.stringify({
+            uuid: 'sys-del',
+            parentUuid: 'sys-side',
+            sessionId: 's',
+            timestamp: '2026-12-12T00:00:03.000Z',
+            type: 'system',
+            subtype: 'ui_telemetry',
+            deletedTelemetryPromptIds: ['p-1'],
+            deletedTelemetryAgentLaunchIds: ['a-1'],
+          }),
+        ];
+        const payload = `${lines.join('\n')}\n`;
+        fs.writeFileSync(filePath, payload, 'utf8');
+
+        const emitted: CompactEntry[] = [];
+        const meta = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: Buffer.byteLength(payload),
+            maxLineBytes: 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkOnly: true,
+            compactTurnProjection: true,
+          },
+          (text) => {
+            emitted.push(...parseCompactBatch(text));
+          },
+        );
+        expect(meta?.bytesRead).toBe(Buffer.byteLength(payload));
+        expect(emitted).toHaveLength(4);
+
+        const userMsg = emitted[0]!.value!['message'] as {
+          parts: Array<Record<string, unknown>>;
+        };
+        expect(userMsg.parts).toEqual([
+          { text: 'hello user' },
+          { inlineData: { mimeType: 'image/png', data: '' } },
+          {},
+          {},
+          {},
+        ]);
+
+        const assistantMsg = emitted[1]!.value!['message'] as {
+          parts: Array<Record<string, unknown>>;
+        };
+        expect(assistantMsg.parts).toEqual([
+          { text: 'short reply' },
+          { text: 'x' },
+          { thought: true },
+          {},
+          {},
+        ]);
+
+        expect(emitted[2]!.value!['systemPayload']).toEqual({
+          sourceType: 'side_task',
+        });
+        expect(emitted[3]!.value!['deletedTelemetryPromptIds']).toEqual([
+          'p-1',
+        ]);
+        expect(emitted[3]!.value!['deletedTelemetryAgentLaunchIds']).toEqual([
+          'a-1',
+        ]);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('suppresses initialLinearMidstate when a chunkOnly compact pass extends a midstate base', async () => {
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+    const baseBuf = Buffer.from('{"uuid":"base"}\n', 'utf8');
+    const baseChunk = PrefixChunkAccumulator.create(1024);
+    baseChunk.update(baseBuf);
+    const chunkState = baseChunk.finalizeState();
+    const record = { uuid: 'ext', parentUuid: 'base', type: 'user' };
+    const line = JSON.stringify(record);
+    const deltaBuf = Buffer.from(`${line}\n`, 'utf8');
+    const deltaBytes = deltaBuf.length;
+    const scanStartOffset = baseBuf.length;
+    const snapshotSize = scanStartOffset + deltaBytes;
+
+    const deltaAcc = PrefixChunkAccumulator.create(1024);
+    deltaAcc.update(baseBuf);
+    deltaAcc.update(deltaBuf);
+    const fullState = deltaAcc.finalizeState();
+
+    const header = `${JSON.stringify({ version: 1, bytesRead: deltaBytes, endsWithNewline: true, projection: 'compact-turn-v1' })}\n`;
+    const batch = `0\t0\t${JSON.stringify([[scanStartOffset, Buffer.byteLength(line, 'utf8'), record]])}\n`;
+    const trailer = `#hash\t${JSON.stringify({ version: 1, linearOmitted: true, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: serializeSha256Midstate(fullState.tailMidstate), chunkRoot: fullState.chunkRoot, snapshotStable: true })}\n`;
+
+    const witness = useMockScannerBinary();
+    setSessionScannerSpawnForTesting(
+      fakeChild(header + batch + trailer, witness),
+    );
+    const received: unknown[] = [];
+    const result = await tryRunRustTranscriptIndexPass({
+      filePath: '/tmp/unused-s7.jsonl',
+      scanStartOffset,
+      snapshotSize,
+      maxLineBytes: 1024 * 1024,
+      verifiedBase: {
+        kind: 'midstate',
+        linearMidstate: chunkState.tailMidstate,
+        chunkState,
+      },
+      chunkOnly: true,
+      compactTurnProjection: true,
+      verifySnapshotStable: async () => true,
+      afterUnit: async () => {},
+      onLine: () => {},
+      onRecord: (value) => {
+        received.push(value);
+        return true;
+      },
+    });
+    expect(result).toBeDefined();
+    expect(received).toEqual([record]);
+    expect(witness.calls).toHaveLength(1);
+    expect(witness.calls[0]!.args).toContain('--chunk-only');
+    expect(witness.calls[0]!.args).toContain('--compact-turn-projection');
+    expect(witness.calls[0]!.args).toContain('--initial-tail-midstate');
+    expect(witness.calls[0]!.args).not.toContain('--initial-linear-midstate');
+  });
 });
