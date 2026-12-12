@@ -220,7 +220,10 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
     const { portalRoot, input } = mountCombo(onCommit);
     try {
       // A label-only draft must resolve to its canonical value: the resolver and
-      // the listbox share one normalized list, so label matching cannot drift.
+      // the listbox share one option list, so the labels they match on cannot
+      // drift. The match predicates themselves stay separate and deliberately
+      // different — the listbox filters with includes(), the resolver resolves
+      // with === and startsWith().
       typeDraft(input, '日本語 (Japanese)');
       const rendered = Array.from(
         portalRoot.querySelectorAll<HTMLElement>('[role="option"]'),
