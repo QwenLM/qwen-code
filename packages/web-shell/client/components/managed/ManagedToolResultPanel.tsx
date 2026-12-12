@@ -473,7 +473,7 @@ export function ManagedArtifactContent({
           </Button>
           <Button
             variant="outline"
-            disabled={loading || artifact.byte_length === 0}
+            disabled={loading || !page || artifact.byte_length === 0}
             onClick={() => void copyPage()}
           >
             {t(

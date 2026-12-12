@@ -834,4 +834,111 @@ describe('ManagedToolResultPanel', () => {
     expect(copy).toBeTruthy();
     expect(copy!.disabled).toBe(true);
   });
+
+  it('restores the Copy label after a page change following a successful copy', async () => {
+    const large = { ...artifact, byte_length: 2 * MANAGED_OUTPUT_PAGE_BYTES };
+    vi.mocked(reader.getResult).mockResolvedValue({
+      result: { ...result, artifacts: [large] },
+      access: { can_read_content: true },
+    });
+    vi.mocked(reader.getArtifact).mockResolvedValue({
+      artifact: large,
+      access: { can_read_content: true },
+    });
+    vi.mocked(reader.readRange).mockImplementation(
+      async (_artifact, _offset, length) => new Uint8Array(length).fill(65),
+    );
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    try {
+      await render();
+      await click('Copy');
+      expect(
+        [...document.body.querySelectorAll('button')].some(
+          (node) => node.textContent === 'Copied',
+        ),
+      ).toBe(true);
+      await click('Next page');
+      expect(
+        [...document.body.querySelectorAll('button')].some(
+          (node) => node.textContent === 'Copied',
+        ),
+      ).toBe(false);
+      expect(
+        [...document.body.querySelectorAll('button')].some(
+          (node) => node.textContent === 'Copy',
+        ),
+      ).toBe(true);
+    } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it('sanitizes control and bidi characters in artifact pages and copies the escaped text', async () => {
+    const raw = 'a\u001b[31mb\u202ec';
+    const bytes = new TextEncoder().encode(raw);
+    const hostile = { ...artifact, byte_length: bytes.byteLength };
+    vi.mocked(reader.getResult).mockResolvedValue({
+      result: { ...result, artifacts: [hostile] },
+      access: { can_read_content: true },
+    });
+    vi.mocked(reader.getArtifact).mockResolvedValue({
+      artifact: hostile,
+      access: { can_read_content: true },
+    });
+    vi.mocked(reader.readRange).mockResolvedValue(bytes);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    try {
+      await render();
+      const shown = document.body.querySelector(
+        '[data-managed-output-bytes]',
+      )!.textContent!;
+      expect(shown).toContain('\\u001b');
+      expect(shown).toContain('\\u202e');
+      expect(shown).not.toContain('\u001b');
+      expect(shown).not.toContain('\u202e');
+      await click('Copy');
+      expect(writeText).toHaveBeenCalledWith(shown);
+    } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it('disables copy and writes nothing when the byte read fails after access was granted', async () => {
+    vi.mocked(reader.readRange).mockRejectedValue(
+      new JavaManagedAgentHttpError(403, 'forbidden', 'read denied'),
+    );
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    try {
+      await render();
+      const copy = [...document.body.querySelectorAll('button')].find(
+        (node) => node.textContent === 'Copy',
+      );
+      expect(copy).toBeTruthy();
+      expect(copy!.disabled).toBe(true);
+      await act(async () => {
+        copy!.click();
+        await flush();
+      });
+      expect(writeText).not.toHaveBeenCalled();
+      expect(
+        [...document.body.querySelectorAll('button')].some(
+          (node) => node.textContent === 'Copied',
+        ),
+      ).toBe(false);
+    } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
 });

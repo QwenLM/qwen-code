@@ -7,7 +7,7 @@ const params = new URLSearchParams(window.location.search);
 createRoot(document.getElementById('root')!).render(
   <ManagedAgentWebShell
     sessionId={params.get('session') ?? undefined}
-    baseUrl={window.location.origin}
+    baseUrl={params.get('api') ?? window.location.origin}
     productScope="managed-s6-test:actor"
     getHeaders={() => ({ 'X-Qwen-Tenant-Id': 'managed-s6-test' })}
     enableWorkspaceBinding

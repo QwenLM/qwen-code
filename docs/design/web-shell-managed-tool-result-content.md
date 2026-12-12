@@ -119,10 +119,13 @@ shown only when content access is granted gains a copy button:
 - Success shows the copied label (`trajectory.inspector.copied`); failure
   shows `trajectory.inspector.copyFailed` in a `role="status"` region, the
   same keys and pattern as the Daemon trajectory inspector.
-- A version counter bumped on artifact/page change (and on unmount) discards
-  late clipboard settlements, mirroring the inspector's `copyVersion` guard.
-- Disabled while loading and for empty (0-byte) artifacts; never rendered
-  when `can_read_content` is false or the artifact is unavailable.
+- A version counter bumped on artifact/page change discards late clipboard
+  settlements, mirroring the inspector's `copyVersion` guard. Unmount needs
+  no bump: React ignores state updates on unmounted components, so a late
+  settlement cannot paint anywhere.
+- Disabled while loading, while no page is loaded (a failed byte read leaves
+  the error surfaced and Copy inert), and for empty (0-byte) artifacts; never
+  rendered when `can_read_content` is false or the artifact is unavailable.
 
 ## Design decisions and rationale
 
@@ -174,12 +177,22 @@ shown only when content access is granted gains a copy button:
   paging, cache, and abort tests stay green unchanged; new tests cover the
   embeddable content (no dialog role, optional close), preview parity with
   `ToolCallDetail` (same rendered structure for JSON and plain text), the
-  no-cap contract beyond 4000 characters, sanitization, and copy
-  success/failure/gating/reset.
-- E2E (Playwright, real Chromium, mocked Managed API following the existing
-  `managed-usability.spec.ts` route pattern): transcript → "View output" →
-  panel at 1280px and 390px; preview fence, copy feedback, paging, download
-  gating; desktop and mobile screenshots for the PR.
+  no-cap contract beyond 4000 characters, sanitization, copy
+  success/failure/gating/reset, the Copy label restoring after a page change,
+  artifact-page sanitization reaching both display and clipboard, and Copy
+  staying inert after a failed byte read.
+- E2E (Playwright, real Chromium): `managed-tool-content.spec.ts` mocks the
+  Managed API at the network layer following the existing
+  `managed-usability.spec.ts` route pattern and is `@smoke`-tagged so the PR
+  smoke shards exercise it; transcript → "View output" → panel at 1280px and
+  390px plus the denied-access arm; screenshots land in Playwright's
+  per-test output directory (`test.info().outputPath`), which the workflow
+  uploads, so the spec passes in a clean checkout.
+- Real-wire E2E: `managed-tool-content-real-backend.spec.ts` serves the
+  Managed API from a real local `node:http` server (real Range, ETag and
+  If-Match handling over the socket, no route mocks) and drives the same
+  user path in a real browser, proving the transport assumptions the route
+  mocks encode.
 - `npm run build`, `npm run typecheck`, `npm run bundle`, focused unit tests,
   and the new spec on Node 22 (`.nvmrc`).
 
@@ -193,7 +206,7 @@ shown only when content access is granted gains a copy button:
    structure as the Daemon view, fully (no 4000-character cut), sanitized.
 4. Artifact pages offer copy only when content access is granted; copied and
    failed feedback use the shared keys; late settlements after page changes
-   are discarded.
+   are discarded; Copy is inert while no page is loaded.
 5. No Daemon file, S1-owned file, or i18n catalog is modified.
 
 ## Open questions
