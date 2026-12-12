@@ -338,4 +338,57 @@ describe('requireSessionRuntime telemetry attribution', () => {
       workspaceIds: ['primary', 'secondary'],
     });
   });
+
+  it('forwards details to daemonLog on ambiguous ownership', () => {
+    const primary = runtime('/workspace/primary', { primary: true });
+    const secondary = runtime('/workspace/secondary');
+    const setup = registry({
+      primary,
+      runtimes: [primary, secondary],
+      resolution: { kind: 'ambiguous', runtimes: [primary, secondary] },
+    });
+    const res = response();
+    const daemonLog = { warn: vi.fn() };
+
+    requireSessionRuntime({
+      sessionId: 'duplicate-session',
+      route: 'POST /session/:id/title/suggest',
+      res,
+      workspaceRegistry: setup.registry,
+      daemonLog: daemonLog as unknown as Parameters<
+        typeof requireSessionRuntime
+      >[0]['daemonLog'],
+      details: { origin: 'test-detail' },
+    });
+
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session routing failed',
+      expect.objectContaining({
+        resolutionKind: 'ambiguous',
+        origin: 'test-detail',
+      }),
+    );
+  });
+
+  it('falls back to primary runtime on multi-workspace not_found when allowPersistedPrimaryFallback is true', () => {
+    const primary = runtime('/workspace/primary', { primary: true });
+    const secondary = runtime('/workspace/secondary');
+    const setup = registry({
+      primary,
+      runtimes: [primary, secondary],
+      resolution: { kind: 'not_found' },
+    });
+    const res = response();
+
+    const resolved = requireSessionRuntime({
+      sessionId: 'cold-primary-session',
+      route: 'POST /session/:id/title/suggest',
+      res,
+      workspaceRegistry: setup.registry,
+      allowPersistedPrimaryFallback: true,
+    });
+
+    expect(resolved).toBe(primary);
+    expect(res.statusCode).toBe(200);
+  });
 });
