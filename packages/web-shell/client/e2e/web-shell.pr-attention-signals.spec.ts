@@ -152,7 +152,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   await badge.hover();
   await expect(badgeTooltip).toBeVisible();
   await expect(badgeTooltip).toContainText('Merge conflict');
-  await expect(badgeTooltip).toContainText('CI failing (2)');
+  await expect(badgeTooltip).toContainText('Checks failing (2)');
   await expect(badgeTooltip).toContainText('CI / unit, CI / lint');
   await expect(badgeTooltip).toContainText('Changes requested');
   await expect(badgeTooltip).toContainText(
@@ -176,7 +176,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   );
   await expect(detailsList).toBeVisible();
   await expect(detailsList).toContainText('Merge conflict');
-  await expect(detailsList).toContainText('CI failing (2)');
+  await expect(detailsList).toContainText('Checks failing (2)');
   await expect(detailsList).toContainText('CI / unit, CI / lint');
   await expect(detailsList).toContainText('Changes requested');
   await expect(detailsList).toContainText(
