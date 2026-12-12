@@ -20,10 +20,8 @@ type ComposerBlur = { type: 'blur()' | 'focusout'; value: string | null };
 
 /**
  * Records every blur of the composer textarea together with the value it
- * held, and keeps that one input enabled. The shell disables the composer
- * while the first prompt prepares its session, and a browser may then drop
- * focus from the input by itself (before its text clears). Holding the input
- * focusable isolates the dismissal the composer schedules.
+ * held. Nothing about the composer's own wiring is patched: the shipped
+ * configuration must reach the empty-value blur on its own.
  */
 async function instrumentComposerBlur(page: Page): Promise<void> {
   await page.addInitScript((selector) => {
@@ -34,8 +32,6 @@ async function instrumentComposerBlur(page: Page): Promise<void> {
     const isComposer = (node: EventTarget | null) =>
       node instanceof Element && node.matches(selector);
     const { blur } = HTMLElement.prototype;
-    const nativeSetAttribute = Element.prototype.setAttribute;
-    const nativeRemoveAttribute = Element.prototype.removeAttribute;
     HTMLElement.prototype.blur = function (this: HTMLElement) {
       if (isComposer(this)) {
         trace.push({
@@ -45,23 +41,6 @@ async function instrumentComposerBlur(page: Page): Promise<void> {
       }
       return blur.call(this);
     };
-    Element.prototype.setAttribute = function (
-      this: Element,
-      name: string,
-      value: string,
-    ) {
-      if (name === 'disabled' && isComposer(this)) return;
-      return nativeSetAttribute.call(this, name, value);
-    };
-    Element.prototype.removeAttribute = function (this: Element, name: string) {
-      if (name === 'disabled' && isComposer(this)) return;
-      return nativeRemoveAttribute.call(this, name);
-    };
-    Object.defineProperty(HTMLTextAreaElement.prototype, 'disabled', {
-      configurable: true,
-      get: () => false,
-      set() {},
-    });
     document.addEventListener(
       'focusout',
       (event) => {
@@ -84,7 +63,7 @@ const readComposerBlurTrace = (page: Page) =>
         .__composerBlurTrace,
   );
 
-test('dismisses the keyboard itself when the first prompt keeps the composer focused across the session switch @smoke', async ({
+test('clears the welcome composer before dismissing the keyboard on the first prompt @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -104,8 +83,9 @@ test('dismisses the keyboard itself when the first prompt keeps the composer foc
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   expect(JSON.stringify(daemon.promptRequests()[0]?.body)).toContain('hi');
 
-  // The same focused input followed the first prompt into its session; only
-  // the composer's own deferred blur can have dismissed the keyboard.
+  // The composer must dismiss the keyboard itself, after clearing. A browser
+  // focus drop on the populated value would mean the pre-clear ordering this
+  // dismissal exists to avoid.
   await expect(page.locator(COMPOSER_TEXTAREA)).not.toBeFocused();
   const trace = await readComposerBlurTrace(page);
   expect(

@@ -154,7 +154,8 @@ export function ComposerHarness({
           }}
           onKeyDown={composer.mobileComposer.onKeyDown}
           placeholder={composer.mobileComposer.placeholder}
-          disabled={composer.disabled}
+          readOnly={composer.disabled}
+          aria-disabled={composer.disabled || undefined}
           data-web-shell-composer-editor
         />
       ) : (
@@ -172,7 +173,8 @@ export function ComposerHarness({
           }}
           onSelect={() => composer.resetVerticalColumn()}
           onPasteCapture={composer.imageTransferHandlers.onPasteCapture}
-          disabled={composer.disabled}
+          readOnly={composer.disabled}
+          aria-disabled={composer.disabled || undefined}
           data-expanded
         />
       )}
