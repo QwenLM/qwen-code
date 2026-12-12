@@ -944,6 +944,9 @@ export function mountAcpHttp(
             sessionRuntimeBaseDir: primarySessionRuntimeBaseDir,
           };
     },
+    undefined,
+    (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) !== undefined,
+    opts.workspaceRegistry,
   );
   dispatcherRef.current = dispatcher;
 
@@ -1470,6 +1473,8 @@ export function mountAcpHttp(
       rt.provenance === 'live-conversation'
         ? opts.standaloneSessionService
         : undefined,
+      (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) === rt,
+      opts.workspaceRegistry,
     );
     secondaryDispatcherRef.current = secondaryDispatcher;
     return {

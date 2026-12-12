@@ -4837,7 +4837,7 @@ export function createServeApp(
     }
   });
   if (!deps.serveAppLifecycle)
-    serveAppLifecycle.setAppDrain(async () => {
+    serveAppLifecycle.addAppDrain(async () => {
       if (appDrainComplete) return;
       const pendingDrains = [
         (app.locals['cleanupDaemonUpdate'] as () => Promise<void>)(),
@@ -4867,7 +4867,6 @@ export function createServeApp(
         stopHostedMountHandbacks?: () => void;
       };
       stopAppResource(locals.stopMcpAppSandbox);
-      stopAppResource(locals.stopScheduledTaskKeepalive);
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
       stopAppResource(locals.stopSessionAgentOrchestrators);
@@ -4883,22 +4882,18 @@ export function createServeApp(
           .stopAgentHostRestore,
       );
       stopAppResource(() => webTerminalRegistry.dispose());
-      pendingDrains.push(...retentionStops);
       const drains = await Promise.allSettled(pendingDrains);
       stopAppResource(() => acpHandleRef.current?.dispose());
-      const bridgeDrains = await Promise.allSettled(
-        workspaceRegistry
-          .listManaged()
-          .map((runtime) => runtime.bridge.shutdown()),
-      );
+      const drainFailures = await workspaceManagementHandle.finishDrain?.();
       const errors = [
         ...cleanupErrors,
-        ...[...drains, ...bridgeDrains]
+        ...[...drains]
           .filter(
             (result): result is PromiseRejectedResult =>
               result.status === 'rejected',
           )
           .map((result) => result.reason as unknown),
+        ...(drainFailures ?? []),
       ];
       if (errors.length > 0) {
         throw new AggregateError(errors, 'Serve app drain is incomplete.');

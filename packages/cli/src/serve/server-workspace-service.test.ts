@@ -24,6 +24,7 @@ import {
   getServeAppLifecycle,
   ServeAppLifecycleController,
 } from './serve-app-lifecycle.js';
+import type { WorkspaceManagementHandle } from './routes/workspace-management.js';
 
 const retentionHarness = vi.hoisted(() => ({
   controllers: [] as Array<{ stop: () => Promise<void> }>,
@@ -47,6 +48,29 @@ vi.mock('./server/worktree-retention.js', async (importOriginal) => {
         }
         retentionHarness.controllers.push(controller);
         return controller;
+      },
+    ),
+  };
+});
+
+const workspaceManagementHarness = vi.hoisted(() => ({
+  finishDrain: undefined as ReturnType<typeof vi.fn> | undefined,
+}));
+vi.mock('./routes/workspace-management.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./routes/workspace-management.js')>();
+  return {
+    ...actual,
+    registerWorkspaceManagementRoutes: vi.fn(
+      (
+        ...args: Parameters<typeof actual.registerWorkspaceManagementRoutes>
+      ) => {
+        const handle = actual.registerWorkspaceManagementRoutes(...args);
+        workspaceManagementHarness.finishDrain = vi.spyOn(
+          handle,
+          'finishDrain',
+        );
+        return handle;
       },
     ),
   };
@@ -103,6 +127,26 @@ function makeBridge() {
 }
 
 describe('createServeApp workspace service wiring', () => {
+  it('lets the external lifecycle owner finish claims without a second bridge drain', async () => {
+    const lifecycle = new ServeAppLifecycleController();
+    lifecycle.setAppDrain(vi.fn(async () => {}));
+    const app = createServeApp(baseOpts, undefined, {
+      boundWorkspace: '/workspace',
+      bridge: makeBridge(),
+      serveAppLifecycle: lifecycle,
+    } as never);
+    const handle = (
+      app.locals as { workspaceManagementHandle: WorkspaceManagementHandle }
+    ).workspaceManagementHandle;
+
+    await expect(
+      handle.finishDrain?.({ bridgeShutdownErrors: [] }),
+    ).resolves.toEqual([]);
+    expect(workspaceManagementHarness.finishDrain).toHaveBeenCalledOnce();
+    await getServeAppLifecycle(app).close();
+    expect(workspaceManagementHarness.finishDrain).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])(
     'drains Hosted preparation with an externally supplied lifecycle: %s',
     async (supplied) => {

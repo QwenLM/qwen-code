@@ -78,7 +78,7 @@
 ### 3.3 Daemon 全局保留调度器与 `O(S)` 所有权索引（`worktree-retention.ts`）
 
 - **按 `WorkspaceRegistry` 共享单一调度器：**
-  - 保持 `startWorktreeRetention(runtime, registry, coordinator, intervalMs?)` 导出签名与 `WorktreeRetentionController` 契约不变，使 `server.ts`（行数卡在棘轮上限 `5001`）与既有生命周期测试无需改签且零增长。
+  - 保持 `startWorktreeRetention(runtime, registry, coordinator, intervalMs?)` 导出签名与 `WorktreeRetentionController` 契约不变，使 `server.ts`（行数卡在棘轮上限 `4962`）与既有生命周期测试无需改签且零增长。
   - 内部通过 `WeakMap<WorkspaceRegistry, SharedRetentionScheduler>` 归口：每个 registry 仅维护 **1 个**定时器、每轮仅执行 **1 次**全局 scope 发现（`O(W)` 而非 `O(W²)`）、跨工作区清扫全局串行执行（`concurrency = 1`），最后一个工作区停止时自动销毁定时器。
   - 对 `qwen serve: retention scopes=...` 日志做签名去重，仅在 scope 摘要发生变化时输出。
 - **`collectEligible` 内的 `O(S)` 预检：**
@@ -137,19 +137,89 @@
     - `verifyWorktreeCleanupOwnership` 与 `assertNoConflictingWorktreeOwners` 支持 `additionalSidecarDirs`：任一兄弟工作区中指向同一 checkout 的 sidecar（包括带 `supersededBy` 的 tombstone，因为 reset 绝不跨工作区移交所有权）或任一不可读/畸形兄弟 `.worktree.json` 均 fail-closed 保留 checkout。
     - 物理删除前（`beforePhysicalRemoval`）重新执行全局 scope 发现，通过 `verifyCoordinatedSharedRootUnchanged` 校验同仓兄弟与共享根持有者集合（runtime 实例身份、信任态、配置、`limit > 0`、独立 `chats/` 目录及调度器活跃注册态）毫发未变，并执行无索引的新鲜磁盘全扫 `verifyWorktreeCleanupOwnership` 及新鲜跨兄弟 live/pin/cron 复核；任何漂移立即中止删除并按既有冲突/无冲突快照规则收尾。
 
+### 3.5.4 合入后评审跟进加固
+
+在切片 2 合入之后独立落地，闭合该 PR 提出的六条非阻塞评审意见：
+
+- **独享根路径的同仓信任否决：** `evaluateSharedRootCoordination` 在返回 `unique` 之前，只要同 `repoTop` 存在任一 untrusted 兄弟即拒绝。兄弟失去信任后会丢弃 workspace 设置层，其有效根可能掉回默认根，使剩下那个受信任持有者成为自定义根的唯一持有者，而该 untrusted 兄弟的 sidecar 仍可指向该自定义根下的 checkout。此举让 §3.5.3 第 4 点声称的仓级信任不变量在独立清扫路径上真正生效，而不再只在协调分支中成立。
+- **共享 fail-closed 谓词单点化：** `repoSiblingsSweepable` 与 `rootHoldersSweepable` 成为唯一的围栏定义，由调度器预计算（`computeCoordinatedSharedRoots`）、逐 scope 评估（`evaluateSharedRootCoordination`）、删除前复核（`verifyCoordinatedSharedRootUnchanged`）以及 `removeRetainedCheckout` 中加锁的抓包前兄弟复核四处共同委托。抓包前复核经 `refreshSiblingRetentionSettings` 重读兄弟配置并套用完整围栏，因此准入之后兄弟失去信任会在**花费抓包之前**否决删除，而不只是在绑定后的物理删除门才拦下。
+- **独享根的兄弟生命周期与清理：** 每个 scope 都保留准入时同 `repoTop` 的兄弟描述符。独享根物理门会否决任何准入 workspaceId 集合漂移，包括兄弟经 `completeDrain` 被移除；同时计算准入时与重新发现的 active/archived `chats/` 目录并集。最终所有权扫描与后续的拒绝绑定/冗余快照清理都使用同一并集，因此竞争兄弟记录会同时保住 checkout 与本次快照对；无竞争否决仍只丢弃冗余快照对。
+- **每次删除只建一个 pinned checker：** `removeRetainedCheckout` 只构造一次 `createPinnedAcrossHoldersChecker(effectiveHolders)`，并在入口、`beforeRemoval`、`beforePhysicalRemoval` 三处复用；一次性包装 `isSessionPinnedAcrossHolders` 已移除。新鲜度不变，因为 `isSessionPinnedStrict` 每次调用都会重读状态。
+- **调度器符号单一导入路径：** 从 `worktree-retention.ts` 移除 `getActiveRetentionSchedulerCountForTesting` / `triggerWorktreeRetentionSweep` 的 re-export 块；测试改从 `worktree-retention-scheduler.js` 导入，与生产归档路径一致。
+- **探针契约由测试钉住：** 未超限用例现在对 `readSessionPrsDetailed` 与 `worktreeHasWork` 埋 spy 并断言两者均未被调用（§3.5.2 的零探针契约）；另新增一条用例让脏检测探针对干净终态 PR 候选抛错，钉住 fail-closed 分区：该候选留在活跃层级、清扫以 `issues: []` 继续、更早的活跃会话仍被淘汰。
+- **修掉已合入切片带来的棘轮回归：** 已合入切片把 `sessionService.ts` 推过它此前恰好达标的上限两行，使 `main` 上的 `ts-file-size-ratchet` 门禁转红。现把两态 worktree sidecar 清理体搬入本就负责快照生命周期回收的 `worktree-snapshot-prune.ts`，导出 `removeWorktreeSidecarsAndSnapshotsSync`，会话服务只留一次委托调用。行为保持不变（缺失 sidecar 静默、其它 unlink 失败仅告警不中止、仍按每态清理快照对）。同一跟进把 `sessionService.ts` 的上限从 `7339` 下调到 `7324`，避免刚回收的余量被静默重新吃掉；当前树实测 `7321` 行，低于该 `7324` pin（在 `7321` 上增 1 行到 `7322` 仍可通过，越过 pin 到 `7325` 行会让 `node scripts/ts-file-size-ratchet.mjs` 失败）。当前树通过门禁，共测量 `4213` 个生产文件、`35` 个 pin。
+
+### 3.5.6 工作区移除后的持久所有权
+
+仅靠准入时的兄弟列表是不够的：`completeDrain` 会从 registry 删除工作区，但有意保留其 transcript 与 worktree sidecar。下一轮 sweep，以及 daemon 重启后只剩幸存工作区的 registry，可能因此遗忘已移除工作区的 `chats/` 目录，删除仍被其引用的 checkout。进程内缓存无法覆盖这两个窗口。
+
+1. **持久 claim 格式。** 工作区移除完成之前，daemon 扫描其 active 与 archived 两种严格 worktree 记录。对每个仍存在的被引用 checkout，写入有版本的 `<checkoutGitDir>/qwen-retention-claims/<sha256(workspaceCwd + NUL + sessionId + NUL + nonce)>.json`，其中包含来源 workspace、session id、规范 checkout 路径、两个来源 `chats/` 目录与本次 drain nonce。该文件位于每个 worktree 的 Git 管理目录，不进入 tracked work tree：不会令 checkout 变脏，并随成功物理删除一起消失。采集使用有界的乐观稳定性围栏：写入读取到的快照后重新读取两个归档态，对任何集合或内容变化重试（最多三次）；持续变化的记录会阻止移除，绝不因归档移动静默漏掉 claim。
+2. **移除事务与回滚。** 普通动态移除在准入/忙碌检查之后、注销 workspace 之前完成写入；managed quarantine 在 dispose/completeDrain 前写入。忘记一个可移除活跃 runtime 的 persisted registration 时，**不会**冻结、卸载或终止 runtime 或会话：先登记初始 claim，再忘记 persistence，并保持该 runtime 在公开协议承诺的范围内可用、可访问，直到重启。已经提交的 forget 也会留下 pending-shutdown 标记。Daemon drain 中，等所有 bridge 都关闭之后，`flushPersistedForgetClaims()` 在重启前再做一次稳定快照；采集失败会进入生命周期聚合错误，不能静默地以丢失归属完成重启。存储删除失败或返回 404 时，只回滚本次写入的 nonce，不触碰仍活跃的 runtime，也不需打开 drain 状态。nonce 同时存在于 claim 文件名与内容中，所以重复 forget 或普通 runtime 移除永远不会把先前 committed claim 原子替换掉，只会产生新的 nonce 路径，失败回滚也只可能删除该写者自己的文件。显式 runtime `DELETE` 仍进行自己的正常 drain 与快照采集；失败重试保留 pending-forget 标记与其他全部 committed nonce 文件。claim 目录必须是已解析 checkout gitdir 下的真实目录；JSON 必须小、是普通单链接文件、no-follow、以 `0600` 模式原子替换，并在读取时再次验证。写入或验证失败会阻止逻辑移除完成。取消/失败的 drain 只清理携带本次 drain nonce 的 claim；不会误删稍后的合法写者或旧 claim，而回滚失败时保留保守保护而非放松删除。
+3. **读取侧所有权。** 每次 ownership 验证（包括 advisory 候选门与两道最终物理门）都从 checkout gitdir 读取 claim。可读的活 claim 即使当前 registry 已无兄弟条目，或在重启后构造了全新 registry，也仍然保留 checkout。claim 目录不存在表示没有历史；gitdir、claim、路径、读取或来源 sidecar 不可读时，一律保留，绝不把未知当作空历史。
+4. **stale claim 释放。** claim 不会永久钉住 checkout。读取方重新建立来源 active/archived sidecar 索引。对于未按 §3.5.7 的存活来源规则延迟激活的 claim，每条来源记录对候选 workspace 而言都是外部记录，因此其中的 supersession tombstone 也继续构成归属证据，不适用直接 predecessor/liveness 折价。仅当没有来源记录（包括此类 tombstone）仍指向该 checkout 时，才允许 unlink claim 并让会话重新符合淘汰条件；无法删除 stale 文件或替代关系有歧义时继续保留。
+5. **抓包前失败与快照保留。** 独享根把准入与 fresh 兄弟目录同时传入失败尝试的清理，而且必须早于任何物理门早退。每次物理门都以 `unread` 开始，因此确定的 controller stop 仍遵循既有回滚规则。实际调用 discovery 之前置为 `uncertain`，清空前一轮成功的 `fresh`，只有这时缺少结果或抛出异常才会同时阻止独享与协调路径的拒绝绑定和快照清理。异常以 `failed` 进入 failure backoff，干净拒绝则为 `skipped`；成功结果才转为 `complete` 并允许正常清理。未知的竞争者不能成为丢弃快照对的理由，异常也不会被吞成静默跳过。`beginDrain`/`sharedWithNonActive` 因而与 `completeDrain` 一样保留竞争记录的快照对；无竞争拒绝仍只丢弃冗余快照对。
+6. **升级边界。** 持久写入保护的是新版本执行的工作区移除。若旧版本已经移除 workspace，且 registry 与持久 claim 均无历史，就无法凭空重建曾经的目录。此类遗留 checkout 在首次升级后 sweep 之前需要显式复核归属；不会凭空制造 tombstone，既存会话记录格式保持不变。
+
+### 3.5.7 存活来源延迟、文件系统完整性与宿主收尾
+
+初版持久化 claim 仍留下几个窗口：活跃 workspace 被自己的 pending claim 自钉、ACP 调用方缺少存活来源谓词、pending 移除重试绕过 admission 门、以及两个独立的关闭所有者。本轮在保留原有“无主 workspace / 外部 workspace”保护的前提下闭合这些转换：
+
+1. **激活按范围判定，而非路径名巧合。** 仅当 claim 的规范来源 workspace 与候选的规范所有者 workspace 相同，且*当前* registry 仍将该来源解析为活跃时，claim 才延迟接管归属。外部、未知、draining、transitioning、blocked 或已移除来源继续保护 checkout。这避免活跃 workspace 自钉而阻止自身保留。真实 HTTP 会话删除传入 registry 支撑的探针；ACP mount 也提供探针，secondary mount 还要求当前 runtime 对象而非过期代际。primary 退役走 generation replacement，而不是非法的 primary `beginDrain`。最后一次持久注册 forget 保留 `restartRequired: true` 与活跃 runtime 直到重启；若仍有另一活跃注册，删除别名不会产生 removed-workspace claim，也不进入 pending 最终 drain。
+2. **写入是稳定的事实，而非进程内缓存。** writer 捕获 active/archived 严格 worktree 记录，按规范路径顺序获取所有涉及 checkout 的 ownership 锁，把带版本、nonce 键控的 claim 写入真实 checkout gitdir，并在锁内重读两侧 sidecar 状态，要求一致后才返回。记录集合、内容、归档移动或结果不稳定都会在至多三次尝试后中止移除。只有属于该 writer nonce 的路径可回滚；已提交的更早 claim 不会被连带删除。这些锁同步协作的进程内清理与归档操作，并不声称对任意编辑 Git 状态的主机构成跨进程互斥。
+3. **读取同时证明身份与包含关系。** claim 必须具有两个绝对 sidecar 路径、绝对 workspace 与 checkout 路径、与当前候选一致的规范 checkout，且其 workspace/session/nonce 元组**以及有序 sidecar 目录列表**共同哈希到实际文件名。非法类型、超大数据、符号链接、硬链接 claim、跨 checkout claim 或父目录身份变化都 fail-closed。目录枚举在 Linux 上通过 `/proc/self/fd` 绑定到已打开目录，其他平台做常规身份比对。首次打开时不存在的目录表示没有历史 claim；已打开后消失或身份变化的目录（包括空替换）视为不安全。Linux 上基于描述符的文件操作可防止被改名的名义目录或替换符号链接把写入、回滚或 stale unlink 重定向到另一目录。其他平台只有身份检查，不具备同等描述符相对保证，也不声称覆盖相同竞态。
+4. **清理在物理移除边界复检。** 显式会话删除在 `executeWorktreeCleanup.beforePhysicalRemoval` 做最终归属检查，位于快照捕获与仓库/workspace 资格检查之后。post-delete 模式仅允许被显式删除会话自身的 sidecar 与 marker 缺失；仍拒绝竞争 marker、损坏/不可读记录、活跃/pinned 会话、外部与未知 claim、非法 root 以及已注册的嵌套 workspace。该模式不是忽略另一个现已拥有该 checkout 的会话的许可。REST 与 ACP 会话删除都走同一最终门，因此 advisory 读取之后发布的外部 claim 不会被后续物理移除截断。claim 文件 open 为非阻塞：在 `lstat` 与 `open` 之间换入的 FIFO 会被已打开描述符的类型/身份检查拒绝，而不是挂起会话删除、retention drain 或更新重启。
+5. **移除与重试保留逻辑归属。** 普通移除与 pending-forget 重试在捕获失败后保留 pending 成员身份，并在提交前重新执行所有幂等 admission 门。registry 已处于 `draining` 只能证明这是续跑，不能证明 controller 或 ACP mount 已真正 drain。初次尝试或 pending-forget 重试中失败的门只取消已成功进入的门。托管 quarantine 在 registry-generation 提交后、dispose/complete-drain 前标记 claim 已提交；一旦该代际不可逆关闭，后续 dispose 失败不能再成为删除唯一持久保护并假装 workspace 仍活跃的理由。聚合失败只在在途清理（包括仍允许的回滚）之后报告。fresh sibling 发现仅合并当前 `repoTop` 的 active/历史目录，因此无关仓库的损坏 sidecar 不能在此否决清理；活跃晚到 sibling 也对 coordinated 拒绝尝试的快照清理可见。
+6. **单一宿主拥有 bridge 关闭，finalization 紧随其后。** serve host 以 `daemon_shutdown` dispose workspace bridge runtime，等待剩余 bridge/process-registry 关闭，然后才携带 bridge 相关关闭错误调用 workspace-management finalizer。`finishDrain({ bridgeShutdownErrors })` 刻意不做第二次 bridge shutdown；它冲刷最终 pending registration-forget claim 并保留未知关闭拒绝语义。默认 server-managed lifecycle 保留其直接 shutdown 路径。外部 lifecycle 所有者必须在自身 bridge disposal 之后调用该 finalizer，而不是收到隐式第二次 close。由于 finalizer 现在位于 process-registry 等待之后，它不会在这些进程仍在拆除时拍摄记录。pending-flush 隔离失败或未解决的 bridge/pending-workspace 关闭会成为 `WorktreeRetentionFlushError`，按需嵌套进普通 lifecycle 聚合，并阻止 best-effort 更新重启 fallback。别名-only forget、成功的最终捕获、或该 pending 集合之外的普通可容忍失败不会获得新的致命重启门。
+7. **注册发布与 checkout 清理串行化。** 发布 workspace 会为其 cwd 的每个严格 worktree-marker 祖先按排序获取同一规范 checkout ownership op，然后在 `registry.add` 前复查 workspace 目录仍存在。显式会话删除也在归属门查询 registry 的嵌套 workspace 包含关系，因此即使没有 claim 或 sibling sidecar 命名它，持有另一已注册 workspace 的 checkout 也会被保留。输给已完成清理的注册会失败，而不是发布幽灵 root。
+8. **快照 prune 重读存活绑定。** prune 前从当前 active/archived sidecar 重建 `worktreeRemoved.archiveKey` 引用集合，并与调用方提供的引用取并集。因此本轮写入的绑定不会因为调用方捕获前集合过期而被当作 orphan。不可读 sidecar 会中止 prune，而不是静默丢弃未知引用。
+9. **普通关闭可重试失败的最终捕获。** 当 pending registration-forget 最终捕获失败时，host 拒绝在途 close promise（而不是任其挂起），保持 listener 可用，并不退出。后续信号或更新重启尝试会进入全新 drain，并可在存储故障修复后成功。真实 daemon rig 验证：第一次 SIGTERM 保留 listener/checkout，修复后第二次 SIGTERM 持久化 claim，重启后的 daemon 仍保留该 checkout。
+
+claim 载荷模式与配置的保留层级保持不变；claim 文件名现在额外绑定有序 sidecar 目录列表。严格读取器接受本分支已写出的合法带版本、nonce claim；writer 从未合法产生的畸形数据会被保留而非静默丢弃。在持久化 claim 存在之前就已移除 workspace 的旧安装仍需显式归属审查，不会收到虚构 tombstone。
+
+### 3.5.8 R3/R4 评审闭合
+
+持久所有权评审与跟进验证留下六个可达缺口，现已在不放松 fail-closed 方向的前提下全部闭合：
+
+1. **quarantine 采集失败在提交前可回退。** managed quarantine 在 `commitDrain` 之前采集 claim 失败时取消 registry drain；只有已提交的代际才会在后续 dispose 失败时继续保留其 claim。
+2. **显式删除不会被自己的 sidecar 自钉。** claim 读取端对 `currentWorkspaceCwd` 做规范化、豁免正在删除的确切 sidecar 路径，且 stale claim 只有在按逆序目录顺序（先 `[active, archived]`、再 `[archived, active]`）完成的第二次确认扫描后才退役。这闭合了单次归档/解档迁移窗口，但不声称对外部进程在多次扫描间持续高速往复重命名具备内核原子锁。
+3. **重新注册会退役被 forget 的 claim。** 发布或提升 workspace 会取消其 pending-forget 标记，并在按排序获取 ownership 锁后移除其自身的 removed-workspace claim，因此 forget 后在重启前重新注册不会锁存保护。
+4. **仅在准入拓扑未变时由确定性 opt-out 清除被拒绑定。** `admittedRuntimes` 在 scope 准入时（获取 cleanup lock 之前）捕获。绑定后 `maxRetained` 变为 0 且当前 registry 全部条目仍为 `active` 并与 `admittedRuntimes` 完全一致时，清除被拒尝试绑定并保留尝试快照对；自准入以来有任何 workspace 新增、替换、draining 或离场，discovery 都保持 `uncertain` 并同时保护绑定与竞争快照对。
+5. **pending-forget 重试保留标记并回滚。** `beginDrain` 被拒或存储写入失败会保留 pending 标记、回滚本次尝试打开的 drain，并在重试时重放 admission 门，runtime 回到 active，不会陷入永久 409。
+6. **按 app 实例隔离 pending-forget 状态并抽离关停收口。** `persistedForgetAwaitingRestart` 改为 `registerWorkspaceManagementRoutes` 实例内局部 `Set` 而非模块级全局状态，消除不同 serve app 实例间对 `hasPendingForgetClaims()` 与 `finishDrain()` 的跨实例污染；宿主 bridge 关闭与 retention drain 收口抽离至 `workspace-shutdown.ts`，使合并 `origin/main` 后的 `run-qwen-serve.ts` 保持在棘轮上限以下。
+
+### 3.5.9 R5 评审闭合
+
+跟进评审（`6311835568`）与沙箱验证暴露了四处 Critical 缺陷与九项加固，本轮全部闭合：
+
+1. **锁内重读的 sidecar 真正传递给破坏性清理阶段（R4-1）。** 删除 `verifyWorktreeCleanupOwnership` 中锁内重读后的遮蔽声明 `const current = sidecar`，使 `plan.sidecar = current` 将锁内重读到的 `worktreeBase`、`carriedEntries` 等字段带入快照捕获与清理元数据。
+2. **注册后写 stderr 日志失败不再中止发布（R4-2）。** 在 `retireForgottenWorkspaceClaims` 的 `catch` 中包裹 `writeStderrLine`，避免 EPIPE 或关闭的 stderr 令已注册的 `publishOwnedRuntime` 拒绝或跳过 `runtimeAdded`。
+3. **注册包含串行化闭合标记先删与目录消失竞态（R4-3）。** 从 `worktree-ownership-op.ts` 导出 `listActiveWorktreeOwnershipRoots()`，`withWorkspaceRegistrationContainment` 结合 `canonicalizeExistingAncestor` 对 `(marker 祖先) ∪ (覆盖 canonicalCwd 的活跃 ownership 根)` 收敛加锁，并在持锁后无条件执行 `fs.stat(canonicalCwd)` 目录存在性检查。并发清理先删除 `.qwen-session` 再删子目录仍会串行并拒绝已消失目录，而存在的无标记目录照常发布。
+4. **快照剪枝容忍良性 `nlink === 2` 崩溃残留与并发消失（R4-4）。** `readCurrentReferencedArchiveKeys` 改用宽容读取器 `readWorktreeSession` 并配 `onInvalid`，在 `nlink === 2` 的 link-then-unlink 崩溃残留上照常保留 `worktreeRemoved.archiveKey` 引用而不瘫痪剪枝，对真正损坏或不可读 sidecar 仍附带完整 `sidecarPath` 报错中止。
+5. **读取端 fd 清理、采集瞬态重试与干净重试语义（R4-8、R4-10、R4-12）。** 将 `claimDirectory.entries()` 移入关闭 `claimDirectory` 的 `try/finally` 内；在 `readStableSnapshotCandidates` 中为非永久性严格读失败加入 `[5, 10, 20]` ms 退避重试（共用下沉至无环 `worktree-sidecar-index.ts` 的 `PERMANENT_SIDECAR_CORRUPTION_REASONS`）并在错误中附带 `sidecarPath`；移除 `DELETE /workspaces/:workspace` 失败路径中三处无意义的 `persistedForgetAwaitingRestart.add(runtime)`（因入口在 `convergeCommittedRemoval` 前本就从未删除标记）。
+
+### 3.5.10 R6 评审闭合
+
+第 5 轮沙箱验证（head `804ea8b5`）实测出 1 条新 High 发现、1 个抖动的改动测试文件与 2 条证据更正，本轮全部闭合；另闭合本轮 CI 归因暴露的 1 条回归：
+
+1. **良性崩溃残留不再中断持久 claim 采集（Verify Finding 1）。** R4-4 让快照剪枝容忍有文档依据的 `nlink === 2` link-then-unlink 残留，但 claim 采集仍走 `readWorktreeSessionStrict` 并抛 `unsafe sidecar file type`，导致 `DELETE /workspaces/:id` 返回 500、关停 flush 为该工作区一条 claim 都写不出。重试循环与残留回退现统一收敛到 `worktree-sidecar-index.ts` 的共享 `readSidecarForDaemonDecision`：瞬时 strict 读取态按 `[5, 10, 20]` ms 重试，重试后仍存在的残留改由宽容 `readWorktreeSession` 读取——它自身仍 `lstat` 路径并拒绝符号链接与非常规文件。该 helper 保持 strict 读取器的全函数契约：宽容读取器的 I/O 与 identity-inconclusive 抛错被转成具名 `invalid` 记录，不再逃进那些「筛状态而非 catch」的调用方。claim 采集、清理预分类、锁内归属重读、兄弟扫描与兄弟索引全部改用它，因此一次崩溃的会话创建不再让整个工作区的回收瘫痪。归档移动锁刻意保留自己的 strict、仅重试的检查：记录变更必须在 sidecar 不安全时 fail-closed 而不是继续，且已有提交用例对 `nlink === 2` 钉住了这一点，因此残留容忍只施加于「良性残留否则会永久瘫痪该决策」的那些决策点。
+2. **并发发布夹具变确定（抖动门）。** containment 串行化用例断言固定的 `first, second` 发布顺序，但同时启动的两个发布会在各自的异步 marker 遍历中竞态，到达 FIFO ownership 尾部的顺序并不确定：在上一 head 重复 200 对得到 193 次 `first,second` 与 7 次 `second,first`，锁泄漏为零。夹具改为透明的 `importOriginal` 包装观察到第一个调用方同步入队后才启动第二个发布，顺序断言原样保留且确定（200/200 一致，泄漏仍为零）。
+3. **drain 之后的 busy 拒绝有了自己的见证（Verify「未覆盖」）。** 既有 pending-forget busy 用例是被 drain 之前的准入门拒绝的，从未到达「registry/controller drain 已启动之后」那个 `workspace_busy` 分支。新用例让活动量只在两道门之间出现，钉住这次可逆拒绝会回滚 drain、保持 runtime active，并保留 pending-forget 标记以便重试成功。
+4. **worktree containment 不再作用于虚拟 Conversations 根（CI 回归，A/B 归因）。** `Linux unit tests (shard 2/2)` 红在 `server.test.ts > passes the boot-resolved export channel (desktop)`，503 而非 200。本地 A/B：head 臂两个变体都复现，并打出 `Conversations runtime boot failed … <- workspace directory vanished before registration`；把本 PR 修改过的 CLI 生产文件回退到 merge base 后通过，且该行零次。R4-3 的存在性门被施加到 `publishOwnedRuntime` 的所有 provenance，包括 daemon 自有的 `live-conversation` 根——它不是 worktree checkout，其完整性已由 `revalidate()` 的 device+inode 身份钉住（`createConversationRootIdentity` 在发布前就 mkdir 并校验）。该调用点现对 `live-conversation` 跳过 worktree containment，与同函数已有的两处 provenance 豁免一致；containment 函数自身的契约与其余注册路径均未改动。
+5. **证据更正。** 21 文件矩阵总数为 621 例，其中平台门控的 `preserves a hidden sparse deletion with non-UTF-8 directory bytes` 在拒绝非 UTF-8 目录字节（`EILSEQ`/`EINVAL`/`ENOTSUP`）的文件系统上会跳过：本机 tmpfs 车道实跑该例（621 通过、0 跳过），验证车道测得 620 通过、1 跳过。棘轮的生产文件计数是在 PR head 的 merge base 上测的（4213）；base tip 更新的车道会测到更多 main 血缘文件（4216），这不是本 PR 的增量。
+
 ## 4. 约束、风险与缓解
 
-| 风险                                                                                            | 缓解措施                                                                                                                                                                                               |
-| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 降级到旧版二进制后遇到 v3 增量快照                                                              | Schema 版本升至 `3`，旧版本显式拒绝未知版本而非误校验；新版本同时支持 v2 与 v3。                                                                                                                       |
-| 增量快照依赖的 detached 提交被 `git gc` 回收                                                    | 删 checkout 前为不可达 detached `headCommit` 写入 `refs/qwen-worktree-snapshots/<sessionId>` 锚点，删会话/修剪快照时同步移除。                                                                         |
-| 强制 `git add -f` 的忽略文件（如 `dist/forced.txt`）恢复后重新被忽略                            | 增量校验除 `git status` 外，还会直接按磁盘核对 `known.files` 与 `known.directories` 内全部路径。                                                                                                       |
-| 快照修剪误删刚创建的孤儿文件或进行中抓包                                                        | 以文件 `mtimeMs`（非文件名时间戳）结合 10 分钟安全宽限窗过滤，保护测试夹具与并发抓包。                                                                                                                 |
-| `ts-file-size-ratchet` 对 `gitWorktreeService.ts`（`6079`）与 `server.ts`（`5001`）的上限       | 可再生路径判定独立成 `worktree-disposable-paths.ts`，共享调度封装在 `worktree-retention.ts`，确保 `gitWorktreeService.ts <= 6079`、`server.ts <= 5001`、`sessionService.ts <= 7548`。                  |
-| 归档触发回收与 `SessionArchiveCoordinator` / worktree 锁产生锁序死锁（切片 2）                  | 仅在 `archiveDaemonSessions` 释放全部归档锁与 worktree 锁后异步唤醒共享调度器（`coordinatorLockHeld` 时以 `setImmediate` 延后），完全复用调度器既有 `worktree -> coordinator` 锁序。                   |
-| 损坏 `.pr.json` 或含未提交改动的已合并 PR 破坏活跃池淘汰（切片 2）                              | `.pr.json` 读取 fail-open（畸形/不可读视为无 PR），`worktreeHasWork` 检测 fail-closed（报错或脏区保留在标准活跃层级 `1`），且仅在 `active.length > limit` 时触发。                                     |
-| 协调共享根清扫期间发生兄弟退出、opt-out 或跨区所有权竞态（切片 2）                              | 要求同根全部持有者以 `limit > 0` 注册在共享调度器、同仓全兄弟 `active`/`trusted`/配置合法且 `chats/` 互不重叠，结合合并预检与加锁新鲜全盘复核以及 `verifyCoordinatedSharedRootUnchanged`。             |
-| `ts-file-size-ratchet` 对 `worktree-retention.ts` 与 `session-archive.ts` 1500 行上限（切片 2） | 将切片 2 核心逻辑抽离至 `worktree-retention-priority.ts` 与 `worktree-retention-shared-root.ts`，确保 `worktree-retention.ts` 与 `session-archive.ts` 均低于 `1500` 行，且不修改 `routes/session.ts`。 |
+| 风险                                                                                       | 缓解措施                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 降级到旧版二进制后遇到 v3 增量快照                                                         | Schema 版本升至 `3`，旧版本显式拒绝未知版本而非误校验；新版本同时支持 v2 与 v3。                                                                                                                                                        |
+| 增量快照依赖的 detached 提交被 `git gc` 回收                                               | 删 checkout 前为不可达 detached `headCommit` 写入 `refs/qwen-worktree-snapshots/<sessionId>` 锚点，删会话/修剪快照时同步移除。                                                                                                          |
+| 强制 `git add -f` 的忽略文件（如 `dist/forced.txt`）恢复后重新被忽略                       | 增量校验除 `git status` 外，还会直接按磁盘核对 `known.files` 与 `known.directories` 内全部路径。                                                                                                                                        |
+| 快照修剪误删刚创建的孤儿文件或进行中抓包                                                   | 以文件 `mtimeMs`（非文件名时间戳）结合 10 分钟安全宽限窗过滤，保护测试夹具与并发抓包。                                                                                                                                                  |
+| `ts-file-size-ratchet` 对 `gitWorktreeService.ts`（`6079`）与 `server.ts`（`4962`）的上限  | 可再生路径判定独立成 `worktree-disposable-paths.ts`，共享调度封装在 `worktree-retention.ts`，确保 `gitWorktreeService.ts <= 6079`、`server.ts <= 4962`、`sessionService.ts <= 7324`。                                                   |
+| 归档触发回收与 `SessionArchiveCoordinator` / worktree 锁产生锁序死锁（切片 2）             | 仅在 `archiveDaemonSessions` 释放全部归档锁与 worktree 锁后异步唤醒共享调度器（`coordinatorLockHeld` 时以 `setImmediate` 延后），完全复用调度器既有 `worktree -> coordinator` 锁序。                                                    |
+| 损坏 `.pr.json` 或含未提交改动的已合并 PR 破坏活跃池淘汰（切片 2）                         | `.pr.json` 读取 fail-open（畸形/不可读视为无 PR），`worktreeHasWork` 检测 fail-closed（报错或脏区保留在标准活跃层级 `1`），且仅在 `active.length > limit` 时触发。                                                                      |
+| 协调共享根清扫期间发生兄弟退出、opt-out 或跨区所有权竞态（切片 2）                         | 要求同根全部持有者以 `limit > 0` 注册在共享调度器、同仓全兄弟 `active`/`trusted`/配置合法且 `chats/` 互不重叠，结合合并预检与加锁新鲜全盘复核以及 `verifyCoordinatedSharedRootUnchanged`。                                              |
+| `ts-file-size-ratchet` 对 `worktree-retention.ts` 与 `session-archive.ts` 的增长（切片 2） | 将切片 2 核心逻辑抽离至 `worktree-retention-priority.ts` 与 `worktree-retention-shared-root.ts`；当前树实测 `worktree-retention.ts` 为 `1536` 行、`session-archive.ts` 为 `1609` 行，均低于全局棘轮阈值，且不修改 `routes/session.ts`。 |
 
 ## 5. 验证计划与验收标准
 
@@ -186,6 +256,130 @@
 3. **回归与全仓门禁：**
    - 既有保留、调度器、恢复、孤儿清理、自定义 root、工作区服务及会话归档全部测试套件保持全绿，零安全契约削弱。
    - `npm run build && npm run typecheck`、ESLint、Prettier 及 `node scripts/ts-file-size-ratchet.mjs`（所有改动/新增文件 0 违规）全部通过。
+
+### 5.3 合入后跟进验证
+
+仅覆盖 §3.5.4 这次跟进改动，尚未纳入工作区移除后的持久 claim；上文切片 1 与切片 2 的计数保持为各自改动当时的记录值，§3.5.6 的执行总数另记于 §5.4。
+
+1. **最初判别用例（4 条）：** 同仓兄弟失去信任后独享自定义根被拒绝；准入之后兄弟失去信任时在抓包前否决协调删除；未超限清扫零 PR sidecar 与 git 状态探针；脏检测探针抛错时干净终态 PR 候选留在活跃层级且清扫继续。`worktree-retention-priority.test.ts` 保持 15/15。
+2. **补充共享根判别用例（10 条，使 `worktree-retention-shared-root.test.ts` 达到 24 条执行用例）：** 准入后兄弟配置畸形时产生干净的 `report.skipped` 记录，`report.issues` 为空且不抓包；不持有该根的同仓兄弟失去信任；独享根兄弟在抓包中失去信任且其 sidecar 仍指向该 checkout；受信任兄弟在抓包中改指向其它根且其 sidecar 仍指向该 checkout；独享根兄弟在抓包中失去信任且无任何兄弟记录指向该 checkout；以及三条独立准入后持有者用例，分别让兄弟转为非活跃、把上限调为 0、或在替换 runtime 的同时 opt-out；另有两种 `completeDrain` 在抓包前移除已准入兄弟的形态，分别覆盖仍有兄弟记录指向 checkout 与无任何此类记录。
+3. **变异见证（逐条还原并校验哈希）：** 最初四条保留为其早前验证点的记录——撤回独享根信任否决会淘汰 checkout；把抓包前复核退回仅查持有者 `limit === 0` 的旧形态会抓包 1 次；把层级排序提到未超限早退之前会调用 `readSessionPrsDetailed` 2 次；把脏探针 catch 改为重抛会产出非空 `issues`。本轮八条变异也全部击杀：删除配置刷新 catch 会把干净跳过变成 issue；用准入描述符替代 live 兄弟否决后会在兄弟转非活跃时抓包；删除持有者上限分支后会在 opt-out 时抓包；把持有者 workspaceId 匹配换成 runtime 对象身份后会在「替换并 opt-out」时抓包；屏蔽独享根物理信任门后，即使没有兄弟记录指向 checkout 也会将其删除；切断 fresh 目录向清理阶段的传递后，checkout 虽保留但竞争快照对被误删；删除准入 workspaceId 集合检查后，无兄弟记录的 `completeDrain` 会放行删除；把 `sessionService.ts` 从 7324 行 pin 增长到 7325 行会使棘轮失败。
+4. **套件与门禁（历史快照）：** 在该跟进点 `worktree-retention-priority.test.ts` 15/15、`worktree-retention-shared-root.test.ts` 24/24 全绿，另加完整九套件保留/归档/恢复集合、`npm run build`、`npm run typecheck`、ESLint、Prettier 及 TS 行数棘轮（4125 个生产文件、35 个 pin）。共享根套件现在执行 34 条用例；当前测量另记于 §5.8。
+
+### 5.4 工作区移除持久 claim 验证
+
+覆盖 §3.5.6，不重复改写先前的持久化前总数。
+
+1. **持久生命周期用例（`worktree-retention-claims.test.ts`，历史 7/7；当前 20/20 见 §5.8）：** 对已有外部 sidecar 的工作区执行移除后，checkout 在重启前得到保留，换用新建 registry 后仍得到保留；删除来源记录会 unlink stale claim，使后续清扫可以正常回收，同时保住最新 checkout。另有独立用例证明：claim JSON 损坏时保持 fail-closed；即便 claim 目录是指向完全有效内容的 symlink 也保持 fail-closed；连续两个写者只回滚各自的 nonce；不安全的 claim 目录会在写入穿透前使 drain 失败。跨 workspace 的 supersession tombstone 也持续受保护，不按 predecessor 折价；枚举中真实发生 archived→active 的 sidecar 移动时，则重读快照直到 claim 写入与复读一致。
+2. **早退清理用例（`worktree-retention-shared-root.test.ts`，历史 29/29；当前 34/34 见 §5.8）：** `completeDrain` 有遗留记录、`completeDrain` 无遗留记录、抓包中 `beginDrain` 是三组独立场景。两条携带记录的场景都保留两份快照文件；无记录场景仍拒绝准入 id 集合漂移，但丢弃无竞争的快照对。后加入兄弟再遇上 fresh discovery 失败，也会保留其竞争快照对。
+3. **变异见证（持久化各增量共 14/14 全部击杀，按字节恢复并校验 SHA-256）：** 前四条分别删除 claim ownership 检查、强制非 stale 结果、失效 nonce 匹配、切断未匹配快照清理。后五条证明：折价跨区 tombstone 会删除 checkout；跳过快照复读会漏掉被移动目标的 claim 而保留无关 probe 的 claim；忽略 fresh discovery 不可用会丢弃竞争快照对；直接传播 rollback 失败会让 `sealAndWait` 超时；跳过 registration-forget rollback 会在 404 与存储抛错两种情况下都遗留 claim。最后的兼容性变异还证明：从 marker 文件名删除 nonce 会覆盖前代 claim；把第二次失败 discovery 当作完成会清掉竞争快照对；将 discovery 异常降为纯跳过会丢掉 backoff；截断 quarantine 输入错误会丢掉 rollback 成员；在 forget 时 drain 活跃 runtime 会破坏 active-until-restart 公开契约。
+4. **相关套件与门禁（历史快照）：** 该合并树上十四组保留/优先级/调度器/共享根/持久 claim/恢复/归档/注册/ownership/workspace-management 套件共 592/592 全绿，包含 registration-forget 回滚与 managed quarantine 生命周期见证；合并后的 core sessionService/search 两套件当时共 356/356。当前棘轮、文件行数、扩展 CLI 矩阵与 core prune 计数另记于 §5.8。
+
+### 5.5 跟进闭合验证（§3.5.7）
+
+在合入前的跟进工作树上测量，不属于较早的 §5.4 基线：
+
+- 扩展 CLI daemon/retention 矩阵：20 个文件，601 通过，0 失败。
+- core 快照 prune 套件（`worktree-snapshot-delta-prune.test.ts`）：17 通过，含当前绑定保留与不可读 sidecar 中止。
+- 真实隔离 daemon rig：默认持久化链与 `--retry-signal` 链均以 0 退出；恢复链证明第一次 SIGTERM 在捕获被阻断时保留 listener/checkout，修复后第二次 SIGTERM 持久化 claim，重启后仍保留 checkout。
+- `npm run lint`、workspace `typecheck` 与 TypeScript 文件大小棘轮均通过。
+
+平台边界：基于描述符的 claim I/O 在 Linux 上实测。macOS/BSD 使用 `/dev/fd` 但此处未做真机验证；其他平台回退到身份检查，不声称具备相同竞态覆盖。
+
+### 5.6 R3 闭合验证（`29cf3dd4` 历史快照）
+
+在合并 `origin/main` `f197feea` 后、R4 审计跟进前的树上测量：
+
+- 扩展 CLI daemon/retention 矩阵：20 个文件，606 通过，0 失败（shared-root 34/34、持久 claim 15/15、quarantine 2/2、pending-delete 4/4、registration-forget 6/6、drain-rollback 4/4、flush-isolation 2/2）。
+- core 快照 prune 套件（`worktree-snapshot-delta-prune.test.ts`）：17 通过。
+- 变异见证：6/6 击杀，逐条按字节还原并校验 SHA-256。
+- 该 head 棘轮：4168 个生产文件、35 个 pin；`server.ts` 4957 <= 4962，`sessionService.ts` 7322 <= 7324，`worktree-retention.ts` 1535，`session-archive.ts` 1609。
+
+### 5.7 R4 审计与上游同步验证（`79178f70` 历史快照）
+
+在合并 `origin/main` `7f3d5d9e73a` 后的 `79178f70` 上测量：
+
+- 扩展 CLI daemon/retention 矩阵：20 个文件，608 通过，0 失败，0 跳过。
+- core 快照 prune 套件：`packages/core/src/services/worktree-snapshot-delta-prune.test.ts` — 17 通过，0 失败。
+- 变异见证：8/8 击杀（M1–M8），逐条按字节还原并校验 SHA-256。
+- 真实隔离 `qwen serve` daemon rig：3 条链（默认持久链、`--retry-signal`、`--reregister`）均以 0 退出。
+- 该 head 棘轮：4197 个生产文件、35 个 pin（`run-qwen-serve.ts` 11840 <= 11878，`server.ts` 4909 <= 4962，`sessionService.ts` 7321 <= 7324，`worktree-retention.ts` 1536，`session-archive.ts` 1609）。
+
+### 5.8 R5 评审闭合验证（`804ea8b5` 历史快照）
+
+在当前树（基于 `origin/main` `3f693f4d2b4`）上测量：
+
+- **精确 21 文件 CLI daemon/retention 矩阵（621 通过，0 失败，0 跳过）：**
+  - `src/serve/acp-http/worktree-claim-liveness.test.ts`：2
+  - `src/serve/daemon-update-restart.flush-claims.test.ts`：3
+  - `src/serve/routes/workspace-management.drain-rollback.test.ts`：4
+  - `src/serve/routes/workspace-management.flush-isolation.test.ts`：3
+  - `src/serve/routes/workspace-management.forget-claims.test.ts`：7
+  - `src/serve/routes/workspace-management.pending-delete.test.ts`：5
+  - `src/serve/routes/workspace-management.quarantine-claims.test.ts`：2
+  - `src/serve/routes/workspace-management.test.ts`：169
+  - `src/serve/serve-app-lifecycle.test.ts`：18
+  - `src/serve/server-workspace-service.test.ts`：10
+  - `src/serve/server/session-archive.test.ts`：170
+  - `src/serve/server/workspace-shutdown.test.ts`：3
+  - `src/serve/server/worktree-orphan-cleanup.test.ts`：43
+  - `src/serve/server/worktree-registration-containment.test.ts`：4
+  - `src/serve/server/worktree-retention-claim-directory.test.ts`：11
+  - `src/serve/server/worktree-retention-claims.test.ts`：20
+  - `src/serve/server/worktree-retention-priority.test.ts`：15
+  - `src/serve/server/worktree-retention-scheduler.test.ts`：7
+  - `src/serve/server/worktree-retention-shared-root.test.ts`：34
+  - `src/serve/server/worktree-retention.test.ts`：90
+  - `src/serve/server/worktree-sibling-scope-filter.test.ts`：1
+- **core 快照 prune 套件：** `packages/core/src/services/worktree-snapshot-delta-prune.test.ts` — 18 通过，0 失败（含 `nlink === 2` 硬链崩溃残留容忍与引用快照保留，以及完整 `sidecarPath` 报错诊断）。
+- **R5 变异见证（原实现全绿基线上 12/12 击杀，逐条按字节还原并校验 SHA-256）：** 锁内重读遮蔽（R4-1）、`retireForgottenWorkspaceClaims` 未保护 stderr（R4-2）、移除注册包含中的活跃 ownership 根（R4-3a）、把无条件 `fs.stat` 重新 gate 在 `heldRoots.size > 0`（R4-3b）、剪枝回退到 `readWorktreeSessionStrict`（R4-4）、移除注册包含加锁（R4-6）、移除 active-self-claim 豁免（R4-7）、把 `claimDirectory.entries()` 移出 `try/finally`（R4-8）、删除 `persistedRegistrationRemoved` 中的 `|| continuePersistedDrain`（R4-11）、禁用 claim 捕获瞬态重试（R4-12）、把确认扫描从逆序改回正序（Verify F5）、移除 `clearRemovedWorkspaceRetentionClaimsForWorkspace` 中的排序 ownership 锁（Verify F6）。
+- **真实隔离 `qwen serve` daemon rig（针对最新构建的 `packages/cli/dist/index.js` 共 3 条链，均以 0 退出）：**
+  1. 默认持久闭环链：registration forget → forget 后新建活跃会话 → 重复 forget 保留原 nonce → bridge shutdown 固化 post-forget claim → 重启保留外部 claim checkout → 删除来源记录后 stale claim 回收 → 不安全 claim 目录拒删且不丢 workspace → 修复后重试成功。
+  2. `--retry-signal` 恢复链：首次 SIGTERM 在捕获被阻断时保留 listener 与 checkout → 修复存储后二次 SIGTERM 持久化 claim → 重启保留 checkout。
+  3. `--reregister` 重注册退役链：forget 写出 claim → 重新注册立刻退役自身 claim → SIGTERM shutdown flush 不复活已退役 claim → 重启后重注册 workspace 存活且无 stale claim。
+- **全仓门禁：** `npm run build`、`npm run typecheck`、ESLint、Prettier、diff-scoped `check-test-file-size`（0 red；`workspace-management.test.ts` +27 <= +30）与 `node scripts/ts-file-size-ratchet.mjs` 均通过（**4213** 个生产文件、**35** 个 pin）。当前行数：`run-qwen-serve.ts` **11840** <= 11878，`server.ts` **4909** <= 4962，`sessionService.ts` **7321** <= 7324，`worktree-retention.ts` **1536**，`session-archive.ts` **1609**。
+
+平台边界与 §5.5 相同（Linux 描述符相对 claim I/O 已实测；macOS/BSD `/dev/fd` 与 Windows 交由 CI）。
+
+### 5.9 R6 评审闭合验证（当前树）
+
+在当前树（基于 `origin/main` `3f693f4d2b4`）上测量：
+
+- **精确 23 文件 CLI daemon/retention 矩阵 — 23 个文件，633 通过，0 失败，0 跳过（共 633 例）：** 即 §5.8 的 21 个文件，加上 `src/serve/routes/workspace-management.owned-containment.test.ts`（3）与 `src/serve/server/worktree-sidecar-residue.test.ts`（7）；`worktree-retention-claims.test.ts` 由 20 增至 21，`workspace-management.pending-delete.test.ts` 由 5 增至 6。
+- **逐文件计数（按 junit 枚举）：**
+  - `src/serve/daemon-update-restart.flush-claims.test.ts`: 3
+  - `src/serve/serve-app-lifecycle.test.ts`: 18
+  - `src/serve/server-workspace-service.test.ts`: 10
+  - `src/serve/acp-http/worktree-claim-liveness.test.ts`: 2
+  - `src/serve/routes/workspace-management.drain-rollback.test.ts`: 4
+  - `src/serve/routes/workspace-management.flush-isolation.test.ts`: 3
+  - `src/serve/routes/workspace-management.forget-claims.test.ts`: 7
+  - `src/serve/routes/workspace-management.owned-containment.test.ts`: 3
+  - `src/serve/routes/workspace-management.pending-delete.test.ts`: 6
+  - `src/serve/routes/workspace-management.quarantine-claims.test.ts`: 2
+  - `src/serve/routes/workspace-management.test.ts`: 169
+  - `src/serve/server/session-archive.test.ts`: 170
+  - `src/serve/server/workspace-shutdown.test.ts`: 3
+  - `src/serve/server/worktree-orphan-cleanup.test.ts`: 43
+  - `src/serve/server/worktree-registration-containment.test.ts`: 4
+  - `src/serve/server/worktree-retention-claim-directory.test.ts`: 11
+  - `src/serve/server/worktree-retention-claims.test.ts`: 21
+  - `src/serve/server/worktree-retention-priority.test.ts`: 15
+  - `src/serve/server/worktree-retention-scheduler.test.ts`: 7
+  - `src/serve/server/worktree-retention-shared-root.test.ts`: 34
+  - `src/serve/server/worktree-retention.test.ts`: 90
+  - `src/serve/server/worktree-sibling-scope-filter.test.ts`: 1
+  - `src/serve/server/worktree-sidecar-residue.test.ts`: 7
+- **平台门控跳过：** `preserves a hidden sparse deletion with non-UTF-8 directory bytes` 在本机 tmpfs 车道实跑，在拒绝非 UTF-8 目录字节（`EILSEQ`/`EINVAL`/`ENOTSUP`）的文件系统上跳过。因此 §5.8 的 21 文件子集在本机测得 621 通过 / 0 跳过，在验证车道测得 620 通过 / 1 跳过；上面 23 文件总数在本机为 633。
+- **core 快照剪枝套件：** `packages/core/src/services/worktree-snapshot-delta-prune.test.ts` — 18 通过、0 失败。
+- **R6 变异见证 — 24/24 在原实现全绿基线上击杀，逐字节还原并 SHA-256 校验：** R5 的十二条在本 head 重跑（R4-1、R4-2、R4-3a、R4-3b、R4-4、R4-6、R4-7、R4-8、R4-11、R4-12 重定向到共享 helper、Verify F5、Verify F6），另加 R4-10b（早期 busy 分支删标记），以及十二条新增：移除残留回退（R6-1）、回退吞掉不安全形态（R6-1b）、让 claim 采集重新对残留致命（R6-1c）、宽容读取器抛错逃出 helper（R6-1d）、drain 后 busy 分支删标记（R6-2）、移除 `live-conversation` containment 豁免（R6-5）与把豁免扩大到所有 provenance（R6-5b），把每个新容忍的读点单独退回 strict 读取器——预分类（R6-3a）、锁内校验（R6-3c）、兄弟索引（R6-3d）——以及让归档锁容忍残留（R6-3b），后者同时打红既有 fail-closed 用例与新增的豁免见证。
+- **抖动门闭合：** 在 `804ea8b5` 重复 200 对并发发布得到 193 次 `first,second` 与 7 次 `second,first`，锁泄漏为零；夹具改为按入队到达门控后，200/200 均为 `first,second` 且泄漏为零，containment 文件重复运行全绿。
+- **真实隔离 `qwen serve` daemon rig（4 条链，均对新建 `packages/cli/dist/index.js` 以 exit 0 结束）：** §5.8 的三条链（默认持久生命周期、`--retry-signal` SIGTERM 恢复、`--reregister` claim 退役），加新增 `--residue` 链：把一条存活 sidecar 硬链接到 `nlink === 2`，在 forget 采集与关停 flush 之前都断言残留仍在盘上，forget 注册（写出 claim），创建并归档 forget 之后的工作，SIGTERM（flush 穿过残留写出 claim），重启，并断言外来 claim 的 checkout 与最新 checkout 都挺过一次保留 tick。这把第 5 轮报告只能推断的关停后果做成了端到端实证。
+- **残留修复的执行层真实环境 A/B：** 在 daemon 实际加载的构建产物 `packages/cli/dist/src/serve/server/worktree-sidecar-index.js` 中禁用回退后，`--residue` 链在真实 HTTP 边界失败——`DELETE /workspace-registrations/<id>` 返回 500 `workspace_registration_store_error`，exit 1、零 PASS。逐字节还原（前后校验 SHA-256 `568b45f2…`）后同一条链 exit 0 且三条 PASS 齐全。判定：DISCRIMINATING。
+- **CI 回归 A/B（`804ea8b5` 的 `Linux unit tests (shard 2/2)`）：** 唯一失败用例 `server.test.ts > passes the boot-resolved export channel (desktop)`（503 而非 200）用三臂归因——merge-base 的 CLI 生产文件通过；本 PR head 两个 `it.each` 变体都失败并两次打出 `Conversations runtime boot failed … <- workspace directory vanished before registration`；provenance 收窄后两个变体都通过。`Test (ubuntu-latest, Node 22.x)` 是派生聚合门（`BUILD_RESULT=success && SHARDS_RESULT=failure`），十一条 `route` 红是 Qwen Autofix 并发取消。
+- **仓库门禁：** `npm run build`、`npm run typecheck`、对每个改动文件跑 ESLint（用 `--format json` 的逐文件条目核对非空跑）、Prettier、diff-scoped `check-test-file-size`（**0 red**；`workspace-management.test.ts` 仍为 +27 <= +30，因为新见证落在新的主题文件里），以及 `node scripts/ts-file-size-ratchet.mjs`（本 merge base 上 **4213** 个生产文件、**35** 个 pin；base tip 更新的车道测得 4216 个 main 血缘文件）。当前行数：`run-qwen-serve.ts` **11840** <= 11878、`server.ts` **4909** <= 4962、`sessionService.ts` **7321** <= 7324、`worktree-retention.ts` **1536**、`session-archive.ts` **1609**、`worktree-orphan-cleanup.ts` **1169**、`worktree-sidecar-index.ts` **158**。
+
+平台边界与 §5.5 一致（已实跑 Linux 描述符相对 claim I/O；macOS/BSD `/dev/fd` 与 Windows 留给 CI）。`listActiveWorktreeOwnershipRoots()` 仍是进程全局，因此不声称跨进程 containment。
 
 ## 6. 合入后的回归加固
 
