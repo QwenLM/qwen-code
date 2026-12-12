@@ -631,10 +631,11 @@ export async function runNonInteractive(
       result: Parameters<JsonOutputAdapterInterface['emitResult']>[0],
     ): Promise<void> => {
       try {
-        endDeferredTeammateSpans(
-          result.isError ? 'error' : 'ok',
-          result.errorMessage,
-        );
+        if (!abortController.signal.aborted || budgetEnforcer.getExceeded())
+          endDeferredTeammateSpans(
+            result.isError ? 'error' : 'ok',
+            result.errorMessage,
+          );
         await settleBeforeTerminalOutput();
         // Fire the callback only after a successful emit. The continue caller
         // (session.ts) uses it to mark the result as delivered and swallow any
@@ -2773,7 +2774,10 @@ export async function runNonInteractive(
               activeGoalTurn = undefined;
               selectActiveInteraction(currentPromptId);
               const nextGoalTurn = queuedGoalTurns.shift();
-              if (nextGoalTurn || truncationError === undefined) {
+              if (
+                foregroundStopMessage === undefined &&
+                (nextGoalTurn || truncationError === undefined)
+              ) {
                 endActiveInteraction('ok');
               }
               if (nextGoalTurn) {
@@ -2815,7 +2819,10 @@ export async function runNonInteractive(
             }
             selectActiveInteraction(currentPromptId);
             const nextGoalTurn = queuedGoalTurns.shift();
-            if (nextGoalTurn || truncationError === undefined) {
+            if (
+              foregroundStopMessage === undefined &&
+              (nextGoalTurn || truncationError === undefined)
+            ) {
               endActiveInteraction('ok');
             }
             if (nextGoalTurn) {
@@ -3311,7 +3318,7 @@ export async function runNonInteractive(
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
             errorMessage,
-            ...(lastDrainReplyTruncated && outputFormat !== OutputFormat.TEXT
+            ...(lastDrainReplyTruncated
               ? { summary: foregroundRoundText }
               : {}),
             ...(!config.getJsonSchema() && truncatedForegroundText

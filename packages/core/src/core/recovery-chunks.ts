@@ -30,10 +30,10 @@ export function createRecoveryChunkBuffer() {
   };
 }
 
-export function truncatedRecoveryChunk(): GenerateContentResponse {
+export function recoveryTerminalChunk(
+  finishReason: string,
+): GenerateContentResponse {
   return {
-    candidates: [
-      { content: { role: 'model', parts: [] }, finishReason: 'MAX_TOKENS' },
-    ],
+    candidates: [{ content: { role: 'model', parts: [] }, finishReason }],
   } as unknown as GenerateContentResponse;
 }

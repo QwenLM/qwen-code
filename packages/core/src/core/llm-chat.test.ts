@@ -16475,6 +16475,47 @@ describe('LlmChat', async () => {
       expect(hasChunkText(events, ' recovered')).toBe(true);
     });
 
+    it('discards escalated tool calls when retrying an invalid stream', async () => {
+      vi.useFakeTimers();
+      serveStreams(
+        truncated('initial'),
+        streamThenThrow(
+          [modelChunk([fnCall('read_file', { path: '/tmp/a' }, 'abandoned')])],
+          new InvalidStreamError('invalid escalation', 'NO_FINISH_REASON'),
+        ),
+        textStream('done'),
+      );
+      const events = await collectStreamWithFakeTimers(
+        await sendPro('essay', 'prompt-escalation-retry'),
+        15000,
+      );
+      expectStreamCalls(3);
+      expect(
+        someChunk(events, (parts) => parts.some((part) => part.functionCall)),
+      ).toBe(false);
+      expect(hasChunkText(events, 'done')).toBe(true);
+    });
+    it.each([FinishReason.STOP, FinishReason.SAFETY])(
+      'keeps %s when transport fails after recovery closes',
+      async (reason) => {
+        serveStreams(
+          truncated('initial'),
+          truncated('escalated'),
+          streamThenThrow(
+            [textChunk('done', reason)],
+            new Error('transport failed after close'),
+          ),
+        );
+        const events = await collect(
+          await sendPro('essay', 'prompt-closed-recovery'),
+        );
+        expect(events.at(-1)).toMatchObject({
+          type: StreamEventType.CHUNK,
+          value: { candidates: [{ finishReason: reason }] },
+        });
+      },
+    );
+
     it('should pop dangling recovery message and preserve truncation when recovery throws', async () => {
       serveStreams(
         truncated('partial'),

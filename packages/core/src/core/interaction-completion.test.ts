@@ -45,3 +45,32 @@ it.each([
     }
   },
 );
+
+it.each(['structured', 'replaced', 'hosted', 'continuation'] as const)(
+  'does not overwrite deferred output for a %s interaction',
+  (mode) => {
+    const owner = {} as NonNullable<ReturnType<Options['getInteractionOwner']>>;
+    const writeToSpan = vi.fn();
+    const endInteractionSpan = vi.fn();
+    const completion = createInteractionCompletion({
+      promptId: 'foreground',
+      hostOwnsInteraction: mode === 'hosted',
+      getInteractionOwner: () => owner,
+      agentOutput: { writeToSpan },
+      endInteractionSpan,
+      getActiveInteractionSpan: () => (mode === 'replaced' ? undefined : owner),
+      deferTruncated: true,
+      clearStart: vi.fn(),
+      hasStructuredOutputContract: () => mode === 'structured',
+      hasStructuredOutputSchema: () => mode === 'structured',
+    });
+    completion.completeTurnInteraction(
+      { finishReason: 'MAX_TOKENS' } as Turn,
+      'ok',
+      mode === 'continuation' ? 'continuation' : 'local',
+    );
+    expect(completion.isDeferred()).toBe(true);
+    expect(writeToSpan).not.toHaveBeenCalled();
+    expect(endInteractionSpan).not.toHaveBeenCalled();
+  },
+);

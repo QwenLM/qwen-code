@@ -77,7 +77,11 @@ export function createInteractionCompletion({
   };
   return {
     endCurrentInteraction,
-    completeTurnInteraction(turn: Turn, status: 'ok' | 'cancelled' = 'ok') {
+    completeTurnInteraction(
+      turn: Turn,
+      status: 'ok' | 'cancelled' = 'ok',
+      source: 'local' | 'continuation' = 'local',
+    ) {
       if (
         status === 'ok' &&
         deferTruncated &&
@@ -86,6 +90,8 @@ export function createInteractionCompletion({
         deferred = true;
         const owner = getInteractionOwner();
         if (
+          // A recursive send has already captured its own answer.
+          source === 'local' &&
           !hostOwnsInteraction &&
           owner &&
           getActiveInteractionSpan(promptId) === owner &&

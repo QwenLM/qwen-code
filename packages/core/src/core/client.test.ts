@@ -14357,6 +14357,29 @@ Other open files:
           expect(getLastTurnRequestText().split(taggedContext)).toHaveLength(2);
         });
 
+        it('records a blocked headless interaction as an error', async () => {
+          promptSubmitBus({
+            output: { decision: 'block', reason: 'not this one' },
+          });
+          const admission = await client.admitUserPrompt(
+            '/deploy prod',
+            'prompt-headless-blocked',
+          );
+          await run([{ text: 'expanded body' }], 'prompt-headless-blocked', {
+            type: SendMessageType.UserQuery,
+            submittedPrompt: '/deploy prod',
+            promptAdmission: admission,
+            deferTruncatedInteractionEnd: true,
+          });
+          expect(
+            mockInteractionTelemetry.endInteractionSpan,
+          ).toHaveBeenCalledWith('error', {
+            promptId: 'prompt-headless-blocked',
+            errorMessage: 'not this one',
+          });
+          expect(mockTurnRunFn).not.toHaveBeenCalled();
+        });
+
         it('blocks the send with the admission verdict before any model call', async () => {
           const bus = promptSubmitBus({
             output: { decision: 'block', reason: 'not this one' },

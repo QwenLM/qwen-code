@@ -27,7 +27,10 @@ import { FinishReason } from '@google/genai';
 import type { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { Turn } from '@qwen-code/qwen-code-core/core/turn.js';
 import { EventEmitter } from 'node:events';
-import { runNonInteractive } from './nonInteractiveCli.js';
+import {
+  runNonInteractive,
+  TurnInterruptedError,
+} from './nonInteractiveCli.js';
 import { vi, type Mock, type MockInstance } from 'vitest';
 import type { LoadedSettings } from './config/settings.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
@@ -159,11 +162,13 @@ describe('headless output truncation', () => {
     [FinishReason.STOP, FinishReason.MAX_TOKENS, 1],
     [FinishReason.MAX_TOKENS, FinishReason.STOP, 0],
     [FinishReason.MAX_TOKENS, FinishReason.MAX_TOKENS, 1],
+    [FinishReason.MAX_TOKENS, FinishReason.STOP, 130],
   ])(
     'uses the teammate-triggered final answer for truncation (first=%s, final=%s, exit=%s)',
     async (initial, final, expected) => {
       setupMetricsMock();
       const complete = useSharedLoopWithModToolHooks();
+      const abortController = new AbortController();
       const promptId = 'teammate-final-answer';
       const openSpans = new Map([
         [promptId, {}],
@@ -214,6 +219,8 @@ describe('headless output truncation', () => {
           expect(openSpans.has(promptId)).toBe(
             initial === FinishReason.MAX_TOKENS,
           );
+          if (expected === 130)
+            abortController.abort(new TurnInterruptedError());
           return stream(final, 'Final leader answer');
         });
 
@@ -222,7 +229,15 @@ describe('headless output truncation', () => {
         mockSettings,
         'Summarize the delegated work',
         'teammate-final-answer',
+        { abortController, recoverableCancellation: true },
       );
+      if (expected === 130) {
+        expect(exitCode).toBe(130);
+        expect(endInteractionSpanSpy).toHaveBeenCalledWith('cancelled', {
+          promptId,
+        });
+        return;
+      }
 
       expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
       expect(mockLlmClient.sendMessageStream.mock.calls[1]?.[3]).toMatchObject({
@@ -231,6 +246,13 @@ describe('headless output truncation', () => {
       expect(processStdoutSpy.mock.calls).toEqual([['Final leader answer\n']]);
       expect(exitCode).toBe(expected);
       expect(complete.mock.calls[0]).toEqual(expected ? ['error'] : []);
+      if (final === FinishReason.MAX_TOKENS) {
+        expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
+          promptId: promptId + '/teammate/2',
+          errorType: 'max_tokens',
+          errorMessage: 'Response truncated due to token limits.',
+        });
+      }
       expect(
         endInteractionSpanSpy.mock.calls.filter(
           ([, metadata]) => metadata.promptId === promptId,
@@ -328,162 +350,168 @@ describe('headless output truncation', () => {
     },
   );
 
-  it('flushes terminal monitor notifications and keeps the successful result when a notification response is truncated', async () => {
-    (mockConfig.getOutputFormat as Mock).mockReturnValue(
-      OutputFormat.STREAM_JSON,
-    );
-    (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
-    setupMetricsMock();
+  it.each([OutputFormat.TEXT, OutputFormat.STREAM_JSON])(
+    'preserves the foreground result after a truncated monitor reply in %s',
+    async (format) => {
+      (mockConfig.getOutputFormat as Mock).mockReturnValue(format);
+      (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
+      setupMetricsMock();
 
-    const writes: string[] = [];
-    processStdoutSpy.mockImplementation((chunk: string | Uint8Array) => {
-      if (typeof chunk === 'string') {
-        writes.push(chunk);
-      } else {
-        writes.push(Buffer.from(chunk).toString('utf8'));
-      }
-      return true;
-    });
-
-    const notificationXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>running</status>\n' +
-      '<summary>Monitor emitted event #1.</summary>\n' +
-      '<result>ready</result>\n' +
-      '</task-notification>';
-    const cancelledXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>cancelled</status>\n' +
-      '<summary>Monitor was cancelled.</summary>\n' +
-      '</task-notification>';
-    let monitorNotificationCallback:
-      | ((
-          displayText: string,
-          modelText: string,
-          meta: {
-            monitorId: string;
-            toolUseId?: string;
-            status: 'running' | 'completed' | 'failed' | 'cancelled';
-            eventCount: number;
-          },
-        ) => void)
-      | undefined;
-
-    mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-      monitorNotificationCallback = cb ?? undefined;
-      if (!cb) {
-        return;
-      }
-      cb('Monitor "logs" event #1: ready', notificationXml, {
-        monitorId: 'mon_1',
-        toolUseId: 'tool_mon_1',
-        status: 'running',
-        eventCount: 1,
+      const writes: string[] = [];
+      processStdoutSpy.mockImplementation((chunk: string | Uint8Array) => {
+        if (typeof chunk === 'string') {
+          writes.push(chunk);
+        } else {
+          writes.push(Buffer.from(chunk).toString('utf8'));
+        }
+        return true;
       });
-    });
-    mockMonitorRegistry.abortAll.mockImplementation(() => {
-      monitorNotificationCallback?.(
-        'Monitor "logs" was cancelled.',
-        cancelledXml,
-        {
+
+      const notificationXml =
+        '<task-notification>\n' +
+        '<task-id>mon_1</task-id>\n' +
+        '<kind>monitor</kind>\n' +
+        '<status>running</status>\n' +
+        '<summary>Monitor emitted event #1.</summary>\n' +
+        '<result>ready</result>\n' +
+        '</task-notification>';
+      const cancelledXml =
+        '<task-notification>\n' +
+        '<task-id>mon_1</task-id>\n' +
+        '<kind>monitor</kind>\n' +
+        '<status>cancelled</status>\n' +
+        '<summary>Monitor was cancelled.</summary>\n' +
+        '</task-notification>';
+      let monitorNotificationCallback:
+        | ((
+            displayText: string,
+            modelText: string,
+            meta: {
+              monitorId: string;
+              toolUseId?: string;
+              status: 'running' | 'completed' | 'failed' | 'cancelled';
+              eventCount: number;
+            },
+          ) => void)
+        | undefined;
+
+      mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
+        monitorNotificationCallback = cb ?? undefined;
+        if (!cb) {
+          return;
+        }
+        cb('Monitor "logs" event #1: ready', notificationXml, {
           monitorId: 'mon_1',
           toolUseId: 'tool_mon_1',
-          status: 'cancelled',
+          status: 'running',
           eventCount: 1,
-        },
-      );
-    });
-
-    const notificationTurn = new Turn(
-      {} as LlmChat,
-      'prompt-monitor/automatic/2',
-    );
-    notificationTurn.finishReason = FinishReason.MAX_TOKENS;
-    mockLlmClient.sendMessageStream
-      .mockReturnValueOnce(
-        createStreamFromEvents([
-          { type: LlmEventType.Content, value: 'Monitor launched.' },
+        });
+      });
+      mockMonitorRegistry.abortAll.mockImplementation(() => {
+        monitorNotificationCallback?.(
+          'Monitor "logs" was cancelled.',
+          cancelledXml,
           {
-            type: LlmEventType.Finished,
-            value: {
-              reason: undefined,
-              usageMetadata: { totalTokenCount: 2 },
-            },
+            monitorId: 'mon_1',
+            toolUseId: 'tool_mon_1',
+            status: 'cancelled',
+            eventCount: 1,
           },
-        ]),
-      )
-      .mockReturnValueOnce(
-        createStreamFromEvents(
-          [
-            { type: LlmEventType.Content, value: 'Observed.' },
+        );
+      });
+
+      const notificationTurn = new Turn(
+        {} as LlmChat,
+        'prompt-monitor/automatic/2',
+      );
+      notificationTurn.finishReason = FinishReason.MAX_TOKENS;
+      mockLlmClient.sendMessageStream
+        .mockReturnValueOnce(
+          createStreamFromEvents([
+            { type: LlmEventType.Content, value: 'Monitor launched.' },
             {
               type: LlmEventType.Finished,
               value: {
-                reason: FinishReason.MAX_TOKENS,
-                usageMetadata: { totalTokenCount: 1 },
+                reason: undefined,
+                usageMetadata: { totalTokenCount: 2 },
               },
             },
-          ],
-          notificationTurn,
+          ]),
+        )
+        .mockReturnValueOnce(
+          createStreamFromEvents(
+            [
+              { type: LlmEventType.Content, value: 'Observed.' },
+              {
+                type: LlmEventType.Finished,
+                value: {
+                  reason: FinishReason.MAX_TOKENS,
+                  usageMetadata: { totalTokenCount: 1 },
+                },
+              },
+            ],
+            notificationTurn,
+          ),
+        );
+
+      await expect(
+        runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Watch the logs',
+          'prompt-monitor',
         ),
+      ).resolves.toBe(0);
+
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+      expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
+        2,
+        [{ text: notificationXml }],
+        expect.any(AbortSignal),
+        'prompt-monitor/automatic/2',
+        {
+          type: SendMessageType.Notification,
+          modelOverride: undefined,
+          notificationDisplayText: 'Monitor "logs" event #1: ready',
+        },
       );
 
-    await expect(
-      runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'Watch the logs',
-        'prompt-monitor',
-      ),
-    ).resolves.toBe(0);
-
-    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
-    expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
-      2,
-      [{ text: notificationXml }],
-      expect.any(AbortSignal),
-      'prompt-monitor/automatic/2',
-      {
-        type: SendMessageType.Notification,
-        modelOverride: undefined,
-        notificationDisplayText: 'Monitor "logs" event #1: ready',
-      },
-    );
-
-    const envelopes = writes
-      .join('')
-      .split('\n')
-      .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line));
-    expect(
-      envelopes.some(
+      if (format === OutputFormat.TEXT) {
+        expect(writes).toEqual(['Monitor launched.\n']);
+        expect(mockMonitorRegistry.abortAll).toHaveBeenCalledTimes(1);
+        return;
+      }
+      const envelopes = writes
+        .join('')
+        .split('\n')
+        .filter((line) => line.trim().length > 0)
+        .map((line) => JSON.parse(line));
+      expect(
+        envelopes.some(
+          (env) =>
+            env.type === 'system' &&
+            env.subtype === 'task_notification' &&
+            env.data?.task_id === 'mon_1',
+        ),
+      ).toBe(true);
+      const cancelledNotificationIndex = envelopes.findIndex(
         (env) =>
           env.type === 'system' &&
           env.subtype === 'task_notification' &&
-          env.data?.task_id === 'mon_1',
-      ),
-    ).toBe(true);
-    const cancelledNotificationIndex = envelopes.findIndex(
-      (env) =>
-        env.type === 'system' &&
-        env.subtype === 'task_notification' &&
-        env.data?.task_id === 'mon_1' &&
-        env.data?.status === 'cancelled',
-    );
-    const resultIndex = envelopes.findIndex((env) => env.type === 'result');
-    expect(cancelledNotificationIndex).toBeGreaterThanOrEqual(0);
-    expect(resultIndex).toBeGreaterThan(cancelledNotificationIndex);
-    expect(mockMonitorRegistry.abortAll).toHaveBeenCalledTimes(1);
-    expect(envelopes.at(-1)).toMatchObject({
-      type: 'result',
-      is_error: false,
-      result: 'Monitor launched.',
-    });
-  });
+          env.data?.task_id === 'mon_1' &&
+          env.data?.status === 'cancelled',
+      );
+      const resultIndex = envelopes.findIndex((env) => env.type === 'result');
+      expect(cancelledNotificationIndex).toBeGreaterThanOrEqual(0);
+      expect(resultIndex).toBeGreaterThan(cancelledNotificationIndex);
+      expect(mockMonitorRegistry.abortAll).toHaveBeenCalledTimes(1);
+      expect(envelopes.at(-1)).toMatchObject({
+        type: 'result',
+        is_error: false,
+        result: 'Monitor launched.',
+      });
+    },
+  );
 
   it('does not fail a standalone notification when its reply is truncated', async () => {
     setupMetricsMock();

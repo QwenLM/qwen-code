@@ -4114,6 +4114,12 @@ export class LlmClient {
           );
         },
       });
+    const completeContinuation = (child: Turn) =>
+      completeTurnInteraction(
+        child,
+        signal.aborted ? 'cancelled' : 'ok',
+        'continuation',
+      );
     if (
       messageType === SendMessageType.UserQuery ||
       messageType === SendMessageType.Cron ||
@@ -4560,12 +4566,17 @@ export class LlmClient {
             await runtime.finishTurn(goalPermit);
             goalPermitReleased = true;
             closeGoalStateEvents();
-            endCurrentInteraction('cancelled');
-            for (const goalEvent of takePendingGoalEvents()) {
-              yield goalEvent;
-            }
+          }
+          if (options?.deferTruncatedInteractionEnd) {
+            endCurrentInteraction(
+              'error',
+              verdict.blockReason || 'User prompt blocked.',
+            );
           } else {
             endCurrentInteraction('cancelled');
+          }
+          if (goalPermit) {
+            for (const goalEvent of takePendingGoalEvents()) yield goalEvent;
           }
           await this.settlePendingGoalProposal(
             true,
@@ -6015,10 +6026,7 @@ export class LlmClient {
           }
           hasToolCalls = steeredTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            completeTurnInteraction(
-              steeredTurn,
-              signal.aborted ? 'cancelled' : 'ok',
-            );
+            completeContinuation(steeredTurn);
           }
           normalCompletion = true;
           return steeredTurn;
@@ -6169,10 +6177,7 @@ export class LlmClient {
             }
             hasToolCalls = hookTurn.pendingToolCalls.length > 0;
             if (!hasToolCalls) {
-              completeTurnInteraction(
-                hookTurn,
-                signal.aborted ? 'cancelled' : 'ok',
-              );
+              completeContinuation(hookTurn);
             }
             normalCompletion = true;
             return hookTurn;
@@ -6273,10 +6278,7 @@ export class LlmClient {
           }
           hasToolCalls = hookTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            completeTurnInteraction(
-              hookTurn,
-              signal.aborted ? 'cancelled' : 'ok',
-            );
+            completeContinuation(hookTurn);
           }
           await this.settlePendingGoalProposal(
             !hasToolCalls,
@@ -6345,10 +6347,7 @@ export class LlmClient {
           );
           hasToolCalls = policyTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            completeTurnInteraction(
-              policyTurn,
-              signal.aborted ? 'cancelled' : 'ok',
-            );
+            completeContinuation(policyTurn);
           }
           await this.settlePendingGoalProposal(
             !hasToolCalls,
@@ -6458,10 +6457,7 @@ export class LlmClient {
           }
           hasToolCalls = continueTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            completeTurnInteraction(
-              continueTurn,
-              signal.aborted ? 'cancelled' : 'ok',
-            );
+            completeContinuation(continueTurn);
           }
           await this.settlePendingGoalProposal(
             !hasToolCalls,

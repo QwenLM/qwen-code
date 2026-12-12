@@ -9304,6 +9304,7 @@ describe('runNonInteractive', () => {
       [FinishReason.STOP, FinishReason.MAX_TOKENS, 1],
       [FinishReason.MAX_TOKENS, FinishReason.STOP, 0],
       [FinishReason.MAX_TOKENS, FinishReason.MAX_TOKENS, 1],
+      [LlmEventType.SessionTokenLimitExceeded, FinishReason.STOP, 0],
       [FinishReason.MAX_TOKENS, LlmEventType.SessionTokenLimitExceeded, 1],
       [FinishReason.MAX_TOKENS, LlmEventType.UserPromptSubmitBlocked, 1],
     ] as const)(
@@ -9371,10 +9372,31 @@ describe('runNonInteractive', () => {
                 ])
               : stream(final, 'Final segment');
         mockLlmClient.sendMessageStream
-          .mockReturnValueOnce(stream(initial, 'First segment'))
+          .mockReturnValueOnce(
+            initial === LlmEventType.SessionTokenLimitExceeded
+              ? createStreamFromEvents([
+                  {
+                    type: initial,
+                    value: {
+                      currentTokens: 101,
+                      limit: 100,
+                      message: 'Previous segment stopped.',
+                    },
+                  },
+                ])
+              : stream(initial, 'First segment'),
+          )
           .mockImplementationOnce(() => {
             expect(endInteractionSpanSpy.mock.calls).toEqual([
-              ['ok', { promptId: 'goal-review-19785' }],
+              initial === LlmEventType.SessionTokenLimitExceeded
+                ? [
+                    'error',
+                    {
+                      promptId: 'goal-review-19785',
+                      errorMessage: 'Previous segment stopped.',
+                    },
+                  ]
+                : ['ok', { promptId: 'goal-review-19785' }],
             ]);
             // A new Goal segment registers a fresh owner under the same id.
             expect(
@@ -9409,13 +9431,21 @@ describe('runNonInteractive', () => {
           final === LlmEventType.UserPromptSubmitBlocked
         ) {
           expect(processStderrSpy).toHaveBeenCalledWith(`${stopMessage}\n`);
-          expect(processStdoutSpy).not.toHaveBeenCalledWith('First segment\n');
+          expect(endInteractionSpanSpy).toHaveBeenLastCalledWith('error', {
+            promptId: 'goal-review-19785',
+            errorMessage: stopMessage,
+          });
+          expect(processStdoutSpy).not.toHaveBeenCalled();
         } else {
+          expect(processStdoutSpy.mock.calls).toEqual([['Final segment\n']]);
           const successfulSpanEnds = endInteractionSpanSpy.mock.calls.filter(
             ([status]) => status === 'ok',
           );
           expect(successfulSpanEnds).toHaveLength(
-            final === FinishReason.MAX_TOKENS ? 1 : 2,
+            final === FinishReason.MAX_TOKENS ||
+              initial === LlmEventType.SessionTokenLimitExceeded
+              ? 1
+              : 2,
           );
         }
       },

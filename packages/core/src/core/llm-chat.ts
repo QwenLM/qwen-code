@@ -227,7 +227,7 @@ import {
 import { StreamInactivityTimeoutError } from './stream-guards.js';
 import {
   createRecoveryChunkBuffer,
-  truncatedRecoveryChunk,
+  recoveryTerminalChunk,
 } from './recovery-chunks.js';
 import {
   collectToolCallIdsFromHistory,
@@ -5761,9 +5761,14 @@ export class LlmChat {
                 retryEvent.isContinuation === true,
                 onModelRequestDispatched,
               );
+              // Both escalation and continuation can roll back this attempt.
+              const deferred = createRecoveryChunkBuffer();
               for await (const chunk of stream) {
-                yield { type: StreamEventType.CHUNK, value: chunk };
+                if (!deferred.defer(chunk))
+                  yield { type: StreamEventType.CHUNK, value: chunk };
               }
+              for (const value of deferred.values)
+                yield { type: StreamEventType.CHUNK, value };
               return;
             } catch (error) {
               if (attemptState.params.config?.abortSignal?.aborted) throw error;
@@ -5866,6 +5871,7 @@ export class LlmChat {
               rollback: () => self.popPendingPartialAssistantTurn(),
             }))) {
               if (event.type === StreamEventType.RETRY) {
+                recoveryFinishReason = undefined;
                 yield event;
                 continue;
               }
@@ -5994,7 +6000,6 @@ export class LlmChat {
               },
             };
 
-            const deferredChunks = createRecoveryChunkBuffer();
             try {
               for await (const event of streamWithInvalidStreamRetries(
                 () => {
@@ -6013,22 +6018,19 @@ export class LlmChat {
                 { type: StreamEventType.RETRY, isContinuation: true },
               )) {
                 if (event.type === StreamEventType.RETRY) {
-                  deferredChunks.clear();
+                  recoveryFinishReason = undefined;
                   yield event;
                   continue;
                 }
                 const fr = event.value.candidates?.[0]?.finishReason;
                 if (fr) recoveryFinishReason = fr;
-                if (!deferredChunks.defer(event.value)) yield event;
+                yield event;
               }
               // Iteration fully succeeded: both the user recovery turn and
               // the model continuation turn are now in history and can be
               // coalesced back into the preceding model entry after the loop.
               successfulRecoveries++;
               activeRecoveryUser = undefined;
-              for (const value of deferredChunks.values) {
-                yield { type: StreamEventType.CHUNK, value };
-              }
             } catch (recoveryError) {
               if (recoveryError instanceof LlmRequestPreparationError)
                 throw recoveryError;
@@ -6039,7 +6041,12 @@ export class LlmChat {
               );
               yield {
                 type: StreamEventType.CHUNK,
-                value: truncatedRecoveryChunk(),
+                value: recoveryTerminalChunk(
+                  recoveryFinishReason &&
+                    CLOSED_FINISH_REASONS.has(recoveryFinishReason)
+                    ? recoveryFinishReason
+                    : FinishReason.MAX_TOKENS,
+                ),
               };
               break;
             }
