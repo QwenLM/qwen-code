@@ -18,6 +18,15 @@ export interface DaemonStatusRequestOptions {
   includeMetrics?: boolean;
 }
 
+export function sessionSortCapability(
+  sortBy: NonNullable<DaemonSessionListPageOptions['sortBy']>,
+): string {
+  if (sortBy === 'createdAt') return 'session_created_at_sort';
+  if (sortBy === 'recencyAt') return 'session_recency_sort';
+  // Explicit updatedAt also needs a daemon that accepts the sortBy parameter.
+  return 'session_last_user_prompt_sort';
+}
+
 export function sessionListPageSuffix(
   options: DaemonSessionListPageOptions | undefined,
   defaultPageSize: number,

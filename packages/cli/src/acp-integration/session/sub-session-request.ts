@@ -13,6 +13,7 @@ export function subSessionCreateParams(
   return {
     prompt: req.prompt,
     completion: req.completion,
+    ...(req.isolation ? { isolation: req.isolation } : {}),
     ...(req.model ? { model: req.model } : {}),
     ...(req.name ? { name: req.name } : {}),
     ...(req.workspace !== undefined

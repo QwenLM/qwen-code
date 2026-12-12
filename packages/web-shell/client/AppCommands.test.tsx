@@ -2647,8 +2647,9 @@ describe('App session callbacks', () => {
     } as typeof mockWorkspace.capabilities;
     const { container } = renderApp();
     await flush();
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     expect(testState.latestChatEditorProps?.selectedWorkspaceCwd).toBe(
       '/work/secondary',
