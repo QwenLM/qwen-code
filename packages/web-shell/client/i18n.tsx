@@ -2977,6 +2977,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.unarchiveFailed': 'Failed to restore session',
   'sidebar.loadFailed': 'Failed to load sessions. Click to retry.',
   'sidebar.renameFailed': 'Failed to rename session',
+  'sidebar.renameAiSuggest': 'Generate title with AI',
+  'sidebar.renameAiSuggesting': 'Generating title…',
+  'sidebar.renameAiSuggestEmpty': 'Not enough conversation to generate a title',
+  'sidebar.renameAiSuggestTooLarge':
+    'Conversation is too large to generate a title',
+  'sidebar.renameAiSuggestFailed': 'Failed to generate title',
   'sidebar.deleteFailed': 'Failed to delete session',
   'sidebar.newSessionFailed': 'Failed to create a new session',
   'sidebar.switchFailed': 'Failed to switch session',
