@@ -108,6 +108,10 @@ async function openSettingsOnSecondary(container: HTMLElement) {
     }>;
   act(() => workspaceSelect.props.onValueChange('/work/secondary'));
   await flush();
+  const updatedControl = testState.latestSettingsWorkspaceControl as
+    | ReactElement<{ value?: string }>
+    | undefined;
+  expect(updatedControl?.props.value).toBe('/work/secondary');
 }
 
 function offeredIds(container: HTMLElement, testId = 'model-select'): string[] {
@@ -517,8 +521,256 @@ describe('Settings model pickers honour the persist scope', () => {
     expect(offered.length).toBeGreaterThan(0);
     expect(offered.every((m) => m.disabled)).toBe(true);
 
-    await click(container, 'model-select');
+    // Force-select calls App's onSelect directly with the disabled pinned id,
+    // exercising the production refusal in handleVisionModelSelect rather than
+    // the fixture mock's `!m.disabled` filter.
+    qualifiedSetWorkspaceSetting.mockClear();
+    settingsSetValue.mockClear();
+    await click(container, 'model-select-force');
     expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+    expect(settingsSetValue).not.toHaveBeenCalled();
+  });
+
+  it('cannot select a pinned disabled fast model even when onSelect is forced', async () => {
+    twoWorkspaces();
+    testState.providersByWorkspace['/work/secondary'] = [];
+    testState.settingsByWorkspace['/work/secondary'] = [
+      setting('fastModel', {
+        effective: 'openai:old-fast',
+        workspace: 'openai:old-fast',
+      }),
+    ];
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    await click(container, 'open-fast-model');
+    qualifiedSetWorkspaceSetting.mockClear();
+    settingsSetValue.mockClear();
+    await click(container, 'model-select-force');
+    expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+    expect(settingsSetValue).not.toHaveBeenCalled();
+  });
+
+  it('keeps an in-flight User-tab voice pick alive across a capabilities refresh on a secondary workspace', async () => {
+    twoWorkspaces();
+    let resolveVoice!: (value: ReturnType<typeof voiceWorkspaceStatus>) => void;
+    rootWorkspaceVoice.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveVoice = resolve;
+        }),
+    );
+    qualifiedWorkspaceVoice.mockResolvedValue(
+      voiceWorkspaceStatus('/work/secondary'),
+    );
+    const { container, rerender } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    // Start the User-tab voice pick while modelSettingScope is still
+    // 'workspace' (default before any model dialog opens).
+    await click(container, 'open-voice-model-user');
+    expect(rootWorkspaceVoice).toHaveBeenCalledTimes(1);
+
+    // Refresh capabilities with an equal-content fresh object mid-flight:
+    // the invalidation effect must resolve against the opening scope ('user'),
+    // not modelSettingScope ('workspace'), so the in-flight pick survives.
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities!,
+      features: [...(mockWorkspace.capabilities?.features ?? [])],
+      workspaces: [...(mockWorkspace.capabilities?.workspaces ?? [])],
+    };
+    rerender();
+    await flush();
+
+    await act(async () => {
+      resolveVoice({
+        ...voiceWorkspaceStatus('/work/primary'),
+        availableVoiceModels: [
+          { id: 'voice-primary-custom', name: 'Primary Voice' },
+        ],
+      });
+    });
+    await flush();
+
+    const dialog = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(dialog).not.toBeNull();
+    const models = JSON.parse(
+      dialog?.getAttribute('data-models') ?? '[]',
+    ) as Array<{ id: string }>;
+    expect(models.map((m) => m.id)).toEqual(['voice-primary-custom']);
+  });
+
+  it('keeps an in-flight Workspace-tab voice pick alive across a capabilities refresh on a secondary workspace', async () => {
+    twoWorkspaces();
+    let resolveSecondaryVoice!: (
+      value: ReturnType<typeof voiceWorkspaceStatus>,
+    ) => void;
+    qualifiedWorkspaceVoice.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSecondaryVoice = resolve;
+        }),
+    );
+    const { container, rerender } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    await click(container, 'open-voice-model');
+    expect(qualifiedWorkspaceVoice).toHaveBeenCalledTimes(1);
+
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities!,
+      features: [...(mockWorkspace.capabilities?.features ?? [])],
+      workspaces: [...(mockWorkspace.capabilities?.workspaces ?? [])],
+    };
+    rerender();
+    await flush();
+
+    await act(async () => {
+      resolveSecondaryVoice({
+        ...voiceWorkspaceStatus('/work/secondary'),
+        availableVoiceModels: [
+          { id: 'voice-secondary-custom', name: 'Secondary Voice' },
+        ],
+      });
+    });
+    await flush();
+
+    const dialog = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(dialog).not.toBeNull();
+    const models = JSON.parse(
+      dialog?.getAttribute('data-models') ?? '[]',
+    ) as Array<{ id: string }>;
+    expect(models.map((m) => m.id)).toEqual(['voice-secondary-custom']);
+  });
+
+  it('cancels an in-flight Workspace-tab voice pick when the Settings workspace changes', async () => {
+    twoWorkspaces();
+    let resolveSecondaryVoice!: (
+      value: ReturnType<typeof voiceWorkspaceStatus>,
+    ) => void;
+    qualifiedWorkspaceVoice.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSecondaryVoice = resolve;
+        }),
+    );
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    await click(container, 'open-voice-model');
+    expect(qualifiedWorkspaceVoice).toHaveBeenCalledTimes(1);
+
+    // Switch the Settings workspace away while the secondary voice request is
+    // still in flight: the pending pick must be invalidated instead of opening
+    // the secondary catalog over the primary workspace.
+    const workspaceSelect =
+      testState.latestSettingsWorkspaceControl as ReactElement<{
+        onValueChange: (cwd: string) => void;
+      }>;
+    act(() => workspaceSelect.props.onValueChange('/work/primary'));
+    await flush();
+
+    await act(async () => {
+      resolveSecondaryVoice(voiceWorkspaceStatus('/work/secondary'));
+    });
+    await flush();
+
+    expect(container.querySelector('[data-testid="model-select"]')).toBeNull();
+  });
+
+  it('does not pin a stored model while the scoped catalog is loading or errored', async () => {
+    twoWorkspaces();
+    testState.settingsByWorkspace['/work/secondary'] = [
+      setting('visionModel', {
+        effective: 'openai:old-vision',
+        workspace: 'openai:old-vision',
+      }),
+      setting('fastModel', {
+        effective: 'openai:old-fast',
+        workspace: 'openai:old-fast',
+      }),
+    ];
+    testState.providersByWorkspace['/work/secondary'] = [];
+    testState.providersErrorByWorkspace['/work/secondary'] = new Error(
+      'secondary catalog failed',
+    );
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    await click(container, 'open-visionModel-workspace');
+    const errDialog = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(errDialog?.getAttribute('data-error')).toBe(
+      'secondary catalog failed',
+    );
+    expect(JSON.parse(errDialog?.getAttribute('data-models') ?? '[]')).toEqual(
+      [],
+    );
+
+    // Same for loading state on fastModel: empty list so ModelDialog renders loading.
+    testState.providersErrorByWorkspace['/work/secondary'] = undefined;
+    testState.providersLoadingByWorkspace['/work/secondary'] = true;
+    await click(container, 'open-fast-model');
+    const loadingDialog = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(loadingDialog?.getAttribute('data-loading')).toBe('true');
+    expect(
+      JSON.parse(loadingDialog?.getAttribute('data-models') ?? '[]'),
+    ).toEqual([]);
+  });
+
+  it('matches an opaque route ID in the scoped vision catalog without pinning a phantom duplicate', async () => {
+    twoWorkspaces();
+    testState.providersByWorkspace['/work/secondary'] = [
+      {
+        kind: 'model_provider',
+        authType: 'openai',
+        current: true,
+        models: [
+          {
+            modelId: 'qwen-route:v1:a',
+            baseModelId: 'shared-vl',
+            name: 'Shared VL (Endpoint A)',
+            baseUrl: 'https://first.example/v1',
+          },
+          {
+            modelId: 'custom-route:opaque-1',
+            baseModelId: 'opaque-vl',
+            name: 'Opaque VL',
+          },
+        ],
+      } as unknown as (typeof testState.providers)[number],
+    ];
+    testState.settingsByWorkspace['/work/secondary'] = [
+      setting('visionModel', {
+        effective: 'openai:shared-vl\0https://first.example/v1',
+        workspace: 'openai:shared-vl\0https://first.example/v1',
+      }),
+    ];
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    await click(container, 'open-visionModel-workspace');
+    const dialog = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    const models = JSON.parse(
+      dialog?.getAttribute('data-models') ?? '[]',
+    ) as Array<{ id: string; disabled?: boolean }>;
+    expect(models.map((m) => m.id)).toEqual([
+      'qwen-route:v1:a',
+      'custom-route:opaque-1',
+    ]);
+    expect(models.some((m) => m.disabled)).toBe(false);
+    expect(dialog?.getAttribute('data-current-model-id')).toBe(
+      'qwen-route:v1:a',
+    );
   });
 
   it('does not reload the unmounted secondary bridge after a User-tab fast pick', async () => {

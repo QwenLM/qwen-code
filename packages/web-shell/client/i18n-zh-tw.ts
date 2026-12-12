@@ -6207,6 +6207,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     '修改將寫入當前工作區的 .qwen/settings.json。',
   'settings.scope.userFileHint':
     '修改將寫入全域設定 ~/.qwen/settings.json，對所有工作區生效。',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    '此分類中的設定僅可在「使用者」作用域中配置。',
+  'settings.scope.noSettingsInCategory': '此分類下暫無可配置項。',
+  'settings.scope.switchToUser': '切換到使用者設定',
   'settings.search.placeholder': '搜尋設定…',
   'settings.search.ariaLabel': '搜尋設定',
   'settings.search.clear': '清除搜尋',

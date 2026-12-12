@@ -638,6 +638,8 @@ const {
         sessionId: 'session-1',
         prs: [],
       }),
+      setWorkspaceSetting: qualifiedSetWorkspaceSetting,
+      unsetWorkspaceSetting: qualifiedUnsetWorkspaceSetting,
     })),
     workspaceVoice: rootWorkspaceVoice,
     workspaceById: vi.fn(() => ({
@@ -1554,23 +1556,27 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
         testState.latestProvidersHookOptions = options;
       }
       const scopedCwd = options?.workspaceCwd;
+      const providers = scopedCwd
+        ? (testState.providersByWorkspace[scopedCwd] ?? [])
+        : testState.providers;
+      const loading =
+        scopedCwd && scopedCwd in testState.providersLoadingByWorkspace
+          ? testState.providersLoadingByWorkspace[scopedCwd]
+          : testState.providersLoading;
+      const error =
+        scopedCwd && scopedCwd in testState.providersErrorByWorkspace
+          ? testState.providersErrorByWorkspace[scopedCwd]
+          : testState.providersError;
       return {
-        providers: scopedCwd
-          ? (testState.providersByWorkspace[scopedCwd] ?? [])
-          : testState.providers,
+        data: loading || error ? undefined : { v: 1, providers },
+        providers,
         current: undefined,
         // Per-workspace so a test can make the scoped catalogue unresolved while
         // the session one has settled; a shared flag would hide that difference.
-        loading:
-          scopedCwd && scopedCwd in testState.providersLoadingByWorkspace
-            ? testState.providersLoadingByWorkspace[scopedCwd]
-            : testState.providersLoading,
+        loading,
         // `in` rather than `??`: an explicit undefined means "this workspace has
         // no error", which must not fall back to the session's error.
-        error:
-          scopedCwd && scopedCwd in testState.providersErrorByWorkspace
-            ? testState.providersErrorByWorkspace[scopedCwd]
-            : testState.providersError,
+        error,
         reload: vi.fn().mockResolvedValue(undefined),
       };
     },
@@ -2254,45 +2260,62 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
       currentModelId?: string;
       loading?: boolean;
       error?: Error;
-    }) =>
-      React.createElement(
-        'button',
-        {
-          'data-testid': 'model-select',
-          // Mirror the real dialog: without an explicit list it offers the
-          // session's ACP models, so a scope-gating assertion sees what the
-          // user would actually get.
-          'data-models': JSON.stringify(
-            props.models ?? mockConnection.models ?? [],
-          ),
-          type: 'button',
-          ...(props.currentModelId !== undefined
-            ? { 'data-current-model-id': props.currentModelId }
-            : {}),
-          'data-loading': props.loading ? 'true' : 'false',
-          'data-error': props.error?.message ?? '',
-          onClick: () => {
-            // Mirror the real confirm(): it refuses while the catalogue is
-            // unresolved and never selects a disabled row, so the click must not
-            // fall back to a pinned disabled entry.
-            if (props.loading || props.error) return;
-            // Same effective list the data-models attribute exposes: an
-            // undefined models prop means the dialog offers the session's ACP
-            // models, so the selection must come from that list too.
-            const offered = props.models ?? mockConnection.models ?? [];
-            const enabled = offered.find((m) => m.id !== '' && !m.disabled)?.id;
-            const id =
-              props.mode === 'image' ||
-              props.mode === 'advisor' ||
-              props.mode === 'vision' ||
-              props.mode === 'voice'
-                ? enabled
-                : 'fast-model-x';
-            if (id !== undefined) props.onSelect?.(id);
+    }) => {
+      const offered = props.models ?? mockConnection.models ?? [];
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          'button',
+          {
+            'data-testid': 'model-select',
+            // Mirror the real dialog: without an explicit list it offers the
+            // session's ACP models, so a scope-gating assertion sees what the
+            // user would actually get.
+            'data-models': JSON.stringify(offered),
+            type: 'button',
+            ...(props.currentModelId !== undefined
+              ? { 'data-current-model-id': props.currentModelId }
+              : {}),
+            'data-loading': props.loading ? 'true' : 'false',
+            'data-error': props.error?.message ?? '',
+            onClick: () => {
+              // Mirror the real confirm(): it refuses while the catalogue is
+              // unresolved and never selects a disabled row, so the click must not
+              // fall back to a pinned disabled entry.
+              if (props.loading || props.error) return;
+              // Same effective list the data-models attribute exposes: an
+              // undefined models prop means the dialog offers the session's ACP
+              // models, so the selection must come from that list too.
+              const enabled = offered.find(
+                (m) => m.id !== '' && !m.disabled,
+              )?.id;
+              const id =
+                props.mode === 'image' ||
+                props.mode === 'advisor' ||
+                props.mode === 'vision' ||
+                props.mode === 'voice'
+                  ? enabled
+                  : 'fast-model-x';
+              if (id !== undefined) props.onSelect?.(id);
+            },
           },
-        },
-        'select model',
-      ),
+          'select model',
+        ),
+        React.createElement(
+          'button',
+          {
+            'data-testid': 'model-select-force',
+            type: 'button',
+            onClick: () => {
+              const id = offered[0]?.id;
+              if (id !== undefined) props.onSelect?.(id);
+            },
+          },
+          'force select first offered model',
+        ),
+      );
+    },
   };
 });
 
@@ -4303,6 +4326,8 @@ beforeEach(() => {
       sessionId: 'session-1',
       prs: [],
     }),
+    setWorkspaceSetting: qualifiedSetWorkspaceSetting,
+    unsetWorkspaceSetting: qualifiedUnsetWorkspaceSetting,
   }));
   mockWorkspace.client.workspaceById.mockClear();
   mockWorkspace.client.sessionStatus.mockReset();

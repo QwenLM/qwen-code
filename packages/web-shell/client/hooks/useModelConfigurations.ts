@@ -11,13 +11,8 @@ const NO_MODELS: DaemonModelConfiguration[] = [];
 export function useModelConfigurations(enabled: boolean, cwd?: string) {
   const { client } = useWorkspace();
   const loader = useCallback(
-    async (target?: string) => ({
-      ...(await (
-        target ? client.workspaceByCwd(target) : client
-      ).modelConfigurations()),
-      cwd: target,
-      client,
-    }),
+    (target?: string) =>
+      (target ? client.workspaceByCwd(target) : client).modelConfigurations(),
     [client],
   );
   const { load, isCurrentData, isCurrentError } = useCwdAttributedLoader(
@@ -27,10 +22,9 @@ export function useModelConfigurations(enabled: boolean, cwd?: string) {
   const result = useDaemonResource(load, { enabled, autoLoad: enabled });
   const signals = useDaemonWorkspaceEventSignals();
   useWorkspaceEventReload(signals?.settingsVersion, result.reload, enabled);
-  // Attribute by the settling request: the resource keeps the previous payload
-  // across a failed load, so a retained `data.cwd` cannot identify the error.
-  const sameClient = result.data?.client === client;
-  const data = isCurrentData() && sameClient ? result.data : undefined;
+  // Attribute by the settling request (cwd + client-bound loader): the resource
+  // keeps the previous payload and error across retargets and client swaps.
+  const data = isCurrentData() ? result.data : undefined;
   const error = isCurrentError() ? result.error : undefined;
   return { ...result, data, error, models: data?.models ?? NO_MODELS };
 }
@@ -38,13 +32,11 @@ export function useModelConfigurations(enabled: boolean, cwd?: string) {
 export function useImageModelConfigurations(enabled: boolean, cwd?: string) {
   const { client } = useWorkspace();
   const loader = useCallback(
-    async (target?: string) => ({
-      ...(await (
-        target ? client.workspaceByCwd(target) : client
-      ).imageModelConfigurations()),
-      cwd: target,
-      client,
-    }),
+    (target?: string) =>
+      (target
+        ? client.workspaceByCwd(target)
+        : client
+      ).imageModelConfigurations(),
     [client],
   );
   const { load, isCurrentData, isCurrentError } = useCwdAttributedLoader(
@@ -52,8 +44,7 @@ export function useImageModelConfigurations(enabled: boolean, cwd?: string) {
     cwd,
   );
   const result = useDaemonResource(load, { enabled, autoLoad: enabled });
-  const sameClient = result.data?.client === client;
-  const data = isCurrentData() && sameClient ? result.data : undefined;
+  const data = isCurrentData() ? result.data : undefined;
   const error = isCurrentError() ? result.error : undefined;
   return { ...result, data, error, models: data?.models ?? NO_MODELS };
 }

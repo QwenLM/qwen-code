@@ -143,6 +143,9 @@ export function useVoiceModelPicker(params: {
   const pendingVoicePickerSourceRef = useRef<
     'command' | 'settings' | undefined
   >(undefined);
+  const pendingVoicePickerScopeRef = useRef<'workspace' | 'user' | undefined>(
+    undefined,
+  );
   const pendingVoicePickerOwnerRef = useRef<string | undefined>(undefined);
   const voicePickerSourceRef = useRef<'command' | 'settings'>('command');
   const voicePickerTargetRef = useRef(mainVoiceTarget);
@@ -151,6 +154,7 @@ export function useVoiceModelPicker(params: {
     () => () => {
       voicePickerRequestRef.current++;
       pendingVoicePickerSourceRef.current = undefined;
+      pendingVoicePickerScopeRef.current = undefined;
     },
     [],
   );
@@ -247,6 +251,7 @@ export function useVoiceModelPicker(params: {
       }
       const request = ++voicePickerRequestRef.current;
       pendingVoicePickerSourceRef.current = source;
+      pendingVoicePickerScopeRef.current = scope;
       pendingVoicePickerOwnerRef.current = target.ownerKey;
       const intentIsCurrent = () =>
         request === voicePickerRequestRef.current &&
@@ -267,10 +272,12 @@ export function useVoiceModelPicker(params: {
         if (!intentIsCurrent()) {
           if (request === voicePickerRequestRef.current) {
             pendingVoicePickerSourceRef.current = undefined;
+            pendingVoicePickerScopeRef.current = undefined;
           }
           return;
         }
         pendingVoicePickerSourceRef.current = undefined;
+        pendingVoicePickerScopeRef.current = undefined;
         voicePickerSourceRef.current = source;
         voicePickerTargetRef.current = target;
         if (status.modelCatalogWarning)
@@ -296,10 +303,12 @@ export function useVoiceModelPicker(params: {
         if (!intentIsCurrent()) {
           if (request === voicePickerRequestRef.current) {
             pendingVoicePickerSourceRef.current = undefined;
+            pendingVoicePickerScopeRef.current = undefined;
           }
           return;
         }
         pendingVoicePickerSourceRef.current = undefined;
+        pendingVoicePickerScopeRef.current = undefined;
         reportError(error, t('model.setVoice'));
       }
     },
@@ -327,25 +336,41 @@ export function useVoiceModelPicker(params: {
 
   useEffect(() => {
     const source = pendingVoicePickerSourceRef.current;
+    if (!source) return;
+    // Resolve from the scope that started the in-flight open, not from
+    // `modelSettingScope`: that state only updates after the catalog load, so a
+    // User-tab pick opened while `modelSettingScope` is `'workspace'` would
+    // otherwise be compared against the secondary workspace and silently dropped.
+    const pendingScope = pendingVoicePickerScopeRef.current;
     const expectedTarget =
-      source === 'settings' ? settingsVoiceTarget : mainVoiceTarget;
-    const expectedSupported =
-      source === 'settings'
-        ? settingsVoiceModelSettingsSupported
-        : voiceModelSettingsSupported;
+      source === 'settings' && pendingScope
+        ? resolveSettingsVoiceTarget({
+            scope: pendingScope,
+            secondarySettingsWorkspaceCwd,
+            mainVoiceTarget,
+            capabilities,
+            ordinaryWorkspaces,
+            hasWorkspaceCatalog,
+          })
+        : mainVoiceTarget;
+    const expectedSupported = supportsVoiceModelSettings(
+      expectedTarget,
+      capabilities?.features ?? [],
+    );
     if (
-      source &&
-      (pendingVoicePickerOwnerRef.current !== expectedTarget?.ownerKey ||
-        !expectedSupported)
+      pendingVoicePickerOwnerRef.current !== expectedTarget?.ownerKey ||
+      !expectedSupported
     ) {
       voicePickerRequestRef.current++;
       pendingVoicePickerSourceRef.current = undefined;
+      pendingVoicePickerScopeRef.current = undefined;
     }
   }, [
+    capabilities,
+    hasWorkspaceCatalog,
     mainVoiceTarget,
-    settingsVoiceModelSettingsSupported,
-    settingsVoiceTarget,
-    voiceModelSettingsSupported,
+    ordinaryWorkspaces,
+    secondarySettingsWorkspaceCwd,
   ]);
 
   useEffect(() => {
@@ -355,6 +380,7 @@ export function useVoiceModelPicker(params: {
     if (source && !sourceSurfaceIsCurrent) {
       voicePickerRequestRef.current++;
       pendingVoicePickerSourceRef.current = undefined;
+      pendingVoicePickerScopeRef.current = undefined;
     }
   }, [activePanel]);
 
@@ -368,6 +394,7 @@ export function useVoiceModelPicker(params: {
     ) {
       voicePickerRequestRef.current++;
       pendingVoicePickerSourceRef.current = undefined;
+      pendingVoicePickerScopeRef.current = undefined;
     }
   }, [mainView, modelDialogMode, showAuthDialog, showFallbacksDialog]);
 
@@ -431,6 +458,7 @@ export function useVoiceModelPicker(params: {
     if (pendingVoicePickerSourceRef.current === 'settings') {
       voicePickerRequestRef.current++;
       pendingVoicePickerSourceRef.current = undefined;
+      pendingVoicePickerScopeRef.current = undefined;
     }
   }, []);
 

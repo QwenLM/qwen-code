@@ -1279,9 +1279,10 @@ export function readSettingsSnapshot(
   options: {
     environment: Readonly<NodeJS.ProcessEnv>;
     workspaceTrusted: boolean;
+    tolerateUnsupportedVersion?: boolean;
   },
 ): LoadedSettings {
-  const { environment } = options;
+  const { environment, tolerateUnsupportedVersion } = options;
   if (typeof environment !== 'object' || environment === null) {
     throw new TypeError('A settings snapshot needs an environment.');
   }
@@ -1293,7 +1294,7 @@ export function readSettingsSnapshot(
       skipWorkspaceSettings: !options.workspaceTrusted,
       workspaceTrusted: options.workspaceTrusted,
     },
-    { environment },
+    { environment, tolerateUnsupportedVersion },
   );
 }
 
@@ -1309,7 +1310,10 @@ export function resolveHomeDirectory(home: string = homedir()): string {
 function readSettingsLayers(
   workspaceDir: string,
   opts: LoadSettingsOptions,
-  snapshotOf?: { readonly environment: Readonly<NodeJS.ProcessEnv> },
+  snapshotOf?: {
+    readonly environment: Readonly<NodeJS.ProcessEnv>;
+    readonly tolerateUnsupportedVersion?: boolean;
+  },
 ): LoadedSettings {
   // A snapshot reads through the given environment and writes nothing. Every
   // step below that writes a file or `process.env` must be skipped when
@@ -1551,6 +1555,7 @@ function readSettingsLayers(
           typeof versionValue === 'number' && versionValue < SETTINGS_VERSION;
         if (
           snapshot &&
+          !snapshotOf.tolerateUnsupportedVersion &&
           hasVersionKey &&
           !(Number.isInteger(versionValue) && (versionValue as number) >= 1)
         ) {
@@ -1624,9 +1629,13 @@ function readSettingsLayers(
           snapshot &&
           settingsObject[SETTINGS_VERSION_KEY] !== SETTINGS_VERSION
         ) {
-          throw new Error(
-            `Settings file has an unsupported ${SETTINGS_VERSION_KEY}.`,
-          );
+          if (snapshotOf.tolerateUnsupportedVersion) {
+            settingsObject[SETTINGS_VERSION_KEY] = SETTINGS_VERSION;
+          } else {
+            throw new Error(
+              `Settings file has an unsupported ${SETTINGS_VERSION_KEY}.`,
+            );
+          }
         }
 
         // Attach corruption state propagated from the parent via env vars.

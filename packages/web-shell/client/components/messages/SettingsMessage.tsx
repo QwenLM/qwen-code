@@ -485,6 +485,7 @@ function SettingInput({
   onCommit,
   onValidationError,
   onClearError,
+  onClearValidationError,
   placeholder,
   className = 'w-[min(80px,50vw)] max-md:w-full',
 }: {
@@ -499,6 +500,7 @@ function SettingInput({
   onCommit: (value: unknown) => unknown;
   onValidationError: (message: string) => void;
   onClearError: () => void;
+  onClearValidationError: () => void;
   placeholder?: string;
   className?: string;
 }) {
@@ -506,8 +508,22 @@ function SettingInput({
   const currentValue = String(value ?? '');
   const [draft, setDraft] = useState(currentValue);
   const skipBlurCommitRef = useRef(false);
+  const prevValueRef = useRef(currentValue);
+  const clearValidationErrorRef = useRef(onClearValidationError);
+  clearValidationErrorRef.current = onClearValidationError;
 
-  useEffect(() => setDraft(currentValue), [currentValue]);
+  useEffect(() => {
+    setDraft(currentValue);
+    if (prevValueRef.current !== currentValue) {
+      prevValueRef.current = currentValue;
+      clearValidationErrorRef.current();
+    }
+  }, [currentValue]);
+
+  // A draft-local validation error belongs to this mounted input's edit, so
+  // unmounting the row (category/scope switch or filter change) clears it
+  // instead of annotating a fresh valid value on remount.
+  useEffect(() => () => clearValidationErrorRef.current(), []);
 
   const commit = (event?: React.FocusEvent<HTMLInputElement>) => {
     if (skipBlurCommitRef.current) {
@@ -681,7 +697,7 @@ export function SettingsMessage({
   const categoryButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [navOverflow, setNavOverflow] = useState({ left: false, right: false });
   const [fieldErrors, setFieldErrors] = useState<
-    Readonly<Record<string, string>>
+    Readonly<Record<string, { message: string; local?: boolean }>>
   >({});
   const [dismissedAlertKey, setDismissedAlertKey] = useState<string | null>(
     null,
@@ -1071,12 +1087,13 @@ export function SettingsMessage({
   // failed or in-flight workspace save cannot disable or annotate the same
   // key's User row after a scope switch. Same shape as restartPendingKeys.
   const setFieldError = useCallback(
-    (key: string, nextError: string) => {
+    (key: string, nextError: string, local = false) => {
       const scopedKey = `${scope}:${key}`;
       setFieldErrors((current) =>
-        current[scopedKey] === nextError
+        current[scopedKey]?.message === nextError &&
+        Boolean(current[scopedKey]?.local) === local
           ? current
-          : { ...current, [scopedKey]: nextError },
+          : { ...current, [scopedKey]: { message: nextError, local } },
       );
     },
     [scope],
@@ -1094,6 +1111,15 @@ export function SettingsMessage({
     },
     [scope],
   );
+
+  const clearLocalFieldError = useCallback((scopedKey: string) => {
+    setFieldErrors((current) => {
+      if (!current[scopedKey]?.local) return current;
+      const next = { ...current };
+      delete next[scopedKey];
+      return next;
+    });
+  }, []);
 
   const startKeyWork = useCallback(
     (key: string): boolean => {
@@ -1516,6 +1542,7 @@ export function SettingsMessage({
       );
     }
 
+    const scopedKey = `${scope}:${setting.key}`;
     return (
       <SettingInput
         name={setting.key}
@@ -1531,15 +1558,16 @@ export function SettingsMessage({
         minimum={setting.minimum}
         maximum={setting.maximum}
         disabled={disabled}
-        invalid={Boolean(fieldErrors[`${scope}:${setting.key}`])}
+        invalid={Boolean(fieldErrors[scopedKey])}
         className={
           setting.type === 'number' || setting.type === 'integer'
             ? undefined
             : 'w-[min(220px,50vw)] max-md:w-full'
         }
         onCommit={(next) => handleSetValue(setting.key, next)}
-        onValidationError={(err) => setFieldError(setting.key, err)}
+        onValidationError={(err) => setFieldError(setting.key, err, true)}
         onClearError={() => clearFieldError(setting.key)}
+        onClearValidationError={() => clearLocalFieldError(scopedKey)}
       />
     );
   };
@@ -1859,7 +1887,7 @@ export function SettingsMessage({
               .filter(Boolean)
               .join(' · ') || undefined
           }
-          error={fieldErrors[`${scope}:${setting.key}`]}
+          error={fieldErrors[`${scope}:${setting.key}`]?.message}
           metadata={
             primaryBadge || restartHintBadge ? (
               <>
@@ -1895,6 +1923,49 @@ export function SettingsMessage({
       </div>
     );
   };
+
+  const handleScopeChange = useCallback(
+    (nextScope: Scope) => {
+      // Mark the user-chosen scope as applied so echoing it back through
+      // initialScope does not trigger the deep-link clamp on a deliberate
+      // manual switch (e.g. inspecting Workspace settings in standalone).
+      appliedInitialScopeRef.current = nextScope;
+      // No bulk error clear here: errors are keyed by the scope that issued
+      // the write, so they cannot bleed into the other scope's rows, and a
+      // failure that lands after the user left must still be visible when
+      // they come back rather than being silently discarded.
+      setScope(nextScope);
+      const nextCategories = buildCategories(nextScope);
+      if (
+        hasManualCategorySelectionRef.current &&
+        nextCategories.some((category) => category.id === activeCategory)
+      ) {
+        onNavigationChange?.({ scope: nextScope });
+        return;
+      }
+      // The next scope no longer offers the active category (e.g. the
+      // workspace-only Workspace group). Emit the resolved fallback
+      // category (or undefined to clear when none remain) so the URL never
+      // claims a hidden category.
+      const resolved =
+        initialCategory &&
+        nextCategories.some((category) => category.id === initialCategory)
+          ? initialCategory
+          : nextCategories[0]?.id;
+      if (resolved) setActiveCategory(resolved);
+      onNavigationChange?.({ scope: nextScope, category: resolved });
+    },
+    [activeCategory, buildCategories, initialCategory, onNavigationChange],
+  );
+
+  const hasVisibleCategoryContent =
+    activeRows.length > 0 ||
+    Boolean(modelPreferencesCwd) ||
+    Boolean(showModelManagement && modelManagementSectionProps) ||
+    Boolean(showConnections && connections) ||
+    Boolean(showArchivedSessions) ||
+    Boolean(showWorkspaceDirectories && workspaceDirectoriesSection) ||
+    Boolean(showDesktopConversations && desktopConversationsSection);
 
   return (
     <div
@@ -1945,37 +2016,7 @@ export function SettingsMessage({
       <Tabs
         value={scope}
         className="flex min-h-0 flex-1 flex-col gap-0"
-        onValueChange={(next) => {
-          const nextScope = next as Scope;
-          // Mark the user-chosen scope as applied so echoing it back through
-          // initialScope does not trigger the deep-link clamp on a deliberate
-          // manual switch (e.g. inspecting Workspace settings in standalone).
-          appliedInitialScopeRef.current = nextScope;
-          // No bulk error clear here: errors are keyed by the scope that issued
-          // the write, so they cannot bleed into the other scope's rows, and a
-          // failure that lands after the user left must still be visible when
-          // they come back rather than being silently discarded.
-          setScope(nextScope);
-          const nextCategories = buildCategories(nextScope);
-          if (
-            hasManualCategorySelectionRef.current &&
-            nextCategories.some((category) => category.id === activeCategory)
-          ) {
-            onNavigationChange?.({ scope: nextScope });
-            return;
-          }
-          // The next scope no longer offers the active category (e.g. the
-          // workspace-only Workspace group). Emit the resolved fallback
-          // category (or undefined to clear when none remain) so the URL never
-          // claims a hidden category.
-          const resolved =
-            initialCategory &&
-            nextCategories.some((category) => category.id === initialCategory)
-              ? initialCategory
-              : nextCategories[0]?.id;
-          if (resolved) setActiveCategory(resolved);
-          onNavigationChange?.({ scope: nextScope, category: resolved });
-        }}
+        onValueChange={(next) => handleScopeChange(next as Scope)}
       >
         {restartPending && !showScopeTabs && (
           <div className="border-b border-border px-3 py-2 max-md:py-1.5">
@@ -2297,6 +2338,37 @@ export function SettingsMessage({
                 )}
                 {showWorkspaceDirectories && workspaceDirectoriesSection}
                 {showDesktopConversations && desktopConversationsSection}
+                {!hasVisibleCategoryContent && (
+                  <Empty className="border border-border bg-card py-12">
+                    <EmptyHeader>
+                      <EmptyMedia variant="icon">
+                        <CategoryIcon category={activeGroup.id} />
+                      </EmptyMedia>
+                      <EmptyTitle>
+                        {t(
+                          scope === 'workspace'
+                            ? 'settings.scope.noWorkspaceSettingsInCategory'
+                            : 'settings.scope.noSettingsInCategory',
+                        )}
+                      </EmptyTitle>
+                    </EmptyHeader>
+                    {scope === 'workspace' && showScopeTabs && (
+                      <EmptyContent>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            hasManualCategorySelectionRef.current = true;
+                            handleScopeChange('user');
+                          }}
+                        >
+                          {t('settings.scope.switchToUser')}
+                        </Button>
+                      </EmptyContent>
+                    )}
+                  </Empty>
+                )}
               </div>
             )}
           </section>

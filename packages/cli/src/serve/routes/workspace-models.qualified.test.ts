@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { registerWorkspaceModelsRoutes } from './workspace-models.js';
+import { SETTINGS_VERSION } from '../../config/settings.js';
 import {
   WorkspaceGenerationClosedError,
   createWorkspaceRegistry,
@@ -188,4 +189,60 @@ describe('GET /workspaces/:workspace/models', () => {
       .get('/workspaces/secondary/models')
       .expect(503);
   });
+
+  it('resolves ${VAR} on legacy GET /workspace/models from deps.env rather than process.env', async () => {
+    writeSettings(path.join(primaryCwd, '.qwen'), {
+      modelProviders: {
+        openai: [{ id: 'primary-model', baseUrl: '${PRIMARY_BASE_URL}' }],
+      },
+    });
+    const prev = process.env['PRIMARY_BASE_URL'];
+    process.env['PRIMARY_BASE_URL'] = 'https://process-env.example/v1';
+    try {
+      const app = makeApp({
+        daemonEnv: { PRIMARY_BASE_URL: 'https://primary-runtime.example/v1' },
+      });
+      const res = await request(app).get('/workspace/models').expect(200);
+      expect(res.body.models[0].baseUrl).toBe(
+        'https://primary-runtime.example/v1',
+      );
+    } finally {
+      if (prev === undefined) delete process.env['PRIMARY_BASE_URL'];
+      else process.env['PRIMARY_BASE_URL'] = prev;
+    }
+  });
+
+  it.each([
+    ['/workspace/models', () => primaryCwd, 'primary-model'],
+    ['/workspaces/secondary/models', () => secondaryCwd, 'secondary-model'],
+  ] as const)(
+    'GET %s tolerates a future or non-numeric $version in memory without rewriting the file',
+    async (url, getCwd, expectedModelId) => {
+      const file = path.join(getCwd(), '.qwen', 'settings.json');
+      for (const version of [SETTINGS_VERSION + 5, '5']) {
+        const raw = JSON.stringify(
+          {
+            $version: version,
+            modelProviders: {
+              openai: [
+                {
+                  id: expectedModelId,
+                  baseUrl: 'https://versioned.example/v1',
+                },
+              ],
+            },
+          },
+          null,
+          2,
+        );
+        fs.writeFileSync(file, raw);
+
+        const res = await request(makeApp()).get(url).expect(200);
+        expect(
+          (res.body.models as Array<{ modelId: string }>).map((m) => m.modelId),
+        ).toEqual([expectedModelId]);
+        expect(fs.readFileSync(file, 'utf8')).toBe(raw);
+      }
+    },
+  );
 });

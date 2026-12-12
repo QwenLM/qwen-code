@@ -309,6 +309,7 @@ function buildSettingsResponse(
   const loaded = readSettingsSnapshot(boundWorkspace, {
     environment,
     workspaceTrusted,
+    tolerateUnsupportedVersion: true,
   });
   const settings: SettingDescriptor[] = [];
   for (const key of keys) {

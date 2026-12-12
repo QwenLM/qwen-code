@@ -217,6 +217,7 @@ export function registerWorkspaceModelsRoutes(
       const loaded = readSettingsSnapshot(cwd, {
         environment,
         workspaceTrusted: trusted !== false,
+        tolerateUnsupportedVersion: true,
       });
       res.json({
         models: listImageModelConfigurations(loaded, includeSubscription),
@@ -281,6 +282,7 @@ export function registerWorkspaceModelsRoutes(
       const loaded = readSettingsSnapshot(workspaceCwd, {
         environment,
         workspaceTrusted: trusted !== false,
+        tolerateUnsupportedVersion: true,
       });
       res.json({ models: listModelConfigurations(loaded) });
     } catch (error) {

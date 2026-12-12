@@ -86,6 +86,9 @@ let bridgeRenders = 0;
 let snapshots: Array<SecondarySettingsSnapshot | undefined> = [];
 let bumpHost: (() => void) | undefined;
 let hookSettingsIdentities: unknown[] = [];
+const sharedReloadRef: { current: (() => Promise<unknown>) | undefined } = {
+  current: undefined,
+};
 
 const publish = (snapshot: SecondarySettingsSnapshot | undefined) => {
   snapshots.push(snapshot);
@@ -109,7 +112,7 @@ function Host({
   return (
     <SecondaryWorkspaceSettingsBridge
       workspaceCwd={workspaceCwd}
-      reloadRef={{ current: undefined }}
+      reloadRef={sharedReloadRef}
       onSettingsChange={
         stableCallback ? publish : (snapshot) => publish(snapshot)
       }
@@ -153,6 +156,7 @@ afterEach(() => {
   snapshots = [];
   bumpHost = undefined;
   hookSettingsIdentities = [];
+  sharedReloadRef.current = undefined;
   hoisted.workspaceSettings.mockReset();
   hoisted.setWorkspaceSetting.mockReset();
   hoisted.loadSettingsStatus.mockReset();
@@ -254,6 +258,30 @@ describe('SecondaryWorkspaceSettingsBridge snapshot publication', () => {
     root = undefined;
 
     expect(snapshots.at(-1)).toBeUndefined();
+  });
+
+  it('publishes reloadRef on mount, invokes secondary reload, and clears reloadRef on unmount', async () => {
+    hoisted.workspaceSettings.mockResolvedValue(
+      status([descriptor('fastModel', 'secondary-fast')]),
+    );
+    expect(sharedReloadRef.current).toBeUndefined();
+
+    await mount(<Host workspaceCwd="/work/secondary" />);
+    expect(typeof sharedReloadRef.current).toBe('function');
+
+    hoisted.workspaceSettings.mockClear();
+    await act(async () => {
+      await sharedReloadRef.current?.();
+    });
+    expect(hoisted.workspaceSettings).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root?.unmount();
+      await Promise.resolve();
+    });
+    root = undefined;
+
+    expect(sharedReloadRef.current).toBeUndefined();
   });
 });
 

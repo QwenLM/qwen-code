@@ -6,23 +6,33 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { DaemonUnavailableError } from '../daemon/availability.js';
 import { useModelConfigurations } from './useModelConfigurations';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const { load, workspaceByCwd } = vi.hoisted(() => {
+const { load, workspaceByCwd, clientHolder, makeClient } = vi.hoisted(() => {
   const load = vi.fn();
+  const workspaceByCwd = vi.fn(() => ({ modelConfigurations: load }));
+  const makeClient = (customLoad = load) => ({
+    modelConfigurations: customLoad,
+    workspaceByCwd: vi.fn((cwd: string) => {
+      workspaceByCwd(cwd);
+      return { modelConfigurations: customLoad };
+    }),
+  });
   return {
     load,
-    workspaceByCwd: vi.fn(() => ({ modelConfigurations: load })),
+    workspaceByCwd,
+    makeClient,
+    clientHolder: { current: makeClient() },
   };
 });
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  useWorkspace: () => ({ client }),
+  useWorkspace: () => ({ client: clientHolder.current }),
 }));
 vi.mock('../daemon/session/DaemonSessionProvider', () => ({
   useDaemonWorkspaceEventSignals: () => undefined,
 }));
-const client = { modelConfigurations: load, workspaceByCwd };
 let root: Root | undefined;
 let result: ReturnType<typeof useModelConfigurations>;
 function Host({ enabled, cwd }: { enabled: boolean; cwd?: string }) {
@@ -38,6 +48,7 @@ async function render(enabled: boolean, cwd?: string) {
 afterEach(async () => {
   await act(async () => root?.unmount());
   root = undefined;
+  clientHolder.current = makeClient();
   vi.clearAllMocks();
 });
 
@@ -75,4 +86,36 @@ it('reads the session catalog when no workspace is selected', async () => {
   await render(true);
   expect(workspaceByCwd).not.toHaveBeenCalled();
   expect(result.models.map((m) => m.modelId)).toEqual(['session']);
+});
+
+it('drops a retained session error and data when the workspace client is replaced', async () => {
+  const c1Load = vi.fn().mockRejectedValueOnce(new Error('C1 failed'));
+  clientHolder.current = makeClient(c1Load);
+  await render(true);
+  expect(result.error?.message).toBe('C1 failed');
+
+  // Swap to a pending client at session scope (cwd stays undefined on both
+  // sides): the previous client's retained error must not bleed across.
+  const c2Load = vi.fn(() => new Promise(() => {}));
+  clientHolder.current = makeClient(c2Load);
+  await render(true);
+  expect(result.error).toBeUndefined();
+
+  // Swallowed unavailability rejection on C2 must likewise never revive C1's error.
+  const c3Load = vi.fn().mockRejectedValueOnce(new DaemonUnavailableError());
+  clientHolder.current = makeClient(c3Load);
+  await render(true);
+  expect(result.error).toBeUndefined();
+
+  // Succeed on C4, then swap to a pending C5: retained data must clear too.
+  const c4Load = vi.fn().mockResolvedValueOnce({ models: [{ modelId: 'c4' }] });
+  clientHolder.current = makeClient(c4Load);
+  await render(true);
+  expect(result.models.map((m) => m.modelId)).toEqual(['c4']);
+
+  const c5Load = vi.fn(() => new Promise(() => {}));
+  clientHolder.current = makeClient(c5Load);
+  await render(true);
+  expect(result.data).toBeUndefined();
+  expect(result.models).toEqual([]);
 });

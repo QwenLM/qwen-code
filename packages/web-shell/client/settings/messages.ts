@@ -101,6 +101,11 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Saved to this workspace (.qwen/settings.json).',
   'settings.scope.userFileHint':
     'Saved globally for all workspaces (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'Settings in this category are only configurable in User scope.',
+  'settings.scope.noSettingsInCategory':
+    'No configurable settings in this category.',
+  'settings.scope.switchToUser': 'Switch to User settings',
   'settings.search.placeholder': 'Search settings…',
   'settings.search.ariaLabel': 'Search settings',
   'settings.search.clear': 'Clear search',
@@ -280,6 +285,10 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '修改将写入当前工作区的 .qwen/settings.json。',
   'settings.scope.userFileHint':
     '修改将写入全局配置 ~/.qwen/settings.json，对所有工作区生效。',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    '此分类中的设置仅可在“用户”作用域中配置。',
+  'settings.scope.noSettingsInCategory': '此分类下暂无可配置项。',
+  'settings.scope.switchToUser': '切换到用户设置',
   'settings.search.placeholder': '搜索设置…',
   'settings.search.ariaLabel': '搜索设置',
   'settings.search.clear': '清空搜索',
@@ -783,6 +792,11 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Сохраняется в эту рабочую область (.qwen/settings.json).',
   'settings.scope.userFileHint':
     'Сохраняется глобально для всех рабочих областей (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'Настройки в этой категории доступны только в пользовательской области.',
+  'settings.scope.noSettingsInCategory':
+    'В этой категории нет доступных настроек.',
+  'settings.scope.switchToUser': 'Перейти к пользовательским настройкам',
   'settings.search.placeholder': 'Поиск настроек…',
   'settings.search.ariaLabel': 'Поиск настроек',
   'settings.search.clear': 'Очистить поиск',
@@ -1228,6 +1242,11 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'يُحفظ في مساحة العمل هذه (.qwen/settings.json).',
   'settings.scope.userFileHint':
     'يُحفظ بشكل عام لجميع مساحات العمل (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'لا تتوفر إعدادات هذه الفئة إلا في نطاق المستخدم.',
+  'settings.scope.noSettingsInCategory':
+    'لا توجد إعدادات قابلة للتعديل في هذه الفئة.',
+  'settings.scope.switchToUser': 'التبديل إلى إعدادات المستخدم',
   'settings.search.placeholder': 'ابحث في الإعدادات…',
   'settings.search.ariaLabel': 'البحث في الإعدادات',
   'settings.search.clear': 'مسح البحث',

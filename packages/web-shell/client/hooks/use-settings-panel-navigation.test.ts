@@ -40,11 +40,11 @@ describe('dispatchSettingsSubDialog catalog refresh', () => {
     expect(deps.reloadProviders).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves the refresh to the scoped catalogs for a workspace-scope advisor pick', () => {
+  it('still refreshes the session catalogs for advisorModel regardless of scope', () => {
     const deps = makeDeps('/work/secondary');
     dispatchSettingsSubDialog('advisorModel', 'workspace', deps);
-    expect(deps.reloadModelConfigurations).not.toHaveBeenCalled();
-    expect(deps.reloadProviders).not.toHaveBeenCalled();
+    expect(deps.reloadModelConfigurations).toHaveBeenCalledTimes(1);
+    expect(deps.reloadProviders).toHaveBeenCalledTimes(1);
   });
 
   it('records the Settings workspace for non-voice keys and never for voice', () => {

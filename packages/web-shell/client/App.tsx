@@ -16547,15 +16547,6 @@ export function App({
     : providersState;
   const modelConfigurations = useModelConfigurations(projectFeaturesAvailable);
   const reloadModelConfigurations = modelConfigurations.reload;
-  const settingsModelConfigurations = useModelConfigurations(
-    projectFeaturesAvailable &&
-      modelDialogMode === 'advisor' &&
-      scopedCatalogActive,
-    modelSettingWorkspaceCwd,
-  );
-  const pickerModelConfigurations = scopedCatalogActive
-    ? settingsModelConfigurations
-    : modelConfigurations;
   const imageModelConfigurations = useImageModelConfigurations(
     projectFeaturesAvailable && modelDialogMode === 'image',
     scopedCatalogActive ? modelSettingWorkspaceCwd : activeWorkspaceCwd,
@@ -16858,13 +16849,14 @@ export function App({
         workspaceSettings,
         targetedWorkspaceSettings,
         providers: pickerProvidersState.providers,
-        connectionModels: connection.models ?? [],
+        connectionModels: scopedCatalogActive ? [] : (connection.models ?? []),
       }),
     [
       connection.models,
       modelSettingScope,
       modelSettingWorkspaceCwd,
       pickerProvidersState.providers,
+      scopedCatalogActive,
       secondarySettingsSnapshot,
       targetedWorkspaceSettings,
       workspaceSettings,
@@ -16873,8 +16865,13 @@ export function App({
   // The scoped catalog for the Settings-selected workspace. Fast and Vision get
   // their own arrays: a shared one would show each role the other's stored value
   // as a locked phantom row that arrow keys can land on.
+  const scopedCatalogReady =
+    scopedCatalogActive &&
+    !pickerProvidersState.loading &&
+    !pickerProvidersState.error &&
+    pickerProvidersState.data !== undefined;
   const scopedWorkspaceCatalog = useMemo<ModelDialogModel[]>(() => {
-    if (!scopedCatalogActive) return [];
+    if (!scopedCatalogReady) return [];
     return pickerProvidersState.providers.flatMap((provider) =>
       provider.models
         .filter(
@@ -16892,10 +16889,10 @@ export function App({
           modalities: model.modalities,
         })),
     );
-  }, [scopedCatalogActive, pickerProvidersState.providers]);
+  }, [scopedCatalogReady, pickerProvidersState.providers]);
   const withStoredValue = useCallback(
     (current: string | undefined): ModelDialogModel[] => {
-      if (!scopedCatalogActive) return [];
+      if (!scopedCatalogReady) return [];
       if (
         typeof current !== 'string' ||
         !current ||
@@ -16915,7 +16912,7 @@ export function App({
         },
       ];
     },
-    [scopedCatalogActive, scopedWorkspaceCatalog],
+    [scopedCatalogReady, scopedWorkspaceCatalog],
   );
   const fastPickerModels = useMemo(
     () => withStoredValue(currentFastModel),
@@ -16926,23 +16923,21 @@ export function App({
     [withStoredValue, currentVisionModel],
   );
   const roleModelsReady =
-    !pickerModelConfigurations.loading &&
-    !pickerModelConfigurations.error &&
-    pickerModelConfigurations.data !== undefined;
+    !modelConfigurations.loading &&
+    !modelConfigurations.error &&
+    modelConfigurations.data !== undefined;
   const advisorModels: ModelDialogModel[] =
-    roleModelsReady &&
-    !pickerProvidersState.loading &&
-    !pickerProvidersState.error
+    roleModelsReady && !providersState.loading && !providersState.error
       ? [
           { id: '', label: t('model.useMain') },
-          ...pickerProvidersState.providers.flatMap((provider) =>
+          ...providersState.providers.flatMap((provider) =>
             provider.models.flatMap((model) => {
               if (
                 model.isRuntime ||
                 !isVisibleComposerModel({ id: model.modelId })
               )
                 return [];
-              const configuration = pickerModelConfigurations.models.find(
+              const configuration = modelConfigurations.models.find(
                 (entry) => entry.key === model.configurationKey,
               );
               const id =
@@ -25299,7 +25294,12 @@ export function App({
 
   const handleFastModelSelect = useCallback(
     (modelId: string) => {
-      if (!projectFeaturesAvailable) return;
+      if (
+        !projectFeaturesAvailable ||
+        (scopedCatalogActive &&
+          fastPickerModels.some((m) => m.id === modelId && m.disabled))
+      )
+        return;
       if (
         !workspaceContextActive ||
         (modelSettingWorkspaceCwd && modelSettingScope === 'workspace')
@@ -25362,6 +25362,7 @@ export function App({
     [
       blockCommand,
       closePanel,
+      fastPickerModels,
       sendPrompt,
       streamingState,
       reportError,
@@ -25369,6 +25370,7 @@ export function App({
       reloadAfterModelWrite,
       modelSettingScope,
       modelSettingWorkspaceCwd,
+      scopedCatalogActive,
       sessionOwnerGuard,
       isGoalGateBlocked,
       projectFeaturesAvailable,
@@ -25379,7 +25381,12 @@ export function App({
 
   const handleVisionModelSelect = useCallback(
     (modelId: string) => {
-      if (!projectFeaturesAvailable) return;
+      if (
+        !projectFeaturesAvailable ||
+        (scopedCatalogActive &&
+          visionPickerModels.some((m) => m.id === modelId && m.disabled))
+      )
+        return;
       // Model IDs from the picker arrive in ACP format: `modelId(authType)`.
       // Core's resolveVisionModelSelection() expects `authType:modelId`.
       const encoded = encodeVisionModelForSetting(modelId);
@@ -25402,6 +25409,8 @@ export function App({
       writeScopedModelSetting,
       reloadAfterModelWrite,
       reportError,
+      scopedCatalogActive,
+      visionPickerModels,
       writeModelSetting,
       reloadTargetedWorkspaceSettings,
       t,
@@ -27066,8 +27075,7 @@ export function App({
                 models={modelDialogModels[modelDialogMode]}
                 loading={
                   modelDialogMode === 'advisor'
-                    ? pickerProvidersState.loading ||
-                      pickerModelConfigurations.loading
+                    ? providersState.loading || modelConfigurations.loading
                     : scopedCatalogActive &&
                       (modelDialogMode === 'fast' ||
                         modelDialogMode === 'vision') &&
@@ -27075,8 +27083,7 @@ export function App({
                 }
                 error={
                   modelDialogMode === 'advisor'
-                    ? (pickerProvidersState.error ??
-                      pickerModelConfigurations.error)
+                    ? (providersState.error ?? modelConfigurations.error)
                     : scopedCatalogActive &&
                         (modelDialogMode === 'fast' ||
                           modelDialogMode === 'vision')

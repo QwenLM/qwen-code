@@ -35,15 +35,21 @@ export function useCwdAttributedLoader<T>(
   const available = useDaemonAvailability() === 'available';
   const controller = useDaemonAvailabilityController();
   const attemptRef = useRef(0);
-  const dataCwdRef = useRef<string | undefined>(undefined);
-  const errorCwdRef = useRef<string | undefined>(undefined);
+  const dataStampRef = useRef<
+    | { cwd: string | undefined; loader: (cwd?: string) => Promise<T> }
+    | undefined
+  >(undefined);
+  const errorStampRef = useRef<
+    | { cwd: string | undefined; loader: (cwd?: string) => Promise<T> }
+    | undefined
+  >(undefined);
   const load = useCallback(async () => {
     const seq = ++attemptRef.current;
     try {
       const value = await loader(cwd);
       if (seq === attemptRef.current) {
-        dataCwdRef.current = cwd;
-        errorCwdRef.current = undefined;
+        dataStampRef.current = { cwd, loader };
+        errorStampRef.current = undefined;
       }
       return value;
     } catch (error) {
@@ -54,12 +60,24 @@ export function useCwdAttributedLoader<T>(
         !available ||
         (controller != null && controller.getSnapshot() !== 'available');
       if (seq === attemptRef.current && !swallowed) {
-        errorCwdRef.current = cwd;
+        errorStampRef.current = { cwd, loader };
       }
       throw error;
     }
   }, [available, controller, cwd, loader]);
-  const isCurrentData = useCallback(() => dataCwdRef.current === cwd, [cwd]);
-  const isCurrentError = useCallback(() => errorCwdRef.current === cwd, [cwd]);
+  const isCurrentData = useCallback(
+    () =>
+      dataStampRef.current !== undefined &&
+      dataStampRef.current.cwd === cwd &&
+      dataStampRef.current.loader === loader,
+    [cwd, loader],
+  );
+  const isCurrentError = useCallback(
+    () =>
+      errorStampRef.current !== undefined &&
+      errorStampRef.current.cwd === cwd &&
+      errorStampRef.current.loader === loader,
+    [cwd, loader],
+  );
   return { load, isCurrentData, isCurrentError };
 }

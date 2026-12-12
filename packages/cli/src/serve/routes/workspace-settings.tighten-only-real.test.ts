@@ -131,6 +131,65 @@ describe('tighten-only clear against the real settings loader', () => {
     },
   );
 
+  it.each(['/workspace/settings', '/workspaces/primary/settings'])(
+    'GET %s tolerates an unsupported $version in memory without rewriting the file',
+    async (url) => {
+      seed({}, {});
+      const { app } =
+        url === '/workspace/settings'
+          ? makeRealApp()
+          : makeQualifiedApp({
+              workspaceCwd: workspace,
+              effectiveEnv: { QWEN_HOME: join(home, '.qwen') },
+            });
+      for (const version of [SETTINGS_VERSION + 5, '5']) {
+        const raw = JSON.stringify({
+          $version: version,
+          ui: { hideTips: true },
+        });
+        writeFileSync(workspaceFile, raw);
+        const res = await request(app).get(url).expect(200);
+        expect(res.body.settings).toContainEqual(
+          expect.objectContaining({
+            key: 'ui.hideTips',
+            values: expect.objectContaining({ workspace: true }),
+          }),
+        );
+        expect(readFileSync(workspaceFile, 'utf8')).toBe(raw);
+        expect(readdirSync(join(workspace, '.qwen'))).toEqual([
+          'settings.json',
+        ]);
+      }
+    },
+  );
+
+  it('GET /workspaces/:workspace/settings reads user settings from the runtime overlay rather than process.env', async () => {
+    seed({ serve: { maxSessions: 11 } }, {});
+    const overlayHome = join(root, 'overlay-home');
+    mkdirSync(overlayHome, { recursive: true });
+    writeFileSync(
+      join(overlayHome, 'settings.json'),
+      JSON.stringify({
+        $version: SETTINGS_VERSION,
+        serve: { maxSessions: 137 },
+      }),
+    );
+    const { app } = makeQualifiedApp({
+      workspaceCwd: workspace,
+      effectiveEnv: { QWEN_HOME: overlayHome },
+    });
+
+    const res = await request(app)
+      .get('/workspaces/primary/settings')
+      .expect(200);
+    expect(res.body.settings).toContainEqual(
+      expect.objectContaining({
+        key: 'serve.maxSessions',
+        values: expect.objectContaining({ user: 137 }),
+      }),
+    );
+  });
+
   it('clears a stored override the merge strips because User already sets it', async () => {
     // User true + workspace true: the workspace value cannot tighten, so the
     // merge drops the workspace contribution while the raw workspace scope

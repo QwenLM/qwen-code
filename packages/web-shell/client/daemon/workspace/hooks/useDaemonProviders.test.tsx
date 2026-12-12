@@ -18,8 +18,8 @@ import { DaemonUnavailableError } from '../../availability.js';
 // The hook delegates to `actions.loadProviders(workspaceCwd)`, so this mock
 // dispatches on that argument the way the real action does; that delegation is
 // what keeps the action's timeout wrapper on the scoped read too.
-const { loadProviders, actions, signals, workspaceLoads, session } = vi.hoisted(
-  () => {
+const { loadProviders, actionsHolder, signals, workspaceLoads, session } =
+  vi.hoisted(() => {
     const loads = new Map<string, () => Promise<unknown>>();
     const session = {
       status: undefined as unknown,
@@ -30,19 +30,19 @@ const { loadProviders, actions, signals, workspaceLoads, session } = vi.hoisted(
       if (session.error) throw session.error;
       return session.status;
     });
+    const baseActions = { loadProviders: fn };
     return {
       loadProviders: fn,
-      actions: { loadProviders: fn },
+      actionsHolder: { current: baseActions, base: baseActions },
       signals: {
         current: { settingsVersion: 1 } as { settingsVersion: number },
       },
       workspaceLoads: loads,
       session,
     };
-  },
-);
+  });
 vi.mock('../DaemonWorkspaceProvider.js', () => ({
-  useDaemonWorkspaceActions: () => actions,
+  useDaemonWorkspaceActions: () => actionsHolder.current,
 }));
 vi.mock('../../session/DaemonSessionProvider.js', () => ({
   useDaemonWorkspaceEventSignals: () => signals.current,
@@ -87,6 +87,7 @@ describe('useDaemonProviders', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    actionsHolder.current = actionsHolder.base;
   });
 
   it('auto-loads and normalizes the provider/current output', async () => {
@@ -419,6 +420,7 @@ describe('useDaemonProviders session read with the real payload shape', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    actionsHolder.current = actionsHolder.base;
   });
 
   it('exposes the session catalog even though the payload echoes workspaceCwd', async () => {
@@ -475,5 +477,49 @@ describe('useDaemonProviders session read with the real payload shape', () => {
     for (const o of observed.filter((x) => x.cwd === '/b')) {
       expect(o.error).toBeUndefined();
     }
+  });
+
+  it('surfaces a session-scope error and drops retained session state when workspace actions swap', async () => {
+    session.error = new Error('session providers failed');
+    let result: ReturnType<typeof useDaemonProviders> | undefined;
+    function TestComponent() {
+      result = useDaemonProviders({ autoLoad: true });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<TestComponent />);
+    });
+    expect(result?.error?.message).toBe('session providers failed');
+
+    // Swap workspace actions (reconnect / client replacement) at session scope:
+    // cwd stays undefined on both sides, so the loader stamp must clear the old error.
+    actionsHolder.current = {
+      loadProviders: vi.fn(() => new Promise(() => {})),
+    };
+    await act(async () => {
+      root.render(<TestComponent />);
+    });
+    expect(result?.error).toBeUndefined();
+
+    // Succeed on a new client, then swap again to a pending client: data must clear too.
+    actionsHolder.current = {
+      loadProviders: vi.fn(async () => status(SESSION_CWD, 'fresh-session')),
+    };
+    await act(async () => {
+      root.render(<TestComponent />);
+    });
+    expect(
+      result?.providers.flatMap((p) => p.models.map((m) => m.modelId)),
+    ).toEqual(['fresh-session']);
+
+    actionsHolder.current = {
+      loadProviders: vi.fn(() => new Promise(() => {})),
+    };
+    await act(async () => {
+      root.render(<TestComponent />);
+    });
+    expect(result?.data).toBeUndefined();
+    expect(result?.providers).toEqual([]);
   });
 });

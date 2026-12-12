@@ -5,24 +5,35 @@
  * that file stays under the repository's test-file size ceiling.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act } from 'react';
 import type {
   DaemonSettingDescriptor,
   DaemonSettingUpdateResult,
-  DaemonWorkspaceSettingsStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
-import type { WebShellSettingsOptions } from '../../settings';
 import { I18nProvider } from '../../i18n';
 import {
   SettingsMessage,
   type SettingsMessageSettingsState,
 } from './SettingsMessage';
-import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
+import {
+  boolSetting,
+  cleanupMounted,
+  clickUserTab,
+  clickWorkspaceTab,
+  integerSetting,
+  makeState,
+  mounted,
+  noop,
+  outputLanguageSetting,
+  renderPanel,
+} from '../../test/settingsMessageHarness';
 
 // The Daemon category renders LocalControlSettingsCard, which reads the
-// workspace connection from context; stub it so the category can be rendered
-// without a DaemonWorkspaceProvider.
+// workspace connection from context; stub a client with `requestRest` so
+// opening the Daemon category never issues a real HTTP request to 127.0.0.1.
+const localControlRequestRest = vi.hoisted(() =>
+  vi.fn(() => new Promise<Response>(() => {})),
+);
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -33,6 +44,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
     useWorkspace: () => ({
       baseUrl: 'http://127.0.0.1:8080/',
       token: 'test-token',
+      client: { requestRest: localControlRequestRest },
     }),
   };
 });
@@ -48,143 +60,12 @@ vi.mock('../../browser-turn-notifications', () => ({
   useBrowserNotificationSettings: () => browserNotificationsStub.current,
 }));
 
-(
-  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
-).IS_REACT_ACT_ENVIRONMENT = true;
-
-const mounted: Array<{ root: Root; container: HTMLElement }> = [];
-
 afterEach(() => {
   browserNotificationsStub.current = undefined;
-  for (const { root, container } of mounted.splice(0)) {
-    act(() => root.unmount());
-    container.remove();
-  }
+  localControlRequestRest.mockClear();
+  cleanupMounted();
+  vi.restoreAllMocks();
 });
-
-const noop = () => {};
-
-function render(node: ReactNode): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  act(() => root.render(node));
-  mounted.push({ root, container });
-  return container;
-}
-
-function boolSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'general.testFlag',
-    type: 'boolean',
-    label: 'Test Flag',
-    category: 'General',
-    requiresRestart: false,
-    default: false,
-    values: { effective: false },
-  };
-}
-
-function integerSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'tools.webSearch.maxPerSession',
-    type: 'integer',
-    label: 'Max Searches per Session',
-    category: 'Tools',
-    requiresRestart: true,
-    default: undefined,
-    values: { effective: 200 },
-  };
-}
-
-function outputLanguageSetting(effective: string): DaemonSettingDescriptor {
-  return {
-    key: 'general.outputLanguage',
-    type: 'string',
-    label: 'Language: Model',
-    category: 'General',
-    requiresRestart: true,
-    default: 'auto',
-    options: [
-      { value: 'English', label: 'English' },
-      { value: 'Traditional Chinese', label: '繁體中文 (Traditional Chinese)' },
-      { value: 'Chinese', label: '中文 (Chinese)' },
-      { value: 'Japanese', label: '日本語 (Japanese)' },
-    ],
-    values: { effective },
-  };
-}
-
-function makeState(
-  settings: DaemonSettingDescriptor[],
-  setValue: SettingsMessageSettingsState['setValue'],
-  setup?: UseLiveVoiceSetupResult,
-): SettingsMessageSettingsState {
-  const status: DaemonWorkspaceSettingsStatus = { v: 1, settings };
-  return {
-    status,
-    settings,
-    loading: false,
-    error: undefined,
-    reload: vi.fn(async () => status),
-    setValue,
-    ...(setup ? { liveSetup: setup } : {}),
-  };
-}
-
-function renderPanel(
-  state: SettingsMessageSettingsState,
-  overrides: Partial<{
-    initialCategory: string;
-    presentation: WebShellSettingsOptions;
-    workspaceSettingsWritable: boolean;
-    onNavigationChange: (nav: {
-      scope?: 'workspace' | 'user';
-      category?: string;
-    }) => void;
-  }> = {},
-): HTMLElement {
-  return render(
-    <I18nProvider language="en">
-      <SettingsMessage
-        settingsState={state}
-        embedded
-        initialCategory={overrides.initialCategory}
-        presentation={overrides.presentation}
-        onLanguageChange={noop}
-        onOutputLanguageChange={noop}
-        onThemeChange={noop}
-        onSubDialog={noop}
-        chatWidthMode="1000"
-        onChatWidthModeChange={noop}
-        workspaceSettingsWritable={overrides.workspaceSettingsWritable}
-        onNavigationChange={overrides.onNavigationChange}
-      />
-    </I18nProvider>,
-  );
-}
-
-function clickUserTab(container: HTMLElement): void {
-  const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-  const userTab = tabs[1];
-  if (!userTab) throw new Error('User scope tab not found');
-  act(() => {
-    userTab.focus();
-    userTab.click();
-  });
-  expect(userTab.getAttribute('aria-selected')).toBe('true');
-}
-
-function clickWorkspaceTab(container: HTMLElement): void {
-  const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-  const workspaceTab = tabs[0];
-  if (!workspaceTab) throw new Error('Workspace scope tab not found');
-  act(() => {
-    workspaceTab.focus();
-    workspaceTab.click();
-  });
-  expect(workspaceTab.getAttribute('aria-selected')).toBe('true');
-}
 
 describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and errors', () => {
   function deferredPromise<T>() {
@@ -1064,5 +945,122 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
     const alert = container.querySelector('[data-slot="alert"]');
     expect(alert).not.toBeNull();
     expect(alert?.textContent).toContain('Daemon unreachable');
+  });
+
+  it('clears a draft-local validation error when the input remounts after switching scope or category', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const numeric = integerSetting();
+    const container = renderPanel(
+      makeState([boolSetting(), numeric], vi.fn()),
+      { initialCategory: 'Tools' },
+    );
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[name="tools.webSearch.maxPerSession"]',
+    )!;
+    setInputValueAndBlur(input, '3.5');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(
+      input.closest('[data-slot="field"]')?.querySelector('[role="alert"]')
+        ?.textContent,
+    ).toContain('whole number');
+
+    // Switch category away and back: the invalid draft was already discarded,
+    // so the remounted valid row must not keep the stale validation error.
+    const clickCategory = (label: string) => {
+      const btn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((b) => b.textContent?.includes(label));
+      if (!btn) throw new Error(`category ${label} not found`);
+      act(() => btn.click());
+    };
+    clickCategory('General');
+    clickCategory('Tools');
+
+    const remounted = container.querySelector<HTMLInputElement>(
+      'input[name="tools.webSearch.maxPerSession"]',
+    )!;
+    expect(remounted.value).toBe('200');
+    expect(remounted.getAttribute('aria-invalid')).toBeNull();
+    expect(
+      remounted.closest('[data-slot="field"]')?.querySelector('[role="alert"]'),
+    ).toBeNull();
+
+    // Same across a scope switch away and back.
+    setInputValueAndBlur(remounted, '2.5');
+    expect(remounted.getAttribute('aria-invalid')).toBe('true');
+    clickUserTab(container);
+    clickWorkspaceTab(container);
+    const afterScopeReturn = container.querySelector<HTMLInputElement>(
+      'input[name="tools.webSearch.maxPerSession"]',
+    )!;
+    expect(afterScopeReturn.getAttribute('aria-invalid')).toBeNull();
+    expect(
+      afterScopeReturn
+        .closest('[data-slot="field"]')
+        ?.querySelector('[role="alert"]'),
+    ).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('renders an empty state with a Switch-to-User action for an all-hidden workspace category', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const userOnlyModel: DaemonSettingDescriptor = {
+      key: 'advisorMaxUses',
+      type: 'integer',
+      label: 'Advisor Max Uses',
+      category: 'Model',
+      requiresRestart: false,
+      scopePolicy: 'user-only',
+      default: 0,
+      values: { effective: 0 },
+    };
+    const container = renderPanel(
+      makeState([boolSetting(), userOnlyModel], vi.fn()),
+    );
+
+    const clickCategory = (label: string) => {
+      const btn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((b) => b.textContent?.includes(label));
+      if (!btn) throw new Error(`category ${label} not found`);
+      act(() => btn.click());
+    };
+
+    clickCategory('Model');
+    expect(container.textContent).toContain('only configurable in User scope');
+    const switchBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Switch to User settings'));
+    expect(switchBtn).toBeDefined();
+
+    act(() => switchBtn!.click());
+    expect(
+      container.querySelector('input[name="advisorMaxUses"]'),
+    ).not.toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not issue real fetch calls when opening the Daemon category', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const daemonSetting: DaemonSettingDescriptor = {
+      key: 'serve.maxSessions',
+      type: 'integer',
+      label: 'Max Concurrent Sessions',
+      category: 'Daemon',
+      requiresRestart: true,
+      scopePolicy: 'user-only',
+      default: 0,
+      values: { effective: 0 },
+    };
+    const container = renderPanel(
+      makeState([boolSetting(), daemonSetting], vi.fn()),
+    );
+    const daemonBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('Daemon'))!;
+    act(() => daemonBtn.click());
+    expect(localControlRequestRest).toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

@@ -6,8 +6,8 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import {
-  decodeVisionModelForPicker,
   resolveFastModelForPicker,
+  resolveVisionModelForPicker,
 } from '../utils/modelEncoding';
 import {
   resolveVoiceWorkspaceTarget,
@@ -105,28 +105,27 @@ export function readCurrentModelSettings(params: {
       ? voiceRaw.trim()
       : undefined;
 
+  const catalogModels = providers.flatMap((provider) =>
+    provider.models.map((model) => ({
+      id: model.modelId,
+      baseModelId: model.baseModelId,
+      authType: provider.authType,
+      baseUrl: model.baseUrl,
+    })),
+  );
+  const pickerModels = catalogModels.length ? catalogModels : connectionModels;
+
   const visionRaw = readScopedModelSetting(visionSource, scope, 'visionModel');
   const currentVisionModel =
     typeof visionRaw === 'string' && visionRaw.trim()
-      ? decodeVisionModelForPicker(visionRaw.trim())
+      ? resolveVisionModelForPicker(visionRaw.trim(), pickerModels)
       : undefined;
 
   const fastRaw = readScopedModelSetting(baseSource, scope, 'fastModel');
-  let currentFastModel: string | undefined;
-  if (typeof fastRaw === 'string' && fastRaw.trim()) {
-    const models = providers.flatMap((provider) =>
-      provider.models.map((model) => ({
-        id: model.modelId,
-        baseModelId: model.baseModelId,
-        authType: provider.authType,
-        baseUrl: model.baseUrl,
-      })),
-    );
-    currentFastModel = resolveFastModelForPicker(
-      fastRaw.trim(),
-      models.length ? models : connectionModels,
-    );
-  }
+  const currentFastModel =
+    typeof fastRaw === 'string' && fastRaw.trim()
+      ? resolveFastModelForPicker(fastRaw.trim(), pickerModels)
+      : undefined;
 
   const currentAdvisorModel = readScopedModelSetting(
     baseSource,
