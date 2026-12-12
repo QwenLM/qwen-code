@@ -180,6 +180,20 @@ describe('useSessionTree search-forced expansion', () => {
     expect(container.querySelector('[data-row="child-a"]')).toBeNull();
   });
 
+  it('keeps a stored-expanded active parent collapsed after search ends', () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render([parent, childA], true, 'child-a');
+    expect(container.querySelector('[data-row="child-a"]')).not.toBeNull();
+
+    act(() => toggle('parent').click());
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual([]);
+
+    render([parent, childA], false, 'child-a');
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+    expect(toggle('parent').getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('keeps dismissing one search-forced parent from touching another', () => {
     const secondParent = makeSession('parent-2');
     const secondChild = makeSession('child-2', {

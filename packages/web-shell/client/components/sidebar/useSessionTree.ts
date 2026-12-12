@@ -130,14 +130,13 @@ export function useSessionTree(
       const isSearchForced =
         !isSearchDismissed && searchForced.parentIds.has(parentId);
       if (isStored || isAutoExpanded || isSearchForced) {
-        // A search-forced parent must not also record the session-scoped
-        // auto-expand dismissal: it would keep the parent collapsed after the
-        // search ends, while the search-scoped dismissal itself expires.
         if (
-          !isSearchForced &&
+          (!isSearchForced || isStored) &&
           activeSessionId &&
           activeChildParentId === parentId
         ) {
+          // Search-only expansion returns on its own, but removing a stored
+          // expansion preserves the collapse for the active child too.
           setDismissedAutoExpand({ sessionId: activeSessionId, parentId });
         }
         if (isSearchForced) {

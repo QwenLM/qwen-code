@@ -7,16 +7,139 @@
 
 import {
   mockConnection,
+  mockSessionActions,
   mockWorkspace,
   renderApp,
   flush,
 } from './test/app-fixture';
+import type {
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import type { ChatHeaderRenderInfo } from './customization';
 import { getSessionCatalogStore } from './session-catalog/session-catalog-store';
+import { resolveParentNavigationWorkspaceFacts } from './components/sidebar/SessionTreeControls';
+
+// Keep the real helper; record the source list supplied to the App header.
+vi.mock('./components/sidebar/SessionTreeControls', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('./components/sidebar/SessionTreeControls')
+    >();
+  return {
+    ...actual,
+    resolveParentNavigationWorkspaceFacts: vi.fn(
+      actual.resolveParentNavigationWorkspaceFacts,
+    ),
+  };
+});
 
 describe('App conversation header PR entry', () => {
+  it('resolves and opens a trusted live-workspace parent from the built-in header', async () => {
+    const workspaceCwd = '/tmp/project';
+    const parentCwd = '/tmp/live-parent';
+    const child: DaemonSessionSummary = {
+      sessionId: 'session-1',
+      workspaceCwd,
+      displayName: 'Child session',
+      parentSessionId: 'parent-live',
+    };
+    const parent: DaemonSessionSummary = {
+      sessionId: 'parent-live',
+      workspaceCwd: parentCwd,
+      displayName: 'Live Parent',
+      artifactCount: 4,
+    };
+    const liveWorkspace: DaemonWorkspaceCapability = {
+      id: parentCwd,
+      cwd: parentCwd,
+      primary: false,
+      trusted: true,
+      kind: 'live',
+    };
+    mockConnection.workspaceCwd = workspaceCwd;
+    mockWorkspace.capabilities = {
+      workspaceCwd,
+      workspaces: [
+        { id: 'primary', cwd: workspaceCwd, primary: true, trusted: true },
+        liveWorkspace,
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspace.client.sessionStatus.mockResolvedValue(child);
+    mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
+      async (cwd: string) => {
+        const sessions =
+          cwd === parentCwd ? [parent] : cwd === workspaceCwd ? [child] : [];
+        return { sessions, hasMore: false, total: sessions.length };
+      },
+    );
+    const store = getSessionCatalogStore(mockWorkspace.client);
+    store.dispose();
+    await store.loadOnce(
+      {
+        routeKind: 'legacy',
+        workspaceCwd: parentCwd,
+        options: { pageSize: 200 },
+      },
+      { fresh: true },
+    );
+    const view = renderApp({
+      language: 'en',
+      sidebar: false,
+      header: { items: ['title'] },
+    });
+    try {
+      await flush();
+      await vi.waitFor(() => {
+        expect(
+          vi
+            .mocked(resolveParentNavigationWorkspaceFacts)
+            .mock.calls.some(([options]) =>
+              options.workspaces?.some(
+                (entry) =>
+                  entry.kind === 'live' &&
+                  entry.cwd === parentCwd &&
+                  entry.trusted,
+              ),
+            ),
+        ).toBe(true);
+      });
+      await vi.waitFor(() => {
+        expect(
+          view.container.querySelector<HTMLButtonElement>(
+            'button[data-testid="chat-header-parent-session"]',
+          )?.textContent,
+        ).toContain('Live Parent');
+      });
+      const breadcrumb = view.container.querySelector<HTMLButtonElement>(
+        'button[data-testid="chat-header-parent-session"]',
+      );
+      expect(breadcrumb).not.toBeNull();
+      mockSessionActions.loadSession.mockClear();
+      await act(async () => {
+        breadcrumb!.click();
+      });
+      await vi.waitFor(() => {
+        expect(mockSessionActions.loadSession).toHaveBeenCalledExactlyOnceWith(
+          'parent-live',
+          {
+            workspaceCwd: undefined,
+            sessionContext: { kind: 'live' },
+            artifactCountHint: 4,
+          },
+        );
+      });
+    } finally {
+      try {
+        view.unmount();
+      } finally {
+        store.dispose();
+      }
+    }
+  });
+
   it('does not issue a status refresh from the header pill while the transcript is catching up', async () => {
     const boundPr = {
       number: 314,

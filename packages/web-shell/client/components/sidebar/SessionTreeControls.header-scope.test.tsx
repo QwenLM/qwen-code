@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
@@ -41,6 +40,7 @@ function makeSession(
 ): DaemonSessionSummary {
   return {
     sessionId,
+    workspaceCwd: '/w',
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
     displayName: sessionId,
@@ -281,8 +281,12 @@ describe('header and details surfaces share one parent-navigation policy', () =>
       );
     });
     const expected = scenario.openable ? 'open' : 'closed';
-    expect(container.firstChild?.getAttribute('data-header')).toBe(expected);
-    expect(container.firstChild?.getAttribute('data-details')).toBe(expected);
+    expect(container.firstElementChild?.getAttribute('data-header')).toBe(
+      expected,
+    );
+    expect(container.firstElementChild?.getAttribute('data-details')).toBe(
+      expected,
+    );
   });
 
   it('derives workspace facts once for the app, sidebar, and overview', () => {
@@ -338,41 +342,14 @@ describe('header and details surfaces share one parent-navigation policy', () =>
     expect(
       resolveParentNavigationWorkspaceFacts({
         workspaces: [ws('/p', { primary: true })],
+        workspaceCapabilities: undefined,
+        connectionCapabilities: undefined,
+        connectionWorkspaceCwd: undefined,
       }),
     ).toEqual({
       workspaceCatalogAdvertised: true,
       primaryWorkspaceCwd: '/p',
     });
-  });
-
-  it('has every parent-navigation caller delegate to the shared helper', () => {
-    const testPath = expect.getState().testPath;
-    if (!testPath) {
-      throw new Error('Source contract requires the absolute test file path.');
-    }
-    const sidebarDir = dirname(testPath);
-    for (const file of [
-      join(sidebarDir, '..', '..', 'App.tsx'),
-      join(sidebarDir, 'WebShellSidebar.tsx'),
-      join(sidebarDir, '..', 'SessionOverviewPanel.tsx'),
-      join(sidebarDir, 'SessionTreeControls.tsx'),
-    ]) {
-      expect(existsSync(file)).toBe(true);
-      const source = readFileSync(file, 'utf8');
-      expect(source).toContain('resolveParentNavigationWorkspaceFacts(');
-      // A reintroduced private derivation must not restore its old inline
-      // `const workspaceCatalogAdvertised =\n ...` assignment.
-      expect(source).not.toMatch(
-        /\bconst\s+workspaceCatalogAdvertised\s*=\s*[\r\n]/,
-      );
-    }
-    const helper = readFileSync(
-      join(sidebarDir, 'SessionTreeControls.tsx'),
-      'utf8',
-    );
-    expect(helper).toContain(
-      'export function resolveParentNavigationWorkspaceFacts(',
-    );
   });
 
   it('keeps the resolved parent label on both surfaces when navigation is refused', () => {
@@ -386,7 +363,7 @@ describe('header and details surfaces share one parent-navigation policy', () =>
         </I18nProvider>,
       );
     });
-    expect(container.firstChild?.getAttribute('data-label')).toBe(
+    expect(container.firstElementChild?.getAttribute('data-label')).toBe(
       'Untrusted Parent',
     );
   });
