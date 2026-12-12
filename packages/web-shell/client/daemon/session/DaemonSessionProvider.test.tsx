@@ -429,7 +429,6 @@ const sdkMocks = vi.hoisted(() => {
     capabilities,
     brand,
     workspaceProviders,
-    scopedWorkspaceProviders,
     workspaceSkills,
     workspaceConfigSkills,
     workspaceRuntimeSkills,
@@ -4184,108 +4183,6 @@ describe('DaemonSessionProvider', () => {
 
     expect(sdkMocks.workspaceAcpStatus).not.toHaveBeenCalled();
     expect(sdkMocks.workspaceAcpPreheat).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { workspaceCwd: '/secondary-workspace', modelId: 'secondary-only' },
-    { workspaceCwd: '/mock-workspace', modelId: 'primary-only' },
-    { workspaceCwd: undefined, modelId: 'primary-only' },
-  ])(
-    'loads welcome models for $workspaceCwd',
-    async ({ workspaceCwd, modelId }) => {
-      const primaryCwd = '/mock-workspace';
-      const secondaryCwd = '/secondary-workspace';
-      const providers = (cwd: string, modelId: string) => ({
-        v: 1,
-        workspaceCwd: cwd,
-        initialized: true,
-        current: { modelId },
-        providers: [
-          {
-            kind: 'model_provider',
-            status: 'ok',
-            authType: 'qwen-oauth',
-            current: true,
-            models: [
-              { modelId, baseModelId: modelId, name: modelId, isCurrent: true },
-            ],
-          },
-        ],
-      });
-      sdkMocks.capabilities.mockResolvedValue({
-        workspaceCwd: workspaceCwd === undefined ? undefined : primaryCwd,
-        features: [],
-      });
-      sdkMocks.workspaceProviders.mockResolvedValue(
-        providers(primaryCwd, 'primary-only'),
-      );
-      sdkMocks.scopedWorkspaceProviders.mockResolvedValue(
-        providers(secondaryCwd, 'secondary-only'),
-      );
-      let connection: DaemonConnectionState | undefined;
-      function Harness() {
-        connection = useDaemonConnection();
-        return null;
-      }
-      await renderWithProvider(<Harness />, {
-        autoConnect: true,
-        sessionId: undefined,
-        workspaceCwd,
-        prefetchGitBranch: false,
-        prefetchSkills: false,
-      });
-      expect(connection?.sessionId).toBeUndefined();
-      expect(connection?.workspaceCwd).toBe(workspaceCwd);
-      expect(connection?.currentModel).toBe(modelId);
-      expect(connection?.models?.map(({ id }) => id)).toEqual([modelId]);
-      if (workspaceCwd === secondaryCwd) {
-        expect(sdkMocks.workspaceByCwd).toHaveBeenCalledWith(workspaceCwd);
-        expect(sdkMocks.scopedWorkspaceProviders).toHaveBeenCalledOnce();
-        expect(sdkMocks.workspaceProviders).not.toHaveBeenCalled();
-      } else {
-        expect(sdkMocks.scopedWorkspaceProviders).not.toHaveBeenCalled();
-        expect(sdkMocks.workspaceProviders).toHaveBeenCalledOnce();
-      }
-    },
-  );
-
-  it('ignores a welcome catalog from a superseded workspace', async () => {
-    const firstCatalog = createDeferred<unknown>();
-    sdkMocks.scopedWorkspaceProviders.mockReturnValueOnce(firstCatalog.promise);
-    let connection: DaemonConnectionState | undefined;
-
-    function Harness() {
-      connection = useDaemonConnection();
-      return null;
-    }
-
-    await renderWithProvider(<Harness />, {
-      autoConnect: true,
-      workspaceCwd: '/first-workspace',
-      prefetchGitBranch: false,
-      prefetchSkills: false,
-    });
-    expect(sdkMocks.scopedWorkspaceProviders).toHaveBeenCalledOnce();
-
-    await act(async () => {
-      root?.render(
-        <DaemonSessionProvider
-          baseUrl="http://127.0.0.1:4170"
-          autoConnect
-          workspaceCwd="/next-workspace"
-          prefetchGitBranch={false}
-          prefetchSkills={false}
-        >
-          <Harness />
-        </DaemonSessionProvider>,
-      );
-    });
-    expect(connection?.workspaceCwd).toBe('/next-workspace');
-
-    await act(async () => {
-      firstCatalog.resolve({ v: 1, initialized: true, providers: [] });
-    });
-    expect(connection?.workspaceCwd).toBe('/next-workspace');
   });
 
   it('skips primary ACP workspace routes for a secondary workspace', async () => {
