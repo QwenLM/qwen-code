@@ -1637,6 +1637,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.details.loading': '正在載入診斷資訊...',
   'daemon.details.failed': '診斷資訊載入失敗。',
   'daemon.refresh': '重新整理',
+  'daemon.pauseRefresh': '暫停重新整理',
+  'daemon.resumeRefresh': '恢復重新整理',
+  'daemon.autoRefreshPaused': '已暫停自動重新整理',
+  'daemon.copyDiagnostics': '複製診斷',
+  'daemon.diagnosticsCopied': '已複製',
   'daemon.loading': '正在載入 Daemon 狀態...',
   'daemon.loadFailed': '載入 Daemon 狀態失敗',
   'daemon.updatedAt': (v) => `更新於 ${v?.time ?? ''}`,
@@ -2739,6 +2744,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'update.failed': '未能完成更新，請檢查服務連線後重試。',
 
   'sidebar.daemonStatus': 'Daemon 狀態',
+  'sidebar.daemonStatusSummary': (v) =>
+    `Daemon 狀態 — ${v?.['status'] ?? ''}（${v?.['count'] ?? 0} 個問題）`,
+  'sidebar.daemonStatusLevelOnly': (v) =>
+    `Daemon 狀態 — ${v?.['status'] ?? ''}`,
   'sidebar.scheduledTasks': '定時任務',
   'sidebar.workflows': '工作流',
   'sidebar.goals': '目標',

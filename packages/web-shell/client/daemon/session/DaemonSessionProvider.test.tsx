@@ -281,6 +281,7 @@ const sdkMocks = vi.hoisted(() => {
   const capabilities = vi.fn();
   const brand = vi.fn();
   const workspaceProviders = vi.fn();
+  const scopedWorkspaceProviders = vi.fn();
   const listWorkspaceSessions = vi.fn();
   const listStandaloneSessions = vi.fn();
   const getStandaloneSessionOptions = vi.fn();
@@ -298,6 +299,7 @@ const sdkMocks = vi.hoisted(() => {
   const workspaceAcpPreheat = vi.fn();
   const workspaceGit = vi.fn();
   const workspaceByCwd = vi.fn((_workspaceCwd: string) => ({
+    workspaceProviders: scopedWorkspaceProviders,
     workspaceGit,
     workspaceConfigSkills,
     workspaceRuntimeSkills,
@@ -465,6 +467,12 @@ const sdkMocks = vi.hoisted(() => {
         initialized: true,
         providers: [],
       });
+      scopedWorkspaceProviders.mockReset();
+      scopedWorkspaceProviders.mockResolvedValue({
+        v: 1,
+        initialized: true,
+        providers: [],
+      });
       listWorkspaceSessions.mockReset();
       listWorkspaceSessions.mockResolvedValue([]);
       listStandaloneSessions.mockReset();
@@ -554,6 +562,7 @@ const sdkMocks = vi.hoisted(() => {
       });
       workspaceByCwd.mockReset();
       workspaceByCwd.mockImplementation((_workspaceCwd: string) => ({
+        workspaceProviders: scopedWorkspaceProviders,
         workspaceGit,
         workspaceConfigSkills,
         workspaceRuntimeSkills,

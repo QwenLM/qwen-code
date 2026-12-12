@@ -370,6 +370,8 @@ export type {
   DaemonStatusReport,
   /** Status report detail level: `'summary' | 'full'`. */
   DaemonStatusReportDetail,
+  /** Request options for `GET /daemon/status`. */
+  DaemonStatusRequestOptions,
   /** One triage finding in the daemon status rollup. */
   DaemonStatusReportIssue,
   /** Overall daemon health rollup: `'ok' | 'warning' | 'error'`. */

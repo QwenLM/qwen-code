@@ -18,6 +18,9 @@
     "test:ci": "vitest run",
     "typecheck": "tsc --noEmit"
   },
+  "dependencies": {
+    "@qwen-code/qwen-code-core": "file:../core"
+  },
   "devDependencies": {
     "typescript": "^5.0.0",
     "vitest": "^3.1.1"

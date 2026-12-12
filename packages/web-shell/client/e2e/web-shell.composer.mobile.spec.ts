@@ -980,6 +980,8 @@ test('submits welcome and follow-up prompts on the first tap above a software ke
   expect(welcomeSendEvents[0]?.top).toBe(welcomeSendEvents[1]?.top);
 
   await expect(page).toHaveURL(new RegExp(`/session/${scenario.sessionId}`));
+  await expect(page.locator(COMPOSER_TEXTAREA)).not.toBeFocused();
+  await expect(page.locator('[data-test-software-keyboard]')).toHaveCount(0);
   await daemon.sse.waitForConnection(scenario.sessionId);
   await expect(
     page.locator('[data-web-shell-composer-submit]'),
@@ -1021,6 +1023,8 @@ test('submits welcome and follow-up prompts on the first tap above a software ke
     'click',
   ]);
   expect(followUpSendEvents[0]?.top).toBe(followUpSendEvents[1]?.top);
+  await expect(followUp).not.toBeFocused();
+  await expect(page.locator('[data-test-software-keyboard]')).toHaveCount(0);
 });
 
 test('keeps the custom-footer mobile welcome group inside the pane above a software keyboard @smoke', async ({

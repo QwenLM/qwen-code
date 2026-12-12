@@ -337,7 +337,7 @@ export function SessionActionSheet({
           finishClose();
         }}
       >
-        <div className="flex items-start gap-2 px-3 pt-1 pb-2">
+        <div className="flex items-start gap-2 px-3 pt-1 pb-1.5">
           {page === 'group' && (
             <Button
               type="button"
