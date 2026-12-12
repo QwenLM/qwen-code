@@ -1714,7 +1714,7 @@ describe('useComposerCore cross-device input history sync', () => {
     const workspaceCwd = '/repo/304-retry';
     const storageKey = getPromptHistoryStorageKey(workspaceCwd);
     const metaKey = `${storageKey}:meta`;
-    let revision = 1;
+    const revision = 1;
     const loadInputHistory = vi.fn(
       async (): Promise<DaemonInputHistoryResult> => ({
         notModified: false,
