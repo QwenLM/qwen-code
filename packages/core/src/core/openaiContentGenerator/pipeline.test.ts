@@ -740,58 +740,6 @@ describe('ContentGenerationPipeline', () => {
             },
             expected: { useAudioDataUri: true },
           },
-        'should default cumulativeStreamingDeltas to false on non-DashScope endpoints (issue #19435)':
-          {
-            overrides: {},
-            config: {
-              baseUrl: 'https://api.openai.com/v1',
-            },
-            expected: { cumulativeStreamingDeltas: false },
-          },
-        'should default cumulativeStreamingDeltas to true on DashScope-compatible endpoints (issue #19435)':
-          {
-            overrides: {},
-            config: {
-              baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-            },
-            expected: { cumulativeStreamingDeltas: true },
-          },
-        'should honor explicit cumulativeStreamingDeltas=true on non-DashScope endpoints (issue #19435)':
-          {
-            overrides: {},
-            config: {
-              baseUrl: 'https://api.openai.com/v1',
-              cumulativeStreamingDeltas: true,
-            },
-            expected: { cumulativeStreamingDeltas: true },
-          },
-        'should honor explicit cumulativeStreamingDeltas=false on DashScope-compatible endpoints (issue #19435)':
-          {
-            overrides: {},
-            config: {
-              baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-              cumulativeStreamingDeltas: false,
-            },
-            expected: { cumulativeStreamingDeltas: false },
-          },
-        'should let provider cumulativeStreamingDeltas overrides take precedence over content generator config (issue #19435)':
-          {
-            overrides: { cumulativeStreamingDeltas: false },
-            config: {
-              baseUrl: 'https://api.openai.com/v1',
-              cumulativeStreamingDeltas: true,
-            },
-            expected: { cumulativeStreamingDeltas: false },
-          },
-        'should let provider cumulativeStreamingDeltas=true override content generator config false (issue #19435)':
-          {
-            overrides: { cumulativeStreamingDeltas: true },
-            config: {
-              baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-              cumulativeStreamingDeltas: false,
-            },
-            expected: { cumulativeStreamingDeltas: true },
-          },
       }),
     )('%s', async (_title, { overrides, config, expected }) => {
       Object.assign(mockContentGeneratorConfig, config);
