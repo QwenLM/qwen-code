@@ -69,11 +69,10 @@ S1 组合模块将挂载的页签内容。Props：`diagnostics: ManagedDiagnosti
 
 ### 6. 组合集成（用户授权的最小跨切片接线）
 
-本 PR 叠在 S1 的 `ManagedRightPanel`（PR #20197）之上，其中立 host 为 `{ reader?, provider, sessionId, clientId }`。S4 只加一个 contribution 条目——`kind: 'usage'`、标题 `tokenUsage.title`、提示 `tokenUsage.open`、GaugeIcon、`tabId: () => 'usage'`——用 `host.provider.diagnostics` 渲染 `ManagedUsageTab`。该条目需要三项最小契约扩展，因落在 S1 独占文件内而经用户明确授权：
+本 PR 叠在 S1 的 `ManagedRightPanel`（PR #20197）之上，其中立 host 为 `{ reader?, provider, capabilities?, running, sessionId, clientId }`。S4 只加一个 contribution 条目——`kind: 'usage'`、标题 `tokenUsage.title`、提示 `tokenUsage.open`、GaugeIcon、`tabId: () => 'usage'`——用 `host.provider.diagnostics` 渲染 `ManagedUsageTab`。门控遵循 S1 契约惯用法：contributions 数组内条件 spread（`tool_results` 以 `reader !== undefined`、`usage` 以 `capabilities?.diagnostics && provider.diagnostics`），memo deps 含 `capabilities`/`provider`；缺席的贡献不渲染 tab、菜单项或空态动作，可见 tab 集合由当前 contributions 派生，能力在会话中途丢失时其已开 tab 随之移除。保留两项最小契约扩展，因落在 S1 独占文件内而经用户明确授权：
 
-- `ManagedRightPanelContribution` 增加 `available?: boolean`；添加菜单、空态动作与 `openTab` 都遵守它。`tool_results` 以 `reader !== undefined` 门控，`usage` 以 `provider.diagnostics !== undefined` 门控，不可用的贡献不渲染 tab、菜单项或空态动作。
-- 面板 props/host 的 `reader` 变为可选，使仅有 diagnostics 能力的会话也能挂载面板。
-- `ManagedSessionsPage` 派生 `rightPanelAvailable` =（artifacts 能力 && toolResults reader）OR（diagnostics 能力 && diagnostics provider），用于头部开关、面板挂载门控与能力丢失的重置 effect。Outputs 按钮保留仅 artifacts 的门控。
+- 面板 props/host 的 `reader` 保持可选，使仅 diagnostics 能力的会话也能挂载面板。
+- `ManagedSessionsPage` 派生 `rightPanelAvailable` =（artifacts 能力 && toolResults reader）OR（diagnostics 能力 && 无 session 信号 && diagnostics provider），镜像 `diagnosticsAvailable` 的信号条件，用于头部开关、面板挂载门控与能力丢失的重置 effect。Outputs 按钮保留仅 artifacts 的门控。
 
 用量条继续打开诊断 statistics 页；改向用量页签仍是后续决策。诊断弹窗及其全部页签原样保留。
 

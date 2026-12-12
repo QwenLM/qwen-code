@@ -69,11 +69,10 @@ Six new keys in all five catalogs (EN/ZH/RU/AR in `token-usage-messages.ts`, plu
 
 ### 6. Composition integration (user-authorized minimal cross-slice wiring)
 
-This PR stacks on S1's `ManagedRightPanel` (PR #20197), whose neutral host is `{ reader?, provider, sessionId, clientId }`. S4 adds exactly one contribution entry — `kind: 'usage'`, title `tokenUsage.title`, hint `tokenUsage.open`, a GaugeIcon, `tabId: () => 'usage'` — rendering `ManagedUsageTab` from `host.provider.diagnostics`. The entry needs three minimal contract extensions, explicitly authorized by the user because they live in S1-owned files:
+This PR stacks on S1's `ManagedRightPanel` (PR #20197), whose neutral host is `{ reader?, provider, capabilities?, running, sessionId, clientId }`. S4 adds exactly one contribution entry — `kind: 'usage'`, title `tokenUsage.title`, hint `tokenUsage.open`, a GaugeIcon, `tabId: () => 'usage'` — rendering `ManagedUsageTab` from `host.provider.diagnostics`. Gating follows S1's contract idiom: conditional spreads in the contributions array (`tool_results` on `reader !== undefined`, `usage` on `capabilities?.diagnostics && provider.diagnostics`), with `capabilities`/`provider` in the memo deps; an absent contribution renders no tab, menu entry, or empty action, and the visible tab set is derived from the current contributions so a capability dropping mid-session removes its open tab. Two minimal contract extensions remain, explicitly authorized by the user because they live in S1-owned files:
 
-- `available?: boolean` on `ManagedRightPanelContribution`; the add menu, empty actions, and `openTab` honor it. `tool_results` gates on `reader !== undefined`, `usage` on `provider.diagnostics !== undefined`, so an unavailable contribution renders no tab, menu entry, or empty action.
-- `reader` becomes optional on the panel props/host, so a diagnostics-only session can mount the panel without a tool-results reader.
-- `ManagedSessionsPage` derives `rightPanelAvailable` = (artifacts capability && toolResults reader) OR (diagnostics capability && diagnostics provider), and uses it for the header toggle, the panel mount gate, and the capability-loss reset effect. The Outputs button keeps its artifacts-only gate.
+- `reader` stays optional on the panel props/host, so a diagnostics-only session can mount the panel without a tool-results reader.
+- `ManagedSessionsPage` derives `rightPanelAvailable` = (artifacts capability && toolResults reader) OR (diagnostics capability && no session signal && diagnostics provider), mirroring `diagnosticsAvailable`'s signal condition, and uses it for the header toggle, the panel mount gate, and the capability-loss reset effect. The Outputs button keeps its artifacts-only gate.
 
 The composer bar keeps opening the diagnostics statistics dialog; retargeting it to the usage tab remains a follow-up decision. The diagnostics dialog and all its tabs are untouched.
 

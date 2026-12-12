@@ -740,7 +740,9 @@ function ManagedSessionsContent({
   // usage & time); either capability keeps it reachable.
   const rightPanelAvailable = Boolean(
     (summary?.capabilities.artifacts && provider.toolResults) ||
-      (summary?.capabilities.diagnostics && provider.diagnostics),
+      (summary?.capabilities.diagnostics &&
+        !detail.signals?.session &&
+        provider.diagnostics),
   );
   const outputPanelVisible = Boolean(
     interactive &&
@@ -3799,6 +3801,8 @@ function ManagedSessionsContent({
               key={sessionId}
               reader={provider.toolResults}
               provider={provider}
+              capabilities={summary?.capabilities}
+              running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}
               initialItemId={outputTarget.itemId}

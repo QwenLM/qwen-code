@@ -7,6 +7,7 @@ import { ManagedRightPanel } from './ManagedRightPanel';
 import { diagnosticStats } from './managed-diagnostics.test-fixtures';
 import type {
   ManagedAgentProvider,
+  ManagedAgentSessionSummary,
   ManagedDiagnosticsProvider,
 } from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
@@ -62,13 +63,24 @@ describe('ManagedRightPanel usage contribution', () => {
     for (let i = 0; i < 30; i++) await Promise.resolve();
   };
 
-  async function render(provider: ManagedAgentProvider) {
+  function caps(
+    overrides: Partial<ManagedAgentSessionSummary['capabilities']> = {},
+  ): ManagedAgentSessionSummary['capabilities'] {
+    return { canSend: true, canCancel: false, ...overrides };
+  }
+
+  async function render(
+    provider: ManagedAgentProvider,
+    capabilities = caps({ diagnostics: true }),
+  ) {
     await act(async () => {
       root.render(
         <I18nProvider language="en">
           <ManagedRightPanel
             reader={provider.toolResults}
             provider={provider}
+            capabilities={capabilities}
+            running={false}
             sessionId={SESSION}
             clientId="client-a"
             onClose={vi.fn()}
@@ -144,10 +156,13 @@ describe('ManagedRightPanel usage contribution', () => {
       readRange: vi.fn(),
       downloadArtifact: vi.fn(),
     } as unknown as ManagedToolResultReader;
-    await render({
-      toolResults: reader,
-      diagnostics: diagnosticsProvider(),
-    } as ManagedAgentProvider);
+    await render(
+      {
+        toolResults: reader,
+        diagnostics: diagnosticsProvider(),
+      } as ManagedAgentProvider,
+      caps({ artifacts: true, diagnostics: true }),
+    );
     // The initial tool-results tab is open; the add menu lists both kinds.
     const tabs = [...document.body.querySelectorAll('[role="tab"]')];
     expect(tabs.length).toBe(1);
@@ -172,13 +187,16 @@ describe('ManagedRightPanel usage contribution', () => {
       readRange: vi.fn(),
       downloadArtifact: vi.fn(),
     } as unknown as ManagedToolResultReader;
-    await render({ toolResults: reader } as ManagedAgentProvider);
+    await render(
+      { toolResults: reader } as ManagedAgentProvider,
+      caps({ artifacts: true }),
+    );
     const items = await openAddMenu();
     expect(items).toEqual([expect.stringContaining('Outputs')]);
   });
 
   it('shows an empty panel without actions when no capability exists', async () => {
-    await render({} as ManagedAgentProvider);
+    await render({} as ManagedAgentProvider, caps());
     const actions = emptyActions();
     expect(actions).toBeTruthy();
     expect(buttons(actions!).length).toBe(0);
@@ -198,6 +216,8 @@ describe('ManagedRightPanel usage contribution', () => {
         <I18nProvider language="en">
           <ManagedRightPanel
             provider={{} as ManagedAgentProvider}
+            capabilities={caps()}
+            running={false}
             sessionId={SESSION}
             clientId="client-a"
             onClose={vi.fn()}

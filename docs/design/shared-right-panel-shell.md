@@ -176,14 +176,17 @@ export interface ManagedRightPanelContribution {
 export interface ManagedRightPanelHost {
   reader: ManagedToolResultReader; // tool-results reader (S1 consumer)
   provider: ManagedAgentProvider; // neutral Managed provider for other slices
+  capabilities?: ManagedAgentSessionSummary['capabilities']; // session flags
+  running: boolean; // session running state, for polling cadence
   sessionId: string;
   clientId: string;
 }
 ```
 
 Gating is expressed by conditionally including the entry in the contributions
-list, e.g. `...(provider.trajectory ? [trajectoryContribution] : [])`, and any
-gating input must join the list's `useMemo` dependencies. Rules:
+list, e.g. `...(provider.trajectory ? [trajectoryContribution] : [])` or
+`...(capabilities?.diagnostics && provider.diagnostics ? [usageContribution] : [])`,
+and any gating input must join the list's `useMemo` dependencies. Rules:
 
 - Gate on capabilities/provider fields, never on `managedMode`-style host
   checks; an unavailable contribution renders no tab, menu entry, or empty

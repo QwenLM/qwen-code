@@ -339,6 +339,13 @@ const content =
           toolResults: view === 'panel-both' ? panelReader : undefined,
         } as ManagedAgentProvider
       }
+      capabilities={{
+        canSend: true,
+        canCancel: false,
+        diagnostics: true,
+        artifacts: view === 'panel-both',
+      }}
+      running={false}
       sessionId="s-managed"
       clientId="client-a"
       onClose={() => undefined}
