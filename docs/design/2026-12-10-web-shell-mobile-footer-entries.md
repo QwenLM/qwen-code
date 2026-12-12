@@ -130,11 +130,22 @@ lives inside `resolveDefaultFooterItems()` rather than in a separate constant.
 shell and a directly mounted sidebar supply the full list, while embedded `App`
 normalization supplies only `['collapse']`. In either case the desktop shell
 loses both bridges (even when `window.showDirectoryPicker` is present), mobile
-loses Local files unless `typeof window.showDirectoryPicker === 'function'`
-(preserving working directory access on browsers such as Chrome for Android
-132+ on a secure origin while keeping non-Chromium desktop browsers untouched),
-and non-macOS platforms lose Use this computer. Filtering never adds entries to
-the smaller embedded default.
+loses Local files unless `typeof window.showDirectoryPicker === 'function'` or
+the origin is insecure (`window.isSecureContext === false`), and non-macOS
+platforms lose Use this computer. Filtering never adds entries to the smaller
+embedded default.
+
+The two mobile exceptions keep working paths reachable. The picker exception
+preserves directory access on browsers such as Chrome for Android 132+ on a
+secure origin. The insecure-origin exception exists because
+`window.showDirectoryPicker` is `[SecureContext]`-only: on the plain-http LAN
+origin the QR pairing flow uses, the picker is absent because of the deployment
+rather than the browser, and `detectLocalFilesCapability()` deliberately
+diagnoses the origin before the browser for that reason. Withholding the entry
+there would hide the panel's actionable HTTPS remedy (§4.5) and regress a
+recovery path the base rendered. `=== false` rather than `!window.isSecureContext`
+keeps callers that never set the flag (jsdom, SSR) on the secure-origin
+behaviour. Non-Chromium desktop browsers are untouched by either exception.
 
 An explicit `footer.items` from a host bypasses this resolver and still wins,
 exactly as today. `footerDefaults.ts` imports the footer-item type from the
@@ -492,9 +503,9 @@ flagged Finding 2 (Suggestion): after R7-1 preserved `localFiles` on mobile
 browsers that expose `window.showDirectoryPicker` over HTTPS (such as Chrome
 for Android 132+), substituting `localFiles.blocker.mobileUnsupported` for
 mobile `insecure-context` (reachable when a host explicitly supplies
-`footer.items: ['localFiles']`) told users on plain HTTP that mobile browsers
-cannot mount a local directory instead of explaining the secure-context/HTTPS
-requirement.
+`footer.items: ['localFiles']`; §17 additionally makes it reachable on the
+default mobile path) told users on plain HTTP that mobile browsers cannot mount
+a local directory instead of explaining the secure-context/HTTPS requirement.
 
 `LocalFilesPanel.tsx` now splits the two mobile blockers via
 `localFilesBlockerKey()` and `isMobileUnsupportedBlocker()`:
@@ -547,10 +558,15 @@ Reconciled with latest `origin/main` (`50676a58b59`, clean merge, no conflicts):
 - Wrapped the two interactive-only `localFiles.blocker.mobile*` keys in
   `i18n.tsx` and `i18n-zh-cn.ts` with `import.meta.env.MODE === 'transcript'`,
   matching main's `#20085` pattern: `dist/transcript.js` contains 0 matches
-  while standalone app and library bundles carry all five locales, bringing
-  `Document export renderer JS` down from 2,196,294 to **2,195,834 bytes**
-  (755 bytes below the 2,196,589 hard ceiling even after merging main's new
-  eager keys).
+  while standalone app and library bundles carry all five locales. At the
+  merged tree `b3cd8e6a` the renderer measures **2,195,834 bytes**, 755 below
+  that tree's 2,196,589 hard ceiling. The 2,196,294 figure recorded in §15 was
+  measured on the pre-merge tree `19fcaee2110`, so it is not a same-tree
+  counterfactual: removing both prunes at `b3cd8e6a` measures 2,196,599 bytes,
+  10 _above_ that ceiling. The pair is therefore load-bearing for the ceiling,
+  while either locale alone stays under it (EN 2,196,204 / zh-CN 2,196,229) —
+  which is why §17 adds a repository assertion on the prune itself rather than
+  relying on the byte budget to notice a one-locale regression.
 
 Verification at this head: full workspace `npm run build` (`0`) and
 `npm run typecheck` (`0`); ESLint / Oxlint (22 files, 0/0), Prettier (25 files),
@@ -564,3 +580,101 @@ WebKit **30 observations / 266 checks** (both verifying `Chrome 132+ on Android`
 without `in a supported browser` / `SSH` on `pixel-insecure` and
 `iphone-insecure`). R1-1 / R6-1's disclosed anonymous-ARM conservative boundary
 remains unchanged and open for maintainer sign-off.
+
+## 17. Follow-up: keep the mobile HTTPS remedy reachable on plain http (review R7-1 fix-induced), gate the transcript prune, and main reconciliation
+
+Review at `b3cd8e6a` opened a new Critical (R7-1, fix-induced): the picker gate
+that closed the earlier R7-1 also withheld **Local files** on every plain-http
+origin. `window.showDirectoryPicker` is `[SecureContext]`-only, so on the
+plain-http LAN origin the QR pairing flow uses, the picker is absent because of
+the deployment rather than the browser. `detectLocalFilesCapability()` diagnoses
+the origin first for exactly that reason ("Diagnose the origin first, then the
+browser, then the frame"), so the resolver inverted the probe's order and hid the
+entry that carries `localFiles.blocker.mobileInsecureContext`. The §15/§16 copy
+was unreachable on the default mobile path while the base rendered the entry
+with desktop insecure-context guidance — a regression of a recovery path, not
+the removal of a dead entry.
+
+`resolveDefaultFooterItems()` now keeps `localFiles` on mobile when the origin is
+insecure (`window.isSecureContext === false`) as well as when the picker exists.
+`=== false` rather than `!window.isSecureContext` is load-bearing: this repo's
+jsdom leaves the flag `undefined`, so the negated form flips every existing
+secure-mobile fixture (measured: 7 tests red, including the iPhone "drops both
+bridges" cases). The desktop-shell and non-macOS relay rules are untouched, and a
+secure mobile origin without a picker still loses the entry. Keeping the entry
+has no bridge side effect: with a non-null blocker `useLocalFilesBridge` parks at
+`unavailable` and its restore path only reads the local handle store to name a
+stored grant, never reaching `startBridge`.
+
+Reconciled with `origin/main` `01c3f7fa17b` (53 commits). One conflict, in
+`WebShellSidebar.tsx`'s import block: upstream added `isExternalOpenUrl` while
+this branch adds `resolveDefaultFooterItems`; both are kept.
+`DEFAULT_FOOTER_ITEMS` remains byte-identical to upstream. The sidebar measures
+12106 lines, so the ratchet pin moves to 12106 (main's ceiling is 12124).
+
+Verify round 14 raised two Suggestions, both addressed here:
+
+- **Finding 2 — the transcript prune had no repository gate.** The
+  `MODE === 'transcript'` arms are unreachable in test mode, and no committed
+  test read the mobile keys out of `dist/transcript.js`. `build-artifact.test.ts`
+  now asserts both key literals and both EN/ZH values are absent from the
+  transcript bundle and present in the interactive package, with the desktop
+  `localFiles.blocker.insecureContext` key as a positive control proving the
+  catalog itself is still in the graph.
+- **Finding 3 — §16's "from" figure was cross-tree.** §16 now records that
+  2,196,294 was measured on the pre-merge tree `19fcaee2110` and gives the
+  same-tree counterfactual at `b3cd8e6a`.
+
+Renderer budget at this merged tree (`MEASURED_DOCUMENT_RUNTIME_BYTES` is now
+2,196,089, warning 2,196,802, hard ceiling 2,197,802): head **2,197,036 bytes**,
+766 below the ceiling and 234 above the warning, so the build exits 0 with a
+warning. Same-tree prune sweep: EN prune removed 2,197,406; zh-CN removed
+2,197,431; both removed **2,197,801** — still 1 byte under the ceiling. At this
+tree the byte budget therefore catches _neither_ a single-locale nor the paired
+regression, which is precisely why the committed assertion is now the only gate.
+`dist/transcript.js` mobile-key hits: head 0, EN-removed 2, zh-CN-removed 2,
+both-removed 4.
+
+Verification at this head: 11 affected suites **489/489** — the 10 suites of
+§15/§16 now total **438** (platform 52, i18n 137, main 31, App.custom-sidebar 18,
+DesktopRelayPanel 27, LocalFilesControl 61, LocalFilesPanel 77,
+ManagedLocalFilesControl 9, WebShellSidebar.local-files-footer 20, capabilities 6;
+i18n gained 2 upstream keys in the merge) plus the newly affected
+`build-artifact.test.ts` **51**. Full workspace `npm run build` and
+`npm run typecheck` exit 0; web-shell client and lib `tsc` 0 errors; ESLint /
+Oxlint 23 files 0/0; Prettier clean; `ts-file-size-ratchet` passes;
+`check-test-file-size` **0 RED** (1 non-blocking advisory on
+`App.custom-sidebar.test.tsx`). The three changed test files were also compiled
+under a project-context config that includes them: 11 errors, with an error
+signature set **identical to the pristine files** — all in pre-existing postcss
+and React-typing lines, none introduced here. **14/14** mutations killed
+(12 source mutants + 2 build-dependent transcript-prune mutants, the latter
+proving the mutant reached `dist/` with 2 mobile-key hits before the assertion
+failed).
+
+Real-browser A/B against the new merge-base `01c3f7fa17b` passes zero failures:
+real Chromium **46 observations / 406 checks** and container `hooks19964-wk:r6`
+real Playwright WebKit **32 observations / 294 checks**. Both arms ran on a
+`packages/web-shell` code diff whose sha256 is
+`6489971910bd9610978e41a4ec246ae3b19bcd77ae3a7e4acc467d7f6cc77e44`, the same code
+diff the commit carries (the design record itself is the only file edited after
+the browser runs, and it is not part of the served bundle).
+This round adds **standalone default-footer** insecure cells (`pixel-insecure`
+on Chromium, `iphone-insecure` on WebKit). The pre-existing insecure cells used
+an explicit rich `footer.items`, which bypasses the resolver and therefore could
+not observe this regression. In the new cells the base arm renders the entry
+with the desktop SSH copy and SSH button count 1, while head renders the entry
+with "…not a secure context… Open Web Shell over https in Chrome 132+ on
+Android…", SSH button count 0 and tooltip `Local files — Unavailable here`.
+A same-cell regression witness closes the loop: recompiling the production bundle
+with `footerDefaults.ts` reverted to its `b3cd8e6a` content and re-running only
+that cell in real Chromium yields `Local files: false` (the entry is gone and the
+click times out), while the fixed source yields `Local files: true` with the
+mobile HTTPS copy. Same rig, same cell, same fixture — only the resolver differs.
+`isSecureContext: false` is deliberately injected (the rig serves loopback, which
+is a secure context), so these cells exercise the real UI branch rather than a
+real LAN/HTTP pairing; physical iOS/macOS/Windows/Android checks remain manual.
+R1-1 / R6-1's disclosed anonymous-ARM conservative boundary is unchanged. The
+review bot ruled those two threads fixed on the documented §10 boundary; that is
+the bot's ruling, not a maintainer approval, and the human approval gate is
+still outstanding.

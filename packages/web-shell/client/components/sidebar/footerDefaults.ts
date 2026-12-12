@@ -28,6 +28,16 @@ function hasDirectoryPicker(): boolean {
   );
 }
 
+// `showDirectoryPicker` is [SecureContext]-only, so on the plain-http LAN origin
+// the QR pairing flow uses it is absent because of the deployment, not the
+// browser. detectLocalFilesCapability() diagnoses the origin first for exactly
+// this reason; withholding the entry here would hide the panel's HTTPS remedy.
+// `=== false` rather than `!window.isSecureContext` keeps callers that never set
+// the flag (jsdom, SSR) on the secure-origin behaviour.
+function isInsecureContext(): boolean {
+  return typeof window !== 'undefined' && window.isSecureContext === false;
+}
+
 /**
  * Platform-filtered footer list. The standalone shell uses the full default;
  * embedded hosts pass their intentionally smaller fallback so normalization
@@ -39,8 +49,9 @@ function hasDirectoryPicker(): boolean {
  * add there — and on WebKit webviews the local-files one could only ever render
  * a dead entry. On mobile browsers, `localFiles` is withheld unless the engine
  * actually exposes `window.showDirectoryPicker` (for example Chrome for Android
- * 132+ on a secure origin). An explicit `footer.items` still wins, so both stay
- * reachable.
+ * 132+ on a secure origin) or the origin is insecure, where the panel still has
+ * an actionable HTTPS remedy to offer. An explicit `footer.items` still wins, so
+ * both stay reachable.
  */
 export function resolveDefaultFooterItems(
   items: readonly WebShellSidebarFooterItem[] = DEFAULT_FOOTER_ITEMS,
@@ -48,11 +59,12 @@ export function resolveDefaultFooterItems(
   const desktopShell = isDesktopShell();
   const mobile = isMobilePlatform();
   const hasPicker = hasDirectoryPicker();
+  const insecure = isInsecureContext();
   const desktopMac = isDesktopMacPlatform();
   return items.filter(
     (item) =>
       !(desktopShell && (item === 'localFiles' || item === 'desktopRelay')) &&
-      !(item === 'localFiles' && mobile && !hasPicker) &&
+      !(item === 'localFiles' && mobile && !hasPicker && !insecure) &&
       !(item === 'desktopRelay' && !desktopMac),
   );
 }

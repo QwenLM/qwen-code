@@ -425,6 +425,19 @@ describe('platform-aware default footer', () => {
     expect(desktopRelayTrigger()).not.toBeNull();
   });
 
+  it('keeps the local-files trigger on a phone paired over plain http', () => {
+    stubNavigatorPlatform(ANDROID_CHROME);
+    vi.stubGlobal('isSecureContext', false);
+    workspace.capabilities = { features: ['client_mcp_over_ws'] };
+    connection.sessionId = 's1';
+    renderSidebar();
+    // The picker is [SecureContext]-only, so its absence here is the origin's
+    // doing; the entry must survive to carry the panel's HTTPS remedy.
+    expect(localFilesTrigger()).not.toBeNull();
+    expect(desktopRelayTrigger()).toBeNull();
+    expect(probeDesktopRelay).not.toHaveBeenCalled();
+  });
+
   it('keeps local files but hides the relay on Android Chrome when showDirectoryPicker is available', () => {
     stubNavigatorPlatform(ANDROID_CHROME);
     (

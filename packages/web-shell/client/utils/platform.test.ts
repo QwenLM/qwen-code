@@ -13,6 +13,7 @@ import {
   isMobilePlatform,
 } from './platform';
 import { resolveDefaultFooterItems } from '../components/sidebar/footerDefaults';
+import { detectLocalFilesCapability } from '../local-files/capabilities';
 
 function stubNavigator(nav: {
   userAgent?: string;
@@ -48,10 +49,20 @@ function setDesktopShell(enabled: boolean): void {
   }
 }
 
+function setSecureContext(value: boolean | undefined): void {
+  const win = window as unknown as { isSecureContext?: boolean };
+  if (value === undefined) {
+    delete win.isSecureContext;
+  } else {
+    win.isSecureContext = value;
+  }
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   setDirectoryPicker(undefined);
   setDesktopShell(false);
+  setSecureContext(undefined);
 });
 
 const MAC_CHROME = {
@@ -367,6 +378,74 @@ describe('resolveDefaultFooterItems mobile capability gating', () => {
     expect(
       resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
     ).toEqual(['collapse']);
+  });
+});
+
+describe('resolveDefaultFooterItems mobile insecure-context gating', () => {
+  const BRIDGES = ['localFiles', 'desktopRelay', 'collapse'] as const;
+
+  it.each([
+    { name: 'Android Chrome over plain http', nav: ANDROID_CHROME },
+    { name: 'iPhone Safari over plain http', nav: IPHONE },
+  ])('keeps Local files on $name so the HTTPS remedy can render', ({ nav }) => {
+    stubNavigator(nav);
+    setSecureContext(false);
+    setDirectoryPicker(undefined);
+    expect(isMobilePlatform()).toBe(true);
+    expect(resolveDefaultFooterItems(BRIDGES)).toEqual([
+      'localFiles',
+      'collapse',
+    ]);
+  });
+
+  // The resolver and the capability probe read the same window, so pin their
+  // agreement rather than each side alone: the probe diagnoses the origin
+  // before the browser, and a recoverable insecure-context must keep the entry
+  // that carries the remedy.
+  it('keeps Local files exactly when the probe reports insecure-context on a phone', () => {
+    stubNavigator(ANDROID_CHROME);
+    setSecureContext(false);
+    setDirectoryPicker(undefined);
+    const capability = detectLocalFilesCapability(window);
+    expect(capability.pickerAvailable).toBe(false);
+    expect(capability.blocker).toBe('insecure-context');
+    expect(resolveDefaultFooterItems(BRIDGES)).toContain('localFiles');
+  });
+
+  it('still hides Local files on a secure mobile origin without a picker', () => {
+    stubNavigator(IPHONE);
+    setSecureContext(true);
+    setDirectoryPicker(undefined);
+    expect(detectLocalFilesCapability(window).blocker).toBe(
+      'unsupported-browser',
+    );
+    expect(resolveDefaultFooterItems(BRIDGES)).toEqual(['collapse']);
+  });
+
+  it('treats an absent isSecureContext flag as not insecure', () => {
+    stubNavigator(IPHONE);
+    setSecureContext(undefined);
+    setDirectoryPicker(undefined);
+    expect(resolveDefaultFooterItems(BRIDGES)).toEqual(['collapse']);
+  });
+
+  it('still hides both bridges in the desktop shell over plain http', () => {
+    stubNavigator(ANDROID_CHROME);
+    setSecureContext(false);
+    setDirectoryPicker(vi.fn());
+    setDesktopShell(true);
+    expect(resolveDefaultFooterItems(BRIDGES)).toEqual(['collapse']);
+  });
+
+  it('leaves the non-mobile desktop list unchanged over plain http', () => {
+    stubNavigator(LINUX);
+    setSecureContext(false);
+    setDirectoryPicker(undefined);
+    expect(isMobilePlatform()).toBe(false);
+    expect(resolveDefaultFooterItems(BRIDGES)).toEqual([
+      'localFiles',
+      'collapse',
+    ]);
   });
 });
 

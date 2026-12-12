@@ -112,10 +112,19 @@
 `resolveDefaultFooterItems()` 过滤传入的默认列表：独立壳与直接挂载的侧边栏
 提供完整列表，嵌入式 `App` 归一化只提供 `['collapse']`。两种形态中，桌面壳
 都移除两个桥接入口（即便存在 `window.showDirectoryPicker`），移动端在缺少
-`typeof window.showDirectoryPicker === 'function'` 时移除本地文件（从而在
-Chrome for Android 132+ 等安全源自带目录选择器的移动浏览器上保留可用入口，
-同时完全不改变非 Chromium 桌面浏览器的既有行为），非 macOS 平台移除使用这台电脑。
+`typeof window.showDirectoryPicker === 'function'` 且来源不是不安全上下文
+（`window.isSecureContext === false`）时移除本地文件，非 macOS 平台移除使用这台电脑。
 过滤绝不会向较小的嵌入默认列表添加条目。
+
+两个移动端例外都是为了保住可用路径。选择器例外在 Chrome for Android 132+ 等
+安全源自带目录选择器的移动浏览器上保留可用入口。不安全来源例外之所以必要，是因为
+`window.showDirectoryPicker` 仅在 `[SecureContext]` 下暴露：在二维码配对所用的
+明文 HTTP 局域网来源上，选择器缺失的原因是部署而非浏览器，
+`detectLocalFilesCapability()` 也正是为此刻意「先诊断来源，再诊断浏览器」。
+在那里隐藏入口会把面板可办的 HTTPS 恢复指引（§4.5）一并藏掉，属于对基线本来
+渲染的恢复路径的回归。用 `=== false` 而非 `!window.isSecureContext`，可让从未
+设置该标志的调用方（jsdom、SSR）保持安全来源下的既有行为。两个例外都完全不改变
+非 Chromium 桌面浏览器的既有行为。
 
 宿主显式传入的 `footer.items` 绕过该解析器并继续优先，与今天完全一致。
 `footerDefaults.ts` 以纯类型导入从侧边栏取底栏条目类型，因此不存在运行时导入环。
@@ -396,7 +405,8 @@ R1-1 / R6-1 已披露的匿名 ARM 保守边界保持不变，继续开放待维
 （如 Chrome for Android 132+）之后，当宿主显式配置 `footer.items: ['localFiles']`
 且页面处于明文 HTTP（`insecure-context`）时，继续复用
 `localFiles.blocker.mobileUnsupported` 会误称「移动浏览器无法挂载本地目录」，而没有
-指明安全上下文 / HTTPS 要求。
+指明安全上下文 / HTTPS 要求。（该文案当时只在宿主显式配置时可达；§17 起默认移动端
+路径同样可达。）
 
 现在 `LocalFilesPanel.tsx` 通过 `localFilesBlockerKey()` 与
 `isMobileUnsupportedBlocker()` 区分两个移动端阻断：
@@ -438,9 +448,13 @@ iPhone 与低版本 Android 用户再撞一次 HTTPS 死路（全系 iOS 与 Chr
   实测的 `12103`（仍低于 main 上限 `12124` 21 行）。
 - 参照上游 `#20085`，在 `i18n.tsx` 与 `i18n-zh-cn.ts` 中将两个交互专用的
   `localFiles.blocker.mobile*` 键包进 `import.meta.env.MODE === 'transcript'`：实测
-  `dist/transcript.js` 零命中，standalone app 与 lib 产物完整保留五语言，`Document
-export renderer JS` 由 2,196,294 降至 **2,195,834 字节**（合入上游新增 eager 键后
-  仍低于 2,196,589 硬上限 755 字节）。
+  `dist/transcript.js` 零命中，standalone app 与 lib 产物完整保留五语言。在合并后
+  的树 `b3cd8e6a` 上，`Document export renderer JS` 实测 **2,195,834 字节**，低于该树
+  2,196,589 硬上限 755 字节。§15 记录的 2,196,294 是在合并前的树 `19fcaee2110` 上测得，
+  并非同树对照：在 `b3cd8e6a` 上同时删除两处裁剪实测 2,196,599 字节，反而**超出**该上限
+  10 字节。因此这一对裁剪对上限是承重的，而单独任一语言的裁剪都仍在上限之内
+  （EN 2,196,204 / zh-CN 2,196,229）——这正是 §17 为裁剪本身补仓库断言、而不依赖字节
+  预算去发现单语言回归的原因。
 
 本 head 验证结果：全仓 `npm run build`（`0`）与 `npm run typecheck`（`0`）；ESLint /
 Oxlint（22 文件 0/0）、Prettier（25 文件）、`ts-file-size-ratchet` **9/9**、
@@ -451,3 +465,77 @@ A/B 零失败通过：真实 Chromium **44 observations / 378 checks**、容器 
 真实 Playwright WebKit **30 observations / 266 checks**（均在 `pixel-insecure` 与
 `iphone-insecure` 格实证 `Chrome 132+ on Android` 且不含 `in a supported browser` /
 `SSH`）。R1-1 / R6-1 已披露的匿名 ARM 保守边界保持不变，继续开放待维护者签字。
+
+## 17. 跟进：明文 HTTP 下保住移动端 HTTPS 恢复路径（评审 R7-1 由修复引入）、为 transcript 裁剪补仓库门、与 main 调和
+
+在 `b3cd8e6a` 上的评审新开一条 Critical（R7-1，由修复引入）：闭合早先 R7-1 的
+选择器门槛，同时在**所有明文 HTTP 来源**上隐藏了「本地文件」。
+`window.showDirectoryPicker` 仅在 `[SecureContext]` 下暴露，因此在二维码配对所用的
+明文 HTTP 局域网来源上，选择器缺失的原因是部署而非浏览器。
+`detectLocalFilesCapability()` 正是为此「先诊断来源，再诊断浏览器，再诊断框架」，
+解析器却把该顺序倒置，藏掉了承载 `localFiles.blocker.mobileInsecureContext` 的入口。
+于是 §15/§16 的文案在默认移动端路径上不可达，而基线本来渲染该入口并给出桌面
+insecure-context 指引——这是恢复路径的回归，而不是移除死入口。
+
+`resolveDefaultFooterItems()` 现在在移动端「来源不安全
+（`window.isSecureContext === false`）」或「选择器存在」时都保留 `localFiles`。
+用 `=== false` 而非 `!window.isSecureContext` 是承重的：本仓 jsdom 下该标志为
+`undefined`，取反写法会翻转所有既有安全移动端夹具（实测 7 条变红，含 iPhone
+「drops both bridges on a phone」用例）。桌面壳与非 macOS 中继规则不受影响，安全来源且
+无选择器的移动端仍然失去该入口。保留入口不带来 bridge 副作用：blocker 非空时
+`useLocalFilesBridge` 停在 `unavailable`，其 restore 路径只读本地句柄库以命名已存
+授权，从不触达 `startBridge`。
+
+已与 `origin/main` `01c3f7fa17b`（53 提交）调和。唯一冲突在 `WebShellSidebar.tsx`
+的 import 块：上游新增 `isExternalOpenUrl`，本分支新增 `resolveDefaultFooterItems`，
+两者都保留。`DEFAULT_FOOTER_ITEMS` 与上游逐字节一致。侧边栏实测 12106 行，棘轮 pin
+同步为 12106（main 上限 12124）。
+
+verify 第 14 轮另提两条 Suggestion，本轮一并处理：
+
+- **Finding 2 — transcript 裁剪没有仓库门。** `MODE === 'transcript'` 分支在测试
+  模式下不可达，且没有任何已提交测试从 `dist/transcript.js` 读这两个移动端键。
+  `build-artifact.test.ts` 现在断言两个键字面量与 EN/ZH 两条文案在 transcript 产物中
+  缺失、在交互产物中存在，并以桌面 `localFiles.blocker.insecureContext` 键作阳性
+  对照，证明目录本身仍在依赖图内。
+- **Finding 3 — §16 的「由」数字跨树。** §16 现在写明 2,196,294 是在合并前的树
+  `19fcaee2110` 上测得，并给出 `b3cd8e6a` 的同树对照值。
+
+本合并树的渲染器预算（`MEASURED_DOCUMENT_RUNTIME_BYTES` 现为 2,196,089，警告线
+2,196,802，硬上限 2,197,802）：head **2,197,036 字节**，低于上限 766、高于警告线
+234，构建退出 0 并打印告警。同树裁剪扫描：删 EN 裁剪 2,197,406；删 zh-CN 裁剪
+2,197,431；两处全删 **2,197,801**——仍低于上限 1 字节。因此在本树上字节预算
+**既抓不到单语言回归、也抓不到成对回归**，这正是已提交断言成为唯一门的原因。
+`dist/transcript.js` 移动端键命中数：head 0、删 EN 2、删 zh-CN 2、全删 4。
+
+本 head 验证结果：11 个受影响套件 **489/489**——§15/§16 的 10 个套件现为 **438**
+（platform 52、i18n 137、main 31、App.custom-sidebar 18、DesktopRelayPanel 27、
+LocalFilesControl 61、LocalFilesPanel 77、ManagedLocalFilesControl 9、
+WebShellSidebar.local-files-footer 20、capabilities 6；i18n 在合并中带入上游 2 条
+新键），加上新受影响的 `build-artifact.test.ts` **51**。全仓 `npm run build` 与
+`npm run typecheck` 退出 0；web-shell client 与 lib `tsc` 0 错；ESLint / Oxlint
+23 文件 0/0；Prettier 净；`ts-file-size-ratchet` 通过；`check-test-file-size`
+**0 RED**（`App.custom-sidebar.test.tsx` 1 条非阻断 advisory）。三个改动测试文件另用
+纳入它们的项目上下文配置编译：11 条错误，其错误签名集合与 **pristine 文件完全一致**
+——全部落在既有 postcss 与 React 类型行，本轮零新增。**14/14** 变异全杀（12 项源码
+变异 + 2 项依赖构建的 transcript 裁剪变异，后者先证明变异到达 `dist/`（移动端键命中
+2）再断言失败）。
+
+基于新 merge-base `01c3f7fa17b` 的真实浏览器 A/B 零失败通过：真实 Chromium
+**46 observations / 406 checks**、容器 `hooks19964-wk:r6` 真实 Playwright WebKit
+**32 observations / 294 checks**。两臂运行的 `packages/web-shell` 代码 diff sha256 为
+`6489971910bd9610978e41a4ec246ae3b19bcd77ae3a7e4acc467d7f6cc77e44`，与提交携带的代码
+diff 相同（浏览器跑完后唯一再编辑的文件是本设计记录本身，它不进入所服务的产物）。本轮新增
+**独立壳默认底栏**的明文 HTTP 格（Chromium `pixel-insecure`、WebKit
+`iphone-insecure`）。既有 insecure 格走显式 rich `footer.items`，绕过解析器，因而
+抓不到该回归。新格中 base 臂渲染入口并给出桌面 SSH 文案、SSH 按钮数 1；head 臂渲染
+入口并给出「…不是安全上下文…请在 Android 上使用 Chrome 132+ 通过 https 打开…」、
+SSH 按钮数 0、tooltip `Local files — Unavailable here`。另有一条同格回归见证闭合
+证据链：把 `footerDefaults.ts` 还原为 `b3cd8e6a` 的内容后重新编译生产产物，只重跑该
+格，真实 Chromium 得到 `Local files: false`（入口消失、点击超时）；而修复后的源码
+得到 `Local files: true` 与移动端 HTTPS 文案。同一 rig、同一格、同一夹具，只有解析器
+不同。`isSecureContext: false` 是刻意注入（rig 服务回环地址，本身属安全上下文），故
+这些格验证的是真实 UI 分支而非真实局域网/HTTP 配对；真机 iOS/macOS/Windows/Android
+核验保持手工。R1-1 / R6-1
+已披露的匿名 ARM 保守边界保持不变。评审 bot 依据设计 §10 的披露边界把这两条线程判为
+fixed；那是 bot 的裁定，不是维护者批准，人工 approval gate 仍未通过。
