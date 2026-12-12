@@ -81,6 +81,8 @@ fn main() {
     let mut readline_unicode_separators = false;
     let mut since_date = String::new();
     let mut emit_hash = false;
+    let mut chunk_only = false;
+    let mut compact_turn_projection = false;
     let mut chunk_size: u64 = DEFAULT_PREFIX_CHUNK_SIZE;
     let mut has_chunk_size = false;
     let mut initial_linear_midstate: Option<String> = None;
@@ -273,6 +275,12 @@ fn main() {
             "--emit-hash" => {
                 emit_hash = true;
             }
+            "--chunk-only" => {
+                chunk_only = true;
+            }
+            "--compact-turn-projection" => {
+                compact_turn_projection = true;
+            }
             "--chunk-size" => {
                 i += 1;
                 match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
@@ -405,6 +413,18 @@ fn main() {
     {
         eprintln!(
             "--emit-hash/--initial-*-midstate are only valid for prune-transcript"
+        );
+        std::process::exit(2);
+    }
+    if compact_turn_projection && subcmd != "prune-transcript" {
+        eprintln!("--compact-turn-projection is only valid for prune-transcript");
+        std::process::exit(2);
+    }
+    if chunk_only
+        && (subcmd != "prune-transcript" || !emit_hash || initial_linear_midstate.is_some())
+    {
+        eprintln!(
+            "--chunk-only requires prune-transcript --emit-hash without --initial-linear-midstate"
         );
         std::process::exit(2);
     }
@@ -555,6 +575,8 @@ fn main() {
                 max_line_bytes,
                 threads,
                 emit_hash,
+                chunk_only,
+                compact_turn: compact_turn_projection,
                 chunk_size,
                 initial_linear_midstate: initial_linear_midstate.as_deref(),
                 initial_tail_midstate: initial_tail_midstate.as_deref(),
