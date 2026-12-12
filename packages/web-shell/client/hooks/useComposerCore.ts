@@ -6870,7 +6870,7 @@ export function useComposerCore(
       !shellModeRef.current &&
       // Resolve one character from the active OS layout, not from code OR key:
       // the physical QWERTY-P position emits 'l' under Dvorak. When the API is
-      // or the current physical key has no mapping, only the US Option+P
+      // unavailable or the current physical key has no mapping, only the US Option+P
       // spelling ('π', KeyP) is admitted; arbitrary other characters at that
       // physical position are not shortcuts.
       (keyboardLayoutRef.current?.has(e.code)

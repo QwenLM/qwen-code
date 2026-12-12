@@ -1508,7 +1508,7 @@ it('keeps a meta-only pinned entry as ordinary history when demoted', () => {
   localStorage.setItem(
     'workspace-meta-only-pin:meta',
     JSON.stringify({
-      fresh: { count: 1, lastUsedAt: 0, pinned: true, pinnedAt: 100 },
+      fresh: { count: 7, lastUsedAt: 42, pinned: true, pinnedAt: 100 },
     }),
   );
   render('workspace-meta-only-pin');
@@ -1518,7 +1518,10 @@ it('keeps a meta-only pinned entry as ordinary history when demoted', () => {
     expect(history.setPinned('fresh', false, 200)).toBe(true);
   });
   expect(history.getItems().map((item) => item.text)).toEqual(['fresh']);
-  expect(history.getItems()[0]).toMatchObject({ count: 1, lastUsedAt: 0 });
+  expect(history.getItems()[0]).toMatchObject({ count: 7, lastUsedAt: 42 });
+  expect(
+    JSON.parse(localStorage.getItem('workspace-meta-only-pin:meta')!).fresh,
+  ).toEqual({ count: 7, lastUsedAt: 42 });
 });
 
 it('keeps a remote-only pin between its authoritative peers after a local-only prefix', () => {

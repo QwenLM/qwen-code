@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -282,6 +288,35 @@ it('resolves Dvorak Option+P and refreshes a changed native layout', async () =>
   act(() => latest!.searchState.handleSearchKeyDown(oldPPosition));
   expect(oldPPosition.preventDefault).not.toHaveBeenCalled();
 
+  let resolveOlder!: (map: ReadonlyMap<string, string>) => void;
+  let resolveNewer!: (map: ReadonlyMap<string, string>) => void;
+  const older = new Promise<ReadonlyMap<string, string>>((resolve) => {
+    resolveOlder = resolve;
+  });
+  const newer = new Promise<ReadonlyMap<string, string>>((resolve) => {
+    resolveNewer = resolve;
+  });
+  getLayoutMap
+    .mockImplementationOnce(() => older)
+    .mockImplementationOnce(() => newer);
+  act(() => {
+    onLayoutChange();
+    onLayoutChange();
+  });
+  expect(getLayoutMap).toHaveBeenCalledTimes(4);
+  await act(async () => {
+    resolveNewer(new Map([['KeyR', 'p']]));
+    await newer;
+  });
+  await act(async () => {
+    resolveOlder(new Map([['KeyP', 'p']]));
+    await older;
+  });
+  const staleLayout = makeAltKeyEvent('not-p', 'KeyP');
+  act(() => latest!.searchState.handleSearchKeyDown(staleLayout));
+  expect(staleLayout.preventDefault).not.toHaveBeenCalled();
+  expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBeFalsy();
+
   act(() => {
     root?.unmount();
     root = null;
@@ -318,4 +353,49 @@ it('uses character fallback when Chromium returns an empty layout map', async ()
       !wasPinned,
     );
   }
+});
+
+it('guards history shortcuts for modifiers, IME, shell mode, and empty matches', async () => {
+  const workspaceCwd = '/workspace/history-shortcut-guards';
+  localStorage.setItem(
+    getPromptHistoryStorageKey(workspaceCwd),
+    JSON.stringify(['recent']),
+  );
+  await mount(workspaceCwd);
+  act(() => latest!.searchState.openHistorySearch());
+  const pinned = () => latest!.searchState.searchItems?.[0]?.item.pinned;
+  const normal = makeAltKeyEvent('p', 'KeyP');
+  act(() => latest!.searchState.handleSearchKeyDown(normal));
+  expect(normal.preventDefault).toHaveBeenCalled();
+  expect(pinned()).toBe(true);
+
+  for (const guard of [
+    { ctrlKey: true },
+    { metaKey: true },
+    { nativeEvent: { isComposing: true } },
+  ]) {
+    const event = Object.assign(makeAltKeyEvent('p', 'KeyP'), guard);
+    act(() => latest!.searchState.handleSearchKeyDown(event));
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(pinned()).toBe(true);
+  }
+
+  act(() => latest!.setShellMode(true));
+  expect(latest!.searchState.canManageHistory).toBe(false);
+  const shell = makeAltKeyEvent('p', 'KeyP');
+  act(() => latest!.searchState.handleSearchKeyDown(shell));
+  expect(shell.preventDefault).not.toHaveBeenCalled();
+  expect(pinned()).toBe(true);
+  act(() => latest!.setShellMode(false));
+
+  act(() =>
+    latest!.searchState.handleSearchInput({
+      target: { value: 'no-such-entry' },
+      nativeEvent: { isComposing: false },
+    } as React.ChangeEvent<HTMLInputElement>),
+  );
+  expect(latest!.searchState.searchMatches).toEqual([]);
+  const empty = makeAltKeyEvent('p', 'KeyP');
+  act(() => latest!.searchState.handleSearchKeyDown(empty));
+  expect(empty.preventDefault).not.toHaveBeenCalled();
 });

@@ -317,11 +317,8 @@ function metaMapsEqual(
   return true;
 }
 
-function buildItemsFromEntriesAndMeta(
-  entries: readonly string[],
-  meta: InputHistoryMetaMap,
-): InputHistoryItem[] {
-  const legacyCounts = new Map<string, number>();
+function legacyOccurrenceCounts(entries: readonly string[]) {
+  const counts = new Map<string, number>();
   for (const raw of entries) {
     const trimmed = raw.trim();
     if (
@@ -330,8 +327,16 @@ function buildItemsFromEntriesAndMeta(
     ) {
       continue;
     }
-    legacyCounts.set(trimmed, (legacyCounts.get(trimmed) ?? 0) + 1);
+    counts.set(trimmed, (counts.get(trimmed) ?? 0) + 1);
   }
+  return counts;
+}
+
+function buildItemsFromEntriesAndMeta(
+  entries: readonly string[],
+  meta: InputHistoryMetaMap,
+): InputHistoryItem[] {
+  const legacyCounts = legacyOccurrenceCounts(entries);
   const seen = new Set<string>();
   const newestFirst: InputHistoryItem[] = [];
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -416,7 +421,17 @@ function pruneEntriesWithMeta(
 
   const nextMeta = emptyMetaMap();
   for (const item of prunedItems) {
-    if (!Object.prototype.hasOwnProperty.call(meta, item.text)) continue;
+    if (!Object.prototype.hasOwnProperty.call(meta, item.text)) {
+      // This prune collapses duplicated legacy rows; retain their accumulated
+      // weight without creating sidecars for ordinary singleton entries.
+      if (item.count > 1) {
+        nextMeta[item.text] = {
+          count: item.count,
+          lastUsedAt: item.lastUsedAt,
+        };
+      }
+      continue;
+    }
     const existing = meta[item.text];
     if (existing) {
       nextMeta[item.text] = {
@@ -556,17 +571,14 @@ function recordMetaUsage(
   const previous = Object.prototype.hasOwnProperty.call(meta, trimmed)
     ? meta[trimmed]
     : undefined;
-  const legacyCount = entries.reduce(
-    (count, entry) => count + (entry.trim() === trimmed ? 1 : 0),
-    0,
-  );
+  const legacyCount = legacyOccurrenceCounts(entries).get(trimmed) ?? 0;
   const next = cloneMetaMap(meta);
   next[trimmed] = {
     // Missing sidecar metadata inherits accumulated v1 duplicate counts, just
     // as the daemon's normalization does; this send merely adds one more.
     count:
       (previous?.lastUsedAt ?? 0) === 0 && (previous?.count ?? legacyCount) <= 1
-        ? Math.max(1, legacyCount)
+        ? (previous?.count ?? Math.max(1, legacyCount))
         : (previous?.count ?? legacyCount) + 1,
     lastUsedAt: now,
     ...(previous?.pinned ? { pinned: true } : {}),
@@ -584,10 +596,12 @@ export function pushInputHistoryEntry(
   now = Date.now(),
 ): void {
   const loaded = loadHistoryAndMeta(storageKey, fallbackStorageKey);
-  const history = loaded.entries ?? [];
+  const history = (loaded.entries ?? []).filter(
+    (entry) => entry.trim() !== text.trim(),
+  );
   const meta = recordMetaUsage(
     loaded.meta ?? emptyMetaMap(),
-    history,
+    loaded.entries ?? [],
     text,
     now,
   );
@@ -814,10 +828,13 @@ export function useInputHistory(
         ? currentMeta[trimmed]
         : undefined;
       const nextMeta = cloneMetaMap(currentMeta);
-      const legacyItem = buildItemsFromEntriesAndMeta(
-        rawEntries,
-        currentMeta,
-      ).find((item) => item.text === trimmed);
+      const legacyCount = legacyOccurrenceCounts(rawEntries).get(trimmed) ?? 1;
+      const recencyOf = (entry: string): number => {
+        const key = entry.trim();
+        return Object.prototype.hasOwnProperty.call(nextMeta, key)
+          ? nextMeta[key]!.lastUsedAt
+          : 0;
+      };
 
       if (pinned) {
         if (deletedTombstonesRef.current.delete(trimmed)) {
@@ -827,7 +844,7 @@ export function useInputHistory(
           );
         }
         nextMeta[trimmed] = {
-          count: existing?.count ?? legacyItem?.count ?? 1,
+          count: existing?.count ?? legacyCount,
           lastUsedAt: existing?.lastUsedAt ?? 0,
           pinned: true,
           pinnedAt: now,
@@ -844,12 +861,6 @@ export function useInputHistory(
           // it later could not undo that without reordering everything else.
           const seededLastUsedAt = existing?.lastUsedAt ?? 0;
           h = h.filter((entry) => entry.trim() !== trimmed);
-          const recencyOf = (entry: string): number => {
-            const key = entry.trim();
-            return Object.prototype.hasOwnProperty.call(nextMeta, key)
-              ? nextMeta[key]!.lastUsedAt
-              : 0;
-          };
           let insertAt = h.findIndex(
             (entry) => recencyOf(entry) >= seededLastUsedAt,
           );
@@ -870,12 +881,6 @@ export function useInputHistory(
           // If the bounded string[] lost the text but separate pinned metadata
           // survived, restore it as ordinary history instead of dropping it.
           let insertAt = h.length;
-          const recencyOf = (entry: string): number => {
-            const key = entry.trim();
-            return Object.prototype.hasOwnProperty.call(nextMeta, key)
-              ? nextMeta[key]!.lastUsedAt
-              : 0;
-          };
           const found = h.findIndex(
             (entry) => recencyOf(entry) >= existing.lastUsedAt,
           );
@@ -1327,22 +1332,21 @@ export function useInputHistory(
       if (rescuedLocalPins.length > 0) {
         merged = [...rescuedLocalPins, ...merged];
       }
-      const legacyCountsByText = new Map(
-        buildItemsFromEntriesAndMeta(current, currentMeta).map(
-          (item) => [item.text, item.count] as const,
-        ),
-      );
+      const legacyCountsByText = legacyOccurrenceCounts(current);
       for (const text of mergedTrimmedSet) {
         const legacyCount = legacyCountsByText.get(text) ?? 1;
         if (nextMeta[text] === undefined && legacyCount > 1) {
-          // Preserve accumulated v1 counts when neither the remote nor the
-          // sidecar supplies one. Singleton absence stays a metadata no-op.
+          // Capture pre-merge duplicates: the canonical merge may already have
+          // collapsed their raw rows before the final metadata prune.
           nextMeta[text] = { count: legacyCount, lastUsedAt: 0 };
         }
       }
       const bounded = pruneEntriesWithMeta(merged, nextMeta, Date.now());
       merged = bounded.entries;
       nextMeta = bounded.meta;
+
+      // Keep preservation from promoting an unsubmitted draft above a later
+      // genuine send. Confirmation must not rewrite the draft's MRU position.
       const preservedDrafts = merged.filter((entry) => {
         const text = entry.trim();
         if (!preservedDraftCandidates.has(text)) return false;
@@ -1357,11 +1361,18 @@ export function useInputHistory(
             remoteItem.lastUsedAt === localInfo.lastUsedAt)
         );
       });
-      if (preservedDrafts.length > 0) {
-        merged = [
-          ...merged.filter((entry) => !preservedDrafts.includes(entry)),
-          ...preservedDrafts,
-        ];
+      merged = merged.filter((entry) => !preservedDrafts.includes(entry));
+      for (const draft of preservedDrafts) {
+        const draftTime = remoteMetaByText.get(draft.trim())?.lastUsedAt ?? 0;
+        const newerIndex = merged.findIndex(
+          (entry) =>
+            (remoteMetaByText.get(entry.trim())?.lastUsedAt ?? 0) > draftTime,
+        );
+        if (newerIndex < 0) {
+          merged.push(draft);
+        } else {
+          merged.splice(newerIndex, 0, draft);
+        }
       }
 
       // Remember only remote entries that survived into this bounded merged

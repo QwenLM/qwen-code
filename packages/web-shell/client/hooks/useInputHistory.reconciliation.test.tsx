@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -250,4 +256,89 @@ it('keeps an explicit v2 count ahead of raw duplicate rows when pinning', () => 
   expect(
     JSON.parse(localStorage.getItem('probe:meta')!)['hot prompt'].count,
   ).toBe(7);
+});
+
+it('does not recall a demoted metadata-only entry twice in the standalone writer', () => {
+  localStorage.setItem('probe', JSON.stringify(['peer']));
+  localStorage.setItem(
+    'probe:meta',
+    JSON.stringify({
+      older: { count: 1, lastUsedAt: 0, pinned: true, pinnedAt: 300 },
+    }),
+  );
+  mount('probe');
+  act(() => expect(current.setPinned('older', false, 500)).toBe(true));
+  expect(JSON.parse(localStorage.getItem('probe')!)).toEqual(['older', 'peer']);
+
+  act(() => pushInputHistoryEntry('probe', 'older', undefined, 600));
+  expect(JSON.parse(localStorage.getItem('probe')!)).toEqual(['peer', 'older']);
+  expect(current.navigateUp()).toBe('older');
+  expect(current.navigateUp()).toBe('peer');
+});
+
+it('keeps a preserved draft behind a newer genuine send', () => {
+  localStorage.setItem('probe', JSON.stringify(['draft-kept']));
+  mount('probe');
+  act(() => current.push('draft-kept', { recordUsage: false }));
+  act(() => {
+    current.applyRemoteEntries(
+      ['real-new'],
+      current.getMutationVersion(),
+      'r1',
+      [
+        { text: 'draft-kept', count: 1, lastUsedAt: 0 },
+        { text: 'real-new', count: 1, lastUsedAt: Date.now() },
+      ],
+    );
+  });
+  expect(JSON.parse(localStorage.getItem('probe')!)).toEqual([
+    'draft-kept',
+    'real-new',
+  ]);
+  expect(current.getLastEntry()).toBe('real-new');
+});
+
+it('keeps adjacent legacy counts when pinning another text', () => {
+  localStorage.setItem('probe', JSON.stringify(['hot', 'other', 'hot']));
+  mount('probe');
+  act(() => expect(current.setPinned('other', true, 200)).toBe(true));
+  expect(JSON.parse(localStorage.getItem('probe:meta')!).hot).toEqual({
+    count: 2,
+    lastUsedAt: 0,
+  });
+  act(() => expect(current.setPinned('fresh', true, 300)).toBe(true));
+  expect(JSON.parse(localStorage.getItem('probe:meta')!).hot.count).toBe(2);
+  act(() => expect(current.setPinned('other', false, 400)).toBe(true));
+  expect(JSON.parse(localStorage.getItem('probe:meta')!).hot.count).toBe(2);
+  expect(current.getItems().find((item) => item.text === 'hot')?.count).toBe(2);
+});
+
+it('does not override an explicit unstamped count with raw legacy rows', () => {
+  localStorage.setItem('probe', JSON.stringify(['dup', 'dup', 'other']));
+  localStorage.setItem(
+    'probe:meta',
+    JSON.stringify({ dup: { count: 1, lastUsedAt: 0 } }),
+  );
+  mount('probe');
+  act(() => current.push('dup'));
+  expect(JSON.parse(localStorage.getItem('probe:meta')!).dup.count).toBe(1);
+});
+
+it('retries a failed history write independently of a metadata write', () => {
+  const originalSetItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(
+    function (key, value) {
+      if (key === 'probe') throw new Error('quota history only');
+      return originalSetItem.call(this, key, value);
+    },
+  );
+  mount('probe');
+  act(() => current.push('retry-history'));
+  expect(localStorage.getItem('probe')).toBeNull();
+  vi.restoreAllMocks();
+
+  const save = vi.spyOn(Storage.prototype, 'setItem');
+  act(() => current.retryPendingPersistence());
+  expect(save.mock.calls.map(([key]) => key)).toEqual(['probe']);
+  expect(JSON.parse(localStorage.getItem('probe')!)).toEqual(['retry-history']);
 });
