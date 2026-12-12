@@ -7,6 +7,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { AcpHttpTransport } from '../../src/daemon/AcpHttpTransport.js';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+import { DaemonSessionClient } from '../../src/daemon/DaemonSessionClient.js';
 import { DaemonTransportClosedError } from '../../src/daemon/DaemonTransport.js';
 
 // ---------------------------------------------------------------------------
@@ -223,6 +224,62 @@ describe('AcpHttpTransport', () => {
           value: 'high',
           persist: false,
         },
+      });
+    } finally {
+      transport.dispose();
+    }
+  });
+
+  it('synthesizes HTTP 204 for _qwen/session/detach so DaemonClient.detachSession resolves', async () => {
+    const { fetch, calls } = initAwareFetch({
+      connectionIdHeader: 'connection-detach',
+      subsequentReply: ({ body }) => {
+        const request = JSON.parse(body!);
+        if (request.params?.sessionId === 's-err') {
+          return jsonResponse(200, {
+            jsonrpc: '2.0',
+            id: request.id,
+            error: {
+              code: -32603,
+              message: 'detach failed',
+              data: { httpStatus: 500 },
+            },
+          });
+        }
+        return jsonResponse(200, {
+          jsonrpc: '2.0',
+          id: request.id,
+          result: { ok: true },
+        });
+      },
+    });
+    const transport = new AcpHttpTransport('http://d', 'secret', fetch);
+    const client = new DaemonClient({
+      baseUrl: 'http://d',
+      token: 'secret',
+      transport,
+    });
+    try {
+      const raw = await transport.fetch('http://d/session/s-detach/detach', {
+        method: 'POST',
+        headers: { 'x-qwen-client-id': 'client-1' },
+      });
+      expect(raw.status).toBe(204);
+      expect(await raw.text()).toBe('');
+      expect(raw.headers.get('content-type')).toBeNull();
+
+      await expect(
+        client.detachSession('s-detach', 'client-1'),
+      ).resolves.toBeUndefined();
+      expect(JSON.parse(calls.at(-1)!.body!)).toMatchObject({
+        method: '_qwen/session/detach',
+        params: { sessionId: 's-detach' },
+      });
+
+      await expect(
+        client.detachSession('s-err', 'client-1'),
+      ).rejects.toMatchObject({
+        status: 500,
       });
     } finally {
       transport.dispose();
@@ -750,6 +807,30 @@ describe('AcpHttpTransport — subscribeEvents (session-scoped /acp stream)', ()
     }
     return out;
   }
+
+  it('unblocks prompt submission on an accepted idle ACP HTTP stream', async () => {
+    const { fetch } = initAwareFetch({
+      subsequentReply: () =>
+        new Response(new ReadableStream(), {
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+    });
+    const transport = new AcpHttpTransport('http://d', undefined, fetch);
+    const client = new DaemonClient({ baseUrl: 'http://d', transport });
+    const session = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'sa-1', workspaceCwd: '', attached: false },
+    });
+    const controller = new AbortController();
+    const read = session.events({ signal: controller.signal }).next();
+    try {
+      await session.waitForEventStream(AbortSignal.timeout(1000));
+    } finally {
+      controller.abort();
+      await read.catch(() => undefined);
+      transport.dispose();
+    }
+  });
 
   it('opens GET /acp with Acp-Session-Id + Acp-Connection-Id (not REST /session/:id/events)', async () => {
     const { fetch, calls } = sessionStreamFetch([]);

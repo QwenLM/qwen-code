@@ -17,11 +17,11 @@ import {
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import type { SendMessageOptions } from '@qwen-code/qwen-code-core/core/client.js';
 import type { CompletedToolCall } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
+import type { WorkflowRunHandle } from '@qwen-code/qwen-code-core/agents/runtime/workflow-runner.js';
 
 import { shellResultText } from '@qwen-code/qwen-code-core/shellResult';
 import type {
   BackgroundTaskStatus,
-  ConcurrencyBatch,
   Config,
   CronJob,
   CronScheduler,
@@ -31,13 +31,13 @@ import type {
   GoalContinuationTurn,
   GoalTurnPermit,
   ToolCallRequestInfo,
-  ToolCallResponseInfo,
   RuntimeContentGeneratorView,
   ServerLlmStreamEvent,
   UserPromptAdmission,
 } from '@qwen-code/qwen-code-core';
 import { formatDuration } from './ui/utils/formatters.js';
 import { waitForPendingMemoryTasks } from './nonInteractive/memory-tasks.js';
+import { cancelAndSettleWorkflowRuns } from './nonInteractive/workflow-shutdown.js';
 import { isSlashCommand } from './ui/utils/commandUtils.js';
 import { sanitizeTerminalText } from './ui/utils/textUtils.js';
 import { isInlineModelOverrideAllowed } from './utils/acpModelUtils.js';
@@ -53,7 +53,6 @@ import {
   InputFormat,
   LoopType,
   ToolNames,
-  goalToolResultProvenance,
   uiTelemetryService,
   parseAndFormatApiError,
   createDebugLogger,
@@ -65,21 +64,10 @@ import {
   TeamEventType,
   ApprovalMode,
   ToolConfirmationOutcome,
-  createDuplicateProviderToolCallResponse,
   findPlanModeEntryBatchBoundaryIndex,
-  markDuplicateProviderToolCallResponseSent,
-  findRepeatedDuplicateProviderToolCall,
-  getCachedToolCallFingerprint,
-  isReplayOfHandledToolCall,
-  recordHandledToolCall,
-  isToolCallConcurrencySafe,
   canonicalToolName,
-  Kind,
-  parsePositiveIntegerEnv,
-  partitionByConcurrencySafety,
   PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE,
   ToolErrorType,
-  finalizeToolResponses,
   clampInlineMediaPart,
   formatFullTurnVisionNotice,
   formatVisionBridgeNotice,
@@ -490,54 +478,6 @@ export interface RunNonInteractiveOptions {
   continueInterrupted?: boolean;
 }
 
-/**
- * Partition headless tool-call requests into consecutive batches by
- * concurrency safety, mirroring the interactive scheduler
- * (CoreToolScheduler). Consecutive concurrency-safe calls (independent
- * sub-agents, read-only shells, pure reads) merge into a single parallel
- * batch; every unsafe call (edits, writes, mutating shells) forms its own
- * sequential batch. Request order is preserved.
- *
- * Reuses core's `partitionByConcurrencySafety` so the headless and
- * interactive runtimes share one partition algorithm and can't diverge on
- * which tool sets they parallelize. Kinds are resolved from the registry
- * under the tool's canonical name (via `canonicalToolName`, as execution and
- * the interactive scheduler do) so a legacy alias — e.g. `search_file_content`
- * for `grep` — classifies with the same safety and doesn't parallelize
- * differently from the TUI. A valid ToolCall envelope uses its hidden target's
- * identity for the same reason. An unregistered tool resolves to `undefined`,
- * which {@link isToolCallConcurrencySafe} treats as unsafe.
- */
-function partitionHeadlessToolCalls(
-  requests: ToolCallRequestInfo[],
-  config: Config,
-): Array<ConcurrencyBatch<ToolCallRequestInfo>> {
-  // A PreToolUse or PermissionRequest hook can replace a read-only command
-  // after this check, so such a shell call runs alone. A skill earlier in
-  // the batch may register those hooks before the call runs.
-  let skillBefore = false;
-  return partitionByConcurrencySafety(requests, (request) => {
-    const executionRequest = getHeadlessExecutionRequest(request, config);
-    const canonicalName = canonicalToolName(executionRequest.name);
-    const kind = config.getToolRegistry().getTool(canonicalName)?.kind;
-    const inputMayChange =
-      kind === Kind.Execute &&
-      (skillBefore ||
-        (!config.getDisableAllHooks() &&
-          (config.hasHooksForEvent('PreToolUse') ||
-            config.hasHooksForEvent('PermissionRequest'))));
-    skillBefore ||= canonicalName === ToolNames.SKILL;
-    return (
-      !inputMayChange &&
-      isToolCallConcurrencySafe(
-        executionRequest.name,
-        kind,
-        executionRequest.args,
-      )
-    );
-  });
-}
-
 function getHeadlessExecutionRequest(
   request: ToolCallRequestInfo,
   config: Config,
@@ -761,11 +701,7 @@ export async function runNonInteractive(
       limitedTurnCount++;
       const maxSessionTurns = config.getMaxSessionTurns();
       if (maxSessionTurns >= 0 && limitedTurnCount > maxSessionTurns) {
-        await failClosedActiveGoalTurn(
-          'Headless Goal stopped after the session turn limit',
-        );
-        await settleBeforeTerminalOutput();
-        await handleMaxTurnsExceededError(config);
+        await exitForSessionTurnLimit();
       }
     };
     let goalHostUnbind: (() => void) | undefined;
@@ -954,8 +890,24 @@ export async function runNonInteractive(
     const markAbortExitCommitted = (): void => {
       abortExitCommitted = true;
     };
+    const cancelWorkflowRuns = () =>
+      cancelAndSettleWorkflowRuns(config.getWorkflowRunRegistry());
+    const exitForSessionTurnLimit = async (): Promise<never> => {
+      await failClosedActiveGoalTurn(
+        'Headless Goal stopped after the session turn limit',
+      );
+      await cancelWorkflowRuns();
+      await settleBeforeTerminalOutput();
+      return handleMaxTurnsExceededError(config);
+    };
     const routeAbort = async (): Promise<never> => {
       const exceeded = budgetEnforcer.getExceeded();
+      const reason: unknown = abortController.signal.reason;
+      const recoverable =
+        !exceeded &&
+        reason instanceof TurnInterruptedError &&
+        (options.recoverableCancellation === true ||
+          reason instanceof ModTurnAbortedError);
       endActiveInteraction(exceeded ? 'error' : 'cancelled', {
         ...(exceeded
           ? {
@@ -964,12 +916,15 @@ export async function runNonInteractive(
             }
           : {}),
       });
-      await failClosedActiveGoalTurn(
-        exceeded?.message ?? 'Headless Goal execution was cancelled',
-        exceeded
-          ? goalPauseReasonForRunBudget(exceeded.kind)
-          : GOAL_PAUSE_REASON_USER_INTERRUPT,
-      );
+      await Promise.all([
+        recoverable ? undefined : cancelWorkflowRuns(),
+        failClosedActiveGoalTurn(
+          exceeded?.message ?? 'Headless Goal execution was cancelled',
+          exceeded
+            ? goalPauseReasonForRunBudget(exceeded.kind)
+            : GOAL_PAUSE_REASON_USER_INTERRUPT,
+        ),
+      ]);
       await settleBeforeTerminalOutput();
       if (exceeded) {
         await handleBudgetExceededError(
@@ -985,14 +940,7 @@ export async function runNonInteractive(
         // (vs. a useless literal "unreachable").
         throw new Error(exceeded.message);
       }
-      const reason: unknown = abortController.signal.reason;
-      if (
-        reason instanceof TurnInterruptedError &&
-        (options.recoverableCancellation === true ||
-          reason instanceof ModTurnAbortedError)
-      ) {
-        throw reason;
-      }
+      if (recoverable) throw reason;
       await handleCancellationError(config, markAbortExitCommitted);
       throw new Error('Operation cancelled.');
     };
@@ -1005,6 +953,7 @@ export async function runNonInteractive(
       modPrompt?: ModQueuedPrompt;
       todoWorkChainId?: string;
       monitorId?: string;
+      workflowHandle?: WorkflowRunHandle;
       sdkNotification?: {
         task_id: string;
         tool_use_id?: string;
@@ -1378,9 +1327,9 @@ export async function runNonInteractive(
             undefined,
             undefined,
             modSession,
-            // Core runs no UserPromptSubmit for a notification batch.
-            (options.sendMessageType ?? SendMessageType.UserQuery) ===
-              SendMessageType.UserQuery
+            !options.fromTool &&
+              (options.sendMessageType ?? SendMessageType.UserQuery) ===
+                SendMessageType.UserQuery
               ? async () => {
                   if (abortController.signal.aborted) await routeAbort();
                   promptAdmission = await llmClient.admitUserPrompt(
@@ -1656,8 +1605,17 @@ export async function runNonInteractive(
             .getWorktreeSessionPath(sessionId);
           const restored = await restoreWorktreeContext(
             sessionPath,
-            (error) => debugLogger.warn('worktree restore warning:', error),
+            (error) => {
+              debugLogger.warn('worktree restore warning:', error);
+              if (
+                error instanceof Error &&
+                error.name === 'WorktreeRestoreRefusedError'
+              ) {
+                process.stderr.write(`⚠ ${error.message}\n`);
+              }
+            },
             sessionId,
+            config.getWorktreeRoot?.(),
           );
           if (restored.contextMessage) {
             remind(restored.contextMessage);
@@ -1831,6 +1789,22 @@ export async function runNonInteractive(
         });
       });
 
+      const workflowRegistry = config.getWorkflowRunRegistry();
+      workflowRegistry.setCompletionCallback((displayText, modelText, meta) => {
+        localQueue.push({
+          displayText,
+          modelText,
+          sendMessageType: SendMessageType.Notification,
+          todoWorkChainId: meta.todoWorkChainId,
+          workflowHandle: workflowRegistry.getHandle(meta.runId),
+        });
+      });
+      // The model may act on a resume hint immediately. Wait for that runner
+      // to release the ID, while still letting other prompts run.
+      const isReadyForModel = ({ workflowHandle }: LocalQueueItem): boolean =>
+        !workflowHandle ||
+        workflowRegistry.getHandle(workflowHandle.runId) !== workflowHandle;
+
       const monitorRegistry = config.getMonitorRegistry();
       if (options.captureMonitorNotifications !== false) {
         // One-shot headless runs capture monitor notifications locally so any
@@ -1954,6 +1928,7 @@ export async function runNonInteractive(
           GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
         );
         registry.abortAll();
+        await cancelWorkflowRuns();
         // `abortAll()` marks each task `cancelled` synchronously, but
         // the matching `task_notification` is emitted later by the
         // task's natural handler. Hold back briefly (capped at
@@ -1997,6 +1972,7 @@ export async function runNonInteractive(
           'Headless Goal stopped after loop detection',
         );
         registry.abortAll();
+        await cancelWorkflowRuns();
         flushQueuedNotificationsToSdk(localQueue);
         finalizeOneShotMonitors();
 
@@ -2131,617 +2107,6 @@ export async function runNonInteractive(
       // the current tool batch so we do not send partial tool responses.
       const duplicateProviderToolCallResponseIds = new Set<string>();
 
-      type ToolCallBatchResult = {
-        responseParts: Part[];
-        repeatedDuplicateProviderToolCall: boolean;
-        terminateTurn: boolean;
-      };
-
-      const processToolCallBatch = async (
-        batchRequests: ToolCallRequestInfo[],
-        setModelOverride: (override: string | undefined) => boolean,
-        runtimeView?: RuntimeContentGeneratorView,
-      ): Promise<ToolCallBatchResult> => {
-        let terminateTurn = false;
-        const responseByRequest = new Map<
-          ToolCallRequestInfo,
-          ToolCallResponseInfo
-        >();
-        const statusByResponse = new Map<
-          ToolCallResponseInfo,
-          'success' | 'error' | 'cancelled'
-        >();
-        const executionRequestByResponse = new Map<
-          ToolCallResponseInfo,
-          ToolCallRequestInfo
-        >();
-        const structuredOutputActive =
-          config.getJsonSchema() &&
-          batchRequests.some((r) => r.name === ToolNames.STRUCTURED_OUTPUT);
-        const getProviderResponseId = (
-          request: ToolCallRequestInfo,
-        ): string | undefined =>
-          request.providerCallId ??
-          (structuredOutputActive ? undefined : request.callId || undefined);
-        const seenBatchCallIds = new Set<string>();
-        const duplicateBatchRequests: ToolCallRequestInfo[] = [];
-        const uniqueBatchRequests = batchRequests.filter((request) => {
-          if (request.callId) {
-            if (seenBatchCallIds.has(request.callId)) {
-              if (
-                structuredOutputActive &&
-                request.name === ToolNames.STRUCTURED_OUTPUT
-              ) {
-                return true;
-              }
-              debugLogger.debug(
-                `Dropping duplicate non-interactive tool callId=${request.callId} name=${request.name}`,
-              );
-              duplicateBatchRequests.push(request);
-              return false;
-            }
-            seenBatchCallIds.add(request.callId);
-          }
-          return true;
-        });
-        const isReplayOfHandledRequest = (
-          request: ToolCallRequestInfo,
-        ): boolean => {
-          const providerCallId = getProviderResponseId(request);
-          return providerCallId
-            ? isReplayOfHandledToolCall(
-                handledToolCallFingerprints,
-                providerCallId,
-                getCachedToolCallFingerprint(
-                  request,
-                  request.name,
-                  request.args,
-                ),
-              )
-            : false;
-        };
-        const repeatedDuplicateRequest = findRepeatedDuplicateProviderToolCall(
-          [...uniqueBatchRequests, ...duplicateBatchRequests],
-          getProviderResponseId,
-          isReplayOfHandledRequest,
-          duplicateProviderToolCallResponseIds,
-        );
-        if (repeatedDuplicateRequest) {
-          const providerCallId =
-            repeatedDuplicateRequest.providerCallId ??
-            repeatedDuplicateRequest.callId;
-          debugLogger.debug(
-            `[runNonInteractive] Dropping batch after repeated duplicate provider tool-call id: ${providerCallId} (tool: ${repeatedDuplicateRequest.name})`,
-          );
-          return {
-            responseParts: [],
-            repeatedDuplicateProviderToolCall: true,
-            terminateTurn: false,
-          };
-        }
-
-        const respondedRequests = new Set<ToolCallRequestInfo>();
-        const executableBatchRequests: ToolCallRequestInfo[] = [];
-        for (const requestInfo of uniqueBatchRequests) {
-          const providerCallId = getProviderResponseId(requestInfo);
-          if (!providerCallId) {
-            executableBatchRequests.push(requestInfo);
-            continue;
-          }
-
-          if (!isReplayOfHandledRequest(requestInfo)) {
-            recordHandledToolCall(
-              handledToolCallFingerprints,
-              providerCallId,
-              getCachedToolCallFingerprint(
-                requestInfo,
-                requestInfo.name,
-                requestInfo.args,
-              ),
-            );
-            executableBatchRequests.push(requestInfo);
-            continue;
-          }
-
-          markDuplicateProviderToolCallResponseSent(
-            providerCallId,
-            duplicateProviderToolCallResponseIds,
-          );
-
-          const toolResponse =
-            createDuplicateProviderToolCallResponse(requestInfo);
-          debugLogger.debug(
-            `[runNonInteractive] Suppressing duplicate provider tool-call id: ${providerCallId} (tool: ${requestInfo.name})`,
-          );
-          respondedRequests.add(requestInfo);
-          adapter.emitToolResult(requestInfo, toolResponse);
-          responseByRequest.set(requestInfo, toolResponse);
-        }
-
-        // Pre-scan: when --json-schema is active and the model emitted
-        // a `structured_output` call alongside other tools in the same
-        // turn, the structured call is the terminal contract. Execute
-        // every structured_output in original order until one succeeds,
-        // suppress every non-structured sibling. See the multi-shape
-        // examples in the main loop's prior comment for the
-        // [bad/good/side-effect] permutations.
-        let requestsToExecute = executableBatchRequests;
-        if (structuredOutputActive) {
-          requestsToExecute = executableBatchRequests.filter(
-            (r) => r.name === ToolNames.STRUCTURED_OUTPUT,
-          );
-        }
-        const planModeEntryBoundaryIndex = findPlanModeEntryBatchBoundaryIndex(
-          requestsToExecute.map((request) => request.name),
-        );
-        const planModeEntryBoundary =
-          planModeEntryBoundaryIndex === undefined
-            ? undefined
-            : requestsToExecute[planModeEntryBoundaryIndex];
-        const executedRequests = new Set<ToolCallRequestInfo>(
-          respondedRequests,
-        );
-
-        // Partition this batch by concurrency safety, then run each
-        // partition. Tools that are safe to run concurrently (agent
-        // sub-agents, read-only shell, pure reads) run in parallel;
-        // everything with side effects (edits, writes, mutating shell)
-        // runs sequentially in original order. This mirrors the
-        // interactive CoreToolScheduler (partitionToolCalls /
-        // runConcurrently) via the shared isToolCallConcurrencySafe rule,
-        // so `qwen -p` and the TUI agree on which tools parallelise — a
-        // model turn that emits N parallel agent calls no longer executes
-        // them one-at-a-time. Regardless of execution order, results are
-        // finalised (emitted, recorded, appended to `toolResponseParts`)
-        // strictly in original request order, so the model and the event
-        // log always see a deterministic sequence.
-        const toolBatches = modSession?.hasToolHooks
-          ? requestsToExecute.map((request) => ({
-              concurrent: false,
-              calls: [request],
-            }))
-          : partitionHeadlessToolCalls(requestsToExecute, config);
-
-        // Tick BEFORE the call so that --max-tool-calls=N caps the run
-        // at exactly N executions: the (N+1)th tick aborts before the
-        // tool runs. Ticking after would let the (N+1)th tool execute
-        // and only then abort. See issue #4103. In a parallel batch the
-        // tick still runs serially and in order before each launch, so
-        // the cap fires on the same call it would serially.
-        //
-        // Exempt `structured_output` ONLY when `--json-schema` is
-        // active: under --json-schema this is the terminal "I'm done"
-        // contract tool, not real work, and counting it would abort
-        // an otherwise-valid completion at the budget edge (budget=3,
-        // model used 3 tools then emits structured_output as call #4
-        // → exit 55 instead of success). Guarding on
-        // `getJsonSchema()` keeps the exemption tied to the feature
-        // that owns the tool name — an MCP server that registers an
-        // unrelated tool literally named `structured_output` would
-        // otherwise inherit a free pass.
-        //
-        // Caveat: failed structured_output calls (Ajv validation
-        // failure) also skip the tick, so a model stuck in a
-        // validation-retry loop is not bounded by --max-tool-calls.
-        // Documented in docs/users/features/headless.md → "Scope".
-        // Combine with --max-session-turns or --max-wall-time.
-        const isBudgetExempt = (requestInfo: ToolCallRequestInfo): boolean =>
-          requestInfo.name === ToolNames.STRUCTURED_OUTPUT &&
-          config.getJsonSchema?.() !== undefined;
-
-        // Build the progress/permission callbacks and START a tool call,
-        // returning the in-flight promise. Budget ticking and abort
-        // checks are the caller's responsibility (sequenced before the
-        // launch) so --max-tool-calls stays exact even in a parallel
-        // batch. `async` so a synchronous throw while building the
-        // callbacks (e.g. getInputFormat / getToolCallUpdateCallback)
-        // surfaces as a rejected promise that Promise.allSettled collects
-        // below, instead of aborting the launch loop and leaving the
-        // already-launched siblings as unawaited fire-and-forget. The
-        // launch/settle debug lines identify which call in a parallel batch
-        // is slow or stuck (the serial path made that obvious for free).
-        const launchToolCall = async (
-          requestInfo: ToolCallRequestInfo,
-        ): Promise<ToolCallResponseInfo> => {
-          const executionRequest = getHeadlessExecutionRequest(
-            requestInfo,
-            config,
-          );
-          debugLogger.debug(
-            `[runNonInteractive] launching tool call ${requestInfo.callId} (${executionRequest.name})`,
-          );
-          const inputFormat =
-            typeof config.getInputFormat === 'function'
-              ? config.getInputFormat()
-              : InputFormat.TEXT;
-          const toolCallUpdateCallback =
-            inputFormat === InputFormat.STREAM_JSON && options.controlService
-              ? options.controlService.permission.getToolCallUpdateCallback()
-              : undefined;
-
-          // Build outputUpdateHandler for this tool call. Agent tool
-          // has its own complex handler (subagent messages). All other
-          // tools with canUpdateOutput=true (e.g., MCP tools) get a
-          // generic handler that emits progress via the adapter.
-          const isAgentTool = executionRequest.name === ToolNames.AGENT;
-          const { handler: outputUpdateHandler } = isAgentTool
-            ? createAgentToolProgressHandler(
-                config,
-                requestInfo.callId,
-                adapter,
-              )
-            : createToolProgressHandler(executionRequest, adapter);
-
-          const response = await executeToolCall(
-            config,
-            requestInfo,
-            activeGoalTurn
-              ? AbortSignal.any([
-                  abortController.signal,
-                  activeGoalTurn.controller.signal,
-                ])
-              : abortController.signal,
-            {
-              recordToolResult: false,
-              modToolCall: modSession?.toolCall(() =>
-                budgetEnforcer.tickToolCall(),
-              ),
-              onToolResultFullTurnModel: (model) => {
-                if (inlineModelOverrideActive) return false;
-                return setModelOverride(model);
-              },
-              outputUpdateHandler,
-              onAllToolCallsComplete: async (completedCalls) => {
-                for (const call of completedCalls) {
-                  statusByResponse.set(call.response, call.status);
-                  executionRequestByResponse.set(call.response, call.request);
-                }
-              },
-              runtimeView,
-              ...(toolCallUpdateCallback && {
-                onToolCallsUpdate: toolCallUpdateCallback,
-              }),
-            },
-          );
-          debugLogger.debug(
-            `[runNonInteractive] tool call ${requestInfo.callId} (${executionRequest.name}) settled${
-              response.error ? ' with error' : ''
-            }`,
-          );
-          return response;
-        };
-
-        // Emit + record a completed tool call in the caller's order.
-        // Returns true when this was the terminal structured_output
-        // success (the "first valid call ends the session" contract).
-        const finalizeToolCall = (
-          requestInfo: ToolCallRequestInfo,
-          toolResponse: ToolCallResponseInfo,
-        ): boolean => {
-          const executionRequest =
-            executionRequestByResponse.get(toolResponse) ??
-            getHeadlessExecutionRequest(requestInfo, config);
-          if (toolResponse.error) {
-            // In JSON/STREAM_JSON mode, tool errors are tolerated and
-            // formatted as tool_result blocks. handleToolError detects
-            // mode from config and allows the session to continue so
-            // the LLM can decide what to do next. In text mode, we
-            // still log the error.
-            handleToolError(
-              executionRequest.name,
-              toolResponse.error,
-              config,
-              toolResponse.errorType || 'TOOL_EXECUTION_ERROR',
-              shellResultText(toolResponse.resultDisplay),
-              { approvalRequired: toolResponse.approvalRequired === true },
-            );
-          }
-
-          adapter.emitToolResult(executionRequest, toolResponse);
-          responseByRequest.set(requestInfo, toolResponse);
-          terminateTurn ||= toolResponse.terminateTurn === true;
-          config
-            .getLlmClient()
-            .recordCompletedToolCall(
-              executionRequest.name,
-              executionRequest.args as Record<string, unknown>,
-            );
-
-          // Capture model override from skill tool results.
-          // Use `in` so that undefined (from inherit/no-model skills)
-          // clears a prior override, while non-skill tools (field
-          // absent) leave the current override intact.
-          if ('modelOverride' in toolResponse) {
-            setModelOverride(toolResponse.modelOverride);
-          }
-
-          if (
-            requestInfo.name === ToolNames.STRUCTURED_OUTPUT &&
-            !toolResponse.error
-          ) {
-            // Honour the "first valid call ends the session" contract.
-            // Captured after the responseParts/modelOverride handling
-            // above so future changes to SyntheticOutputTool can't
-            // silently drop those signals. structuredSubmission is the
-            // session-scoped binding from the enclosing scope.
-            structuredSubmission = requestInfo.args;
-            return true;
-          }
-          return false;
-        };
-
-        const finalizePlanModeEntrySiblingSkip = (
-          requestInfo: ToolCallRequestInfo,
-        ): void => {
-          const error = new Error(PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE);
-          const responseParts: Part[] = [
-            {
-              functionResponse: {
-                id: requestInfo.callId,
-                name: requestInfo.name,
-                response: { error: error.message },
-              },
-            },
-          ];
-          adapter.emitToolResult(requestInfo, {
-            callId: requestInfo.callId,
-            responseParts,
-            resultDisplay: error.message,
-            error,
-            errorType: ToolErrorType.EXECUTION_DENIED,
-            executionStatus: 'not_started',
-          });
-          responseByRequest.set(requestInfo, {
-            callId: requestInfo.callId,
-            responseParts,
-            resultDisplay: error.message,
-            error,
-            errorType: ToolErrorType.EXECUTION_DENIED,
-            executionStatus: 'not_started',
-          });
-          executedRequests.add(requestInfo);
-        };
-
-        const maxToolConcurrency = parsePositiveIntegerEnv(
-          process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'],
-          10,
-        );
-
-        let sessionEnded = false;
-        for (const batch of toolBatches) {
-          if (sessionEnded) break;
-
-          if (batch.concurrent && batch.calls.length > 1) {
-            // Parallel batch. Tick the budget for each call serially and
-            // in order (so --max-tool-calls caps at exactly N and the
-            // abort fires on the same call it would serially), launch only
-            // the calls that fit the budget — capped at
-            // QWEN_CODE_MAX_TOOL_CONCURRENCY in flight — then finalise in
-            // request order once all launched calls have settled.
-            const launched: Array<{
-              requestInfo: ToolCallRequestInfo;
-              promise: Promise<ToolCallResponseInfo>;
-            }> = [];
-            const inFlight = new Set<Promise<void>>();
-            for (const requestInfo of batch.calls) {
-              if (
-                planModeEntryBoundary &&
-                requestInfo !== planModeEntryBoundary
-              ) {
-                finalizePlanModeEntrySiblingSkip(requestInfo);
-                continue;
-              }
-              if (!isBudgetExempt(requestInfo)) {
-                budgetEnforcer.tickToolCall();
-              }
-              // A tick that trips the budget (or an external SIGINT) aborts
-              // here; stop launching and route the abort after the
-              // already-launched calls settle. Mark the request executed
-              // only once it is actually launched, so a
-              // budget-tripped-but-unlaunched call still lands in
-              // unexecutedCalls and gets a synthetic skipped-output response
-              // (matters only if routeAbort ever becomes resumable — today it
-              // throws before that synthesis runs).
-              if (abortController.signal.aborted) break;
-              executedRequests.add(requestInfo);
-              const promise = launchToolCall(requestInfo);
-              launched.push({ requestInfo, promise });
-              // Track a never-rejecting settle marker for the in-flight
-              // cap so Promise.race can't throw mid-launch and abandon
-              // siblings. The real outcome is read from `promise` below.
-              const marker = promise
-                .then(
-                  () => {},
-                  () => {},
-                )
-                .finally(() => {
-                  inFlight.delete(marker);
-                });
-              inFlight.add(marker);
-              if (inFlight.size >= maxToolConcurrency) {
-                await Promise.race(inFlight);
-              }
-            }
-
-            const settled = await Promise.allSettled(
-              launched.map((l) => l.promise),
-            );
-            for (let i = 0; i < launched.length; i++) {
-              const outcome = settled[i];
-              if (outcome.status === 'rejected') {
-                // Preserve the serial contract: an unexpected rejection
-                // (a scheduling failure, not a tool-level error, which
-                // surfaces as toolResponse.error) aborts the turn.
-                throw outcome.reason;
-              }
-              if (finalizeToolCall(launched[i].requestInfo, outcome.value)) {
-                sessionEnded = true;
-                break;
-              }
-            }
-
-            if (!sessionEnded && abortController.signal.aborted) {
-              // A budget overrun (or SIGINT) tripped mid-launch; finalise the
-              // launched calls above, then unwind. Note this is not fully
-              // equivalent to the serial path: serial awaits each in-budget
-              // call to completion before the tick that trips, whereas here
-              // the in-budget siblings were launched before the aborting tick,
-              // so when their execution reaches the scheduler's abort re-check
-              // they resolve as cancelled rather than completing. The run still
-              // exits identically (budget overrun → 55, SIGINT → 130;
-              // routeAbort discerns) and sends nothing to the model.
-              await routeAbort();
-            }
-          } else {
-            // Sequential batch (a single tool, or a side-effecting tool):
-            // identical to the pre-parallelisation behaviour.
-            for (const requestInfo of batch.calls) {
-              if (
-                planModeEntryBoundary &&
-                requestInfo !== planModeEntryBoundary
-              ) {
-                finalizePlanModeEntrySiblingSkip(requestInfo);
-                continue;
-              }
-              if (!isBudgetExempt(requestInfo)) {
-                budgetEnforcer.tickToolCall();
-              }
-              if (abortController.signal.aborted) await routeAbort();
-              executedRequests.add(requestInfo);
-              const toolResponse = await launchToolCall(requestInfo);
-              if (finalizeToolCall(requestInfo, toolResponse)) {
-                sessionEnded = true;
-                break;
-              }
-            }
-          }
-        }
-
-        // Synthesise tool_result events + retry parts for every
-        // tool_use block from the prior assistant message that we did
-        // NOT actually execute — non-structured siblings that were
-        // suppressed up front, plus any structured_output calls left
-        // unexecuted after an earlier one in the batch already
-        // succeeded. Runs for both the success and retry paths so the
-        // emitted event log pairs every tool_use with a tool_result
-        // AND the retry-turn payload (when reached) doesn't leave
-        // Anthropic / OpenAI staring at unpaired tool_use blocks.
-        const unexecutedCalls = executableBatchRequests.filter(
-          (r) => !executedRequests.has(r),
-        );
-        if (unexecutedCalls.length > 0) {
-          const skippedOutput = suppressedOutputBody(
-            structuredSubmission !== undefined,
-          );
-          for (const call of unexecutedCalls) {
-            const responseParts: Part[] = [
-              {
-                functionResponse: {
-                  id: call.callId,
-                  name: call.name,
-                  response: { output: skippedOutput },
-                },
-              },
-            ];
-            const toolResponse: ToolCallResponseInfo = {
-              callId: call.callId,
-              responseParts,
-              resultDisplay: skippedOutput,
-              error: undefined,
-              errorType: undefined,
-              executionStatus: 'not_started',
-            };
-            adapter.emitToolResult(call, toolResponse);
-            responseByRequest.set(call, toolResponse);
-          }
-        }
-
-        for (const requestInfo of duplicateBatchRequests) {
-          const providerCallId = getProviderResponseId(requestInfo);
-          if (!providerCallId) continue;
-          markDuplicateProviderToolCallResponseSent(
-            providerCallId,
-            duplicateProviderToolCallResponseIds,
-          );
-
-          const toolResponse =
-            createDuplicateProviderToolCallResponse(requestInfo);
-          adapter.emitToolResult(requestInfo, toolResponse);
-          responseByRequest.set(requestInfo, toolResponse);
-        }
-
-        const orderedResponses = batchRequests.flatMap((request) => {
-          const response = responseByRequest.get(request);
-          return response ? [{ request, response }] : [];
-        });
-        const resolvedResponses = orderedResponses.map(
-          ({ request, response }) => ({
-            request,
-            response,
-            executionRequest:
-              executionRequestByResponse.get(response) ??
-              getHeadlessExecutionRequest(request, config),
-          }),
-        );
-        const finalized = await finalizeToolResponses(
-          config,
-          resolvedResponses.map(({ request, response, executionRequest }) => ({
-            callId: request.callId,
-            toolName: executionRequest.name,
-            responseParts: response.responseParts,
-            persistedOutputFiles: response.persistedOutputFiles,
-            artifacts: response.artifacts,
-          })),
-          new Map(
-            orderedResponses.map(({ request }) => [
-              request.callId,
-              request.prompt_id,
-            ]),
-          ),
-        );
-
-        const chatRecordingService = config.getChatRecordingService?.();
-        const toolResponseParts: Part[] = [];
-        for (let index = 0; index < resolvedResponses.length; index++) {
-          const { request, response, executionRequest } =
-            resolvedResponses[index];
-          const finalizedParts = finalized[index].responseParts;
-          toolResponseParts.push(...finalizedParts);
-          const goalProvenance = goalToolResultProvenance(
-            executionRequest,
-            finalizedParts,
-          );
-          chatRecordingService?.recordToolResult?.(
-            finalizedParts,
-            {
-              callId: request.callId,
-              status:
-                statusByResponse.get(response) ??
-                (response.error ? 'error' : 'success'),
-              resultDisplay: response.resultDisplay,
-              persistedOutputFiles: finalized[index].persistedOutputFiles,
-              artifacts: finalized[index].artifacts,
-              error: response.error,
-              errorType: response.errorType,
-              executionStatus: response.executionStatus,
-            },
-            ...(goalProvenance ? ([goalProvenance] as const) : ([] as const)),
-          );
-        }
-
-        return {
-          responseParts: toolResponseParts,
-          repeatedDuplicateProviderToolCall: false,
-          terminateTurn,
-        };
-      };
-
-      // `experimental.unifiedAgentLoop`: model rounds and tool batches run on
-      // the shared agent loop. Each `sharedAgentLoop` branch below replaces
-      // the current code next to it, which stays unchanged while the setting
-      // exists.
-      const sharedAgentLoop =
-        config.isUnifiedAgentLoopEnabled?.('headless') === true;
       logAgentLoopEntry(config, 'headless');
       type SharedLoopScope = {
         maxRounds?: number;
@@ -2837,10 +2202,26 @@ export async function runNonInteractive(
             return settled;
           },
         };
+        const ended = (result: AgentLoopResult): AgentLoopResult => {
+          if (result.reason !== 'hook_stopped') return result;
+          // The turn ends here, so the results answer the calls in history.
+          llmClient.addHistory({ role: 'user', parts: result.parts ?? [] });
+          if (outputFormat === OutputFormat.TEXT) {
+            const notice = t('A hook stopped the turn: {{reason}}', {
+              reason: sanitizeTerminalText(result.hookStopReason ?? ''),
+            });
+            process.stderr.write(`${notice}\n`);
+          }
+          return result;
+        };
         return runAgentLoop({
           client: llmClient,
           config,
           useEventBus: config.isEventBusAgentLoopEnabled?.('headless') === true,
+          // Finite headless tool budgets (including 0) cap actual executions,
+          // so a speculative start cannot be undone by dropping it later.
+          streamingToolDispatch:
+            config.getMaxToolCalls() < 0 && !modSession?.hasToolHooks,
           signal: abortController.signal,
           ...(activeGoalTurn && {
             toolSignal: AbortSignal.any([
@@ -3029,10 +2410,17 @@ export async function runNonInteractive(
               suppressedOutputBody(structuredSubmission !== undefined),
             endsOnTerminateTurn: scope.endsOnTerminateTurn,
           },
-        });
+        }).then(ended);
       };
 
       let currentPromptId = prompt_id;
+      // A teammate turn mints its own prompt id (registered as a background
+      // interaction so the ledger excludes it). Track whether the active turn
+      // is a teammate turn so its ToolResult continuations keep that id, while
+      // a later foreground turn restores the base id — otherwise the registered
+      // teammate id would drop every later foreground send from the ledger for
+      // the rest of the run (R8-F2).
+      let teammateTurnActive = false;
       while (true) {
         // Drain pending teammate messages into the conversation.
         // sendMessageStream only reads currentMessages[0].parts,
@@ -3093,10 +2481,19 @@ export async function runNonInteractive(
         } else {
           sendType = SendMessageType.ToolResult;
         }
-        if (isTeammateTurn) {
+        if (isTeammateTurn && sendType === SendMessageType.Teammate) {
           selectActiveInteraction(currentPromptId);
           endActiveInteraction('ok');
           currentPromptId = `${prompt_id}/teammate/${turnCount}`;
+          teammateTurnActive = true;
+        } else if (!teammateTurnActive) {
+          // Foreground turn (or a continuation of one): restore the base id so
+          // a prior teammate turn's registered id does not exclude this send.
+          // A foreground Goal first segment that coincides with a teammate
+          // batch keeps the base id too — it is a Goal/UserQuery send, not a
+          // Teammate send, so it must not wear (or rotate the ledger key to)
+          // the teammate id (R14 deferred).
+          currentPromptId = prompt_id;
         }
         selectActiveInteraction(
           currentPromptId,
@@ -3106,6 +2503,7 @@ export async function runNonInteractive(
         const roundOptions: SendMessageOptions = {
           type: sendType,
           modelOverride,
+          ...(options.fromTool && { skipUserPromptSubmit: true }),
           workflowModeEligible:
             isFirstTurn &&
             sendType === SendMessageType.UserQuery &&
@@ -3186,12 +2584,21 @@ export async function runNonInteractive(
                 },
               }
             : {}),
+          // A runtime Goal run keeps the foreground turn's prompt_id for
+          // identity but opens its own ledger turn, so a fallback the
+          // foreground turn exhausted is re-probed for the Goal run. The key
+          // is stable across the run's segments (goalTurn.turnKey), so sticky
+          // marks still persist within the run, as continuations do.
+          ...(goalTurn &&
+            goalTurn.origin === 'runtime' && {
+              ledgerTurnKey: `${prompt_id}/goal/${goalTurn.turnKey}`,
+            }),
         };
         let shouldFinalizeTurn: boolean;
         if (replyOnly) {
           isFirstTurn = false;
           shouldFinalizeTurn = true;
-        } else if (sharedAgentLoop) {
+        } else {
           const result = await runOnSharedLoop(
             {
               parts: currentMessages[0]?.parts || [],
@@ -3242,11 +2649,7 @@ export async function runNonInteractive(
               return await routeAbort();
             case 'max_session_turns':
               // The client counts turns across the whole session (#15325).
-              await failClosedActiveGoalTurn(
-                'Headless Goal stopped after the session turn limit',
-              );
-              await settleBeforeTerminalOutput();
-              return handleMaxTurnsExceededError(config);
+              return await exitForSessionTurnLimit();
             case 'next_round':
               currentMessages = [{ role: 'user', parts: result.parts ?? [] }];
               hasUnsentToolResponse = true;
@@ -3264,6 +2667,7 @@ export async function runNonInteractive(
               endActiveInteraction('ok');
               const nextGoalTurn = queuedGoalTurns.shift();
               if (nextGoalTurn) {
+                teammateTurnActive = false;
                 activeGoalTurn = nextGoalTurn;
                 markGoalTurnDelivered(nextGoalTurn);
                 isFirstGoalSegment = true;
@@ -3284,185 +2688,11 @@ export async function runNonInteractive(
             default:
               shouldFinalizeTurn = true;
           }
-        } else {
-          const toolCallRequests: ToolCallRequestInfo[] = [];
-          const attemptPreviewLength = plainTextPreview.length;
-          const apiStartTime = Date.now();
-          const responseStream = llmClient.sendMessageStream(
-            currentMessages[0]?.parts || [],
-            abortController.signal,
-            currentPromptId,
-            roundOptions,
-          );
-          isFirstTurn = false;
-          isFirstGoalSegment = false;
-
-          // Start assistant message for this turn
-          adapter.startAssistantMessage();
-
-          for await (const event of responseStream) {
-            captureActiveInteractionOwner();
-            if (abortController.signal.aborted) {
-              // Pair the startAssistantMessage() above so stream-json mode
-              // doesn't leave an unterminated message_start when a budget /
-              // SIGINT abort lands mid-stream. Symmetric with the drain-item
-              // loop fix below.
-              adapter.finalizeAssistantMessage();
-              await routeAbort();
-            }
-            discardAbandonedAttempt(event, toolCallRequests, () => {
-              plainTextPreview = plainTextPreview.slice(
-                0,
-                attemptPreviewLength,
-              );
-            });
-            // Process fallback metadata only after the abandoned attempt has
-            // been reset, so batch adapters do not roll the system event back.
-            adapter.processEvent(event);
-            modTurn?.saw(event);
-            if (
-              event.type === LlmEventType.HookSystemMessage &&
-              outputFormat === OutputFormat.TEXT
-            ) {
-              process.stderr.write(`${sanitizeTerminalText(event.value)}\n`);
-            }
-            if (event.type === LlmEventType.ToolCallRequest) {
-              toolCallRequests.push(event.value);
-            }
-            if (
-              event.type === LlmEventType.Content &&
-              plainTextPreview.length < PLAIN_TEXT_PREVIEW_LIMIT
-            ) {
-              const remaining =
-                PLAIN_TEXT_PREVIEW_LIMIT - plainTextPreview.length;
-              plainTextPreview += String(event.value).slice(0, remaining);
-            }
-            if (event.type === LlmEventType.LoopDetected) {
-              if (!loopDetected) {
-                loopDetectedMessage = emitLoopDetectedMessage(
-                  config,
-                  event.value,
-                );
-              }
-              loopDetected = true;
-            }
-            if (event.type === LlmEventType.Error) {
-              const errorText = parseAndFormatApiError(
-                event.value.error,
-                config.getContentGeneratorConfig()?.authType,
-                outputFormat === OutputFormat.TEXT ? t : undefined,
-              );
-              if (outputFormat === OutputFormat.TEXT) {
-                process.stderr.write(`${errorText}\n`);
-              }
-              // The adapter has already captured the formatted error in JSON
-              // modes, while text mode wrote it above. Mark the throw so the
-              // terminal error result is emitted without formatting it again.
-              throw new AlreadyReportedError(errorText);
-            }
-          }
-          captureActiveInteractionOwner();
-
-          // Finalize assistant message
-          adapter.finalizeAssistantMessage();
-          totalApiDurationMs += Date.now() - apiStartTime;
-
-          if (loopDetected) {
-            return await emitLoopDetectedResult();
-          }
-
-          shouldFinalizeTurn = toolCallRequests.length === 0;
-          if (toolCallRequests.length > 0) {
-            // Dispatch the per-turn tool-call batch through the shared
-            // helper (see processToolCallBatch above). The helper handles
-            // the `--json-schema` pre-scan, executes each request, writes
-            // the first valid `structured_output` call's args into the
-            // session-scoped `structuredSubmission`, and synthesises
-            // tool_result events for every suppressed sibling. The
-            // `modelOverride` setter is the only call-site-specific
-            // binding — the main turn updates the session-scoped
-            // `modelOverride` so the next turn's sendMessageStream sees
-            // it; the drain turn updates a per-item `itemModelOverride`
-            // scoped to that drain item.
-            const {
-              responseParts: toolResponseParts,
-              repeatedDuplicateProviderToolCall,
-              terminateTurn,
-            } = await processToolCallBatch(
-              toolCallRequests,
-              (override) => {
-                if (inlineModelOverrideActive) return false;
-                if (fullTurnModelOverrideActive && modelOverride !== override) {
-                  return false;
-                }
-                if (
-                  modelOverride?.endsWith('\0') &&
-                  modelOverride !== override
-                ) {
-                  return false;
-                }
-                modelOverride = override;
-                return true;
-              },
-              fullTurnRuntimeView,
-            );
-
-            if (structuredSubmission !== undefined) {
-              // Single-shot terminal contract; aborts in-flight background
-              // agents, holds back briefly for their terminal
-              // task_notification events to land, then emits the
-              // structured success envelope. Same helper as the drain-turn
-              // post-loop branch — see emitStructuredSuccess above.
-              // Awaited, so the run's finally closes the Mods after it.
-              return await emitStructuredSuccess();
-            }
-            if (
-              repeatedDuplicateProviderToolCall &&
-              toolResponseParts.length === 0
-            ) {
-              loopDetectedMessage = emitLoopDetectedMessage(
-                config,
-                PROVIDER_DUPLICATE_ID_LOOP_STOP,
-              );
-              return await emitLoopDetectedResult();
-            }
-            if (terminateTurn && activeGoalTurn) {
-              await modTurn?.complete();
-              llmClient.addHistory({
-                role: 'user',
-                parts: toolResponseParts,
-              });
-              await config.getChatRecordingService?.()?.flush();
-              await finishGoalTurn(activeGoalTurn);
-              activeGoalTurn = undefined;
-              selectActiveInteraction(currentPromptId);
-              endActiveInteraction('ok');
-              const nextGoalTurn = queuedGoalTurns.shift();
-              if (nextGoalTurn) {
-                activeGoalTurn = nextGoalTurn;
-                markGoalTurnDelivered(nextGoalTurn);
-                isFirstGoalSegment = true;
-                currentMessages = [
-                  {
-                    role: 'user',
-                    parts: buildGoalContinuationParts(
-                      nextGoalTurn,
-                      config.getToolRegistry?.(),
-                    ),
-                  },
-                ];
-                hasUnsentToolResponse = false;
-                continue;
-              }
-              shouldFinalizeTurn = true;
-            }
-            if (!shouldFinalizeTurn) {
-              currentMessages = [{ role: 'user', parts: toolResponseParts }];
-              hasUnsentToolResponse = true;
-            }
-          }
         }
         if (shouldFinalizeTurn) {
+          // The turn ended; a subsequent foreground turn must not inherit a
+          // teammate turn's registered prompt id (R8-F2).
+          teammateTurnActive = false;
           await modTurn?.complete();
           if (activeGoalTurn) {
             const completedGoalTurn = activeGoalTurn;
@@ -3571,29 +2801,24 @@ export async function runNonInteractive(
           // Drain-turns count toward getMaxSessionTurns() for symmetry with the main
           // loop — otherwise a looping cron or a model that keeps replying to
           // notifications could exceed the cap silently in headless runs.
-          const drainBatch = async () => {
-            if (localQueue.length === 0) return;
-
-            // Batch-drain: take contiguous same-type items from the front
-            // of the queue. Cron prompts run individually — each needs its
-            // own slash/shell/@ preprocessing and approval cycle.
-            const targetType = localQueue[0]!.sendMessageType;
-            let splitIdx =
-              targetType === SendMessageType.Cron || localQueue[0]!.modPrompt
-                ? 1
-                : 0;
-            if (splitIdx === 0) {
+          const drainBatch = async (start: number) => {
+            // Batch contiguous ready items of the same type. Cron prompts
+            // run individually for their own preprocessing and approvals.
+            const first = localQueue[start]!;
+            const targetType = first.sendMessageType;
+            let end = start + 1;
+            if (targetType !== SendMessageType.Cron && !first.modPrompt) {
               while (
-                splitIdx < localQueue.length &&
-                localQueue[splitIdx]!.sendMessageType === targetType &&
-                localQueue[splitIdx]!.todoWorkChainId ===
-                  localQueue[0]!.todoWorkChainId
+                end < localQueue.length &&
+                localQueue[end]!.sendMessageType === targetType &&
+                localQueue[end]!.todoWorkChainId === first.todoWorkChainId &&
+                isReadyForModel(localQueue[end]!)
               ) {
-                splitIdx++;
+                end++;
               }
             }
             const batch = localQueue
-              .splice(0, splitIdx)
+              .splice(start, end - start)
               .filter((item) => !isCancelledMonitorEvent(item));
 
             if (batch.length === 0) return;
@@ -3621,12 +2846,8 @@ export async function runNonInteractive(
                 ) as Part[])
               : [{ text: item.modelText }];
             deferredReminder = undefined;
-            let itemMessages: Content[] = [{ role: 'user', parts: itemParts }];
-            let itemIsFirstTurn = true;
             let itemModelOverride: string | undefined;
             const itemPromptId = `${prompt_id}/automatic/${turnCount}`;
-            // A Mod's prompt is a prompt like a typed one: UserPromptSubmit
-            // hears it, and the Mods hear its turn.
             let itemTurn: ModTurn | undefined;
             const firstOptions: SendMessageOptions = modPrompt
               ? {
@@ -3662,200 +2883,58 @@ export async function runNonInteractive(
                   todoWorkChainId: item.todoWorkChainId,
                 };
 
-            if (sharedAgentLoop) {
-              const result = await runOnSharedLoop(
-                {
-                  parts: itemMessages[0]?.parts || [],
+            const result = await runOnSharedLoop(
+              {
+                parts: itemParts,
+                promptId: itemPromptId,
+                options: firstOptions,
+              },
+              {
+                setModelOverride: (override) => {
+                  if (
+                    itemModelOverride?.endsWith('\0') &&
+                    itemModelOverride !== override
+                  ) {
+                    return false;
+                  }
+                  itemModelOverride = override;
+                  return true;
+                },
+                nextRound: (_round, parts) => ({
+                  parts,
                   promptId: itemPromptId,
-                  options: firstOptions,
-                },
-                {
-                  setModelOverride: (override) => {
-                    if (
-                      itemModelOverride?.endsWith('\0') &&
-                      itemModelOverride !== override
-                    ) {
-                      return false;
-                    }
-                    itemModelOverride = override;
-                    return true;
+                  options: {
+                    type: SendMessageType.ToolResult,
+                    modelOverride: itemModelOverride,
                   },
-                  nextRound: (_round, parts) => ({
-                    parts,
-                    promptId: itemPromptId,
-                    options: {
-                      type: SendMessageType.ToolResult,
-                      modelOverride: itemModelOverride,
-                    },
-                  }),
-                  endsOnTerminateTurn: () => false,
-                  onRoundStart: (round) =>
-                    selectActiveInteraction(itemPromptId, round === 0),
-                  onAbort: () => {
-                    flushQueuedNotificationsToSdk(localQueue);
-                    finalizeOneShotMonitors();
-                  },
-                  onEvent: (event) => itemTurn?.saw(event),
-                  tracksPreview: false,
-                },
-              );
-              if (result.reason === 'duplicate_provider_call') {
-                loopDetectedMessage = emitLoopDetectedMessage(
-                  config,
-                  PROVIDER_DUPLICATE_ID_LOOP_STOP,
-                );
-                loopDetected = true;
-              } else if (result.reason === 'cancelled') {
-                await routeAbort();
-              } else if (result.reason === 'max_session_turns') {
-                await failClosedActiveGoalTurn(
-                  'Headless Goal stopped after the session turn limit',
-                );
-                await settleBeforeTerminalOutput();
-                await handleMaxTurnsExceededError(config);
-              }
-              // A duplicate provider call raises no LoopDetected event, so the
-              // turn ends as an error here, as it does on the legacy loop.
-              await itemTurn?.complete(
-                result.reason === 'duplicate_provider_call'
-                  ? 'error'
-                  : undefined,
-              );
-              return;
-            }
-
-            while (true) {
-              const itemToolCallRequests: ToolCallRequestInfo[] = [];
-              const itemApiStartTime = Date.now();
-              selectActiveInteraction(itemPromptId, itemIsFirstTurn);
-              const itemStream = llmClient.sendMessageStream(
-                itemMessages[0]?.parts || [],
-                abortController.signal,
-                itemPromptId,
-                itemIsFirstTurn
-                  ? { ...firstOptions, modelOverride: itemModelOverride }
-                  : {
-                      type: SendMessageType.ToolResult,
-                      modelOverride: itemModelOverride,
-                    },
-              );
-              itemIsFirstTurn = false;
-
-              adapter.startAssistantMessage();
-
-              for await (const event of itemStream) {
-                captureActiveInteractionOwner();
-                if (abortController.signal.aborted) {
-                  // Pair the startAssistantMessage() above so stream-json
-                  // mode doesn't leave an unterminated message_start, then
-                  // route through `routeAbort` so a budget overrun in the
-                  // final drain item surfaces as exit code 55 instead of
-                  // being silently swallowed by the outer success path
-                  // (drain-loop fall-through; see issue #4103 review).
-                  //
-                  // Also flush queued task notifications and finalize
-                  // one-shot monitors here. Previously this site used a
-                  // bare `return` and let control fall through to the
-                  // outer holdback loop, which did the flushing before
-                  // exiting; routing through `routeAbort` skips that
-                  // path, so we re-do it inline to preserve the
-                  // task_started↔task_notification pairing invariant.
-                  adapter.finalizeAssistantMessage();
+                }),
+                endsOnTerminateTurn: () => false,
+                onRoundStart: (round) =>
+                  selectActiveInteraction(itemPromptId, round === 0),
+                onAbort: () => {
                   flushQueuedNotificationsToSdk(localQueue);
                   finalizeOneShotMonitors();
-                  await routeAbort();
-                }
-                discardAbandonedAttempt(event, itemToolCallRequests);
-                itemTurn?.saw(event);
-                adapter.processEvent(event);
-                if (
-                  event.type === LlmEventType.HookSystemMessage &&
-                  outputFormat === OutputFormat.TEXT
-                ) {
-                  process.stderr.write(
-                    `${sanitizeTerminalText(event.value)}\n`,
-                  );
-                }
-                if (event.type === LlmEventType.ToolCallRequest) {
-                  itemToolCallRequests.push(event.value);
-                }
-                if (event.type === LlmEventType.LoopDetected) {
-                  if (!loopDetected) {
-                    loopDetectedMessage = emitLoopDetectedMessage(
-                      config,
-                      event.value,
-                    );
-                  }
-                  loopDetected = true;
-                }
-                if (event.type === LlmEventType.Error) {
-                  const errorText = parseAndFormatApiError(
-                    event.value.error,
-                    config.getContentGeneratorConfig()?.authType,
-                    outputFormat === OutputFormat.TEXT ? t : undefined,
-                  );
-                  if (outputFormat === OutputFormat.TEXT) {
-                    process.stderr.write(`${errorText}\n`);
-                  }
-                  // See the matching main-stream branch above.
-                  throw new AlreadyReportedError(errorText);
-                }
-              }
-              captureActiveInteractionOwner();
-
-              adapter.finalizeAssistantMessage();
-              totalApiDurationMs += Date.now() - itemApiStartTime;
-
-              if (loopDetected) {
-                return;
-              }
-
-              if (itemToolCallRequests.length > 0) {
-                // Same shared dispatch as the main-turn loop. The only
-                // call-site difference is `itemModelOverride` is local to
-                // the drain item (so the next iteration's
-                // sendMessageStream picks up the per-item override),
-                // while the main loop binds to the session-scoped
-                // `modelOverride`.
-                const {
-                  responseParts: itemToolResponseParts,
-                  repeatedDuplicateProviderToolCall,
-                } = await processToolCallBatch(
-                  itemToolCallRequests,
-                  (override) => {
-                    if (
-                      itemModelOverride?.endsWith('\0') &&
-                      itemModelOverride !== override
-                    ) {
-                      return false;
-                    }
-                    itemModelOverride = override;
-                    return true;
-                  },
-                );
-
-                if (structuredSubmission !== undefined) {
-                  // Stop processing further turns for this drain item;
-                  // the post-drain code will emit the terminal result.
-                  return;
-                }
-                if (
-                  repeatedDuplicateProviderToolCall &&
-                  itemToolResponseParts.length === 0
-                ) {
-                  loopDetectedMessage = emitLoopDetectedMessage(
-                    config,
-                    PROVIDER_DUPLICATE_ID_LOOP_STOP,
-                  );
-                  loopDetected = true;
-                  return;
-                }
-                itemMessages = [{ role: 'user', parts: itemToolResponseParts }];
-              } else {
-                break;
-              }
+                },
+                onEvent: (event) => itemTurn?.saw(event),
+                tracksPreview: false,
+              },
+            );
+            if (result.reason === 'duplicate_provider_call') {
+              loopDetectedMessage = emitLoopDetectedMessage(
+                config,
+                PROVIDER_DUPLICATE_ID_LOOP_STOP,
+              );
+              loopDetected = true;
+            } else if (result.reason === 'cancelled') {
+              await routeAbort();
+            } else if (result.reason === 'max_session_turns') {
+              await exitForSessionTurnLimit();
             }
-            await itemTurn?.complete();
+            // A duplicate provider call raises no LoopDetected event, so the
+            // turn ends as an error here.
+            await itemTurn?.complete(
+              result.reason === 'duplicate_provider_call' ? 'error' : undefined,
+            );
           };
 
           // Single-flight drain: concurrent callers wait for the running drain so
@@ -3875,7 +2954,9 @@ export async function runNonInteractive(
                 // call captured the terminal contract — no point running
                 // more queued prompts that can't influence the result.
                 if (structuredSubmission !== undefined) return;
-                await drainBatch();
+                const start = localQueue.findIndex(isReadyForModel);
+                if (start < 0) return;
+                await drainBatch(start);
               }
             })();
             drainPromise = p;
@@ -4005,10 +3086,7 @@ export async function runNonInteractive(
             });
           }
 
-          // Wait for running background agents to complete before emitting the final
-          // result. On SIGINT/SIGTERM, abort them and route through
-          // handleCancellationError — otherwise the success emitResult below would
-          // silently convert a cancellation into a completion.
+          // Wait for background work before emitting the final result.
           while (true) {
             if (abortController.signal.aborted) {
               registry.abortAll();
@@ -4036,7 +3114,20 @@ export async function runNonInteractive(
             // paired with one. Monitors are different: they intentionally
             // continue in the background, so final result emission is not
             // gated on monitor lifetime.
-            if (!registry.hasUnfinalizedTasks() && localQueue.length === 0)
+            // A workflow that reported completion can still be writing its
+            // snapshot and removing its checkpoint.
+            if (
+              !registry.hasUnfinalizedTasks() &&
+              !workflowRegistry.hasRunningEntries() &&
+              !workflowRegistry
+                .list()
+                .some(
+                  ({ runId, status }) =>
+                    (status === 'completed' || status === 'failed') &&
+                    workflowRegistry.getHandle(runId),
+                ) &&
+              localQueue.length === 0
+            )
               break;
             await new Promise((r) => setTimeout(r, 100));
           }
@@ -4244,6 +3335,7 @@ export async function runNonInteractive(
           throw abortError;
         }
       }
+      await cancelWorkflowRuns();
       await handleError(
         error,
         config,
@@ -4289,6 +3381,7 @@ export async function runNonInteractive(
       const reg = config.getBackgroundTaskRegistry();
       reg.setNotificationCallback(undefined);
       reg.setRegisterCallback(undefined);
+      config.getWorkflowRunRegistry().setCompletionCallback(undefined);
       const monReg = config.getMonitorRegistry();
       // In one-shot (non-Session) runs, abort all running monitors so their
       // piped stdio refs don't keep the Node event loop alive after the result

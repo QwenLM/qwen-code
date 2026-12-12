@@ -8,7 +8,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
+import {
+  HOSTED_HARNESS_HEALTH_FILENAME,
+  HOSTED_HARNESS_HEALTH_FORMAT,
+} from './hosted-harness-health.js';
 import {
   managedLocalJavaEnvironment,
   runManagedLocalServe,
@@ -72,7 +77,6 @@ describe('Managed local service environment', () => {
       capabilityDigest: 'sha256:digest',
       javaPort: 5011,
       harnessPort: 5012,
-      brokerPort: 5013,
     };
     const models = [{ modelId: 'a,comma-model', label: 'Local model' }];
     const environment = managedLocalJavaEnvironment(
@@ -88,6 +92,8 @@ describe('Managed local service environment', () => {
     expect(JSON.parse(environment['SPRING_APPLICATION_JSON']!)).toEqual({
       'qwen.managed-agent.runtime-broker.session-worktrees-enabled':
         process.platform !== 'win32',
+      'qwen.managed-agent.runtime-broker.tool-measurements': true,
+      'qwen.managed-agent.runtime-broker.web-terminal': true,
       'qwen.managed-agent.model-catalog': models,
       'qwen.managed-agent.definition-models': ['a,comma-model'],
       'qwen.managed-agent.definition-tool-profiles': [
@@ -108,12 +114,22 @@ describe('Managed local service environment', () => {
     expect(environment['QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY']).toBe(
       'writer',
     );
+    expect(environment['QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL']).toBe(
+      'http://127.0.0.1:5011',
+    );
+    expect(
+      environment['QWEN_MANAGED_AGENT_RUNTIME_BROKER_HOST'],
+    ).toBeUndefined();
+    expect(
+      environment['QWEN_MANAGED_AGENT_RUNTIME_BROKER_PORT'],
+    ).toBeUndefined();
     expect(environment['QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN']).toBe(
       'broker',
     );
     expect(environment['QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY']).toBe(
       'runtime-key',
     );
+    expect(environment['QWEN_MANAGED_AGENT_HARNESS_BASE_URL']).toBeUndefined();
     expect(environment['QWEN_MANAGED_AGENT_HARNESS_TOKEN']).toBe('harness');
     expect(
       environment['QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY'],
@@ -161,7 +177,6 @@ describe('Managed local startup supervision', () => {
         capabilityDigest: `sha256:${'a'.repeat(64)}`,
         javaPort: 5011,
         harnessPort: 5012,
-        brokerPort: 5013,
       };
       const models = [{ modelId: 'model-b', label: 'Model B' }];
       const modelPresets = [
@@ -171,9 +186,10 @@ describe('Managed local startup supervision', () => {
       await mkdir(path.join(directory, 'logs'));
       mocks.stdout.mockClear();
       mocks.openState.mockResolvedValue({ state, directory, release });
-      mocks.spawn.mockImplementation(() => {
+      mocks.spawn.mockImplementation((_command, _args, options) => {
+        const pid = 123_456 + children.length;
         const child = Object.assign(new EventEmitter(), {
-          pid: 123_456 + children.length,
+          pid,
           exitCode: null as number | null,
           signalCode: null as NodeJS.Signals | null,
           kill: vi.fn(() => {
@@ -182,6 +198,28 @@ describe('Managed local startup supervision', () => {
             return true;
           }),
         }) as unknown as ChildProcess;
+        if (children.length === 0) {
+          const runtimeDir = (
+            options as { env?: NodeJS.ProcessEnv } | undefined
+          )?.env?.['QWEN_RUNTIME_DIR'];
+          if (runtimeDir) {
+            mkdirSync(runtimeDir, { recursive: true });
+            writeFileSync(
+              path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+              JSON.stringify({
+                format: HOSTED_HARNESS_HEALTH_FORMAT,
+                pid,
+                instanceId: 'managed-local',
+                bootId: '11111111-1111-4111-8111-111111111111',
+                state: 'ACCEPTING',
+                pollStatus: 'ok',
+                startedAt: Date.now(),
+                lastPollAt: Date.now(),
+                updatedAt: Date.now(),
+              }),
+            );
+          }
+        }
         children.push(child);
         return child;
       });
@@ -189,18 +227,6 @@ describe('Managed local startup supervision', () => {
         'fetch',
         vi
           .fn()
-          .mockResolvedValueOnce(
-            new Response(
-              JSON.stringify({
-                hostedHarness: {
-                  capabilityDigest: state.capabilityDigest,
-                  lifecycleV2Profiles: (lifecycle ?? 'hosted-workspace-shell/1')
-                    .split(',')
-                    .filter(Boolean),
-                },
-              }),
-            ),
-          )
           .mockResolvedValueOnce(new Response('ready'))
           .mockResolvedValueOnce(new Response('{}')),
       );
@@ -245,6 +271,17 @@ describe('Managed local startup supervision', () => {
             }),
           }),
         );
+        expect(mocks.spawn.mock.calls[0]![1]).not.toContain('--hostname');
+        expect(mocks.spawn.mock.calls[0]![1]).not.toContain('--port');
+        expect(
+          mocks.spawn.mock.calls[0]![2].env.QWEN_HOSTED_HARNESS_INSTANCE_ID,
+        ).toBe('managed-local');
+        expect(
+          mocks.spawn.mock.calls[0]![2].env.QWEN_MANAGED_HARNESS_WORK_URL,
+        ).toBe('http://127.0.0.1:5011');
+        expect(
+          mocks.spawn.mock.calls[0]![2].env.QWEN_MANAGED_RUNTIME_BROKER_URL,
+        ).toBe('http://127.0.0.1:5011');
         expect(
           JSON.parse(mocks.spawn.mock.calls[1]![2].env.SPRING_APPLICATION_JSON)[
             'qwen.managed-agent.model-catalog'

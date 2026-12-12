@@ -1,6 +1,7 @@
 import {
   Children,
   useEffect,
+  useRef,
   useState,
   type CSSProperties,
   type ReactNode,
@@ -9,6 +10,7 @@ import type { DaemonSessionGroupColor } from '@qwen-code/sdk/daemon';
 import {
   ChevronDownIcon,
   ChevronRightIcon,
+  EllipsisVerticalIcon,
   PencilIcon,
   Trash2Icon,
 } from 'lucide-react';
@@ -17,7 +19,17 @@ import {
   SIDEBAR_SESSION_PREVIEW_LIMIT,
 } from '../../constants/sessions';
 import { useI18n } from '../../i18n';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../ui/dropdown-menu';
 import styles from './WebShellSidebar.module.css';
+
+const GROUP_MENU_PORTAL_STYLE: CSSProperties = {
+  zIndex: 'calc(var(--web-shell-popover-z-index, 1000) + 1)',
+};
 
 export interface SessionGroupSectionProps {
   id: string;
@@ -36,6 +48,10 @@ export interface SessionGroupSectionProps {
   deleteLabel?: string;
   actionsDisabled?: boolean;
   limitSessions?: boolean;
+  isTouchActions?: boolean;
+  onMenuOpenChange?: (open: boolean) => void;
+  visibleCount?: number;
+  onVisibleCountChange?: (visibleCount: number) => void;
 }
 
 export function SessionGroupSection({
@@ -54,16 +70,59 @@ export function SessionGroupSection({
   deleteLabel,
   actionsDisabled,
   limitSessions = true,
+  isTouchActions = false,
+  onMenuOpenChange,
+  visibleCount: controlledVisibleCount,
+  onVisibleCountChange,
 }: SessionGroupSectionProps) {
   const { t } = useI18n();
-  const [visibleCount, setVisibleCount] = useState(
+  const menuOpenRef = useRef(false);
+  const onMenuOpenChangeRef = useRef(onMenuOpenChange);
+  onMenuOpenChangeRef.current = onMenuOpenChange;
+  useEffect(
+    () => () => {
+      if (menuOpenRef.current) {
+        menuOpenRef.current = false;
+        onMenuOpenChangeRef.current?.(false);
+      }
+    },
+    [isTouchActions],
+  );
+  const [internalVisibleCount, setInternalVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
+  const visibleCount = controlledVisibleCount ?? internalVisibleCount;
+  const controlledVisibleCountRef = useRef(controlledVisibleCount);
+  controlledVisibleCountRef.current = controlledVisibleCount;
+  const onVisibleCountChangeRef = useRef(onVisibleCountChange);
+  onVisibleCountChangeRef.current = onVisibleCountChange;
+  const setVisibleCount = (updater: (count: number) => number) => {
+    const next = updater(visibleCount);
+    if (controlledVisibleCount === undefined) setInternalVisibleCount(next);
+    onVisibleCountChangeRef.current?.(next);
+  };
   const items = Children.toArray(children);
   const total = itemCount ?? items.length;
   useEffect(() => {
-    if (!expanded) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
-  }, [expanded]);
+    if (!expanded) {
+      if (controlledVisibleCount === undefined) {
+        setInternalVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      } else if (controlledVisibleCount !== SIDEBAR_SESSION_PREVIEW_LIMIT) {
+        onVisibleCountChangeRef.current?.(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      }
+    }
+  }, [controlledVisibleCount, expanded]);
+  useEffect(
+    () => () => {
+      if (
+        controlledVisibleCountRef.current !== undefined &&
+        controlledVisibleCountRef.current !== SIDEBAR_SESSION_PREVIEW_LIMIT
+      ) {
+        onVisibleCountChangeRef.current?.(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      }
+    },
+    [],
+  );
   const previewLimited = limitSessions && total > visibleCount;
   const colorClass = color?.startsWith('#')
     ? styles.groupColorCustom
@@ -75,6 +134,8 @@ export function SessionGroupSection({
   const dotStyle: CSSProperties | undefined = color?.startsWith('#')
     ? ({ '--session-group-custom-color': color } as CSSProperties)
     : undefined;
+  const renameText = renameLabel ?? t('sidebar.groupRename');
+  const deleteText = deleteLabel ?? t('sidebar.groupDelete');
   return (
     <section className={styles.sessionGroupSection} aria-label={label}>
       <div className={styles.sessionGroupHeaderRow}>
@@ -98,34 +159,92 @@ export function SessionGroupSection({
           <span className={styles.sessionGroupTitle}>{label}</span>
           <span className={styles.sessionGroupCount}>· {count}</span>
           <span className={styles.sessionGroupChevron} aria-hidden="true">
-            {expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
+            {expanded ? (
+              <ChevronDownIcon />
+            ) : (
+              <ChevronRightIcon className="rtl:-scale-x-100" />
+            )}
           </span>
         </button>
         {(onRename || onDelete) && (
-          <div className={styles.sessionGroupHeaderActions}>
-            {onRename && (
-              <button
-                className={styles.sessionGroupActionButton}
-                type="button"
-                title={renameLabel}
-                aria-label={renameLabel}
-                disabled={actionsDisabled}
-                onClick={onRename}
+          <div
+            className={styles.sessionGroupHeaderActions}
+            data-touch-actions={isTouchActions ? 'true' : undefined}
+          >
+            {isTouchActions ? (
+              <DropdownMenu
+                onOpenChange={(open) => {
+                  menuOpenRef.current = open;
+                  onMenuOpenChange?.(open);
+                }}
               >
-                <PencilIcon />
-              </button>
-            )}
-            {onDelete && (
-              <button
-                className={styles.sessionGroupActionButton}
-                type="button"
-                title={deleteLabel}
-                aria-label={deleteLabel}
-                disabled={actionsDisabled}
-                onClick={onDelete}
-              >
-                <Trash2Icon />
-              </button>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    className={styles.sessionGroupActionButton}
+                    type="button"
+                    title={t('sidebar.moreActions')}
+                    aria-label={`${t('sidebar.moreActions')}: ${label}`}
+                    disabled={actionsDisabled}
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <EllipsisVerticalIcon />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  className="w-auto min-w-36"
+                  style={GROUP_MENU_PORTAL_STYLE}
+                >
+                  {onRename && (
+                    <DropdownMenuItem
+                      className="min-h-11 gap-2 px-3 py-2"
+                      disabled={actionsDisabled}
+                      onSelect={onRename}
+                    >
+                      <PencilIcon />
+                      {renameText}
+                    </DropdownMenuItem>
+                  )}
+                  {onDelete && (
+                    <DropdownMenuItem
+                      variant="destructive"
+                      className="min-h-11 gap-2 px-3 py-2"
+                      disabled={actionsDisabled}
+                      onSelect={onDelete}
+                    >
+                      <Trash2Icon />
+                      {deleteText}
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <>
+                {onRename && (
+                  <button
+                    className={styles.sessionGroupActionButton}
+                    type="button"
+                    title={renameLabel}
+                    aria-label={renameLabel}
+                    disabled={actionsDisabled}
+                    onClick={onRename}
+                  >
+                    <PencilIcon />
+                  </button>
+                )}
+                {onDelete && (
+                  <button
+                    className={styles.sessionGroupActionButton}
+                    type="button"
+                    title={deleteLabel}
+                    aria-label={deleteLabel}
+                    disabled={actionsDisabled}
+                    onClick={onDelete}
+                  >
+                    <Trash2Icon />
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}

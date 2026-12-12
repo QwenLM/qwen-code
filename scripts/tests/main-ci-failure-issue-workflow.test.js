@@ -156,6 +156,12 @@ describe('main CI failure issue workflow', () => {
     );
     for (const name of scheduledNames) {
       expect(Object.keys(watchedFiles), name).toContain(name);
+      expect(
+        parse(
+          readFileSync(`.github/workflows/${watchedFiles[name]}.yml`, 'utf8'),
+        ).on?.schedule ?? [],
+        name,
+      ).not.toHaveLength(0);
     }
     // Nothing above reads the other direction: a watched workflow with a cron
     // must be in that arm, or its nightly red is filtered out here while this
@@ -228,259 +234,8 @@ describe('main CI failure issue workflow', () => {
     },
   );
 
-  describe('failure destination', () => {
-    const destination = jobs.analyze.steps.find(
-      (step) => step.id === 'destination',
-    );
-    const resolve = (prs, overrides = {}, ghScript) => {
-      const tmp = mkdtempSync(join(tmpdir(), 'java-ci-destination-'));
-      try {
-        writeFileSync(join(tmp, 'pulls.json'), JSON.stringify(prs));
-        writeFileSync(
-          join(tmp, 'gh'),
-          ghScript ??
-            `#!/usr/bin/env bash
-printf '%s\\n' "$@" > "\${RUNNER_TEMP}/lookup-args"
-cat "\${RUNNER_TEMP}/pulls.json"
-`,
-        );
-        chmodSync(join(tmp, 'gh'), 0o755);
-        const output = join(tmp, 'output');
-        const result = spawnSync(
-          'bash',
-          ['-eo', 'pipefail', '-c', destination.run],
-          {
-            encoding: 'utf8',
-            env: {
-              ...process.env,
-              PATH: `${tmp}:${process.env.PATH}`,
-              RUNNER_TEMP: tmp,
-              GITHUB_OUTPUT: output,
-              REPO: 'QwenLM/qwen-code',
-              EVENT_NAME: 'pull_request_review',
-              HEAD_BRANCH: 'ci/java',
-              // An approval run records the BASE repository here even when
-              // the PR head lives in a fork; the step no longer consults it,
-              // and the fork cases below keep passing it to document that.
-              HEAD_REPO: 'QwenLM/qwen-code',
-              HEAD_SHA: 'tested-head',
-              // A fresh approval run, which is what the guard keeps filing.
-              RUN_ATTEMPT: '1',
-              ...overrides,
-            },
-          },
-        );
-        expect(result.status, result.stderr).toBe(0);
-        return {
-          output: existsSync(output) ? readFileSync(output, 'utf8') : '',
-          stdout: result.stdout,
-          args: existsSync(join(tmp, 'lookup-args'))
-            ? readFileSync(join(tmp, 'lookup-args'), 'utf8')
-            : '',
-        };
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
-      }
-    };
-    const pr = (extra = {}) => ({
-      number: 14472,
-      head: { sha: 'tested-head', repo: { full_name: 'QwenLM/qwen-code' } },
-      base: { ref: 'main', repo: { full_name: 'QwenLM/qwen-code' } },
-      merged_at: null,
-      ...extra,
-    });
-
-    it('reports an approval failure with no workflow_run pull_requests association', () => {
-      const resolved = resolve([pr()]);
-      expect(resolved.output).toBe('pr_number=14472\nfile_issue=false\n');
-      expect(resolved.stdout).not.toContain('::warning::');
-      expect(resolved.args).toContain('state=all');
-      expect(resolved.args).toContain('--paginate');
-    });
-    it('resolves a fork approval run, which records the base repository as its head repository', () => {
-      // On a pull_request_review run head_repository is the BASE repository
-      // even when the PR head lives in a fork, so a listing filter derived
-      // from it finds nothing; the exact head SHA qualifies the PR instead.
-      // Measured against the live API on 2026-10-17: 21 of the 60 most
-      // recent Managed Agent gate approval runs are fork PRs.
-      const resolved = resolve([
-        pr({
-          head: {
-            sha: 'tested-head',
-            repo: { full_name: 'CanReader/qwen-code' },
-          },
-        }),
-      ]);
-      expect(resolved.output).toBe('pr_number=14472\nfile_issue=false\n');
-    });
-    it('passes the attempt to the destination guard', () => {
-      // Without this wiring the guard reads an empty attempt and every
-      // rerun files exactly as before.
-      expect(destination.env.RUN_ATTEMPT).toBe(
-        '${{ github.event.workflow_run.run_attempt }}',
-      );
-    });
-    it('wires the filed issue URL into the PR commenter', () => {
-      // A renamed output renders ISSUE_URL empty, which now selects the
-      // recovery branch instead of linking a first comment to its issue.
-      expect(jobs.report_pr.steps[0].env.ISSUE_URL).toBe(
-        '${{ needs.file_issue.outputs.issue_url }}',
-      );
-      expect(jobs.file_issue.outputs.issue_url).toBe(
-        '${{ steps.issue.outputs.issue_url }}',
-      );
-    });
-    it('also files an issue when the failed PR already merged', () => {
-      expect(resolve([pr({ merged_at: '2026-10-17T16:15:57Z' })]).output).toBe(
-        'pr_number=14472\nfile_issue=true\n',
-      );
-    });
-    it.each(['pull_request', 'pull_request_review'])(
-      'does not file for a %s rerun of a merged PR workflow',
-      (eventName) => {
-        // Run 39768204855's attempt 2 re-ran the PR's pre-merge workflow; the
-        // lock timeout it hit could not describe main, and filing it created
-        // #15239. Main's own push and nightly runs carry that signal. That
-        // rerun carried `pull_request`; a rerun of an approval run carries
-        // the harness's default. Both are the PR's pre-merge workflow.
-        const resolved = resolve([pr({ merged_at: '2026-10-17T16:15:57Z' })], {
-          EVENT_NAME: eventName,
-          RUN_ATTEMPT: '2',
-        });
-        expect(resolved.output).toBe('pr_number=14472\nfile_issue=false\n');
-        expect(resolved.stdout).toContain(
-          "Attempt 2 of the PR's pre-merge workflow",
-        );
-      },
-    );
-    it('files a fresh dispatch on a merged PR branch', () => {
-      // A maintainer's manual run is attempt 1 even when it starts long
-      // after the merge; only reruns are stale.
-      expect(
-        resolve([pr({ merged_at: '2026-10-17T16:15:57Z' })], {
-          EVENT_NAME: 'workflow_dispatch',
-          HEAD_BRANCH: 'ci/java',
-        }).output,
-      ).toBe('pr_number=14472\nfile_issue=true\n');
-    });
-
-    it('files a rerun of a fresh dispatch on a merged PR branch', () => {
-      // A dispatch's attempt counts its own manual runs, not a rerun of the
-      // PR's pre-merge workflow; suppressing it would drop a real failure of
-      // the tree the merged branch now carries.
-      expect(
-        resolve([pr({ merged_at: '2026-10-17T16:15:57Z' })], {
-          EVENT_NAME: 'workflow_dispatch',
-          HEAD_BRANCH: 'ci/java',
-          RUN_ATTEMPT: '2',
-        }).output,
-      ).toBe('pr_number=14472\nfile_issue=true\n');
-    });
-    it('falls back to filing when the attempt is unreadable', () => {
-      // The guard must not turn a missing payload field into silence: before
-      // this change every merged-PR failure filed, and an unreadable attempt
-      // keeps that direction — and says so.
-      const resolved = resolve([pr({ merged_at: '2026-10-17T16:15:57Z' })], {
-        RUN_ATTEMPT: '',
-      });
-      expect(resolved.output).toBe('pr_number=14472\nfile_issue=true\n');
-      expect(resolved.stdout).toContain(
-        'No run_attempt in the workflow_run payload',
-      );
-    });
-    it('does not report a superseded head, wherever the same-named branch lives', () => {
-      // The exact head SHA qualifies the PR: a branch whose head is another
-      // commit must not attract the comment meant for this run's commit —
-      // including a same-named branch on an unrelated fork.
-      for (const repo of ['QwenLM/qwen-code', 'someone/qwen-code']) {
-        const resolved = resolve([
-          pr({ head: { sha: 'new-head', repo: { full_name: repo } } }),
-        ]);
-        expect(resolved.output).toBe('pr_number=\nfile_issue=false\n');
-        expect(resolved.stdout).toContain('::warning::');
-      }
-    });
-    it('does not report a PR closed without merging', () => {
-      // The listing widened to state=all so a merged PR resolves; a
-      // closed-unmerged PR satisfies every other term but must not be handed
-      // a permanent bot comment.
-      const closed = resolve([pr({ state: 'closed' })]);
-      expect(closed.output).toBe('pr_number=\nfile_issue=false\n');
-      expect(closed.stdout).toContain('::warning::');
-      expect(
-        resolve([pr({ state: 'closed', merged_at: '2026-10-17T16:15:57Z' })])
-          .output,
-      ).toBe('pr_number=14472\nfile_issue=true\n');
-    });
-    it('never files an issue for a contributor-triggered run, even on a main-named branch', () => {
-      // A fork PR can be opened from the contributor's own main branch
-      // (managed-agent-gate.yml accepts it); the event allow-list in the
-      // first arm is the only thing routing such a run to the PR instead of
-      // to a main-regression issue for unmerged code.
-      const resolved = resolve(
-        [
-          pr({
-            head: {
-              sha: 'tested-head',
-              repo: { full_name: 'someone/qwen-code' },
-            },
-          }),
-        ],
-        {
-          EVENT_NAME: 'pull_request',
-          HEAD_BRANCH: 'main',
-          HEAD_REPO: 'someone/qwen-code',
-        },
-      );
-      expect(resolved.output).toBe('pr_number=14472\nfile_issue=false\n');
-    });
-    it.each(['workflow_dispatch', 'schedule'])(
-      'files a main %s failure without a PR',
-      (event) => {
-        const resolved = resolve([], {
-          EVENT_NAME: event,
-          HEAD_BRANCH: 'main',
-        });
-        expect(resolved.output).toBe('pr_number=\nfile_issue=true\n');
-        expect(resolved.args).toBe('');
-        expect(resolved.stdout).not.toContain('::warning::');
-      },
-    );
-    it('still files for a later attempt of a main run', () => {
-      // The attempt guard lives in the PR-lookup else branch, so a main run
-      // files at every attempt; hoisting it below the `fi` would silently
-      // delete main's attempt-2 recovery path.
-      expect(
-        resolve([], {
-          EVENT_NAME: 'push',
-          HEAD_BRANCH: 'main',
-          RUN_ATTEMPT: '2',
-        }).output,
-      ).toBe('pr_number=\nfile_issue=true\n');
-    });
-    it('warns and reports nothing when the run resolves to no destination', () => {
-      // A manual dispatch on a branch with no open PR is admitted and then
-      // dropped; the warning keeps the miss distinguishable from "correctly
-      // nothing to report".
-      const resolved = resolve([], {
-        EVENT_NAME: 'workflow_dispatch',
-        HEAD_BRANCH: 'ci/java-experiment',
-      });
-      expect(resolved.output).toBe('pr_number=\nfile_issue=false\n');
-      expect(resolved.stdout).toContain('::warning::');
-    });
-    it('degrades to no destination when the PR listing fails', () => {
-      // The lookup must fail soft like its neighbouring reads: a transient
-      // API error aborting this step would fail the analyze job and lose
-      // BOTH the PR comment and the issue for a real failure.
-      for (const body of ['{"message": "Bad credentials"}', '']) {
-        const gh = `#!/usr/bin/env bash\nprintf '%s' '${body}'\nexit 1\n`;
-        const resolved = resolve([], {}, gh);
-        expect(resolved.output).toBe('pr_number=\nfile_issue=false\n');
-        expect(resolved.stdout).toContain('::warning::');
-      }
-    });
-  });
+  // Failure-destination lookup suites live in the sibling file
+  // `main-ci-failure-issue-workflow.destination.test.js`.
 
   describe('superseded attempts', () => {
     const live = jobs.analyze.steps.find((step) => step.id === 'live');
@@ -1306,6 +1061,7 @@ printf '%s\\n' '1'
         markerIssues = [],
         closedIssues = [],
         provisional = false,
+        botPat = 'ghp_stub',
       } = opts;
       const tmp = mkdtempSync(join(tmpdir(), 'ci-issue-reuse-'));
       try {
@@ -1331,6 +1087,7 @@ printf '%s\\n' '1'
           `#!/usr/bin/env bash
 set -eu
 printf '%s\\n' "$*" >> "${tmp}/calls"
+printf '%s\\n' "\${GH_TOKEN:-}" >> "${tmp}/tokens"
 if [[ "$1 $2" == 'issue list' ]]; then
   [[ "$*" == *'--json number,title,author'* && "$*" != *'--search'* ]] || exit 2
   if [[ "$*" == *'--state open'* ]]; then
@@ -1398,7 +1155,9 @@ fi
               REPO: 'QwenLM/qwen-code',
               WORKFLOW_NAME: 'SDK Java',
               WORKFLOW_ID: '1234',
-              BOT_LOGIN: 'qwen-code-dev-bot',
+              BOT_PAT: botPat,
+              WORKFLOW_TOKEN: 'ghs_workflow_stub',
+              CONFIGURED_BOT_LOGIN: 'qwen-code-dev-bot',
               ISSUE_BODY: 'Run 123 failed at commit abcdef123456',
               RUN_ATTEMPT: '2',
               SIGNATURE_TITLE: signatureTitle,
@@ -1421,6 +1180,9 @@ fi
             : null,
           calls: existsSync(join(tmp, 'calls'))
             ? readFileSync(join(tmp, 'calls'), 'utf8')
+            : '',
+          tokens: existsSync(join(tmp, 'tokens'))
+            ? readFileSync(join(tmp, 'tokens'), 'utf8')
             : '',
           output: existsSync(join(tmp, 'output'))
             ? readFileSync(join(tmp, 'output'), 'utf8')
@@ -1916,13 +1678,58 @@ fi
         '${{ needs.analyze.outputs.comment_body }}',
       );
       expect(writer.env.WORKFLOW_ID).toBe('${{ github.event.workflow.id }}');
-      expect(writer.env.BOT_LOGIN).toBe(
+      expect(writer.env.BOT_PAT).toBe('${{ secrets.CI_DEV_BOT_PAT }}');
+      expect(writer.env.WORKFLOW_TOKEN).toBe('${{ github.token }}');
+      expect(writer.env.CONFIGURED_BOT_LOGIN).toBe(
         "${{ vars.AUTOFIX_BOT_LOGIN || 'qwen-code-dev-bot' }}",
       );
       expect(jobs.analyze.outputs.comment_body).toBe(
         '${{ steps.summary.outputs.body }}',
       );
       expect(workflow).not.toContain('apply_autofix_route');
+    });
+
+    it('records the failure with the workflow token when the bot PAT is absent', () => {
+      // A deleted or renamed CI_DEV_BOT_PAT used to leave GH_TOKEN empty, so
+      // gh refused every call and the reporter itself went red — main's
+      // failure went unrecorded, which is the silence this workflow exists
+      // to prevent. The fallback must also switch the lookup identity: the
+      // filings are authored by github-actions[bot] then, and searching for
+      // them under the bot's login would file a duplicate every run.
+      const result = run([], { botPat: '' });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.calls).toContain('issue create');
+      expect(result.stdout).toContain('CI_DEV_BOT_PAT is not configured');
+      expect(result.tokens.trim().split('\n')).toEqual(
+        expect.arrayContaining(['ghs_workflow_stub']),
+      );
+      expect(result.tokens).not.toContain('ghp_stub');
+    });
+
+    it('reuses its own workflow-token aggregate instead of filing a duplicate', () => {
+      const result = run(
+        [
+          {
+            ...botIssue(42),
+            author: { is_bot: true, login: 'app/github-actions' },
+          },
+        ],
+        { botPat: '' },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.calls).toContain('issue comment 42');
+      expect(result.calls).not.toContain('issue create');
+    });
+
+    it('still writes as the reporting bot while the PAT is configured', () => {
+      const result = run([botIssue(42)]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.calls).toContain('issue comment 42');
+      expect(result.tokens.trim().split('\n')).toEqual(
+        expect.arrayContaining(['ghp_stub']),
+      );
+      expect(result.tokens).not.toContain('ghs_workflow_stub');
+      expect(result.stdout).not.toContain('CI_DEV_BOT_PAT is not configured');
     });
 
     it('wires the signature route from the analysis through to the writer', () => {

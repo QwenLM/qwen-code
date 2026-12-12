@@ -1,8 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -34,6 +32,46 @@ class ManagedSchemaRelayLoadMySqlIT {
                         .containsExactly("pending-accepting", "pending-planned", "pending-unknown");
                 var plan = explain(database.source(), jdbc.recorded.getFirst());
                 assertThat(plan.usesIndex("idx_ma_record_delivery")).as(plan.text()).isTrue();
+                long scanned = plan.scannedRows();
+                assertThat(scanned).as(plan.text()).isPositive().isLessThanOrEqualTo(30);
+                if (previousScan >= 0) {
+                    assertThat(scanned).as(plan.text()).isEqualTo(previousScan);
+                }
+                previousScan = scanned;
+                first = history;
+            }
+        }
+    }
+
+    @Test
+    void tenfoldCommandHistoryDoesNotIncreaseOpenLedgerScans() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(database.source());
+            var jdbc = new QueryRecorder(database.source());
+            var relay = new JdbcSessionMessageRelayStore(jdbc);
+            record(jdbc, "session_command", "recovered", "consumed", 20_000);
+            relay.claim("tenant", "sender", "recovered", "worker", 31_000, 1_000);
+            long previousScan = -1;
+            int first = 0;
+            for (int history : List.of(1000, 10_000)) {
+                history(jdbc, "session_command", "consumed", first, history);
+                int completed = jdbc.update("""
+                        INSERT INTO ma_delivery (delivery_kind, tenant_id, source_scope_id, source_session_id,
+                            delivery_id, payload_json, transport_state, reception_state, consumption_state,
+                            gmt_create, gmt_modified)
+                        SELECT 'SESSION_MESSAGE', tenant_id, session_id, session_id, record_id, '{}',
+                            'done', 'pending', 'consumed', gmt_create, gmt_create FROM ma_session_record
+                        WHERE domain = 'session_command' AND gmt_create >= ? AND gmt_create < ?
+                        """, first, history);
+                assertThat(completed).isEqualTo(history - first);
+                jdbc.recorded.clear();
+                assertThat(relay.findPendingMessages("worker", 30_000, 50))
+                        .extracting(JdbcSessionMessageRelayStore.PendingMessage::messageId).containsExactly("recovered");
+                var statement = jdbc.recorded.stream().filter(query -> query.sql().contains("FROM ma_delivery l"))
+                        .findFirst().orElseThrow();
+                var plan = explain(database.source(), statement);
+                assertThat(plan.usesIndex("idx_ma_delivery_poll")).as(plan.text()).isTrue();
+                assertThat(plan.usesIndex("uk_ma_session_record_business_key")).as(plan.text()).isTrue();
                 long scanned = plan.scannedRows();
                 assertThat(scanned).as(plan.text()).isPositive().isLessThanOrEqualTo(30);
                 if (previousScan >= 0) {
@@ -89,13 +127,12 @@ class ManagedSchemaRelayLoadMySqlIT {
     }
 
     private static Object[] row(String domain, String id, String state, long createdAt) {
-        return new Object[] {ManagedSessionStore.sessionScopeKey("tenant", "sender"),
-                ManagedSchemaKeys.key(domain, id), domain, id, state, createdAt};
+        return new Object[] {domain, id, state, createdAt};
     }
 
-    private static final String INSERT = "INSERT INTO ma_session_record (session_scope_key, record_key, tenant_id,"
+    private static final String INSERT = "INSERT INTO ma_session_record (tenant_id,"
             + " workspace_id, session_id, domain, record_id, revision, record_resource_id, delivery_state, gmt_create)"
-            + " VALUES (?, ?, 'tenant', 'workspace', 'sender', ?, ?, 1, 'resource', ?, ?)";
+            + " VALUES ('tenant', 'workspace', 'sender', ?, ?, 1, 'resource', ?, ?)";
 
     private record Statement(String sql, Object[] arguments) {}
 

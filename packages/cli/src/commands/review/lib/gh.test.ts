@@ -27,6 +27,8 @@ import {
   ensureAuthenticated,
   isOwnerRepo,
   ghApiAllNested,
+  currentUser,
+  REVIEW_IDENTITY_ENV,
 } from './gh.js';
 
 // The spawn-env pins below read CLICOLOR_FORCE, so stub it to the value that
@@ -44,6 +46,46 @@ afterEach(() => {
 // and every gh child gets GH_HOST from ghEnv(). These tests pin the pure
 // state machine; the spawn-level cells below pin that the env actually
 // reaches `execFileSync`.
+// The fork lane runs the review agent under the read-only job token, and
+// `GET /user` answers 403 to it, so the trusting workflow publishes the account
+// it resolved with CI_BOT_PAT. These cells pin both halves: the published
+// login is adopted without a call, and anything else keeps the old path.
+describe('currentUser with a workflow-resolved identity', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    mockExecFileSync.mockReset();
+  });
+
+  it('adopts the resolved login without calling gh', () => {
+    vi.stubEnv(REVIEW_IDENTITY_ENV, 'qwen-code-review-bot');
+
+    expect(currentUser()).toBe('qwen-code-review-bot');
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
+
+  it('trims the published login', () => {
+    vi.stubEnv(REVIEW_IDENTITY_ENV, '  qwen-code-review-bot \n');
+
+    expect(currentUser()).toBe('qwen-code-review-bot');
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an empty value', ''],
+    ['blank whitespace', '   '],
+    ['a shell-shaped value', '$(whoami)'],
+    ['a login that starts with a hyphen', '-reviewer'],
+    ['an over-long login', 'a'.repeat(40)],
+    ['a login with a space', 'two words'],
+  ])('falls back to gh for %s', (_label, value) => {
+    vi.stubEnv(REVIEW_IDENTITY_ENV, value);
+    mockExecFileSync.mockReturnValueOnce('lane-user\n');
+
+    expect(currentUser()).toBe('lane-user');
+    expect(mockExecFileSync).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('setGhHost / ghEnv', () => {
   afterEach(() => setGhHost(undefined));
 

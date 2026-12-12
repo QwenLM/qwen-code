@@ -17,6 +17,7 @@ import type {
   DaemonInputAnnotation,
   DaemonSessionArtifact,
   DaemonSessionAttachmentReference,
+  DaemonSessionPrInfo,
   SessionSource,
   GoalSnapshotV2,
 } from '@qwen-code/sdk/daemon';
@@ -199,11 +200,29 @@ export type WelcomeFooterRenderer = (props: WelcomeHeaderProps) => ReactNode;
 
 export type WebShellChatHeaderItem =
   | 'title'
+  | 'sessionPr'
   | 'environment'
   | 'rightPanel'
+  | 'scheduledTasks'
   | 'artifacts'
   | 'tokenUsage'
   | 'contextUsage';
+
+/**
+ * Exhaustive key record checked by `tsc` (production code, unlike test files):
+ * adding a union member without listing it here fails typecheck. The shipped
+ * standalone shell builds its header item list from these keys in order.
+ */
+export const ALL_CHAT_HEADER_ITEMS: Record<WebShellChatHeaderItem, true> = {
+  title: true,
+  sessionPr: true,
+  environment: true,
+  rightPanel: true,
+  scheduledTasks: true,
+  artifacts: true,
+  tokenUsage: true,
+  contextUsage: true,
+};
 
 export interface WebShellChatHeaderOptions {
   /** Show the mobile-access QR entry in chat headers. Defaults to false. */
@@ -231,6 +250,7 @@ export type WebShellEnvironmentPanelItem =
   | 'sources'
   | 'subagents'
   | 'backgroundTasks'
+  | 'scheduledTasks'
   /** Legacy attachment-only view in the Sources section. */
   | 'attachments'
   | 'artifacts';
@@ -268,14 +288,46 @@ export interface ChatHeaderRenderInfo {
   onOpenContextUsage?: () => void;
   /**
    * Number of session artifacts. Published together with `onOpenArtifacts`
-   * only when the artifacts section can actually be opened, so a count never
-   * appears without a way to act on it.
+   * only when the artifacts list tab can actually be opened or closed, so a
+   * count never appears without a way to act on it: either there are artifacts
+   * to reveal, or the artifacts list tab is the active right-panel tab and the
+   * entry serves as its close affordance.
    */
   artifactCount?: number;
-  /** Opens the environment panel's artifacts section, when available. */
+  /**
+   * Toggles the right panel's artifacts list tab, when available. Opening
+   * reveals the session's artifacts; clicking again closes the right panel.
+   */
   onOpenArtifacts?: () => void;
+  /**
+   * Whether the artifacts list tab is the active right-panel tab. With zero
+   * artifacts the entry renders only in that case (as the close affordance),
+   * not while unrelated right-panel tabs are open.
+   */
+  artifactsTabActive?: boolean;
+  /** Scheduled tasks belonging to this session, including paused entries. */
+  scheduledTaskCount?: number;
+  /** Scheduled tasks in this session that can still fire. */
+  scheduledTaskActiveCount?: number;
+  /** Earliest next fire time among active session tasks. */
+  scheduledTaskNextRunAt?: number | null;
+  /** Opens this session's scheduled-tasks section when the host includes it. */
+  onOpenScheduledTasks?: () => void;
   /** Opens Settings deep-linked to Local Control (Daemon category). */
   onOpenLocalControlSettings?: () => void;
+  /**
+   * Openable PR bindings of the active chat session. Populated only when
+   * `'sessionPr'` is enabled and that session resolves with at least one
+   * openable binding, whatever the session list's visibility. `undefined`
+   * means there is nothing to show — the item is disabled, no chat session is
+   * active, or the session has no openable binding — not "zero bindings".
+   */
+  sessionPrs?: readonly DaemonSessionPrInfo[];
+  /**
+   * Triggers a lightweight single-session status refresh for bound PRs.
+   * Populated exactly when `sessionPrs` is.
+   */
+  onRefreshSessionPrs?: () => void;
 }
 
 /**
@@ -417,8 +469,48 @@ export type ArtifactImageRenderer = (
   artifact: DaemonSessionArtifact,
 ) => ReactNode | null | undefined;
 
+export interface ArtifactActionsRenderInfo {
+  artifact: DaemonSessionArtifact;
+  turnId: string;
+  sourceSessionId?: string;
+  workspaceCwd?: string;
+  /** Whether the built-in open/preview action is available (covers external URLs and workspace artifacts). */
+  canOpen: boolean;
+  /** Localized explanation when the workspace artifact is unavailable. */
+  openBlockedReason?: string;
+  /** True when the built-in primary action uses Preview semantics instead of Open. */
+  isPreview: boolean;
+  /** Validated external URL when the artifact opens externally. */
+  externalUrl?: string;
+  /** Whether the built-in workspace download action is available. */
+  canDownload: boolean;
+  /** Whether a built-in download is currently in progress. */
+  isDownloading: boolean;
+  /** Triggers the built-in open/preview flow (respects onRightPanelOpen and external URLs). */
+  open?: () => void;
+  /** Triggers the built-in workspace download flow (shares isDownloading and onError). */
+  download?: () => Promise<void>;
+  /** Built-in download button node, or null when the artifact cannot be downloaded. */
+  defaultDownloadAction: ReactNode | null;
+  /** Built-in open/preview action node (anchor for external URLs, button otherwise). */
+  defaultOpenAction: ReactNode;
+  /** Combined built-in actions node (defaultDownloadAction + defaultOpenAction). */
+  defaultActions: ReactNode;
+}
+
+/**
+ * Customizes the right-side action area of a turn-tail artifact card.
+ * Return `undefined` to keep the built-in actions, `null` or `false` to hide
+ * the action area completely, or a custom React node (which may compose
+ * `defaultActions`, `defaultDownloadAction`, or `defaultOpenAction`).
+ */
+export type ArtifactActionsRenderer = (
+  info: ArtifactActionsRenderInfo,
+) => ReactNode | undefined;
+
 export interface WebShellArtifactCustomization {
   renderImage?: ArtifactImageRenderer;
+  renderActions?: ArtifactActionsRenderer;
 }
 
 export type WebShellBuiltinComposerTagKind =
@@ -524,6 +616,7 @@ export interface WebShellAtItem {
 
 export type WebShellBuiltinAtProviderId =
   | 'files'
+  | 'sessions'
   | 'extensions'
   | 'mcp-resources';
 
@@ -574,9 +667,13 @@ export interface WebShellAtProvider {
 }
 
 export interface WebShellComposerApi {
+  /** Prepare this composer's session without submitting a prompt. */
+  ensureSession?(): Promise<string>;
   focus?(): void;
   insertText(text: string, options?: WebShellComposerTextOptions): void;
   setText(text: string): void;
+  /** Saves the current nonblank prompt text to Input history without sending it. */
+  saveCurrentDraftToHistory(): void;
   addTags(
     tags: readonly WebShellComposerTag[],
     options?: WebShellComposerTagOptions,
@@ -713,18 +810,63 @@ export interface WebShellFooterRenderInfo {
 
 export type FooterRenderer = ComponentType<WebShellFooterRenderInfo>;
 
-// ---- Loading phrases ----
+// ---- Loading phrases (deprecated) ----
 
 /**
- * Resolves the witty phrases cycled while a prompt is streaming. Receives the
- * resolved UI language. Return phrases to override the built-in defaults, an
- * empty array to hide the phrase entirely, or `undefined`/`null` to fall back
- * to the built-in defaults for that language.
- * `ui.accessibility.enableLoadingPhrases: false` hides even custom phrases.
+ * @deprecated Rotating loading phrases have been removed; this resolver type is
+ * retained only for backwards compatibility and is ignored at runtime.
  */
 export type LoadingPhrasesResolver = (
   language: string,
 ) => readonly string[] | undefined | null;
+
+export interface WebShellBackendCapabilities {
+  /** Whether the session backend supports context usage queries and `/context`. Defaults to `true`. */
+  contextUsage?: boolean;
+  /** Whether the session backend supports plan mode and `/plan`. Defaults to `true`. */
+  plan?: boolean;
+  /** Whether the session backend supports approval mode changes and `/approval-mode`. Defaults to `true`. */
+  approval?: boolean;
+  /**
+   * Whether Web Shell should itself query context usage on connect and after
+   * each settled turn. Only backends that expose `getContextUsage` without
+   * pushing `usage_update` or eager workspace context-window metadata need it.
+   * Defaults to `false`, so the daemon path issues no extra request.
+   */
+  contextUsageSync?: boolean;
+  /**
+   * Optional backend-specific context compression handler replacing `/compress`
+   * prompt dispatch. Compression lives on the context-usage surface, so it is
+   * dropped when `contextUsage` is `false`.
+   */
+  compressContext?: (
+    sessionId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ outcome: 'compressed' | 'noop' }>;
+}
+
+export interface ResolvedWebShellBackendCapabilities {
+  contextUsage: boolean;
+  plan: boolean;
+  approval: boolean;
+  contextUsageSync: boolean;
+  compressContext?: WebShellBackendCapabilities['compressContext'];
+}
+
+export function resolveWebShellBackendCapabilities(
+  capabilities?: WebShellBackendCapabilities,
+): ResolvedWebShellBackendCapabilities {
+  const contextUsage = capabilities?.contextUsage ?? true;
+  return {
+    contextUsage,
+    plan: capabilities?.plan ?? true,
+    approval: capabilities?.approval ?? true,
+    contextUsageSync: capabilities?.contextUsageSync ?? false,
+    ...(contextUsage && capabilities?.compressContext
+      ? { compressContext: capabilities.compressContext }
+      : {}),
+  };
+}
 
 export interface WebShellCustomization {
   modelPicker?: WebShellModelPickerOptions;
@@ -732,6 +874,8 @@ export interface WebShellCustomization {
   allowedApprovalModes?: readonly WebShellApprovalMode[];
   filterArtifact?: ArtifactFilter;
   artifact?: WebShellArtifactCustomization;
+  /** Optional backend capability gates and compression override for custom session adapters. */
+  backendCapabilities?: WebShellBackendCapabilities;
   /** Host-specific label for the Ask User Question free-text choice. */
   askUserFreeTextLabel?: string;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;
@@ -765,6 +909,7 @@ export interface WebShellCustomization {
   renderUserMessageContent?: UserMessageContentRenderer;
   composerTagIcons?: WebShellComposerTagIconMap;
   composerVariant?: 'default' | 'simple';
+  composerGlowEnabled?: boolean;
   /**
    * Built-in / host @ mention providers. Split-view panes share this context
    * so they match the main composer without ChatPane prop drilling.
@@ -838,8 +983,12 @@ export interface WebShellCustomization {
    * expanded. Defaults to enabled when unset.
    */
   collapseCompletedTurns?: boolean;
+  overscan?: number;
   markdownTableMode?: MarkdownTableMode;
   markdown?: WebShellMarkdownCustomization;
+  /**
+   * @deprecated Rotating loading phrases have been removed; this option is ignored.
+   */
   loadingPhrases?: LoadingPhrasesResolver;
   /**
    * Controls composer uploads (drag-and-drop and the @ panel upload item)

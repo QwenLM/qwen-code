@@ -21,6 +21,7 @@ export function useDaemonResource<T>(
   load: () => Promise<T>,
   options: DaemonResourceOptions,
 ): ResourceResult<T> & {
+  replaceData: (data: T) => void;
   reloadWithOutcome: () => Promise<{
     data: T | undefined;
     superseded: boolean;
@@ -49,7 +50,6 @@ export function useDaemonResource<T>(
       setState((current) => ({
         ...current,
         loading: true,
-        error: undefined,
       }));
       try {
         const data = await load();
@@ -81,6 +81,11 @@ export function useDaemonResource<T>(
 
   const reload = useCallback(() => loadResource(), [loadResource]);
 
+  const replaceData = useCallback((data: T) => {
+    requestSeqRef.current++;
+    setState({ data, loading: false, error: undefined });
+  }, []);
+
   const reloadWithOutcome = useCallback(async () => {
     let error: Error | undefined;
     const pending = loadResource((caught) => {
@@ -100,5 +105,6 @@ export function useDaemonResource<T>(
     ...state,
     reload,
     reloadWithOutcome,
+    replaceData,
   };
 }

@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { formatNotebookWithMetadata } from '../utils/notebook.js';
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -178,7 +180,31 @@ describe('NotebookEditTool', () => {
       'writeTextFile',
     );
 
-    const result = await replaceLoadData(filePath);
+    const result = await runWithToolCallSource(
+      { kind: 'code_mode' },
+      async () => {
+        const read = formatNotebookWithMetadata(
+          fs.readFileSync(filePath, 'utf8'),
+        );
+        expect(read.codeModeData).toEqual({
+          fields: {
+            cells: [{ id: 'load-data', type: 'code' }],
+            truncated: false,
+          },
+        });
+        if (!read.codeModeData || !('fields' in read.codeModeData))
+          throw new Error('Missing notebook fields');
+        const [cell] = read.codeModeData.fields['cells'] as Array<{
+          id: string;
+        }>;
+        return edit({
+          notebook_path: filePath,
+          cell_id: cell.id,
+          new_source: 'x = 2\nprint(x)',
+        });
+      },
+    );
+    expect(result.codeModeData).toEqual({ fields: { cellId: 'load-data' } });
 
     expect(result.error).toBeUndefined();
     expectFreshCode(readNotebook(filePath).cells[0], ['x = 2\n', 'print(x)']);
