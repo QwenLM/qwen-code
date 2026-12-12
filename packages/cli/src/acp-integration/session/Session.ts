@@ -2068,26 +2068,24 @@ export async function registerCreateSubSessionTool(
       : []),
   ];
   if (!tools.length) return;
-  const permissionManager = config.getPermissionManager();
-  const toolRegistry = config.getToolRegistry();
+  const pm = config.getPermissionManager();
+  const registry = config.getToolRegistry();
   let changed = false;
   for (const Tool of tools) {
-    const status = await permissionManager?.getToolRegistrationStatus(
-      Tool.Name,
-    );
+    const status = await pm?.getToolRegistrationStatus(Tool.Name);
     if (status === 'disabled') continue;
     changed = true;
-    if (status === 'deferred') {
-      toolRegistry.registerPermissionDeferredFactory(
+    if (status === 'deferred')
+      registry.registerPermissionDeferredFactory(
         Tool.Name,
         async () => new Tool(config),
       );
-      continue;
-    }
-    toolRegistry.registerTool(new Tool(config));
+    else registry.registerTool(new Tool(config));
   }
-  // Refresh startChat's snapshot for sessions with ToolSearch disabled.
-  if (changed) await config.getLlmClient().setTools();
+  if (!changed) return;
+  const llmClient = config.getLlmClient();
+  await llmClient.setTools();
+  await llmClient.refreshStartupContextReminder?.();
 }
 
 export interface AvailableCommandsSnapshot {
@@ -4164,13 +4162,14 @@ export class Session implements SessionContext {
     this.config.setSubSessionQuerier(async (query, signal) => {
       signal.throwIfAborted();
       const requestId = randomUUID();
+      const pending = request(SERVE_CONTROL_EXT_METHODS.querySubSessions, {
+        ...query,
+        requestId,
+      });
+      // Prevent an unhandled rejection when the daemon responds after abort.
+      pending.catch(() => undefined);
       try {
-        return await raceWithAbort(signal, () =>
-          request(SERVE_CONTROL_EXT_METHODS.querySubSessions, {
-            ...query,
-            requestId,
-          }),
-        );
+        return await raceWithAbort(signal, () => pending);
       } finally {
         if (signal.aborted) {
           void request(SERVE_CONTROL_EXT_METHODS.cancelSubSessionQuery, {

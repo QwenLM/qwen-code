@@ -434,6 +434,7 @@ let mockLlmClient: {
   stripOrphanedUserEntriesFromHistory: ReturnType<typeof vi.fn>;
   truncateHistory: ReturnType<typeof vi.fn>;
   isInitialized: ReturnType<typeof vi.fn>;
+  refreshStartupContextReminder: ReturnType<typeof vi.fn>;
   refreshSystemInstruction: ReturnType<typeof vi.fn>;
   setTools: ReturnType<typeof vi.fn>;
   tryCompressChat: ReturnType<typeof vi.fn>;
@@ -919,6 +920,7 @@ export function setupSessionTests() {
         mockChat.truncateHistory(count),
       ),
       isInitialized: vi.fn().mockReturnValue(true),
+      refreshStartupContextReminder: vi.fn().mockResolvedValue(undefined),
       refreshSystemInstruction: vi.fn().mockResolvedValue(undefined),
       setTools: vi.fn().mockResolvedValue(undefined),
       tryCompressChat: vi.fn().mockResolvedValue({

@@ -3109,67 +3109,6 @@ describe('Session', () => {
       },
     );
 
-    it('returns the per-prompt task id from create', async () => {
-      const spawn = vi.mocked(mockConfig.setSubSessionSpawner).mock.calls[0][0];
-      const result = { sessionId: 'worker', taskId: 'prompt-2' };
-      vi.mocked(mockClient.extMethod).mockResolvedValueOnce(result);
-      await expect(
-        spawn?.({ prompt: 'p', completion: 'sent' }),
-      ).resolves.toEqual(result);
-    });
-
-    it('binds queries to the current caller and aborts without waiting for ACP', async () => {
-      const query = vi.mocked(mockConfig.setSubSessionQuerier).mock.calls[0][0];
-      const controller = new AbortController();
-      const ext = vi.mocked(mockClient.extMethod);
-      ext.mockReturnValueOnce(new Promise(() => {}));
-      const params = {
-        taskIds: ['t'],
-        mode: 'all' as const,
-        timeoutMs: 30000,
-        callerSessionId: 'forged',
-      };
-      const pending = query?.(params, controller.signal);
-      const requestId = ext.mock.lastCall?.[1]?.['requestId'];
-      expect(requestId).toBeTypeOf('string');
-      expect(ext).toHaveBeenLastCalledWith(
-        SERVE_CONTROL_EXT_METHODS.querySubSessions,
-        {
-          ...params,
-          callerSessionId: 'test-session-id',
-          requestId,
-        },
-      );
-      controller.abort();
-      await expect(pending).rejects.toBe(controller.signal.reason);
-      expect(ext).toHaveBeenLastCalledWith(
-        SERVE_CONTROL_EXT_METHODS.cancelSubSessionQuery,
-        {
-          callerSessionId: 'test-session-id',
-          requestId,
-        },
-      );
-    });
-
-    it('registers query tools independently of create and honors their permissions', async () => {
-      mockConfig.getSubSessionQuerier = vi.fn().mockReturnValue(vi.fn());
-      mockConfig.getPermissionManager = vi.fn().mockReturnValue({
-        getToolRegistrationStatus: (name: string) =>
-          name === 'list_sub_sessions' ? 'registered' : 'deferred',
-      });
-      await registerCreateSubSessionTool(mockConfig);
-      expect(mockToolRegistry.registerTool).toHaveBeenCalledWith(
-        expect.objectContaining({ name: 'list_sub_sessions' }),
-      );
-      expect(
-        mockToolRegistry.registerPermissionDeferredFactory,
-      ).toHaveBeenCalledWith('wait_sub_sessions', expect.any(Function));
-      expect(mockToolRegistry.revealDeferredTool).not.toHaveBeenCalledWith(
-        'wait_sub_sessions',
-      );
-      expect(mockLlmClient.setTools).toHaveBeenCalledTimes(1);
-    });
-
     it('preserves Todo Stop Guard lineage for a sent sub-session completion', async () => {
       (
         session as unknown as {

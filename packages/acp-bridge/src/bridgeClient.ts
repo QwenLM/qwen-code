@@ -2732,6 +2732,12 @@ export class BridgeClient implements Client {
     ) {
       throw RequestError.invalidParams(undefined, 'Invalid sub-session query');
     }
+    if (this.subSessionQueries.size >= 32) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Too many concurrent sub-session queries',
+      );
+    }
     this.subSessionQueries.set(key, controller);
     try {
       return await this.onQuerySubSessions(

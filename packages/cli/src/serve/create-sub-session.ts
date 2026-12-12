@@ -2657,7 +2657,7 @@ export function createSubSessionLauncher(
   const outgoing = new Map<string, OutgoingSubSessionTask[]>();
   // Key by record, not task id: different targets can issue the same id.
   // Keep text out of Web Shell snapshots and bound it across all callers.
-  const results = new Map<OutgoingSubSessionTask, string | undefined>();
+  const results = new Map<OutgoingSubSessionTask, string>();
   const waiters = new Map<string, Set<() => void>>();
   const activeOutgoing = new Map<string, number>();
   const activeFirstTurn = new Map<string, number>();
@@ -2699,11 +2699,7 @@ export function createSubSessionLauncher(
       const tasks = ids.map((taskId) => {
         const matches = visible.filter((task) => task.id === taskId);
         const task = matches[0];
-        if (
-          !task ||
-          matches.length !== 1 ||
-          (task.status !== 'running' && !results.has(task))
-        ) {
+        if (!task || matches.length !== 1) {
           return { taskId, status: 'unavailable' };
         }
         const { id, byPerson: _byPerson, ...metadata } = task;
@@ -2812,11 +2808,8 @@ export function createSubSessionLauncher(
         record.endTime = Date.now();
         record.waitingForInput = false;
         if (lostContact) record.lostContact = true;
-        if (!record.byPerson) {
-          results.set(
-            record,
-            result && truncateUtf16(result, MAX_QUERY_RESULT_CHARS),
-          );
+        if (!record.byPerson && result !== undefined) {
+          results.set(record, truncateUtf16(result, MAX_QUERY_RESULT_CHARS));
         }
         const list = outgoing.get(key);
         if (list) trimOutgoing(list);
@@ -3048,6 +3041,7 @@ export function createSubSessionLauncher(
       let sessionId: string | undefined;
       let workspaceCwd = binding.workspaceCwd;
       let answered = false;
+      let firstTurnSeen = false;
       type FinalStatus = BridgeBackgroundNotification['status'];
       let linkedResult: string | undefined;
       let deliveredStatus: FinalStatus | undefined;
@@ -3125,8 +3119,8 @@ export function createSubSessionLauncher(
               record?.waiting(event.waitingForInput);
               return;
             case 'first_turn':
-              if (sessionId === undefined || sent || linkedResult !== undefined)
-                return;
+              if (sessionId === undefined || sent || firstTurnSeen) return;
+              firstTurnSeen = true;
               // Protocol v1 sends only the status after a first-turn timeout.
               if (event.stopReason !== 'timeout') {
                 linkedResult = truncateUtf16(event.result, MAX_RESULT_CHARS);

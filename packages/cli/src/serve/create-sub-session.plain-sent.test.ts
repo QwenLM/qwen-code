@@ -179,6 +179,38 @@ describe('plain sent sub-session launches', () => {
       });
     }
     expect(launcher.listOutgoing('parent-0')).toHaveLength(1);
+    // List still exposes metadata even after the 128-entry result cache evicts text.
+    await expect(
+      launcher.queryOutgoing({ callerSessionId: 'parent-0' }, signal),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: 'sub-1', status: 'completed' }],
+      timedOut: false,
+    });
+    // Wait preserves truthful status and marks the evicted text unavailable.
+    const evicted = await launcher.queryOutgoing(
+      { callerSessionId: 'parent-0', taskIds: ['sub-1'] },
+      signal,
+    );
+    expect(evicted).toMatchObject({
+      tasks: [
+        { taskId: 'sub-1', status: 'completed', resultUnavailable: true },
+      ],
+      timedOut: false,
+    });
+    expect(evicted).not.toHaveProperty('tasks.0.result');
+
+    // Outgoing-list eviction past MAX_OUTGOING_PER_CALLER reports unavailable.
+    for (let i = 0; i < MAX_OUTGOING_PER_CALLER; i++) {
+      const { sessionId } = await launcher.launch({
+        callerSessionId: 'parent-0',
+        prompt: `trim-${i}`,
+        completion: 'sent',
+      });
+      await launcher.queryOutgoing(
+        { callerSessionId: 'parent-0', taskIds: [sessionId] },
+        signal,
+      );
+    }
     await expect(
       launcher.queryOutgoing(
         { callerSessionId: 'parent-0', taskIds: ['sub-1'] },
@@ -187,6 +219,49 @@ describe('plain sent sub-session launches', () => {
     ).resolves.toEqual({
       tasks: [{ taskId: 'sub-1', status: 'unavailable' }],
       timedOut: false,
+    });
+    launcher.stop();
+  });
+
+  it('does not let failed tasks without result text evict cached results', async () => {
+    let fail = false;
+    const fake = makeFakeBridge({
+      events: (pid) => [chunk('keep-me'), turnComplete(pid)],
+      beforePromptDispatch: () => {
+        if (fail) throw new Error('dispatch failed');
+      },
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    const signal = new AbortController().signal;
+    const { sessionId } = await launcher.launch({
+      callerSessionId: 'keeper',
+      prompt: 'good',
+      completion: 'sent',
+    });
+    await launcher.queryOutgoing(
+      { callerSessionId: 'keeper', taskIds: [sessionId] },
+      signal,
+    );
+    fail = true;
+    for (let i = 0; i < 130; i++) {
+      await launcher
+        .launch({
+          callerSessionId: `fail-${i}`,
+          prompt: 'bad',
+          completion: 'sent',
+        })
+        .catch(() => undefined);
+    }
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId: 'keeper', taskIds: [sessionId] },
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: sessionId, status: 'completed', result: 'keep-me' }],
     });
     launcher.stop();
   });

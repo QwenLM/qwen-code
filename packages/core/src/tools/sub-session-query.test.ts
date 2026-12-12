@@ -9,6 +9,7 @@ import {
   ListSubSessionsTool,
   WaitSubSessionsTool,
 } from './sub-session-query.js';
+import { ToolErrorType } from './tool-error.js';
 
 function config(query?: SubSessionQuerier): Config {
   return { getSubSessionQuerier: () => query } as Config;
@@ -82,6 +83,29 @@ describe('sub-session queries', () => {
       .build({})
       .execute(signal);
     expect(res.error?.message).toContain('qwen serve');
+    expect(res.error?.type).toBe(ToolErrorType.EXECUTION_FAILED);
     expect(res.llmContent).toBe(JSON.stringify({ error: res.error?.message }));
+  });
+
+  it('rethrows abort errors instead of reporting a tool execution failure', async () => {
+    const controller = new AbortController();
+    const query = vi.fn(async (_q, sig: AbortSignal) => {
+      controller.abort(new Error('cancelled'));
+      sig.throwIfAborted();
+      return {};
+    });
+    await expect(
+      new WaitSubSessionsTool(config(query))
+        .build({ taskIds: ['a'] })
+        .execute(controller.signal),
+    ).rejects.toThrow('cancelled');
+  });
+
+  it('rejects non-object params on list_sub_sessions strictly', () => {
+    expect(
+      new ListSubSessionsTool(config()).validateToolParams(
+        null as unknown as Record<string, never>,
+      ),
+    ).not.toBeNull();
   });
 });

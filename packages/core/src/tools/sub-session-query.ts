@@ -5,6 +5,7 @@
 
 import type { Config } from '../config/config.js';
 import { SchemaValidator } from '../utils/schemaValidator.js';
+import { ToolErrorType } from './tool-error.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import {
   BaseDeclarativeTool,
@@ -43,11 +44,12 @@ class QueryInvocation<
       const text = JSON.stringify(await query(this.params, signal));
       return { llmContent: text, returnDisplay: text };
     } catch (error) {
+      if (signal.aborted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       return {
         llmContent: JSON.stringify({ error: message }),
         returnDisplay: message,
-        error: { message },
+        error: { message, type: ToolErrorType.EXECUTION_FAILED },
       };
     }
   }
@@ -69,6 +71,13 @@ export class ListSubSessionsTool extends BaseDeclarativeTool<
       false,
       false,
       true, // shouldDefer
+    );
+  }
+
+  override validateToolParams(params: ListParams): string | null {
+    return SchemaValidator.validateStrict(
+      this.schema.parametersJsonSchema,
+      params,
     );
   }
 

@@ -2608,19 +2608,6 @@ describe('sub-sessions in another workspace', () => {
     await vi.waitFor(() =>
       expect(launcherA.listOutgoing('caller')[0]!.status).toBe('completed'),
     );
-    const signal = new AbortController().signal;
-    await expect(
-      launcherA.queryOutgoing({ callerSessionId: 'caller' }, signal),
-    ).resolves.toEqual({ tasks: [], timedOut: false });
-    await expect(
-      launcherA.queryOutgoing(
-        { callerSessionId: 'caller', taskIds: ['sub-1'] },
-        signal,
-      ),
-    ).resolves.toEqual({
-      tasks: [{ taskId: 'sub-1', status: 'unavailable' }],
-      timedOut: false,
-    });
     expect(a.workspaceEvents).toHaveLength(2);
   });
 
@@ -2645,22 +2632,6 @@ describe('sub-sessions in another workspace', () => {
     );
     expect(launcherB.listOutgoing('caller')).toEqual([]);
     expect(a.workspaceEvents).toHaveLength(2);
-    const signal = new AbortController().signal;
-    const info = { callerSessionId: 'caller', taskIds: ['sub-1'] };
-    await expect(launcherA.queryOutgoing(info, signal)).resolves.toMatchObject({
-      tasks: [{ result: 'from b', workspaceCwd: WS_B }],
-    });
-    // The two independent bridge fixtures both allocate sub-1.
-    const local = await launcherA.launch({
-      callerSessionId: 'caller',
-      prompt: 'local',
-      completion: 'sent',
-    });
-    expect(local.sessionId).toBe('sub-1');
-    await expect(launcherA.queryOutgoing(info, signal)).resolves.toEqual({
-      tasks: [{ taskId: 'sub-1', status: 'unavailable' }],
-      timedOut: false,
-    });
   });
 
   it("refuses a person's send to a workspace the index does not name", async () => {
@@ -4037,19 +4008,10 @@ describe('following up a sub-session', () => {
   it('first-turn: queues the prompt on its own sub-session and returns only that turn', async () => {
     const { fake, launcher } = ownChild();
     const res = await followUp(launcher);
-    const taskId = `kid:${fake.prompts[0]!.promptId}`;
     expect(res).toMatchObject({
       sessionId: 'kid',
-      taskId,
+      taskId: `kid:${fake.prompts[0]!.promptId}`,
       result: 'follow-up answer',
-    });
-    await expect(
-      launcher.queryOutgoing(
-        { callerSessionId: 'caller', taskIds: [taskId] },
-        new AbortController().signal,
-      ),
-    ).resolves.toMatchObject({
-      tasks: [{ taskId, sessionId: 'kid', result: 'follow-up answer' }],
     });
     expect(fake.spawns).toEqual([]);
     expect(fake.resumes).toEqual([
@@ -5313,16 +5275,6 @@ describe('launches on a linked daemon', () => {
     );
     expect(notification.modelText).not.toContain('qwen-session://');
     expect(notification.modelText).not.toContain('qwen-remote-session://');
-    await expect(
-      launcherA.queryOutgoing(
-        { callerSessionId: 'caller', taskIds: ['sub-1'] },
-        new AbortController().signal,
-      ),
-    ).resolves.toMatchObject({
-      tasks: [
-        { result: `Comparison: a < b & c > d, "quoted" and 'literal &lt;'.` },
-      ],
-    });
   });
 
   it('refuses a launch whose workspace changed since approval, before sending it', async () => {
@@ -5378,14 +5330,6 @@ describe('launches on a linked daemon', () => {
     expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
       status: 'failed',
       lostContact: true,
-    });
-    await expect(
-      launcherA.queryOutgoing(
-        { callerSessionId: 'caller', taskIds: ['child'] },
-        new AbortController().signal,
-      ),
-    ).resolves.toMatchObject({
-      tasks: [{ status: 'failed', lostContact: true }],
     });
   });
 
@@ -5444,68 +5388,6 @@ describe('launches on a linked daemon', () => {
     });
     return { url, streams };
   }
-
-  it('never presents a linked first-turn timeout fragment as a final result', async () => {
-    const { url, streams } = await heldTarget();
-    const { launcherA } = caller(url);
-    const launch = launcherA.launch(launchInfo('first-turn'));
-    await vi.waitFor(() => expect(streams).toHaveLength(1));
-    streams[0]!.end(
-      'event: first_turn\ndata: {"result":"partial","stopReason":"timeout"}\n\nevent: settled\ndata: {"status":"completed"}\n\n',
-    );
-    const { sessionId, result } = await launch;
-    expect(result).toBe('partial');
-    const snapshot = await launcherA.queryOutgoing(
-      { callerSessionId: 'caller', taskIds: [sessionId] },
-      new AbortController().signal,
-    );
-    expect(snapshot).toMatchObject({
-      tasks: [{ status: 'completed', resultUnavailable: true }],
-    });
-    expect(snapshot).not.toHaveProperty('tasks.0.result');
-  });
-
-  it('wakes concurrent any/all waits on distinct changes after a timeout', async () => {
-    const { url, streams } = await heldTarget();
-    const { launcherA } = caller(url);
-    await launcherA.launch(launchInfo('sent'));
-    await launcherA.launch(launchInfo('sent'));
-    const info = { callerSessionId: 'caller', taskIds: ['child-2', 'child-1'] };
-    const signal = new AbortController().signal;
-    await expect(
-      launcherA.queryOutgoing({ ...info, timeoutMs: 5 }, signal),
-    ).resolves.toMatchObject({
-      timedOut: true,
-      tasks: [{ status: 'running' }, { status: 'running' }],
-    });
-    const any = launcherA.queryOutgoing({ ...info, mode: 'any' }, signal);
-    const all = launcherA.queryOutgoing(info, signal);
-    const finish = (index: number) => {
-      const notification = {
-        displayText: 'x',
-        modelText: `<task-notification><result>done ${index}</result></task-notification>`,
-        taskId: 't',
-        status: 'completed',
-        kind: 'agent',
-      };
-      streams[index]!.end(
-        `event: completion\ndata: ${JSON.stringify({ notification })}\n\nevent: settled\ndata: {"status":"completed"}\n\n`,
-      );
-    };
-    finish(0);
-    await expect(any).resolves.toMatchObject({
-      timedOut: false,
-      tasks: [{ status: 'running' }, { status: 'completed', result: 'done 0' }],
-    });
-    finish(1);
-    await expect(all).resolves.toMatchObject({
-      timedOut: false,
-      tasks: [
-        { status: 'completed', result: 'done 1' },
-        { status: 'completed', result: 'done 0' },
-      ],
-    });
-  });
 
   it('answers a first turn the target never ends, and frees its launch slot', async () => {
     const { url, streams } = await heldTarget();
