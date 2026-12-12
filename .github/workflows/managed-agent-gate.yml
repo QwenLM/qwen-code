@@ -4,7 +4,7 @@ name: 'Managed Agent gate'
 # the `Managed Agent gate` job below; every other job here is advisory.
 on:
   pull_request:
-    branches: ['main']
+    branches: ['main', 'feat/**']
   pull_request_review:
     types: ['submitted']
   push:
@@ -230,12 +230,14 @@ jobs:
       ref: '${{ needs.scope.outputs.sha }}'
       tier: '${{ needs.scope.outputs.tier }}'
 
-  # Approval runs have their own context so a background result cannot
-  # replace the PR's fast gate. Keep no-op reviews distinct for deduplication.
+  # Keep the existing full-suite name on main. A retargeted PR can keep
+  # its head SHA, so feature bases need distinct checks for deduplication.
   gate:
     name: >-
       ${{ github.event_name != 'pull_request_review' && 'Managed Agent gate' ||
-      (needs.scope.outputs.tier == 'full' || needs.scope.result != 'success') && 'Managed Agent full suite' ||
+      (needs.scope.outputs.tier == 'full' || needs.scope.result != 'success') &&
+      (github.event.pull_request.base.ref == 'main' && 'Managed Agent full suite' ||
+      format('Managed Agent full suite ({0})', github.event.pull_request.base.ref)) ||
       'Managed Agent review (no full run)' }}
     needs:
       - 'scope'

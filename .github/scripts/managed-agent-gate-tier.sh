@@ -40,10 +40,18 @@ if [[ "${COVERAGE}" != 'none' ]]; then
       ;;
     pull_request_review)
       # A maintainer's approval only: an empty association fails closed.
-      if [[ "${REVIEW_STATE}" == 'approved' && "${BASE_REF}" == 'main' &&
+      # Keep the base branches in sync with the gate's pull_request trigger.
+      if [[ "${REVIEW_STATE}" == 'approved' &&
+        ( "${BASE_REF}" == 'main' || "${BASE_REF}" == feat/* ) &&
         ' OWNER MEMBER COLLABORATOR ' == *" ${REVIEW_AUTHOR_ASSOCIATION} "* ]]; then
         tier=full
-        urls="$(gh api "repos/${REPO}/commits/${HEAD_SHA}/check-runs?check_name=Managed%20Agent%20full%20suite&per_page=100" \
+        # Match the gate job's check name even when the PR changes base.
+        check_name='Managed Agent full suite'
+        if [[ "${BASE_REF}" != 'main' ]]; then
+          check_name+=" (${BASE_REF})"
+        fi
+        urls="$(gh api "repos/${REPO}/commits/${HEAD_SHA}/check-runs" \
+          --method GET -f "check_name=${check_name}" -f per_page=100 \
           --jq '.check_runs[] | select(.status != "completed" or .conclusion == "success") | .details_url')" || exit 1
         for run in $({ grep -oE '/runs/[0-9]+/' <<< "${urls}" || true; } | tr -dc '0-9\n' | sort -u); do
           if run_reports_full "${run}"; then
