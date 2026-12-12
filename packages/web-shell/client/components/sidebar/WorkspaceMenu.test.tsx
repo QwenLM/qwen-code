@@ -434,6 +434,8 @@ describe('WorkspaceMenu', () => {
     );
     expect(gitSummary?.textContent).toBe('2 modified');
     expect(gitSummary?.getAttribute('title')).toBe('2 modified');
+    expect(gitSummary?.classList.contains('ps-5')).toBe(true);
+    expect(gitSummary?.classList.contains('pl-5')).toBe(false);
     expect(items.every((item) => item.className.includes('min-h-11'))).toBe(
       true,
     );
@@ -503,5 +505,28 @@ describe('WorkspaceMenu', () => {
       await Promise.resolve();
     });
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('restores focus to the touch-sheet trigger after Escape', async () => {
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={{ copyPath: vi.fn() }}
+        touchFriendly
+      />,
+    );
+    await open();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Workspace actions"]',
+    )!;
+    await act(async () => {
+      document
+        .querySelector<HTMLElement>('[data-web-shell-workspace-menu-sheet]')
+        ?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(trigger);
   });
 });

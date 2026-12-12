@@ -208,6 +208,7 @@ export function shouldShowWorkspaceSessionsSkeleton({
 export interface LoadedActivityAttentionInput {
   sessions: readonly DaemonSessionSummary[];
   secondaryActiveSessions: readonly DaemonSessionSummary[];
+  attentionFallbackSessions?: readonly DaemonSessionSummary[];
   preferences: ActivityPreferences;
   completedUnreadIds: ReadonlySet<string>;
   getIdentityForSession: (session: DaemonSessionSummary) => string;
@@ -217,6 +218,7 @@ export interface LoadedActivityAttentionInput {
 export function hasLoadedSidebarActivityAttention({
   sessions,
   secondaryActiveSessions,
+  attentionFallbackSessions = [],
   preferences,
   completedUnreadIds,
   getIdentityForSession,
@@ -243,5 +245,9 @@ export function hasLoadedSidebarActivityAttention({
     }
     return false;
   };
-  return check(sessions) || check(secondaryActiveSessions);
+  return (
+    check(sessions) ||
+    check(secondaryActiveSessions) ||
+    check(attentionFallbackSessions)
+  );
 }

@@ -79,6 +79,7 @@ async function renderMenu({
   sortEnabled = true,
   recencyEnabled = false,
   groupEnabled = true,
+  touchFriendly = false,
 }: {
   value?: SessionSort;
   workspaceValue?: WorkspaceFilter;
@@ -89,6 +90,7 @@ async function renderMenu({
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
   groupEnabled?: boolean;
+  touchFriendly?: boolean;
 } = {}) {
   await act(async () =>
     root.render(
@@ -104,6 +106,7 @@ async function renderMenu({
           workspaces={workspaces}
           sortEnabled={sortEnabled}
           recencyEnabled={recencyEnabled}
+          touchFriendly={touchFriendly}
         />
       </I18nProvider>,
     ),
@@ -419,6 +422,24 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
       'button[aria-label="back"]',
     );
     expect(backBtn).not.toBeNull();
+    expect(document.activeElement).toBe(
+      sheet!.querySelector<HTMLElement>('[role="menuitemradio"]'),
+    );
+    await act(async () => {
+      backBtn!.click();
+      await Promise.resolve();
+    });
+    expect(sheet!.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(
+      sheet!.querySelector<HTMLElement>('[role="menuitemradio"]'),
+    );
+    const currentRootTrigger = sheet!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-sort-workspace-trigger]',
+    )!;
+    await act(async () => {
+      currentRootTrigger.click();
+      await Promise.resolve();
+    });
     const wsChoice = Array.from(
       sheet!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
     ).find((btn) => btn.textContent?.includes('qwen-code-x1'));
@@ -466,5 +487,22 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
     expect(onGroupChange).toHaveBeenCalledWith('workspace');
     expect(onWorkspaceChange).toHaveBeenCalledWith('all');
     expect(onChange).toHaveBeenCalledWith('recencyAt');
+  });
+
+  it('restores focus to the trigger after Escape', async () => {
+    await renderMenu({ touchFriendly: true });
+    await openMenu();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Display options"]',
+    )!;
+    await act(async () => {
+      document
+        .querySelector<HTMLElement>('[data-web-shell-session-sort-sheet]')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(trigger);
   });
 });

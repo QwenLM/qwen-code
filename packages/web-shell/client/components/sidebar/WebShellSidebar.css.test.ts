@@ -316,6 +316,12 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(sidebarCss).toMatch(
       /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot\s*\{[^}]*padding-inline-end:\s*0;/,
     );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen\s+\.showAllSessions\s*\{[^}]*width:\s*calc\(100% - 30px\);[^}]*padding:\s*8px 0;/,
+    );
+    expect(sidebarCss).not.toMatch(
+      /\.sidebar\.mobileOpen\s+\.showAllSessions\s*\{[^}]*margin:\s*2px 0;/,
+    );
   });
 });
 

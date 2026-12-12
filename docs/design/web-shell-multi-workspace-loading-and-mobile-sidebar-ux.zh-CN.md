@@ -49,7 +49,7 @@
 
 - **与并行 PR 1 严格正交**：不触碰移动端两行会话行布局、标题省略号、PR 徽章点击改开 ActionSheet、Home tooltip 遮挡、多选 checkbox 重叠、`⋮` 10px 错位、窄屏 `SessionDetailsTooltip` 抑制、`ActionSheet` PR 重复行去重以及 `App.tsx` `preventScroll` 补全。
 - **与在途 PR `#19852` / `#19905` 最小化重叠**：对 `.sessionTreeToggle` 与 `SessionSearchDialog` 仅做最小化样式调整，不重构其组件结构。
-- **TS 文件行数棘轮红线**：保持 `WebShellSidebar.tsx` 净行数变化 `<= 0` 且不修改 `App.tsx`；新组件独立建文件（`WorkspaceSessionsSkeleton.tsx`、`SessionSortSheet.tsx`、`WorkspaceMenuSheet.tsx`）。
+- **TS 文件行数棘轮红线**：保持 `WebShellSidebar.tsx` 不超过当前 12,088 行棘轮上限且不修改 `App.tsx`；新组件独立建文件（`WorkspaceSessionsSkeleton.tsx`、`SessionSortSheet.tsx`、`WorkspaceMenuSheet.tsx`）。
 
 ## 方案设计
 
@@ -59,7 +59,7 @@
    - 将查询订阅与 `autoLoad` 门控在 `const queriesActive = enabled && open`。
    - 当 `open === false`（Activity 面板与 Activity Date 分组均关闭）时，传 `EMPTY_QUERIES`（0 个 `/sessions?size=100` 请求）。
    - 当 `open` 切换为 `true` 时，`autoLoad: queriesActive` 立即按需拉取根页，即使 `live-state` 已完成首轮也不会空白。
-   - 关闭 Activity 时首页铃铛红点（`[data-activity-attention]`）通过 `activity-model.ts` 中的纯函数基于侧栏已加载的活跃会话（`sessions` + `secondaryActiveSessions`）推导，零额外网络请求。
+   - 关闭 Activity 时的首页铃铛红点（`[data-activity-attention]`）由 `hasLoadedSidebarActivityAttention` 检查主与副 workspace 的已加载页面。若 workspace live-state 不可用，或会话来源筛选会把需要注意的会话排除在这些页面之外，则额外启用独立的有界兼容订阅：每个受影响的 workspace 仅有一份不带来源过滤的根页订阅（最多 100 条，不在关闭 Activity 时继续分页链），legacy daemon 以 30 秒轮询。Activity 打开时该订阅卸载，由面板自身目录提供条目；默认无来源过滤的 live-state daemon 完全不启用它，因此仍保持关闭态零目录请求。兼容根页与 Activity 目录的 key 相同时共享 `SessionCatalogStore` entry；来源筛选产生的后备还要等待主 workspace 页面 settled 后才启用，错误不算 settled，避免与首页内容抢占。这里明确的取舍是旧 daemon 的首屏提醒只覆盖有界根页，不以恢复旧的 eager Activity 分页为代价。
 2. **对齐查询键（`WebShellSidebar.tsx`）**：
    - 在 `secondaryActiveQueries` 中补传 `...(sessionSortSupported ? { sortBy: sessionSort } : {})`，使其 `getSessionCatalogQueryKey` 与 `WorkspaceSection.sessionsQuery` 完全一致，两路消费者共享同一份 `SessionCatalogStore` 缓存页。
 3. **从活跃会话页派生 Pinned 会话（`WebShellSidebar.tsx`）**：
@@ -70,7 +70,8 @@
    - 保留旧版无 `live-state` daemon 的原有 `pinned` 订阅行为，100% 兼容既有非 `live-state` 契约与测试。
 4. **视觉顺序优先调度与跳过折叠分组（`WebShellSidebar.tsx`、`workspace-session-live-state.ts`）**：
    - 按优先级构造 `liveStateWorkspaceCwds`：当前激活/选中 workspace 优先 → 按 `orderedProjectWorkspaces` 视觉顺序排列的展开 workspace → 折叠 workspace。
-   - `liveStateGroupWorkspaceCwds` 仅包含展开状态的 workspace（折叠时不拉 `session-groups`）。在 `useWorkspaceSessionLiveState` 中记录上一次的 `groupTargets`，当单个 workspace 被展开时仅对新增的 cwd 请求刷新，避免误触发全部已展开 workspace 重刷。
+   - `liveStateGroupWorkspaceCwds` 仅包含展开状态的 workspace（折叠时不拉 `session-groups`）。在 `useWorkspaceSessionLiveState` 中记录上一次的 `groupTargets`，当单个 workspace 被展开时仅对新增的 cwd 请求刷新，避免误触发全部已展开 workspace 重刷。分组抓取 attempt 只归属于当前覆盖范围，折叠时清除，从而让已剪除分组目录的 workspace 重展时再抓一次，而不是把刷新误判为无工作可做；覆盖移除后才返回的旧响应也不能把分组目录重新写回。
+   - 被 `maxAgeMs` 订阅判为过期的页面必须推进自己的目录 revision。早于该订阅开始的 staged read 不能作为新页提交；只有后续真正读回的新页才能清除刷新债务。
    - `useWorkspaceSessionLiveState` 保留基于集合的 `targetsKey` 稳定性（重排或折叠不重启轮询状态机），同时用 ref 持有最新优先顺序，并按该顺序排列每批轮询，使靠前 workspace 的请求先发出。
    - 不额外施加 `reconcile` 并发上限：网络并发仍由目录存储自身的队列与浏览器每域连接上限约束。实测否决了「上限 3」方案——在真实 24-workspace daemon 的默认 capabilities 顺序下，它把排位靠后的 workspace 首条会话拖慢（中位 8.1s，基线 6.7s）；去掉该上限后请求收敛保持不变，同一中位改善到 5.9s。
 
@@ -90,7 +91,7 @@
 2. **触控目标放大（`WebShellSidebar.module.css`、`WorkspaceSection.module.css`、`SessionDetailsTooltip.tsx`）**：
    - 在 `@media (pointer: coarse)` / `.sidebar.mobileOpen` 下：
      - `Workspaces` 工具栏按钮（`.projectsHeaderAction`）与 `No-workspace` / `Recent` 的 `+` 按钮（`.projectsHeaderActions .workspaceHeaderAction`）统一放大至 `40×40px`（`flex: 0 0 40px`）、间距 `4px`；`.projectsHeader` 设为 `height: auto; flex-wrap: wrap` 且 `.projectsHeaderToggle` 设 `flex: 1 0 auto; white-space: nowrap`，使 4 个工具栏按钮在 320px/390px 下优雅换至第二行零重叠零溢出，而单个 `+` 按钮（如 `No-workspace +`）仍保持单行。
-     - `.showAllSessions` 改为占满整行（`width: 100%; align-self: stretch`）、`min-height: 40px`、13px 字体与舒适内边距。
+     - `.showAllSessions` 保留与真实会话行一致的 30px 逻辑起始缩进，宽度扣除该缩进（`width: calc(100% - 30px); align-self: stretch`），并设 `min-height: 40px`、13px 字体及不含左右内边距的舒适行内留白，触控热区放大但文案轴不偏移。
      - `.sessionTreeToggle` 保留上游标题后的 inline pill，自身命中盒至少 40×40px，与其它目标共用同一自定义属性。按上游树对齐后的既有高特异度移动选择器直接给定尺寸，不用伪元素向左覆盖标题。双视口实测点击标题仍打开会话、点击 pill 仍展开/折叠子会话。
      - Workspace 标题行与标题按钮（`.headerRow`、`.header`）统一 `min-height: 44px`，右侧操作按钮 `40×40px`。
      - `SessionDetailsTooltip` 的 sheet 变体（`isSheet`）增加外层样式类 `styles.sessionDetailsSheet`，向 `AutofixPrActionButton` 传入 `compact={!isSheet}`，并将 sheet 内 PR/Issue 链接与行内操作按钮（Autofix / 刷新，排除方形复制按钮）放大至 `min-height: 44px`，保持桌面 hover tooltip 尺寸不变。
@@ -108,7 +109,7 @@
 
 ## 约束与风险
 
-- **TS 行数棘轮**：`WebShellSidebar.tsx` 距 12,124 行上限仅差 2 行；必须通过抽取新组件与纯函数保证净行数变化 `<= 0`。
+- **TS 行数棘轮**：`WebShellSidebar.tsx` 必须保持当前 12,088 行棘轮上限内，通过抽取新组件和 helper 降低侧栏接线，而不是抬高阈值。兼容目录独立放在自身 hook 中，通过现有 Activity controller 接入。
 - **非 `live-state` 旧测试契约**：部分既有单测在不开启 `workspace_session_live_state` 时仅 mock 了 `group: 'pinned'` 响应；对 `liveStateEnabled === false` 保留原逻辑可避免回归。
 - **Linux Playwright WebKit 与真机 iOS Safari 的边界差异**：容器内 Linux WebKit 可实跑 iPhone 13/SE 视口、`pointer: coarse`、`hover: none` 与 vaul 抽屉，但 `maxTouchPoints` 为 `0`、`-webkit-touch-callout` 为 `false`，且无真机硬件安全区；所有视觉验证报告需如实披露该边界。
 

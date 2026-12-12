@@ -110,7 +110,8 @@ Furthermore:
 - **Minimal overlap with in-flight PRs `#19852` and `#19905`**: Keep
   `.sessionTreeToggle` and `SessionSearchDialog` changes strictly minimal CSS
   adjustments without restructuring component trees.
-- **TS file-size ratchet**: Keep `WebShellSidebar.tsx` net line delta `<= 0` and
+- **TS file-size ratchet**: Keep `WebShellSidebar.tsx` within its current
+  12,088-line ratchet ceiling and
   do not touch `App.tsx`. New UI components live in dedicated files
   (`WorkspaceSessionsSkeleton.tsx`, `SessionSortSheet.tsx`,
   `WorkspaceMenuSheet.tsx`).
@@ -126,9 +127,21 @@ Furthermore:
    - When `open` flips to `true`, `autoLoad: queriesActive` immediately fetches
      the root pages even if live-state already settled.
    - Preserve the Home sidebar Activity bell dot (`[data-activity-attention]`)
-     when Activity is closed by evaluating attention against already-loaded
-     sidebar sessions (`sessions` + `secondaryActiveSessions`) via a pure helper
-     in `activity-model.ts` (zero additional network requests).
+     when Activity is closed. The primary and secondary loaded pages are
+     evaluated by `hasLoadedSidebarActivityAttention`. A separate bounded
+     compatibility source has one unfiltered root-page subscription per
+     workspace (up to 100 rows, with no closed-Activity cursor chain) only when
+     workspace live state is unavailable or
+     the selected source filter would otherwise hide attention. It polls every
+     30s only on legacy daemons, remains unloaded while Activity is open (the
+     panel's own catalog supplies the entries), and is absent on the default
+     unfiltered live-state path, which therefore keeps its zero-request closed
+     behavior. The compatibility root and the Activity catalog share the
+     `SessionCatalogStore` entry when their keys match. The source-filtered form
+     waits for a settled primary page rather than racing that first render, and
+     a primary error does not settle it. Its first-page bound is an explicit
+     legacy trade-off rather than a claim to reinstate old eager Activity
+     pagination.
 2. **Query-key alignment (`WebShellSidebar.tsx`)**:
    - Pass `...(sessionSortSupported ? { sortBy: sessionSort } : {})` in
      `secondaryActiveQueries` so its `getSessionCatalogQueryKey` matches
@@ -164,7 +177,14 @@ Furthermore:
      workspaces do not render session groups). In `useWorkspaceSessionLiveState`,
      track previously subscribed `groupTargets` so expanding a single workspace
      only requests a live-state refresh for the newly added workspace instead of
-     refreshing all already-expanded workspaces.
+     refreshing all already-expanded workspaces. Group-fetch attempts belong to
+     current coverage and are pruned on collapse so re-expansion fetches the
+     pruned group catalog once rather than consuming its refresh as moot. A
+     response arriving after its coverage was removed cannot repopulate the
+     pruned catalog.
+   - A subscribed page rejected by `maxAgeMs` advances its catalog revision.
+     A staged read that began before that subscription consequently cannot
+     commit as fresh; only a subsequent page can clear the refresh debt.
    - Preserve set-based `targetsKey` stability in `useWorkspaceSessionLiveState`
      (so reordering or toggling expansion never tears down polling state) while
      storing the current priority order in a ref and sorting each poll batch by
@@ -219,8 +239,10 @@ Furthermore:
        4 buttons wrap cleanly onto a second toolbar row below the label on 320px
        and 390px viewports with zero overlap and zero horizontal overflow, while
        single-button headers (`No-workspace +`) stay on one row.
-     - `.showAllSessions`: full-width (`width: 100%; align-self: stretch`),
-       `min-height: 40px`, comfortable padding and 13px text.
+     - `.showAllSessions`: preserve the same 30px logical start inset as the
+       real session rows, use `width: calc(100% - 30px); align-self: stretch`,
+       `min-height: 40px`, 13px text and comfortable block padding without
+       shifting the text onto a different inline axis.
      - `.sessionTreeToggle`: preserve the inline pill after the title and make
        its own hit box at least 40×40px, with the same custom property used by
        the other targets. After the upstream tree alignment change, the existing
@@ -270,9 +292,10 @@ Furthermore:
 
 ## Constraints and Risks
 
-- **File-size ratchet**: `WebShellSidebar.tsx` sits 2 lines below its 12,124-line
-  ceiling; edits must net `<= 0` lines by placing new components and helpers in
-  dedicated modules.
+- **File-size ratchet**: `WebShellSidebar.tsx` must stay within its current
+  12,088-line ceiling by placing new components and helpers in dedicated
+  modules, rather than raising the ceiling. The compatibility catalog lives in
+  its own hook and is connected through the existing Activity controller.
 - **Existing tests with non-live-state mocks**: Legacy unit tests mock only
   `group: 'pinned'` without enabling `workspace_session_live_state`. Keeping
   legacy pinned fallback when `liveStateEnabled === false` avoids breaking those

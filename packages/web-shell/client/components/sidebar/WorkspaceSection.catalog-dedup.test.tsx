@@ -130,8 +130,13 @@ async function mountBoth(client: DaemonClient, sortSupported: boolean) {
               removable: true,
             }}
             client={client}
-            activeSessionId={undefined}
-            onSelectSession={vi.fn()}
+            reloadToken={0}
+            untrustedLabel="Untrusted workspace"
+            readOnlyLabel="Read-only workspace"
+            trustToOpenLabel="Trust to open"
+            noSessionsLabel="No sessions"
+            loadErrorLabel="Could not load sessions"
+            ungroupedLabel="Ungrouped"
             renderSession={(session) => (
               <div key={session.sessionId}>{session.displayName}</div>
             )}

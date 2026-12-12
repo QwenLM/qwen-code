@@ -62,14 +62,18 @@ function renderSection(
         <WorkspaceSection
           workspace={WORKSPACE}
           client={client}
-          activeSessionId={undefined}
-          onSelectSession={vi.fn()}
+          reloadToken={0}
+          untrustedLabel="Untrusted workspace"
+          readOnlyLabel="Read-only workspace"
+          trustToOpenLabel="Trust to open"
+          noSessionsLabel="No sessions"
+          loadErrorLabel="Could not load sessions"
+          ungroupedLabel="Ungrouped"
           renderSession={(session) => (
             <div key={session.sessionId}>
               {session.displayName ?? session.sessionId}
             </div>
           )}
-          noSessionsLabel="No sessions"
           expanded
           {...overrides}
         />

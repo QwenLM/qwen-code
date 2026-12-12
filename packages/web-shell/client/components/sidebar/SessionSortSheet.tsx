@@ -65,6 +65,7 @@ export function SessionSortSheet({
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<'root' | 'workspace'>('root');
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
   const handleOpenChange = (nextOpen: boolean) => {
@@ -93,6 +94,7 @@ export function SessionSortSheet({
   return (
     <>
       <button
+        ref={triggerRef}
         type="button"
         className={triggerClassName}
         aria-label={t('sidebar.sessionDisplay')}
@@ -122,6 +124,10 @@ export function SessionSortSheet({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             contentRef.current?.focus({ preventScroll: true });
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            triggerRef.current?.focus({ preventScroll: true });
           }}
         >
           <div className="flex items-start gap-2 px-3 pt-1 pb-2">
@@ -280,6 +286,7 @@ export function SessionSortSheet({
                 <div className="border-t border-border/60 pt-2">
                   <button
                     type="button"
+                    role="menuitem"
                     className={OPTION_ROW_CLASS}
                     data-web-shell-session-sort-workspace-trigger=""
                     onClick={() => setPage('workspace')}

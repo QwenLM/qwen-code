@@ -15,6 +15,7 @@ import {
   useActivityCatalog,
 } from './use-activity-catalog';
 import { ActivityPreviewTooLargeError } from './activity-preview';
+import { useClosedActivityAttention } from './use-closed-activity-attention';
 
 const fixtures = vi.hoisted(() => ({
   snapshots: [] as SessionCatalogSnapshot[],
@@ -32,6 +33,9 @@ const fixtures = vi.hoisted(() => ({
   patch: vi.fn(),
   invalidate: vi.fn(),
   reload: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('./use-closed-activity-attention', () => ({
+  useClosedActivityAttention: vi.fn(() => []),
 }));
 vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogQueries: (
@@ -292,6 +296,44 @@ describe('activity controller', () => {
       expect.objectContaining({ enabled: true, autoLoad: true }),
     );
   });
+  it('forwards the primary-ready flag to filtered closed attention', async () => {
+    let primaryReady = false;
+    const attention = vi.mocked(useClosedActivityAttention);
+    attention.mockClear();
+    const client = { workspaceByCwd: vi.fn() } as unknown as DaemonClient;
+    function Probe() {
+      useActivityCatalog({
+        client,
+        workspaceCwds: ['/work'],
+        enabled: true,
+        open: false,
+        closedAttention: primaryReady,
+        liveStateEnabled: true,
+      });
+      return null;
+    }
+    const render = async () => {
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+      });
+    };
+    await render();
+    expect(attention).toHaveBeenCalled();
+    expect(
+      attention.mock.calls.every(([input]) => input.sourceFiltered === false),
+    ).toBe(true);
+    primaryReady = true;
+    await render();
+    expect(attention.mock.lastCall?.[0]).toEqual(
+      expect.objectContaining({
+        activityOpen: false,
+        liveStateEnabled: true,
+        sourceFiltered: true,
+      }),
+    );
+  });
+
   it('polls root queries without polling healthy historical pages', async () => {
     liveStateEnabled = false;
     fixtures.byCursor = new Map([

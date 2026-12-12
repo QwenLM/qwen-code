@@ -53,7 +53,7 @@ describe('SessionDetails sheet enlarged touch sizes', () => {
     expect(linkRule![1]).toContain('min-height: 44px;');
 
     const buttonRule = css.match(
-      /\.sessionDetailsSheet\s+\.sessionDetailsRowActions\s+button\s*\{([^}]*)\}/,
+      /\.sessionDetailsSheet\s+\.sessionDetailsRow\s+button:not\(\.sessionDetailsCopyButtonSheet\)\s*\{([^}]*)\}/,
     );
     expect(buttonRule).not.toBeNull();
     expect(buttonRule![1]).toContain(

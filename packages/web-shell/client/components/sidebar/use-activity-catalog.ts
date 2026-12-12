@@ -10,6 +10,7 @@ import {
   ActivityPreviewTooLargeError,
   isTranscriptTooLargeError,
 } from './activity-preview';
+import { useClosedActivityAttention } from './use-closed-activity-attention';
 
 const EMPTY_QUERIES: SessionCatalogQuery[] = [];
 
@@ -72,6 +73,7 @@ interface ActivityCatalogOptions {
   workspaceCwds: readonly string[];
   enabled: boolean;
   open: boolean;
+  closedAttention?: boolean;
   liveStateEnabled: boolean;
   recencySortSupported?: boolean;
   currentKey?: string;
@@ -83,6 +85,7 @@ export function useActivityCatalog({
   workspaceCwds,
   enabled,
   open,
+  closedAttention = false,
   liveStateEnabled,
   recencySortSupported = false,
   currentKey,
@@ -197,6 +200,15 @@ export function useActivityCatalog({
     return [...byKey.values()];
   }, [queries, queriesActive, snapshots]);
 
+  const attentionFallbackSessions = useClosedActivityAttention({
+    client,
+    workspaceCwds,
+    activityEnabled: enabled,
+    activityOpen: open,
+    liveStateEnabled,
+    sourceFiltered: closedAttention,
+    recencySortSupported,
+  });
   const mutateArchive = useCallback(
     async (items: ActivityEntry[], undo: boolean) => {
       const attachedKey = latest.current.currentKey;
@@ -316,6 +328,7 @@ export function useActivityCatalog({
     );
   return {
     entries,
+    attentionFallbackSessions,
     loading,
     unavailable,
     hasMore,

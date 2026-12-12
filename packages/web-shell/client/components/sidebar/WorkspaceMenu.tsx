@@ -375,7 +375,7 @@ export function WorkspaceMenu({
               )}
               {summary.gitSummary && (
                 <div
-                  className="pl-5 text-xs text-muted-foreground"
+                  className="ps-5 text-xs text-muted-foreground"
                   title={summary.gitSummary}
                   data-web-shell-workspace-menu-git-summary
                 >

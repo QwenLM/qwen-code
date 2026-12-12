@@ -1,4 +1,10 @@
 import { expect, test } from '@playwright/test';
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -7,12 +13,11 @@ import {
 const workspaceCwd = '/tmp/tree-touch-workspace';
 
 /**
- * The coarse-pointer tap target for the sub-session expander grows into the
- * indent gutter. Widening the chevron box itself pushes its right edge past the
- * title, so a tap on the first pixels of the title toggles the tree instead of
- * opening the session.
+ * The coarse-pointer inline sub-session expander is a real 40px target after
+ * the title. Taps on the title open its session; only the expander toggles the
+ * descendants.
  */
-test('enlarges the sub-session expander tap target without covering the session title', async ({
+test('enlarges the sub-session expander tap target without covering the session title @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

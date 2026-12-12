@@ -90,6 +90,14 @@ describe('SessionDetailsTooltip sheet touch styling', () => {
       );
       expect(autofixButton).not.toBeNull();
       expect(autofixButton?.className).not.toContain(autofixStyles.compact);
+      expect(
+        autofixButton?.closest(`.${sidebarStyles.sessionDetailsRow}`),
+      ).not.toBeNull();
+      expect(
+        autofixButton?.classList.contains(
+          sidebarStyles.sessionDetailsCopyButtonSheet,
+        ),
+      ).toBe(false);
     } finally {
       act(() => root.unmount());
       container.remove();

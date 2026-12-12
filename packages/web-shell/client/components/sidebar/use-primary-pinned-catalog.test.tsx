@@ -38,14 +38,24 @@ afterEach(() => {
   container.remove();
 });
 
-function Probe({ error }: { error: boolean }) {
+function Probe({
+  error,
+  sessionCatalogRequestsEnabled = true,
+  nextCursor,
+  truncated,
+}: {
+  error: boolean;
+  sessionCatalogRequestsEnabled?: boolean;
+  nextCursor?: string;
+  truncated?: boolean;
+}) {
   usePrimaryPinnedCatalog({
     loadPinnedSessions: true,
     includePrimaryWorkspaceSessions: true,
-    sessionCatalogRequestsEnabled: true,
+    sessionCatalogRequestsEnabled,
     liveStateEnabled: true,
-    nextCursor: undefined,
-    truncated: undefined,
+    nextCursor,
+    truncated,
     error,
     sourceType: 'default',
   });
@@ -75,6 +85,31 @@ describe('usePrimaryPinnedCatalog wiring', () => {
         archiveState: 'active',
         sourceType: 'default',
       }),
+    );
+  });
+
+  it.each([{ nextCursor: 'next-page' }, { truncated: true }])(
+    'arms a truncated active page via %o',
+    async (input) => {
+      await act(async () => {
+        root.render(<Probe error={false} {...input} />);
+        await Promise.resolve();
+      });
+      expect(fixtures.calls.at(-1)).toEqual(
+        expect.objectContaining({ enabled: true, autoLoad: true }),
+      );
+    },
+  );
+
+  it('enables the fallback without fetching while catalog requests are disabled', async () => {
+    await act(async () => {
+      root.render(
+        <Probe error={false} truncated sessionCatalogRequestsEnabled={false} />,
+      );
+      await Promise.resolve();
+    });
+    expect(fixtures.calls.at(-1)).toEqual(
+      expect.objectContaining({ enabled: true, autoLoad: false }),
     );
   });
 });

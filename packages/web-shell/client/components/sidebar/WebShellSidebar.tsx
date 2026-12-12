@@ -2895,11 +2895,12 @@ export function WebShellSidebar({
     workspaceCwds: liveStateWorkspaceCwds,
     enabled: activityEnabled,
     open: activityOpen || activityDateMode,
+    closedAttention: sessionsCatalogReady && Boolean(selectedSessionSource),
     liveStateEnabled: workspaceSessionLiveStateEnabled,
     recencySortSupported,
     currentKey: activityCurrentKey,
-    onArchivedCurrent: (entry) =>
-      onSessionArchived?.(entry.session.sessionId, entry.session.workspaceCwd),
+    onArchivedCurrent: ({ session }) =>
+      onSessionArchived?.(session.sessionId, session.workspaceCwd),
   });
   useEffect(() => {
     setActivityOpen(false);
@@ -10670,6 +10671,11 @@ export function WebShellSidebar({
                           : priority.hasLoadedSidebarActivityAttention({
                               sessions,
                               secondaryActiveSessions,
+                              attentionFallbackSessions:
+                                primaryPinnedSessions.concat(
+                                  secondaryPinnedSessions,
+                                  activity.attentionFallbackSessions ?? [],
+                                ),
                               preferences: activityPreferences,
                               completedUnreadIds,
                               getIdentityForSession,

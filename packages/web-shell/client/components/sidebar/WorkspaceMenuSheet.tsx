@@ -69,6 +69,7 @@ export function WorkspaceMenuSheet({
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
@@ -351,6 +352,7 @@ export function WorkspaceMenuSheet({
   return (
     <>
       <button
+        ref={triggerRef}
         className={triggerClassName}
         type="button"
         aria-label={t('sidebar.workspaceActions')}
@@ -381,6 +383,10 @@ export function WorkspaceMenuSheet({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             contentRef.current?.focus({ preventScroll: true });
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            triggerRef.current?.focus({ preventScroll: true });
           }}
         >
           <div className="flex items-start gap-2 px-3 pt-1 pb-2">
@@ -430,7 +436,7 @@ export function WorkspaceMenuSheet({
                   )}
                   {summary.gitSummary && (
                     <div
-                      className="truncate pl-5 text-xs text-muted-foreground"
+                      className="truncate ps-5 text-xs text-muted-foreground"
                       title={summary.gitSummary}
                       data-web-shell-workspace-menu-git-summary=""
                     >

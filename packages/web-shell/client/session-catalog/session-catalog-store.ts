@@ -598,6 +598,14 @@ export class SessionCatalogStore {
         entry.snapshot.stale ||
         retainedPageExpired)
     ) {
+      if (retainedPageExpired) {
+        // A subscribe can arrive after stageWorkspaceRefresh snapshots its
+        // entries. Supersede that read instead of consuming the refresh as
+        // moot after it commits the page this subscriber already rejected.
+        entry.desiredRevision += 1;
+        entry.invalidated = true;
+        this.setSnapshot(entry, { ...entry.snapshot, stale: true });
+      }
       this.requestLiveStateRefresh(query.workspaceCwd, 'interactive');
     }
     this.updateVisibilityListener();

@@ -56,13 +56,13 @@ describe('sidebar-workspace-priority', () => {
       workspaceOrder: [
         '/work/primary',
         '/work/qwen-code',
+        '/work/tail',
         '/work/collapsed',
         '/work/alpha',
-        '/work/tail',
       ],
       primaryExpanded: true,
       secondaryExpanded: { 'ws-tail': false },
-      activeWorkspaceCwds: ['/work/alpha'],
+      activeWorkspaceCwds: ['/work/alpha', '/work/collapsed'],
     });
 
     expect(result.workspaceCwds).toEqual([
@@ -383,7 +383,7 @@ describe('sidebar-workspace-priority', () => {
     ).toBe(false);
   });
 
-  it('detects activity attention from already-loaded primary and secondary sessions without extra queries', () => {
+  it('derives the closed Activity dot from loaded and bounded attention pages', () => {
     const basePreferences = {
       priority: true,
       pinned: false,
@@ -431,5 +431,21 @@ describe('sidebar-workspace-priority', () => {
         isCurrentSession: (s) => s.sessionId === 's1',
       }),
     ).toBe(false);
+
+    expect(
+      hasLoadedSidebarActivityAttention({
+        sessions: [],
+        secondaryActiveSessions: [],
+        attentionFallbackSessions: [
+          makeSession('collapsed', '/work/b', {
+            isWaitingForPermission: true,
+          }),
+        ],
+        preferences: basePreferences,
+        completedUnreadIds: new Set(),
+        getIdentityForSession: getId,
+        isCurrentSession: () => false,
+      }),
+    ).toBe(true);
   });
 });

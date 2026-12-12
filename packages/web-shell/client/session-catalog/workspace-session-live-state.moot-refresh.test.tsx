@@ -114,6 +114,7 @@ describe('workspace live-state moot refresh consumption', () => {
     act(() => {
       store.requestWorkspaceLiveStateRefresh('/work');
     });
+    expect(store.hasWorkspaceLiveStateRefreshRequest('/work')).toBe(true);
     const sessionsBeforeResolve = listSessions.mock.calls.length;
     await act(async () => {
       resolveStaged({ sessions: [] });
@@ -164,9 +165,10 @@ describe('workspace live-state moot refresh consumption', () => {
       autoLoad: true,
     });
 
-    let groupCwds: string[] = [];
+    let groupCwds: string[] = ['/work'];
+    let returnedGroups: ReadonlyMap<string, unknown> = new Map();
     function Probe() {
-      useWorkspaceSessionLiveState(client, {
+      returnedGroups = useWorkspaceSessionLiveState(client, {
         enabled: true,
         workspaceCwds: ['/work'],
         groupWorkspaceCwds: groupCwds,
@@ -174,12 +176,21 @@ describe('workspace live-state moot refresh consumption', () => {
       return null;
     }
 
-    // Initial load with no group coverage: sessions fresh, groups never fetched.
+    // Initial group coverage commits its catalog. Collapsing must expire both
+    // the published catalog and the attempted-for-this-coverage marker.
     await act(async () => {
       root.render(<Probe />);
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
     });
-    expect(listGroups).toHaveBeenCalledTimes(0);
+    expect(listGroups).toHaveBeenCalledTimes(1);
+    expect(returnedGroups.has('/work')).toBe(true);
+
+    groupCwds = [];
+    await act(async () => {
+      root.render(<Probe />);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(returnedGroups.has('/work')).toBe(false);
 
     // Next poll enters reconcile; hold its staged page.
     getLiveState.mockImplementation(async () => snapshot(2));
@@ -202,13 +213,108 @@ describe('workspace live-state moot refresh consumption', () => {
       root.render(<Probe />);
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
     });
+    expect(store.hasWorkspaceLiveStateRefreshRequest('/work')).toBe(true);
     await act(async () => {
       resolveStaged({ sessions: [] });
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
     });
 
     // The newly covered workspace's groups must actually be fetched.
-    expect(listGroups.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(listGroups).toHaveBeenCalledTimes(2);
+    expect(returnedGroups.has('/work')).toBe(true);
     unsubscribeActive();
+  });
+
+  it('rejects a pre-expiry staged commit late in the poll', async () => {
+    let resolveStaged!: (page: DaemonSessionListPage) => void;
+    const listSessions = vi
+      .fn(async () => ({ sessions: [] }))
+      .mockImplementationOnce(async () => ({ sessions: [] }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<DaemonSessionListPage>((resolve) => {
+            resolveStaged = resolve;
+          }),
+      );
+    const client = {
+      workspaceByCwd: () => ({
+        listWorkspaceSessionsPage: listSessions,
+      }),
+    } as unknown as DaemonClient;
+    const store = getSessionCatalogStore(client);
+    const release = store.retainWorkspaceLiveState('/work');
+    const query: SessionCatalogQuery = {
+      routeKind: 'qualified',
+      workspaceCwd: '/work',
+      options: { pageSize: 100, archiveState: 'active' },
+    };
+    const unsubscribe = store.subscribe(query, () => undefined);
+    store.commitWorkspaceRefresh(await store.stageWorkspaceRefresh('/work'));
+    vi.setSystemTime(Date.now() + 2000);
+    const staleStaging = store.stageWorkspaceRefresh('/work');
+    const unsubscribeExpired = store.subscribe(query, () => undefined, {
+      autoLoad: true,
+      maxAgeMs: 1000,
+    });
+    expect(store.workspaceNeedsCatalogRefresh('/work')).toBe(true);
+    resolveStaged({ sessions: [] });
+    expect(store.commitWorkspaceRefresh(await staleStaging)).toBe(false);
+    expect(store.workspaceNeedsCatalogRefresh('/work')).toBe(true);
+    const freshStaging = await store.stageWorkspaceRefresh('/work');
+    expect(store.commitWorkspaceRefresh(freshStaging)).toBe(true);
+    expect(store.workspaceNeedsCatalogRefresh('/work')).toBe(false);
+    expect(listSessions).toHaveBeenCalledTimes(3);
+    unsubscribeExpired();
+    unsubscribe();
+    release();
+  });
+
+  it('does not republish a group result after its coverage was removed', async () => {
+    let resolveGroups!: () => void;
+    const listGroups = vi.fn(
+      () =>
+        new Promise<{ groups: { id: string }[]; colorOptions: string[] }>(
+          (resolve) => {
+            resolveGroups = () =>
+              resolve({ groups: [{ id: 'stale' }], colorOptions: [] });
+          },
+        ),
+    );
+    const client = {
+      getWorkspaceSessionLiveState: vi.fn(async () => snapshot(1)),
+      getSessionsLiveState: vi.fn(async () => ({
+        workspaces: [{ workspace: '/work', cwd: '/work', ...snapshot(1) }],
+      })),
+      workspaceByCwd: () => ({
+        listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [] })),
+        listSessionGroups: listGroups,
+      }),
+    } as unknown as DaemonClient;
+    let groupCwds = ['/work'];
+    let returnedGroups: ReadonlyMap<string, unknown> = new Map();
+    function Probe() {
+      returnedGroups = useWorkspaceSessionLiveState(client, {
+        enabled: true,
+        workspaceCwds: ['/work'],
+        groupWorkspaceCwds: groupCwds,
+      });
+      return null;
+    }
+    await act(async () => {
+      root.render(<Probe />);
+      await vi.advanceTimersByTimeAsync(0);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(listGroups).toHaveBeenCalledTimes(1);
+    groupCwds = [];
+    await act(async () => {
+      root.render(<Probe />);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    await act(async () => {
+      resolveGroups();
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(returnedGroups.has('/work')).toBe(false);
   });
 });

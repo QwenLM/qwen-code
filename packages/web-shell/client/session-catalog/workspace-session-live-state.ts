@@ -184,12 +184,17 @@ export function useWorkspaceSessionLiveState(
     groupTargetsRef.current = groupTargets;
   }, [groupTargets]);
   const previousGroupTargetsRef = useRef<ReadonlySet<string> | null>(null);
+  // Attempts belong to the current expanded coverage, not the mounted hook.
+  const groupFetchAttemptedRef = useRef(new Set<string>());
   const [groupCatalogs, setGroupCatalogs] = useState<
     ReadonlyMap<string, DaemonSessionGroupCatalog>
   >(() => new Map());
 
   useEffect(() => {
     const activeTargets = new Set(targets);
+    for (const cwd of groupFetchAttemptedRef.current) {
+      if (!groupTargets.has(cwd)) groupFetchAttemptedRef.current.delete(cwd);
+    }
     setGroupCatalogs((current) => {
       if (!enabled) {
         return current.size === 0 ? current : new Map();
@@ -242,18 +247,15 @@ export function useWorkspaceSessionLiveState(
       invalidationReconcileAt: Number.NEGATIVE_INFINITY,
     }));
 
-    // Workspaces whose group catalog a reconcile has already attempted to
-    // fetch (success or failure). A group-coverage refresh that lands while a
-    // poll is in flight must still be served if the newly covered workspace's
-    // groups were never attempted; tracking attempts (not just publishes)
-    // keeps a persistently failing group endpoint from looping the re-poll.
-    const groupFetchAttempted = new Set<string>();
+    const groupFetchAttempted = groupFetchAttemptedRef.current;
 
     const publishGroups = (
       workspaceCwd: string,
       catalog: DaemonSessionGroupCatalog | undefined,
     ) => {
-      if (!catalog || disposed) return;
+      if (!catalog || disposed || !groupTargetsRef.current.has(workspaceCwd)) {
+        return;
+      }
       setGroupCatalogs((current) => {
         const previous = current.get(workspaceCwd);
         if (previous && groupCatalogsEqual(previous, catalog)) {

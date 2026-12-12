@@ -3562,8 +3562,7 @@ button.livePendingSession:hover {
 
 .sessionDetailsSheet
   .sessionDetailsRow
-  button:not(.sessionDetailsCopyButtonSheet),
-.sessionDetailsSheet .sessionDetailsRowActions button {
+  button:not(.sessionDetailsCopyButtonSheet) {
   min-width: var(--sidebar-touch-target-lg, 44px);
   min-height: var(--sidebar-touch-target-lg, 44px);
   padding: 6px 12px;
@@ -3612,10 +3611,10 @@ button.livePendingSession:hover {
 
 .sidebar.mobileOpen .showAllSessions {
   align-self: stretch;
-  width: 100%;
+  width: calc(100% - 30px);
   min-height: var(--sidebar-touch-target);
-  margin: 2px 0;
-  padding: 8px 12px;
+  margin-block: 2px;
+  padding: 8px 0;
   border-radius: 8px;
   font-size: 13px;
   line-height: 20px;
