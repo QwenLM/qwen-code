@@ -84,7 +84,7 @@ def get(path):
         runs = []
         if 'pull_request' in path and '2026-12-09' in path:
             runs = [dict(id=i, conclusion='success', pull_requests=[{'base': {'ref': 'main'}}],
-                         created_at='2026-12-09T00:00:00Z') for i in (1, 2, 3)]
+                         created_at='2026-12-09T00:00:00Z') for i in (1, 2, 3, 4)]
         return dict(total_count=len(runs), workflow_runs=runs)
     if '/annotations?' in path:
         if '/5/' in path:
@@ -96,9 +96,12 @@ def get(path):
         return [dict(annotation_level='notice', title=title, message=message)]
     assert 'jobs?filter=all' in path
     jobs = []
+    scoped = '/runs/4/' in path
     for name in m['REQUIRED'] | m['SHARDS'] | m['NO_AK'] | {m['BUILD']}:
         job = dict(name=name, run_attempt=1, conclusion='success', started_at='2026-12-09T00:13:00Z',
                    completed_at='2026-12-09T00:15:00Z', check_run_url='checks/1' if name==m['LINT'] else 'checks/2')
+        if scoped:
+            job.update(started_at='2026-12-09T00:07:00Z', completed_at='2026-12-09T00:09:00Z')
         if name == m['BUILD']:
             job['steps'] = [dict(name=step, conclusion='skipped' if step.startswith('Pack') else 'success')
                             for step in ('Restore the build cache', 'Build', 'Pack the build cache')]
@@ -106,9 +109,13 @@ def get(path):
             job['check_run_url'] = 'checks/3' if restored else 'checks/4'
             job['steps'].append(dict(name='Restore large workspace outputs',
                                      conclusion='success' if restored else 'skipped'))
+            if scoped:
+                job['steps'].append(dict(name='Check serve fast-path bundle closure', conclusion='skipped'))
+        if name in m['SHARDS']:
+            job['steps'] = [dict(name='Run tests and generate reports', conclusion='success')]
         if name in m['NO_AK']:
             job['steps'] = [dict(name='Run required no-AK integration gate',
-                                 conclusion='skipped' if '/runs/2/' in path else 'success')]
+                                 conclusion='skipped' if scoped or '/runs/2/' in path else 'success')]
         if '/runs/3/' in path:
             if name == m['BUILD']:
                 job.update(conclusion='failure', steps=[dict(name='Build', conclusion='skipped')])
@@ -116,7 +123,7 @@ def get(path):
                 job.update(conclusion='failure')
             elif name != 'Classify PR':
                 continue
-        if name == m['LINT']:
+        if name == m['LINT'] and not scoped:
             jobs.append(dict(job, conclusion='failure'))
             job['run_attempt'] = 2
         if name == sorted(m['SHARDS'])[0] and '/runs/1/' in path:
@@ -133,15 +140,19 @@ m['report'](date(2026,12,10), get)
     const [pr, push] = output.split('## push');
     expect(pr).toContain('15-minute target missed');
     expect(pr).toContain('1 / 15.00 / 15.00');
-    expect(pr).toContain('Excluded 1 due to');
+    expect(pr).toContain('Excluded 2 due to');
     expect(pr).toContain(
-      'Shared tree and scoped cache restore including fallback: 2/2 (100%)',
+      'Isolated workspace PR required CI (count / P50 min / P90 min, target 5–10 min): 1 / 9.00 / 9.00',
+    );
+    expect(push).not.toContain('Isolated workspace PR');
+    expect(pr).toContain(
+      'Shared tree and scoped cache restore including fallback: 3/3 (100%)',
     );
     expect(pr).toContain('Core dist cache: 1/1 (100%)');
     expect(pr).toContain('CLI dist cache: 0/1 (0%)');
     expect(pr).toContain('Web Shell dist cache: 1/1 (100%)');
     expect(push).not.toContain('dist cache');
-    expect(pr).toContain('archive cache: 2/2 (100%)');
+    expect(pr).toContain('archive cache: 3/3 (100%)');
     expect(pr).toContain('Incomplete or failed gate samples: 1');
     expect(pr).toContain('8.00 runner-min');
     expect(pr).toContain('worker RPC retries: 3.00 min');

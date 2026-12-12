@@ -163,7 +163,7 @@ def summarize(event, days, rules, get):
     durations = defaultdict(list)
     peaks, build_hits, lint_hits = {}, [], []
     workspace_hits = {"Core": [], "CLI": [], "Web Shell": []}
-    gate, gate_days = [], set()
+    gate, scoped, gate_days = [], [], set()
     recovered = rpc = incomplete = skipped = 0
     observed_shards = 0
     sampled, available = 0, 0
@@ -252,19 +252,26 @@ def summarize(event, days, rules, get):
                 ):
                     # A failed prerequisite can also leave the Build step skipped.
                     incomplete += 1
-                elif steps.get("Build") == "skipped" or integration == {"skipped"}:
+                elif steps.get("Build") == "skipped":
                     skipped += 1
-                elif (
-                    steps.get("Build") != "success"
-                    or integration != {"success"}
-                    or not (SHARDS | REQUIRED) <= latest.keys()
-                ):
+                elif steps.get("Build") != "success" or not (SHARDS | REQUIRED) <= latest.keys():
                     incomplete += 1
                 else:
-                    gate.append(
-                        max(elapsed(run["created_at"], latest[key]["completed_at"]) for key in REQUIRED)
-                    )
-                    gate_days.add(day)
+                    seconds = max(elapsed(run["created_at"], latest[key]["completed_at"]) for key in REQUIRED)
+                    if integration == {"success"}:
+                        gate.append(seconds)
+                        gate_days.add(day)
+                    elif integration == {"skipped"}:
+                        skipped += 1
+                        # Only an isolated workspace runs Build but skips the
+                        # CLI bundle check. A green unit job can also be a no-op.
+                        if steps.get("Check serve fast-path bundle closure") == "skipped" and all(
+                            step_results(latest[name]).get("Run tests and generate reports") == "success"
+                            for name in SHARDS
+                        ):
+                            scoped.append(seconds)
+                    else:
+                        incomplete += 1
 
     print(f"\n## {event}\n")
     print(
@@ -291,6 +298,8 @@ def summarize(event, days, rules, get):
         f"- Slow-test reports received: {observed_shards}. Missing notices do not establish zero retries."
     )
     if event == "pull_request":
+        timing = " / ".join(distribution(scoped)) if scoped else "no observations"
+        print(f"- Isolated workspace PR required CI (count / P50 min / P90 min, target 5–10 min): {timing}.")
         verdict = "insufficient evidence"
         if gate:
             print(f"- Full PR required CI (count / P50 min / P90 min): {' / '.join(distribution(gate))}.")
@@ -304,7 +313,7 @@ def summarize(event, days, rules, get):
             ):
                 verdict = "sample below 15 minutes; compare consecutive weeks before review"
         print(
-            f"- Merge queue: **{verdict}**. Excluded {skipped} due to an unknown or non-main base, reduced profile or missing integration gate."
+            f"- Merge queue: **{verdict}**. Excluded {skipped} due to an unknown or non-main base, reduced profile (including isolated workspaces) or missing integration gate."
         )
         print("- Measures four automated main checks, excluding human Approval gate. No settings changed.")
     print("\n### Slowest test files by observed peak JUnit seconds (up to 20)\n")
