@@ -20,10 +20,7 @@ import {
   CornerDownRightIcon,
 } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import type {
-  DaemonTranscriptBlock,
-  DaemonTurnUsage,
-} from '@qwen-code/sdk/daemon';
+import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { isFocusUnclaimed } from '../../utils/dom';
 import { formatDuration } from '../messages/StatsMessage';
@@ -133,8 +130,16 @@ export interface TrajectoryPanelProps {
   navigation?: TrajectoryNavigation;
 }
 
-function usageSummary(usage: DaemonTurnUsage): string {
-  return `${compactTokens(usage.inputTokens)} → ${compactTokens(usage.outputTokens)}`;
+/**
+ * A zero-filled unreported side is kept distinct from a measured zero.
+ */
+function tokensForRow(row: TrajectoryRequestRow): string {
+  if (!row.usage) return '';
+  const noInput = row.missingUsage === 'input' || row.missingUsage === 'both';
+  const noOutput = row.missingUsage === 'output' || row.missingUsage === 'both';
+  const input = noInput ? '—' : compactTokens(row.usage.inputTokens);
+  const output = noOutput ? '—' : compactTokens(row.usage.outputTokens);
+  return `${input} → ${output}`;
 }
 
 /**
@@ -183,7 +188,7 @@ function metricsOf(
         t('trajectory.ttft', { duration: formatDuration(row.timing.ttftMs) }),
       );
     }
-    if (row.usage) parts.push(usageSummary(row.usage));
+    if (row.usage && row.missingUsage !== 'both') parts.push(tokensForRow(row));
     return parts;
   }
   if (row.kind === 'tool') {

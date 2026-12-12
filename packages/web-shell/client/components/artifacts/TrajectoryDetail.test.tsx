@@ -183,6 +183,49 @@ it('puts an edit diff ahead of raw arguments and reports an unavailable chat tar
   expect(container.textContent).toContain('No unique match');
 });
 
+it('keeps an unreported token side distinct from a measured zero', async () => {
+  const { container } = await mount({
+    row: request({
+      usage: { inputTokens: 1000, outputTokens: 0 },
+      missingUsage: 'output',
+    }),
+  });
+  expect(container.textContent).toContain('1.0k in · — cached · — out');
+  expect(container.textContent).not.toContain('0 out');
+});
+
+it('ignores a locate answer meant for an earlier record or jump', async () => {
+  const previous = { ...tool({}, undefined), key: 'tool:previous' };
+  const latest = { ...tool({}, undefined), key: 'tool:latest' };
+  let finishFirst!: (found: boolean) => void;
+  const { container, update } = await mount({
+    row: previous,
+    onLocateChat: (row) =>
+      row.key === previous.key
+        ? new Promise<boolean>((resolve) => {
+            finishFirst = resolve;
+          })
+        : false,
+  });
+  const jump = () =>
+    [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Show in chat',
+    )!;
+  await act(async () => jump().click());
+  await update({ row: latest, onLocateChat: () => false });
+  await act(async () => {
+    jump().click();
+    await Promise.resolve();
+  });
+  expect(container.textContent).toContain('No unique match');
+  await act(async () => {
+    finishFirst(true);
+    await Promise.resolve();
+  });
+  // The older success must not clear the newer record's failure notice.
+  expect(container.textContent).toContain('No unique match');
+});
+
 it('reads a shell call as its command and output', async () => {
   const container = await render(
     tool({ command: 'ls -la', description: 'List' }, 'total 0\n', 'Shell'),

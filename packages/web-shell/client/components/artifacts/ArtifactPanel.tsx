@@ -157,14 +157,12 @@ import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
-import { TokenUsagePanel } from './TokenUsagePanel';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 import { ChangeOverviewPanel } from './ChangeOverviewPanel';
-import { TrajectoryPanel } from './TrajectoryPanel';
+import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
 import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
 import type { TrajectoryPageLoader } from '../../trajectory/useTrajectoryWindow';
 import type { ContextUsageControls } from '../../hooks/useContextUsageControls';
-import { ContextUsagePanel } from './ContextUsagePanel';
 import {
   useArtifactWorkspaceTarget,
   resolveArtifactWorkspaceOwner,
@@ -1963,30 +1961,18 @@ export function ArtifactPanel({
               {activeTab.loadError ?? t('common.loading')}
             </div>
           )
-        ) : activeTab.kind === 'context_usage' ? (
-          <ContextUsagePanel
-            key={activeTab.id}
-            controls={contextUsageControls?.[activeTab.sessionId]}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
-            onOpenMemoryFile={onOpenMemoryFile}
-          />
-        ) : activeTab.kind === 'trajectory' ? (
-          <TrajectoryPanel
-            key={activeTab.id}
-            loadPage={activeTab.loadPage}
-            historyGapRevision={activeTab.historyGapRevision}
-            navigation={
-              trajectoryNavigation?.sessionId === activeTab.sessionId
-                ? trajectoryNavigation
+        ) : activeTab.kind === 'context_usage' ||
+          activeTab.kind === 'token_usage' ||
+          activeTab.kind === 'trajectory' ? (
+          <SessionAnalyticsTabPanel
+            tab={activeTab}
+            controls={
+              activeTab.kind === 'context_usage'
+                ? contextUsageControls?.[activeTab.sessionId]
                 : undefined
             }
-          />
-        ) : activeTab.kind === 'token_usage' ? (
-          <TokenUsagePanel
-            key={activeTab.id}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
+            onOpenMemoryFile={onOpenMemoryFile}
+            navigation={trajectoryNavigation}
           />
         ) : activeTab.kind === 'artifacts' ? (
           <ArtifactsListPanel

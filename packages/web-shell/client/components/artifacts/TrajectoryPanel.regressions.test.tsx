@@ -127,6 +127,50 @@ describe('chat jump landing', () => {
   });
 });
 
+describe('row token metrics', () => {
+  it('does not report an unfilled output as a measured zero', async () => {
+    const events = [
+      {
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '' },
+          _meta: {
+            timing: {
+              kind: 'request',
+              durationMs: 50,
+              startedAt: 1,
+              model: 'm',
+              status: 'ok',
+            },
+            'qwen.session.recordId': 'request-1',
+          },
+        },
+      },
+      {
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '' },
+          _meta: {
+            usage: { inputTokens: 1000, outputTokens: 0 },
+            usageMissing: ['output'],
+            'qwen.session.recordId': 'usage-1',
+          },
+        },
+      },
+    ];
+    const container = await mountPanel(async () => page(events as never));
+    expect(
+      container.querySelector(
+        '[data-testid="trajectory-row-request"] [data-testid="trajectory-row-metrics"]',
+      )?.textContent,
+    ).toContain('1.0k → —');
+  });
+});
+
 describe('collapsed detail sections', () => {
   it('offers copy for a collapsed input and copies exactly what it shows', async () => {
     const written: string[] = [];

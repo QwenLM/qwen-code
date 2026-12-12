@@ -22,7 +22,7 @@ import {
   transcriptEvents,
 } from './utils/trajectoryFixture';
 
-test('links chat tools and replies to selected records and back', async ({
+test('links chat tools and replies to selected records and back @smoke', async ({
   page,
   baseURL,
 }) => {
@@ -66,7 +66,7 @@ test('links chat tools and replies to selected records and back', async ({
   );
 });
 
-test('does not guess by text or ordinal across history windows', async ({
+test('does not guess by text or ordinal across history windows @smoke', async ({
   page,
   baseURL,
 }) => {
@@ -93,7 +93,7 @@ test('does not guess by text or ordinal across history windows', async ({
   await expect(detail.getByText(/No unique match/)).toBeVisible();
 });
 
-test('shows recorded trends and reveals insight rows', async ({
+test('shows recorded trends and reveals insight rows @smoke', async ({
   page,
   baseURL,
 }) => {
@@ -175,7 +175,7 @@ test('shows recorded trends and reveals insight rows', async ({
   await expect(page.getByTestId('trajectory-overview')).toBeVisible();
 });
 
-test('returns to chat with the located message inside the viewport', async ({
+test('returns to chat with the located message inside the viewport @smoke', async ({
   page,
   baseURL,
 }) => {
@@ -188,14 +188,21 @@ test('returns to chat with the located message inside the viewport', async ({
   await installMockDaemon(page, scenario, { baseURL: baseURL! });
   await page.goto(`/session/${scenario.sessionId}`);
   const chat = page.locator('[data-web-shell-message-list]');
-  await chat.getByRole('button', { name: 'Expand steps' }).first().click();
-  await chat
-    .getByRole('button', { name: 'Show in trajectory' })
-    .first()
+  await page
+    .getByRole('button', { name: /Toggle right panel|切换右侧扩展区/ })
     .click();
+  await page.getByTestId('right-panel-open-trajectory').click();
   const grid = page.getByTestId('trajectory-rows');
-  await grid.locator('[aria-selected="true"]').click();
+  await expect(grid).toBeVisible();
+  // The other direction (chat → trajectory) is covered above. This case
+  // starts from the known record; `first()` in the live list is not it.
+  const selected = grid
+    .getByTestId('trajectory-row-tool')
+    .filter({ hasText: 'ReadFile: note-1.txt' });
+  await expect(selected).toBeVisible();
+  await selected.click();
   const detail = page.getByTestId('trajectory-detail');
+  await expect(detail).toContainText('ReadFile: note-1.txt');
   await detail.getByRole('button', { name: 'Show in chat' }).click();
   const flashed = chat.locator('[class*="_flash_"]');
   await expect(flashed).toContainText('note-1.txt');
@@ -204,7 +211,7 @@ test('returns to chat with the located message inside the viewport', async ({
   await expect(flashed).toBeInViewport({ ratio: 0.5 });
 });
 
-test('filters slow calls and reveals both rankings in record order', async ({
+test('filters slow calls and reveals both rankings in record order @smoke', async ({
   page,
 }, testInfo) => {
   const events = transcriptEvents(3);

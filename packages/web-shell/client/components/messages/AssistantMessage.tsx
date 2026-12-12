@@ -353,7 +353,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                 </Tooltip>
               </>
             )}
-            {showFooterActions && (
+            {showFooterActions && (sourceRecordIds?.length ?? 0) > 0 && (
               <TrajectoryLink
                 target={{ records: sourceRecordIds ?? [] }}
                 className={styles.copyButton}

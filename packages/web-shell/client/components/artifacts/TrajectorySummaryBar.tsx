@@ -152,14 +152,16 @@ export function TrajectorySummaryBar({
                 })}
               </span>
             </span>
-            {summary?.tokens && (
-              <span className={`${styles.stat} ${styles.wide}`}>
-                {stat(
-                  t('trajectory.summary.tokens'),
-                  `${compactTokens(summary.tokens.input)} → ${compactTokens(summary.tokens.output)}`,
-                )}
-              </span>
-            )}
+            {summary?.tokens &&
+              (summary.tokens.inputReports > 0 ||
+                summary.tokens.outputReports > 0) && (
+                <span className={`${styles.stat} ${styles.wide}`}>
+                  {stat(
+                    t('trajectory.summary.tokens'),
+                    `${summary.tokens.inputReports > 0 ? compactTokens(summary.tokens.input) : '—'} → ${summary.tokens.outputReports > 0 ? compactTokens(summary.tokens.output) : '—'}`,
+                  )}
+                </span>
+              )}
           </button>
         </PopoverTrigger>
         <PopoverContent
@@ -199,7 +201,7 @@ export function TrajectorySummaryBar({
                 <br />
                 {t('trajectory.summary.io')}:{' '}
                 {summary.tokens
-                  ? `${summary.tokens.input} / ${summary.tokens.output} / ${summary.tokens.cached ?? '—'}`
+                  ? `${summary.tokens.inputReports > 0 ? summary.tokens.input : '—'} / ${summary.tokens.outputReports > 0 ? summary.tokens.output : '—'} / ${summary.tokens.cached ?? '—'}`
                   : '—'}
                 {summary.tokens &&
                   (summary.tokens.inputReports !== summary.tokens.reports ||

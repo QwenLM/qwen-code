@@ -398,10 +398,9 @@ import { RestartRecoveryPanel } from './components/RestartRecoveryPanel';
 import { createTrajectoryPageLoader } from './trajectory/transcriptPageLoader';
 import { OpenTrajectory } from './trajectory/TrajectoryLink';
 import {
-  chatTarget,
-  type ChatTarget,
-  type TrajectoryNavigation,
-} from './trajectory/trajectory-links';
+  trajectoryTabId,
+  useTrajectoryNavigation,
+} from './trajectory/trajectory-navigation';
 import { WorkspacesOverviewPanel } from './components/workspaces/WorkspacesOverviewPanel';
 import { WorkspaceLocation } from './components/workspaces/WorkspaceLocation';
 import {
@@ -2135,7 +2134,7 @@ const DRAFT_PANEL_KEY_PREFIX = 'draft\0';
  * rather than stacking a second. Shared with the entry, which hides itself
  * once this session's tab is open.
  */
-const trajectoryTabId = (sessionId: string) => `trajectory:${sessionId}`;
+// Shared trajectory tab state is built by useTrajectoryNavigation below.
 const DEFAULT_ENVIRONMENT_PANEL_ITEMS: readonly WebShellEnvironmentPanelItem[] =
   [
     'environment',
@@ -26995,10 +26994,6 @@ export function App({
   });
   primaryContextControlsRef.current = primaryContextControls;
 
-  const [trajectoryJump, setTrajectoryJump] = useState<{
-    loader: TrajectoryNavigation['loader'];
-    target: ChatTarget;
-  }>();
   const trajectorySession =
     trajectoryAvailable && !managedMode && !activePanel && mainView === 'chat'
       ? connection.sessionId
@@ -27010,66 +27005,20 @@ export function App({
         sessionContextKey(connection.sessionContext),
       )
     : undefined;
-  const openFromChat = useCallback(
-    (target: ChatTarget) => {
-      if (
-        !trajectorySession ||
-        !chatLoader ||
-        currentSessionIdRef.current !== trajectorySession
-      )
-        return;
-      setTrajectoryJump({ loader: chatLoader, target: { ...target } });
-      openTrajectoryPanel(trajectorySession);
-    },
-    [trajectorySession, chatLoader, openTrajectoryPanel],
-  );
-  const jumpActive =
-    trajectorySession &&
-    chatLoader &&
-    artifactPanelOpen &&
-    activeArtifactPanelTabId === trajectoryTabId(trajectorySession) &&
-    trajectoryJump?.loader === chatLoader;
-  useEffect(() => {
-    if (trajectoryJump && !jumpActive) setTrajectoryJump(undefined);
-  }, [trajectoryJump, jumpActive]);
-  const trajectoryNavigation: TrajectoryNavigation | undefined =
-    trajectorySession && chatLoader
-      ? {
-          sessionId: trajectorySession,
-          loader: chatLoader,
-          target: jumpActive ? trajectoryJump.target : undefined,
-          consume: () => setTrajectoryJump(undefined),
-          locate: (row) => {
-            if (currentSessionIdRef.current !== trajectorySession) return false;
-            const hit = chatTarget(messagesRef.current, row);
-            if (!hit) return false;
-            // The list renders a folded projection of these messages, so a
-            // match here is not proof the row can be reached. Ask it first and
-            // report its answer; claiming success would swallow the failure.
-            // Give the transcript its width back before measuring: the offset
-            // taken while the panel still covers the list is wrong once the
-            // layout settles, and a row the folded list cannot reach yet may
-            // become reachable after it. Answer only after that pass.
-            if (useFloatingArtifactPanel) closeArtifactPanel();
-            else setArtifactPanelFullscreen(false);
-            const session = trajectorySession;
-            return new Promise<boolean>((resolve) => {
-              requestAnimationFrame(() => {
-                if (currentSessionIdRef.current !== session) {
-                  resolve(false);
-                  return;
-                }
-                resolve(
-                  messageListRef.current?.scrollToMessage(
-                    hit.id,
-                    hit.callId,
-                  ) === true,
-                );
-              });
-            });
-          },
-        }
-      : undefined;
+  const currentSessionId = useCallback(() => currentSessionIdRef.current, []);
+  const { trajectoryNavigation, openFromChat } = useTrajectoryNavigation({
+    sessionId: trajectorySession ?? undefined,
+    loader: chatLoader,
+    open: artifactPanelOpen,
+    activeTabId: activeArtifactPanelTabId ?? undefined,
+    currentSessionId,
+    messages: () => messagesRef.current,
+    transcript: () => messageListRef.current,
+    floating: useFloatingArtifactPanel,
+    onClosePanel: closeArtifactPanel,
+    onRestoreLayout: () => setArtifactPanelFullscreen(false),
+    onOpenTrajectory: openTrajectoryPanel,
+  });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {

@@ -169,9 +169,18 @@ function rowContent(
           label: t('trajectory.detail.tokens'),
           value: usage
             ? t('trajectory.detail.tokenCounts', {
-                input: compactTokens(usage.inputTokens),
-                cached: compactTokens(usage.cachedTokens ?? 0),
-                output: compactTokens(usage.outputTokens),
+                input:
+                  row.missingUsage === 'input' || row.missingUsage === 'both'
+                    ? '—'
+                    : compactTokens(usage.inputTokens),
+                cached:
+                  usage.cachedTokens === undefined
+                    ? '—'
+                    : compactTokens(usage.cachedTokens),
+                output:
+                  row.missingUsage === 'output' || row.missingUsage === 'both'
+                    ? '—'
+                    : compactTokens(usage.outputTokens),
               })
             : undefined,
         },
@@ -666,6 +675,11 @@ export function TrajectoryDetail({
     setExpanded(false);
     setCopyStatus(undefined);
   }, [identity]);
+  const locateVersion = useRef(0);
+  useEffect(() => {
+    locateVersion.current++;
+    setMissing(undefined);
+  }, [identity]);
 
   const [missing, setMissing] = useState<TrajectoryRow>();
   const content = useMemo(() => {
@@ -855,11 +869,15 @@ export function TrajectoryDetail({
                 <button
                   type="button"
                   onClick={() => {
+                    const version = ++locateVersion.current;
                     void Promise.resolve()
                       .then(() => onLocateChat(row))
                       .catch(() => false)
                       .then((found) => {
-                        if (alive.current) setMissing(found ? undefined : row);
+                        // An earlier response cannot overwrite a newer jump or
+                        // a record the reader selected after this click.
+                        if (alive.current && version === locateVersion.current)
+                          setMissing(found ? undefined : row);
                       });
                   }}
                 >
