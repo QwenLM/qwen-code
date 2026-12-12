@@ -9,7 +9,7 @@
 ## 面板与兼容性
 
 - 诊断可用时，聊天头部的仪表按钮和编辑器摘要都能开关 `ManagedUsageTimePanel`。它与任务面板互斥：容器宽度至少为 1100px 时占用右侧 420px 栏位，否则显示为对话框。关闭后尽可能恢复触发控件的焦点。会话诊断与上下文占用仍打开原有弹窗。
-- `TokenUsagePanel` 支持 Daemon 的 `sessionActions.getStats` 或不依赖后端的 `loadStats`。Managed 并行请求模型统计和可选的活动统计，校验会话身份，运行时轮询，空闲时随修订信号变化刷新。切换提供方、客户端或会话时关闭面板并中止在途读取。
+- `TokenUsagePanel` 支持 Daemon 的 `sessionActions.getStats` 或不依赖后端的 `loadStats`。Managed 并行请求模型统计和可选的活动统计，校验会话身份，根会话运行时轮询，根会话修订信号变化时刷新。为避免持续轮询空闲的会话树，根会话空闲时若只有后代数据变化，需手动刷新或重新打开面板。切换提供方、客户端或会话时关闭面板并中止在途读取。
 - 既有公开 GET 路由 `/v1/agents/sessions/{sessionId}/stats` 与 `/v1/agents/sessions/{sessionId}/activity-stats` 从查询参数读取 `includeChildren`；Web Shell POST 路由 `/api/agent/web-shell/v1/session-stats/query` 与 `/api/agent/web-shell/v1/session-activity-stats/query` 从请求体读取。省略或传 false 时保留 `scope: "self"`，不遍历子会话。传 true 时在自身数据之外增加 `scope: "subtree"` 的 `rollup`。详情面板启用汇总，紧凑摘要不启用。
 - 仅当 HTTP 400 明确拒绝 `includeChildren` 且请求未中止时，Java 客户端才改用 `{ sessionId }` 重试。哪一份响应没有汇总，面板就对该项使用自身数据并提示范围受限。提供方不支持活动统计时，仍可查看模型统计。其他请求错误向上传递。
 

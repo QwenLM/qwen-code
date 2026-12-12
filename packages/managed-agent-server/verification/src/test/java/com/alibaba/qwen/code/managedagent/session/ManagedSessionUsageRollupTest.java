@@ -250,6 +250,27 @@ class ManagedSessionUsageRollupTest {
     }
 
     @Test
+    void selfReadEnrichesNamedAndOverflowTimingWithoutChangingStoredMetrics() {
+        ObjectNode root = activity();
+        bucket(root, "key", "builtin: read", 37L);
+        ((ObjectNode) root.path("otherTools")).putObject("timing")
+                .put("executionDurationMs", "12").put("executionDurationSamples", "1");
+        ObjectNode stored = root.deepCopy();
+        when(records.findActivityStatistics("t", "root")).thenReturn(root);
+        var api = new ManagedSessionActivityService(sessions, records, lineage);
+        JsonNode result = api.statistics("t", "a", "root");
+        assertThat(result.has("rollup")).isFalse();
+        JsonNode named = result.at("/statistics/toolBuckets/0/metrics/timing");
+        JsonNode overflow = result.at("/statistics/otherTools/timing");
+        assertThat(named.path("attributedMs").asText()).isEqualTo("37");
+        assertThat(overflow.path("attributedMs").asText()).isEqualTo("12");
+        assertThat(named.path("overlapMs").asText()).isEqualTo("0");
+        assertThat(overflow.path("overlapMs").asText()).isEqualTo("0");
+        assertThat(root).isEqualTo(stored);
+        verify(records, never()).listUsageTasks(anyString(), anyString(), anyInt());
+    }
+
+    @Test
     void onlyNotStartedNeedsNoTimingSample() {
         for (String name : List.of("builtin: read", "hosted: agent")) {
             for (String state : List.of("unknown", "running", "not_started")) {
