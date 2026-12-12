@@ -106,6 +106,7 @@ export class QwenIgnoreParser implements QwenIgnoreFilter {
       const patternsFilePath = path.join(this.projectRoot, ignoreFileName);
       let content: string;
       try {
+        // A BOM would hide the first line's '#' from the comment filter.
         content = fs
           .readFileSync(patternsFilePath, 'utf-8')
           .replace(/^\uFEFF/, '');
