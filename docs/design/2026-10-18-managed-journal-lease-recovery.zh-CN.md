@@ -1,5 +1,7 @@
 # 写者租约逾期后的托管日志恢复
 
+[English](2026-10-18-managed-journal-lease-recovery.md) | [简体中文](2026-10-18-managed-journal-lease-recovery.zh-CN.md)
+
 - 状态：已实现
 - Issue: #13650
 
@@ -64,21 +66,23 @@ Hosted Session 通过 Session Store 为日志激活续租。控制面停机超�
 
 ## 测试
 
-- `packages/core/src/managed-runtime/http-managed-session-store.test.ts`
+- [`packages/core/src/managed-runtime/http-managed-session-store.test.ts`](../../packages/core/src/managed-runtime/http-managed-session-store.test.ts)
   - 停机超过写者租约后重新取证，并接受用户 Turn；
   - 回复丢失但已落地的续租只应用一次；
   - 日志的追加位置被其他写者的事务占据时由结算封闭，并停止保活；
   - 已落地的 domain 记录以实际提交的引用重放，不重复发布；
   - 已落地的 extension 记录重放，而不是因缺少 body 失败；
   - 结算读取期间租约过期时重新 acquire 并重读头部；
-  - 租约逾期叠加租户守卫预算耗尽时仍然封闭；
+  - 激活续租耗尽租户守卫预算后停止写入，后续保活不再尝试续租；
+  - 关闭操作等待在途的写者租约申请，随后封存迟到的授权；本地停止也等待申请结束，但不会恢复续租；
+  - 重新申请被拒绝时，客户端恢复原来的过期授权并向调用方返回错误；
   - 永久 fence 仍然停止保活。
-- `packages/cli/src/serve/hosted-harness-session.child-operations.test.ts`
+- [`packages/cli/src/serve/hosted-harness-session.child-operations.test.ts`](../../packages/cli/src/serve/hosted-harness-session.child-operations.test.ts)
   - 未结算的消息追加返回 503 `session_message_failed`，而不是 409 记录拒绝。
-- `packages/cli/src/serve/hosted-workspace-tool-turn.commands.test.ts`
+- [`packages/cli/src/serve/hosted-workspace-tool-turn.commands.test.ts`](../../packages/cli/src/serve/hosted-workspace-tool-turn.commands.test.ts)
   - 未结算的成员命令以 `HostedToolRecoveryRequiredError` 传播，并保留
     `await_command` 的已停放等待。
-- `packages/core/src/managed-runtime/managed-session-assembly.test.ts`
+- [`packages/core/src/managed-runtime/managed-session-assembly.test.ts`](../../packages/core/src/managed-runtime/managed-session-assembly.test.ts)
   - 激活续租不会在慢请求后堆叠；
   - 连续三次拒绝后停止续租，写者停止接受追加时立即停止；
   - 未结算的追加或可回滚的提交拒绝保持续租并清零连续计数。
