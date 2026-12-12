@@ -244,3 +244,10 @@ triage 询问“行尾原始 U+2028 切分后的空余段（或空行）是否�
 - **无 panic 线程创建与锁恢复**：`scan_usage_file_mt_unix` 改用 `thread::Builder::new().spawn_scoped(...)`，遇 OS 线程创建受限时返回 `None` 退回单文件顺序重扫（不再 panic 整批 helper），并用 `unwrap_or_else(|e| e.into_inner())` 恢复互斥锁。
 - **单文件级分块早停**：引入 `cancel_file` 原子标志，任一分块命中真实 fallback 或触发顺序重扫时通知兄弟分块在下一读块提前退出（同时允许第 0 分块先解析首行，确保无 header 文件稳定返回 `Empty`）；命中真实中段 fallback 时直接返回 `Fallback`，免去重复顺序扫描前半文件。
 - Rust 单测扩充至 **85/85**（新增 `utf16_len_lossy_exceeds_matches_from_utf8_lossy` 与 `mt_partition_early_cancel_handles_midfile_fallback_and_headerless_empty`）。
+
+### 8.9 追加对抗审计
+
+后续 39 组对抗扫描（在 Node 26 与 Node 22 上对比 `head` / `base` / JS）又复现出两类静默分歧（`head != JS` 且 `base == JS`），现已全部修复并补充永久 Rust/TS 回归测试及变异见证（§8.8–§8.9 共 **5/5 KILLED**）：
+
+- **畸形尾行 64 KiB 阈值按未 trim 原始行计量**：JS 在未 trim 的 `lastLine` 上判定 `lastLine.length <= MAX_TRAILING_PARSE_CHARS`。`parse_malformed_usage_line` 现改为对未 trim 的 `raw_line` 调用 `utf16_len_lossy_exceeds(raw_line, 64 * 1024)`，修复因首尾空白使原始长度超 64 KiB 而 trim 后 `<= 64 KiB` 导致的尾时间戳分歧。
+- **RFC 8259 空白包裹的合法非对象 JSON 数组**：JS `parseLineTolerantWithIntegrity` 先 `JSON.parse` 并在成功解析为非对象数组（`[…]`）时直接返回 `[]` 而不做对象恢复，而遇到 BOM `\uFEFF`、NBSP `\u00A0`、`\x0c` 等非 JSON 空白时会抛错再进入对象恢复。`last_recoverable_json_object` 现仅剥除 RFC 8259 空白（`trim_json_ws`）后识别合法 JSON 数组并返回 `Ok(None)`（命中 `hit_depth_limit` 则 `Err(())` fail-closed），在两类空白下均与 JS 严格一致。

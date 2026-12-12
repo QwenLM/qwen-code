@@ -496,6 +496,35 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
       `{"nested":{"timestamp":"2026-12-01T10:02:00.000Z"},"timestamp":"2026-12-01T10:10:00.000Z","pad":"${'x'.repeat(70_000)}","timestamp":"2026\tbad",`,
     ]);
 
+    // 7. Leading spaces pushing untrimmed length > 64 KiB while trimmed <= 64 KiB:
+    // JS checks `lastLine.length` before trimming and extracts the depth-1 ts.
+    const leadingWsSid = '50000000-0000-4000-8000-000000000027';
+    const wsPrefix =
+      '{"nested":{"timestamp":"2026-12-01T10:02:00.000Z"},"timestamp":"2026-12-01T10:05:00.000Z","pad":"';
+    const wsSuffix = '",';
+    const wsTrimmed = `${wsPrefix}${'x'.repeat(65_534 - wsPrefix.length - wsSuffix.length)}${wsSuffix}`;
+    const leadingWsPath = transcript(leadingWsSid, [
+      header(leadingWsSid),
+      apiLine(leadingWsSid, cwd, '2026-12-01T10:00:01.000Z'),
+      `          ${wsTrimmed}`,
+    ]);
+
+    // 8. Valid <=64 KiB JSON array drops without object recovery (using first
+    // raw timestamp fallback), while a BOM-prefixed array fails JSON.parse and
+    // recovers the last object's timestamp.
+    const validArrSid = '50000000-0000-4000-8000-000000000028';
+    const validArrPath = transcript(validArrSid, [
+      header(validArrSid),
+      apiLine(validArrSid, cwd, '2026-12-01T10:00:01.000Z'),
+      '  [{"timestamp":"2026-12-01T10:02:00.000Z"},{"timestamp":"2026-12-01T10:05:00.000Z"}]  ',
+    ]);
+    const bomArrSid = '50000000-0000-4000-8000-000000000029';
+    const bomArrPath = transcript(bomArrSid, [
+      header(bomArrSid),
+      apiLine(bomArrSid, cwd, '2026-12-01T10:00:01.000Z'),
+      '\uFEFF[{"timestamp":"2026-12-01T10:02:00.000Z"},{"timestamp":"2026-12-01T10:05:00.000Z"}]',
+    ]);
+
     const records = await expectNativeParity(
       [
         deepPath,
@@ -504,6 +533,9 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
         dupShadowPath,
         line1EscPath,
         rawTabPath,
+        leadingWsPath,
+        validArrPath,
+        bomArrPath,
       ],
       [deepPath, escForkTelePath, hoistPath, dupShadowPath],
     );
@@ -518,6 +550,15 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     expect(records.find((r) => r.sessionId === line1EscSid)).toBeUndefined();
     expect(records.find((r) => r.sessionId === rawTabSid)?.durationMs).toBe(
       120_000,
+    );
+    expect(records.find((r) => r.sessionId === leadingWsSid)?.durationMs).toBe(
+      300_000,
+    );
+    expect(records.find((r) => r.sessionId === validArrSid)?.durationMs).toBe(
+      120_000,
+    );
+    expect(records.find((r) => r.sessionId === bomArrSid)?.durationMs).toBe(
+      300_000,
     );
   });
 

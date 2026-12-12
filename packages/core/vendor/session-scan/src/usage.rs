@@ -272,12 +272,36 @@ fn nested_fork_restringify_safe(trimmed: &[u8], top_timestamp: Option<&str>) -> 
     count == 0 || top_timestamp.is_some()
 }
 
-/// Mirrors `_recoverObjectsFromLine`'s object framing closely enough to keep a
-/// malformed physical line out of the raw path whenever JS can recover an
-/// object from it. Returns `Err(())` if any balanced candidate hits the parser
-/// depth limit (V8 `JSON.parse` accepts deeper nesting, so the caller must fail
-/// closed rather than treat the line as unrecoverable).
+fn trim_json_ws(bytes: &[u8]) -> &[u8] {
+    let mut start = 0usize;
+    let mut end = bytes.len();
+    while start < end && matches!(bytes[start], b' ' | b'\t' | b'\r' | b'\n') {
+        start += 1;
+    }
+    while end > start && matches!(bytes[end - 1], b' ' | b'\t' | b'\r' | b'\n') {
+        end -= 1;
+    }
+    &bytes[start..end]
+}
+
+/// Mirrors `parseLineTolerantWithIntegrity` + `_recoverObjectsFromLine`'s object
+/// framing closely enough to keep a malformed physical line out of the raw path
+/// whenever JS can recover an object from it. A valid non-object JSON array
+/// (using RFC 8259 whitespace only, matching `JSON.parse`) returns `Ok(None)`
+/// because JS drops valid non-object JSON without object recovery. Returns
+/// `Err(())` if any candidate hits the parser depth limit (V8 `JSON.parse`
+/// accepts deeper nesting, so the caller must fail closed).
 fn last_recoverable_json_object(line: &[u8]) -> Result<Option<&[u8]>, ()> {
+    let json_trimmed = trim_json_ws(line);
+    if json_trimmed.starts_with(b"[") {
+        let mut parser = JsonParser::new(json_trimmed);
+        if parser.skip_value(0).is_ok() && parser.ensure_eof().is_ok() {
+            return Ok(None);
+        }
+        if parser.hit_depth_limit {
+            return Err(());
+        }
+    }
     let mut depth = 0i32;
     let mut start = None;
     let mut last = None;
@@ -388,10 +412,13 @@ fn recovered_object_timestamp(fragment: &[u8]) -> Result<Option<String>, ()> {
 }
 
 fn parse_malformed_usage_line(
+    raw_line: &[u8],
     trimmed: &[u8],
     recovered_tail: Option<&[u8]>,
 ) -> Result<ParsedUsageLine, ()> {
-    let over_js_parse_limit = utf16_len_lossy_exceeds(trimmed, 64 * 1024);
+    // JS checks `lastLine.length <= MAX_TRAILING_PARSE_CHARS` on the untrimmed
+    // readline segment (`raw_line`), before `.trim()`.
+    let over_js_parse_limit = utf16_len_lossy_exceeds(raw_line, 64 * 1024);
     let top_timestamp = if over_js_parse_limit {
         raw_last_top_level_timestamp(trimmed)
     } else {
@@ -1760,13 +1787,13 @@ fn scan_usage_file_source(
                     if has_raw_forked {
                         return Err(());
                     }
-                    let recovered_tail = last_recoverable_json_object(trimmed)?;
+                    let recovered_tail = last_recoverable_json_object(line_bytes)?;
                     if recovered_tail.is_some()
                         && contains_bytes_anchored(trimmed, b"\"ui_telemetry\"", 3)
                     {
                         return Err(());
                     }
-                    parse_malformed_usage_line(trimmed, recovered_tail)?
+                    parse_malformed_usage_line(line_bytes, trimmed, recovered_tail)?
                 }
                 Ok(FastUsageLine::Forked) => return Ok(true),
                 Ok(FastUsageLine::NonTelemetry {
@@ -1782,10 +1809,11 @@ fn scan_usage_file_source(
                     let mut parsed = match parse_usage_telemetry_line(trimmed, need_execution_id) {
                         Ok(parsed) => parsed,
                         Err(()) => {
-                            if has_raw_forked || last_recoverable_json_object(trimmed)?.is_some() {
+                            if has_raw_forked || last_recoverable_json_object(line_bytes)?.is_some()
+                            {
                                 return Err(());
                             }
-                            parse_malformed_usage_line(trimmed, None)?
+                            parse_malformed_usage_line(line_bytes, trimmed, None)?
                         }
                     };
                     if !contains_bytes_anchored(trimmed, b"\"ui_telemetry\"", 3) {
@@ -4108,6 +4136,40 @@ mod tests {
             last_recoverable_json_object(b"{\"a\":1}{\"b\":2}"),
             Ok(Some(&b"{\"b\":2}"[..]))
         );
+        // Valid JSON arrays (even with ASCII JSON whitespace) return Ok(None)
+        // like JS `parseLineTolerantWithIntegrity`, while malformed arrays or
+        // arrays with non-JSON JS whitespace (BOM/NBSP) still recover objects.
+        assert_eq!(
+            last_recoverable_json_object(b"  [{\"a\":1},{\"b\":2}]  "),
+            Ok(None)
+        );
+        assert_eq!(
+            last_recoverable_json_object(b"[{\"a\":1},{\"b\":2}"),
+            Ok(Some(&b"{\"b\":2}"[..]))
+        );
+        assert_eq!(
+            last_recoverable_json_object("\u{FEFF}[{\"a\":1},{\"b\":2}]".as_bytes()),
+            Ok(Some(&b"{\"b\":2}"[..]))
+        );
+        // Untrimmed length determines the 64 KiB JS parse threshold on malformed tails.
+        let prefix =
+            "{\"nested\":{\"timestamp\":\"2026-12-01T10:02:00.000Z\"},\"timestamp\":\"2026-12-01T10:05:00.000Z\",\"pad\":\"";
+        let suffix = "\",";
+        let trimmed = format!(
+            "{prefix}{}{suffix}",
+            "x".repeat(65_534 - prefix.len() - suffix.len())
+        );
+        let raw_padded = format!("          {trimmed}");
+        assert!(trimmed.len() <= 64 * 1024 && raw_padded.len() > 64 * 1024);
+        let parsed_padded =
+            parse_malformed_usage_line(raw_padded.as_bytes(), trimmed.as_bytes(), None).unwrap();
+        assert_eq!(
+            parsed_padded.top_timestamp.as_deref(),
+            Some("2026-12-01T10:05:00.000Z")
+        );
+        let parsed_unpadded =
+            parse_malformed_usage_line(trimmed.as_bytes(), trimmed.as_bytes(), None).unwrap();
+        assert_eq!(parsed_unpadded.top_timestamp, None);
     }
 
     #[test]
