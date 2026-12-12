@@ -714,6 +714,26 @@ describe('session-scan split audit declarations', () => {
     }
   });
 
+  it('keeps a missing field visible after a comment-prefixed orphan is removed', () => {
+    const baseline = [
+      'pub(crate) struct S(',
+      '/*a*/ bool,',
+      '/*b*/ char,',
+      ');',
+    ];
+    const withOrphan = [
+      'pub(crate) struct S(',
+      '/*a*/ bool,',
+      '/*end*/),',
+      '/*b*/ char,',
+      ');',
+    ];
+    // This malformed shape isolates the comment-masked guard from the
+    // raw-line ')' shortcut. Dropping the guard would hide the missing field.
+    expect(attrKeys(baseline, baseline)).toEqual([]);
+    expect(attrKeys(baseline, withOrphan), '/*end*/),').toEqual(['field S::1']);
+  });
+
   it('opens a variant field container when its brace or paren is on the next line', () => {
     const braceNextLine = [
       'enum E {',
