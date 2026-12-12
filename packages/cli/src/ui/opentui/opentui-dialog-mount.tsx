@@ -130,7 +130,11 @@ import type { RewindTurn } from './session-rewind-model.js';
 import { OpenTuiHooksDialog } from './dialogs-hooks.js';
 import type { HooksListingRow } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
 import { HooksConfigSource } from '@qwen-code/qwen-code-core/hooks/types.js';
-import { computeHookKey } from '../../config/hook-management.js';
+import {
+  collectManagedHooks,
+  computeHookKey,
+  hookKeyForRuntimeRow,
+} from '../../config/hook-management.js';
 import { toggleHookFromDialog } from '../components/hooks/hook-toggle.js';
 
 export interface OpenTuiDialogMountProps {
@@ -370,8 +374,16 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
   const hooksToggleGenerationRef = useRef(0);
   const toggleHookInDialog = async (row: HooksListingRow) => {
     const generation = ++hooksToggleGenerationRef.current;
+    const managedHooks =
+      typeof settings.forScope === 'function' &&
+      typeof settings.getSystemHooks === 'function' &&
+      typeof settings.getUserHooks === 'function'
+        ? collectManagedHooks(settings).hooks
+        : [];
     const notice = await toggleHookFromDialog(config, settings, {
-      key: computeHookKey(row.config, row.eventName, row.matcher),
+      key:
+        hookKeyForRuntimeRow(managedHooks, row) ??
+        computeHookKey(row.config, row.eventName, row.matcher),
       ...(row.name !== undefined ? { name: row.name } : {}),
       session: row.source === HooksConfigSource.Session,
     });

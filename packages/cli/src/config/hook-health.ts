@@ -314,6 +314,14 @@ function findInterpreterScriptArg(
       if (inlineFlags?.has(arg)) {
         return undefined;
       }
+      if (
+        arg.startsWith('--') &&
+        [...(inlineFlags ?? [])].some(
+          (flag) => flag.startsWith('--') && arg.startsWith(`${flag}=`),
+        )
+      ) {
+        return undefined;
+      }
       if (valueFlags?.has(arg)) {
         i++;
         continue;

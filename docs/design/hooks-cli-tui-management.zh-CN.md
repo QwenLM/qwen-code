@@ -95,8 +95,16 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 | `prompt`   | `{"type":"prompt","prompt":…}`                                      |
 | `function` | `{"type":"function","id": id ?? name ?? "unknown"}`                 |
 
-key 从已解析的配置计算，也就是注册表实际运行的那个对象，因此经过环境变量展开的
-command 在三条改动里得到同一个 key。
+对 settings 中的 command，摘要按定义位置优先使用原始命令拼写和原始参数。
+settings/core 边界显式提供的原始 `argsForDisplay`、`commandForDisplay` 字段仍保持兼容；
+已解析值只作为其他调用路径的回退。这样，环境值改变或写入后重载不会改变持久化 key，
+而健康检查与 registry identity 仍依据实际解析出的调用。既定 v1 不因为
+`if`、`onFailure`、`env`、`shell`、`timeout` 等字段另换摘要，本文档也不把 key
+相同当作原始物理定义相同。registry identity 用于折叠运行时重复项，并把展示行
+关联到原始来源项，但可能不含 `timeout` 等字段。删除消歧改为比较完整原始定义的
+规范化 JSON，因此另一个作用域只改了 timeout 也不能被默认为同一份配置。两个
+弹窗与 CLI 通过同一份 raw-aware 关联取得 settings 身份，不各自对解析后的 UI
+副本计算 key。
 
 ### 持久化开关
 
@@ -118,46 +126,51 @@ interface HookHealthStatus {
 }
 ```
 
-探测是静态且本地的：它 stat 路径，绝不 spawn 进程，也绝不发请求。
+探测是静态且本地的：只检查路径存在性与文本，不要求执行权限，绝不
+spawn 进程，也绝不发请求。
 
 ## 提议的改动
 
 ### CLI 侧契约模块
 
-`packages/cli/src/config/` 下两个新模块：
+`packages/cli/src/config/` 下三个新模块：
 
+- `hook-key.ts` 承载稳定身份、目标解析与别名策略。
 - `hook-health.ts` 承载 `HookHealthStatus` 与 `inspectHookHealth`。
-- `hook-management.ts` 承载 `computeHookKey`、settings 枚举、禁用列表并集、
-  目标解析与 settings 变更。
+- `hook-management.ts` 承载 settings 枚举、重复项折叠、删除消歧与 settings
+  变更。
 
-两者都是新文件，因此没有任何既有大文件膨胀。
+小型的 `hook-key.ts` 拆分让身份逻辑独立于 I/O 和删除行为。
 
 #### 健康探测
 
-探测是 core 改动那份实现的逐字本地副本，使三个界面对同一条 hook 给出同一判定；
-该改动合入后，本模块换成其 core 导出的再导出即可。
+探测遵循 core 改动只读的路径存在性与文本诊断约定，不把判据强化成执行权限检查。
+CLI 也识别 `--eval=<code>` 这类长行内代码选项，不把其后的 token 误当脚本路径。
+两块实现收敛时可再统一使用 core 导出。
 
 对 command hook，它检查命令文本，并在 exec 形式下检查与命令拼接后的参数：
 
-1. 非 darwin 平台上，该文本中任何位置出现 macOS 风格路径（`/Users/…` 或
+1. 非 darwin 平台上，独立的 macOS 风格路径（`/Users/…` 或
    `*.app/Contents/…`）：`broken` / `platform_path_mismatch`，无论该路径是否存在。
-   这正是已报告的故障，且优先检查，因为存在性探测只会看到它的症状。判为 broken
-   而非 warning，才使 `disable --broken` 能抓到它。
+   匹配锚定在命令/参数边界，不把 Windows `C:/Users/...` 或 WSL
+   `/mnt/c/Users/...` 误判为 macOS。这一步优先检查，因为后续存在性探测只会看到
+   该错误的症状。
 2. exec 形式（`args` 是数组）：绝对路径的 `command` 不存在为
-   `broken` / `missing_executable`；当 `command` 是解释器时，其第一个不存在的
-   绝对路径参数为 `broken` / `missing_script`。
-3. shell 形式：第一个 token 若为绝对路径且缺失，为
-   `broken` / `missing_executable`。随后，每个解释器 token（`bash`、`sh`、
-   `zsh`、`node`、`python`、`python3`，按 basename 匹配）后跟一个不存在的绝对
-   路径 token，为 `broken` / `missing_script`——扫描整行，因此
-   `cd x && bash /abs/script.sh` 也被覆盖。
-4. core 的 `isLegacyMillisecondHookTimeout` 认可的 command `timeout`：
-   `warning` / `legacy_ms_timeout`，复用 core 的阈值而不是重述它。
+   `broken` / `missing_executable`。对解释器，跳过识别出的选项及其操作数后，
+   首个非选项参数若为缺失的绝对路径，判为 `broken` / `missing_script`；
+   行内代码形式不再探测后续 token。
+3. shell 形式：首个 token 若为绝对路径且缺失，为
+   `broken` / `missing_executable`。也扫描解释器 token（`bash`、`sh`、`zsh`、
+   `node`、`python`、`python3`），包括 shell 命令边界后的位置，并尊重选项与行内
+   代码参数。
+4. core 的 `describeHookTimeout` 报告为遗留毫秒来源的 command `timeout`：
+   `warning` / `legacy_ms_timeout`。也包括数字字符串，使诊断与执行在参数形式上
+   保持一致。
 5. 其余为 `ok`。
 
-切词尊重单引号与双引号，因此带空格的被引号绝对脚本路径按一个路径探测。只探测
-绝对路径：裸名字在运行时经 PATH 解析，静态读取无法判定。探测检查存在性，不检查
-可执行位。
+切词尊重单引号、双引号、反斜杠转义和 shell 操作符边界，因此被引号包住、带空格的
+绝对脚本路径仍是一个路径，不是伪造的碎片。只探测绝对路径：裸名字在运行时经 PATH
+解析，静态读取无法判定。探测检查存在性，不检查可执行位。
 
 超时检查只作用于 command hook，与该 helper 自身声明的适用范围一致；对 `http`
 与 `prompt` 而言，大数值是秒，不是遗留毫秒读数。
@@ -176,9 +189,9 @@ interface HookHealthStatus {
 每行携带 key、事件、matcher、来源、作用域、已解析配置、展示文本、健康状态、
 禁用状态，以及它在该作用域事件列表中的位置（定义下标、hook 下标）。
 
-位置正是让删除得以精确的东西。key 从已解析的值计算，而写入必须编辑原始文件，
-只要展开过 `${VAR}` 占位符两者就不同。在枚举时记录位置，让变更操作在同一位置
-splice 原始配置块，而不是拿 key 去匹配未展开的文本。
+command 的 key 优先原始拼写，健康检查与 registry identity 则使用解析后的视图。
+记录的位置将两种视图对应到同一条定义，让变更操作在原始配置块的相应位置 splice，
+而不是拿展开后的 key 去匹配文件里的未展开文本。
 
 畸形定义按注册表的方式跳过展示：非事件键、非数组的定义列表、没有 `hooks` 数组
 的定义，以及缺少该类型必需字面量字段的 hook。
@@ -191,9 +204,13 @@ splice 原始配置块，而不是拿 key 去匹配未展开的文本。
 2. 唯一的 hook key 前缀；
 3. 唯一的 hook `name`。
 
-在首个命中的层级上出现多个候选即为歧义错误，列出候选，绝不静默挑选。没有候选
-即为未找到错误。精确 key 优先于前缀，因此恰好是另一条 hook key 前缀的 name
-不会遮蔽用户粘贴的那个 key。
+精确 key 寻址的是与它匹配的持久化别名。前缀或 name 必须只有一个候选，否则报告
+歧义并列出候选；没有候选即为未找到错误。精确 key 优先于前缀，因此恰好是另一条
+hook key 前缀的 name 不会遮蔽用户粘贴的那个 key。作用域限制只影响同次删除匹配。
+
+删除还要求完整 key 能寻址可写作用域内的一条定义。不同作用域中共用该 key 的不同
+定义，必须指定 scope 或唯一 name；开关语义不允许默认删除其中一份。System 与
+SystemDefaults 绝不编辑；如果有相同的可写副本，可以选中那份副本。
 
 #### 变更操作
 
@@ -201,9 +218,10 @@ splice 原始配置块，而不是拿 key 去匹配未展开的文本。
   `settings.setValue` 写回；它只把该路径合并进文件，保留被修改事件子树之外的
   注释与格式。被编辑的事件数组本身可能按常规格式重新序列化。结果为空时
   删除该键，而不是写 `[]`。
-- 启用同时移除该 hook 的 key 条目与 name 条目，因为两种形式都会禁用它。随后
-  回报任何其他作用域里仍在禁用该 hook 的列表，使一次编辑后依然成立的并集不会
-  被报成成功。
+- 启用只移除能够安全寻址该 hook 的 key 与 name 别名。另一个 key 也共用此 name
+  时保留它，避免静默重新启用另一份定义；没有其他 key 共用时，非 settings hook 的
+  单独 name 别名也可移除。运行中的 extension/session 候选也参与共享 name 防护，
+  但它们不会作为 settings 定义被删除。仍在禁用它的作用域会如实报告，不虚报完成启用。
 - `remove` 在记录的位置从原始定义中 splice 掉一条 hook，当其 `hooks` 数组变空
   时删除该定义，当某事件的定义列表变空时删除该事件键。同组 hook、同组定义、
   无关事件键与其他所有 settings 键都不受影响。System 作用域的 hook 会被拒绝并
@@ -214,8 +232,9 @@ splice 原始配置块，而不是拿 key 去匹配未展开的文本。
 secret 绝不会被写回磁盘。状态匹配仍使用已解析条目；启用时逐项配对原始占位符与
 其解析值，因此当前解析为该 hook key 或 name 的占位符会被删除，无关占位符则保留
 原始文本。每次作用域写入后，都通过原子重读恢复内存中的解析视图，再参与下一次
-切换或剩余作用域检查。若重读失败，会按“已成功写入、随后读取失败”报告错误，
-不能让后续切换反转，也不能抹去已经保存设置的事实。
+切换或剩余作用域检查。读回失败不会隐去成功写入，也不会隐式反转这次写入。交互式
+变更在这种失败后仍调用 reload 回调；“保存成功”“读回失败”“随后 reload 失败”是
+三个不同的结果。
 
 ### `qwen hooks` 子命令
 
@@ -227,22 +246,27 @@ secret 绝不会被写回磁盘。状态匹配仍使用已解析条目；启用�
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `list [--broken] [--json]`                                      | 列出所有 settings 作用域的 hook，含 key、来源、事件、matcher、启用状态与健康状态。`--broken` 只保留 broken/warning。 |
 | `doctor [--json]`                                               | 跨作用域健康摘要，每条发现一行，并为每条 broken hook 给出可直接复制执行的禁用命令。                                  |
-| `disable <target> [--scope user\|workspace] [--broken] [--all]` | 加入解析出的 key、加入所有 broken key，或设 `disableAllHooks: true`。                                                |
+| `disable <target> [--scope user\|workspace] [--broken] [--all]` | 加入稳定的 v1 key、加入所有 broken key，或设 `disableAllHooks: true`。                                               |
 | `enable <target> [--scope user\|workspace] [--all]`             | 移除 key 与 name 条目，或设 `disableAllHooks: false`。                                                               |
 | `remove <target> [--scope user\|workspace]`                     | 从定义该 hook 的 settings 文件中删除一条 hook。                                                                      |
 
 开关类命令的 `--scope` 默认 `user`，因为无论文件夹是否受信任，用户文件都可写，
-且禁用列表取并集。`remove` 的 scope 可选，默认取定义该 hook 的作用域，按 user
-再 workspace 搜索；显式指定 scope 则限定搜索范围。
+且禁用列表取并集。`remove` 仅在能无歧义寻址可写定义时可省略 scope；显式指定
+scope 同时限定查找与删除。不同作用域中共用 key 的不同定义，必须先指定
+`--scope` 或唯一 name。
 
 `--json` 向 stdout 每行写一个 JSON 对象，提示走 stderr，因此管道绝不会收到散文。
 人类可读输出在到达终端前对 hook 派生文本做净化，沿用 `sessions list` 的先例。
 
-JSON 文本会转义 DEL、C1 与 U+2028/U+2029 行分隔符。解码后的 key、matcher 与
+JSON 文本会转义 DEL、C1、U+2028/U+2029 行分隔符与 bidi 控制符。解码后的 key、matcher 与
 其他字符串均保持不变，而原始控制字符不会进入终端或破坏 JSONL 的按行边界。每行还带有
 `trusted`：未受信任 workspace 的 hook 会为管理目的列出，但其状态是
 `enabled: false`、`disabledReason: "untrusted-workspace"` 和 `trusted: false`；
-其健康字段仍只是只读诊断。
+其健康字段仍只是只读诊断。standalone 的 `enabled` 只是 settings 投影，不声称
+pending approval 项目 hook 会执行；workspace 行明确携带
+`approvalState: "not-evaluated"`。活动会话应由交互 listing 与注册表给出更精细的
+运行时审批状态。单条 `hooks.disabled` 的保存不在 CLI 增加执行过滤；调用过滤属于
+PR 1。
 
 禁用建议在普通 shell 语法上使用 `escapeShellArg`。Bash 的 key 若含 C0、DEL 或 C1
 终端控制字符，则改用带字节或 Unicode 转义的 ANSI-C `$'…'` 形式，使命令求值后还原原始
@@ -260,8 +284,10 @@ broken hook 也退出 0；报告本身就是产物，非零状态会破坏 `doct
 ### `/hooks` 子命令
 
 `hooksCommand.ts` 对裸 `/hooks` 保持当前行为：交互模式弹窗，其余模式列表。它新增
-`doctor`、`disable`、`enable`，目标语法与 CLI 相同。每次变更先写 settings，再调用
-既有的 `reloadHooksFromSettings`，并以消息回报结果。只有已经存在活动的 HookSystem
+`doctor`、`disable`、`enable`、`remove`，目标语法与 CLI 相同。`remove` 接受
+`--scope=user|workspace` 或 `--scope user|workspace`，拒绝歧义的完整 key 删除；scope
+读回失败后仍会调用重载回调。每次变更先写 settings，再调用既有的
+`reloadHooksFromSettings`，并以消息回报结果。只有已经存在活动的 HookSystem
 时，hook 定义才会在当前进程内重载。在本基线上，Config 初始化之后只保留只读的总
 `disableAllHooks` 值，因此保存该值不会更新运行中的开关。无活动 HookSystem，或运行值
 与保存值不一致时，会明确报出需要重启会话，不虚报重载完成。更高优先级作用域的
@@ -269,8 +295,9 @@ broken hook 也退出 0；报告本身就是产物，非零状态会破坏 `doct
 
 `/hooks doctor` 将完整目标输出为 JSON 字符串，命令解析器解码该带引号参数，而不是
 按空白拆分。连续空格、内嵌引号与转义控制字符因此可逆保留，在 slash 命令内部不改变
-身份，也不额外引入 shell 引号规则。Config 缺失时会说明设置已保存但无法重载，不再
-声称定义已重载。
+身份，也不额外引入 shell 引号规则。送入 Inline Markdown 的建议会选择目标中不存在的
+codefence，避免反引号或强调符吞掉可复制身份。Config 缺失时会说明设置已保存但
+无法重载，不再声称定义已重载。
 
 未知子命令返回用法行，而不是落回弹窗，使拼写错误可见。
 
@@ -289,9 +316,10 @@ Ink 弹窗在 handler 列表与 hook 详情视图切换。OpenTUI 弹窗在其 h
 detail 步切换。导航、Enter 与 Escape 行为不变。
 
 从 TUI 禁用时写入 user 作用域：用户文件在不受信任的文件夹里也可写，而并集意味着
-该条目同样能禁用项目或系统 hook。启用时从 user 与 workspace 列表中同时移除 key
-与 name 两种形式，绝不修改管理员拥有的作用域；若仍有其他作用域在禁用它，提示会
-点名剩余作用域，而不是谎报已启用。会话 hook 不可切换：它们由技能或 SDK 在内存中
+该条目同样能禁用项目或系统 hook。启用时从 user 与 workspace 列表中移除能够安全
+删除的 key 与 name 别名；被另一个不同 key 共用的 name 保留，不误启用其兄弟项。
+绝不修改管理员拥有的作用域；若仍有其他作用域在禁用它，提示会点名剩余作用域，
+而不是谎报已启用。会话 hook 不可切换：它们由技能或 SDK 在内存中
 注册，没有可持久化的 settings 条目。
 
 切换后弹窗从它刚写入的 settings 重新计算行，因此标记无需关闭弹窗即反映新状态。
@@ -303,9 +331,9 @@ OpenTUI 详情视图本来就带有注册表自身的状态字段，因此持久
 按键时重复同步探测。在 handler 行内，注册表的禁用原因优先；持久化开关只对注册表
 仍会运行的行展示。切换键只在当前步骤确有可操作的 hook 行时才被消费。
 
-Ink 先登记切换意图，再让包含最新选择的 commit 执行它们，而不是拿旧 render 捕获的目标
-直接持久化。一个批次保留每个请求并依次执行；较早的异步完成不能覆盖最新通知和行
-状态。若随后导航离开有效 hook 目标，就不再对隐藏行执行已登记的切换。
+Ink 在每次按键时读取同步 cursor ref，保存该次请求自己的目标，并通过单飞闸门依次
+排空队列。这样同批次的多组「移动＋切换」不会在最后一个目标上重复执行。导航离开
+选择视图时增加序号；若随后同一批次又收到普通 `d`，不会启动对隐藏 hook 的写入。
 
 OpenTUI 在方向键连发后读取实时游标，而不是旧 render 捕获的索引；同时像 Enter 一样
 复核该游标是否仍属于当前已绘制的选择窗口，不能提交用户尚未看见的 hook。两个弹窗宿主都为
@@ -314,13 +342,14 @@ OpenTUI 在方向键连发后读取实时游标，而不是旧 render 捕获的�
 
 ## 设计决策与理由
 
-- **本地契约 helper，而不是等 core。** 三条改动都必须能在基线版本上构建。为一个
-  版本重复约一百行 key 与健康逻辑，比把三条 PR 串行化更便宜，而 PR 1 合入后换成
-  core 导出只是一次再导出。
+- **本地兼容 helper，而不是等 core。** 三条改动都必须能在基线版本上构建。以小型
+  身份与诊断 helper 解除此切片的依赖，保持本切片独占 settings 写入；各改动落地后
+  再收敛兼容行为。
 - **持久化状态，而非运行时声称。** 由于 core 在本基线上不读 `hooks.disabled`，
   消息与标记描述的是持久化开关。声称某条 hook 已停止运行，在 PR 1 合入前是假的。
-- **基于位置删除，而非 key 匹配。** key 派生自已解析的值，文件里是原始值。位置
-  是唯一在两种读数下都成立的身份。
+- **基于位置删除，而非 key 匹配。** command 身份优先原始拼写，健康检查与执行使用
+  已解析的值。定义位置把两种读数连到同一个原始文件条目；共用 key 的不同可写定义
+  必须先消歧，不能默认删除其中一个。
 - **禁用列表取并集。** 它让用户能从自己的文件禁用系统或扩展 hook，而那是用户
   唯一能写的文件。
 - **在异平台上 `platform_path_mismatch` 一律判 broken。** 已报告的痛点是 Linux
@@ -351,9 +380,10 @@ OpenTUI 在方向键连发后读取实时游标，而不是旧 render 捕获的�
 - **基于位置的删除面对并发编辑的文件。** 枚举与写入发生在同一次命令调用中，
   针对同一个已加载的 settings 对象。并发外部写入者与 CLI 既有的每次 settings
   写入所面对的暴露面相同。
-- **尊重引号但不解释 shell 的切词。** 探测按空白切分并尊重引号，不解释变量展开
-  或子 shell 等 shell 语法。它只 stat 自己找到的绝对路径，因此未展开的路径可能
-  被漏掉；macOS 路径规则刻意按文本判定，即使该路径在本机存在也报 broken。
+- **探测不充当 shell 求值器。** 它尊重引号、反斜杠转义与命令/操作符边界，理解
+  解释器选项与行内代码形式，但不展开变量、glob、命令替换或 heredoc。无法安全探测的
+  形式保持未诊断；它只检查合适绝对路径的存在性，绝不执行。macOS 路径在异平台的
+  错误仍是只读文本诊断，即使该路径在本机恰好存在。
 
 ## 验证计划
 
@@ -380,7 +410,8 @@ OpenTUI 在方向键连发后读取实时游标，而不是旧 render 捕获的�
 - `qwen hooks remove` 恰好删除一条 hook，保留同组其余项，并在定义变空时删除该
   定义。
 - 歧义前缀或 name 被拒绝并给出候选列表。
-- `/hooks doctor|disable|enable` 回报清晰结果并重载 hook 系统。
+- `/hooks doctor|disable|enable|remove` 回报清晰结果并重载 hook 系统。不同作用域中的
+  同 key 不同定义不会在没有显式 scope 或唯一 name 时被静默选中删除。
 - 两个弹窗都展示健康标记，并能用 `d` 或 Space 切换 hook，Escape 与 Enter 行为
   不变。
 - 没有测试触碰真实的 `~/.qwen`。

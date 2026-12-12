@@ -2316,8 +2316,20 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     'As alterações do gerenciador de habilidades automáticas estão disponíveis apenas em espaços de trabalho confiáveis. Marque esta pasta como confiável usando `/trust` e tente novamente.',
   'Kept model as {{model}}': 'Modelo mantido como {{model}}',
-  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
-    'Uso: /hooks [list | doctor | disable <alvo|--broken|--all> | enable <alvo|--all>]',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+  'A target is required.': 'A target is required.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+  'Removed {{key}} from {{scope}} settings.':
+    'Removed {{key}} from {{scope}} settings.',
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" corresponde a mais de um hook: {{candidates}}',
   'No hook matches "{{target}}".': 'Nenhum hook corresponde a "{{target}}".',
@@ -2327,8 +2339,6 @@ export default {
   'Disable: /hooks disable {{key}}': 'Desativar: /hooks disable {{key}}',
   'Disable every broken hook: /hooks disable --broken':
     'Desativar todos os hooks quebrados: /hooks disable --broken',
-  'All hooks disabled (disableAllHooks: true in user settings).':
-    'Todos os hooks desativados (disableAllHooks: true nas configurações do usuário).',
   'No broken hooks found.': 'Nenhum hook quebrado encontrado.',
   'Disabled {{count}} broken hook(s) in user settings.':
     '{{count}} hooks quebrados desativados nas configurações do usuário.',
@@ -2355,10 +2365,6 @@ export default {
     'Os hooks foram salvos, mas o recarregamento falhou: {{error}}',
   'Session hooks cannot be toggled: they are registered for this session only.':
     'Os hooks de sessão não podem ser alternados: são registrados apenas para esta sessão.',
-  'Hook disabled in user settings.':
-    'Hook desativado nas configurações do usuário.',
-  'Hook enabled in user settings.':
-    'Hook ativado nas configurações do usuário.',
   'Hook enabled in {{scopes}} settings.':
     'Hook ativado nas configurações de {{scopes}}.',
   'Hook disabled in {{scopes}} settings.':

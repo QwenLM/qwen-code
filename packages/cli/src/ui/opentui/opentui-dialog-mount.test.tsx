@@ -33,6 +33,14 @@ import { refreshSubscriptionCatalog } from '../../utils/refresh-subscription-cat
 import { OpenTuiDialogMount } from './opentui-dialog-mount.js';
 import { toggleHookFromDialog } from '../components/hooks/hook-toggle.js';
 import { ExtensionRefreshState } from '../../config/extension-refresh-state.js';
+import { loadSettings } from '../../config/settings.js';
+import { computeHookKey } from '../../config/hook-management.js';
+import {
+  commandHook,
+  createHookSettingsFixture,
+  hookBlock,
+} from '../../test-utils/hook-settings-fixture.js';
+import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { AppEvent } from '../../utils/events.js';
 import {
   addWorkspaceDirectory,
@@ -261,6 +269,7 @@ function mount(
     onSelectSetting?: (name: string, scope: unknown) => void;
     onRestartRequest?: () => void;
     availableTerminalHeight?: number;
+    settings?: LoadedSettings;
   } = {},
 ) {
   return render(
@@ -268,7 +277,7 @@ function mount(
       request={request}
       host={HOST}
       config={CONFIG}
-      settings={SETTINGS}
+      settings={overrides.settings ?? SETTINGS}
       commands={[]}
       onClose={overrides.onClose ?? (() => {})}
       notify={overrides.notify ?? (() => {})}
@@ -568,6 +577,58 @@ describe('OpenTuiDialogMount routing', () => {
       );
     } finally {
       vi.mocked(toggleHookFromDialog).mockRestore();
+    }
+  });
+
+  it('persists the raw settings identity from onToggleHook', async () => {
+    const fixture = createHookSettingsFixture('dialog-mount-raw-');
+    let unmount: (() => void) | undefined;
+    try {
+      vi.stubEnv('DIALOG_MOUNT_VALUE', 'expanded-value');
+      fixture.writeUser({
+        hooks: hookBlock('PreToolUse', [
+          commandHook('echo ${DIALOG_MOUNT_VALUE}', { name: 'raw-mount' }),
+        ]),
+      });
+      const settings = loadSettings(fixture.workspace, {
+        workspaceTrusted: true,
+      });
+      unmount = mount({ dialog: 'hooks' }, { settings }).unmount;
+      const rawKey = computeHookKey(
+        commandHook('echo ${DIALOG_MOUNT_VALUE}') as unknown as HookConfig,
+        'PreToolUse',
+        undefined,
+      );
+      const resolvedKey = computeHookKey(
+        commandHook('echo expanded-value') as unknown as HookConfig,
+        'PreToolUse',
+        undefined,
+      );
+      expect(rawKey).not.toBe(resolvedKey);
+      await act(async () => {
+        await dialogProp(
+          'hooks',
+          'onToggleHook',
+        )({
+          eventName: 'PreToolUse',
+          source: 'user',
+          name: 'raw-mount',
+          config: { type: 'command', command: 'echo expanded-value' },
+        });
+      });
+      expect(
+        vi.mocked(toggleHookFromDialog).mock.calls.at(-1)?.[2],
+      ).toMatchObject({
+        key: rawKey,
+        name: 'raw-mount',
+      });
+      expect(
+        (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+      ).toEqual([rawKey]);
+    } finally {
+      unmount?.();
+      vi.unstubAllEnvs();
+      fixture.dispose();
     }
   });
 

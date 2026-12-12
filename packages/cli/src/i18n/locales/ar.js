@@ -2999,8 +2999,20 @@ export default {
     'نصيحة: استخدم ‎/btw لطرح سؤال جانبي سريع دون مقاطعة العمل الحالي',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(حاول النموذج استدعاء {{tool}} بدلاً من الإجابة مباشرة. جرّب إعادة الصياغة أو اطرح السؤال في المحادثة الرئيسية.)',
-  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
-    'الاستخدام: /hooks [list | doctor | disable <الهدف|--broken|--all> | enable <الهدف|--all>]',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+  'A target is required.': 'A target is required.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+  'Removed {{key}} from {{scope}} settings.':
+    'Removed {{key}} from {{scope}} settings.',
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" يطابق أكثر من خطاف: {{candidates}}',
   'No hook matches "{{target}}".': 'لا يوجد خطاف يطابق "{{target}}".',
@@ -3010,8 +3022,6 @@ export default {
   'Disable: /hooks disable {{key}}': 'تعطيل: /hooks disable {{key}}',
   'Disable every broken hook: /hooks disable --broken':
     'تعطيل كل الخطافات المعطلة: /hooks disable --broken',
-  'All hooks disabled (disableAllHooks: true in user settings).':
-    'تم تعطيل كل الخطافات (disableAllHooks: true في إعدادات المستخدم).',
   'No broken hooks found.': 'لم يتم العثور على خطافات معطلة.',
   'Disabled {{count}} broken hook(s) in user settings.':
     'تم تعطيل {{count}} خطاف معطل في إعدادات المستخدم.',
@@ -3038,8 +3048,6 @@ export default {
     'تم حفظ الخطافات، لكن إعادة التحميل فشلت: {{error}}',
   'Session hooks cannot be toggled: they are registered for this session only.':
     'لا يمكن تبديل خطافات الجلسة: فهي مسجلة لهذه الجلسة فقط.',
-  'Hook disabled in user settings.': 'تم تعطيل الخطاف في إعدادات المستخدم.',
-  'Hook enabled in user settings.': 'تم تمكين الخطاف في إعدادات المستخدم.',
   'Hook enabled in {{scopes}} settings.':
     'تم تمكين الخطاف في إعدادات {{scopes}}.',
   'Hook disabled in {{scopes}} settings.':

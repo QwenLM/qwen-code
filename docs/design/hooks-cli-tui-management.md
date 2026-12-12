@@ -108,9 +108,21 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 | `prompt`   | `{"type":"prompt","prompt":…}`                                           |
 | `function` | `{"type":"function","id": id ?? name ?? "unknown"}`                      |
 
-The key is computed from the resolved configuration, the same object the
-registry runs, so an environment-expanded command keys identically in all three
-changes.
+For a settings-backed command, the digest uses the original command spelling
+and raw arguments at that definition's recorded position. Explicit raw argument
+and `commandForDisplay` fields supplied by the settings/core boundary remain
+compatible; resolved values are only fallbacks. Consequently an environment
+change or a write/reload cycle preserves the persistent key while health
+inspection and registry identity still see the resolved invocation. No v1 key
+is migrated to a different digest. Conditional fields such as `if`, `onFailure`,
+`env`, `shell` and `timeout` are excluded by the existing v1 alias contract;
+a key does not assert physical-definition equality. Registry identity folds
+duplicate runtime entries and associates a display row with the same source
+entry, but it can omit fields such as `timeout`. For deletion, compare a
+canonical JSON representation of the complete raw definition, so a timeout-only
+change in another scope cannot silently select one of them. Both dialogs and the
+CLI obtain settings-backed keys through the same raw-aware association; they do
+not independently hash a resolved UI copy.
 
 ### Persisted switches
 
@@ -133,52 +145,58 @@ interface HookHealthStatus {
 }
 ```
 
-The probe is static and local: it stats paths, it never spawns a process and
-never issues a request.
+The probe is static and local: it checks path existence and text, never spawns
+a process, never requires execute permission and never issues a request.
 
 ## Proposed changes
 
 ### CLI-side contract module
 
-Two new modules under `packages/cli/src/config/`:
+Three new modules under `packages/cli/src/config/`:
 
+- `hook-key.ts` owns the stable identity, target resolution and alias policy.
 - `hook-health.ts` owns `HookHealthStatus` and `inspectHookHealth`.
-- `hook-management.ts` owns `computeHookKey`, the settings enumeration, the
-  disabled-list union, target resolution, and the settings mutations.
+- `hook-management.ts` owns the settings enumeration, duplicate collapse, target
+  disambiguation, and the settings mutations.
 
-Both are new files, so no existing large file grows.
+All are new files; the small `hook-key.ts` split keeps identity separate from
+I/O and deletion behavior.
 
 #### Health probe
 
-The probe is a verbatim local copy of the core change's implementation, so all
-three surfaces give one hook the same verdict; once that change lands this
-module becomes a re-export of its export.
+The probe mirrors the core change's read-only existence and text-inspection
+contract, without strengthening it to an execute-permission check. The CLI also
+recognizes a long inline-code flag in the joined form, such as `--eval=<code>`,
+and does not misread the token after it as a script path. The local implementation
+can be reconciled with the core export when the changes converge.
 
 For a command hook it inspects the command text and, in exec form, the arguments
 joined to it:
 
-1. A macOS-style path (`/Users/…` or `*.app/Contents/…`) anywhere in that text on
-   a non-darwin platform: `broken` / `platform_path_mismatch`, whether or not the
-   path exists. This is the reported failure and is checked first, because the
-   existence probes would only see its symptom. Being broken rather than warning
-   is what lets `disable --broken` catch it.
+1. A standalone macOS-style `/Users/…` argument or `*.app/Contents/…` path on
+   a non-darwin platform: `broken` / `platform_path_mismatch`, whether or not
+   the path exists. The match is anchored at command/argument boundaries; a
+   Windows `C:/Users/...` or WSL `/mnt/c/Users/...` path is not mistaken for a
+   macOS path. This check comes first because a later existence probe would only
+   see the symptom.
 2. Exec form (`args` is an array): an absolute `command` that does not exist is
-   `broken` / `missing_executable`; when `command` is an interpreter, its first
-   absolute argument that does not exist is `broken` / `missing_script`.
+   `broken` / `missing_executable`. For an interpreter, its first non-option
+   argument after recognized flags and their values, when absolute and missing,
+   is `broken` / `missing_script`. Inline-code forms do not probe later tokens.
 3. Shell form: the first token, when absolute and missing, is
-   `broken` / `missing_executable`. Then every interpreter token (`bash`, `sh`,
-   `zsh`, `node`, `python`, `python3`, matched by basename) followed by an
-   absolute token that does not exist is `broken` / `missing_script` — scanning
-   the whole line, so `cd x && bash /abs/script.sh` is covered.
-4. A command `timeout` that `isLegacyMillisecondHookTimeout` accepts:
-   `warning` / `legacy_ms_timeout`, reusing core's threshold rather than
-   restating it.
+   `broken` / `missing_executable`. It also scans interpreter tokens (`bash`,
+   `sh`, `zsh`, `node`, `python`, `python3`), including those after shell
+   command boundaries, while respecting options and inline-code arguments.
+4. A command `timeout` for which core's `describeHookTimeout` reports the
+   legacy-milliseconds source: `warning` / `legacy_ms_timeout`. This includes
+   numeric strings, so the diagnose and run paths cannot disagree on the form.
 5. Otherwise `ok`.
 
-Tokenisation honors single and double quotes, so a quoted absolute script path
-with spaces is probed as one path. Only absolute paths are probed: a bare name is
-resolved through PATH at run time, which a static read cannot decide. The probe
-checks existence, not the executable bit.
+Tokenisation honors single and double quotes, backslash escapes and shell
+operator boundaries, so a quoted absolute script path with spaces is one path
+rather than falsely constructed fragments. Only absolute paths are probed: a
+bare name is resolved through PATH at run time, which a static read cannot
+decide. The probe checks existence, not the executable bit.
 
 The timeout check applies to command hooks only, matching the helper's own
 documented scope; for `http` and `prompt` a large value is seconds, not a legacy
@@ -199,11 +217,11 @@ Each row carries its key, event, matcher, source, scope, resolved config,
 display text, health, disabled state, and its position within that scope's event
 list (definition index, hook index).
 
-The location is what makes deletion precise. Keys are computed from resolved
-values, while a write must edit the raw file, and the two differ whenever a
-`${VAR}` placeholder was expanded. Recording the position during enumeration
-lets the mutation splice the raw block at the same position instead of trying to
-match a key against unexpanded text.
+For commands, the key prefers the raw spelling, while health inspection and
+registry identity use the resolved view. The recorded position links both views
+to the same definition and lets a write splice the corresponding raw block at
+that position rather than trying to match an expanded key against the file's
+unexpanded text.
 
 Malformed definitions are skipped for display, mirroring the registry: a
 non-event key, a non-array definition list, a definition without a `hooks`
@@ -217,10 +235,17 @@ array, and a hook without its type's required literal field.
 2. a unique hook-key prefix;
 3. a unique hook `name`.
 
-More than one candidate at the first matching tier is an ambiguity error that
-lists the candidates, never a silent pick. No candidate is a not-found error.
-Exact key wins over prefix, so a name that happens to be a prefix of another
-hook's key cannot shadow the key the user pasted.
+An exact key identifies the persisted alias shared by the matching definitions.
+A prefix or name requires exactly one candidate; otherwise resolution reports
+ambiguity and lists the candidates. No candidate is a not-found error. Exact key
+wins over prefix, so a name that happens to be a prefix of another hook's key
+cannot shadow the key the user pasted.
+
+For deletion, an exact key must also identify one addressable definition among
+the writable scopes. Different definitions in different scopes that share this
+key require an explicit scope or a unique name; bucketed toggle/enable semantics
+do not license silently deleting one of them. System/SystemDefaults definitions
+are never edited, and an identical writable copy can be selected when one exists.
 
 #### Mutations
 
@@ -230,10 +255,13 @@ hook's key cannot shadow the key the user pasted.
   modified event subtree. The edited event array may be re-serialized normally.
   An empty
   result removes the key rather than writing `[]`.
-- Enabling removes both the key entry and the name entry for that hook, because
-  either form disables it. It then reports any other scope whose list still
-  disables the hook, so a union that survives the edit is not reported as
-  success.
+- Enabling removes the keys and name aliases that can safely target the hook.
+  A name also used by a different key remains, since deleting it would silently
+  re-enable that other definition. A non-settings hook's sole name alias is also
+  removable when no other key shares it. Runtime extension/session candidates
+  also participate in shared-name protection; they never become settings
+  definitions to delete. Any surviving scope is reported rather than claiming a
+  completed enable.
 - `remove` splices one hook out of the raw definition at the recorded location,
   drops the definition when its `hooks` array becomes empty, and drops the event
   key when its definition list becomes empty. Sibling hooks, sibling definitions,
@@ -249,9 +277,10 @@ resolved entries. To enable a hook, each raw placeholder is paired with its
 resolved counterpart, so a placeholder that currently resolves to its key or
 name is removed while unrelated placeholders retain their literal text. Every
 scope write is followed by an atomic reread that restores this resolved view
-before another toggle or remaining-scope check. A failed reread is surfaced as
-an error after the successful write; it must not turn a later toggle into the
-opposite operation or erase the fact that settings were saved.
+before another toggle or remaining-scope check. A readback failure keeps the
+fact that settings were saved and does not silently reverse the write. Interactive
+mutations still invoke their reload callback after such a failure; a saved write,
+a readback failure and a later reload failure are distinct outcomes.
 
 ### `qwen hooks` subcommands
 
@@ -263,25 +292,32 @@ subcommand, following the `sessions` and `mcp` parents. The subcommands live in
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `list [--broken] [--json]`                                      | Every settings-scope hook with key, source, event, matcher, enabled state and health. `--broken` keeps only broken/warning. |
 | `doctor [--json]`                                               | Health summary across scopes, one line per finding, and a copy-pasteable disable command for each broken hook.              |
-| `disable <target> [--scope user\|workspace] [--broken] [--all]` | Add the resolved key, every broken key, or set `disableAllHooks: true`.                                                     |
+| `disable <target> [--scope user\|workspace] [--broken] [--all]` | Add the stable v1 key, every broken key, or set `disableAllHooks: true`.                                                    |
 | `enable <target> [--scope user\|workspace] [--all]`             | Remove the key and name entries, or set `disableAllHooks: false`.                                                           |
 | `remove <target> [--scope user\|workspace]`                     | Delete one hook from the settings file that defines it.                                                                     |
 
 `--scope` defaults to `user` for the switch commands, because the user file is
 writable regardless of folder trust and the disabled lists are unioned. For
-`remove` the scope is optional and defaults to the scope that defines the hook,
-searching user then workspace; an explicit scope restricts the search.
+`remove` the scope is optional when it identifies one writable definition
+unambiguously. An explicit scope restricts both the search and the deletion.
+Distinct same-key definitions in different scopes must first be narrowed by
+`--scope` or a unique name.
 
 `--json` writes one JSON object per line to stdout, and notes go to stderr, so a
 pipeline never receives prose. Human output sanitizes hook-derived text before
 it reaches the terminal, following the `sessions list` precedent.
 
-The JSON text escapes DEL, C1 and the U+2028/U+2029 line separators. Its
+The JSON text escapes DEL, C1, the U+2028/U+2029 line separators and bidi controls. Its
 decoded keys, matchers and other strings remain unchanged while raw controls
 never reach the terminal or split JSONL records. Each row also carries
 `trusted`. An untrusted workspace hook is listed for management with
 `enabled: false`, `disabledReason: "untrusted-workspace"` and `trusted: false`;
-its health remains a read-only diagnosis.
+its health remains a read-only diagnosis. The standalone `enabled` value is a
+settings projection, not a promise that a pending-approval project hook executes;
+workspace rows explicitly carry `approvalState: "not-evaluated"`. The interactive
+listing and registry provide the finer runtime approval state for an active
+session. Persisting an individual `hooks.disabled` key is not a new CLI-side
+execution filter; PR 1 owns invocation filtering.
 
 Disable suggestions use `escapeShellArg` for ordinary shell syntax. When a Bash
 key contains C0, DEL or C1 terminal controls, an ANSI-C `$'…'` form uses byte or
@@ -302,10 +338,12 @@ the product, and a non-zero status would break `doctor --json | jq`.
 ### `/hooks` subcommands
 
 `hooksCommand.ts` keeps its current behaviour for a bare `/hooks`: dialog in
-interactive mode, listing otherwise. It gains `doctor`, `disable` and `enable`
-with the same target syntax as the CLI. Each mutation writes the settings, then
+interactive mode, listing otherwise. It gains `doctor`, `disable`, `enable` and
+`remove`, with the same target syntax as the CLI. `remove` accepts
+`--scope=user|workspace` in either `--scope value` or `--scope=value` form and
+refuses ambiguous full-key deletion. Each mutation writes the settings, then
 calls the existing `reloadHooksFromSettings` and reports the outcome as a
-message. Hook definitions reload in place only when a HookSystem is already
+message. A scope readback failure is still followed by this reload callback. Hook definitions reload in place only when a HookSystem is already
 active. On this base, the global `disableAllHooks` value is read-only after Config
 initialization, so saving it does not mutate the running switch. An inactive
 HookSystem or a mismatch between that running value and the saved one produces a
@@ -317,8 +355,11 @@ failure after a successful write.
 parser decodes that quoted argument rather than splitting it on whitespace.
 Repeated spaces, embedded quotes and escaped controls therefore survive the
 round trip. This preserves identity inside slash commands instead of introducing
-a new shell-quoting convention. A missing Config reports that the write was
-saved but no reload could run, rather than claiming the definitions reloaded.
+a new shell-quoting convention. When a suggestion is rendered through Inline
+Markdown, its code fence is chosen so it does not occur in the key, preventing
+backtick runs or emphasis markers from changing the copyable target. A missing
+Config reports that the write was saved but no reload could run, rather than
+claiming the definitions reloaded.
 
 An unknown subcommand returns the usage line instead of falling through to the
 dialog, so a typo is visible.
@@ -341,8 +382,9 @@ Enter and Escape behaviour are unchanged.
 
 Disabling from a TUI writes the user scope: that file is writable in an
 untrusted folder, and the union means the entry disables a project or system
-hook just the same. Enabling removes both key and name forms from the user and
-workspace lists. Administrator-owned scopes are never edited; if one still
+hook just the same. Enabling removes every safe key and name alias from the user
+and workspace lists, preserving aliases required by another distinct key.
+Administrator-owned scopes are never edited; if one still
 disables the hook, the notice names the remaining scope instead of claiming an
 enable. Session hooks are not toggleable: they are registered in memory by a
 skill or the SDK and have no settings entry to persist.
@@ -360,12 +402,11 @@ registry's disabled reason wins; the persisted switch is shown only for a row th
 registry still runs. The toggle key is consumed only when the current step has a
 hook row to act on.
 
-Ink records toggle intents, then runs them from the commit that includes the
-latest selection instead of invoking persistence with a target captured by the
-old render. A batch keeps every request and runs it in order; older async
-completions cannot overwrite the newest notice or row state. A later navigation
-that leaves no valid hook target cancels the pending action rather than acting
-on a hidden row.
+Ink resolves the selected target from the live cursor for each keypress and
+retains it with that request. A single-flight gate drains queued writes in order,
+so multiple move/press pairs cannot repeatedly act on the last row. Leaving the
+selection view advances a view generation; a subsequent ordinary `d` in the
+same burst cannot start a write against the hidden hook.
 
 OpenTUI reads the live cursor ref after a held-arrow burst, rather than the
 index captured by the old render. Like Enter, it also re-checks that this live
@@ -378,16 +419,17 @@ saved instead of mislabelling the whole toggle as a failed write.
 
 ## Design decisions and rationale
 
-- **Local contract helpers instead of waiting for core.** The three changes must
-  each build on the base revision. Duplicating roughly a hundred lines of key
-  and health logic for one release is cheaper than serialising the three PRs,
-  and the swap to core exports is a re-export once PR 1 lands.
+- **Local compatibility helpers instead of waiting for core.** The three changes
+  must each build on the base revision. Small local identity and diagnosis
+  helpers unblock this slice, which remains the only writer of its settings
+  mutations; compatible behavior can converge once the PRs land.
 - **Persisted state, not a runtime claim.** Because core does not read
   `hooks.disabled` on this base, messages and markers describe the persisted
   switch. Claiming a hook stopped running would be false until PR 1 lands.
-- **Location-based deletion instead of key matching.** Keys are derived from
-  resolved values; the file holds raw values. Position is the only identity that
-  survives both readings.
+- **Location-based deletion instead of key matching.** Command identity prefers
+  the raw spelling; health and execution use resolved values. The definition
+  position ties those projections to the same raw file entry. Distinct writable
+  definitions sharing a key must be narrowed instead of silently deleting one.
 - **Union semantics for the disabled lists.** It lets a user disable a system or
   extension hook from their own file, which is the only file they can write.
 - **`platform_path_mismatch` is always broken on a foreign platform.** The
@@ -424,11 +466,13 @@ saved instead of mislabelling the whole toggle as a failed write.
   and the write happen in one command invocation against one loaded settings
   object. A concurrent external writer is the same exposure every settings write
   in the CLI already has.
-- **Quote-aware but not shell-aware tokenisation.** The probe splits on
-  whitespace honoring quotes, and does not interpret shell syntax such as
-  variable expansion or subshells. It only ever stats absolute paths it finds, so
-  an unexpanded path can be missed; the macOS-path rule is deliberately textual
-  and reports broken even when such a path exists here.
+- **The probe is intentionally not a shell evaluator.** It honors quotes,
+  backslash escapes and command/operator boundaries and understands interpreter
+  flags, including inline-code forms, but it does not expand variables, globs,
+  command substitutions or heredocs. Unsafe-to-probe forms are left undiagnosed;
+  it only checks existence of suitable absolute paths, and never executes them.
+  A macOS-path mismatch remains a read-only textual diagnosis even when that
+  path happens to exist on this host.
 
 ## Validation plan
 
@@ -460,7 +504,9 @@ saved instead of mislabelling the whole toggle as a failed write.
 - `qwen hooks remove` deletes exactly one hook, keeps its siblings, and removes
   the definition when it becomes empty.
 - An ambiguous prefix or name is refused with the candidate list.
-- `/hooks doctor|disable|enable` report a clear result and reload the hook system.
+- `/hooks doctor|disable|enable|remove` report a clear result and reload the
+  hook system. A distinct same-key writer in another scope is not silently
+  selected without an explicit scope or unique name.
 - Both dialogs show health markers and toggle a hook with `d` or Space, with
   Escape and Enter behaviour unchanged.
 - No test touches the real `~/.qwen`.

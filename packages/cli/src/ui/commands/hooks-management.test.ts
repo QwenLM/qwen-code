@@ -172,6 +172,49 @@ describe('/hooks management subcommands', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it('requires a scope for distinct same-key definitions across scopes', async () => {
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [
+        commandHook('echo shared', { name: 'user-copy' }),
+      ]),
+    });
+    fixture.writeWorkspace({
+      hooks: hookBlock('Stop', [
+        commandHook('echo shared', { name: 'workspace-copy' }),
+      ]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const key = computeHookKey(
+      commandHook('echo shared') as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    const userBefore = fixture.readUser();
+    const beforeWorkspace = fixture.readWorkspace();
+    const result = await run(`remove ${JSON.stringify(key)}`);
+    expect(result).toMatchObject({ messageType: 'error' });
+    expect((result as { content: string }).content).toContain('across scopes');
+    expect(fixture.readUser()).toEqual(userBefore);
+    expect(fixture.readWorkspace()).toEqual(beforeWorkspace);
+    expect(reload).not.toHaveBeenCalled();
+    const removed = await run(
+      `remove ${JSON.stringify(key)} --scope workspace`,
+    );
+    expect(removed).toMatchObject({ messageType: 'info' });
+    expect(fixture.readWorkspace()['hooks']).toBeUndefined();
+    expect(fixture.readUser()).toEqual(userBefore);
+    expect(reload).toHaveBeenCalledOnce();
+    await run('remove user-copy --scope user');
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown> | undefined)?.[
+        'Stop'
+      ],
+    ).toBeUndefined();
+  });
+
   it('does not let a missing --scope value consume the next flag', async () => {
     const before = fixture.readUser();
     const result = await run('remove --scope --all');
@@ -378,6 +421,20 @@ describe('/hooks management subcommands', () => {
     expect(content).toContain('reloading failed');
     expect(content).toContain('reload blew up');
     expect(disabledOf(fixture.readUser())).toEqual([key]);
+  });
+
+  it('retains the write and retries the hook reload after readback fails', async () => {
+    vi.spyOn(settings, 'reloadScopesFromDiskAtomically').mockReturnValueOnce(
+      false,
+    );
+    const key = keyOf('echo healthy');
+    const result = await run(`disable ${key}`);
+    const content = (result as { content: string }).content;
+    expect(result).toMatchObject({ messageType: 'info' });
+    expect(content).toContain('Hooks were saved, but reloading failed');
+    expect(content).not.toContain('Failed to update hooks');
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+    expect(reload).toHaveBeenCalledOnce();
   });
 
   it('surfaces a settings write failure', async () => {

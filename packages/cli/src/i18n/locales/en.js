@@ -3057,8 +3057,20 @@ export default {
     'Tip: Use /btw to ask a quick side question without interrupting the current work',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)',
-  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
-    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+  'A target is required.': 'A target is required.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+  'Removed {{key}} from {{scope}} settings.':
+    'Removed {{key}} from {{scope}} settings.',
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" matches more than one hook: {{candidates}}',
   'No hook matches "{{target}}".': 'No hook matches "{{target}}".',
@@ -3068,8 +3080,6 @@ export default {
   'Disable: /hooks disable {{key}}': 'Disable: /hooks disable {{key}}',
   'Disable every broken hook: /hooks disable --broken':
     'Disable every broken hook: /hooks disable --broken',
-  'All hooks disabled (disableAllHooks: true in user settings).':
-    'All hooks disabled (disableAllHooks: true in user settings).',
   'No broken hooks found.': 'No broken hooks found.',
   'Disabled {{count}} broken hook(s) in user settings.':
     'Disabled {{count}} broken hook(s) in user settings.',
@@ -3096,8 +3106,6 @@ export default {
     'Hooks were saved, but reloading failed: {{error}}',
   'Session hooks cannot be toggled: they are registered for this session only.':
     'Session hooks cannot be toggled: they are registered for this session only.',
-  'Hook disabled in user settings.': 'Hook disabled in user settings.',
-  'Hook enabled in user settings.': 'Hook enabled in user settings.',
   'Hook enabled in {{scopes}} settings.':
     'Hook enabled in {{scopes}} settings.',
   'Hook disabled in {{scopes}} settings.':

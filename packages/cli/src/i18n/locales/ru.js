@@ -3095,8 +3095,20 @@ export default {
     'Подсказка: используйте /btw, чтобы задать короткий побочный вопрос, не прерывая текущую работу',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(Модель попыталась вызвать {{tool}} вместо прямого ответа. Переформулируйте вопрос или задайте его в основном разговоре.)',
-  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
-    'Использование: /hooks [list | doctor | disable <цель|--broken|--all> | enable <цель|--all>]',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+  'A target is required.': 'A target is required.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+  'Removed {{key}} from {{scope}} settings.':
+    'Removed {{key}} from {{scope}} settings.',
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" соответствует нескольким хукам: {{candidates}}',
   'No hook matches "{{target}}".': 'Ни один хук не соответствует "{{target}}".',
@@ -3106,8 +3118,6 @@ export default {
   'Disable: /hooks disable {{key}}': 'Отключить: /hooks disable {{key}}',
   'Disable every broken hook: /hooks disable --broken':
     'Отключить все сломанные хуки: /hooks disable --broken',
-  'All hooks disabled (disableAllHooks: true in user settings).':
-    'Все хуки отключены (disableAllHooks: true в пользовательских настройках).',
   'No broken hooks found.': 'Сломанных хуков не найдено.',
   'Disabled {{count}} broken hook(s) in user settings.':
     'Отключено сломанных хуков в пользовательских настройках: {{count}}.',
@@ -3135,10 +3145,6 @@ export default {
     'Хуки сохранены, но перезагрузка не удалась: {{error}}',
   'Session hooks cannot be toggled: they are registered for this session only.':
     'Хуки сеанса нельзя переключить: они зарегистрированы только для этого сеанса.',
-  'Hook disabled in user settings.':
-    'Хук отключён в пользовательских настройках.',
-  'Hook enabled in user settings.':
-    'Хук включён в пользовательских настройках.',
   'Hook enabled in {{scopes}} settings.':
     'Хук включён в настройках {{scopes}}.',
   'Hook disabled in {{scopes}} settings.':

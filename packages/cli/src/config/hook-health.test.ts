@@ -181,6 +181,20 @@ describe('inspectHookHealth', () => {
     });
   });
 
+  it('treats inline --eval= code as code, not a following script path', () => {
+    const missing = path.join(directory, 'absent.js');
+    expect(
+      inspectHookHealth(
+        command('node', {
+          args: ['--eval=process.exit(0)', missing],
+        }),
+      ),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(command(`node --eval='process.exit(0)' ${missing}`)),
+    ).toEqual({ status: 'ok' });
+  });
+
   it('probes a script after interpreter options', () => {
     const script = path.join(directory, 'absent.sh');
     expect(inspectHookHealth(command(`bash -e ${script}`)).code).toBe(

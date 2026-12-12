@@ -8,7 +8,7 @@ import type { Argv, CommandModule } from 'yargs';
 import { SettingScope } from '../../config/settings.js';
 import {
   collectManagedHooks,
-  hasUniqueRemovableDefinition,
+  removableDefinitionConflict,
   removeHookFromSettings,
 } from '../../config/hook-management.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
@@ -59,7 +59,13 @@ export function handleRemove(argv: RemoveArgs): void {
     }
     hook = writable;
   }
-  if (!hasUniqueRemovableDefinition(hooks, hook, argv.target)) {
+  const conflict = removableDefinitionConflict(pool, hook, argv.target);
+  if (conflict === 'scope') {
+    failWith(
+      'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+    );
+  }
+  if (conflict !== undefined) {
     failWith(
       'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
     );

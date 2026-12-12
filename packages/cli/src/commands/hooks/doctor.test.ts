@@ -99,6 +99,24 @@ describe('qwen hooks doctor', () => {
     expect(text).toContain('absent.sh');
   });
 
+  it('does not suggest an unsupported deletion scope for system hooks', () => {
+    fixture.writeSystem({
+      hooks: hookBlock('Stop', [
+        commandHook('/Deps/dev/no-tool', { name: 'admin-only' }),
+      ]),
+    });
+    handleDoctor({ json: true });
+    const report = JSON.parse(state.out[0]!);
+    const system = report.findings.find(
+      (finding: { scope: string }) => finding.scope === 'system',
+    );
+    expect(system.name).toBe('admin-only');
+    expect(system.removeCommand).toBeNull();
+    expect(state.out.join('\n')).not.toContain(
+      'qwen hooks remove admin-only --scope system',
+    );
+  });
+
   it('prints a pasteable disable command for each broken hook', () => {
     handleDoctor({});
     const suggestions = state.out.filter((line) =>

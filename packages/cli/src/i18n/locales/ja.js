@@ -2188,8 +2188,20 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     '自動スキル管理による変更は信頼済みのワークスペースでのみ利用できます。`/trust` でこのフォルダーを信頼してから、もう一度お試しください。',
   'Kept model as {{model}}': 'モデルは {{model}} のままです',
-  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
-    '使い方: /hooks [list | doctor | disable <ターゲット|--broken|--all> | enable <ターゲット|--all>]',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+  'A target is required.': 'A target is required.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+  'Removed {{key}} from {{scope}} settings.':
+    'Removed {{key}} from {{scope}} settings.',
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" は複数のフックに一致します: {{candidates}}',
   'No hook matches "{{target}}".':
@@ -2200,8 +2212,6 @@ export default {
   'Disable: /hooks disable {{key}}': '無効化: /hooks disable {{key}}',
   'Disable every broken hook: /hooks disable --broken':
     '破損したフックをすべて無効化: /hooks disable --broken',
-  'All hooks disabled (disableAllHooks: true in user settings).':
-    'すべてのフックを無効化しました（ユーザー設定の disableAllHooks: true）。',
   'No broken hooks found.': '破損したフックは見つかりませんでした。',
   'Disabled {{count}} broken hook(s) in user settings.':
     'ユーザー設定で {{count}} 件の破損フックを無効化しました。',
@@ -2229,8 +2239,6 @@ export default {
     'フックは保存されましたが、再読み込みに失敗しました: {{error}}',
   'Session hooks cannot be toggled: they are registered for this session only.':
     'セッションフックは切り替えできません: このセッション用にのみ登録されています。',
-  'Hook disabled in user settings.': 'ユーザー設定でフックを無効化しました。',
-  'Hook enabled in user settings.': 'ユーザー設定でフックを有効化しました。',
   'Hook enabled in {{scopes}} settings.':
     '{{scopes}}設定でフックを有効化しました。',
   'Hook disabled in {{scopes}} settings.':

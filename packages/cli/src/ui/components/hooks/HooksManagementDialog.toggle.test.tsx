@@ -14,7 +14,10 @@ import { useKeypress } from '../../hooks/useKeypress.js';
 import type { Key } from '../../contexts/KeypressContext.js';
 import { loadSettings } from '../../../config/settings.js';
 import type { LoadedSettings } from '../../../config/settings.js';
-import { computeHookKey } from '../../../config/hook-management.js';
+import {
+  collectManagedHooks,
+  computeHookKey,
+} from '../../../config/hook-management.js';
 import { toggleHookFromDialog } from './hook-toggle.js';
 import {
   HookEventName,
@@ -160,6 +163,37 @@ describe('HooksManagementDialog toggling', () => {
     });
   });
 
+  it('persists the same raw placeholder key used by the CLI', async () => {
+    vi.stubEnv('DIALOG_RAW_VALUE', 'expanded-value');
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [
+        commandHook('echo ${DIALOG_RAW_VALUE}', { name: 'raw-dialog' }),
+      ]),
+    });
+    settings = loadSettings(fixture.workspace, { workspaceTrusted: true });
+    await openFirstHandler();
+    await pressKey('d');
+    const rawKey = computeHookKey(
+      commandHook('echo ${DIALOG_RAW_VALUE}') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    const resolvedKey = computeHookKey(
+      commandHook('echo expanded-value') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    expect(rawKey).not.toBe(resolvedKey);
+    await vi.waitFor(() => {
+      expect(disabledOf(fixture.readUser())).toEqual([rawKey]);
+    });
+    const collected = collectManagedHooks(
+      loadSettings(fixture.workspace, { workspaceTrusted: true }),
+    ).hooks;
+    expect(collected).toHaveLength(1);
+    expect(collected[0]?.disabled).toBe(true);
+  });
+
   it('toggles back on a second press and keeps the sibling untouched', async () => {
     const { lastFrame } = await openFirstHandler();
     await pressKey('d');
@@ -203,6 +237,18 @@ describe('HooksManagementDialog toggling', () => {
     expect(rendered.lastFrame()).not.toContain('no active hook system');
   });
 
+  it('does not toggle a hidden handler after Escape and d in one batch', async () => {
+    await openFirstHandler();
+    const before = fixture.readUser();
+    const handler = mockedUseKeypress.mock.calls.at(-1)?.[0];
+    expect(handler).toBeDefined();
+    await act(async () => {
+      handler!(createKey('escape'));
+      handler!(createKey('d'));
+    });
+    expect(fixture.readUser()).toEqual(before);
+  });
+
   it('toggles the live selection after down and d in one keyboard burst', async () => {
     await openFirstHandler();
     const handler = mockedUseKeypress.mock.calls.at(-1)?.[0];
@@ -218,6 +264,39 @@ describe('HooksManagementDialog toggling', () => {
     );
     await vi.waitFor(() => {
       expect(disabledOf(fixture.readUser())).toEqual([key]);
+    });
+  });
+
+  it('keeps each target when two down+d pairs arrive in one batch', async () => {
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [
+        commandHook(brokenCommand),
+        commandHook('echo healthy'),
+        commandHook('echo third'),
+      ]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    await openFirstHandler();
+    const handler = mockedUseKeypress.mock.calls.at(-1)?.[0];
+    expect(handler).toBeDefined();
+    await act(async () => {
+      handler!(createKey('down'));
+      handler!(createKey('d'));
+      handler!(createKey('down'));
+      handler!(createKey('d'));
+    });
+    const keys = ['echo healthy', 'echo third'].map((command) =>
+      computeHookKey(
+        commandHook(command) as unknown as HookConfig,
+        'PreToolUse',
+        undefined,
+      ),
+    );
+    await vi.waitFor(() => {
+      expect(disabledOf(fixture.readUser())).toEqual(keys);
     });
   });
 
@@ -302,7 +381,7 @@ describe('HooksManagementDialog toggling', () => {
     });
   });
 
-  it('keeps only the newest toggle notice when reloads finish out of order', async () => {
+  it('drains queued toggles in order and keeps only the last notice', async () => {
     let finishFirst: (() => void) | undefined;
     vi.mocked(toggleHookFromDialog)
       .mockImplementationOnce(
@@ -314,15 +393,45 @@ describe('HooksManagementDialog toggling', () => {
       .mockResolvedValueOnce('Second toggle saved');
     const { lastFrame } = await openFirstHandler();
     await pressKey('d');
-    expect(finishFirst).toBeDefined();
+    await vi.waitFor(() => expect(finishFirst).toBeDefined());
     await pressKey('d');
-    await vi.waitFor(() => {
-      expect(lastFrame()).toContain('Second toggle saved');
-    });
+    expect(toggleHookFromDialog).toHaveBeenCalledTimes(1);
     try {
       await act(async () => finishFirst?.());
-      expect(lastFrame()).toContain('Second toggle saved');
+      await vi.waitFor(() => {
+        expect(lastFrame()).toContain('Second toggle saved');
+        expect(toggleHookFromDialog).toHaveBeenCalledTimes(2);
+      });
       expect(lastFrame()).not.toContain('First toggle saved');
+    } finally {
+      vi.mocked(toggleHookFromDialog).mockRestore();
+    }
+  });
+
+  it('releases the queue and shows the error after a toggle rejects', async () => {
+    let finishSecond: (() => void) | undefined;
+    vi.mocked(toggleHookFromDialog)
+      .mockRejectedValueOnce(new Error('first toggle failed'))
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            finishSecond = () => resolve('Second toggle saved');
+          }),
+      );
+    try {
+      const { lastFrame } = await openFirstHandler();
+      await pressKey('d');
+      await pressKey('d');
+      await vi.waitFor(() => {
+        expect(lastFrame()).toContain('Failed to toggle hook');
+        expect(lastFrame()).toContain('first toggle failed');
+        expect(finishSecond).toBeDefined();
+      });
+      await act(async () => finishSecond?.());
+      await vi.waitFor(() => {
+        expect(lastFrame()).toContain('Second toggle saved');
+        expect(toggleHookFromDialog).toHaveBeenCalledTimes(2);
+      });
     } finally {
       vi.mocked(toggleHookFromDialog).mockRestore();
     }

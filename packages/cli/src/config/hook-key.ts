@@ -19,20 +19,32 @@ export type HookTargetResolution<
   | { ok: true; hook: T }
   | { ok: false; reason: 'not-found' | 'ambiguous'; candidates: T[] };
 
-function canonicalHookJson(config: HookConfig): string {
+interface RawCommandSpelling {
+  readonly command?: unknown;
+  readonly args?: unknown;
+  readonly commandForDisplay?: unknown;
+  readonly argsForDisplay?: unknown;
+}
+
+function canonicalHookJson(
+  config: HookConfig,
+  rawConfig?: RawCommandSpelling,
+): string {
   if (config.type === HookType.Command) {
-    // PR1 adds this optional raw spelling; current main resolves only args.
-    const rawCommand = (
-      config as typeof config & { commandForDisplay?: unknown }
-    ).commandForDisplay;
+    const rawCommand =
+      (config as RawCommandSpelling).commandForDisplay ??
+      rawConfig?.commandForDisplay;
     const command =
-      typeof rawCommand === 'string' ? rawCommand : config.command;
-    return Array.isArray(config.args)
-      ? JSON.stringify({
-          type: 'command',
-          command,
-          args: config.argsForDisplay ?? config.args,
-        })
+      typeof rawCommand === 'string'
+        ? rawCommand
+        : typeof rawConfig?.command === 'string'
+          ? rawConfig.command
+          : config.command;
+    const rawArgs =
+      config.argsForDisplay ?? rawConfig?.argsForDisplay ?? rawConfig?.args;
+    const args = Array.isArray(rawArgs) ? rawArgs : config.args;
+    return Array.isArray(args)
+      ? JSON.stringify({ type: 'command', command, args })
       : JSON.stringify({ type: 'command', command });
   }
   if (config.type === HookType.Http) {
@@ -60,9 +72,10 @@ export function computeHookKey(
   config: HookConfig,
   eventName: string,
   matcher?: string,
+  rawConfig?: RawCommandSpelling,
 ): string {
   const digest = createHash('sha256')
-    .update(canonicalHookJson(config))
+    .update(canonicalHookJson(config, rawConfig))
     .digest('hex')
     .slice(0, 16);
   return `v1:${eventName}:${matcher || '*'}:${digest}`;
@@ -108,19 +121,14 @@ export function disabledHookEntries(
   ];
 }
 
-/** Do not let removing a shared name re-enable a different named sibling. */
+/** Preserve aliases that would otherwise re-enable a distinct-key sibling. */
 export function removableDisabledHookEntries(
   hooks: readonly HookIdentityTarget[],
   target: HookIdentityTarget,
 ): string[] {
-  const keysByName = new Map<string, Set<string>>();
-  for (const hook of hooks) {
-    if (hook.name === undefined) continue;
-    const keys = keysByName.get(hook.name) ?? new Set<string>();
-    keys.add(hook.key);
-    keysByName.set(hook.name, keys);
-  }
   return disabledHookEntries(hooks, target).filter(
-    (entry) => entry === target.key || keysByName.get(entry)?.size === 1,
+    (entry) =>
+      entry === target.key ||
+      !hooks.some((hook) => hook.name === entry && hook.key !== target.key),
   );
 }

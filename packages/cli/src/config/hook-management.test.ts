@@ -327,6 +327,18 @@ describe('hook management with real settings files', () => {
     ).toEqual([hook.key]);
   });
 
+  it('can enable a non-settings hook disabled only by its name', () => {
+    fixture.writeUser({ hooks: { disabled: ['extension-alias'] } });
+    const settings = settingsOf(fixture);
+    const target = {
+      key: 'v1:SessionStart:*:extension',
+      name: 'extension-alias',
+    };
+    expect(toggleHookDisabled(settings, target)).toBe(false);
+    expect(fixture.readUser()['hooks']).toBeUndefined();
+    expect(fixture.readUser()['hooks']).toBeUndefined();
+  });
+
   it('keeps resolved disabled state after writing raw placeholders', () => {
     const keyB = computeHookKey(
       commandHook('echo b') as unknown as HookConfig,

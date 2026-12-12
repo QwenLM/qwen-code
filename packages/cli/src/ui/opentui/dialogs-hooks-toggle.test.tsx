@@ -400,6 +400,38 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     expect(screen.getByText('disabled (hooks.disabled)')).toBeTruthy();
   });
 
+  it('retains a valid name for alias state, detail display and toggle identity', async () => {
+    const named: HookConfig = {
+      type: HookType.Command,
+      command: BROKEN_COMMAND,
+      name: 'named-open-tui',
+    };
+    fixture.writeUser({ hooks: { disabled: ['named-open-tui'] } });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const onToggleHook = vi.fn();
+    render(
+      <OpenTuiHooksDialog
+        config={configWith([], [named])}
+        settings={settings}
+        onClose={vi.fn()}
+        onToggleHook={onToggleHook}
+      />,
+    );
+    await press('return');
+    await press('return');
+    expect(screen.getByText(/disabled \(hooks\.disabled\)/)).toBeTruthy();
+    await press('return');
+    expect(screen.getByText('named-open-tui')).toBeTruthy();
+    await press('d');
+    expect(onToggleHook).toHaveBeenCalledTimes(1);
+    expect(onToggleHook.mock.calls[0]![0]).toMatchObject({
+      name: 'named-open-tui',
+    });
+  });
+
   it('does not toggle a hidden handler when Escape and d arrive in one burst', async () => {
     const onToggleHook = vi.fn();
     await openHandlers(onToggleHook);

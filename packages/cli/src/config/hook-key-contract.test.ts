@@ -4,14 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { loadSettings, SettingScope } from './settings.js';
 import {
   computeHookKey,
   disabledHookEntries,
   removableDisabledHookEntries,
 } from './hook-key.js';
+import { collectManagedHooks } from './hook-management.js';
+import {
+  commandHook,
+  createHookSettingsFixture,
+  hookBlock,
+  type HookSettingsFixture,
+} from '../test-utils/hook-settings-fixture.js';
 
 describe('persistent hook identities', () => {
   it('pins the v1 command digest rather than comparing computed values', () => {
@@ -36,6 +44,20 @@ describe('persistent hook identities', () => {
     expect(computeHookKey(config, 'PreToolUse')).toBe(
       computeHookKey(raw, 'PreToolUse'),
     );
+  });
+
+  it('clears a non-settings hook name alias only when no different key shares it', () => {
+    const extension = { key: 'v1:SessionStart:*:extension', name: 'alias' };
+    expect(removableDisabledHookEntries([], extension)).toEqual([
+      extension.key,
+      extension.name,
+    ]);
+    expect(
+      removableDisabledHookEntries(
+        [extension, { key: 'v1:SessionStart:*:other', name: 'alias' }],
+        extension,
+      ),
+    ).toEqual([extension.key]);
   });
 
   it('retains the function id in the v1 digest', () => {
@@ -77,5 +99,53 @@ describe('persistent hook identities', () => {
       'first',
       'other',
     ]);
+  });
+});
+
+describe('settings-backed environment identities', () => {
+  let fixture: HookSettingsFixture;
+
+  beforeEach(() => {
+    fixture = createHookSettingsFixture('hook-key-raw-settings-');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fixture.dispose();
+  });
+
+  it('keeps the same real parsed keys when the environment changes', () => {
+    vi.stubEnv('HOOK_KEY_VALUE', 'first-value');
+    vi.stubEnv('HOOK_KEY_BINARY', 'first-binary');
+    const raw = [
+      commandHook('echo ${HOOK_KEY_VALUE}'),
+      commandHook('${HOOK_KEY_BINARY}', { args: ['fixed'] }),
+    ];
+    fixture.writeUser({ hooks: hookBlock('Stop', raw) });
+    const settings = loadSettings(fixture.workspace, {
+      workspaceTrusted: true,
+    });
+    const before = collectManagedHooks(settings).hooks;
+    expect(before.map((hook) => hook.config)).toMatchObject([
+      { type: HookType.Command, command: 'echo first-value' },
+      { type: HookType.Command, command: 'first-binary' },
+    ]);
+    vi.stubEnv('HOOK_KEY_VALUE', 'second-value');
+    vi.stubEnv('HOOK_KEY_BINARY', 'second-binary');
+    expect(settings.reloadScopesFromDiskAtomically([SettingScope.User])).toBe(
+      true,
+    );
+    const after = collectManagedHooks(settings).hooks;
+    expect(after.map((hook) => hook.config)).toMatchObject([
+      { type: HookType.Command, command: 'echo second-value' },
+      { type: HookType.Command, command: 'second-binary' },
+    ]);
+    expect(after.map((hook) => hook.key)).toEqual(
+      before.map((hook) => hook.key),
+    );
+    const onDisk = fixture.readUser()['hooks'] as Record<string, unknown>;
+    expect(
+      (onDisk['Stop'] as Array<Record<string, unknown>>)[0]!['hooks'],
+    ).toEqual(raw);
   });
 });

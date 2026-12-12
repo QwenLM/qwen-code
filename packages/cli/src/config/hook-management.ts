@@ -52,8 +52,10 @@ export interface ManagedHook {
   config: HookConfig;
   name?: string;
   displayText: string;
-  /** Registry identity used for duplicate collapse and removal disambiguation. */
+  /** Registry identity used for duplicate collapse, not definition equality. */
   readonly registryKey?: string;
+  /** All raw fields of the containing definition, used only for deletion. */
+  readonly rawDefinitionKey?: string;
   health: HookHealthStatus;
   /** Disabled by an entry in any scope's `hooks.disabled`, or by name. */
   disabled: boolean;
@@ -110,6 +112,28 @@ export function toDisplayableHookConfig(config: HookConfig): HookConfig {
  * A settings hook the registry would accept, or undefined. Function hooks
  * cannot come from settings JSON: their callback is not serializable.
  */
+function originalEventDefinitions(
+  originalSettings: Record<string, unknown>,
+  eventName: string,
+): unknown[] {
+  const hooks = originalSettings['hooks'];
+  if (!isRecord(hooks)) return [];
+  const definitions = hooks[eventName];
+  return Array.isArray(definitions) ? definitions : [];
+}
+
+function rawDefinitionIdentity(definition: unknown): string | undefined {
+  return JSON.stringify(definition, (_key, value) =>
+    isRecord(value)
+      ? Object.fromEntries(
+          Object.entries(value).sort(([left], [right]) =>
+            left.localeCompare(right),
+          ),
+        )
+      : value,
+  );
+}
+
 function asSettingsHookConfig(raw: unknown): HookConfig | undefined {
   if (!isRecord(raw)) return undefined;
   const type = raw['type'];
@@ -189,7 +213,7 @@ export function disabledEntryUnion(settings: LoadedSettings): Set<string> {
 export function scopesStillDisabling(
   settings: LoadedSettings,
   hook: Pick<ManagedHook, 'key' | 'name'>,
-  candidates?: readonly ManagedHook[],
+  candidates?: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>>,
 ): SettingScope[] {
   const entriesForHook = disabledHookEntries(
     candidates ?? collectManagedHooks(settings).hooks,
@@ -199,6 +223,23 @@ export function scopesStillDisabling(
     const entries = readDisabledEntries(settings, scope);
     return entriesForHook.some((entry) => entries.includes(entry));
   });
+}
+
+function hookRegistryKeyFor(
+  config: HookConfig,
+  eventName: HookEventName,
+  matcher: unknown,
+  sequential: unknown,
+): string | undefined {
+  const parts = [
+    eventName,
+    primitivePart(hookRegistryIdentity(config, eventName)),
+    primitivePart(matcher),
+    primitivePart(sequential),
+  ];
+  return parts.every((part) => part !== undefined)
+    ? JSON.stringify(parts)
+    : undefined;
 }
 
 /**
@@ -231,6 +272,22 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
         continue;
       }
       const event = eventName as HookEventName;
+      const originalDefinitions =
+        scope === SettingScope.System
+          ? [
+              ...originalEventDefinitions(
+                settings.forScope(SettingScope.SystemDefaults).originalSettings,
+                eventName,
+              ),
+              ...originalEventDefinitions(
+                settings.forScope(SettingScope.System).originalSettings,
+                eventName,
+              ),
+            ]
+          : originalEventDefinitions(
+              settings.forScope(scope).originalSettings,
+              eventName,
+            );
       definitions.forEach((definition, definitionIndex) => {
         if (!isRecord(definition) || !Array.isArray(definition['hooks'])) {
           return;
@@ -243,21 +300,28 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
           const config = asSettingsHookConfig(raw);
           if (!config) return;
           const sourceConfig = raw as unknown as HookConfig;
-          const parts = [
-            eventName,
-            source,
-            primitivePart(hookRegistryIdentity(sourceConfig, event)),
-            primitivePart(definition['matcher']),
-            primitivePart(definition['sequential']),
-          ];
-          const registryKey = parts.every((part) => part !== undefined)
-            ? JSON.stringify(parts)
-            : undefined;
+          const registryKey = hookRegistryKeyFor(
+            sourceConfig,
+            event,
+            definition['matcher'],
+            definition['sequential'],
+          );
           if (registryKey !== undefined) {
             if (seen.has(registryKey)) return;
             seen.add(registryKey);
           }
-          const key = computeHookKey(sourceConfig, eventName, matcher);
+          const originalDefinition = originalDefinitions[definitionIndex];
+          const originalHook =
+            isRecord(originalDefinition) &&
+            Array.isArray(originalDefinition['hooks'])
+              ? originalDefinition['hooks'][hookIndex]
+              : undefined;
+          const key = computeHookKey(
+            sourceConfig,
+            eventName,
+            matcher,
+            isRecord(originalHook) ? originalHook : undefined,
+          );
           const invalidName =
             isRecord(raw) &&
             raw['name'] !== undefined &&
@@ -266,6 +330,13 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
           hooks.push({
             key,
             registryKey,
+            rawDefinitionKey:
+              isRecord(originalDefinition) && isRecord(originalHook)
+                ? rawDefinitionIdentity({
+                    ...originalDefinition,
+                    hooks: [originalHook],
+                  })
+                : undefined,
             eventName: event,
             matcher: matcher || '*',
             source,
@@ -299,21 +370,83 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
   };
 }
 
-/** A full key must not silently choose between distinct physical definitions. */
-export function hasUniqueRemovableDefinition(
+/** Match a settings-backed runtime row to the first source entry its registry keeps. */
+export function hookKeyForRuntimeRow(
+  hooks: readonly ManagedHook[],
+  row: {
+    source: HooksConfigSource;
+    eventName: HookEventName;
+    config: HookConfig;
+    matcher?: string;
+    sequential?: boolean;
+  },
+): string | undefined {
+  if (
+    row.source === HooksConfigSource.Extensions ||
+    row.source === HooksConfigSource.Session
+  ) {
+    return undefined;
+  }
+  const registryKey = hookRegistryKeyFor(
+    row.config,
+    row.eventName,
+    row.matcher,
+    row.sequential,
+  );
+  const matches = hooks.filter(
+    (candidate) =>
+      candidate.source === row.source &&
+      candidate.eventName === row.eventName &&
+      candidate.registryKey === registryKey,
+  );
+  const candidates =
+    matches.length > 0
+      ? matches
+      : hooks.filter(
+          (candidate) =>
+            candidate.source === row.source &&
+            candidate.eventName === row.eventName,
+        );
+  return new Set(candidates.map((candidate) => candidate.key)).size === 1
+    ? candidates[0]?.key
+    : undefined;
+}
+
+/** Why an exact key cannot identify one physical definition for deletion. */
+export function removableDefinitionConflict(
   hooks: readonly ManagedHook[],
   hook: ManagedHook,
   target: string,
-): boolean {
-  if (target !== hook.key) return true;
-  const alternatives = hooks.filter(
+): 'scope' | 'same-key' | undefined {
+  if (target !== hook.key) return undefined;
+  const scoped = hooks.filter(
     (candidate) => candidate.scope === hook.scope && candidate.key === hook.key,
   );
-  if (alternatives.length === 1) return true;
-  return (
-    alternatives.every((candidate) => candidate.registryKey !== undefined) &&
-    new Set(alternatives.map((candidate) => candidate.registryKey)).size === 1
-  );
+  if (
+    new Set(scoped.map((candidate) => candidate.rawDefinitionKey)).size > 1 &&
+    scoped.every((candidate) => candidate.rawDefinitionKey !== undefined)
+  ) {
+    return 'same-key';
+  }
+  if (
+    scoped.length > 1 &&
+    scoped.some((candidate) => candidate.rawDefinitionKey === undefined)
+  ) {
+    return 'same-key';
+  }
+  if (
+    hooks.some(
+      (candidate) =>
+        candidate.scope !== hook.scope &&
+        candidate.key === hook.key &&
+        (candidate.scope === SettingScope.User ||
+          candidate.scope === SettingScope.Workspace) &&
+        candidate.rawDefinitionKey !== hook.rawDefinitionKey,
+    )
+  ) {
+    return 'scope';
+  }
+  return undefined;
 }
 
 /** An identifier that deletes the intended definition rather than a sibling. */
@@ -327,7 +460,9 @@ export function removableHookIdentifier(
   ) {
     return null;
   }
-  if (hasUniqueRemovableDefinition(hooks, hook, hook.key)) return hook.key;
+  if (removableDefinitionConflict(hooks, hook, hook.key) === undefined) {
+    return hook.key;
+  }
   if (hook.name === undefined) return null;
   return hooks.filter(
     (candidate) =>
@@ -433,16 +568,19 @@ export function writeDisableAllHooks(
  */
 export function toggleHookDisabled(
   settings: LoadedSettings,
-  target: { key: string; name?: string },
+  target: Pick<ManagedHook, 'key' | 'name'>,
+  additionalTargets: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>> = [],
 ): boolean {
   const { hooks } = collectManagedHooks(settings);
-  const identities = removableDisabledHookEntries(hooks, target);
-  const wasDisabled = scopesStillDisabling(settings, target, hooks).length > 0;
+  const candidates = [...hooks, ...additionalTargets];
+  const identities = removableDisabledHookEntries(candidates, target);
+  const wasDisabled =
+    scopesStillDisabling(settings, target, candidates).length > 0;
   if (wasDisabled) {
     for (const scope of [SettingScope.User, SettingScope.Workspace]) {
       removeDisabledEntriesFromSettings(settings, scope, identities);
     }
-    return scopesStillDisabling(settings, target, hooks).length > 0;
+    return scopesStillDisabling(settings, target, candidates).length > 0;
   }
   writeDisabledEntries(
     settings,

@@ -5,6 +5,7 @@
  */
 
 import type { Argv, CommandModule } from 'yargs';
+import { SettingScope } from '../../config/settings.js';
 import { writeStderrLine, writeStdoutLine } from '../../utils/stdioHelpers.js';
 import type { ManagedHook } from '../../config/hook-management.js';
 import { removableHookIdentifier } from '../../config/hook-management.js';
@@ -37,6 +38,12 @@ function removalSuggestion(
   hook: ManagedHook,
   hooks: readonly ManagedHook[],
 ): string | null {
+  if (
+    hook.scope !== SettingScope.User &&
+    hook.scope !== SettingScope.Workspace
+  ) {
+    return null;
+  }
   let identifier = removableHookIdentifier(hooks, hook);
   let target = identifier === null ? null : commandArgument(identifier);
   if (target === null && hook.name !== undefined) {

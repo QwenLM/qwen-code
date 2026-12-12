@@ -14,7 +14,10 @@ import {
   computeHookKey,
   writeDisabledEntries,
 } from '../../../config/hook-management.js';
-import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  HooksConfigSource,
+  type HookConfig,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
   commandHook,
   createHookSettingsFixture,
@@ -75,6 +78,70 @@ describe('toggleHookFromDialog', () => {
     expect(notice).toContain('Hooks were saved, but reloading failed');
     expect(disabledOf(fixture.readUser())).toEqual([key]);
     expect(readback).toHaveBeenCalledWith([SettingScope.User]);
+  });
+
+  it('retries the real reload after the edited scope readback fails', async () => {
+    vi.spyOn(settings, 'reloadScopesFromDiskAtomically').mockReturnValueOnce(
+      false,
+    );
+    const notice = await toggleHookFromDialog(config(), settings, {
+      key,
+      name: 'named',
+    });
+    expect(notice).toContain('Hooks were saved, but reloading failed');
+    expect(notice).not.toContain('Failed to toggle hook');
+    expect(reload).toHaveBeenCalledOnce();
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+  });
+
+  it('returns the saved result when both readback and its reload keep failing', async () => {
+    vi.spyOn(settings, 'reloadScopesFromDiskAtomically').mockReturnValue(false);
+    const notice = await toggleHookFromDialog(config(), settings, {
+      key,
+      name: 'named',
+    });
+    expect(notice).toContain('Hooks were saved, but reloading failed');
+    expect(notice).toContain('previous hooks are still active');
+    expect(notice).not.toContain('Failed to toggle hook');
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('keeps an alias shared by another extension definition', async () => {
+    fixture.writeUser({ hooks: { disabled: ['shared-extension-name'] } });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const extensionHooks = ['echo first', 'echo second'].map((command) =>
+      commandHook(command, { name: 'shared-extension-name' }),
+    );
+    const firstKey = computeHookKey(
+      extensionHooks[0] as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    const getAllHooks = vi.fn(() =>
+      extensionHooks.map((config) => ({
+        source: HooksConfigSource.Extensions,
+        eventName: 'Stop',
+        config,
+      })),
+    );
+    const extended = {
+      ...config(),
+      getHookSystem: () => ({
+        reload,
+        getRegistry: () => ({ getAllHooks }),
+      }),
+    } as unknown as Config;
+    const notice = await toggleHookFromDialog(extended, settings, {
+      key: firstKey,
+      name: 'shared-extension-name',
+    });
+    expect(getAllHooks).toHaveBeenCalled();
+    expect(disabledOf(fixture.readUser())).toEqual(['shared-extension-name']);
+    expect(notice).toContain('Still disabled by hooks.disabled');
   });
 
   it('disables into the user scope and reloads', async () => {

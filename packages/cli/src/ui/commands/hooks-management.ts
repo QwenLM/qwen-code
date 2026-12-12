@@ -9,9 +9,10 @@ import { t } from '../../i18n/index.js';
 import { SettingScope } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
+  HookSettingsReadbackError,
   addDisabledEntry,
   collectManagedHooks,
-  hasUniqueRemovableDefinition,
+  removableDefinitionConflict,
   removableHookIdentifier,
   removeHookFromSettings,
   removableDisabledHookEntries,
@@ -298,10 +299,13 @@ export async function runHooksManagementSubcommand(
         }
         hook = writable;
       }
-      if (!hasUniqueRemovableDefinition(pool, hook, picked.target)) {
+      const conflict = removableDefinitionConflict(pool, hook, picked.target);
+      if (conflict !== undefined) {
         return message(
           t(
-            'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+            conflict === 'scope'
+              ? 'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.'
+              : 'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
           ),
           true,
         );
@@ -392,12 +396,17 @@ export async function runHooksManagementSubcommand(
       }
     }
   } catch (error) {
-    return message(
-      t('Failed to update hooks: {{error}}', {
-        error: error instanceof Error ? error.message : String(error),
-      }),
-      true,
-    );
+    if (!(error instanceof HookSettingsReadbackError)) {
+      return message(
+        t('Failed to update hooks: {{error}}', {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+        true,
+      );
+    }
+    summary = t('Hooks were saved, but reloading failed: {{error}}', {
+      error: error.message,
+    });
   }
 
   try {

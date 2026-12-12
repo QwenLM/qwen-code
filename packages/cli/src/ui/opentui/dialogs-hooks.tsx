@@ -67,10 +67,13 @@ import {
 import { readHooksEnabled } from './dialogs-misc.js';
 import { C } from './theme.js';
 import {
+  collectManagedHooks,
   computeHookKey,
   disabledEntryUnion,
+  hookKeyForRuntimeRow,
   toDisplayableHookConfig,
 } from '../../config/hook-management.js';
+import type { ManagedHook } from '../../config/hook-management.js';
 import { useBatchSafeState } from './batch-cursor.js';
 import { inspectHookHealth } from '../../config/hook-health.js';
 import type { HookHealthStatus } from '../../config/hook-health.js';
@@ -246,8 +249,11 @@ export function hookStatusText(row: HooksListingRow): string {
 function isRowDisabledByList(
   row: HooksListingRow,
   disabled: ReadonlySet<string>,
+  managedHooks: readonly ManagedHook[],
 ): boolean {
-  const key = computeHookKey(row.config, row.eventName, row.matcher);
+  const key =
+    hookKeyForRuntimeRow(managedHooks, row) ??
+    computeHookKey(row.config, row.eventName, row.matcher);
   return (
     disabled.has(key) || (row.name !== undefined && disabled.has(row.name))
   );
@@ -375,19 +381,29 @@ export function OpenTuiHooksDialog({
         ...result,
         rows: result.rows.map((row) => {
           const normalized = toDisplayableHookConfig(row.config);
-          return normalized === row.config
-            ? row
-            : {
-                ...row,
-                config: normalized,
-                name: undefined,
-                displayText: describeHookConfig(normalized),
-              };
+          return {
+            ...row,
+            config: normalized,
+            ...(typeof row.name === 'string'
+              ? { name: row.name }
+              : { name: undefined }),
+            displayText: describeHookConfig(normalized),
+          };
         }),
       };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshToken invalidates the snapshot after a toggle wrote the settings in place
     [config, settings, refreshToken],
+  );
+  const managedHooks = useMemo(
+    () =>
+      typeof settings.forScope === 'function' &&
+      typeof settings.getSystemHooks === 'function' &&
+      typeof settings.getUserHooks === 'function'
+        ? collectManagedHooks(settings).hooks
+        : [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- these invalidate an in-place LoadedSettings/registry update, whose object identities can stay stable
+    [settings, refreshToken, listing.rows],
   );
   const disabledEntries = useMemo(
     () => disabledEntryUnion(settings),
@@ -405,9 +421,11 @@ export function OpenTuiHooksDialog({
   const disabledByListRows = useMemo(
     () =>
       new Set(
-        listing.rows.filter((row) => isRowDisabledByList(row, disabledEntries)),
+        listing.rows.filter((row) =>
+          isRowDisabledByList(row, disabledEntries, managedHooks),
+        ),
       ),
-    [listing.rows, disabledEntries],
+    [listing.rows, disabledEntries, managedHooks],
   );
   const {
     value: view,

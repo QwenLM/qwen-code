@@ -12,6 +12,7 @@ import {
   useDialogSize,
 } from '../../contexts/DialogSizeContext.js';
 import { useKeypress } from '../../hooks/useKeypress.js';
+import { useBatchSafeCursor } from '../../opentui/batch-cursor.js';
 import { keyMatchers, Command } from '../../keyMatchers.js';
 import { useConfig } from '../../contexts/ConfigContext.js';
 import { useSettings } from '../../contexts/SettingsContext.js';
@@ -44,8 +45,10 @@ import {
 } from './constants.js';
 import { t } from '../../../i18n/index.js';
 import {
+  collectManagedHooks,
   computeHookKey,
   disabledEntryUnion,
+  hookKeyForRuntimeRow,
   toDisplayableHookConfig,
 } from '../../../config/hook-management.js';
 import { inspectHookHealth } from '../../../config/hook-health.js';
@@ -152,8 +155,16 @@ export function HooksManagementDialog({
   const [selectedMatcherIndex, setSelectedMatcherIndex] = useState<number>(-1);
   const [selectedConfigIndex, setSelectedConfigIndex] = useState<number>(-1);
   const [listSelectedIndex, setListSelectedIndex] = useState<number>(0);
-  const [detailSelectedIndex, setDetailSelectedIndex] = useState<number>(0);
-  const [matcherSelectedIndex, setMatcherSelectedIndex] = useState<number>(0);
+  const {
+    cursor: detailSelectedIndex,
+    cursorRef: detailSelectedIndexRef,
+    setCursor: setDetailSelectedCursor,
+  } = useBatchSafeCursor();
+  const {
+    cursor: matcherSelectedIndex,
+    cursorRef: matcherSelectedIndexRef,
+    setCursor: setMatcherSelectedCursor,
+  } = useBatchSafeCursor();
   const [hooks, setHooks] = useState<HookEventDisplayInfo[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -163,7 +174,10 @@ export function HooksManagementDialog({
     text: string;
   } | null>(null);
   const [toggleRequestVersion, setToggleRequestVersion] = useState(0);
-  const pendingTogglesRef = useRef(0);
+  const pendingTogglesRef = useRef<HookConfigDisplayInfo[]>([]);
+  const toggleInFlightRef = useRef(false);
+  const toggleViewGenerationRef = useRef(0);
+  const renderedToggleViewGeneration = toggleViewGenerationRef.current;
   const toggleGenerationRef = useRef(0);
 
   const currentStep =
@@ -226,8 +240,8 @@ export function HooksManagementDialog({
               setSelectedHookIndex(listSelectedIndex);
               setSelectedMatcherIndex(-1);
               setSelectedConfigIndex(-1);
-              setDetailSelectedIndex(0);
-              setMatcherSelectedIndex(0);
+              setDetailSelectedCursor(0);
+              setMatcherSelectedCursor(0);
               setNavigationStack((prev) => [
                 ...prev,
                 HOOKS_MANAGEMENT_STEPS.HOOK_DETAIL,
@@ -248,14 +262,19 @@ export function HooksManagementDialog({
                 break;
               }
               if (keyMatchers[Command.SELECTION_UP](key)) {
-                setDetailSelectedIndex((prev) => Math.max(0, prev - 1));
+                setDetailSelectedCursor(
+                  Math.max(0, detailSelectedIndexRef.current - 1),
+                );
               } else if (keyMatchers[Command.SELECTION_DOWN](key)) {
-                setDetailSelectedIndex((prev) =>
-                  Math.min(selectedHook.matcherGroups.length - 1, prev + 1),
+                setDetailSelectedCursor(
+                  Math.min(
+                    selectedHook.matcherGroups.length - 1,
+                    detailSelectedIndexRef.current + 1,
+                  ),
                 );
               } else if (key.name === 'return') {
                 setSelectedMatcherIndex(detailSelectedIndex);
-                setMatcherSelectedIndex(0);
+                setMatcherSelectedCursor(0);
                 setSelectedConfigIndex(-1);
                 setNavigationStack((prev) => [
                   ...prev,
@@ -268,10 +287,15 @@ export function HooksManagementDialog({
                 break;
               }
               if (keyMatchers[Command.SELECTION_UP](key)) {
-                setDetailSelectedIndex((prev) => Math.max(0, prev - 1));
+                setDetailSelectedCursor(
+                  Math.max(0, detailSelectedIndexRef.current - 1),
+                );
               } else if (keyMatchers[Command.SELECTION_DOWN](key)) {
-                setDetailSelectedIndex((prev) =>
-                  Math.min(flatConfigs.length - 1, prev + 1),
+                setDetailSelectedCursor(
+                  Math.min(
+                    flatConfigs.length - 1,
+                    detailSelectedIndexRef.current + 1,
+                  ),
                 );
               } else if (key.name === 'return') {
                 setSelectedMatcherIndex(-1);
@@ -290,10 +314,15 @@ export function HooksManagementDialog({
             handleNavigateBack();
           } else if (selectedMatcher && selectedMatcher.configs.length > 0) {
             if (keyMatchers[Command.SELECTION_UP](key)) {
-              setMatcherSelectedIndex((prev) => Math.max(0, prev - 1));
+              setMatcherSelectedCursor(
+                Math.max(0, matcherSelectedIndexRef.current - 1),
+              );
             } else if (keyMatchers[Command.SELECTION_DOWN](key)) {
-              setMatcherSelectedIndex((prev) =>
-                Math.min(selectedMatcher.configs.length - 1, prev + 1),
+              setMatcherSelectedCursor(
+                Math.min(
+                  selectedMatcher.configs.length - 1,
+                  matcherSelectedIndexRef.current + 1,
+                ),
               );
             } else if (key.name === 'return') {
               setSelectedConfigIndex(matcherSelectedIndex);
@@ -328,6 +357,7 @@ export function HooksManagementDialog({
 
     const sourceDisplayMap = getTranslatedSourceDisplayMap();
     const disabledEntries = disabledEntryUnion(settings);
+    const managedHooks = collectManagedHooks(settings).hooks;
 
     const result: HookEventDisplayInfo[] = [];
 
@@ -340,12 +370,23 @@ export function HooksManagementDialog({
       const identity = (
         matcher: string | undefined,
         hookConfig: HookConfig,
+        source?: HooksConfigSource,
+        sequential?: boolean,
       ): Pick<
         HookConfigDisplayInfo,
         'hookKey' | 'health' | 'disabledByList' | 'config'
       > => {
         const normalized = toDisplayableHookConfig(hookConfig);
-        const hookKey = computeHookKey(normalized, eventName, matcher);
+        const hookKey =
+          (source !== undefined &&
+            hookKeyForRuntimeRow(managedHooks, {
+              source,
+              eventName,
+              config: hookConfig,
+              matcher,
+              sequential,
+            })) ||
+          computeHookKey(normalized, eventName, matcher);
         return {
           config: normalized,
           hookKey,
@@ -371,7 +412,12 @@ export function HooksManagementDialog({
                 source: HooksConfigSource.User,
                 sourceDisplay: sourceDisplayMap[HooksConfigSource.User],
                 enabled: true,
-                ...identity(def.matcher, hookConfig),
+                ...identity(
+                  def.matcher,
+                  hookConfig,
+                  HooksConfigSource.User,
+                  def.sequential,
+                ),
               },
               groupByMatcher,
             );
@@ -405,7 +451,12 @@ export function HooksManagementDialog({
                   !config.isProjectHooksPendingApproval() &&
                   config.getProjectHooks() !== undefined,
                 rejected: config.isProjectHooksRejected(),
-                ...identity(def.matcher, hookConfig),
+                ...identity(
+                  def.matcher,
+                  hookConfig,
+                  HooksConfigSource.Project,
+                  def.sequential,
+                ),
               },
               groupByMatcher,
             );
@@ -509,6 +560,7 @@ export function HooksManagementDialog({
   }, [fetchHooksData]);
 
   const handleNavigateBack = useCallback(() => {
+    toggleViewGenerationRef.current++;
     setNavigationStack((prev) => {
       if (prev.length <= 1) {
         onClose();
@@ -547,13 +599,15 @@ export function HooksManagementDialog({
       return selectedConfig;
     }
     if (currentStep === HOOKS_MANAGEMENT_STEPS.HOOK_MATCHER_DETAIL) {
-      return selectedMatcher?.configs[matcherSelectedIndex] ?? null;
+      return selectedMatcher?.configs[matcherSelectedIndexRef.current] ?? null;
     }
     if (
       currentStep === HOOKS_MANAGEMENT_STEPS.HOOK_DETAIL &&
       !supportsMatchers(selectedHook.event)
     ) {
-      return getAllConfigs(selectedHook)[detailSelectedIndex] ?? null;
+      return (
+        getAllConfigs(selectedHook)[detailSelectedIndexRef.current] ?? null
+      );
     }
     return null;
   }, [
@@ -561,26 +615,46 @@ export function HooksManagementDialog({
     selectedHook,
     selectedMatcher,
     selectedConfig,
-    matcherSelectedIndex,
-    detailSelectedIndex,
+    matcherSelectedIndexRef,
+    detailSelectedIndexRef,
   ]);
 
   const handleToggleSelected = useCallback(() => {
-    pendingTogglesRef.current++;
+    if (renderedToggleViewGeneration !== toggleViewGenerationRef.current) {
+      return;
+    }
+    const target =
+      currentStep === HOOKS_MANAGEMENT_STEPS.HOOK_MATCHER_DETAIL
+        ? (selectedMatcher?.configs[matcherSelectedIndexRef.current] ?? null)
+        : currentStep === HOOKS_MANAGEMENT_STEPS.HOOK_DETAIL &&
+            selectedHook &&
+            !supportsMatchers(selectedHook.event)
+          ? (getAllConfigs(selectedHook)[detailSelectedIndexRef.current] ??
+            null)
+          : toggleTarget;
+    if (!target?.hookKey) return;
+    pendingTogglesRef.current.push(target);
     setToggleRequestVersion((prev) => prev + 1);
-  }, []);
+  }, [
+    toggleTarget,
+    currentStep,
+    selectedHook,
+    selectedMatcher,
+    detailSelectedIndexRef,
+    matcherSelectedIndexRef,
+    renderedToggleViewGeneration,
+  ]);
 
-  // Run after the commit containing selection changes; retain every request.
+  // Capture each intent's selection, then apply queued writes one at a time.
   useEffect(() => {
-    const pending = pendingTogglesRef.current;
-    if (pending === 0) return;
-    pendingTogglesRef.current = 0;
-    const target = toggleTarget;
-    const hookKey = target?.hookKey;
-    if (!hookKey) return;
+    if (toggleInFlightRef.current) return;
+    const target = pendingTogglesRef.current.shift();
+    if (!target?.hookKey) return;
+    toggleInFlightRef.current = true;
+    const hookKey = target.hookKey;
     void (async () => {
-      for (let index = 0; index < pending; index++) {
-        const generation = ++toggleGenerationRef.current;
+      const generation = ++toggleGenerationRef.current;
+      try {
         const notice = await toggleHookFromDialog(config, settings, {
           key: hookKey,
           ...(target.config.name !== undefined
@@ -588,12 +662,27 @@ export function HooksManagementDialog({
             : {}),
           session: target.source === HooksConfigSource.Session,
         });
-        if (generation !== toggleGenerationRef.current) continue;
-        setRefreshToken((prev) => prev + 1);
-        setToggleNotice({ hookKey, text: notice });
+        if (generation === toggleGenerationRef.current) {
+          setRefreshToken((prev) => prev + 1);
+          setToggleNotice({ hookKey, text: notice });
+        }
+      } catch (error) {
+        if (generation === toggleGenerationRef.current) {
+          setToggleNotice({
+            hookKey,
+            text: t('Failed to toggle hook: {{error}}', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          });
+        }
+      } finally {
+        toggleInFlightRef.current = false;
+        if (pendingTogglesRef.current.length > 0) {
+          setToggleRequestVersion((prev) => prev + 1);
+        }
       }
     })();
-  }, [toggleRequestVersion, toggleTarget, settings, config]);
+  }, [toggleRequestVersion, settings, config]);
 
   const configuredHooksCount = useMemo(
     () =>

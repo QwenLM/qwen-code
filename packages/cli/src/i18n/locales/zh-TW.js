@@ -2728,8 +2728,20 @@ export default {
     '提示：用 /btw 順帶問一個旁路問題，不打斷目前的工作',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '（模型嘗試呼叫 {{tool}}，而沒有直接回答。請換個問法，或在主對話中提問。）',
-  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
-    '用法：/hooks [list | doctor | disable <目標|--broken|--all> | enable <目標|--all>]',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    '用法：/hooks [list | doctor | disable <目標|--broken|--all> | enable <目標|--all> | remove <目標> [--scope <範圍>]]',
+  'Remove: /hooks remove {{target}}': '刪除：/hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+  'A target is required.': '需要指定目標。',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    '系統 Hook 位於管理員擁有的設定檔中，無法在此處刪除。',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    '此完整 key 在不同作用域中比對到不同的 Hook 定義。請指定 --scope user 或 --scope workspace，或使用唯一名稱刪除。',
+  'Removed {{key}} from {{scope}} settings.':
+    '已從 {{scope}} 設定中刪除 {{key}}。',
   '"{{target}}" matches more than one hook: {{candidates}}':
     '「{{target}}」符合多個 Hook：{{candidates}}',
   'No hook matches "{{target}}".': '沒有 Hook 符合「{{target}}」。',
@@ -2739,8 +2751,6 @@ export default {
   'Disable: /hooks disable {{key}}': '停用：/hooks disable {{key}}',
   'Disable every broken hook: /hooks disable --broken':
     '停用所有失效 Hook：/hooks disable --broken',
-  'All hooks disabled (disableAllHooks: true in user settings).':
-    '所有 Hook 已停用（使用者設定中 disableAllHooks: true）。',
   'No broken hooks found.': '未發現失效的 Hook。',
   'Disabled {{count}} broken hook(s) in user settings.':
     '已在使用者設定中停用 {{count}} 個失效 Hook。',
@@ -2767,8 +2777,6 @@ export default {
     'Hook 已儲存，但重新載入失敗：{{error}}',
   'Session hooks cannot be toggled: they are registered for this session only.':
     '工作階段 Hook 無法切換：它們僅為本工作階段註冊。',
-  'Hook disabled in user settings.': '已在使用者設定中停用該 Hook。',
-  'Hook enabled in user settings.': '已在使用者設定中啟用該 Hook。',
   'Hook enabled in {{scopes}} settings.': '已在{{scopes}}設定中啟用該 Hook。',
   'Hook disabled in {{scopes}} settings.': '已在{{scopes}}設定中停用該 Hook。',
   'Changed hooks.disabled in {{scopes}} settings.':

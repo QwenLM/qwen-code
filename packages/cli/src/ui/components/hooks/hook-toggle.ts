@@ -5,16 +5,40 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { HooksConfigSource } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { SettingScope } from '../../../config/settings.js';
 import type { LoadedSettings } from '../../../config/settings.js';
 import {
   HookSettingsReadbackError,
+  computeHookKey,
   readRawDisabledEntries,
   scopesStillDisabling,
   toggleHookDisabled,
 } from '../../../config/hook-management.js';
 import { reloadHooksFromSettings } from '../../../config/hook-reload.js';
 import { t } from '../../../i18n/index.js';
+
+function nonSettingsHookTargets(config: Config | undefined) {
+  const hookSystem = config?.getHookSystem();
+  const registryHooks =
+    hookSystem
+      ?.getRegistry?.()
+      .getAllHooks()
+      .filter(
+        (hook) =>
+          hook.source === HooksConfigSource.Extensions ||
+          hook.source === HooksConfigSource.Session,
+      ) ?? [];
+  const sessionId = config?.getSessionId?.();
+  const sessionHooks = sessionId
+    ? (hookSystem?.getSessionHooksManager?.()?.getAllSessionHooks(sessionId) ??
+      [])
+    : [];
+  return [...registryHooks, ...sessionHooks].map((hook) => ({
+    key: computeHookKey(hook.config, hook.eventName, hook.matcher),
+    ...(typeof hook.config.name === 'string' ? { name: hook.config.name } : {}),
+  }));
+}
 
 export interface DialogHookToggleTarget {
   key: string;
@@ -40,14 +64,19 @@ export async function toggleHookFromDialog(
   }
   let persisted = false;
   try {
+    const additionalTargets = nonSettingsHookTargets(config);
     const scopes = [SettingScope.User, SettingScope.Workspace] as const;
     const before = scopes.map((scope) =>
       JSON.stringify(readRawDisabledEntries(settings, scope)),
     );
-    const disabled = toggleHookDisabled(settings, {
-      key: target.key,
-      ...(target.name !== undefined ? { name: target.name } : {}),
-    });
+    const disabled = toggleHookDisabled(
+      settings,
+      {
+        key: target.key,
+        ...(target.name !== undefined ? { name: target.name } : {}),
+      },
+      additionalTargets,
+    );
     const changedScopes = scopes.filter(
       (scope, index) =>
         JSON.stringify(readRawDisabledEntries(settings, scope)) !==
@@ -87,6 +116,9 @@ export async function toggleHookFromDialog(
           .join(', '),
       },
     );
+    if (changedScopes.length === 0 && remaining.length > 0) {
+      return remainingMessage;
+    }
     if (remaining.some((scope) => scope !== SettingScope.User)) {
       return changedScopes.length > 0
         ? `${t('Changed hooks.disabled in {{scopes}} settings.', {
@@ -98,6 +130,25 @@ export async function toggleHookFromDialog(
       scopes: scopeNames,
     });
   } catch (error) {
+    if (error instanceof HookSettingsReadbackError && config) {
+      let message = error.message;
+      try {
+        const reloadError = await reloadHooksFromSettings(
+          config,
+          settings,
+          true,
+        );
+        if (reloadError) message = reloadError.message;
+      } catch (reloadError) {
+        message =
+          reloadError instanceof Error
+            ? reloadError.message
+            : String(reloadError);
+      }
+      return t('Hooks were saved, but reloading failed: {{error}}', {
+        error: message,
+      });
+    }
     return t(
       persisted || error instanceof HookSettingsReadbackError
         ? 'Hooks were saved, but reloading failed: {{error}}'

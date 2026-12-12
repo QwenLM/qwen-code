@@ -2922,8 +2922,20 @@ export default {
     '提示：用 /btw 顺带问一个旁路问题，不打断当前工作',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '（模型试图调用 {{tool}}，而没有直接回答。请换个问法，或在主对话中提问。）',
-  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
-    '用法：/hooks [list | doctor | disable <目标|--broken|--all> | enable <目标|--all>]',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    '用法：/hooks [list | doctor | disable <目标|--broken|--all> | enable <目标|--all> | remove <目标> [--scope <作用域>]]',
+  'Remove: /hooks remove {{target}}': '删除：/hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    '单个 Hook 的开关会持久化到设置；不保证立即改变当前会话。',
+  'A target is required.': '需要指定目标。',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    '系统 Hook 位于管理员拥有的设置文件中，无法在此处删除。',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    '此完整 key 在此作用域内匹配多个 Hook 定义。请使用唯一名称删除，或直接编辑 settings.json。',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    '此完整 key 在不同作用域中匹配不同的 Hook 定义。请指定 --scope user 或 --scope workspace，或使用唯一名称删除。',
+  'Removed {{key}} from {{scope}} settings.':
+    '已从 {{scope}} 设置中删除 {{key}}。',
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" 匹配到多个 Hook：{{candidates}}',
   'No hook matches "{{target}}".': '没有 Hook 匹配 "{{target}}"。',
@@ -2933,8 +2945,6 @@ export default {
   'Disable: /hooks disable {{key}}': '禁用：/hooks disable {{key}}',
   'Disable every broken hook: /hooks disable --broken':
     '禁用所有失效 Hook：/hooks disable --broken',
-  'All hooks disabled (disableAllHooks: true in user settings).':
-    '所有 Hook 已禁用（用户设置中 disableAllHooks: true）。',
   'No broken hooks found.': '未发现失效的 Hook。',
   'Disabled {{count}} broken hook(s) in user settings.':
     '已在用户设置中禁用 {{count}} 个失效 Hook。',
@@ -2961,8 +2971,6 @@ export default {
     'Hook 已保存，但重新加载失败：{{error}}',
   'Session hooks cannot be toggled: they are registered for this session only.':
     '会话 Hook 无法切换：它们仅为本会话注册。',
-  'Hook disabled in user settings.': '已在用户设置中禁用该 Hook。',
-  'Hook enabled in user settings.': '已在用户设置中启用该 Hook。',
   'Hook enabled in {{scopes}} settings.': '已在{{scopes}}设置中启用该 Hook。',
   'Hook disabled in {{scopes}} settings.': '已在{{scopes}}设置中禁用该 Hook。',
   'Changed hooks.disabled in {{scopes}} settings.':

@@ -201,6 +201,75 @@ describe('qwen hooks remove', () => {
     ]);
   });
 
+  it('requires a scope for distinct same-key definitions in different scopes', () => {
+    const key = keyOf('echo same');
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [
+        commandHook('echo same', { name: 'user-copy' }),
+      ]),
+    });
+    fixture.writeWorkspace({
+      hooks: hookBlock('Stop', [
+        commandHook('echo same', { name: 'workspace-copy' }),
+      ]),
+    });
+    const userBefore = readFileSync(fixture.userPath, 'utf8');
+    const workspaceBefore = readFileSync(fixture.workspacePath, 'utf8');
+    expect(() => handleRemove({ target: key })).toThrow('exit:1');
+    expect(state.err.join('\n')).toContain('across scopes');
+    expect(readFileSync(fixture.userPath, 'utf8')).toBe(userBefore);
+    expect(readFileSync(fixture.workspacePath, 'utf8')).toBe(workspaceBefore);
+    handleRemove({ target: key, scope: 'workspace' });
+    expect(fixture.readWorkspace()['hooks']).toBeUndefined();
+    expect(readFileSync(fixture.userPath, 'utf8')).toBe(userBefore);
+    handleRemove({ target: 'user-copy', scope: 'user' });
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown> | undefined)?.[
+        'Stop'
+      ],
+    ).toBeUndefined();
+  });
+
+  it('does not equate same-runtime-id definitions with different timeouts', () => {
+    const key = keyOf('echo shared');
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [commandHook('echo shared', { timeout: 5000 })]),
+    });
+    fixture.writeWorkspace({
+      hooks: hookBlock('Stop', [commandHook('echo shared', { timeout: 50 })]),
+    });
+    const userBefore = readFileSync(fixture.userPath, 'utf8');
+    const workspaceBefore = readFileSync(fixture.workspacePath, 'utf8');
+    expect(() => handleRemove({ target: key })).toThrow('exit:1');
+    expect(state.err.join('\n')).toContain('across scopes');
+    expect(readFileSync(fixture.userPath, 'utf8')).toBe(userBefore);
+    expect(readFileSync(fixture.workspacePath, 'utf8')).toBe(workspaceBefore);
+    handleRemove({ target: key, scope: 'user' });
+    expect(readFileSync(fixture.workspacePath, 'utf8')).toBe(workspaceBefore);
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown> | undefined)?.[
+        'Stop'
+      ],
+    ).toBeUndefined();
+  });
+
+  it('allows an exact key for byte-identical definitions across scopes', () => {
+    const key = keyOf('echo same');
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo same')]) });
+    fixture.writeWorkspace({
+      hooks: hookBlock('Stop', [commandHook('echo same')]),
+    });
+    handleRemove({ target: key });
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown> | undefined)?.[
+        'Stop'
+      ],
+    ).toBeUndefined();
+    expect(hooksOf(fixture.readWorkspace(), 'Stop')[0]!['hooks']).toEqual([
+      commandHook('echo same'),
+    ]);
+  });
+
   it('refuses an ambiguous or unknown target without writing', () => {
     const before = fixture.readUser();
     expect(() => handleRemove({ target: 'v1:Stop:*:' })).toThrow('exit:1');
