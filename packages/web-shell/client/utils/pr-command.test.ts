@@ -164,7 +164,7 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     expect(canonicalPrUrl('ftp://github.com/o/r/pull/42')).toBeUndefined();
   });
 
-  it('canonicalizes session PR URLs case-insensitively across origin and path (matching core)', () => {
+  it('canonicalizes session PR URLs across origin and path case, trailing slashes, query, and fragment', () => {
     expect(
       canonicalSessionPrUrl('https://GITHUB.COM/QwenLM/qwen-code/pull/42/'),
     ).toBe('https://github.com/qwenlm/qwen-code/pull/42');
@@ -176,6 +176,11 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     expect(canonicalSessionPrUrl('HTTPS://GitHub.com:99999/o/r/pull/42/')).toBe(
       'https://github.com:99999/o/r/pull/42',
     );
+    // The fallback drops the query and the fragment like the parse branch:
+    // a parser-refused URL and its cache-buster name the same PR.
+    expect(
+      canonicalSessionPrUrl('HTTPS://GitHub.com:99999/o/r/pull/42/?w=1#diff'),
+    ).toBe('https://github.com:99999/o/r/pull/42');
   });
 
   it.each([

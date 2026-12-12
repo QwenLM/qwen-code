@@ -96,6 +96,23 @@ describe('SessionPrBadge other-PR summary', () => {
     ).toEqual([newest.url]);
   });
 
+  it('collapses query-only variants of a binding the URL parser rejects', () => {
+    // The fallback key follows the parse branch's rule: a query or a
+    // fragment never changes which PR a URL names, with or without a parser.
+    const rejected = {
+      ...pr(601, 'open'),
+      url: 'https://github.com:99999/o/r/pull/601?cachebust=1',
+    };
+    const newest = {
+      ...rejected,
+      state: 'merged' as const,
+      url: 'https://github.com:99999/o/r/pull/601',
+    };
+    expect(
+      openableSessionPrs([rejected, newest]).map((entry) => entry.url),
+    ).toEqual([newest.url]);
+  });
+
   it('drops a binding whose url is missing instead of throwing', () => {
     // The daemon's reader refuses such a sidecar; this guards the helper's
     // own contract, which the openability gate upholds before any key is built.

@@ -131,7 +131,10 @@ export function canonicalPrUrl(
 }
 
 /**
- * Mirrors core `canonicalSessionPrUrl` for same-PR equality checks.
+ * Same-PR equality key, by the rule of core `canonicalSessionPrUrl`: host
+ * and path case, trailing slashes, the query and the fragment never change
+ * which PR a URL names. A URL the parser refuses is keyed by the same rule;
+ * core's fallback keeps such a URL's query and fragment.
  */
 export function canonicalSessionPrUrl(url: string): string {
   try {
@@ -140,7 +143,10 @@ export function canonicalSessionPrUrl(url: string): string {
       .toLowerCase()
       .replace(/\/+$/, '');
   } catch {
-    return url.toLowerCase().replace(/\/+$/, '');
+    return url
+      .toLowerCase()
+      .replace(/[?#].*$/, '')
+      .replace(/\/+$/, '');
   }
 }
 
