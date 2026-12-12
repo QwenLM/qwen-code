@@ -45,6 +45,11 @@ import {
   NATIVE_VENDOR_TOOLS,
   selectNativePlatformSpecsForManifest,
 } from './release-packages.mjs';
+import {
+  assertHelperChecksum,
+  extractTarEntryBuffer,
+  readHelperChecksums,
+} from './macos-native-helpers.mjs';
 
 // Vendored binaries the CLI spawns directly, one expected entry per platform
 // directory. Platform membership comes from the directory name alone: a
@@ -134,7 +139,14 @@ function declaresSplitNativePackages(packageDir) {
   }
 }
 
-function checkSplitNativePackagesExecBits(packageDir, nativeDir) {
+function checkSplitNativePackagesExecBits(
+  packageDir,
+  nativeDir,
+  { requireMacosSigning = false, macosHelpersDir = '' } = {},
+) {
+  const expectedMacosSums = requireMacosSigning
+    ? readHelperChecksums(macosHelpersDir)
+    : null;
   const mainManifest = JSON.parse(
     readFileSync(join(packageDir, 'package.json'), 'utf8'),
   );
@@ -163,6 +175,7 @@ function checkSplitNativePackagesExecBits(packageDir, nativeDir) {
 
     const problems = [];
     const entries = [];
+    let verifiedMacosCount = 0;
     const knownNativePackages = new Set(NATIVE_PLATFORM_PACKAGES);
     for (const depName of Object.keys(
       mainManifest.optionalDependencies ?? {},
@@ -252,6 +265,22 @@ function checkSplitNativePackagesExecBits(packageDir, nativeDir) {
           } else {
             entries.push([`${spec.id}:${name}`, mode]);
           }
+          if (requireMacosSigning && spec.os === 'darwin') {
+            try {
+              const binary = extractTarEntryBuffer(tarball, name);
+              assertHelperChecksum(
+                binary,
+                name.replace(/^package\/vendor\//, ''),
+                expectedMacosSums,
+                `${spec.id}:${name}`,
+              );
+              verifiedMacosCount += 1;
+            } catch (error) {
+              problems.push(
+                error instanceof Error ? error.message : String(error),
+              );
+            }
+          }
         }
       }
     }
@@ -259,9 +288,14 @@ function checkSplitNativePackagesExecBits(packageDir, nativeDir) {
     if (problems.length > 0) {
       throw new Error(
         [
-          `native platform tarballs failed exec-bit verification (${nativeDir})`,
+          `native platform tarballs failed release verification (${nativeDir})`,
           ...problems.map((problem) => `  ${problem}`),
         ].join('\n'),
+      );
+    }
+    if (requireMacosSigning && verifiedMacosCount === 0) {
+      throw new Error(
+        `no macOS native binaries were verified under ${nativeDir}; refusing to pass vacuously`,
       );
     }
     if (entries.length === 0) {
@@ -283,36 +317,77 @@ function checkSplitNativePackagesExecBits(packageDir, nativeDir) {
  * spawned vendored binary entry keeps 0111. Throws with a per-entry report
  * otherwise.
  */
-export function checkReleaseTarballExecBits(packageDir = 'dist') {
+export function checkReleaseTarballExecBits(
+  packageDir = 'dist',
+  {
+    requireMacosSigning = process.env.QWEN_REQUIRE_MACOS_NATIVE_SIGNING === '1',
+    macosHelpersDir = process.env.QWEN_MACOS_HELPERS_DIR ?? '',
+  } = {},
+) {
   if (process.platform === 'win32') {
     throw new Error(
       'the release tarball exec-bit gate cannot read POSIX tar entry modes on Windows',
     );
   }
+  if (requireMacosSigning && !macosHelpersDir) {
+    throw new Error(
+      'QWEN_MACOS_HELPERS_DIR is required when QWEN_REQUIRE_MACOS_NATIVE_SIGNING=1',
+    );
+  }
   if (declaresSplitNativePackages(packageDir)) {
     const nativeDir = join(dirname(resolve(packageDir)), 'dist-native');
-    return checkSplitNativePackagesExecBits(packageDir, nativeDir);
+    return checkSplitNativePackagesExecBits(packageDir, nativeDir, {
+      requireMacosSigning,
+      macosHelpersDir,
+    });
   }
+  const expectedMacosSums = requireMacosSigning
+    ? readHelperChecksums(macosHelpersDir)
+    : null;
   const expected = expectedSpawnedEntries(packageDir);
   const destination = mkdtempSync(join(tmpdir(), 'release-tarball-exec-bits-'));
   try {
     const tarball = pack(packageDir, destination);
     const actual = listTarEntryModes(tarball);
     const problems = [];
+    let verifiedMacosCount = 0;
     for (const name of expected) {
       const mode = actual.get(name);
       if (mode === undefined) {
         problems.push(`${name}: missing from the packed tarball`);
-      } else if ((mode & 0o111) !== 0o111) {
-        problems.push(`${name}: ${octal(mode)} lacks an exec bit`);
+      } else {
+        if ((mode & 0o111) !== 0o111) {
+          problems.push(`${name}: ${octal(mode)} lacks an exec bit`);
+        }
+        if (requireMacosSigning && /-darwin\//.test(name)) {
+          try {
+            const binary = extractTarEntryBuffer(tarball, name);
+            assertHelperChecksum(
+              binary,
+              name.replace(/^package\/vendor\//, ''),
+              expectedMacosSums,
+              name,
+            );
+            verifiedMacosCount += 1;
+          } catch (error) {
+            problems.push(
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        }
       }
     }
     if (problems.length > 0) {
       throw new Error(
         [
-          `the CLI tarball ships a spawned vendored binary without all exec bits (${packageDir})`,
+          `the CLI tarball failed release verification (${packageDir})`,
           ...problems.map((problem) => `  ${problem}`),
         ].join('\n'),
+      );
+    }
+    if (requireMacosSigning && verifiedMacosCount === 0) {
+      throw new Error(
+        `no macOS vendored binaries were verified in ${packageDir}; refusing to pass vacuously`,
       );
     }
     return {

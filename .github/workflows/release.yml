@@ -117,6 +117,7 @@ jobs:
             /.github/workflows/audio-capture-prebuilds.yml
             /scripts/assert-release-version.mjs
             /scripts/check-release-tarball-exec-bits.mjs
+            /scripts/macos-native-helpers.mjs
             /scripts/publish-export-renderer-oss.js
             /scripts/release-script-utils.js
             /scripts/upload-aliyun-oss-assets.js
@@ -640,20 +641,39 @@ jobs:
       ref: '${{ needs.prepare.outputs.release_sha }}'
       cache_key: '${{ needs.prepare.outputs.audio_prebuild_key }}'
 
+  macos_native_helpers:
+    name: 'macOS Native Helpers'
+    needs: 'prepare'
+    permissions:
+      contents: 'read'
+    if: "${{ github.repository == 'QwenLM/qwen-code' }}"
+    uses: './.github/workflows/macos-native-helpers-sign.yml'
+    with:
+      ref: '${{ needs.prepare.outputs.release_sha }}'
+    secrets:
+      MAC_CSC_LINK: '${{ secrets.MAC_CSC_LINK }}'
+      MAC_CSC_KEY_PASSWORD: '${{ secrets.MAC_CSC_KEY_PASSWORD }}'
+      APPLE_TEAM_ID: '${{ secrets.APPLE_TEAM_ID }}'
+      APPLE_NOTARY_ISSUER_ID: '${{ secrets.APPLE_NOTARY_ISSUER_ID }}'
+      APPLE_NOTARY_KEY_ID: '${{ secrets.APPLE_NOTARY_KEY_ID }}'
+      APPLE_NOTARY_API_KEY_P8_BASE64: '${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}'
+
   build_release:
     name: 'Build Release Artifacts'
     # Reserve release-labelled runner slots before enabling this lane. Runs in
-    # parallel with validation once audio prebuilds are ready; publish still
-    # gates on all validation jobs before pushing or publishing anything.
+    # parallel with validation once audio prebuilds and macOS signed helpers are
+    # ready; publish still gates on all validation jobs before pushing or
+    # publishing anything.
     runs-on: ['self-hosted', 'linux', 'ecs-qwen-release-host']
     timeout-minutes: 90
-    needs: ['prepare', 'audio_capture_prebuilds']
+    needs: ['prepare', 'audio_capture_prebuilds', 'macos_native_helpers']
     if: |-
       ${{
         always() &&
         github.repository == 'QwenLM/qwen-code' &&
         vars.ECS_RELEASE_HOST_RUNNER_ENABLED == 'true' &&
         needs.prepare.result == 'success' &&
+        needs.macos_native_helpers.result == 'success' &&
         (
           needs.audio_capture_prebuilds.result == 'success' ||
           (needs.audio_capture_prebuilds.result == 'skipped' && needs.prepare.outputs.audio_artifact_id != '')
@@ -737,11 +757,27 @@ jobs:
         if: "${{ github.repository == 'QwenLM/qwen-code' }}"
         run: 'node .release-workflow/.github/scripts/audio-prebuilds.mjs validate packages/audio-capture/prebuilds'
 
+      - &download_macos_helpers
+        name: 'Download signed macOS native helpers'
+        if: "${{ github.repository == 'QwenLM/qwen-code' }}"
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'macos-native-helpers'
+          path: '${{ runner.temp }}/macos-native-helpers'
+
+      - name: 'Apply and verify signed macOS native helpers'
+        if: "${{ github.repository == 'QwenLM/qwen-code' }}"
+        env:
+          QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
+        run: '.release-workflow/.github/scripts/run-release-step.sh apply-macos-helpers'
+
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
       - name: 'Build Bundle and Prepare Package'
         env:
           QWEN_REQUIRE_AUDIO_CAPTURE_PREBUILD: '1'
+          QWEN_REQUIRE_MACOS_NATIVE_SIGNING: '1'
+          QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
         run: '.release-workflow/.github/scripts/run-release-step.sh build-package'
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
@@ -757,6 +793,8 @@ jobs:
       - name: 'Verify Standalone Archives'
         env:
           OPENTUI_PREVIEW_RELEASE_ENABLED: "${{ vars.OPENTUI_PREVIEW_RELEASE_ENABLED == 'true' }}"
+          QWEN_REQUIRE_MACOS_NATIVE_SIGNING: '1'
+          QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
         run: '.release-workflow/.github/scripts/run-release-step.sh verify-archives'
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
@@ -786,6 +824,7 @@ jobs:
       - 'integration_none'
       - 'integration_docker'
       - 'audio_capture_prebuilds'
+      - 'macos_native_helpers'
       - 'build_release'
     if: |-
       ${{
@@ -799,6 +838,10 @@ jobs:
           github.repository != 'QwenLM/qwen-code' ||
           needs.audio_capture_prebuilds.result == 'success' ||
           (needs.audio_capture_prebuilds.result == 'skipped' && needs.prepare.outputs.audio_artifact_id != '')
+        ) &&
+        (
+          github.repository != 'QwenLM/qwen-code' ||
+          needs.macos_native_helpers.result == 'success'
         ) &&
         (
           github.event.inputs.force_skip_tests == 'true' ||
@@ -912,6 +955,13 @@ jobs:
       - *download_fresh_audio
 
       - *validate_audio
+      - *download_macos_helpers
+
+      - name: 'Apply and verify signed macOS native helpers'
+        if: "${{ github.repository == 'QwenLM/qwen-code' && (needs.build_release.result != 'success' || steps.push_release_branch.outputs.reused_commit == 'true') }}"
+        env:
+          QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
+        run: '.release-workflow/.github/scripts/run-release-step.sh apply-macos-helpers'
 
       - name: 'Build Bundle and Prepare Package'
         # A resume rebuilds from the adopted commit through these two steps
@@ -919,6 +969,8 @@ jobs:
         if: "${{ needs.build_release.result != 'success' || steps.push_release_branch.outputs.reused_commit == 'true' }}"
         env:
           QWEN_REQUIRE_AUDIO_CAPTURE_PREBUILD: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
+          QWEN_REQUIRE_MACOS_NATIVE_SIGNING: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
+          QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
         run: '.release-workflow/.github/scripts/run-release-step.sh build-package'
 
       - *reset_release_workflow_scripts
@@ -963,6 +1015,8 @@ jobs:
           IS_DRY_RUN: '${{ needs.prepare.outputs.is_dry_run }}'
           PUBLISH_AUDIO_CAPTURE: "${{ github.repository == 'QwenLM/qwen-code' }}"
           PUBLISH_EXTERNAL_CONTEXT_MEM0: "${{ github.repository == 'QwenLM/qwen-code' && vars.NPM_EXTERNAL_CONTEXT_MEM0_TRUSTED_PUBLISHING_ENABLED == 'true' }}"
+          QWEN_REQUIRE_MACOS_NATIVE_SIGNING: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
+          QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
         run: '.release-workflow/.github/scripts/run-release-step.sh publish-packages'
 
       - *reset_release_workflow_scripts
@@ -971,6 +1025,8 @@ jobs:
       - name: 'Verify Standalone Archives'
         env:
           OPENTUI_PREVIEW_RELEASE_ENABLED: "${{ vars.OPENTUI_PREVIEW_RELEASE_ENABLED == 'true' }}"
+          QWEN_REQUIRE_MACOS_NATIVE_SIGNING: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
+          QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
         run: '.release-workflow/.github/scripts/run-release-step.sh verify-archives'
 
       - *reset_release_workflow_scripts
@@ -1021,6 +1077,7 @@ jobs:
       - 'integration_none'
       - 'integration_docker'
       - 'audio_capture_prebuilds'
+      - 'macos_native_helpers'
       - 'build_release'
       - 'publish'
     if: |-
@@ -1033,6 +1090,7 @@ jobs:
         (
           needs.prepare.result == 'failure' ||
           needs.audio_capture_prebuilds.result == 'failure' ||
+          needs.macos_native_helpers.result == 'failure' ||
           needs.build_release.result == 'failure' ||
           needs.quality.result == 'failure' ||
           needs.integration_none.result == 'failure' ||
@@ -1075,6 +1133,7 @@ jobs:
           INTEGRATION_NONE_RESULT: '${{ needs.integration_none.result }}'
           INTEGRATION_DOCKER_RESULT: '${{ needs.integration_docker.result }}'
           AUDIO_PREBUILDS_RESULT: '${{ needs.audio_capture_prebuilds.result }}'
+          MACOS_NATIVE_HELPERS_RESULT: '${{ needs.macos_native_helpers.result }}'
           BUILD_RELEASE_RESULT: '${{ needs.build_release.result }}'
           PUBLISH_RESULT: '${{ needs.publish.result }}'
         run: '.release-workflow/.github/scripts/run-release-step.sh notify-failure'
@@ -1111,6 +1170,7 @@ jobs:
       - 'integration_none'
       - 'integration_docker'
       - 'audio_capture_prebuilds'
+      - 'macos_native_helpers'
       - 'build_release'
       - 'publish'
     if: |-
@@ -1123,6 +1183,7 @@ jobs:
         needs.publish.result == 'success' &&
         needs.prepare.result != 'failure' &&
         needs.audio_capture_prebuilds.result != 'failure' &&
+        needs.macos_native_helpers.result != 'failure' &&
         needs.build_release.result != 'failure' &&
         needs.quality.result != 'failure' &&
         needs.integration_none.result != 'failure' &&
@@ -1131,6 +1192,7 @@ jobs:
     permissions:
       contents: 'read'
       issues: 'write'
+      pull-requests: 'read'
 
     steps:
       - *restore_release_workspace
