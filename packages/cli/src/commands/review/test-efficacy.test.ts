@@ -1086,6 +1086,11 @@ describe('safeRmWithin', () => {
   });
 });
 
+const FAILED_ASSERTION = {
+  status: 'failed',
+  failureMessages: ['AssertionError: expected 1 to be 2'],
+};
+
 describe('classifyProbeRun', () => {
   const json = (o: unknown) => JSON.stringify(o);
   const only = <T>(got: T[]): T => got[0];
@@ -1200,97 +1205,13 @@ describe('classifyProbeRun', () => {
         testResults: [
           {
             name: '/w/a.test.ts',
-            assertionResults: [
-              {
-                status: 'failed',
-                failureMessages: ['AssertionError: expected 1 to be 2'],
-              },
-              { status: 'passed' },
-            ],
+            assertionResults: [FAILED_ASSERTION, { status: 'passed' }],
           },
         ],
       }),
       ['a.test.ts'],
     );
     expect(only(got).verdict).toBe('gated');
-  });
-
-  it.each([
-    { failureMessages: undefined },
-    { failureMessages: [] },
-    { failureMessages: ['Error: fixture setup failed'] },
-    {
-      failureMessages: ['Error: AssertionError: reported by a dependency'],
-    },
-  ])(
-    'does not call a failed test with $failureMessages GATED',
-    ({ failureMessages }) => {
-      const got = only(
-        classifyProbeRun(
-          1,
-          json({
-            testResults: [
-              {
-                name: '/w/a.test.ts',
-                assertionResults: [{ status: 'failed', failureMessages }],
-              },
-            ],
-          }),
-          ['a.test.ts'],
-        ),
-      );
-      expect(got.verdict).toBe('inconclusive');
-      expect(reasonOf(got)).toBe('non-assertion-failure');
-    },
-  );
-
-  it('recognizes a Node assertion failure without counting a runtime error', () => {
-    const got = only(
-      classifyProbeRun(
-        1,
-        json({
-          testResults: [
-            {
-              name: '/w/a.test.ts',
-              status: 'failed',
-              assertionResults: [
-                {
-                  status: 'failed',
-                  failureMessages: ['AssertionError [ERR_ASSERTION]: mismatch'],
-                },
-                {
-                  status: 'failed',
-                  failureMessages: ['Error: runtime failed'],
-                },
-              ],
-            },
-          ],
-        }),
-        ['a.test.ts'],
-      ),
-    );
-    expect(got.verdict).toBe('gated');
-    expect(got.detail).toContain('1 assertion(s) failed');
-  });
-
-  it('keeps a failed suite with passing tests inconclusive', () => {
-    const got = only(
-      classifyProbeRun(
-        1,
-        json({
-          testResults: [
-            {
-              name: '/w/a.test.ts',
-              status: 'failed',
-              assertionResults: [{ status: 'passed' }],
-            },
-          ],
-        }),
-        ['a.test.ts'],
-      ),
-    );
-    expect(got.verdict).toBe('inconclusive');
-    expect(reasonOf(got)).toBe('non-assertion-failure');
   });
 
   it('matches Windows result paths to repository-relative probes', () => {
@@ -1356,12 +1277,7 @@ describe('classifyProbeRun', () => {
             testResults: [
               {
                 name: '/w/SRC/A.test.ts',
-                assertionResults: [
-                  {
-                    status: 'failed',
-                    failureMessages: ['AssertionError: expected 1 to be 2'],
-                  },
-                ],
+                assertionResults: [FAILED_ASSERTION],
               },
             ],
           }),
@@ -1391,12 +1307,7 @@ describe('classifyProbeRun', () => {
             testResults: [
               {
                 name: '/w/vendor/other\\src/a.test.ts',
-                assertionResults: [
-                  {
-                    status: 'failed',
-                    failureMessages: ['AssertionError: expected 1 to be 2'],
-                  },
-                ],
+                assertionResults: [FAILED_ASSERTION],
               },
             ],
           }),
@@ -1424,12 +1335,7 @@ describe('classifyProbeRun', () => {
           },
           {
             name: '/w/packages/lib/src/gating.test.ts',
-            assertionResults: [
-              {
-                status: 'failed',
-                failureMessages: ['AssertionError: expected 1 to be 2'],
-              },
-            ],
+            assertionResults: [FAILED_ASSERTION],
           },
         ],
       }),
@@ -1478,12 +1384,7 @@ describe('classifyProbeRun', () => {
           testResults: [
             {
               name: '/w/vendor/other-src/a.test.ts',
-              assertionResults: [
-                {
-                  status: 'failed',
-                  failureMessages: ['AssertionError: expected 1 to be 2'],
-                },
-              ],
+              assertionResults: [FAILED_ASSERTION],
             },
           ],
         }),
@@ -2424,15 +2325,7 @@ describe('classifyMutantRun', () => {
         {
           testResults: [
             { name: '/w/a.test.ts', assertionResults: [{ status: 'passed' }] },
-            {
-              name: '/w/b.test.ts',
-              assertionResults: [
-                {
-                  status: 'failed',
-                  failureMessages: ['AssertionError: expected 1 to be 2'],
-                },
-              ],
-            },
+            { name: '/w/b.test.ts', assertionResults: [FAILED_ASSERTION] },
           ],
         },
         ['a.test.ts', 'b.test.ts'],
@@ -2473,15 +2366,7 @@ describe('classifyMutantRun', () => {
         1,
         {
           testResults: [
-            {
-              name: '/w/a.test.ts',
-              assertionResults: [
-                {
-                  status: 'failed',
-                  failureMessages: ['AssertionError: expected 1 to be 2'],
-                },
-              ],
-            },
+            { name: '/w/a.test.ts', assertionResults: [FAILED_ASSERTION] },
           ],
         },
         ['a.test.ts', 'b.test.ts'],

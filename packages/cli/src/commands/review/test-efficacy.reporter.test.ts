@@ -126,3 +126,88 @@ describe('classifyProbeRun with real Vitest reporter output', () => {
     expect(actual[0].verdict).toBe(verdict);
   });
 });
+
+describe('classifyProbeRun', () => {
+  const json = (o: unknown) => JSON.stringify(o);
+  const only = <T>(got: T[]): T => got[0];
+  const reasonOf = (r: ReturnType<typeof classifyProbeRun>[number]) =>
+    r.verdict === 'inconclusive' ? r.reason : undefined;
+
+  it.each([
+    { failureMessages: undefined },
+    { failureMessages: [] },
+    { failureMessages: ['Error: fixture setup failed'] },
+    {
+      failureMessages: ['Error: AssertionError: reported by a dependency'],
+    },
+  ])(
+    'does not call a failed test with $failureMessages GATED',
+    ({ failureMessages }) => {
+      const got = only(
+        classifyProbeRun(
+          1,
+          json({
+            testResults: [
+              {
+                name: '/w/a.test.ts',
+                assertionResults: [{ status: 'failed', failureMessages }],
+              },
+            ],
+          }),
+          ['a.test.ts'],
+        ),
+      );
+      expect(got.verdict).toBe('inconclusive');
+      expect(reasonOf(got)).toBe('non-assertion-failure');
+    },
+  );
+
+  it('recognizes a Node assertion failure without counting a runtime error', () => {
+    const got = only(
+      classifyProbeRun(
+        1,
+        json({
+          testResults: [
+            {
+              name: '/w/a.test.ts',
+              status: 'failed',
+              assertionResults: [
+                {
+                  status: 'failed',
+                  failureMessages: ['AssertionError [ERR_ASSERTION]: mismatch'],
+                },
+                {
+                  status: 'failed',
+                  failureMessages: ['Error: runtime failed'],
+                },
+              ],
+            },
+          ],
+        }),
+        ['a.test.ts'],
+      ),
+    );
+    expect(got.verdict).toBe('gated');
+    expect(got.detail).toContain('1 assertion(s) failed');
+  });
+
+  it('keeps a failed suite with passing tests inconclusive', () => {
+    const got = only(
+      classifyProbeRun(
+        1,
+        json({
+          testResults: [
+            {
+              name: '/w/a.test.ts',
+              status: 'failed',
+              assertionResults: [{ status: 'passed' }],
+            },
+          ],
+        }),
+        ['a.test.ts'],
+      ),
+    );
+    expect(got.verdict).toBe('inconclusive');
+    expect(reasonOf(got)).toBe('non-assertion-failure');
+  });
+});
