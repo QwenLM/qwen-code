@@ -37,27 +37,35 @@ const snapshots: DaemonRewindSnapshotInfo[] = [
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
+let mountedProps: Parameters<typeof RewindDialog>[0] | null = null;
+
+function renderDialog(props: Parameters<typeof RewindDialog>[0]) {
+  mountedProps = props;
+  root!.render(
+    <I18nProvider language="en">
+      <RewindDialog {...props} />
+    </I18nProvider>,
+  );
+}
 
 async function mount(
   rewind: (id: string) => Promise<void>,
   entries = snapshots,
   transcriptBlocks = blocks,
+  initialDaemonPromptId?: string,
 ) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => {
-    root!.render(
-      <I18nProvider language="en">
-        <RewindDialog
-          blocks={transcriptBlocks}
-          loadSnapshots={() => Promise.resolve({ snapshots: entries })}
-          rewind={rewind}
-          onError={vi.fn()}
-          onClose={vi.fn()}
-        />
-      </I18nProvider>,
-    );
+    renderDialog({
+      blocks: transcriptBlocks,
+      initialDaemonPromptId,
+      loadSnapshots: () => Promise.resolve({ snapshots: entries }),
+      rewind,
+      onError: vi.fn(),
+      onClose: vi.fn(),
+    });
   });
   // Flush the async loadSnapshots() effect.
   await act(async () => {});
@@ -201,6 +209,81 @@ describe('RewindDialog keyboard', () => {
       rewindButton().click();
     });
     expect(rewind).toHaveBeenCalledWith(entry.promptId);
+  });
+
+  it('preselects the turn of the given prompt identity but still waits for the button', async () => {
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(rewind, snapshots, blocks, 'daemon-B');
+
+    expect(
+      container!
+        .querySelector('[role="listbox"]')!
+        .getAttribute('aria-activedescendant'),
+    ).toBe('rewind-snapshot-list-opt-1');
+    expect(rewindButton().disabled).toBe(false);
+    expect(rewind).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rewindButton().click();
+    });
+    expect(rewind).toHaveBeenCalledWith('p1');
+  });
+
+  it('selects nothing and says so when the given identity has no snapshot', async () => {
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(rewind, snapshots, blocks, 'daemon-unknown');
+
+    expect(container!.textContent).toContain('has no rewind point');
+    expect(rewindButton().disabled).toBe(true);
+    expect(rewind).not.toHaveBeenCalled();
+  });
+
+  it('clears the no-rewind-point message once a turn is picked', async () => {
+    await mount(vi.fn(), snapshots, blocks, 'daemon-unknown');
+    expect(container!.textContent).toContain('has no rewind point');
+
+    press('Enter');
+    expect(rewindButton().disabled).toBe(false);
+    expect(container!.textContent).not.toContain('has no rewind point');
+  });
+
+  it('does not preselect a duplicated identity and explains why', async () => {
+    const entry = { ...snapshots[0]! };
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(
+      rewind,
+      [entry, { ...entry, promptId: 'duplicate' }],
+      blocks,
+      'daemon-A',
+    );
+    expect(container!.textContent).toContain('has no rewind point');
+    expect(rewindButton().disabled).toBe(true);
+    expect(rewind).not.toHaveBeenCalled();
+  });
+
+  it('keeps a turn picked after the preselection when the transcript updates', async () => {
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(rewind, snapshots, blocks, 'daemon-B');
+    press('ArrowUp');
+    press('Enter');
+    await act(async () => {
+      renderDialog({ ...mountedProps!, blocks: [...blocks] });
+    });
+    await act(async () => {
+      rewindButton().click();
+    });
+    expect(rewind).toHaveBeenCalledWith('p0');
+  });
+
+  it('keeps a rewind failure visible when the row is picked again', async () => {
+    const rewind = vi.fn().mockRejectedValue(new Error('boom'));
+    await mount(rewind, snapshots, blocks, 'daemon-B');
+    await act(async () => {
+      rewindButton().click();
+    });
+    expect(container!.textContent).toContain('boom');
+    press('Enter');
+    expect(container!.textContent).toContain('boom');
   });
 
   it('disables keyboard navigation while a rewind is in flight', async () => {

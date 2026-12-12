@@ -603,6 +603,8 @@ export const RU_PART4: Record<
   'rewind.rewinding': 'Откат...',
   'rewind.subtitle': 'Откатывается только диалог. Файлы не изменяются.',
   'rewind.title': 'Откатить диалог',
+  'rewind.toHere': 'Откатить к моменту перед этим сообщением',
+  'rewind.targetUnavailable': 'У этого сообщения нет точки отката.',
   'rewind.turn': (v) => `Prompt ${v?.turn ?? 0}`,
   'local.rename': 'Переименовать текущую сессию',
   'rename.empty':

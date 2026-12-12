@@ -2935,6 +2935,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'rewind.rewinding': 'جارٍ الإرجاع...',
   'rewind.subtitle': 'يتم إرجاع المحادثة فقط. لن تتغير الملفات.',
   'rewind.title': 'إرجاع المحادثة',
+  'rewind.toHere': 'الإرجاع إلى ما قبل هذه الرسالة',
+  'rewind.targetUnavailable': 'لا تملك هذه الرسالة نقطة إرجاع.',
   'rewind.turn': (v) => `الموجه ${v?.['turn'] ?? 0}`,
   'local.rename': 'إعادة تسمية الجلسة الحالية',
   'rename.empty':

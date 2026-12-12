@@ -189,6 +189,7 @@ async function setup(supported = true, cursorOnly = false, turnCount = 4) {
     pendingApproval: null,
     isResponding: true,
     onEditUserMessage: vi.fn(),
+    onRewindToUserMessage: vi.fn(),
     onBranchSession: vi.fn(),
     onRetryClick: vi.fn(),
     onReloadTranscript: vi.fn(),
@@ -487,6 +488,7 @@ describe('TranscriptViewport', () => {
       transcriptReloadPaused: true,
     });
     expect(observed.props?.onEditUserMessage).toBeUndefined();
+    expect(observed.props?.onRewindToUserMessage).toBeUndefined();
     expect(observed.props?.onBranchSession).toBeUndefined();
     expect(observed.props?.onRetryClick).toBeUndefined();
     expect(observed.props?.onReloadTranscript).toBeUndefined();
@@ -508,6 +510,9 @@ describe('TranscriptViewport', () => {
     act(() => ref.current?.scrollToBottom());
     expect(observed.props?.messages).toBe(nextLive);
     expect(observed.props?.onEditUserMessage).toBe(props.onEditUserMessage);
+    expect(observed.props?.onRewindToUserMessage).toBe(
+      props.onRewindToUserMessage,
+    );
     expect(observed.props?.sourceEntries).toBe(props.sourceEntries);
     expect(observed.props?.sourceSessionId).toBe('session');
     expect(observed.props?.onSourceOpen).toBe(props.onSourceOpen);

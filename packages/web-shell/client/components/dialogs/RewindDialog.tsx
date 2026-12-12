@@ -14,6 +14,8 @@ const optionId = (index: number) => `${LIST_ID}-opt-${index}`;
 
 interface RewindDialogProps {
   blocks: readonly DaemonTranscriptBlock[];
+  /** Preselect the turn whose user message carries this daemon prompt id. */
+  initialDaemonPromptId?: string;
   loadSnapshots: () => Promise<{ snapshots: DaemonRewindSnapshotInfo[] }>;
   rewind: (promptId: string) => Promise<void>;
   onError: (error: unknown) => void;
@@ -28,6 +30,7 @@ function formatSnapshotTime(timestamp: string): string {
 
 export function RewindDialog({
   blocks,
+  initialDaemonPromptId,
   loadSnapshots,
   rewind,
   onError,
@@ -48,6 +51,7 @@ export function RewindDialog({
   // Inline failure text. The app-level onError toast deduplicates repeats, so
   // a second identical failure would otherwise be invisible in this dialog.
   const [message, setMessage] = useState<string | null>(null);
+  const [targetUnavailable, setTargetUnavailable] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -107,6 +111,24 @@ export function RewindDialog({
     }
   }, [items.length, cursorIdx]);
 
+  const initialTargetApplied = useRef(false);
+  useEffect(() => {
+    if (loading || !initialDaemonPromptId || initialTargetApplied.current)
+      return;
+    initialTargetApplied.current = true;
+    const index = items.findIndex(
+      (item) =>
+        item.available &&
+        item.snapshot.daemonPromptId === initialDaemonPromptId,
+    );
+    if (index < 0) {
+      setTargetUnavailable(true);
+      return;
+    }
+    setCursorIdx(index);
+    setSelectedPromptId(items[index]!.snapshot.promptId);
+  }, [loading, initialDaemonPromptId, items]);
+
   const listRef = useRef<HTMLDivElement>(null);
   const isRewinding = rewindingPromptId !== null;
 
@@ -114,6 +136,7 @@ export function RewindDialog({
     if (!promptId || rewindingPromptId) return;
     setRewindingPromptId(promptId);
     setMessage(null);
+    setTargetUnavailable(false);
     rewind(promptId)
       .then(() => {
         onClose();
@@ -137,6 +160,7 @@ export function RewindDialog({
     if (item?.available) {
       setCursorIdx(index);
       setSelectedPromptId(item.snapshot.promptId);
+      setTargetUnavailable(false);
     }
   };
   const { keyboardMode } = useListboxKeyboard({
@@ -222,9 +246,9 @@ export function RewindDialog({
         })}
       </div>
       <div className={styles.footer}>
-        {message && (
+        {(message || targetUnavailable) && (
           <span className={styles.footerMessage} role="alert">
-            {message}
+            {message ?? t('rewind.targetUnavailable')}
           </span>
         )}
         <button

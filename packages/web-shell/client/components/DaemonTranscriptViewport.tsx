@@ -589,6 +589,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
                       onReloadTranscript: undefined,
                       transcriptReloadPaused: true,
                       onEditUserMessage: undefined,
+                      onRewindToUserMessage: undefined,
                       onSubmitUserMessageEdit: undefined,
                       onShowContextDetail: undefined,
                       onOpenMemoryFile: undefined,

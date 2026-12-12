@@ -59,3 +59,35 @@ export function countUserTurns(
   }
   return count;
 }
+
+/**
+ * Ids of the user rows the rewind dialog can target: a row whose prompt
+ * identity resolves back to that row alone, the rule `findDaemonRewindUserBlock`
+ * applies. Built in one pass so a transcript render can test every row.
+ */
+export function rewindableUserBlockIds(
+  blocks: readonly DaemonTranscriptBlock[],
+): ReadonlySet<string> {
+  const idsByPrompt = new Map<string, string[]>();
+  for (const block of blocks) {
+    if (block.kind !== 'user' || !block.promptId) continue;
+    if (!isDaemonRewindUserBlock(block)) continue;
+    const ids = idsByPrompt.get(block.promptId);
+    if (ids) ids.push(block.id);
+    else idsByPrompt.set(block.promptId, [block.id]);
+  }
+  const rewindable = new Set<string>();
+  for (const ids of idsByPrompt.values()) {
+    if (ids.length === 1) rewindable.add(ids[0]!);
+  }
+  return rewindable;
+}
+
+/** The prompt identity a rewind of this row targets, if the row is rewindable. */
+export function rewindPromptIdForMessage(
+  blocks: readonly DaemonTranscriptBlock[],
+  messageId: string,
+): string | undefined {
+  if (!rewindableUserBlockIds(blocks).has(messageId)) return undefined;
+  return blocks.find((block) => block.id === messageId)?.promptId;
+}

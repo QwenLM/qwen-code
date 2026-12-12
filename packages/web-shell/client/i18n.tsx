@@ -3553,6 +3553,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'rewind.rewinding': 'Rewinding...',
   'rewind.subtitle': 'Only the conversation is rewound. Files are not changed.',
   'rewind.title': 'Rewind Conversation',
+  'rewind.toHere': 'Rewind to before this message',
+  'rewind.targetUnavailable': 'This message has no rewind point.',
   'rewind.turn': (v) => `Prompt ${v?.turn ?? 0}`,
   'local.rename': 'Rename current session',
   'rename.empty':
