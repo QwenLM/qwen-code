@@ -17,6 +17,7 @@ import type {
   DaemonInputAnnotation,
   DaemonSessionArtifact,
   DaemonSessionAttachmentReference,
+  DaemonSessionPrInfo,
   SessionSource,
   GoalSnapshotV2,
 } from '@qwen-code/sdk/daemon';
@@ -199,12 +200,29 @@ export type WelcomeFooterRenderer = (props: WelcomeHeaderProps) => ReactNode;
 
 export type WebShellChatHeaderItem =
   | 'title'
+  | 'sessionPr'
   | 'environment'
   | 'rightPanel'
   | 'scheduledTasks'
   | 'artifacts'
   | 'tokenUsage'
   | 'contextUsage';
+
+/**
+ * Exhaustive key record checked by `tsc` (production code, unlike test files):
+ * adding a union member without listing it here fails typecheck. The shipped
+ * standalone shell builds its header item list from these keys in order.
+ */
+export const ALL_CHAT_HEADER_ITEMS: Record<WebShellChatHeaderItem, true> = {
+  title: true,
+  sessionPr: true,
+  environment: true,
+  rightPanel: true,
+  scheduledTasks: true,
+  artifacts: true,
+  tokenUsage: true,
+  contextUsage: true,
+};
 
 export interface WebShellChatHeaderOptions {
   /** Show the mobile-access QR entry in chat headers. Defaults to false. */
@@ -297,6 +315,19 @@ export interface ChatHeaderRenderInfo {
   onOpenScheduledTasks?: () => void;
   /** Opens Settings deep-linked to Local Control (Daemon category). */
   onOpenLocalControlSettings?: () => void;
+  /**
+   * Openable PR bindings of the active chat session. Populated only when
+   * `'sessionPr'` is enabled and that session resolves with at least one
+   * openable binding, whatever the session list's visibility. `undefined`
+   * means there is nothing to show — the item is disabled, no chat session is
+   * active, or the session has no openable binding — not "zero bindings".
+   */
+  sessionPrs?: readonly DaemonSessionPrInfo[];
+  /**
+   * Triggers a lightweight single-session status refresh for bound PRs.
+   * Populated exactly when `sessionPrs` is.
+   */
+  onRefreshSessionPrs?: () => void;
 }
 
 /**

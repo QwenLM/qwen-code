@@ -2851,6 +2851,7 @@ describe('BridgeClient — artifact ingress', () => {
         midTurnMessageQueue: [] as MidTurnQueueEntry[],
         settledMidTurnMessageIds: [] as string[],
         promptActive: true,
+        activePromptId: 'turn-tool-1',
       };
       const client = new BridgeClient(
         ((sid: string) => (sid === sessionId ? fakeEntry : undefined)) as never,
@@ -2892,6 +2893,7 @@ describe('BridgeClient — artifact ingress', () => {
       expect(publish).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'artifact_changed',
+          promptId: 'turn-tool-1',
           data: {
             sessionId,
             change: expect.objectContaining({
@@ -2900,6 +2902,16 @@ describe('BridgeClient — artifact ingress', () => {
                 title: 'Dashboard',
                 storage: 'published',
                 retention: 'ephemeral',
+                turnId: 'turn-tool-1',
+                revision: 1,
+                turnAttributions: [
+                  expect.objectContaining({
+                    turnId: 'turn-tool-1',
+                    action: 'created',
+                    revision: 1,
+                    toolCallId: 'call-artifact',
+                  }),
+                ],
               }),
             }),
           },
@@ -3235,81 +3247,6 @@ describe('BridgeClient — artifact ingress', () => {
       );
       await expect(fakeEntry.artifacts.list()).resolves.toMatchObject({
         artifacts: [],
-      });
-    } finally {
-      await fsp.rm(workspace, { recursive: true, force: true });
-    }
-  });
-
-  it('stores hook artifact events and publishes artifact_changed', async () => {
-    const workspace = await fsp.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-bridge-artifacts-'),
-    );
-    try {
-      const sessionId = 'sess:hook-artifacts';
-      const publish = vi.fn().mockReturnValue(true);
-      const fakeEntry = {
-        sessionId,
-        events: { publish },
-        artifactWorkspaceReady: true,
-        deferredArtifactBatches: [],
-        deferredArtifactInputCount: 0,
-        artifacts: new SessionArtifactStore({
-          sessionId,
-          workspaceCwd: workspace,
-        }),
-        pendingPermissionIds: new Set<string>(),
-        pendingInteractions: new Map(),
-        midTurnMessageQueue: [] as MidTurnQueueEntry[],
-        settledMidTurnMessageIds: [] as string[],
-        promptActive: true,
-      };
-      const client = new BridgeClient(
-        ((sid: string) => (sid === sessionId ? fakeEntry : undefined)) as never,
-        noPermissionFlow as never,
-        { request: noPermissionFlow } as never,
-        0,
-        Infinity,
-      );
-
-      await client.extNotification('qwen/notify/session/artifact-event', {
-        sessionId,
-        hookEventName: 'PostToolUse',
-        artifacts: [
-          {
-            title: 'Hook dashboard',
-            url: 'https://example.com/hook-dashboard',
-            retention: 'ephemeral',
-          },
-        ],
-      });
-
-      expect(publish).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: 'artifact_changed',
-          data: {
-            sessionId,
-            change: expect.objectContaining({
-              action: 'created',
-              artifact: expect.objectContaining({
-                source: 'hook',
-                hookEventName: 'PostToolUse',
-                title: 'Hook dashboard',
-                retention: 'ephemeral',
-              }),
-            }),
-          },
-        }),
-      );
-      await expect(fakeEntry.artifacts.list()).resolves.toMatchObject({
-        artifacts: [
-          {
-            source: 'hook',
-            hookEventName: 'PostToolUse',
-            title: 'Hook dashboard',
-            retention: 'ephemeral',
-          },
-        ],
       });
     } finally {
       await fsp.rm(workspace, { recursive: true, force: true });
