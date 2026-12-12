@@ -548,3 +548,75 @@ export function createCapacityEvictionController<
     acquireSlotWithEviction,
   };
 }
+
+/**
+ * Compose the idle-TTL reaper and the capacity-eviction controller from one
+ * set of session primitives. Both share the same candidacy, local-blocker and
+ * conditional-close gates, so the wiring lives here rather than twice in the
+ * control plane.
+ */
+export function createSessionIdleControls<
+  T extends IdleEvictionCandidateSnapshot,
+>(deps: {
+  readonly maxSessions: number;
+  readonly sessionReapIntervalMs: number;
+  readonly sessionIdleTimeoutMs: number;
+  readonly isStopped: () => boolean;
+  readonly getEntries: () => Map<string, T>;
+  readonly getUsedSlots: () => number;
+  readonly isAutoCloseCandidate: (
+    entry: T,
+    allowChannelSubscribers: boolean,
+  ) => boolean;
+  readonly hasLocalBlocker: (
+    entry: T,
+    ignoreParkedDeferredRestore?: boolean,
+  ) => boolean;
+  readonly closeForReason: (entry: T, reason: string) => Promise<void>;
+  readonly reclaimDetachedForCapacity: (
+    excludeSessionId?: string,
+    shouldStop?: () => boolean,
+    additionalCanClose?: (entry: T) => boolean,
+    beforeFirstClose?: () => void,
+  ) => Promise<boolean>;
+  readonly writeLog: (line: string) => void;
+}): {
+  sessionReaper: { start(): void; stop(): void };
+  capacityEviction: CapacityEvictionController;
+} {
+  const sessionReaper = createIdleSessionReaper<T>({
+    sessionReapIntervalMs: deps.sessionReapIntervalMs,
+    sessionIdleTimeoutMs: deps.sessionIdleTimeoutMs,
+    isStopped: deps.isStopped,
+    getEntries: deps.getEntries,
+    isAutoCloseCandidate: (entry) =>
+      deps.isAutoCloseCandidate(entry, true) &&
+      !deps.hasLocalBlocker(entry, true),
+    onReap: (entry) => void deps.closeForReason(entry, 'idle_timeout'),
+    writeLog: deps.writeLog,
+  });
+  const capacityEviction = createCapacityEvictionController<T>({
+    maxSessions: deps.maxSessions,
+    getUsedSlots: () => deps.getUsedSlots() + capacityEviction.reservedSlots,
+    reclaimDetachedForCapacity: (
+      excludeSessionId,
+      shouldStop,
+      beforeFirstClose,
+    ) =>
+      deps.reclaimDetachedForCapacity(
+        excludeSessionId,
+        shouldStop,
+        (entry) => !deps.hasLocalBlocker(entry),
+        beforeFirstClose,
+      ),
+    getCandidates: () => deps.getEntries().values(),
+    isEligible: (entry) =>
+      deps.isAutoCloseCandidate(entry, false) && !deps.hasLocalBlocker(entry),
+    evictCandidate: async (entry) => (
+      await deps.closeForReason(entry, 'max_sessions_eviction'),
+      deps.getEntries().get(entry.sessionId) !== entry
+    ),
+    minIdleMs: resolveEffectiveIdleEvictionMinIdleMs(deps.sessionIdleTimeoutMs),
+  });
+  return { sessionReaper, capacityEviction };
+}

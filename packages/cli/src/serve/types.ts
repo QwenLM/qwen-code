@@ -426,6 +426,13 @@ export interface ServeOptions {
    */
   sessionPromptSettledCloseGraceMs?: number;
   /**
+   * Maximum concurrent live sessions hosted by a single ACP child process per
+   * workspace before overflowing to a new ACP child shard. `0` disables
+   * sharding (legacy single-channel mode). Default: `8` for `runQwenServe`
+   * (disabled when `experimentalPairedEngines` is enabled).
+   */
+  maxSessionsPerChild?: number;
+  /**
    * ACP child request timeout, including the `initialize` handshake,
    * in ms. Must be a positive
    * integer. Default: 10000 (10 s).

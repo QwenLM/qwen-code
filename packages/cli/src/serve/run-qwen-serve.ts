@@ -74,6 +74,10 @@ import {
   type BridgeEvent,
 } from '@qwen-code/acp-bridge/eventBus';
 import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
+import {
+  DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD,
+  deriveShardRssHighWaterBytes,
+} from '@qwen-code/acp-bridge/channelSharding';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
@@ -635,6 +639,15 @@ function isNonNegativeIntegerOrInfinity(value: number): boolean {
     value === Number.POSITIVE_INFINITY ||
     (Number.isFinite(value) && Number.isInteger(value) && value >= 0)
   );
+}
+
+function assertSessionCap(name: string, value: number | undefined): void {
+  if (value !== undefined && !isNonNegativeIntegerOrInfinity(value)) {
+    throw new TypeError(
+      `Invalid ${name}: ${value}. Must be a non-negative integer ` +
+        `(0 / Infinity = unlimited).`,
+    );
+  }
 }
 
 function deriveDefaultMaxTotalSessions(
@@ -2107,6 +2120,15 @@ function sessionPromptSettledCloseGraceMs(value: number | undefined): number {
     : DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS;
 }
 
+function resolvedServeMaxSessionsPerChild(
+  opts: Pick<ServeOptions, 'maxSessionsPerChild' | 'experimentalPairedEngines'>,
+): number | undefined {
+  if (opts.experimentalPairedEngines) return undefined;
+  const raw = opts.maxSessionsPerChild;
+  if (raw === undefined) return DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD;
+  return raw === 0 || raw === Infinity ? undefined : raw;
+}
+
 function currentServeFeaturesForRunQwenServe(
   opts: ServeOptions,
   sessionShellCommandEnabled: boolean,
@@ -2620,6 +2642,7 @@ function createBootstrapServeApp(input: {
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        maxSessionsPerChild: resolvedServeMaxSessionsPerChild(opts) ?? null,
         acpConnectionCap: null,
         acpPreAttachMaxFramesPerStream: null,
         acpPreAttachMaxFramesPerConnection: null,
@@ -4238,22 +4261,8 @@ async function runQwenServeImpl(
     }
     assertTimerDelayInRange('promptDeadlineMs', opts.promptDeadlineMs);
   }
-  if (opts.maxSessions !== undefined) {
-    if (!isNonNegativeIntegerOrInfinity(opts.maxSessions)) {
-      throw new TypeError(
-        `Invalid maxSessions: ${opts.maxSessions}. Must be a non-negative integer ` +
-          `(0 / Infinity = unlimited).`,
-      );
-    }
-  }
-  if (opts.maxTotalSessions !== undefined) {
-    if (!isNonNegativeIntegerOrInfinity(opts.maxTotalSessions)) {
-      throw new TypeError(
-        `Invalid maxTotalSessions: ${opts.maxTotalSessions}. Must be a non-negative integer ` +
-          `(0 / Infinity = unlimited).`,
-      );
-    }
-  }
+  assertSessionCap('maxSessions', opts.maxSessions);
+  assertSessionCap('maxTotalSessions', opts.maxTotalSessions);
   if (opts.maxPendingPromptsPerSession !== undefined) {
     if (!isNonNegativeIntegerOrInfinity(opts.maxPendingPromptsPerSession)) {
       throw new TypeError(
@@ -4318,6 +4327,17 @@ async function runQwenServeImpl(
     if (!isNonNegativeIntegerMs(opts.sessionPromptSettledCloseGraceMs)) {
       throw new TypeError(
         `Invalid sessionPromptSettledCloseGraceMs: ${opts.sessionPromptSettledCloseGraceMs}. Must be a non-negative integer (milliseconds, 0 = disabled).`,
+      );
+    }
+  }
+  if (opts.maxSessionsPerChild !== undefined) {
+    if (
+      opts.maxSessionsPerChild !== Infinity &&
+      (!Number.isSafeInteger(opts.maxSessionsPerChild) ||
+        opts.maxSessionsPerChild < 0)
+    ) {
+      throw new TypeError(
+        `Invalid maxSessionsPerChild: ${opts.maxSessionsPerChild}. Must be a non-negative integer (0 = disabled).`,
       );
     }
   }
@@ -5622,6 +5642,16 @@ async function runQwenServeImpl(
     // (which registers a per-connection `ClientMcpRegistrar`'s sender on
     // `mcp_register`). Inert unless `opts.clientMcpOverWs` is on.
     const clientMcpSenderRegistry = new ClientMcpSenderRegistry();
+    const resolvedMaxPerChild = resolvedServeMaxSessionsPerChild(opts);
+    const shardingBridgeOpts =
+      resolvedMaxPerChild !== undefined
+        ? {
+            maxSessionsPerChild: resolvedMaxPerChild,
+            shardMemoryHighWaterBytes: deriveShardRssHighWaterBytes(
+              childHeapPolicy?.snapshot().perChildCeilingMb,
+            ),
+          }
+        : {};
     const runtimeBridges: AcpSessionBridge[] = [];
     // Epoch sources are deliberately never evicted: a removed workspace
     // that is re-registered under the same cwd must continue from its
@@ -6359,6 +6389,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        ...shardingBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -7014,6 +7045,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        ...shardingBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -8075,6 +8107,7 @@ async function runQwenServeImpl(
           sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
             opts.sessionPromptSettledCloseGraceMs,
           ),
+          ...shardingBridgeOpts,
           ...(opts.permissionResponseTimeoutMs !== undefined
             ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
             : {}),
