@@ -113,6 +113,23 @@ describe('SettingsMessage auto-compaction threshold', () => {
     },
   );
 
+  it.each(['85', '85%'])(
+    'repairs an invalid override when the user types %s',
+    async (text) => {
+      const setValue = okSetValue();
+      const container = renderPanel(makeState([thresholdSetting(0)], setValue));
+      typePercent(container, text);
+      await blurThreshold(container);
+      expect(setValue).toHaveBeenCalledWith(
+        'workspace',
+        'context.autoCompactThreshold',
+        0.85,
+      );
+      await blurThreshold(container);
+      expect(setValue).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([0, -1, 50])(
     'shows the runtime fallback for invalid stored value %s',
     async (value) => {

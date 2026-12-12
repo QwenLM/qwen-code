@@ -563,11 +563,17 @@ function PercentThresholdInput({
   const currentPercent = formatThresholdPercent(fraction);
   const [draft, setDraft] = useState(currentPercent);
 
-  useEffect(() => setDraft(currentPercent), [currentPercent]);
+  const edited = useRef(false);
+  useEffect(() => {
+    edited.current = false;
+    setDraft(currentPercent);
+  }, [value, currentPercent]);
 
   const commit = () => {
     // Older settings may have more precision or be below the editor minimum.
-    if (draft === currentPercent) return;
+    if (!edited.current) return;
+    edited.current = false;
+    if (!invalidStoredValue && draft === currentPercent) return;
     const trimmed = draft.trim().replace(/%\s*$/, '');
     const parsed = Number(trimmed);
     if (!trimmed || !Number.isFinite(parsed) || parsed < 1 || parsed > 100) {
@@ -576,7 +582,7 @@ function PercentThresholdInput({
       return;
     }
     const next = Number((parsed / 100).toFixed(4));
-    if (next !== fraction) {
+    if (invalidStoredValue || next !== fraction) {
       applyCommitResult(onCommit(next), () => setDraft(currentPercent));
     } else {
       setDraft(currentPercent);
@@ -595,11 +601,15 @@ function PercentThresholdInput({
         disabled={disabled}
         placeholder={formatThresholdPercent(defaultValue)}
         className="w-[min(80px,50vw)] max-md:w-full"
+        onInput={() => {
+          edited.current = true;
+        }}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {
           if (event.key === 'Enter') event.currentTarget.blur();
           if (event.key === 'Escape') {
+            edited.current = false;
             setDraft(currentPercent);
           }
         }}
