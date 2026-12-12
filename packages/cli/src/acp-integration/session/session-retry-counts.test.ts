@@ -9,6 +9,7 @@ import {
   createEmptyStream,
   createStreamWithChunks,
   mockChat,
+  mockChatRecordingService,
   mockConfig,
   mockFileHistoryService,
   mockToolRegistry,
@@ -109,9 +110,22 @@ describe('Session', () => {
       vi.mocked(mockChat.getHistoryShallow).mockReturnValue([]);
     }
 
+    async function deleteConversationMessages() {
+      mockChatRecordingService.deleteMessageGroups.mockResolvedValueOnce({
+        deletedGroupIds: ['group-1'],
+        deletedPromptIds: ['daemon-1'],
+        removedApiPromptIds: ['p1'],
+      });
+      await session.deleteMessageGroups({
+        snapshot: 'snapshot-1',
+        groupIds: ['group-1'],
+      });
+    }
+
     it.each([
       ['clearing', clearConversation],
       ['rewinding', rewindConversation],
+      ['deleting messages from', deleteConversationMessages],
     ])(
       'restarts the count after %s the conversation',
       async (_change, changeConversation) => {
