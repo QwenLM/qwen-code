@@ -284,12 +284,18 @@ describe('selectRejectedMediaParts', () => {
     const wide = await makeImagePart(3000, 100, 'png', 'wide.png');
     const contents: Content[] = [{ role: 'user', parts: [small, wide] }];
 
-    // A rejection cue in front of the MIME must not condemn the whole format
-    // while the clause is still measuring or decoding one image.
+    // A width limit can be separated from the MIME in the provider message.
     for (const msg of [
       '400 image/png dimensions 3000x100 exceed maximum width 2048 pixels',
       '400 Invalid image/png dimensions 3000x100 exceed maximum width 2048 pixels',
       '400 Invalid image/png, exceeds maximum width 2048 pixels',
+      '400 Invalid image/png; dimensions 3000x100 exceed maximum width 2048 pixels',
+      '400 Invalid image/png. Dimensions 3000x100 exceed maximum width 2048 pixels',
+      '400 Invalid image/png (dimensions 3000x100 exceed maximum width 2048 pixels)',
+      '400 Invalid image/png\nDimensions 3000x100 exceed maximum width 2048 pixels',
+      '400 image/png invalid, exceeds maximum width 2048 pixels',
+      '400 Maximum width 2048 pixels. Image/png is invalid',
+      '400 {"error":{"message":"image/png invalid, exceeds maximum width 2048 pixels"}}',
       '400 image/png invalid dimensions 3000x100 exceed maximum width 2048 pixels',
       '400 invalid image/png 3000x100',
       '400 invalid image/png, failed to decode wide.png',
@@ -304,15 +310,14 @@ describe('selectRejectedMediaParts', () => {
       expect(selected?.has(small)).toBe(false);
     }
 
-    expect(
-      selectRejectedMediaParts(
-        contents,
-        { image: true },
-        new Error(
-          '400 Unsupported image/png, exceeds maximum width 2048 pixels',
-        ),
-      ),
-    ).toBeUndefined();
+    for (const msg of [
+      '400 Unsupported image/png, exceeds maximum width 2048 pixels',
+      '400 image/png is not supported; maximum width 2048 pixels',
+    ]) {
+      expect(
+        selectRejectedMediaParts(contents, { image: true }, new Error(msg)),
+      ).toBeUndefined();
+    }
   });
 
   it('still refuses a whole format when the same clause states a policy limit', async () => {

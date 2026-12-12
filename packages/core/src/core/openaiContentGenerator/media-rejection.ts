@@ -393,6 +393,7 @@ export function selectRejectedMediaParts(
     }
   }
 
+  const widthLimits = edgePixelLimits.filter(({ axis }) => axis === 'width');
   const rejectedMimes = new Set<string>();
   const invalidWidthMimes = new Set<string>();
   const rejectedTopTypes = new Set<string>();
@@ -408,10 +409,9 @@ export function selectRejectedMediaParts(
       const topType = normalized.split('/')[0]!;
       const before = clause.slice(0, match.index ?? 0);
       const after = clause.slice((match.index ?? 0) + match[0].length);
-      const isNegativeAfter =
-        /^\s*(?:is\s+)?(?:not\s+supported|unsupported|not\s+allowed|invalid)\b/i.test(
-          after,
-        );
+      const negativeAfter = after.match(
+        /^\s*(?:is\s+)?(not\s+supported|unsupported|not\s+allowed|invalid)\b/i,
+      )?.[1];
       const isPerFileError = PER_FILE_ERROR_CUE.test(after);
       let lastNegIdx = -1;
       for (const neg of before.matchAll(
@@ -428,7 +428,7 @@ export function selectRejectedMediaParts(
       const hasAllowAfter =
         /\b(?:are|is)\s+(?:supported|allowed|accepted)\b/i.test(after);
       const isAllowListCue =
-        !isNegativeAfter &&
+        !negativeAfter &&
         (lastAllowIdx > lastNegIdx || (lastNegIdx === -1 && hasAllowAfter));
       if (isAllowListCue) {
         const allowSegment =
@@ -446,14 +446,14 @@ export function selectRejectedMediaParts(
           }
           allowed.add(normalized);
         }
-      } else if (!isPerFileError && (isNegativeAfter || lastNegIdx >= 0)) {
-        // "Invalid image/png" can describe an oversized file. Defer the
-        // format match until we know whether an image of that type is too wide.
-        if (
-          !isNegativeAfter &&
-          /\binvalid\s*$/i.test(before) &&
-          /\bwidth\b/i.test(after)
-        ) {
+      } else if (!isPerFileError && (negativeAfter || lastNegIdx >= 0)) {
+        // The provider can put the width limit in a separate sentence.
+        // Only defer "invalid", never an explicit refusal of the format.
+        const invalidMime = negativeAfter
+          ? negativeAfter.toLowerCase() === 'invalid' &&
+            (lastNegIdx < 0 || /^invalid\b/i.test(before.slice(lastNegIdx)))
+          : /\binvalid\s*$/i.test(before);
+        if (invalidMime && widthLimits.length > 0) {
           invalidWidthMimes.add(normalized);
         } else {
           rejectedMimes.add(normalized);
@@ -548,9 +548,7 @@ export function selectRejectedMediaParts(
         );
         if (
           invalidWidthMimes.has(candidate.mimeType) &&
-          edgePixelLimits.some(
-            ({ axis, limit }) => axis === 'width' && dims.width > limit,
-          )
+          widthLimits.some(({ limit }) => dims.width > limit)
         ) {
           invalidWidthMimes.delete(candidate.mimeType);
         }
