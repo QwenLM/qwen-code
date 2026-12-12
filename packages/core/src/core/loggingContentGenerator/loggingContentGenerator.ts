@@ -33,6 +33,7 @@ import {
   logApiRequest,
   logApiResponse,
 } from '../../telemetry/loggers.js';
+import { usageHistory } from '../../telemetry/usage-history.js';
 import { isInternalPromptId } from '../../utils/internalPromptIds.js';
 import {
   subagentIdentityContext,
@@ -350,6 +351,7 @@ export class LoggingContentGenerator implements ContentGenerator {
   }
 
   private safelyLogApiError(
+    startTime: number,
     executionId: string,
     responseId: string | undefined,
     durationMs: number,
@@ -369,6 +371,16 @@ export class LoggingContentGenerator implements ContentGenerator {
       return;
     }
     try {
+      if (!isInternalPromptId(prompt_id))
+        usageHistory(this.config, sessionId)?.request(
+          startTime,
+          durationMs,
+          prompt_id,
+          true,
+          undefined,
+          subagentIdentityContext.getStore()?.id,
+          model,
+        );
       this._logApiError(
         executionId,
         responseId,
@@ -384,6 +396,7 @@ export class LoggingContentGenerator implements ContentGenerator {
   }
 
   private safelyLogApiResponse(
+    startTime: number,
     executionId: string,
     responseId: string,
     durationMs: number,
@@ -397,6 +410,16 @@ export class LoggingContentGenerator implements ContentGenerator {
     firstVisibleOffsetMs?: number,
   ): void {
     try {
+      if (!isInternalPromptId(prompt_id))
+        usageHistory(this.config, sessionId)?.request(
+          startTime,
+          durationMs,
+          prompt_id,
+          false,
+          usageMetadata,
+          subagentIdentityContext.getStore()?.id,
+          model,
+        );
       this._logApiResponse(
         executionId,
         responseId,
@@ -510,6 +533,7 @@ export class LoggingContentGenerator implements ContentGenerator {
           : this.extractResponseText(result, MAX_RESPONSE_TEXT_LENGTH);
         if (!abortedBeforeResponseCompletion) {
           this.safelyLogApiResponse(
+            startTime,
             executionId,
             result.responseId ?? '',
             durationMs,
@@ -576,6 +600,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       });
       await context.with(spanContext, async () => {
         this.safelyLogApiError(
+          startTime,
           executionId,
           '',
           durationMs,
@@ -710,6 +735,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       const observedFinishReasons = exchange.controller.finalize(false);
       context.with(spanContext, () =>
         this.safelyLogApiError(
+          startTime,
           executionId,
           '',
           durationMs,
@@ -995,6 +1021,17 @@ export class LoggingContentGenerator implements ContentGenerator {
               ...retrySnapshot,
               config: this.config,
             });
+            if (!cancelled && !isInternal) {
+              usageHistory(this.config, sessionId)?.request(
+                startTime,
+                Date.now() - startTime,
+                userPromptId,
+                true,
+                undefined,
+                subagentIdentityContext.getStore()?.id,
+                model,
+              );
+            }
             spanEndedByTimeout = true;
             abortSignal?.removeEventListener('abort', markStreamAborted);
           }, STREAM_IDLE_TIMEOUT_MS);
@@ -1110,6 +1147,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       // during incident response.
       if (!spanEndedByTimeout && !abortedBeforeStreamCompletion) {
         this.safelyLogApiResponse(
+          startTime,
           executionId,
           firstResponseId,
           durationMs,
@@ -1157,6 +1195,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       if (!spanEndedByTimeout) {
         const durationMs = Date.now() - startTime;
         this.safelyLogApiError(
+          startTime,
           executionId,
           firstResponseId,
           durationMs,

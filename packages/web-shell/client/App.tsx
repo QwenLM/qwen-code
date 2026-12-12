@@ -3,6 +3,10 @@ import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
 } from './vision-timeout-command.js';
+import {
+  UsageNavigation,
+  type UsageNavigationResolver,
+} from './components/artifacts/UsageHistory';
 import { useWorkspaceFileChanges } from './components/artifacts/useWorkspaceFileChanges';
 import {
   filterWorkspaceFileChanges,
@@ -27220,6 +27224,53 @@ export function App({
   });
   const headerPrLabel = sessionDisplayName ?? t('session.new');
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
+  const usageMessageByPrompt = useMemo(() => {
+    const counts = new Map<string, number>();
+    const promptIdByBlock = new Map<string, string>();
+    for (const block of blocks) {
+      if (block.kind !== 'user' || !block.promptId) continue;
+      counts.set(block.promptId, (counts.get(block.promptId) ?? 0) + 1);
+      promptIdByBlock.set(block.id, block.promptId);
+    }
+    const result = new Map<string, string>();
+    for (const message of messages) {
+      if (message.role !== 'user') continue;
+      for (const blockId of message.sourceBlockIds ?? []) {
+        const promptId = promptIdByBlock.get(blockId);
+        if (promptId && counts.get(promptId) === 1 && !result.has(promptId)) {
+          result.set(promptId, message.id);
+        }
+      }
+    }
+    return result;
+  }, [blocks, messages]);
+  const resolveUsageNavigation = useCallback<UsageNavigationResolver>(
+    (status, promptId) => {
+      if (
+        status.sessionId !== connection.sessionId ||
+        (connection.workspaceCwd !== undefined &&
+          status.workspaceCwd !== connection.workspaceCwd)
+      )
+        return undefined;
+      const id = usageMessageByPrompt.get(promptId);
+      if (!id) return undefined;
+      return () => {
+        if (
+          messageListRef.current?.scrollToMessage(id) &&
+          (artifactPanelFullscreen || useFloatingArtifactPanel)
+        )
+          closeArtifactPanel();
+      };
+    },
+    [
+      connection.sessionId,
+      connection.workspaceCwd,
+      usageMessageByPrompt,
+      artifactPanelFullscreen,
+      useFloatingArtifactPanel,
+      closeArtifactPanel,
+    ],
+  );
 
   // BrandProvider sits above I18nProvider so portals and every pane see it. The
   // prettier-ignore keeps adding it from re-indenting the whole subtree, the
@@ -27248,6 +27299,7 @@ export function App({
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
           >
@@ -31277,6 +31329,7 @@ export function App({
         </div>
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
+        </UsageNavigation.Provider>
         </WorkspaceRuntimeContext.Provider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>

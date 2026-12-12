@@ -2094,6 +2094,9 @@ describe('Session', () => {
       new AbortController().signal,
     );
 
+    expect(session.usageHistory.snapshot().executionSpans).toContainEqual(
+      expect.objectContaining({ kind: 'wait', agentId: 'agent-1' }),
+    );
     expect(mockClient.requestPermission).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'test-session-id',

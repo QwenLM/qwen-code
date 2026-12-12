@@ -15,6 +15,7 @@
  */
 
 import type { Content, FunctionDeclaration } from '@google/genai';
+import { usageHistory } from '../../telemetry/usage-history.js';
 import type { Config } from '../../config/config.js';
 import type { LlmChat } from '../../core/llm-chat.js';
 import type { RuntimeContentGeneratorView } from './agent-context.js';
@@ -462,6 +463,8 @@ export class AgentHeadless implements SubagentExecutor {
             ? initialMessagesOverride
             : [{ role: 'user' as const, parts: [{ text: initialTaskText }] }];
 
+      const runHistory = usageHistory(this.core.runtimeContext);
+      const runStart = Date.now();
       const startTime =
         preserveStats && this.core.executionStats.startTimeMs > 0
           ? this.core.executionStats.startTimeMs
@@ -571,6 +574,13 @@ export class AgentHeadless implements SubagentExecutor {
       } finally {
         this.core.executionStats.totalDurationMs =
           Date.now() - this.core.executionStats.startTimeMs;
+        runHistory?.span(
+          'agent',
+          runStart,
+          Date.now(),
+          undefined,
+          this.core.subagentId,
+        );
         const summary = this.core.stats.getSummary(Date.now());
         this.core.eventEmitter?.emit(AgentEventType.FINISH, {
           subagentId: this.core.subagentId,
