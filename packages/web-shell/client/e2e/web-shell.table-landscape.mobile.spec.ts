@@ -73,11 +73,10 @@ async function openTableSession(
 }
 
 test.describe('mobile adaptive table and landscape fullscreen', () => {
-  test('scrolls through rows with a one-finger swipe in rotated fullscreen', async ({
+  test('allows one-finger swipes in rotated fullscreen tables and cell details @smoke', async ({
     page,
     browserName,
   }, testInfo) => {
-    test.skip(browserName !== 'chromium', 'CDP touch input');
     await openTableSession(page, testInfo, {
       markdown:
         '## PR Summary Table\n\n| A | B |\n| --- | --- |\n' +
@@ -88,10 +87,65 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     const scroller = page
       .locator('[data-table-fullscreen-landscape="true"] table')
       .locator('..');
-    const cdp = await page.context().newCDPSession(page);
+    await expect(scroller).toHaveCSS('overscroll-behavior', 'contain');
+    const cdp =
+      browserName === 'chromium'
+        ? await page.context().newCDPSession(page)
+        : null;
     const swipe = async (target: Locator) => {
       await expect(target).toBeVisible();
+      expect(
+        await target.evaluate((el) => el.scrollHeight > el.clientHeight),
+      ).toBe(true);
       expect(await target.evaluate((el) => el.scrollTop)).toBe(0);
+      if (!cdp) {
+        // Playwright WebKit only injects native taps. Check the handoff to
+        // native scrolling, not scrollTop: untrusted events cannot scroll.
+        const result = await target.evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          const x = rect.left + rect.width / 3;
+          const y = rect.top + rect.height / 3;
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || !el.contains(hit))
+            throw new Error('Swipe missed the scroller');
+          let escaped = false;
+          const observe = () => {
+            escaped = true;
+          };
+          document.addEventListener('touchmove', observe);
+          try {
+            const send = (type: string, dx: number) => {
+              // Mobile WebKit exposes Touch but rejects its constructor.
+              const touch = {
+                identifier: 1,
+                target: hit,
+                clientX: x + dx,
+                clientY: y,
+              };
+              const touches = type === 'touchend' ? [] : [touch];
+              const event = new Event(type, {
+                bubbles: true,
+                cancelable: true,
+              });
+              return hit.dispatchEvent(
+                Object.assign(event, {
+                  touches,
+                  targetTouches: touches,
+                  changedTouches: [touch],
+                }),
+              );
+            };
+            send('touchstart', 0);
+            const allowed = send('touchmove', 40);
+            send('touchend', 40);
+            return { allowed, escaped };
+          } finally {
+            document.removeEventListener('touchmove', observe);
+          }
+        });
+        expect(result).toEqual({ allowed: true, escaped: false });
+        return;
+      }
       const { x, y, width, height } = (await target.boundingBox())!;
       await cdp.send('Input.dispatchTouchEvent', {
         type: 'touchStart',

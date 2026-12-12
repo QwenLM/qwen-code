@@ -135,7 +135,7 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
    - **旋转 popper 覆盖限定范围。** `!important` 的 wrapper 覆盖现在只匹配内含 `popover-content` 或 `dropdown-menu-content` 的 wrapper；单元格溢出提示同为 popper 但锚定被悬停单元格，故在旋转态禁用（其 Floating UI 锚点基于视口，在旋转框内不可能正确）。`--toolbar-height` 由 `.tableShell` 与 `.landscapePortalRoot` 共用一处声明。
    - **覆盖加固。** 首帧提交即旋转（layout vs passive effect）、媒体查询与 `visualViewport` 重新求值、标准帧自动滚动方向、两帧命中测试 fail-closed 守卫、非零旋转阴影偏移、旋转下界的内容宽度项、RTL 配对下界、640px 上限值、旋转冻结阴影与键盘缩放接线、同视口只变指针的压缩对照、同一挂载树上的流式→落定、基础表格身份、低于上限的自适应宽、touchmove 监听移除同一性，以及 window `pointermove` 解除抑制序列。
 
-7. **补充验证。** 整行仅含可打印 ASCII 和常用汉字时跳过字素分割，其他行仍按字素簇处理，回归用例覆盖国旗与键帽。仅在首次移动超过 2px 前忽略调宽抖动，因此拖拽可以回到起始宽度。双轻点在两个移动引擎验证，原生滑动仅在 Chromium 通过 CDP 验证。
+7. **补充验证。** 整行仅含可打印 ASCII 和常用汉字时跳过字素分割，其他行仍按字素簇处理，回归用例覆盖国旗与键帽。仅在首次移动超过 2px 前忽略调宽抖动，因此拖拽可以回到起始宽度。两个移动端冒烟测试项目均验证双轻点和全屏滚动容器的计算样式 `overscroll-behavior: contain`。针对表格与嵌套单元格详情，Chromium 通过 CDP 滑动并检查 `scrollTop` 增长；移动 WebKit 检查合成的触摸移动事件未被取消，且未传到文档滚动锁。这不等于实测 iOS 原生滚动。
 
 ## 验收标准
 
