@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { extractToolLifecycle } from '@qwen-code/sdk/daemon';
+import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import { buildTrajectory } from '../../trajectory/buildTrajectory';
 import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindow';
 import { createTrajectoryPageLoader } from '../../trajectory/transcriptPageLoader';
@@ -420,6 +421,10 @@ describe('row identity', () => {
     expect(combinedKeys).toHaveLength(latestKeys.length + 2);
   });
 
+  // contentPartId is the live-delta shape; materialized history items carry
+  // only itemId, so production takes the itemId fallback (pinned by the
+  // real-link prepend-key assertion). This case pins adapter behaviour, not
+  // producer coverage.
   it('merges same-part deltas and separates distinct parts', async () => {
     const page = await pageOf([
       identified(3, 'assistant_delta', 'item_a', 'part_a', 'one '),
@@ -656,6 +661,139 @@ describe('tool timing join', () => {
   });
 });
 
+describe('guard pins (verify round-2 survivors)', () => {
+  async function pageWith(
+    events: ManagedAgentSessionEvent[],
+    listActivity: NonNullable<
+      ManagedAgentProvider['diagnostics']
+    >['listActivity'],
+  ) {
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+        listActivity,
+      }),
+      REQUEST,
+    );
+    return client.getSessionTranscriptPage(SESSION_ID, { limit: 100 });
+  }
+
+  const completion = (status: string, extra: Record<string, unknown> = {}) => [
+    event(5, 'tool_requested', {
+      toolCallId: 'call-1',
+      toolName: 'read_file',
+      status: 'pending',
+    }),
+    event(6, 'tool_started', {
+      toolCallId: 'call-1',
+      toolName: 'read_file',
+      status: 'in_progress',
+    }),
+    event(7, 'tool_completed', {
+      toolCallId: 'call-1',
+      toolName: 'read_file',
+      status,
+      ...extra,
+    }),
+  ];
+
+  const toolRow = (events: readonly DaemonEvent[]) => {
+    const row = buildTrajectory(projectTrajectoryWindow([...events])).rows.find(
+      (candidate) => candidate.kind === 'tool',
+    );
+    return row?.kind === 'tool' ? row : undefined;
+  };
+
+  it.each([
+    ['cancelled', { cancelled: true }],
+    ['failed', { failed: true }],
+  ])(
+    'settles a %s history completion with its own status',
+    async (status, extra) => {
+      const page = await pageWith(
+        completion(status, extra),
+        vi.fn(async () => toolsPage([])),
+      );
+      expect(toolRow(page.events)?.block.status).toBe(status);
+    },
+  );
+
+  it('omits an empty tool name instead of carrying it', async () => {
+    const page = await pageWith(
+      [
+        event(6, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: '',
+          status: 'in_progress',
+        }),
+      ],
+      vi.fn(async () => toolsPage([])),
+    );
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect('toolName' in update).toBe(false);
+  });
+
+  it.each([['-5'], [String(Number.MAX_SAFE_INTEGER + 1)]])(
+    'refuses a %s duration measurement',
+    async (duration) => {
+      const page = await pageWith(
+        completion('completed'),
+        vi.fn(async () => toolsPage([measured('call-1', duration)])),
+      );
+      expect(toolRow(page.events)?.timing).toBeUndefined();
+    },
+  );
+
+  it('carries toolStatus cancelled from a cancelled execution', async () => {
+    const page = await pageWith(
+      completion('completed'),
+      vi.fn(async () =>
+        toolsPage([measured('call-1', '12', { execution: 'cancelled' })]),
+      ),
+    );
+    expect(toolRow(page.events)?.toolStatus).toBe('cancelled');
+  });
+
+  it('keeps the newest measurement when the same call appears on two pages', async () => {
+    const listActivity = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolsPage([measured('call-1', '77')], {
+          hasMore: true,
+          nextCursor: 'older',
+        }),
+      )
+      .mockResolvedValueOnce(toolsPage([measured('call-1', '5')]));
+    const page = await pageWith(completion('completed'), listActivity);
+    expect(toolRow(page.events)?.timing?.durationMs).toBe(77);
+  });
+
+  it('stops on a non-tools activity page', async () => {
+    const listActivity = vi.fn(async () => ({
+      ...toolsPage([]),
+      kind: 'files' as const,
+      hasMore: true,
+      nextCursor: 'more',
+    }));
+    const page = await pageWith(completion('completed'), listActivity);
+    expect(listActivity).toHaveBeenCalledTimes(1);
+    expect(toolRow(page.events)?.timing).toBeUndefined();
+  });
+
+  it('stops at hasMore false even with a stale cursor', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured('call-other', '5')], {
+        hasMore: false,
+        nextCursor: 'stale',
+      }),
+    );
+    const page = await pageWith(completion('completed'), listActivity);
+    expect(listActivity).toHaveBeenCalledTimes(1);
+    expect(toolRow(page.events)?.timing).toBeUndefined();
+  });
+});
+
 describe('managedTrajectoryLiveFrames', () => {
   it('emits a started tool lifecycle frame the SDK parser accepts', () => {
     const frames = managedTrajectoryLiveFrames(
@@ -694,6 +832,11 @@ describe('managedTrajectoryLiveFrames', () => {
     expect(
       managedTrajectoryLiveFrames(
         event(14, 'tool_started', { toolCallId: 'call-1' }),
+      ),
+    ).toEqual([]);
+    expect(
+      managedTrajectoryLiveFrames(
+        event(15, 'tool_started', { toolCallId: 'call-1', toolName: '' }),
       ),
     ).toEqual([]);
   });
