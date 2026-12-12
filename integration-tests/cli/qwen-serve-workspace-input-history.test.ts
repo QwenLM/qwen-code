@@ -186,6 +186,7 @@ describe.skipIf(SKIP)('daemon workspace input history', () => {
     });
     const caps = await daemon.client.capabilities();
     expect(caps.features).toContain('workspace_input_history');
+    expect(caps.features).toContain('workspace_input_history_metadata');
     expect(caps.workspaceCwd).toBe(workspace);
     await daemon.client.grantWorkspaceTrust();
     const productionHistoryModule = pathToFileURL(
@@ -412,19 +413,58 @@ describe.skipIf(SKIP)('daemon workspace input history', () => {
     const before = await append('local slash /clear');
     const duplicate = await append('local slash /clear');
     expect(duplicate.entries).toEqual(before.entries);
-    expect(duplicate.revision).toBe(before.revision);
+    expect(duplicate.revision).not.toBe(before.revision);
 
     const cached = await request(`?kind=prompt`, {
-      headers: { 'If-None-Match': `"v1:${before.revision}"` },
+      headers: { 'If-None-Match': `"v1:${duplicate.revision}"` },
     });
     expect(cached.status).toBe(304);
 
-    const altered = await append('local slash /recap');
-    const changed = await request(`?kind=prompt`, {
+    const staleCache = await request(`?kind=prompt`, {
       headers: { 'If-None-Match': `"v1:${before.revision}"` },
     });
+    expect(staleCache.status).toBe(200);
+    await expect(staleCache.json()).resolves.toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({ text: 'local slash /clear', count: 2 }),
+      ]),
+    });
+
+    const pinnedRes = await request('', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        kind: 'prompt',
+        entry: 'local slash /clear',
+        pinned: true,
+      }),
+    });
+    expect(pinnedRes.status).toBe(200);
+    const pinnedBody = (await pinnedRes.json()) as {
+      revision: string;
+      items: Array<{ text: string; count: number; pinned?: boolean }>;
+    };
+    expect(pinnedBody.revision).not.toBe(duplicate.revision);
+    expect(
+      pinnedBody.items.find((item) => item.text === 'local slash /clear'),
+    ).toMatchObject({ count: 2, pinned: true });
+
+    const deletedRes = await request('', {
+      method: 'DELETE',
+      body: JSON.stringify({ kind: 'prompt', entry: 'local slash /clear' }),
+    });
+    expect(deletedRes.status).toBe(200);
+    const deletedBody = (await deletedRes.json()) as {
+      entries: string[];
+      revision: string;
+    };
+    expect(deletedBody.entries).not.toContain('local slash /clear');
+
+    const altered = await append('local slash /recap');
+    const changed = await request(`?kind=prompt`, {
+      headers: { 'If-None-Match': `"v1:${deletedBody.revision}"` },
+    });
     expect(changed.status).toBe(200);
-    expect(altered.revision).not.toBe(before.revision);
+    expect(altered.revision).not.toBe(deletedBody.revision);
 
     const badKind = await request('?kind=invalid');
     expect(badKind.status).toBe(400);
@@ -638,7 +678,13 @@ describe.skipIf(process.platform === 'win32')(
             'utf8',
           ),
         ),
-      ).toEqual(['secondary prompt', 'secondary follow-up']);
+      ).toMatchObject({
+        version: 2,
+        items: [
+          expect.objectContaining({ text: 'secondary prompt', count: 1 }),
+          expect.objectContaining({ text: 'secondary follow-up', count: 1 }),
+        ],
+      });
       expect(
         JSON.parse(await fs.readFile(storage.getHistoryFilePath(), 'utf8')),
       ).toEqual(['printf secondary-shell']);

@@ -15,6 +15,8 @@ import {
   setVoiceModelSetting,
   supportsVoiceCapture,
   supportsVoiceModelSettings,
+  unsetTargetedModelSetting,
+  unsetVoiceModelSetting,
 } from './voice-workspace-target';
 
 function capabilities(
@@ -346,5 +348,84 @@ describe('Voice target route adapters', () => {
     await expect(loadVoiceStatus(client as never, target)).rejects.toThrow(
       'does not match',
     );
+  });
+
+  it('routes unsetVoiceModelSetting and unsetTargetedModelSetting to the qualified workspace client for secondary workspace scope', async () => {
+    const qualifiedUnset = vi.fn().mockResolvedValue({
+      key: 'voiceModel',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+    });
+    const rootUnset = vi.fn().mockResolvedValue({
+      key: 'voiceModel',
+      scope: 'user',
+      unset: true,
+      requiresRestart: false,
+    });
+    const client = {
+      unsetWorkspaceSetting: rootUnset,
+      workspaceById: vi.fn(() => ({
+        unsetWorkspaceSetting: qualifiedUnset,
+      })),
+    };
+    const target = resolveVoiceWorkspaceTarget({
+      capabilities: capabilities({ workspaces: [primary, secondary] }),
+      intendedCwd: secondary.cwd,
+    });
+    if (!target) throw new Error('expected qualified target');
+
+    await unsetVoiceModelSetting(client as never, target, 'workspace');
+    expect(qualifiedUnset).toHaveBeenCalledWith('workspace', 'voiceModel');
+    expect(rootUnset).not.toHaveBeenCalled();
+
+    qualifiedUnset.mockClear();
+    const bumpVoiceRevision = vi.fn();
+    const unsetWorkspaceSetting = vi.fn().mockResolvedValue({
+      key: 'voiceModel',
+      scope: 'user',
+      unset: true,
+      requiresRestart: false,
+    });
+
+    await unsetTargetedModelSetting({
+      client: client as never,
+      target,
+      features: [
+        'workspace_qualified_voice',
+        'workspace_qualified_rest_core',
+        'workspace_settings',
+      ],
+      sessionIsStandalone: false,
+      scope: 'workspace',
+      key: 'voiceModel',
+      unsetWorkspaceSetting,
+      bumpVoiceRevision,
+      unavailableMessage: 'unavailable',
+    });
+    expect(qualifiedUnset).toHaveBeenCalledWith('workspace', 'voiceModel');
+    expect(unsetWorkspaceSetting).not.toHaveBeenCalled();
+    expect(bumpVoiceRevision).toHaveBeenCalledWith(target, 'workspace');
+
+    qualifiedUnset.mockClear();
+    bumpVoiceRevision.mockClear();
+    await unsetTargetedModelSetting({
+      client: client as never,
+      target,
+      features: [
+        'workspace_qualified_voice',
+        'workspace_qualified_rest_core',
+        'workspace_settings',
+      ],
+      sessionIsStandalone: false,
+      scope: 'user',
+      key: 'voiceModel',
+      unsetWorkspaceSetting,
+      bumpVoiceRevision,
+      unavailableMessage: 'unavailable',
+    });
+    expect(unsetWorkspaceSetting).toHaveBeenCalledWith('user', 'voiceModel');
+    expect(qualifiedUnset).not.toHaveBeenCalled();
+    expect(bumpVoiceRevision).toHaveBeenCalledWith(target, 'user');
   });
 });

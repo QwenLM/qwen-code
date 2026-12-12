@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import { setupConversationSearch } from './utils/conversationSearchScenario';
 
 for (const theme of ['light', 'dark']) {

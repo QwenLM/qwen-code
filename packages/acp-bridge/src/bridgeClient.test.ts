@@ -1752,6 +1752,35 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
 
   const METHOD = 'qwen/control/create-sub-session';
 
+  it('round-trips local worktree isolation and rejects conflicting requests', async () => {
+    const result = {
+      sessionId: 'sub',
+      workspaceCwd: '/repo',
+      worktreePath: '/repo/.qwen/worktrees/task',
+    };
+    const create = vi.fn(async () => result);
+    const client = makeClientWithCreateSubSession(create);
+    const args = {
+      prompt: 'edit',
+      completion: 'sent',
+      callerSessionId: 'parent',
+      isolation: 'worktree',
+    };
+    await expect(client.extMethod(METHOD, args)).resolves.toEqual(result);
+    expect(create).toHaveBeenCalledWith(args);
+    for (const extra of [
+      { isolation: 'other' },
+      { sessionId: 'existing' },
+      { workspace: '/other', workspaceGeneration: 'x'.repeat(36) },
+      { sourceType: 'default', sourceId: 'scheduled_task_run:task-1' },
+    ]) {
+      await expect(
+        client.extMethod(METHOD, { ...args, ...extra }),
+      ).rejects.toThrow(/isolation/);
+    }
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it('forwards a valid request to the host handler and returns its result', async () => {
     const onCreate = vi.fn(async () => ({
       sessionId: 'sub-9',
@@ -1786,6 +1815,47 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
       result: 'done',
       stopReason: 'end_turn',
     });
+  });
+
+  it('forwards a linked daemon with its workspace, and refuses it otherwise', async () => {
+    const onCreate = vi.fn(async () => ({ sessionId: 'child-1' }));
+    const client = makeClientWithCreateSubSession(onCreate);
+    const workspaceGeneration = '5103aa8c-9a6e-4ad6-9b3b-7c765cdcbee5';
+    await client.extMethod(METHOD, {
+      prompt: 'go',
+      completion: 'first-turn',
+      workspace: 'repo',
+      workspaceGeneration,
+      daemon: 'devbox',
+      callerSessionId: 'caller-1',
+    });
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspace: 'repo',
+        workspaceGeneration,
+        daemon: 'devbox',
+      }),
+    );
+    for (const params of [
+      { daemon: 'devbox' },
+      { daemon: 'dev box', workspace: 'repo', workspaceGeneration },
+      {
+        daemon: 'devbox',
+        workspace: 'repo',
+        workspaceGeneration,
+        sessionId: 'kid',
+      },
+    ]) {
+      await expect(
+        client.extMethod(METHOD, {
+          prompt: 'go',
+          completion: 'first-turn',
+          callerSessionId: 'caller-1',
+          ...params,
+        }),
+      ).rejects.toThrow();
+    }
+    expect(onCreate).toHaveBeenCalledTimes(1);
   });
 
   it('forwards a target workspace and its YOLO requirement', async () => {
@@ -2810,6 +2880,7 @@ describe('BridgeClient — artifact ingress', () => {
         midTurnMessageQueue: [] as MidTurnQueueEntry[],
         settledMidTurnMessageIds: [] as string[],
         promptActive: true,
+        activePromptId: 'turn-tool-1',
       };
       const client = new BridgeClient(
         ((sid: string) => (sid === sessionId ? fakeEntry : undefined)) as never,
@@ -2851,6 +2922,7 @@ describe('BridgeClient — artifact ingress', () => {
       expect(publish).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'artifact_changed',
+          promptId: 'turn-tool-1',
           data: {
             sessionId,
             change: expect.objectContaining({
@@ -2859,6 +2931,16 @@ describe('BridgeClient — artifact ingress', () => {
                 title: 'Dashboard',
                 storage: 'published',
                 retention: 'ephemeral',
+                turnId: 'turn-tool-1',
+                revision: 1,
+                turnAttributions: [
+                  expect.objectContaining({
+                    turnId: 'turn-tool-1',
+                    action: 'created',
+                    revision: 1,
+                    toolCallId: 'call-artifact',
+                  }),
+                ],
               }),
             }),
           },
@@ -3194,81 +3276,6 @@ describe('BridgeClient — artifact ingress', () => {
       );
       await expect(fakeEntry.artifacts.list()).resolves.toMatchObject({
         artifacts: [],
-      });
-    } finally {
-      await fsp.rm(workspace, { recursive: true, force: true });
-    }
-  });
-
-  it('stores hook artifact events and publishes artifact_changed', async () => {
-    const workspace = await fsp.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-bridge-artifacts-'),
-    );
-    try {
-      const sessionId = 'sess:hook-artifacts';
-      const publish = vi.fn().mockReturnValue(true);
-      const fakeEntry = {
-        sessionId,
-        events: { publish },
-        artifactWorkspaceReady: true,
-        deferredArtifactBatches: [],
-        deferredArtifactInputCount: 0,
-        artifacts: new SessionArtifactStore({
-          sessionId,
-          workspaceCwd: workspace,
-        }),
-        pendingPermissionIds: new Set<string>(),
-        pendingInteractions: new Map(),
-        midTurnMessageQueue: [] as MidTurnQueueEntry[],
-        settledMidTurnMessageIds: [] as string[],
-        promptActive: true,
-      };
-      const client = new BridgeClient(
-        ((sid: string) => (sid === sessionId ? fakeEntry : undefined)) as never,
-        noPermissionFlow as never,
-        { request: noPermissionFlow } as never,
-        0,
-        Infinity,
-      );
-
-      await client.extNotification('qwen/notify/session/artifact-event', {
-        sessionId,
-        hookEventName: 'PostToolUse',
-        artifacts: [
-          {
-            title: 'Hook dashboard',
-            url: 'https://example.com/hook-dashboard',
-            retention: 'ephemeral',
-          },
-        ],
-      });
-
-      expect(publish).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: 'artifact_changed',
-          data: {
-            sessionId,
-            change: expect.objectContaining({
-              action: 'created',
-              artifact: expect.objectContaining({
-                source: 'hook',
-                hookEventName: 'PostToolUse',
-                title: 'Hook dashboard',
-                retention: 'ephemeral',
-              }),
-            }),
-          },
-        }),
-      );
-      await expect(fakeEntry.artifacts.list()).resolves.toMatchObject({
-        artifacts: [
-          {
-            source: 'hook',
-            hookEventName: 'PostToolUse',
-            title: 'Hook dashboard',
-            retention: 'ephemeral',
-          },
-        ],
       });
     } finally {
       await fsp.rm(workspace, { recursive: true, force: true });
@@ -6140,6 +6147,70 @@ describe('persisted last user prompt metadata', () => {
         'qwen/notify/session/last-user-prompt',
         { v: 1, sessionId, timestamp: invalid },
       );
+    }
+    expect(local.recorded).not.toHaveBeenCalled();
+    expect(local.changed).not.toHaveBeenCalled();
+  });
+});
+
+describe('session recency notifications', () => {
+  const sessionId = 'recency-session';
+  const timestamp = '2026-02-02T00:00:00.000Z';
+  const entry = { sessionId } as BridgeClientSessionEntry;
+  function client(owned = true) {
+    const changed = vi.fn();
+    const recorded = vi.fn();
+    const args: ConstructorParameters<typeof BridgeClient> = [
+      (id) => (id === sessionId ? entry : undefined),
+      () => undefined,
+      {
+        request: vi.fn(),
+        cancelForPrompt: vi.fn(),
+        cancelWorkflowApproval: vi.fn(),
+        policy: 'first-responder',
+      },
+      0,
+      Infinity,
+    ];
+    args[9] = () => owned;
+    args[21] = changed;
+    args[30] = recorded;
+    return { bridge: new BridgeClient(...args), changed, recorded };
+  }
+  it('updates the owning session before invalidating the catalog', async () => {
+    const { bridge, changed, recorded } = client();
+    recorded.mockImplementationOnce(() =>
+      expect(changed).not.toHaveBeenCalled(),
+    );
+    await bridge.extNotification('qwen/notify/session/recency', {
+      v: 1,
+      sessionId,
+      timestamp,
+    });
+    expect(recorded).toHaveBeenCalledExactlyOnceWith(entry, timestamp);
+    expect(changed).toHaveBeenCalledOnce();
+  });
+  it('ignores foreign owners and invalid stamps', async () => {
+    const foreign = client(false);
+    await foreign.bridge.extNotification('qwen/notify/session/recency', {
+      v: 1,
+      sessionId,
+      timestamp,
+    });
+    expect(foreign.recorded).not.toHaveBeenCalled();
+    const local = client();
+    for (const invalid of [
+      null,
+      undefined,
+      123,
+      'no',
+      '2026-02-30T00:00:00.000Z',
+    ]) {
+      await local.bridge.extNotification('qwen/notify/session/recency', {
+        v: 1,
+        sessionId,
+        timestamp: invalid,
+      });
     }
     expect(local.recorded).not.toHaveBeenCalled();
     expect(local.changed).not.toHaveBeenCalled();

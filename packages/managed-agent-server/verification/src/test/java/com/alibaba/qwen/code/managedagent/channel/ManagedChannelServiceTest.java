@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.channel;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ClaimResponse;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ClaimedDelivery;
@@ -455,6 +456,49 @@ class ManagedChannelServiceTest {
         assertThat(recordSegmentReceipts(admitted.sessionId(), deliveryId))
                 .containsExactly("<m0@example.com>", "<m1@example.com>",
                         "<m2@example.com>");
+    }
+
+    @Test
+    void everyLaterDeliveryStepLinksToTheClaimThatRecordedIt() {
+        SpanRecorder recorder = new SpanRecorder();
+        var deliveries = new JdbcChannelDeliveryRepository(jdbc);
+        deliveries.configureTracer(recorder.tracer);
+        var traced = new ManagedChannelService(instances,
+                new JdbcChannelRouteRepository(jdbc), deliveries,
+                segmentLedger, sessions, workspaces, harness, mapper,
+                Duration.ofMinutes(10), clock::get);
+        traced.configureTracer(recorder.tracer);
+        InboundAdmission admitted = traced.submitInbound(TENANT, channel,
+                event(1, "1700:trace", "private text"));
+        assertThat(recorder.spans("managed_agent.channel.ingress"))
+                .singleElement().satisfies(span -> {
+                    assertThat(SpanRecorder.attribute(span, "session.id"))
+                            .isEqualTo(admitted.sessionId());
+                    assertThat(span.getAttributes().asMap().values().toString())
+                            .doesNotContain("private text", "alice");
+                });
+        String deliveryId = admitted.inputId() + ":reply";
+        plannedDelivery(admitted.sessionId(), deliveryId, admitted.routeId(),
+                "The build is green.", 2);
+
+        traced.claimDeliveries(TENANT, channel, 16);
+        traced.receipt(TENANT, channel, deliveryId,
+                new ReceiptRequest("accepted", 0, "<m0@example.com>", null));
+        jdbc.update("UPDATE ma_delivery SET claimed_at = 1 WHERE delivery_id = ?",
+                deliveryId);
+        clock.set(System.currentTimeMillis());
+        traced.reconcile();
+
+        var steps = recorder.spans("managed_agent.channel.deliver").stream()
+                .filter(span -> deliveryId.equals(SpanRecorder.attribute(span,
+                        "managed_agent.delivery_id"))).toList();
+        assertThat(steps).extracting(span -> SpanRecorder.attribute(span,
+                "managed_agent.delivery_step"))
+                .containsExactly("claim", "receipt", "reconcile");
+        assertThat(SpanRecorder.links(steps.get(0))).isEmpty();
+        assertThat(steps.subList(1, 3)).allSatisfy(span ->
+                assertThat(SpanRecorder.links(span))
+                        .containsExactly(steps.get(0).getSpanId()));
     }
 
     @Test

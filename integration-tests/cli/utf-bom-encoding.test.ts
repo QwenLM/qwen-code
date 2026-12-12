@@ -151,15 +151,25 @@ d('BOM end-to-end integration', () => {
     ]);
 
     const filename = 'bom-test.js';
-    writeFileSync(join(dir, filename), fileWithBOM);
+    const filePath = join(dir, filename);
+    writeFileSync(filePath, fileWithBOM);
 
-    // Ask Qwen Code to edit the file
-    const prompt = `edit the file ${filename} to change the return value from "hello" to "world"`;
-    await rig.run(prompt);
-    await rig.waitForToolCall('edit_file');
+    await runForcedToolCallScenario({
+      rig,
+      toolCalls: [
+        fakeToolCall('read_file', { file_path: filePath }),
+        fakeToolCall('edit', {
+          file_path: filePath,
+          old_string: 'return "hello";',
+          new_string: 'return "world";',
+        }),
+      ],
+      prompt: `edit the file ${filename} to change the return value from "hello" to "world"`,
+      finalResponse: 'Done.',
+    });
 
     // Read the modified file as raw bytes
-    const modifiedBuffer = readFileSync(join(dir, filename));
+    const modifiedBuffer = readFileSync(filePath);
 
     // Verify BOM is preserved (first 3 bytes should be EF BB BF)
     expect(modifiedBuffer[0]).toBe(0xef);
@@ -180,15 +190,24 @@ d('BOM end-to-end integration', () => {
     ]);
 
     const filename = 'bom-overwrite.js';
-    writeFileSync(join(dir, filename), fileWithBOM);
+    const filePath = join(dir, filename);
+    writeFileSync(filePath, fileWithBOM);
 
-    // Ask Qwen Code to overwrite the file with new content
-    const prompt = `overwrite the file ${filename} with: const y = 2;\n// new content`;
-    await rig.run(prompt);
-    await rig.waitForToolCall('write_file');
+    await runForcedToolCallScenario({
+      rig,
+      toolCalls: [
+        fakeToolCall('read_file', { file_path: filePath }),
+        fakeToolCall('write_file', {
+          file_path: filePath,
+          content: 'const y = 2;\n// new content\n',
+        }),
+      ],
+      prompt: `overwrite the file ${filename} with: const y = 2;\n// new content`,
+      finalResponse: 'Done.',
+    });
 
     // Read the modified file as raw bytes
-    const modifiedBuffer = readFileSync(join(dir, filename));
+    const modifiedBuffer = readFileSync(filePath);
 
     // Verify BOM is preserved (first 3 bytes should be EF BB BF)
     expect(modifiedBuffer[0]).toBe(0xef);

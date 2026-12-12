@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 
 const alpha = 'model-alpha(openai)';
 const beta = 'model-beta(anthropic)';

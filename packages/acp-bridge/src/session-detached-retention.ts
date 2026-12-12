@@ -1,0 +1,343 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+  isSessionPromptReconciliationResult,
+  matchesSessionPromptReconciliationTarget,
+  type SessionPromptReconciliationResult,
+  type SessionPromptReconciliationTarget,
+} from '@qwen-code/qwen-code-core/services/session-prompt-reconciliation.js';
+
+export const MAX_DETACHED_RETAINED_SESSIONS = 4;
+
+export interface PromptSettledCloseEntry {
+  readonly sessionId: string;
+  promptSettledAt: number | null;
+  promptSettledCloseTimer: ReturnType<typeof setTimeout> | undefined;
+  detachedRetention?: true;
+}
+
+export interface PromptSettledCloseController<
+  TEntry extends PromptSettledCloseEntry,
+> {
+  isWithinGrace(entry: TEntry, ignoreCloseGrace?: boolean): boolean;
+  schedule(entry: TEntry): void;
+  clear(entry: TEntry): void;
+  cancelTimer(entry: TEntry): void;
+  rearm(entry: TEntry): void;
+  clearDetachedOnAttach(entry: TEntry): void;
+  claimDetachedRetention(input: {
+    entry: TEntry;
+    entries: Iterable<TEntry>;
+    sessionCount: number;
+    maxSessions: number;
+    lastDetached: boolean;
+    isAutoCloseCandidate: (entry: TEntry) => boolean;
+  }): boolean;
+  finishIdleDetach(
+    entry: TEntry,
+    reason: string,
+    lastDetached: boolean,
+  ): Promise<void>;
+  reclaimForPressure(): Promise<boolean>;
+  reclaimForCapacity(): Promise<boolean>;
+}
+
+export function createPromptSettledCloseController<
+  TEntry extends PromptSettledCloseEntry & {
+    clientIds: { readonly size: number };
+  },
+>(deps: {
+  graceMs: number;
+  maxSessions: number;
+  getEntries: () => Iterable<TEntry>;
+  getActiveSlots: () => number;
+  isResetPending: (sessionId: string) => boolean;
+  isShuttingDown: () => boolean;
+  isClosingOrAuthorizingClose: (entry: TEntry) => boolean;
+  isOwnerCondemned: (entry: TEntry) => boolean;
+  isAutoCloseCandidate: (entry: TEntry) => boolean;
+  maybeCloseIdle: (
+    entry: TEntry,
+    reason: string,
+    opts?: { ignoreCloseGrace?: boolean },
+  ) => Promise<void>;
+  closeForTrigger: (
+    entry: TEntry,
+    trigger: 'memory_pressure' | 'session_limit',
+  ) => Promise<void>;
+  onExpire: (entry: TEntry) => void;
+}): PromptSettledCloseController<TEntry> {
+  const {
+    graceMs,
+    maxSessions,
+    getEntries,
+    getActiveSlots,
+    isResetPending,
+    isShuttingDown,
+    isClosingOrAuthorizingClose,
+    isOwnerCondemned,
+    isAutoCloseCandidate,
+    maybeCloseIdle,
+    closeForTrigger,
+    onExpire,
+  } = deps;
+
+  const cancelTimer = (entry: TEntry): void => {
+    if (entry.promptSettledCloseTimer !== undefined) {
+      clearTimeout(entry.promptSettledCloseTimer);
+      entry.promptSettledCloseTimer = undefined;
+    }
+  };
+
+  const clear = (entry: TEntry): void => {
+    cancelTimer(entry);
+    entry.promptSettledAt = null;
+    entry.detachedRetention = undefined;
+  };
+
+  const schedule = (entry: TEntry): void => {
+    cancelTimer(entry);
+    entry.promptSettledAt = Date.now();
+    if (graceMs <= 0) {
+      entry.promptSettledAt = null;
+      entry.detachedRetention = undefined;
+      onExpire(entry);
+      return;
+    }
+    entry.promptSettledCloseTimer = setTimeout(() => {
+      entry.promptSettledCloseTimer = undefined;
+      entry.promptSettledAt = null;
+      entry.detachedRetention = undefined;
+      onExpire(entry);
+    }, graceMs);
+    entry.promptSettledCloseTimer.unref?.();
+  };
+
+  const rearm = (entry: TEntry): void => {
+    if (isResetPending(entry.sessionId)) return;
+    if (isShuttingDown() || isClosingOrAuthorizingClose(entry)) return;
+    if (entry.promptSettledAt === null) return;
+    if (entry.promptSettledCloseTimer !== undefined) return;
+    const elapsed = Date.now() - entry.promptSettledAt;
+    const remaining = graceMs - elapsed;
+    if (remaining <= 0) {
+      entry.promptSettledAt = null;
+      entry.detachedRetention = undefined;
+      onExpire(entry);
+      return;
+    }
+    entry.promptSettledCloseTimer = setTimeout(() => {
+      entry.promptSettledCloseTimer = undefined;
+      entry.promptSettledAt = null;
+      entry.detachedRetention = undefined;
+      onExpire(entry);
+    }, remaining);
+    entry.promptSettledCloseTimer.unref?.();
+  };
+
+  const isWithinGrace = (entry: TEntry, ignoreCloseGrace?: boolean): boolean =>
+    ignoreCloseGrace !== true &&
+    !isResetPending(entry.sessionId) &&
+    entry.promptSettledAt !== null &&
+    graceMs > 0 &&
+    Date.now() - entry.promptSettledAt < graceMs;
+
+  const clearDetachedOnAttach = (entry: TEntry): void => {
+    if (entry.detachedRetention) {
+      clear(entry);
+      entry.detachedRetention = undefined;
+    }
+  };
+
+  const claimDetachedRetention = (input: {
+    entry: TEntry;
+    entries: Iterable<TEntry>;
+    sessionCount: number;
+    maxSessions: number;
+    lastDetached: boolean;
+    isAutoCloseCandidate: (entry: TEntry) => boolean;
+  }): boolean => {
+    const {
+      entry,
+      entries,
+      sessionCount,
+      maxSessions,
+      lastDetached,
+      isAutoCloseCandidate,
+    } = input;
+    if (
+      !lastDetached ||
+      graceMs <= 0 ||
+      isResetPending(entry.sessionId) ||
+      !isAutoCloseCandidate(entry)
+    ) {
+      return false;
+    }
+    let retainedCount = 0;
+    for (const candidate of entries) {
+      if (candidate !== entry && candidate.detachedRetention === true) {
+        retainedCount++;
+      }
+    }
+    const retainDetached =
+      sessionCount < maxSessions &&
+      (entry.detachedRetention === true ||
+        retainedCount < MAX_DETACHED_RETAINED_SESSIONS);
+    if (retainDetached && entry.detachedRetention !== true) {
+      cancelTimer(entry);
+      entry.promptSettledAt = Date.now();
+      entry.detachedRetention = true;
+    }
+    return retainDetached;
+  };
+
+  const finishIdleDetach = async (
+    entry: TEntry,
+    reason: string,
+    lastDetached: boolean,
+  ): Promise<void> => {
+    const ownerCondemned = isOwnerCondemned(entry);
+    const retainDetached = claimDetachedRetention({
+      entry,
+      entries: getEntries(),
+      sessionCount: getActiveSlots(),
+      maxSessions,
+      lastDetached,
+      isAutoCloseCandidate: (candidate) =>
+        !ownerCondemned && isAutoCloseCandidate(candidate),
+    });
+    await maybeCloseIdle(
+      entry,
+      reason,
+      lastDetached && !retainDetached ? { ignoreCloseGrace: true } : undefined,
+    );
+    if (!lastDetached || retainDetached) {
+      rearm(entry);
+    }
+  };
+
+  const reclaimForPressure = (): Promise<boolean> =>
+    reclaimDetachedRetainedSessions({
+      entries: getEntries(),
+      canClose: isAutoCloseCandidate,
+      closeEntry: (entry) => closeForTrigger(entry, 'memory_pressure'),
+    });
+
+  const reclaimForCapacity = (): Promise<boolean> =>
+    reclaimDetachedRetainedSessions({
+      entries: getEntries(),
+      shouldStop: () => getActiveSlots() < maxSessions,
+      canClose: isAutoCloseCandidate,
+      closeEntry: (entry) => closeForTrigger(entry, 'session_limit'),
+    });
+
+  return {
+    isWithinGrace,
+    schedule,
+    clear,
+    cancelTimer,
+    rearm,
+    clearDetachedOnAttach,
+    claimDetachedRetention,
+    finishIdleDetach,
+    reclaimForPressure,
+    reclaimForCapacity,
+  };
+}
+
+export function orderDetachedRetainedSessions<
+  TEntry extends PromptSettledCloseEntry,
+>(entries: Iterable<TEntry>): TEntry[] {
+  return [...entries]
+    .filter((entry) => entry.detachedRetention === true)
+    .sort(
+      (left, right) =>
+        (left.promptSettledAt ?? 0) - (right.promptSettledAt ?? 0),
+    );
+}
+
+export async function reclaimDetachedRetainedSessions<
+  TEntry extends PromptSettledCloseEntry & {
+    clientIds: { readonly size: number };
+  },
+>(opts: {
+  entries: Iterable<TEntry>;
+  shouldStop?: () => boolean;
+  canClose: (entry: TEntry) => boolean;
+  closeEntry: (entry: TEntry) => Promise<void>;
+}): Promise<boolean> {
+  const ordered = orderDetachedRetainedSessions(opts.entries);
+  if (ordered.length === 0) return false;
+  let attempted = false;
+  for (const entry of ordered) {
+    if (opts.shouldStop?.()) break;
+    if (
+      entry.detachedRetention !== true ||
+      entry.clientIds.size > 0 ||
+      !opts.canClose(entry)
+    ) {
+      continue;
+    }
+    attempted = true;
+    await opts.closeEntry(entry);
+  }
+  return attempted;
+}
+
+export function promptReconciliationRequestMeta(
+  target: SessionPromptReconciliationTarget | undefined,
+): Record<string, unknown> {
+  return target ? { [SESSION_PROMPT_RECONCILIATION_META_KEY]: target } : {};
+}
+
+export function takePromptReconciliationResult<TState extends object>(
+  state: TState,
+  target: SessionPromptReconciliationTarget | undefined,
+): {
+  state: TState;
+  result: SessionPromptReconciliationResult | undefined;
+} {
+  const rawMeta = (state as { _meta?: unknown })._meta;
+  const stateMetadata =
+    typeof rawMeta === 'object' && rawMeta !== null && !Array.isArray(rawMeta)
+      ? (rawMeta as Record<string, unknown>)
+      : undefined;
+  const candidate: unknown =
+    stateMetadata?.[SESSION_PROMPT_RECONCILIATION_META_KEY];
+  let nextState = state;
+  if (
+    stateMetadata &&
+    Object.prototype.hasOwnProperty.call(
+      stateMetadata,
+      SESSION_PROMPT_RECONCILIATION_META_KEY,
+    )
+  ) {
+    const publicMetadata = { ...stateMetadata };
+    delete publicMetadata[SESSION_PROMPT_RECONCILIATION_META_KEY];
+    nextState = { ...state, _meta: publicMetadata };
+  }
+  const result =
+    isSessionPromptReconciliationResult(candidate) &&
+    matchesSessionPromptReconciliationTarget(candidate, target)
+      ? candidate
+      : undefined;
+  return { state: nextState, result };
+}
+
+export function attachPromptTerminalReconciliation<T extends object>(
+  restored: T,
+  reconciliation: SessionPromptReconciliationResult | undefined,
+): T {
+  if (reconciliation) {
+    Object.defineProperty(restored, 'promptTerminalReconciliation', {
+      value: reconciliation,
+      enumerable: false,
+    });
+  }
+  return restored;
+}

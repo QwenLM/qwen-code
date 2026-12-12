@@ -192,6 +192,10 @@ export class AcpModSession {
       : undefined;
   }
 
+  get hasToolHooks(): boolean {
+    return this.session.hasToolHooks;
+  }
+
   /** Waits for the shared load until this prompt is cancelled. */
   async admit(signal: AbortSignal): Promise<void> {
     if ((await settled(this.loading, signal)) && this.failure !== undefined)

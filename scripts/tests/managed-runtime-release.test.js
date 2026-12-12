@@ -226,7 +226,7 @@ process.exit(${status});
     });
 
     it('runs current workflow tooling alongside an unchanged old-tag source tree', () => {
-      const command = workflow.jobs.release.steps
+      const command = workflow.jobs.publish.steps
         .find((item) => item.id === 'publication')
         .run.match(/node (\S+) --check-oss/)[1];
       const script = path.join(temporary, command);
@@ -363,7 +363,10 @@ setInterval(() => {}, 1000);
 
 describe('Managed runtime publication gates', () => {
   const steps = workflow.jobs.release.steps;
-  const step = (name) => steps.find((item) => item.name === name);
+  const publishSteps = workflow.jobs.publish.steps;
+  const step = (name) =>
+    steps.find((item) => item.name === name) ??
+    publishSteps.find((item) => item.name === name);
   it('stages the executable classifier while retaining legacy fallback and runtime download names', () => {
     const verification = step(
       'Verify the executable JAR and publication profile',
@@ -391,35 +394,23 @@ describe('Managed runtime publication gates', () => {
     expect(workflow.jobs.prepare.if).toContain(
       "github.repository == 'QwenLM/qwen-code'",
     );
-    expect(workflow.jobs.release.environment.name).toBe('production-release');
+    // Only the publish job holds the production-release environment and its
+    // OIDC grant; the build job must not.
+    expect(workflow.jobs.publish.environment.name).toBe('production-release');
+    expect(workflow.jobs.release.environment).toBeUndefined();
     expect(workflow.concurrency['cancel-in-progress']).toBe(false);
     expect(workflow.jobs.release.if).toContain(
       "needs.prepare.outputs.eligible == 'true'",
     );
-    for (const name of [
-      'Recheck the immutable tag and existing publication bytes',
-      'Attach only missing GitHub release assets',
-      'Install the verified OSS uploader',
-      'Configure authenticated OSS access',
-      'Upload only missing OSS release assets',
-    ]) {
-      expect(step(name).if).toContain(
-        "github.event_name == 'release' || !inputs.dry_run",
-      );
-    }
+    expect(workflow.jobs.publish.if).toContain(
+      "needs.prepare.outputs.eligible == 'true'",
+    );
+    expect(workflow.jobs.publish.if).toContain(
+      "github.event_name == 'release' || !inputs.dry_run",
+    );
     expect(step('Attach only missing GitHub release assets').run).not.toContain(
       '--clobber',
     );
-    const build = steps.findIndex(
-      (item) =>
-        item.name === 'Verify the executable JAR and publication profile',
-    );
-    for (const name of [
-      'Attach only missing GitHub release assets',
-      'Upload only missing OSS release assets',
-    ]) {
-      expect(build).toBeLessThan(steps.indexOf(step(name)));
-    }
   });
 
   it('distributes the verified runtime without Central publication access or signing credentials', () => {
@@ -449,27 +440,39 @@ describe('Managed runtime publication gates', () => {
       'Recheck the immutable tag and existing publication bytes',
     );
     const upload = step('Upload only missing OSS release assets');
-    expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(configure));
-    expect(steps.indexOf(configure)).toBeLessThan(steps.indexOf(preflight));
-    expect(steps.indexOf(preflight)).toBeLessThan(
-      steps.indexOf(step('Attach only missing GitHub release assets')),
+    expect(publishSteps.indexOf(install)).toBeLessThan(
+      publishSteps.indexOf(configure),
     );
-    expect(steps.indexOf(preflight)).toBeLessThan(steps.indexOf(upload));
+    expect(publishSteps.indexOf(configure)).toBeLessThan(
+      publishSteps.indexOf(preflight),
+    );
+    expect(publishSteps.indexOf(preflight)).toBeLessThan(
+      publishSteps.indexOf(step('Attach only missing GitHub release assets')),
+    );
+    expect(publishSteps.indexOf(preflight)).toBeLessThan(
+      publishSteps.indexOf(upload),
+    );
     expect(install.env.OSSUTIL_URL).toContain('/1.7.19/');
     expect(install.env.OSSUTIL_SHA256).toBe(
       'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343',
     );
-    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_ID).toBe(
-      '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}',
+    const auth = step('Authenticate to Aliyun via OIDC');
+    expect(workflow.jobs.publish.permissions['id-token']).toBe('write');
+    expect(auth.uses).toBe(
+      'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
     );
-    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_SECRET).toBe(
-      '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}',
+    expect(auth.with['oidc-provider-arn']).toBe(
+      '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}',
     );
+    expect(auth.with['role-to-assume']).toBe('${{ vars.ALIYUN_OSS_ROLE_ARN }}');
+    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_ID).toBeUndefined();
+    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_SECRET).toBeUndefined();
     expect(configure.run).toContain('umask 077');
+    expect(configure.run).toContain('-t "${ALIBABA_CLOUD_SECURITY_TOKEN}"');
     expect(configure.run).toContain(
       '-L EN -c "${RUNNER_TEMP}/managed-ossutilconfig"',
     );
-    expect(workflow.jobs.release.env.ALIYUN_OSS_BUCKET).toContain(
+    expect(workflow.jobs.publish.env.ALIYUN_OSS_BUCKET).toContain(
       'vars.ALIYUN_OSS_BUCKET',
     );
     expect(preflight.run).toContain(
@@ -490,6 +493,19 @@ describe('Managed runtime publication gates', () => {
     );
   });
 
+  it('keeps the install and Maven build out of the OIDC job', () => {
+    // The id-token grant must never sit on the job that runs third-party
+    // install/build code; that job is `release`, and it holds no id-token.
+    expect(workflow.jobs.release.permissions).toEqual({ contents: 'read' });
+    expect(workflow.jobs.release.permissions['id-token']).toBeUndefined();
+    for (const item of publishSteps) {
+      const run = item.run ?? '';
+      expect(run).not.toContain('pnpm install');
+      expect(run).not.toContain('npm ci');
+      expect(run).not.toContain('mvn ');
+    }
+  });
+
   it('pins checkout and reproducible timestamps, and verifies the SDK before packaging the server', () => {
     expect(steps[0].with.ref).toBe('${{ needs.prepare.outputs.sha }}');
     expect(steps[0].with['persist-credentials']).toBe(false);
@@ -501,7 +517,7 @@ describe('Managed runtime publication gates', () => {
       'persist-credentials': false,
     });
     expect(tools.uses).toBe(steps[0].uses);
-    for (const item of steps.filter((item) =>
+    for (const item of [...steps, ...publishSteps].filter((item) =>
       item.run?.includes('managed-runtime-release.js'),
     )) {
       expect(item.run).not.toContain('node scripts/managed-runtime-release.js');
@@ -610,12 +626,12 @@ describe.skipIf(process.platform === 'win32')('release gate execution', () => {
   const gate = workflow.jobs.prepare.steps.find(
     (item) => item.id === 'gate',
   ).run;
-  const preflight = workflow.jobs.release.steps.find(
+  const preflight = workflow.jobs.publish.steps.find(
     (item) => item.id === 'publication',
   ).run;
 
-  it('requires both credentials before creating a private shared OSS configuration', () => {
-    const configure = workflow.jobs.release.steps.find(
+  it('requires all STS credentials before creating a private shared OSS configuration', () => {
+    const configure = workflow.jobs.publish.steps.find(
       (item) => item.name === 'Configure authenticated OSS access',
     ).run;
     executable(
@@ -623,26 +639,24 @@ describe.skipIf(process.platform === 'win32')('release gate execution', () => {
       'touch oss-called; for value do :; done; : > "$value"',
     );
     const env = {
-      ALIYUN_OSS_ACCESS_KEY_ID: 'fixture-id',
-      ALIYUN_OSS_ACCESS_KEY_SECRET: '',
+      ALIBABA_CLOUD_ACCESS_KEY_ID: 'fixture-id',
+      ALIBABA_CLOUD_ACCESS_KEY_SECRET: 'fixture-secret',
+      ALIBABA_CLOUD_SECURITY_TOKEN: 'fixture-token',
       ALIYUN_OSS_ENDPOINT: 'https://example.invalid',
     };
     for (const missing of [
-      'ALIYUN_OSS_ACCESS_KEY_ID',
-      'ALIYUN_OSS_ACCESS_KEY_SECRET',
+      'ALIBABA_CLOUD_ACCESS_KEY_ID',
+      'ALIBABA_CLOUD_ACCESS_KEY_SECRET',
+      'ALIBABA_CLOUD_SECURITY_TOKEN',
     ]) {
       const result = run(configure, {
         ...env,
-        ALIYUN_OSS_ACCESS_KEY_SECRET: 'fixture-secret',
         [missing]: '',
       });
       expect(result.status, result.stderr).not.toBe(0);
     }
     expect(fs.existsSync(path.join(temporary, 'oss-called'))).toBe(false);
-    expect(
-      run(configure, { ...env, ALIYUN_OSS_ACCESS_KEY_SECRET: 'fixture-secret' })
-        .status,
-    ).toBe(0);
+    expect(run(configure, env).status).toBe(0);
     expect(
       fs.statSync(path.join(temporary, 'managed-ossutilconfig')).mode & 0o777,
     ).toBe(0o600);

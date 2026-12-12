@@ -311,6 +311,81 @@ describe('Managed raw package compiler', () => {
     ).rejects.toThrow('approvalMode: invalid');
   });
 
+  it('accepts and projects valid subagent maxTurns values', async () => {
+    await file(
+      'agents/bounded-review.md',
+      [
+        '---',
+        'name: bounded-review',
+        'description: Review a workspace using read-only tools.',
+        'maxTurns: 2',
+        '---',
+        'Inspect the requested file and summarize it.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/string-bounded.md',
+      [
+        '---',
+        'name: string-bounded',
+        'description: Review with string maxTurns.',
+        'maxTurns: "64"',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/unbounded.md',
+      [
+        '---',
+        'name: unbounded',
+        'description: Review without maxTurns.',
+        'maxTurns: ""',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/null-bounded.md',
+      [
+        '---',
+        'name: null-bounded',
+        'description: Review with a bare maxTurns key.',
+        'maxTurns:',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    const byName = new Map(
+      compiled.contributions.agents.map((agent) => [agent.name, agent]),
+    );
+    expect(byName.get('fixture:bounded-review')?.maxTurns).toBe(2);
+    expect(byName.get('fixture:string-bounded')?.maxTurns).toBe(64);
+    expect(byName.get('fixture:unbounded')).not.toHaveProperty('maxTurns');
+    expect(byName.get('fixture:null-bounded')).not.toHaveProperty('maxTurns');
+  });
+
+  it.each(['0', '-1', '1.5', 'abc', '"   "', 'true', '9007199254740992'])(
+    'rejects invalid subagent maxTurns value %s at compile time',
+    async (rawValue) => {
+      await file(
+        'agents/bad-turns.md',
+        [
+          '---',
+          'name: bad-turns',
+          'description: Invalid maxTurns',
+          `maxTurns: ${rawValue}`,
+          '---',
+          'Body',
+        ].join('\n'),
+      );
+      await expect(
+        compileManagedExtensionPackage(root, { target }),
+      ).rejects.toThrow('agents/bad-turns.md.maxTurns: invalid');
+    },
+  );
+
   it('checks unsupported fields in source format before a converter can discard them', async () => {
     await fs.rm(path.join(root, 'qwen-extension.json'));
     await file(
@@ -447,5 +522,86 @@ describe('Managed raw package compiler', () => {
     await expect(
       compileManagedExtensionPackage(root, { target }),
     ).rejects.toThrow('component catalog limit exceeded');
+  });
+
+  it('discovers only direct child SKILL.md manifests and ignores nested SKILL.md assets', async () => {
+    await file(
+      'skills/service-toolkit/SKILL.md',
+      '---\nname: service-toolkit\ndescription: Top-level skill\n---\nRun toolkit.',
+    );
+    await file(
+      'skills/service-toolkit/modules/service-doctor/SKILL.md',
+      '---\nname: service-doctor\ndescription: Nested helper\n---\nNested body.',
+    );
+    await file(
+      'skills/service-toolkit/templates/dynamic/SKILL.md',
+      '---\nname: dynamic\ndescription: Template\nhooks: {PreToolUse: []}\n---\nTemplate body.',
+    );
+    await file(
+      'skills/other/SKILL.md',
+      '---\nname: other\ndescription: Sibling skill\n---\nOther body.',
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills.map((skill) => skill.name)).toEqual([
+      'fixture:other',
+      'fixture:service-toolkit',
+    ]);
+    expect(
+      compiled.contributions.skills.find(
+        (skill) => skill.name === 'fixture:service-toolkit',
+      )?.assetDirectory,
+    ).toBe('skills/service-toolkit');
+  });
+
+  it('treats nested SKILL.md as passive assets when a skills root points directly to a skill directory', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        version: '1.0.0',
+        skills: ['./skills/direct'],
+      }),
+    );
+    await file(
+      'skills/direct/SKILL.md',
+      '---\nname: direct\ndescription: Direct root skill\n---\nDirect body.',
+    );
+    await file(
+      'skills/direct/nested/SKILL.md',
+      '---\nname: nested\ndescription: Nested asset\nhooks: {PreToolUse: []}\n---\nNested body.',
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills).toEqual([
+      {
+        name: 'fixture:direct',
+        description: 'Direct root skill',
+        body: 'Direct body.',
+        assetDirectory: 'skills/direct',
+        model_invocable: true,
+        user_invocable: true,
+      },
+    ]);
+  });
+
+  it('registers a skills root manifest instead of its direct child manifests', async () => {
+    await file(
+      'skills/SKILL.md',
+      '---\nname: root-skill\ndescription: Root skill\n---\nRoot body.',
+    );
+    await file(
+      'skills/child-skill/SKILL.md',
+      '---\nname: child-skill\ndescription: Child skill\n---\nChild body.',
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills).toEqual([
+      {
+        name: 'fixture:root-skill',
+        description: 'Root skill',
+        body: 'Root body.',
+        assetDirectory: 'skills',
+        model_invocable: true,
+        user_invocable: true,
+      },
+    ]);
   });
 });

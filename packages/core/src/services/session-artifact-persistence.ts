@@ -17,6 +17,7 @@ export const WORKSPACE_CONTENT_SIZE_BYTES_METADATA_KEY =
   'qwen.workspace.sizeBytes';
 export const PUBLISHED_CONTENT_SHA256_METADATA_KEY = 'qwen.published.sha256';
 export const MAX_PERSISTED_ARTIFACTS = 500;
+export const MAX_PERSISTED_TURN_ATTRIBUTIONS = 100;
 const MAX_PERSISTED_EVENT_CHANGES = 800;
 const MAX_PERSISTED_IDS = 500;
 const MAX_PERSISTED_MARKER_ARTIFACTS = MAX_PERSISTED_IDS * 2;
@@ -70,6 +71,23 @@ export type PersistedSessionArtifactStatus =
   | 'missing'
   | 'changed';
 
+export type SessionArtifactTurnAction =
+  | 'created'
+  | 'updated'
+  | 'referenced'
+  | 'removed';
+
+export interface SessionArtifactTurnAttribution {
+  turnId: string;
+  action: SessionArtifactTurnAction;
+  revision: number;
+  updatedAt: string;
+  toolCallId?: string;
+  toolName?: string;
+  source?: PersistedSessionArtifactSource;
+  hookEventName?: string;
+}
+
 export interface SessionArtifactContentRef {
   kind: 'managed_copy';
   contentId: string;
@@ -99,6 +117,9 @@ export interface PersistedSessionArtifact {
   persistedAt?: string;
   expiresAt?: string;
   contentRef?: SessionArtifactContentRef;
+  turnId?: string;
+  revision?: number;
+  turnAttributions?: SessionArtifactTurnAttribution[];
   toolCallId?: string;
   toolName?: string;
   hookEventName?: string;
@@ -623,6 +644,11 @@ function remapSessionArtifactForFork(
   sourceSessionId: string,
   newSessionId: string,
 ): PersistedSessionArtifact {
+  const sourceTurnPrefix = `${sourceSessionId}########`;
+  const remapTurnId = (turnId: string): string =>
+    turnId.startsWith(sourceTurnPrefix)
+      ? `${newSessionId}########${turnId.slice(sourceTurnPrefix.length)}`
+      : turnId;
   const identityKey = sessionArtifactIdentityKey(artifact);
   const id = identityKey
     ? stableSessionArtifactId(newSessionId, identityKey)
@@ -635,6 +661,15 @@ function remapSessionArtifactForFork(
     id,
     retention:
       artifact.retention === 'pinned' ? 'restorable' : artifact.retention,
+    ...(artifact.turnId ? { turnId: remapTurnId(artifact.turnId) } : {}),
+    ...(artifact.turnAttributions
+      ? {
+          turnAttributions: artifact.turnAttributions.map((entry) => ({
+            ...entry,
+            turnId: remapTurnId(entry.turnId),
+          })),
+        }
+      : {}),
   };
   delete next.contentRef;
   delete next.expiresAt;
@@ -966,6 +1001,11 @@ function normalizePersistedArtifact(
     MAX_PERSISTED_TIMESTAMP_CHARS,
   );
   const contentRef = normalizeContentRef(value['contentRef']);
+  const turnId = getSafeIdString(value, 'turnId', MAX_PERSISTED_FIELD_CHARS);
+  const revision = getPositiveInteger(value, 'revision');
+  const turnAttributions = normalizePersistedTurnAttributions(
+    value['turnAttributions'],
+  );
   const toolCallId = getString(value, 'toolCallId', MAX_PERSISTED_FIELD_CHARS);
   const toolName = getString(value, 'toolName', MAX_PERSISTED_FIELD_CHARS);
   const hookEventName = getString(
@@ -999,6 +1039,9 @@ function normalizePersistedArtifact(
     ...(persistedAt ? { persistedAt } : {}),
     ...(expiresAt ? { expiresAt } : {}),
     ...(contentRef ? { contentRef } : {}),
+    ...(turnId ? { turnId } : {}),
+    ...(revision !== undefined ? { revision } : {}),
+    ...(turnAttributions ? { turnAttributions } : {}),
     ...(toolCallId ? { toolCallId } : {}),
     ...(toolName ? { toolName } : {}),
     ...(hookEventName ? { hookEventName } : {}),
@@ -1202,6 +1245,90 @@ function getStringArray(
     )
     .slice(-maxItems);
   return items.length > 0 ? items : undefined;
+}
+
+function normalizePersistedTurnAttributions(
+  value: unknown,
+): SessionArtifactTurnAttribution[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const byTurn = new Map<string, SessionArtifactTurnAttribution>();
+  for (const raw of value) {
+    if (!isRecord(raw)) continue;
+    const turnId = getSafeIdString(raw, 'turnId', MAX_PERSISTED_FIELD_CHARS);
+    const action = normalizeLiteral<SessionArtifactTurnAction>(raw['action'], [
+      'created',
+      'updated',
+      'referenced',
+      'removed',
+    ]);
+    const revision = getPositiveInteger(raw, 'revision');
+    const updatedAt = getString(
+      raw,
+      'updatedAt',
+      MAX_PERSISTED_TIMESTAMP_CHARS,
+    );
+    if (!turnId || !action || revision === undefined || !updatedAt) continue;
+    const toolCallId = getSafeIdString(
+      raw,
+      'toolCallId',
+      MAX_PERSISTED_FIELD_CHARS,
+    );
+    const toolName = getSafeIdString(
+      raw,
+      'toolName',
+      MAX_PERSISTED_FIELD_CHARS,
+    );
+    const source = normalizeLiteral<PersistedSessionArtifactSource>(
+      raw['source'],
+      ['tool', 'hook', 'client'],
+    );
+    const hookEventName = getSafeIdString(
+      raw,
+      'hookEventName',
+      MAX_PERSISTED_FIELD_CHARS,
+    );
+    byTurn.set(turnId, {
+      turnId,
+      action,
+      revision,
+      updatedAt,
+      ...(toolCallId ? { toolCallId } : {}),
+      ...(toolName ? { toolName } : {}),
+      ...(source ? { source } : {}),
+      ...(hookEventName ? { hookEventName } : {}),
+    });
+  }
+  const entries = Array.from(byTurn.values());
+  if (entries.length === 0) return undefined;
+  if (entries.length <= MAX_PERSISTED_TURN_ATTRIBUTIONS) return entries;
+  const created = entries.find((entry) => entry.action === 'created');
+  const tail = entries.slice(-MAX_PERSISTED_TURN_ATTRIBUTIONS);
+  if (created && !tail.some((entry) => entry.turnId === created.turnId)) {
+    return [created, ...tail.slice(1)];
+  }
+  return tail;
+}
+
+function getSafeIdString(
+  record: Record<string, unknown>,
+  key: string,
+  maxLength = MAX_PERSISTED_FIELD_CHARS,
+): string | undefined {
+  const value = getString(record, key, maxLength)?.trim();
+  if (!value || hasControlCharacter(value)) {
+    return undefined;
+  }
+  return value;
+}
+
+function getPositiveInteger(
+  record: Record<string, unknown>,
+  key: string,
+): number | undefined {
+  const value = record[key];
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+    ? value
+    : undefined;
 }
 
 function getNonNegativeInteger(
