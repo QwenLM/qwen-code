@@ -1520,6 +1520,7 @@ export interface RustUsageCachedFingerprint {
   readonly mtimeNanos?: number;
   readonly dev?: string;
   readonly ino?: string;
+  readonly ctimeNs?: string;
 }
 
 export interface RustUsageDiscoveryOptions {
@@ -1544,6 +1545,7 @@ export interface RustUsageDiscoveredMeta {
   readonly mtimeNanos: number;
   readonly dev?: string;
   readonly ino?: string;
+  readonly ctimeNs?: string;
 }
 
 export type RustUsageDiscoveredEntry =
@@ -1609,6 +1611,7 @@ function parseRustUsageMeta(
     mtimeSecs: obj['ms'],
     mtimeNanos: obj['mn'],
     ...(dev !== undefined && ino !== undefined ? { dev, ino } : {}),
+    ...(isDecimalU64String(obj['ctimeNs']) ? { ctimeNs: obj['ctimeNs'] } : {}),
   };
 }
 
@@ -1669,6 +1672,9 @@ export async function discoverAndSummarizeUsageWithRust(
       if (!Number.isSafeInteger(fp.size) || fp.size < 0) continue;
       const hasDevIno =
         isDecimalU64String(fp.dev) && isDecimalU64String(fp.ino);
+      const changeTime = isDecimalU64String(fp.ctimeNs)
+        ? `\t${fp.ctimeNs}`
+        : '';
       if (
         fp.mtimeSecs !== undefined &&
         fp.mtimeNanos !== undefined &&
@@ -1677,13 +1683,13 @@ export async function discoverAndSummarizeUsageWithRust(
       ) {
         manifestLines.push(
           hasDevIno
-            ? `C\t${p}\t${fp.size}\t${fp.mtimeSecs}\t${fp.mtimeNanos}\t${fp.dev}\t${fp.ino}`
+            ? `C\t${p}\t${fp.size}\t${fp.mtimeSecs}\t${fp.mtimeNanos}\t${fp.dev}\t${fp.ino}${changeTime}`
             : `C\t${p}\t${fp.size}\t${fp.mtimeSecs}\t${fp.mtimeNanos}`,
         );
       } else if (Number.isFinite(fp.mtimeMs)) {
         manifestLines.push(
           hasDevIno
-            ? `C\t${p}\t${fp.size}\t${fp.mtimeMs}\t\t${fp.dev}\t${fp.ino}`
+            ? `C\t${p}\t${fp.size}\t${fp.mtimeMs}\t\t${fp.dev}\t${fp.ino}${changeTime}`
             : `C\t${p}\t${fp.size}\t${fp.mtimeMs}`,
         );
       }

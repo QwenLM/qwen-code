@@ -148,6 +148,7 @@ const raw = z.strictObject({
   floatInputAbs: z.int().nonnegative().optional(),
 });
 const diskEntry = z.strictObject({
+  ctime: z.string().optional(),
   size: z.int().nonnegative(),
   mtimeMs: number,
   nativeMtimeSecs: z.int().optional(),
@@ -429,7 +430,8 @@ export async function loadPersistedUsageHistoryCached(
     if (!before.isFile()) return [];
     const signature = stamp(before);
     const cached = history.get(key);
-    if (cached && cached.stamp === signature) return [...cached.records];
+    if (cached && cached.stamp === signature)
+      return structuredClone(cached.records);
     history.delete(key);
     const records: UsageSummaryRecord[] = [];
     const stream = handle.createReadStream({ autoClose: false });
@@ -454,7 +456,7 @@ export async function loadPersistedUsageHistoryCached(
       if (history.size >= 16) history.delete(history.keys().next().value!);
       history.set(key, { stamp: signature, records });
     }
-    return [...records];
+    return structuredClone(records);
   } catch {
     history.delete(key);
     return [];

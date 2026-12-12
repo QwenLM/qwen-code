@@ -1246,6 +1246,7 @@ type TranscriptSummary = {
 } | null;
 
 interface ReplayCacheEntry {
+  ctime?: string;
   mtimeMs: number;
   size: number;
   nativeMtimeSecs?: number;
@@ -1272,6 +1273,13 @@ interface CandidateFileStats {
   nativeMtimeNanos?: number;
   nativeDev?: string;
   nativeIno?: string;
+  nativeCtimeNs?: string;
+  ctimeMs?: number;
+}
+
+function candidateChangeTime(stats: CandidateFileStats): string | undefined {
+  if (stats.nativeCtimeNs !== undefined) return stats.nativeCtimeNs;
+  return stats.ctimeMs === undefined ? undefined : `ms:${stats.ctimeMs}`;
 }
 
 function statsDevIno(stats: CandidateFileStats): {
@@ -1299,6 +1307,7 @@ function replayEntryIdentityMatches(
   cached: ReplayCacheEntry,
   stats: CandidateFileStats,
 ): boolean {
+  if (cached.ctime !== candidateChangeTime(stats)) return false;
   if (cached.dev === undefined || cached.ino === undefined) return true;
   const current = statsDevIno(stats);
   if (current.dev === undefined || current.ino === undefined) return true;
@@ -1377,6 +1386,7 @@ function replayEntryFingerprintChanged(
 ): boolean {
   if (!prev) return true;
   return (
+    prev.ctime !== next.ctime ||
     prev.size !== next.size ||
     prev.mtimeMs !== next.mtimeMs ||
     prev.nativeMtimeSecs !== next.nativeMtimeSecs ||
@@ -1976,6 +1986,7 @@ async function rebuildFromSessionJsonl(
             cached.summarized?.futureOwnedRequestIdsKey
         ) {
           cachedFingerprints.set(filePath, {
+            ctimeNs: entry.ctime,
             size: entry.size,
             mtimeMs: entry.mtimeMs,
             ...(entry.nativeMtimeSecs !== undefined &&
@@ -2074,6 +2085,7 @@ async function rebuildFromSessionJsonl(
             isFile: () => true,
             size: meta.size,
             mtimeMs: meta.mtimeMs,
+            nativeCtimeNs: meta.ctimeNs,
             nativeMtimeSecs: meta.mtimeSecs,
             nativeMtimeNanos: meta.mtimeNanos,
             ...(meta.dev !== undefined && meta.ino !== undefined
@@ -2700,6 +2712,7 @@ async function rebuildFromSessionJsonl(
         if (nextCache && !rejectedSupplemental) {
           nextCache.set(filePath, {
             mtimeMs: stats.mtimeMs,
+            ctime: candidateChangeTime(stats),
             size: stats.size,
             ...(entryNativeMtimeSecs !== undefined &&
             entryNativeMtimeNanos !== undefined
@@ -2808,6 +2821,7 @@ async function rebuildFromSessionJsonl(
             const hydratedId = statsDevIno(stats);
             nextCache.set(filePath, {
               mtimeMs: stats.mtimeMs,
+              ctime: candidateChangeTime(stats),
               size: stats.size,
               ...(stats.nativeMtimeSecs !== undefined &&
               stats.nativeMtimeNanos !== undefined

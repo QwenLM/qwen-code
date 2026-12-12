@@ -30,7 +30,9 @@ import {
   loadPersistedUsageHistory,
 } from './usageHistoryService.js';
 
-let root: string; let file: string; let cache: string;
+let root: string;
+let file: string;
+let cache: string;
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(tmpdir(), 'w8-'));
   file = path.join(root, 'projects', 'p', 'chats', 's.jsonl');
@@ -167,6 +169,30 @@ describe.skipIf(!native)('native usage checkpoints', () => {
         vi.stubEnv('QWEN_DISABLE_RUST_USAGE_SCAN', '1');
         expect(await load()).toEqual(incremental);
       }
+    },
+  );
+  it.each(['0', '9999'])(
+    'rejects an in-place edit with restored mtime at threshold %s',
+    async (threshold) => {
+      vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', threshold);
+      const write = (n: number) => {
+        fs.writeFileSync(file, header + row('a', n));
+        fs.utimesSync(file, 1700000000, 1700000000);
+        return fs.statSync(file, { bigint: true });
+      };
+      const before = write(10);
+      expect((await load())[0]?.models['m']?.totalTokens).toBe(11);
+      _resetReplayCacheForTest();
+      const after = write(90);
+      expect([after.ino, after.size, after.mtimeNs]).toEqual([
+        before.ino,
+        before.size,
+        before.mtimeNs,
+      ]);
+      expect(after.ctimeNs).not.toBe(before.ctimeNs);
+      const wire = trace();
+      expect((await load())[0]?.models['m']?.totalTokens).toBe(91);
+      expect(wire()).toContain('"status":"ok"');
     },
   );
   it.each(['rewrite', 'truncate', 'replace', 'fork', 'fraction', 'partial'])(
@@ -350,7 +376,11 @@ it('reuses parsed history until mutation, recovers glued lines and retries open 
   });
   const ids = async () =>
     (await loadPersistedUsageHistory(root)).map((r) => r.sessionId);
+  const first = await loadPersistedUsageHistory(root);
+  first[0]!.sessionId = 'mutated cold result';
   expect(await ids()).toEqual(['one', 'two']);
+  const second = await loadPersistedUsageHistory(root);
+  second[0]!.sessionId = 'mutated warm result';
   expect(await ids()).toEqual(['one', 'two']);
   expect(reads).toBe(1);
   fs.appendFileSync(history, record('three') + '\n');

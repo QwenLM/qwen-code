@@ -1406,6 +1406,7 @@ struct UsageFileMeta {
     mtime_nanos: i64,
     dev: Option<u64>,
     ino: Option<u64>,
+    ctime_ns: Option<i128>,
 }
 
 #[derive(Clone, Debug)]
@@ -2332,12 +2333,19 @@ fn scan_usage_file_mt_unix(
 }
 
 #[cfg(unix)]
+fn change_time_ns(meta: &fs::Metadata) -> i128 {
+    use std::os::unix::fs::MetadataExt;
+    i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec())
+}
+
+#[cfg(unix)]
 fn same_file_snapshot(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     let sa = file_stamp(a);
     let sb = file_stamp(b);
     let (da, ia) = file_dev_ino(a);
     let (db, ib) = file_dev_ino(b);
-    sa.size == sb.size
+    change_time_ns(a) == change_time_ns(b)
+        && sa.size == sb.size
         && sa.mtime_secs == sb.mtime_secs
         && sa.mtime_nanos == sb.mtime_nanos
         && da.is_some()
@@ -2350,7 +2358,8 @@ fn same_file_snapshot(a: &fs::Metadata, b: &fs::Metadata) -> bool {
 fn same_meta_snapshot(meta: &fs::Metadata, expected: &UsageFileMeta) -> bool {
     let stamp = file_stamp(meta);
     let (dev, ino) = file_dev_ino(meta);
-    stamp.size == expected.size
+    Some(change_time_ns(meta)) == expected.ctime_ns
+        && stamp.size == expected.size
         && stamp.mtime_secs == expected.mtime_secs
         && stamp.mtime_nanos == expected.mtime_nanos
         && dev.is_some()
@@ -2713,6 +2722,9 @@ fn write_usage_meta_fields<W: Write>(w: &mut W, meta: &UsageFileMeta) -> io::Res
         w.write_all(b"0")?;
     }
     write!(w, ",\"ms\":{},\"mn\":{}", meta.mtime_secs, meta.mtime_nanos)?;
+    if let Some(ns) = meta.ctime_ns {
+        write!(w, ",\"ctimeNs\":\"{}\"", ns)?;
+    }
     if let (Some(dev), Some(ino)) = (meta.dev, meta.ino) {
         write!(w, ",\"dev\":\"{}\",\"ino\":\"{}\"", dev, ino)?;
     }
@@ -3020,6 +3032,7 @@ struct CachedFingerprint {
     mtime: CachedMtime,
     dev: Option<u64>,
     ino: Option<u64>,
+    ctime_ns: Option<i128>,
 }
 
 #[derive(Default)]
@@ -3179,6 +3192,7 @@ fn parse_usage_discovery_manifest(stdin_buf: &str) -> UsageDiscoveryManifest {
                 manifest.cached_fingerprints.insert(
                     p.to_string(),
                     CachedFingerprint {
+                        ctime_ns: parts.next().map(|ns| ns.parse().unwrap_or(i128::MIN)),
                         size,
                         mtime,
                         dev,
@@ -3416,6 +3430,10 @@ fn cmd_summarize_usage_projects_dir(
                         entries.push(DiscoveredRawEntry::File {
                             session_id: file_session_id.to_string(),
                             meta: UsageFileMeta {
+                                #[cfg(unix)]
+                                ctime_ns: Some(change_time_ns(&meta)),
+                                #[cfg(not(unix))]
+                                ctime_ns: None,
                                 dev: file_dev_ino(&meta).0,
                                 ino: file_dev_ino(&meta).1,
                                 path: path_str.to_string(),
@@ -3559,7 +3577,9 @@ fn cmd_summarize_usage_projects_dir(
                                 (Some(d), Some(i)) => meta.dev == Some(d) && meta.ino == Some(i),
                                 _ => true,
                             };
-                            if fp.size == meta.size && mtime_match && id_match {
+                            if fp.size == meta.size && mtime_match && id_match
+                                && (fp.ctime_ns.is_none() || fp.ctime_ns == meta.ctime_ns)
+                            {
                                 write!(guard, "{{\"type\":\"disc\",\"idx\":{}", idx)?;
                                 write_usage_meta_fields(&mut *guard, &meta)?;
                                 guard.write_all(b",\"st\":\"unchanged\"}\n")?;
