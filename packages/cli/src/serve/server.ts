@@ -3977,7 +3977,6 @@ export function createServeApp(
         sessionId,
       );
   }
-
   if (standaloneSessionService) {
     registerStandaloneSessionRoutes(app, {
       service: standaloneSessionService,
