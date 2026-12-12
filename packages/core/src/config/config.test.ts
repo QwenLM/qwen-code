@@ -11290,6 +11290,7 @@ describe('Server Config (config.ts)', () => {
       '.branch.json',
       '.artifacts.json',
       '.goal.json',
+      '.attribution.json',
     ]);
     mockProcessCwd(NEW_DIR);
     existingPaths(...from);

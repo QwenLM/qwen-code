@@ -122,7 +122,7 @@ import {
 
 // Services
 import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
-import type { AttributionSnapshot } from '../services/commitAttribution.js';
+import { resolveRestoredAttributionSnapshot } from '../services/session-attribution-sidecar.js';
 import type {
   NotificationRecordPayload,
   UserPromptRecordPayload,
@@ -989,8 +989,11 @@ export class LlmClient {
         );
       }
 
-      // Restore attribution state from the last snapshot in the session
-      this.restoreAttributionFromSession(resumedSessionData.conversation);
+      // Restore attribution state from the session sidecar or legacy transcript
+      this.restoreAttributionFromSession(
+        resumedSessionData.conversation,
+        resumedSessionData.attributionSnapshot,
+      );
     } else {
       if (sessionStartSource !== undefined) {
         await this.startChat(undefined, sessionStartSource, signal);
@@ -1018,29 +1021,21 @@ export class LlmClient {
     void cleanupOldToolResults(Storage.getGlobalTempDir(), 24 * 60 * 60 * 1000);
   }
 
-  /**
-   * Restore attribution state from the last snapshot in a resumed session.
-   */
-  private restoreAttributionFromSession(conversation: {
-    messages: Array<{ subtype?: string; systemPayload?: unknown }>;
-  }): void {
-    // Find the last attribution snapshot in the session
-    let lastSnapshot: unknown = null;
-    for (const msg of conversation.messages) {
-      if (
-        msg.subtype === 'attribution_snapshot' &&
-        msg.systemPayload &&
-        typeof msg.systemPayload === 'object' &&
-        'snapshot' in msg.systemPayload
-      ) {
-        lastSnapshot = (msg.systemPayload as { snapshot: unknown }).snapshot;
-      }
-    }
-    if (lastSnapshot && typeof lastSnapshot === 'object') {
+  private restoreAttributionFromSession(
+    conversation: {
+      messages: Array<{ subtype?: string; systemPayload?: unknown }>;
+    },
+    sidecarSnapshot?: unknown,
+  ): void {
+    const lastSnapshot = resolveRestoredAttributionSnapshot(
+      conversation.messages,
+      sidecarSnapshot,
+    );
+    if (lastSnapshot) {
       try {
         this.config
           .getCommitAttributionService?.()
-          .restoreFromSnapshot(lastSnapshot as AttributionSnapshot);
+          .restoreFromSnapshot(lastSnapshot);
         debugLogger.debug('Restored attribution state from session snapshot');
       } catch {
         debugLogger.warn('Failed to restore attribution snapshot');

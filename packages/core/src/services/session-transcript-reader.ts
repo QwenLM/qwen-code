@@ -84,6 +84,10 @@ import {
   readSessionTitleInfoFromFileSync,
 } from '../utils/sessionStorageUtils.js';
 import {
+  readSessionAttributionSidecarAsync,
+  sessionAttributionSidecarPath,
+} from './session-attribution-sidecar.js';
+import {
   ManagedSessionProjectionLimitError,
   readManagedSessionRecordsAndTitle,
 } from '../managed-runtime/managed-session-message-projection.js';
@@ -6030,10 +6034,12 @@ export class SessionTranscriptReader {
       index,
       (entry) => entry.resumeTokenCountsCandidate,
     );
-    const attributionUuid = lastUuidMatching(
-      index,
-      (entry) => entry.attributionSnapshotCandidate,
+    const sidecarAttribution = await readSessionAttributionSidecarAsync(
+      sessionAttributionSidecarPath(path.dirname(filePath), sessionId),
     );
+    const attributionUuid = sidecarAttribution
+      ? undefined
+      : lastUuidMatching(index, (entry) => entry.attributionSnapshotCandidate);
     const parentSessionUuid = lastUuidMatching(
       index,
       (entry) => entry.type === 'system' && entry.subtype === 'parent_session',
@@ -6134,7 +6140,8 @@ export class SessionTranscriptReader {
     const reconciliationRecords = options.promptReconciliation
       ? new Map<string, ChatRecord>()
       : undefined;
-    let attributionSnapshot: AttributionSnapshot | undefined;
+    let attributionSnapshot: AttributionSnapshot | undefined =
+      sidecarAttribution?.snapshot;
     let parentSessionId: string | undefined;
     let sourceType: string | undefined;
     let sourceId: string | undefined;
