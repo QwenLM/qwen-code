@@ -54,22 +54,27 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ensureAuthenticated: () => {},
 }));
 
-vi.mock('../review/lib/remote-match.js', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('../review/lib/remote-match.js')>();
-  return {
-    ...original,
-    matchRemotes: (
-      remoteV: string,
-      input: Parameters<typeof original.matchRemotes>[1],
-    ) => {
-      const steered = mocks.matched(input.owner, remoteV);
-      return steered === null
-        ? original.matchRemotes(remoteV, input)
-        : { matched: steered };
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/remote-match.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/remote-match.js')
+      >();
+    return {
+      ...original,
+      matchRemotes: (
+        remoteV: string,
+        input: Parameters<typeof original.matchRemotes>[1],
+      ) => {
+        const steered = mocks.matched(input.owner, remoteV);
+        return steered === null
+          ? original.matchRemotes(remoteV, input)
+          : { matched: steered };
+      },
+    };
+  },
+);
 
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
@@ -1633,10 +1638,14 @@ describe('runPrepare (real git)', () => {
       resolve: false,
       instructions: 'keep the API',
     };
+    const activity = {
+      events: [{ kind: 'stopped' as const, at: '2026-10-25T00:00:00.000Z' }],
+    };
     writeState(paths.statePath, {
       ...readState(paths.statePath)!,
       ended,
       lastWatch,
+      activity,
     });
     run(clone, 'worktree', 'remove', '--force', paths.worktreePath);
     runPrepare({ pr: 7, repo: 'o/r' });
@@ -1647,6 +1656,7 @@ describe('runPrepare (real git)', () => {
     });
     expect(readState(paths.statePath)!.ended).toBeUndefined();
     expect(readState(paths.statePath)!.lastWatch).toEqual(lastWatch);
+    expect(readState(paths.statePath)!.activity).toEqual(activity);
   });
 
   it('takes over a watch whose worktree was removed only once the PR passed its checks', () => {

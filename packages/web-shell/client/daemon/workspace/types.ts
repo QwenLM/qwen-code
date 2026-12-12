@@ -5,6 +5,7 @@
  */
 
 import type { ReactNode } from 'react';
+import type { InputHistoryItem } from '../../utils/inputHistoryTypes.js';
 import type {
   DaemonAgentMutationResult,
   DaemonAuthProviderId,
@@ -113,6 +114,7 @@ import type {
   DaemonSessionExportResult,
   DaemonStatusReport,
   DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
   DaemonUsageDashboard,
   DaemonUsageRange,
   DaemonWriteMemoryRequest,
@@ -142,11 +144,28 @@ export interface ResourceResult<T> extends ResourceState<T> {
 
 // ── Workspace Provider ──────────────────────────────────────────────
 
+/**
+ * Pre-fetched `/capabilities` snapshot supplied by an embedding host to skip
+ * the initial mount request while keeping subsequent refreshes live.
+ */
+export interface DaemonInitialCapabilities {
+  /** Daemon base URL that produced `data` (normalized before comparison). */
+  baseUrl: string;
+  /** Raw `GET /capabilities` payload returned by that daemon. */
+  data: DaemonCapabilities;
+}
+
 export interface DaemonWorkspaceProviderProps {
   baseUrl: string;
   token?: string;
   workspaceCwd?: string;
   autoConnect?: boolean;
+  /**
+   * Synchronous, one-shot `/capabilities` snapshot used to bootstrap the
+   * initial mount for the matching `baseUrl` without waiting on a Promise or
+   * blocking subsequent live refreshes.
+   */
+  initialCapabilities?: DaemonInitialCapabilities;
   sessionAdapter?: import('../session/session-adapter.js').WebShellSessionAdapter;
   /**
    * Optional pluggable transport forwarded to `DaemonClient`. When
@@ -509,6 +528,10 @@ export interface DaemonGoalList {
  * lists it (`GET /autofix-pr/watches`, advertised as `autofix_pr_watches`).
  */
 export interface DaemonAutofixPrWatch {
+  activity?: {
+    events: Array<{ kind: string; at: string }>;
+    lastFix?: { kind: string; at: string };
+  };
   pr: number;
   /** `<owner>/<repo>`. */
   repo: string;
@@ -583,15 +606,18 @@ export type DaemonAutofixPrWatchBatchEntry =
 /** Input history kinds persisted per workspace on the daemon. */
 export type DaemonInputHistoryKind = 'prompt' | 'shell';
 
+/** Authoritative snapshot returned by workspace input-history endpoints. */
+export interface DaemonInputHistorySnapshot {
+  kind: DaemonInputHistoryKind;
+  entries: string[];
+  items?: InputHistoryItem[];
+  revision: string;
+}
+
 /** Result of `GET /workspace/input-history` (or workspace-qualified). */
 export type DaemonInputHistoryResult =
   | { notModified: true }
-  | {
-      notModified: false;
-      kind: DaemonInputHistoryKind;
-      entries: string[];
-      revision: string;
-    };
+  | ({ notModified: false } & DaemonInputHistorySnapshot);
 
 /** One entry of a Channel's event journal (`GET .../channels/events`). */
 export type DaemonChannelEventEntry = DaemonChannelEvent;
@@ -745,6 +771,7 @@ export interface DaemonWorkspaceActions
   // Daemon status (read-only)
   loadDaemonStatus(
     detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport>;
 
   // Token-usage dashboard (read-only)
@@ -786,6 +813,10 @@ export interface DaemonWorkspaceActions
     options?: {
       mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
     },
+  ): Promise<DaemonSettingUpdateResult>;
+  unsetWorkspaceSetting(
+    scope: 'workspace' | 'user',
+    key: string,
   ): Promise<DaemonSettingUpdateResult>;
 
   // Memory
@@ -896,7 +927,17 @@ export interface DaemonWorkspaceActions
     kind: DaemonInputHistoryKind;
     entry: string;
     workspaceId?: string;
+    recordUsage?: boolean;
   }): Promise<void>;
+  setInputHistoryPinned?(opts: {
+    entry: string;
+    pinned: boolean;
+    workspaceId?: string;
+  }): Promise<DaemonInputHistorySnapshot>;
+  deleteInputHistoryEntry?(opts: {
+    entry: string;
+    workspaceId?: string;
+  }): Promise<DaemonInputHistorySnapshot>;
 
   /** The provider workspace's Channel event journal, newest last. A scoped
    * workspace reads its own through its client. */

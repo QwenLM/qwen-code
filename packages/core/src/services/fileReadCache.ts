@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Stats } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { hasVerifiableInode } from '../utils/file-identity.js';
@@ -189,10 +190,133 @@ export type FileReadRecordOpts = {
   range?: FileReadRange;
 };
 
+type StagedFileReadCacheOp =
+  | {
+      kind: 'recordRead';
+      absPath: string;
+      stats: Stats;
+      opts: FileReadRecordOpts;
+    }
+  | { kind: 'invalidate'; stats: Stats };
+
+const stagedFileReadCacheContext = new AsyncLocalStorage<
+  FileReadCacheStage | undefined
+>();
+
+/**
+ * Isolated write buffer for a speculative read-only tool call. While a call
+ * runs inside {@link runWithStagedFileReadCache}, `recordRead` and
+ * `invalidate` calls targeting the same {@link FileReadCache} instance are
+ * recorded here instead of mutating shared session state. The batch commits the
+ * stage only when the call is accepted (and only if the underlying cache was
+ * not invalidated or cleared in the meantime); discarded calls never pollute
+ * the shared cache.
+ */
+export class FileReadCacheStage {
+  readonly baseClearGeneration: number;
+  readonly baseMutationGeneration: number;
+  readonly baseEntryRevision: number;
+  private readonly ops: StagedFileReadCacheOp[] = [];
+  private settled = false;
+
+  constructor(readonly target: FileReadCache) {
+    this.baseClearGeneration = target.getClearGeneration();
+    this.baseMutationGeneration = target.getMutationGeneration();
+    this.baseEntryRevision = target.getEntryRevision();
+  }
+
+  stageRecordRead(
+    absPath: string,
+    stats: Stats,
+    opts: FileReadRecordOpts,
+  ): void {
+    if (this.settled) return;
+    this.ops.push({ kind: 'recordRead', absPath, stats, opts });
+  }
+
+  stageInvalidate(stats: Stats): void {
+    if (this.settled) return;
+    this.ops.push({ kind: 'invalidate', stats });
+  }
+
+  isValid(): boolean {
+    if (
+      this.settled ||
+      this.target.getClearGeneration() !== this.baseClearGeneration ||
+      this.target.getMutationGeneration() !== this.baseMutationGeneration
+    ) {
+      return false;
+    }
+    for (const op of this.ops) {
+      if (this.target.getInodeRevision(op.stats) > this.baseEntryRevision) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  commit(): boolean {
+    if (!this.isValid()) {
+      this.discard();
+      return false;
+    }
+    this.settled = true;
+    const pending = this.ops.splice(0, this.ops.length);
+    // A sibling stage committing the same inode is not an external newer read:
+    // applying these ops must not raise the revision other in-flight stages
+    // captured, or two concurrent early reads of one file would re-read it.
+    this.target.applyStagedOps(() => {
+      stagedFileReadCacheContext.run(undefined, () => {
+        for (const op of pending) {
+          if (op.kind === 'recordRead') {
+            this.target.recordRead(op.absPath, op.stats, op.opts);
+          } else {
+            this.target.invalidate(op.stats);
+          }
+        }
+      });
+    });
+    return true;
+  }
+
+  discard(): void {
+    this.settled = true;
+    this.ops.length = 0;
+  }
+}
+
+export function runWithStagedFileReadCache<T>(
+  stage: FileReadCacheStage,
+  fn: () => T,
+): T {
+  return stagedFileReadCacheContext.run(stage, fn);
+}
+
 export class FileReadCache {
   private readonly byInode = new Map<string, FileReadEntry>();
+  private readonly inodeRevisions = new Map<string, number>();
   private clearGeneration = 0;
+  private mutationGeneration = 0;
+  private entryRevision = 0;
+  private applyingStagedCommit = false;
   private static readonly MAX_ENTRIES = 4096;
+
+  /**
+   * Apply a {@link FileReadCacheStage}'s accepted ops. Reads applied here are
+   * the batch's own work, so they must not raise the per-inode revision that
+   * sibling in-flight stages captured, nor the mutation generation a capacity
+   * eviction would otherwise advance. Genuinely external reads still raise
+   * that revision, and external evictions still advance the generation.
+   */
+  applyStagedOps(apply: () => void): void {
+    const previous = this.applyingStagedCommit;
+    this.applyingStagedCommit = true;
+    try {
+      apply();
+    } finally {
+      this.applyingStagedCommit = previous;
+    }
+  }
 
   /** Build the canonical key for a file from its Stats. */
   static inodeKey(stats: Stats): string {
@@ -258,6 +382,19 @@ export class FileReadCache {
     stats: Stats,
     opts: FileReadRecordOpts,
   ): FileReadEntry {
+    const activeStage = stagedFileReadCacheContext.getStore();
+    if (activeStage && activeStage.target === this) {
+      activeStage.stageRecordRead(absPath, stats, opts);
+      const entry = FileReadCache.createEntry(absPath, stats);
+      entry.lastReadAt = Date.now();
+      entry.readResidentInHistory = opts.full;
+      entry.lastReadWasFull = opts.full;
+      entry.lastReadCacheable = opts.cacheable;
+      entry.lastReadRange = opts.cacheable ? opts.range : undefined;
+      entry.lastReadRangeResident = entry.lastReadRange !== undefined;
+      return entry;
+    }
+
     if (!FileReadCache.hasVerifiableIdentity(stats)) {
       const entry = FileReadCache.createEntry(absPath, stats);
       entry.lastReadAt = Date.now();
@@ -308,6 +445,10 @@ export class FileReadCache {
     }
     entry.lastReadRange = opts.cacheable ? opts.range : undefined;
     entry.lastReadRangeResident = entry.lastReadRange !== undefined;
+    if (!this.applyingStagedCommit) {
+      this.entryRevision++;
+      this.inodeRevisions.set(key, this.entryRevision);
+    }
     return entry;
   }
 
@@ -337,6 +478,7 @@ export class FileReadCache {
     stats: Stats,
     opts: { cacheable?: boolean; readBaselineNeedsRefresh?: true } = {},
   ): FileReadEntry {
+    this.mutationGeneration++;
     const entry = FileReadCache.hasVerifiableIdentity(stats)
       ? this.upsert(absPath, stats)
       : FileReadCache.createEntry(absPath, stats);
@@ -410,6 +552,7 @@ export class FileReadCache {
       return false;
     }
 
+    this.mutationGeneration++;
     const entry = this.byInode.get(FileReadCache.inodeKey(stats));
     if (entry) {
       entry.readResidentInHistory = false;
@@ -421,6 +564,7 @@ export class FileReadCache {
 
   /** Disarm quote-back after truncation without revoking prior-read rights. */
   markAllReadsEvictedFromHistory(): void {
+    this.mutationGeneration++;
     for (const entry of this.byInode.values()) {
       entry.readResidentInHistory = false;
       entry.lastReadRangeResident = false;
@@ -429,11 +573,20 @@ export class FileReadCache {
 
   /** Remove the entry for the given Stats, if any. */
   invalidate(stats: Stats): void {
+    const activeStage = stagedFileReadCacheContext.getStore();
+    if (activeStage && activeStage.target === this) {
+      activeStage.stageInvalidate(stats);
+      return;
+    }
+
     if (!FileReadCache.hasVerifiableIdentity(stats)) {
       return;
     }
 
-    this.byInode.delete(FileReadCache.inodeKey(stats));
+    this.mutationGeneration++;
+    const key = FileReadCache.inodeKey(stats);
+    this.byInode.delete(key);
+    this.inodeRevisions.delete(key);
   }
 
   /**
@@ -445,6 +598,7 @@ export class FileReadCache {
    * @returns true when at least one entry was removed.
    */
   invalidateByPath(absPath: string): boolean {
+    this.mutationGeneration++;
     const target = resolvePath(absPath);
     let removed = false;
     for (const [key, entry] of this.byInode) {
@@ -453,6 +607,7 @@ export class FileReadCache {
         resolvePath(entry.realPath) === target
       ) {
         this.byInode.delete(key);
+        this.inodeRevisions.delete(key);
         removed = true;
       }
     }
@@ -462,16 +617,34 @@ export class FileReadCache {
   /** Drop every entry. Used by tests and on Config shutdown. */
   clear(): void {
     this.clearGeneration++;
+    this.mutationGeneration++;
     this.dropEntries();
   }
 
   /** Reclaim local cache memory without invalidating another runtime's reads. */
   dropEntries(): void {
+    this.mutationGeneration++;
     this.byInode.clear();
+    this.inodeRevisions.clear();
   }
 
   getClearGeneration(): number {
     return this.clearGeneration;
+  }
+
+  getMutationGeneration(): number {
+    return this.mutationGeneration;
+  }
+
+  getEntryRevision(): number {
+    return this.entryRevision;
+  }
+
+  getInodeRevision(stats: Stats): number {
+    if (!FileReadCache.hasVerifiableIdentity(stats)) {
+      return 0;
+    }
+    return this.inodeRevisions.get(FileReadCache.inodeKey(stats)) ?? 0;
   }
 
   /**
@@ -497,8 +670,13 @@ export class FileReadCache {
     for (const [key, entry] of this.byInode) {
       if (entry.lastReadAt !== undefined && entry.lastReadAt < cutoff) {
         this.byInode.delete(key);
+        this.inodeRevisions.delete(key);
         evicted++;
       }
+    }
+
+    if (evicted > 0) {
+      this.mutationGeneration++;
     }
 
     return evicted;
@@ -527,6 +705,12 @@ export class FileReadCache {
       const oldestKey = this.byInode.keys().next().value;
       if (oldestKey) {
         this.byInode.delete(oldestKey);
+        this.inodeRevisions.delete(oldestKey);
+        // Capacity eviction triggered by a sibling's own commit is the batch's
+        // work, not external activity, so it must not invalidate that sibling.
+        if (!this.applyingStagedCommit) {
+          this.mutationGeneration++;
+        }
       }
     }
     const entry = FileReadCache.createEntry(absPath, stats);

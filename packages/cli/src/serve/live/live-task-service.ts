@@ -41,13 +41,13 @@ import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import {
   isCompatibleLiveSessionSource,
   readLoadableLiveConversationMetadata,
-} from '../../runtime/live-session-source.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
   ConversationRuntimeOwnershipError,
   conversationRuntimeUnavailableError,
 } from '../conversations/conversation-runtime-errors.js';
 import { DaemonDrainingError } from '../server/session-archive.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import {
   StandaloneSessionServiceError,
   type StandaloneSessionService,

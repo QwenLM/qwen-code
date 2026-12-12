@@ -798,6 +798,9 @@ export default {
   'Stopped because': 'توقف بسبب',
   'Version:': 'الإصدار:',
   'Status:': 'الحالة:',
+  'Key:': 'المفتاح:',
+  'Mute:': 'الكتم:',
+  'Health:': 'الحالة الصحية:',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'هل أنت متأكد أنك تريد إلغاء تثبيت الإضافة "{{name}}"؟',
   'This action cannot be undone.': 'لا يمكن التراجع عن هذا الإجراء.',
@@ -815,7 +818,11 @@ export default {
   'disabled (not approved)': 'معطّل (غير معتمد)',
   'disabled (rejected)': 'معطّل (مرفوض)',
   'disabled (folder not trusted)': 'معطّل (المجلد غير موثوق)',
+  'disabled (persistently disabled in settings)':
+    'معطّل (معطّل بشكل دائم في الإعدادات)',
   'disabled (turned off for this session)': 'معطّل (موقف لهذه الجلسة)',
+  'disabled (auto-muted after repeated failures)':
+    'معطّل (كتم تلقائي بعد إخفاقات متكررة)',
   'View Details': 'عرض التفاصيل',
   'Update failed:': 'فشل التحديث:',
   'Updating {{name}}...': 'جارٍ تحديث {{name}}...',
@@ -1122,6 +1129,7 @@ export default {
     'لا تحتوي الإضافة "{{name}}" على إعدادات لتهيئتها.',
   'Settings for "{{name}}":': 'إعدادات "{{name}}":',
   '(workspace)': '(مساحة العمل)',
+  '(workspace default)': '(الافتراضي لمساحة العمل)',
   '(user)': '(المستخدم)',
   '[not set]': '[غير مضبوط]',
   '[value stored in keychain]': '[قيمة مخزّنة في سلسلة المفاتيح]',
@@ -2472,9 +2480,16 @@ export default {
   Cancel: 'إلغاء',
   'Your answers:': 'إجاباتك:',
   '(not answered)': '(لم تتم الإجابة)',
+  '(Recommended)': '(موصى به)',
   'Ready to submit your answers?': 'هل أنت مستعد لإرسال إجاباتك؟',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: تنقل | ←/→: تبديل التبويبات | Enter: اختيار',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: تنقل | ←/→: تبديل التبويبات | Space: تبديل | Enter: تأكيد | Esc: إلغاء',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: تنقل | ←/→: تبديل التبويبات | Enter: اختيار | Esc: إلغاء',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: تنقل | Space: تبديل | Enter: تأكيد | Esc: إلغاء',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: تنقل | Enter: اختيار | Esc: إلغاء',
   'Authenticate using Qwen OAuth': 'المصادقة باستخدام Qwen OAuth',

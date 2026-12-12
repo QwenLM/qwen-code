@@ -4915,6 +4915,93 @@ describe('overload pause guards in App', () => {
     );
     expect(idleLiveRegion!.textContent).toBe('');
   });
+
+  it('shows mobile hamburger alert dot for disk/overload alerts when drawer is closed, opens overview diagnostics on disk inspect, and announces disk onset', async () => {
+    const GIB = 1024 ** 3;
+    overloadPauseStub.diskSpace = {
+      enabled: true,
+      level: 'warning',
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [
+        {
+          deviceKey: 'dev:1',
+          probePath: '/home/dev',
+          paths: ['/home/dev/.qwen'],
+          roles: ['qwen_home'],
+          level: 'warning',
+          reason: 'bytes',
+          freeBytes: 2 * GIB,
+          totalBytes: 100 * GIB,
+          freeRatio: 0.02,
+          freeInodes: null,
+          totalInodes: null,
+          freeInodeRatio: null,
+          warnEnterBytes: 5 * GIB,
+          warnExitBytes: 6 * GIB,
+          critEnterBytes: 1 * GIB,
+          critExitBytes: 1.5 * GIB,
+          warnEnterInodes: null,
+          warnExitInodes: null,
+          critEnterInodes: null,
+          critExitInodes: null,
+        },
+      ],
+    };
+
+    const { container, rerender } = renderApp();
+    await flush();
+
+    // Live region announces warning onset without volatile byte figures.
+    const liveRegion = document.querySelector(
+      '[data-web-shell-overload-status]',
+    );
+    expect(liveRegion?.textContent).toBe('Daemon disk space is running low.');
+
+    // Mobile hamburger button shows warning badge when drawer is closed.
+    const badge = () =>
+      container.querySelector('[data-web-shell-mobile-alert-badge]');
+    expect(badge()?.getAttribute('data-web-shell-mobile-alert-badge')).toBe(
+      'warning',
+    );
+    const hamburger = badge()!.closest('button')!;
+    expect(hamburger.getAttribute('aria-label')).toContain('Low disk space');
+
+    // Escalating to critical flips badge to error and updates live announcement.
+    overloadPauseStub.diskSpace = {
+      ...overloadPauseStub.diskSpace,
+      level: 'critical',
+    };
+    rerender();
+    await flush();
+    expect(badge()?.getAttribute('data-web-shell-mobile-alert-badge')).toBe(
+      'error',
+    );
+    expect(liveRegion?.textContent).toBe(
+      'Daemon disk space is critically low.',
+    );
+
+    // Opening mobile drawer hides the corner badge because the sidebar strip is visible.
+    act(() => {
+      hamburger.click();
+    });
+    await flush();
+    expect(badge()).toBeNull();
+
+    // Clicking inspect-disk-space opens DaemonStatusDialog on overview.
+    const inspectDisk = container.querySelector<HTMLButtonElement>(
+      '[data-testid="inspect-disk-space"]',
+    );
+    expect(inspectDisk?.getAttribute('data-disk-level')).toBe('critical');
+    act(() => {
+      inspectDisk!.click();
+    });
+    await flush();
+    const dialog = container.querySelector(
+      '[data-testid="daemon-status-dialog"]',
+    );
+    expect(dialog).not.toBeNull();
+    expect(dialog!.getAttribute('data-initial-tab')).toBe('overview');
+  });
 });
 
 describe('App workspace artifact library wiring (R2-1 & R2-4)', () => {
@@ -5470,73 +5557,95 @@ describe('App mobile composer collapse', () => {
     expect(editorFocus).not.toHaveBeenCalled();
   });
 
-  it('shows a direct Stop button while running, omits it when idle, respects sessionHasActivePrompt and preparing disabled state, and suspends during approvals', async () => {
+  it('omits a Stop button while collapsed, shows a non-destructive running indicator on the expand FAB, and suspends during approvals', async () => {
     enableTouchComposer();
     seedPopulatedMessages();
     const { container, rerender } = renderApp();
     await flush();
 
-    // Idle collapsed composer must NOT render a Stop button.
+    // Idle collapsed composer renders only the expand button without a stop
+    // control or running indicator.
     act(() => {
       testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    const expandButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-expand]',
+    );
+    expect(expandButton).not.toBeNull();
+    expect(expandButton!.getAttribute('aria-label')).toBe('Show input');
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-stop]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-web-shell-collapsed-composer-running-indicator]',
+      ),
+    ).toBeNull();
+
+    // sessionHasActivePrompt alone (with streamingState === 'idle') still
+    // omits Stop and surfaces the running ring + accessible label on Expand.
+    testState.sessionHasActivePrompt = true;
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-stop]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-web-shell-collapsed-composer-running-indicator]',
+      ),
+    ).not.toBeNull();
+    expect(expandButton!.getAttribute('aria-label')).toBe(
+      'Show input (response in progress)',
+    );
+
+    // Streaming ('responding') with an unsent draft shows both the running
+    // ring and the draft dot, never renders Stop, and tapping Expand restores
+    // the composer without cancelling the turn.
+    testState.sessionHasActivePrompt = false;
+    testState.streamingState = 'responding';
+    rerender();
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('draft while busy');
     });
     expect(
       container.querySelector('[data-web-shell-collapsed-composer-stop]'),
     ).toBeNull();
-
-    // sessionHasActivePrompt alone (with streamingState === 'idle') renders Stop.
-    testState.sessionHasActivePrompt = true;
-    rerender();
-    await flush();
     expect(
-      container.querySelector('[data-web-shell-collapsed-composer-stop]'),
+      container.querySelector(
+        '[data-web-shell-collapsed-composer-running-indicator]',
+      ),
     ).not.toBeNull();
-
-    // Streaming ('responding') renders Stop and invokes cancel on click.
-    testState.sessionHasActivePrompt = false;
-    testState.streamingState = 'responding';
-    rerender();
-    await flush();
-    const stopButton = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-collapsed-composer-stop]',
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+    expect(expandButton!.getAttribute('aria-label')).toBe(
+      'Show input (response in progress, unsent draft)',
     );
-    expect(stopButton).not.toBeNull();
-    expect(stopButton!.disabled).toBe(false);
-    expect(stopButton!.getAttribute('aria-label')).toBe('Stop');
+
+    mockSessionActions.cancel.mockClear();
+    editorFocus.mockClear();
     act(() => {
-      stopButton!.click();
+      expandButton!.click();
+    });
+    expect(mockSessionActions.cancel).not.toHaveBeenCalled();
+    expect(editorFocus).not.toHaveBeenCalled();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    // Once expanded, cancelling via the in-composer control still works.
+    act(() => {
+      testState.latestChatEditorProps?.onCancel?.();
     });
     expect(mockSessionActions.cancel).toHaveBeenCalledOnce();
 
-    // While preparing a prompt (e.g. pending /plan mode transition),
-    // Stop stays disabled and clicking does not issue a duplicate cancel.
-    mockSessionActions.cancel.mockClear();
-    mockSessionActions.setApprovalMode.mockReturnValueOnce(
-      new Promise(() => undefined),
-    );
-    testState.streamingState = 'idle';
-    testState.sessionHasActivePrompt = false;
-    rerender();
-    await flush();
+    // Re-collapse while running: pending approval temporarily hides the
+    // floating trigger without erasing the collapsed preference; once the
+    // approval clears, collapsed mode resumes with the running ring intact.
     act(() => {
-      testState.latestChatEditorProps?.onSubmit('/plan build a plan');
+      testState.latestChatEditorProps?.onCollapseComposer?.();
     });
-    testState.sessionHasActivePrompt = true;
-    rerender();
-    await flush();
-    const preparingStop = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-collapsed-composer-stop]',
-    );
-    expect(preparingStop).not.toBeNull();
-    expect(preparingStop!.disabled).toBe(true);
-    act(() => {
-      preparingStop!.click();
-    });
-    expect(mockSessionActions.cancel).not.toHaveBeenCalled();
-
-    // Pending approval temporarily hides the floating cluster without erasing
-    // the collapsed preference; once the approval clears, collapsed mode resumes.
-    testState.streamingState = 'responding';
     testState.blocks = [
       {
         id: 'perm-1',
@@ -5562,6 +5671,14 @@ describe('App mobile composer collapse', () => {
     await flush();
     expect(
       container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-stop]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-web-shell-collapsed-composer-running-indicator]',
+      ),
     ).not.toBeNull();
     expect(composerWrapper(container).className).toContain('composerHidden');
   });
@@ -5822,8 +5939,8 @@ describe('App mobile composer collapse', () => {
     const { container, rerender } = renderApp();
     await flush();
 
-    // 1. Cancelling an empty turn from the collapsed Stop button expands the
-    // composer when takeBackCancelledPrompt restores the prompt text.
+    // 1. Cancelling an empty turn while collapsed (e.g. via external/keyboard
+    // cancel) expands the composer when takeBackCancelledPrompt restores text.
     testState.prompt = '';
     await act(async () => {
       testState.latestChatEditorProps?.onSubmit('restore me');
@@ -5837,11 +5954,8 @@ describe('App mobile composer collapse', () => {
     });
     expect(composerWrapper(container).className).toContain('composerHidden');
     await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-web-shell-collapsed-composer-stop]',
-        )!
-        .click();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       await Promise.resolve();
     });
     testState.streamingState = 'idle';
@@ -6051,5 +6165,102 @@ describe('App mobile composer collapse', () => {
         container.querySelector('[data-web-shell-composer-usage]'),
       ).not.toBeNull(),
     );
+  });
+
+  it('activates the multi-slot collapsed capsule, stacks /btw clearance, and auto-expands without focusing on collapsed dictation insert', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    const { container } = renderApp();
+    await flush();
+
+    // Collapse idle composer with neither voice nor live available -> single FAB.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    await flush();
+    const bar = container.querySelector(
+      '[data-web-shell-collapsed-composer-fab]',
+    )!;
+    expect(bar.getAttribute('data-collapsed-multi-slot')).toBeNull();
+    const liveSlot = container.querySelector(
+      '[data-web-shell-collapsed-live-slot]',
+    );
+    const voiceSlot = container.querySelector(
+      '[data-web-shell-collapsed-voice-slot]',
+    );
+    expect(liveSlot).not.toBeNull();
+    expect(voiceSlot).not.toBeNull();
+    expect(testState.latestChatEditorProps?.liveVoicePortalContainer).toBe(
+      liveSlot,
+    );
+    expect(
+      testState.latestChatEditorProps?.collapsedVoice?.livePortalVariant,
+    ).toBe('collapsed');
+    expect(
+      testState.latestChatEditorProps?.collapsedVoice?.voicePortalContainer,
+    ).toBe(voiceSlot);
+
+    // Open a /btw card while solo Expand FAB is active -> no stacked multi-slot class yet.
+    const shell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'shell-stack-test',
+      label: 'npm test',
+      description: 'npm test',
+      status: 'running',
+      startTime: 1,
+      runtimeMs: 10,
+      command: 'npm test',
+      cwd: '/tmp/project',
+    };
+    await act(async () => {
+      testState.latestTaskChipsOnExplainTask?.(shell);
+      await Promise.resolve();
+    });
+    await flush();
+    const btwBefore = container.querySelector('[class*="btwPanel"]')!;
+    expect(btwBefore.className).not.toContain('btwPanelCollapsedStacked');
+
+    // Enabling voice + live switches the bar into multi-slot capsule mode and
+    // marks /btw with the stacked narrow-viewport clearance class.
+    act(() => {
+      testState.latestChatEditorProps?.collapsedVoice?.onStateChange?.({
+        voiceAvailable: true,
+        voiceActive: true,
+        liveAvailable: true,
+        liveActive: true,
+      });
+    });
+    await flush();
+    expect(bar.getAttribute('data-collapsed-multi-slot')).toBe('true');
+    expect(bar.getAttribute('data-collapsed-voice-active')).toBe('true');
+    expect(bar.getAttribute('data-collapsed-live-active')).toBe('true');
+    expect(bar.className).toContain('collapsedComposerBarCapsule');
+    expect(bar.className).toContain('collapsedComposerBarVoiceActive');
+    expect(bar.className).toContain('collapsedComposerBarLiveActive');
+    const btwAfter = container.querySelector('[class*="btwPanel"]')!;
+    expect(btwAfter.className).toContain('btwPanelCollapsedStacked');
+
+    // Collapsed dictation completion expands the composer without pulling focus.
+    editorFocus.mockClear();
+    act(() => {
+      testState.latestChatEditorProps?.collapsedVoice?.onTranscriptInserted?.();
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(
+      testState.latestChatEditorProps?.liveVoicePortalContainer,
+    ).toBeNull();
+    expect(
+      testState.latestChatEditorProps?.collapsedVoice?.voicePortalContainer,
+    ).toBeNull();
+    expect(
+      testState.latestChatEditorProps?.collapsedVoice?.livePortalVariant,
+    ).toBe('sidebar');
+    expect(editorFocus).not.toHaveBeenCalled();
   });
 });

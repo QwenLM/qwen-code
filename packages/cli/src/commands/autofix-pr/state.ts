@@ -28,6 +28,7 @@ import {
 import {
   access as accessAsync,
   lstat as lstatAsync,
+  open as openAsync,
   readFile as readFileAsync,
   realpath as realpathAsync,
 } from 'node:fs/promises';
@@ -41,11 +42,18 @@ import {
 import { GIT_TIMEOUT_MS, git, gitOpt, repoRoot } from '../review/lib/git.js';
 import { normalizeSegment } from '../review/lib/remote-match.js';
 import { sanitizedGitEnv } from '../review/lib/worktree.js';
+import {
+  readActivity,
+  appendActivity,
+  type ActivityKind,
+  type WatchActivity,
+} from './activity.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 export const REPLY_MARKER = '<!-- qwen-autofix-pr:v1 -->';
 
 export interface AutofixPrState {
+  activity?: WatchActivity;
   version: 1;
   /** Session that owns the watch; '' when created outside a Qwen session. */
   sessionId: string;
@@ -882,6 +890,14 @@ export function isRegularFile(path: string): boolean {
   return lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
 }
 
+export async function isRegularFileAsync(path: string): Promise<boolean> {
+  try {
+    return (await lstatAsync(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A regular file's text, or null when nothing is there. Opened without
  * following a link and without blocking, and judged by what was opened: a
@@ -911,6 +927,44 @@ export function readRegularFile(path: string): string | null {
   }
 }
 
+export async function readRegularFileAsync(
+  path: string,
+): Promise<string | null> {
+  let handle;
+  try {
+    handle = await openAsync(
+      path,
+      constants.O_RDONLY |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0),
+    );
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  try {
+    if (!(await handle.stat()).isFile()) {
+      throw new Error(`${path} is not a regular file`);
+    }
+    return await handle.readFile({ encoding: 'utf8' });
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+function parseGateCursorJson(
+  gatePath: string,
+  text: string,
+): AutofixPrGateCursor {
+  const parsed = JSON.parse(text) as AutofixPrGateCursor;
+  if (parsed.version !== 1) {
+    throw new Error(
+      `unsupported autofix-pr gate cursor version in ${gatePath}: ${String(parsed.version)}`,
+    );
+  }
+  return { ...parsed, reportedTruncated: parsed.reportedTruncated ?? [] };
+}
+
 export function readGateCursor(gatePath: string): AutofixPrGateCursor | null {
   if (lstatSync(gatePath, { throwIfNoEntry: false }) === undefined) {
     return null;
@@ -920,13 +974,25 @@ export function readGateCursor(gatePath: string): AutofixPrGateCursor | null {
   }
   const text = readRegularFile(gatePath);
   if (text === null) return null;
-  const parsed = JSON.parse(text) as AutofixPrGateCursor;
-  if (parsed.version !== 1) {
-    throw new Error(
-      `unsupported autofix-pr gate cursor version in ${gatePath}: ${String(parsed.version)}`,
-    );
+  return parseGateCursorJson(gatePath, text);
+}
+
+export async function readGateCursorAsync(
+  gatePath: string,
+): Promise<AutofixPrGateCursor | null> {
+  let st;
+  try {
+    st = await lstatAsync(gatePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
   }
-  return { ...parsed, reportedTruncated: parsed.reportedTruncated ?? [] };
+  if (!st.isFile()) {
+    throw new Error(`${gatePath} is not a regular file`);
+  }
+  const text = await readRegularFileAsync(gatePath);
+  if (text === null) return null;
+  return parseGateCursorJson(gatePath, text);
 }
 
 export function writeGateCursor(
@@ -1234,26 +1300,7 @@ function isNeedsHumanItem(value: unknown): value is NeedsHumanItem {
   );
 }
 
-export function readState(statePath: string): AutofixPrState | null {
-  // A FIFO planted under the name would block every helper; a link, even
-  // one to nothing, is no state the helpers wrote.
-  const entry = lstatSync(statePath, { throwIfNoEntry: false });
-  if (entry === undefined) return null;
-  if (!entry.isFile()) {
-    throw new Error(
-      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
-    );
-  }
-  // Replaced since by something that is no regular file: refused alike.
-  let text: string | null;
-  try {
-    text = readRegularFile(statePath);
-  } catch {
-    throw new Error(
-      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
-    );
-  }
-  if (text === null) return null;
+function parseStateJson(statePath: string, text: string): AutofixPrState {
   const parsed = JSON.parse(text) as AutofixPrState;
   if (parsed.version !== 1) {
     throw new Error(
@@ -1279,6 +1326,7 @@ export function readState(statePath: string): AutofixPrState | null {
   } = parsed;
   return {
     ...parsed,
+    activity: readActivity(parsed.activity),
     ...(lastPush
       ? {
           lastPush: {
@@ -1352,12 +1400,78 @@ export function readState(statePath: string): AutofixPrState | null {
   };
 }
 
+export function readState(statePath: string): AutofixPrState | null {
+  // A FIFO planted under the name would block every helper; a link, even
+  // one to nothing, is no state the helpers wrote.
+  const entry = lstatSync(statePath, { throwIfNoEntry: false });
+  if (entry === undefined) return null;
+  if (!entry.isFile()) {
+    throw new Error(
+      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
+    );
+  }
+  // Replaced since by something that is no regular file: refused alike.
+  let text: string | null;
+  try {
+    text = readRegularFile(statePath);
+  } catch {
+    throw new Error(
+      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
+    );
+  }
+  if (text === null) return null;
+  return parseStateJson(statePath, text);
+}
+
+export async function readStateAsync(
+  statePath: string,
+): Promise<AutofixPrState | null> {
+  let entry;
+  try {
+    entry = await lstatAsync(statePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  if (!entry.isFile()) {
+    throw new Error(
+      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
+    );
+  }
+  let text: string | null;
+  try {
+    text = await readRegularFileAsync(statePath);
+  } catch {
+    throw new Error(
+      `${statePath} is not a regular file; \`qwen autofix-pr cleanup <pr> --force\` discards it.`,
+    );
+  }
+  if (text === null) return null;
+  return parseStateJson(statePath, text);
+}
+
 /**
  * Writes of a watch's files replace a link rather than follow it: the code
  * a round runs could plant one there to have a helper write outside
  * `.qwen/tmp`.
  */
 export const NO_FOLLOW = { noFollow: true } as const;
+
+// Called under the watch lock after the authoritative marker or cursor landed.
+export function recordActivity(
+  paths: AutofixPrPaths,
+  state: AutofixPrState,
+  ...changes: ActivityKind[]
+): void {
+  try {
+    writeState(paths.statePath, {
+      ...state,
+      activity: appendActivity(state.activity, ...changes),
+    });
+  } catch {
+    // Observability must not turn a successful claim into a failed one.
+  }
+}
 
 export function writeState(statePath: string, state: AutofixPrState): void {
   atomicWriteFileSync(

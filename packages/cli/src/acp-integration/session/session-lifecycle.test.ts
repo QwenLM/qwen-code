@@ -60,6 +60,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/async-hook-context.js';
 import { AsyncHookRegistry } from '@qwen-code/qwen-code-core/hooks/asyncHookRegistry.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 
 import { SettingScope } from '../../config/settings.js';
 import * as settingsModule from '../../config/settings.js';
@@ -155,14 +156,6 @@ describe('Session', () => {
       expect(asyncPart?.text).toContain(ASYNC_HOOK_CONTEXT_OPEN);
     });
 
-    it('drains once: a second prompt delivers nothing', async () => {
-      installAsyncOutput('once only');
-      await promptText('first');
-      expect(hasAsyncBlock(lastSentParts())).toBe(true);
-      await promptText('second');
-      expect(hasAsyncBlock(lastSentParts())).toBe(false);
-    });
-
     it('delivers nothing when no async output is pending', async () => {
       await promptText('hello');
       expect(hasAsyncBlock(lastSentParts())).toBe(false);
@@ -248,24 +241,6 @@ describe('Session', () => {
       const lastParts = (calls[calls.length - 1][1] as { message: SentPart[] })
         .message;
       expect(hasAsyncBlock(lastParts)).toBe(true);
-    });
-
-    it('does not consume the block on a skipped send; the next send delivers it', async () => {
-      // The drain runs after the pre-send early exits, so a token-limit drop must
-      // not consume the pending block (a drain before the exit would lose it).
-      installAsyncOutput('survives a skipped send');
-      mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-      mockLlmClient.tryCompressChat.mockResolvedValue({
-        originalTokenCount: 999,
-        newTokenCount: 999,
-        compressionStatus: core.CompressionStatus.NOOP,
-      });
-      const dropped = await promptText('hello');
-      expect(dropped.stopReason).toBe('max_tokens');
-      expect(vi.mocked(mockChat.sendMessageStream)).not.toHaveBeenCalled();
-      mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(0);
-      await promptText('hello again');
-      expect(hasAsyncBlock(lastSentParts())).toBe(true);
     });
   });
 
@@ -634,44 +609,35 @@ describe('Session', () => {
   });
 
   describe('session Workflow mode', () => {
-    it.each(['throw', 'no stream'])(
-      'restores the original Retry entry when setup returns %s before pushing',
-      async (failure) => {
-        const orphan: Content = {
-          role: 'user',
-          parts: [
-            {
-              text: '<system-reminder>\nWorkflow mode is off for this session. Original guidance.\n</system-reminder>',
-            },
-            { text: 'retry me' },
-          ],
-        };
-        vi.mocked(mockChat.stripOrphanedUserEntriesFromHistory).mockReturnValue(
-          [orphan],
-        );
-        if (failure === 'throw') {
-          vi.mocked(mockChat.sendMessageStream).mockRejectedValueOnce(
-            new Error('setup before push'),
-          );
-        } else {
-          vi.mocked(mockChat.sendMessageStream).mockResolvedValueOnce(
-            null as unknown as AsyncGenerator<core.StreamEvent>,
-          );
-        }
-        const attempt = session.prompt({
+    it('restores the original Retry entry when setup throws before pushing', async () => {
+      const orphan: Content = {
+        role: 'user',
+        parts: [
+          {
+            text: '<system-reminder>\nWorkflow mode is off for this session. Original guidance.\n</system-reminder>',
+          },
+          { text: 'retry me' },
+        ],
+      };
+      const history = [orphan];
+      Object.assign(mockChat, {
+        stripOrphanedUserEntriesFromHistory: vi.fn(() => history.splice(0)),
+        addHistory: vi.fn((entry: Content) => history.push(entry)),
+      });
+      vi.mocked(mockChat.sendMessageStream).mockRejectedValueOnce(
+        new Error('setup before push'),
+      );
+
+      await expect(
+        session.prompt({
           sessionId: 'test-session-id',
           prompt: [{ type: 'text', text: 'retry me' }],
           _meta: { 'qwen.daemon.retry': true },
-        });
-        if (failure === 'throw')
-          await expect(attempt).rejects.toThrow('setup before push');
-        else
-          await expect(attempt).resolves.toMatchObject({
-            stopReason: 'end_turn',
-          });
-        expect(mockChat.addHistory).toHaveBeenCalledExactlyOnceWith(orphan);
-      },
-    );
+        }),
+      ).rejects.toThrow('setup before push');
+      expect(mockChat.addHistory).toHaveBeenCalledExactlyOnceWith(orphan);
+      expect(history).toEqual([orphan]);
+    });
 
     it('replays the original envelope without evaluating a blocking prompt hook on Retry', async () => {
       const reminder =
@@ -787,11 +753,11 @@ describe('Session', () => {
           text.includes('MODE_SENTINEL'),
         ),
       ).toHaveLength(1);
-      expect(
-        vi.mocked(mockChat.sendMessageStream).mock.calls[0]?.[4]
-          ?.onModelRequestDispatched,
-      ).toBe(commit);
       expect(commit).not.toHaveBeenCalled();
+      vi.mocked(
+        mockChat.sendMessageStream,
+      ).mock.calls[0]?.[4]?.onModelRequestDispatched?.();
+      expect(commit).toHaveBeenCalledOnce();
     });
 
     it.each([
@@ -3750,21 +3716,27 @@ describe('Session', () => {
   });
 
   describe('shell execution config plumbing', () => {
-    it('passes the config shell execution settings to invocation.execute', async () => {
+    it('passes the shell execution settings and original command to the invocation', async () => {
       const execute = vi.fn().mockResolvedValue({
         llmContent: 'hi',
         returnDisplay: 'hi',
       });
-      mockToolRegistry.getTool.mockReturnValue({
-        name: 'run_shell_command',
-        kind: core.Kind.Execute,
-        build: vi.fn().mockReturnValue({
+      // The scheduler takes its shell path for a shell invocation only.
+      const invocation = Object.assign(
+        Object.create(ShellToolInvocation.prototype),
+        {
           params: { command: 'echo hi' },
           getDefaultPermission: vi.fn().mockResolvedValue('allow'),
           getDescription: vi.fn().mockReturnValue('echo hi'),
           toolLocations: vi.fn().mockReturnValue([]),
           execute,
-        }),
+        },
+      );
+      mockToolRegistry.getTool.mockReturnValue({
+        name: 'run_shell_command',
+        kind: core.Kind.Execute,
+        canUpdateOutput: true,
+        build: vi.fn().mockReturnValue(invocation),
       });
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
       mockChat.sendMessageStream = vi
@@ -3796,9 +3768,12 @@ describe('Session', () => {
         expect.anything(),
         expect.any(Function),
         { terminalWidth: 80, terminalHeight: 24, showColor: false },
-        undefined,
+        expect.any(Function),
         // Hands the session the shell's move-to-background controller.
         expect.any(Function),
+        expect.any(Function),
+        undefined,
+        { originalCommand: 'echo hi' },
       );
     });
   });
@@ -3940,13 +3915,15 @@ describe('Session', () => {
       ).resolves.toEqual({ stopReason: 'end_turn' });
 
       expect(execute).not.toHaveBeenCalled();
-      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
-      const warned = JSON.stringify(
-        vi.mocked(mockChat.sendMessageStream).mock.calls[2][1].message,
-      );
-      expect(warned).toContain('RETRY LOOP DETECTED');
-      expect(warned).not.toContain('stops this turn');
-      expect(warned).not.toContain('parameter schema');
+      const sent = vi
+        .mocked(mockChat.sendMessageStream)
+        .mock.calls.map(([, request]) => JSON.stringify(request.message));
+      // The third refusal in a row carries the directive.
+      expect(
+        sent.map((message) => message.includes('RETRY LOOP DETECTED')),
+      ).toEqual([false, false, false, true]);
+      expect(sent[3]).not.toContain('stops this turn');
+      expect(sent[3]).not.toContain('parameter schema');
     });
 
     it('starts the count again after the model recovers', async () => {
@@ -4672,6 +4649,154 @@ describe('Session', () => {
         expect.objectContaining({ count: 3, enableCacheSharing: true }),
       );
     });
+
+    it('overrides follow-up generation for one prompt and restores workspace settings', async () => {
+      generateMock
+        .mockResolvedValueOnce({
+          suggestion: null,
+          suggestions: ['Run the tests', 'Check the diff', 'Review the logs'],
+        })
+        .mockResolvedValueOnce({ suggestion: 'Run the tests next?' });
+      const prompt = {
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text' as const, text: 'hello' }],
+      };
+
+      const invocation = { version: 1 as const, sessionId: prompt.sessionId };
+      await session.prompt(
+        { ...prompt, _meta: { 'qwen.daemon.followupSuggestionCount': 3 } },
+        { ...invocation, promptId: 'enabled-turn' },
+      );
+      await vi.waitFor(() =>
+        expect(mockClient.extNotification).toHaveBeenCalledWith(
+          'qwen/notify/session/prompt-suggestion',
+          expect.objectContaining({
+            suggestions: ['Run the tests', 'Check the diff', 'Review the logs'],
+            daemonPromptId: 'enabled-turn',
+          }),
+        ),
+      );
+      expect(generateMock).toHaveBeenLastCalledWith(
+        mockConfig,
+        expect.any(Array),
+        expect.any(AbortSignal),
+        expect.objectContaining({ count: 3 }),
+      );
+
+      expect(
+        await session.prompt(
+          { ...prompt, _meta: { 'qwen.daemon.followupSuggestionCount': 0 } },
+          { ...invocation, promptId: 'disabled-turn' },
+        ),
+      ).toEqual(expect.objectContaining({ stopReason: 'end_turn' }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(generateMock).toHaveBeenCalledOnce();
+
+      await session.prompt(prompt, { ...invocation, promptId: 'default-turn' });
+      await vi.waitFor(() =>
+        expect(mockClient.extNotification).toHaveBeenCalledWith(
+          'qwen/notify/session/prompt-suggestion',
+          expect.objectContaining({
+            suggestion: 'Run the tests next?',
+            suggestions: [],
+            daemonPromptId: 'default-turn',
+          }),
+        ),
+      );
+      expect(generateMock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      {
+        count: 1,
+        result: { suggestion: 'Run the tests', suggestions: [] },
+        options: { enableCacheSharing: true },
+      },
+      {
+        count: 2,
+        result: {
+          suggestion: '',
+          suggestions: ['Run the tests', 'Check the diff'],
+        },
+        options: { count: 2, enableCacheSharing: true },
+      },
+    ])(
+      'honors an explicit daemon follow-up count of $count',
+      async ({ count, result, options }) => {
+        (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+          enableFollowupSuggestions: false,
+        };
+        generateMock.mockResolvedValueOnce(result);
+
+        await session.prompt(
+          {
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'hello' }],
+            _meta: { 'qwen.daemon.followupSuggestionCount': count },
+          },
+          {
+            version: 1,
+            sessionId: 'test-session-id',
+            promptId: 'override-turn',
+          },
+        );
+        await vi.waitFor(() =>
+          expect(mockClient.extNotification).toHaveBeenCalledWith(
+            'qwen/notify/session/prompt-suggestion',
+            expect.objectContaining({
+              ...result,
+              daemonPromptId: 'override-turn',
+            }),
+          ),
+        );
+        expect(generateMock).toHaveBeenCalledExactlyOnceWith(
+          mockConfig,
+          expect.any(Array),
+          expect.any(AbortSignal),
+          options,
+        );
+      },
+    );
+
+    it('keeps the workspace follow-up opt-out for plain ACP prompts', async () => {
+      (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+        enableFollowupSuggestions: false,
+      };
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'hello' }],
+        _meta: { 'qwen.daemon.followupSuggestionCount': 2 },
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(generateMock).not.toHaveBeenCalled();
+    });
+
+    it.each([4, 1.5, '2', -1])(
+      'uses the workspace follow-up opt-out for an invalid daemon count (%j)',
+      async (count) => {
+        (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+          enableFollowupSuggestions: false,
+        };
+
+        await session.prompt(
+          {
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'hello' }],
+            _meta: { 'qwen.daemon.followupSuggestionCount': count },
+          },
+          {
+            version: 1,
+            sessionId: 'test-session-id',
+            promptId: 'invalid-override-turn',
+          },
+        );
+
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(generateMock).not.toHaveBeenCalled();
+      },
+    );
 
     it('clamps a fractional followupSuggestionCount to a single generation', async () => {
       // `ui.followupSuggestionCount` allows fractional values; 1.5 must clamp

@@ -48,6 +48,7 @@ impl DesktopRuntime {
     pub fn start(
         app: &AppHandle,
         workspace: &Path,
+        conversations_dir: Option<&Path>,
         log_path: &Path,
         on_spawned: impl FnOnce(Arc<Mutex<Option<GroupChild>>>, Arc<AtomicBool>),
     ) -> Result<Self, String> {
@@ -59,7 +60,7 @@ impl DesktopRuntime {
         let mut command = Command::new(&layout.node);
         command
             .arg(&layout.entry)
-            .args(runtime_arguments(workspace))
+            .args(runtime_arguments(workspace, conversations_dir))
             .current_dir(workspace)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -593,8 +594,8 @@ fn startup_error(message: &str, output: &Mutex<String>) -> String {
     }
 }
 
-fn runtime_arguments(workspace: &Path) -> Vec<OsString> {
-    [
+fn runtime_arguments(workspace: &Path, conversations_dir: Option<&Path>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
         OsString::from("serve"),
         OsString::from("--port"),
         OsString::from("0"),
@@ -603,10 +604,15 @@ fn runtime_arguments(workspace: &Path) -> Vec<OsString> {
         OsString::from("--require-auth"),
         OsString::from("--workspace"),
         workspace.as_os_str().to_owned(),
-        OsString::from("--no-open"),
     ]
     .into_iter()
-    .collect()
+    .collect();
+    if let Some(dir) = conversations_dir {
+        args.push(OsString::from("--conversations-dir"));
+        args.push(dir.as_os_str().to_owned());
+    }
+    args.push(OsString::from("--no-open"));
+    args
 }
 
 // macOS apps launched from Finder or Dock run in launchd's GUI domain and
@@ -869,7 +875,7 @@ mod tests {
 
     #[test]
     fn runtime_arguments_enable_ephemeral_authenticated_web_shell() {
-        let args = runtime_arguments(Path::new("/tmp/workspace"));
+        let args = runtime_arguments(Path::new("/tmp/workspace"), None);
         let args: Vec<_> = args
             .iter()
             .map(|value| value.to_string_lossy().into_owned())
@@ -885,6 +891,34 @@ mod tests {
                 "--require-auth",
                 "--workspace",
                 "/tmp/workspace",
+                "--no-open",
+            ]
+        );
+    }
+
+    #[test]
+    fn runtime_arguments_forward_the_selected_conversations_dir() {
+        let args = runtime_arguments(
+            Path::new("/tmp/workspace"),
+            Some(Path::new("/Users/dev/QwenConversations")),
+        );
+        let args: Vec<_> = args
+            .iter()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "serve",
+                "--port",
+                "0",
+                "--hostname",
+                "127.0.0.1",
+                "--require-auth",
+                "--workspace",
+                "/tmp/workspace",
+                "--conversations-dir",
+                "/Users/dev/QwenConversations",
                 "--no-open",
             ]
         );

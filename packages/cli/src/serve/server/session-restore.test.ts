@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   assertSessionRestorable: vi.fn(),
   readLoadableLiveConversationMetadata: vi.fn(),
   reconcileDanglingPromptTerminals: vi.fn(),
+  readDanglingPromptReconciliationTarget: vi.fn(),
   readRecentPromptTerminals: vi.fn(),
   sessionService: {
     getWorktreeSessionPath: vi.fn((id: string) => `/store/${id}.worktree.json`),
@@ -51,16 +52,21 @@ vi.mock('../workspace-runtime-storage.js', () => ({
   ) => fn(),
   createWorkspaceRuntimeSessionService: () => mocks.sessionService,
 }));
-vi.mock('../../runtime/live-session-source.js', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('../../runtime/live-session-source.js')
-  >()),
-  readLoadableLiveConversationMetadata:
-    mocks.readLoadableLiveConversationMetadata,
-}));
+vi.mock(
+  '@qwen-code/serve/support/runtime/live-session-source.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/runtime/live-session-source.js')
+    >()),
+    readLoadableLiveConversationMetadata:
+      mocks.readLoadableLiveConversationMetadata,
+  }),
+);
 vi.mock('../prompt-terminal-ledger.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../prompt-terminal-ledger.js')>()),
   reconcileDanglingPromptTerminals: mocks.reconcileDanglingPromptTerminals,
+  readDanglingPromptReconciliationTarget:
+    mocks.readDanglingPromptReconciliationTarget,
   readRecentPromptTerminals: mocks.readRecentPromptTerminals,
 }));
 
@@ -172,7 +178,8 @@ beforeEach(() => {
   mocks.assertSessionRestorable.mockResolvedValue(undefined);
   mocks.readLoadableLiveConversationMetadata.mockResolvedValue({});
   mocks.reconcileDanglingPromptTerminals.mockResolvedValue(undefined);
-  mocks.readRecentPromptTerminals.mockReturnValue([]);
+  mocks.readDanglingPromptReconciliationTarget.mockResolvedValue(undefined);
+  mocks.readRecentPromptTerminals.mockResolvedValue([]);
   mocks.sessionService.readCreationMetadata.mockResolvedValue({});
   mocks.sessionService.getWorktreeSessionPath.mockImplementation(
     (id: string) => `/store/${id}.worktree.json`,
@@ -180,6 +187,69 @@ beforeEach(() => {
 });
 
 describe('restoreSessionCore', () => {
+  it('forwards the pre-read promptReconciliationTarget into bridge.loadSession', async () => {
+    const target = {
+      v: 1 as const,
+      promptId: 'dangling-target',
+      at: 42,
+      tailUuid: 'u-tail',
+      latestOtherTerminalAt: 10,
+      wedgedOtherTerminal: false,
+    };
+    mocks.readDanglingPromptReconciliationTarget.mockResolvedValueOnce(target);
+    const loadSession = vi.fn(async () => restoredSession());
+    const bridge = fakeBridge({ loadSession });
+
+    const { options } = coreOptions(fakeRuntime(bridge));
+    await restoreSessionCore(options);
+
+    expect(loadSession).toHaveBeenCalledWith(
+      expect.objectContaining({ promptReconciliationTarget: target }),
+    );
+  });
+
+  it('forwards the cold verdict through the genuine deferred reconciliation arm', async () => {
+    const verdict = {
+      v: 1 as const,
+      promptId: 'dangling',
+      at: 1,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+      outcome: 'completed' as const,
+    };
+    const fireDeferred = vi.fn(() => false);
+    const loadSession = vi.fn(async () =>
+      Object.defineProperty(restoredSession(), 'promptTerminalReconciliation', {
+        value: verdict,
+        enumerable: false,
+      }),
+    );
+    const bridge = fakeBridge({
+      loadSession,
+      fireDeferredRestoreAskUserQuestionPrompt: fireDeferred,
+      discardDeferredRestoreAskUserQuestionPrompt: vi.fn(() => {}),
+    });
+
+    const { options } = coreOptions(fakeRuntime(bridge), {
+      restoreSource: { sourceType: 'channel', sourceId: 'channel-1' },
+    });
+    await restoreSessionCore(options);
+
+    expect(loadSession).toHaveBeenCalledWith(
+      expect.objectContaining({ suppressWorktreeContextRestore: true }),
+    );
+    expect(fireDeferred).toHaveBeenCalledTimes(1);
+    expect(mocks.reconcileDanglingPromptTerminals).toHaveBeenCalledTimes(1);
+    expect(fireDeferred.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.reconcileDanglingPromptTerminals.mock.invocationCallOrder[0]!,
+    );
+    expect(
+      mocks.reconcileDanglingPromptTerminals.mock.calls.map((call) =>
+        call.slice(1),
+      ),
+    ).toEqual([[SESSION_ID, verdict]]);
+  });
+
   const strictSidecar = () =>
     ({
       state: 'valid',

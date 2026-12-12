@@ -30,11 +30,13 @@ pub const SHELL_STATE_MAX_VALUE_BYTES: usize = 256 * 1024;
 static NEXT_WRITE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default)]
 pub struct DesktopSettings {
     pub workspace: Option<PathBuf>,
+    pub conversations_dir: Option<PathBuf>,
     pub window: Option<WindowState>,
     pub zoom: Option<f64>,
+    #[serde(rename = "shellState")]
     pub shell_state: BTreeMap<String, String>,
 }
 
@@ -77,6 +79,18 @@ impl SettingsStore {
 
     pub fn set_workspace(&self, workspace: PathBuf) -> Result<(), String> {
         self.update(|settings| settings.workspace = Some(workspace))
+    }
+
+    pub fn conversations_dir(&self) -> Option<PathBuf> {
+        self.with_settings(|settings| settings.conversations_dir.clone())
+    }
+
+    pub fn set_conversations_dir(&self, dir: PathBuf) -> Result<(), String> {
+        self.update(|settings| settings.conversations_dir = Some(dir))
+    }
+
+    pub fn clear_conversations_dir(&self) -> Result<(), String> {
+        self.update(|settings| settings.conversations_dir = None)
     }
 
     pub fn window(&self) -> Option<WindowState> {
@@ -319,6 +333,7 @@ mod tests {
     fn settings_remain_backward_compatible_when_fields_are_missing() {
         let settings: DesktopSettings = serde_json::from_str("{}").expect("settings");
         assert!(settings.workspace.is_none());
+        assert!(settings.conversations_dir.is_none());
         assert!(settings.window.is_none());
         assert!(settings.zoom.is_none());
         assert!(settings.shell_state.is_empty());
@@ -328,6 +343,7 @@ mod tests {
     fn corrupt_settings_fall_back_to_defaults() {
         let settings = parse_settings("{");
         assert!(settings.workspace.is_none());
+        assert!(settings.conversations_dir.is_none());
         assert!(settings.window.is_none());
         assert!(settings.zoom.is_none());
         assert!(settings.shell_state.is_empty());
@@ -349,6 +365,7 @@ mod tests {
         );
         let serialized = serde_json::to_string(&settings).expect("serialize");
         assert!(serialized.contains("\"shellState\""));
+        assert!(serialized.contains("\"conversations_dir\""));
     }
 
     #[test]
@@ -436,6 +453,23 @@ mod tests {
         assert_eq!(reloaded.shell_state(key).as_deref(), Some(pending));
         fs::remove_file(path).expect("remove settings file");
         fs::remove_dir(root).expect("remove settings directory");
+    }
+
+    #[test]
+    fn conversations_dir_round_trips_and_clears() {
+        let settings: DesktopSettings =
+            serde_json::from_str(r#"{"conversations_dir":"/Users/dev/QwenConversations"}"#)
+                .expect("settings");
+        assert_eq!(
+            settings.conversations_dir,
+            Some(std::path::PathBuf::from("/Users/dev/QwenConversations"))
+        );
+        let mut cleared = settings;
+        cleared.conversations_dir = None;
+        let restored: DesktopSettings =
+            serde_json::from_str(&serde_json::to_string(&cleared).expect("serialize"))
+                .expect("deserialize");
+        assert!(restored.conversations_dir.is_none());
     }
 
     #[test]

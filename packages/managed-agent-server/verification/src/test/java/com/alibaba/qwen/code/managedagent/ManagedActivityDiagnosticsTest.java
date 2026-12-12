@@ -107,6 +107,36 @@ class ManagedActivityDiagnosticsTest {
         assertThat(restarted.findActivityStatistics(TENANT, SESSION)).isEqualTo(summary);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void commitReadsEachResourceRowAtMostOnce(boolean stored) {
+        commitRequests();
+        CommitTransactionRequest results = results();
+        if (stored) {
+            for (CommitResource resource : results.resources()) {
+                byte[] body = Base64.getDecoder().decode(resource.bytesBase64());
+                jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version,"
+                                + " byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
+                                + " VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
+                        TENANT, results.workspaceId(), SESSION, resource.resourceId(), resource.kind(), body.length,
+                        resource.digest(), body);
+            }
+        }
+        jdbc.queries.clear();
+        commit(results);
+        assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("SELECT resource_id FROM ma_resource ")).hasSize(1);
+        // A stored resource is locked and read once; the diagnostics check then
+        // reuses that row, or the row the commit inserted, without a read.
+        assertThat(jdbc.queries).filteredOn(sql -> sql.matches(".* FROM ma_resource WHERE tenant_id = \\? AND"
+                + " session_id = \\? AND resource_id = \\?( FOR UPDATE)?")).hasSize(stored ? 2 : 0);
+        assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("INSERT INTO ma_resource_ref")
+                && sql.contains("'JOURNAL'")).singleElement();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource_ref WHERE owner_kind = 'JOURNAL'"
+                + " AND session_id = ? AND journal_revision = (SELECT MAX(journal_revision) FROM ma_resource_ref"
+                + " WHERE owner_kind = 'JOURNAL' AND session_id = ?)", Integer.class, SESSION, SESSION))
+                .isEqualTo(results.resources().size());
+    }
+
     @Test
     void measuredExecutionCommitsWithItsProjectionAndReplaysWithoutDoubleCounting() throws Exception {
         commitRequests();
@@ -458,6 +488,12 @@ class ManagedActivityDiagnosticsTest {
         public <T> T query(String sql, PreparedStatementSetter setter, ResultSetExtractor<T> extractor) {
             queries.add(sql);
             return super.query(sql, setter, extractor);
+        }
+
+        @Override
+        public int update(String sql, Object... arguments) {
+            queries.add(sql);
+            return super.update(sql, arguments);
         }
     }
 

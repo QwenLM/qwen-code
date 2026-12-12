@@ -29,7 +29,9 @@ const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
 );
-const coreDistSrc = path.join(repoRoot, 'packages/core/dist/src');
+const coreDistSrc =
+  process.env['QWEN_BENCH_CORE_DIST_SRC'] ??
+  path.join(repoRoot, 'packages/core/dist/src');
 const coreDistServices = path.join(coreDistSrc, 'services');
 
 const readerUrl = pathToFileURL(
@@ -735,10 +737,19 @@ try {
   let filePath;
   let managedResourceBackup;
 
+  // Disable the cross-process persisted disk index cache so the JS and Rust
+  // benchmark arms each perform an independent cold scanner run.
+  process.env.QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE = '1';
+
   if (opts.file) {
     sessionId = path.basename(opts.file, '.jsonl');
     workspaceCwd = opts.cwd ?? readFirstRecordCwd(opts.file) ?? process.cwd();
-    reader = new readerMod.SessionTranscriptReader(workspaceCwd, undefined, rt);
+    reader = new readerMod.SessionTranscriptReader(
+      workspaceCwd,
+      undefined,
+      rt,
+      { allowPersistedIndexCache: false },
+    );
     filePath = reader.getSessionFilePath(sessionId);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     // Copy to a frozen snapshot so active, archived, and concurrently-appended
@@ -748,7 +759,12 @@ try {
     workspaceCwd = path.join(tmpDir, 'ws');
     fs.mkdirSync(workspaceCwd, { recursive: true });
     sessionId = '11111111-2222-4333-8444-555555555555';
-    reader = new readerMod.SessionTranscriptReader(workspaceCwd, undefined, rt);
+    reader = new readerMod.SessionTranscriptReader(
+      workspaceCwd,
+      undefined,
+      rt,
+      { allowPersistedIndexCache: false },
+    );
     filePath = reader.getSessionFilePath(sessionId);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     generateSyntheticTranscript(filePath, sessionId, workspaceCwd, opts.sizeMb);
@@ -884,6 +900,7 @@ try {
   const incrAppend = JSON.stringify(incrRecord) + '\n';
   const incrResults = {};
   const incrEvents = {};
+  const incrWallMs = {};
   for (const arm of ['rust', 'js']) {
     fs.writeFileSync(filePath, baseSnapshot);
     if (isManaged) {
@@ -898,17 +915,18 @@ try {
       process.env.QWEN_TRANSCRIPT_INDEX_MIN_BYTES = '0';
     }
     const buildEvents = [];
+    const projectionEvents = [];
     readerMod.setSessionTranscriptIndexBuildModeHookForTest((e) => {
       buildEvents.push(e);
+    });
+    readerMod.setSessionTranscriptTurnProjectionModeHookForTest((e) => {
+      projectionEvents.push(e);
     });
     const counter = installHelperExitCounter();
     try {
       const baseTurns = await readAllTurns(reader, sessionId);
       const baseAdmission =
         prefixHashMod.getLastSessionTranscriptIndexCacheAdmissionForTest();
-      // Deterministically await the background SHA-256 worker (outside the timed
-      // region) so any delay in worker startup never races with the append below.
-      await prefixHashMod.waitForBackgroundPrefixSha256ForTest();
       const afterBase = counter.getCounts();
       const baseEventsCount = buildEvents.length;
       if (isManaged) {
@@ -929,6 +947,7 @@ try {
       incrEvents[arm] = {
         ...incrEvent,
         baseAdmissionReason: baseAdmission?.reason,
+        compactCold: projectionEvents[0]?.mode === 'compact_cold',
       };
       incrResults[arm] = extendedTurns;
 
@@ -956,24 +975,83 @@ try {
       } else {
         assert.equal(afterIncr.spawns, 0, 'JS incremental arm must not spawn');
       }
+
+      // Warmed 5-sample median incremental append->page latency (includes helper
+      // spawn on Rust and 200-turn tail page projection on both arms; non-managed
+      // only because managed appends mutate SQLite resources).
+      if (!isManaged && incrEvent.mode === 'incremental') {
+        const samples = [];
+        let prevTurnId = 'bench-incr-append-u1';
+        for (let r = 0; r < 5; r += 1) {
+          const nextId = `bench-incr-sample-${r + 1}`;
+          const sampleRec = {
+            ...incrRecord,
+            uuid: nextId,
+            parentUuid: prevTurnId,
+          };
+          prevTurnId = nextId;
+          fs.appendFileSync(filePath, `${JSON.stringify(sampleRec)}\n`);
+          const t0 = performance.now();
+          await reader.readTurnIndexPage(sessionId, { limit: 200 });
+          samples.push(performance.now() - t0);
+        }
+        incrWallMs[arm] = median(samples);
+      }
+      if (process.env['QWEN_BENCH_TRACE_READER'] === '1') {
+        console.error(
+          `[trace incremental ${arm}] builds=${JSON.stringify(buildEvents)} projections=${JSON.stringify(projectionEvents)}`,
+        );
+      }
     } finally {
       readerMod.setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      readerMod.setSessionTranscriptTurnProjectionModeHookForTest(undefined);
       counter.uninstall();
     }
   }
-  assert.equal(
-    incrEvents.rust.baseAdmissionReason,
-    incrEvents.js.baseAdmissionReason,
+  const isBudgetRejection = (reason) =>
+    reason === 'budget_dropped_incremental' ||
+    reason === 'budget_rejected_index';
+  // A compact-cold Rust base has no dense `.v4` admission record. When the JS
+  // dense arm budget-drops its incremental state, the Rust compact arm may
+  // either still extend incrementally from the exact base prefix or fall back
+  // to a full rebuild; both are valid oversized-tier outcomes, not silent skips.
+  const rustCompactCold =
+    incrEvents.rust.compactCold &&
+    incrEvents.rust.baseAdmissionReason === undefined;
+  const jsBudget = isBudgetRejection(incrEvents.js.baseAdmissionReason);
+  const rustCompactIncrementalJsBudget =
+    rustCompactCold &&
+    jsBudget &&
+    incrEvents.rust.mode === 'incremental' &&
+    incrEvents.rust.startOffset === baseSnapshot.length &&
+    incrEvents.js.mode === 'full' &&
+    incrEvents.js.startOffset === 0;
+  const rustCompactFullJsBudget =
+    rustCompactCold &&
+    jsBudget &&
+    incrEvents.rust.mode === 'full' &&
+    incrEvents.rust.startOffset === 0 &&
+    incrEvents.js.mode === 'full' &&
+    incrEvents.js.startOffset === 0;
+  const admissionMatches =
+    incrEvents.rust.baseAdmissionReason === incrEvents.js.baseAdmissionReason ||
+    (rustCompactCold && incrEvents.js.baseAdmissionReason === 'admitted') ||
+    rustCompactIncrementalJsBudget ||
+    rustCompactFullJsBudget;
+  assert.ok(
+    admissionMatches,
     `incremental cache admission mismatch: rust=${incrEvents.rust.baseAdmissionReason} js=${incrEvents.js.baseAdmissionReason}`,
   );
-  assert.equal(
-    incrEvents.rust.mode,
-    incrEvents.js.mode,
+  assert.ok(
+    incrEvents.rust.mode === incrEvents.js.mode ||
+      rustCompactIncrementalJsBudget ||
+      rustCompactFullJsBudget,
     `incremental build mode mismatch: rust=${incrEvents.rust.mode} js=${incrEvents.js.mode}`,
   );
-  assert.equal(
-    incrEvents.rust.startOffset,
-    incrEvents.js.startOffset,
+  assert.ok(
+    incrEvents.rust.startOffset === incrEvents.js.startOffset ||
+      rustCompactIncrementalJsBudget ||
+      rustCompactFullJsBudget,
     `incremental startOffset mismatch: rust=${incrEvents.rust.startOffset} js=${incrEvents.js.startOffset}`,
   );
   let incrementalStatus;
@@ -992,17 +1070,19 @@ try {
       'incremental JS scan must start at exact baseSnapshot.length',
     );
     incrementalStatus = '100%';
+  } else if (rustCompactIncrementalJsBudget) {
+    incrementalStatus = '100% (incr: compact-cold)';
   } else {
     // Only allow a non-incremental result when cache admission genuinely
     // rejected the index or its incremental state due to cache budget on both
-    // arms; transient I/O errors, cache expiration, or missing digests must
-    // fail loudly instead of reporting skipped-oversized.
-    const isBudgetRejection = (reason) =>
-      reason === 'budget_dropped_incremental' ||
-      reason === 'budget_rejected_index';
+    // arms (or the compact-cold Rust base has no dense admission while the JS
+    // dense arm budget-dropped its incremental state); transient I/O errors,
+    // cache expiration, or missing digests must fail loudly instead of
+    // reporting skipped-oversized.
     assert.ok(
-      isBudgetRejection(incrEvents.rust.baseAdmissionReason) &&
-        isBudgetRejection(incrEvents.js.baseAdmissionReason),
+      (isBudgetRejection(incrEvents.rust.baseAdmissionReason) &&
+        isBudgetRejection(incrEvents.js.baseAdmissionReason)) ||
+        rustCompactFullJsBudget,
       `expected incremental extend from offset ${baseSnapshot.length} (base cache admission: rust=${incrEvents.rust.baseAdmissionReason} js=${incrEvents.js.baseAdmissionReason}), got rust=${incrEvents.rust.mode}@${incrEvents.rust.startOffset} js=${incrEvents.js.mode}@${incrEvents.js.startOffset}`,
     );
     incrementalStatus = '100% (incr: skipped-oversized)';
@@ -1028,6 +1108,18 @@ try {
   console.log(
     `| ${sizeMB} MB | ${prunedMB} MB (${shrink}x) | ${lineCount} | ${probeMs.toFixed(0)} ms | ${jsMedMs.toFixed(0)} ms | ${rustMedMs.toFixed(0)} ms | ${speedup}x | ${jsMedLag.toFixed(0)} ms | ${rustMedLag.toFixed(0)} ms | ${incrementalStatus} |`,
   );
+  if (
+    incrementalStatus === '100%' &&
+    typeof incrWallMs.js === 'number' &&
+    typeof incrWallMs.rust === 'number'
+  ) {
+    const incrSpeedup = (
+      incrWallMs.js / Math.max(0.1, incrWallMs.rust)
+    ).toFixed(2);
+    console.log(
+      `Incremental extend 5x median (+${Buffer.byteLength(incrAppend)} B, incl. helper spawn & tail page): JS ${incrWallMs.js.toFixed(1)} ms | Rust ${incrWallMs.rust.toFixed(1)} ms (${incrSpeedup}x)`,
+    );
+  }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

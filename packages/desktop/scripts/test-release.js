@@ -892,10 +892,20 @@ function testDesktopReleaseSigningWorkflow() {
     /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/,
     'the bundled Node.js runtime must keep its JIT entitlement',
   );
+  assert.match(
+    nodeEntitlements,
+    /<key>com\.apple\.security\.cs\.allow-unsigned-executable-memory<\/key>\s*<true\/>/,
+    'the bundled Node.js runtime must allow unsigned executable memory for V8 on Intel macOS',
+  );
   assert.doesNotMatch(
     nodeEntitlements,
     /com\.apple\.security\.device\.audio-input/,
     'Node.js must not receive microphone access',
+  );
+  assert.doesNotMatch(
+    nodeEntitlements,
+    /com\.apple\.security\.get-task-allow/,
+    'Node.js must not carry get-task-allow in notarized releases',
   );
   assert.match(
     workflow,
@@ -911,6 +921,16 @@ function testDesktopReleaseSigningWorkflow() {
     workflow,
     /Print :com\.apple\.security\.device\.audio-input/,
     'the macOS signature check must keep verifying the audio-input entitlement',
+  );
+  assert.match(
+    workflow,
+    /Print :com\.apple\.security\.cs\.allow-jit/,
+    'the macOS signature check must verify allow-jit on the packaged Node.js binary',
+  );
+  assert.match(
+    workflow,
+    /Print :com\.apple\.security\.cs\.allow-unsigned-executable-memory/,
+    'the macOS signature check must verify allow-unsigned-executable-memory on the packaged Node.js binary',
   );
   assert.match(
     workflow,
@@ -959,8 +979,17 @@ function testDesktopReleaseHardening() {
   );
   assert.match(
     workflow,
+    /\*\.rpm\.sig\) name="\$\{name%\.rpm\.sig\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm\.sig"/,
+    'rpm signature artifacts must carry the same unique root suffix as their rpm',
+  );
+  assert.match(
+    workflow,
     /\*\.rpm\) name="\$\{name%\.rpm\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm"/,
     'rpm artifacts must carry a unique root suffix',
+  );
+  assert.ok(
+    workflow.indexOf('*.rpm.sig)') < workflow.indexOf('*.rpm)'),
+    '*.rpm.sig) must appear before *.rpm) in Linux artifact collection',
   );
 
   const prepareRuntime = fs.readFileSync(
@@ -1204,22 +1233,100 @@ function testLinuxInstallerSmokeArguments() {
   }
 }
 
+function rpmOverlayFloors() {
+  const workflow = fs.readFileSync(
+    path.join(repoRoot, '.github', 'workflows', 'desktop-release.yml'),
+    'utf8',
+  );
+  const manifestSource = fs.readFileSync(manifestScript, 'utf8');
+  const pairs = [];
+  for (const [, name, body] of workflow.matchAll(
+    /^ {10}- name: '([^']+)'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
+  )) {
+    const field = (key) =>
+      body.match(new RegExp(`^ {12}${key}: '([^']*)'[ \\t]*$`, 'm'))?.[1];
+    if (field('rpm') !== 'true') continue;
+    const overlay = field('tauri_config');
+    assert.ok(
+      overlay,
+      `${name} builds an rpm but declares no tauri_config overlay`,
+    );
+    const artifactSuffix = field('artifact_suffix');
+    const glibcFloor = field('glibc_floor');
+    const config = JSON.parse(
+      fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
+    );
+    const updaterTarget = config.plugins?.qwenDesktop?.updaterTarget;
+    assert.equal(
+      typeof updaterTarget,
+      'string',
+      `${overlay} must declare plugins.qwenDesktop.updaterTarget`,
+    );
+    assert.ok(
+      updaterTarget.trim().length > 0,
+      `${overlay} must declare a non-empty plugins.qwenDesktop.updaterTarget`,
+    );
+    assert.equal(
+      config.plugins?.updater,
+      undefined,
+      `${overlay} must not place custom keys inside plugins.updater`,
+    );
+    const escapedTarget = updaterTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedSuffix = artifactSuffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      manifestSource,
+      new RegExp(
+        `\\[\\s*'${escapedTarget}'\\s*,\\s*selectArtifact\\(\\s*assets\\s*,\\s*/-${escapedSuffix}\\\\\\.rpm\\$/i\\s*,\\s*'${escapedTarget}'\\s*,?\\s*\\)`,
+      ),
+      `${overlay} updaterTarget '${updaterTarget}' must match a manifest entry for -${artifactSuffix}.rpm`,
+    );
+    const declaredFloor = config.bundle.linux.rpm.depends
+      .flatMap((dep) => {
+        const symbol = dep.match(
+          /^libc\.so\.6\(GLIBC_(\d+\.\d+(?:\.\d+)?)\)\(64bit\)$/,
+        )?.[1];
+        return symbol ? [symbol] : [];
+      })
+      .sort((left, right) =>
+        left.localeCompare(right, undefined, { numeric: true }),
+      )
+      .at(-1);
+    assert.equal(
+      declaredFloor,
+      glibcFloor,
+      `${overlay} must declare the same glibc floor as the release matrix`,
+    );
+    pairs.push([overlay, glibcFloor]);
+  }
+  assert.ok(
+    pairs.length >= 2,
+    'the release matrix must declare the rpm overlay legs',
+  );
+  return pairs;
+}
+
 function testRpmDependencyVerification() {
   const installer = '/tmp/qwen-code.rpm';
   const runWith =
-    ({ arch = 'x86_64', requires, files }) =>
+    ({ arch = 'x86_64', dependencies, files }) =>
     (command, args) => {
       assert.equal(command, 'rpm');
       if (args[0] === '-qpl') return `${files.join('\n')}\n`;
-      if (args[1] === '--qf') return `${arch}\n`;
-      if (args[1] === '--requires') return `${requires.join('\n')}\n`;
-      throw new Error(`Unexpected rpm arguments: ${args.join(' ')}`);
+      if (args[1] !== '--qf') {
+        throw new Error(`Unexpected rpm arguments: ${args.join(' ')}`);
+      }
+      if (args[2] === '%{ARCH}\n') return `${arch}\n`;
+      assert.equal(
+        args[2],
+        '[%{REQUIRENAME}\t%{REQUIREFLAGS:depflags}\t%{REQUIREVERSION}\n]',
+      );
+      return `${dependencies.map((name) => `${name}\t\t`).join('\n')}\n`;
     };
   const valid = {
-    requires: [
+    dependencies: [
       'libwebkit2gtk-4.1.so.0()(64bit)',
-      'glibc >= 2.39',
-      'GLIBC_2.34()(64bit)',
+      'libc.so.6(GLIBC_2.39)(64bit)',
+      'rpmlib(FileDigests)',
     ],
     files: [
       '/usr/bin/qwen-code-desktop',
@@ -1230,20 +1337,66 @@ function testRpmDependencyVerification() {
   verifyRpmDependencies(installer, '2.39', runWith(valid));
   verifyRpmDependencies(installer, '2.43', runWith(valid));
 
+  // The two overlays are the actual fix; drive the verifier with each leg's
+  // real depends list so reverting one fails here, not in the release build.
+  // The leg → overlay → floor binding comes from the release matrix, not a
+  // hand-copied table, so a root bump that forgets one side fails here too.
+  for (const [overlay, expectGlibc] of rpmOverlayFloors()) {
+    const config = JSON.parse(
+      fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
+    );
+    verifyRpmDependencies(
+      installer,
+      expectGlibc,
+      runWith({
+        dependencies: [
+          ...config.bundle.linux.rpm.depends,
+          'rpmlib(FileDigests)',
+        ],
+        files: valid.files,
+      }),
+    );
+  }
+
   for (const [overrides, message] of [
     [{ arch: 'noarch' }, /native architecture/],
     [
       {
         ...valid,
-        requires: ['glibc >= 2.39'],
+        dependencies: ['libc.so.6(GLIBC_2.39)(64bit)'],
       },
-      /must require libwebkit2gtk-4\.1\.so\.0/,
+      /must require libwebkit2gtk-4\.1\.so\.0\(\)\(64bit\)/,
     ],
     [
       {
         ...valid,
-        requires: valid.requires.filter(
-          (entry) => !entry.startsWith('GLIBC_') && !entry.startsWith('glibc'),
+        // The unqualified soname resolves on no architecture, and the
+        // versioned string Tauri stores verbatim resolves on none either.
+        dependencies: ['libwebkit2gtk-4.1.so.0', 'glibc >= 2.39'],
+      },
+      /requires names no package provides: libwebkit2gtk-4\.1\.so\.0, glibc >= 2\.39/,
+    ],
+    [
+      {
+        ...valid,
+        dependencies: [...valid.dependencies, 'libwebkit2gtk-4.1.so.0'],
+      },
+      /requires names no package provides: libwebkit2gtk-4\.1\.so\.0/,
+    ],
+    [
+      {
+        ...valid,
+        // A symbol version without its `libc.so.6(...)` wrapper is provided by
+        // no package, even though the floor matcher below ignores it.
+        dependencies: [...valid.dependencies, 'GLIBC_2.43()(64bit)'],
+      },
+      /requires names no package provides: GLIBC_2\.43\(\)\(64bit\)/,
+    ],
+    [
+      {
+        ...valid,
+        dependencies: valid.dependencies.filter(
+          (name) => !name.startsWith('libc.so.6(GLIBC_'),
         ),
       },
       /must declare a glibc requirement/,
@@ -1261,7 +1414,7 @@ function testRpmDependencyVerification() {
     [
       {
         ...valid,
-        requires: [...valid.requires, 'glibc >= 2.43'],
+        dependencies: [...valid.dependencies, 'libc.so.6(GLIBC_2.43)(64bit)'],
       },
       /no newer than 2\.39/,
     ],
@@ -2292,10 +2445,20 @@ globalThis.fetch = async (url) => {
 }
 
 function testUpdaterMirrorConfiguration() {
-  assert.deepEqual(tauriConfig.plugins?.updater?.endpoints, [
-    'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/desktop/latest/desktop-latest.json',
-    'https://github.com/QwenLM/qwen-code/releases/download/desktop-latest/desktop-latest.json',
-  ]);
+  assert.equal(
+    tauriConfig.plugins?.updater?.endpoints,
+    undefined,
+    'Updater feeds must have one source of truth in the client code.',
+  );
+  assert.equal(
+    typeof tauriConfig.plugins?.updater?.pubkey,
+    'string',
+    'The updater signature trust anchor must remain configured.',
+  );
+  assert.ok(
+    (tauriConfig.plugins?.updater?.pubkey ?? '').length > 0,
+    'The updater pubkey must be non-empty.',
+  );
   const main = fs.readFileSync(
     path.join(packageDir, 'src-tauri', 'src', 'main.rs'),
     'utf8',
@@ -2308,6 +2471,21 @@ function testUpdaterMirrorConfiguration() {
     main,
     /app\.updater_builder\(\)\s*\.timeout\(UPDATE_CHECK_TIMEOUT\)/,
   );
+  assert.match(
+    main,
+    /const UPDATE_FEED_URLS: \[&str; 2\] = \[\s*"https:\/\/qwen-code-assets\.oss-cn-hangzhou\.aliyuncs\.com\/desktop\/latest\/desktop-latest\.json",\s*"https:\/\/github\.com\/QwenLM\/qwen-code\/releases\/download\/desktop-latest\/desktop-latest\.json",\s*\];/,
+  );
+  assert.match(main, /async fn check_update_feeds<T, F, Fut>\(/);
+  assert.match(
+    main,
+    /resolve_update_endpoints\(configured_updater_endpoints\(&app\)\)/,
+  );
+  assert.match(main, /check_update_feeds\(&endpoint_refs,/);
+  assert.match(main, /for endpoint in endpoints \{/);
+  assert.match(main, /\.endpoints\(vec!\[endpoint\]\)/);
+  assert.match(main, /configured_updater_target\(&app\)/);
+  assert.match(main, /builder\.target\(target\)/);
+  assert.match(main, /Ok\(Some\(update\)\) => return Ok\(Some\(update\)\)/);
   assert.match(main, /"QWEN_DESKTOP_DISABLE_UPDATES"/);
   // The adapter must actually read the env var: without this pin, rewiring
   // updates_disabled() to any other source keeps every other gate green.
@@ -2354,10 +2532,13 @@ function testBootstrapBridgeConfiguration() {
     'core:window:allow-start-dragging',
     'allow-bootstrap-state',
     'allow-change-zoom',
+    'allow-choose-conversations-dir',
     'allow-choose-workspace',
+    'allow-conversations-dir-state',
     'allow-install-update',
     'allow-open-download-page',
     'allow-open-logs',
+    'allow-reset-conversations-dir',
     'allow-restart-runtime',
   ]);
   const webShellCapability = JSON.parse(
@@ -2432,8 +2613,8 @@ function testBootstrapBridgeConfiguration() {
     urls: ['http://127.0.0.1:*'],
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
-  // The daemon-served page reaches the external-URL opener, the zoom shortcut,
-  // and the two shell-state commands. The workspace, updater, and log commands
+  // The Web Shell can open URLs, change zoom, manage the Conversations
+  // folder, and persist its catalogs. Workspace, updater, and log commands
   // stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
     'core:window:allow-start-dragging',
@@ -2442,6 +2623,9 @@ function testBootstrapBridgeConfiguration() {
       allow: [{ url: 'http://*' }, { url: 'https://*' }, { url: 'mailto:*' }],
     },
     'allow-change-zoom',
+    'allow-choose-conversations-dir',
+    'allow-conversations-dir-state',
+    'allow-reset-conversations-dir',
     'allow-shell-state-read',
     'allow-shell-state-write',
   ]);
@@ -2841,6 +3025,10 @@ function testUpdateManifest(directory) {
     'Qwen-Code_0.1.0_x64-setup.exe',
     'Qwen-Code_0.1.0_amd64.AppImage',
     'Qwen-Code_0.1.0_aarch64.AppImage',
+    'Qwen-Code_0.1.0_amd64.deb',
+    'Qwen-Code_0.1.0_arm64.deb',
+    'Qwen-Code-0.1.0-1.x86_64-linux-x64-rpm-fedora44.rpm',
+    'Qwen-Code-0.1.0-1.x86_64-linux-x64-rpm-rhel10.rpm',
   ];
   for (const artifact of artifacts) {
     assert.ok(
@@ -2875,7 +3063,11 @@ function testUpdateManifest(directory) {
     'darwin-aarch64',
     'darwin-x86_64',
     'linux-aarch64',
+    'linux-aarch64-deb',
     'linux-x86_64',
+    'linux-x86_64-deb',
+    'linux-x86_64-rpm-fedora44',
+    'linux-x86_64-rpm-rhel10',
     'windows-x86_64',
   ]);
   for (const [platform, artifact] of [
@@ -2884,6 +3076,10 @@ function testUpdateManifest(directory) {
     ['windows-x86_64', artifacts[2]],
     ['linux-x86_64', artifacts[3]],
     ['linux-aarch64', artifacts[4]],
+    ['linux-x86_64-deb', artifacts[5]],
+    ['linux-aarch64-deb', artifacts[6]],
+    ['linux-x86_64-rpm-fedora44', artifacts[7]],
+    ['linux-x86_64-rpm-rhel10', artifacts[8]],
   ]) {
     assert.equal(
       manifest.platforms[platform].signature,
@@ -2917,6 +3113,10 @@ function testUpdateManifest(directory) {
     ['windows-x86_64', artifacts[2]],
     ['linux-x86_64', artifacts[3]],
     ['linux-aarch64', artifacts[4]],
+    ['linux-x86_64-deb', artifacts[5]],
+    ['linux-aarch64-deb', artifacts[6]],
+    ['linux-x86_64-rpm-fedora44', artifacts[7]],
+    ['linux-x86_64-rpm-rhel10', artifacts[8]],
   ]) {
     assert.equal(
       mirrorManifest.platforms[platform].url,
@@ -2970,7 +3170,11 @@ function testUpdateManifest(directory) {
       'darwin-aarch64',
       'darwin-x86_64',
       'linux-aarch64',
+      'linux-aarch64-deb',
       'linux-x86_64',
+      'linux-x86_64-deb',
+      'linux-x86_64-rpm-fedora44',
+      'linux-x86_64-rpm-rhel10',
       'windows-x86_64',
     ],
     'a tolerated platform whose artifact did upload must still be published',
@@ -3065,7 +3269,16 @@ function testUpdateManifest(directory) {
   assert.equal(tolerant.status, 0, tolerant.stderr);
   assert.deepEqual(
     Object.keys(JSON.parse(fs.readFileSync(output, 'utf8')).platforms).sort(),
-    ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64'],
+    [
+      'darwin-aarch64',
+      'darwin-x86_64',
+      'linux-aarch64-deb',
+      'linux-x86_64',
+      'linux-x86_64-deb',
+      'linux-x86_64-rpm-fedora44',
+      'linux-x86_64-rpm-rhel10',
+      'windows-x86_64',
+    ],
   );
   // A dropped key is otherwise invisible: the run exits 0 and its log is
   // byte-identical to a complete one, so the omission is only discoverable by
@@ -3093,7 +3306,15 @@ function testUpdateManifest(directory) {
     assert.equal(both.status, 0, both.stderr);
     assert.deepEqual(
       Object.keys(JSON.parse(fs.readFileSync(output, 'utf8')).platforms).sort(),
-      ['darwin-x86_64', 'linux-x86_64', 'windows-x86_64'],
+      [
+        'darwin-x86_64',
+        'linux-aarch64-deb',
+        'linux-x86_64',
+        'linux-x86_64-deb',
+        'linux-x86_64-rpm-fedora44',
+        'linux-x86_64-rpm-rhel10',
+        'windows-x86_64',
+      ],
     );
   }
 

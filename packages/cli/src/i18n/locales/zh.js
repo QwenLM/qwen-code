@@ -756,6 +756,9 @@ export default {
   'Stopped because': '停止原因',
   'Version:': '版本：',
   'Status:': '状态：',
+  'Key:': '键：',
+  'Mute:': '静音：',
+  'Health:': '健康：',
   'Are you sure you want to uninstall extension "{{name}}"?':
     '确定要卸载扩展 "{{name}}" 吗？',
   'This action cannot be undone.': '此操作无法撤销。',
@@ -1096,6 +1099,7 @@ export default {
     '扩展 "{{name}}" 没有可配置的设置。',
   'Settings for "{{name}}":': '"{{name}}" 的设置：',
   '(workspace)': '（工作区）',
+  '(workspace default)': '（工作区默认）',
   '(user)': '（用户）',
   '[not set]': '［未设置］',
   '[value stored in keychain]': '［值存储在钥匙串中］',
@@ -1491,7 +1495,11 @@ export default {
   'disabled (not approved)': '已禁用（未批准）',
   'disabled (rejected)': '已禁用（已拒绝）',
   'disabled (folder not trusted)': '已禁用（文件夹未受信任）',
+  'disabled (persistently disabled in settings)':
+    '已禁用（设置中持久禁用，修改设置后重载恢复）',
   'disabled (turned off for this session)': '已禁用（本会话中已关闭）',
+  'disabled (auto-muted after repeated failures)':
+    '已禁用（连续失败后本会话自动静音）',
   'Server:': '服务器：',
   'Error:': '错误：',
   tool: '工具',
@@ -2378,9 +2386,16 @@ export default {
   Cancel: '取消',
   'Your answers:': '您的答案：',
   '(not answered)': '(未回答)',
+  '(Recommended)': '（推荐）',
   'Ready to submit your answers?': '准备好提交您的答案了吗？',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: 导航 | ←/→: 切换标签页 | Enter: 选择',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 导航 | ←/→: 切换标签页 | Space: 切换 | Enter: 确认 | Esc: 取消',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: 导航 | ←/→: 切换标签页 | Enter: 选择 | Esc: 取消',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 导航 | Space: 切换 | Enter: 确认 | Esc: 取消',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: 导航 | Enter: 选择 | Esc: 取消',
   'Authenticate using Qwen OAuth': '使用 Qwen OAuth 进行认证',

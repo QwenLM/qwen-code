@@ -732,6 +732,7 @@ export default {
     'Расширение "{{name}}" не имеет настроек для конфигурирования.',
   'Settings for "{{name}}":': 'Настройки для "{{name}}":',
   '(workspace)': '(рабочее пространство)',
+  '(workspace default)': '(значение по умолчанию рабочего пространства)',
   '(user)': '(пользователь)',
   '[not set]': '[не задано]',
   '[value stored in keychain]': '[значение хранится в связке ключей]',
@@ -1224,7 +1225,11 @@ export default {
   'disabled (not approved)': 'отключен (не одобрен)',
   'disabled (rejected)': 'отключен (отклонён)',
   'disabled (folder not trusted)': 'отключен (папка не доверенная)',
+  'disabled (persistently disabled in settings)':
+    'отключен (постоянно отключен в настройках)',
   'disabled (turned off for this session)': 'отключен (выключен в этой сессии)',
+  'disabled (auto-muted after repeated failures)':
+    'отключен (автозаглушение после повторных сбоев)',
   'Server:': 'Сервер:',
   Reconnect: 'Переподключить',
   'View tools': 'Просмотреть инструменты',
@@ -1811,6 +1816,9 @@ export default {
   'Press Enter to confirm, Esc to cancel':
     'Enter для подтверждения, Esc для отмены',
   'Status:': 'Статус:',
+  'Key:': 'Ключ:',
+  'Mute:': 'Отключение:',
+  'Health:': 'Состояние:',
   'Command:': 'Команда:',
   'Working Directory:': 'Рабочий каталог:',
   'No server selected': 'Сервер не выбран',
@@ -1857,9 +1865,16 @@ export default {
   Cancel: 'Отмена',
   'Your answers:': 'Ваши ответы:',
   '(not answered)': '(не отвечено)',
+  '(Recommended)': '(Рекомендуется)',
   'Ready to submit your answers?': 'Готовы отправить свои ответы?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Навигация | ←/→: Переключение вкладок | Enter: Выбор',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Навигация | ←/→: Переключение вкладок | Space: Переключить | Enter: Подтвердить | Esc: Отмена',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Навигация | ←/→: Переключение вкладок | Enter: Выбор | Esc: Отмена',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Навигация | Space: Переключить | Enter: Подтвердить | Esc: Отмена',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Навигация | Enter: Выбор | Esc: Отмена',
   'Authenticate using Qwen OAuth': 'Аутентификация через Qwen OAuth',

@@ -12,6 +12,7 @@
 // the gate stays quiet.
 
 import { lstatSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { lstat as lstatAsync } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { CommandModule } from 'yargs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
@@ -23,8 +24,10 @@ import {
   NO_FOLLOW,
   readGateCursor,
   readRegularFile,
+  readRegularFileAsync,
   resolveWatchRoot,
   requireState,
+  recordActivity,
   TASK_OPTION,
   taskArg,
   withWatchLock,
@@ -97,6 +100,29 @@ export function readFixMarker(
   let parsed: unknown;
   try {
     parsed = JSON.parse(readRegularFile(paths.fixPath) ?? 'null');
+  } catch {
+    parsed = null;
+  }
+  return {
+    attempt: isFixAttempt(parsed) ? parsed : null,
+    mtimeMs: stat.mtimeMs,
+  };
+}
+
+export async function readFixMarkerAsync(
+  paths: AutofixPrPaths,
+): Promise<{ attempt: AutofixPrFixAttempt | null; mtimeMs: number } | null> {
+  let stat;
+  try {
+    stat = await lstatAsync(paths.fixPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  if (!stat.isFile()) return { attempt: null, mtimeMs: stat.mtimeMs };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse((await readRegularFileAsync(paths.fixPath)) ?? 'null');
   } catch {
     parsed = null;
   }
@@ -326,6 +352,7 @@ export function runFixStart(args: FixStartArgs): AutofixPrFixAttempt & {
       `${JSON.stringify(attempt, null, 2)}\n`,
       NO_FOLLOW,
     );
+    recordActivity(paths, state, 'fixStarted');
     return { ...attempt, marker: paths.fixPath };
   });
 }
@@ -337,6 +364,7 @@ export interface FixEndArgs {
   /** The session ends an attempt no round claims (a launch that failed):
    * the marker goes, and the round's snapshot stays for the round. */
   abandon?: boolean;
+  outcome?: 'completed' | 'failed' | 'cancelled';
 }
 
 export type FixEndResult =
@@ -377,12 +405,17 @@ export function runFixEnd(args: FixEndArgs): FixEndResult {
       // Gone, the attempt has no round to go on from: it is left to go
       // stale, and the round after it discards and redoes it.
       if (!isRegularFile(paths.snapshotPath)) {
+        if (state.activity?.events.at(-1)?.kind !== 'lostSnapshot') {
+          recordActivity(paths, state, 'lostSnapshot');
+        }
         return { attempt: args.attempt, lostSnapshot: true };
       }
       rmSync(snapshot, { force: true, recursive: true });
       renameSync(paths.snapshotPath, snapshot);
     }
     rmSync(paths.fixPath, { force: true });
+    const outcome = args.abandon ? 'unclaimed' : args.outcome;
+    if (outcome) recordActivity(paths, state, outcome);
     let roundId: string | undefined;
     if (!args.abandon && isRegularFile(snapshot)) {
       try {
@@ -451,6 +484,10 @@ export const fixEndCommand: CommandModule = {
       })
       .option('attempt', ATTEMPT_OPTION)
       .option('task', TASK_OPTION)
+      .option('outcome', {
+        choices: ['completed', 'failed', 'cancelled'] as const,
+        hidden: true,
+      })
       .option('abandon', {
         type: 'boolean',
         default: false,
@@ -465,6 +502,12 @@ export const fixEndCommand: CommandModule = {
           attempt: String(argv['attempt']),
           task: taskArg(argv),
           abandon: Boolean(argv['abandon']),
+          outcome:
+            argv['outcome'] === 'completed' ||
+            argv['outcome'] === 'failed' ||
+            argv['outcome'] === 'cancelled'
+              ? argv['outcome']
+              : undefined,
         }),
       ),
     );
