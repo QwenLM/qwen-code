@@ -44,8 +44,10 @@ export function formatDurationMs(ms: number): string {
 export function formatBytes(bytes: number): string {
   // Chart-oriented precision (2 decimal GB, 1 decimal MB) intentionally differs
   // from the compact alert-facing `formatDiskBytes` in daemon-disk-copy.ts
-  // (1 decimal GB, rounded MB) used by the disk strip, card and Runtime row;
-  // aligning them would change the established memory-chart formatting.
+  // (1 decimal GB, rounded MB) used by the disk strip, card, Runtime row and the
+  // card's copied text; aligning them would change the established memory-chart
+  // formatting. The toolbar diagnostics export uses neither: it prints IEC
+  // binary units through its own formatter in daemon-status-export.ts.
   const kb = bytes / 1024;
   if (kb < 1) return `${Math.round(bytes)} B`;
   const mb = kb / 1024;

@@ -1210,7 +1210,10 @@ describe('createServeApp load admission with injected workspace registry', () =>
         {
           bridge,
           getDiskSpaceSnapshot: () => diskSnapshot,
-          // Enabled, not overloaded: admission's load check executes for real.
+          // An injected bridge bypasses total admission (createServeApp only
+          // builds it for the internally-created bridge), so this arm pins the
+          // route's disk-only behaviour. The admission predicate itself is
+          // exercised under the same disk pressure in the next arm.
           getLoadAdmissionSnapshot: () => ({
             enabled: true,
             overloaded: false,
@@ -1251,6 +1254,85 @@ describe('createServeApp load admission with injected workspace registry', () =>
     } finally {
       await closeApp?.();
       rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('admits a fresh session through the real admission predicate while disk is critical', async () => {
+    // The internally-created bridge is the only path that wires total admission,
+    // so capture the predicate createServeApp installs and run it under the same
+    // critical disk snapshot with load admission enabled and healthy.
+    let admission: BridgeFreshSessionAdmission | undefined;
+    const bridge = makeBridge();
+    vi.mocked(bridge.spawnOrAttach).mockResolvedValue({
+      sessionId: '550e8400-e29b-41d4-a716-446655440043',
+      workspaceCwd: WS_BOUND,
+      attached: false,
+    });
+    // This describe has no module-resetting hook, and the previous arm already
+    // imported server.js: without a reset the mock below would never be seen.
+    vi.resetModules();
+    vi.doMock('./acp-session-bridge.js', async () => {
+      const actual = await vi.importActual<
+        typeof import('./acp-session-bridge.js')
+      >('./acp-session-bridge.js');
+      return {
+        ...actual,
+        createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
+          admission = opts.freshSessionAdmission;
+          return bridge;
+        }),
+      };
+    });
+
+    const { createServeApp } = await import('./server.js');
+    const app = createServeApp(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        workspace: WS_BOUND,
+      } as Parameters<typeof createServeApp>[0],
+      () => 0,
+      {
+        getDiskSpaceSnapshot: () => ({
+          enabled: true,
+          level: 'critical' as const,
+          sampledAtMs: 1_700_000_000_000,
+          mounts: [],
+        }),
+        getLoadAdmissionSnapshot: () => ({
+          enabled: true,
+          overloaded: false,
+          reason: null,
+          loadRatio: 0.2,
+          eventLoopLagP99Ms: 12,
+          sampledAtMs: 1_700_000_000_000,
+        }),
+      },
+    );
+    const { getServeAppLifecycle } = await import('./serve-app-lifecycle.js');
+    try {
+      const status = await request(app)
+        .get('/daemon/status?detail=summary')
+        .set('Host', '127.0.0.1:0');
+      expect(status.body.runtime.diskSpace.level).toBe('critical');
+      expect(status.body.runtime.loadAdmission.enabled).toBe(true);
+
+      expect(admission).toBeDefined();
+      // Runs the real load-only predicate: disk pressure must not make it throw.
+      expect(() =>
+        admission!({ operation: 'spawn', workspaceCwd: WS_BOUND }),
+      ).not.toThrow();
+
+      const created = await request(app)
+        .post('/session')
+        .set('Host', '127.0.0.1:0')
+        .send({});
+      expect(created.status).toBe(200);
+      expect(bridge.spawnOrAttach).toHaveBeenCalledTimes(1);
+    } finally {
+      await getServeAppLifecycle(app).close();
+      vi.doUnmock('./acp-session-bridge.js');
+      vi.resetModules();
     }
   });
 });

@@ -186,10 +186,11 @@ describe('daemon-disk-copy', () => {
     expect(text).toContain('paths: /home/dev/.qwen, /home/dev/repo');
   });
 
-  it('uses one compact formatter across the strip, runtime row, and copied diagnostics', () => {
-    // All disk-facing surfaces share the same rounded MB / 1-decimal GB
-    // presentation; a future change must update these together rather than
-    // showing two precisions for the same value on one dialog.
+  it('uses one compact formatter across the strip, runtime row, and card copy', () => {
+    // The strip, Runtime row, card and the card's copied text share the same
+    // rounded MB / 1-decimal GB presentation. The toolbar diagnostics export is
+    // deliberately NOT one of them: it prints IEC binary units for every figure
+    // (pinned in daemon-status-export.test.ts).
     const snapshot = sampleSnapshot();
     const formatted = formatDiskBytes(snapshot.mounts[0]!.freeBytes);
     expect(formatted).toBe('2.1 GB');
@@ -257,5 +258,65 @@ describe('daemon-disk-copy', () => {
     const completeText = formatDiskDiagnosticsText(completeTick);
     expect(completeText).toContain('Sampled at: 2023-11-14T22:13:50.000Z\n');
     expect(completeText).not.toContain('last real reading:');
+  });
+
+  it('marks a tick that carried every device instead of pasting as a fresh sample', () => {
+    const base = sampleSnapshot();
+    const complete: DaemonDiskSpaceSnapshot = {
+      ...base,
+      sampledAtMs: 1_700_000_000_000,
+      tickSampledAtMs: 1_700_000_000_000,
+      mounts: [{ ...base.mounts[0]!, sampledAtMs: 1_700_000_000_000 }],
+    };
+    // Six hours later every probe fails: the sentinel and the mount stamps stay
+    // put, so only the attempt clock can reveal the stall.
+    const stalled: DaemonDiskSpaceSnapshot = {
+      ...complete,
+      tickSampledAtMs: 1_700_000_000_000 + 6 * 3600 * 1000,
+    };
+    const stalledText = formatDiskDiagnosticsText(stalled);
+    expect(stalledText).not.toBe(formatDiskDiagnosticsText(complete));
+    expect(stalledText).toContain(
+      'Sampled at: 2023-11-14T22:13:20.000Z (no reading since; last attempt 2023-11-15T04:13:20.000Z)',
+    );
+    // Every mount stamp equals the sentinel here, so only the attempt clock can
+    // mark the row itself as carried.
+    expect(stalledText).toContain(
+      '/home/dev [last real reading: 2023-11-14T22:13:20.000Z]',
+    );
+    // An older daemon without the attempt clock keeps the previous wording.
+    expect(
+      formatDiskDiagnosticsText({ ...stalled, tickSampledAtMs: undefined }),
+    ).toBe(formatDiskDiagnosticsText(complete));
+  });
+
+  it('marks carried inode figures even when the bytes were re-read', () => {
+    const base = sampleSnapshot();
+    const snapshot: DaemonDiskSpaceSnapshot = {
+      ...base,
+      sampledAtMs: 1_700_000_030_000,
+      tickSampledAtMs: 1_700_000_030_000,
+      mounts: [
+        {
+          ...base.mounts[0]!,
+          sampledAtMs: 1_700_000_030_000,
+          inodesSampledAtMs: 1_700_000_000_000,
+        },
+      ],
+    };
+    const text = formatDiskDiagnosticsText(snapshot);
+    expect(text).toContain(
+      'inodes 400000 / 2000000 (20%) [inodes last read: 2023-11-14T22:13:20.000Z]',
+    );
+    // The whole mount was re-read, so it must not also claim a carried row.
+    expect(text).not.toContain('last real reading:');
+
+    const fresh = formatDiskDiagnosticsText({
+      ...snapshot,
+      mounts: [
+        { ...snapshot.mounts[0]!, inodesSampledAtMs: 1_700_000_030_000 },
+      ],
+    });
+    expect(fresh).not.toContain('inodes last read:');
   });
 });

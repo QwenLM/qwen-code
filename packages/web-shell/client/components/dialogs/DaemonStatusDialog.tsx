@@ -1544,6 +1544,18 @@ function DaemonStatusDialogInner({
     liveDiskSpace?.enabled === true && liveDiskSpace.sampledAtMs === 0;
   const liveLoadUnsampled =
     liveLoadAdmission?.enabled === true && liveLoadAdmission.sampledAtMs === 0;
+  const diskSampleComplete =
+    liveDiskSpace?.enabled === true && liveDiskSpace.sampledAtMs > 0;
+  const liveDiskSeverity =
+    liveDiskSpace?.enabled !== true
+      ? 0
+      : liveDiskSpace.level === 'critical'
+        ? 2
+        : liveDiskSpace.level === 'warning'
+          ? 1
+          : 0;
+  const diskIssueSeverity = (severity: string) =>
+    severity === 'error' ? 2 : 1;
   const hadStaleOverloadIssue =
     liveLoadAdmission?.overloaded === false &&
     // Same rule as disk below: a monitor that has not completed its first tick
@@ -1562,6 +1574,16 @@ function DaemonStatusDialogInner({
     liveDiskSpace.sampledAtMs > 0 &&
     overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => isDiskIssueCode(issue.code));
+  // A complete sample re-derives every disk row, so the live card accounts for
+  // all of them. An incomplete one only read some devices: it may displace a
+  // cached row it is at least as severe as, never a critical alert it did not
+  // re-verify.
+  const diskRowAccountedFor = (issue: { code: string; severity: string }) =>
+    isDiskIssueCode(issue.code) &&
+    (hadStaleDiskIssue ||
+      (showDiskSpaceCard &&
+        (diskSampleComplete ||
+          liveDiskSeverity >= diskIssueSeverity(issue.severity))));
   // Suppress the duplicate raw English `system_overloaded` and `daemon_disk_*`
   // rows whenever either recovery made them stale or their localized diagnostic
   // cards already account for them directly above (R2-13). When the fresher
@@ -1576,10 +1598,7 @@ function DaemonStatusDialogInner({
     ) {
       return false;
     }
-    if (
-      (hadStaleDiskIssue || showDiskSpaceCard) &&
-      isDiskIssueCode(issue.code)
-    ) {
+    if (diskRowAccountedFor(issue)) {
       return false;
     }
     return true;
@@ -1639,8 +1658,8 @@ function DaemonStatusDialogInner({
         if (SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code)) {
           return (
             liveDiskUnsampled &&
-            !showDiskSpaceCard &&
-            isDiskIssueCode(issue.code)
+            isDiskIssueCode(issue.code) &&
+            liveDiskSeverity < diskIssueSeverity(issue.severity)
           );
         }
         return true;

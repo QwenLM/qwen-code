@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-状态：已随 #19842 合入（2026-12-10）；合入后评审加固（2026-12-11）。
+状态：已随 #19842 合入（2026-12-10）；合入后第 2–6 轮评审加固（2026-12-11 → 2026-12-12）。
 
 ## 问题
 
@@ -180,7 +180,7 @@
 - **生产侧零阻断用例现在先证明前提。** 同一 app 先请求 `GET /daemon/status?detail=summary`，必须看到 `runtime.diskSpace.level === 'critical'` 与 `daemon_disk_critical` issue（以及由注入的非过载快照带来的 `loadAdmission.enabled === true`），随后 `POST /session` 返回 200。因此删掉快照透传必定让该用例变红。
 - **CLI 字节格式补齐 TB 档**，使 daemon issue 文案与 Web Shell 各展示面在 1 TiB 以上同样一致；`buildDiskSpaceIssue` 新增 20 TiB 总量用例并断言 `20.0 TB`。
 - **离开目标集合的用例现在真正可分**：返回读数改为 5.5 GiB（落在 `[warnEnter, warnExit)`）并断言 `ok`；此前的 2 GiB 低于 warnEnter，无法区分复活与重新告警。
-- **记忆设备清理（第 5 轮复查修正）。** 第 3 轮在单设备全体离开场景下曾将 `lastDeviceByPath` 清理视作行为惰性的内存卫生；第 5 轮证明在共享设备部分路径离开后又以失败 `stat()` 重入时，该清理本身也独立承重。
+- **记忆设备清理（第 5 轮复查修正）。** 第 3 轮在单设备全体离开场景下曾将 `lastDeviceByPath` 清理视作行为惰性的内存卫生，因为 `deviceStates` 与 `lastMounts` 都已按 attempted 设备清理；第 5 轮证明在共享设备部分路径离开后又以失败 `stat()` 重入时，该清理本身也独立承重。
 - **不可达的合成新鲜度载荷已删除**，见上方第 2 轮更正。
 
 ### 第 3 轮验证计数
@@ -214,20 +214,44 @@
 第 5 轮评审（基于 `31092d3f39a`）、沙箱验证发现 F-1…F-4 以及与 `#19883`（统一 daemon 状态轮询与剪贴板诊断导出）的合并，共闭合以下七类契约与夹具缺口：
 
 - **携带读数的时间注解现在能在真实 monitor 载荷上触发（R5-1 / F-1）。** 因为 `snapshot.sampledAtMs` 只在完整采样时推进，单调时钟下 `mount.sampledAtMs < snapshot.sampledAtMs` 永不成立。`formatDiskDiagnosticsText` 改为取同一快照中的最新读数 `newestReading = Math.max(snapshot.sampledAtMs, ...mounts.map(m => m.sampledAtMs ?? 0))`，对 `mount.sampledAtMs < newestReading` 的携带挂载点标注 `[last real reading: ...]`，并在部分采样时于顶部 `Sampled at:` 行标注 `(last complete: ...)` 或 `(partial sample)`。
-- **保留 inode 告警时同步携带上次实测的 inode 数值与阈值（R5-3）。** 既有 inode 告警的设备在下一拍返回有效字节但无可用 inode 数据（`files < 1_000` 或 `files === 0`）时，监测器同步携带上次实测的 `freeInodes`/`totalInodes`/`freeInodeRatio` 与 inode 阈值，避免 daemon issue、侧栏提示条、Runtime 行与诊断卡片退回字节措辞（把剩余一半空间的磁盘说成字节不足）。`ok` 状态挂载点在无可用 inode 数据时仍保持 `null`。
+- **保留 inode 告警时同步携带上次实测的 inode 数值与阈值（R5-3）。** 既有 inode 告警的设备在下一拍返回有效字节但无可用 inode 数据时（`hasInodes` 要求 `files` 与 `ffree` 均为有限数、`files >= 1_000` 且 `0 <= ffree <= files`，因此非有限读数或 `ffree > files` 同样走该分支），监测器同步携带上次实测的 `freeInodes`/`totalInodes`/`freeInodeRatio` 与 inode 阈值，避免 daemon issue、侧栏提示条、Runtime 行与诊断卡片退回字节措辞（把剩余一半空间的磁盘说成字节不足）。`ok` 状态挂载点在无可用 inode 数据时仍保持 `null`。
 - **Runtime 概览行在冷启动部分采样且 `level === 'ok'` 时不再宣称「健康」（F-4）。** `formatDiskRuntimeValue` 在 `level === 'ok'` 且 `sampledAtMs === 0 || mounts.length === 0` 时统一返回 `Sampling…`，消除与保留的危急 issue 行和错误徽章的矛盾，同时部分采样已检出 `critical`/`warning` 时仍正常显示告警级别。
 - **剪贴板诊断导出（`#19883`）对齐未采样与部分采样规则。** `DaemonStatusDialog` 的 `exportIssues` 在更新的 summary 处于 `enabled === true && sampledAtMs === 0` 时保留缓存 full 报告中的 `daemon_disk_*`（且 `!showDiskSpaceCard`）与 `system_overloaded` 行；`daemon-status-export.ts` 在 `sampledAtMs === 0 && mounts.length > 0` 时展示挂载点并标注 `(partial sample)`，不再被 `Level: not yet sampled` 隐藏。
 - **两条清理环路（`lastDeviceByPath` 与 `lastMounts`）均被独立观测且各自承重（R6-2）。** 仅删 `lastDeviceByPath` 清理会在共享设备一条路径先离开、兄弟路径随后离开且先离开路径以失败 `stat()` 重入时复活危急态；仅删 `lastMounts` 清理会在新路径解析到已离开设备且 `statfs()` 失败时复活旧挂载点。
-- **夹具保真与断言收紧（R5-2、R5-4、R5-5 / F-2、R4-7 / F-3）。** 删除 `DaemonStatusDialog.test.tsx` 中遮蔽共享导入的本地 `topBadgeText`；把 rate-limit 拒绝数断言改为精准读取 `Rate-limit rejects` 行的数值 `<span>`（`'29'`，不再被 `http://localhost:4170` 误满足）；将 `DaemonStatusDialog.freshness.test.tsx` 中强改标签的恢复夹具替换为真实 20 GiB 恢复读数并在工厂中强制校验 `warnExitBytes <= freeBytes`；补上磁盘 `enabled: false` 清除臂（闭合第 4 轮延后项）；中英文设计文档同步标注第 3 轮已被第 4 轮取代的 `sampledAtMs` 规则。
+- **夹具保真与断言收紧（R5-2、R5-4、R5-5 / F-2、R4-7 / F-3）。** 删除 `DaemonStatusDialog.test.tsx` 中遮蔽共享导入的本地 `topBadgeText`；把 rate-limit 拒绝数断言改为精准读取 `Rate-limit rejects` 行的数值 `<span>`（`'29'`，不再被 `http://localhost:4170` 误满足）；将 `DaemonStatusDialog.freshness.test.tsx` 中强改标签的恢复夹具替换为真实 20 GiB 恢复读数并在工厂中强制校验 `warnExitBytes <= freeBytes`；补上一条磁盘监控清除臂（其 `enabled: false` 载荷已在第 6 轮改为生产者真正会发出的「省略 `diskSpace`」形状）；中英文设计文档同步标注第 3 轮已被第 4 轮取代的 `sampledAtMs` 规则。
 
 ### 第 5 轮验证计数
 
 - `disk-space-monitor.test.ts`：26 个用例（补齐携带 inode 数值/文案/健康态不携带断言、第 3 拍不复活断言，以及 `lastDeviceByPath` 与 `lastMounts` 两条独立清理杀手用例）。
 - `daemon-disk-copy.test.ts`：5 个用例（用真实 monitor 形态的双挂载不完整 tick 验证 `[last real reading: ...]` 与部分采样头部，并新增部分采样 `formatDiskRuntimeValue` 臂）。
-- `DaemonStatusDialog.freshness.test.tsx`：8 个用例（真实 20 GiB 恢复夹具与阈值不变量、磁盘 `enabled: false` 清除臂、以及 `#19883` 剪贴板导出未采样保留与部分危急去重臂）。
+- `DaemonStatusDialog.freshness.test.tsx`：8 个用例（真实 20 GiB 恢复夹具与阈值不变量、一条磁盘监控清除臂——第 6 轮重塑其形状、以及 `#19883` 剪贴板导出未采样保留与部分危急去重臂）。
 - `daemon-status-export.test.ts`：12 个用例（新增冷启动部分采样危急磁盘导出臂）。
 - `DaemonStatusDialog.test.tsx`：128 个用例（启用共享 `topBadgeText` 导入并按行断言 rate-limit 求和）。
-- 生产变异矩阵：13/13 守卫全部击杀且逐行字节级还原（R5-1 `newestReading`、R5-2 单层 rate-limit、R5-3 `carryInodes`、R6-2 仅删 `lastDeviceByPath`/仅删 `lastMounts`/双删、F-4 部分采样 `ok` 文案、第 4 轮延后项磁盘禁用、`#19883` 导出未采样磁盘/未采样负载/部分去重/部分挂载点渲染，以及部分采样头部）。
+- 生产变异矩阵：13/13 守卫全部击杀且逐行字节级还原（R5-1 `newestReading`、R5-2 单层 rate-limit、R5-3 `carryInodes`、R6-2 仅删 `lastDeviceByPath`/仅删 `lastMounts`/双删、F-4 部分采样 `ok` 文案、磁盘监控清除臂、`#19883` 导出未采样磁盘/未采样负载/部分去重/部分挂载点渲染，以及部分采样头部）。
+
+## 第 6 轮评审加固：携带读数的身份与新鲜度（2026-12-12）
+
+第 6 轮评审（基于 `8ca90d2d0c7`）提出七条建议，它们共享同一根因：携带读数沿用了上一拍的**身份**与**新鲜度**字段，而对话框的抑制规则只看级别。每条都先用真实生产者复现再修：
+
+- **携带挂载不再指向已离开的路径（R5-1）。** issue 文案与复制诊断打印的是 `probePath`，因此折进循环改为按本轮仍在监测的路径重建它。已复现：同一设备上的 `/data/old` 与 `/data/keep`，前者离开而后者 `statfs` 失败时，每个失败轮次都会为已不监测的路径报出 `Disk space critically low on /data/old`。
+- **携带轮次的角色归属不再收窄（R5-1）。** `rolesByPath` 改为按路径保存角色集合而非后写覆盖，因此同一路径被两个角色命中（`--workspace /tmp`）时，采样轮与携带轮都报告两个角色。已复现：`['workspace','tmpdir']` 曾塌缩为 `['workspace']`。
+- **携带的 inode 数值带有自己的读取时间（R5-2）。** 新增可选 `inodesSampledAtMs`：当某轮重读字节但携带 inode 计数时，它停留在原始 inode 读取时刻，两个复制面都会标注。携带条件的 warning 半边现在也有见证：把 `carryInodes` 收窄为 `critical` 会让 warning 用例变红。
+- **全携带轮次可与全新采样区分（R5-3）。** 新增可选 `tickSampledAtMs` 记录最近一次尝试（即使全部探测失败）；卡片与工具栏导出都会打印 `no reading since … last attempt …`，并按该时钟标注携带行。已复现：全部探测失败六小时后，复制文本与一次全新完整采样逐字节相同。
+- **不完整的告警轮次不能挤掉未复验的危急行（R5-4）。** 抑制规则改为按严重度判定：完整采样重新推导所有磁盘行，不完整采样只能挤掉不高于自身严重度的缓存行。已复现：部分 `warning` 读数曾挤掉缓存的 `daemon_disk_critical` 并把徽章从 Error 降为 Warning。`isDiskIssueCode` 与负载 `enabled === true` 两个合取项现在各有专用用例。
+- **夹具与生产者实际输出一致（R5-5）。** 与 `daemon_disk_low` 行配对的陈旧 full 报告改为 warning 级快照；「无磁盘监控」用例改为完全省略 `runtime.diskSpace`，不再臆造 `enabled: false`；monitor 套件两处注释改为与其夹具相符。
+- **格式化器声称收窄并钉住（R5-6）。** 紧凑格式化器覆盖提示条、卡片、Runtime 行与卡片复制——不包括工具栏导出，后者有意使用 IEC 二进制单位。新增跨界面用例钉住该差异，把导出改回紧凑单位即变红。
+- **文档证据自洽（R5-7）。** 第 3 轮变异说明限定于其自身夹具；状态行覆盖第 2–6 轮；inode 携带条件按 `hasInodes` 实际判定书写；删除「闭合第 4 轮延后项」的说法；恢复中文机制子句。
+- **延后探针项已闭合。** 注入 bridge 的用例不再声称准入负载检查会执行（注入 bridge 会绕过总准入）；新增用例捕获 `createServeApp` 在内部创建 bridge 上安装的准入谓词，并在同一危急磁盘快照下真正运行它。
+
+### 第 6 轮验证计数
+
+- `disk-space-monitor.test.ts`：30 个用例（新增携带 `probePath` 改名、多角色保留、warning 与 critical 两级的 inode 时间戳、全失败轮的尝试时钟）。
+- `daemon-disk-copy.test.ts`：7 个用例（新增全携带轮的表头/行标注与携带 inode 标注）。
+- `daemon-status-export.test.ts`：14 个用例（新增携带/停摆标注与 IEC 对紧凑的跨界面钉桩）。
+- `DaemonStatusDialog.freshness.test.tsx`：11 个用例（新增不完整 warning 保留、非磁盘行去重、禁用负载时导出丢弃）。
+- `server-default-bridge-wiring.test.ts`：22 个用例（新增真实准入谓词用例）。
+- CLI 5 文件合计 132 个用例；Web Shell 10 文件合计 236 个用例；SDK 公开类型围栏 35 个用例。全量 workspace 构建、全仓 typecheck、Prettier、ESLint、oxlint 与 TS 行数棘轮全部通过；diff 级测试体积门禁无 RED。
+- 生产变异矩阵：15/15 守卫全部击杀且字节级还原（携带 `probePath`、角色累积、inode 时间戳、`carryInodes` warning 半边、尝试时钟发布、卡片表头/行/inode 标注、导出携带/停摆/inode 标注、导出 IEC 单位、按严重度保留、`isDiskIssueCode` 合取、导出保留严重度、负载 `enabled` 合取）。
 
 ## 开放问题
 

@@ -48,8 +48,14 @@ export interface DiskSpaceMountSnapshot {
   readonly probePath: string;
   readonly paths: readonly string[];
   readonly roles: readonly DiskSpaceTargetRole[];
-  /** Epoch ms when this mount was genuinely read (not carried forward). */
+  /** Epoch ms when this mount's byte figures were genuinely read. */
   readonly sampledAtMs?: number;
+  /**
+   * Epoch ms when the inode figures were genuinely read. Differs from
+   * `sampledAtMs` on a tick that re-read bytes but carried inode figures, so a
+   * stale inode count is never presented as a live one.
+   */
+  readonly inodesSampledAtMs?: number;
   readonly level: DiskSpaceLevel;
   readonly reason: DiskSpaceReason | null;
   readonly freeBytes: number;
@@ -73,6 +79,12 @@ export interface DiskSpaceSnapshot {
   readonly level: DiskSpaceLevel;
   /** Epoch ms of the last fully completed sample; 0 until then. */
   readonly sampledAtMs: number;
+  /**
+   * Epoch ms of the latest sampling attempt, whether or not it read anything.
+   * Consumers compare it against the mount readings to tell a tick that carried
+   * every device apart from a genuinely fresh complete sample.
+   */
+  readonly tickSampledAtMs?: number;
   readonly mounts: readonly DiskSpaceMountSnapshot[];
 }
 
@@ -307,7 +319,9 @@ export function createDiskSpaceMonitor(
     const attemptedDevices = new Set<string>();
     const targetedPaths = new Set<string>();
     let unresolvedTargets = 0;
-    const rolesByPath = new Map<string, DiskSpaceTargetRole>();
+    // One path can be targeted under several roles (`--workspace /tmp`), so keep
+    // every role: a carried tick must not narrow the attribution.
+    const rolesByPath = new Map<string, Set<DiskSpaceTargetRole>>();
 
     for (const target of rawTargets) {
       if (disposed) return latest;
@@ -315,7 +329,9 @@ export function createDiskSpaceMonitor(
       if (!trimmed) continue;
       const normalized = path.resolve(trimmed);
       targetedPaths.add(normalized);
-      rolesByPath.set(normalized, target.role);
+      const pathRoles = rolesByPath.get(normalized) ?? new Set();
+      pathRoles.add(target.role);
+      rolesByPath.set(normalized, pathRoles);
       const resolved = await resolveStatTarget(normalized, statFn);
       if (!resolved) {
         unresolvedTargets += 1;
@@ -435,6 +451,11 @@ export function createDiskSpaceMonitor(
         level,
         reason,
         sampledAtMs: tickSampledAtMs,
+        inodesSampledAtMs: hasInodes
+          ? tickSampledAtMs
+          : carryInodes
+            ? (prevMount.inodesSampledAtMs ?? prevMount.sampledAtMs)
+            : undefined,
         freeBytes,
         totalBytes,
         freeRatio,
@@ -524,13 +545,15 @@ export function createDiskSpaceMonitor(
       for (const normalized of targetedPaths) {
         if (lastDeviceByPath.get(normalized) !== key) continue;
         paths.push(normalized);
-        const role = rolesByPath.get(normalized);
-        if (role) roles.add(role);
+        for (const role of rolesByPath.get(normalized) ?? []) roles.add(role);
       }
-      // Retain the level, byte/inode figures AND the actual reading time, but
+      // Retain the level, byte/inode figures AND the actual reading times, but
       // rebuild target attribution so a departed path is not still advertised.
+      // `probePath` is what issue text and copied diagnostics print, so it must
+      // name a path this tick still monitors, not the one that founded the group.
       mounts.push({
         ...carried,
+        probePath: paths[0] ?? carried.probePath,
         paths: paths.length > 0 ? paths : carried.paths,
         roles:
           roles.size > 0
@@ -549,6 +572,7 @@ export function createDiskSpaceMonitor(
       enabled: true,
       level: aggregateLevel,
       sampledAtMs: completeSample ? tickSampledAtMs : latest.sampledAtMs,
+      tickSampledAtMs,
       mounts,
     };
     return latest;
