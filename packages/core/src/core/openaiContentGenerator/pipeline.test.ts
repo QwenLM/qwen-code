@@ -5,6 +5,7 @@
  */
 
 import type { Mock } from 'vitest';
+import { testPipelineModalitySources } from './__tests__/pipeline-modality-sources.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type OpenAI from 'openai';
 import type { Candidate, GenerateContentParameters, Part } from '@google/genai';
@@ -6626,6 +6627,13 @@ describe('ContentGenerationPipeline', () => {
 
       await streamed(chunkOf({ content: 'Hello' }, 'stop'));
     });
+
+    testPipelineModalitySources(() => ({
+      mockConfig,
+      mockClient,
+      mockConverter,
+      userRequest,
+    }));
 
     it('should collect all OpenAI chunks for logging even when Gemini responses are filtered', async () => {
       const finalResponse = responseOf(

@@ -9163,6 +9163,33 @@ describe('LlmChat', async () => {
       expect(history).toContain('current-pdf');
     });
 
+    it.each(['exact', 'fallback'])('records the %s route map', async (kind) => {
+      const model = 'route-model';
+      const authType = AuthType.USE_OPENAI;
+      const configSources = { modalities: { kind: 'computed' } };
+      const stream = vi.fn().mockResolvedValueOnce(textStream('seen'));
+      const generation = { model, authType, maxRetries: 0, modalities: {} };
+      const resolve = vi.fn().mockResolvedValue({
+        ...fallbackRoute(model, stream, generation),
+        retryAuthType: authType,
+        configSources,
+      });
+      if (kind === 'fallback') {
+        wireFallbacks([model], resolve);
+        streamMock().mockRejectedValueOnce(tpmCapacityError());
+        await sendDrain('test', 'fallback-sources');
+      } else {
+        mockResolver(resolve);
+        const route = 'openai:route-model\0https://route.example.com/v1\0';
+        const input = { message: 'test' };
+        await drain(await chat.sendMessageStream(route, input, 'sources'));
+      }
+      expect(resolve).toHaveBeenCalledOnce();
+      expect(stream).toHaveBeenCalledOnce();
+      const view = chat.getDispatchedRequest()?.runtimeView;
+      expect(view?.configSources).toBe(configSources);
+    });
+
     it('fails an exact image route without entering the fallback chain', async () => {
       const capacityError = Object.assign(new Error('vision unavailable'), {
         status: 503,

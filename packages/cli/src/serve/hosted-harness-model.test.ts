@@ -20,6 +20,7 @@ import * as sessionTracing from '@qwen-code/qwen-code-core/telemetry/session-tra
 import * as telemetrySdk from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 import type { Span } from '@opentelemetry/api';
 import { createHash } from 'node:crypto';
+import { childModelWithoutConfigSources } from './__tests__/hosted-child-model.js';
 import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
@@ -914,6 +915,31 @@ describe('Hosted Harness model boundary', () => {
       expect(switchModel).not.toHaveBeenCalled();
     },
   );
+
+  it('clears the pre-resolution stub when the resolved view has no source map', async () => {
+    const model = config([
+      { type: LlmEventType.Content, value: 'done' },
+      { type: LlmEventType.Finished },
+    ]);
+    const { prepared, selection } = childModelWithoutConfigSources(
+      state.config,
+    );
+    let sourcesInTurn: unknown = 'unset';
+    model.sendMessageStream.mockImplementation(
+      async function* (_request, _signal, _promptId, options) {
+        await (
+          options as { onPreparedRequest: LlmPreparedRequestCallback }
+        ).onPreparedRequest(prepared);
+        sourcesInTurn = getRuntimeContentGenerator()?.configSources;
+        yield { type: LlmEventType.Content, value: 'done' };
+        yield { type: LlmEventType.Finished };
+      },
+    );
+    await expect(
+      runHostedHarnessTextTurn({ ...input, ...selection }),
+    ).resolves.toMatchObject({ text: 'done' });
+    expect(sourcesInTurn).toBeUndefined();
+  });
 
   it('restores a configured endpoint by exact route and uses its registry key', async () => {
     config([]);

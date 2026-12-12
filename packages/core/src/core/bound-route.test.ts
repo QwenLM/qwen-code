@@ -111,6 +111,23 @@ describe('bound-route', () => {
     });
   });
 
+  it("keeps the exact route's modality sources when building request overrides", () => {
+    const configSources = { modalities: { kind: 'modelProviders' as const } };
+    const overrides = buildRequestOverrides(
+      {
+        contentGenerator: makeGenerator(),
+        contentGeneratorConfig: {
+          model: 'target',
+          authType: AuthType.USE_OPENAI,
+        },
+        configSources,
+      },
+      undefined,
+      false,
+    );
+    expect(overrides?.configSources).toBe(configSources);
+  });
+
   it('returns undefined when contentGenerator is not initialized yet', () => {
     const config = {
       getContentGenerator: vi.fn().mockReturnValue(undefined),

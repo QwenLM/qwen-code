@@ -8,6 +8,7 @@ import type { Config } from '../config/config.js';
 import type {
   ContentGenerator,
   ContentGeneratorConfig,
+  ContentGeneratorConfigSources,
 } from './contentGenerator.js';
 
 export interface BoundContentGeneratorRoute {
@@ -18,6 +19,7 @@ export interface BoundContentGeneratorRoute {
 export interface RequestOverrides {
   contentGenerator: ContentGenerator;
   contentGeneratorConfig?: ContentGeneratorConfig;
+  configSources?: ContentGeneratorConfigSources;
   retryAuthType?: string;
   retryErrorCodes?: readonly number[];
   allowPersistentRetry?: boolean;
@@ -26,6 +28,7 @@ export interface RequestOverrides {
 export interface ExactRouteSpec {
   contentGenerator: ContentGenerator;
   contentGeneratorConfig: ContentGeneratorConfig;
+  configSources?: ContentGeneratorConfigSources;
   retryAuthType?: string;
   retryErrorCodes?: readonly number[];
 }
@@ -62,6 +65,7 @@ export function buildRequestOverrides(
     return {
       contentGenerator: exactRoute.contentGenerator,
       contentGeneratorConfig: exactRoute.contentGeneratorConfig,
+      configSources: exactRoute.configSources,
       retryAuthType: exactRoute.retryAuthType,
       retryErrorCodes: exactRoute.retryErrorCodes,
       allowPersistentRetry: allowPreparedPersistentRetry,

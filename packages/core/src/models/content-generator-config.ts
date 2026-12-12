@@ -34,7 +34,12 @@ import {
   AUTH_ENV_MAPPINGS,
   MODEL_GENERATION_CONFIG_FIELDS,
 } from './constants.js';
+import { findDeclaredModelEntry, sameModalities } from './model-declaration.js';
 import type { ResolvedModelConfig } from './types.js';
+import type {
+  ContentGeneratorConfigSource,
+  ContentGeneratorConfigSources,
+} from '../core/contentGenerator.js';
 import {
   clampReasoningEffort,
   getGptReasoningCapabilities,
@@ -211,6 +216,105 @@ function applyAgentReasoningEffort(
   }
 }
 
+/** Call a Config accessor, treating a missing or throwing one as absent. */
+function safeCall<T>(read: () => T | undefined): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Track where a per-agent config's `modalities` came from.
+ *
+ * The session's sources map describes the primary model and only the primary
+ * model; reusing it for an agent on another model makes a refusal name a
+ * setting the agent never read (QwenLM/qwen-code#16185). Resolution here
+ * mirrors the two layers the builder applies, in the same order, so the answer
+ * matches the value actually on the agent's config.
+ *
+ * Registry-vs-raw is decided on the model's own `generationConfig` entry, not
+ * on `ResolvedModelConfig.generationConfig`: the registry fills a missing
+ * modalities with the name-based default, which would make every model look
+ * provider-declared.
+ */
+export function resolveAgentModalitiesSource(
+  base: Config,
+  authOverrides: AuthOverrides,
+  model: string,
+  resolvedModel?: ResolvedModelConfig,
+): ContentGeneratorConfigSource {
+  // A partially-built Config (tests, a view created before models are loaded)
+  // can throw here; the fallback below is the correct answer for it anyway.
+  const providers = safeCall(() => base.getModelProvidersConfig?.());
+  const declared =
+    resolvedModel && providers
+      ? findDeclaredModelEntry(
+          resolvedModel,
+          providers,
+          safeCall(() =>
+            base.getModelsConfig?.()?.getProviderProtocolConfig?.(),
+          ),
+        )
+      : undefined;
+  if (resolvedModel && providers) {
+    if (
+      declared?.generationConfig?.modalities !== undefined &&
+      // The registry canonicalises `modalities` away for a family whose
+      // capabilities are fixed by the name, so the entry's value is not what
+      // the agent runs with. Labelling that as provider-declared would aim a
+      // refusal at a key that already asks for the refused modality — the same
+      // false declaration ModelsConfig guards against on the primary path.
+      sameModalities(
+        declared.generationConfig.modalities,
+        resolvedModel.generationConfig.modalities,
+      )
+    ) {
+      return {
+        kind: 'modelProviders',
+        authType: resolvedModel.authType,
+        modelId: resolvedModel.id,
+        detail: 'generationConfig.modalities',
+      };
+    }
+  }
+  // Same provider with no registry route: the builder kept the parent's
+  // settings-declared modalities, which the session's map already describes.
+  if (!resolvedModel && base.getAuthType?.() === authOverrides.authType) {
+    return base.getContentGeneratorConfigSources?.()['modalities'] ?? COMPUTED;
+  }
+  // A provider switch with no registry route cleared every generation-config
+  // field, so nothing detected this value and the settings layer is never
+  // re-merged into an inherited agent config. Claiming the name-based default
+  // would aim a refusal at keys that decided nothing.
+  if (!resolvedModel) return { kind: 'default' };
+  // Everything else was either name-detected by the registry or left as the
+  // field's default; neither was read from a setting that names this model.
+  // `via` records the provider route the value was derived through, so a
+  // refusal does not offer `model.generationConfig.modalities` to an agent
+  // whose route came from `modelProviders` (QwenLM/qwen-code#16185). A
+  // built-in route has no provider entry to declare the value on, so naming
+  // that route as `via` would point a refusal at a key that does not exist —
+  // the primary path omits `via` in exactly that case.
+  return {
+    ...COMPUTED,
+    detail: `auto-detected from '${model}'`,
+    ...(declared && resolvedModel
+      ? {
+          via: {
+            kind: 'modelProviders' as const,
+            authType: resolvedModel.authType,
+            modelId: resolvedModel.id,
+            detail: 'generationConfig',
+          },
+        }
+      : {}),
+  };
+}
+
+const COMPUTED: ContentGeneratorConfigSource = { kind: 'computed' };
+
 function buildInheritedAgentContentGeneratorConfig(
   base: Config,
   modelId: string | undefined,
@@ -332,6 +436,25 @@ export async function createRuntimeContentGeneratorView(
     authOverrides,
     options,
   );
+  const sameProvider =
+    authOverrides.authType === base.getContentGeneratorConfig().authType;
+  // The session's source map describes the primary model only; an agent on a
+  // different model must carry its own, or a refusal quotes a setting the
+  // agent never read (QwenLM/qwen-code#16185).
+  const configSources: ContentGeneratorConfigSources =
+    modelId === undefined && sameProvider
+      ? // Same model, same provider: the session's sources describe this copy.
+        { ...(base.getContentGeneratorConfigSources?.() ?? {}) }
+      : {
+          modalities: resolveAgentModalitiesSource(
+            base,
+            authOverrides,
+            contentGeneratorConfig.model,
+            modelId
+              ? resolveRouteModel(base, modelId, authOverrides)
+              : undefined,
+          ),
+        };
   const contentGenerator = options.requireCachedCredentials
     ? await createContentGenerator(
         contentGeneratorConfig,
@@ -343,7 +466,23 @@ export async function createRuntimeContentGeneratorView(
         contentGeneratorConfig,
         contentGeneratorOwner,
       );
-  return { contentGenerator, contentGeneratorConfig };
+  return { contentGenerator, contentGeneratorConfig, configSources };
+}
+
+/** The registry entry `buildAgentContentGeneratorConfig` resolves for `modelId`. */
+function resolveRouteModel(
+  base: Config,
+  modelId: string,
+  authOverrides: AuthOverrides,
+): ResolvedModelConfig | undefined {
+  const modelsConfig = base.getModelsConfig?.();
+  return modelsConfig?.getResolvedModel?.(
+    authOverrides.authType as AuthType,
+    modelId,
+    authOverrides.registryBaseUrl !== undefined
+      ? authOverrides.registryBaseUrl
+      : authOverrides.baseUrl,
+  );
 }
 
 function openAiApiPrefix(

@@ -14656,6 +14656,36 @@ describe('Model Switching and Config Updates', () => {
         },
       );
     });
+
+    it.each([true, false])(
+      'prefers available view sources (%s)',
+      async (own) => {
+        const { runWithRuntimeContentGenerator } = await import(
+          '../agents/runtime/agent-context.js'
+        );
+        const parent = { model: 'parent-model', authType: AuthType.QWEN_OAUTH };
+        const config = configWithInstanceFields(generator(), parent);
+        Object.assign(config, {
+          contentGeneratorConfigSources: { modalities: { kind: 'settings' } },
+        });
+        const source = () =>
+          config.getContentGeneratorConfigSources()['modalities']?.kind;
+        const computed = { modalities: { kind: 'computed' as const } };
+        await runWithRuntimeContentGenerator(
+          {
+            contentGenerator: generator(),
+            contentGeneratorConfig: own
+              ? { model: 'agent-model', authType: AuthType.USE_OPENAI }
+              : parent,
+            configSources: own ? computed : undefined,
+          },
+          async () => {
+            expect(source()).toBe(own ? 'computed' : 'settings');
+          },
+        );
+        expect(source()).toBe('settings');
+      },
+    );
   });
 
   /** An initialized-looking Config with `mcpServers` in its settings layer. */
