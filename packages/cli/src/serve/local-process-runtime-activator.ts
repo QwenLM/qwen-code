@@ -90,7 +90,7 @@ export class LocalProcessRuntimeActivator {
   private readonly generations = new Map<string, Generation>();
   private readonly epochs = new Map<string, number>();
   private firstCleanupFailure?: unknown;
-  private readonly pendingStops = new Set<Promise<void>>();
+  private readonly pendingStops = new Map<Generation, Promise<void>>();
   private readonly draining = new Set<WorkspaceRuntime>();
   private readonly revoked = new Set<WorkspaceRuntime>();
   private readonly reloading = new Set<WorkspaceRuntime>();
@@ -118,9 +118,7 @@ export class LocalProcessRuntimeActivator {
     }
     if (!generation) {
       const limit = this.options.maxWorkers ?? 4;
-      // A generation whose cleanup failed is retained in the map (stop()
-      // rethrows a non-ProcessExitError terminate rejection before the
-      // delete), so the map count is the figure that diverges upward.
+      // A failed stop still occupies its slot until the registry releases it.
       const admitted = this.generations.size;
       let eviction: Promise<void> | undefined;
       if (admitted > limit)
@@ -265,8 +263,13 @@ export class LocalProcessRuntimeActivator {
     this.reloading.delete(runtime);
   }
   private async stopWorkspace(runtime: WorkspaceRuntime): Promise<void> {
-    await Promise.all(
-      [...this.generations.values()]
+    // The worker slot is released before its output directory is removed.
+    const targets = new Set([
+      ...this.generations.values(),
+      ...this.pendingStops.keys(),
+    ]);
+    const results = await Promise.allSettled(
+      [...targets]
         .filter((g) => g.scope.runtime === runtime)
         .map((g) =>
           this.stop(
@@ -277,26 +280,27 @@ export class LocalProcessRuntimeActivator {
           ),
         ),
     );
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
   }
   close(): Promise<void> {
     this.closed = true;
     this.closePromise ??= (async () => {
-      const stops = [...this.generations.values()].map((g) =>
-        this.stop(
-          g,
-          new ManagedRuntimeReleasedError('Managed Runtime Gateway stopped.'),
-        ),
-      );
-      // A stop whose generation already left the map (the slot is freed
-      // before the fallible rm) is awaited by nobody else; pendingStops is.
-      await Promise.allSettled([...stops, ...this.pendingStops]);
-      // A recorded cleanup failure outranks the registry's aggregate: both
-      // describe the same teardown, and the recorded one is the cause.
-      // Cleanup failures that settled before close() was called are not in
-      // the map anymore, so the rejection is instance state, not membership.
-      await this.registry.shutdown().catch((error: unknown) => {
-        if (this.firstCleanupFailure === undefined) throw error;
-      });
+      // Prefer failures from stops initiated by this close over older work.
+      const pending = [...this.pendingStops.values()];
+      const stops = [...this.generations.values()]
+        .filter((g) => !g.stop)
+        .map((g) =>
+          this.stop(
+            g,
+            new ManagedRuntimeReleasedError('Managed Runtime Gateway stopped.'),
+          ),
+        );
+      const results = await Promise.allSettled([...stops, ...pending]);
+      // A surviving child takes precedence over any output cleanup error.
+      await this.registry.shutdown();
+      const failure = results.find((result) => result.status === 'rejected');
+      if (failure) throw failure.reason;
       if (this.firstCleanupFailure !== undefined)
         throw this.firstCleanupFailure;
     })();
@@ -446,22 +450,24 @@ export class LocalProcessRuntimeActivator {
   private stop(g: Generation, reason: Error): Promise<void> {
     if (g.stop) return g.stop;
     g.retiring = true;
-    g.controller.abort(reason);
+    const releaseSlot = () => {
+      if (this.generations.get(g.key) === g) this.generations.delete(g.key);
+    };
     g.stop = (async () => {
       await g.endpoint.catch(() => {});
       if (g.tracked) {
         try {
           await g.tracked.terminate();
         } catch (error) {
-          if (!(error instanceof ProcessExitError)) throw error;
+          if (!(error instanceof ProcessExitError)) {
+            // Termination can time out before the registry observes the exit.
+            void g.tracked.registryReleased.then(releaseSlot);
+            throw error;
+          }
           this.log(g, 'terminated');
         }
       }
-      // The tree is proven down past this point, so the slot can go even
-      // when the rm below fails. A non-ProcessExitError terminate
-      // rejection leaves the entry — and with it `retiring`, the capacity
-      // count and workspaceActivity() — intact.
-      if (this.generations.get(g.key) === g) this.generations.delete(g.key);
+      releaseSlot();
       await rm(g.boot.outputRoot, { recursive: true, force: true });
       this.log(g, 'released');
       g.resolveExit();
@@ -471,9 +477,11 @@ export class LocalProcessRuntimeActivator {
       this.firstCleanupFailure ??= error;
       throw error;
     });
-    const pending = g.stop.catch(() => {});
-    this.pendingStops.add(pending);
-    void pending.finally(() => this.pendingStops.delete(pending));
+    this.pendingStops.set(g, g.stop);
+    const settled = () => this.pendingStops.delete(g);
+    void g.stop.then(settled, settled);
+    // Abort listeners can synchronously request another stop.
+    g.controller.abort(reason);
     return g.stop;
   }
   private log(g: Generation, event: string): void {
