@@ -1087,18 +1087,33 @@ describe('workflow wiring', () => {
       author: { login: 'maintainer', __typename: 'User' },
       authorAssociation: 'COLLABORATOR',
     };
-    const gate = { createdAt: '2026-12-11T06:38:58Z' };
-    const commit = { oid: HEAD, status: { context: gate } };
+    const start = {
+      context: CONTEXT,
+      description: 'Evaluating approvals',
+      created_at: '2026-12-11T06:38:55Z',
+    };
+    const gate = {
+      context: CONTEXT,
+      description: '0/1 non-bot approvals',
+      created_at: '2026-12-11T06:38:58Z',
+    };
     const pr = {
       number: 19891,
       isCrossRepository: true,
       headRefOid: HEAD,
       reviews: { nodes: [review] },
       timelineItems: { nodes: [] },
-      commits: { nodes: [{ commit }] },
     };
     const github = {
-      rest: { actions: {} },
+      rest: {
+        actions: {},
+        repos: {
+          listCommitStatusesForRef: async ({ ref }) => {
+            assert.equal(ref, HEAD);
+            return { data: [gate, start] };
+          },
+        },
+      },
       paginate: async (_, options) => {
         assert.equal(options.workflow_id, 'approval-gate-signal.yml');
         assert.equal(options.status, 'action_required');
@@ -1119,7 +1134,13 @@ describe('workflow wiring', () => {
     run.head_sha = OLD;
     assert.deepEqual(await scan(), []);
     run.head_sha = HEAD;
-    gate.createdAt = '2026-12-12T05:39:00Z';
+    // A dismissal raced the previous evaluation's final success write.
+    start.created_at = '2026-12-12T05:38:25Z';
+    gate.created_at = '2026-12-12T05:38:36Z';
+    gate.description = '1/1 non-bot approvals';
+    assert.deepEqual(await scan(), expected);
+    start.created_at = '2026-12-12T05:38:50Z';
+    gate.created_at = '2026-12-12T05:39:00Z';
     assert.deepEqual(await scan(), []);
     gate.description = 'Evaluating approvals';
     assert.deepEqual(await scan(), expected);
