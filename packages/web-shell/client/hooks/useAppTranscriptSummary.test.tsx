@@ -9,6 +9,11 @@ import {
   useAppTranscriptSummary,
   type AppTranscriptSummaryResult,
 } from './useAppTranscriptSummary';
+import {
+  publishBackgroundAgentResolutions,
+  resetBackgroundAgentResolutionsForTesting,
+} from './background-agent-resolutions';
+import { hasActiveTaskActivity } from '../utils/taskActivity';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -80,6 +85,7 @@ describe('useAppTranscriptSummary', () => {
     root = null;
     container = null;
     testStore.setBlocks([]);
+    resetBackgroundAgentResolutionsForTesting();
   });
 
   function mountHarness(initialProps?: {
@@ -102,6 +108,7 @@ describe('useAppTranscriptSummary', () => {
       renders += 1;
       latest = useAppTranscriptSummary({
         t: noopT,
+        sessionId: 'session-1',
         failedPromptMessageId: props.failedPromptMessageId,
         failedPromptRetryKey: props.failedPromptRetryKey,
         failedPromptRetryMatches: props.failedPromptRetryMatches,
@@ -392,5 +399,103 @@ describe('useAppTranscriptSummary', () => {
     });
     expect(h.getLatest().summary.hasVisibleMessages).toBe(true);
     expect(h.getRenders()).toBe(2);
+  });
+
+  it('keeps the raw and filtered emptiness flags distinct for a notice-only session', () => {
+    // The welcome placeholder gates on the raw projection; the empty state
+    // gates on the filtered one. Collapsing them would show the welcome path
+    // over a session that already has a record.
+    testStore.setBlocks([
+      {
+        id: 's1',
+        kind: 'status',
+        text: 'Active model is now qwen3-coder',
+        source: 'model_switch_summary',
+        clientReceivedAt: 1000,
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+    ]);
+    const h = mountHarness();
+    expect(h.getLatest().summary.hasVisibleMessages).toBe(false);
+    expect(h.getLatest().summary.hasProjectedMessages).toBe(true);
+  });
+
+  it('applies the published agent-resolution overlay so root task activity stops', () => {
+    // A background sub-agent whose tool block never flips terminal: only the
+    // probe (mounted in the transcript leaves) learns it finished. Without the
+    // shared overlay the root keeps task activity active for the session.
+    const agentTool: DaemonTranscriptBlock = {
+      id: 't-agent',
+      kind: 'tool',
+      toolCallId: 'call-agent',
+      title: 'Agent',
+      toolName: 'agent',
+      background: true,
+      status: 'in_progress',
+      rawOutput: { executionMode: 'background', status: 'running' },
+      preview: { kind: 'text', text: 'working' },
+      clientReceivedAt: 1200,
+      createdAt: 1200,
+      updatedAt: 1200,
+    };
+    testStore.setBlocks([userBlock('u1', 'go'), agentTool]);
+    const h = mountHarness();
+    expect(
+      hasActiveTaskActivity(h.getLatest().summary.toolActivityMessages),
+    ).toBe(true);
+    const before = h.getRenders();
+
+    act(() => {
+      publishBackgroundAgentResolutions(
+        'session-1',
+        new Map([['call-agent', { status: 'completed', durationMs: 10 }]]),
+      );
+    });
+
+    expect(h.getRenders()).toBeGreaterThan(before);
+    expect(
+      hasActiveTaskActivity(h.getLatest().summary.toolActivityMessages),
+    ).toBe(false);
+  });
+
+  it('keeps this session overlay when another session publishes', () => {
+    // A subagent detail view mounts the probe for the child and its parent at
+    // once; a single global slot would let one session drop the other's overlay.
+    const agentTool: DaemonTranscriptBlock = {
+      id: 't-agent',
+      kind: 'tool',
+      toolCallId: 'call-agent',
+      title: 'Agent',
+      toolName: 'agent',
+      background: true,
+      status: 'in_progress',
+      rawOutput: { executionMode: 'background', status: 'running' },
+      preview: { kind: 'text', text: 'working' },
+      clientReceivedAt: 1200,
+      createdAt: 1200,
+      updatedAt: 1200,
+    };
+    testStore.setBlocks([userBlock('u1', 'go'), agentTool]);
+    const h = mountHarness();
+    act(() => {
+      publishBackgroundAgentResolutions(
+        'session-1',
+        new Map([['call-agent', { status: 'completed' }]]),
+      );
+    });
+    expect(
+      hasActiveTaskActivity(h.getLatest().summary.toolActivityMessages),
+    ).toBe(false);
+
+    act(() => {
+      publishBackgroundAgentResolutions(
+        'other-session',
+        new Map([['call-other', { status: 'completed' }]]),
+      );
+    });
+    expect(
+      hasActiveTaskActivity(h.getLatest().summary.toolActivityMessages),
+    ).toBe(false);
   });
 });

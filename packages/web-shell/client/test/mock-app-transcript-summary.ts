@@ -6,6 +6,7 @@ import type {
   AppTranscriptSummaryResult,
   UseAppTranscriptSummaryOptions,
 } from '../hooks/useAppTranscriptSummary';
+import { filterModelSwitchMessages } from '../utils/modelSwitchMessages';
 import { getRetryableTurnError } from '../utils/promptAdmission';
 import { getLatestUserBlock } from '../utils/userBlocks';
 
@@ -16,7 +17,10 @@ export function buildMockAppTranscriptSummary(
 ): AppTranscriptSummaryResult {
   return {
     summary: {
-      hasVisibleMessages: messages.length > 0,
+      // Keep the two flags distinct: the welcome placeholder gates on the raw
+      // projection, the empty state on the filtered one. Collapsing them here
+      // would hide a conflation in the real hook from every App-level test.
+      hasVisibleMessages: filterModelSwitchMessages(messages).length > 0,
       hasProjectedMessages: messages.length > 0,
       rawPendingApproval: extractPendingPermission(blocks),
       retryableTurnError: getRetryableTurnError(blocks),

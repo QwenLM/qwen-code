@@ -159,8 +159,15 @@ export function createServeAcpStandbyPool(
           standbyCwd: dir,
           pipeLimits: options.pipeLimits,
         };
-      } catch {
-        return undefined;
+      } catch (error) {
+        // Rethrow so the pool accounts for the failure (backoff + breaker);
+        // swallowing here would silently disable pre-warming for the daemon's
+        // lifetime with no diagnostic.
+        options.onDiagnosticLine?.(
+          `ACP standby launch spec unavailable: ${error instanceof Error ? error.message : String(error)}`,
+          'warn',
+        );
+        throw error;
       }
     },
     onDispose: removeStandbyDir,

@@ -5368,6 +5368,7 @@ export function App({
   const { summary: transcriptSummary, getLatestMessages } =
     useAppTranscriptSummary({
       t,
+      sessionId: connection.sessionId,
       failedPromptMessageId: failedPrompt?.messageId ?? null,
       failedPromptRetryKey,
       failedPromptRetryMatches: failedPromptRetry

@@ -21,6 +21,14 @@ import { parseContextCompressionMeta } from '../utils/contextCompression';
 import { filterModelSwitchMessages } from '../utils/modelSwitchMessages';
 import { getRetryableTurnError } from '../utils/promptAdmission';
 import { getLatestUserBlock } from '../utils/userBlocks';
+import {
+  getBackgroundAgentResolutions,
+  subscribeBackgroundAgentResolutions,
+} from './background-agent-resolutions.js';
+import {
+  reconcileBackgroundAgentResolutions,
+  type BackgroundAgentResolution,
+} from './useMessages.js';
 
 const EMPTY_MESSAGES: readonly Message[] = Object.freeze([]);
 const EMPTY_BLOCKS: readonly DaemonTranscriptBlock[] = Object.freeze([]);
@@ -36,6 +44,7 @@ export function subscribeTranscriptStore(
 
 export interface UseAppTranscriptSummaryOptions {
   readonly t: Translator;
+  readonly sessionId: string | undefined;
   readonly failedPromptMessageId: string | null;
   readonly failedPromptRetryMatches?: (
     blocks: readonly DaemonTranscriptBlock[],
@@ -268,18 +277,33 @@ export function useAppTranscriptSummary(
   const projectedCacheRef = useRef<{
     blocks: readonly DaemonTranscriptBlock[] | undefined;
     t: Translator | undefined;
+    resolutions: ReadonlyMap<string, BackgroundAgentResolution> | undefined;
     messages: Message[];
-  }>({ blocks: undefined, t: undefined, messages: [] });
+  }>({ blocks: undefined, t: undefined, resolutions: undefined, messages: [] });
 
   const projectBlocks = useCallback(
     (blocks: readonly DaemonTranscriptBlock[], t: Translator): Message[] => {
+      // The reconciliation probe runs only in the transcript leaves; apply the
+      // overlay it publishes so root task-activity surfaces see resolved agents
+      // even when the underlying tool block never flips terminal.
+      const resolutions = getBackgroundAgentResolutions(
+        optionsRef.current.sessionId,
+      );
       const cache = projectedCacheRef.current;
-      if (cache.blocks === blocks && cache.t === t) {
+      if (
+        cache.blocks === blocks &&
+        cache.t === t &&
+        cache.resolutions === resolutions
+      ) {
         return cache.messages;
       }
-      const messages = transcriptBlocksToLocalizedMessages(blocks, t);
+      const projected = transcriptBlocksToLocalizedMessages(blocks, t);
+      const messages = resolutions
+        ? reconcileBackgroundAgentResolutions(projected, resolutions)
+        : projected;
       cache.blocks = blocks;
       cache.t = t;
+      cache.resolutions = resolutions;
       cache.messages = messages;
       return messages;
     },
@@ -294,6 +318,7 @@ export function useAppTranscriptSummary(
     blocks: readonly DaemonTranscriptBlock[] | undefined;
     optionsKey: string;
     t: Translator | undefined;
+    resolutions: ReadonlyMap<string, BackgroundAgentResolution> | undefined;
     permissionBlock: DaemonTranscriptBlock | undefined;
     permissionUpdatedAt: number | undefined;
     toolSignature: string;
@@ -305,6 +330,7 @@ export function useAppTranscriptSummary(
     blocks: undefined,
     optionsKey: '',
     t: undefined,
+    resolutions: undefined,
     permissionBlock: undefined,
     permissionUpdatedAt: undefined,
     toolSignature: '',
@@ -317,14 +343,16 @@ export function useAppTranscriptSummary(
   const getSnapshot = useCallback((): AppTranscriptSummary => {
     const opts = optionsRef.current;
     const blocks = store.getSnapshot().blocks;
-    const optionsKey = `${opts.failedPromptMessageId ?? ''}\0${opts.failedPromptRetryKey}`;
+    const optionsKey = `${opts.sessionId ?? ''}\0${opts.failedPromptMessageId ?? ''}\0${opts.failedPromptRetryKey}`;
 
+    const resolutions = getBackgroundAgentResolutions(opts.sessionId);
     const memo = memoRef.current;
     if (
       memo.summary !== undefined &&
       memo.blocks === blocks &&
       memo.optionsKey === optionsKey &&
-      memo.t === opts.t
+      memo.t === opts.t &&
+      memo.resolutions === resolutions
     ) {
       return memo.summary;
     }
@@ -367,7 +395,11 @@ export function useAppTranscriptSummary(
     let toolActivityMessages = memo.toolMessages;
     if (toolSignature === '') {
       toolActivityMessages = EMPTY_MESSAGES;
-    } else if (toolSignature !== memo.toolSignature || opts.t !== memo.t) {
+    } else if (
+      toolSignature !== memo.toolSignature ||
+      opts.t !== memo.t ||
+      resolutions !== memo.resolutions
+    ) {
       toolActivityMessages = projectBlocks(blocks, opts.t);
     }
 
@@ -380,6 +412,7 @@ export function useAppTranscriptSummary(
     memo.blocks = blocks;
     memo.optionsKey = optionsKey;
     memo.t = opts.t;
+    memo.resolutions = resolutions;
     memo.permissionBlock = permissionBlock;
     memo.permissionUpdatedAt = permissionBlock?.updatedAt;
     memo.toolSignature = toolSignature;
@@ -420,7 +453,15 @@ export function useAppTranscriptSummary(
   }, [projectBlocks, store]);
 
   const subscribe = useCallback(
-    (listener: () => void) => subscribeTranscriptStore(store, listener),
+    (listener: () => void) => {
+      const unsubscribeStore = subscribeTranscriptStore(store, listener);
+      const unsubscribeResolutions =
+        subscribeBackgroundAgentResolutions(listener);
+      return () => {
+        unsubscribeStore();
+        unsubscribeResolutions();
+      };
+    },
     [store],
   );
   const summary = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

@@ -378,6 +378,14 @@ function parseControlJson(line: string): Record<string, unknown> | undefined {
   return undefined;
 }
 
+/** Bind refusal carrying the child's structured ack code. */
+class StandbyBindRejectedError extends Error {
+  constructor(readonly code: string) {
+    super(`Standby bind rejected (${code})`);
+    this.name = 'StandbyBindRejectedError';
+  }
+}
+
 export class StandbyChannelPool {
   private slot: StandbySlot | undefined;
   private readonly claimingSlots = new Set<StandbySlot>();
@@ -521,7 +529,7 @@ export class StandbyChannelPool {
           typeof parsed?.['error'] === 'string'
             ? parsed['error']
             : 'invalid_ack';
-        throw new Error(`Standby bind rejected (${reason})`);
+        throw new StandbyBindRejectedError(reason);
       }
 
       if (this.disposed || request.signal?.aborted) {
@@ -554,7 +562,13 @@ export class StandbyChannelPool {
         `ACP standby claim failed, falling back to cold spawn: ${message}`,
         'warn',
       );
-      if (!message.includes('chdir_failed')) {
+      // `chdir_failed` is a per-request bad cwd, not a broken standby: keep it
+      // out of the global breaker. Classify on the ack's structured code, not
+      // on the rendered message, so wrapper wording cannot drift the contract.
+      const perRequestFailure =
+        error instanceof StandbyBindRejectedError &&
+        error.code === 'chdir_failed';
+      if (!perRequestFailure) {
         this.recordWarmupFailure();
       } else {
         this.scheduleWarmup(this.replenishDelayMs);
@@ -720,7 +734,20 @@ export class StandbyChannelPool {
     if (!this.hasCapacityForStandby()) {
       return;
     }
-    const spec = this.options.resolveLaunchSpec();
+    let spec;
+    try {
+      spec = this.options.resolveLaunchSpec();
+    } catch (error) {
+      // A launch spec that keeps throwing (malformed settings, missing CLI
+      // entry) must back off and eventually trip the breaker like any other
+      // warmup failure, not silently retry forever at the replenish delay.
+      this.options.onDiagnosticLine?.(
+        `ACP standby warmup could not resolve a launch spec: ${error instanceof Error ? error.message : String(error)}`,
+        'warn',
+      );
+      this.recordWarmupFailure();
+      return;
+    }
     if (!spec) {
       return;
     }

@@ -856,4 +856,80 @@ describe('StandbyChannelPool & createSpawnChannelFactory integration', () => {
     await waitForCondition(() => !isPidAlive(hungPid));
     await channel.kill();
   });
+
+  it('keeps per-request bad-cwd claims out of the global breaker', async () => {
+    const fixture = makeFixture();
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      QWEN_CLI_ENTRY: fixture.workerScript,
+    };
+    const spec = () => {
+      const launch = prepareAcpChildLaunch({ sourceEnv: baseEnv });
+      return {
+        execPath: process.execPath,
+        cliEntry: launch.cliEntry,
+        nodeArgs: launch.nodeArgs,
+        cliArgs: launch.cliArgs,
+        childEnv: launch.childEnv,
+        standbyCwd: fixture.standbyCwd,
+      };
+    };
+    const pool = new StandbyChannelPool({
+      processRegistry: registry,
+      initialWarmupDelayMs: 5,
+      replenishDelayMs: 10,
+      maxConsecutiveFailures: 3,
+      resolveLaunchSpec: spec,
+    });
+    pools.push(pool);
+
+    const fingerprint = computeStandbyFingerprint({
+      execPath: process.execPath,
+      cliEntry: spec().cliEntry,
+      nodeArgs: spec().nodeArgs,
+      cliArgs: spec().cliArgs,
+      childEnv: spec().childEnv,
+    });
+    const missingCwd = path.join(fixture.root, 'does-not-exist');
+    for (let i = 0; i < 4; i++) {
+      pool.scheduleInitialWarmup();
+      await waitForCondition(() => pool.snapshot().state === 'ready');
+      const claimed = await pool.tryClaim({
+        fingerprint,
+        workspaceCwd: missingCwd,
+        capabilities: {},
+      });
+      expect(claimed).toBeUndefined();
+      // A bad client cwd is per-request: it must never disable pre-warming
+      // for every other workspace.
+      expect(pool.snapshot().circuitOpen).toBe(false);
+    }
+  });
+
+  it('accounts a throwing launch-spec resolver as a warmup failure and opens the breaker', async () => {
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const diagnostics: string[] = [];
+    const pool = new StandbyChannelPool({
+      processRegistry: registry,
+      initialWarmupDelayMs: 5,
+      baseBackoffMs: 5,
+      maxBackoffMs: 10,
+      maxConsecutiveFailures: 2,
+      onDiagnosticLine: (line) => diagnostics.push(line),
+      resolveLaunchSpec: () => {
+        throw new Error('malformed settings');
+      },
+    });
+    pools.push(pool);
+    pool.scheduleInitialWarmup();
+    await waitForCondition(() => pool.snapshot().circuitOpen);
+    expect(pool.snapshot().warmupsFailed).toBe(2);
+    expect(
+      diagnostics.some((line) => line.includes('malformed settings')),
+    ).toBe(true);
+    expect(registry.committedProcessCount).toBe(0);
+  });
 });
