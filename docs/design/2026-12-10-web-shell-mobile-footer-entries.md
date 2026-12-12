@@ -2,7 +2,7 @@
 
 [English](2026-12-10-web-shell-mobile-footer-entries.md) | [简体中文](2026-12-10-web-shell-mobile-footer-entries.zh-CN.md)
 
-> Status: proposed. Scope is the Web Shell client only (`packages/web-shell/client`).
+> Status: implemented in this change. Scope is the Web Shell client only (`packages/web-shell/client`).
 > No daemon, protocol, or desktop-relay installer change.
 
 ## 1. Problem
@@ -117,7 +117,9 @@ Move `DEFAULT_FOOTER_ITEMS` into a new `components/sidebar/footerDefaults.ts`
 and add `resolveDefaultFooterItems()` there. The extraction keeps
 `WebShellSidebar.tsx` under its TS file-size ratchet ceiling (the ratchet only
 lets ceilings go down and tells oversized files to extract helpers). The sidebar
-re-exports both names so its public surface is unchanged. The desktop-shell rule
+re-exports both names. The formerly exported `DESKTOP_DEFAULT_FOOTER_ITEMS` had
+no consumer and is not part of the package's public `exports`, so it was removed
+(§12); the re-export surface is the two remaining names. The desktop-shell rule
 lives inside `resolveDefaultFooterItems()` rather than in a separate constant.
 
 `resolveDefaultFooterItems()` filters its supplied default list: the standalone

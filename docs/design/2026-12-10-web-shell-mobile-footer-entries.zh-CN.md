@@ -2,7 +2,7 @@
 
 [English](2026-12-10-web-shell-mobile-footer-entries.md) | [简体中文](2026-12-10-web-shell-mobile-footer-entries.zh-CN.md)
 
-> 状态：提案。范围仅限 Web Shell 客户端（`packages/web-shell/client`）。
+> 状态：在本变更中实现。范围仅限 Web Shell 客户端（`packages/web-shell/client`）。
 > 不改动 daemon、协议或桌面中继安装器。
 
 ## 1. 问题
