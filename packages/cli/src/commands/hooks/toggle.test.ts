@@ -286,10 +286,21 @@ describe('qwen hooks disable/enable', () => {
     );
   });
 
-  it('honours --scope workspace', () => {
-    const key = keyOf('echo healthy');
-    handleDisable({ target: key, scope: 'workspace' });
-    expect(disabledOf(fixture.readWorkspace())).toEqual([key]);
+  it('honours --scope workspace for workspace hooks and refuses it for user hooks', () => {
+    const userKey = keyOf('echo healthy');
+    const wsHook = commandHook('echo ws-only');
+    const wsKey = keyOf('echo ws-only');
+    fixture.writeWorkspace({ hooks: hookBlock('PreToolUse', [wsHook]) });
+    expect(() =>
+      handleDisable({ target: userKey, scope: 'workspace' }),
+    ).toThrow('exit:1');
+    expect(state.err.join('\n')).toContain(
+      'workspace hooks.disabled only applies to workspace hooks',
+    );
+    expect(disabledOf(fixture.readWorkspace())).toBeUndefined();
+
+    handleDisable({ target: wsKey, scope: 'workspace' });
+    expect(disabledOf(fixture.readWorkspace())).toEqual([wsKey]);
     expect(disabledOf(fixture.readUser())).toBeUndefined();
   });
 
@@ -379,24 +390,38 @@ describe('qwen hooks disable/enable', () => {
     expect(state.out.join('\n')).toContain('disableAllHooks');
   });
 
-  it('enable removes the name form too and reports a surviving union', () => {
-    const key = keyOf('echo healthy');
+  it('enable removes the name form too and reports a surviving workspace disable on a project hook', () => {
+    const key = keyOf('echo ws-healthy');
     fixture.writeUser({
+      hooks: { disabled: [key, 'ws-healthy'] },
+    });
+    fixture.writeWorkspace({
       hooks: {
         ...hookBlock('PreToolUse', [
-          commandHook('echo healthy', { name: 'healthy' }),
+          commandHook('echo ws-healthy', { name: 'ws-healthy' }),
         ]),
-        disabled: [key, 'healthy'],
+        disabled: [key],
       },
     });
-    fixture.writeWorkspace({ hooks: { disabled: [key] } });
     handleEnable({ target: key });
     expect(disabledOf(fixture.readUser())).toBeUndefined();
-    expect(fixture.readWorkspace()).toEqual(
-      expect.objectContaining({ hooks: { disabled: [key] } }),
-    );
+    expect(disabledOf(fixture.readWorkspace())).toEqual([key]);
     expect(state.out.join('\n')).toContain('Still disabled by hooks.disabled');
     expect(state.out.join('\n')).toContain('workspace');
+  });
+
+  it('reports when a hook remains disabled by per-hook enabled: false', () => {
+    const offHook = { ...commandHook('echo off'), enabled: false };
+    const offKey = keyOf('echo off');
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [offHook]),
+        disabled: [offKey],
+      },
+    });
+    handleEnable({ target: offKey });
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(state.out.join('\n')).toContain('"enabled": false');
   });
 
   it('deduplicates identical broken keys across scopes in disable --broken', () => {

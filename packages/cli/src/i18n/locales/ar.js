@@ -3073,6 +3073,11 @@ export default {
     'All hooks are still disabled by disableAllHooks: true.',
   'Failed to toggle hook: {{error}}': 'فشل تبديل الخطاف: {{error}}',
   'disabled (hooks.disabled)': 'معطل (hooks.disabled)',
+  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
   'Space or d to toggle · Enter to select · Esc to go back':
     'مسافة أو d للتبديل · Enter للاختيار · Esc للرجوع',
   'Press Space or d to toggle this hook.': 'اضغط مسافة أو d لتبديل هذا الخطاف.',

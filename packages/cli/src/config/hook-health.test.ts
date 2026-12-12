@@ -105,7 +105,7 @@ describe('inspectHookHealth', () => {
       expect(inspectHookHealth(command(filePath))).toEqual({
         status: 'broken',
         code: 'platform_path_mismatch',
-        message: `Command references a macOS-style path on ${process.platform}: ${filePath}`,
+        message: `Hook references a macOS path on ${process.platform}: ${filePath}`,
       });
     },
   );
@@ -141,39 +141,28 @@ describe('inspectHookHealth', () => {
   );
 
   it.skipIf(process.platform === 'darwin')(
-    'flags non-interpreter macOS arguments while allowing Windows and WSL paths',
+    're-exports core macOS path semantics (flags macOS executables/scripts, ignores Windows/WSL/comments/echo strings)',
     () => {
       expect(
         inspectHookHealth(
-          command('osascript', { args: ['/Users/dev/notify.scpt'] }),
-        ).code,
-      ).toBe('platform_path_mismatch');
-      expect(
-        inspectHookHealth(
-          command('open /Applications/Thing.app/Contents/MacOS/Thing'),
-        ).code,
-      ).toBe('platform_path_mismatch');
-      expect(
-        inspectHookHealth(
           command(
-            'open "/Applications/Visual Studio Code.app/Contents/MacOS/Electron"',
+            '/Users/alice/.claude/hooks/notify.sh "${CLAUDE_PROJECT_DIR}"',
           ),
         ).code,
       ).toBe('platform_path_mismatch');
       expect(
         inspectHookHealth(
-          command(
-            'bash -c "open /Applications/Thing.app/Contents/MacOS/Thing"',
-          ),
-        ).code,
-      ).toBe('platform_path_mismatch');
-      expect(
-        inspectHookHealth(
-          command('bash', {
-            args: ['-c', 'open /Applications/Thing.app/Contents/MacOS/Thing'],
+          command('/Users/alice/bin/my-hook', {
+            args: ['--glob', '*.ts', '{"a":1}'],
           }),
         ).code,
       ).toBe('platform_path_mismatch');
+      expect(
+        inspectHookHealth(command('echo "Error: /Users/alice/foo"')),
+      ).toEqual({ status: 'ok' });
+      expect(inspectHookHealth(command('echo ok # /Users/alice/foo'))).toEqual({
+        status: 'ok',
+      });
       expect(
         inspectHookHealth(
           command('echo', {
@@ -184,35 +173,17 @@ describe('inspectHookHealth', () => {
       expect(
         inspectHookHealth(
           command('echo', {
-            args: ['C:/Applications/Foo.app/Contents/file'],
+            args: ['C:/Users/dev/notify.js'],
           }),
         ),
       ).toEqual({ status: 'ok' });
       expect(
         inspectHookHealth(
-          command('/Users/alice/bin/my-hook', {
-            args: ['--glob', '*.ts', '{"a":1}'],
+          command('echo', {
+            args: ['/mnt/c/Users/dev/notify.js'],
           }),
-        ).code,
-      ).toBe('platform_path_mismatch');
-      expect(
-        inspectHookHealth(command('echo', { args: ['/Users/dev/notify.js'] }))
-          .code,
-      ).toBe('platform_path_mismatch');
-      expect(
-        inspectHookHealth(
-          command('echo', { args: ['C:/Users/dev/notify.js'] }),
         ),
-      ).toEqual({
-        status: 'ok',
-      });
-      expect(
-        inspectHookHealth(
-          command('echo', { args: ['/mnt/c/Users/dev/notify.js'] }),
-        ),
-      ).toEqual({
-        status: 'ok',
-      });
+      ).toEqual({ status: 'ok' });
     },
   );
 
@@ -271,12 +242,27 @@ describe('inspectHookHealth', () => {
     );
   });
 
-  it('skips option operands when looking for an interpreter script', () => {
-    const register = existingFile('register.js');
+  it('probes scripts after known interpreter flags and fails closed on unknown flags', () => {
     const script = path.join(directory, 'absent.js');
+    const optEnv = path.join(directory, 'absent.env');
+    const presentScript = existingFile('present-node.js');
     expect(
-      inspectHookHealth(command(`node --require ${register} ${script}`)).code,
+      inspectHookHealth(command(`node --no-warnings ${script}`)).code,
     ).toBe('missing_script');
+    expect(
+      inspectHookHealth(command(`bash +e ${path.join(directory, 'absent.sh')}`))
+        .code,
+    ).toBe('missing_script');
+    expect(
+      inspectHookHealth(
+        command(`env --unset FOO ${path.join(directory, 'absent-bin')}`),
+      ).code,
+    ).toBe('missing_executable');
+    expect(
+      inspectHookHealth(
+        command(`node --env-file-if-exists ${optEnv} ${presentScript}`),
+      ),
+    ).toEqual({ status: 'ok' });
   });
 
   it('probes scripts after shell token boundaries', () => {

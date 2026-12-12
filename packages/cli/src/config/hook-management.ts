@@ -64,8 +64,12 @@ export interface ManagedHook {
   /** All raw fields of the containing definition, used only for deletion. */
   readonly rawDefinitionKey?: string;
   health: HookHealthStatus;
-  /** Disabled by an entry in any scope's `hooks.disabled`, or by name. */
+  /** True when disabled by either `hooks.disabled` or per-hook `"enabled": false`. */
   disabled: boolean;
+  /** True when an effective scope's `hooks.disabled` names this hook. */
+  disabledByList: boolean;
+  /** True when the hook definition itself sets `"enabled": false`. */
+  disabledByConfig: boolean;
   location: HookLocation;
 }
 
@@ -184,7 +188,9 @@ function readDisabledList(
   if (!isRecord(hooks)) return [];
   const list = hooks['disabled'];
   return Array.isArray(list)
-    ? list.filter((entry): entry is string => typeof entry === 'string')
+    ? list.filter(
+        (entry): entry is string => typeof entry === 'string' && entry !== '',
+      )
     : [];
 }
 
@@ -226,16 +232,26 @@ export function isWorkspaceEffective(settings: LoadedSettings): boolean {
 
 function effectiveDisabledScopes(
   settings: LoadedSettings,
+  source?: HooksConfigSource,
 ): readonly SettingScope[] {
-  return isWorkspaceEffective(settings)
-    ? TRUSTED_DISABLED_SCOPES
-    : UNTRUSTED_DISABLED_SCOPES;
+  const workspaceApplies =
+    (source === undefined || source === HooksConfigSource.Project) &&
+    isWorkspaceEffective(settings);
+  return workspaceApplies ? TRUSTED_DISABLED_SCOPES : UNTRUSTED_DISABLED_SCOPES;
 }
 
-/** Every effective scope's disabled entries, unioned: one entry anywhere disables it. */
-export function disabledEntryUnion(settings: LoadedSettings): Set<string> {
+/**
+ * Every effective scope's disabled entries, unioned: one entry anywhere in the
+ * scopes that govern `source` disables the hook. Mirroring core's HookRegistry,
+ * workspace `hooks.disabled` applies only to project hooks, never across scopes
+ * to user, system, extension or ordinary session hooks.
+ */
+export function disabledEntryUnion(
+  settings: LoadedSettings,
+  source?: HooksConfigSource,
+): Set<string> {
   const union = new Set<string>();
-  for (const scope of effectiveDisabledScopes(settings)) {
+  for (const scope of effectiveDisabledScopes(settings, source)) {
     for (const entry of readDisabledEntries(settings, scope)) union.add(entry);
   }
   return union;
@@ -244,14 +260,14 @@ export function disabledEntryUnion(settings: LoadedSettings): Set<string> {
 /** Effective scopes whose disabled list still names this hook, by key or by name. */
 export function scopesStillDisabling(
   settings: LoadedSettings,
-  hook: Pick<ManagedHook, 'key' | 'name'>,
+  hook: Pick<ManagedHook, 'key' | 'name'> & { source?: HooksConfigSource },
   candidates?: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>>,
 ): SettingScope[] {
   const entriesForHook = disabledHookEntries(
     candidates ?? collectManagedHooks(settings).candidates,
     hook,
   );
-  return effectiveDisabledScopes(settings).filter((scope) => {
+  return effectiveDisabledScopes(settings, hook.source).filter((scope) => {
     const entries = readDisabledEntries(settings, scope);
     return entriesForHook.some((entry) => entries.includes(entry));
   });
@@ -298,7 +314,11 @@ function listingRegistryKeyFor(
  * no settings block to read or write.
  */
 export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
-  const disabled = disabledEntryUnion(settings);
+  const globalDisabled = disabledEntryUnion(settings, HooksConfigSource.User);
+  const projectDisabled = disabledEntryUnion(
+    settings,
+    HooksConfigSource.Project,
+  );
   const blocks: Array<
     [SettingScope, HooksConfigSource, Record<string, unknown> | undefined]
   > = [
@@ -317,6 +337,8 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
   const candidates: ManagedHook[] = [];
   for (const [scope, source, block] of blocks) {
     if (!isRecord(block)) continue;
+    const disabled =
+      source === HooksConfigSource.Project ? projectDisabled : globalDisabled;
     const seen = new Set<string>();
     for (const [eventName, definitions] of Object.entries(block)) {
       if (!HOOK_EVENT_NAMES.has(eventName) || !Array.isArray(definitions)) {
@@ -397,6 +419,12 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
                 definition['sequential'],
               )
             : undefined;
+          const disabledByList =
+            disabled.has(key) ||
+            (config.name !== undefined &&
+              config.name !== '' &&
+              disabled.has(config.name));
+          const disabledByConfig = isRecord(raw) && raw['enabled'] === false;
           const candidate: ManagedHook = {
             key,
             registryKey,
@@ -426,9 +454,9 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
                     : 'Hook name must be a string; ignoring it for management display.',
                 }
               : health,
-            disabled:
-              disabled.has(key) ||
-              (config.name !== undefined && disabled.has(config.name)),
+            disabled: disabledByList || disabledByConfig,
+            disabledByList,
+            disabledByConfig,
             location: { definitionIndex, hookIndex },
           };
           candidates.push(candidate);
@@ -706,7 +734,7 @@ export function writeDisableAllHooks(
  */
 export function toggleHookDisabled(
   settings: LoadedSettings,
-  target: Pick<ManagedHook, 'key' | 'name'>,
+  target: Pick<ManagedHook, 'key' | 'name'> & { source?: HooksConfigSource },
   additionalTargets: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>> = [],
   onSavedScope?: (scope: SettingScope) => void,
 ): boolean {
@@ -716,7 +744,11 @@ export function toggleHookDisabled(
   const wasDisabled =
     scopesStillDisabling(settings, target, candidates).length > 0;
   if (wasDisabled) {
-    const writableScopes = isWorkspaceEffective(settings)
+    const workspaceApplies =
+      (target.source === undefined ||
+        target.source === HooksConfigSource.Project) &&
+      isWorkspaceEffective(settings);
+    const writableScopes = workspaceApplies
       ? [SettingScope.User, SettingScope.Workspace]
       : [SettingScope.User];
     for (const scope of writableScopes) {

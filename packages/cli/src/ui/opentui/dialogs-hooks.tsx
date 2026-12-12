@@ -20,6 +20,7 @@ import type { ScrollBoxRenderable } from '@opentui/core';
 import { useKeyboard, useTerminalDimensions } from '@opentui/react';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
+  HooksConfigSource,
   HookType,
   type HookEventName,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
@@ -247,6 +248,7 @@ export function hookStatusText(row: HooksListingRow): string {
 export interface ResolvedHooksRowIdentity {
   key: string;
   name?: string;
+  configDisabled?: boolean;
 }
 
 function rowDetailExtras(
@@ -405,8 +407,13 @@ export function OpenTuiHooksDialog({
           delete copy.name;
           normalized = copy;
         }
+        const configDisabled =
+          matched?.disabledByConfig === true ||
+          ('enabled' in row.config &&
+            (row.config as { enabled?: unknown }).enabled === false);
         const displayRow: HooksListingRow = {
           ...row,
+          hookKey: authoritativeKey,
           config: normalized,
           name: authoritativeName,
           displayText: describeHookConfig(normalized),
@@ -417,6 +424,7 @@ export function OpenTuiHooksDialog({
           ...(authoritativeName !== undefined
             ? { name: authoritativeName }
             : {}),
+          ...(configDisabled ? { configDisabled: true } : {}),
         });
         return displayRow;
       });
@@ -429,8 +437,13 @@ export function OpenTuiHooksDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshToken invalidates the snapshot after a toggle wrote the settings in place
     [config, settings, refreshToken, managedHooks],
   );
-  const disabledEntries = useMemo(
-    () => disabledEntryUnion(settings),
+  const globalDisabledEntries = useMemo(
+    () => disabledEntryUnion(settings, HooksConfigSource.User),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- same invalidation trigger as the listing above
+    [settings, refreshToken],
+  );
+  const projectDisabledEntries = useMemo(
+    () => disabledEntryUnion(settings, HooksConfigSource.Project),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- same invalidation trigger as the listing above
     [settings, refreshToken],
   );
@@ -440,13 +453,24 @@ export function OpenTuiHooksDialog({
         listing.rows.filter((row) => {
           const identity = identityByRow.get(row);
           if (!identity) return false;
+          const entries =
+            row.source === HooksConfigSource.Project
+              ? projectDisabledEntries
+              : globalDisabledEntries;
           return (
-            disabledEntries.has(identity.key) ||
-            (identity.name !== undefined && disabledEntries.has(identity.name))
+            entries.has(identity.key) ||
+            (identity.name !== undefined &&
+              identity.name !== '' &&
+              entries.has(identity.name))
           );
         }),
       ),
-    [listing.rows, disabledEntries, identityByRow],
+    [
+      listing.rows,
+      globalDisabledEntries,
+      projectDisabledEntries,
+      identityByRow,
+    ],
   );
   const {
     value: view,

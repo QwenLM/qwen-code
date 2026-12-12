@@ -43,7 +43,9 @@ export function HandlerListBody({
           : ` · ${config.rejected ? t('disabled (rejected)') : t('disabled (not approved)')}`;
         const listDisplay = config.disabledByList
           ? ` · ${t('disabled (hooks.disabled)')}`
-          : '';
+          : config.disabledByConfig
+            ? ` · ${t('disabled (enabled: false)')}`
+            : '';
         const sourceDisplay = `${getConfigSourceDisplay(config)}${gateDisplay}${listDisplay}`;
         const hookDisplay = describeHook(config);
         const typeDisplay = formatTypeDisplay(config);

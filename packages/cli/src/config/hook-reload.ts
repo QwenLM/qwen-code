@@ -15,6 +15,12 @@ import {
 } from './hook-approvals.js';
 import { appEvents, AppEvent } from '../utils/events.js';
 
+const NO_ACTIVE_HOOK_SYSTEM =
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.';
+
+const ALL_HOOKS_DRIFT =
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.';
+
 /**
  * Re-reads the settings files and reloads the hook registry, so hooks added,
  * changed or removed since startup run without a restart. The hook fields are
@@ -24,25 +30,35 @@ import { appEvents, AppEvent } from '../utils/events.js';
  *
  * Shared by the `/hooks` command and both hook dialogs, so a toggle made in a
  * dialog reloads exactly like one made from the command line. Read-only opening
- * still works when there is no active HookSystem, while mutation callers apply
- * hot `disableAllHooks` transitions when available and require an active
- * HookSystem (or a successful hot disable) to report a live reload.
+ * works without an active HookSystem; mutation callers apply hot
+ * `disableAllHooks` transitions when the Config permits them, without mutating
+ * approval state or emitting approval prompts in bare, safe, locked, or
+ * inactive-hook-system sessions.
  */
 export async function reloadHooksFromSettings(
   config: Config,
   settings: LoadedSettings,
   requireActiveHookSystem = false,
 ): Promise<Error | undefined> {
+  const bareOrSafe = Boolean(config.getBareMode?.() || config.isSafeMode?.());
   const hasHotToggle = typeof config.setDisableAllHooks === 'function';
   let hookSystem = config.getHookSystem();
-  if (!hookSystem && !requireActiveHookSystem) {
-    return undefined;
+  const hadHookSystem = hookSystem !== undefined;
+
+  if (!hadHookSystem) {
+    if (bareOrSafe || !requireActiveHookSystem) {
+      return requireActiveHookSystem
+        ? new Error(NO_ACTIVE_HOOK_SYSTEM)
+        : undefined;
+    }
+    if (!hasHotToggle) {
+      return new Error(NO_ACTIVE_HOOK_SYSTEM);
+    }
   }
-  if (!hookSystem && !hasHotToggle) {
-    return new Error(
-      'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.',
-    );
-  }
+
+  const wasApprovalGated = config.isProjectHooksApprovalGated();
+  const hadDisableAllHooks = config.getDisableAllHooks?.() === true;
+
   // Keep the startup settings paths after --worktree changes cwd, and never
   // run startup corruption recovery while refreshing an active session.
   if (
@@ -55,6 +71,21 @@ export async function reloadHooksFromSettings(
       'Settings could not be read; the previous hooks are still active.',
     );
   }
+  const nextAllDisabled = settings.merged.disableAllHooks === true;
+
+  // Without an active HookSystem, keeping or re-saving disableAllHooks: true
+  // cannot reload hook definitions and must not touch project approval state.
+  if (!hadHookSystem && nextAllDisabled) {
+    if (!hadDisableAllHooks && hasHotToggle) {
+      await config.setDisableAllHooks(true);
+      if (config.getDisableAllHooks?.() === true) {
+        return undefined;
+      }
+      return new Error(ALL_HOOKS_DRIFT);
+    }
+    return new Error(NO_ACTIVE_HOOK_SYSTEM);
+  }
+
   // The system files are reloaded on their own: a user usually cannot repair
   // an administrator's file, so a broken one must not block the user's own
   // edits. On failure their previous snapshot stays in effect.
@@ -68,39 +99,45 @@ export async function reloadHooksFromSettings(
         userHooks: settings.getUserHooks(),
         projectHooks: settings.getProjectHooks(),
       },
-      config.getBareMode() || config.isSafeMode(),
+      bareOrSafe,
       // Keep the confirmation hook while an MCP allow-list hides the server.
       config.getTopTierMcpServers()?.['external-context'],
     ),
   );
+
   // An edited project hooks block has a new hash and so no approval: keep it
-  // out of the registry and let the approval dialog ask again. Keyed like
-  // startup, by the project the settings came from, not the live cwd.
-  const approval = getProjectHooksForApproval(settings);
-  config.setProjectHooksApproval?.(
-    approval,
-    getProjectHooksApprovalState(approval),
-  );
-  const state = config.isProjectHooksApprovalGated()
-    ? applyProjectHooksApproval(config, approval)
-    : undefined;
-  if (hasHotToggle && !(config.getBareMode?.() || config.isSafeMode?.())) {
-    await config.setDisableAllHooks(settings.merged.disableAllHooks === true);
+  // out of the registry and let the approval dialog ask again. When an active
+  // HookSystem exists (outside bare/safe), always record the subject even under
+  // command-line YOLO so exiting YOLO enforces it; when initializing from no
+  // HookSystem, only update approval if the session was already approval-gated
+  // so bare/safe/locked/ungated sessions are never flipped into pending state.
+  let approvalState: ReturnType<typeof applyProjectHooksApproval>;
+  if (!bareOrSafe && (hadHookSystem || wasApprovalGated)) {
+    const approval = getProjectHooksForApproval(settings);
+    config.setProjectHooksApproval?.(
+      approval,
+      getProjectHooksApprovalState(approval),
+    );
+    if (wasApprovalGated) {
+      approvalState = applyProjectHooksApproval(config, approval);
+    }
+  }
+
+  if (!bareOrSafe && hasHotToggle) {
+    await config.setDisableAllHooks(nextAllDisabled);
     hookSystem = config.getHookSystem();
   }
+
   if (hookSystem) {
     await hookSystem.reload();
-  } else if (
-    requireActiveHookSystem &&
-    settings.merged.disableAllHooks !== true
-  ) {
-    return new Error(
-      'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.',
-    );
+    if (!bareOrSafe && approvalState === 'pending') {
+      appEvents.emit(AppEvent.ProjectHooksPendingApprovalChanged);
+    }
+  } else if (requireActiveHookSystem) {
+    const drift = (config.getDisableAllHooks?.() === true) !== nextAllDisabled;
+    return new Error(drift ? ALL_HOOKS_DRIFT : NO_ACTIVE_HOOK_SYSTEM);
   }
-  if (state === 'pending') {
-    appEvents.emit(AppEvent.ProjectHooksPendingApprovalChanged);
-  }
+
   const errors: string[] = [];
   if (!systemReloaded) {
     const paths = systemScopes
@@ -111,13 +148,10 @@ export async function reloadHooksFromSettings(
     );
   }
   if (
-    !(config.getBareMode?.() || config.isSafeMode?.()) &&
-    (config.getDisableAllHooks?.() === true) !==
-      (settings.merged.disableAllHooks === true)
+    !bareOrSafe &&
+    (config.getDisableAllHooks?.() === true) !== nextAllDisabled
   ) {
-    errors.push(
-      'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.',
-    );
+    errors.push(ALL_HOOKS_DRIFT);
   }
   return errors.length > 0 ? new Error(errors.join(' ')) : undefined;
 }

@@ -2800,6 +2800,11 @@ export default {
     '所有 Hook 仍被 disableAllHooks: true 停用。',
   'Failed to toggle hook: {{error}}': '切換 Hook 失敗：{{error}}',
   'disabled (hooks.disabled)': '已停用（hooks.disabled）',
+  'disabled (enabled: false)': '已停用（enabled: false）',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    '此 Hook 在定義中設定了 "enabled": false；請編輯 settings.json 以重新啟用。',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    '仍被定義中的 "enabled": false 停用；請編輯 settings.json 以重新啟用。',
   'Space or d to toggle · Enter to select · Esc to go back':
     '空白鍵或 d 切換 · Enter 選擇 · Esc 返回',
   'Press Space or d to toggle this hook.': '按空白鍵或 d 切換此 Hook。',

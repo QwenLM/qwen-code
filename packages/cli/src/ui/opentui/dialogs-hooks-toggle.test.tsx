@@ -664,4 +664,32 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     expect(onToggleHook).toHaveBeenCalledTimes(1);
     expect(onToggleHook.mock.calls[0]![1]).toEqual({ key: rawKeyA });
   });
+
+  it('does not mark a User hook as disabled from workspace hooks.disabled', async () => {
+    const userKey = computeHookKey(
+      commandHook('echo user-guard') as never,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [commandHook('echo user-guard')]),
+    });
+    fixture.writeWorkspace({ hooks: { disabled: [userKey] } });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    render(
+      <OpenTuiHooksDialog
+        config={configWith(['echo user-guard'])}
+        settings={settings}
+        onClose={vi.fn()}
+      />,
+    );
+    await press('return');
+    await press('return');
+    expect(screen.queryByText(/disabled \(hooks\.disabled\)/)).toBeNull();
+    await press('return');
+    expect(screen.queryByText('hooks.disabled:')).toBeNull();
+  });
 });

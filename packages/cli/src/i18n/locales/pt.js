@@ -2383,6 +2383,11 @@ export default {
     'All hooks are still disabled by disableAllHooks: true.',
   'Failed to toggle hook: {{error}}': 'Falha ao alternar o hook: {{error}}',
   'disabled (hooks.disabled)': 'desativado (hooks.disabled)',
+  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
   'Space or d to toggle · Enter to select · Esc to go back':
     'Espaço ou d para alternar · Enter para selecionar · Esc para voltar',
   'Health:': 'Estado:',

@@ -2258,6 +2258,11 @@ export default {
   'Failed to toggle hook: {{error}}':
     'フックの切り替えに失敗しました: {{error}}',
   'disabled (hooks.disabled)': '無効（hooks.disabled）',
+  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
   'Space or d to toggle · Enter to select · Esc to go back':
     'Space または d で切り替え · Enter で選択 · Esc で戻る',
   'Health:': '状態:',

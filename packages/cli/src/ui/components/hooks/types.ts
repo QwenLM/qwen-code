@@ -44,8 +44,10 @@ export interface HookConfigDisplayInfo {
   hookKey?: string;
   /** Read-only static health, set by the management dialog. */
   health?: HookHealthStatus;
-  /** Named by an entry in some scope's `hooks.disabled`. */
+  /** Named by an entry in an effective scope's `hooks.disabled`. */
   disabledByList?: boolean;
+  /** Disabled directly by `"enabled": false` on the hook definition. */
+  disabledByConfig?: boolean;
 }
 
 export const HOOKS_MANAGEMENT_STEPS = {

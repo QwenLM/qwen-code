@@ -5,6 +5,7 @@
  */
 
 import type { Argv, CommandModule } from 'yargs';
+import { HooksConfigSource } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { SettingScope } from '../../config/settings.js';
 import {
   addDisabledEntry,
@@ -69,14 +70,24 @@ export function handleDisable(argv: DisableArgs): void {
   const existing = readRawDisabledEntries(settings, scope);
 
   if (argv.broken) {
-    const brokenKeys = [
-      ...new Set(
-        hooks
-          .filter((hook) => hook.health.status === 'broken')
-          .map((hook) => hook.key),
-      ),
-    ];
+    const brokenCandidates =
+      scope === SettingScope.Workspace
+        ? hooks.filter(
+            (hook) =>
+              hook.scope === SettingScope.Workspace &&
+              hook.health.status === 'broken',
+          )
+        : hooks.filter((hook) => hook.health.status === 'broken');
+    const brokenKeys = [...new Set(brokenCandidates.map((hook) => hook.key))];
     if (brokenKeys.length === 0) {
+      if (
+        scope === SettingScope.Workspace &&
+        hooks.some((hook) => hook.health.status === 'broken')
+      ) {
+        failWith(
+          'workspace hooks.disabled only applies to workspace hooks; use --scope user for user or system hooks.',
+        );
+      }
       writeStdoutLine('No broken hooks found.');
       return;
     }
@@ -94,6 +105,14 @@ export function handleDisable(argv: DisableArgs): void {
     failWith('a target is required, or use --broken or --all.');
   }
   const hook = requireTarget(hooks, argv.target);
+  if (
+    scope === SettingScope.Workspace &&
+    hook.source !== HooksConfigSource.Project
+  ) {
+    failWith(
+      'workspace hooks.disabled only applies to workspace hooks; use --scope user for user or system hooks.',
+    );
+  }
   if (readDisabledEntries(settings, scope).includes(hook.key)) {
     writeStdoutLine(
       `Already present in hooks.disabled in ${label} settings: ${sanitizeText(hook.key)}`,
@@ -152,6 +171,11 @@ export function handleEnable(argv: EnableArgs): void {
   }
   if (settings.merged.disableAllHooks === true) {
     writeStdoutLine('All hooks are still disabled by disableAllHooks: true.');
+  }
+  if (hook.disabledByConfig) {
+    writeStdoutLine(
+      'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+    );
   }
 }
 

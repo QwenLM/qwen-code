@@ -198,8 +198,13 @@ describe('hook management with real settings files', () => {
     ]);
   });
 
-  it('unions disabled entries across scopes and matches by name', () => {
-    const key = computeHookKey(
+  it('unions disabled entries by scope rules (workspace scopes project hooks only) and matches by name', () => {
+    const projectKey = computeHookKey(
+      commandHook('echo project') as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    const userKey = computeHookKey(
       commandHook('echo user') as unknown as HookConfig,
       'Stop',
       undefined,
@@ -213,9 +218,42 @@ describe('hook management with real settings files', () => {
         disabled: ['named-hook'],
       },
     });
-    fixture.writeWorkspace({ hooks: { disabled: [key] } });
+    fixture.writeWorkspace({
+      hooks: {
+        ...hookBlock('Stop', [commandHook('echo project')]),
+        disabled: [projectKey, userKey],
+      },
+    });
     const { hooks } = collectManagedHooks(settingsOf(fixture));
-    expect(hooks.every((hook) => hook.disabled)).toBe(true);
+    const userEntry = hooks.find((hook) => hook.key === userKey)!;
+    const namedEntry = hooks.find((hook) => hook.name === 'named-hook')!;
+    const projectEntry = hooks.find((hook) => hook.key === projectKey)!;
+    expect(userEntry.disabled).toBe(false);
+    expect(namedEntry.disabled).toBe(true);
+    expect(projectEntry.disabled).toBe(true);
+  });
+
+  it('recognizes per-hook enabled: false and ignores empty disabled strings', () => {
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [
+          { ...commandHook('echo off'), enabled: false },
+          commandHook('echo empty-name', { name: '' }),
+        ]),
+        disabled: [''],
+      },
+    });
+    const { hooks } = collectManagedHooks(settingsOf(fixture));
+    expect(hooks[0]).toMatchObject({
+      disabled: true,
+      disabledByConfig: true,
+      disabledByList: false,
+    });
+    expect(hooks[1]).toMatchObject({
+      disabled: false,
+      disabledByConfig: false,
+      disabledByList: false,
+    });
   });
 
   it('resolves an exact key, a unique prefix and a unique name', () => {
@@ -419,8 +457,10 @@ describe('hook management with real settings files', () => {
     expect(JSON.stringify(fixture.readUser())).not.toContain('expanded-secret');
   });
 
-  it('reports the scopes that still disable a hook after an enable', () => {
-    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo user')]) });
+  it('reports the scopes that still disable a project hook after a user enable', () => {
+    fixture.writeWorkspace({
+      hooks: hookBlock('Stop', [commandHook('echo project')]),
+    });
     const settings = settingsOf(fixture);
     const { hooks } = collectManagedHooks(settings);
     const hook = hooks[0]!;
@@ -430,6 +470,28 @@ describe('hook management with real settings files', () => {
     expect(scopesStillDisabling(settings, hook)).toEqual([
       SettingScope.Workspace,
     ]);
+  });
+
+  it('does not treat a workspace hooks.disabled entry as disabling a user hook on toggle', () => {
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo user')]) });
+    const settings = settingsOf(fixture);
+    const { hooks } = collectManagedHooks(settings);
+    const hook = hooks[0]!;
+    writeDisabledEntries(settings, SettingScope.Workspace, [hook.key]);
+    expect(scopesStillDisabling(settings, hook)).toEqual([]);
+    // Toggling the user hook disables it in user scope instead of editing workspace.
+    expect(
+      toggleHookDisabled(settings, {
+        key: hook.key,
+        source: HooksConfigSource.User,
+      }),
+    ).toBe(true);
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual([hook.key]);
+    expect(
+      (fixture.readWorkspace()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual([hook.key]);
   });
 
   it('re-enables a hook disabled only in workspace settings', () => {

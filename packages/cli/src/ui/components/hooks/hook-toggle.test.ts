@@ -480,4 +480,45 @@ describe('toggleHookFromDialog', () => {
     expect(attackPendingCalls).toEqual([[true, false]]);
     resetHookApprovalsForTesting();
   });
+
+  it('does not falsely claim a hook with enabled: false is re-enabled', async () => {
+    const offHook = { ...commandHook('echo off'), enabled: false };
+    const offKey = computeHookKey(
+      offHook as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({ hooks: hookBlock('PreToolUse', [offHook]) });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const first = await toggleHookFromDialog(undefined, settings, {
+      key: offKey,
+      source: HooksConfigSource.User,
+      configDisabled: true,
+    });
+    expect(first).toContain('"enabled": false');
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+
+    // Even when also in hooks.disabled, clearing the list still reports enabled: false.
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [offHook]),
+        disabled: [offKey],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const second = await toggleHookFromDialog(undefined, settings, {
+      key: offKey,
+      source: HooksConfigSource.User,
+      configDisabled: true,
+    });
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(second).toContain('"enabled": false');
+    expect(second).not.toContain('Hook enabled');
+  });
 });

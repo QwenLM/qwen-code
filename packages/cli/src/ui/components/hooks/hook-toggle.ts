@@ -44,8 +44,12 @@ export function nonSettingsHookTargets(config: Config | undefined) {
 export interface DialogHookToggleTarget {
   key: string;
   name?: string;
+  /** Origin of the hook, used so workspace `hooks.disabled` only scopes project hooks. */
+  source?: HooksConfigSource;
   /** Session hooks live in memory only, so there is nothing to persist. */
   session?: boolean;
+  /** True when the hook definition itself sets `"enabled": false`. */
+  configDisabled?: boolean;
 }
 
 /**
@@ -71,18 +75,26 @@ export async function toggleHookFromDialog(
       ...collectManagedHooks(settings).candidates,
       ...additionalTargets,
     ];
+    const targetIdentity = {
+      key: target.key,
+      ...(target.name !== undefined ? { name: target.name } : {}),
+      ...(target.source !== undefined ? { source: target.source } : {}),
+    };
     const wasDisabled =
-      scopesStillDisabling(settings, target, beforeCandidates).length > 0;
+      scopesStillDisabling(settings, targetIdentity, beforeCandidates).length >
+      0;
+    if (target.configDisabled && !wasDisabled) {
+      return t(
+        'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+      );
+    }
     const scopes = [SettingScope.User, SettingScope.Workspace] as const;
     const before = scopes.map((scope) =>
       JSON.stringify(readRawDisabledEntries(settings, scope)),
     );
     const disabled = toggleHookDisabled(
       settings,
-      {
-        key: target.key,
-        ...(target.name !== undefined ? { name: target.name } : {}),
-      },
+      targetIdentity,
       additionalTargets,
       (scope) => {
         savedScopes.add(scope);
@@ -108,11 +120,16 @@ export async function toggleHookFromDialog(
       return t('All hooks are disabled by disableAllHooks.');
     }
     if (!disabled) {
+      if (target.configDisabled) {
+        return t(
+          'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+        );
+      }
       return t('Hook enabled in {{scopes}} settings.', {
         scopes: scopeNames,
       });
     }
-    const remaining = scopesStillDisabling(settings, target, [
+    const remaining = scopesStillDisabling(settings, targetIdentity, [
       ...collectManagedHooks(settings).candidates,
       ...additionalTargets,
     ]);

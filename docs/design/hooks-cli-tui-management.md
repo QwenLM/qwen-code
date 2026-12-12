@@ -44,18 +44,24 @@ entries is the failing one, and avoid disturbing the rest of the block.
 - Core exposes `isLegacyMillisecondHookTimeout` for the timeout unit warning and
   `describeHookConfig` for a one-line hook identity.
 
-### Enforcement boundary on the current base
+### Enforcement boundary after PR 1 (#19955) landed
 
-The base revision does not read `hooks.disabled` anywhere. Core lists
-`disabled` in `HOOKS_CONFIG_FIELDS` only so the registry skips it as a non-event
-key; the only switch core honours today is the top-level `disableAllHooks`.
-Per-hook enforcement is PR 1's change to `packages/core/src/hooks/**`.
+PR 1 (`packages/core/src/hooks/**`) is now merged into `main`. Core consumes
+`hooks.disabled` (with scope isolation: workspace `hooks.disabled` applies only
+to project hooks, never across scopes to user, system, extension or ordinary
+session hooks), honors per-entry `"enabled": false`, exposes `computeHookKey`
+and `inspectHookHealth`, and supports hot-toggling `disableAllHooks` via
+`Config.setDisableAllHooks` (fail-closed in bare, safe, and policy-locked
+sessions).
 
-This change therefore persists the per-hook switch and reports the persisted
-state. It does not claim a hook stopped running. A newly started process reads
-its `disableAllHooks` value, while saving it inside a running session reports
-that a restart is required. `remove` also removes the definition from the
-settings file and reloads an already-active hook registry.
+Accordingly, this PR re-exports `inspectHookHealth` and delegates
+`computeHookKey` directly to core rather than maintaining divergent local
+copies. Standalone `qwen hooks` edits `settings.json` on disk (without claiming
+live mutation of another already-running process), while `/hooks` and both
+dialogs reload the active session in place and hot-apply `disableAllHooks` when
+permitted. Per-entry `"enabled": false` is surfaced honestly as disabled across
+CLI and TUI and is never falsely reported as re-enabled by clearing
+`hooks.disabled`.
 
 ## Goals
 
@@ -88,10 +94,10 @@ The dialogs still show their health, because they already enumerate them.
 
 ## Shared contract
 
-PR 1, PR 2 and PR 3 implement the same three pieces so each builds and passes CI
-on the base revision independently. After PR 1 lands, this change's local
-helpers are replaced by re-exports from core; the contract below is what makes
-that swap mechanical.
+Now that PR 1 is in `main`, `packages/cli/src/config/hook-health.ts` re-exports
+core's `inspectHookHealth` directly and `packages/cli/src/config/hook-key.ts`
+delegates `computeHookKey` to core's implementation so CLI, TUI and core share a
+single source of truth.
 
 ### Stable hook key
 
@@ -356,13 +362,15 @@ interactive mode, listing otherwise. It gains `doctor`, `disable`, `enable` and
 `--scope=user|workspace` in either `--scope value` or `--scope=value` form and
 refuses ambiguous full-key deletion. Each mutation writes the settings, then
 calls the existing `reloadHooksFromSettings` and reports the outcome as a
-message. A scope readback failure is still followed by this reload callback. Hook definitions reload in place only when a HookSystem is already
-active. On this base, the global `disableAllHooks` value is read-only after Config
-initialization, so saving it does not mutate the running switch. An inactive
-HookSystem or a mismatch between that running value and the saved one produces a
-visible restart-required error rather than claiming a completed reload. A
-higher-precedence `disableAllHooks: false` is reported separately, as is a reload
-failure after a successful write.
+message. A scope readback failure is still followed by this reload callback.
+When the running `Config` allows hot `disableAllHooks` transitions,
+`reloadHooksFromSettings` applies `setDisableAllHooks` in place (including
+lazily initializing a `HookSystem` when transitioning from `true` to `false`).
+In bare mode, safe mode, policy-locked sessions, or sessions that remain without
+an active `HookSystem`, mutations never alter project-hook approval state or
+emit approval prompts, and report a restart-required error instead of claiming
+a completed reload. A higher-precedence `disableAllHooks: false` is reported
+separately, as is a reload failure after a successful write.
 
 `/hooks doctor` suggests the complete target as a JSON string, and the command
 parser decodes that quoted argument rather than splitting it on whitespace.
@@ -394,13 +402,18 @@ OpenTUI dialog toggles from its handlers step and its detail step. Navigation,
 Enter and Escape behaviour are unchanged.
 
 Disabling from a TUI writes the user scope: that file is writable in an
-untrusted folder, and the union means the entry disables a project or system
-hook just the same. Enabling removes every safe key and name alias from the user
-and workspace lists, preserving aliases required by another distinct key.
-Administrator-owned scopes are never edited; if one still
-disables the hook, the notice names the remaining scope instead of claiming an
-enable. Session hooks are not toggleable: they are registered in memory by a
-skill or the SDK and have no settings entry to persist.
+untrusted folder, and user `hooks.disabled` governs project, user, system and
+extension hooks alike (whereas workspace `hooks.disabled` applies only to
+project hooks, matching core's scope isolation). Enabling removes every safe key
+and name alias from the effective writable scopes for that hook's source (user
+and trusted workspace for project hooks; user only for user, system and
+extension hooks), preserving aliases required by another distinct key. Hooks
+disabled directly via `"enabled": false` in their definition are reported as
+such and cannot be re-enabled by editing `hooks.disabled`. Administrator-owned
+scopes are never edited; if one still disables the hook, the notice names the
+remaining scope instead of claiming an enable. Session hooks are not toggleable:
+they are registered in memory by a skill or the SDK and have no settings entry
+to persist.
 
 After a toggle the dialog recomputes its rows from the settings it just wrote,
 so the marker reflects the new state without closing the dialog. Both dialogs

@@ -443,6 +443,9 @@ export async function runHooksManagementSubcommand(
         if (settings.merged.disableAllHooks === true) {
           summary += `\n${t('All hooks are still disabled by disableAllHooks: true.')}`;
         }
+        if (hook.disabledByConfig) {
+          summary += `\n${t('Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.')}`;
+        }
         if (!matched) {
           return message(summary);
         }

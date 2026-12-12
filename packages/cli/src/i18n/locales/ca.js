@@ -2924,6 +2924,11 @@ export default {
   'Failed to toggle hook: {{error}}':
     "No s'ha pogut commutar el hook: {{error}}",
   'disabled (hooks.disabled)': 'desactivat (hooks.disabled)',
+  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
   'Space or d to toggle · Enter to select · Esc to go back':
     'Espai o d per commutar · Retorn per seleccionar · Esc per tornar',
   'Health:': 'Estat:',

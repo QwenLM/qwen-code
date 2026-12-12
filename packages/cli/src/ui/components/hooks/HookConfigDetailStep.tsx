@@ -129,13 +129,15 @@ export function HookConfigDetailStep({
         </Box>
       )}
 
-      {hookConfig.disabledByList && (
+      {(hookConfig.disabledByList || hookConfig.disabledByConfig) && (
         <Box>
           <Box width={labelWidth}>
             <Text color={theme.text.secondary}>{t('Status:')}</Text>
           </Box>
           <Text color={theme.status.warning}>
-            {t('disabled (hooks.disabled)')}
+            {hookConfig.disabledByList
+              ? t('disabled (hooks.disabled)')
+              : t('disabled (enabled: false)')}
           </Text>
         </Box>
       )}

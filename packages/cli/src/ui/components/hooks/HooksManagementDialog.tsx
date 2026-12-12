@@ -359,11 +359,15 @@ export function HooksManagementDialog({
     ).settings;
 
     const sourceDisplayMap = getTranslatedSourceDisplayMap();
-    const disabledEntries = disabledEntryUnion(settings);
+    const globalDisabled = disabledEntryUnion(settings, HooksConfigSource.User);
+    const projectDisabled = disabledEntryUnion(
+      settings,
+      HooksConfigSource.Project,
+    );
     const userOriginalSettings = settings.forScope(SettingScope.User)
-      .originalSettings as Record<string, unknown>;
+      ?.originalSettings as Record<string, unknown> | undefined;
     const workspaceOriginalSettings = settings.forScope(SettingScope.Workspace)
-      .originalSettings as Record<string, unknown>;
+      ?.originalSettings as Record<string, unknown> | undefined;
 
     const result: HookEventDisplayInfo[] = [];
 
@@ -399,13 +403,21 @@ export function HooksManagementDialog({
       const identity = (
         matcher: string | undefined,
         hookConfig: HookConfig,
+        source: HooksConfigSource,
         rawHook?: Record<string, unknown>,
       ): Pick<
         HookConfigDisplayInfo,
-        'hookKey' | 'health' | 'disabledByList' | 'config'
+        'hookKey' | 'health' | 'disabledByList' | 'disabledByConfig' | 'config'
       > => {
         const normalized = toDisplayableHookConfig(hookConfig);
         const hookKey = computeHookKey(hookConfig, eventName, matcher, rawHook);
+        const disabledEntries =
+          source === HooksConfigSource.Project
+            ? projectDisabled
+            : globalDisabled;
+        const disabledByConfig =
+          'enabled' in hookConfig &&
+          (hookConfig as { enabled?: unknown }).enabled === false;
         return {
           config: normalized,
           hookKey,
@@ -413,7 +425,9 @@ export function HooksManagementDialog({
           disabledByList:
             disabledEntries.has(hookKey) ||
             (normalized.name !== undefined &&
+              normalized.name !== '' &&
               disabledEntries.has(normalized.name)),
+          ...(disabledByConfig ? { disabledByConfig: true } : {}),
         };
       };
 
@@ -438,6 +452,7 @@ export function HooksManagementDialog({
                 ...identity(
                   def.matcher,
                   hookConfig,
+                  HooksConfigSource.User,
                   originalHookAt(userOriginalDefs, defIndex, hookIndex),
                 ),
               },
@@ -480,6 +495,7 @@ export function HooksManagementDialog({
                 ...identity(
                   def.matcher,
                   hookConfig,
+                  HooksConfigSource.Project,
                   originalHookAt(workspaceOriginalDefs, defIndex, hookIndex),
                 ),
               },
@@ -506,7 +522,11 @@ export function HooksManagementDialog({
                       sourceDisplay: extension.displayName ?? extension.name,
                       sourcePath: extension.path,
                       enabled: true,
-                      ...identity(def.matcher, hookConfig),
+                      ...identity(
+                        def.matcher,
+                        hookConfig,
+                        HooksConfigSource.Extensions,
+                      ),
                     },
                     groupByMatcher,
                   );
@@ -541,6 +561,7 @@ export function HooksManagementDialog({
                 ...identity(
                   sessionHook.matcher,
                   sessionHook.config as HookConfig,
+                  HooksConfigSource.Session,
                 ),
               },
               groupByMatcher,
@@ -683,7 +704,9 @@ export function HooksManagementDialog({
           ...(target.config.name !== undefined
             ? { name: target.config.name }
             : {}),
+          source: target.source,
           session: target.source === HooksConfigSource.Session,
+          ...(target.disabledByConfig ? { configDisabled: true } : {}),
         });
         if (generation === toggleGenerationRef.current) {
           setRefreshToken((prev) => prev + 1);

@@ -198,7 +198,9 @@ export function stateLabel(
   if (hook.scope === SettingScope.Workspace && !trusted) {
     return 'withheld (untrusted workspace)';
   }
-  return hook.disabled ? 'disabled (hooks.disabled)' : 'enabled (settings)';
+  if (hook.disabledByList) return 'disabled (hooks.disabled)';
+  if (hook.disabledByConfig) return 'disabled (enabled: false)';
+  return 'enabled (settings)';
 }
 
 /** One hook as the human listing's attribute line. */
@@ -237,9 +239,11 @@ export function hookToJson(
       ? 'disableAllHooks'
       : !trustedDefinition
         ? 'untrusted-workspace'
-        : hook.disabled
+        : hook.disabledByList
           ? 'hooks.disabled'
-          : null,
+          : hook.disabledByConfig
+            ? 'enabled:false'
+            : null,
     trusted: trustedDefinition,
     approvalState:
       hook.scope === SettingScope.Workspace ? 'not-evaluated' : undefined,

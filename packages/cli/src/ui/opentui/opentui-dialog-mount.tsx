@@ -374,11 +374,12 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
   const hooksToggleGenerationRef = useRef(0);
   const toggleHookInDialog = async (
     row: HooksListingRow,
-    resolvedIdentity?: { key: string; name?: string },
+    resolvedIdentity?: { key: string; name?: string; configDisabled?: boolean },
   ) => {
     const generation = ++hooksToggleGenerationRef.current;
     let key = resolvedIdentity?.key;
     let effectiveName = resolvedIdentity?.name;
+    let configDisabled = resolvedIdentity?.configDisabled;
     if (key === undefined) {
       const managedHooks =
         typeof settings.forScope === 'function' &&
@@ -390,11 +391,17 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
       key =
         matched?.key ?? computeHookKey(row.config, row.eventName, row.matcher);
       effectiveName = matched !== undefined ? matched.name : row.name;
+      configDisabled =
+        matched?.disabledByConfig === true ||
+        ('enabled' in row.config &&
+          (row.config as { enabled?: unknown }).enabled === false);
     }
     const notice = await toggleHookFromDialog(config, settings, {
       key,
       ...(effectiveName !== undefined ? { name: effectiveName } : {}),
+      source: row.source,
       session: row.source === HooksConfigSource.Session,
+      ...(configDisabled ? { configDisabled: true } : {}),
     });
     if (generation !== hooksToggleGenerationRef.current) return;
     setHooksVersion((version) => version + 1);

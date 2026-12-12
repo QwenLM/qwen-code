@@ -40,16 +40,21 @@ Linux daemon 的用户 `settings.json` 里混入了只在 macOS 上成立的 com
 - core 暴露 `isLegacyMillisecondHookTimeout` 用于超时单位告警，暴露
   `describeHookConfig` 用于单行 hook 标识。
 
-### 当前基线上的生效边界
+### PR 1（#19955）合入后的生效边界
 
-基线版本没有任何地方读取 `hooks.disabled`。core 把 `disabled` 列在
-`HOOKS_CONFIG_FIELDS` 里，只是让注册表把它当作非事件键跳过；core 今天唯一认的
-开关是顶层 `disableAllHooks`。单条 hook 的生效由 PR 1 对
-`packages/core/src/hooks/**` 的改动承载。
+PR 1（`packages/core/src/hooks/**`）现已合入 `main`。core 已消费
+`hooks.disabled`（并执行作用域隔离：workspace 层的 `hooks.disabled` 仅作用于
+project hooks，绝不跨作用域影响 user、system、extension 或普通 session hook）、
+支持单条 `"enabled": false`、导出 `computeHookKey` 与 `inspectHookHealth`，并
+通过 `Config.setDisableAllHooks` 支持 `disableAllHooks` 热切换（bare/safe 模式与
+策略锁会话 fail-closed）。
 
-因此本次改动持久化单条开关并回报持久化状态，不声称某条 hook 已停止运行。新启动的
-进程会读取 `disableAllHooks`；在运行中的会话保存该值时，会明确提示需要重启。
-`remove` 则从 settings 文件中删除定义，并重载已经活动的 hook 注册表。
+因此本 PR 的 `hook-health.ts` 直接再导出 core 的 `inspectHookHealth`，
+`hook-key.ts` 将 `computeHookKey` 委托给 core，消除跨包双轨分裂。独立 `qwen hooks`
+CLI 负责编辑磁盘 `settings.json`（不声称改变另一个已运行中的独立进程），而
+`/hooks` 与两个弹窗在写盘后就地重载当前会话并在允许时热应用 `disableAllHooks`。
+单条 `"enabled": false` 在 CLI 与 TUI 均如实展示为已禁用，不会因清理
+`hooks.disabled` 而误报“已启用”。
 
 ## 目标
 
@@ -76,9 +81,9 @@ CLI 没有可写的文件。弹窗仍会展示它们的健康状态，因为弹�
 
 ## 共享契约
 
-PR 1、PR 2、PR 3 实现同样的三件套，使每条 PR 都能在基线版本上独立构建并过 CI。
-PR 1 合入后，本次改动的本地 helper 换成从 core 再导出即可；下面的契约正是让这次
-替换成为机械操作的东西。
+PR 1 现已合入 `main`：`packages/cli/src/config/hook-health.ts` 直接再导出 core 的
+`inspectHookHealth`，`packages/cli/src/config/hook-key.ts` 将 `computeHookKey`
+委托给 core 实现，使 CLI、TUI 与 core 共享单一事实源。
 
 ### 稳定 hook key
 
@@ -296,10 +301,11 @@ broken hook 也退出 0；报告本身就是产物，非零状态会破坏 `doct
 `doctor`、`disable`、`enable`、`remove`，目标语法与 CLI 相同。`remove` 接受
 `--scope=user|workspace` 或 `--scope user|workspace`，拒绝歧义的完整 key 删除；scope
 读回失败后仍会调用重载回调。每次变更先写 settings，再调用既有的
-`reloadHooksFromSettings`，并以消息回报结果。只有已经存在活动的 HookSystem
-时，hook 定义才会在当前进程内重载。在本基线上，Config 初始化之后只保留只读的总
-`disableAllHooks` 值，因此保存该值不会更新运行中的开关。无活动 HookSystem，或运行值
-与保存值不一致时，会明确报出需要重启会话，不虚报重载完成。更高优先级作用域的
+`reloadHooksFromSettings`，并以消息回报结果。当运行中的 `Config` 允许热切换
+`disableAllHooks` 时，`reloadHooksFromSettings` 就地调用 `setDisableAllHooks`
+（包括从 `true` 切回 `false` 时延迟拉起 `HookSystem`）。在 bare 模式、safe 模式、
+策略锁会话或仍无活动 `HookSystem` 的会话中，变更绝不篡改项目 hook 审批态、绝不
+发射审批弹窗事件，并明确回报需要重启会话而不虚报重载完成。更高优先级作用域的
 `disableAllHooks: false` 会另作说明；写入成功后的重载失败也会原样回报。
 
 `/hooks doctor` 将完整目标输出为 JSON 字符串，命令解析器解码该带引号参数，而不是
@@ -324,12 +330,15 @@ codefence，避免反引号或强调符吞掉可复制身份。Config 缺失时�
 Ink 弹窗在 handler 列表与 hook 详情视图切换。OpenTUI 弹窗在其 handlers 步与
 detail 步切换。导航、Enter 与 Escape 行为不变。
 
-从 TUI 禁用时写入 user 作用域：用户文件在不受信任的文件夹里也可写，而并集意味着
-该条目同样能禁用项目或系统 hook。启用时从 user 与 workspace 列表中移除能够安全
-删除的 key 与 name 别名；被另一个不同 key 共用的 name 保留，不误启用其兄弟项。
-绝不修改管理员拥有的作用域；若仍有其他作用域在禁用它，提示会点名剩余作用域，
-而不是谎报已启用。会话 hook 不可切换：它们由技能或 SDK 在内存中
-注册，没有可持久化的 settings 条目。
+从 TUI 禁用时写入 user 作用域：用户文件在不受信任的文件夹里也可写，且 user 层的
+`hooks.disabled` 对项目、用户、系统与扩展 hook 均生效（而 workspace 层的
+`hooks.disabled` 仅作用于项目 hook，与 core 的作用域隔离保持一致）。启用时仅从
+对该 hook 来源生效的可写作用域移除安全可删的 key 与 name 别名（项目 hook 为 user
+与受信任 workspace；用户、系统与扩展 hook 仅为 user），保留另一个不同 key 共用的
+name。在定义中直接设置 `"enabled": false` 的 hook 会如实标示，不会因清理
+`hooks.disabled` 而误报已启用。绝不修改管理员拥有的作用域；若仍有其他作用域在禁用
+它，提示会点名剩余作用域，而不是谎报已启用。会话 hook 不可切换：它们由技能或 SDK
+在内存中注册，没有可持久化的 settings 条目。
 
 切换后弹窗从它刚写入的 settings 重新计算行，因此标记无需关闭弹窗即反映新状态。
 两个弹窗调用同一个共享切换 helper，因此写入同一作用域、以同一方式重载并回报
