@@ -82,6 +82,7 @@ jobs:
               ],
               input: [
                 /^packages\/cli\/src\/(ui\/.*(input|keypress|key-map|keyMatchers|kitty|mouse|focus|editor|clipboard|paste|text-buffer|line-edit|vim|completion|atCommandProcessor|useShellHistory)|utils\/.*(clipboard|paste|editor))/i,
+                /^packages\/settings\/src\/utils\/.*editor/i,
                 /^packages\/core\/src\/(utils\/editor|services\/visionBridge)/i,
                 /^integration-tests\/interactive\/tui-(input-ownership|editor-parity|clipboard-source)/i,
               ],
