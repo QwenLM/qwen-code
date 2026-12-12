@@ -547,6 +547,39 @@ function readTeams({ repo, config, permissionToken, reviewBot, gh, sleep }) {
   };
 }
 
+// Unanchorable findings (including 422 retries) have no thread to resolve.
+// Only the latest bot ledger on this head can establish their current state.
+function hasBodyCritical(reviews, headSha, reviewBot) {
+  const marker = '<!-- qwen-review-ledger ';
+  const latest = reviews
+    .filter(
+      (r) =>
+        r.user?.login?.toLowerCase() === reviewBot &&
+        r.commit_id === headSha &&
+        ['COMMENTED', 'CHANGES_REQUESTED', 'APPROVED'].includes(r.state) &&
+        r.body?.includes(marker),
+    )
+    .sort((a, b) => (reviewTimestamp(a) ?? 0) - (reviewTimestamp(b) ?? 0))
+    .at(-1);
+  if (!latest) return false;
+  const start = latest.body.lastIndexOf(marker) + marker.length;
+  const end = latest.body.indexOf(' -->', start);
+  if (end < 0) return true;
+  try {
+    const ledger = JSON.parse(latest.body.slice(start, end));
+    return (
+      ledger?.v !== 1 ||
+      Boolean(ledger.dropped) ||
+      !Array.isArray(ledger.findings) ||
+      ledger.findings.some(
+        (f) => f.sev === 'C' && f.file === '(body)' && f.k !== 1,
+      )
+    );
+  } catch {
+    return true;
+  }
+}
+
 function hasOpenCritical({ repo, pr, headSha, reviewBot, gh, sleep }) {
   const [owner, name] = repo.split('/');
   const pages = JSON.parse(
@@ -790,6 +823,7 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
   if (teams && !blocked) {
     const restricted =
       needsMaintainer(files) ||
+      hasBodyCritical(reviews, headSha, teams.reviewBot) ||
       (reviews.some((r) => r.state === 'APPROVED') &&
         hasOpenCritical({
           repo,

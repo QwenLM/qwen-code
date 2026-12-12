@@ -36,6 +36,10 @@ the maintainer team can approve a PR with any of these conditions:
   `**[Critical]**` comment, even on an outdated line. A quoted marker from a
   contributor cannot escalate a PR. The bot is `REVIEW_BOT_LOGIN`, defaulting
   to `qwen-code-review-bot`.
+- The bot's latest submitted review ledger on the current head lists a
+  body-only Critical. This covers findings moved into the body after a
+  GitHub 422. A later ledger can clear them. An incomplete or unreadable
+  ledger requires a maintainer. Plain review prose is never a signal.
 
 Both tiers require one approval. Existing author, bot, dismissal, write-access,
 signal-workflow, file-list completeness and no-op sync checks still apply.
@@ -44,11 +48,16 @@ posts pending before reading policy data. Invalid configuration, unreadable
 teams and incomplete review evidence cannot grant approval. Merge groups keep
 the existing PR-stage prerequisite.
 
+With the policy enabled, even a comment-only submission by the configured
+bot triggers a fresh check. Scheduled reconciliation covers held fork signals.
+The unprivileged signal only identifies the PR. Editing the signal workflow
+itself still requires an admin merge.
+
 Changes to a team, configuration or thread resolution alone do not emit a
-decisive review signal. Re-evaluate affected open PRs using the existing
-`Approval gate` dispatch on the default branch after these changes. Do the
-same for comment-only findings. To roll back, remove the variable and
-re-evaluate open PRs. No permission or ruleset change is part of this rollout.
+review signal. Re-evaluate affected open PRs using the existing `Approval gate`
+dispatch on the default branch after these changes. To roll back, remove the
+variable and re-evaluate open PRs. No permission or ruleset change is part of
+this rollout.
 
 ## Audit and acceptance
 

@@ -440,6 +440,7 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 const discover = new AsyncFunction(
   'github',
   'context',
+  'process = { env: {} }',
   reconcileWorkflow.split('script: |\n')[1].split('\n\n  reconcile:')[0],
 );
 
@@ -707,6 +708,35 @@ describe('runGate', () => {
       /Incomplete/,
     );
     assert.equal(fx.statuses.at(-1).state, 'pending');
+  });
+
+  it('rechecks a green fork against the latest current-head bot ledger for body-only Criticals', () => {
+    const reviews = [review('alice', 'APPROVED')];
+    const fx = makeFixture({
+      files: [{ filename: 'src/helper.ts', changes: 1 }],
+      reviews,
+      permissions: { alice: 'write' },
+    });
+    const blocker = {
+      ...review('automation', 'COMMENTED'),
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)"}]} -->',
+      submitted_at: '2026-12-12T01:00:00Z',
+    };
+    reviews.push(
+      { ...blocker, commit_id: OLD },
+      { ...blocker, user: { login: 'someone' } },
+    );
+    assert.equal(withTeams(fx).state, 'success');
+    reviews.push(blocker);
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+    // A later round can clear body findings. A literal path named (body)
+    // carries k=1 and still relies on thread resolution.
+    reviews.unshift({
+      ...blocker,
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)","k":1}]} -->',
+      submitted_at: '2026-12-12T02:00:00Z',
+    });
+    assert.equal(withTeams(fx).state, 'success');
   });
 
   it('clears a prior approval before rejecting bad policy or unreadable rosters', () => {
@@ -1364,11 +1394,18 @@ describe('workflow wiring', () => {
         return { repository: { pullRequests: { nodes } } };
       },
     };
-    const scan = () => discover(github, { repo: {} });
+    const scan = (bot = '') =>
+      discover(github, { repo: {} }, { env: { REVIEW_BOT_LOGIN: bot } });
     const expected = [{ pr: '19891', sha: HEAD }];
     assert.deepEqual(await scan(), expected);
     review.author.login = 'qwen-code-review-bot';
     assert.deepEqual(await scan(), []);
+    // A held comment-only review must also recheck an already green fork.
+    gate.description = '1/1 review team approvals';
+    pr.botReviews = { nodes: [{ ...review, author: { login: 'Automation' } }] };
+    assert.deepEqual(await scan(), []);
+    assert.deepEqual(await scan('other'), []);
+    assert.deepEqual(await scan('automation'), expected);
     pr.timelineItems.nodes.push({ createdAt: review.submittedAt });
     assert.deepEqual(await scan(), expected);
     run.head_sha = OLD;
@@ -1408,7 +1445,7 @@ describe('workflow wiring', () => {
     );
     assert.equal(
       extractFoldedScalar(signalYml, /^ {4}if:\s*>-\s*$/),
-      `\${{ github.event.action == 'dismissed' || ((github.event.review.state == 'approved' || github.event.review.state == 'changes_requested') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}`,
+      `\${{ github.event.action == 'dismissed' || (vars.APPROVAL_GATE_TEAMS != '' && github.event.action == 'submitted' && github.event.review.user.login == (vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot')) || ((github.event.review.state == 'approved' || github.event.review.state == 'changes_requested') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}`,
     );
   });
 
