@@ -317,13 +317,20 @@ describe('ci flaky rerun patrol', () => {
     },
   );
 
-  it('ignores empty lines in paginated comment output', async () => {
+  it('ignores empty lines in paginated comment output and requests 100 comments per page', async () => {
     const api = new GhClient('QwenLM/qwen-code');
-    api.gh = async () => '{"body":"first"}\n\n{"body":"second"}\n';
+    let calledArgs = [];
+    api.gh = async (args) => {
+      calledArgs = args;
+      return '{"body":"first"}\n\n{"body":"second"}\n';
+    };
     await expect(api.comments(42)).resolves.toEqual([
       { body: 'first' },
       { body: 'second' },
     ]);
+    expect(calledArgs).toContain(
+      'repos/QwenLM/qwen-code/issues/42/comments?per_page=100',
+    );
   });
 
   it('keeps the status rollup out of the PR search query', async () => {
