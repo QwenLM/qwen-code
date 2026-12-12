@@ -127,10 +127,8 @@ import {
   CdWhilePromptActiveError,
   InvalidClientIdError,
   InvalidSessionMetadataError,
-  RestoreInProgressError,
   SessionArtifactValidationError,
   SessionArchivedError,
-  SessionArchivingError,
   SessionConflictError,
   SessionBusyError,
   SessionLimitExceededError,
@@ -166,10 +164,7 @@ import {
   BtwStreamRequests,
   streamBtwSnapshots,
 } from '../btw-stream.js';
-import {
-  errorMessage,
-  type SendBridgeError,
-} from '../server/error-response.js';
+import { type SendBridgeError } from '../server/error-response.js';
 import { isClientDisconnected } from '../server/client-disconnect.js';
 import {
   registerAgentTranscriptRoute,
@@ -180,6 +175,11 @@ import {
   parseSessionPrBody,
 } from './session-pr-bindings.js';
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
+import {
+  HiddenRestartRecoverySessionError,
+  isOversizedReplayRejection,
+  mapRestartRecoveryContinueError,
+} from './session-restart-recovery-continue-error.js';
 import {
   refuseStaleWorkspaceGeneration,
   type ParsedSessionRestoreFields,
@@ -224,7 +224,6 @@ import {
   logSessionArchiveWarning,
   moveDaemonSession,
   resolveSessionIdForRestore,
-  DaemonDrainingError,
   type SessionArchiveCoordinator,
   unarchiveDaemonSessions,
 } from '../server/session-archive.js';
@@ -741,28 +740,6 @@ function isSessionNotFoundError(error: unknown): boolean {
   if (error.name === 'SessionNotFoundError') return true;
   const code = (error as Error & { code?: unknown }).code;
   return code === 'session_not_found' || code === 'session_closing';
-}
-
-/**
- * The ceilings one bounded page can clear: the all-replay cap
- * (`transcript_too_large`, dimension `replay`) and the unpaged envelope's own
- * byte/update budget, which the agent reports as `transcript_page_too_large`
- * carrying `reason` and no dimension. The same kind without a `reason` is the
- * per-line size cap hit while building the index, which a bounded page rebuilds
- * and therefore cannot clear. Every other failure must surface unchanged.
- */
-function isOversizedReplayRejection(error: unknown): boolean {
-  const data = (error as { data?: unknown } | null | undefined)?.data;
-  if (typeof data !== 'object' || data === null) return false;
-  const { errorKind, dimension, reason } = data as {
-    errorKind?: unknown;
-    dimension?: unknown;
-    reason?: unknown;
-  };
-  if (errorKind === 'transcript_page_too_large') {
-    return reason === 'bytes' || reason === 'updates';
-  }
-  return errorKind === 'transcript_too_large' && dimension === 'replay';
 }
 
 export function registerSessionRoutes(
@@ -12576,12 +12553,6 @@ export function registerSessionRoutes(
     }
   };
 
-  class HiddenRestartRecoverySessionError extends Error {
-    constructor() {
-      super('Restart recovery session became hidden before dispatch.');
-    }
-  }
-
   app.post('/sessions/recovery', async (req, res) => {
     const route = 'POST /sessions/recovery';
     const parsed = restartRecoveryBatchRequest.safeParse(req.body);
@@ -13097,63 +13068,14 @@ export function registerSessionRoutes(
           if (isSessionNotFoundError(error)) {
             return { ...base, status: 'error', code: 'session_not_found' };
           }
-          if (error instanceof HiddenRestartRecoverySessionError) {
-            return {
-              ...base,
-              status: 'not_continuable',
-              code: 'hidden_session',
-            };
-          }
-          if (error instanceof DaemonDrainingError) {
-            return { ...base, status: 'error', code: 'daemon_draining' };
-          }
-          if (error instanceof SessionArchivingError) {
-            return { ...base, status: 'error', code: 'session_archiving' };
-          }
-          if (error instanceof RequestedSessionIdAdmissionError) {
-            return { ...base, status: 'error', code: error.code };
-          }
-          if (isGenerationClosedError(error) || !isCurrent()) {
-            return {
-              ...base,
-              status: 'error',
-              code: 'workspace_runtime_unavailable',
-            };
-          }
-          // The restore core fences the id for an in-flight restore or an
-          // abandoned registration whose cleanup has not settled; both are
-          // transient. A pending caller-supplied-id create is answered earlier
-          // by the admission arm above, as session_id_conflict.
-          if (error instanceof RestoreInProgressError) {
-            return {
-              ...base,
-              status: 'error',
-              code: 'restore_in_progress',
-              reason: error.reason,
-              retryable: true,
-              retryAfterSeconds: error.retryAfterSeconds,
-            };
-          }
-          // `errorMessage` keeps only `message`, which is generic for ACP
-          // failures; the discriminator lives in `code` and `data.errorKind`.
-          const acp = error as
-            | { code?: unknown; data?: { errorKind?: unknown } }
-            | null
-            | undefined;
-          daemonLog?.error(
-            errorMessage(error),
-            error instanceof Error ? error : undefined,
-            {
-              route,
-              workspaceId: entry.workspaceId,
-              sessionId: requested.sessionId,
-              ...(typeof acp?.code === 'number' ? { code: acp.code } : {}),
-              ...(typeof acp?.data?.errorKind === 'string'
-                ? { errorKind: acp.data.errorKind }
-                : {}),
-            },
-          );
-          return { ...base, status: 'error', code: 'continue_failed' };
+          return mapRestartRecoveryContinueError(error, {
+            base,
+            workspaceId: entry.workspaceId,
+            sessionId: requested.sessionId,
+            route,
+            runtimeUnavailable: isGenerationClosedError(error) || !isCurrent(),
+            daemonLog,
+          });
         }
       };
 
