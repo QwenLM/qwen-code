@@ -636,14 +636,15 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         'Set `daemon` to the name of a daemon the operator linked, and ' +
         '`workspace` to a workspace on it, to run the sub-session there ' +
         "under that daemon's own runtime. The same approval rules apply. " +
-        'An unknown name is refused with the linked names. Not combinable ' +
-        'with `sessionId`.' +
+        'To continue a sub-session started here through the same link, ' +
+        'include its `sessionId` with the same `daemon` and `workspace`.' +
         '\n\n' +
         '## Following up\n' +
         'Set `sessionId` to send the prompt to an existing session instead ' +
-        "of creating a new one; it keeps that session's context. Any session " +
-        'but this one can be named. The destination must support follow-ups ' +
-        'and have a compatible approval mode. Also set `workspace` if it is ' +
+        "of creating a new one. It keeps that session's context. On this " +
+        'daemon you can name any other active session. The destination must ' +
+        'support follow-ups and have a compatible approval mode. ' +
+        'Also set `workspace` if it is ' +
         'in another workspace.',
       Kind.Other,
       {
@@ -760,9 +761,6 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
       }
       if (params.workspace === undefined) {
         return 'Parameter "daemon" requires "workspace", a workspace on that daemon.';
-      }
-      if (params.sessionId !== undefined) {
-        return 'Parameter "daemon" cannot be combined with "sessionId".';
       }
     }
     if (
