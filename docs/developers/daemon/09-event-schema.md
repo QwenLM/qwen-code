@@ -234,7 +234,7 @@ to `1`–`3`. A count of `2` or `3` selects the list.
 - `lastFollowupSuggestion?: DaemonFollowupSuggestionData` - latest follow-up suggestion pushed by daemon.
 - `lastTurnComplete?: DaemonTurnCompleteData` - latest successful turn completion.
 - `lastTurnError?: DaemonTurnErrorData` - latest turn error.
-- `rewindCount`, `lastRewind?`, `lastBranch?` - latest rewind / branch events.
+- `rewindCount`, `lastRewind?`, `lastBranch?` - rewind count and latest rewind / branch metadata. The session reducer omits the inline replay prefix from `lastRewind`. Consumers that need the surviving transcript prefix can read `data.replay` on the typed `session_rewound` event.
 
 ### `DaemonAuthState`
 

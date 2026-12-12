@@ -68,6 +68,43 @@ describe('session_messages_deleted', () => {
   });
 });
 
+describe('session_rewound', () => {
+  it.each([true, false])(
+    'keeps rewind metadata in view state (inline replay: %s)',
+    (withReplay) => {
+      const metadata = {
+        sessionId: 'session',
+        promptId: 'native-prompt',
+        daemonPromptId: 'daemon-prompt',
+        targetTurnIndex: 2,
+        filesChanged: ['a.ts'],
+        filesFailed: [],
+      };
+      const replay: DaemonEvent[] = [
+        { v: 1, type: 'turn_complete', data: { sessionId: 'session' } },
+      ];
+      const event = {
+        v: 1 as const,
+        type: 'session_rewound',
+        originatorClientId: 'client',
+        data: { ...metadata, ...(withReplay ? { replay } : {}) },
+      };
+
+      const view = reduceDaemonSessionEvent(
+        createDaemonSessionViewState(),
+        event,
+      );
+
+      expect(view.rewindCount).toBe(1);
+      expect(view.lastRewind).toEqual({
+        ...metadata,
+        originatorClientId: 'client',
+      });
+      if (withReplay) expect(event.data.replay).toBe(replay);
+    },
+  );
+});
+
 describe('MID_TURN_MESSAGE_INJECTED_EVENT (shared wire constant)', () => {
   it('is the wire literal and a registered known event type', () => {
     // The same const is imported by the daemon publisher (acp-bridge) and the
