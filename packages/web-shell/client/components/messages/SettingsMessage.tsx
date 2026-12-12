@@ -532,6 +532,80 @@ function SettingInput({
   );
 }
 
+const AUTO_COMPACT_THRESHOLD_KEY = 'context.autoCompactThreshold';
+
+function formatThresholdPercent(fraction: number) {
+  return String(Number((fraction * 100).toFixed(2)));
+}
+
+function PercentThresholdInput({
+  name,
+  label,
+  value,
+  defaultValue,
+  disabled,
+  onCommit,
+  onInvalid,
+}: {
+  name: string;
+  label: string;
+  value: unknown;
+  defaultValue: number;
+  disabled: boolean;
+  onCommit: (value: number) => unknown;
+  onInvalid: () => void;
+}) {
+  const fraction =
+    typeof value === 'number' && Number.isFinite(value) ? value : defaultValue;
+  const currentPercent = formatThresholdPercent(fraction);
+  const [draft, setDraft] = useState(currentPercent);
+
+  useEffect(() => setDraft(currentPercent), [currentPercent]);
+
+  const commit = () => {
+    // Older settings may have more precision or be below the editor minimum.
+    if (draft === currentPercent) return;
+    const trimmed = draft.trim().replace(/%\s*$/, '');
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isFinite(parsed) || parsed < 1 || parsed > 100) {
+      setDraft(currentPercent);
+      onInvalid();
+      return;
+    }
+    const next = Number((parsed / 100).toFixed(4));
+    if (next !== fraction) {
+      applyCommitResult(onCommit(next), () => setDraft(currentPercent));
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-2">
+      <Input
+        type="text"
+        inputMode="decimal"
+        name={name}
+        autoComplete="off"
+        aria-label={label}
+        value={draft}
+        disabled={disabled}
+        placeholder={formatThresholdPercent(defaultValue)}
+        className="w-[min(80px,50vw)] max-md:w-full"
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+          if (event.key === 'Escape') {
+            setDraft(currentPercent);
+          }
+        }}
+      />
+      <span aria-hidden="true" className="text-muted-foreground">
+        %
+      </span>
+    </div>
+  );
+}
+
 export function SettingsMessage({
   settingsState,
   presentation,
@@ -1353,6 +1427,25 @@ export function SettingsMessage({
       );
     }
 
+    if (
+      setting.key === AUTO_COMPACT_THRESHOLD_KEY &&
+      typeof setting.default === 'number'
+    ) {
+      return (
+        <PercentThresholdInput
+          name={setting.key}
+          label={formatSettingLabel(setting, t)}
+          value={value}
+          defaultValue={setting.default}
+          disabled={disabled}
+          onCommit={(next) => handleSetValue(setting.key, next)}
+          onInvalid={() =>
+            setMessage(t('settings.autoCompactThreshold.invalid'))
+          }
+        />
+      );
+    }
+
     return (
       <SettingInput
         name={setting.key}
@@ -1599,11 +1692,11 @@ export function SettingsMessage({
       setting.key !== 'general.displayLanguage' &&
       isSettingHonoredInScope(setting, otherScope) &&
       scopeHasValue(setting, otherScope);
-    const defaultValueText = formatDefaultSettingValue(
-      setting,
-      t,
-      formatSettingOption,
-    );
+    const defaultValueText =
+      setting.key === AUTO_COMPACT_THRESHOLD_KEY &&
+      typeof setting.default === 'number'
+        ? formatThresholdPercent(setting.default) + '%'
+        : formatDefaultSettingValue(setting, t, formatSettingOption);
     const unsetBadgeId =
       setting.type === 'boolean' && resolveValue(setting, scope) === undefined
         ? `${settingsId}-unset-${setting.key}`

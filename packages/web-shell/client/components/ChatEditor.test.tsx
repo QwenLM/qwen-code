@@ -532,6 +532,7 @@ interface ChatEditorRenderProps
     | 'contextUsageAlwaysVisible'
     | 'contextUsageControls'
     | 'onOpenContextUsage'
+    | 'onOpenCompactionSettings'
     | 'workflowMode'
     | 'workflowModeStatus'
     | 'workflowModePending'
@@ -1866,6 +1867,25 @@ describe('ChatEditor context usage ring', () => {
     expect(getContextUsage).not.toHaveBeenCalled();
   });
 
+  it('opens compaction settings from the usage popover', async () => {
+    const onOpenContextUsage = vi.fn();
+    const onOpenCompactionSettings = vi.fn();
+    const container = renderChatEditor({
+      contextUsageAlwaysVisible: true,
+      onOpenContextUsage,
+      onOpenCompactionSettings,
+    });
+    await act(async () => ring(container)!.focus());
+    const popover = document.querySelector('[data-web-shell-context-popover]')!;
+    const settings = Array.from(popover.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Compaction settings',
+    );
+    expect(settings).toBeDefined();
+    await act(async () => settings!.click());
+    expect(onOpenCompactionSettings).toHaveBeenCalledOnce();
+    expect(onOpenContextUsage).not.toHaveBeenCalled();
+  });
+
   it('opens the details panel when clicked', () => {
     const onOpenContextUsage = vi.fn();
     const onShowContextUsage = vi.fn();
@@ -1922,6 +1942,9 @@ describe('ChatEditor context usage ring', () => {
   });
 
   it('shows the used/total detail in the hover card on focus', async () => {
+    const used = (53_600).toLocaleString();
+    const total = (1_000_000).toLocaleString();
+    const remaining = (946_400).toLocaleString();
     const container = renderChatEditor({
       tokenCount: 53_600,
       contextWindow: 1_000_000,
@@ -1935,9 +1958,9 @@ describe('ChatEditor context usage ring', () => {
     const tooltip = document.querySelector('[data-web-shell-context-popover]')!;
     expect(tooltip.textContent).toContain('Context Usage');
     expect(tooltip.textContent).toContain('5.4%');
-    expect(tooltip.textContent).toContain('53,600 tokens');
-    expect(tooltip.textContent).toContain('1,000,000 tokens');
-    expect(tooltip.textContent).toContain('Remaining946,400 tokens');
+    expect(tooltip.textContent).toContain(`${used} tokens`);
+    expect(tooltip.textContent).toContain(`${total} tokens`);
+    expect(tooltip.textContent).toContain(`Remaining${remaining} tokens`);
     expect(tooltip.textContent).toContain(
       'Click to view the breakdown in the conversation.',
     );
@@ -1953,7 +1976,7 @@ describe('ChatEditor context usage ring', () => {
       document.getElementById(
         ring(container)!.getAttribute('aria-describedby')!,
       )?.textContent,
-    ).toBe('53,600 of 1,000,000 tokens used');
+    ).toBe(`${used} of ${total} tokens used`);
   });
 
   it('shows zero remaining capacity when usage exceeds the context window', async () => {

@@ -12036,6 +12036,7 @@ export function App({
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenCompactionSettings,
     handleOpenDaemonStatus,
   } = useSettingsPanelNavigation({
     activePanel,
@@ -30763,6 +30764,9 @@ export function App({
                             supportsContextUsage && contextUsageAlwaysVisible,
                           contextUsageControls: connection.sessionId
                             ? contextUsageControls[connection.sessionId]
+                            : undefined,
+                          onOpenCompactionSettings: settingsAvailable && isSettingVisible('context.autoCompactThreshold',settingsPresentation)
+                            ? handleOpenCompactionSettings
                             : undefined,
                           onOpenContextUsage: contextUsageAvailable
                             ? openCurrentContextUsagePanel

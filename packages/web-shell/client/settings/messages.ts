@@ -130,6 +130,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Modified in ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Also modified in ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Invalid number',
+  'settings.autoCompactThreshold.invalid':
+    'Enter a percentage between 1 and 100.',
   'settings.requiresRestart': 'This change requires a restart to take effect.',
   'settings.requiresRestartHint': 'Restart required',
   'settings.requiresRestartItems': (v) => `Pending: ${v?.items ?? ''}`,
@@ -295,6 +297,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同时在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '无效数字',
+  'settings.autoCompactThreshold.invalid': '请输入 1 到 100 之间的百分比。',
   'settings.requiresRestart': '此更改需要重启后才能生效。',
   'settings.requiresRestartHint': '需重启',
   'settings.requiresRestartItems': (v) => `待生效项：${v?.items ?? ''}`,
@@ -531,6 +534,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.advisorMaxUses': 'Advisor 会话调用上限',
   'settings.description.advisorMaxUses':
     '每个会话中 Advisor 原生请求的最大次数，由执行器及其子代理共享。失败的请求也计数。0 表示不限制。每次请求都会把会话内容发送给所选服务商并消耗额外 token。仅 user 和 system 作用域的设置生效。',
+  'settings.label.context.autoCompactThreshold': '自动压缩阈值',
+  'settings.description.context.autoCompactThreshold':
+    '自动压缩上下文的百分比上限，范围为 1% 到 100%，默认值为 85%。较小的上下文窗口可能会提前压缩，以便为摘要留出空间。',
   'settings.label.context.fileFiltering.respectGitIgnore': '遵守 .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
     '搜索时遵守 .gitignore 文件。',
@@ -792,6 +798,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Изменено в ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Также изменено в ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Некорректное число',
+  'settings.autoCompactThreshold.invalid': 'Введите процент от 1 до 100.',
   'settings.requiresRestart': 'Это изменение вступит в силу после перезапуска.',
   'settings.requiresRestartHint': 'Нужен перезапуск',
   'settings.requiresRestartItems': (v) =>
@@ -1018,6 +1025,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.advisorMaxUses': 'Лимит вызовов Advisor за сессию',
   'settings.description.advisorMaxUses':
     'Максимум нативных запросов Advisor за сессию, общий для исполнителя и его субагентов. Неудачные запросы тоже считаются. 0 — без лимита. Каждый запрос отправляет содержимое сессии выбранному провайдеру и тратит дополнительные токены. Действуют только настройки областей user и system.',
+  'settings.label.context.autoCompactThreshold': 'Порог автоматического сжатия',
+  'settings.description.context.autoCompactThreshold':
+    'Верхний порог автоматического сжатия контекста — от 1 до 100%. По умолчанию — 85%. При небольшом окне контекста сжатие может начаться раньше, чтобы осталось место для резюме.',
   'settings.label.context.fileFiltering.respectGitIgnore':
     'Соблюдать .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
@@ -1232,6 +1242,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(معدّل في ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(معدّل أيضاً في ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'رقم غير صالح',
+  'settings.autoCompactThreshold.invalid': 'أدخل نسبة مئوية بين 1 و100.',
   'settings.requiresRestart': 'يتطلب هذا التغيير إعادة التشغيل لتفعيله.',
   'settings.requiresRestartHint': 'يتطلب إعادة تشغيل',
   'settings.requiresRestartItems': (v) =>
@@ -1456,6 +1467,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.advisorMaxUses': 'حد استدعاءات المستشار بالجلسة',
   'settings.description.advisorMaxUses':
     'أقصى عدد من طلبات المستشار الأصلية لكل جلسة (0 يعني بلا حد).',
+  'settings.label.context.autoCompactThreshold': 'حد الضغط التلقائي',
+  'settings.description.context.autoCompactThreshold':
+    'الحد الأعلى لضغط السياق تلقائيًا، من 1٪ إلى 100٪. القيمة الافتراضية 85٪. قد يبدأ الضغط مبكرًا في نوافذ السياق الصغيرة لترك مساحة للملخص.',
   'settings.label.context.fileFiltering.respectGitIgnore': 'احترام .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
     'احترام ملفات .gitignore أثناء البحث.',

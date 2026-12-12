@@ -208,6 +208,19 @@ describe('web-shell i18n catalog', () => {
   });
 
   it.each([
+    'settings.autoCompactThreshold.invalid',
+    'settings.label.context.autoCompactThreshold',
+    'settings.description.context.autoCompactThreshold',
+    'contextUsage.compactionSettings',
+  ])('translates %s without falling back to English', (key) => {
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const translated = getTranslator(language)(key);
+      expect(translated).not.toBe(key);
+      expect(translated).not.toBe(getTranslator('en')(key));
+    }
+  });
+
+  it.each([
     ['sessionsOverview.restoreWorktree', 'Восстановить снимок'],
     [
       'sessionsOverview.restoreWorktreeUnavailable',

@@ -20,6 +20,7 @@ export function ContextUsagePopover({
   known: observedKnown,
   controls,
   onOpenDetails,
+  onOpenCompactionSettings,
   showSnapshotHint,
   children,
 }: {
@@ -28,6 +29,7 @@ export function ContextUsagePopover({
   known?: boolean;
   controls?: ContextCompressionControls;
   onOpenDetails?: () => void;
+  onOpenCompactionSettings?: () => void;
   showSnapshotHint: boolean;
   children: ReactElement;
 }) {
@@ -87,7 +89,8 @@ export function ContextUsagePopover({
     }, 150);
   };
   const enterActions = () => {
-    if (!controls?.canCompress && !onOpenDetails) return false;
+    if (!controls?.canCompress && !onOpenDetails && !onOpenCompactionSettings)
+      return false;
     cancelOpen();
     cancelClose();
     if (contentRef.current) {
@@ -286,8 +289,8 @@ export function ContextUsagePopover({
             className="text-muted-foreground [&[role=alert]]:text-destructive"
           />
         )}
-        {(controls || onOpenDetails) && (
-          <div className="flex items-center gap-2 border-t pt-2">
+        {(controls || onOpenDetails || onOpenCompactionSettings) && (
+          <div className="flex flex-wrap items-center gap-2 border-t pt-2">
             {controls && (
               <span
                 title={
@@ -314,6 +317,22 @@ export function ContextUsagePopover({
                   )}
                 </Button>
               </span>
+            )}
+            {onOpenCompactionSettings && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  restoreFocus.current = Boolean(
+                    contentRef.current?.contains(getActiveElement()),
+                  );
+                  close();
+                  onOpenCompactionSettings();
+                }}
+              >
+                {t('contextUsage.compactionSettings')}
+              </Button>
             )}
             {onOpenDetails && (
               <Button

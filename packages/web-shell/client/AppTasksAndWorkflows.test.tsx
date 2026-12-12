@@ -1886,6 +1886,33 @@ describe('App session callbacks', () => {
     expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
   });
 
+  it('opens Settings on the Context category from the composer compaction shortcut', async () => {
+    const { rerender } = renderApp({
+      settings: { excludeItems: ['setting:auto-compact-threshold'] },
+    });
+    await flush();
+    expect(
+      testState.latestChatEditorProps?.onOpenCompactionSettings,
+    ).toBeUndefined();
+    rerender({ settings: { includeItems: ['setting:fast-model'] } });
+    await flush();
+    expect(
+      testState.latestChatEditorProps?.onOpenCompactionSettings,
+    ).toBeUndefined();
+    rerender({ settings: {} });
+    await flush();
+
+    expect(
+      testState.latestChatEditorProps?.onOpenCompactionSettings,
+    ).toBeTypeOf('function');
+    await act(async () => {
+      testState.latestChatEditorProps?.onOpenCompactionSettings?.();
+    });
+    await flush();
+
+    expect(testState.latestSettingsInitialCategory).toBe('Context');
+  });
+
   it('opens the details panel from a transcript context card', async () => {
     mockSessionActions.getContextUsage.mockResolvedValue({
       ...paneContextFixture,
