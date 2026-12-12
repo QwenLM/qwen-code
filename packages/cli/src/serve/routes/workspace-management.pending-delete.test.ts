@@ -99,14 +99,14 @@ describe('pending-forget delete retry', () => {
     expect(failed.body.code).toBe('workspace_runtime_removal_failed');
     expect(
       registry.getManagedEntryByWorkspaceCwd(runtime.workspaceCwd)?.state,
-    ).toBe('draining');
+    ).toBe('active');
 
     const retried = await request(app)
       .delete(`/workspaces/${encodeURIComponent(runtime.workspaceId)}`)
       .send({ force: false });
     expect(retried.status).toBe(200);
     expect(retried.body.removed).toBe(true);
-    expect(beginRegistryDrain).toHaveBeenCalledTimes(1);
+    expect(beginRegistryDrain).toHaveBeenCalledTimes(2);
     expect(writeAfterForget).toHaveBeenCalledTimes(2);
     expect(
       registry.getManagedByWorkspaceId(runtime.workspaceId),

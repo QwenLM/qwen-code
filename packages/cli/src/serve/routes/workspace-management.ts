@@ -2298,9 +2298,8 @@ export function registerWorkspaceManagementRoutes(
         if (force !== true && isBusy(activity)) {
           if (continuePersistedDrain) {
             persistedForgetAwaitingRestart.add(runtime);
-          } else {
-            await rollbackDrain();
           }
+          await rollbackDrain();
           res.status(409).json({
             error: 'Workspace has active runtime resources',
             code: 'workspace_busy',
@@ -2338,9 +2337,8 @@ export function registerWorkspaceManagementRoutes(
           } catch (err) {
             if (continuePersistedDrain) {
               persistedForgetAwaitingRestart.add(runtime);
-            } else {
-              await rollbackDrain();
             }
+            await rollbackDrain();
             writeStderrLine(
               `qwen serve: failed to remove workspace persistence: ${
                 err instanceof Error ? err.message : String(err)
@@ -2375,9 +2373,8 @@ export function registerWorkspaceManagementRoutes(
       } catch (err) {
         if (continuePersistedDrain) {
           persistedForgetAwaitingRestart.add(runtime);
-        } else {
-          await rollbackDrain();
         }
+        await rollbackDrain();
         writeStderrLine(
           `qwen serve: DELETE /workspaces/:workspace failed: ${
             err instanceof Error ? err.message : String(err)

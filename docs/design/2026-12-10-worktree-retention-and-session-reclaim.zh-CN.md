@@ -168,7 +168,7 @@
 2. **写入是稳定的事实，而非进程内缓存。** writer 捕获 active/archived 严格 worktree 记录，按规范路径顺序获取所有涉及 checkout 的 ownership 锁，把带版本、nonce 键控的 claim 写入真实 checkout gitdir，并在锁内重读两侧 sidecar 状态，要求一致后才返回。记录集合、内容、归档移动或结果不稳定都会在至多三次尝试后中止移除。只有属于该 writer nonce 的路径可回滚；已提交的更早 claim 不会被连带删除。这些锁同步协作的进程内清理与归档操作，并不声称对任意编辑 Git 状态的主机构成跨进程互斥。
 3. **读取同时证明身份与包含关系。** claim 必须具有两个绝对 sidecar 路径、绝对 workspace 与 checkout 路径、与当前候选一致的规范 checkout，且其 workspace/session/nonce 元组**以及有序 sidecar 目录列表**共同哈希到实际文件名。非法类型、超大数据、符号链接、硬链接 claim、跨 checkout claim 或父目录身份变化都 fail-closed。目录枚举在 Linux 上通过 `/proc/self/fd` 绑定到已打开目录，其他平台做常规身份比对。首次打开时不存在的目录表示没有历史 claim；已打开后消失或身份变化的目录（包括空替换）视为不安全。Linux 上基于描述符的文件操作可防止被改名的名义目录或替换符号链接把写入、回滚或 stale unlink 重定向到另一目录。其他平台只有身份检查，不具备同等描述符相对保证，也不声称覆盖相同竞态。
 4. **清理在物理移除边界复检。** 显式会话删除在 `executeWorktreeCleanup.beforePhysicalRemoval` 做最终归属检查，位于快照捕获与仓库/workspace 资格检查之后。post-delete 模式仅允许被显式删除会话自身的 sidecar 与 marker 缺失；仍拒绝竞争 marker、损坏/不可读记录、活跃/pinned 会话、外部与未知 claim、非法 root 以及已注册的嵌套 workspace。该模式不是忽略另一个现已拥有该 checkout 的会话的许可。REST 与 ACP 会话删除都走同一最终门，因此 advisory 读取之后发布的外部 claim 不会被后续物理移除截断。claim 文件 open 为非阻塞：在 `lstat` 与 `open` 之间换入的 FIFO 会被已打开描述符的类型/身份检查拒绝，而不是挂起会话删除、retention drain 或更新重启。
-5. **移除与重试保留逻辑归属。** 普通移除与 pending-forget 重试在捕获失败后保留 pending 成员身份，并在提交前重新执行所有幂等 admission 门。registry 已处于 `draining` 只能证明这是续跑，不能证明 controller 或 ACP mount 已真正 drain。初次尝试中失败的门只取消已成功进入的门。托管 quarantine 在 registry-generation 提交后、dispose/complete-drain 前标记 claim 已提交；一旦该代际不可逆关闭，后续 dispose 失败不能再成为删除唯一持久保护并假装 workspace 仍活跃的理由。聚合失败只在在途清理（包括仍允许的回滚）之后报告。fresh sibling 发现仅合并当前 `repoTop` 的 active/历史目录，因此无关仓库的损坏 sidecar 不能在此否决清理；活跃晚到 sibling 也对 coordinated 拒绝尝试的快照清理可见。
+5. **移除与重试保留逻辑归属。** 普通移除与 pending-forget 重试在捕获失败后保留 pending 成员身份，并在提交前重新执行所有幂等 admission 门。registry 已处于 `draining` 只能证明这是续跑，不能证明 controller 或 ACP mount 已真正 drain。初次尝试或 pending-forget 重试中失败的门只取消已成功进入的门。托管 quarantine 在 registry-generation 提交后、dispose/complete-drain 前标记 claim 已提交；一旦该代际不可逆关闭，后续 dispose 失败不能再成为删除唯一持久保护并假装 workspace 仍活跃的理由。聚合失败只在在途清理（包括仍允许的回滚）之后报告。fresh sibling 发现仅合并当前 `repoTop` 的 active/历史目录，因此无关仓库的损坏 sidecar 不能在此否决清理；活跃晚到 sibling 也对 coordinated 拒绝尝试的快照清理可见。
 6. **单一宿主拥有 bridge 关闭，finalization 紧随其后。** serve host 以 `daemon_shutdown` dispose workspace bridge runtime，等待剩余 bridge/process-registry 关闭，然后才携带 bridge 相关关闭错误调用 workspace-management finalizer。`finishDrain({ bridgeShutdownErrors })` 刻意不做第二次 bridge shutdown；它冲刷最终 pending registration-forget claim 并保留未知关闭拒绝语义。默认 server-managed lifecycle 保留其直接 shutdown 路径。外部 lifecycle 所有者必须在自身 bridge disposal 之后调用该 finalizer，而不是收到隐式第二次 close。由于 finalizer 现在位于 process-registry 等待之后，它不会在这些进程仍在拆除时拍摄记录。pending-flush 隔离失败或未解决的 bridge/pending-workspace 关闭会成为 `WorktreeRetentionFlushError`，按需嵌套进普通 lifecycle 聚合，并阻止 best-effort 更新重启 fallback。别名-only forget、成功的最终捕获、或该 pending 集合之外的普通可容忍失败不会获得新的致命重启门。
 7. **注册发布与 checkout 清理串行化。** 发布 workspace 会为其 cwd 的每个严格 worktree-marker 祖先按排序获取同一规范 checkout ownership op，然后在 `registry.add` 前复查 workspace 目录仍存在。显式会话删除也在归属门查询 registry 的嵌套 workspace 包含关系，因此即使没有 claim 或 sibling sidecar 命名它，持有另一已注册 workspace 的 checkout 也会被保留。输给已完成清理的注册会失败，而不是发布幽灵 root。
 8. **快照 prune 重读存活绑定。** prune 前从当前 active/archived sidecar 重建 `worktreeRemoved.archiveKey` 引用集合，并与调用方提供的引用取并集。因此本轮写入的绑定不会因为调用方捕获前集合过期而被当作 orphan。不可读 sidecar 会中止 prune，而不是静默丢弃未知引用。
@@ -184,7 +184,7 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 2. **显式删除不会被自己的 sidecar 自钉。** claim 读取端豁免正在删除的确切 sidecar 路径；stale claim 只有在第二次确认扫描后才退役，因此两次目录读取之间的归档移动会保留而非清除归属。
 3. **重新注册会退役被 forget 的 claim。** 发布或提升 workspace 会取消其 pending-forget 标记并移除其自身的 removed-workspace claim，因此 forget 后在重启前重新注册不会锁存保护。
 4. **确定性 opt-out 清除被拒绑定。** 绑定后 `maxRetained` 变为 0 且准入后没有新兄弟 workspace 加入时，清除被拒尝试绑定但保留快照对；有新注册则 discovery 保持 uncertain 并保护竞争快照对。
-5. **pending-forget 重试保留标记。** `beginDrain` 被拒或存储写入失败会保留 pending 标记并在重试时重放 admission 门，workspace 不会陷入永久 409。
+5. **pending-forget 重试保留标记并回滚。** `beginDrain` 被拒或存储写入失败会保留 pending 标记、回滚本次尝试打开的 drain，并在重试时重放 admission 门，runtime 回到 active，不会陷入永久 409。
 
 ## 4. 约束、风险与缓解
 
@@ -271,7 +271,7 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 
 - 扩展 CLI daemon/retention 矩阵：20 个文件，606 通过，0 失败（shared-root 34/34、持久 claim 15/15、quarantine 2/2、pending-delete 4/4、registration-forget 6/6、drain-rollback 4/4、flush-isolation 3/3）。
 - core 快照 prune 套件：17 通过，含当前绑定保留与不可读 sidecar 中止。
-- 变异见证：5/5 击杀，逐条按字节还原并校验 SHA-256（quarantine cancelDrain、自身 sidecar 豁免、读取端确认扫描、确定性禁用清绑定、重新注册退役 claim）。
+- 变异见证：6/6 击杀，逐条按字节还原并校验 SHA-256（quarantine cancelDrain、自身 sidecar 豁免、读取端确认扫描、确定性禁用清绑定、重新注册退役 claim、pending-forget 失败回滚）。
 - 真实隔离 daemon rig：默认持久化链与 `--retry-signal` 链均以 0 退出；恢复链证明第一次 SIGTERM 在捕获被阻断时保留 listener/checkout，修复后第二次 SIGTERM 持久化 claim，重启后仍保留 checkout。
 - `npm run build`、`npm run typecheck`、ESLint、Prettier 与 TS 行数棘轮均通过（4168 个生产文件、35 个 pin）。`server.ts` 4957 行低于 4962 pin；`sessionService.ts` 7322 行低于 7324；`worktree-retention.ts` 1506 行、`session-archive.ts` 1609 行。
 
