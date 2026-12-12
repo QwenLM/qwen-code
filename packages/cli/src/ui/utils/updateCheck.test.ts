@@ -650,59 +650,55 @@ describe('standalone update lookup', () => {
     fs.rmSync(configDir, { recursive: true, force: true });
   });
 
-  it.each([true, false])(
-    'keeps Node npm transport and inherited configuration (standalone=%s)',
-    async (isStandalone) => {
-      vi.mocked(runtimeInfo.isBunRuntime).mockReturnValue(false);
-      vi.spyOn(installationInfo, 'getInstallationInfo').mockReturnValue({
-        packageManager: isStandalone
-          ? installationInfo.PackageManager.STANDALONE
-          : installationInfo.PackageManager.NPM,
-        isGlobal: true,
-        isStandalone,
-      });
-      const npmCli = path.join(configDir, 'npm-cli.js');
-      vi.spyOn(installationInfo, 'getNpmCliPath').mockReturnValue(npmCli);
-      vi.stubEnv('npm_config_registry', 'https://corporate.test/');
-      vi.stubEnv('npm_config_https_proxy', 'https://proxy.test/');
-      vi.stubEnv('npm_config_cafile', path.join(configDir, 'corporate-ca.pem'));
-      fs.writeFileSync(
-        path.join(configDir, 'user.npmrc'),
-        'registry=https://corporate.test/\n//corporate.test/:_authToken=synthetic-token',
-      );
-      const fetch = vi.fn();
-      vi.stubGlobal('fetch', fetch);
-      const run = vi.fn().mockResolvedValue({ stdout: '"1.2.3"' });
+  it('keeps npm transport and inherited configuration for npm installs', async () => {
+    vi.mocked(runtimeInfo.isBunRuntime).mockReturnValue(false);
+    vi.spyOn(installationInfo, 'getInstallationInfo').mockReturnValue({
+      packageManager: installationInfo.PackageManager.NPM,
+      isGlobal: true,
+      isStandalone: false,
+    });
+    const npmCli = path.join(configDir, 'npm-cli.js');
+    vi.spyOn(installationInfo, 'getNpmCliPath').mockReturnValue(npmCli);
+    vi.stubEnv('npm_config_registry', 'https://corporate.test/');
+    vi.stubEnv('npm_config_https_proxy', 'https://proxy.test/');
+    vi.stubEnv('npm_config_cafile', path.join(configDir, 'corporate-ca.pem'));
+    fs.writeFileSync(
+      path.join(configDir, 'user.npmrc'),
+      'registry=https://corporate.test/\n//corporate.test/:_authToken=synthetic-token',
+    );
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const run = vi.fn().mockResolvedValue({ stdout: '"1.2.3"' });
 
-      expect(
-        await fetchGlobalNpmUpdateInfo(
-          '@qwen-code/qwen-code',
-          '1.0.0',
-          'latest',
-          run,
-        ),
-      ).toMatchObject({ latest: '1.2.3' });
-      expect(run).toHaveBeenCalledWith(
-        process.execPath,
-        [
-          npmCli,
-          'view',
-          '@qwen-code/qwen-code',
-          'dist-tags.latest',
-          '--json',
-          '--global',
-        ],
-        { encoding: 'utf8', timeout: FETCH_TIMEOUT_MS },
-      );
-      expect(fetch).not.toHaveBeenCalled();
-      expect(process.env['npm_config_https_proxy']).toBe('https://proxy.test/');
-      expect(process.env['npm_config_cafile']).toBe(
-        path.join(configDir, 'corporate-ca.pem'),
-      );
-    },
-  );
+    expect(
+      await fetchGlobalNpmUpdateInfo(
+        '@qwen-code/qwen-code',
+        '1.0.0',
+        'latest',
+        run,
+      ),
+    ).toMatchObject({ latest: '1.2.3' });
+    expect(run).toHaveBeenCalledWith(
+      process.execPath,
+      [
+        npmCli,
+        'view',
+        '@qwen-code/qwen-code',
+        'dist-tags.latest',
+        '--json',
+        '--global',
+      ],
+      { encoding: 'utf8', timeout: FETCH_TIMEOUT_MS },
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    expect(process.env['npm_config_https_proxy']).toBe('https://proxy.test/');
+    expect(process.env['npm_config_cafile']).toBe(
+      path.join(configDir, 'corporate-ca.pem'),
+    );
+  });
 
-  it('reads stable and nightly tags without invoking npm', async () => {
+  it('reads stable and nightly tags for standalone Node installs without invoking npm', async () => {
+    vi.mocked(runtimeInfo.isBunRuntime).mockReturnValue(false);
     vi.spyOn(installationInfo, 'getInstallationInfo').mockReturnValue({
       packageManager: installationInfo.PackageManager.STANDALONE,
       isGlobal: true,
