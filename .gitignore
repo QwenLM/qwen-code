@@ -73,6 +73,10 @@ Thumbs.db
 
 # Ignore built ts files
 dist
+dist-native
+.dist-native-locks
+.dist-native-backup
+.dist-native-staging-*
 packages/web-shell/dist-managed-host/
 packages/audio-capture/build/
 packages/audio-capture/prebuilds/

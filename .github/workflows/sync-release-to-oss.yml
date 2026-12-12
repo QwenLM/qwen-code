@@ -15,15 +15,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  sync:
-    name: 'Sync Release Assets to Aliyun OSS'
+  prepare:
+    name: 'Prepare and Verify Release Assets'
     runs-on: 'ubuntu-latest'
     if: |-
       ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')) }}
-    environment:
-      name: 'production-release'
     permissions:
       contents: 'read'
+    outputs:
+      is_stable: '${{ steps.meta.outputs.is_stable }}'
 
     env:
       RELEASE_TAG: '${{ github.event.release.tag_name || inputs.tag }}'
@@ -33,6 +33,7 @@ jobs:
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           ref: '${{ env.RELEASE_TAG }}'
+          persist-credentials: false
 
       - name: 'Determine release type'
         id: 'meta'
@@ -98,16 +99,57 @@ jobs:
         env:
           PREVIEW_ARGS: '${{ steps.flavor.outputs.preview_args }}'
         run: |-
-          npm run verify:installation-release -- --dir dist/standalone ${PREVIEW_ARGS}
+          node scripts/verify-installation-release.js --dir dist/standalone ${PREVIEW_ARGS}
+
+      - name: 'Upload Prepared OSS Assets'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'prepared-oss-assets'
+          path: 'dist/standalone'
+          retention-days: 1
+          if-no-files-found: 'error'
+
+  sync:
+    name: 'Sync Release Assets to Aliyun OSS'
+    needs: ['prepare']
+    runs-on: 'ubuntu-latest'
+    if: |-
+      ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')) }}
+    environment:
+      name: 'production-release'
+    permissions:
+      contents: 'read'
+      id-token: 'write'
+
+    env:
+      RELEASE_TAG: '${{ github.event.release.tag_name || inputs.tag }}'
+
+    steps:
+      - name: 'Checkout Upload Scripts'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ env.RELEASE_TAG }}'
+          sparse-checkout: |-
+            /package.json
+            scripts/build-hosted-installation-assets.js
+            scripts/installation/
+            scripts/upload-aliyun-oss-assets.js
+            scripts/release-script-utils.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: 'Download Prepared OSS Assets'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'prepared-oss-assets'
+          path: 'dist/standalone'
 
       - name: 'Package Hosted Installation Assets'
         if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
-        env:
-          RELEASE_TAG: '${{ env.RELEASE_TAG }}'
+          ${{ needs.prepare.outputs.is_stable == 'true' }}
         run: |-
-          RELEASE_VERSION="${RELEASE_TAG#v}"
-          npm run package:hosted-installation -- --out-dir dist/installation --version "${RELEASE_VERSION}"
+          # Generate installers from the checked-out tag, not the prepared artifact.
+          node scripts/build-hosted-installation-assets.js --out-dir dist/installation --version "${RELEASE_TAG#v}"
 
       - name: 'Install ossutil'
         env:
@@ -134,23 +176,32 @@ jobs:
           rm -rf "${tmp_dir}"
           "${HOME}/.local/bin/ossutil" >/dev/null
 
+      - name: 'Authenticate to Aliyun via OIDC'
+        uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0
+        with:
+          oidc-provider-arn: '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}'
+          role-to-assume: '${{ vars.ALIYUN_OSS_ROLE_ARN }}'
+          audience: 'sts.aliyuncs.com'
+          role-session-name: 'gh-run-${{ github.run_id }}'
+          role-session-expiration: '900'
+
       - name: 'Configure Aliyun OSS Credentials'
         env:
-          ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-          ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'
           ALIYUN_OSS_ENDPOINT: "${{ vars.ALIYUN_OSS_ENDPOINT || 'https://oss-cn-hangzhou.aliyuncs.com' }}"
         run: |-
           set -euo pipefail
+          umask 077
 
-          if [[ -z "${ALIYUN_OSS_ACCESS_KEY_ID}" || -z "${ALIYUN_OSS_ACCESS_KEY_SECRET}" ]]; then
-            echo "::error::Missing Aliyun OSS credentials. Set ALIYUN_OSS_ACCESS_KEY_ID and ALIYUN_OSS_ACCESS_KEY_SECRET in the production-release environment secrets."
+          if [[ -z "${ALIBABA_CLOUD_ACCESS_KEY_ID:-}" || -z "${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}" || -z "${ALIBABA_CLOUD_SECURITY_TOKEN:-}" ]]; then
+            echo "::error::Missing Aliyun STS credentials from OIDC authentication. Set ALIYUN_OIDC_PROVIDER_ARN and ALIYUN_OSS_ROLE_ARN in the production-release environment variables."
             exit 1
           fi
 
           ossutil config \
             -e "${ALIYUN_OSS_ENDPOINT}" \
-            -i "${ALIYUN_OSS_ACCESS_KEY_ID}" \
-            -k "${ALIYUN_OSS_ACCESS_KEY_SECRET}" \
+            -i "${ALIBABA_CLOUD_ACCESS_KEY_ID}" \
+            -k "${ALIBABA_CLOUD_ACCESS_KEY_SECRET}" \
+            -t "${ALIBABA_CLOUD_SECURITY_TOKEN}" \
             -L EN \
             -c "${RUNNER_TEMP}/.ossutilconfig"
 
@@ -158,11 +209,47 @@ jobs:
         env:
           ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
-          PREVIEW_ARGS: '${{ steps.flavor.outputs.preview_args }}'
+          GITHUB_TOKEN: '${{ github.token }}'
         run: |-
           set -euo pipefail
 
-          mapfile -t release_assets < <(node scripts/verify-installation-release.js --dir dist/standalone --list-release-asset-paths ${PREVIEW_ARGS})
+          # The prepared assets cross the untrusted prepare→sync artifact
+          # boundary, so this privileged job re-derives the upload set from the
+          # authoritative SHA256SUMS published on the GitHub Release and requires
+          # the prepared copy to match it byte-for-byte. The upload is therefore
+          # exactly the verified release assets and nothing else: an extra file
+          # inside dist/standalone, or a tampered checksum list, is not uploaded.
+          authoritative_dir="$(mktemp -d)"
+          trap 'rm -rf "${authoritative_dir}"' EXIT
+          gh release download "${RELEASE_TAG}" --dir "${authoritative_dir}" --pattern 'SHA256SUMS'
+          cmp -s "dist/standalone/SHA256SUMS" "${authoritative_dir}/SHA256SUMS" || {
+            echo "::error::prepared SHA256SUMS does not match the GitHub Release SHA256SUMS" >&2
+            exit 1
+          }
+
+          standalone_root="$(realpath dist/standalone)"
+          release_assets=()
+          while read -r _ asset; do
+            [[ -n "${asset}" ]] || continue
+            release_assets+=( "${standalone_root}/${asset}" )
+          done < "${authoritative_dir}/SHA256SUMS"
+          release_assets+=( "${standalone_root}/SHA256SUMS" )
+
+          for asset in "${release_assets[@]}"; do
+            resolved="$(realpath "${asset}")"
+            case "${resolved}" in
+              "${standalone_root}/"*) ;;
+              *)
+                echo "::error::release asset escapes dist/standalone: ${asset}" >&2
+                exit 1
+                ;;
+            esac
+            [[ -f "${resolved}" ]] || {
+              echo "::error::release asset is not a regular file: ${asset}" >&2
+              exit 1
+            }
+          done
+          (cd "${standalone_root}" && sha256sum --check --strict "${authoritative_dir}/SHA256SUMS")
           node scripts/upload-aliyun-oss-assets.js \
             --bucket "${ALIYUN_OSS_BUCKET}" \
             --config "${RUNNER_TEMP}/.ossutilconfig" \
@@ -173,15 +260,27 @@ jobs:
         env:
           ALIYUN_OSS_PUBLIC_BASE_URL: "${{ vars.ALIYUN_OSS_PUBLIC_BASE_URL || 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com' }}"
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
-          PREVIEW_ARGS: '${{ steps.flavor.outputs.preview_args }}'
         run: |-
           set -euo pipefail
 
-          npm run verify:installation-release -- --base-url "${ALIYUN_OSS_PUBLIC_BASE_URL}/releases/qwen-code/${RELEASE_TAG}" ${PREVIEW_ARGS}
+          release_tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${release_tmp_dir}"' EXIT
+          base_url="${ALIYUN_OSS_PUBLIC_BASE_URL}/releases/qwen-code/${RELEASE_TAG}"
+          curl -fsSL --proto '=https' --max-redirs 0 --connect-timeout 15 --max-time 300 "${base_url}/SHA256SUMS" -o "${release_tmp_dir}/SHA256SUMS"
+          cmp -s "dist/standalone/SHA256SUMS" "${release_tmp_dir}/SHA256SUMS" || {
+            echo "::error::Aliyun OSS SHA256SUMS does not match local dist/standalone/SHA256SUMS"
+            diff -u "dist/standalone/SHA256SUMS" "${release_tmp_dir}/SHA256SUMS" || true
+            exit 1
+          }
+          while read -r _ asset; do
+            [[ -n "${asset}" ]] || continue
+            curl -fsSL --proto '=https' --max-redirs 0 --connect-timeout 15 --max-time 600 "${base_url}/${asset}" -o "${release_tmp_dir}/${asset}"
+          done < "${release_tmp_dir}/SHA256SUMS"
+          (cd "${release_tmp_dir}" && sha256sum -c SHA256SUMS)
 
       - name: 'Sync Hosted Installation Assets to Aliyun OSS'
         if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
+          ${{ needs.prepare.outputs.is_stable == 'true' }}
         env:
           ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
@@ -209,7 +308,7 @@ jobs:
 
       - name: 'Verify Aliyun OSS Hosted Installation Assets'
         if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
+          ${{ needs.prepare.outputs.is_stable == 'true' }}
         env:
           ALIYUN_OSS_PUBLIC_BASE_URL: "${{ vars.ALIYUN_OSS_PUBLIC_BASE_URL || 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com' }}"
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
@@ -240,7 +339,7 @@ jobs:
 
       - name: 'Publish Aliyun OSS Latest VERSION'
         if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
+          ${{ needs.prepare.outputs.is_stable == 'true' }}
         env:
           ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
           ALIYUN_OSS_PUBLIC_BASE_URL: "${{ vars.ALIYUN_OSS_PUBLIC_BASE_URL || 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com' }}"
@@ -260,4 +359,4 @@ jobs:
       - name: 'Cleanup Aliyun OSS Credentials'
         if: '${{ always() }}'
         run: |-
-          rm -f "${RUNNER_TEMP}/.ossutilconfig"
+          rm -f "${RUNNER_TEMP}/.ossutilconfig" /tmp/token

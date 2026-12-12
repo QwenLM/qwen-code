@@ -150,7 +150,6 @@ export class SkillCommandLoader implements ICommandLoader {
           skillDetail: {
             name: skill.name,
             description: skill.description,
-            body: skill.body,
             filePath: skill.filePath,
             level: skill.level,
             ...(isExtension && skill.extensionName

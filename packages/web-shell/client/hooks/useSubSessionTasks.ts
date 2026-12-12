@@ -41,7 +41,11 @@ export function useSubSessionTasks(
     if (!enabled || !sessionId) return;
     let disposed = false;
     actions
-      .getTasks({ silent: true, includeSubSessions: true })
+      .getTasks({
+        silent: true,
+        includeSubSessions: true,
+        includeRemoteSubSessions: true,
+      })
       .then((snapshot) => {
         if (disposed || !owner.isCurrent() || snapshot.sessionId !== sessionId)
           return;

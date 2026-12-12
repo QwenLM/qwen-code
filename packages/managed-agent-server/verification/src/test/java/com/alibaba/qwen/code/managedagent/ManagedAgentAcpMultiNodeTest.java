@@ -10,7 +10,9 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
@@ -174,12 +176,36 @@ class ManagedAgentAcpMultiNodeTest {
             post(portB, connection, SESSION, """
                     {"jsonrpc":"2.0","id":"%s","result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
                     """.formatted(approvalRpcId), 202);
+            String beforeModeId;
             try (BufferedReader sessionB = stream(portB, connection, SESSION, lastId)) {
                 SseFrame after = nextEvent(sessionB);
                 assertThat(after.payload().at("/params/update/content/text").asText()).isEqualTo("Resumed on Node B");
                 SseFrame terminal = nextEvent(sessionB);
                 assertThat(terminal.payload().path("id").asInt()).isEqualTo(3);
                 assertThat(terminal.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
+                beforeModeId = terminal.id();
+
+                // Cross-replica SESSION-scoped RPC: POST session/set_mode on Node A delivers on Node B's Session SSE.
+                when(sharedSessions.queryWebShellSessionApproval(TENANT, ACTOR, SESSION)).thenReturn(
+                        new WebShellSessionApproval("default", 0L, List.of("default", "auto-edit", "yolo"),
+                                true, false, true, true, false, null));
+                when(sharedSessions.changeWebShellSessionApproval(eq(TENANT), eq(ACTOR), eq(SESSION), anyString(),
+                        eq("yolo"), eq(0L), isNull()))
+                        .thenReturn(new WebShellApprovalChangeResult(SESSION, "yolo", 1L, false, false, null));
+                post(portA, connection, SESSION, """
+                        {"jsonrpc":"2.0","id":4,"method":"session/set_mode",
+                         "params":{"sessionId":"%s","modeId":"yolo"}}
+                        """.formatted(SESSION), 202);
+                SseFrame modeReply = nextEvent(sessionB);
+                assertThat(modeReply.id()).isEqualTo("467");
+                assertThat(modeReply.payload().path("id").asInt()).isEqualTo(4);
+                assertThat(modeReply.payload().path("result").isObject()).isTrue();
+            }
+            // Failover Session SSE back to Node A with Last-Event-ID replays the SESSION-scoped reply monotonically.
+            try (BufferedReader sessionAResumed = stream(portA, connection, SESSION, beforeModeId)) {
+                SseFrame replayedMode = nextEvent(sessionAResumed);
+                assertThat(replayedMode.id()).isEqualTo("467");
+                assertThat(replayedMode.payload().path("id").asInt()).isEqualTo(4);
             }
 
             // 6. Cross-node DELETE /acp on Node B closes Node A's active Control SSE promptly!

@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.MySqlLockProbe;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -9,6 +11,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -31,6 +34,71 @@ public class HarnessRequestStoreMySqlIT extends HarnessRequestStoreTest {
         if (database != null) {
             database.close();
         }
+    }
+
+    @Test
+    void eachDeliveryQueryReadsItsIndexInIdOrderOnMySql() {
+        session("backlog");
+        var owner = assign("backlog", "pod-a", "boot-a");
+        String seed = "INSERT INTO ma_harness_request (tenant_id, request_id, session_id, placement_epoch,"
+                + " holder_boot_id, method, path, headers_json, state, deadline, timeout_millis, is_turn_start,"
+                + " gmt_create, gmt_modified) WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n"
+                + " WHERE i < 800) SELECT ?, CONCAT(?, i), ?, ?, ?, 'POST', '/relay', '{}', 'PENDING',"
+                + " " + ManagedSchemaTime.SQL_NOW + " + 600000, ?, i % 2, 1, 1 FROM n";
+        jdbc.update(seed, owner.tenantId(), "addressed-", owner.sessionId(), owner.epoch(), owner.bootId(), 30_000);
+        jdbc.update(seed, owner.tenantId(), "unaddressed-", null, 0, null, null);
+        jdbc.execute("ANALYZE TABLE ma_harness_request");
+
+        // A poll without a Turn limit, and Session-free work, take any kind oldest first; a limited poll's
+        // two passes each take one kind. None may read the whole backlog and sort it.
+        String due = "SELECT id FROM ma_harness_request WHERE state = 'PENDING' AND deadline > "
+                + ManagedSchemaTime.SQL_NOW;
+        assertThat(plan(due + " AND holder_boot_id = 'boot-a' ORDER BY id LIMIT 32"))
+                .contains("idx_ma_harness_request_delivery").doesNotContain("Sort");
+        assertThat(plan(due + " AND holder_boot_id IS NULL ORDER BY id LIMIT 8"))
+                .contains("idx_ma_harness_request_delivery").doesNotContain("Sort");
+        assertThat(plan(due + " AND holder_boot_id = 'boot-a' AND is_turn_start = 1 ORDER BY id LIMIT 32"))
+                .contains("idx_ma_harness_request_turn_delivery").doesNotContain("Sort");
+        assertThat(plan(due + " AND holder_boot_id = 'boot-a' AND is_turn_start = 0 ORDER BY id LIMIT 32"))
+                .contains("idx_ma_harness_request_turn_delivery").doesNotContain("Sort");
+    }
+
+    @Test
+    void returningOrAnsweringAnItemLocksNoDeliveryIndexEntryOnMySql() {
+        session("answering");
+        var owner = assign("answering", "pod-a", "boot-a");
+        // Enough answered items for an intersection of the business key and the delivery index to look cheapest.
+        jdbc.update("INSERT INTO ma_harness_request (tenant_id, request_id, session_id, placement_epoch,"
+                + " holder_boot_id, method, path, headers_json, state, delivered_at, reply_status, deadline,"
+                + " timeout_millis, gmt_create, gmt_modified) WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL"
+                + " SELECT i + 1 FROM n WHERE i < 800) SELECT ?, CONCAT('answered-', i), ?, ?, ?, 'POST', '/relay',"
+                + " '{}', 'ANSWERED', 1, 200, " + ManagedSchemaTime.SQL_NOW + " + 600000, 30000, 1, 1 FROM n",
+                owner.tenantId(), owner.sessionId(), owner.epoch(), owner.bootId());
+        jdbc.execute("ANALYZE TABLE ma_harness_request");
+        tx.executeWithoutResult(status -> requests.enqueue(owner, "live", exchange("/relay"), 60_000));
+
+        var returned = tx.execute(status -> requests.deliver("boot-a", 32, 16L << 20, null));
+        assertThat(returned).hasSize(1);
+        tx.executeWithoutResult(status -> {
+            requests.undeliver("boot-a", returned);
+            assertThat(deliveryIndexLocks()).isZero();
+        });
+        var answered = tx.execute(status -> requests.deliver("boot-a", 32, 16L << 20, null));
+        assertThat(answered).hasSize(1);
+        tx.executeWithoutResult(status -> {
+            assertThat(requests.reply(owner.tenantId(), "live", "boot-a", new Reply(200, Map.of(), null))).isTrue();
+            assertThat(deliveryIndexLocks()).isZero();
+        });
+    }
+
+    private int deliveryIndexLocks() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM performance_schema.data_locks"
+                + " WHERE THREAD_ID = PS_CURRENT_THREAD_ID() AND INDEX_NAME = 'idx_ma_harness_request_delivery'",
+                Integer.class);
+    }
+
+    private String plan(String query) {
+        return String.join("\n", jdbc.queryForList("EXPLAIN FORMAT=TREE " + query, String.class));
     }
 
     @Test

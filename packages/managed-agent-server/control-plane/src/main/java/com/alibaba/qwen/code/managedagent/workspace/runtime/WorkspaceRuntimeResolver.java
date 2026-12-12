@@ -46,9 +46,7 @@ public final class WorkspaceRuntimeResolver {
     private final boolean webTerminal;
     private final boolean externalExecutionConfigured;
     private final ManagedAgentSettings.ManagedExtensions managedExtensions;
-    // Optional: when wired, the capability hint also requires the Session's
-    // recorded binding to already carry the terminal digest, so it never
-    // advertises a terminal the relay's admission would refuse.
+    // The capability hints use the Session's recorded binding, not its next resolved placement.
     private volatile RuntimeBindingRepository bindingRepository;
 
     public void setBindingRepository(
@@ -245,10 +243,28 @@ public final class WorkspaceRuntimeResolver {
         // The relay admits only a binding already recorded at the terminal
         // digest; the hint must not be wider than that admission. Without a
         // wired repository (isolated unit contexts) the placement check stands.
-        var repository = this.bindingRepository;
+        var repository = bindingRepository;
         if (repository == null) {
             return true;
         }
+        var latest = latestReadyBinding(repository, session);
+        return latest != null && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
+                latest.getRequest().getScope().getCapabilityDigest());
+    }
+
+    public boolean externalUserShellCapable(SessionRecord session) {
+        var repository = bindingRepository;
+        if (repository == null || session.workspace() == null) {
+            return false;
+        }
+        var latest = latestReadyBinding(repository, session);
+        return latest != null && latest.getLease() != null
+                && WorkspaceTerminalRelayService.isExternalUserShellDigest(
+                        latest.getRequest().getScope().getCapabilityDigest());
+    }
+
+    private static RuntimeBindingRecord latestReadyBinding(
+            RuntimeBindingRepository repository, SessionRecord session) {
         try {
             // Page to exhaustion exactly like the relay's admission
             // (RuntimeBindingRegistry.findLatestBindingByHarnessSession): the
@@ -279,10 +295,9 @@ public final class WorkspaceRuntimeResolver {
             return latest != null
                     && !latest.isDrainRequested()
                     && latest.getRequest() != null
-                    && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
-                            latest.getRequest().getScope().getCapabilityDigest());
+                    && latest.getRequest().getScope() != null ? latest : null;
         } catch (RuntimeException error) {
-            return false;
+            return null;
         }
     }
 

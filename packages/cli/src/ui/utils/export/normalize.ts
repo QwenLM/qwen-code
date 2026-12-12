@@ -10,8 +10,8 @@ import type { Part } from '@google/genai';
 import {
   formatVisionBridgeNoticeDisplay,
   isVisionBridgeNoticeDisplay,
-  ToolNames,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import type { ChatRecord, Kind } from '@qwen-code/qwen-code-core';
 import { buildTruncatedDiffPreviewText } from '../../../utils/truncatedDiffPreview.js';
 import { getToolResultCallId } from '../../../utils/chat-record-tool-call-id.js';
@@ -107,7 +107,7 @@ export function normalizeSessionData(
 /**
  * Merges incoming tool call data into existing tool call.
  */
-function mergeToolCallData(
+export function mergeToolCallData(
   existing: NonNullable<ExportMessage['toolCall']>,
   incoming: NonNullable<ExportMessage['toolCall']>,
 ): void {
@@ -141,7 +141,7 @@ function mergeToolCallData(
 /**
  * Builds a tool call message from a tool_result ChatRecord.
  */
-function buildToolCallMessageFromResult(
+export function buildToolCallMessageFromResult(
   record: ChatRecord,
   config: ExportConfig,
 ): ExportMessage | null {

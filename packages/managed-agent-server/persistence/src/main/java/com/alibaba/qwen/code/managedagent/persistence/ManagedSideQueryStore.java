@@ -6,6 +6,8 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.*;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
@@ -26,6 +28,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -60,10 +63,11 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     public ManagedSideQueryStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             @Qualifier("managedAgentObjectMapper") ObjectMapper json, HarnessRules rules,
             ManagedWorkspaceRegistry workspaces, ManagedSessionModelConfigs models,
-            @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager) {
+            @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager,
+            @Nullable ManagedTracer tracer) {
         this.jdbc = jdbc;
         this.json = json;
-        this.sessions = new AgentStoreRows(rules, jdbc, json);
+        this.sessions = new AgentStoreRows(rules, jdbc, json, tracer);
         this.sessionQueries = new AgentSessionQueries(sessions, null, jdbc, List.of());
         this.journal = new JournalStoreRows(jdbc, null);
         this.workspaces = workspaces;
@@ -97,7 +101,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
 
     @Override
     public Admission admit(String tenant, String actor, String session, Create request, boolean generationAvailable) {
-        validate(request);
+        SideQueryRequests.validate(request);
         authorize(tenant, actor, session, false, true);
         String scope = actorScope(tenant, actor, session);
         String digest = ManagedSchemaKeys.key(encode(request));
@@ -155,17 +159,19 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         List<Pair> pairs = "btw".equals(request.kind()) ? privateHistory(tenant, actor, session) : List.of();
         jdbc.update("INSERT INTO ma_side_query (query_id,tenant_id,session_id,actor_id,"
                         + "actor_scope_ref,kind,trigger_kind,question,state,source_json,private_history_json,model_config_digest,"
-                        + "processing_version,read_lease_id,read_deadline_at,deadline_at,gmt_create,gmt_modified)"
-                        + " VALUES (?,?,?,?,?,?,?,?,'preparing',?,?,?,?,?,?,?,?,?)",
+                        + "processing_version,read_lease_id,read_deadline_at,deadline_at,gmt_create,gmt_modified,traceparent,tracestate)"
+                        + " VALUES (?,?,?,?,?,?,?,?,'preparing',?,?,?,?,?,?,?,?,?,?,?)",
                 id, tenant, session, actor,
                 ManagedSchemaKeys.identity(scope), request.kind(), request.trigger() == null ? "manual" : request.trigger(), request.question(),
                 encode(source), encode(pairs), modelDigest, ManagedSideQueryModels.PROCESSING_VERSION, lease,
-                now + ToolPublicationRetentionStore.READ_BUDGET_MILLIS, now + ManagedSideQueryModels.DEADLINE_MILLIS, now, now);
+                now + ToolPublicationRetentionStore.READ_BUDGET_MILLIS, now + ManagedSideQueryModels.DEADLINE_MILLIS, now, now,
+                sessions.traceparent(), sessions.tracestate());
         receipt(tenant, actor, session, scope, request.idempotencyKey(), digest, id);
         if (automatic) {
             receipt(tenant, actor, session, scope, automaticKey, source.contentVersion(), id);
         }
-        return new Admission(read(tenant, session, id, false).query(), false, true);
+        Row admitted = read(tenant, session, id, false);
+        return new Admission(admitted.query(), false, true, admitted.trace());
     }
 
     @Override
@@ -730,7 +736,8 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                             row.getString("claim_instance_id"), row.getString("claim_boot_id"), row.getLong("claim_generation"),
                             row.getString("claim_token_hash"), row.getString("read_lease_id"), row.getLong("read_deadline_at"),
                             row.getString("model_config_digest"), row.getString("private_history_json"), row.getBoolean("is_input_ready"),
-                            row.getString("input_resource_id"), row.getString("input_digest"));
+                            row.getString("input_resource_id"), row.getString("input_digest"),
+                            TraceContext.parse(row.getString("traceparent"), row.getString("tracestate")));
                 }, tenant, session, id);
         if (rows.size() != 1) {
             throw error(404, "side_query_not_found");
@@ -746,18 +753,6 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
 
     private static void requireClaim(Row row, Claim claim) {
         SideQueryClaims.requireMatch(row.instance(), row.boot(), row.generation(), row.claimHash(), claim);
-    }
-
-    private static void validate(Create request) {
-        if (request == null || request.kind() == null || !Set.of("btw", "recap").contains(request.kind())
-                || request.idempotencyKey() == null || request.idempotencyKey().isBlank() || request.idempotencyKey().length() > 512
-                || request.idempotencyKey().startsWith("automatic:")
-                || request.trigger() != null && !Set.of("manual", "automatic").contains(request.trigger())
-                || "btw".equals(request.kind()) && (request.question() == null || request.question().isBlank() || request.question().length() > 4096
-                        || "automatic".equals(request.trigger()))
-                || "recap".equals(request.kind()) && request.question() != null) {
-            throw error(400, "invalid_side_query_request");
-        }
     }
 
     private String encode(Object value) {
@@ -788,11 +783,11 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         return ManagedIdentityRefs.actorScopeRef(tenant, session, actor);
     }
 
-    private static ManagedAgentException error(int status, String code) {
+    static ManagedAgentException error(int status, String code) {
         return new ManagedAgentException(status, code, "The side query request could not be completed.");
     }
 
     private record Row(String tenant, String actor, Query query, String instance, String boot,
             long generation, String claimHash, String lease, long readDeadline, String modelDigest,
-            String history, boolean ready, String inputId, String inputDigest) {}
+            String history, boolean ready, String inputId, String inputDigest, TraceContext trace) {}
 }

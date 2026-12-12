@@ -284,3 +284,89 @@ describe('sdk-routed core subpaths bundle from the core src tree', () => {
     }
   });
 });
+
+// The core subpath specifiers checked from packages/serve: the deep paths its
+// modules import, and the named subpaths of the cli route above, whose `paths`
+// entries packages/serve/tsconfig.json copies. mainBuild passes no `tsconfig`
+// option, so the shipped bundle resolves serve's imports by discovering
+// packages/serve/tsconfig.json per importing file.
+const expectedServeSrcTargets = {
+  ...expectedSrcTargets,
+  '@qwen-code/qwen-code-core/agents/session-agents/contract.js':
+    'packages/core/src/agents/session-agents/contract.ts',
+  '@qwen-code/qwen-code-core/config/storage.js':
+    'packages/core/src/config/storage.ts',
+  '@qwen-code/qwen-code-core/memory/import-budget.js':
+    'packages/core/src/memory/import-budget.ts',
+  '@qwen-code/qwen-code-core/memory/import-model.js':
+    'packages/core/src/memory/import-model.ts',
+  '@qwen-code/qwen-code-core/memory/import-paths.js':
+    'packages/core/src/memory/import-paths.ts',
+  '@qwen-code/qwen-code-core/memory/indexer.js':
+    'packages/core/src/memory/indexer.ts',
+  '@qwen-code/qwen-code-core/memory/paths.js':
+    'packages/core/src/memory/paths.ts',
+  '@qwen-code/qwen-code-core/memory/recall.js':
+    'packages/core/src/memory/recall.ts',
+  '@qwen-code/qwen-code-core/memory/structured-scan.js':
+    'packages/core/src/memory/structured-scan.ts',
+  '@qwen-code/qwen-code-core/memory/trusted-memory-filesystem.js':
+    'packages/core/src/memory/trusted-memory-filesystem.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-session.js':
+    'packages/core/src/qwen/subscription-session.ts',
+  '@qwen-code/qwen-code-core/services/cronTasksFile.js':
+    'packages/core/src/services/cronTasksFile.ts',
+  '@qwen-code/qwen-code-core/utils/auth-type.js':
+    'packages/core/src/utils/auth-type.ts',
+  '@qwen-code/qwen-code-core/utils/debugLogger.js':
+    'packages/core/src/utils/debugLogger.ts',
+  '@qwen-code/qwen-code-core/utils/input-history.js':
+    'packages/core/src/utils/input-history.ts',
+  '@qwen-code/qwen-code-core/utils/terminalSafe.js':
+    'packages/core/src/utils/terminalSafe.ts',
+};
+
+// The same check from packages/settings, whose tsconfig copies the same
+// entries.
+const expectedSettingsSrcTargets = {
+  ...expectedSrcTargets,
+  '@qwen-code/qwen-code-core/utils/debugLogger.js':
+    'packages/core/src/utils/debugLogger.ts',
+};
+
+describe.each([
+  ['serve', expectedServeSrcTargets],
+  ['settings', expectedSettingsSrcTargets],
+])('%s-routed core subpaths bundle from the core src tree', (pkg, targets) => {
+  it(`resolves every ${pkg}-routed subpath under packages/core/src`, () => {
+    const result = buildSync({
+      absWorkingDir: root,
+      stdin: {
+        contents: Object.keys(targets)
+          .map((specifier) => `import ${JSON.stringify(specifier)};`)
+          .join('\n'),
+        resolveDir: join(root, 'packages', pkg, 'src'),
+        sourcefile: `core-subpath-bundle-probe-${pkg}.ts`,
+        loader: 'ts',
+      },
+      bundle: true,
+      write: false,
+      metafile: true,
+      platform: 'node',
+      format: 'esm',
+      logLevel: 'silent',
+      loader: { '.wasm': 'binary' },
+      // Deliberately no `tsconfig` option, as in the acp-bridge arm above.
+    });
+    // Same backslash normalization as the cli-routed arm above.
+    const inputs = Object.keys(result.metafile.inputs).map((input) =>
+      input.replace(/\\/g, '/'),
+    );
+    expect(
+      inputs.filter((input) => input.includes('packages/core/dist/')),
+    ).toEqual([]);
+    for (const target of Object.values(targets)) {
+      expect(inputs).toContain(target);
+    }
+  });
+});

@@ -108,3 +108,29 @@ extraction can therefore leave a usable report on disk while the step still
 fails. Denying it there would repeat the exact false claim this change removes,
 one branch over — so both the plain and the flakiness-gate form of that branch
 consult the probe.
+
+## 7. Pausing workflow-command parsing around agent stdout
+
+All three container lanes (`triage`, `tmux-testing`, and `verify`) stream the
+agent's entire `stream-json` transcript to stdout, and the GitHub Actions
+runner scans every stdout line for workflow commands. The legacy `##[cmd]`
+marker matches anywhere inside a line (`ActionCommand.TryParse` uses
+`IndexOf`), so a tool result that merely quotes a workflow file carrying a
+matcher comment triggers the runner's parser and fails the step with
+`CommandResult=Failed` even when the script exits 0 (observed on run
+`46283853224`, PR #18686).
+
+Each streaming invocation therefore brackets the agent launch with
+`echo "::stop-commands::${stop_token}"` before launch and
+`printf '\n::%s::\n' "$stop_token"` immediately after capturing `PIPESTATUS[0]`
+(the leading `\n` forces the resume marker onto its own line even when the
+agent is killed mid-line without a trailing newline, whereas `echo` would
+append it mid-line and leave command parsing paused). `stop_token` is minted
+freshly per invocation from the nanosecond timestamp plus `$RANDOM` so agent
+output cannot guess it and re-enable parsing early.
+
+Prose and workflow comments that refer to the legacy `## [add-matcher]` form
+deliberately insert a space after `##`: an unbroken marker inside the workflow
+file itself would become the next trigger whenever a later round quotes that
+file (observed on run `46318837199`, PR #18700). Only executable lines carry
+unbroken workflow-command syntax.

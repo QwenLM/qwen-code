@@ -17,9 +17,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import {
   existsSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -30,6 +31,10 @@ import os from 'node:os';
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
 import cliPkgJson from '../packages/cli/package.json' with { type: 'json' };
+import {
+  BUILDER_TARBALL_COPY_LINE,
+  RUNTIME_STAGE_MARKER,
+} from './build_sandbox_markers.js';
 
 const argv = yargs(hideBin(process.argv))
   .option('s', {
@@ -59,6 +64,12 @@ const argv = yargs(hideBin(process.argv))
     type: 'boolean',
     default: true,
     description: 'prune dangling images after the build',
+  })
+  .option('prebuilt', {
+    type: 'boolean',
+    default: false,
+    description:
+      'pack the already-built host dist/ and build only the runtime stage from Dockerfile',
   }).argv;
 
 let sandboxCommand;
@@ -145,11 +156,73 @@ function printCapturedBuildOutput(error) {
 const isWindows = os.platform() === 'win32';
 const shellToUse = isWindows ? 'powershell.exe' : '/bin/bash';
 
+function preparePrebuiltContext(dockerfile) {
+  if (os.platform() !== 'linux') {
+    throw new Error(
+      '--prebuilt is only supported on Linux hosts matching the container runtime',
+    );
+  }
+  const distDir = join(process.cwd(), 'dist');
+  if (!existsSync(join(distDir, 'cli.js'))) {
+    throw new Error(
+      '--prebuilt requires an already-built dist/cli.js (run npm run build && npm run bundle first)',
+    );
+  }
+  const dockerfileSource = readFileSync(dockerfile, 'utf-8');
+  const runtimeStart = dockerfileSource.indexOf(RUNTIME_STAGE_MARKER);
+  if (runtimeStart === -1) {
+    throw new Error(
+      `--prebuilt could not find "${RUNTIME_STAGE_MARKER}" in ${dockerfile}`,
+    );
+  }
+  const runtimeStage = dockerfileSource.slice(runtimeStart);
+  if (!runtimeStage.includes(BUILDER_TARBALL_COPY_LINE)) {
+    throw new Error(
+      `--prebuilt could not find "${BUILDER_TARBALL_COPY_LINE}" in ${dockerfile}`,
+    );
+  }
+
+  console.log('preparing package for prebuilt sandbox image...');
+  execSync('npm run prepare:package', { stdio: 'inherit' });
+
+  const nativeDir = join(process.cwd(), 'dist-native', `linux-${process.arch}`);
+  if (!existsSync(join(nativeDir, 'package.json'))) {
+    throw new Error(
+      `--prebuilt expected prepared native package at ${nativeDir}`,
+    );
+  }
+
+  const stagingDir = mkdtempSync(join(os.tmpdir(), 'qwen-sandbox-prebuilt-'));
+  try {
+    console.log('packing prebuilt tarballs...');
+    execFileSync('npm', ['pack', '--pack-destination', stagingDir], {
+      cwd: distDir,
+      stdio: 'inherit',
+    });
+    execFileSync('npm', ['pack', '--pack-destination', stagingDir], {
+      cwd: nativeDir,
+      stdio: 'inherit',
+    });
+    const stagedDockerfile = join(stagingDir, 'Dockerfile');
+    writeFileSync(
+      stagedDockerfile,
+      runtimeStage.replace(BUILDER_TARBALL_COPY_LINE, 'COPY *.tgz /tmp/'),
+    );
+    return { stagingDir, dockerfilePath: stagedDockerfile };
+  } catch (error) {
+    rmSync(stagingDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 function buildImage(imageName, dockerfile) {
   console.log(`building ${imageName} ... (can be slow first time)`);
 
   let buildCommandArgs = '';
   let tempAuthFile = '';
+  let prebuiltStagingDir = '';
+  let effectiveDockerfile = dockerfile;
+  let buildContext = '.';
 
   if (sandboxCommand === 'podman') {
     if (isWindows) {
@@ -173,10 +246,17 @@ function buildImage(imageName, dockerfile) {
   const finalImageName = `${imageName.split(':')[0]}:${imageTag}`;
 
   try {
+    if (argv.prebuilt) {
+      const prepared = preparePrebuiltContext(dockerfile);
+      prebuiltStagingDir = prepared.stagingDir;
+      effectiveDockerfile = prepared.dockerfilePath;
+      buildContext = prepared.stagingDir;
+    }
+
     execSync(
       `${sandboxCommand} build ${buildCommandArgs} ${
         process.env.BUILD_SANDBOX_FLAGS || ''
-      } --build-arg CLI_VERSION_ARG=${npmPackageVersion} -f "${dockerfile}" -t "${finalImageName}" .`,
+      } --build-arg CLI_VERSION_ARG=${npmPackageVersion} -f "${effectiveDockerfile}" -t "${finalImageName}" "${buildContext}"`,
       {
         stdio: buildStdio,
         shell: shellToUse,
@@ -209,6 +289,9 @@ function buildImage(imageName, dockerfile) {
     // If we created a temp file, delete it now.
     if (tempAuthFile) {
       rmSync(tempAuthFile, { force: true });
+    }
+    if (prebuiltStagingDir) {
+      rmSync(prebuiltStagingDir, { recursive: true, force: true });
     }
   }
 }

@@ -957,6 +957,88 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     ).toBe(true);
   });
 
+  it.each([
+    ['a trusted workspace', true, true, 'xhigh', 'low'],
+    ['an untrusted workspace', false, true, 'medium', 'medium'],
+    ['a standalone runtime', true, false, 'medium', 'medium'],
+  ] as const)(
+    'projects route-specific reasoning defaults in %s',
+    async (
+      _scope,
+      workspaceTrusted,
+      workspaceModelPreferences,
+      workspaceEffort,
+      userEffort,
+    ) => {
+      const modelId = 'qwen3.8-max';
+      const workspaceEndpoint = 'https://workspace.example/v1';
+      const userEndpoint = 'https://user.example/v1';
+      const provider = createWorkspaceProvidersStatusProvider({
+        env: { OPENAI_BASE_URL: userEndpoint },
+        workspaceTrusted,
+        workspaceModelPreferences,
+      });
+      await writeUserSettings({
+        $version: 4,
+        security: { auth: { selectedType: 'openai' } },
+        model: {
+          name: modelId,
+          baseUrl: workspaceEndpoint,
+          reasoningEffort: 'medium',
+          preferences: {
+            [getModelPreferenceKey('openai', modelId, userEndpoint)]: {
+              reasoning: { effort: 'low' },
+            },
+          },
+        },
+        modelProviders: {
+          openai: [
+            {
+              id: modelId,
+              name: 'Workspace route',
+              baseUrl: workspaceEndpoint,
+            },
+            { id: modelId, name: 'Inherited endpoint' },
+            {
+              id: modelId,
+              name: 'Other route',
+              baseUrl: 'https://other.example/v1',
+            },
+          ],
+        },
+      });
+      const workspaceSettings = path.join(workspace, '.qwen');
+      await fs.mkdir(workspaceSettings);
+      await fs.writeFile(
+        path.join(workspaceSettings, 'settings.json'),
+        JSON.stringify({
+          $version: 4,
+          model: {
+            preferences: {
+              [getModelPreferenceKey('openai', modelId, workspaceEndpoint)]: {
+                reasoning: { effort: 'xhigh' },
+              },
+            },
+          },
+        }),
+      );
+
+      const status = await provider(workspace, false);
+      const models = status.providers.flatMap((entry) => entry.models);
+      for (const [name, currentValue] of [
+        ['Workspace route', workspaceEffort],
+        ['Inherited endpoint', userEffort],
+        ['Other route', 'medium'],
+      ]) {
+        expect(
+          models.find((model) => model.name === name)?.configOptions,
+        ).toContainEqual(
+          expect.objectContaining({ id: 'reasoning_effort', currentValue }),
+        );
+      }
+    },
+  );
+
   it('projects Kimi K3 reasoning for a custom OpenAI-compatible route', async () => {
     const provider = createWorkspaceProvidersStatusProvider({ env: {} });
     await writeUserSettings({

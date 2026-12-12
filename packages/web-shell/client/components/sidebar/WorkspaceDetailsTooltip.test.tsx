@@ -624,6 +624,49 @@ function picker(details: HTMLElement): HTMLElement | null {
 }
 
 describe('WorkspaceDetailsTooltip menu suppression', () => {
+  it('keeps keyboard opening available while suppression blocks hover', async () => {
+    // An open drawer is a layout state a desktop keyboard user also reaches by
+    // narrowing the window, and this popover carries actions with no
+    // action-sheet equivalent. Suppression must therefore stop hover only.
+    const content = (
+      <SidebarHoverSuppressionContext.Provider value={true}>
+        <I18nProvider language="en">
+          <WorkspaceDetailsTooltip
+            label="workspace"
+            cwd="/workspace"
+            overview={undefined}
+            items={[]}
+          >
+            <button type="button">Workspace</button>
+          </WorkspaceDetailsTooltip>
+        </I18nProvider>
+      </SidebarHoverSuppressionContext.Provider>
+    );
+    vi.useFakeTimers();
+    await act(async () => {
+      root.render(content);
+    });
+    const trigger = () => container.querySelector<HTMLButtonElement>('button')!;
+
+    // Hover stays suppressed.
+    await act(async () => {
+      trigger().dispatchEvent(new Event('pointerover', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Keyboard focus opens it, and suppression must not tear it back down.
+    await act(async () => {
+      trigger().focus();
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
   it('closes and cancels hover without stealing focus, then restores hover and focus opening', async () => {
     let suppressed = true;
     const content = (suppressed: boolean) => (

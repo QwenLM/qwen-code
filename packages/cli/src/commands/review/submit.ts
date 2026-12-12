@@ -45,7 +45,7 @@
 
 import type { CommandModule } from 'yargs';
 import { roundModelIdFrom } from './lib/round-model.js';
-import { atomicWriteFileSync } from '@qwen-code/qwen-code-core';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { readFileSync } from 'node:fs';
 import {
   writeStdoutLine,
@@ -515,6 +515,7 @@ function compose(
     draftedComments: _droppedDrafted,
     ledgerPrNumber: _droppedLedgerPr,
     prevLedger: _droppedPrevLedger,
+    isolatedForkPublication: _droppedIsolatedFork,
     ...rest
   } = state;
   void _dropped;
@@ -522,6 +523,7 @@ function compose(
   void _droppedDrafted;
   void _droppedLedgerPr;
   void _droppedPrevLedger;
+  void _droppedIsolatedFork;
 
   const r = composeReview(
     {
@@ -529,6 +531,7 @@ function compose(
       ...(trustedLedger
         ? {
             ledgerPrNumber: trustedLedger.prNumber,
+            isolatedForkPublication: true,
             ...(trustedLedger.prevLedger
               ? { prevLedger: trustedLedger.prevLedger }
               : {}),

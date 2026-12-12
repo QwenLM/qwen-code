@@ -86,16 +86,11 @@ jobs:
     if: "${{ needs.prepare.outputs.eligible == 'true' }}"
     runs-on: 'ubuntu-latest'
     timeout-minutes: 90
-    environment:
-      name: 'production-release'
     permissions:
-      contents: 'write'
+      contents: 'read'
     env:
       CLI_VERSION: '${{ needs.prepare.outputs.version }}'
-      SOURCE_SHA: '${{ needs.prepare.outputs.sha }}'
       BUILD_TIMESTAMP: '${{ needs.prepare.outputs.timestamp }}'
-      ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
-      OSS_PUBLIC_BASE_URL: "${{ vars.ALIYUN_OSS_PUBLIC_BASE_URL || 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com' }}"
     steps:
       - name: 'Checkout the pinned source'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
@@ -161,8 +156,48 @@ jobs:
           path: 'dist/managed-runtime/*'
           if-no-files-found: 'error'
 
+  publish:
+    needs: ['prepare', 'release']
+    if: "${{ needs.prepare.outputs.eligible == 'true' && (github.event_name == 'release' || !inputs.dry_run) }}"
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 90
+    environment:
+      name: 'production-release'
+    permissions:
+      contents: 'write'
+      id-token: 'write'
+    env:
+      CLI_VERSION: '${{ needs.prepare.outputs.version }}'
+      SOURCE_SHA: '${{ needs.prepare.outputs.sha }}'
+      ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
+      OSS_PUBLIC_BASE_URL: "${{ vars.ALIYUN_OSS_PUBLIC_BASE_URL || 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com' }}"
+    steps:
+      - name: 'Checkout upload scripts from the pinned source'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ needs.prepare.outputs.sha }}'
+          sparse-checkout: |-
+            /package.json
+            scripts/upload-aliyun-oss-assets.js
+            scripts/release-script-utils.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: 'Checkout release tooling from the workflow revision'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ github.workflow_sha }}'
+          path: '.qwen/managed-release-tools'
+          sparse-checkout: 'scripts'
+          persist-credentials: false
+
+      - name: 'Download the verified JAR and checksum'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'managed-runtime-${{ needs.prepare.outputs.version }}'
+          path: 'dist/managed-runtime'
+
       - name: 'Install the verified OSS uploader'
-        if: "${{ github.event_name == 'release' || !inputs.dry_run }}"
         env:
           OSSUTIL_URL: 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip'
           OSSUTIL_SHA256: 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343'
@@ -179,24 +214,29 @@ jobs:
           install -m 0755 "${binary}" "${HOME}/.local/bin/ossutil"
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
 
+      - name: 'Authenticate to Aliyun via OIDC'
+        uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0
+        with:
+          oidc-provider-arn: '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}'
+          role-to-assume: '${{ vars.ALIYUN_OSS_ROLE_ARN }}'
+          audience: 'sts.aliyuncs.com'
+          role-session-name: 'gh-run-${{ github.run_id }}'
+          role-session-expiration: '900'
+
       - name: 'Configure authenticated OSS access'
-        if: "${{ github.event_name == 'release' || !inputs.dry_run }}"
         env:
-          ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-          ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'
           ALIYUN_OSS_ENDPOINT: "${{ vars.ALIYUN_OSS_ENDPOINT || 'https://oss-cn-hangzhou.aliyuncs.com' }}"
         run: |-
           set -euo pipefail
           umask 077
-          if [[ -z "${ALIYUN_OSS_ACCESS_KEY_ID}" || -z "${ALIYUN_OSS_ACCESS_KEY_SECRET}" ]]; then
-            echo '::error::Both OSS credentials are required' >&2
+          if [[ -z "${ALIBABA_CLOUD_ACCESS_KEY_ID:-}" || -z "${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}" || -z "${ALIBABA_CLOUD_SECURITY_TOKEN:-}" ]]; then
+            echo '::error::All OIDC STS credentials are required' >&2
             exit 1
           fi
-          ossutil config -e "${ALIYUN_OSS_ENDPOINT}" -i "${ALIYUN_OSS_ACCESS_KEY_ID}" -k "${ALIYUN_OSS_ACCESS_KEY_SECRET}" -L EN -c "${RUNNER_TEMP}/managed-ossutilconfig"
+          ossutil config -e "${ALIYUN_OSS_ENDPOINT}" -i "${ALIBABA_CLOUD_ACCESS_KEY_ID}" -k "${ALIBABA_CLOUD_ACCESS_KEY_SECRET}" -t "${ALIBABA_CLOUD_SECURITY_TOKEN}" -L EN -c "${RUNNER_TEMP}/managed-ossutilconfig"
 
       - name: 'Recheck the immutable tag and existing publication bytes'
         id: 'publication'
-        if: "${{ github.event_name == 'release' || !inputs.dry_run }}"
         env:
           GH_TOKEN: '${{ github.token }}'
         run: |-
@@ -225,7 +265,6 @@ jobs:
           done
 
       - name: 'Attach only missing GitHub release assets'
-        if: "${{ github.event_name == 'release' || !inputs.dry_run }}"
         env:
           GH_TOKEN: '${{ github.token }}'
         run: |-
@@ -234,7 +273,6 @@ jobs:
           if (( ${#assets[@]} )); then gh release upload "${RELEASE_TAG}" "${assets[@]}"; fi
 
       - name: 'Upload only missing OSS release assets'
-        if: "${{ github.event_name == 'release' || !inputs.dry_run }}"
         run: |-
           set -euo pipefail
           mapfile -t assets < "${RUNNER_TEMP}/managed-oss-missing"
@@ -242,7 +280,6 @@ jobs:
           node scripts/upload-aliyun-oss-assets.js --bucket "${ALIYUN_OSS_BUCKET}" --config "${RUNNER_TEMP}/managed-ossutilconfig" --prefix "releases/qwen-code/${RELEASE_TAG}" "${assets[@]}"
 
       - name: 'Verify both public download channels'
-        if: "${{ github.event_name == 'release' || !inputs.dry_run }}"
         run: |-
           set -euo pipefail
           jar="qwen-managed-agent-server-${CLI_VERSION}.jar"
@@ -251,3 +288,7 @@ jobs:
               [[ "$(node .qwen/managed-release-tools/scripts/managed-runtime-release.js --check-url "${base}/${asset}" --file "dist/managed-runtime/${asset}")" == 'present' ]]
             done
           done
+
+      - name: 'Cleanup Aliyun OSS credentials'
+        if: '${{ always() }}'
+        run: 'rm -f "${RUNNER_TEMP}/managed-ossutilconfig" /tmp/token'

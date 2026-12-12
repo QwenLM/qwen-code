@@ -1,0 +1,183 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
+import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual';
+import type { ConversationSearchMatch } from '../daemon/session/turn-navigation-store';
+import {
+  findConversationSearchRange,
+  highlightConversationSearchRange,
+} from './conversation-search-range';
+
+export interface LocateFlashTarget {
+  messageId: string;
+  callId?: string;
+  searchMatch?: ConversationSearchMatch;
+}
+
+interface MountedLocateTarget extends LocateFlashTarget {
+  rowKey: string;
+  scrollGeneration: number;
+  userScrollGeneration: number;
+}
+
+interface MessageLocateOptions {
+  containerRef: RefObject<HTMLDivElement | null>;
+  frozenViewportRef: RefObject<boolean>;
+  scrollGeneration: RefObject<number>;
+  userScrollGeneration: RefObject<number>;
+  useVirtualScroll: boolean;
+  virtualItems: VirtualItem[];
+  virtualizer: Virtualizer<HTMLElement, Element>;
+}
+
+export function shouldAdjustVirtualScrollPosition(
+  itemEnd: number,
+  scrollOffset: number,
+): boolean {
+  return itemEnd <= scrollOffset;
+}
+
+export function useMessageLocate({
+  containerRef,
+  frozenViewportRef,
+  scrollGeneration,
+  userScrollGeneration,
+  useVirtualScroll,
+  virtualItems,
+  virtualizer,
+}: MessageLocateOptions) {
+  const [flashTarget, setFlashTarget] = useState<MountedLocateTarget | null>(
+    null,
+  );
+  const searchScrollAnchor = useRef<
+    { target: MountedLocateTarget; offset: number } | undefined
+  >(undefined);
+  const revealedSearchTarget = useRef<MountedLocateTarget | null>(null);
+  const clearSearchHighlight = useRef<(() => void) | undefined>(undefined);
+
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
+    item,
+    _delta,
+    instance,
+  ) => {
+    const observedOffset = instance.scrollOffset ?? 0;
+    const scrollTop = containerRef.current?.scrollTop ?? observedOffset;
+    const anchor = searchScrollAnchor.current;
+    // The searched row can still have an estimated height after the text scroll.
+    if (
+      import.meta.env.MODE !== 'transcript' &&
+      anchor &&
+      anchor.target.scrollGeneration === scrollGeneration.current &&
+      anchor.target.userScrollGeneration === userScrollGeneration.current &&
+      (item.key === anchor.target.rowKey ||
+        (anchor.offset === scrollTop &&
+          Math.abs(scrollTop - observedOffset) >= 1))
+    ) {
+      return false;
+    }
+    return shouldAdjustVirtualScrollPosition(item.end, scrollTop);
+  };
+
+  // Imperative scroll-to-message (e.g. the floating TodoPanel's "show in
+  // transcript" button) with a brief highlight on the target message.
+  useEffect(() => {
+    if (!flashTarget) return;
+    const timer = setTimeout(() => setFlashTarget(null), 1600);
+    return () => clearTimeout(timer);
+  }, [flashTarget]);
+
+  useLayoutEffect(
+    () => () => {
+      clearSearchHighlight.current?.();
+      clearSearchHighlight.current = undefined;
+      searchScrollAnchor.current = undefined;
+    },
+    [flashTarget],
+  );
+  useLayoutEffect(() => {
+    if (import.meta.env.MODE === 'transcript') return;
+    const scroll = containerRef.current;
+    const searchMatch = flashTarget?.searchMatch;
+    if (!searchMatch || !scroll) return;
+    if (revealedSearchTarget.current === flashTarget) return;
+    const row = Array.from(
+      scroll.querySelectorAll<HTMLElement>('[data-message-row-key]'),
+    ).find(
+      (candidate) => candidate.dataset.messageRowKey === flashTarget.rowKey,
+    );
+    if (!row) return;
+    const frame = requestAnimationFrame(() => {
+      if (
+        !row.isConnected ||
+        scrollGeneration.current !== flashTarget.scrollGeneration ||
+        userScrollGeneration.current !== flashTarget.userScrollGeneration
+      ) {
+        return;
+      }
+      revealedSearchTarget.current = flashTarget;
+      const body = row.querySelector<HTMLElement>(
+        '[data-markdown-source="assistant"], [data-web-shell-user-bubble]',
+      );
+      const range = findConversationSearchRange(body ?? row, searchMatch);
+      const rect = range?.getClientRects()[0];
+      if (!range || !rect?.height) return;
+      const offset =
+        scroll.scrollTop +
+        rect.top +
+        rect.height / 2 -
+        scroll.getBoundingClientRect().top -
+        scroll.clientHeight / 2;
+      if (useVirtualScroll && !frozenViewportRef.current) {
+        virtualizer.scrollToOffset(offset);
+      } else {
+        scroll.scrollTop = offset;
+      }
+      if (useVirtualScroll) {
+        searchScrollAnchor.current = {
+          target: flashTarget,
+          offset: scroll.scrollTop,
+        };
+      }
+      clearSearchHighlight.current = highlightConversationSearchRange(range);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    containerRef,
+    flashTarget,
+    frozenViewportRef,
+    scrollGeneration,
+    userScrollGeneration,
+    useVirtualScroll,
+    virtualItems,
+    virtualizer,
+  ]);
+
+  const flashMessage = useCallback(
+    (
+      target: LocateFlashTarget,
+      rowKey: string,
+      generation: number,
+      userGeneration: number,
+    ) => {
+      setFlashTarget(null);
+      requestAnimationFrame(() => {
+        if (scrollGeneration.current === generation) {
+          setFlashTarget({
+            ...target,
+            rowKey,
+            scrollGeneration: generation,
+            userScrollGeneration: userGeneration,
+          });
+        }
+      });
+    },
+    [scrollGeneration],
+  );
+
+  return { flashTarget, flashMessage };
+}

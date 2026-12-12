@@ -27,11 +27,9 @@ import {
   listImageModelConfigurations,
 } from '../model-configuration.js';
 import type { Application, Request, Response } from 'express';
-import {
-  AuthType,
-  resolveModelId,
-  tryResolveModelProtocol,
-} from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
+import { tryResolveModelProtocol } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import {
   LoadedSettings,
   loadSettings,
@@ -48,7 +46,7 @@ import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
 } from '../../utils/modelConfigUtils.js';
-import { sanitizeProviderBaseUrl } from '../../utils/acpModelUtils.js';
+import { sanitizeProviderBaseUrl } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
   isActiveModelSelection,
@@ -219,6 +217,7 @@ export function registerWorkspaceModelsRoutes(
       const loaded = readSettingsSnapshot(cwd, {
         environment,
         workspaceTrusted: trusted !== false,
+        tolerateUnsupportedVersion: true,
       });
       res.json({
         models: listImageModelConfigurations(loaded, includeSubscription),
@@ -267,22 +266,60 @@ export function registerWorkspaceModelsRoutes(
     });
   }
 
-  app.get('/workspace/models', (_req, res) => {
+  const listModels = (
+    res: Response,
+    workspaceCwd: string,
+    trusted: boolean | undefined,
+    environment: Readonly<NodeJS.ProcessEnv>,
+    assertOpen: () => void,
+    routeLabel: string,
+  ) => {
     try {
-      deps.captureGenerationAssertion?.()?.();
-      const trusted = deps.isWorkspaceTrusted?.();
-      const loaded = loadSettings(boundWorkspace, {
-        skipLoadEnvironment: true,
-        skipWorkspaceSettings: trusted === false,
-        workspaceTrusted: trusted,
+      assertOpen();
+      // Snapshot read, like the image-models sibling: it resolves ${VAR}
+      // against the runtime's environment and never rewrites a corrupt
+      // settings.json on a GET.
+      const loaded = readSettingsSnapshot(workspaceCwd, {
+        environment,
+        workspaceTrusted: trusted !== false,
+        tolerateUnsupportedVersion: true,
       });
       res.json({ models: listModelConfigurations(loaded) });
     } catch (error) {
       if (sendGenerationClosedError(res, error)) return;
-      writeStderrLine('qwen serve: GET /workspace/models failed');
+      writeStderrLine(`qwen serve: ${routeLabel} failed`);
       res.status(500).json({ error: 'Unable to load model configurations' });
     }
+  };
+  app.get('/workspace/models', (_req, res) => {
+    const assertOpen = deps.captureGenerationAssertion?.() ?? (() => {});
+    listModels(
+      res,
+      boundWorkspace,
+      deps.isWorkspaceTrusted?.(),
+      deps.env ?? {},
+      assertOpen,
+      'GET /workspace/models',
+    );
   });
+  if (deps.workspaceRegistry) {
+    app.get('/workspaces/:workspace/models', (req, res) => {
+      const runtime = resolveWorkspaceRuntimeFromParam(
+        deps.workspaceRegistry!,
+        req,
+        res,
+      );
+      if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
+      listModels(
+        res,
+        runtime.workspaceCwd,
+        runtime.trusted,
+        runtime.env.effectiveEnv ?? {},
+        () => runtime.generationGuard?.assertOpen(),
+        'GET /workspaces/:workspace/models',
+      );
+    });
+  }
 
   app.patch('/workspace/models', mutate({ strict: true }), async (req, res) => {
     const assertGenerationOpen =

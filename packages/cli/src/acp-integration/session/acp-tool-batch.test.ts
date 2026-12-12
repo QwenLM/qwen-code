@@ -4,8 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LlmClient, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
+import {
+  FileReadCache,
+  ToolNames,
+  ToolRegistry,
+  type LlmClient,
+  type ToolCallRequestInfo,
+} from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
@@ -16,12 +25,17 @@ import type {
   ToolBatchResult,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import {
+  CountingReadTool,
+  makeStreamingDispatchConfig,
+} from '../../test-utils/streaming-dispatch-read-tool.js';
+import {
   startSharedLoopRound,
   type SharedLoopBatch,
 } from '../../ui/hooks/shared-loop-round.js';
 import {
   deferredToolUpdateContext,
   runAcpToolBatch,
+  startAcpSharedLoopRound,
   type AcpToolBatchHost,
 } from './acp-tool-batch.js';
 import { ToolCallEmitter } from './emitters/tool-call-emitter.js';
@@ -170,6 +184,238 @@ describe('runAcpToolBatch', () => {
   const getToolOutputBatchBudget = vi.fn();
   const recordToolResult = vi.fn();
   const recordCompletedToolCall = vi.fn();
+
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ])(
+    'records interrupted question results (deadline=%s, preserve=%s)',
+    async (deadline, preserve) => {
+      const question: ToolCallRequestInfo = {
+        ...read,
+        name: 'ask_user_question',
+        args: {
+          questions: [
+            {
+              header: 'Approach',
+              question: 'Which approach?',
+              options: [
+                { label: 'Polling', description: 'Poll the API' },
+                { label: 'Webhook', description: 'Use a webhook' },
+              ],
+            },
+          ],
+        },
+      };
+      const recorded = vi.fn();
+      batch.run = async (shared) => {
+        shared.onToolResult(executed(question, 'cancelled'));
+        return {
+          parts: [],
+          stop: 'cancelled',
+          ...(!deadline
+            ? {
+                responses: [
+                  { callId: question.callId, parts: [], record: recorded },
+                ],
+              }
+            : {}),
+        };
+      };
+      await runAcpToolBatch(host, {
+        requests: [question],
+        loop,
+        signal: AbortSignal.abort('qwen:prompt-interrupted'),
+        duplicates: { handled: new Map(), responded: new Set() },
+        preserveInterruptedQuestion: () => preserve,
+      });
+      expect(recordToolResult).toHaveBeenCalledTimes(
+        deadline && !preserve ? 1 : 0,
+      );
+      expect(recorded).toHaveBeenCalledTimes(!deadline && !preserve ? 1 : 0);
+    },
+  );
+
+  it.each([
+    ['direct decline control', undefined, false, true],
+    ['direct decline then interrupt', undefined, true, true],
+    ['Serve voter decline then interrupt', 'agent_cancelled', true, true],
+    [
+      'decline interrupted during confirmation',
+      'agent_cancelled',
+      true,
+      true,
+      true,
+    ],
+    [
+      'sibling batch decline then interrupt',
+      'agent_cancelled',
+      true,
+      true,
+      false,
+      2,
+    ],
+    ['unattended timeout then interrupt', 'timeout', true, false],
+    ['unattended close then interrupt', 'session_closed', true, false],
+    ['unattended close before abort', 'session_closed', false, false],
+  ])(
+    '%s retains the question decision before deferred recording',
+    async (
+      _name,
+      cancelReason,
+      interrupt,
+      recordsDecline,
+      duringConfirmation = false,
+      questionCount = 1,
+    ) => {
+      const question: ToolCallRequestInfo = {
+        ...read,
+        name: 'ask_user_question',
+        args: {
+          questions: [
+            {
+              header: 'Approach',
+              question: 'Which approach?',
+              options: [
+                { label: 'Polling', description: 'Poll the API' },
+                { label: 'Webhook', description: 'Use a webhook' },
+              ],
+            },
+          ],
+        },
+      };
+      const questions = Array.from({ length: questionCount }, (_, i) => ({
+        ...question,
+        callId: i === 0 ? question.callId : `call_question_${i}`,
+      }));
+      requestPermission.mockResolvedValue({
+        outcome: { outcome: 'cancelled' },
+        ...(cancelReason
+          ? { _meta: { 'qwen.daemon.permissionCancelReason': cancelReason } }
+          : {}),
+      });
+      const confirmed = deferred<void>();
+      const onConfirm = vi.fn(async () => {
+        if (duringConfirmation) {
+          emitting.resolve();
+          await release.promise;
+        }
+        confirmed.resolve();
+      });
+      batch.execute = async () => {
+        batch.options.onToolCallsUpdate([
+          {
+            status: 'awaiting_approval',
+            request: question,
+            tool: { kind: 'think' },
+            invocation,
+            confirmationDetails: {
+              type: 'ask_user_question',
+              title: 'Choose an approach',
+              questions: question.args['questions'],
+              onConfirm,
+            },
+          },
+        ]);
+        await confirmed.promise;
+        const cancelled = questions.map(
+          (request): AgentLoopToolResult => ({
+            ...executed(request, 'cancelled'),
+            response: {
+              ...executed(request, 'cancelled').response,
+              executionStatus: 'not_started',
+              responseParts: [
+                {
+                  functionResponse: {
+                    id: request.callId,
+                    name: request.name,
+                    response: { error: 'Question declined.' },
+                  },
+                },
+              ],
+            },
+          }),
+        );
+        batch.options.onToolCallsUpdate(cancelled);
+        return cancelled;
+      };
+      const emitting = deferred<void>();
+      const release = deferred<void>();
+      host.toolCallEmitter.emitError = vi.fn(async () => {
+        emitting.resolve();
+        await release.promise;
+      });
+      const abort = new AbortController();
+      const client = {
+        async *sendMessageStream() {
+          for (const request of questions) {
+            yield { type: LlmEventType.ToolCallRequest, value: request };
+          }
+        },
+        recordCompletedToolCall,
+      } as unknown as LlmClient;
+      const round = startSharedLoopRound(
+        client,
+        {
+          parts: [{ text: 'choose an approach' }],
+          promptId: 'prompt',
+          options: { type: SendMessageType.UserQuery },
+        },
+        {
+          config: host.ctx.config,
+          signal: abort.signal,
+          deferRecording: true,
+          useEventBus: false,
+          onModelEvent: () => {},
+        },
+      );
+      await round.model;
+      const result = runAcpToolBatch(host, {
+        requests: questions,
+        loop: round,
+        signal: abort.signal,
+        preserveInterruptedQuestion: (sessionClosed: boolean) =>
+          sessionClosed || abort.signal.aborted,
+        duplicates: { handled: new Map(), responded: new Set() },
+      });
+      try {
+        await emitting.promise;
+        expect(onConfirm).toHaveBeenCalledOnce();
+        expect(onConfirm).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.Cancel,
+          expect.anything(),
+        );
+        if (interrupt) abort.abort('qwen:prompt-interrupted');
+      } finally {
+        release.resolve();
+      }
+      expect((await result).stopAfterPermissionCancel).toBe(true);
+      expect(recordToolResult).toHaveBeenCalledTimes(
+        recordsDecline ? questionCount : 0,
+      );
+      if (recordsDecline) {
+        expect(
+          recordToolResult.mock.calls.flatMap((call) =>
+            (call[0] as Array<{ functionResponse?: { id?: string } }>).flatMap(
+              (part) => part.functionResponse?.id ?? [],
+            ),
+          ),
+        ).toEqual(questions.map((request) => request.callId));
+        expect(recordToolResult.mock.calls[0]?.[0]).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              functionResponse: expect.objectContaining({
+                id: question.callId,
+                response: { error: 'Question declined.' },
+              }),
+            }),
+          ]),
+        );
+      }
+    },
+  );
 
   beforeEach(() => {
     batch.execute = undefined;
@@ -978,5 +1224,129 @@ describe('runAcpToolBatch', () => {
     expect(batch.options.readOnlyRefusalMessage).toBe(
       'read-only host refusal for __name__',
     );
+  });
+});
+
+describe('startAcpSharedLoopRound streaming tool dispatch gates', () => {
+  it.each([
+    {
+      label: 'local engine without Mod tool hooks dispatches early',
+      hasModToolHooks: false,
+      managed: false,
+      expectEarly: true,
+    },
+    {
+      label: 'active Mod tool hooks disable early dispatch on ACP',
+      hasModToolHooks: true,
+      managed: false,
+      expectEarly: false,
+    },
+    {
+      label: 'managed remote execution engine disables early dispatch on ACP',
+      hasModToolHooks: false,
+      managed: true,
+      expectEarly: false,
+    },
+  ])('$label', async ({ hasModToolHooks, managed, expectEarly }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-acp-round-stream-'));
+    try {
+      const fileA = join(dir, 'a.txt');
+      writeFileSync(fileA, 'acp-body', 'utf8');
+      const cache = new FileReadCache();
+      const realConfig = makeStreamingDispatchConfig(
+        dir,
+        cache,
+        'acp-round-stream-test',
+      );
+      if (managed) {
+        vi.spyOn(realConfig, 'getSessionExecutionEngine').mockReturnValue(
+          'managed',
+        );
+      }
+
+      let execCount = 0;
+      let streamDone = false;
+      let startedBeforeStreamDone = false;
+      const registry = new ToolRegistry(realConfig);
+      registry.registerTool(
+        new CountingReadTool(realConfig, async () => {
+          execCount++;
+          if (!streamDone) startedBeforeStreamDone = true;
+          return { llmContent: 'acp-early-ok', returnDisplay: 'ok' };
+        }),
+      );
+      vi.spyOn(realConfig, 'getToolRegistry').mockReturnValue(registry);
+
+      const client = {
+        sendMessageStream: vi.fn(async function* () {
+          yield {
+            type: 'tool_call_request',
+            value: {
+              callId: 'acp-c1',
+              providerCallId: 'acp-c1',
+              name: ToolNames.READ_FILE,
+              args: { file_path: fileA },
+              isClientInitiated: false,
+              prompt_id: 'p1',
+              streamingReady: true,
+            },
+          };
+          if (expectEarly) {
+            await vi.waitFor(() => {
+              expect(execCount).toBe(1);
+            });
+          } else {
+            await new Promise((r) => setTimeout(r, 30));
+          }
+          streamDone = true;
+        }),
+        getHistoryToolCallFingerprints: () => new Map<string, string>(),
+        recordCompletedToolCall: vi.fn(),
+      } as unknown as LlmClient;
+      vi.spyOn(realConfig, 'getLlmClient').mockReturnValue(client);
+
+      const { LoopEventBus } = await import(
+        '@qwen-code/qwen-code-core/event-bus/bus.js'
+      );
+      const publishSpy = vi.spyOn(LoopEventBus.prototype, 'publish');
+
+      const round = startAcpSharedLoopRound({
+        config: realConfig,
+        request: {
+          parts: [{ text: 'hi' }],
+          promptId: 'p1',
+          options: { type: SendMessageType.UserQuery },
+        },
+        signal: new AbortController().signal,
+        hasModToolHooks,
+        onModelEvent: () => {},
+      });
+
+      await round.model;
+      expect(startedBeforeStreamDone).toBe(expectEarly);
+      const publishedToolCalls = publishSpy.mock.calls.filter(
+        ([ev]) => ev.type === 'llm.tool_call',
+      );
+      expect(publishedToolCalls).toHaveLength(expectEarly ? 1 : 0);
+
+      if (managed) {
+        expect(execCount).toBe(0);
+        await round.close();
+      } else {
+        const actualAgentLoop = await vi.importActual<
+          typeof import('@qwen-code/qwen-code-core/core/agent-loop.js')
+        >('@qwen-code/qwen-code-core/core/agent-loop.js');
+        const settled = await round.runBatch({
+          executor: actualAgentLoop.createSchedulerExecutor(realConfig, {}),
+          handled: new Map(),
+          responded: new Set(),
+          onToolResult: () => {},
+        });
+        expect(execCount).toBe(1);
+        expect(JSON.stringify(settled.parts)).toContain('acp-early-ok');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

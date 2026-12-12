@@ -10,11 +10,11 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import {
   previewSource,
   MemoryImportRequestError,
-} from '../memory-import/source.js';
+} from '@qwen-code/serve/support/memory-import/source.js';
 import {
   MemoryImportService,
   MemoryImportNotFoundError,
-} from '../memory-import/service.js';
+} from '@qwen-code/serve/support/memory-import/service.js';
 import { runWithWorkspaceRuntimeStorage } from './workspace-runtime-storage.js';
 import {
   resolveTrustedRuntime,

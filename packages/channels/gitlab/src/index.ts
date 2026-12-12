@@ -34,7 +34,7 @@ export const plugin: ChannelPlugin = {
         required: true,
         description:
           'Must be "Open", "Allowlist", or "Pairing" for todos to be processed',
-        default: 'open',
+        default: 'disabled',
         options: [
           { value: 'open', label: 'Open' },
           { value: 'allowlist', label: 'Allowlist' },
