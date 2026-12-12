@@ -10,7 +10,6 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -29,9 +28,8 @@ final class HostedCleanupReferences {
      * placement before binding and Session locks, so cleanup admission must
      * join that order before it can inspect the original binding.
      */
-    static boolean containsCleanup(byte[] recordBytes) {
-        return Arrays.stream(new String(recordBytes, StandardCharsets.UTF_8).split("\n"))
-                .map(ManagedExtensionRecordStore::parse)
+    static boolean containsCleanup(List<JsonNode> records) {
+        return records.stream()
                 .filter(Objects::nonNull)
                 .anyMatch(record -> "hosted.cleanup".equals(record.path("managedSession").path("kind").asText()));
     }

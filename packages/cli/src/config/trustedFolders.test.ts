@@ -23,7 +23,7 @@ import {
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
-import * as jsoncEditor from '../utils/jsonc-editor.js';
+import * as jsoncEditor from '@qwen-code/settings/utils/jsonc-editor.js';
 import {
   loadTrustedFolders,
   getTrustedFoldersPath,
@@ -58,9 +58,11 @@ vi.mock('fs', async (importOriginal) => {
     mkdirSync: vi.fn(),
   };
 });
-vi.mock('../utils/jsonc-editor.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/utils/jsonc-editor.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../utils/jsonc-editor.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/utils/jsonc-editor.js')
+    >();
   return {
     ...actual,
     updateJsoncContent: vi.fn(actual.updateJsoncContent),

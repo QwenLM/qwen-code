@@ -12,12 +12,153 @@
 .content {
   min-width: 0;
   flex: 1 1 auto;
-  overflow: hidden;
   color: var(--foreground);
   font-size: 14px;
   font-weight: 600;
+}
+
+.primaryContent {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.contentWithSecondary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-end: 8px;
+}
+
+.contentWithSecondary .primaryContent {
+  flex: 1 1 0%;
+}
+
+.secondaryContent {
+  display: flex;
+  min-width: 0;
+  max-width: 60%;
+  flex: 0 1 auto;
+  align-items: center;
+}
+
+.titleLine {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+}
+
+.parentBreadcrumb {
+  display: inline-flex;
+  min-width: 0;
+  max-width: min(220px, 42%);
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding-inline: 7px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.parentBreadcrumb:hover,
+.parentBreadcrumb:focus-visible {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.parentBreadcrumb:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.parentBreadcrumbReadOnly {
+  display: inline-flex;
+  min-width: 0;
+  max-width: min(220px, 42%);
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding-inline: 6px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: default;
+}
+
+.parentBreadcrumb svg,
+.parentBreadcrumbReadOnly svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  stroke-width: 1.8;
+}
+
+.parentBreadcrumbLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.breadcrumbSeparator {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 400;
+  opacity: 0.55;
+}
+
+.titleText {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .parentBreadcrumb {
+    min-height: 32px;
+    max-width: min(160px, 40%);
+    padding-inline: 8px;
+  }
+}
+
+/* On narrow phones the header already carries menu, workspace, and trailing
+   action icons, so a text breadcrumb truncates both parent and child down to
+   a few characters. Collapse to a compact back-to-parent icon button while
+   keeping the full parent name in aria-label and title. */
+@media (max-width: 640px) {
+  .parentBreadcrumb {
+    width: 30px;
+    min-width: 30px;
+    max-width: 30px;
+    height: 30px;
+    min-height: 30px;
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .parentBreadcrumb .parentBreadcrumbLabel,
+  .parentBreadcrumb + .breadcrumbSeparator {
+    display: none;
+  }
+
+  .parentBreadcrumbReadOnly {
+    max-width: min(110px, 34%);
+  }
 }
 
 .actions {
@@ -169,5 +310,35 @@ button.workspaceIcon {
 @media (prefers-reduced-motion: reduce) {
   .activityDot {
     animation: none;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .header {
+    padding-block: 4px;
+    padding-inline: 8px 10px;
+  }
+
+  .actions {
+    gap: 2px;
+  }
+
+  .workspaceIcon,
+  .action:not([data-web-shell-session-pr-summary]) {
+    min-height: 44px;
+  }
+
+  .action[data-testid='chat-header-new-session'] {
+    min-width: 44px;
+  }
+}
+
+@media (max-width: 420px) {
+  .header {
+    padding-inline: 4px 8px;
+  }
+
+  .actions {
+    gap: 2px;
   }
 }

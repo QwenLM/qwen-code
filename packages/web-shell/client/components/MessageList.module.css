@@ -18,6 +18,10 @@
   min-height: 0;
 }
 
+.list::highlight(qwen-conversation-search) {
+  background-color: color-mix(in srgb, var(--primary) 30%, transparent);
+}
+
 @media (max-width: 760px) {
   .listWithWelcomeHeader {
     display: flex;

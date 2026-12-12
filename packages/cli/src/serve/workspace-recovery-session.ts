@@ -197,6 +197,8 @@ const RESOURCE_KINDS = new Set([
   MANAGED_TOOL_MEASUREMENTS_KIND,
   'managed-definition',
   'managed-agent-instructions',
+  'managed-workspace-instructions',
+  'managed-user-instructions',
   'managed-agent-skills',
   'managed-root',
   'managed-input',
@@ -1128,11 +1130,12 @@ export async function verifyRecoverySession(
         parseHostedRecoveryResource(bytes, key ?? undefined, ref.kind),
       ))
         await io.enqueue(nested);
-    } else if (ref.kind === 'managed-agent-instructions') {
-      requireValue(
-        bytes.byteLength <= 64 * 1024,
-        'agent instructions exceed 64 KiB',
-      );
+    } else if (
+      ref.kind === 'managed-agent-instructions' ||
+      ref.kind === 'managed-workspace-instructions' ||
+      ref.kind === 'managed-user-instructions'
+    ) {
+      requireValue(bytes.byteLength <= 64 * 1024, 'instructions exceed 64 KiB');
       new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } else if (ref.kind === 'managed-agent-skills') {
       await readHostedSkills(ref, { read: async () => bytes });

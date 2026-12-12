@@ -313,6 +313,13 @@ describe('stateDefect', () => {
             task: 'aaaaaaaaaaaa',
             note: 'run cleanup --force first',
           },
+          lastWatch: {
+            every: 10,
+            reply: false,
+            resolve: false,
+            instructions: 'keep api',
+            note: 'extra',
+          },
           ended: { at: 'a', reason: 'b', note: 'x' },
           needsHuman: [{ sha: 's', at: 'a', text: 't', note: 'x' }],
         }),
@@ -324,8 +331,26 @@ describe('stateDefect', () => {
         instructions: '',
         task: 'aaaaaaaaaaaa',
       });
+      expect(read.lastWatch).toEqual({
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep api',
+      });
       expect(read.ended).toEqual({ at: 'a', reason: 'b' });
       expect(read.needsHuman).toEqual([{ sha: 's', at: 'a', text: 't' }]);
+      // Saved restart settings must never carry a stale scheduled task id.
+      expect(
+        stateDefect({
+          ...valid,
+          lastWatch: {
+            every: 10,
+            reply: false,
+            instructions: '',
+            task: 'aaaaaaaaaaaa',
+          } as unknown as NonNullable<AutofixPrState['lastWatch']>,
+        }),
+      ).toBe('lastWatch');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

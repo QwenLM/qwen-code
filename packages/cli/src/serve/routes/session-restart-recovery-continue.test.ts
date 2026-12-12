@@ -12,11 +12,13 @@ import express, { type Response } from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionService } from '@qwen-code/qwen-code-core';
+import { SESSION_TRANSCRIPT_DEFAULT_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { parseLineTolerantWithIntegrity } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
 import {
   appendPromptLedgerRecord,
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
+import type { DaemonLogger } from '../daemon-logger.js';
 import {
   SessionArchivingError,
   SessionNotFoundError,
@@ -52,6 +54,12 @@ afterEach(() => {
 interface Fixture {
   runtime: WorkspaceRuntime;
   bridge: AcpSessionBridge;
+  daemonLog: {
+    error: ReturnType<typeof vi.fn>;
+    warn: ReturnType<typeof vi.fn>;
+    info: ReturnType<typeof vi.fn>;
+    debug: ReturnType<typeof vi.fn>;
+  };
   app: express.Express;
   registry: ReturnType<typeof createWorkspaceRegistry>;
   sessionService: SessionService;
@@ -132,10 +140,17 @@ function makeFixture(
           runtime,
         ],
   );
+  const daemonLog = {
+    error: vi.fn(),
+    warn: vi.fn(),
+    info: vi.fn(),
+    debug: vi.fn(),
+  };
   app.use(express.json());
   registerSessionRoutes(app, {
     boundWorkspace: workspaceDir,
     bridge,
+    daemonLog: daemonLog as unknown as DaemonLogger,
     workspaceRegistry: registry,
     ...(onSessionRestored ? { onSessionRestored } : {}),
     archiveCoordinator: {
@@ -157,6 +172,7 @@ function makeFixture(
   return {
     runtime,
     bridge,
+    daemonLog,
     app,
     registry,
     sessionService,
@@ -264,6 +280,13 @@ describe('POST /sessions/recovery/continue', () => {
       },
     ]);
     expect(restoreMocks.restoreSessionCore).toHaveBeenCalledOnce();
+    expect(restoreMocks.restoreSessionCore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'load',
+        sessionId: fixture.sessionId,
+        historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
+      }),
+    );
     expect(fixture.bridge.detachClient).toHaveBeenCalledWith(
       'restored',
       'batch-client',
@@ -1438,9 +1461,8 @@ describe('POST /sessions/recovery/continue', () => {
   it('reports a load failure per session', async () => {
     const fixture = makeFixture();
     fixture.seed([inFlight('p1', Date.now())]);
-    restoreMocks.restoreSessionCore.mockRejectedValueOnce(
-      new Error('load failed'),
-    );
+    const loadError = new Error('load failed');
+    restoreMocks.restoreSessionCore.mockRejectedValueOnce(loadError);
 
     const response = await request(fixture.app)
       .post('/sessions/recovery/continue')
@@ -1451,6 +1473,49 @@ describe('POST /sessions/recovery/continue', () => {
       code: 'continue_failed',
     });
     expect(fixture.bridge.continueSession).not.toHaveBeenCalled();
+    // The Error arm keeps forwarding the error itself so the log carries its
+    // stack; only the plain-object arm has no Error to attach.
+    expect(fixture.daemonLog.error).toHaveBeenCalledWith(
+      'load failed',
+      loadError,
+      {
+        route: 'POST /sessions/recovery/continue',
+        workspaceId: fixture.runtime.workspaceId,
+        sessionId: fixture.sessionId,
+      },
+    );
+  });
+
+  it('logs plain ACP JSON-RPC error messages instead of [object Object] when cold recovery fails', async () => {
+    const fixture = makeFixture();
+    fixture.seed([inFlight('p1', Date.now())]);
+    const rpcMessage = `Transcript replay for session ${fixture.sessionId} exceeds limit`;
+    restoreMocks.restoreSessionCore.mockRejectedValueOnce({
+      code: -32011,
+      message: rpcMessage,
+      data: {
+        errorKind: 'transcript_too_large',
+        sessionId: fixture.sessionId,
+      },
+    });
+
+    const response = await request(fixture.app)
+      .post('/sessions/recovery/continue')
+      .send(requestBody(fixture));
+
+    expect(response.body.results[0]).toMatchObject({
+      status: 'error',
+      code: 'continue_failed',
+    });
+    expect(fixture.daemonLog.error).toHaveBeenCalledWith(
+      rpcMessage,
+      undefined,
+      {
+        route: 'POST /sessions/recovery/continue',
+        workspaceId: fixture.runtime.workspaceId,
+        sessionId: fixture.sessionId,
+      },
+    );
   });
 
   it('reports a session that vanished after load', async () => {

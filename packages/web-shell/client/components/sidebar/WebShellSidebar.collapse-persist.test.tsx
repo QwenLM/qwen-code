@@ -3121,6 +3121,35 @@ describe('WebShellSidebar rail navigation', () => {
     );
   });
 
+  it('keeps a touch drag owned by its initiating pointer', async () => {
+    renderSidebar(false, { layout: 'rail' });
+    await flushSidebar();
+    const grip = container.querySelector(`.${sidebarStyles.touchGrip}`)!;
+    const bar = container.querySelector('aside')!;
+    const width = () => bar.style.getPropertyValue('--web-shell-sidebar-width');
+    function touch(type: string, pointerId: number, clientX: number) {
+      const event = new PointerEvent(type, { bubbles: true, clientX });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      grip.dispatchEvent(event);
+    }
+    act(() => touch('pointerdown', 1, 356));
+    act(() => touch('pointerdown', 2, 250));
+    act(() => touch('pointermove', 2, 280));
+    expect(width()).toBe('356px');
+    act(() => touch('pointercancel', 2, 280));
+    act(() => touch('pointerup', 3, 300));
+    act(() => touch('pointermove', 1, 390));
+    expect(width()).toBe('390px');
+    act(() => touch('pointerup', 1, 400));
+    const key = 'qwen-code-web-shell-sidebar-width';
+    expect(window.localStorage.getItem(key)).toBe('400');
+    act(() => {
+      touch('pointerdown', 4, 400);
+      touch('pointercancel', 4, 400);
+    });
+    expect(bar.classList.contains(sidebarStyles.resizing)).toBe(false);
+  });
+
   it('mirrors pointer drag resize deltas in Arabic RTL mode', async () => {
     renderSidebar(false, { layout: 'rail', language: 'ar' });
     await flushSidebar();
@@ -3637,16 +3666,6 @@ describe('Recent sessions shared rows', () => {
   it.each(['session', 'group'] as const)(
     'suppresses hover details while the %s menu is open',
     async (kind) => {
-      if (kind === 'session') {
-        vi.spyOn(window, 'matchMedia').mockImplementation(
-          (query) =>
-            ({
-              matches: query === TOUCH_COMPOSER_QUERY,
-              addEventListener: () => {},
-              removeEventListener: () => {},
-            }) as unknown as MediaQueryList,
-        );
-      }
       enableRecentSessions();
       if (kind === 'group') {
         connection.capabilities = {
@@ -3708,21 +3727,15 @@ describe('Recent sessions shared rows', () => {
           await new Promise((resolve) => setTimeout(resolve, 350));
         });
       };
-      // Coarse Recent offers Pin/Archive; Group lives on the canonical row.
-      const row =
-        kind === 'session'
-          ? recent.querySelector<HTMLElement>(
-              `div.${sidebarStyles.sessionRow}`,
-            )!
-          : [
-              ...container.querySelectorAll<HTMLElement>(
-                `div.${sidebarStyles.sessionRow}`,
-              ),
-            ].find(
-              (candidate) =>
-                !recent.contains(candidate) &&
-                candidate.textContent?.includes('API review'),
-            )!;
+      const row = [
+        ...container.querySelectorAll<HTMLElement>(
+          `div.${sidebarStyles.sessionRow}`,
+        ),
+      ].find(
+        (candidate) =>
+          !recent.contains(candidate) &&
+          candidate.textContent?.includes('API review'),
+      )!;
       const otherHoverTargets =
         kind === 'group'
           ? [
@@ -3762,7 +3775,7 @@ describe('Recent sessions shared rows', () => {
               '[data-web-shell-session-group-menu]',
             )
           : document.body.querySelector<HTMLElement>(
-              '[data-web-shell-session-action-sheet]',
+              '[data-slot="dropdown-menu-content"]',
             );
       expect(menu).not.toBeNull();
       if (kind === 'group') {
@@ -3865,5 +3878,270 @@ describe('Recent sessions shared rows', () => {
     // button in the list happens to be disabled.
     expect(archiveFor('Idle recent').disabled).toBe(false);
     expect(archiveFor('Background recent').disabled).toBe(true);
+  });
+
+  it('wires session_catalog_batch and live-state catalogVersion updates into RecentSessions', async () => {
+    vi.useFakeTimers();
+    try {
+      enableRecentSessions();
+      const features = [
+        'session_organization',
+        'session_archive',
+        'workspace_qualified_rest_core',
+        'session_catalog_batch',
+        'workspace_session_live_state',
+      ];
+      const workspaces = [
+        { id: 'ws-a', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'ws-b', cwd: '/tmp/other', primary: false, trusted: true },
+      ];
+      connection.capabilities = { v: 1, features, workspaces };
+      workspace.capabilities = { v: 1, features, workspaces };
+
+      let revision = 1;
+      const listSessionsCatalog = vi.fn().mockImplementation(async () => ({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/tmp/project',
+            cwd: '/tmp/project',
+            sessions: [
+              makeSession(revision === 1 ? 'rev1-session' : 'rev2-session', {
+                displayName: revision === 1 ? 'Rev 1 session' : 'Rev 2 session',
+              }),
+            ],
+          },
+          {
+            workspace: '/tmp/other',
+            cwd: '/tmp/other',
+            sessions: [],
+          },
+        ],
+      }));
+      const getWorkspaceSessionLiveState = vi
+        .fn()
+        .mockImplementation(async () => ({
+          v: 1,
+          catalogVersion: { generation: 'gen-1', revision },
+          sessions: [],
+        }));
+      (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ] = listSessionsCatalog;
+      (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ] = getWorkspaceSessionLiveState;
+      workspace.client.listWorkspaceSessionsPage.mockClear();
+
+      renderSidebar();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+      expect(workspace.client.listWorkspaceSessionsPage).not.toHaveBeenCalled();
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Rev 1 session');
+
+      // Idle 15s tick must NOT re-poll RecentSessions (60s idle cadence when live-state covers workspaces).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+      // Bumping catalogVersion triggers an immediate RecentSessions refresh without waiting 60s.
+      revision = 2;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Rev 2 session');
+      const archiveButton = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-testid="recent-sessions"] [aria-label="Archive"]',
+        );
+      // Idle control: archive button is enabled while Rev 2 session is idle.
+      expect(archiveButton()?.disabled).toBe(false);
+
+      // Volatile live-state change on an existing session with UNCHANGED
+      // catalogVersion (e.g. a prompt starting) must also refresh RecentSessions
+      // promptly without waiting 60s so status/archive guards stay in sync.
+      let runningActive = false;
+      listSessionsCatalog.mockImplementation(async () => ({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/tmp/project',
+            cwd: '/tmp/project',
+            sessions: [
+              makeSession('rev2-session', {
+                displayName: 'Rev 2 session',
+                hasActivePrompt: runningActive,
+              }),
+            ],
+          },
+          {
+            workspace: '/tmp/other',
+            cwd: '/tmp/other',
+            sessions: [],
+          },
+        ],
+      }));
+      getWorkspaceSessionLiveState.mockImplementation(async () => ({
+        v: 1,
+        catalogVersion: { generation: 'gen-1', revision: 2 },
+        sessions: runningActive
+          ? [
+              {
+                sessionId: 'rev2-session',
+                clientCount: 1,
+                hasActivePrompt: true,
+                isWaitingForPermission: false,
+                isWaitingForUserQuestion: false,
+                updatedAt: '2026-10-20T12:00:00Z',
+              },
+            ]
+          : [],
+      }));
+      runningActive = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+      expect(archiveButton()?.disabled).toBe(true);
+    } finally {
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ];
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ];
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a slow Recent reload commit while volatile live-state wakes keep arriving', async () => {
+    vi.useFakeTimers();
+    try {
+      enableRecentSessions();
+      const features = [
+        'session_organization',
+        'session_archive',
+        'workspace_qualified_rest_core',
+        'session_catalog_batch',
+        'workspace_session_live_state',
+      ];
+      const workspaces = [
+        { id: 'ws-a', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'ws-b', cwd: '/tmp/other', primary: false, trusted: true },
+      ];
+      connection.capabilities = { v: 1, features, workspaces };
+      workspace.capabilities = { v: 1, features, workspaces };
+
+      const page = (displayName: string) => ({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/tmp/project',
+            cwd: '/tmp/project',
+            sessions: [makeSession('slow-session', { displayName })],
+          },
+          { workspace: '/tmp/other', cwd: '/tmp/other', sessions: [] },
+        ],
+      });
+      const resolvers: Array<() => void> = [];
+      const listSessionsCatalog = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolvers.push(() => resolve(page('Slow first read')));
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolvers.push(() => resolve(page('Coalesced follow-up')));
+            }),
+        )
+        .mockImplementation(async () => page('Later read'));
+
+      // `updatedAt` advances on every live-state tick while catalogVersion is
+      // pinned, so each tick is a volatile wake with no catalog change.
+      let tick = 0;
+      const getWorkspaceSessionLiveState = vi
+        .fn()
+        .mockImplementation(async () => ({
+          v: 1,
+          catalogVersion: { generation: 'gen-1', revision: 1 },
+          sessions: [
+            {
+              sessionId: 'slow-session',
+              clientCount: 1,
+              hasActivePrompt: true,
+              isWaitingForPermission: false,
+              isWaitingForUserQuestion: false,
+              updatedAt: `2026-10-20T12:00:${String(tick).padStart(2, '0')}Z`,
+            },
+          ],
+        }));
+      (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ] = listSessionsCatalog;
+      (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ] = getWorkspaceSessionLiveState;
+
+      renderSidebar();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+      // Three volatile wakes arrive while the first read is still in flight.
+      // Summing the wake counter into refreshKey would restart the load effect
+      // here and discard this read, so the list would never render a row.
+      for (let i = 0; i < 3; i++) {
+        tick += 1;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(6_000);
+        });
+      }
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolvers[0]?.();
+      });
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Slow first read');
+      // One coalesced follow-up, not one per wake.
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        resolvers[1]?.();
+      });
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Coalesced follow-up');
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ];
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ];
+      vi.useRealTimers();
+    }
   });
 });

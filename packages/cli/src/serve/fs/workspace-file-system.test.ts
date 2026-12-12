@@ -25,7 +25,7 @@ import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import { canonicalizeWorkspace } from './paths.js';
 import { isFsError } from './errors.js';
 import { PathMutexRegistry } from './path-mutex-registry.js';
-import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 interface Harness {
   factory: WorkspaceFileSystemFactory;

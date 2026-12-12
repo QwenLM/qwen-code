@@ -395,6 +395,18 @@ describe('ComposerTaskChips', () => {
     expect(list.querySelector('svg')).toBeNull();
   });
 
+  it('names the linked daemon a session runs on', () => {
+    render([sent('kid-1'), { ...sent('kid-2'), daemonLink: 'devbox' }]);
+    act(() => chips()[0]!.click());
+    const rows = Array.from(
+      container.querySelectorAll('[data-testid="composer-task-list"] button'),
+    );
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining('look at kid-1'),
+      expect.stringContaining('devbox · look at kid-2'),
+    ]);
+  });
+
   it('closes the list on a click outside the chips', () => {
     render([workflow('wf-1'), workflow('wf-2')]);
     act(() => chips()[0].click());
@@ -1217,5 +1229,94 @@ describe('ComposerTaskChips', () => {
     render([task], { onSelectTask, isTaskOpen });
     expect(onSelectTask).toHaveBeenCalledTimes(2);
     expect(chips()[0].getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('portals the expanded list into listContainerRef while keeping focus, Escape, and outside-click contracts', () => {
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    const listContainerRef = { current: slot };
+    const first = shell('shell-portal-1');
+    const second = shell('shell-portal-2');
+    const onSelectTask = vi.fn();
+
+    try {
+      render([first, second], { onSelectTask, listContainerRef });
+      const chip = chips()[0];
+      act(() => chip.click());
+
+      const list = slot.querySelector<HTMLDivElement>(
+        '[data-testid="composer-task-list"]',
+      );
+      expect(list).not.toBeNull();
+      expect(
+        container.querySelector('[data-testid="composer-task-list"]'),
+      ).toBeNull();
+      expect(list!.hasAttribute('data-web-shell-composer-task-chips')).toBe(
+        true,
+      );
+
+      const firstOpen = list!.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-task-open"]',
+      )!;
+      expect(document.activeElement).toBe(firstOpen);
+      expect(firstOpen.closest('[data-web-shell-composer-task-chips]')).toBe(
+        list,
+      );
+
+      // Mousedown on a non-focusable part of the portaled list bubbles through
+      // the React portal to rootRef and prevents focus loss.
+      const listTitle = list!.firstElementChild as HTMLElement;
+      const mouseDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        listTitle.dispatchEvent(mouseDown);
+      });
+      expect(mouseDown.defaultPrevented).toBe(true);
+
+      // Pointerdown inside the portaled list keeps the list open.
+      act(() => {
+        firstOpen.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        document.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      });
+      expect(
+        slot.querySelector('[data-testid="composer-task-list"]'),
+      ).not.toBeNull();
+
+      // Moving focus between the portaled list and the chip keeps the list open.
+      act(() => {
+        chip.focus();
+      });
+      expect(
+        slot.querySelector('[data-testid="composer-task-list"]'),
+      ).not.toBeNull();
+
+      // Pressing Escape inside the portaled list closes it and restores focus to the chip.
+      act(() => {
+        firstOpen.focus();
+        firstOpen.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(
+        slot.querySelector('[data-testid="composer-task-list"]'),
+      ).toBeNull();
+      expect(document.activeElement).toBe(chip);
+
+      // Reopen and verify an outside pointerdown closes the portaled list.
+      act(() => chip.click());
+      expect(
+        slot.querySelector('[data-testid="composer-task-list"]'),
+      ).not.toBeNull();
+      act(() => {
+        outsideInput.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      });
+      expect(
+        slot.querySelector('[data-testid="composer-task-list"]'),
+      ).toBeNull();
+    } finally {
+      slot.remove();
+    }
   });
 });

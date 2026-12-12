@@ -5643,7 +5643,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(isCollapsed(c, 'g1')).toBe(false);
   });
 
-  it('smooth-scrolls the page when a new chat prompt appears', async () => {
+  it('scrolls immediately to the bottom when a new chat prompt appears', async () => {
     const scrollTo = vi.fn();
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
       configurable: true,
@@ -5664,13 +5664,19 @@ describe('MessageList — turn collapse (DOM)', () => {
     mounted.push({ root, container, transcriptRenderMode: 'interactive' });
 
     renderInto(root, [userMsg('u1'), asstMsg('a1')]);
+    const list = container.querySelector(
+      '[data-web-shell-message-list]',
+    ) as HTMLElement;
+    act(() => {
+      list.scrollTop = 100;
+      list.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+      list.dispatchEvent(new Event('scroll'));
+    });
     renderInto(root, [userMsg('u1'), asstMsg('a1'), userMsg('u2')]);
     await nextFrame();
 
-    expect(scrollTo).toHaveBeenCalledWith({
-      top: 1200,
-      behavior: 'smooth',
-    });
+    expect(list.scrollTop).toBe(1200);
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it('does not smooth-scroll when initial history already contains a user prompt', () => {
@@ -5902,7 +5908,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     await nextFrame();
 
     scrollHeight = 1800;
-    act(() => render([userMsg('new')]));
+    act(() => render([userMsg('new'), asstMsg('reply')]));
     await nextFrame();
 
     expect(scrollTop).toBe(40);
@@ -6768,7 +6774,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(scrollTo).not.toHaveBeenCalled();
   });
 
-  it('smooth-scrolls the first new prompt after an empty render', async () => {
+  it('scrolls immediately to the bottom on the first new prompt after an empty render', async () => {
     const scrollTo = vi.fn();
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
       configurable: true,
@@ -6788,13 +6794,15 @@ describe('MessageList — turn collapse (DOM)', () => {
     mounted.push({ root, container, transcriptRenderMode: 'interactive' });
 
     renderInto(root, []);
+    const list = container.querySelector(
+      '[data-web-shell-message-list]',
+    ) as HTMLElement;
+    list.scrollTop = 0;
     renderInto(root, [userMsg('u1')]);
     await nextFrame();
 
-    expect(scrollTo).toHaveBeenCalledWith({
-      top: 1200,
-      behavior: 'smooth',
-    });
+    expect(list.scrollTop).toBe(1200);
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it('does not smooth-scroll restored history that ends with a user prompt', async () => {
