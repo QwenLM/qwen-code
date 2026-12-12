@@ -5,7 +5,6 @@ import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPol
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
-import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.dao.DeadlockLoserDataAccessException;
@@ -245,43 +244,25 @@ final class JournalFencing {
         }
     }
 
-    private static final String V2_CLAIM_AND_NOW =
-            "CASE WHEN EXISTS (SELECT 1 FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ?"
-                    + " AND operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE') AND tenant_id = ? AND session_id = ?"
-                    + " AND lifecycle_protocol_version = 2) THEN 1 ELSE 0 END AS has_v2_claim, "
-                    + ManagedSchemaTime.SQL_NOW + " AS database_now";
-
-    record LockedHead(JournalStoreRows.HeadRow head, boolean lifecycleClaimed, Timestamp now) {
-        Timestamp admittedNow() {
-            if (lifecycleClaimed) {
-                throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
-            }
-            if (now == null) {
-                throw new IllegalStateException("Database time is unavailable");
-            }
-            return now;
-        }
-    }
-
     Timestamp requireNoLifecycleClaimAndNow(String tenantId, String sessionId) {
-        return jdbc.query("SELECT " + V2_CLAIM_AND_NOW,
-                (row, index) -> new LockedHead(null, row.getInt("has_v2_claim") == 1,
+        record ClaimAndNow(boolean claimed, Timestamp now) {
+        }
+        ClaimAndNow result = jdbc.query(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ?"
+                        + " AND operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE') AND tenant_id = ? AND session_id = ?"
+                        + " AND lifecycle_protocol_version = 2) THEN 1 ELSE 0 END AS has_v2_claim, "
+                        + ManagedSchemaTime.SQL_NOW + " AS database_now",
+                (row, index) -> new ClaimAndNow(
+                        row.getInt("has_v2_claim") == 1,
                         ManagedSchemaTime.timestamp(row, "database_now")),
-                ManagedSchemaKeys.identity(sessionId), tenantId, sessionId).getFirst().admittedNow();
-    }
-
-    // An ordinary commit's head lock, read with the v2 lifecycle claim check
-    // and the database time. The claim is written under the Session root the
-    // commit already holds, so this statement, which starts after that lock,
-    // sees any claim committed before it.
-    LockedHead lockHeadWithLifecycleClaim(String tenantId, String sessionId) {
-        var rows = jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + ", " + V2_CLAIM_AND_NOW
-                        + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?"
-                        + " AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
-                (row, index) -> new LockedHead(storeRows.headMapper.mapRow(row, index),
-                        row.getInt("has_v2_claim") == 1, ManagedSchemaTime.timestamp(row, "database_now")),
-                ManagedSchemaKeys.identity(sessionId), tenantId, sessionId, tenantId, sessionId);
-        return rows.isEmpty() ? new LockedHead(null, false, null) : rows.getFirst();
+                ManagedSchemaKeys.identity(sessionId), tenantId, sessionId).getFirst();
+        if (result.claimed()) {
+            throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
+        }
+        if (result.now() == null) {
+            throw new IllegalStateException("Database time is unavailable");
+        }
+        return result.now();
     }
 
     void requireOrdinaryAdmission(String tenantId, String sessionId) {

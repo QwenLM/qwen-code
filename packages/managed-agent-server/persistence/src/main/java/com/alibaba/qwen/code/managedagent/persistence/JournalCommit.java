@@ -111,11 +111,7 @@ final class JournalCommit {
         } else {
             fencing.requireSessionStorageOpen(tenantId, request.workspaceId(), sessionId);
         }
-        JournalFencing.LockedHead locked = authority == null && fencing.transactional()
-                ? fencing.lockHeadWithLifecycleClaim(tenantId, sessionId) : null;
-        JournalStoreRows.HeadRow head = locked == null
-                ? fencing.requireHeadUnderRoot(root, tenantId, sessionId)
-                : fencing.requireHeadUnderRoot(root, locked.head(), tenantId, sessionId);
+        JournalStoreRows.HeadRow head = fencing.requireHeadUnderRoot(root, tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
         if (head.activityDiagnostics()) {
             JsonNode activity = extensionRecords.findActivityStatistics(tenantId, sessionId);
@@ -123,9 +119,9 @@ final class JournalCommit {
                 throw JournalStoreRows.conflict("managed_activity_rebuilding", "Session diagnostics are being restored before writer admission.");
             }
         }
-        Timestamp now = authority != null ? storeRows.databaseNow()
-                : locked != null ? locked.admittedNow()
-                : fencing.requireNoLifecycleClaimAndNow(tenantId, sessionId);
+        Timestamp now = authority == null
+                ? fencing.requireNoLifecycleClaimAndNow(tenantId, sessionId)
+                : storeRows.databaseNow();
         fencing.requireWriter(head, request.writerId(), request.writerGeneration(),
                 writerToken, now, true);
         validateHead(head, request);

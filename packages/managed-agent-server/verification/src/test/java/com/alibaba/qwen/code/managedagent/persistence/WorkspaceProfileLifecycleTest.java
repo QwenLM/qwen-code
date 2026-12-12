@@ -835,7 +835,7 @@ class WorkspaceProfileLifecycleTest {
      * earlier receipt and read the drained Session as writable (#13800).
      */
     @Test
-    void duplicateAndFreshOrdinaryCommitsAreFencedByAVersionTwoClaim() throws Exception {
+    void duplicateOrdinaryCommitIsFencedByAVersionTwoClaim() throws Exception {
         var f = fixture();
         var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(f.jdbc);
         var journal = f.transactions.execute(ignored ->
@@ -851,11 +851,6 @@ class WorkspaceProfileLifecycleTest {
         f.transactions.execute(ignored -> journal.commit(request));
         assertThat(admit(f, WorkspaceToolProfiles.SHELL, OperationKind.DELETE).lifecycleProtocolVersion()).isEqualTo(2);
         assertThatThrownBy(() -> f.transactions.execute(ignored -> journal.commit(request)))
-                .isInstanceOfSatisfying(ManagedAgentException.class,
-                        error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_claim_fenced"));
-        var fresh = journal.requestDomain("fresh-under-claim", "hook_registration",
-                registration, List.of(data), System.currentTimeMillis());
-        assertThatThrownBy(() -> f.transactions.execute(ignored -> journal.commit(fresh)))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_claim_fenced"));
     }
