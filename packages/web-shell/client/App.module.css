@@ -1389,6 +1389,48 @@
   text-align: center;
 }
 
+/* When defaultMobileComposerCollapsed="always" collapses the empty/welcome
+   composer, keep the floating expand trigger (and any custom footer / bottom
+   status panel) anchored to the bottom of .chatPane rather than floating over
+   the centered welcome block or out of bounds via display: contents. */
+.appChatEmpty .chatViewCollapsedEmpty,
+.appChatEmpty[data-compact-sidebar]
+  .chatViewWithMobileComposerBottom.chatViewWithWelcomeMiddle.chatViewWithCustomFooter.chatViewCollapsedEmpty {
+  position: static;
+}
+
+.appChatEmpty .footerCollapsedEmpty {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  margin-top: 0;
+}
+
+.appChatEmpty[data-compact-sidebar]
+  .chatViewWithWelcomeMiddle
+  .footerWithCustomFooter.footerCollapsedEmpty {
+  display: block;
+  width: 100%;
+  padding-right: 0;
+  padding-left: 0;
+}
+
+.appChatEmpty .mobileWelcomeGroupCollapsed {
+  padding-bottom: var(
+    --web-shell-bottom-panel-inset,
+    var(--web-shell-collapsed-composer-inset, 0px)
+  );
+}
+
+/* Reserve top clearance for the floating compact sidebar toggle (top: 12px,
+   height: 40px -> bottom 52px) so tall collapsed welcome views never slide
+   under the menu button when vertically centered. */
+.appChatEmpty.appWithSidebar[data-compact-sidebar]
+  .mobileWelcomeGroupCollapsed {
+  padding-top: 56px;
+}
+
 .queuedPrompts {
   container-type: inline-size;
   display: flex;
