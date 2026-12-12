@@ -55,7 +55,7 @@ async function render(
   currentSessionId = 'standalone',
   refreshPaused = false,
   renderSessionOverride?: (entry: RecentSessionEntry) => ReactNode,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt',
   scope?: {
     workspaces: DaemonWorkspaceCapability[];
     includeStandalone: boolean;
@@ -1732,36 +1732,37 @@ describe('recent sessions', () => {
     );
   });
 
-  it('sends the selected sortBy through the batched catalog and the per-workspace fallback', async () => {
-    listSessionsCatalog.mockResolvedValue({
-      v: 1,
-      workspaces: [
-        { workspace: '/project', cwd: '/project', sessions: [] },
-        { workspace: '/other', cwd: '/other', sessions: [] },
-      ],
-    });
-    const scope = {
-      workspaces: [
-        { id: 'p', cwd: '/project', primary: true, trusted: true },
-        { id: 'o', cwd: '/other', primary: false, trusted: true },
-      ],
-      includeStandalone: false,
-    };
-    await render(undefined, false, undefined, 'recencyAt', scope, {
-      batchCatalogEnabled: true,
-    });
-    expect(listSessionsCatalog.mock.calls[0]![0].options.sortBy).toBe(
-      'recencyAt',
-    );
+  it.each(['recencyAt', 'createdAt'] as const)(
+    'sends %s through the batched catalog and the per-workspace fallback',
+    async (sortBy) => {
+      listSessionsCatalog.mockResolvedValue({
+        v: 1,
+        workspaces: [
+          { workspace: '/project', cwd: '/project', sessions: [] },
+          { workspace: '/other', cwd: '/other', sessions: [] },
+        ],
+      });
+      const scope = {
+        workspaces: [
+          { id: 'p', cwd: '/project', primary: true, trusted: true },
+          { id: 'o', cwd: '/other', primary: false, trusted: true },
+        ],
+        includeStandalone: false,
+      };
+      await render(undefined, false, undefined, sortBy, scope, {
+        batchCatalogEnabled: true,
+      });
+      expect(listSessionsCatalog.mock.calls[0]![0].options.sortBy).toBe(sortBy);
 
-    await render(undefined, false, undefined, 'recencyAt', scope, {
-      batchCatalogEnabled: false,
-    });
-    expect(listWorkspaceSessionsPage).toHaveBeenCalled();
-    for (const call of listWorkspaceSessionsPage.mock.calls) {
-      expect(call[1].sortBy).toBe('recencyAt');
-    }
-  });
+      await render(undefined, false, undefined, sortBy, scope, {
+        batchCatalogEnabled: false,
+      });
+      expect(listWorkspaceSessionsPage).toHaveBeenCalled();
+      for (const call of listWorkspaceSessionsPage.mock.calls) {
+        expect(call[1].sortBy).toBe(sortBy);
+      }
+    },
+  );
 
   it('falls back to per-workspace reads when the SDK reports a missing batch capability', async () => {
     listSessionsCatalog.mockRejectedValue(
@@ -2401,6 +2402,25 @@ it('merges global recent candidates by question time without activity fallback',
   expect(
     sortRecentSessions(entries).map((entry) => entry.session.sessionId),
   ).toEqual(['unknown', 'a', 'b']);
+});
+
+it('keeps creation order across workspaces when a new turn starts', () => {
+  const createdAt = '2026-08-17T00:00:02Z';
+  const entries = [
+    { workspaceCwd: '/a', session: session('z', createdAt, { createdAt }) },
+    { workspaceCwd: '/b', session: session('b', createdAt, { createdAt }) },
+    { session: session('a', createdAt, { createdAt: 'invalid' }) },
+    { session: session('missing', createdAt) },
+    { session: session('old', createdAt, { createdAt: '2026-08-16' }) },
+  ];
+  const ids = () =>
+    sortRecentSessions(entries, 'createdAt').map(
+      (item) => item.session.sessionId,
+    );
+  expect(ids()).toEqual(['b', 'z', 'old', 'a', 'missing']);
+  entries[4]!.session.updatedAt = '2026-08-18';
+  entries[4]!.session.recencyAt = '2026-08-18';
+  expect(ids()).toEqual(['b', 'z', 'old', 'a', 'missing']);
 });
 
 it('sorts recent sessions by turn start even when older work finishes later', () => {

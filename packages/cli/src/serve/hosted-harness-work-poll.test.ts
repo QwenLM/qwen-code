@@ -1051,6 +1051,7 @@ describe('Hosted Harness work poll', () => {
     await vi.waitFor(() => expect(loadEvents).toEqual(['claim-start']));
     // An unrelated Session's request runs while the claim load is still open.
     await vi.waitFor(() => expect(otherCalls).toEqual([otherSessionId]));
+    await vi.waitFor(() => expect(java.replies).toHaveLength(1));
     expect(java.replies.map((reply) => reply.target)).toEqual([
       'other-session-call:reply',
     ]);

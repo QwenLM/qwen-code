@@ -153,6 +153,7 @@ import {
 } from './session-transcript-query.js';
 import {
   parseOptionalApprovalMode,
+  parseOptionalPlanMode,
   parseReplayMode,
   parseRequestedSessionSource,
   parseSessionRestoreFields,
@@ -208,6 +209,7 @@ import {
   invalidateSessionListsAndMarkCatalog,
   runWithSessionListInvalidation,
 } from './session-catalog.js';
+import { registerSessionSearchStreamRoutes } from './session-search-stream.js';
 import {
   resolveUsePersistedForSessionList,
   sendSessionListWithEtag,
@@ -254,6 +256,10 @@ import {
   classifyPromptRequest,
   type SessionPromptAdmission,
 } from './session-prompt-admission.js';
+import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
 import { acquireWorktreeOwnershipOp } from '../server/worktree-ownership-op.js';
 import {
   restoreSessionCore,
@@ -3068,6 +3074,13 @@ export function registerSessionRoutes(
     }
     const approvalMode = parseOptionalApprovalMode(body, res);
     if (approvalMode === null) return;
+    const planMode = parseOptionalPlanMode(
+      body,
+      approvalMode,
+      sessionScope,
+      res,
+    );
+    if (planMode === null) return;
     const source = parseRequestedSessionSource(body, res);
     if (source === null) return;
     const clientId = parseClientIdHeader(req, res);
@@ -3521,6 +3534,7 @@ export function registerSessionRoutes(
         ...(clientId !== undefined ? { clientId } : {}),
         ...(sessionScope !== undefined ? { sessionScope } : {}),
         ...(approvalMode !== undefined ? { approvalMode } : {}),
+        ...(planMode !== undefined ? { planMode } : {}),
         ...(source.sourceType !== undefined
           ? { sourceType: source.sourceType }
           : {}),
@@ -10577,44 +10591,61 @@ export function registerSessionRoutes(
               });
               return;
             }
-            abort.signal.throwIfAborted();
-            runtime.generationGuard?.assertOpen();
-            if (hasIncompatibleReceipt()) {
-              await releaseLease().catch(() => {});
-              return;
-            }
           }
-          admission = admitSessionPrompt(
-            {
-              archiveCoordinator: deps.archiveCoordinator,
-              channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
-              daemonLog,
-              promptDeadlineMs,
-            },
-            {
-              runtime,
-              sessionId,
-              prompt,
-              request: forwardedBody,
-              turnSkillLease,
-              skillDigest,
-              skillPromptHash,
-              sessionSkillEffectsChecked:
-                requireSessionSkillEffects === true ? true : undefined,
-              extensionGeneration,
-              classification,
-              idempotencyKey,
-              requestDeadlineMs,
-              clientId,
-              delivery,
-              signal: abort.signal,
-              onPromptId: (promptId) =>
-                addDaemonRequestAttribute('qwen-code.prompt_id', promptId),
-              onPromptAdmitted: () => {
-                onPromptAdmitted?.();
-                recordInputHistory();
-              },
-            },
+          abort.signal.throwIfAborted();
+          runtime.generationGuard?.assertOpen();
+          const primedTailUuid =
+            idempotencyKey !== undefined &&
+            findPromptReceipt(sessionId, idempotencyKey) !== undefined
+              ? undefined
+              : await prefetchBridgeTranscriptTailUuid(
+                  runtime.bridge,
+                  sessionId,
+                );
+          abort.signal.throwIfAborted();
+          runtime.generationGuard?.assertOpen();
+          if (hasIncompatibleReceipt()) {
+            await releaseLease().catch(() => {});
+            return;
+          }
+          admission = withPrimedTranscriptTailUuid(
+            runtime.bridge,
+            sessionId,
+            primedTailUuid,
+            () =>
+              admitSessionPrompt(
+                {
+                  archiveCoordinator: deps.archiveCoordinator,
+                  channelDeliveryAuthorizations:
+                    deps.channelDeliveryAuthorizations,
+                  daemonLog,
+                  promptDeadlineMs,
+                },
+                {
+                  runtime,
+                  sessionId,
+                  prompt,
+                  request: forwardedBody,
+                  turnSkillLease,
+                  skillDigest,
+                  skillPromptHash,
+                  sessionSkillEffectsChecked:
+                    requireSessionSkillEffects === true ? true : undefined,
+                  extensionGeneration,
+                  classification,
+                  idempotencyKey,
+                  requestDeadlineMs,
+                  clientId,
+                  delivery,
+                  signal: abort.signal,
+                  onPromptId: (promptId) =>
+                    addDaemonRequestAttribute('qwen-code.prompt_id', promptId),
+                  onPromptAdmitted: () => {
+                    onPromptAdmitted?.();
+                    recordInputHistory();
+                  },
+                },
+              ),
           );
         } catch (err) {
           await releaseLease().catch(() => {});
@@ -11889,12 +11920,13 @@ export function registerSessionRoutes(
         if (
           sortBy !== undefined &&
           sortBy !== 'updatedAt' &&
+          sortBy !== 'createdAt' &&
           sortBy !== 'lastUserPromptAt' &&
           sortBy !== 'recencyAt'
         ) {
           res.status(400).json({
             error:
-              '`sortBy` must be "updatedAt", "lastUserPromptAt", or "recencyAt"',
+              '`sortBy` must be "updatedAt", "createdAt", "lastUserPromptAt", or "recencyAt"',
             code: 'invalid_session_sort',
           });
           return;
@@ -12208,7 +12240,11 @@ export function registerSessionRoutes(
               : await search();
           controller.signal.throwIfAborted();
           if (res.destroyed) return;
-          res.status(200).json({ results: result.results });
+          res.status(200).json({
+            results: result.results,
+            ...(result.timedOut ? { timedOut: true } : {}),
+            ...(result.truncated ? { truncated: true } : {}),
+          });
         } catch (err) {
           if (controller.signal.aborted || res.destroyed) {
             return;
@@ -12250,6 +12286,14 @@ export function registerSessionRoutes(
     '/workspaces/:workspace/sessions/search',
     searchWorkspaceSessionsHandler('workspace'),
   );
+
+  registerSessionSearchStreamRoutes(app, {
+    workspaceRegistry,
+    ...(daemonLog ? { daemonLog } : {}),
+    ...(deps.sseAdmissionCaps
+      ? { sseAdmissionCaps: deps.sseAdmissionCaps }
+      : {}),
+  });
 
   const prepareLiveStateCatalogReconcile = createLiveStateCatalogReconciler();
 

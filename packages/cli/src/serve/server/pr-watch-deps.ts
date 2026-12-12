@@ -32,6 +32,10 @@ import {
   admitSessionPrompt,
   type SessionPromptAdmissionDeps,
 } from '../routes/session-prompt-admission.js';
+import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
 import { cloneWorktreesOf } from '../routes/autofix-pr-watches.js';
 import {
   autofixPrPaths,
@@ -317,21 +321,31 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
       // reaches the drain only through runSharedMany.
       return runRuntimeActivity(runtime, () =>
         deps.archiveCoordinator.runSharedMany([sessionId], async () => {
+          const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+            runtime.bridge,
+            sessionId,
+          );
           runtime.generationGuard?.assertOpen();
           // Synchronous, so no await separates the assert from the call.
-          const admission = admitSessionPrompt(deps, {
-            runtime,
+          const admission = withPrimedTranscriptTailUuid(
+            runtime.bridge,
             sessionId,
-            prompt: [{ type: 'text', text: promptText }],
-            request: {},
-            // Both flags: relayed text is an external sender's message, so no
-            // PR-binding backfill may run on it (master §4).
-            classification: {
-              channelPrompt: true,
-              requestedChannelPrompt: true,
-            },
-            idempotencyKey,
-          });
+            primedTailUuid,
+            () =>
+              admitSessionPrompt(deps, {
+                runtime,
+                sessionId,
+                prompt: [{ type: 'text', text: promptText }],
+                request: {},
+                // Both flags: relayed text is an external sender's message, so no
+                // PR-binding backfill may run on it (master §4).
+                classification: {
+                  channelPrompt: true,
+                  requestedChannelPrompt: true,
+                },
+                idempotencyKey,
+              }),
+          );
           return { deduplicated: admission.deduplicated };
         }),
       );

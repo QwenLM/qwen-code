@@ -198,3 +198,91 @@ export async function applySessionStartupConfig(
           : { state: 'enabled', effort: selection },
   };
 }
+
+export function validateStartupPlanMode(req: {
+  planMode?: unknown;
+  approvalMode?: string;
+  sessionScope?: string;
+}): void {
+  if (req.planMode === undefined) return;
+  if (typeof req.planMode !== 'boolean') {
+    throw new Error(
+      '`planMode` must be a boolean with a non-plan approvalMode',
+    );
+  }
+  if (!req.planMode) return;
+  if (!req.approvalMode || req.approvalMode === 'plan') {
+    throw new Error(
+      '`planMode` must be a boolean with a non-plan approvalMode',
+    );
+  }
+  if (req.sessionScope === 'single') {
+    throw new Error('`planMode` cannot be combined with sessionScope "single"');
+  }
+}
+
+export function resolveStartupScope(
+  req: {
+    sessionId?: string;
+    planMode?: unknown;
+    sessionScope?: string;
+    approvalMode?: string;
+  },
+  startupConfig: SessionStartupConfig | undefined,
+  defaultScope: 'single' | 'thread',
+): 'single' | 'thread' {
+  validateStartupPlanMode(req);
+  return req.sessionId !== undefined ||
+    startupConfig !== undefined ||
+    req.planMode === true
+    ? 'thread'
+    : ((req.sessionScope as 'single' | 'thread' | undefined) ?? defaultScope);
+}
+
+export function parseStartupOptions(
+  req: {
+    sessionId?: string;
+    planMode?: unknown;
+    sessionScope?: string;
+    approvalMode?: string;
+    startupConfig?: unknown;
+    modelServiceId?: unknown;
+  },
+  defaultScope: 'single' | 'thread',
+): {
+  startupConfig: SessionStartupConfig | undefined;
+  effectiveScope: 'single' | 'thread';
+} {
+  const startupConfig = parseSessionStartupConfig(req.startupConfig, req);
+  const effectiveScope = resolveStartupScope(req, startupConfig, defaultScope);
+  return { startupConfig, effectiveScope };
+}
+
+/**
+ * Attests both halves of the create-time plan contract: the child entered plan
+ * AND kept the requested execution policy. Throws `startup_config_rejected`
+ * carrying the session id so the create route rolls the persisted recording
+ * back — a plain Error would leave a 409-conflicting or listed phantom session.
+ */
+export function assertStartupPlanModeApplied(
+  planMode: boolean | undefined,
+  approvalMode: string | undefined,
+  applied: { mode: string; planExecutionMode?: string },
+  session: { sessionId: string },
+): void {
+  if (planMode !== true) return;
+  if (applied.mode !== 'plan') {
+    throw new SessionStartupConfigError(
+      'startup_config_rejected',
+      'Agent did not confirm Plan mode.',
+      session.sessionId,
+    );
+  }
+  if (applied.planExecutionMode !== approvalMode) {
+    throw new SessionStartupConfigError(
+      'startup_config_rejected',
+      'Agent did not confirm the requested Plan execution mode.',
+      session.sessionId,
+    );
+  }
+}

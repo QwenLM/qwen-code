@@ -8,6 +8,7 @@ import type { DaemonAutofixPrWatch } from '../../daemon/workspace/types';
 import { useI18n } from '../../i18n';
 import { watchPhase } from '../../utils/autofixPrWatches';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import { AutofixPrWatchActivity } from './AutofixPrWatchActivity';
 import styles from './AutofixPrWatchSummary.module.css';
 
 export interface AutofixPrWatchAction {
@@ -215,6 +216,7 @@ export function AutofixPrWatchSummary({
       {outsideDaemon && (
         <div className={styles.hint}>{t('autofixPrWatches.outsideDaemon')}</div>
       )}
+      <AutofixPrWatchActivity activity={watch.activity} />
     </div>
   );
 }
