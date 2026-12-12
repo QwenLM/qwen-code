@@ -106,6 +106,21 @@ without touching the working files. If Git writes conflicts instead,
 preserve the unmerged entries so Commit All refuses to stage conflict
 markers. On failure, keep the stash and report its SHA.
 
+Suppose you staged `ONLY IN INDEX` in `draft.txt`, restored just the
+working file to its original contents, and upstream changed the same line
+to `UPSTREAM`. In this index-only conflict, `git ls-files -u` can be empty
+and `git stash apply <sha>` can succeed while the index and working file
+both still contain `UPSTREAM`. Before dropping the stash, inspect the saved
+file using the SHA from the warning and the path relative to the repository
+root.
+
+```sh
+git show '<sha>^2:draft.txt'
+```
+
+This reads the original index from the stash's second parent (`^2`) and
+prints `ONLY IN INDEX` without changing the index, working tree or stash.
+
 After a successful restore, the drop uses the freshly resolved slot and
 checks the SHA git reports as dropped — git has no identity-addressed
 drop — and if the slots shifted under it, the other entry is `git stash

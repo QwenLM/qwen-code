@@ -87,6 +87,20 @@ stash 后暂存了新修改，停止恢复。
 文件不变。若 Git 写入了冲突标记，则保留未合并条目，让「全部提交」
 继续拒绝暂存冲突标记。恢复失败时，保留 stash 并报告 SHA。
 
+假设你把 `draft.txt` 中的一行改为 `ONLY IN INDEX` 并暂存，然后只把
+工作区文件恢复原样，而上游把同一行改成了 `UPSTREAM`。此时只有暂存区
+的修改与上游冲突，`git ls-files -u` 可能没有输出。即使
+`git stash apply <sha>` 执行成功，暂存区和工作区里的这一行也可能
+仍是 `UPSTREAM`。删除 stash 前，先用警告中的 SHA 和文件相对于
+仓库根目录的路径查看保存的版本。
+
+```sh
+git show '<sha>^2:draft.txt'
+```
+
+这条命令从 stash 的第二个父提交（`^2`）读取原来的暂存区快照，显示
+`ONLY IN INDEX`，不会改动暂存区、工作区或 stash。
+
 恢复成功后，drop 使用刚刚解析出的槽位，然后核对
 git 报告为已 drop 的 SHA——git 没有按身份寻址的 drop——若槽位在其间
 移动了，另一个条目会被 `git stash store` 回去，我们的条目报告为保留；
