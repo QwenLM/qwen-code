@@ -669,8 +669,8 @@ export async function worktreeHasPendingGitOperation(
 }
 
 /**
- * Whether the worktree holds an initialized submodule's state: a populated
- * gitlink in the index, or a persisting submodule object store. A submodule
+ * Whether a submodule directory contains files, even before initialization,
+ * or a submodule object store remains. A submodule
  * has its own object database, which can hold unpushed commits that live
  * nowhere else; removing the checkout (or archiving only its working files)
  * would discard them, and `submodule.<name>.ignore=dirty` can hide the dirt
@@ -760,10 +760,9 @@ export async function worktreeHasPopulatedGitlink(
 }
 
 /**
- * The CLI startup sweep (`cleanupStaleAgentWorktrees`)
- * and the daemon's orphan reaper both gate `removeUserWorktree` on this,
- * so the two reapers cannot drift into disagreeing policies again
- * (#12758).
+ * Agent and Workflow completion share the pre-status checks with the CLI
+ * startup sweep and the daemon's orphan reaper. The reapers also account
+ * for carried files and the configured worktree root.
  *
  * Runs `git status --porcelain --untracked-files=normal
  * --ignored=matching`: tracked, untracked and ignored entries all count
@@ -798,7 +797,7 @@ export async function worktreeHasPopulatedGitlink(
 export async function worktreeHasWork(
   worktreePath: string,
   carriedEntries?: readonly CarriedEntry[],
-  options?: { worktreeRoot?: string },
+  options?: { worktreeRoot?: string; mode?: 'reaper' | 'agent-completion' },
 ): Promise<boolean> {
   const worktreeRoot = options?.worktreeRoot;
   // A hidden index bit (assume-unchanged / skip-worktree) hides a path's
@@ -816,6 +815,10 @@ export async function worktreeHasWork(
   // and submodule.<name>.ignore=dirty can hide its dirt from status. Count it
   // as work so no destructive sink collects the checkout (P1 submodule).
   if (await worktreeHasPopulatedGitlink(worktreePath)) return true;
+  if (options?.mode === 'agent-completion') {
+    // The parent's custom root can contain ordinary files in this checkout.
+    return hasWorktreeStatusChanges(worktreePath, options.mode);
+  }
   // With a recorded carried overlay, exempt exactly those paths whose
   // current state still matches the carry-time identity, so a checkout
   // whose only content is the pristine carried copy reads clean (R9-6).
@@ -835,7 +838,11 @@ function agentWorktreeGitEnv() {
   // GIT_WORK_TREE redirect the check to a different checkout.
   const env = gitEnv();
   for (const [key, value] of Object.entries(process.env)) {
-    if (key === 'XDG_CONFIG_HOME' || key.startsWith('GIT_CONFIG_')) {
+    const normalizedKey = key.toLowerCase();
+    if (
+      normalizedKey === 'xdg_config_home' ||
+      normalizedKey.startsWith('git_config_')
+    ) {
       env[key] = value;
     }
   }
@@ -6101,8 +6108,9 @@ export class GitWorktreeService {
   }
 
   hasAgentWorktreeChanges(worktreePath: string): Promise<boolean> {
-    // The parent's custom root can contain ordinary files in this checkout.
-    return hasWorktreeStatusChanges(worktreePath, 'agent-completion');
+    return worktreeHasWork(worktreePath, undefined, {
+      mode: 'agent-completion',
+    });
   }
 
   /**
