@@ -16,9 +16,9 @@ import { computeHookKey } from '@qwen-code/serve/support/runtime/hooks-key.js';
 import {
   buildSessionHooksStatus,
   buildWorkspaceHooksStatus,
-} from './session-hooks-status.js';
+} from '../acp-integration/session-hooks-status.js';
 import type { LoadedSettings } from '../config/settings.js';
-import { enrichWorkspaceHooksStatus } from '../serve/workspace-hooks-status.js';
+import { enrichWorkspaceHooksStatus } from './workspace-hooks-status.js';
 
 describe('hook status original-text projection', () => {
   it('projects expanded matcher and text fields to both surfaces without exposing secrets', () => {
