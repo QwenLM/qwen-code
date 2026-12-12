@@ -232,10 +232,12 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenCalledWith('Japanese');
 
-      // A lowercased full label: the only draft that reaches the exact branch
-      // through normalization. Kept for input-shape coverage, not as a witness —
-      // the unique-prefix fallback resolves it too, so deleting this arm loses
-      // no mutant kill; the prefix drafts below red the same mutations.
+      // A lowercased full value: the only draft that reaches the exact branch
+      // through normalization, via its value comparison (the option's label is
+      // 中文 (Chinese), which no casing of this draft equals). Kept for
+      // input-shape coverage, not as a witness — the unique-prefix fallback
+      // resolves it too, so deleting this arm loses no mutant kill; the prefix
+      // drafts below red the same mutations.
       typeDraft(input, 'chinese');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('Chinese');
@@ -246,10 +248,11 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('Japanese');
 
-      // A prefix differing in case reaches the same branch through its value
-      // comparison, so normalization inside that branch is pinned too — the
-      // CJK prefix above survives it because case does not apply there. The
-      // target differs from every earlier commit so dedup cannot answer for it.
+      // A prefix differing in case pins the unique-prefix branch's normalization
+      // only as a pair: dropping toLowerCase() from both comparisons reds this
+      // draft, while either single side survives because the English option's
+      // value and label are the same text. The target differs from every earlier
+      // commit so dedup cannot answer for it.
       typeDraft(input, 'engl');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('English');
