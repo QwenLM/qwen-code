@@ -1089,6 +1089,36 @@ describe('WebFetchTool', () => {
       expect(result.llmContent).toContain('saved to');
     });
 
+    it('points the PDF hint at the sandboxed shell when a tool sandbox is configured', async () => {
+      stubFetch(PDF);
+      // beforeEach default: extraction unavailable
+      const sandboxedConfig = {
+        ...mockConfig,
+        getShellExecutionSandbox: vi.fn(() => ({
+          backend: 'bwrap',
+          filesystem: 'workspace-write',
+          network: 'open',
+        })),
+      } as unknown as Config;
+
+      const result = await run(
+        'https://example.com/doc.pdf',
+        'what does it say?',
+        { config: sandboxedConfig },
+      );
+
+      expect(result.llmContent).toContain(
+        'No text could be extracted from this binary content',
+      );
+      expect(result.llmContent).not.toContain('reads PDFs natively');
+      expect(result.llmContent).toContain(
+        'Use a PDF utility through the sandboxed',
+      );
+      expect(result.llmContent).toContain(
+        'cannot process PDFs in this sandbox mode',
+      );
+    });
+
     it('should sniff mislabeled PDFs (application/octet-stream) via magic bytes', async () => {
       stubFetch({
         contentType: 'application/octet-stream',

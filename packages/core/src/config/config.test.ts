@@ -3654,7 +3654,12 @@ describe('Server Config (config.ts)', () => {
         network: 'closed' as const,
       },
     });
-    /** The tools a sandboxed session admits, in registration order. */
+    /**
+     * The tools a sandboxed session admits in every mode, in registration
+     * order. Non-bare sessions additionally register WEB_FETCH (before
+     * ASK_USER_QUESTION when interactive); bare sessions register no web
+     * tools, matching the non-sandbox path.
+     */
     const ADMITTED_TOOLS = [
       ToolNames.SHELL,
       ToolNames.TASK_STOP,
@@ -3732,6 +3737,7 @@ describe('Server Config (config.ts)', () => {
         expect(SkillManager.prototype.refreshCache).toHaveBeenCalled();
         expect(registeredToolNames()).toEqual([
           ...ADMITTED_TOOLS,
+          ToolNames.WEB_FETCH,
           ToolNames.ASK_USER_QUESTION,
         ]);
         expect(ToolRegistry.prototype.discoverAllTools).not.toHaveBeenCalled();
@@ -3757,6 +3763,118 @@ describe('Server Config (config.ts)', () => {
         await config.initialize();
         expect(registeredToolNames()).toEqual(ADMITTED_TOOLS);
       } finally {
+        probe.mockRestore();
+      }
+    });
+
+    it('admits web_fetch without interaction tools in a non-bare headless registry', async () => {
+      const probe = vi
+        .spyOn(sandboxPolicy, 'probeShellSandbox')
+        .mockResolvedValue({
+          ...parameters().shellExecutionSandbox,
+          effectiveBackend: 'bwrap',
+          enforcement: 'full',
+        });
+      try {
+        const config = new Config({
+          ...parameters(),
+          interactive: false,
+          bareMode: false,
+        });
+        await config.initialize();
+        expect(registeredToolNames()).toEqual([
+          ...ADMITTED_TOOLS,
+          ToolNames.WEB_FETCH,
+        ]);
+      } finally {
+        probe.mockRestore();
+      }
+    });
+
+    it('admits host-side web tools and keeps the web search gate in charge', async () => {
+      const probe = vi
+        .spyOn(sandboxPolicy, 'probeShellSandbox')
+        .mockResolvedValue({
+          ...parameters().shellExecutionSandbox,
+          effectiveBackend: 'bwrap',
+          enforcement: 'full',
+        });
+      const dashscopeProvider = {
+        authType: AuthType.USE_OPENAI,
+        model: 'qwen3.6-plus',
+        modelProvidersConfig: {
+          openai: [
+            {
+              id: 'qwen3.6-plus',
+              baseUrl: DASHSCOPE_URL,
+              envKey: 'DASHSCOPE_API_KEY',
+            },
+          ],
+        },
+      };
+      vi.stubEnv('DASHSCOPE_API_KEY', 'sk-test');
+      try {
+        const config = new Config({ ...parameters(), ...dashscopeProvider });
+        await config.initialize();
+        expect(registeredToolNames()).toContain(ToolNames.WEB_FETCH);
+        expect(registeredToolNames()).toContain(ToolNames.WEB_SEARCH);
+
+        vi.mocked(ToolRegistry.prototype.registerFactory).mockClear();
+        const offConfig = new Config({
+          ...parameters(),
+          ...dashscopeProvider,
+          webSearch: { enabled: false },
+        });
+        await offConfig.initialize();
+        expect(registeredToolNames()).toContain(ToolNames.WEB_FETCH);
+        expect(registeredToolNames()).not.toContain(ToolNames.WEB_SEARCH);
+      } finally {
+        vi.unstubAllEnvs();
+        probe.mockRestore();
+      }
+    });
+
+    it('re-syncs web_search across provider switches in a sandboxed session', async () => {
+      const probe = vi
+        .spyOn(sandboxPolicy, 'probeShellSandbox')
+        .mockResolvedValue({
+          ...parameters().shellExecutionSandbox,
+          effectiveBackend: 'bwrap',
+          enforcement: 'full',
+        });
+      vi.stubEnv('DEV', true);
+      process.env['DEV'] = 'true';
+      try {
+        const config = new Config({
+          ...parameters(),
+          authType: AuthType.USE_GEMINI,
+          model: 'qwen3.8-max',
+          modelProvidersConfig: {
+            'qwen-subscription': [
+              {
+                id: 'qwen3.8-max',
+                baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+                subscriptionChatModel: true,
+              },
+            ],
+          },
+        });
+        await config.initialize();
+        expect(registeredToolNames()).not.toContain(ToolNames.WEB_SEARCH);
+
+        stubContentGenerator();
+        await config.refreshAuth(AuthType.QWEN_SUBSCRIPTION);
+        expect(registeredToolNames()).toContain(ToolNames.WEB_SEARCH);
+
+        vi.mocked(ToolRegistry.prototype.registerFactory).mockClear();
+        vi.mocked(ToolRegistry.prototype.unregisterTool).mockClear();
+        await config.refreshAuth(AuthType.USE_GEMINI);
+        expect(ToolRegistry.prototype.unregisterTool).toHaveBeenCalledWith(
+          ToolNames.WEB_SEARCH,
+        );
+        expect(registeredToolNames()).not.toContain(ToolNames.WEB_SEARCH);
+      } finally {
+        vi.unstubAllEnvs();
         probe.mockRestore();
       }
     });
@@ -3803,6 +3921,8 @@ describe('Server Config (config.ts)', () => {
         ToolNames.EXEC,
         ToolNames.GLOB,
         ToolNames.LS,
+        ToolNames.WEB_FETCH,
+        ToolNames.WEB_SEARCH,
         ToolNames.ASK_USER_QUESTION,
         ToolNames.STRUCTURED_OUTPUT,
       ]);

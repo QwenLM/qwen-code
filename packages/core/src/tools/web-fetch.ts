@@ -200,10 +200,14 @@ function hostnameOf(url: string): string {
 // Hint read_file only for formats it can actually display (mirrors the
 // natively-rendered kinds in fileUtils detectFileType: pdf and images); for
 // anything else, state the path and let the model pick a tool (shell,
-// python, unzip) — a wrong hint sends it down a dead end.
-function readHintForPath(persistedPath: string): string {
+// python, unzip) — a wrong hint sends it down a dead end. In a tool-execution
+// sandbox read_file refuses PDFs (fileUtils), so the PDF hint must point at
+// the sandboxed shell instead, mirroring that refusal's wording.
+function readHintForPath(persistedPath: string, sandboxed: boolean): string {
   if (persistedPath.endsWith('.pdf')) {
-    return ` Use ${ToolNames.READ_FILE} to examine it (reads PDFs natively; pass pages for large files).`;
+    return sandboxed
+      ? ` Use a PDF utility through the sandboxed ${ToolNames.SHELL} tool to examine it (${ToolNames.READ_FILE} cannot process PDFs in this sandbox mode).`
+      : ` Use ${ToolNames.READ_FILE} to examine it (reads PDFs natively; pass pages for large files).`;
   }
   if (/\.(png|jpe?g|gif|webp)$/.test(persistedPath)) {
     return ` Use ${ToolNames.READ_FILE} to view it.`;
@@ -640,7 +644,7 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
           ? `\n${WEB_FETCH_SAVED_TEXT_PREFIX}${entry.persistedTextPath}. Page in with read_file using file_path, offset and limit.`
           : '');
       const binaryNote = entry.persistedPath
-        ? `\n\n[Binary content (${entry.persistedMime || entry.contentType || 'unknown'}, ${formatByteSize(entry.persistedSize ?? entry.byteLength)}) saved to ${entry.persistedPath}.${readHintForPath(entry.persistedPath)}]`
+        ? `\n\n[Binary content (${entry.persistedMime || entry.contentType || 'unknown'}, ${formatByteSize(entry.persistedSize ?? entry.byteLength)}) saved to ${entry.persistedPath}.${readHintForPath(entry.persistedPath, Boolean(this.config.getShellExecutionSandbox?.()))}]`
         : '';
 
       const displaySummary = `Received ${formatByteSize(entry.byteLength)} (${entry.status} ${entry.statusText || 'OK'}) from ${hostnameOf(this.params.url)}${entry.persistedPath ? ` — binary saved to ${entry.persistedPath}` : ''}`;
