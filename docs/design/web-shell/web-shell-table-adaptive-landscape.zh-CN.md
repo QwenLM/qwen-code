@@ -115,7 +115,7 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
    - 全量复跑既有 `EnhancedMarkdownTable.test.tsx`、`EnhancedMarkdownTable.css.test.ts`、`Markdown.css.test.ts` 与 `build-artifact.test.ts`。
 2. **浏览器 E2E 与双引擎视觉验证（Playwright）：**
    - 既有桌面套件 `packages/web-shell/client/e2e/web-shell.table-fullscreen.spec.ts`（工具栏可见性、对话框包围盒、shadow root 与 portal 归属，以及可达横向滚动范围）。粗指针门控本身由 jsdom 用例 `does not rotate narrow desktop fine-pointer viewports on fullscreen` 钉住：同一 `390×844` 视口下旋转舞台的 AABB 是完全相同的矩形，桌面 E2E 无法区分是否旋转。
-   - 新增移动端套件 `packages/web-shell/client/e2e/web-shell.table-landscape.mobile.spec.ts`，在 `mobile-chromium`（Pixel 7）与 `mobile-webkit`（Debian 12 容器 iPhone 13）双引擎实跑并产图，验证 4 列真实汇总表的自适应列宽比例、竖屏点左上角全屏进入横屏展示、工具栏与弹层可用、退出全屏恢复、物理横屏解除旋转、嵌套菜单与详情弹窗可用、旋转态上下文菜单锚定，以及旋转 portal 根的深色 token。表头截断测量先断言标签存在再读取，标签缺失会显式失败而不是被当成「未截断」。双轻点在两个引擎验证，原生滑动仅在 Chromium 通过 CDP 验证。
+   - 新增移动端套件 `packages/web-shell/client/e2e/web-shell.table-landscape.mobile.spec.ts`，在 `mobile-chromium`（Pixel 7）与 `mobile-webkit`（Debian 12 容器 iPhone 13）双引擎实跑并产图，验证 4 列真实汇总表的自适应列宽比例、竖屏点左上角全屏进入横屏展示、工具栏与弹层可用、退出全屏恢复、物理横屏解除旋转、嵌套菜单与详情弹窗可用、旋转态上下文菜单锚定，以及旋转 portal 根的深色 token。表头截断测量先断言标签存在再读取，标签缺失会显式失败而不是被当成「未截断」。
 3. **静态与构建门禁：** `npm run build`、`npm run typecheck`、ESLint、Prettier、`node scripts/ts-file-size-ratchet.mjs` 与 `node .github/scripts/check-test-file-size.mjs`。
 4. **跟进覆盖钉子（第 5 轮评审）：** 针对 P2/P3 评审线程与验证报告遗留建议新增四条判别用例并强化一条断言，每一项均已实测杀死对应变异：
    - `use-table-landscape-fullscreen.test.tsx`：进入 → 退出 → 再进入且两把锁都在 pending。过期的 `AbortError` 拒绝不得把归属令牌清零，因此较新那把锁 resolve 后仍保持横屏，退出时恰好一次 `unlock`（杀死「去掉 `.catch` 归属判断」的变异）。
@@ -136,7 +136,7 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
    - **覆盖加固。** 首帧提交即旋转（layout vs passive effect）、媒体查询与 `visualViewport` 重新求值、标准帧自动滚动方向、两帧命中测试 fail-closed 守卫、非零旋转阴影偏移、旋转下界的内容宽度项、RTL 配对下界、640px 上限值、旋转冻结阴影与键盘缩放接线、同视口只变指针的压缩对照、同一挂载树上的流式→落定、基础表格身份、低于上限的自适应宽、touchmove 监听移除同一性，以及 window `pointermove` 解除抑制序列。
 
 7. **补充验证。** 整行仅含可打印 ASCII 和常用汉字时跳过字素分割，其他行仍按字素簇处理，回归用例覆盖国旗与键帽。仅在首次移动超过 2px 前忽略调宽抖动，因此拖拽可以回到起始宽度。两个移动端冒烟测试项目均验证双轻点和全屏滚动容器的计算样式 `overscroll-behavior: contain`。针对表格与嵌套单元格详情，Chromium 通过 CDP 滑动并检查 `scrollTop` 增长；移动 WebKit 检查合成的触摸移动事件未被取消，且未传到文档滚动锁。这不等于实测 iOS 原生滚动。
-8. **激活拖选遇多指取消（第 9 轮）：** 300ms 长按进入拖选态后若有第二根手指落下，现立即停止拖选并在多指 `touchmove` 到达前拆掉 `window` 上的 `touchstart` 与 `touchmove` 监听；由单测与三条已杀变异钉住（删注册、阈值改 `> 2`、删清理）。
+8. **触屏生命周期与方向锁竞态加固（第 9 轮）：** 待决长按（`startTouchSelection`）与激活长按拖选（`attachTouchDragMoveListener`）均挂接 passive `window` `touchstart` 多指守卫，第二根手指落在任意位置（含内联表格与全屏）时均立即取消并对称清理监听；`changeFullscreen` 同步停止待决/激活触屏拖选，避免按住期间切换全屏在 300ms 后进入无手指拖选态；当旧 `screen.orientation.lock()` 在新全屏会话 pending 期间先 resolve 时标记 `orientationLockedRef = true`，确保即便新锁随后 reject、退出全屏仍会调用 `unlock()`。四条路径均由单测与已杀变异钉住。
 
 ## 验收标准
 

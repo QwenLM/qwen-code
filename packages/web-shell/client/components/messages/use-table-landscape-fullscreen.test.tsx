@@ -557,6 +557,48 @@ describe('useTableLandscapeFullscreen', () => {
     expect(unlock).toHaveBeenCalledTimes(1);
   });
 
+  it('still unlocks on exit when an earlier lock resolves before the re-entered lock rejects', async () => {
+    let resolveFirst!: () => void;
+    let rejectSecond!: (err: unknown) => void;
+    let call = 0;
+    const lock = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          call += 1;
+          if (call === 1) resolveFirst = resolve;
+          else rejectSecond = reject;
+        }),
+    );
+    const unlock = vi.fn();
+    Object.defineProperty(screen, 'orientation', {
+      configurable: true,
+      value: { lock, unlock },
+    });
+    setViewport(390, 844, true);
+
+    const hook = mountHook(true);
+    hook.rerender(false);
+    hook.rerender(true);
+    expect(lock).toHaveBeenCalledTimes(2);
+
+    // P1 resolves while the re-entered session is active (screen is now locked),
+    // then P3 rejects; exiting fullscreen must still unlock the orientation.
+    await act(async () => {
+      resolveFirst();
+      await Promise.resolve();
+    });
+    expect(unlock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rejectSecond(new DOMException('Rejected', 'NotSupportedError'));
+      await Promise.resolve();
+    });
+    expect(unlock).not.toHaveBeenCalled();
+
+    hook.rerender(false);
+    expect(unlock).toHaveBeenCalledTimes(1);
+  });
+
   it('reads current viewport synchronously via layout effect when entering fullscreen after rotating while closed', () => {
     setViewport(390, 844, true);
     const hook = mountHook(false);

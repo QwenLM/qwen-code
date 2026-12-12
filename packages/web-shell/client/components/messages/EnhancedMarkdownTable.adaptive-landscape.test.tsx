@@ -1252,19 +1252,19 @@ describe('touch scroll vs tap vs long-press range selection', () => {
       vi.advanceTimersByTime(300);
       window.dispatchEvent(touchEvent('touchstart', [finger1, finger2]));
     });
-    // The non-passive touchmove and touchstart listeners and dragging state
-    // must be torn down on the second finger's touchstart itself, before any
-    // touchmove arrives.
+    // Both the pending-hold touchstart guard and the active-drag touchstart +
+    // non-passive touchmove listeners must be torn down before any touchmove
+    // arrives.
+    const expectedCounts = { touchstart: 2, touchmove: 1 } as const;
     for (const type of ['touchstart', 'touchmove'] as const) {
-      const added = addSpy.mock.calls.filter(
-        ([eventType]) => eventType === type,
-      );
-      const removed = removeSpy.mock.calls.filter(
-        ([eventType]) => eventType === type,
-      );
-      expect(added).toHaveLength(1);
-      expect(removed).toHaveLength(1);
-      expect(removed[0]![1]).toBe(added[0]![1]);
+      const added = addSpy.mock.calls
+        .filter(([eventType]) => eventType === type)
+        .map(([, handler]) => handler);
+      const removed = removeSpy.mock.calls
+        .filter(([eventType]) => eventType === type)
+        .map(([, handler]) => handler);
+      expect(added).toHaveLength(expectedCounts[type]);
+      expect(removed).toEqual(added);
     }
     expect(container.querySelector('[class*="dragging"]')).toBeNull();
 
@@ -1275,6 +1275,77 @@ describe('touch scroll vs tap vs long-press range selection', () => {
     expect(container.querySelectorAll('[class*="selectedCell"]')).toHaveLength(
       1,
     );
+  });
+
+  it('cancels an inline pending touch hold when a second finger lands on the header', () => {
+    vi.useFakeTimers();
+    const { container } = renderSimpleTable();
+    const cell = container.querySelector<HTMLTableCellElement>(
+      'td[data-row-index="0"][data-column-index="0"]',
+    )!;
+    const header = container.querySelector<HTMLElement>('thead th')!;
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    const finger1 = { clientX: 10, clientY: 10 };
+    const finger2 = { clientX: 80, clientY: 10 };
+    const pinchMove = touchEvent('touchmove', [finger1, finger2]);
+
+    act(() => {
+      cell.dispatchEvent(touchEvent('touchstart', [finger1]));
+      vi.advanceTimersByTime(50);
+      header.dispatchEvent(touchEvent('touchstart', [finger1, finger2]));
+      vi.advanceTimersByTime(300);
+      window.dispatchEvent(pinchMove);
+    });
+
+    // The second finger must cancel the pending hold even outside the
+    // fullscreen DialogContent so the timer never arms drag selection, and the
+    // temporary window touchstart guard must be cleaned up.
+    const addedStarts = addSpy.mock.calls.filter(
+      ([type]) => type === 'touchstart',
+    );
+    const removedStarts = removeSpy.mock.calls.filter(
+      ([type]) => type === 'touchstart',
+    );
+    expect(addedStarts).toHaveLength(1);
+    expect(removedStarts).toHaveLength(1);
+    expect(removedStarts[0]![1]).toBe(addedStarts[0]![1]);
+    expect(pinchMove.defaultPrevented).toBe(false);
+    expect(container.querySelector('[class*="dragging"]')).toBeNull();
+    expect(container.querySelectorAll('[class*="selectedCell"]')).toHaveLength(
+      0,
+    );
+  });
+
+  it('cancels a pending touch hold when fullscreen toggles before the timer fires', () => {
+    vi.useFakeTimers();
+    setViewport(390, 844, true);
+    const { container, portalRoot } = renderSimpleTable();
+    clickButton(container, 'Fullscreen');
+    const dialog = portalRoot.querySelector<HTMLElement>('[role="dialog"]')!;
+    const cell = dialog.querySelector<HTMLTableCellElement>(
+      'td[data-row-index="0"][data-column-index="0"]',
+    )!;
+
+    act(() => {
+      cell.dispatchEvent(
+        touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]),
+      );
+      vi.advanceTimersByTime(100);
+    });
+    // Exit fullscreen mid-hold before touchend fires; the mounted EnhancedTable
+    // must not let the orphaned 300ms timer enter dragging state later.
+    clickButton(dialog, 'Exit fullscreen');
+    const moveAfterExit = touchEvent('touchmove', [
+      { clientX: 40, clientY: 40 },
+    ]);
+    act(() => {
+      vi.advanceTimersByTime(300);
+      window.dispatchEvent(moveAfterExit);
+    });
+
+    expect(moveAfterExit.defaultPrevented).toBe(false);
+    expect(container.querySelector('[class*="dragging"]')).toBeNull();
   });
 
   it('cancels a pending touch-hold timer on touchcancel, window blur, and hidden visibilitychange', () => {

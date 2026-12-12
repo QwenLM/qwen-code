@@ -2276,11 +2276,13 @@ export function EnhancedTable({
     startX: number;
     startY: number;
     timer: ReturnType<typeof setTimeout>;
+    cleanup: () => void;
   } | null>(null);
   const cancelPendingTouchSelection = useCallback(() => {
     const pending = pendingTouchSelectionRef.current;
     if (!pending) return;
     clearTimeout(pending.timer);
+    pending.cleanup();
     pendingTouchSelectionRef.current = null;
   }, []);
   const copiedVisibleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -3479,8 +3481,14 @@ export function EnhancedTable({
     const startX = touch.clientX;
     const startY = touch.clientY;
     cancelPendingTouchSelection();
+    const cancelOnMultiTouch = (touchEvent: TouchEvent) => {
+      if (touchEvent.touches.length > 1) cancelPendingTouchSelection();
+    };
+    window.addEventListener('touchstart', cancelOnMultiTouch, {
+      passive: true,
+    });
     const timer = setTimeout(() => {
-      pendingTouchSelectionRef.current = null;
+      cancelPendingTouchSelection();
       if (!mountedRef.current) return;
       attachTouchDragMoveListener();
       startSelectionAtCell(rowIndex, columnIndex, {
@@ -3499,6 +3507,8 @@ export function EnhancedTable({
       startX,
       startY,
       timer,
+      cleanup: () =>
+        window.removeEventListener('touchstart', cancelOnMultiTouch),
     };
   };
 
@@ -3738,6 +3748,8 @@ export function EnhancedTable({
     open: boolean,
     triggerPointer: { x: number; y: number } | null = null,
   ) => {
+    stopDragging();
+    lastTapRef.current = null;
     fullscreenClickPointerRef.current = triggerPointer;
     if (open)
       inlineHeightRef.current = shell?.getBoundingClientRect().height ?? 0;
@@ -4465,10 +4477,9 @@ export function EnhancedTable({
         tableContent
       )}
       <DialogContent
-        onTouchStart={(event) => {
+        onTouchStart={() => {
           // Cells consume the first tap before bubbling; toolbar taps interrupt it.
           lastTapRef.current = null;
-          if (event.touches.length > 1) cancelPendingTouchSelection();
         }}
         onTouchMove={(event) => {
           // Radix's document scroll lock checks physical axes, including for

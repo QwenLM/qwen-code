@@ -377,6 +377,11 @@ export function useTableLandscapeFullscreen(isFullscreen: boolean): {
               } catch {
                 // Ignore unlock errors after unmount/exit.
               }
+            } else {
+              // A newer fullscreen session is active and still wants the lock;
+              // record that the screen is now locked so exit cleans it up even
+              // if the newer lock() promise later rejects.
+              orientationLockedRef.current = true;
             }
             return;
           }
