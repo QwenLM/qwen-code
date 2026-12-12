@@ -19,7 +19,7 @@ import {
   collapsePastes,
   expandPendingPastePlaceholders,
   framePasteExpansion,
-  restorePasteDraft,
+  visiblePasteLabels,
   unframeClipboardPastes,
 } from '../utils/paste-placeholders.js';
 import { Box, Text } from 'ink';
@@ -353,12 +353,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
       reserve(placeholder);
     }
     // A placeholder can be visible without a map entry (map-less recall).
-    for (const match of buffer.text.matchAll(
-      /\[Pasted Content \d+ chars\](?: #\d+)?/g,
-    )) {
-      reserve(match[0]);
-      if (!pendingPastes.has(match[0])) reserve(match[0].replace(/ #\d+$/, ''));
-    }
+    for (const label of visiblePasteLabels(buffer.text)) reserve(label);
     activePlaceholderIds.current = ids;
   }, [pendingPastes, parsePlaceholder, buffer.text]);
 
@@ -663,23 +658,12 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         recalledItem.pasteExpansions.size > 0
           ? recalledItem.pasteExpansions
           : undefined;
-      if (recalledPastes) {
+      if (navigation === 'recall') {
+        // Keep the draft's labels private until we return to that draft.
         pendingPastesBeforeHistoryRef.current ??= new Map(pendingPastes);
         const collapsed = collapsePastes(restored, recalledPastes);
-        const draft = restorePasteDraft(
-          collapsed.text,
-          collapsed.pasteExpansions,
-          pendingPastesBeforeHistoryRef.current,
-        );
-        restored = draft.text;
-        setPendingPastes(draft.pasteExpansions);
-      } else if (recalledItem) {
-        // A matched item with no usable map (JSON-restored checkpoint, resumed
-        // session) must not inherit the previous prompt's live map, or submit
-        // expands a byte-equal placeholder into the wrong body. Seed and keep
-        // the snapshot: it is the return-to-draft restore source.
-        pendingPastesBeforeHistoryRef.current ??= new Map(pendingPastes);
-        setPendingPastes(new Map());
+        restored = collapsed.text;
+        setPendingPastes(collapsed.pasteExpansions);
       } else if (pendingPastesBeforeHistoryRef.current) {
         setPendingPastes(new Map(pendingPastesBeforeHistoryRef.current));
         pendingPastesBeforeHistoryRef.current = undefined;

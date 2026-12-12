@@ -102,6 +102,7 @@ describe('InputPrompt paste recall', () => {
   it.each([
     { label: 'base', recalledSuffix: '', nextSuffix: ' #2' },
     { label: 'suffixed', recalledSuffix: ' #2', nextSuffix: ' #3' },
+    { label: 'longer', recalledSuffix: ' #25', nextSuffix: ' #3' },
   ])(
     'a recalled map-less $label placeholder stays inert across a later same-size paste',
     async ({ recalledSuffix, nextSuffix }) => {
@@ -219,12 +220,62 @@ describe('InputPrompt paste recall', () => {
     if (!historyArgs) throw new Error('useInputHistory was not called');
     act(() => historyArgs.onChange('old prompt'));
     await flush();
+    // Messages from a resumed session may be missing from the UI history.
+    act(() => historyArgs.onChange(placeholder, 'recall'));
+    await flush();
     expect(onPendingPastesChange).toHaveBeenLastCalledWith(new Map());
     const secondHistoryArgs = mockedUseInputHistory.mock.calls.at(-1)?.[0];
     if (!secondHistoryArgs) throw new Error('useInputHistory was not called');
-    act(() => secondHistoryArgs.onChange('draft text'));
+    act(() => secondHistoryArgs.onChange('draft text', 'draft'));
     await flush();
     expect(onPendingPastesChange).toHaveBeenLastCalledWith(originalPastes);
+    unmount();
+  });
+
+  it('does not expand a recalled literal with the draft paste when another label is mapped', async () => {
+    const base = '[Pasted Content 1200 chars]';
+    const body = 'A'.repeat(1200);
+    const recallText = `${base} ${body}`;
+    const pasteExpansions = new Map([[base + ' #2', body]]);
+    props.buffer.setText(base);
+    mockedUseUIState.mockReturnValue({
+      isFeedbackDialogOpen: false,
+      messageQueue: [],
+      pendingLlmHistoryItems: [],
+      history: [
+        {
+          id: 1,
+          type: 'user',
+          text: base + ' ' + base + ' #2',
+          recallText,
+          pasteExpansions,
+        },
+      ],
+    } as unknown as ReturnType<typeof useUIState>);
+    function StatefulPrompt() {
+      const [pastes, setPastes] = useState(new Map([[base, 'B'.repeat(1200)]]));
+      return (
+        <InputPrompt
+          {...props}
+          pendingPastes={pastes}
+          onPendingPastesChange={setPastes}
+        />
+      );
+    }
+    const { stdin, unmount } = renderWithProviders(<StatefulPrompt />);
+    const historyArgs = mockedUseInputHistory.mock.calls.at(-1)?.[0];
+    if (!historyArgs) throw new Error('useInputHistory was not called');
+    act(() => historyArgs.onChange(recallText, 'recall'));
+    await flush();
+    act(() => stdin.write('\r'));
+    await flush();
+    expect(props.onSubmit).toHaveBeenCalledWith(
+      `${base}\n${wrapClipboardPaste(body)}\n${CLIPBOARD_PASTE_FRAMING}`,
+      expect.objectContaining({
+        humanInput: { text: recallText },
+        pasteExpansions,
+      }),
+    );
     unmount();
   });
 
@@ -401,7 +452,7 @@ describe('InputPrompt paste recall', () => {
     if (!historyArgs) throw new Error('useInputHistory was not called');
 
     act(() => historyArgs.onChange(recalledBody));
-    act(() => historyArgs.onChange('original draft'));
+    act(() => historyArgs.onChange('original draft', 'draft'));
 
     expect(onPendingPastesChange).toHaveBeenLastCalledWith(originalPastes);
     expect(props.buffer.setText).toHaveBeenLastCalledWith('original draft');
@@ -410,7 +461,7 @@ describe('InputPrompt paste recall', () => {
 
   it('keeps the recalled paste map when arena resets history navigation', async () => {
     const placeholder = '[Pasted Content 1500 chars]';
-    const recalledPlaceholder = `${placeholder} #2`;
+    const recalledPlaceholder = placeholder;
     const originalBody = 'A'.repeat(1500);
     const recalledBody = 'R'.repeat(1500);
     const onPendingPastesChange = vi.fn();
@@ -471,15 +522,12 @@ describe('InputPrompt paste recall', () => {
     if (!arenaHistoryArgs) throw new Error('useInputHistory was not called');
     act(() => arenaHistoryArgs.onChange(recalledBody));
     await flush();
-    act(() => arenaHistoryArgs.onChange(recalledPlaceholder));
+    act(() => arenaHistoryArgs.onChange(recalledPlaceholder, 'draft'));
     await flush();
 
     expect(mockBuffer.text).toBe(recalledPlaceholder);
     expect(onPendingPastesChange).toHaveBeenLastCalledWith(
-      new Map([
-        [placeholder, originalBody],
-        [recalledPlaceholder, recalledBody],
-      ]),
+      new Map([[recalledPlaceholder, recalledBody]]),
     );
 
     act(() => stdin.write('\r'));
@@ -551,7 +599,7 @@ describe('InputPrompt paste recall', () => {
       throw new Error('useInputHistory was not called');
     }
     act(() => returnedHistoryArgs.onChange(recalledBody));
-    act(() => returnedHistoryArgs.onChange(placeholder));
+    act(() => returnedHistoryArgs.onChange(placeholder, 'draft'));
 
     expect(onPendingPastesChange).toHaveBeenLastCalledWith(
       new Map([[placeholder, replacementBody]]),

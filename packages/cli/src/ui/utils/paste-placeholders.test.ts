@@ -59,6 +59,71 @@ describe('restorePasteDraft', () => {
     },
   );
 
+  it('expands a numbered paste followed by a digit and prefers a longer live id', () => {
+    const base = '[Pasted Content 1200 chars]';
+    const typed = base + ' #25';
+    const pastes = new Map([[base + ' #2', 'body']]);
+    for (const includeBase of [false, true]) {
+      if (includeBase) pastes.set(base, 'other');
+      expect(expandPendingPastePlaceholders(typed, pastes)).toBe('body5');
+      expect(framePasteExpansion(typed, pastes)).toContain(
+        '</clipboard-paste>\n5',
+      );
+    }
+    pastes.set(typed, 'longer');
+    expect(expandPendingPastePlaceholders(typed, pastes)).toBe('longer');
+  });
+
+  it.each([true, false])(
+    'keeps literal #25 clear of a #2 prefix with pending=%s',
+    (pending) => {
+      const base = '[Pasted Content 1200 chars]';
+      const literal = base + ' #25';
+      const result = joinPasteDrafts(
+        [
+          { displayText: literal },
+          {
+            displayText: base + ' #2',
+            pasteExpansions: new Map([[base + ' #2', 'body']]),
+          },
+        ],
+        '\n',
+        pending ? new Map([[base + ' #2', 'old']]) : undefined,
+      );
+      expect(
+        expandPendingPastePlaceholders(
+          result.displayText,
+          result.pasteExpansions,
+        ),
+      ).toBe(literal + '\nbody');
+    },
+  );
+
+  it.each([true, false])(
+    'avoids renaming a paste plus digit into a sibling id with pending=%s',
+    (pending) => {
+      const base = '[Pasted Content 1200 chars]';
+      const sibling = new Map([[base + ' #25', 'B']]);
+      const result = joinPasteDrafts(
+        [
+          {
+            displayText: base + ' #35',
+            pasteExpansions: new Map([[base + ' #3', 'A']]),
+          },
+          { displayText: base + ' #25', pasteExpansions: sibling },
+        ],
+        '\n',
+        pending ? sibling : undefined,
+      );
+      expect(
+        expandPendingPastePlaceholders(
+          result.displayText,
+          result.pasteExpansions,
+        ),
+      ).toBe('A5\nB');
+    },
+  );
+
   it('reserves literal numbered labels before assigning a base', () => {
     const base = '[Pasted Content 1200 chars]';
     const literal = `${base} #2`;

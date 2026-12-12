@@ -23,11 +23,7 @@ export function expandPendingPastePlaceholders(
 function placeholderPattern(pastes: ReadonlyMap<string, string>): RegExp {
   const escapedPlaceholders = Array.from(pastes.keys())
     .sort((a, b) => b.length - a.length)
-    .map((key) => {
-      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      // A numbered key must not consume the prefix of a longer id.
-      return / #\d+$/.test(key) ? escaped + '(?!\\d)' : escaped;
-    });
+    .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return new RegExp(escapedPlaceholders.join('|'), 'g');
 }
 
@@ -97,10 +93,24 @@ export const REWRITE_CHANGED_PASTE =
 
 const visiblePattern = /\[Pasted Content \d+ chars\](?: #\d+)?/g;
 
-/** Numbered labels also occupy their base, even after losing the paste map. */
+// A literal #25 must not acquire a live #2 (or base) when another paste
+// arrives. A known #2 followed by a typed digit still expands as #2 + digit.
 export function visiblePasteLabels(text: string): Set<string> {
-  const labels = new Set(text.match(visiblePattern) ?? []);
-  for (const label of labels) labels.add(label.replace(/ #\d+$/, ''));
+  const labels = new Set<string>();
+  for (const label of text.match(visiblePattern) ?? []) {
+    labels.add(label);
+    const suffix = label.indexOf(' #');
+    if (suffix === -1) continue;
+    labels.add(label.slice(0, suffix));
+    // Generated IDs are safe integers. Bound the work for arbitrary input.
+    const limit = Math.min(
+      label.length - 1,
+      suffix + 2 + String(Number.MAX_SAFE_INTEGER).length,
+    );
+    for (let end = suffix + 3; end <= limit; end++) {
+      labels.add(label.slice(0, end));
+    }
+  }
   return labels;
 }
 
@@ -118,14 +128,15 @@ export function joinPasteDrafts(
       (label) => !pasteExpansions?.has(label),
     ),
   );
-  // A numbered literal also occupies the base. This covers a mapped base
-  // followed by a typed ticket number before a sibling claims that number.
   let pasteExpansions = new Map(pending);
-  for (const label of literals) {
-    pasteExpansions.delete(label);
-    pasteExpansions.delete(label.replace(/ #\d+$/, ''));
-  }
   const occupied = literals.join('\n');
+  for (const label of visiblePasteLabels(occupied)) {
+    pasteExpansions.delete(label);
+  }
+  // Renaming #3 followed by a typed 5 to #2 would alias a sibling's #25.
+  const batchLabels = visiblePasteLabels(
+    drafts.map((draft) => draft.displayText).join('\n'),
+  );
   const displayTexts = drafts.map((draft) => {
     if (!draft.pasteExpansions?.size) return draft.displayText;
     const restored = restorePasteDraft(
@@ -133,6 +144,7 @@ export function joinPasteDrafts(
       draft.pasteExpansions,
       pasteExpansions,
       occupied,
+      batchLabels,
     );
     pasteExpansions = restored.pasteExpansions;
     return restored.text;
@@ -149,13 +161,18 @@ export function restorePasteDraft(
   restored: ReadonlyMap<string, string>,
   pending: ReadonlyMap<string, string>,
   occupiedText = '',
+  batchLabels: ReadonlySet<string> = new Set(),
 ): { text: string; pasteExpansions: Map<string, string> } {
   const pasteExpansions = new Map(pending);
-  const reserved = new Set([...pending.keys(), ...restored.keys()]);
   const occupied = visiblePasteLabels(occupiedText);
-  for (const match of `${text}\n${occupiedText}`.matchAll(visiblePattern)) {
-    reserved.add(match[0]);
-  }
+  const keys = [...pending.keys(), ...restored.keys()];
+  const reserved = new Set([
+    ...keys,
+    ...visiblePasteLabels(keys.join('\n')),
+    ...occupied,
+    ...visiblePasteLabels(text),
+    ...batchLabels,
+  ]);
   const renamed = new Map<string, string>();
   for (const [placeholder, body] of restored) {
     let target = placeholder;
