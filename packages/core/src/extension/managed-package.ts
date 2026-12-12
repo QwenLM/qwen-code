@@ -382,6 +382,15 @@ function selectedFiles(
   );
 }
 
+function recursiveSkillFiles(
+  files: readonly string[],
+  roots: readonly string[],
+): string[] {
+  return selectedFiles(files, roots).filter((file) =>
+    file.endsWith('/SKILL.md'),
+  );
+}
+
 function selectedSkillFiles(
   files: readonly string[],
   roots: readonly string[],
@@ -492,10 +501,11 @@ export async function compileManagedExtensionPackage(
     hooks: {},
     settings: [],
   };
-  for (const file of selectedSkillFiles(
-    files,
-    resourceRoots(config, 'skills', 'skills'),
-  )) {
+  const skillRoots = resourceRoots(config, 'skills', 'skills');
+  const skillFiles = config['managedSource']
+    ? recursiveSkillFiles(files, skillRoots)
+    : selectedSkillFiles(files, skillRoots);
+  for (const file of skillFiles) {
     const content = await readText(root, file);
     let skill: ReturnType<typeof parseManagedSkillContent>;
     try {
@@ -892,6 +902,13 @@ export async function prepareManagedExtensionPackage(
     await scrub(root);
     let files = await listManagedPackageFiles(root);
     const config = await rawConfig(root, files);
+    // Older runtimes expand directory roots recursively. Pin exact manifests
+    // when that would register passive assets, without changing existing pins.
+    const skillRoots = resourceRoots(config, 'skills', 'skills');
+    const skillFiles = selectedSkillFiles(files, skillRoots);
+    if (skillFiles.length !== recursiveSkillFiles(files, skillRoots).length) {
+      config['skills'] = skillFiles;
+    }
     config['managedTarget'] = options.target;
     config['managedSource'] = {
       type:

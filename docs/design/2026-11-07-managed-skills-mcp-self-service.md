@@ -20,6 +20,8 @@ A standalone Skill archive contains one root `SKILL.md`, either at its root or i
 
 A configured `skills` root that contains its own `SKILL.md` is a single Skill directory: that manifest is the only Skill the compiler registers and every `SKILL.md` below it stays a passive asset. A root without one is a container, and only its direct `<root>/<name>/SKILL.md` children register. Both shapes look identical on disk, so the root manifest decides: a multi-Skill container must not carry a top-level `SKILL.md`, or that file registers in place of the container's Skills.
 
+When recursive discovery would register extra Skills, new packages list the exact selected manifests in `skills`. Previously published packages retain recursive discovery for directory entries so restoring a pinned revision reproduces its original manifest and contributions.
+
 Use the shared Skill compatibility parser and MCP recipe validator during preparation and execution. Reject unsupported hooks, permission declarations, argument processing, model overrides, unknown MCP fields, mixed transports and invalid parameters rather than dropping them. Support stdio, Streamable HTTP and SSE. Enter the executable and arguments separately; a command string is not implicitly a Shell program.
 
 One standalone MCP connection is a minimal extension with one authored server and settings declarations. Its identity remains `extensionId:authoredName`. Editing publishes a new revision of the same extension. Manage a composite extension as a package and provide navigation from its component view.

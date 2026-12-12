@@ -524,6 +524,34 @@ describe('Managed raw package compiler', () => {
     ).rejects.toThrow('component catalog limit exceeded');
   });
 
+  it('restores recursively published Skills but pins direct discovery on repack', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        managedSource: { type: 'directory', revision: '1.0.0' },
+      }),
+    );
+    await file(
+      'skills/team/helper/SKILL.md',
+      '---\nname: helper\ndescription: Legacy helper\n---\nRun helper.',
+    );
+    const previous = await compileManagedExtensionPackage(root, { target });
+    expect(previous.manifest.components).toEqual(['skills']);
+    expect(previous.contributions.skills[0].name).toBe('fixture:helper');
+
+    const prepared = await prepareManagedExtensionPackage(
+      { type: 'local', source: root },
+      { target, destination: path.join(temporary, 'prepared') },
+    );
+    const restored = path.join(temporary, 'restored');
+    await fs.mkdir(restored);
+    await tar.x({ file: prepared.archivePath, cwd: restored });
+    const current = await compileManagedExtensionPackage(restored, { target });
+    expect(current.manifest).toEqual(prepared.manifest);
+    expect(current.contributions.skills).toEqual([]);
+  });
+
   it('discovers only direct child SKILL.md manifests and ignores nested SKILL.md assets', async () => {
     await file(
       'skills/service-toolkit/SKILL.md',
