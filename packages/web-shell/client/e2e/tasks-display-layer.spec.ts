@@ -90,6 +90,39 @@ async function openDaemonSession(
   return scenario;
 }
 
+async function assertSharedDotBadge(
+  badge: ReturnType<Page['locator']>,
+  expectedStatus: string,
+) {
+  await expect(badge).toBeVisible();
+  await expect(badge).toHaveAttribute('data-status', expectedStatus);
+  const dot = await badge.evaluate((el) => {
+    const before = getComputedStyle(el, '::before');
+    return {
+      width: before.width,
+      height: before.height,
+      borderRadius: before.borderRadius,
+      color: getComputedStyle(el).color,
+    };
+  });
+  expect(dot.width).toBe('6px');
+  expect(dot.height).toBe('6px');
+  expect(dot.borderRadius).toBe('50%');
+  return dot;
+}
+
+async function assertStatusActionsCluster(
+  stopButton: ReturnType<Page['locator']>,
+) {
+  const cluster = await stopButton.evaluate((el) => {
+    const parent = el.parentElement;
+    if (!parent) return null;
+    const style = getComputedStyle(parent);
+    return { display: style.display, gap: style.gap };
+  });
+  expect(cluster).toEqual({ display: 'flex', gap: '6px' });
+}
+
 for (const width of [1280, 390]) {
   test(`Daemon shell task detail ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -104,12 +137,12 @@ for (const width of [1280, 390]) {
     await chip.click();
     const stop = page.getByRole('button', { name: 'Stop', exact: true });
     await expect(stop).toBeVisible();
-    await expect(
-      page
-        .getByRole('complementary', { name: 'Right panel' })
-        .locator('[data-status="running"]')
-        .first(),
-    ).toBeVisible();
+    const badge = page
+      .getByRole('complementary', { name: 'Right panel' })
+      .locator('[data-status="running"]')
+      .first();
+    await assertSharedDotBadge(badge, 'running');
+    await assertStatusActionsCluster(stop);
     await shot(page, `daemon-shell-${width}`);
   });
 
@@ -125,6 +158,12 @@ for (const width of [1280, 390]) {
     await chip.click();
     const stop = page.getByRole('button', { name: 'Stop', exact: true });
     await expect(stop).toBeVisible();
+    const badge = page
+      .getByRole('complementary', { name: 'Right panel' })
+      .locator('[data-status="running"]')
+      .first();
+    await assertSharedDotBadge(badge, 'running');
+    await assertStatusActionsCluster(stop);
     await shot(page, `daemon-monitor-${width}`);
   });
 }
@@ -311,9 +350,28 @@ async function openManagedTasks(page: Page, width: number) {
 for (const width of [1280, 390]) {
   test(`Managed task panel list ${width}px`, async ({ page }) => {
     await openManagedTasks(page, width);
-    await expect(page.locator('[data-managed-task-panel]')).toContainText(
-      'Child Agent',
+    const panel = page.locator('[data-managed-task-panel]');
+    await expect(panel).toContainText('Child Agent');
+    const runningDot = await assertSharedDotBadge(
+      panel.locator('[data-status="running"]').first(),
+      'running',
     );
+    const completedDot = await assertSharedDotBadge(
+      panel.locator('[data-status="completed"]').first(),
+      'completed',
+    );
+    const pendingDot = await assertSharedDotBadge(
+      panel.locator('[data-status="pending"]').first(),
+      'pending',
+    );
+    // Distinct status tones rather than the pre-PR flat secondary grey.
+    expect(
+      new Set([runningDot.color, completedDot.color, pendingDot.color]).size,
+    ).toBe(3);
+    // Only the running child_agent advertises the cancel capability.
+    await expect(
+      panel.getByRole('button', { name: 'Request cancellation', exact: true }),
+    ).toHaveCount(1);
     await shot(page, `managed-list-${width}`);
   });
 
@@ -322,6 +380,16 @@ for (const width of [1280, 390]) {
     const panel = page.locator('[data-managed-task-panel]');
     await panel.getByRole('button', { name: /Child Agent · child01/ }).click();
     await expect(panel).toContainText('task_child01');
+    await assertSharedDotBadge(
+      panel.locator('[data-status="running"]').first(),
+      'running',
+    );
+    await expect(panel.locator('dl')).toHaveCount(0);
+    await expect(panel.getByRole('group', { name: 'Created' })).toBeVisible();
+    await expect(panel.getByRole('group', { name: 'Started' })).toBeVisible();
+    await expect(panel.getByRole('group', { name: 'Ended' })).toContainText(
+      'Not ended',
+    );
     await shot(page, `managed-detail-${width}`);
   });
 }

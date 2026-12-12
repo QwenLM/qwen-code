@@ -29,6 +29,14 @@ describe('normalizeTaskStatus', () => {
       expect(normalizeTaskStatus(status)).toBe(status);
     }
   });
+
+  it('does not resolve Object.prototype keys as aliases', () => {
+    for (const key of ['toString', 'constructor', 'valueOf', '__proto__']) {
+      expect(normalizeTaskStatus(key)).toBe(key);
+      expect(isActiveTaskStatus(key)).toBe(false);
+      expect(isTerminalTaskStatus(key)).toBe(false);
+    }
+  });
 });
 
 describe('isActiveTaskStatus', () => {

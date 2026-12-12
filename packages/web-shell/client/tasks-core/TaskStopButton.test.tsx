@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { TaskStopButton } from './TaskStopButton';
+import styles from './tasks-core.module.css';
 
 describe('TaskStopButton', () => {
   let root: Root;
@@ -33,6 +34,8 @@ describe('TaskStopButton', () => {
   it('shows the stop label and is enabled when idle', async () => {
     const onClick = vi.fn();
     await render(false, onClick);
+    expect(button().type).toBe('button');
+    expect(button().classList.contains(styles.stopButton)).toBe(true);
     expect(button().textContent).toBe('Stop');
     expect(button().disabled).toBe(false);
     await act(async () => button().click());

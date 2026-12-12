@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import styles from './tasks-core.module.css';
 
 /**
@@ -14,9 +15,12 @@ export function TaskDetailField({
   value: string;
   machine?: boolean;
 }) {
+  const labelId = useId();
   return (
-    <div className={styles.detailField}>
-      <div className={styles.detailFieldLabel}>{label}</div>
+    <div className={styles.detailField} role="group" aria-labelledby={labelId}>
+      <div id={labelId} className={styles.detailFieldLabel}>
+        {label}
+      </div>
       <div className={styles.detailContent} dir={machine ? 'ltr' : undefined}>
         {value}
       </div>

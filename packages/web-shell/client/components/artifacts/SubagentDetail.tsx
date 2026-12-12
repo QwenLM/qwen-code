@@ -105,15 +105,12 @@ export function findSubagentRootTool(
 }
 
 function statusLabel(status: string, t: ReturnType<typeof useI18n>['t']) {
-  switch (status) {
+  switch (normalizeTaskStatus(status)) {
     case 'completed':
-    case 'success':
       return t('subagent.completed');
     case 'failed':
-    case 'error':
       return t('subagent.failed');
     case 'cancelled':
-    case 'canceled':
       return t('subagent.cancelled');
     case 'paused':
       return t('subagent.paused');

@@ -29,8 +29,9 @@ Daemon 显示带色调圆点的徽章。
    徽章**、**停止操作入口**、**状态操作行**与**详情字段**，由 Daemon 与
    Managed 两侧共同消费。
 2. 一套共享状态词汇：别名归一化、活跃与终态谓词。
-3. Daemon 表面零行为、零视觉变化（CSS 值逐像素相同、标签相同、Daemon 协议
-   实际发出的每个状态的 `data-status` 值相同）。
+3. Daemon 表面零行为、零视觉变化（CSS 值逐像素相同、标签相同、Daemon
+   shell/monitor 任务协议发出的规范状态 `data-status` 值相同；`SubagentDetail`
+   的协议别名归一化为规范 `data-status`，渲染色调不变）。
 4. Managed 的状态徽章与详情字段向共享展示收敛（色调 + 圆点徽章；堆叠详情
    字段）。
 5. 保留能力门控：控件只在调用方供入能力与数据时渲染；不伪造任何内容。
@@ -69,7 +70,7 @@ Daemon 显示带色调圆点的徽章。
 | `TaskStatusBadge.tsx`   | `Badge variant="outline"` + 共享徽章类 + `data-status={normalizeTaskStatus(status)}`；标签由调用方供入。                                                                                                                                               |
 | `TaskStopButton.tsx`    | 单按停止入口；`busy` 同时驱动禁用态与 `common.loading` 标签；空闲标签 `tasks.action.stop`；`onClick` 由调用方供入。                                                                                                                                    |
 | `TaskStatusActions.tsx` | Flex 操作行包装（徽章 + 可选停止按钮），经 `children`。                                                                                                                                                                                                |
-| `TaskDetailField.tsx`   | 堆叠标签/内容详情字段；`machine` 设 `dir="ltr"`；可选 `labelClassName`/`contentClassName` 供色调变体。                                                                                                                                                 |
+| `TaskDetailField.tsx`   | 带 `role="group"` / `aria-labelledby` 语义关联的堆叠标签/内容详情字段；`machine` 设 `dir="ltr"`。复杂或带色调内容的自定义字段直接组合共享 CSS 类。                                                                                                     |
 | `tasks-core.module.css` | 徽章基础 + 圆点 + 按归一化 `data-status` 键控的色调规则；状态操作行；停止按钮（+hover/disabled）；详情字段/标签/内容。值从两个现有模块逐字复制。                                                                                                       |
 | `boundary.test.ts`      | tasks-core 不得导入 daemon SDK、daemon 目录或 managed/messages/artifacts 组件。                                                                                                                                                                        |
 
@@ -100,8 +101,8 @@ outline 样式。不做投机性规则。
   `TaskDetailField`；自定义详情字段 div 使用共享 CSS 类。删除本地
   `DetailField`。公共导出不变。
 - `SubagentDetail.tsx`：状态操作行 → 共享组件；`isRunning` →
-  `normalizeTaskStatus(metrics.status) === 'running'`；`statusLabel`（其
-  `subagent.*` i18n 键）保留。
+  `normalizeTaskStatus(metrics.status) === 'running'`；`statusLabel` 将别名折叠
+  委托给 `normalizeTaskStatus`，保留其 `subagent.*` i18n 键。
 - CSS：从 `TasksStatusMessage.module.css` 删除已迁移规则
   （`.monitorStatusActions`、`.monitorStatusTag*`、`.monitorStopButton*`、
   `.detailField`、`.detailFieldLabel`、`.detailContent`），从
@@ -157,7 +158,9 @@ outline 样式。不做投机性规则。
 3. 真实浏览器（Chromium）桌面 1280px 与移动 390px 截图：Daemon shell/monitor
    详情（徽章 + 停止按钮）与 Managed 任务面板（列表 + 详情），同一夹具前后
    对比。
-4. E2E 计划：`.qwen/e2e-tests/shared-task-display-layer.md`。
+4. 浏览器 E2E 规格：`packages/web-shell/client/e2e/tasks-display-layer.spec.ts`
+   （刻意不打 `@smoke`，避免拉长受时限约束的 PR smoke 分片；在本地验证与浏览器
+   回归中执行）。
 
 ## 验收标准
 

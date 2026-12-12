@@ -16,7 +16,9 @@ const STATUS_ALIASES: Readonly<Record<string, string>> = {
 };
 
 export function normalizeTaskStatus(status: string): string {
-  return STATUS_ALIASES[status] ?? status;
+  return Object.hasOwn(STATUS_ALIASES, status)
+    ? STATUS_ALIASES[status]!
+    : status;
 }
 
 export function isActiveTaskStatus(status: string): boolean {

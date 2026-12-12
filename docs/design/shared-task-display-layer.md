@@ -35,8 +35,10 @@ badge with no status tone while Daemon shows a toned dot badge.
 2. One shared status vocabulary: alias normalization, active and terminal
    predicates.
 3. Zero behavior or visual change on the Daemon surfaces (pixel-identical
-   CSS values, same labels, same `data-status` values for every status the
-   Daemon protocols actually emit).
+   CSS values, same labels, same `data-status` values for every canonical
+   status the Daemon shell/monitor task protocols emit; `SubagentDetail`
+   protocol aliases normalize onto the canonical `data-status` with identical
+   rendered tones).
 4. Managed status badges and detail fields converge onto the shared
    presentation (tone + dot badge; stacked detail fields).
 5. Capability gating preserved: a control renders only when the caller
@@ -80,7 +82,7 @@ badge with no status tone while Daemon shows a toned dot badge.
 | `TaskStatusBadge.tsx`   | `Badge variant="outline"` + shared badge class + `data-status={normalizeTaskStatus(status)}`; label supplied by the caller.                                                                                                                                        |
 | `TaskStopButton.tsx`    | Single-press stop entry; `busy` drives both the disabled state and the `common.loading` label; idle label `tasks.action.stop`; `onClick` supplied by the caller.                                                                                                   |
 | `TaskStatusActions.tsx` | Flex cluster wrapper (badge + optional stop button) via `children`.                                                                                                                                                                                                |
-| `TaskDetailField.tsx`   | Stacked label/content detail field; `machine` sets `dir="ltr"`; optional `labelClassName`/`contentClassName` for tone variants.                                                                                                                                    |
+| `TaskDetailField.tsx`   | Stacked label/content detail field with `role="group"` / `aria-labelledby` linkage; `machine` sets `dir="ltr"`. Custom rich or toned fields compose the shared CSS classes directly.                                                                               |
 | `tasks-core.module.css` | Badge base + dot + tone rules keyed on normalized `data-status`; status-actions cluster; stop button (+hover/disabled); detail field/label/content. Values copied verbatim from the two existing modules.                                                          |
 | `boundary.test.ts`      | tasks-core must not import the daemon SDK, daemon directories, or managed/messages/artifacts components.                                                                                                                                                           |
 
@@ -112,8 +114,9 @@ tone rule; the base outline style applies. No speculative rules.
   `TaskDetailField`; custom detail-field divs use the shared CSS classes.
   Local `DetailField` removed. Public exports unchanged.
 - `SubagentDetail.tsx`: status cluster → shared components; `isRunning` →
-  `normalizeTaskStatus(metrics.status) === 'running'`; `statusLabel` (its
-  `subagent.*` i18n keys) stays.
+  `normalizeTaskStatus(metrics.status) === 'running'`; `statusLabel` delegates
+  alias folding to `normalizeTaskStatus` while keeping its `subagent.*` i18n
+  keys.
 - CSS: moved rules deleted from `TasksStatusMessage.module.css`
   (`.monitorStatusActions`, `.monitorStatusTag*`, `.monitorStopButton*`,
   `.detailField`, `.detailFieldLabel`, `.detailContent`) and
@@ -177,7 +180,9 @@ moved rules reads the raw alias attributes.
 3. Real-browser (Chromium) desktop 1280px and mobile 390px screenshots:
    Daemon shell/monitor detail (badge + stop button) and Managed task panel
    (list + detail), before/after on the same fixtures.
-4. E2E plan: `.qwen/e2e-tests/shared-task-display-layer.md`.
+4. Browser E2E spec: `packages/web-shell/client/e2e/tasks-display-layer.spec.ts`
+   (intentionally omits `@smoke` so the time-bounded PR smoke shards are not
+   lengthened; runs in local verification and browser regression).
 
 ## Acceptance criteria
 
