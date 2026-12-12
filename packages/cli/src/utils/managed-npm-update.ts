@@ -1890,5 +1890,11 @@ export async function pruneManagedNpmUpdateVersions(
     }
   }
 
+  // Any per-item failure means the sweep did not finish cleanly, so the caller
+  // must not stamp its throttle marker on the strength of a partial pass.
+  if (result.errors > 0) {
+    markIncomplete('managed_updates_removal_failed');
+  }
+
   return result;
 }

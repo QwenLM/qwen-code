@@ -1,0 +1,91 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { pruneManagedNpmUpdateVersions } from './managed-npm-update.js';
+
+const LAUNCHER_ID = '574c8526593fb595';
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function seedLauncher(): { root: string; target: string } {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-prune-incomplete-'));
+  const launcherRoot = path.join(root, LAUNCHER_ID);
+  const versionsDir = path.join(launcherRoot, 'versions');
+  // Newest-2 keeps 0.29.9/0.29.8; active.json keeps 0.29.4; 0.29.0 is prunable.
+  for (const version of ['0.29.9', '0.29.8', '0.29.4', '0.29.0']) {
+    const dir = path.join(versionsDir, version);
+    fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'node_modules', 'bundle.js'), 'payload');
+    const old = new Date(Date.now() - 10 * DAY_MS);
+    fs.utimesSync(dir, old, old);
+  }
+  fs.writeFileSync(
+    path.join(launcherRoot, 'active.json'),
+    JSON.stringify({ version: '0.29.4' }),
+  );
+  return { root, target: path.join(versionsDir, '0.29.0') };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('pruneManagedNpmUpdateVersions incomplete reporting', () => {
+  it('marks a per-version removal failure incomplete so the caller cannot stamp its marker', async () => {
+    const { root, target } = seedLauncher();
+    const actualRm = fs.promises.rm.bind(fs.promises);
+    const rmSpy = vi
+      .spyOn(fs.promises, 'rm')
+      .mockImplementation(
+        async (...args: Parameters<typeof fs.promises.rm>) => {
+          if (String(args[0]) === target) {
+            throw Object.assign(new Error('EACCES: permission denied'), {
+              code: 'EACCES',
+            });
+          }
+          return actualRm(...args);
+        },
+      );
+    try {
+      const res = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 2,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(rmSpy).toHaveBeenCalled();
+      expect(res.removed).toBe(0);
+      expect(res.errors).toBe(1);
+      expect(res.incomplete).toBe(true);
+      expect(res.incompleteReason).toBe('managed_updates_removal_failed');
+      expect(fs.existsSync(target)).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a clean sweep complete (negative control)', async () => {
+    const { root, target } = seedLauncher();
+    try {
+      const res = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 2,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(res.removed).toBe(1);
+      expect(res.errors).toBe(0);
+      expect(res.incomplete).toBeUndefined();
+      expect(res.incompleteReason).toBeUndefined();
+      expect(fs.existsSync(target)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
