@@ -664,6 +664,9 @@ describe('no-AK integration CI wiring', () => {
     );
     const integrationTypecheckCommand = `npm run ${INTEGRATION_TYPECHECK_SCRIPT}`;
     expect(gateStep).toContain(integrationTypecheckCommand);
+    expect(gateStep).toContain(
+      'node docs/verification/batch-api/workflow-e2e.mjs "$PWD/dist/cli.js"',
+    );
     expect(gateStep).toContain(`npm run ${NO_AK_SCRIPT}`);
     expect(gateStep.indexOf(integrationTypecheckCommand)).toBeLessThan(
       gateStep.indexOf(`npm run ${NO_AK_SCRIPT}`),
