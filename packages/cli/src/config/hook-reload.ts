@@ -120,6 +120,14 @@ export async function reloadHooksFromSettings(
   // repository hook. An existing HookSystem reloads in place, so it restores
   // the decision before the toggle exactly as before.
   const deferApproval = !hadHookSystem && !bareOrSafe;
+  // Snapshot the project block the gate currently covers, so a failed lazy
+  // init restores it instead of smuggling a newly changed disk block in under
+  // a stale (startup) approval decision.
+  const previousProjectHooks = deferApproval
+    ? (config.getProjectHooks() ??
+      config.getWithheldProjectHooks?.() ??
+      config.getTrustWithheldProjectHooks?.())
+    : undefined;
   config.setHooksFromSettings(
     deferApproval
       ? { ...resolvedHooks, projectHooks: undefined }
@@ -139,19 +147,25 @@ export async function reloadHooksFromSettings(
     }
   } finally {
     if (deferApproval && !config.getHookSystem()) {
-      // Lazy init did not happen: restore the full resolved blocks so the
-      // listing keeps every configured hook. Approval was never touched on
-      // this path, so the gate reads exactly as at startup.
-      config.setHooksFromSettings(resolvedHooks);
+      // Lazy init did not happen: restore the resolved system/user blocks so
+      // the listing keeps every configured hook, and the project block the
+      // gate already covers. Approval was never touched on this path, so the
+      // gate reads exactly as at startup and no unreviewed block slips under it.
+      config.setHooksFromSettings({
+        ...resolvedHooks,
+        projectHooks: previousProjectHooks,
+      });
     }
   }
 
   if (hookSystem) {
     if (deferApproval) {
-      // Init succeeded with the project block withheld; restore the hash-bound
-      // decision and the block, then re-evaluate the gate before reloading.
-      config.setProjectHooksApproval?.(approval, approvalStoreState);
+      // Init succeeded with the project block withheld; restore the block and
+      // then the hash-bound decision (this order keeps the command-line YOLO
+      // fail-closed guard in setHooksFromSettings from clearing a restored
+      // approval), then re-evaluate the gate before reloading.
       config.setHooksFromSettings(resolvedHooks);
+      config.setProjectHooksApproval?.(approval, approvalStoreState);
       if (config.isProjectHooksApprovalGated()) {
         approvalState = applyProjectHooksApproval(config, approval);
       }

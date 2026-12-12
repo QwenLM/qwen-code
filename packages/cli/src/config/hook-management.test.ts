@@ -878,4 +878,41 @@ describe('hook management with real settings files', () => {
     expect(matched?.key).toBe(key2);
     expect(matched?.key).not.toBe(key1);
   });
+
+  it('does not hijack a literal-command row onto a placeholder sibling that resolves to the same command', () => {
+    vi.stubEnv('R16_VAR_A', 'same');
+    const hook1 = commandHook('echo ${R16_VAR_A}', { name: '123' });
+    const hook2 = commandHook('echo same', {
+      name: 123 as unknown as string,
+    });
+    const key1 = computeHookKey(
+      commandHook('echo ${R16_VAR_A}') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    const key2 = computeHookKey(
+      commandHook('echo same') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    expect(key1).not.toBe(key2);
+    fixture.writeUser({ hooks: hookBlock('PreToolUse', [hook1, hook2]) });
+    const settings = loadSettings(fixture.workspace, {
+      workspaceTrusted: true,
+    });
+    const managed = collectManagedHooks(settings).hooks;
+    // The listing row for the literal hook2 carries no display spelling; its
+    // raw command still identifies it over the placeholder sibling hook1.
+    const matched = findManagedHookForRuntimeRow(managed, {
+      source: HooksConfigSource.User,
+      eventName: HookEventName.PreToolUse,
+      config: {
+        type: HookType.Command,
+        command: 'echo same',
+        name: '123',
+      },
+    });
+    expect(matched?.key).toBe(key2);
+    expect(matched?.key).not.toBe(key1);
+  });
 });

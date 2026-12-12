@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Config, HookSystem } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   loadSettings,
   LoadedSettings,
@@ -898,5 +899,106 @@ describe('/hooks reload with real settings files', () => {
         .getAllHooks()
         .some((entry) => entry.source === 'project'),
     ).toBe(false);
+  });
+
+  it('loads approved project hooks when command-line YOLO hot-enables from disableAllHooks', async () => {
+    const repo = path.join(directory, 'repo');
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    const settings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        disableAllHooks: true,
+        hooks: { Stop: hook('echo user') },
+      }),
+      settingsFile(path.join(repo, '.qwen/settings.json'), {
+        hooks: { PreToolUse: hook('echo approved-project') },
+      }),
+      true,
+      new Set(),
+    );
+    const approval = getProjectHooksForApproval(settings)!;
+    await loadHookApprovals().setState(approval, 'approved');
+    const config = new Config({
+      sessionId: 'hooks-yolo-approved',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: false,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      approvalMode: ApprovalMode.YOLO,
+      projectHooksYoloExempt: true,
+      projectHooksApprovalSubject: approval,
+    });
+    await config.initialize();
+    expect(config.getHookSystem()).toBeUndefined();
+    const context = createMockCommandContext();
+    context.services.config = config;
+    context.services.settings = settings;
+    await hooksCommand.action!(context, 'enable --all');
+    expect(
+      config
+        .getHookSystem()
+        ?.getRegistry()
+        .getAllHooks()
+        .some((entry) => entry.source === 'project'),
+    ).toBe(true);
+  });
+
+  it('a refused lazy enable restores the startup project block, not a newly changed disk block under the stale gate', async () => {
+    const repo = path.join(directory, 'repo');
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    const workspacePath = path.join(repo, '.qwen/settings.json');
+    const settings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        hooks: { Stop: hook('echo user') },
+      }),
+      settingsFile(workspacePath, {
+        hooks: { PreToolUse: hook('echo h1-approved') },
+      }),
+      true,
+      new Set(),
+    );
+    const config = new Config({
+      sessionId: 'hooks-locked-stale-gate',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: true,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+      projectHooks: { PreToolUse: hook('echo h1-approved') },
+      projectHooksApproved: true,
+      projectHooksPendingApproval: false,
+    });
+    await config.initialize();
+    const startupProjectHooks = config.getProjectHooks();
+    expect(startupProjectHooks).toBeDefined();
+    // The repository block changes to an unreviewed one after startup.
+    fs.writeFileSync(
+      workspacePath,
+      JSON.stringify({
+        $version: 4,
+        hooks: { PreToolUse: hook('echo h2-unreviewed') },
+      }),
+    );
+    const context = createMockCommandContext();
+    context.services.config = config;
+    context.services.settings = settings;
+    await hooksCommand.action!(context, 'enable --all');
+    expect(config.getHookSystem()).toBeUndefined();
+    expect(config.getProjectHooks()).toEqual(startupProjectHooks);
+    expect(JSON.stringify(config.getProjectHooks())).not.toContain(
+      'h2-unreviewed',
+    );
+    expect(config.getUserHooks()).toBeDefined();
   });
 });

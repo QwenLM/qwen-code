@@ -559,23 +559,57 @@ export function findManagedHookForRuntimeRow(
             candidate.listingRegistryKey === listingKey &&
             sameResolvedInvocation(candidate.config, row.config),
         );
-  const matches =
-    byRegistry.length > 0
-      ? byRegistry
-      : displayRegistryKey === undefined
-        ? []
-        : hooks.filter(
-            (candidate) =>
-              candidate.source === row.source &&
-              candidate.eventName === row.eventName &&
-              (candidate.displayRegistryKey === displayRegistryKey ||
-                candidate.coercedRegistryKey === displayRegistryKey) &&
-              sameResolvedInvocation(candidate.config, row.config),
-          );
+  const byDisplay =
+    displayRegistryKey === undefined
+      ? []
+      : hooks.filter(
+          (candidate) =>
+            candidate.source === row.source &&
+            candidate.eventName === row.eventName &&
+            (candidate.displayRegistryKey === displayRegistryKey ||
+              candidate.coercedRegistryKey === displayRegistryKey) &&
+            sameResolvedInvocation(candidate.config, row.config),
+        );
+  let matches = byRegistry.length > 0 ? byRegistry : byDisplay;
+  // A placeholder can resolve equal to a literal sibling whose non-string
+  // name the listing coerces to the same string. When the registry match only
+  // agrees on the resolved value, prefer a unique coerced-name candidate whose
+  // raw spelling matches the row exactly.
+  if (
+    byRegistry.length > 0 &&
+    !byRegistry.some((candidate) =>
+      sameRawSpelling(candidate.config, row.config),
+    )
+  ) {
+    const coercedExact = byDisplay.filter(
+      (candidate) =>
+        candidate.coercedRegistryKey === displayRegistryKey &&
+        sameRawSpelling(candidate.config, row.config),
+    );
+    if (
+      coercedExact.length > 0 &&
+      new Set(coercedExact.map((candidate) => candidate.key)).size === 1
+    ) {
+      matches = coercedExact;
+    }
+  }
   if (matches.length === 0) return undefined;
   return new Set(matches.map((candidate) => candidate.key)).size === 1
     ? matches[0]
     : undefined;
+}
+
+/** Whether two configs share the same raw (pre-resolution) invocation spelling. */
+function sameRawSpelling(a: HookConfig, b: HookConfig): boolean {
+  if (a.type !== b.type) return false;
+  if (a.type !== HookType.Command) return sameResolvedInvocation(a, b);
+  const other = b as typeof a;
+  return (
+    (a.commandForDisplay ?? a.command) ===
+      (other.commandForDisplay ?? other.command) &&
+    JSON.stringify(a.argsForDisplay ?? a.args ?? null) ===
+      JSON.stringify(other.argsForDisplay ?? other.args ?? null)
+  );
 }
 
 /** Match a settings-backed runtime row to the first source entry its registry keeps. */
