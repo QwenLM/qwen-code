@@ -6,10 +6,9 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { promises as fs } from 'node:fs';
+import { mkdtempSync, promises as fs, rmSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { comparableBridgeOptions } from '@qwen-code/serve/support/test-utils/bridge-options.js';
