@@ -24094,7 +24094,7 @@ export function App({
         metadata,
       );
       if (accepted !== false) {
-        resumeChatBottomFollow('smooth');
+        resumeChatBottomFollow('auto');
       }
       return accepted;
     },
