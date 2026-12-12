@@ -194,6 +194,7 @@ function statusWith(hooks: HookFixture[], extra: Record<string, unknown> = {}) {
     disabled: false,
     hooks,
     events: {},
+    writable: true,
     ...extra,
   };
 }
@@ -285,6 +286,19 @@ async function renderDialog(
 }
 
 describe('WorkspaceHooksDialog management', () => {
+  it('treats a legacy daemon without a writable field as read-only', async () => {
+    await renderDialog(statusWith([projectHook], { writable: undefined }));
+    expect(
+      (findSwitch('Disable all hooks') as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect((findSwitch('Disable hook') as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    await act(async () => findSwitch('Disable all hooks').click());
+    expect(updateWorkspaceHooksState).not.toHaveBeenCalled();
+    expect(updateWorkspaceHooksStateQualified).not.toHaveBeenCalled();
+  });
+
   it('toggles disableAllHooks through the primary user scope by default', async () => {
     await renderDialog(statusWith([projectHook]));
     await act(async () => {

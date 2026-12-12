@@ -213,6 +213,25 @@ function resolveEnvVarsInObjectInternal<T>(
         hook['argsForDisplay'] = [...args];
       }
     }
+    if (options.resolveCommandHooks) {
+      const resolvedType =
+        typeof raw['type'] === 'string'
+          ? resolveEnvVarsInString(raw['type'], customEnv, options)
+          : undefined;
+      for (const [type, field, displayField] of [
+        ['http', 'url', 'urlForDisplay'],
+        ['prompt', 'prompt', 'promptForDisplay'],
+      ] as const) {
+        if (resolvedType !== type) continue;
+        const hook = newObj as Record<string, unknown>;
+        delete hook[displayField];
+        const literal = raw[field];
+        if (typeof literal !== 'string') continue;
+        const resolved = resolveEnvVarsInString(literal, customEnv, options);
+        hook[field] = resolved;
+        if (resolved !== literal) hook[displayField] = literal;
+      }
+    }
     visited.delete(obj as object);
     return newObj;
   }

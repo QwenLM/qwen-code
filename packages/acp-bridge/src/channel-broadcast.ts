@@ -8,7 +8,6 @@ import {
   BridgeChannelClosedError,
   BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS,
-  type ServeWorkspaceSkillsRefreshResult,
 } from './status.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
 import { WorkspaceChangePartiallyAppliedError } from './bridgeErrors.js';
@@ -222,51 +221,13 @@ export async function fanOutWorkspaceCommandToShards<
     ),
   );
 
-  if (
-    method === SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh &&
-    isObjectRecord(primaryResult)
-  ) {
-    const count = (value: unknown): number =>
-      typeof value === 'number' && Number.isFinite(value) ? value : 0;
-    const merged: ServeWorkspaceSkillsRefreshResult = {
-      sessionsRefreshed: count(primaryResult['sessionsRefreshed']),
-      sessionsFailed: count(primaryResult['sessionsFailed']),
-      configsRefreshed: count(primaryResult['configsRefreshed']),
-      configsFailed: count(primaryResult['configsFailed']),
-      reason:
-        primaryResult['reason'] === 'settings' ||
-        primaryResult['reason'] === 'content' ||
-        primaryResult['reason'] === 'all'
-          ? primaryResult['reason']
-          : 'all',
-    };
-    settled.forEach((outcome, idx) => {
-      if (outcome.status === 'fulfilled') {
-        const val = outcome.value;
-        merged.sessionsRefreshed += count(val['sessionsRefreshed']);
-        merged.sessionsFailed += count(val['sessionsFailed']);
-        merged.configsRefreshed =
-          (merged.configsRefreshed ?? 0) + count(val['configsRefreshed']);
-        merged.configsFailed =
-          (merged.configsFailed ?? 0) + count(val['configsFailed']);
-      } else {
-        // A rejected sibling applied nothing. Count it in the counters the
-        // coordinator gates on, so a partial refresh is not reported as fully
-        // applied and `skillsUserSettingsApplied` is not advanced for a shard
-        // whose sessions kept the previous language/system instruction.
-        merged.sessionsFailed += 1;
-        merged.configsFailed = (merged.configsFailed ?? 0) + 1;
-        ctx.onWarning(
-          `qwen serve: workspace command ${method} fan-out failed on ACP shard ${siblings[idx]?.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
-        );
-      }
-    });
-    return merged;
-  }
-
+  const isSettingsReload =
+    method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+    params?.['generatedUiOnly'] !== true;
   if (
     isPermissions ||
     isDirectories ||
+    isSettingsReload ||
     method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove ||
     method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload
   ) {
@@ -278,9 +239,11 @@ export async function fanOutWorkspaceCommandToShards<
         ? 'directories'
         : isPermissions
           ? 'permissions'
-          : method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
-            ? 'projectHooksApprove'
-            : 'workspaceHooksReload',
+          : isSettingsReload
+            ? 'settings'
+            : method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
+              ? 'projectHooksApprove'
+              : 'workspaceHooksReload',
       primaryResult,
     );
   }
@@ -304,7 +267,26 @@ export async function fanOutWorkspaceCommandToShards<
         ),
     };
   }
-  return mergeWorkspaceCommandResult(primaryResult, settled);
+  const count = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  const normalizedPrimary =
+    method === SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh &&
+    isObjectRecord(primaryResult)
+      ? {
+          ...primaryResult,
+          sessionsRefreshed: count(primaryResult['sessionsRefreshed']),
+          sessionsFailed: count(primaryResult['sessionsFailed']),
+          configsRefreshed: count(primaryResult['configsRefreshed']),
+          configsFailed: count(primaryResult['configsFailed']),
+          reason:
+            primaryResult['reason'] === 'settings' ||
+            primaryResult['reason'] === 'content' ||
+            primaryResult['reason'] === 'all'
+              ? primaryResult['reason']
+              : 'all',
+        }
+      : primaryResult;
+  return mergeWorkspaceCommandResult(normalizedPrimary, settled);
 }
 
 /**

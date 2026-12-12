@@ -123,8 +123,8 @@ ACP 子进程列表或 idle 占位）做增强：
 - `disabledHookKeys` 为 system defaults、system、user、可信 workspace 各层 `hooks.disabled` 的
   去重并集（按作用域读原始值，不依赖 merge）；
 - 键在列表中而 runtime 仍报 enabled 的 entry 被覆盖为
-  `enabled: false`、`disabledReason: 'disabled_by_key'`，使 UI 在 PR 1 的 core
-  消费落地前就能反映持久禁用；
+  `enabled: false`、`disabledReason: 'disabled_by_key'`；PR 1 已合入的 core
+  消费会立即强制执行这项持久禁用；
 - `allHooksDisabled` / `allHooksDisabledScope` 报告生效的顶层开关及其来源
   作用域（system > 已信任 workspace > user > system defaults）。`disabled`
   仍表示运行时观测值，不预测重启后的状态；
@@ -162,8 +162,9 @@ runtime。未信任或 generation 已关闭的 runtime 遵循兄弟 qualified se
   `reloaded: false, requiresRestart: true`；
 - primary 的 workspace 写入要求信任，否则返回 403。审批哈希只排除非执行类
   禁用元数据（`hooks.disabled` 与单条 `enabled`），不排除任何可执行定义；
-- 当写路由未挂载（如 `experimentalPairedEngines`）时，两条 GET 均返回
-  `writable: false`，对话框锁定全部写控件；`user` 作用域写入区分冷兄弟
+- 当前 daemon 在允许写入时由两条 GET 显式返回 `writable: true`；写路由未
+  挂载（如 `experimentalPairedEngines`）时返回 `writable: false`。旧 daemon
+  缺失此字段时，对话框按只读处理。`user` 作用域写入区分冷兄弟
   （`SessionNotFoundError`）与真实重载失败，不被冷兄弟拉低为 `reloaded: false`；
 - `disable: string[]` / `enable: string[]` + `scope` —— 在 `hooks.disabled`
   中增删 `hookKey`（去重保序；启用即移除键）。一键禁用全部失效项就是带全部
@@ -195,12 +196,15 @@ runtime。未信任或 generation 已关闭的 runtime 遵循兄弟 qualified se
 case 委托）对绑定到该工作区根的每个活 config（bootstrap + 活跃会话，按准入
 工作区根限定，与 `projectHooksApprove` 一致）镜像 TUI `/hooks` 重载：
 
-1. 原子重载 user/workspace settings 作用域（system 作用域单独重载，管理员
+1. 等待正在初始化的 hook config 落定；单个失败记录为该 config 的重载失败，
+   不阻挡兄弟 config 应用当前设置写入；
+2. 原子重载 user/workspace settings 作用域（system 作用域单独重载，管理员
    文件损坏不阻塞用户自己的编辑）；
-2. `config.setHooksFromSettings(resolveHookSettingsForConfig(...))`；
-3. 为新块重新推导项目 hooks 审批门（`applyProjectHooksApproval`），被编辑的
+3. `config.setHooksFromSettings(resolveHookSettingsForConfig(...))`；使用 core
+   谓词切换或保留 disable-all hook 系统，策略锁定 runtime 拒绝活切换则返回失败；
+4. 为新块重新推导项目 hooks 审批门（`applyProjectHooksApproval`），被编辑的
    项目块在重新审批前保持 pending —— fail-closed，绝不运行未经审批的块；
-4. `hookSystem.reload()`。
+5. 重载已存在的 `hookSystem`。
 
 路由随后发布 `settings_changed` 工作区事件；Web Shell 会话 provider 递增
 `settingsVersion`，触发 hooks 弹窗与总览重新拉取。user 作用域写入还会重载并
@@ -214,7 +218,9 @@ runtime。bridge 会把重载转发给存活的兄弟 ACP 分片，并要求每�
 - `@qwen-code/acp-bridge`：exec 形式仅用 `commandText` 展示，不传原始
   `args`、`env` 或 `headers`；`hasCustomPath` 只表明 PATH 是否被覆盖。
   `ServeWorkspaceHooksStatus` 增加增强字段；新增 `ServeHookHealthStatus`
-  类型与 reload 扩展方法常量。
+  类型与 reload 扩展方法常量。HTTP URL 与 prompt 的列表展示改为可信
+  resolver 生成的 `urlForDisplay` / `promptForDisplay` 原文，不再泄露展开值；
+  其历史兼容的管理键与按选中 runtime 删除的映射仍使用展开值。
 - `@qwen-code/sdk/daemon`：对应 `Daemon*` 类型、两个写接口的请求/结果类型，
   以及 `DaemonClient`（primary）与 `WorkspaceDaemonClient`（qualified）上的
   类型化客户端方法。

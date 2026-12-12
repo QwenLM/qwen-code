@@ -17,7 +17,8 @@ import {
 vi.mock('../../config/settings.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../../config/settings.js')>();
-  return { ...actual, loadSettings: vi.fn() };
+  const loadSettings = vi.fn();
+  return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
 });
 
 beforeEach(() => {

@@ -35,7 +35,9 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
         type: 'command',
         command,
         ...(config.env &&
-        Object.keys(config.env).some((key) => /^path$/i.test(key))
+        Object.keys(config.env).some((key) =>
+          process.platform === 'win32' ? /^path$/i.test(key) : key === 'PATH',
+        )
           ? { hasCustomPath: true }
           : {}),
         // Raw exec-form args can carry resolved secrets; the wire carries
@@ -55,10 +57,13 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
           : {}),
       };
     }
-    case 'http':
+    case 'http': {
+      const { urlForDisplay } = config as typeof config & {
+        urlForDisplay?: unknown;
+      };
       return {
         type: 'http',
-        url: config.url,
+        url: typeof urlForDisplay === 'string' ? urlForDisplay : config.url,
         ...(config.name !== undefined ? { name: config.name } : {}),
         ...(config.description !== undefined
           ? { description: config.description }
@@ -73,6 +78,7 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
           : {}),
         ...(config.once !== undefined ? { once: config.once } : {}),
       };
+    }
     case 'function':
       return {
         type: 'function',
@@ -89,10 +95,16 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
           ? { statusMessage: config.statusMessage }
           : {}),
       };
-    case 'prompt':
+    case 'prompt': {
+      const { promptForDisplay } = config as typeof config & {
+        promptForDisplay?: unknown;
+      };
       return {
         type: 'prompt',
-        prompt: config.prompt,
+        prompt:
+          typeof promptForDisplay === 'string'
+            ? promptForDisplay
+            : config.prompt,
         ...(config.name !== undefined ? { name: config.name } : {}),
         ...(config.description !== undefined
           ? { description: config.description }
@@ -103,6 +115,7 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
           ? { statusMessage: config.statusMessage }
           : {}),
       };
+    }
     default:
       return { type: (config as { type: string }).type };
   }

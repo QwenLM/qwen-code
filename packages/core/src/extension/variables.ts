@@ -111,6 +111,8 @@ export function substituteHookVariables(
             ) {
               delete hook.commandForDisplay;
               delete hook.argsForDisplay;
+              delete (hook as Record<string, unknown>)['urlForDisplay'];
+              delete (hook as Record<string, unknown>)['promptForDisplay'];
             }
             if (hook.type === 'command' && hook.command) {
               hook.command = hook.command.replace(

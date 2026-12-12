@@ -160,6 +160,8 @@ function stripUntrustedDisplayFields(
         if (!isRecord(hook)) continue;
         delete hook['commandForDisplay'];
         delete hook['argsForDisplay'];
+        delete hook['urlForDisplay'];
+        delete hook['promptForDisplay'];
       }
     }
   }

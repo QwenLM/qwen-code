@@ -326,7 +326,7 @@ export function WorkspaceHooksDialog({
   );
 
   const hooks = useMemo(() => status?.hooks ?? [], [status]);
-  const writesAvailable = status?.writable !== false;
+  const writesAvailable = status?.writable === true;
   const workspaceTrusted =
     workspaceEntry !== undefined
       ? workspaceEntry.trusted !== false

@@ -140,8 +140,8 @@ facade already returns (live ACP child listing, or the idle placeholder):
 - `disabledHookKeys` is the deduplicated union of `hooks.disabled` across the
   system defaults, system, user and trusted workspace layers (raw reads);
 - an entry whose key is listed and that the runtime still reports enabled is
-  overlaid to `enabled: false` with `disabledReason: 'disabled_by_key'`, so the
-  UI reflects the persisted disable even before PR 1's core consumption lands;
+  overlaid to `enabled: false` with `disabledReason: 'disabled_by_key'`;
+  PR 1's landed core consumption enforces that persisted disable immediately;
 - `allHooksDisabled` / `allHooksDisabledScope` report the effective top-level
   toggle and its source (system > trusted workspace > user > system defaults).
   `disabled` remains the runtime observation, not a prediction of a restart;
@@ -182,9 +182,10 @@ follow the same failure semantics as the sibling qualified settings routes.
 - primary workspace writes require trust (403 otherwise). The approval hash
   excludes only non-executable disable metadata (`hooks.disabled` and per-hook
   `enabled`), not any executable definitions;
-- `GET /workspace/hooks` and `GET /workspaces/:workspace/hooks` return
-  `writable: false` whenever write routes are omitted (for example under
-  `experimentalPairedEngines`), locking write controls in the dialog. For
+- `GET /workspace/hooks` and `GET /workspaces/:workspace/hooks` explicitly
+  return `writable: true` when writing is supported; omitted write routes
+  (for example under `experimentalPairedEngines`) return `writable: false`.
+  An older daemon's missing field is treated as read-only in the dialog. For
   `user`-scope writes, cold siblings (`SessionNotFoundError`) do not downgrade
   a live reload to `reloaded: false`;
 - `disable: string[]` / `enable: string[]` + `scope` — adds/removes `hookKey`s
@@ -226,13 +227,18 @@ delegated from `acpAgent.ts` in a two-line case) mirrors the TUI `/hooks`
 reload for every live config bound to the workspace root (bootstrap + active
 sessions, scoped by the admission workspace root like `projectHooksApprove`):
 
-1. reload the user/workspace settings scopes atomically (system scopes
+1. Wait for any initializing hook config to settle; one failed initialization
+   becomes a per-config reload failure without preventing siblings from
+   applying the settings write;
+2. reload the user/workspace settings scopes atomically (system scopes
    separately, so a broken administrator file cannot block the user's edit);
-2. `config.setHooksFromSettings(resolveHookSettingsForConfig(...))`;
-3. re-derive the project-hooks approval gate for the new block
+3. `config.setHooksFromSettings(resolveHookSettingsForConfig(...))`; use the
+   core predicate to apply or keep the disable-all hook system, and return a
+   failure when a policy-locked runtime refuses the live toggle;
+4. re-derive the project-hooks approval gate for the new block
    (`applyProjectHooksApproval`), so an edited project block stays pending
    until re-approved — fail-closed, never runs an unreviewed block;
-4. `hookSystem.reload()`.
+5. reload an already-present `hookSystem`.
 
 The route then publishes a `settings_changed` workspace event; the Web Shell
 session provider bumps `settingsVersion`, which re-fetches the hooks dialog
@@ -249,6 +255,10 @@ from each. Event publication failures are logged.
   `env` and `headers` are absent; `hasCustomPath` conveys only a PATH override.
   `ServeWorkspaceHooksStatus` gains the enrichment fields; a
   `ServeHookHealthStatus` type and the reload ext-method constant are added.
+  Expanded HTTP URL and prompt values are replaced in the listing by their
+  literal text (trusted resolver-generated `urlForDisplay` /
+  `promptForDisplay`); their history-compatible keys and selected-runtime
+  deletion mapping still use the resolved values.
 - `@qwen-code/sdk/daemon`: the matching `Daemon*` types, request/result types
   for the two writes, and typed client methods on both `DaemonClient`
   (primary) and `WorkspaceDaemonClient` (qualified).
@@ -299,8 +309,9 @@ New interactive copy is available in EN, zh-CN, zh-TW, ru and ar.
 
 ## Constraints
 
-- No core hooks changes; no TUI changes; the serve contract module is the
-  single place that mirrors PR 1 until it lands.
+- No core hook implementation or TUI management changes. The environment
+  resolver's safe display projections are shared with PR 1's already-landed
+  key consumption; the serve module uses the same v1 key contract.
 - Qualified routes never write user scope and never fall back to the primary
   runtime.
 - Writes preserve unrelated settings and raw secrets; deletion is positional

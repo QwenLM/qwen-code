@@ -373,4 +373,43 @@ describe('resolveEnvVarsInObject', () => {
       commandForDisplay: '${HOOK_BIN}/run.sh',
     });
   });
+
+  it('preserves literal HTTP URLs and prompts only across real env expansion', () => {
+    for (const [field, displayField] of [
+      ['url', 'urlForDisplay'],
+      ['prompt', 'promptForDisplay'],
+    ] as const) {
+      const type = field === 'url' ? 'http' : 'prompt';
+      const raw = {
+        type,
+        [field]: `prefix-$HOOK_TOKEN-suffix`,
+        [displayField]: 'spoofed-safe-value',
+      };
+      const expanded = resolveEnvVarsInObject(
+        raw,
+        { HOOK_TOKEN: 'secret' },
+        {
+          resolveCommandHooks: true,
+          processEnvFallback: false,
+        },
+      );
+      expect(expanded).toEqual({
+        type,
+        [field]: 'prefix-secret-suffix',
+        [displayField]: raw[field],
+      });
+    }
+
+    expect(
+      resolveEnvVarsInObject(
+        {
+          type: 'http',
+          url: 'https://hooks.example.invalid/literal',
+          urlForDisplay: 'spoofed-literal',
+        },
+        {},
+        { resolveCommandHooks: true },
+      ),
+    ).toEqual({ type: 'http', url: 'https://hooks.example.invalid/literal' });
+  });
 });

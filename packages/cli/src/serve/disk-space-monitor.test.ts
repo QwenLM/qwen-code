@@ -328,6 +328,521 @@ describe('createDiskSpaceMonitor', () => {
     expect(s3.level).toBe('ok');
     monitor.dispose();
   });
+
+  it('preserves hysteresis across a transient probe failure for a device still monitored', async () => {
+    const GIB = 1024 ** 3;
+    let freeBytes = 2 * GIB;
+    let failure: Error | undefined;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => ({ dev: 1 }),
+      statfs: async () => {
+        if (failure) throw failure;
+        return statFsBytes(freeBytes, 200 * GIB);
+      },
+    });
+
+    expect((await monitor.refresh()).level).toBe('warning');
+
+    // One transient EIO must neither restart hysteresis at ok nor publish an ok
+    // tick: the retained reading is carried into the failing tick itself.
+    failure = Object.assign(new Error('EIO'), { code: 'EIO' });
+    const failedTick = await monitor.refresh();
+    expect(failedTick.level).toBe('warning');
+    expect(failedTick.mounts[0]?.level).toBe('warning');
+    failure = undefined;
+
+    // 5.5 GiB is inside [warnEnter, warnExit): only an already-established
+    // warning survives; a reset state would read ok here.
+    freeBytes = 5.5 * GIB;
+    const afterRecovery = await monitor.refresh();
+    expect(afterRecovery.level).toBe('warning');
+    expect(afterRecovery.mounts[0]?.level).toBe('warning');
+    monitor.dispose();
+  });
+
+  it('preserves critical level across a rejected reading and does not downgrade to warning', async () => {
+    const GIB = 1024 ** 3;
+    let freeBytes = 500 * 1024 ** 2;
+    let rejection: Error | undefined;
+    let invalidReading = false;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => ({ dev: 1 }),
+      statfs: async () => {
+        if (rejection) throw rejection;
+        if (invalidReading) {
+          return { bsize: 0, blocks: 0, bavail: 0, files: 0, ffree: 0 };
+        }
+        return statFsBytes(freeBytes, 200 * GIB);
+      },
+    });
+
+    expect((await monitor.refresh()).level).toBe('critical');
+
+    // The bsize/blocks guard takes the same skip path as a thrown EIO, and the
+    // failing tick must still publish critical rather than an ok rollup.
+    invalidReading = true;
+    const failedTick = await monitor.refresh();
+    expect(failedTick.level).toBe('critical');
+    expect(failedTick.mounts[0]?.level).toBe('critical');
+    invalidReading = false;
+
+    // 1.2 GiB is BELOW critExit (1.5 GiB), so preserved critical cannot step
+    // down to warning; wiping it would restart at ok and report warning.
+    freeBytes = 1.2 * GIB;
+    const afterRecovery = await monitor.refresh();
+    expect(afterRecovery.level).toBe('critical');
+    expect(afterRecovery.mounts[0]?.level).toBe('critical');
+    monitor.dispose();
+  });
+
+  it('keeps a critical device named and reported on a tick where only its probe throws', async () => {
+    const GIB = 1024 ** 3;
+    let failingHome = false;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [
+        { path: '/home', role: 'qwen_home' },
+        { path: '/tmp', role: 'tmpdir' },
+      ],
+      stat: async (p) => ({ dev: p === '/home' ? 1 : 2 }),
+      statfs: async (p) => {
+        if (p === '/home' && failingHome) {
+          throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        }
+        return p === '/home'
+          ? statFsBytes(420 * 1024 ** 2, 200 * GIB)
+          : statFsBytes(100 * GIB, 200 * GIB);
+      },
+    });
+
+    expect((await monitor.refresh()).level).toBe('critical');
+
+    failingHome = true;
+    const failedTick = await monitor.refresh();
+    // Only /home failed: /tmp still reads ok, but the retained /home reading
+    // must dominate the aggregate and stay attributable to its device.
+    expect(failedTick.level).toBe('critical');
+    expect(failedTick.mounts.find((m) => m.deviceKey === 'dev:1')?.level).toBe(
+      'critical',
+    );
+    expect(
+      failedTick.mounts.find((m) => m.deviceKey === 'dev:1')?.probePath,
+    ).toBe('/home');
+    monitor.dispose();
+  });
+
+  it('preserves warning when the path resolution stage itself fails transiently', async () => {
+    const GIB = 1024 ** 3;
+    let freeBytes = 2 * GIB;
+    let statFailure: Error | undefined;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => {
+        if (statFailure) throw statFailure;
+        return { dev: 1 };
+      },
+      statfs: async () => statFsBytes(freeBytes, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('warning');
+
+    // EIO on stat() aborts resolution before any device group exists, so the
+    // remembered device key is what keeps this still-targeted path from being
+    // treated as departed.
+    statFailure = Object.assign(new Error('EIO'), { code: 'EIO' });
+    await monitor.refresh();
+    statFailure = undefined;
+
+    freeBytes = 5.5 * GIB;
+    const afterRecovery = await monitor.refresh();
+    expect(afterRecovery.level).toBe('warning');
+    expect(afterRecovery.mounts[0]?.level).toBe('warning');
+    monitor.dispose();
+  });
+
+  it('preserves hysteresis across several consecutive resolution failures', async () => {
+    const GIB = 1024 ** 3;
+    let freeBytes = 2 * GIB;
+    let failing = false;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => {
+        if (failing) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        return { dev: 1 };
+      },
+      statfs: async () => statFsBytes(freeBytes, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('warning');
+    failing = true;
+    await monitor.refresh();
+    await monitor.refresh();
+    await monitor.refresh();
+    failing = false;
+
+    // The remembered device must survive repeated failing ticks, not just one:
+    // pruning it on any of them would restart hysteresis at ok.
+    freeBytes = 5.5 * GIB;
+    expect((await monitor.refresh()).level).toBe('warning');
+    monitor.dispose();
+  });
+
+  it('prunes a departed target even while another path fails resolution', async () => {
+    const GIB = 1024 ** 3;
+    let includeSecond = true;
+    let failFirst = false;
+    let secondFree = 2 * GIB;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () =>
+        includeSecond
+          ? [
+              { path: '/a', role: 'qwen_home' },
+              { path: '/b', role: 'workspace' },
+            ]
+          : [{ path: '/a', role: 'qwen_home' }],
+      stat: async (p) => {
+        if (p === '/a' && failFirst) {
+          throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        }
+        return { dev: p === '/a' ? 1 : 2 };
+      },
+      statfs: async (p) =>
+        p === '/a'
+          ? statFsBytes(50 * GIB, 200 * GIB)
+          : statFsBytes(secondFree, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('warning');
+    includeSecond = false;
+    failFirst = true;
+    expect((await monitor.refresh()).level).toBe('ok');
+
+    // Preservation applies only to still-targeted paths. Re-add inside the
+    // [warnEnter, warnExit) band: a resurrected warning would stay warning,
+    // whereas a correctly pruned device starts fresh at ok. (2 GiB would be
+    // below warnEnter and prove nothing, since both arms warn there.)
+    includeSecond = true;
+    failFirst = false;
+    secondFree = 5.5 * GIB;
+    expect((await monitor.refresh()).level).toBe('ok');
+    monitor.dispose();
+  });
+
+  it('drops the remembered device once every path on it has left the target set', async () => {
+    const GIB = 1024 ** 3;
+    let established = true;
+    let failAll = false;
+    let includeDeparted = false;
+    let freeBytes = 500 * 1024 ** 2;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () =>
+        established || includeDeparted
+          ? [
+              { path: '/shared-a', role: 'qwen_home' },
+              { path: '/shared-b', role: 'workspace' },
+            ]
+          : [],
+      stat: async () => {
+        if (failAll) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        return { dev: 7 };
+      },
+      statfs: async () => statFsBytes(freeBytes, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('critical');
+
+    // Both paths depart: no other targeted path keeps this device attempted,
+    // so its remembered device key must be pruned along with its state.
+    established = false;
+    failAll = true;
+    await monitor.refresh();
+
+    // The departed path returns with a failing stat() and no sibling target.
+    // Neither its old state nor its carried mount may resurrect on this tick.
+    includeDeparted = true;
+    const returnedWhileFailing = await monitor.refresh();
+    expect(returnedWhileFailing.level).toBe('ok');
+    expect(returnedWhileFailing.mounts).toEqual([]);
+
+    failAll = false;
+    freeBytes = 1.2 * GIB;
+    // 1.2 GiB is below critExit: a resurrected critical would stay critical,
+    // but a fresh device only reaches warning at this reading.
+    const afterRecovery = await monitor.refresh();
+    expect(afterRecovery.level).toBe('warning');
+    monitor.dispose();
+  });
+
+  it('prunes a departed path mapping and a departed mount independently on re-entry', async () => {
+    const GIB = 1024 ** 3;
+    // Leg 1 (lastDeviceByPath prune): /b leaves dev:7 while /a stays; next tick
+    // /a leaves and /b returns with a failing stat(). Without pruning /b's old
+    // path mapping on tick 2, tick 3 keeps dev:7 attempted and resurrects critical.
+    let targets: Array<{ path: string; role: 'qwen_home' | 'workspace' }> = [
+      { path: '/shared-a', role: 'qwen_home' },
+      { path: '/shared-b', role: 'workspace' },
+    ];
+    let failStat = false;
+    const shared = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => targets,
+      stat: async () => {
+        if (failStat) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        return { dev: 7 };
+      },
+      statfs: async () => statFsBytes(500 * MIB, 200 * GIB),
+    });
+    expect((await shared.refresh()).level).toBe('critical');
+    targets = [{ path: '/shared-a', role: 'qwen_home' }];
+    expect((await shared.refresh()).level).toBe('critical');
+    targets = [{ path: '/shared-b', role: 'workspace' }];
+    failStat = true;
+    const swapped = await shared.refresh();
+    expect(swapped.level).toBe('ok');
+    expect(swapped.mounts).toEqual([]);
+    shared.dispose();
+
+    // Leg 2 (lastMounts prune): /old departs dev:9, then /new resolves onto
+    // dev:9 and fails statfs(). Without pruning lastMounts on tick 2, tick 3
+    // resurrects /old's stale critical mount.
+    let mountTargets: Array<{ path: string; role: 'workspace' }> = [
+      { path: '/old', role: 'workspace' },
+    ];
+    let failStatFs = false;
+    const reuse = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => mountTargets,
+      stat: async () => ({ dev: 9 }),
+      statfs: async () => {
+        if (failStatFs) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        return statFsBytes(500 * MIB, 200 * GIB);
+      },
+    });
+    expect((await reuse.refresh()).level).toBe('critical');
+    mountTargets = [];
+    expect((await reuse.refresh()).mounts).toEqual([]);
+    mountTargets = [{ path: '/new', role: 'workspace' }];
+    failStatFs = true;
+    const freshFail = await reuse.refresh();
+    expect(freshFail.level).toBe('ok');
+    expect(freshFail.mounts).toEqual([]);
+    reuse.dispose();
+  });
+
+  it('starts fresh when a path is re-mounted onto a different device', async () => {
+    const GIB = 1024 ** 3;
+    let dev = 1;
+    let freeBytes = 2 * GIB;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => ({ dev }),
+      statfs: async () => statFsBytes(freeBytes, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('warning');
+    dev = 2;
+    freeBytes = 5.5 * GIB;
+    // Same path, different filesystem: the old device's band must not leak.
+    expect((await monitor.refresh()).level).toBe('ok');
+    monitor.dispose();
+  });
+
+  it('preserves critical across an EPERM resolution failure on a still-targeted path', async () => {
+    const GIB = 1024 ** 3;
+    let freeBytes = 500 * 1024 ** 2;
+    let statFailure: Error | undefined;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => {
+        if (statFailure) throw statFailure;
+        return { dev: 1 };
+      },
+      statfs: async () => statFsBytes(freeBytes, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('critical');
+
+    statFailure = Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    await monitor.refresh();
+    statFailure = undefined;
+
+    freeBytes = 1.2 * GIB;
+    const afterRecovery = await monitor.refresh();
+    expect(afterRecovery.level).toBe('critical');
+    expect(afterRecovery.mounts[0]?.level).toBe('critical');
+    monitor.dispose();
+  });
+});
+
+it('keeps the unsampled sentinel when only a healthy sibling was read', async () => {
+  const GIB = 1024 ** 3;
+  let failingHome = true;
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    now: () => 1_700_000_000_000,
+    getTargets: () => [
+      { path: '/home', role: 'qwen_home' },
+      { path: '/tmp', role: 'tmpdir' },
+    ],
+    stat: async (p) => ({ dev: p === '/home' ? 1 : 2 }),
+    statfs: async (p) => {
+      if (p === '/home' && failingHome) {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      }
+      return statFsBytes(100 * GIB, 200 * GIB);
+    },
+  });
+
+  const partialTick = await monitor.refresh();
+  expect(partialTick.level).toBe('ok');
+  // /tmp is genuinely healthy, but the previously critical /home was never
+  // read at all: that cannot move sampledAtMs past the sentinel.
+  expect(partialTick.sampledAtMs).toBe(0);
+  failingHome = false;
+  const completeTick = await monitor.refresh();
+  expect(completeTick.sampledAtMs).toBe(1_700_000_000_000);
+  expect(
+    completeTick.mounts.every((m) => m.sampledAtMs === 1_700_000_000_000),
+  ).toBe(true);
+  monitor.dispose();
+});
+
+it('does not complete sampling when a previously critical path fails stat() even if a sibling reads healthy', async () => {
+  const GIB = 1024 ** 3;
+  let tick = 1;
+  let failingHome = false;
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    now: () => tick,
+    getTargets: () => [
+      { path: '/home', role: 'qwen_home' },
+      { path: '/tmp', role: 'tmpdir' },
+    ],
+    stat: async (p) => {
+      if (p === '/home' && failingHome) {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      }
+      return { dev: p === '/home' ? 1 : 2 };
+    },
+    statfs: async (p) =>
+      p === '/home'
+        ? statFsBytes(420 * 1024 ** 2, 200 * GIB)
+        : statFsBytes(100 * GIB, 200 * GIB),
+  });
+
+  expect((await monitor.refresh()).sampledAtMs).toBe(1);
+  failingHome = true;
+  tick = 2;
+  const partialTick = await monitor.refresh();
+  // /home disappeared from groups before statfs: merely counting mounts vs
+  // groups would incorrectly certify the healthy /tmp read as complete.
+  expect(partialTick.sampledAtMs).toBe(1);
+  expect(partialTick.level).toBe('critical');
+  monitor.dispose();
+});
+
+it('keeps an empty sentinel too when no filesystem reading was obtained', async () => {
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    getTargets: () => [{ path: '/never-readable', role: 'workspace' }],
+    stat: async () => ({ dev: 1 }),
+    statfs: async () => {
+      throw Object.assign(new Error('EIO'), { code: 'EIO' });
+    },
+  });
+
+  const snapshot = await monitor.refresh();
+  expect(snapshot.mounts).toEqual([]);
+  expect(snapshot.sampledAtMs).toBe(0);
+  expect(snapshot.level).toBe('ok');
+  monitor.dispose();
+});
+
+it('refreshes carried mount attribution to exclude a departed path and keeps its reading time', async () => {
+  const GIB = 1024 ** 3;
+  let includeSecond = true;
+  let failHome = false;
+  let clock = 1_700_000_000_000;
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    now: () => clock,
+    getTargets: () =>
+      includeSecond
+        ? [
+            { path: '/home/.qwen', role: 'qwen_home' },
+            { path: '/home/departed', role: 'workspace' },
+          ]
+        : [{ path: '/home/.qwen', role: 'qwen_home' }],
+    stat: async () => ({ dev: 1 }),
+    statfs: async () => {
+      if (failHome) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      return statFsBytes(420 * 1024 ** 2, 200 * GIB);
+    },
+  });
+
+  expect((await monitor.refresh()).level).toBe('critical');
+  includeSecond = false;
+  failHome = true;
+  clock = 1_700_000_030_000;
+  const carriedTick = await monitor.refresh();
+  const carried = carriedTick.mounts[0]!;
+  expect(carriedTick.level).toBe('critical');
+  expect(carried.paths).toEqual(['/home/.qwen']);
+  expect(carried.roles).toEqual(['qwen_home']);
+  // The old reading stays attached to its own sample time, not to this EIO
+  // tick; complete-tick time likewise cannot advance merely because it ran.
+  expect(carried.sampledAtMs).toBe(carriedTick.sampledAtMs);
+  expect(clock).toBeGreaterThan(carried.sampledAtMs!);
+  monitor.dispose();
+});
+
+it('retains a prior critical inode level and figures when the next read has no usable inode data', async () => {
+  const GIB = 1024 ** 3;
+  let inodeReading: { free: number; total: number } | undefined = {
+    free: 8_000,
+    total: 2_000_000,
+  };
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    getTargets: () => [{ path: '/work', role: 'workspace' }],
+    stat: async () => ({ dev: 1 }),
+    statfs: async () => statFsBytes(100 * GIB, 200 * GIB, inodeReading),
+  });
+
+  expect((await monitor.refresh()).level).toBe('critical');
+  inodeReading = undefined;
+  const noInodeData = await monitor.refresh();
+  expect(noInodeData.level).toBe('critical');
+  expect(noInodeData.mounts[0]?.reason).toBe('inodes');
+  expect(noInodeData.mounts[0]?.freeInodes).toBe(8_000);
+  expect(noInodeData.mounts[0]?.totalInodes).toBe(2_000_000);
+  expect(noInodeData.mounts[0]?.freeInodeRatio).toBeCloseTo(8_000 / 2_000_000);
+  // Carrying the measured inode figures keeps issue copy on inode wording
+  // rather than reporting a 100 GB-free disk as a byte shortage.
+  const issue = buildDiskSpaceIssue(noInodeData);
+  expect(issue?.message).toContain('8000 of 2000000 inodes free');
+  expect(issue?.message).not.toContain('100.0 GB');
+
+  // Once real healthy inode data returns, recovery clears and an ok mount
+  // with later unusable inode data must stay null rather than carrying stale ok counts.
+  inodeReading = { free: 1_000_000, total: 2_000_000 };
+  expect((await monitor.refresh()).level).toBe('ok');
+  inodeReading = undefined;
+  const okWithoutInodes = await monitor.refresh();
+  expect(okWithoutInodes.level).toBe('ok');
+  expect(okWithoutInodes.mounts[0]?.freeInodes).toBeNull();
+  expect(okWithoutInodes.mounts[0]?.totalInodes).toBeNull();
+  monitor.dispose();
 });
 
 describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
@@ -338,6 +853,12 @@ describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
       fallbackWorkspaceCwd: '/fallback',
       getWorkspaces: () => [
         { workspaceCwd: '/internal/live', internal: true },
+        // Provenance-only live-conversation candidate: carries no `internal`
+        // flag, so this exercises the isInternalWorkspaceRuntime disjunct.
+        {
+          workspaceCwd: '/internal/provenance',
+          provenance: 'live-conversation',
+        },
         { workspaceCwd: '/repo/one', internal: false },
         { workspaceCwd: '/repo/two' },
       ],
@@ -356,6 +877,27 @@ describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
       getWorkspaces: () => [{ workspaceCwd: '/internal/live', internal: true }],
     });
     expect(withFallback).toEqual([
+      { path: '/home/u/.qwen', role: 'qwen_home' },
+      { path: '/fallback', role: 'workspace' },
+      { path: '/tmp', role: 'tmpdir' },
+    ]);
+
+    const provenanceOnlyFallback = collectDaemonDiskSpaceTargets({
+      qwenHomeDir: '/home/u/.qwen',
+      tmpDir: '/tmp',
+      fallbackWorkspaceCwd: '/fallback',
+      // Registry candidates keep provenance rather than an internal flag;
+      // excluding them must still allow the bound-workspace fallback.
+      getWorkspaceRegistry: () => ({
+        listAll: () => [
+          {
+            workspaceCwd: '/internal/only',
+            provenance: 'live-conversation',
+          },
+        ],
+      }),
+    });
+    expect(provenanceOnlyFallback).toEqual([
       { path: '/home/u/.qwen', role: 'qwen_home' },
       { path: '/fallback', role: 'workspace' },
       { path: '/tmp', role: 'tmpdir' },
@@ -407,5 +949,42 @@ describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
     });
     monitor.dispose();
     inodeMonitor.dispose();
+  });
+
+  it('formats multi-TiB totals with a TB tier in daemon issues', () => {
+    const tib = 1024 ** 4;
+    const issue = buildDiskSpaceIssue({
+      enabled: true,
+      level: 'critical',
+      sampledAtMs: 1,
+      mounts: [
+        {
+          deviceKey: 'dev:t',
+          probePath: '/big',
+          paths: ['/big'],
+          roles: ['workspace'],
+          level: 'critical',
+          reason: 'bytes',
+          freeBytes: 420 * 1024 ** 2,
+          totalBytes: 20 * tib,
+          freeRatio: 0,
+          freeInodes: null,
+          totalInodes: null,
+          freeInodeRatio: null,
+          warnEnterBytes: 0,
+          warnExitBytes: 0,
+          critEnterBytes: 0,
+          critExitBytes: 0,
+          warnEnterInodes: null,
+          warnExitInodes: null,
+          critEnterInodes: null,
+          critExitInodes: null,
+        },
+      ],
+    });
+    // The CLI copy must match Web Shell's `formatDiskBytes` above 1 TiB too,
+    // rather than printing the total as thousands of GB.
+    expect(issue?.message).toContain('20.0 TB');
+    expect(issue?.message).not.toContain('20480.0 GB');
   });
 });

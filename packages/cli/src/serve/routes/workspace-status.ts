@@ -503,11 +503,7 @@ export function registerWorkspaceDiagnosticStatusRoutes(
       );
       res
         .status(200)
-        .json(
-          deps.hooksWriteAvailable === false
-            ? { ...status, writable: false }
-            : status,
-        );
+        .json({ ...status, writable: deps.hooksWriteAvailable !== false });
     } catch (err) {
       sendBridgeError(res, err, { route: 'GET /workspace/hooks' });
     }
@@ -616,10 +612,10 @@ export function registerWorkspaceQualifiedDiagnosticStatusRoutes(
                 ...(environment !== undefined ? { environment } : {}),
               }),
             );
-            result =
-              deps.hooksWriteAvailable === false
-                ? { ...hooksStatus, writable: false }
-                : hooksStatus;
+            result = {
+              ...hooksStatus,
+              writable: deps.hooksWriteAvailable !== false,
+            };
             break;
           }
           default:

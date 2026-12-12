@@ -4,6 +4,10 @@
       "en": "Top-level settings of the Managed Agent server: the built-in agent revision, what stored AgentDefinitions may select, the Session model catalog, the trusted actor header and the service account, alongside the nested sections.",
       "zh": "Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 AgentDefinition 可选择的范围、Session 模型目录、可信 actor 请求头和服务账号，以及各嵌套分组。"
     },
+    "qwen.managed-agent.action-parking": {
+      "en": "Suspending Hosted Sessions whose only active Turn waits for a recoverable approval or question Action, and the idle delay before such a wait parks.",
+      "zh": "挂起唯一活跃 Turn 正等待可恢复审批或提问 Action 的 Hosted Session，以及进入此类等待后触发停靠前的空闲延迟。"
+    },
     "qwen.managed-agent.artifacts": {
       "en": "Projection of Hosted Shell tool results into public tool results and downloadable stdout/stderr artifacts, and the limits on reading their content.",
       "zh": "将 Hosted Shell 工具结果投影为公开工具结果和可下载的 stdout/stderr 制品，以及读取其内容时的各项限制。"
@@ -943,8 +947,11 @@
     },
     "qwen.managed-agent.action-parking.enabled": {
       "en": "Lets a Hosted Harness suspend a Session while its only active Turn waits for a recoverable approval or question Action. The Session Store advertises the capability in writer grants, and the suspension seal carries the parked Turn certificate used by the control plane to release the dispatch lease until a decision, cancellation, approval-mode change, or expiry. Requires `qwen.managed-agent.wake-dispatch.enabled`; startup refuses Action parking without it. Defaults off. Disabling it stops new parks; already-parked Turns still resume through the existing dispatch scan.",
-      "zh": "允许 Hosted Harness 在 Session 唯一活跃的 Turn 正等待可恢复的审批或提问 Action 时挂起该 Session。Session Store 会在 writer grant 中公告该能力，挂起时的 seal 携带停靠 Turn 证书，控制面据此释放派发租约，直到决定、取消、审批模式变更或到期。需要同时开启 `qwen.managed-agent.wake-dispatch.enabled`，只开启 Action parking 会在启动时拒绝。默认关闭。关闭后不再产生新的停靠；已停靠的 Turn 仍经现有派发扫描恢复。",
-      "type": "boolean"
+      "zh": "允许 Hosted Harness 在 Session 唯一活跃的 Turn 正等待可恢复的审批或提问 Action 时挂起该 Session。Session Store 会在 writer grant 中公告该能力，挂起时的 seal 携带停靠 Turn 证书，控制面据此释放派发租约，直到决定、取消、审批模式变更或到期。需要同时开启 `qwen.managed-agent.wake-dispatch.enabled`，只开启 Action parking 会在启动时拒绝。默认关闭。关闭后不再产生新的停靠；已停靠的 Turn 仍经现有派发扫描恢复。"
+    },
+    "qwen.managed-agent.action-parking.idle-delay": {
+      "en": "How long a Session stays resident after entering a parkable approval or question wait before the Hosted Harness attempts to park it, independent of the 10-minute Phase 1 ordinary idle period. Advertised in writer grants only while `qwen.managed-agent.action-parking.enabled` is true; the Harness takes the shorter of this delay and its own idle period, and restores the ordinary idle period once the wait ends or records a park refusal. Must be between `1s` and `10m` (startup refusal). A bare number is seconds.",
+      "zh": "Session 进入可停靠的审批或提问等待后，Hosted Harness 尝试将其停靠之前保持常驻的时长，独立于 Phase 1 的 10 分钟普通空闲周期。仅在 `qwen.managed-agent.action-parking.enabled` 开启时通过 writer grant 公告；Harness 取该延迟与自身空闲周期的较小值，在等待结束或记录一次停靠拒绝后立即恢复为普通空闲周期。必须在 `1s` 到 `10m` 之间（否则启动时拒绝）。不带单位的数字按秒解析。"
     },
     "qwen.managed-agent.wake-dispatch.enabled": {
       "en": "Lets a Hosted Harness suspend an idle Session whose only pending inputs are deferred, unattempted wake inputs. The Session Store advertises the capability in its writer grants, the suspension seal stamps the head with the earliest due time, and the wake recovery scan loads the Session when that time arrives without replaying its journal. Defaults off. Disabling it stops new such suspensions; heads already stamped are still delivered when due.",

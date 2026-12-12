@@ -3263,8 +3263,10 @@ describe('HTTP Managed Session store', () => {
     const server = new FakeManagedSessionStore();
     server.wakeDispatch = true;
     server.actionParking = true;
+    server.actionParkIdleMs = 30_000;
     const { stores, session } = await bootStoresAndSession(server);
     expect(stores.supportsActionParking()).toBe(true);
+    expect(stores.actionParkIdleMs?.()).toBe(30_000);
     await session.authority.close({
       pending: false,
       dueAt: 0,
@@ -3346,16 +3348,21 @@ describe('HTTP Managed Session store', () => {
     try {
       expect(stores.supportsWakeDispatch()).toBe(false);
       expect(stores.supportsActionParking()).toBe(false);
+      expect(stores.actionParkIdleMs?.()).toBeUndefined();
       server.wakeDispatch = true;
       server.actionParking = true;
+      server.actionParkIdleMs = 45_000;
       await stores.assertWritable();
       expect(stores.supportsWakeDispatch()).toBe(true);
       expect(stores.supportsActionParking()).toBe(true);
+      expect(stores.actionParkIdleMs?.()).toBe(45_000);
       server.wakeDispatch = false;
       server.actionParking = false;
+      server.actionParkIdleMs = undefined;
       await stores.assertWritable();
       expect(stores.supportsWakeDispatch()).toBe(false);
       expect(stores.supportsActionParking()).toBe(false);
+      expect(stores.actionParkIdleMs?.()).toBeUndefined();
     } finally {
       await session.close().catch(() => undefined);
     }
@@ -10778,6 +10785,7 @@ class FakeManagedSessionStore {
   activationLeaseRenewal = false;
   wakeDispatch = false;
   actionParking = false;
+  actionParkIdleMs?: number;
   backgroundActionParking = false;
   wakeActionParking = false;
   suspensionPlacementRelease = false;
@@ -11239,6 +11247,9 @@ class FakeManagedSessionStore {
       activationLeaseRenewal: this.activationLeaseRenewal,
       ...(this.wakeDispatch ? { wakeDispatch: true } : {}),
       ...(this.actionParking ? { actionParking: true } : {}),
+      ...(this.actionParkIdleMs !== undefined
+        ? { actionParkIdleMs: this.actionParkIdleMs }
+        : {}),
       ...(this.backgroundActionParking
         ? { backgroundActionParking: true }
         : {}),

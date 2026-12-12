@@ -21,6 +21,7 @@ export const hooksManagementStatus = {
   v: 1,
   workspaceCwd: HOOKS_MGMT_CWD,
   initialized: true,
+  writable: true,
   disabled: false,
   allHooksDisabled: false,
   disabledHookKeys: ['v1:Stop:*:off1'],
