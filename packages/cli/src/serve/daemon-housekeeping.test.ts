@@ -2108,4 +2108,52 @@ describe('daemon-housekeeping', () => {
       expect(fs.existsSync(sameWsOpenAI)).toBe(true);
     },
   );
+
+  it.each([
+    ['readable-then-unreadable', false],
+    ['unreadable-then-readable', true],
+  ])(
+    'fails closed on a shared user-configured openAILoggingDir when any workspace settings are unreadable (%s)',
+    async (_label, unreadableFirst) => {
+      const sharedCustomDir = path.join(tempRoot, 'shared-user-openai');
+      const staleSharedLog = path.join(
+        sharedCustomDir,
+        'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+      );
+      seedFileWithAge(staleSharedLog, 45 * MS_PER_DAY, 'must-survive-shared');
+
+      const readableWs = {
+        workspaceCwd: wsA,
+        trusted: true,
+        sessionRuntimeBaseDir: fakeQwenDir,
+      };
+      const unreadableWs = {
+        workspaceCwd: wsB,
+        trusted: true,
+        sessionRuntimeBaseDir: fakeQwenDir,
+      };
+      const entries = unreadableFirst
+        ? [unreadableWs, readableWs]
+        : [readableWs, unreadableWs];
+
+      await runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () => entries,
+          loadSettings: (cwd, opts) => {
+            if (cwd === wsB && opts?.workspaceTrusted === true) {
+              throw new Error('corrupted trusted workspace settings');
+            }
+            return makeSettings({
+              openAILoggingDir: sharedCustomDir,
+              openAILogRetentionDays: 1,
+              isTrusted: opts?.workspaceTrusted !== false,
+            });
+          },
+        },
+        new AbortController().signal,
+      );
+
+      expect(fs.existsSync(staleSharedLog)).toBe(true);
+    },
+  );
 });

@@ -361,16 +361,23 @@ export async function runDaemonHousekeepingPass(
       } catch {
         // Keep resolved path when workspace root does not exist on disk.
       }
-      let knownOpenAILogDir = resolve(
-        resolveOpenAILogDir(ws.openAILoggingDir, canonicalWsCwd),
-      );
-      try {
-        knownOpenAILogDir = realpathSync.native(knownOpenAILogDir);
-      } catch {
-        // Keep nominal path when log directory does not exist yet.
+      const knownCustomOpenAIDir =
+        ws.openAILoggingDir || globalSettings.merged.model?.openAILoggingDir;
+      for (const candidateCustomDir of new Set([
+        knownCustomOpenAIDir,
+        undefined,
+      ])) {
+        let knownOpenAILogDir = resolve(
+          resolveOpenAILogDir(candidateCustomDir, canonicalWsCwd),
+        );
+        try {
+          knownOpenAILogDir = realpathSync.native(knownOpenAILogDir);
+        } catch {
+          // Keep nominal path when log directory does not exist yet.
+        }
+        skippedOpenAILogDirs.add(knownOpenAILogDir);
+        openAILogTargets.delete(knownOpenAILogDir);
       }
-      skippedOpenAILogDirs.add(knownOpenAILogDir);
-      openAILogTargets.delete(knownOpenAILogDir);
       continue;
     }
     const wsDays = wsSettings.merged.general?.cleanupPeriodDays ?? globalDays;
