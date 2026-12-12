@@ -232,10 +232,10 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenCalledWith('Japanese');
 
-      // A draft differing in case only resolves through normalization on both
-      // sides. Without this arm, dropping toLowerCase() from the resolver and
-      // the list together keeps every case green, because the label draft above
-      // is byte-identical to the option label.
+      // A lowercased full label: the only draft that reaches the exact branch
+      // through normalization. Kept for input-shape coverage, not as a witness —
+      // the unique-prefix fallback resolves it too, so deleting this arm loses
+      // no mutant kill; the prefix drafts below red the same mutations.
       typeDraft(input, 'chinese');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('Chinese');
