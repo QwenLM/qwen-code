@@ -1005,10 +1005,9 @@ describe('Hosted Harness internal trace propagation', () => {
       executions.push(running);
       return running;
     };
-    const dispose = async (frozen?: Promise<Part[]>): Promise<void> => {
+    const dispose = async (awaitExecutions = true): Promise<void> => {
       controller.abort();
-      // A successful park detaches the abort listener and never settles that turn.
-      await Promise.allSettled(executions.filter((run) => run !== frozen));
+      if (awaitExecutions) await Promise.allSettled(executions);
       try {
         await turn.close();
       } finally {
@@ -1591,7 +1590,6 @@ describe('Hosted Harness internal trace propagation', () => {
       'hosted-workspace-shell/1',
       { skills, extensionConfig, publication },
     );
-    let frozen: ReturnType<typeof parkFixture.execute> | undefined;
     try {
       const call = {
         name: 'skill',
@@ -1600,7 +1598,7 @@ describe('Hosted Harness internal trace propagation', () => {
         isClientInitiated: false,
         prompt_id: 'prompt-r2-11-park',
       };
-      const running = parkFixture.execute(
+      void parkFixture.execute(
         [call],
         [
           {
@@ -1625,7 +1623,6 @@ describe('Hosted Harness internal trace propagation', () => {
       const park = hostedActionParkRegistration(parkFixture.session);
       expect(park).toBeDefined();
       expect(park!.freeze()).toBe(true);
-      frozen = running;
       expect(sessionTracingSpies.endToolBlockedOnUserSpan).toHaveBeenCalledWith(
         expect.anything(),
         { decision: 'parked', source: 'system' },
@@ -1635,7 +1632,9 @@ describe('Hosted Harness internal trace propagation', () => {
         undefined,
       );
     } finally {
-      await parkFixture.dispose(frozen);
+      // A frozen park leaves its execution pending by design (no `finally`
+      // runs), so this turn is released without draining it.
+      await parkFixture.dispose(false);
     }
   });
 });
