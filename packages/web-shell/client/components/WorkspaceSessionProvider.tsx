@@ -37,7 +37,7 @@ import {
   hasManagedLocalTarget,
   managedSelectionFromRoute,
 } from './managed/managed-session-storage';
-import type { WebShellSessionAdapter } from '../daemon/session/session-adapter.js';
+import type { SessionAdapter } from '../daemon/session/session-adapter.js';
 
 function surfaceTheme(theme: WebShellTheme | undefined): WebShellTheme {
   return theme ?? WebShellThemeId.Dark;
@@ -68,7 +68,7 @@ interface WorkspaceSessionProviderProps {
   workspaceId?: string;
   workspaceCwd?: string;
   sessionContext?: DaemonProductSessionContext;
-  sessionAdapter?: WebShellSessionAdapter;
+  sessionAdapter?: SessionAdapter;
   lockWorkspaceCwd?: string;
   clientId?: string;
   restartSseOnPrompt?: boolean;
@@ -440,10 +440,16 @@ function WorkspaceSessionProviderWorkspace({
       <WorkspaceUnavailableState
         title={t('workspace.notFound')}
         description={t('workspace.notFoundDescription')}
-        actionLabel={t('session.new')}
+        actionLabel={t(
+          sessionAdapter?.supportsWorkspace ? 'common.retry' : 'session.new',
+        )}
         theme={surfaceTheme(webShellProps.theme)}
         language={resolvedLanguage}
         onAction={() => {
+          if (sessionAdapter?.supportsWorkspace) {
+            void workspace.refreshCapabilities?.().catch(() => {});
+            return;
+          }
           navigation?.beginSessionNavigation();
           setUsePrimaryNewSession(true);
           webShellProps.onSessionIdChange?.(undefined, undefined);
@@ -466,7 +472,11 @@ function WorkspaceSessionProviderWorkspace({
               : undefined))
       }
       sessionAdapter={
-        !usePrimaryNewSession && sessionContext?.kind === 'standalone'
+        !usePrimaryNewSession &&
+        (sessionContext?.kind === 'standalone' ||
+          (sessionAdapter?.supportsWorkspace &&
+            targetWorkspace &&
+            (!sessionContext || sessionContext.kind === 'workspace')))
           ? sessionAdapter
           : undefined
       }
