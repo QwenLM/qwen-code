@@ -1230,7 +1230,7 @@ describe('blockerSection — both channels, and the budget', () => {
     const big = (n: number) => ({
       id: n,
       user: { login: 'r' },
-      body: `**[Critical]** blocker ${n} TAIL${n}: ${'x'.repeat(7000)}`,
+      body: `**[Critical]** blocker ${n}: ${'x'.repeat(7000)} TAIL${n}`,
     });
     const md = buildMarkdown(
       '6486',
@@ -1244,7 +1244,7 @@ describe('blockerSection — both channels, and the budget', () => {
     expect(md).toContain('TAIL1');
     expect(md).toContain('TAIL2');
     // …and the third is the snippet. Its 7000-char tail is not in the file.
-    expect(md).not.toContain('TAIL3'.padEnd(0) + 'x'.repeat(6900));
+    expect(md).not.toContain('TAIL3');
     expect(md.match(/section budget spent/g)).toHaveLength(1);
   });
 
@@ -1256,7 +1256,7 @@ describe('blockerSection — both channels, and the budget', () => {
     const withRefs = (n: number) => ({
       id: n,
       user: { login: 'r' },
-      body: `**[Critical]** blocker ${n} — see \`src/a${n}.ts:10\`, \`src/b${n}.ts:20\`. ${'y'.repeat(5000)}`,
+      body: `**[Critical]** blocker ${n} — see \`src/a${n}.ts:10\`, \`src/b${n}.ts:20\`. ${'y'.repeat(3650)} TAIL${n}`,
     });
     const md = buildMarkdown(
       '1',
@@ -1270,9 +1270,13 @@ describe('blockerSection — both channels, and the budget', () => {
       md.indexOf('## Blockers to re-check'),
       md.indexOf('## Description'),
     );
-    // Bodies alone would be 4 × ~5 100 = 20 400 > 16 000, so degradation must
-    // kick in; with the overhead charged too, it kicks in no later.
-    expect(section).toContain('section budget spent');
+    // With the references charged, the first three fit and the fourth degrades.
+    for (const n of [1, 2, 3]) {
+      expect(section).toContain(`TAIL${n}`);
+    }
+    expect(section).not.toContain('TAIL4');
+    expect(section).toContain('comment-body 4 --kind issue --repo o/r');
+    expect(section.match(/section budget spent/g)).toHaveLength(1);
     // And the section stays inside the window one read returns.
     expect(section.length).toBeLessThan(25_000);
   });
