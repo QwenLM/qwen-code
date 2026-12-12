@@ -24,6 +24,7 @@ import {
   mockGoalRuntime,
   boundGoalHost,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -1639,17 +1640,12 @@ describe('Session', () => {
         });
 
         it('does not pause a Goal whose answer the output limit cut off', async () => {
-          const permit: core.GoalTurnPermit = {
-            goalId: 'goal-1',
-            revision: 1,
-            turnId: 'turn-output-limit',
-          };
-          const turnKey = 'goal-runtime:turn-output-limit';
+          const permit = { goalId: 'goal-1', revision: 1, turnId: 'cap' };
           mockGoalRuntime.getSnapshot.mockReturnValue(
             activeGoalSnapshot('running'),
           );
           mockGoalRuntime.permitForTurn.mockImplementation((key: string) =>
-            key === turnKey ? permit : undefined,
+            key === 'goal-runtime:cap' ? permit : undefined,
           );
           sharedRounds(() => [
             { type: core.LlmEventType.Content, value: 'half an answer' },
@@ -1664,16 +1660,10 @@ describe('Session', () => {
             continuationContext: 'check weather',
           });
 
-          await vi.waitFor(() => {
-            expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
-          });
-          // An output cap is not the session token limit: pausing would stop
-          // the Goal until /goal resume with a reason that never applied.
-          expect(mockGoalRuntime.dispatch).not.toHaveBeenCalledWith(
-            expect.objectContaining({
-              reason: core.GOAL_PAUSE_REASON_SESSION_TOKEN_LIMIT,
-            }),
+          await vi.waitFor(() =>
+            expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit),
           );
+          // An output cap must not pause the Goal.
           expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
         });
 
@@ -1830,6 +1820,7 @@ describe('Session', () => {
       });
 
       it('keeps a Goal turn graceful when loop protection stops it', async () => {
+        pinLegacyLoop();
         // Goal continuations are non-interactive and bypass the bridge: a
         // rejection would settle the turn as failed and pause the goal
         // with no turn_error ever published. They resolve end_turn like
@@ -2181,6 +2172,7 @@ describe('Session', () => {
         });
 
         it('runs managed memory effects after an early Goal turn end', async () => {
+          pinLegacyLoop();
           const permit: core.GoalTurnPermit = {
             goalId: 'goal-1',
             revision: 1,
@@ -2312,6 +2304,7 @@ describe('Session', () => {
         });
 
         it('lets loop protection override a terminating Goal tool', async () => {
+          pinLegacyLoop();
           const permit: core.GoalTurnPermit = {
             goalId: 'goal-1',
             revision: 1,
@@ -2606,6 +2599,7 @@ describe('Session', () => {
         ])(
           'ends a Goal turn from mid-turn input drained %s',
           async (_route, armAfterStopHook) => {
+            pinLegacyLoop();
             session.dispose();
             (
               mockSettings as unknown as {
@@ -2860,6 +2854,7 @@ describe('Session', () => {
       });
 
       it('does not restart a failed Goal when recording its pause fails', async () => {
+        pinLegacyLoop();
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
           revision: 1,
@@ -2915,6 +2910,7 @@ describe('Session', () => {
       });
 
       it('does not restart a Goal when recording its session-token-limit pause fails', async () => {
+        pinLegacyLoop();
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
           revision: 1,
@@ -3389,6 +3385,7 @@ describe('Session', () => {
       });
 
       it('drains a queued Goal turn after a background notification settles', async () => {
+        pinLegacyLoop();
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
           revision: 1,
@@ -3462,6 +3459,7 @@ describe('Session', () => {
       });
 
       it('pauses a Goal turn queued behind a cancelled notification', async () => {
+        pinLegacyLoop();
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
           revision: 1,
@@ -3950,6 +3948,7 @@ describe('Session', () => {
       });
 
       it('releases a Goal turn whose settlement cannot be persisted', async () => {
+        pinLegacyLoop();
         // `ChatRecordingService` latches a write failure permanently, so the
         // journal writes inside `finishTurn` re-throw it forever. Letting
         // that escape would leave the runtime's permit set and `running`, so

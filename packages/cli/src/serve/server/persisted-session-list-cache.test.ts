@@ -3345,6 +3345,14 @@ describe('PersistedSessionListCache', () => {
         // Row sidecar write invokes onSidecarDirty and bumps sidecarVersion.
         onEvent?.('s-1.artifacts.json');
         expect(onSidecarDirty).toHaveBeenCalledWith(initial, 's-1');
+        const beforeRecency = await cache.peekFreshVersion(SCOPE, tempDir);
+        onSidecarDirty.mockClear();
+        onEvent?.('s-0.recency.json');
+        expect(onSidecarDirty).not.toHaveBeenCalled();
+        const afterRecency = await cache.peekFreshVersion(SCOPE, tempDir);
+        expect(afterRecency?.sidecarVersion).not.toBe(
+          beforeRecency?.sidecarVersion,
+        );
 
         const second = await cache.lookup(SCOPE, loader, {
           watchDir: tempDir,
@@ -3456,7 +3464,7 @@ describe('PersistedSessionListCache', () => {
       }
     });
 
-    it('bumps sidecarVersion without calling onSidecarDirty for .worktree.json and worktree snapshot archives', async () => {
+    it('preserves worktree projections while invalidating ETags for worktree and recency sidecars', async () => {
       const tempDir = fs.mkdtempSync(
         path.join(tmpdir(), 'qwen-inc-worktree-sidecar-'),
       );
@@ -3495,6 +3503,11 @@ describe('PersistedSessionListCache', () => {
         onEvent?.('session-0.1700000000000.1234.worktree-snapshot.tar.gz');
         const v2 = await cache.peekFreshVersion(SCOPE, tempDir);
         expect(v2?.sidecarVersion).not.toBe(v1?.sidecarVersion);
+        expect(onSidecarDirty).not.toHaveBeenCalled();
+
+        onEvent?.('session-0.recency.json');
+        const v3 = await cache.peekFreshVersion(SCOPE, tempDir);
+        expect(v3?.sidecarVersion).not.toBe(v2?.sidecarVersion);
         expect(onSidecarDirty).not.toHaveBeenCalled();
       } finally {
         cache.clear();

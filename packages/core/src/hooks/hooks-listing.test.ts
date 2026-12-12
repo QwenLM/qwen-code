@@ -180,6 +180,22 @@ describe('buildHooksListing', () => {
     expect(row).not.toHaveProperty('runsInBackground');
   });
 
+  it('carries the if condition of command and prompt hooks', () => {
+    const listed = rows({
+      entries: () => [
+        entry({ type: HookType.Command, command: 'a', if: 'Bash(rm *)' }),
+        entry({ type: HookType.Prompt, prompt: 'Safe?', if: 'Edit' }),
+        entry({ type: HookType.Command, command: 'b', if: '' }),
+      ],
+    });
+
+    expect(listed.map((row) => row.condition)).toEqual([
+      'Bash(rm *)',
+      'Edit',
+      undefined,
+    ]);
+  });
+
   it('reads timeout and statusMessage from every hook type', () => {
     const listed = rows({
       entries: () => [

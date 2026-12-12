@@ -47,7 +47,7 @@ import sidebarStyles from './WebShellSidebar.module.css';
 import workspaceStyles from './WorkspaceSection.module.css';
 
 interface StandaloneRecentsProps {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   clientSort?: ArchivedSessionSort;
   archiveState: DaemonSessionArchiveState;
   currentSessionId?: string;

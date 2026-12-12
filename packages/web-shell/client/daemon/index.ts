@@ -136,6 +136,7 @@ export type {
   DaemonUsageDashboardOptions,
   DaemonWorkspaceActions,
   DaemonWorkspaceContextValue,
+  DaemonInitialCapabilities,
   DaemonWorkspaceProviderProps,
   DaemonWorkspaceStatus,
   ResourceResult,
@@ -163,6 +164,7 @@ export {
 export { DAEMON_APPROVAL_MODES } from '@qwen-code/sdk/daemon';
 export type {
   DaemonApprovalMode,
+  DaemonCapabilities,
   DaemonAuthProviderBaseUrlOption,
   DaemonAuthProviderCatalog,
   DaemonAuthProviderDescriptor,
@@ -197,6 +199,9 @@ export type {
   DaemonStatusReportSession,
   DaemonMetricsSeriesBucket,
   DaemonSlowRouteSummary,
+  DaemonDiskSpaceLevel,
+  DaemonDiskSpaceMountSnapshot,
+  DaemonDiskSpaceSnapshot,
   DaemonWorkspaceAgentDetail,
   DaemonWorkspaceAgentSummary,
   DaemonWorkspaceGenerationEvent,

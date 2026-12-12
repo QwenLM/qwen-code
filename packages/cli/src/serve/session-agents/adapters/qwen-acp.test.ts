@@ -213,7 +213,7 @@ describe('createQwenAcpAdapter', () => {
         SESSION_ID,
         'p1',
         { outcome: { outcome: 'cancelled' } },
-        undefined,
+        { abandonedPermission: true },
       ),
     );
 
@@ -224,7 +224,7 @@ describe('createQwenAcpAdapter', () => {
         SESSION_ID,
         'p2',
         { outcome: { outcome: 'cancelled' } },
-        undefined,
+        { abandonedPermission: true },
       ),
     );
     expect(asked).toEqual(['p1']);

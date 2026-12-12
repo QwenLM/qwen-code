@@ -1510,3 +1510,183 @@ describe('tool name carried only by the lifecycle metadata', () => {
     expect(state.blocks).toHaveLength(0);
   });
 });
+
+describe('incremental trimmed tool and permission eviction', () => {
+  it('caps TRIMMED_TOOL_BLOCK_ID sentinels in FIFO order, clears dangling parentBlockId, and matches deserialized fallback', () => {
+    const maxBlocks = 4;
+    let fast = createDaemonTranscriptState({
+      maxBlocks,
+      retainSubagentBlocks: true,
+      now: 0,
+    });
+    // Build a parent tool block (call-0), a child tool block referencing it (call-1),
+    // then push enough tool calls to evict call-0 and overflow maxBlocks trimmed entries.
+    const events = [
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-0',
+        title: 'parent',
+        status: 'completed' as const,
+      },
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-1',
+        title: 'child',
+        status: 'completed' as const,
+        parentToolCallId: 'call-0',
+      },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        type: 'tool.update' as const,
+        toolCallId: `call-${idx + 2}`,
+        title: `tool-${idx + 2}`,
+        status: 'completed' as const,
+      })),
+    ];
+
+    // Feed events one by one (driving repeated trimTranscriptState evictions).
+    for (let i = 0; i < events.length; i += 1) {
+      fast = reduceDaemonTranscriptEvents(fast, [events[i]!], {
+        maxBlocks,
+        retainSubagentBlocks: true,
+        now: i + 1,
+      });
+      if (i === 1) {
+        const child = fast.blocks.find(
+          (b) => b.kind === 'tool' && b.toolCallId === 'call-1',
+        );
+        expect(child?.kind).toBe('tool');
+        expect(
+          child?.kind === 'tool' ? child.parentBlockId : undefined,
+        ).toBeDefined();
+      }
+      if (i === 4) {
+        // Right after call-0 is evicted while call-1 still survives,
+        // call-1's dangling parentBlockId must be cleared.
+        const child = fast.blocks.find(
+          (b) => b.kind === 'tool' && b.toolCallId === 'call-1',
+        );
+        expect(child?.kind).toBe('tool');
+        expect(
+          child?.kind === 'tool' ? child.parentBlockId : 'missing',
+        ).toBeUndefined();
+      }
+    }
+
+    expect(fast.blocks).toHaveLength(maxBlocks);
+    // Live entries: call-10..call-13 (4). Trimmed sentinels capped to maxBlocks (4): call-6..call-9.
+    const trimmedCallIds = Object.entries(fast.toolBlockByCallId)
+      .filter(([, blockId]) => blockId === '__trimmed_tool_block__')
+      .map(([callId]) => callId);
+    expect(trimmedCallIds).toEqual(['call-6', 'call-7', 'call-8', 'call-9']);
+    expect(fast.toolBlockByCallId['call-0']).toBeUndefined();
+    expect(fast.toolBlockByCallId['call-5']).toBeUndefined();
+
+    // Deserialized state (no WeakMap entry) falls back to full scan and yields identical trimming.
+    const deserialized = JSON.parse(JSON.stringify(fast)) as typeof fast;
+    const afterDeserializedTrim = reduceDaemonTranscriptEvents(
+      deserialized,
+      [
+        {
+          type: 'tool.update',
+          toolCallId: 'call-14',
+          title: 'tool-14',
+          status: 'completed',
+        },
+      ],
+      { maxBlocks, now: 99 },
+    );
+    const afterFastTrim = reduceDaemonTranscriptEvents(
+      fast,
+      [
+        {
+          type: 'tool.update',
+          toolCallId: 'call-14',
+          title: 'tool-14',
+          status: 'completed',
+        },
+      ],
+      { maxBlocks, now: 99 },
+    );
+    expect(afterFastTrim.toolBlockByCallId).toEqual(
+      afterDeserializedTrim.toolBlockByCallId,
+    );
+    expect(afterFastTrim.blocks).toEqual(afterDeserializedTrim.blocks);
+  });
+
+  it('removes a recreated trimmed tool call from the FIFO eviction set before end-of-dispatch trim', () => {
+    const maxBlocks = 3;
+    let fast = createDaemonTranscriptState({ maxBlocks, now: 0 });
+    let oracle = JSON.parse(JSON.stringify(fast)) as typeof fast;
+    const steps = [
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-a',
+        title: 'a',
+        status: 'completed' as const,
+      },
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'plan-1',
+        toolKind: 'updated_plan' as const,
+        title: 'plan 1',
+        status: 'completed' as const,
+      },
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-b',
+        title: 'b',
+        status: 'completed' as const,
+      },
+      // Evicts call-a -> tracked = [call-a]
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-c',
+        title: 'c',
+        status: 'completed' as const,
+      },
+      // Evicts plan-1 -> tracked = [call-a, plan-1]
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-d',
+        title: 'd',
+        status: 'completed' as const,
+      },
+      // Evicts call-b -> tracked = [call-a, plan-1, call-b] (size 3 === maxBlocks)
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-e',
+        title: 'e',
+        status: 'completed' as const,
+      },
+      // Recreates plan-1 via shouldRecreateTrimmedToolBlock (toolKind === 'updated_plan').
+      // Deleting plan-1 from trimmedToolCallIdSets when the recreated block is registered keeps
+      // tracked = [call-a, call-b, call-c] (size 3 === maxBlocks), so call-a survives end-of-dispatch trim.
+      // Without that delete, end-of-dispatch trim sees size 4 and evicts call-a early.
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'plan-1',
+        toolKind: 'updated_plan' as const,
+        title: 'plan 2',
+        status: 'completed' as const,
+      },
+    ];
+
+    for (let i = 0; i < steps.length; i += 1) {
+      fast = reduceDaemonTranscriptEvents(fast, [steps[i]!], {
+        maxBlocks,
+        now: i + 1,
+      });
+      oracle = reduceDaemonTranscriptEvents(
+        JSON.parse(JSON.stringify(oracle)) as typeof fast,
+        [steps[i]!],
+        { maxBlocks, now: i + 1 },
+      );
+    }
+
+    expect(fast.toolBlockByCallId['call-a']).toBe('__trimmed_tool_block__');
+    expect(fast.toolBlockByCallId['call-b']).toBe('__trimmed_tool_block__');
+    expect(fast.toolBlockByCallId['call-c']).toBe('__trimmed_tool_block__');
+    expect(fast.toolBlockByCallId['plan-1']).not.toBe('__trimmed_tool_block__');
+    expect(fast.toolBlockByCallId).toEqual(oracle.toolBlockByCallId);
+  });
+});

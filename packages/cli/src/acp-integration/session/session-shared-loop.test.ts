@@ -1604,62 +1604,26 @@ describe('Session', () => {
       expect(result.stopReason).toBe(stopReason);
     });
 
-    it('reports a turn whose exhausted output recovery stayed truncated as max_tokens', async () => {
-      // Bounded recovery gives the response up when it runs out of attempts,
-      // so the round ends with the response still cut off and the client
-      // would otherwise read the partial answer as complete.
-      useSharedRounds([text('Half an ans'), finished(FinishReason.MAX_TOKENS)]);
-
-      const result = await prompt();
-
-      expect(result.stopReason).toBe('max_tokens');
-    });
-
-    it('reports a completed turn as end_turn', async () => {
-      useSharedRounds([text('Done.'), finished(FinishReason.STOP)]);
-
-      const result = await prompt();
-
-      expect(result.stopReason).toBe('end_turn');
-    });
-
-    it('reports a retried round that completes the answer as end_turn', async () => {
-      // The MAX_TOKENS finish belonged to the abandoned attempt; the retried
-      // round's own STOP finish must decide the stop reason.
-      useSharedRounds([
-        text('Half an ans'),
-        finished(FinishReason.MAX_TOKENS),
-        {
-          type: core.LlmEventType.Retry,
-          isContinuation: false,
-        } as unknown as RoundEvent,
-        text('The whole answer, redone.'),
-        finished(FinishReason.STOP),
-      ]);
-
-      const result = await prompt();
-
-      expect(result.stopReason).toBe('end_turn');
-    });
-
-    it('keeps a failed-continuation rollback truncated as max_tokens', async () => {
-      // A continuation retry that fails rolls back with a synthetic terminal
-      // MAX_TOKENS (core emits the truthful reason): the user-visible answer
-      // is still cut off, so the turn must not resolve end_turn.
-      useSharedRounds([
-        text('Half an ans'),
-        finished(FinishReason.MAX_TOKENS),
-        {
-          type: core.LlmEventType.Retry,
-          isContinuation: true,
-        } as unknown as RoundEvent,
-        finished(FinishReason.MAX_TOKENS),
-      ]);
-
-      const result = await prompt();
-
-      expect(result.stopReason).toBe('max_tokens');
-    });
+    it.each([
+      [undefined, FinishReason.MAX_TOKENS, 'max_tokens'],
+      [undefined, FinishReason.STOP, 'end_turn'],
+      [false, FinishReason.STOP, 'end_turn'],
+      [true, FinishReason.MAX_TOKENS, 'max_tokens'],
+    ] as const)(
+      'uses the final finish (continuation=%s, reason=%s) for %s',
+      async (isContinuation, reason, expected) => {
+        const events = [text('Half an ans')];
+        if (isContinuation !== undefined) {
+          events.push(finished(FinishReason.MAX_TOKENS), {
+            type: core.LlmEventType.Retry,
+            isContinuation,
+          } as unknown as RoundEvent);
+          if (!isContinuation) events.push(text('The whole answer, redone.'));
+        }
+        useSharedRounds([...events, finished(reason)]);
+        expect((await prompt()).stopReason).toBe(expected);
+      },
+    );
 
     it('rejects a prompt whose model round the client stopped as a loop', async () => {
       useSharedRounds([

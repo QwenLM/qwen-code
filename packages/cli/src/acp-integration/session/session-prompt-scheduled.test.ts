@@ -23,6 +23,7 @@ import {
   mockLlmClient,
   mockMemoryManager,
   mockToolRegistry,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -33,7 +34,6 @@ import { resolveHomeLoopResolverRoots } from './Session.js';
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
-import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 
 import { CHANNEL_PROMPT_META_KEY } from '@qwen-code/channel-base';
 
@@ -43,6 +43,7 @@ describe('Session', () => {
   describe('prompt', () => {
     describe('auto-compress', () => {
       it('wraps tool execution with the sleep inhibitor (acquire before execute, release after)', async () => {
+        pinLegacyLoop();
         const releaseSpy = vi.fn();
         const acquireSpy = vi
           .spyOn(core, 'acquireSleepInhibitor')
@@ -112,6 +113,7 @@ describe('Session', () => {
       });
 
       it('stops tool response follow-up before sending when the session token limit is exceeded', async () => {
+        pinLegacyLoop();
         const executeSpy = vi.fn().mockResolvedValue({
           llmContent: 'file contents',
           returnDisplay: 'file contents',
@@ -204,6 +206,7 @@ describe('Session', () => {
       });
 
       it('runs automatic compression before Stop-hook continuation sends', async () => {
+        pinLegacyLoop();
         const messageBus = {
           request: vi
             .fn()
@@ -277,6 +280,7 @@ describe('Session', () => {
       });
 
       it('skips automatic compression after the first Stop-hook continuation', async () => {
+        pinLegacyLoop();
         const messageBus = {
           request: vi
             .fn()
@@ -346,6 +350,7 @@ describe('Session', () => {
       });
 
       it('stops Stop-hook continuation before sending when the session token limit is exceeded', async () => {
+        pinLegacyLoop();
         agentTelemetry.getActiveInteractionSpan.mockReturnValue(
           agentTelemetry.span,
         );
@@ -438,6 +443,7 @@ describe('Session', () => {
       });
 
       it('runs automatic compression before cron-fired ACP prompt sends', async () => {
+        pinLegacyLoop();
         const scheduler = {
           size: 1,
           hasPendingWork: true,
@@ -595,56 +601,6 @@ describe('Session', () => {
         const capture = agentTelemetry.captures[0]!;
         expect(capture.restartAttempt).toHaveBeenCalledWith(false);
         expect(capture.writeToSpan).toHaveBeenCalledWith(agentTelemetry.span);
-      });
-
-      it('still delivers the partial answer a truncated channel turn produced', async () => {
-        // The turn outcome stays `end_turn` inside the package, so the
-        // delivery gate keeps running; only the ACP reply says the answer is
-        // incomplete. Rewriting the stop reason here instead would swallow the
-        // partial answer: the user gets neither the text nor an error.
-        vi.useFakeTimers();
-        agentTelemetry.getActiveInteractionSpan.mockReturnValue(
-          agentTelemetry.span,
-        );
-        mockChat.sendMessageStream = vi.fn().mockResolvedValue(
-          createStreamWithChunks([
-            {
-              type: core.StreamEventType.CHUNK,
-              value: {
-                candidates: [
-                  {
-                    content: { parts: [{ text: 'Half an ans' }] },
-                    finishReason: FinishReason.MAX_TOKENS,
-                  },
-                ],
-              },
-            },
-          ]),
-        );
-
-        await expect(
-          session.prompt({
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'hello' }],
-            _meta: {
-              'qwen.daemon.channelDelivery': {
-                deliveryId: 'prompt-1',
-                target: {
-                  channelName: 'dingtalk',
-                  type: 'user',
-                  id: 'user-1',
-                },
-              },
-            },
-          }),
-        ).resolves.toMatchObject({ stopReason: 'max_tokens' });
-
-        await vi.runOnlyPendingTimersAsync();
-        vi.useRealTimers();
-        expect(mockClient.extMethod).toHaveBeenCalledWith(
-          'qwen/control/channel-delivery',
-          expect.objectContaining({ text: 'Half an ans' }),
-        );
       });
 
       it('does not apply the turn-result limit to channel delivery text', async () => {
@@ -838,6 +794,7 @@ describe('Session', () => {
       });
 
       it('rejects a delivery-marked turn when loop protection stops it', async () => {
+        pinLegacyLoop();
         // The delivery meta alone does not classify a turn as a channel
         // turn: the loop-detected stop rejects like any foreground prompt
         // instead of resolving end_turn, and the failed turn schedules no
@@ -902,6 +859,7 @@ describe('Session', () => {
       });
 
       it('keeps a channel-prompt-meta turn graceful when loop protection stops it', async () => {
+        pinLegacyLoop();
         // DaemonChannelBridge/AcpBridge channel tasks prompt with
         // CHANNEL_PROMPT_META_KEY; the authenticated classification must
         // resolve end_turn so the bridge emits promptComplete with the
@@ -952,6 +910,7 @@ describe('Session', () => {
       });
 
       it('replaces the prompt candidate with a Stop-hook continuation final', async () => {
+        pinLegacyLoop();
         agentTelemetry.getActiveInteractionSpan.mockReturnValue(
           agentTelemetry.span,
         );
@@ -1044,6 +1003,7 @@ describe('Session', () => {
       });
 
       it('does not extract a fresh channel turn stopped by loop protection in a Stop continuation', async () => {
+        pinLegacyLoop();
         const messageBus = {
           request: vi.fn().mockResolvedValue({
             success: true,
@@ -1274,6 +1234,7 @@ describe('Session', () => {
       });
 
       it('does not submit delivery when the prompt hits the token limit', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         mockLlmClient.tryCompressChat.mockResolvedValueOnce({
           originalTokenCount: 101,
@@ -3496,6 +3457,7 @@ describe('Session', () => {
       });
 
       it('re-expands the full loop.md block after an auto-compaction resets the resolver cache', async () => {
+        pinLegacyLoop();
         // LoopTickResolver.resetCache() is unit-tested in isolation; this pins
         // the Session-level wiring: an auto-compaction in the send path
         // (#sendMessageStreamWithAutoCompression) must reset the resolver so the
@@ -3584,6 +3546,7 @@ describe('Session', () => {
       });
 
       it('stops cron-fired ACP prompt before sending when the session token limit is exceeded', async () => {
+        pinLegacyLoop();
         let cronCallback: ((job: { prompt: string }) => void) | undefined;
         const scheduler = {
           size: 1,
@@ -3691,6 +3654,7 @@ describe('Session', () => {
       });
 
       it('persists a cron prompt preserved after send preparation is cancelled', async () => {
+        pinLegacyLoop();
         const scheduler = {
           size: 1,
           hasPendingWork: true,
