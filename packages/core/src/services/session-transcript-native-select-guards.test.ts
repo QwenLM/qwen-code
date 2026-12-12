@@ -197,6 +197,10 @@ describeGuards('session-transcript-native-select admission and guards', () => {
   it('skips anchored turn expansion when the expansion byte budget is exceeded', async () => {
     const sessionId = '77777777-7777-4777-8777-000000000005';
     const records = chain(sessionId, 8, 8192);
+    // r4 must be a realtime navigation record, not a replay page start: a
+    // plain user record is itself a page boundary, so the selector would
+    // early-return at the anchor and never consult the expansion budget.
+    records[4]!['subtype'] = 'realtime_message';
     await writeRecords(sessionId, records);
     vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
     const filePath = reader.getSessionFilePath(sessionId);
@@ -214,9 +218,9 @@ describeGuards('session-transcript-native-select admission and guards', () => {
       },
       workspaceDir,
     );
-    // The anchor is a mid-turn assistant record's turn start r4; a tiny
-    // expansion budget must keep the page at the anchor instead of pulling
-    // the whole turn in.
+    // The nearest replay boundary before the realtime anchor r4 is the
+    // assistant record r3; a tiny expansion budget must keep the page at
+    // the anchor instead of pulling r3's turn in.
     setSessionTranscriptExpandedPageBytesForTest(64);
     const anchored = await observe(() =>
       reader.readPage(sessionId, {
@@ -229,7 +233,10 @@ describeGuards('session-transcript-native-select admission and guards', () => {
       SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES,
     );
     expect(anchored.events.map((event) => event.mode)).toEqual(['rust']);
-    expect(anchored.value.records[0]?.uuid).toBe('r4');
+    expect(anchored.value.records.map((record) => record.uuid)).toEqual([
+      'r4',
+      'r5',
+    ]);
     expect(anchored.value.targetRecordId).toBe('r4');
   });
 
