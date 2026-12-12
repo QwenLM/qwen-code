@@ -89,7 +89,8 @@ import {
   type ManagedArchivedSessionsStatus,
 } from './ManagedArchivedSessions';
 import { isManagedSessionRunning } from './managed-agent-provider';
-import { ManagedToolResultPanel } from './ManagedToolResultPanel';
+import { ManagedRightPanel } from './ManagedRightPanel';
+import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
@@ -732,6 +733,20 @@ function ManagedSessionsContent({
     if (detail.summary && !detail.summary.capabilities.artifacts)
       setOutputTarget(undefined);
   }, [detail.summary]);
+  const canDockRightPanel = useIsLargeScreen('(min-width: 1001px)');
+  const outputPanelVisible = Boolean(
+    interactive &&
+      outputTarget &&
+      outputTarget.sessionId === sessionId &&
+      sessionId &&
+      (!summary || summary.capabilities.artifacts) &&
+      provider.toolResults,
+  );
+  // The wide task panel owns the dock; the right panel floats over it rather
+  // than squeezing the chat column, mirroring the daemon split-view choice.
+  const rightPanelFloating = taskPanelOpen && wideTasks;
+  const rightPanelDocked =
+    outputPanelVisible && canDockRightPanel && !rightPanelFloating;
   // The library belongs to the workspace, not the open session: it survives
   // session selection and clears only when the provider identity changes.
   const [artifactLibraryWorkspace, setArtifactLibraryWorkspace] = useState<{
@@ -2658,7 +2673,13 @@ function ManagedSessionsContent({
                   ? 'minmax(0,1fr) 360px'
                   : 'minmax(180px,240px) minmax(0,1fr) 360px',
               }
-            : undefined
+            : rightPanelDocked
+              ? {
+                  gridTemplateColumns: home
+                    ? 'minmax(0,1fr) minmax(320px,420px)'
+                    : 'minmax(180px,240px) minmax(0,1fr) minmax(320px,420px)',
+                }
+              : undefined
         }
       >
         {hostSessionOnly
@@ -3740,21 +3761,6 @@ function ManagedSessionsContent({
             <div className="flex shrink-0 justify-end">{cancelButton}</div>
           )}
           {interactive &&
-            outputTarget &&
-            outputTarget.sessionId === sessionId &&
-            sessionId &&
-            (!summary || summary.capabilities.artifacts) &&
-            provider.toolResults && (
-              <ManagedToolResultPanel
-                key={`${sessionId}:${outputTarget.itemId ?? 'all'}`}
-                reader={provider.toolResults}
-                sessionId={sessionId}
-                clientId={clientId}
-                itemId={outputTarget.itemId}
-                onClose={() => setOutputTarget(undefined)}
-              />
-            )}
-          {interactive &&
             artifactLibraryWorkspace &&
             provider.workspaceArtifacts &&
             provider.toolResults && (
@@ -3804,6 +3810,28 @@ function ManagedSessionsContent({
             }}
           />
         )}
+        {interactive &&
+          outputTarget &&
+          outputTarget.sessionId === sessionId &&
+          sessionId &&
+          (!summary || summary.capabilities.artifacts) &&
+          provider.toolResults && (
+            <ManagedRightPanel
+              key={sessionId}
+              reader={provider.toolResults}
+              provider={provider}
+              capabilities={summary?.capabilities}
+              running={Boolean(active)}
+              sessionId={sessionId}
+              clientId={clientId}
+              initialItemId={outputTarget.itemId}
+              onClose={() => setOutputTarget(undefined)}
+              floating={rightPanelFloating}
+              restoreFocus={() =>
+                (sessionsNavRef.current ?? pageRef.current)?.focus()
+              }
+            />
+          )}
         {/* Keep the panel mounted while the user has it open, independent of
             transient dips: `interactive` goes false when a side panel opens and
             the summary is briefly absent during a reload. Unmounting here would
