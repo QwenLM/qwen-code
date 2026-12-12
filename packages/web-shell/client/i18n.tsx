@@ -2356,6 +2356,28 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.gate.hint':
     'Runs from the project directory before each scheduled fire, outside the model. Exit 0 with output wakes the session with that output attached as data; exit 0 with nothing on stdout skips the fire with no turn; a non-zero exit reports only its stderr, and only when the gate starts failing. It runs unattended only where the session would run the same command without asking — a saved Monitor(…) or Bash(…) rule, a read-only command, or an auto or yolo session; otherwise every fire is blocked.',
   'scheduledTasks.gate.cardPrefix': 'Gate:',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'watchManagement.all': 'All',
+        'watchManagement.attention': 'Needs attention',
+        'watchManagement.fixing': 'Fixing',
+        'watchManagement.normal': 'Watching',
+        'watchManagement.ended': 'Finished',
+        'watchManagement.search': 'Search #number, repository or session title',
+        'watchManagement.noResults': 'No matching watches',
+        'watchManagement.here': 'This session',
+        'watchManagement.other': 'Another session',
+        'watchManagement.interval': (v) => `Every ${v?.minutes} min`,
+        'watchManagement.inPlace': 'In place',
+        'watchManagement.worktree': 'Separate worktree',
+        'watchManagement.reply': 'Reply',
+        'watchManagement.resolve': 'Resolve threads',
+        'watchManagement.on': 'On',
+        'watchManagement.off': 'Off',
+        'watchManagement.passing': 'CI passing',
+        'watchManagement.none': 'No checks',
+      } satisfies Messages)),
   'autofixPrWatches.title': 'PR watches',
   'autofixPrWatches.description':
     'The /autofix-pr watches of your workspaces: what each round did, and what waits for you.',
@@ -3115,6 +3137,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.insertTip': 'Insert into the current turn',
   'queue.insertCommandDisabled': 'Commands cannot be inserted mid-turn',
   'queue.sendNow': 'Send now',
+  'queue.sendAll': 'Send all now',
+  'queue.thisTurn': 'This turn',
+  'queue.midTurnCount': (v) => `${v?.count} queued for this turn`,
   'queue.sendNowTip':
     'Send queued messages now. May interrupt the current response or tools. Eligible shell commands continue in the background.',
   'queue.sendNowFailed': 'Failed to send queued messages now',

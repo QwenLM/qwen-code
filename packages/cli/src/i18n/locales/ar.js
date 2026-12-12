@@ -798,6 +798,9 @@ export default {
   'Stopped because': 'توقف بسبب',
   'Version:': 'الإصدار:',
   'Status:': 'الحالة:',
+  'Key:': 'المفتاح:',
+  'Mute:': 'الكتم:',
+  'Health:': 'الحالة الصحية:',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'هل أنت متأكد أنك تريد إلغاء تثبيت الإضافة "{{name}}"؟',
   'This action cannot be undone.': 'لا يمكن التراجع عن هذا الإجراء.',
@@ -815,7 +818,11 @@ export default {
   'disabled (not approved)': 'معطّل (غير معتمد)',
   'disabled (rejected)': 'معطّل (مرفوض)',
   'disabled (folder not trusted)': 'معطّل (المجلد غير موثوق)',
+  'disabled (persistently disabled in settings)':
+    'معطّل (معطّل بشكل دائم في الإعدادات)',
   'disabled (turned off for this session)': 'معطّل (موقف لهذه الجلسة)',
+  'disabled (auto-muted after repeated failures)':
+    'معطّل (كتم تلقائي بعد إخفاقات متكررة)',
   'View Details': 'عرض التفاصيل',
   'Update failed:': 'فشل التحديث:',
   'Updating {{name}}...': 'جارٍ تحديث {{name}}...',
@@ -3068,7 +3075,6 @@ export default {
   'disabled (hooks.disabled)': 'معطل (hooks.disabled)',
   'Space or d to toggle · Enter to select · Esc to go back':
     'مسافة أو d للتبديل · Enter للاختيار · Esc للرجوع',
-  'Health:': 'الحالة:',
   'Press Space or d to toggle this hook.': 'اضغط مسافة أو d لتبديل هذا الخطاف.',
   'Space or d to toggle · Esc to go back': 'مسافة أو d للتبديل · Esc للرجوع',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':

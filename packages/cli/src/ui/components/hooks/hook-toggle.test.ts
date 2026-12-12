@@ -436,7 +436,7 @@ describe('toggleHookFromDialog', () => {
     ).toBe('approved');
     expect(pendingCalls).toEqual([[false, false]]);
 
-    // Negative control 1: a pending or rejected block is never auto-approved.
+    // Negative control 1: a rejected block remains rejected when hooks.disabled changes.
     await loadHookApprovals().setState(
       getProjectHooksForApproval(settings)!,
       'rejected',
@@ -444,7 +444,7 @@ describe('toggleHookFromDialog', () => {
     writeDisabledEntries(settings, SettingScope.Workspace, [wsKey]);
     expect(
       getProjectHooksApprovalState(getProjectHooksForApproval(settings)),
-    ).toBe('pending');
+    ).toBe('rejected');
 
     // Negative control 2: an external on-disk edit adding a hook or settings.env
     // while the session holds an older approved snapshot must NOT be auto-approved.

@@ -157,14 +157,18 @@ public class ManagedSessionStoreController {
     }
 
     @PostMapping("/user-messages:claim")
-    // The claim joins this transaction, so it sets the queue's isolation level.
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Object claimUserMessages(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @RequestBody QueueClaim request) {
-        String status = store.authorizeOrdinaryStatus(tenant.tenantId(), sessionId, writerToken,
-                new ManagedSessionStoreModels.AuthorizeLifecycleRequest(request.workspaceId(), request.writerId(), request.writerGeneration(), null));
-        return userMessages.claimWithLockedSession(tenant.tenantId(), sessionId, status, request.promptId(), request.initialOnly());
+        var owner = new ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                request.workspaceId(), request.writerId(), request.writerGeneration(), null);
+        // Most claims find nothing; one lock-free read answers them without a transaction.
+        if (store.ordinaryClaimFindsNothing(tenant.tenantId(), sessionId, writerToken, owner)) {
+            return List.of();
+        }
+        return userMessages.claimAuthorized(tenant.tenantId(), sessionId,
+                () -> store.authorizeOrdinaryStatus(tenant.tenantId(), sessionId, writerToken, owner),
+                request.promptId(), request.initialOnly());
     }
 
     @PostMapping("/approval:query")

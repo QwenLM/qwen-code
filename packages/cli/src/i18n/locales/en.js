@@ -780,6 +780,9 @@ export default {
   'Stopped because': 'Stopped because',
   'Version:': 'Version:',
   'Status:': 'Status:',
+  'Key:': 'Key:',
+  'Mute:': 'Mute:',
+  'Health:': 'Health:',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Are you sure you want to uninstall extension "{{name}}"?',
   'This action cannot be undone.': 'This action cannot be undone.',
@@ -798,8 +801,12 @@ export default {
   'disabled (not approved)': 'disabled (not approved)',
   'disabled (rejected)': 'disabled (rejected)',
   'disabled (folder not trusted)': 'disabled (folder not trusted)',
+  'disabled (persistently disabled in settings)':
+    'disabled (persistently disabled in settings)',
   'disabled (turned off for this session)':
     'disabled (turned off for this session)',
+  'disabled (auto-muted after repeated failures)':
+    'disabled (auto-muted after repeated failures)',
   'View Details': 'View Details',
   'Update failed:': 'Update failed:',
   'Updating {{name}}...': 'Updating {{name}}...',
@@ -3126,7 +3133,6 @@ export default {
   'disabled (hooks.disabled)': 'disabled (hooks.disabled)',
   'Space or d to toggle · Enter to select · Esc to go back':
     'Space or d to toggle · Enter to select · Esc to go back',
-  'Health:': 'Health:',
   'Press Space or d to toggle this hook.':
     'Press Space or d to toggle this hook.',
   'Space or d to toggle · Esc to go back':

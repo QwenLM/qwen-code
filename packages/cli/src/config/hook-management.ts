@@ -15,10 +15,6 @@ import { describeHookConfig } from '@qwen-code/qwen-code-core/hooks/hooks-listin
 import { hookRegistryIdentity } from '@qwen-code/qwen-code-core/hooks/hookRegistry.js';
 import { SettingScope } from './settings.js';
 import type { LoadedSettings } from './settings.js';
-import {
-  getProjectHooksForApproval,
-  preserveProjectHooksApprovalSync,
-} from './hook-approvals.js';
 import { inspectHookHealth } from './hook-health.js';
 import type { HookHealthStatus } from './hook-health.js';
 import {
@@ -652,23 +648,6 @@ export function writeDisabledEntries(
       'workspace settings are not active here; use --scope user.',
     );
   }
-  const previousApproval =
-    scope === SettingScope.Workspace &&
-    isWorkspaceEffective(settings) &&
-    typeof settings.getProjectHooks === 'function' &&
-    settings.workspace?.path
-      ? getProjectHooksForApproval(settings)
-      : undefined;
-  // Deep-clone before setValue mutates originalSettings.hooks in place so
-  // preserveProjectHooksApprovalSync can verify nothing outside hooks.disabled
-  // changed on disk.
-  const previousApprovalSnapshot = previousApproval
-    ? structuredClone({
-        root: previousApproval.root,
-        hooks: previousApproval.hooks,
-        env: previousApproval.env,
-      })
-    : undefined;
   const deduped = dedupeEntries(entries);
   settings.setValue(
     scope,
@@ -681,12 +660,6 @@ export function writeDisabledEntries(
   // setValue preserves the raw fields; reread to restore their resolved view.
   if (!settings.reloadScopesFromDiskAtomically([scope])) {
     throw new HookSettingsReadbackError(scope);
-  }
-  if (previousApprovalSnapshot) {
-    const nextApproval = getProjectHooksForApproval(settings);
-    if (nextApproval) {
-      preserveProjectHooksApprovalSync(previousApprovalSnapshot, nextApproval);
-    }
   }
 }
 

@@ -16,10 +16,7 @@ import {
   isCommandHookArgs,
   isNonBlankHookCommand,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
-import {
-  atomicWriteFile,
-  atomicWriteFileSync,
-} from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { atomicWriteFile } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import stripJsonComments from 'strip-json-comments';
 import { normalizeProjectRoot } from './approval-project-root.js';
@@ -186,13 +183,58 @@ export function hashProjectHooks(
   return hashHookBlock(approval, hasExecFormHook(approval.hooks));
 }
 
+function stripPerHookEnabledFlag(eventDefinitions: unknown): unknown {
+  if (!Array.isArray(eventDefinitions)) {
+    return eventDefinitions;
+  }
+  return eventDefinitions.map((definition) => {
+    if (!isRecord(definition) || !Array.isArray(definition['hooks'])) {
+      return definition;
+    }
+    const clonedDef: Record<string, unknown> = Object.create(null);
+    for (const [key, value] of Object.entries(definition)) {
+      if (key === 'hooks') {
+        clonedDef[key] = (value as unknown[]).map((hook) => {
+          if (!isRecord(hook)) return hook;
+          const clonedHook: Record<string, unknown> = Object.create(null);
+          for (const [hk, hv] of Object.entries(hook)) {
+            // `summarizeProjectHooks` displays every runnable hook regardless
+            // of `enabled`, so toggling `enabled` on a reviewed hook never
+            // introduces an unreviewed command and must keep approval intact.
+            if (hk !== 'enabled') {
+              clonedHook[hk] = hv;
+            }
+          }
+          return clonedHook;
+        });
+      } else {
+        clonedDef[key] = value;
+      }
+    }
+    return clonedDef;
+  });
+}
+
 function hashHookBlock(
   approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
   execForm: boolean,
 ): string {
+  // Remove non-executable disable metadata (`hooks.disabled` and nested
+  // per-hook `enabled`) while preserving every other raw key (including own
+  // `__proto__`) for the reviewed-block identity.
+  const reviewedHooks: Record<string, unknown> = Object.create(null);
+  for (const [event, definition] of Object.entries(approval.hooks)) {
+    if (event === 'disabled') continue;
+    reviewedHooks[event] = HOOK_EVENTS.has(event)
+      ? stripPerHookEnabledFlag(definition)
+      : definition;
+  }
   const stable = JSON.stringify(
     {
-      hooks: approval.hooks,
+      // Approval covers commands that run, not metadata like hooks.disabled.
+      // It can never create a runnable hook, and must not silently invalidate
+      // a reviewed list while leaving the dialog byte-identical.
+      hooks: reviewedHooks,
       env: approval.env,
       // Before exec form, a command hook with `args` was skipped and left out
       // of the approval prompt, or run through the shell. Binding exec form
@@ -521,71 +563,20 @@ export function getProjectHooksApprovalState(
   return approval ? loadHookApprovals().getState(approval) : undefined;
 }
 
-function hashProjectHooksWithoutDisabled(
-  approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
-): string {
-  const { disabled: _ignoredDisabled, ...hooksWithoutDisabled } =
-    approval.hooks;
-  return hashHookBlock(
-    { hooks: hooksWithoutDisabled, env: approval.env },
-    hasExecFormHook(hooksWithoutDisabled),
-  );
-}
-
-/**
- * Re-binds an already-approved record when this tool itself edits only
- * `hooks.disabled` in `.qwen/settings.json`. Never approves a pending or
- * rejected block, never approves concurrent external changes to any hook
- * definition or env source, never overwrites a corrupt approval file, and
- * skips if another process changed the record since `previous` was read.
- */
-export function preserveProjectHooksApprovalSync(
-  previous: Pick<ProjectHooksApproval, 'root' | 'hooks' | 'env'>,
-  next: Pick<ProjectHooksApproval, 'root' | 'hooks' | 'env'>,
-): void {
-  if (
-    hashProjectHooksWithoutDisabled(previous) !==
-    hashProjectHooksWithoutDisabled(next)
-  ) {
-    return;
-  }
-  const previousHash = hashProjectHooks(previous);
-  const nextHash = hashProjectHooks(next);
-  if (previousHash === nextHash) return;
-  const filePath = getHookApprovalsPath();
-  const { config, errors } = readHookApprovals(filePath);
-  if (errors.length > 0) return;
-  const key = normalizeProjectRoot(previous.root);
-  const record: unknown = config[key];
-  if (
-    !isRecord(record) ||
-    record['status'] !== 'approved' ||
-    record['hash'] !== previousHash
-  ) {
-    return;
-  }
-  Object.defineProperty(config, key, {
-    value: { hash: nextHash, status: 'approved' satisfies HookApprovalStatus },
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  atomicWriteFileSync(filePath, JSON.stringify(config, null, 2), {
-    mode: 0o600,
-    forceMode: true,
-  });
-}
-
 /** Sets the session's gate from the stored decision and returns it. */
 export function applyProjectHooksApproval(
   config: {
     setProjectHooksPendingApproval(pending: boolean, rejected?: boolean): void;
+    setProjectHooksApproval?(
+      approval: ProjectHooksApproval | undefined,
+      state: HookApprovalState | undefined,
+    ): void;
     isExplicitlyTrustedFolder?(): boolean;
   },
   approval: ProjectHooksApproval | undefined,
 ): HookApprovalState | undefined {
   const state = getProjectHooksApprovalState(approval);
+  config.setProjectHooksApproval?.(approval, state);
   // Explicit folder trust is the co-equal authority (same rule as the
   // startup gate): re-applying the store must not re-pend a trusted
   // folder's hooks on a `/hooks` reload or a YOLO exit. Only an explicit

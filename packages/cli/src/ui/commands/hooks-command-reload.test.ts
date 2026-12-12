@@ -12,6 +12,7 @@ import { Config, HookSystem } from '@qwen-code/qwen-code-core';
 import {
   loadSettings,
   LoadedSettings,
+  SettingScope,
   type Settings,
   type SettingsFile,
 } from '../../config/settings.js';
@@ -549,8 +550,25 @@ describe('/hooks reload with real settings files', () => {
 
   it('reports an inactive hook system instead of claiming a completed reload', async () => {
     const { config, settings, context } = await setup();
+    fs.writeFileSync(
+      settings.user.path,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              hooks: [
+                { type: 'command', command: 'echo healthy', name: 'healthy' },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    expect(settings.reloadScopesFromDiskAtomically([SettingScope.User])).toBe(
+      true,
+    );
     vi.spyOn(config, 'getHookSystem').mockReturnValue(undefined);
-    const disabled = await hooksCommand.action!(context, 'disable --all');
+    const disabled = await hooksCommand.action!(context, 'disable healthy');
     expect(disabled).toMatchObject({
       type: 'message',
       content: expect.stringContaining(
@@ -563,7 +581,6 @@ describe('/hooks reload with real settings files', () => {
     expect(disabled).not.toMatchObject({
       content: expect.stringContaining('Hook definitions reloaded.'),
     });
-    expect(settings.user.originalSettings.disableAllHooks).toBe(true);
   });
 
   it('opens the read-only menu when an initialized all-disabled session has no hook system', async () => {
@@ -578,16 +595,27 @@ describe('/hooks reload with real settings files', () => {
     );
   });
 
-  it('reports a persisted all-hooks switch that the running Config cannot apply', async () => {
+  it('hot-applies disableAllHooks on a live Config and reports drift when locked', async () => {
     const { config, settings, context } = await setup();
     expect(config.getDisableAllHooks()).toBe(false);
     const disabled = await hooksCommand.action!(context, 'disable --all');
     expect(disabled).toMatchObject({
       type: 'message',
-      content: expect.stringContaining('restart this session to apply it'),
+      content: expect.stringContaining('Hook definitions reloaded.'),
     });
     expect(settings.user.originalSettings.disableAllHooks).toBe(true);
-    expect(config.getDisableAllHooks()).toBe(false);
+    expect(config.getDisableAllHooks()).toBe(true);
+
+    // Negative control: when the running Config refuses to change the switch
+    // (e.g. policy-locked or legacy double), report restart-required instead.
+    vi.spyOn(config, 'setDisableAllHooks').mockResolvedValue(undefined);
+    const enabled = await hooksCommand.action!(context, 'enable --all');
+    expect(enabled).toMatchObject({
+      type: 'message',
+      content: expect.stringContaining('restart this session to apply it'),
+    });
+    expect(settings.user.originalSettings.disableAllHooks).toBe(false);
+    expect(config.getDisableAllHooks()).toBe(true);
   });
 
   it('reports a missing Config after saving rather than claiming a reload', async () => {

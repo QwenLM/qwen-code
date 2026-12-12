@@ -10,6 +10,7 @@ import type { LoadedSettings } from './settings.js';
 import { resolveHookSettingsForConfig } from './hook-settings.js';
 import {
   applyProjectHooksApproval,
+  getProjectHooksApprovalState,
   getProjectHooksForApproval,
 } from './hook-approvals.js';
 import { appEvents, AppEvent } from '../utils/events.js';
@@ -23,23 +24,24 @@ import { appEvents, AppEvent } from '../utils/events.js';
  *
  * Shared by the `/hooks` command and both hook dialogs, so a toggle made in a
  * dialog reloads exactly like one made from the command line. Read-only opening
- * still works when there is no active HookSystem, but mutation callers require
- * one. A saved all-hooks value that the running Config has not applied is
- * returned as an error: the persisted write must not be reported as a live
- * behavior change when this base does not refresh that lifecycle in place.
+ * still works when there is no active HookSystem, while mutation callers apply
+ * hot `disableAllHooks` transitions when available and require an active
+ * HookSystem (or a successful hot disable) to report a live reload.
  */
 export async function reloadHooksFromSettings(
   config: Config,
   settings: LoadedSettings,
   requireActiveHookSystem = false,
 ): Promise<Error | undefined> {
-  const hookSystem = config.getHookSystem();
-  if (!hookSystem) {
-    return requireActiveHookSystem
-      ? new Error(
-          'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.',
-        )
-      : undefined;
+  const hasHotToggle = typeof config.setDisableAllHooks === 'function';
+  let hookSystem = config.getHookSystem();
+  if (!hookSystem && !requireActiveHookSystem) {
+    return undefined;
+  }
+  if (!hookSystem && !hasHotToggle) {
+    return new Error(
+      'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.',
+    );
   }
   // Keep the startup settings paths after --worktree changes cwd, and never
   // run startup corruption recovery while refreshing an active session.
@@ -74,10 +76,28 @@ export async function reloadHooksFromSettings(
   // An edited project hooks block has a new hash and so no approval: keep it
   // out of the registry and let the approval dialog ask again. Keyed like
   // startup, by the project the settings came from, not the live cwd.
+  const approval = getProjectHooksForApproval(settings);
+  config.setProjectHooksApproval?.(
+    approval,
+    getProjectHooksApprovalState(approval),
+  );
   const state = config.isProjectHooksApprovalGated()
-    ? applyProjectHooksApproval(config, getProjectHooksForApproval(settings))
+    ? applyProjectHooksApproval(config, approval)
     : undefined;
-  await hookSystem.reload();
+  if (hasHotToggle && !(config.getBareMode?.() || config.isSafeMode?.())) {
+    await config.setDisableAllHooks(settings.merged.disableAllHooks === true);
+    hookSystem = config.getHookSystem();
+  }
+  if (hookSystem) {
+    await hookSystem.reload();
+  } else if (
+    requireActiveHookSystem &&
+    settings.merged.disableAllHooks !== true
+  ) {
+    return new Error(
+      'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.',
+    );
+  }
   if (state === 'pending') {
     appEvents.emit(AppEvent.ProjectHooksPendingApprovalChanged);
   }

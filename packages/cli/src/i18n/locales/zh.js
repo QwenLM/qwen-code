@@ -756,6 +756,9 @@ export default {
   'Stopped because': '停止原因',
   'Version:': '版本：',
   'Status:': '状态：',
+  'Key:': '键：',
+  'Mute:': '静音：',
+  'Health:': '健康：',
   'Are you sure you want to uninstall extension "{{name}}"?':
     '确定要卸载扩展 "{{name}}" 吗？',
   'This action cannot be undone.': '此操作无法撤销。',
@@ -1490,7 +1493,11 @@ export default {
   'disabled (not approved)': '已禁用（未批准）',
   'disabled (rejected)': '已禁用（已拒绝）',
   'disabled (folder not trusted)': '已禁用（文件夹未受信任）',
+  'disabled (persistently disabled in settings)':
+    '已禁用（设置中持久禁用，修改设置后重载恢复）',
   'disabled (turned off for this session)': '已禁用（本会话中已关闭）',
+  'disabled (auto-muted after repeated failures)':
+    '已禁用（连续失败后本会话自动静音）',
   'Server:': '服务器：',
   'Error:': '错误：',
   tool: '工具',
@@ -2989,7 +2996,6 @@ export default {
   'disabled (hooks.disabled)': '已禁用（hooks.disabled）',
   'Space or d to toggle · Enter to select · Esc to go back':
     '空格或 d 切换 · Enter 选择 · Esc 返回',
-  'Health:': '健康：',
   'Press Space or d to toggle this hook.': '按空格或 d 切换此 Hook。',
   'Space or d to toggle · Esc to go back': '空格或 d 切换 · Esc 返回',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
