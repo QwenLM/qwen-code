@@ -46,14 +46,14 @@ export interface ManagedTrajectoryCapabilities {
   live: boolean;
   /** Tool execution timing may be joined from activity measurements. */
   toolTiming: boolean;
-  /** Session-level model statistics (token/timing aggregates) may be read. */
-  usageSummary: boolean;
 }
 
 /**
  * Capability declarations for the panel entry. S3 gates on these instead of
  * `managedMode` checks; `history`/`live` alone suffice to show the trajectory
- * while timing and token surfaces degrade per the coverage reads.
+ * while the timing surface degrades per the coverage reads. Session-level
+ * usage belongs to the usage panel, which reads the diagnostics projection
+ * itself.
  */
 export function managedTrajectoryCapabilities(
   provider: ManagedAgentProvider,
@@ -65,8 +65,6 @@ export function managedTrajectoryCapabilities(
     live: typeof provider.subscribeEvents === 'function',
     toolTiming:
       diagnostics && typeof provider.diagnostics?.listActivity === 'function',
-    usageSummary:
-      diagnostics && typeof provider.diagnostics?.getStatistics === 'function',
   };
 }
 
@@ -731,21 +729,6 @@ export function createManagedTrajectoryLiveFeed(
       };
     },
   };
-}
-
-/**
- * Session-level model statistics, verbatim from the diagnostics projection.
- * A summary aggregate only: samples carry no turn identity, so they must not
- * be attributed to individual trajectory rows. `undefined` when the provider
- * has no diagnostics surface.
- */
-export async function readManagedTrajectoryUsage(
-  provider: ManagedAgentProvider,
-  sessionId: string,
-  request: ManagedAgentRequestOptions,
-): Promise<Schemas['ManagedDiagnosticStats'] | undefined> {
-  if (!provider.diagnostics) return undefined;
-  return provider.diagnostics.getStatistics(sessionId, request);
 }
 
 export type ManagedTrajectoryToolCoverage = Pick<

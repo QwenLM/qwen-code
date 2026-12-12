@@ -114,13 +114,13 @@ managedTrajectoryCapabilities(provider, session): {
   history: boolean;      // provider.getTranscript (always present)
   live: boolean;         // provider.subscribeEvents (always present)
   toolTiming: boolean;   // diagnostics.listActivity && capabilities.diagnostics
-  usageSummary: boolean; // diagnostics.getStatistics && capabilities.diagnostics
 }
 ```
 
 S3 gates the panel entry on these declarations instead of `managedMode`
-checks. `history`/`live` alone are enough to show the trajectory; timing and
-token surfaces degrade per the coverage reads below.
+checks. `history`/`live` alone are enough to show the trajectory; the timing
+surface degrades per the coverage read below. Session-level usage is not part
+of this contract: the usage panel reads the diagnostics projection itself.
 
 ### History paging
 
@@ -204,22 +204,19 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   with its own epoch; sequence dedupe is the store's existing `event.id` gate.
 - No request lifecycle frames (boundary above).
 
-### Session-level usage and coverage reads
+### Session-level coverage read
 
 ```ts
-readManagedTrajectoryUsage(provider, sessionId, request): Promise<ManagedDiagnosticStats | undefined>
 readManagedTrajectoryToolCoverage(provider, sessionId, request): Promise<ManagedTrajectoryToolCoverage | undefined>
 ```
 
-- Usage returns the generated `ManagedDiagnosticStats` schema **verbatim**
-  (availability, coverageReasons, statistics snapshot with totals/sources/
-  models/recent). It is a session-level aggregate: S3 may show it as a summary
-  strip, must not attribute samples to individual rows (samples carry no turn
-  identity). `undefined` when the provider lacks diagnostics.
 - Tool coverage returns the activity envelope's coverage fields
   (`availability`, `coverageReasons`, `coverageStartSequence`,
   `coveredThroughSequence`, `startedAt`) from a bounded `limit: 1` read, so S3
   can name what the timing column does not cover.
+- Session-level model statistics are deliberately not carried here. They are
+  a session aggregate with no turn identity, so they cannot be attributed to
+  trajectory rows; the usage panel reads `diagnostics.getStatistics` itself.
 
 ## Security and isolation
 
