@@ -345,7 +345,13 @@ function makeFixture() {
 
   const shim = (name, body) => {
     const path = join(shims, name);
-    writeFileSync(path, `#!/bin/sh\n${body}\n`);
+    writeFileSync(
+      path,
+      `#!/bin/sh
+if [ "$QWEN_CI_TEST_TREE" = 1 ]; then printf 'test-tree ' >> "$CALLS"; fi
+${body}
+`,
+    );
     chmodSync(path, 0o755);
   };
   // A postinstall stands in for patch-package reapplying the vendored patches.
@@ -373,6 +379,7 @@ function makeFixture() {
 
   const env = {
     ...process.env,
+    QWEN_CI_TEST_TREE: '',
     CI_BUILD_CACHE_ROOT: repo,
     PATH: `${shims}:${process.env.PATH}`,
     CALLS: calls,
@@ -493,8 +500,9 @@ describe('ci-build-cache CLI', () => {
     const fixture = makeFixture();
     try {
       const { calls } = fixture.run('build', join(fixture.repo, '.missing'));
-      expect(calls).toContain('npm run build');
+      expect(calls).toContain('test-tree npm run build');
       expect(calls).toContain('npm run bundle');
+      expect(calls).not.toContain('test-tree npm run bundle');
     } finally {
       fixture.cleanup();
     }
@@ -514,7 +522,7 @@ describe('ci-build-cache CLI', () => {
 
       const { calls } = fixture.run('build', cache);
       expect(calls).toMatch(
-        /corepack pnpm -r --filter \{\.\/packages\/a\} run build/,
+        /test-tree corepack pnpm -r --filter \{\.\/packages\/a\} run build/,
       );
       expect(calls).not.toContain('npm run build');
       // `stale` purges the changed workspace before rebuilding it and leaves

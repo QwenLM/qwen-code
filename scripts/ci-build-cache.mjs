@@ -257,10 +257,11 @@ export async function main(argv) {
   // surfaces as ~50 tsc errors inside ink's declarations on a hit.
   run('node scripts/build.js --preflight');
 
+  const testTreeEnv = { ...process.env, QWEN_CI_TEST_TREE: '1' };
   const hashFile = join(cacheDir, HASHES);
   if (!existsSync(hashFile) || !existsSync(join(cacheDir, TREE))) {
     console.log('No cached build; building every workspace.');
-    run('npm run build');
+    run('npm run build', testTreeEnv);
     run('npm run bundle');
     return;
   }
@@ -288,7 +289,7 @@ export async function main(argv) {
     const filters = dirs.map((dir) => `--filter "{./${dir}}"`).join(' ');
     // The heap `npm run build` gives the same pnpm run.
     run(`corepack pnpm -r ${filters} run build`, {
-      ...process.env,
+      ...testTreeEnv,
       NODE_OPTIONS: '--max-old-space-size=6144',
     });
   }
