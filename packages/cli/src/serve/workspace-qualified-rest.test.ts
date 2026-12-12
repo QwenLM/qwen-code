@@ -417,6 +417,7 @@ async function makeHarness(opts?: {
     scratch,
     primaryCwd,
     secondaryCwd,
+    primaryId: primary.workspaceId,
     secondaryId: secondary.workspaceId,
     conversationsId: conversations?.workspaceId,
     primaryBridge: primary.bridge,
@@ -1932,13 +1933,71 @@ describe('workspace-qualified core REST', () => {
     }
   });
 
-  it('rejects enabling an MCP server blocked by a wildcard exclusion', async () => {
+  it('rejects enabling an MCP server blocked by a wildcard in a higher scope', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    const systemSettingsPath = path.join(h.scratch, 'system-settings.json');
+    await fsp.writeFile(
+      systemSettingsPath,
+      JSON.stringify({ mcp: { excluded: ['docs*'] } }),
+    );
+    const previousSystemPath = process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'];
+    process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = systemSettingsPath;
+    try {
+      const response = await request(h.app)
+        .post(
+          `/workspaces/${encodeURIComponent(h.secondaryId)}/config/mcp/docs/enable`,
+        )
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'workspace' });
+
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        code: 'mcp_excluded_by_pattern',
+        patterns: ['docs*'],
+      });
+      expect(h.persistSetting).not.toHaveBeenCalled();
+    } finally {
+      if (previousSystemPath === undefined) {
+        delete process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'];
+      } else {
+        process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = previousSystemPath;
+      }
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a user-scope enable that a workspace pattern still excludes', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    // Only the workspace scope holds a pattern; a user-scope write must still
+    // refuse, because `mcp.excluded` concatenates across scopes.
+    await fsp.mkdir(path.join(h.primaryCwd, '.qwen'), { recursive: true });
+    await fsp.writeFile(
+      path.join(h.primaryCwd, '.qwen', 'settings.json'),
+      JSON.stringify({ mcp: { excluded: ['docs*'] } }),
+    );
+    try {
+      const response = await request(h.app)
+        .post('/workspace/config/mcp/docs/enable')
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'user' });
+
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({ code: 'mcp_excluded_by_pattern' });
+      expect(h.persistSetting).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves a wildcard policy even with no known sibling', async () => {
     const h = await makeHarness({ token: 'secret' });
     try {
       await fsp.mkdir(path.join(h.secondaryCwd, '.qwen'), { recursive: true });
       await fsp.writeFile(
         path.join(h.secondaryCwd, '.qwen', 'settings.json'),
-        JSON.stringify({ mcp: { excluded: ['docs*'] } }),
+        JSON.stringify({ mcp: { excluded: ['docs*', 'keep-*'] } }),
       );
 
       const response = await request(h.app)
@@ -1955,6 +2014,201 @@ describe('workspace-qualified core REST', () => {
         patterns: ['docs*'],
       });
       expect(h.persistSetting).not.toHaveBeenCalled();
+      expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves a wildcard policy that also covers configured siblings', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    try {
+      await fsp.mkdir(path.join(h.secondaryCwd, '.qwen'), { recursive: true });
+      await fsp.writeFile(
+        path.join(h.secondaryCwd, '.qwen', 'settings.json'),
+        JSON.stringify({
+          mcp: { excluded: ['docs*'] },
+          mcpServers: {
+            docs: { command: 'node' },
+            'docs-upstream': { command: 'node' },
+            'docs-admin': { command: 'node' },
+          },
+        }),
+      );
+
+      const response = await request(h.app)
+        .post(
+          `/workspaces/${encodeURIComponent(h.secondaryId)}/config/mcp/docs/enable`,
+        )
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'workspace' });
+
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        code: 'mcp_excluded_by_pattern',
+        patterns: ['docs*'],
+      });
+      expect(h.persistSetting).not.toHaveBeenCalled();
+      expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves future sibling coverage instead of enumerating known names', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    try {
+      await fsp.mkdir(path.join(h.secondaryCwd, '.qwen'), { recursive: true });
+      await fsp.writeFile(
+        path.join(h.secondaryCwd, '.qwen', 'settings.json'),
+        JSON.stringify({
+          mcp: { excluded: ['docs*'] },
+          mcpServers: {
+            docs: { command: 'node' },
+            'docs-upstream': { command: 'node' },
+          },
+        }),
+      );
+
+      const response = await request(h.app)
+        .post(
+          `/workspaces/${encodeURIComponent(h.secondaryId)}/config/mcp/docs/enable`,
+        )
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'workspace' });
+
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        code: 'mcp_excluded_by_pattern',
+        patterns: ['docs*'],
+      });
+      expect(h.persistSetting).not.toHaveBeenCalled();
+      expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('re-enables a server excluded by its own bare name', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    try {
+      await fsp.mkdir(path.join(h.secondaryCwd, '.qwen'), { recursive: true });
+      await fsp.writeFile(
+        path.join(h.secondaryCwd, '.qwen', 'settings.json'),
+        JSON.stringify({
+          mcp: { excluded: ['docs'] },
+          mcpServers: { docs: { command: 'node' } },
+        }),
+      );
+
+      const response = await request(h.app)
+        .post(
+          `/workspaces/${encodeURIComponent(h.secondaryId)}/config/mcp/docs/enable`,
+        )
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'workspace' });
+
+      // A bare name is what the disable route writes, so refusing the empty
+      // result makes disable→enable a dead end on this endpoint.
+      expect(response.status).toBe(200);
+      expect(h.persistSetting).toHaveBeenCalledWith(
+        h.secondaryCwd,
+        expect.any(String),
+        'mcp.excluded',
+        [],
+        expect.any(Function),
+      );
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('clears same-name user and workspace exclusions with two scoped calls', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    const userDir = path.join(h.scratch, 'user-home');
+    const userFile = path.join(userDir, 'settings.json');
+    const workspaceFile = path.join(h.primaryCwd, '.qwen', 'settings.json');
+    const previousHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = userDir;
+    try {
+      await fsp.mkdir(userDir, { recursive: true });
+      await fsp.mkdir(path.dirname(workspaceFile), { recursive: true });
+      for (const file of [userFile, workspaceFile]) {
+        await fsp.writeFile(
+          file,
+          JSON.stringify({ mcp: { excluded: ['docs'] } }),
+        );
+      }
+      h.persistSetting.mockImplementationOnce(
+        async (_cwd, scope, key, value) => {
+          expect(scope).toBe(SettingScope.User);
+          expect(key).toBe('mcp.excluded');
+          await fsp.writeFile(
+            userFile,
+            JSON.stringify({ mcp: { excluded: value } }),
+          );
+        },
+      );
+      const userResponse = await request(h.app)
+        .post('/workspace/config/mcp/docs/enable')
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'user' });
+      expect(userResponse.status).toBe(200);
+      expect(userResponse.body).toMatchObject({
+        changed: true,
+        remainingExclusions: [{ scope: 'Workspace', pattern: 'docs' }],
+      });
+      expect(
+        JSON.parse(await fsp.readFile(workspaceFile, 'utf8')),
+      ).toMatchObject({
+        mcp: { excluded: ['docs'] },
+      });
+
+      const workspaceResponse = await request(h.app)
+        .post(
+          `/workspaces/${encodeURIComponent(h.primaryId)}/config/mcp/docs/enable`,
+        )
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'workspace' });
+      expect(workspaceResponse.status).toBe(200);
+      expect(workspaceResponse.body).toMatchObject({ changed: true });
+      expect(workspaceResponse.body.remainingExclusions).toBeUndefined();
+      for (const file of [userFile, workspaceFile]) {
+        expect(JSON.parse(await fsp.readFile(file, 'utf8'))).toMatchObject({
+          mcp: { excluded: [] },
+        });
+      }
+    } finally {
+      if (previousHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = previousHome;
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('does not refuse on a workspace pattern an untrusted workspace drops', async () => {
+    const h = await makeHarness({ primaryTrusted: false, token: 'secret' });
+    try {
+      // The merge substitutes an empty workspace scope for an untrusted
+      // folder, so this pattern excludes nothing at runtime and refusing on it
+      // would be a refusal no route could clear.
+      await fsp.mkdir(path.join(h.primaryCwd, '.qwen'), { recursive: true });
+      await fsp.writeFile(
+        path.join(h.primaryCwd, '.qwen', 'settings.json'),
+        JSON.stringify({ mcp: { excluded: ['docs*'] } }),
+      );
+
+      const response = await request(h.app)
+        .post('/workspace/config/mcp/docs/enable')
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'user' });
+
+      expect(response.status).not.toBe(409);
     } finally {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }

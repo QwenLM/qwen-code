@@ -79,10 +79,12 @@ function createFakeSettings(options?: {
   isTrusted?: boolean;
   user?: Settings;
   workspace?: Settings;
+  system?: Settings;
 }): FakeSettings {
   const written: WrittenValue[] = [];
   const user = options?.user ?? {};
   const workspace = options?.workspace ?? {};
+  const system = options?.system ?? {};
   const merged: Record<string, unknown> = {};
   const settings = {
     user: { settings: user, originalSettings: user },
@@ -94,6 +96,10 @@ function createFakeSettings(options?: {
     isTrusted: options?.isTrusted ?? false,
     setValue: (scope: SettingScope, key: string, value: unknown) => {
       written.push({ scope, key, value });
+      if (key === 'mcp.excluded') {
+        const target = scope === SettingScope.User ? user : workspace;
+        target.mcp = { ...target.mcp, excluded: value as string[] };
+      }
       if (key === 'ui.theme') {
         const ui = (merged['ui'] ?? {}) as Record<string, unknown>;
         ui['theme'] = value;
@@ -128,12 +134,17 @@ function createFakeSettings(options?: {
         }
       }
     },
-    forScope: (scope: SettingScope) =>
-      scope === SettingScope.User
-        ? { settings: user, originalSettings: user }
-        : scope === SettingScope.Workspace
-          ? { settings: workspace, originalSettings: workspace }
-          : { settings: {}, originalSettings: {} },
+    forScope: (scope: SettingScope) => {
+      const scoped =
+        scope === SettingScope.User
+          ? user
+          : scope === SettingScope.Workspace
+            ? workspace
+            : scope === SettingScope.System
+              ? system
+              : {};
+      return { settings: scoped, originalSettings: scoped };
+    },
   } as unknown as LoadedSettings;
   return { settings, written };
 }
@@ -1828,6 +1839,34 @@ describe('applyMcpServerAction (real server actions)', () => {
     expect(result.changed).toBe(true);
   });
 
+  it('does not report Enabled while an unwritable exclusion still disables it', async () => {
+    // The runtime list merges every scope plus `--disable-mcp-server`; a
+    // pattern this action cannot write survives the rewrite, so discovery
+    // refuses the server again. Reporting success there is a lie the next
+    // refresh contradicts (finding R5-4).
+    const discoverToolsForServer = vi.fn(async () => {});
+    const config = stubConfig({
+      getToolRegistry: (() => ({
+        discoverToolsForServer,
+      })) as unknown as Config['getToolRegistry'],
+      getExcludedMcpServers: () => ['docs*'],
+      setExcludedMcpServers: () => {},
+      isMcpServerDisabled: () => true,
+    } as Partial<Config>);
+    const { settings } = createFakeSettings();
+    const result = await applyMcpServerAction(
+      config,
+      settings,
+      serverInfo({ name: 'docs', isDisabled: true }),
+      'toggle-disable',
+    );
+
+    expect(result.changed).toBe(false);
+    expect(result.message).not.toContain("Enabled 'docs'");
+    expect(result.message).toContain('Cannot enable');
+    expect(discoverToolsForServer).not.toHaveBeenCalled();
+  });
+
   it('disable writes mcp.excluded to the user scope and disables the server', async () => {
     const disableMcpServer = vi.fn(async () => {});
     const config = stubConfig({
@@ -1910,6 +1949,69 @@ describe('applyMcpServerAction (real server actions)', () => {
       ),
     ).toBe(true);
     expect(result.message).toContain('Enabled');
+  });
+
+  it('refuses to lift a glob exclusion covering the server (#14465)', async () => {
+    const discoverToolsForServer = vi.fn(async () => {});
+    const setExcludedMcpServers = vi.fn();
+    const config = stubConfig({
+      getMcpServers: (() => ({
+        srv: {},
+      })) as unknown as Config['getMcpServers'],
+      getToolRegistry: (() => ({
+        discoverToolsForServer,
+      })) as unknown as Config['getToolRegistry'],
+      getExcludedMcpServers: (() => [
+        'srv*',
+        'other',
+      ]) as unknown as Config['getExcludedMcpServers'],
+      setExcludedMcpServers,
+    } as Partial<Config>);
+    const { settings, written } = createFakeSettings({
+      isTrusted: true,
+      user: { mcp: { excluded: ['srv*', 'keep-*'] } } as Settings,
+      workspace: { mcp: { excluded: ['srv'] } } as Settings,
+    });
+    const result = await applyMcpServerAction(
+      config,
+      settings,
+      serverInfo({ isDisabled: true }),
+      'toggle-disable',
+    );
+    expect(setExcludedMcpServers).not.toHaveBeenCalled();
+    expect(written).toEqual([]);
+    expect(discoverToolsForServer).not.toHaveBeenCalled();
+    expect(result.message).toContain('Cannot enable');
+    expect(result.changed).toBe(false);
+  });
+
+  it('preserves all exclusions when an operator policy blocks enable', async () => {
+    const setExcludedMcpServers = vi.fn();
+    const config = stubConfig({
+      getMcpServers: (() => ({
+        srv: {},
+      })) as unknown as Config['getMcpServers'],
+      getToolRegistry: (() => ({
+        discoverToolsForServer: vi.fn(async () => {}),
+      })) as unknown as Config['getToolRegistry'],
+      // Merged across scopes: `srv*` comes from a System file neither write
+      // below can touch, `srv` from the user file the action does clear.
+      getExcludedMcpServers: (() => [
+        'srv*',
+        'srv',
+      ]) as unknown as Config['getExcludedMcpServers'],
+      setExcludedMcpServers,
+    } as Partial<Config>);
+    const { settings } = createFakeSettings({
+      user: { mcp: { excluded: ['srv'] } } as Settings,
+    });
+    await applyMcpServerAction(
+      config,
+      settings,
+      serverInfo({ isDisabled: true }),
+      'toggle-disable',
+    );
+    expect(setExcludedMcpServers).not.toHaveBeenCalled();
   });
 
   it('clear-auth deletes stored tokens and disconnects', async () => {
