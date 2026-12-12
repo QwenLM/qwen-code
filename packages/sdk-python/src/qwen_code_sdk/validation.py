@@ -15,7 +15,6 @@ from .types import (
     TimeoutOptions,
     _validate_can_use_tool_callable,
     _validate_stderr_callable,
-    _validate_timeout_seconds,
 )
 
 _VALID_PERMISSION_MODES = set(get_args(PermissionMode))
@@ -113,11 +112,6 @@ def validate_query_options(options: QueryOptions) -> None:
 
     if not isinstance(options.timeout, TimeoutOptions):
         raise ValidationError("timeout must be a TimeoutOptions instance")
-    for field_name in ("can_use_tool", "control_request", "stream_close"):
-        try:
-            _validate_timeout_seconds(field_name, getattr(options.timeout, field_name))
-        except (TypeError, ValueError) as exc:
-            raise ValidationError(str(exc)) from exc
 
     if options.resume and options.continue_session:
         raise ValidationError(
