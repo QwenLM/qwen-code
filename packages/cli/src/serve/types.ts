@@ -104,9 +104,10 @@ export interface ServeOptions {
    * host's headroom. Set to `0` or `Infinity` to disable.
    *
    * This is a fairness and FD lever rather than a memory lever. Sessions
-   * multiplex onto their workspace's single ACP child, so per-session RSS is
-   * spent inside that child's heap, which nothing currently bounds beyond
-   * V8's own ceiling.
+   * shard across their workspace's ACP children (`maxSessionsPerChild`,
+   * default 8), and a per-shard RSS high-water mark overflows fresh work to a
+   * new child, so per-session RSS is spread across children rather than
+   * accumulating in a single heap.
    */
   maxSessions?: number;
   /**
@@ -422,6 +423,13 @@ export interface ServeOptions {
    * Default: `90000` for `runQwenServe` (bare Bridge embedders retain `0`).
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum concurrent live sessions hosted by a single ACP child process per
+   * workspace before overflowing to a new ACP child shard. `0` disables
+   * sharding (legacy single-channel mode). Default: `8` for `runQwenServe`
+   * (disabled when `experimentalPairedEngines` is enabled).
+   */
+  maxSessionsPerChild?: number;
   /**
    * ACP child request timeout, including the `initialize` handshake,
    * in ms. Must be a positive

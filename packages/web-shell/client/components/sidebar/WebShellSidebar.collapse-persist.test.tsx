@@ -3637,16 +3637,6 @@ describe('Recent sessions shared rows', () => {
   it.each(['session', 'group'] as const)(
     'suppresses hover details while the %s menu is open',
     async (kind) => {
-      if (kind === 'session') {
-        vi.spyOn(window, 'matchMedia').mockImplementation(
-          (query) =>
-            ({
-              matches: query === TOUCH_COMPOSER_QUERY,
-              addEventListener: () => {},
-              removeEventListener: () => {},
-            }) as unknown as MediaQueryList,
-        );
-      }
       enableRecentSessions();
       if (kind === 'group') {
         connection.capabilities = {
@@ -3708,21 +3698,15 @@ describe('Recent sessions shared rows', () => {
           await new Promise((resolve) => setTimeout(resolve, 350));
         });
       };
-      // Coarse Recent offers Pin/Archive; Group lives on the canonical row.
-      const row =
-        kind === 'session'
-          ? recent.querySelector<HTMLElement>(
-              `div.${sidebarStyles.sessionRow}`,
-            )!
-          : [
-              ...container.querySelectorAll<HTMLElement>(
-                `div.${sidebarStyles.sessionRow}`,
-              ),
-            ].find(
-              (candidate) =>
-                !recent.contains(candidate) &&
-                candidate.textContent?.includes('API review'),
-            )!;
+      const row = [
+        ...container.querySelectorAll<HTMLElement>(
+          `div.${sidebarStyles.sessionRow}`,
+        ),
+      ].find(
+        (candidate) =>
+          !recent.contains(candidate) &&
+          candidate.textContent?.includes('API review'),
+      )!;
       const otherHoverTargets =
         kind === 'group'
           ? [
@@ -3762,7 +3746,7 @@ describe('Recent sessions shared rows', () => {
               '[data-web-shell-session-group-menu]',
             )
           : document.body.querySelector<HTMLElement>(
-              '[data-web-shell-session-action-sheet]',
+              '[data-slot="dropdown-menu-content"]',
             );
       expect(menu).not.toBeNull();
       if (kind === 'group') {

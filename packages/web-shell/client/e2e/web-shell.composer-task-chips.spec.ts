@@ -4,7 +4,7 @@ import type {
   DaemonSessionWorkflowTaskStatus,
   SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
-import { test, expect, type Page, type TestInfo } from '@playwright/test';
+import { test, expect, type Page, type TestInfo } from './utils/test';
 import {
   DEFAULT_DAEMON_CAPABILITIES_FEATURES,
   assistantTextEvent,
