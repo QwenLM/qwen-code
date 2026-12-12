@@ -140,6 +140,7 @@ const isLitInPane = (pane: 'first' | 'second', title: string) =>
 
 beforeEach(() => {
   window.localStorage.clear();
+  assistantFeedback.resetAssistantFeedbackCache();
 });
 
 afterEach(() => {
@@ -418,6 +419,60 @@ describe('useAssistantFeedback through the answer footer', () => {
       unmount();
     }
   });
+
+  it.each([null, 'corrupt', '{"v":1}', '{"v":2}'])(
+    'retries a first mark over storage %s from a sibling pane',
+    (raw) => {
+      mountPair('shared-session', 'shared-session');
+      try {
+        vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+          throw new Error('quota exceeded');
+        });
+        rateInPane('first', 'Satisfied');
+        if (raw !== null)
+          window.localStorage.setItem(ASSISTANT_FEEDBACK_STORAGE_KEY, raw);
+        rateInPane('second', 'Not satisfied');
+        expect(readAssistantFeedbackStore()['shared-session']).toEqual({
+          'turn-a': 'up',
+          'turn-b': 'down',
+        });
+      } finally {
+        unmount();
+      }
+    },
+  );
+
+  it.each([
+    [
+      { z: 'down', t: 'up' },
+      { z: 'down', t: 'up', 'turn-a': 'up' },
+    ],
+    [{ t: 'up' }, { t: 'up', 'turn-a': 'up' }],
+    [{ 'turn-a': 'down' }, { 'turn-a': 'down' }],
+  ])(
+    'merges a failed mark with later edits from another tab %j',
+    (latest, expected) => {
+      writeAssistantFeedbackStore({ 'shared-session': { z: 'up' } });
+      mountPair('shared-session', 'shared-session');
+      try {
+        vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+          throw new Error('quota exceeded');
+        });
+        rateInPane('first', 'Satisfied');
+        window.localStorage.setItem(
+          ASSISTANT_FEEDBACK_STORAGE_KEY,
+          JSON.stringify({ v: 1, 'shared-session': latest }),
+        );
+        rateInPane('second', 'Not satisfied');
+        expect(readAssistantFeedbackStore()['shared-session']).toEqual({
+          ...expected,
+          'turn-b': 'down',
+        });
+      } finally {
+        unmount();
+      }
+    },
+  );
 
   it('keeps a failed clear of an on-disk session cleared when a sibling writes', () => {
     writeAssistantFeedbackStore({

@@ -14,6 +14,8 @@ import {
   notifyAssistantFeedback,
   readAssistantFeedbackStore,
   readPrunedAssistantFeedbackSession,
+  resetAssistantFeedbackCache,
+  readAssistantFeedbackEditRevision,
   setAssistantFeedbackRating,
   shouldOfferAssistantFeedback,
   writeAssistantFeedbackStore,
@@ -34,7 +36,7 @@ function sessionIds(n: number): string[] {
 
 beforeEach(() => {
   window.localStorage.clear();
-  readAssistantFeedbackStore();
+  resetAssistantFeedbackCache();
 });
 
 afterEach(() => {
@@ -88,6 +90,26 @@ describe('readAssistantFeedbackStore', () => {
 
     expect(readAssistantFeedbackStore()).toEqual({});
     expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
+  });
+
+  it('bounds snapshots and expires revisions without reviving stale queued turns', () => {
+    const initial = readAssistantFeedbackEditRevision('session-0', 'turn');
+    const save = (sessionId: string) =>
+      writeAssistantFeedbackStore(
+        {
+          ...readAssistantFeedbackStore(),
+          [sessionId]: { turn: 'up' },
+        },
+        [{ sessionId, turnId: 'turn' }],
+      );
+    save('session-0');
+    const first = readAssistantFeedbackEditRevision('session-0', 'turn');
+    for (const id of sessionIds(3 * MAX_ASSISTANT_FEEDBACK_SESSIONS).slice(1))
+      save(id);
+    expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
+    const expired = readAssistantFeedbackEditRevision('session-0', 'turn');
+    expect(expired).not.toBe(initial);
+    expect(expired).not.toBe(first);
   });
 
   it('survives a localStorage that refuses to be read', () => {

@@ -87,9 +87,11 @@ view.
 - The mark is keyed by the turn's admitted prompt id, not by a transcript block
   id. See "Turn identity" below for why that is the only value that survives a
   reload, and what happens when a turn has none.
-- At most `MAX_ASSISTANT_FEEDBACK_SESSIONS` (10) sessions are kept. The oldest is
-  dropped first, and editing a session moves it to the newest position so a
-  session in active use is not aged out by an untouched neighbour.
+- Local storage keeps the last `MAX_ASSISTANT_FEEDBACK_SESSIONS` (10) edited
+  sessions. The page also keeps up to ten snapshots of evicted sessions or
+  failed writes. Editing that session again can restore its marks. Newer edits
+  from another tab take precedence for the turns they changed. Reloading the
+  page discards these snapshots.
 - Clearing the last mark of a session removes that session's entry.
 
 Storage is best effort. A private or embedded context can refuse `localStorage`
@@ -203,8 +205,8 @@ marks on answers that still show Copy.
   pending marks and clears onto the freshest persisted store, so either survives
   another pane's write. A cross-tab read-modify-write can still race, and a failed
   write is retried by that pane's next mark.
-- A session that is deleted, rewound, or forked leaves its marks behind until the
-  ten-session cap ages them out. They are never shown for a different session.
+- Deleting, rewinding, or forking a session can leave marks in local storage
+  or a page snapshot. They are never shown for a different session.
 
 ## Risks
 

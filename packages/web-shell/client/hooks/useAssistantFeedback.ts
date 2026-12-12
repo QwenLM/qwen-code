@@ -57,7 +57,10 @@ export function useAssistantFeedback(
       // Replay this pane's uncommitted edits on the latest storage. A session
       // whose intended ratings are not on disk restores them — evicted at the
       // cap, or left stale by a failed write (including a failed clear).
-      const pruned = readPrunedAssistantFeedbackSession(sessionId);
+      const pruned = readPrunedAssistantFeedbackSession(
+        sessionId,
+        next[sessionId],
+      );
       if (pruned) {
         next = { ...next, [sessionId]: { ...pruned } };
       }

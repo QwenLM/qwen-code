@@ -69,29 +69,63 @@ export const ASSISTANT_FEEDBACK_STORAGE_KEY =
 /** Sessions kept in storage; the rest age out oldest-first. */
 export const MAX_ASSISTANT_FEEDBACK_SESSIONS = 10;
 
-const editRevisions = new Map<string, number>();
+type Ratings = AssistantFeedbackStore[string];
+interface SessionSnapshot {
+  intended: Ratings;
+  // A failed write has a disk baseline. Eviction alone has none.
+  base?: Ratings;
+}
+const prunedSessions = new Map<string, SessionSnapshot>();
+const editRevisions = new Map<string, Map<string, number>>();
+let revision = 0;
+let expiredRevision = 0;
 
-function editRevisionKey(sessionId: string, turnId: string): string {
-  return JSON.stringify([sessionId, turnId]);
+// Keep revisions for the disk window and the recent snapshots. An expired
+// revision must never compare equal to a queued edit's earlier token.
+function remember<T>(
+  entries: Map<string, T>,
+  key: string,
+  value: T,
+  limit: number,
+): void {
+  entries.delete(key);
+  entries.set(key, value);
+  if (entries.size > limit) entries.delete(entries.keys().next().value!);
+}
+
+export function resetAssistantFeedbackCache(): void {
+  prunedSessions.clear();
+  editRevisions.clear();
+  expiredRevision = ++revision;
 }
 
 export function readAssistantFeedbackEditRevision(
   sessionId: string,
   turnId: string,
 ): number {
-  return editRevisions.get(editRevisionKey(sessionId, turnId)) ?? 0;
+  return editRevisions.get(sessionId)?.get(turnId) ?? expiredRevision;
 }
 
-const prunedSessions = new Map<
-  string,
-  Record<string, AssistantFeedbackRating>
->();
-
-/** Intended ratings of sessions not on disk (cap eviction or a failed write). */
+/** Replay only local changes whose baseline another tab has not replaced. */
 export function readPrunedAssistantFeedbackSession(
   sessionId: string,
-): Readonly<Record<string, AssistantFeedbackRating>> | undefined {
-  return prunedSessions.get(sessionId);
+  latest?: Ratings,
+): Readonly<Ratings> | undefined {
+  const snapshot = prunedSessions.get(sessionId);
+  if (!snapshot) return undefined;
+  const { intended, base = {} } = snapshot;
+  if (!latest) return intended;
+  const merged = { ...latest };
+  for (const turn of new Set([
+    ...Object.keys(base),
+    ...Object.keys(intended),
+  ])) {
+    const rating = intended[turn];
+    if (rating === base[turn] || latest[turn] !== base[turn]) continue;
+    if (rating === undefined) delete merged[turn];
+    else merged[turn] = rating;
+  }
+  return merged;
 }
 
 export function forgetAssistantFeedbackSessionPruned(sessionId: string): void {
@@ -186,13 +220,22 @@ function recordEditRevisions(
   for (const { sessionId, turnId } of edited) {
     // Capacity eviction retains the revision for the snapshot restored later.
     if (intended[sessionId] && !kept[sessionId]) continue;
-    const key = editRevisionKey(sessionId, turnId);
-    editRevisions.set(key, (editRevisions.get(key) ?? 0) + 1);
+    const turns = editRevisions.get(sessionId) ?? new Map<string, number>();
+    const limit = MAX_ASSISTANT_FEEDBACK_SESSIONS * 2;
+    if (!editRevisions.has(sessionId) && editRevisions.size >= limit) {
+      expiredRevision = ++revision;
+    }
+    turns.set(turnId, ++revision);
+    remember(editRevisions, sessionId, turns, limit);
   }
 }
 
 function emptyAssistantFeedbackStore(): AssistantFeedbackStore {
-  prunedSessions.clear();
+  // A reset invalidates disk eviction history, but gives no evidence that
+  // a pending write ever landed.
+  for (const [id, snapshot] of prunedSessions) {
+    if (!snapshot.base) prunedSessions.delete(id);
+  }
   return {};
 }
 
@@ -285,7 +328,15 @@ export function writeAssistantFeedbackStore(
     if (JSON.stringify(landed ?? {}) !== JSON.stringify(intended)) {
       // Evicting a stale disk copy must not undo a sibling's failed clear.
       if (!touched.has(sessionId) && prunedSessions.has(sessionId)) continue;
-      prunedSessions.set(sessionId, { ...intended });
+      remember(
+        prunedSessions,
+        sessionId,
+        {
+          intended: { ...intended },
+          ...(!persisted && { base: { ...landed } }),
+        },
+        MAX_ASSISTANT_FEEDBACK_SESSIONS,
+      );
     } else if (touched.has(sessionId)) {
       // Only this write's own sessions may forget a snapshot on landing; an
       // unrelated pane's write must not drop another session's unlanded edit.
