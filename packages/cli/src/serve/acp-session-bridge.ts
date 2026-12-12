@@ -172,9 +172,3 @@ export {
   SessionArtifactAuthorizationError,
   SessionArtifactValidationError,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
-
-export {
-  DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD,
-  deriveShardRssHighWaterBytes,
-  resolveMaxSessionsPerChild,
-} from '@qwen-code/acp-bridge/channelSharding';

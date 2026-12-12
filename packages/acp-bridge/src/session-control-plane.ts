@@ -2536,7 +2536,7 @@ function inlineAttachmentBlockBytes(
   return total;
 }
 
-const DEFAULT_MAX_SESSIONS = 32;
+const DEFAULT_MAX_SESSIONS = 128;
 // Keep in sync with CLI serve/server.ts and SDK DaemonClient.ts.
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 const CHAT_RECORD_UUID_RE =
@@ -2652,7 +2652,7 @@ export function createSessionControlPlane(
     opts.delegateReadTextFileToClient ?? true;
   const stagingEnabled = opts.stageLargeSameHostWrites === true;
   const staging = createSameHostStagingManager(stagingEnabled);
-  // `undefined` → default 32 (intentionally tight to avoid resource cliffs).
+  // `undefined` → default 128 (see `ServeOptions.maxSessions` for sizing).
   // `0` → explicitly unlimited (operator opt-out).
   // `Infinity` → unlimited (programmatic opt-out — accepted as a
   //              long-standing alias since the cap check is `>= max`).
@@ -6684,6 +6684,8 @@ export function createSessionControlPlane(
 
   const isShardHealthy = (info: ChannelInfo): boolean =>
     channelUnavailableReason(info) === undefined &&
+    !info.harness.retireWhenSessionsDrain &&
+    !info.harness.emptyReapPending &&
     info.unsettledAbandonedRestores.size === 0 &&
     info.unsettledAbandonedNewSessions.size === 0;
 
@@ -6703,10 +6705,11 @@ export function createSessionControlPlane(
     const current = currentChannelInfo();
     if (current && !current.harness.isDying) {
       if (!shardingEnabled || isShardHealthy(current)) return current;
-      const healthy = liveChannelInfos().find(isShardHealthy);
-      return healthy ?? current;
+      return liveChannelInfos().find(isShardHealthy) ?? current;
     }
-    return shardingEnabled ? liveChannelInfos()[0] : undefined;
+    if (!shardingEnabled) return undefined;
+    const live = liveChannelInfos();
+    return live.find(isShardHealthy) ?? live[0];
   };
 
   const channelInfoForEntry = (
@@ -15411,17 +15414,22 @@ export function createSessionControlPlane(
       );
     },
 
-    async getWorkspaceHooksStatus() {
+    async getWorkspaceHooksStatus(options?: { includeHealth?: boolean }) {
       return requestWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceHooks,
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
+        options,
       );
     },
 
-    async getSessionHooksStatus(sessionId) {
+    async getSessionHooksStatus(
+      sessionId,
+      options?: { includeHealth?: boolean },
+    ) {
       return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionHooks,
+        options,
       );
     },
 
