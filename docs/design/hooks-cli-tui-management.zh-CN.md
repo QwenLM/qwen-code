@@ -228,6 +228,14 @@ SystemDefaults 绝不编辑；如果有相同的可写副本，可以选中那�
   无关事件键与其他所有 settings 键都不受影响。System 作用域的 hook 会被拒绝并
   给出解释，因为那个文件属于管理员。
 - `disableAllHooks` 在所选作用域写成显式的 `true` 或 `false`。
+- 未受信任工作区的 `hooks.disabled` 不参与有效禁用并集，也不会在自动切换或孤儿
+  别名清理时被修改。
+- 当本工具自身编辑已受信任工作区的 `hooks.disabled`、且该项目 hook 此前已处于
+  `approved`（写入前哈希精确匹配）时，会同步原子更新其审批哈希以保持 `approved`，
+  避免用户自己的开关操作把已批准块重锁为 `pending`；`pending` 与 `rejected` 绝不
+  被自动批准。
+- 删除建议仅在 `name` 非空、不以 `-` 开头、且经 `resolveHookTarget` 确实命中当前
+  定义（不被精确 key 或前缀遮蔽）时才回退使用 `name`。
 
 所有写入都走原始的 `originalSettings` 配置块，绝不走已解析的那份，因此展开后的
 secret 绝不会被写回磁盘。状态匹配仍使用已解析条目；启用时逐项配对原始占位符与

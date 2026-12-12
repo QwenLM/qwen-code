@@ -372,24 +372,30 @@ export function OpenTuiHooksDialog({
   refreshToken,
 }: OpenTuiHooksDialogProps) {
   // A snapshot for the life of the dialog, refreshed in place after a toggle.
-  const listing = useMemo(
+  // Probe health on the raw row config before display normalization strips
+  // numeric-string timeouts, so legacy millisecond warnings match the CLI.
+  const { listing, healthByRow } = useMemo(
     () => {
       const result = config
         ? buildHooksListing(config)
         : emptyListing(settings);
+      const health = new Map<HooksListingRow, HookHealthStatus>();
+      const rows = result.rows.map((row) => {
+        const normalized = toDisplayableHookConfig(row.config);
+        const displayRow: HooksListingRow = {
+          ...row,
+          config: normalized,
+          ...(typeof row.name === 'string'
+            ? { name: row.name }
+            : { name: undefined }),
+          displayText: describeHookConfig(normalized),
+        };
+        health.set(displayRow, inspectHookHealth(row.config));
+        return displayRow;
+      });
       return {
-        ...result,
-        rows: result.rows.map((row) => {
-          const normalized = toDisplayableHookConfig(row.config);
-          return {
-            ...row,
-            config: normalized,
-            ...(typeof row.name === 'string'
-              ? { name: row.name }
-              : { name: undefined }),
-            displayText: describeHookConfig(normalized),
-          };
-        }),
+        listing: { ...result, rows },
+        healthByRow: health,
       };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshToken invalidates the snapshot after a toggle wrote the settings in place
@@ -409,14 +415,6 @@ export function OpenTuiHooksDialog({
     () => disabledEntryUnion(settings),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- same invalidation trigger as the listing above
     [settings, refreshToken],
-  );
-  // Probe once when the listing changes, not on every selection keypress.
-  const healthByRow = useMemo(
-    () =>
-      new Map<HooksListingRow, HookHealthStatus>(
-        listing.rows.map((row) => [row, inspectHookHealth(row.config)]),
-      ),
-    [listing.rows],
   );
   const disabledByListRows = useMemo(
     () =>
@@ -648,7 +646,7 @@ export function OpenTuiHooksDialog({
       }
     }
     if (name !== 'escape') return;
-    const previous = previousHooksDialogView(view);
+    const previous = previousHooksDialogView(viewRef.current);
     if (previous) {
       setView(previous);
     } else {

@@ -208,7 +208,7 @@ describe('qwen hooks disable/enable', () => {
       }),
     ).toThrow('exit:1');
     expect(state.err.join('\n')).toContain(
-      '[hook key cannot be safely pasted in cmd]',
+      '[hook key cannot be safely pasted in this shell; use --json]',
     );
     expect(state.err.join('\n')).not.toContain('\u009b');
     expect(
@@ -395,5 +395,16 @@ describe('qwen hooks disable/enable', () => {
     );
     expect(state.out.join('\n')).toContain('Still disabled by hooks.disabled');
     expect(state.out.join('\n')).toContain('workspace');
+  });
+
+  it('deduplicates identical broken keys across scopes in disable --broken', () => {
+    const broken = commandHook('/Deps/dev/no-tool');
+    fixture.writeUser({ hooks: hookBlock('PreToolUse', [broken]) });
+    fixture.writeWorkspace({ hooks: hookBlock('PreToolUse', [broken]) });
+    handleDisable({ broken: true });
+    const key = keyOf('/Deps/dev/no-tool');
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+    expect(state.out.join('\n')).toContain('Disabled 1 broken hook(s)');
+    expect(state.out.filter((line) => line.includes(key))).toHaveLength(1);
   });
 });

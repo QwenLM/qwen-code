@@ -617,4 +617,16 @@ describe('/hooks reload with real settings files', () => {
       false,
     );
   });
+
+  it('does not flag disableAllHooks drift when bare or safe mode forces hooks off', async () => {
+    const { config, context } = await setup();
+    vi.spyOn(config, 'getBareMode').mockReturnValue(true);
+    vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(true);
+    const result = await hooksCommand.action!(context, '');
+    expect(result).toEqual({ type: 'dialog', dialog: 'hooks' });
+    expect(context.ui.addItem).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: MessageType.ERROR }),
+      expect.any(Number),
+    );
+  });
 });

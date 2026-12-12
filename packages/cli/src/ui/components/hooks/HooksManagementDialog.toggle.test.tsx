@@ -445,4 +445,65 @@ describe('HooksManagementDialog toggling', () => {
     });
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it('flags numeric-string legacy timeouts, clears toggleNotice on move, guards return+d bursts, and keeps duplicate-name keys distinct', async () => {
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [
+        commandHook('echo first-dup', {
+          name: 'dup',
+          timeout: '60000' as unknown as number,
+        }),
+        commandHook('echo second-dup', { name: 'dup' }),
+      ]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const { lastFrame } = await openFirstHandler();
+    expect(lastFrame()).toContain('[warning]');
+
+    // Toggle first row, then move down: row 1's notice must disappear.
+    await pressKey('d');
+    const firstKey = computeHookKey(
+      commandHook('echo first-dup') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    const secondKey = computeHookKey(
+      commandHook('echo second-dup') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    await vi.waitFor(() => {
+      expect(disabledOf(fixture.readUser())).toEqual([firstKey]);
+      expect(lastFrame()).toContain('no active hook system');
+    });
+    await pressKey('down');
+    await vi.waitFor(() => {
+      expect(lastFrame()).not.toContain('no active hook system');
+    });
+
+    // Second duplicate-name row must persist its own key, not row 1's key.
+    await pressKey('d');
+    await vi.waitFor(() => {
+      expect(disabledOf(fixture.readUser())).toEqual([firstKey, secondKey]);
+    });
+
+    // Move back to row 0, then burst down + return + d: opens row 1 detail
+    // without toggling either row on the unrendered step.
+    await pressKey('up');
+    const beforeBurst = fixture.readUser();
+    const handler = mockedUseKeypress.mock.calls.at(-1)?.[0];
+    expect(handler).toBeDefined();
+    await act(async () => {
+      handler!(createKey('down'));
+      handler!(createKey('return'));
+      handler!(createKey('d'));
+    });
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('echo second-dup');
+    });
+    expect(fixture.readUser()).toEqual(beforeBurst);
+  });
 });

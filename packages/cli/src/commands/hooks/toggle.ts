@@ -64,18 +64,24 @@ export function handleDisable(argv: DisableArgs): void {
   const existing = readRawDisabledEntries(settings, scope);
 
   if (argv.broken) {
-    const broken = hooks.filter((hook) => hook.health.status === 'broken');
-    if (broken.length === 0) {
+    const brokenKeys = [
+      ...new Set(
+        hooks
+          .filter((hook) => hook.health.status === 'broken')
+          .map((hook) => hook.key),
+      ),
+    ];
+    if (brokenKeys.length === 0) {
       writeStdoutLine('No broken hooks found.');
       return;
     }
     let next = existing;
-    for (const hook of broken) next = addDisabledEntry(next, hook.key);
+    for (const key of brokenKeys) next = addDisabledEntry(next, key);
     runWrite(() => writeDisabledEntries(settings, scope, next));
     writeStdoutLine(
-      `Disabled ${broken.length} broken hook(s) in ${label} settings:`,
+      `Disabled ${brokenKeys.length} broken hook(s) in ${label} settings:`,
     );
-    for (const hook of broken) writeStdoutLine(`  ${sanitizeText(hook.key)}`);
+    for (const key of brokenKeys) writeStdoutLine(`  ${sanitizeText(key)}`);
     return;
   }
 

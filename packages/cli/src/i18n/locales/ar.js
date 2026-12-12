@@ -3056,6 +3056,14 @@ export default {
     'تم تغيير hooks.disabled في إعدادات {{scopes}}.',
   'All hooks are disabled by disableAllHooks.':
     'يتم تعطيل جميع الخطافات بواسطة disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'Workspace is untrusted: its hooks are listed but do not run.',
+  'Already present in hooks.disabled in user settings: {{key}}.':
+    'Already present in hooks.disabled in user settings: {{key}}.',
+  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
+    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'All hooks are still disabled by disableAllHooks: true.',
   'Failed to toggle hook: {{error}}': 'فشل تبديل الخطاف: {{error}}',
   'disabled (hooks.disabled)': 'معطل (hooks.disabled)',
   'Space or d to toggle · Enter to select · Esc to go back':

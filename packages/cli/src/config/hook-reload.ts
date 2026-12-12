@@ -91,8 +91,9 @@ export async function reloadHooksFromSettings(
     );
   }
   if (
+    !(config.getBareMode?.() || config.isSafeMode?.()) &&
     (config.getDisableAllHooks?.() === true) !==
-    (settings.merged.disableAllHooks === true)
+      (settings.merged.disableAllHooks === true)
   ) {
     errors.push(
       'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.',

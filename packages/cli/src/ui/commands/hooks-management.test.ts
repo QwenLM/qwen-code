@@ -18,7 +18,11 @@ import {
   type HookSettingsFixture,
 } from '../../test-utils/hook-settings-fixture.js';
 import { computeHookKey } from '../../config/hook-management.js';
-import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  HooksConfigSource,
+  type HookConfig,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   parseHooksManagementRequest,
   runHooksManagementSubcommand,
@@ -433,8 +437,107 @@ describe('/hooks management subcommands', () => {
     expect(result).toMatchObject({ messageType: 'info' });
     expect(content).toContain('Hooks were saved, but reloading failed');
     expect(content).not.toContain('Failed to update hooks');
+    expect(content).not.toContain('Hook definitions reloaded.');
     expect(disabledOf(fixture.readUser())).toEqual([key]);
     expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('rejects empty JSON targets without mutating a sole hook', async () => {
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [commandHook('echo only')]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const before = fixture.readUser();
+    expect(await run('remove ""')).toMatchObject({ messageType: 'error' });
+    expect(await run('disable ""')).toMatchObject({ messageType: 'error' });
+    expect(await run('enable ""')).toMatchObject({ messageType: 'error' });
+    expect(fixture.readUser()).toEqual(before);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('protects shared extension name aliases on /hooks enable and /hooks remove', async () => {
+    const userHook = commandHook('echo user', { name: 'shared-audit' });
+    const extHook = commandHook('echo ext', { name: 'shared-audit' });
+    const userKey = computeHookKey(
+      userHook as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [userHook]),
+        disabled: [userKey, 'shared-audit'],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const ctx = context();
+    ctx.services.config = {
+      getHookSystem: () => ({
+        getRegistry: () => ({
+          getAllHooks: () => [
+            {
+              source: HooksConfigSource.Extensions,
+              eventName: 'Stop',
+              config: extHook,
+            },
+          ],
+        }),
+      }),
+    } as unknown as Config;
+
+    const enableReq = parseHooksManagementRequest(`enable ${userKey}`)!;
+    const enabled = await runHooksManagementSubcommand(ctx, enableReq, reload);
+    expect((enabled as { content: string }).content).toContain(
+      'Still disabled by hooks.disabled',
+    );
+    expect(disabledOf(fixture.readUser())).toEqual(['shared-audit']);
+
+    const removeReq = parseHooksManagementRequest(
+      `remove ${userKey} --scope user`,
+    )!;
+    await runHooksManagementSubcommand(ctx, removeReq, reload);
+    expect(disabledOf(fixture.readUser())).toEqual(['shared-audit']);
+  });
+
+  it('separates doctor banners from finding bullets, deduplicates --broken, and reports repeat/unmatched switches', async () => {
+    const broken = commandHook('/Deps/dev/no-tool');
+    fixture.writeUser({
+      disableAllHooks: true,
+      hooks: hookBlock('PreToolUse', [broken]),
+    });
+    fixture.writeWorkspace({
+      hooks: hookBlock('PreToolUse', [broken]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: false,
+    });
+    const report = (await run('doctor')) as { content: string };
+    expect(report.content).not.toContain('not run.- [broken]');
+    expect(report.content).toContain(
+      'Workspace is untrusted: its hooks are listed but do not run.\n\n- [broken]',
+    );
+
+    const brokenRes = (await run('disable --broken')) as { content: string };
+    expect(brokenRes.content).toContain('Disabled 1 broken hook(s)');
+
+    const repeat = (await run(`disable ${keyOf('/Deps/dev/no-tool')}`)) as {
+      content: string;
+    };
+    expect(repeat.content).toContain('Already present');
+
+    await run(`enable ${keyOf('/Deps/dev/no-tool')}`);
+    const unmatched = (await run(`enable ${keyOf('/Deps/dev/no-tool')}`)) as {
+      content: string;
+    };
+    expect(unmatched.content).toContain('No matching entry');
+    expect(unmatched.content).toContain('disableAllHooks: true');
   });
 
   it('surfaces a settings write failure', async () => {

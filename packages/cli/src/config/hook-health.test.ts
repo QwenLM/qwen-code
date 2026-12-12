@@ -141,8 +141,22 @@ describe('inspectHookHealth', () => {
   );
 
   it.skipIf(process.platform === 'darwin')(
-    'does not mistake Windows and WSL path shapes for macOS',
+    'flags non-interpreter macOS arguments while allowing Windows and WSL paths',
     () => {
+      expect(
+        inspectHookHealth(
+          command('osascript', { args: ['/Users/dev/notify.scpt'] }),
+        ).code,
+      ).toBe('platform_path_mismatch');
+      expect(
+        inspectHookHealth(
+          command('open /Applications/Thing.app/Contents/MacOS/Thing'),
+        ).code,
+      ).toBe('platform_path_mismatch');
+      expect(
+        inspectHookHealth(command('echo', { args: ['/Users/dev/notify.js'] }))
+          .code,
+      ).toBe('platform_path_mismatch');
       expect(
         inspectHookHealth(
           command('echo', { args: ['C:/Users/dev/notify.js'] }),
@@ -181,7 +195,7 @@ describe('inspectHookHealth', () => {
     });
   });
 
-  it('treats inline --eval= code as code, not a following script path', () => {
+  it('treats inline --eval= and bundled -pe code as code, not a following script path', () => {
     const missing = path.join(directory, 'absent.js');
     expect(
       inspectHookHealth(
@@ -193,6 +207,17 @@ describe('inspectHookHealth', () => {
     expect(
       inspectHookHealth(command(`node --eval='process.exit(0)' ${missing}`)),
     ).toEqual({ status: 'ok' });
+    expect(inspectHookHealth(command(`node -pe '${missing}'`))).toEqual({
+      status: 'ok',
+    });
+  });
+
+  it('unwraps env -S with leading KEY=VAL assignments before probing the script', () => {
+    const missing = path.join(directory, 'absent.sh');
+    expect(
+      inspectHookHealth(command(`/usr/bin/env -S "FOO=1 bash ${missing}"`))
+        .code,
+    ).toBe('missing_script');
   });
 
   it('probes a script after interpreter options', () => {

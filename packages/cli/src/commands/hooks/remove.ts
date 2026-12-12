@@ -16,7 +16,6 @@ import {
   failWith,
   loadHookSettings,
   requireTarget,
-  runWrite,
   sanitizeText,
   scopeLabel,
   switchScope,
@@ -72,7 +71,20 @@ export function handleRemove(argv: RemoveArgs): void {
       'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
     );
   }
-  runWrite(() => removeHookFromSettings(settings, hook));
+  let saved = false;
+  try {
+    removeHookFromSettings(settings, hook, () => {
+      saved = true;
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (saved) {
+      failWith(
+        `removed ${sanitizeText(hook.key)} from ${scopeLabel(hook.scope)} settings, but follow-up cleanup or reload failed: ${detail}`,
+      );
+    }
+    failWith(detail);
+  }
   writeStdoutLine(
     `Removed ${sanitizeText(hook.key)} from ${scopeLabel(hook.scope)} settings.`,
   );

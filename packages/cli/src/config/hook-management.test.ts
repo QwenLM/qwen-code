@@ -569,4 +569,28 @@ describe('hook management with real settings files', () => {
       hookKeyForRuntimeRow(collectManagedHooks(settings).hooks, staleRow),
     ).toBeUndefined();
   });
+
+  it('ignores hooks.disabled in an untrusted workspace and never edits it on toggle', () => {
+    const userHook = commandHook('echo my-guard');
+    const userKey = computeHookKey(
+      userHook as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    fixture.writeUser({ hooks: hookBlock('Stop', [userHook]) });
+    fixture.writeWorkspace({ hooks: { disabled: [userKey] } });
+    const untrusted = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: false,
+    });
+    expect(disabledEntryUnion(untrusted).has(userKey)).toBe(false);
+    expect(scopesStillDisabling(untrusted, { key: userKey })).toEqual([]);
+    expect(collectManagedHooks(untrusted).hooks[0]?.disabled).toBe(false);
+    const wsBefore = fixture.readWorkspace();
+    expect(toggleHookDisabled(untrusted, { key: userKey })).toBe(true);
+    expect(fixture.readWorkspace()).toEqual(wsBefore);
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual([userKey]);
+  });
 });

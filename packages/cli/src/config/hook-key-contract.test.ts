@@ -12,6 +12,7 @@ import {
   computeHookKey,
   disabledHookEntries,
   removableDisabledHookEntries,
+  resolveHookTarget,
 } from './hook-key.js';
 import { collectManagedHooks } from './hook-management.js';
 import {
@@ -147,5 +148,14 @@ describe('settings-backed environment identities', () => {
     expect(
       (onDisk['Stop'] as Array<Record<string, unknown>>)[0]!['hooks'],
     ).toEqual(raw);
+  });
+
+  it('never matches an empty target string against a sole hook', () => {
+    expect(
+      resolveHookTarget(
+        [{ key: 'v1:Stop:*:0123456789abcdef', name: 'only' }],
+        '',
+      ),
+    ).toEqual({ ok: false, reason: 'not-found', candidates: [] });
   });
 });

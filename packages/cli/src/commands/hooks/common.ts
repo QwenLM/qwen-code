@@ -85,7 +85,14 @@ function bashAnsiCQuote(value: string): string {
   return `$'${escaped}'`;
 }
 
-/** Fixed [char] expressions preserve controls without requiring newer pwsh. */
+/** PowerShell treats Unicode curly quotes as string delimiters alongside ASCII quotes. */
+function isPowerShellSpecialQuote(code: number): boolean {
+  return (
+    (code >= 0x2018 && code <= 0x201b) || (code >= 0x201c && code <= 0x201e)
+  );
+}
+
+/** Fixed [char] expressions preserve controls and smart quotes without requiring newer pwsh. */
 function powerShellQuote(value: string): string {
   let escaped = '';
   for (const char of value) {
@@ -93,7 +100,7 @@ function powerShellQuote(value: string): string {
     if (char === '`') escaped += '``';
     else if (char === '"') escaped += '`"';
     else if (char === '$') escaped += '`$';
-    else if (isTerminalControl(code)) {
+    else if (isTerminalControl(code) || isPowerShellSpecialQuote(code)) {
       escaped += `$([char]0x${code.toString(16)})`;
     } else escaped += char;
   }
@@ -109,6 +116,7 @@ export function commandArgument(
   shell: ShellType = getShellConfiguration().shell,
 ): string | null {
   if (
+    key === '' ||
     key.includes('\0') ||
     /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(
       key,
@@ -116,13 +124,23 @@ export function commandArgument(
   ) {
     return null;
   }
-  // cmd may expand both forms even inside double quotes.
-  if (shell === 'cmd' && /[%!]/.test(key)) return null;
-  if (![...key].some((char) => isTerminalControl(char.codePointAt(0)!))) {
+  // cmd expands %/! even inside quotes, and quotes or trailing backslashes
+  // break Windows CommandLineToArgvW boundary parsing.
+  if (shell === 'cmd' && /[%!"]|\\$/.test(key)) return null;
+  const hasControl = [...key].some((char) =>
+    isTerminalControl(char.codePointAt(0)!),
+  );
+  if (
+    shell === 'powershell' &&
+    (hasControl ||
+      [...key].some((char) => isPowerShellSpecialQuote(char.codePointAt(0)!)))
+  ) {
+    return powerShellQuote(key);
+  }
+  if (!hasControl) {
     return escapeShellArg(key, shell);
   }
   if (shell === 'bash') return bashAnsiCQuote(key);
-  if (shell === 'powershell') return powerShellQuote(key);
   return null;
 }
 
@@ -260,7 +278,7 @@ export function requireTarget(
     for (const candidate of resolution.candidates) {
       const argument = commandArgument(candidate.key);
       writeStderrLine(
-        `  ${argument ?? '[hook key cannot be safely pasted in cmd]'}  ${scopeLabel(candidate.scope)} · ${candidate.eventName} · ${sanitizeText(candidate.displayText)}`,
+        `  ${argument ?? '[hook key cannot be safely pasted in this shell; use --json]'}  ${scopeLabel(candidate.scope)} · ${candidate.eventName} · ${sanitizeText(candidate.displayText)}`,
       );
     }
     process.exit(1);

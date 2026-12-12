@@ -15,12 +15,18 @@ import { describeHookConfig } from '@qwen-code/qwen-code-core/hooks/hooks-listin
 import { hookRegistryIdentity } from '@qwen-code/qwen-code-core/hooks/hookRegistry.js';
 import { SettingScope } from './settings.js';
 import type { LoadedSettings } from './settings.js';
+import {
+  getProjectHooksForApproval,
+  hashProjectHooks,
+  preserveProjectHooksApprovalSync,
+} from './hook-approvals.js';
 import { inspectHookHealth } from './hook-health.js';
 import type { HookHealthStatus } from './hook-health.js';
 import {
   computeHookKey,
   disabledHookEntries,
   removableDisabledHookEntries,
+  resolveHookTarget,
 } from './hook-key.js';
 export {
   computeHookKey,
@@ -54,6 +60,10 @@ export interface ManagedHook {
   displayText: string;
   /** Registry identity used for duplicate collapse, not definition equality. */
   readonly registryKey?: string;
+  /** Registry identity after display normalization (e.g., invalid non-string name). */
+  readonly displayRegistryKey?: string;
+  /** Registry identity when core's fallback displayableSettingsHook coerced a non-string name. */
+  readonly coercedRegistryKey?: string;
   /** All raw fields of the containing definition, used only for deletion. */
   readonly rawDefinitionKey?: string;
   health: HookHealthStatus;
@@ -115,10 +125,11 @@ export function toDisplayableHookConfig(config: HookConfig): HookConfig {
  * A settings hook the registry would accept, or undefined. Function hooks
  * cannot come from settings JSON: their callback is not serializable.
  */
-function originalEventDefinitions(
-  originalSettings: Record<string, unknown>,
+export function originalEventDefinitions(
+  originalSettings: unknown,
   eventName: string,
 ): unknown[] {
+  if (!isRecord(originalSettings)) return [];
   const hooks = originalSettings['hooks'];
   if (!isRecord(hooks)) return [];
   const definitions = hooks[eventName];
@@ -196,23 +207,44 @@ export function readRawDisabledEntries(
   return readDisabledList(settings, scope, true);
 }
 
-const DISABLED_SCOPES: readonly SettingScope[] = [
+const TRUSTED_DISABLED_SCOPES: readonly SettingScope[] = [
   SettingScope.System,
   SettingScope.SystemDefaults,
   SettingScope.User,
   SettingScope.Workspace,
 ];
 
-/** Every scope's disabled entries, unioned: one entry anywhere disables it. */
+const UNTRUSTED_DISABLED_SCOPES: readonly SettingScope[] = [
+  SettingScope.System,
+  SettingScope.SystemDefaults,
+  SettingScope.User,
+];
+
+/** Whether the workspace scope is both active and trusted to govern hooks. */
+export function isWorkspaceEffective(settings: LoadedSettings): boolean {
+  return (
+    settings.workspaceSettingsActive !== false && settings.isTrusted !== false
+  );
+}
+
+function effectiveDisabledScopes(
+  settings: LoadedSettings,
+): readonly SettingScope[] {
+  return isWorkspaceEffective(settings)
+    ? TRUSTED_DISABLED_SCOPES
+    : UNTRUSTED_DISABLED_SCOPES;
+}
+
+/** Every effective scope's disabled entries, unioned: one entry anywhere disables it. */
 export function disabledEntryUnion(settings: LoadedSettings): Set<string> {
   const union = new Set<string>();
-  for (const scope of DISABLED_SCOPES) {
+  for (const scope of effectiveDisabledScopes(settings)) {
     for (const entry of readDisabledEntries(settings, scope)) union.add(entry);
   }
   return union;
 }
 
-/** Scopes whose disabled list still names this hook, by key or by name. */
+/** Effective scopes whose disabled list still names this hook, by key or by name. */
 export function scopesStillDisabling(
   settings: LoadedSettings,
   hook: Pick<ManagedHook, 'key' | 'name'>,
@@ -222,7 +254,7 @@ export function scopesStillDisabling(
     candidates ?? collectManagedHooks(settings).candidates,
     hook,
   );
-  return DISABLED_SCOPES.filter((scope) => {
+  return effectiveDisabledScopes(settings).filter((scope) => {
     const entries = readDisabledEntries(settings, scope);
     return entriesForHook.some((entry) => entries.includes(entry));
   });
@@ -327,9 +359,28 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
             raw['name'] !== undefined &&
             typeof raw['name'] !== 'string';
           const health = inspectHookHealth(sourceConfig);
+          const displayRegistryKey = hookRegistryKeyFor(
+            config,
+            event,
+            definition['matcher'],
+            definition['sequential'],
+          );
+          const coercedRegistryKey = invalidName
+            ? hookRegistryKeyFor(
+                {
+                  ...config,
+                  name: String((raw as Record<string, unknown>)['name']),
+                },
+                event,
+                definition['matcher'],
+                definition['sequential'],
+              )
+            : undefined;
           const candidate: ManagedHook = {
             key,
             registryKey,
+            displayRegistryKey,
+            ...(coercedRegistryKey !== undefined ? { coercedRegistryKey } : {}),
             rawDefinitionKey:
               isRecord(originalDefinition) && isRecord(originalHook)
                 ? rawDefinitionIdentity({
@@ -398,12 +449,33 @@ export function hookKeyForRuntimeRow(
     row.matcher,
     row.sequential,
   );
-  const matches = hooks.filter(
-    (candidate) =>
-      candidate.source === row.source &&
-      candidate.eventName === row.eventName &&
-      candidate.registryKey === registryKey,
+  const displayRegistryKey = hookRegistryKeyFor(
+    toDisplayableHookConfig(row.config),
+    row.eventName,
+    row.matcher,
+    row.sequential,
   );
+  const byRegistry =
+    registryKey === undefined
+      ? []
+      : hooks.filter(
+          (candidate) =>
+            candidate.source === row.source &&
+            candidate.eventName === row.eventName &&
+            candidate.registryKey === registryKey,
+        );
+  const matches =
+    byRegistry.length > 0
+      ? byRegistry
+      : displayRegistryKey === undefined
+        ? []
+        : hooks.filter(
+            (candidate) =>
+              candidate.source === row.source &&
+              candidate.eventName === row.eventName &&
+              (candidate.displayRegistryKey === displayRegistryKey ||
+                candidate.coercedRegistryKey === displayRegistryKey),
+          );
   if (matches.length === 0) return undefined;
   return new Set(matches.map((candidate) => candidate.key)).size === 1
     ? matches[0]?.key
@@ -447,6 +519,39 @@ export function removableDefinitionConflict(
   return undefined;
 }
 
+/**
+ * A hook name is a safe removal target only when it is non-empty, cannot be
+ * parsed as a flag, and actually resolves via `resolveHookTarget` (which ranks
+ * exact keys and key prefixes ahead of names) to this exact definition.
+ */
+export function safeUniqueNameForRemoval(
+  hooks: readonly ManagedHook[],
+  hook: ManagedHook,
+): string | null {
+  if (
+    typeof hook.name !== 'string' ||
+    hook.name.length === 0 ||
+    hook.name.startsWith('-')
+  ) {
+    return null;
+  }
+  const scoped = hooks.filter((candidate) => candidate.scope === hook.scope);
+  if (scoped.filter((candidate) => candidate.name === hook.name).length !== 1) {
+    return null;
+  }
+  const resolved = resolveHookTarget(scoped, hook.name);
+  if (
+    !resolved.ok ||
+    resolved.hook.scope !== hook.scope ||
+    resolved.hook.eventName !== hook.eventName ||
+    resolved.hook.location.definitionIndex !== hook.location.definitionIndex ||
+    resolved.hook.location.hookIndex !== hook.location.hookIndex
+  ) {
+    return null;
+  }
+  return hook.name;
+}
+
 /** An identifier that deletes the intended definition rather than a sibling. */
 export function removableHookIdentifier(
   hooks: readonly ManagedHook[],
@@ -458,16 +563,11 @@ export function removableHookIdentifier(
   ) {
     return null;
   }
-  if (removableDefinitionConflict(hooks, hook, hook.key) === undefined) {
+  const scoped = hooks.filter((candidate) => candidate.scope === hook.scope);
+  if (removableDefinitionConflict(scoped, hook, hook.key) === undefined) {
     return hook.key;
   }
-  if (hook.name === undefined) return null;
-  return hooks.filter(
-    (candidate) =>
-      candidate.scope === hook.scope && candidate.name === hook.name,
-  ).length === 1
-    ? hook.name
-    : null;
+  return safeUniqueNameForRemoval(scoped, hook);
 }
 
 /** First-seen order preserved, duplicates dropped. */
@@ -512,6 +612,20 @@ export function writeDisabledEntries(
       'workspace settings are not active here; use --scope user.',
     );
   }
+  const previousApproval =
+    scope === SettingScope.Workspace &&
+    isWorkspaceEffective(settings) &&
+    typeof settings.getProjectHooks === 'function' &&
+    settings.workspace?.path
+      ? getProjectHooksForApproval(settings)
+      : undefined;
+  // Snapshot hash before setValue mutates originalSettings.hooks in place.
+  const previousApprovalSnapshot = previousApproval
+    ? {
+        root: previousApproval.root,
+        hash: hashProjectHooks(previousApproval),
+      }
+    : undefined;
   const deduped = dedupeEntries(entries);
   settings.setValue(
     scope,
@@ -524,6 +638,16 @@ export function writeDisabledEntries(
   // setValue preserves the raw fields; reread to restore their resolved view.
   if (!settings.reloadScopesFromDiskAtomically([scope])) {
     throw new HookSettingsReadbackError(scope);
+  }
+  if (previousApprovalSnapshot) {
+    const nextApproval = getProjectHooksForApproval(settings);
+    if (nextApproval) {
+      preserveProjectHooksApprovalSync(
+        previousApprovalSnapshot.root,
+        previousApprovalSnapshot.hash,
+        nextApproval,
+      );
+    }
   }
 }
 
@@ -580,7 +704,10 @@ export function toggleHookDisabled(
   const wasDisabled =
     scopesStillDisabling(settings, target, candidates).length > 0;
   if (wasDisabled) {
-    for (const scope of [SettingScope.User, SettingScope.Workspace]) {
+    const writableScopes = isWorkspaceEffective(settings)
+      ? [SettingScope.User, SettingScope.Workspace]
+      : [SettingScope.User];
+    for (const scope of writableScopes) {
       removeDisabledEntriesFromSettings(settings, scope, identities, () =>
         onSavedScope?.(scope),
       );
@@ -613,6 +740,7 @@ export function removeHookFromSettings(
   settings: LoadedSettings,
   hook: ManagedHook,
   onSaved?: () => void,
+  additionalTargets: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>> = [],
 ): void {
   const { scope, eventName } = hook;
   const { definitionIndex, hookIndex } = hook.location;
@@ -627,7 +755,7 @@ export function removeHookFromSettings(
     );
   }
   const identities = removableDisabledHookEntries(
-    collectManagedHooks(settings).candidates,
+    [...collectManagedHooks(settings).candidates, ...additionalTargets],
     hook,
   );
   const file = settings.forScope(scope);
@@ -656,13 +784,19 @@ export function removeHookFromSettings(
   if (!settings.reloadScopesFromDiskAtomically([scope])) {
     throw new HookSettingsReadbackError(scope);
   }
-  const remaining = collectManagedHooks(settings).candidates;
+  const remaining: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>> = [
+    ...collectManagedHooks(settings).candidates,
+    ...additionalTargets,
+  ];
   const orphaned = identities.filter((identity) =>
     identity === hook.key
       ? !remaining.some((candidate) => candidate.key === identity)
       : !remaining.some((candidate) => candidate.name === identity),
   );
-  for (const targetScope of [SettingScope.User, SettingScope.Workspace]) {
+  const cleanupScopes = isWorkspaceEffective(settings)
+    ? [SettingScope.User, SettingScope.Workspace]
+    : [SettingScope.User];
+  for (const targetScope of cleanupScopes) {
     removeDisabledEntriesFromSettings(settings, targetScope, orphaned);
   }
 }

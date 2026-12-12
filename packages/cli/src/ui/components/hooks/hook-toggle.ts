@@ -19,7 +19,7 @@ import {
 import { reloadHooksFromSettings } from '../../../config/hook-reload.js';
 import { t } from '../../../i18n/index.js';
 
-function nonSettingsHookTargets(config: Config | undefined) {
+export function nonSettingsHookTargets(config: Config | undefined) {
   const hookSystem = config?.getHookSystem();
   const registryHooks =
     hookSystem
@@ -67,6 +67,12 @@ export async function toggleHookFromDialog(
   const savedScopes = new Set<SettingScope>();
   try {
     const additionalTargets = nonSettingsHookTargets(config);
+    const beforeCandidates = [
+      ...collectManagedHooks(settings).candidates,
+      ...additionalTargets,
+    ];
+    const wasDisabled =
+      scopesStillDisabling(settings, target, beforeCandidates).length > 0;
     const scopes = [SettingScope.User, SettingScope.Workspace] as const;
     const before = scopes.map((scope) =>
       JSON.stringify(readRawDisabledEntries(settings, scope)),
@@ -124,10 +130,7 @@ export async function toggleHookFromDialog(
           .join(', '),
       },
     );
-    if (changedScopes.length === 0 && remaining.length > 0) {
-      return remainingMessage;
-    }
-    if (remaining.some((scope) => scope !== SettingScope.User)) {
+    if (wasDisabled && remaining.length > 0) {
       return changedScopes.length > 0
         ? `${t('Changed hooks.disabled in {{scopes}} settings.', {
             scopes: scopeNames,

@@ -16,7 +16,10 @@ import {
   isCommandHookArgs,
   isNonBlankHookCommand,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
-import { atomicWriteFile } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import {
+  atomicWriteFile,
+  atomicWriteFileSync,
+} from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import stripJsonComments from 'strip-json-comments';
 import { normalizeProjectRoot } from './approval-project-root.js';
@@ -516,6 +519,44 @@ export function getProjectHooksApprovalState(
   approval: ProjectHooksApproval | undefined,
 ): HookApprovalState | undefined {
   return approval ? loadHookApprovals().getState(approval) : undefined;
+}
+
+/**
+ * Re-binds an already-approved record when this tool itself edits only
+ * `hooks.disabled` in `.qwen/settings.json`. Never approves a pending or
+ * rejected block, never overwrites a corrupt approval file, and skips if
+ * another process changed the record since `previous` was read.
+ */
+export function preserveProjectHooksApprovalSync(
+  previousRoot: string,
+  previousHash: string,
+  next: ProjectHooksApproval,
+): void {
+  const nextHash = hashProjectHooks(next);
+  if (previousHash === nextHash) return;
+  const filePath = getHookApprovalsPath();
+  const { config, errors } = readHookApprovals(filePath);
+  if (errors.length > 0) return;
+  const key = normalizeProjectRoot(previousRoot);
+  const record: unknown = config[key];
+  if (
+    !isRecord(record) ||
+    record['status'] !== 'approved' ||
+    record['hash'] !== previousHash
+  ) {
+    return;
+  }
+  Object.defineProperty(config, key, {
+    value: { hash: nextHash, status: 'approved' satisfies HookApprovalStatus },
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  atomicWriteFileSync(filePath, JSON.stringify(config, null, 2), {
+    mode: 0o600,
+    forceMode: true,
+  });
 }
 
 /** Sets the session's gate from the stored decision and returns it. */

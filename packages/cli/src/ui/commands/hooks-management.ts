@@ -12,6 +12,7 @@ import {
   HookSettingsReadbackError,
   addDisabledEntry,
   collectManagedHooks,
+  readDisabledEntries,
   removableDefinitionConflict,
   removableHookIdentifier,
   removeHookFromSettings,
@@ -24,6 +25,7 @@ import {
   writeDisabledEntries,
 } from '../../config/hook-management.js';
 import type { ManagedHook } from '../../config/hook-management.js';
+import { nonSettingsHookTargets } from '../components/hooks/hook-toggle.js';
 import {
   isHookDisabled,
   stateLabel,
@@ -168,7 +170,7 @@ function singleTarget(
   requiredMessage: string,
 ): { target: string } | { error: string } {
   const target = request.positionals[0];
-  if (target === undefined || target.startsWith('-')) {
+  if (target === undefined || target === '' || target.startsWith('-')) {
     return { error: requiredMessage };
   }
   if (request.positionals.length > 1) return { error: t(USAGE) };
@@ -189,13 +191,14 @@ function doctorReport(settings: LoadedSettings): string {
         broken: String(broken.length),
         warning: String(warning.length),
       },
-    ) + '\n\n';
+    ) + '\n';
   if (disableAllHooks) {
-    output += `\n${t('All hooks are disabled by disableAllHooks.')}`;
+    output += `${t('All hooks are disabled by disableAllHooks.')}\n`;
   }
   if (!trusted) {
-    output += `\n${t('Workspace is untrusted: its hooks are listed but do not run.')}`;
+    output += `${t('Workspace is untrusted: its hooks are listed but do not run.')}\n`;
   }
+  output += '\n';
   if (found.length === 0) {
     return output + t('No hook problems found.');
   }
@@ -272,8 +275,13 @@ export async function runHooksManagementSubcommand(
               ? SettingScope.Workspace
               : SettingScope.User),
         );
-  let summary: string;
+  let summary = '';
   let saved = false;
+  let postWriteError: string | undefined;
+  const additionalTargets = nonSettingsHookTargets(
+    context.services.config ?? undefined,
+  );
+  const allCandidates = [...candidates, ...additionalTargets];
 
   try {
     if (request.action === 'remove') {
@@ -315,9 +323,14 @@ export async function runHooksManagementSubcommand(
           true,
         );
       }
-      removeHookFromSettings(settings, hook, () => {
-        saved = true;
-      });
+      removeHookFromSettings(
+        settings,
+        hook,
+        () => {
+          saved = true;
+        },
+        additionalTargets,
+      );
       summary = t('Removed {{key}} from {{scope}} settings.', {
         key: hookKeyCode(terminalSafeJson(hook.key)),
         scope: scopeName(hook.scope),
@@ -330,24 +343,30 @@ export async function runHooksManagementSubcommand(
           summary += `\n${t('Another scope overrides disableAllHooks with false.')}`;
         }
       } else if (request.broken) {
-        const broken = hooks.filter((hook) => hook.health.status === 'broken');
-        if (broken.length === 0) {
+        const brokenKeys = [
+          ...new Set(
+            hooks
+              .filter((hook) => hook.health.status === 'broken')
+              .map((hook) => hook.key),
+          ),
+        ];
+        if (brokenKeys.length === 0) {
           return message(t('No broken hooks found.'));
         }
         let entries = readRawDisabledEntries(settings, scope);
-        for (const hook of broken) {
-          entries = addDisabledEntry(entries, hook.key);
+        for (const key of brokenKeys) {
+          entries = addDisabledEntry(entries, key);
         }
         writeDisabledEntries(settings, scope, entries, () => {
           saved = true;
         });
         summary =
           t('Disabled {{count}} broken hook(s) in user settings.', {
-            count: String(broken.length),
+            count: String(brokenKeys.length),
           }) +
           '\n' +
-          broken
-            .map((hook) => `- ${hookKeyCode(terminalSafeJson(hook.key))}`)
+          brokenKeys
+            .map((key) => `- ${hookKeyCode(terminalSafeJson(key))}`)
             .join('\n');
       } else {
         const picked = singleTarget(
@@ -357,6 +376,13 @@ export async function runHooksManagementSubcommand(
         if ('error' in picked) return message(picked.error, true);
         const resolved = resolveTarget(picked.target, hooks);
         if ('error' in resolved) return message(resolved.error, true);
+        if (readDisabledEntries(settings, scope).includes(resolved.hook.key)) {
+          return message(
+            t('Already present in hooks.disabled in user settings: {{key}}.', {
+              key: sanitizeText(resolved.hook.key),
+            }),
+          );
+        }
         writeDisabledEntries(
           settings,
           scope,
@@ -388,18 +414,24 @@ export async function runHooksManagementSubcommand(
         const resolved = resolveTarget(picked.target, hooks);
         if ('error' in resolved) return message(resolved.error, true);
         const hook = resolved.hook;
-        removeDisabledEntriesFromSettings(
-          settings,
-          scope,
-          removableDisabledHookEntries(candidates, hook),
-          () => {
-            saved = true;
-          },
+        const removable = removableDisabledHookEntries(allCandidates, hook);
+        const matched = removable.some((entry) =>
+          readDisabledEntries(settings, scope).includes(entry),
         );
-        summary = t('Removed {{key}} from hooks.disabled in user settings.', {
-          key: sanitizeText(hook.key),
+        removeDisabledEntriesFromSettings(settings, scope, removable, () => {
+          saved = true;
         });
-        const remaining = scopesStillDisabling(settings, hook, candidates);
+        summary = matched
+          ? t('Removed {{key}} from hooks.disabled in user settings.', {
+              key: sanitizeText(hook.key),
+            })
+          : t(
+              'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+              {
+                key: sanitizeText(hook.key),
+              },
+            );
+        const remaining = scopesStillDisabling(settings, hook, allCandidates);
         if (remaining.length > 0) {
           summary += `\n${t(
             'Still disabled by hooks.disabled in: {{scopes}}.',
@@ -407,6 +439,9 @@ export async function runHooksManagementSubcommand(
               scopes: remaining.map(scopeName).join(', '),
             },
           )}`;
+        }
+        if (settings.merged.disableAllHooks === true) {
+          summary += `\n${t('All hooks are still disabled by disableAllHooks: true.')}`;
         }
       }
     }
@@ -419,18 +454,29 @@ export async function runHooksManagementSubcommand(
         true,
       );
     }
-    summary = t('Hooks were saved, but reloading failed: {{error}}', {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    postWriteError = error instanceof Error ? error.message : String(error);
   }
 
   try {
     await reload();
+    if (postWriteError !== undefined) {
+      return message(
+        t('Hooks were saved, but reloading failed: {{error}}', {
+          error: postWriteError,
+        }),
+      );
+    }
     summary += `\n${t('Hook definitions reloaded.')}`;
   } catch (error) {
-    summary += `\n${t('Hooks were saved, but reloading failed: {{error}}', {
-      error: error instanceof Error ? error.message : String(error),
-    })}`;
+    const reloadDetail = error instanceof Error ? error.message : String(error);
+    const combined =
+      postWriteError !== undefined
+        ? `${postWriteError}; ${reloadDetail}`
+        : reloadDetail;
+    const failureLine = t('Hooks were saved, but reloading failed: {{error}}', {
+      error: combined,
+    });
+    summary = summary ? `${summary}\n${failureLine}` : failureLine;
   }
   return message(summary);
 }

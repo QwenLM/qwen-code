@@ -105,4 +105,20 @@ describe('hook command arguments', () => {
       false,
     );
   });
+
+  it('escapes Unicode smart quotes for PowerShell and fails closed on unsafe cmd quotes/backslashes', () => {
+    const curlySingle = commandArgument(keyOf('\u2019; calc #'), 'powershell')!;
+    expect(curlySingle).toContain('$([char]0x2019)');
+    expect(curlySingle).not.toContain('\u2019');
+    const curlyDouble = commandArgument(
+      keyOf('\n\u201d; calc #'),
+      'powershell',
+    )!;
+    expect(curlyDouble).toContain('$([char]0x201d)');
+    expect(curlyDouble).not.toContain('\u201d');
+    expect(commandArgument(keyOf('a\\" b'), 'cmd')).toBeNull();
+    expect(commandArgument('my-hook\\', 'cmd')).toBeNull();
+    expect(commandArgument('', 'bash')).toBeNull();
+    expect(commandArgument('', 'powershell')).toBeNull();
+  });
 });

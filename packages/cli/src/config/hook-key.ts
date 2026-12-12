@@ -89,6 +89,7 @@ export function resolveHookTarget<T extends HookIdentityTarget>(
   hooks: readonly T[],
   target: string,
 ): HookTargetResolution<T> {
+  if (target === '') return { ok: false, reason: 'not-found', candidates: [] };
   const exact = hooks.filter((hook) => hook.key === target);
   if (exact.length > 0) return { ok: true, hook: exact[0]! };
   const tiers = [

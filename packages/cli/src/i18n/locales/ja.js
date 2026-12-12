@@ -2247,6 +2247,14 @@ export default {
     '{{scopes}}設定の hooks.disabled を変更しました。',
   'All hooks are disabled by disableAllHooks.':
     'disableAllHooks により、すべてのフックが無効になっています。',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'Workspace is untrusted: its hooks are listed but do not run.',
+  'Already present in hooks.disabled in user settings: {{key}}.':
+    'Already present in hooks.disabled in user settings: {{key}}.',
+  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
+    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'All hooks are still disabled by disableAllHooks: true.',
   'Failed to toggle hook: {{error}}':
     'フックの切り替えに失敗しました: {{error}}',
   'disabled (hooks.disabled)': '無効（hooks.disabled）',

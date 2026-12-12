@@ -45,10 +45,9 @@ import {
 } from './constants.js';
 import { t } from '../../../i18n/index.js';
 import {
-  collectManagedHooks,
   computeHookKey,
   disabledEntryUnion,
-  hookKeyForRuntimeRow,
+  originalEventDefinitions,
   toDisplayableHookConfig,
 } from '../../../config/hook-management.js';
 import { inspectHookHealth } from '../../../config/hook-health.js';
@@ -117,22 +116,22 @@ function isValidHooksRecord(hooks: unknown): hooks is Record<string, unknown> {
 function getValidHookDefinitions(
   hooksRecord: Record<string, unknown>,
   eventName: string,
-): HookDefinition[] {
+): Array<{ def: HookDefinition; index: number }> {
   const value = hooksRecord[eventName];
   if (!Array.isArray(value)) {
     return [];
   }
-  const result: HookDefinition[] = [];
-  for (const def of value) {
+  const result: Array<{ def: HookDefinition; index: number }> = [];
+  value.forEach((def, index) => {
     if (isValidHookDefinition(def)) {
-      result.push(def);
+      result.push({ def, index });
     } else {
       debugLogger.warn(
         `Skipping invalid hook definition for ${eventName}:`,
         def,
       );
     }
-  }
+  });
   return result;
 }
 
@@ -237,6 +236,7 @@ export function HooksManagementDialog({
             );
           } else if (key.name === 'return') {
             if (hooks.length > 0 && listSelectedIndex >= 0) {
+              toggleViewGenerationRef.current++;
               setSelectedHookIndex(listSelectedIndex);
               setSelectedMatcherIndex(-1);
               setSelectedConfigIndex(-1);
@@ -273,7 +273,8 @@ export function HooksManagementDialog({
                   ),
                 );
               } else if (key.name === 'return') {
-                setSelectedMatcherIndex(detailSelectedIndex);
+                toggleViewGenerationRef.current++;
+                setSelectedMatcherIndex(detailSelectedIndexRef.current);
                 setMatcherSelectedCursor(0);
                 setSelectedConfigIndex(-1);
                 setNavigationStack((prev) => [
@@ -298,8 +299,9 @@ export function HooksManagementDialog({
                   ),
                 );
               } else if (key.name === 'return') {
+                toggleViewGenerationRef.current++;
                 setSelectedMatcherIndex(-1);
-                setSelectedConfigIndex(detailSelectedIndex);
+                setSelectedConfigIndex(detailSelectedIndexRef.current);
                 setNavigationStack((prev) => [
                   ...prev,
                   HOOKS_MANAGEMENT_STEPS.HOOK_CONFIG_DETAIL,
@@ -325,7 +327,8 @@ export function HooksManagementDialog({
                 ),
               );
             } else if (key.name === 'return') {
-              setSelectedConfigIndex(matcherSelectedIndex);
+              toggleViewGenerationRef.current++;
+              setSelectedConfigIndex(matcherSelectedIndexRef.current);
               setNavigationStack((prev) => [
                 ...prev,
                 HOOKS_MANAGEMENT_STEPS.HOOK_CONFIG_DETAIL,
@@ -357,9 +360,35 @@ export function HooksManagementDialog({
 
     const sourceDisplayMap = getTranslatedSourceDisplayMap();
     const disabledEntries = disabledEntryUnion(settings);
-    const managedHooks = collectManagedHooks(settings).hooks;
+    const userOriginalSettings = settings.forScope(SettingScope.User)
+      .originalSettings as Record<string, unknown>;
+    const workspaceOriginalSettings = settings.forScope(SettingScope.Workspace)
+      .originalSettings as Record<string, unknown>;
 
     const result: HookEventDisplayInfo[] = [];
+
+    const originalHookAt = (
+      originalDefinitions: readonly unknown[],
+      defIndex: number,
+      hookIndex: number,
+    ): Record<string, unknown> | undefined => {
+      const originalDefinition = originalDefinitions[defIndex];
+      if (
+        typeof originalDefinition !== 'object' ||
+        originalDefinition === null ||
+        Array.isArray(originalDefinition)
+      ) {
+        return undefined;
+      }
+      const rawHooks = (originalDefinition as Record<string, unknown>)['hooks'];
+      if (!Array.isArray(rawHooks)) return undefined;
+      const candidate: unknown = rawHooks[hookIndex];
+      return typeof candidate === 'object' &&
+        candidate !== null &&
+        !Array.isArray(candidate)
+        ? (candidate as Record<string, unknown>)
+        : undefined;
+    };
 
     for (const eventName of DISPLAY_HOOK_EVENTS) {
       const hookInfo = createEmptyHookEventInfo(eventName);
@@ -370,27 +399,17 @@ export function HooksManagementDialog({
       const identity = (
         matcher: string | undefined,
         hookConfig: HookConfig,
-        source?: HooksConfigSource,
-        sequential?: boolean,
+        rawHook?: Record<string, unknown>,
       ): Pick<
         HookConfigDisplayInfo,
         'hookKey' | 'health' | 'disabledByList' | 'config'
       > => {
         const normalized = toDisplayableHookConfig(hookConfig);
-        const hookKey =
-          (source !== undefined &&
-            hookKeyForRuntimeRow(managedHooks, {
-              source,
-              eventName,
-              config: hookConfig,
-              matcher,
-              sequential,
-            })) ||
-          computeHookKey(normalized, eventName, matcher);
+        const hookKey = computeHookKey(hookConfig, eventName, matcher, rawHook);
         return {
           config: normalized,
           hookKey,
-          health: inspectHookHealth(normalized),
+          health: inspectHookHealth(hookConfig),
           disabledByList:
             disabledEntries.has(hookKey) ||
             (normalized.name !== undefined &&
@@ -401,9 +420,13 @@ export function HooksManagementDialog({
       const userSettingsRecord = userSettings as Record<string, unknown>;
       const userHooksRaw = userSettingsRecord?.['hooks'];
       if (isValidHooksRecord(userHooksRaw)) {
+        const userOriginalDefs = originalEventDefinitions(
+          userOriginalSettings,
+          eventName,
+        );
         const userDefs = getValidHookDefinitions(userHooksRaw, eventName);
-        for (const def of userDefs) {
-          for (const hookConfig of def.hooks) {
+        for (const { def, index: defIndex } of userDefs) {
+          def.hooks.forEach((hookConfig, hookIndex) => {
             addConfigToMatcherGroup(
               hookInfo,
               def.matcher,
@@ -415,13 +438,12 @@ export function HooksManagementDialog({
                 ...identity(
                   def.matcher,
                   hookConfig,
-                  HooksConfigSource.User,
-                  def.sequential,
+                  originalHookAt(userOriginalDefs, defIndex, hookIndex),
                 ),
               },
               groupByMatcher,
             );
-          }
+          });
         }
       }
 
@@ -431,12 +453,16 @@ export function HooksManagementDialog({
       >;
       const workspaceHooksRaw = workspaceSettingsRecord?.['hooks'];
       if (isValidHooksRecord(workspaceHooksRaw)) {
+        const workspaceOriginalDefs = originalEventDefinitions(
+          workspaceOriginalSettings,
+          eventName,
+        );
         const workspaceDefs = getValidHookDefinitions(
           workspaceHooksRaw,
           eventName,
         );
-        for (const def of workspaceDefs) {
-          for (const hookConfig of def.hooks) {
+        for (const { def, index: defIndex } of workspaceDefs) {
+          def.hooks.forEach((hookConfig, hookIndex) => {
             addConfigToMatcherGroup(
               hookInfo,
               def.matcher,
@@ -454,13 +480,12 @@ export function HooksManagementDialog({
                 ...identity(
                   def.matcher,
                   hookConfig,
-                  HooksConfigSource.Project,
-                  def.sequential,
+                  originalHookAt(workspaceOriginalDefs, defIndex, hookIndex),
                 ),
               },
               groupByMatcher,
             );
-          }
+          });
         }
       }
 
@@ -599,15 +624,13 @@ export function HooksManagementDialog({
       return selectedConfig;
     }
     if (currentStep === HOOKS_MANAGEMENT_STEPS.HOOK_MATCHER_DETAIL) {
-      return selectedMatcher?.configs[matcherSelectedIndexRef.current] ?? null;
+      return selectedMatcher?.configs[matcherSelectedIndex] ?? null;
     }
     if (
       currentStep === HOOKS_MANAGEMENT_STEPS.HOOK_DETAIL &&
       !supportsMatchers(selectedHook.event)
     ) {
-      return (
-        getAllConfigs(selectedHook)[detailSelectedIndexRef.current] ?? null
-      );
+      return getAllConfigs(selectedHook)[detailSelectedIndex] ?? null;
     }
     return null;
   }, [
@@ -615,8 +638,8 @@ export function HooksManagementDialog({
     selectedHook,
     selectedMatcher,
     selectedConfig,
-    matcherSelectedIndexRef,
-    detailSelectedIndexRef,
+    matcherSelectedIndex,
+    detailSelectedIndex,
   ]);
 
   const handleToggleSelected = useCallback(() => {

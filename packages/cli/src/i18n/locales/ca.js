@@ -2913,6 +2913,14 @@ export default {
     "S'ha canviat hooks.disabled a la configuració de {{scopes}}.",
   'All hooks are disabled by disableAllHooks.':
     'Tots els hooks estan desactivats per disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'Workspace is untrusted: its hooks are listed but do not run.',
+  'Already present in hooks.disabled in user settings: {{key}}.':
+    'Already present in hooks.disabled in user settings: {{key}}.',
+  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
+    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'All hooks are still disabled by disableAllHooks: true.',
   'Failed to toggle hook: {{error}}':
     "No s'ha pogut commutar el hook: {{error}}",
   'disabled (hooks.disabled)': 'desactivat (hooks.disabled)',

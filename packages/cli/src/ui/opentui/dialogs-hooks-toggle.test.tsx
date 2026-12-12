@@ -94,7 +94,12 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { loadSettings } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
-import { computeHookKey } from '../../config/hook-management.js';
+import {
+  collectManagedHooks,
+  computeHookKey,
+  hookKeyForRuntimeRow,
+  toggleHookDisabled,
+} from '../../config/hook-management.js';
 import {
   commandHook,
   createHookSettingsFixture,
@@ -285,7 +290,7 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     const onToggleHook = vi.fn();
     render(
       <OpenTuiHooksDialog
-        config={configWith([BROKEN_COMMAND])}
+        config={configWith([BROKEN_COMMAND, 'echo healthy'])}
         settings={settings}
         onClose={vi.fn()}
         onToggleHook={onToggleHook}
@@ -293,10 +298,11 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     );
     await press('return');
     await press('return');
+    await press('down');
     await press('d');
     expect(onToggleHook).toHaveBeenCalledTimes(1);
     const row = onToggleHook.mock.calls[0]![0] as HooksListingRow;
-    expect(row.displayText).toBe(BROKEN_COMMAND);
+    expect(row.displayText).toBe('echo healthy');
   });
 
   it('calls onToggleHook from the detail step on space', async () => {
@@ -474,5 +480,88 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     expect(screen.getByText('PreToolUse - Matchers')).toBeTruthy();
     expect(onToggleHook).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('refreshes in-place toggle state when refreshToken bumps', async () => {
+    const key = computeHookKey(
+      commandHook(BROKEN_COMMAND) as never,
+      'PreToolUse',
+      undefined,
+    );
+    const cfg = configWith([BROKEN_COMMAND]);
+    const rendered = render(
+      <OpenTuiHooksDialog
+        config={cfg}
+        settings={settings}
+        onClose={vi.fn()}
+        refreshToken={0}
+      />,
+    );
+    await press('return');
+    await press('return');
+    expect(screen.queryByText(/disabled \(hooks\.disabled\)/)).toBeNull();
+    toggleHookDisabled(settings, { key });
+    await act(async () => {
+      rendered.rerender(
+        <OpenTuiHooksDialog
+          config={cfg}
+          settings={settings}
+          onClose={vi.fn()}
+          refreshToken={1}
+        />,
+      );
+    });
+    expect(screen.getByText(/disabled \(hooks\.disabled\)/)).toBeTruthy();
+  });
+
+  it('preserves raw key with non-string name, flags numeric-string timeout, and reads viewRef on return+escape burst', async () => {
+    vi.stubEnv('OTUI_RAW_VAR', 'expanded-val');
+    const rawCmd = commandHook('echo ${OTUI_RAW_VAR}', {
+      name: 123 as unknown as string,
+      timeout: '60000' as unknown as number,
+    });
+    const rawKey = computeHookKey(
+      commandHook('echo ${OTUI_RAW_VAR}') as never,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [rawCmd]),
+        disabled: [rawKey],
+      },
+    });
+    settings = loadSettings(fixture.workspace, { workspaceTrusted: true });
+    const onToggleHook = vi.fn();
+    render(
+      <OpenTuiHooksDialog
+        config={configWith(
+          [],
+          [
+            {
+              type: HookType.Command,
+              command: 'echo expanded-val',
+              name: 123 as unknown as string,
+              timeout: '60000' as unknown as number,
+            },
+          ],
+        )}
+        settings={settings}
+        onClose={vi.fn()}
+        onToggleHook={onToggleHook}
+      />,
+    );
+    await press('return');
+    await press('return');
+    expect(screen.getByText(/\[warning\]/)).toBeTruthy();
+    expect(screen.getByText(/disabled \(hooks\.disabled\)/)).toBeTruthy();
+    await press('d');
+    const toggledRow = onToggleHook.mock.calls[0]![0] as HooksListingRow;
+    expect(
+      hookKeyForRuntimeRow(collectManagedHooks(settings).hooks, toggledRow),
+    ).toBe(rawKey);
+    await pressBurst(['return', 'escape']);
+    expect(screen.queryByText('PreToolUse - Matchers')).toBeNull();
+    expect(screen.getByText(/disabled \(hooks\.disabled\)/)).toBeTruthy();
   });
 });

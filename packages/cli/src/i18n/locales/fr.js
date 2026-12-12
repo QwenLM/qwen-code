@@ -2397,6 +2397,14 @@ export default {
     'hooks.disabled a été modifié dans les paramètres {{scopes}}.',
   'All hooks are disabled by disableAllHooks.':
     'Tous les hooks sont désactivés par disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'Workspace is untrusted: its hooks are listed but do not run.',
+  'Already present in hooks.disabled in user settings: {{key}}.':
+    'Already present in hooks.disabled in user settings: {{key}}.',
+  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
+    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'All hooks are still disabled by disableAllHooks: true.',
   'Failed to toggle hook: {{error}}':
     'Échec du basculement du hook : {{error}}',
   'disabled (hooks.disabled)': 'désactivé (hooks.disabled)',

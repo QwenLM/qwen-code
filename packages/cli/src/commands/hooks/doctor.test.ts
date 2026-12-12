@@ -117,6 +117,35 @@ describe('qwen hooks doctor', () => {
     );
   });
 
+  it('omits removeCommand when a fallback name would resolve to another hook or is invalid', () => {
+    const missing = '/Deps/dev/no-tool';
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [commandHook('echo innocent-guard')]),
+        ...hookBlock('Stop', [
+          commandHook(missing, { name: 'v1:PreToolUse', timeout: 5 }),
+          commandHook(missing, { name: 'other-broken', timeout: 50 }),
+          commandHook('/Deps/dev/no-tool-2', { name: '', timeout: 5 }),
+          commandHook('/Deps/dev/no-tool-2', { name: '-bad', timeout: 50 }),
+        ]),
+      },
+    });
+    handleDoctor({ json: true });
+    const report = JSON.parse(state.out[0]!);
+    const byName = new Map(
+      report.findings.map(
+        (finding: { name: string | null; removeCommand: string | null }) => [
+          finding.name,
+          finding.removeCommand,
+        ],
+      ),
+    );
+    expect(byName.get('v1:PreToolUse')).toBeNull();
+    expect(byName.get('')).toBeNull();
+    expect(byName.get('-bad')).toBeNull();
+    expect(byName.get('other-broken')).toContain('other-broken');
+  });
+
   it('prints a pasteable disable command for each broken hook', () => {
     handleDoctor({});
     const suggestions = state.out.filter((line) =>

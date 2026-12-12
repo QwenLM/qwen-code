@@ -24,6 +24,12 @@ import {
   hookBlock,
   type HookSettingsFixture,
 } from '../../../test-utils/hook-settings-fixture.js';
+import {
+  getProjectHooksApprovalState,
+  getProjectHooksForApproval,
+  loadHookApprovals,
+  resetHookApprovalsForTesting,
+} from '../../../config/hook-approvals.js';
 import { toggleHookFromDialog } from './hook-toggle.js';
 
 const disabledOf = (settings: Record<string, unknown>): unknown =>
@@ -354,5 +360,91 @@ describe('toggleHookFromDialog', () => {
     const notice = await toggleHookFromDialog(undefined, settings, { key });
     expect(notice).toBe('Hook disabled in user settings.');
     expect(disabledOf(fixture.readUser())).toEqual([key]);
+  });
+
+  it('reports remaining user disable rather than Hook disabled when a shared name survives', async () => {
+    const firstHook = commandHook('echo first', { name: 'shared' });
+    const secondHook = commandHook('echo second', { name: 'shared' });
+    const firstKey = computeHookKey(
+      firstHook as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [firstHook, secondHook]),
+        disabled: [firstKey, 'shared'],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const notice = await toggleHookFromDialog(undefined, settings, {
+      key: firstKey,
+      name: 'shared',
+    });
+    expect(disabledOf(fixture.readUser())).toEqual(['shared']);
+    expect(notice).toContain('Still disabled by hooks.disabled in: user.');
+    expect(notice).not.toContain('Hook disabled in user settings.');
+  });
+
+  it('keeps an already-approved project hooks block approved when toggling workspace hooks.disabled', async () => {
+    vi.stubEnv(
+      'QWEN_CODE_HOOK_APPROVALS_PATH',
+      path.join(fixture.root, 'hookApprovals.json'),
+    );
+    resetHookApprovalsForTesting();
+    const wsHook = commandHook('echo repo-guard');
+    const wsKey = computeHookKey(
+      wsHook as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeWorkspace({
+      hooks: {
+        ...hookBlock('PreToolUse', [wsHook]),
+        disabled: [wsKey],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const approval = getProjectHooksForApproval(settings)!;
+    expect(approval).toBeDefined();
+    await loadHookApprovals().setState(approval, 'approved');
+    expect(getProjectHooksApprovalState(approval)).toBe('approved');
+
+    const pendingCalls: Array<[boolean, boolean | undefined]> = [];
+    const gatedConfig = {
+      ...config(),
+      isProjectHooksApprovalGated: () => true,
+      isExplicitlyTrustedFolder: () => false,
+      setProjectHooksPendingApproval: (
+        pending: boolean,
+        rejected?: boolean,
+      ) => {
+        pendingCalls.push([pending, rejected]);
+      },
+    } as unknown as Config;
+
+    await toggleHookFromDialog(gatedConfig, settings, { key: wsKey });
+    expect(disabledOf(fixture.readWorkspace())).toBeUndefined();
+    expect(
+      getProjectHooksApprovalState(getProjectHooksForApproval(settings)),
+    ).toBe('approved');
+    expect(pendingCalls).toEqual([[false, false]]);
+
+    // Negative control: a pending or rejected block is never auto-approved.
+    await loadHookApprovals().setState(
+      getProjectHooksForApproval(settings)!,
+      'rejected',
+    );
+    writeDisabledEntries(settings, SettingScope.Workspace, [wsKey]);
+    expect(
+      getProjectHooksApprovalState(getProjectHooksForApproval(settings)),
+    ).toBe('pending');
+    resetHookApprovalsForTesting();
   });
 });

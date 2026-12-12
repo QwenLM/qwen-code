@@ -2783,6 +2783,14 @@ export default {
     '已變更{{scopes}}設定中的 hooks.disabled。',
   'All hooks are disabled by disableAllHooks.':
     'disableAllHooks 已啟用，所有 Hook 均已停用。',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    '工作區未受信任：其中的 Hook 已列出但不會執行。',
+  'Already present in hooks.disabled in user settings: {{key}}.':
+    '{{key}} 已存在於使用者設定的 hooks.disabled 中。',
+  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
+    '在使用者設定的 hooks.disabled 中找不到 {{key}} 的相符項目。',
+  'All hooks are still disabled by disableAllHooks: true.':
+    '所有 Hook 仍被 disableAllHooks: true 停用。',
   'Failed to toggle hook: {{error}}': '切換 Hook 失敗：{{error}}',
   'disabled (hooks.disabled)': '已停用（hooks.disabled）',
   'Space or d to toggle · Enter to select · Esc to go back':

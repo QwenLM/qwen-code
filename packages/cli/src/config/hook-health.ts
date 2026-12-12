@@ -163,6 +163,10 @@ function inspectCommandPaths(
         };
       }
     }
+    for (const arg of unwrapped.args) {
+      const argPlatformProblem = platformPathProblem(arg, text);
+      if (argPlatformProblem) return argPlatformProblem;
+    }
     return undefined;
   }
 
@@ -218,6 +222,10 @@ function inspectCommandPaths(
         };
       }
     }
+    for (const arg of unwrapped.args) {
+      const argPlatformProblem = platformPathProblem(arg, text);
+      if (argPlatformProblem) return argPlatformProblem;
+    }
   }
   return undefined;
 }
@@ -248,6 +256,7 @@ function platformPathProblem(
 function unwrapEnvCommand(
   executable: string,
   args: readonly string[],
+  allowSplit = true,
 ): { executable: string; args: readonly string[] } {
   if (path.basename(executable) !== 'env') return { executable, args };
   let i = 0;
@@ -257,13 +266,11 @@ function unwrapEnvCommand(
       i++;
       break;
     }
-    if (arg === '-S' || arg === '--split-string') {
+    if (allowSplit && (arg === '-S' || arg === '--split-string')) {
       const segments = shellCommandSegments(args[i + 1] ?? '');
-      const [executable, ...splitArgs] = segments[0] ?? [];
-      return {
-        executable: executable ?? '',
-        args: [...splitArgs, ...args.slice(i + 2)],
-      };
+      const splitTokens = [...(segments[0] ?? []), ...args.slice(i + 2)];
+      if (splitTokens.length === 0) return { executable: '', args: [] };
+      return unwrapEnvCommand('env', splitTokens, false);
     }
     if (arg === '-u' || arg === '-C' || arg === '--chdir') {
       i += 2;
@@ -327,12 +334,18 @@ function findInterpreterScriptArg(
         continue;
       }
       if (arg.startsWith('-') && arg.length > 1) {
-        // Combined short shell flags such as `-eu` or `-ec`: if `-c` is
-        // bundled (`-ec`), the next token is inline code, not a script file.
+        // Combined short flags such as `-ec` (bash), `-pe` (node) or `-uc`
+        // (python): if any bundled letter is an inline-code flag, the next
+        // token is inline code, not a script file.
         if (
           !arg.startsWith('--') &&
-          inlineFlags?.has('-c') &&
-          arg.includes('c')
+          inlineFlags &&
+          [...inlineFlags].some(
+            (flag) =>
+              flag.length === 2 &&
+              flag.startsWith('-') &&
+              arg.slice(1).includes(flag[1]!),
+          )
         ) {
           return undefined;
         }

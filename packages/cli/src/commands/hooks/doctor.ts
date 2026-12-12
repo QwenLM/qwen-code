@@ -8,7 +8,10 @@ import type { Argv, CommandModule } from 'yargs';
 import { SettingScope } from '../../config/settings.js';
 import { writeStderrLine, writeStdoutLine } from '../../utils/stdioHelpers.js';
 import type { ManagedHook } from '../../config/hook-management.js';
-import { removableHookIdentifier } from '../../config/hook-management.js';
+import {
+  removableHookIdentifier,
+  safeUniqueNameForRemoval,
+} from '../../config/hook-management.js';
 import {
   commandArgument,
   hookToJson,
@@ -46,15 +49,9 @@ function removalSuggestion(
   }
   let identifier = removableHookIdentifier(hooks, hook);
   let target = identifier === null ? null : commandArgument(identifier);
-  if (target === null && hook.name !== undefined) {
-    const named = hooks.filter(
-      (candidate) =>
-        candidate.scope === hook.scope && candidate.name === hook.name,
-    );
-    if (named.length === 1) {
-      identifier = hook.name;
-      target = commandArgument(identifier);
-    }
+  if (target === null) {
+    identifier = safeUniqueNameForRemoval(hooks, hook);
+    target = identifier === null ? null : commandArgument(identifier);
   }
   return target === null
     ? null

@@ -273,6 +273,16 @@ are never edited, and an identical writable copy can be selected when one exists
   administrator.
 - `disableAllHooks` is written as an explicit `true` or `false` at the chosen
   scope.
+- An untrusted workspace's `hooks.disabled` is excluded from the effective union
+  and never edited by automatic toggles or orphan cleanup.
+- When this tool itself edits `hooks.disabled` in a trusted workspace whose
+  project hooks are already `approved` (with an exact pre-write hash match), it
+  atomically re-binds that approval record to the updated hash so user-initiated
+  switch edits do not re-pend the approved block. `pending` and `rejected`
+  blocks are never auto-approved.
+- Removal suggestions only fall back to a hook `name` when it is non-empty, does
+  not start with `-`, and resolves via `resolveHookTarget` to that exact
+  definition rather than being shadowed by an exact key or prefix match.
 
 All writes go through the raw `originalSettings` block, never the resolved one,
 so an expanded secret is never written back to disk. State matching still uses
