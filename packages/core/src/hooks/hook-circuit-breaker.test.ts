@@ -18,7 +18,29 @@ import {
   type HookExecutionResult,
 } from './types.js';
 
-const KEY = 'PostToolUse:notify';
+const KEY = 'Notification:notify';
+
+const ALL_BLOCKING_CAPABLE_EVENTS: HookEventName[] = [
+  HookEventName.PreToolUse,
+  HookEventName.PostToolUse,
+  HookEventName.PostToolBatch,
+  HookEventName.UserPromptSubmit,
+  HookEventName.UserPromptExpansion,
+  HookEventName.PreCompact,
+  HookEventName.PermissionRequest,
+  HookEventName.TodoCreated,
+  HookEventName.Stop,
+  HookEventName.SubagentStop,
+  HookEventName.PostToolUseFailure,
+  HookEventName.TodoCompleted,
+];
+
+const OBSERVATIONAL_EVENTS: HookEventName[] = [
+  HookEventName.Notification,
+  HookEventName.SessionStart,
+  HookEventName.SessionEnd,
+  HookEventName.FileChanged,
+];
 
 function commandConfig(
   overrides: Partial<CommandHookConfig> = {},
@@ -36,7 +58,7 @@ function failure(
 ): HookExecutionResult {
   return {
     hookConfig: config,
-    eventName: HookEventName.PostToolUse,
+    eventName: HookEventName.Notification,
     success: false,
     outcome: 'non_blocking_error',
     duration: 1,
@@ -105,7 +127,7 @@ describe('HookCircuitBreaker', () => {
       resolvable,
       failure(resolvable, { exitCode: 127 }),
     );
-    expect(breaker.isMuted(KEY, resolvable, HookEventName.PostToolUse)).toBe(
+    expect(breaker.isMuted(KEY, resolvable, HookEventName.Notification)).toBe(
       false,
     );
     breaker.recordFailure(
@@ -113,7 +135,7 @@ describe('HookCircuitBreaker', () => {
       resolvable,
       failure(resolvable, { exitCode: 127 }),
     );
-    expect(breaker.isMuted(KEY, resolvable, HookEventName.PostToolUse)).toBe(
+    expect(breaker.isMuted(KEY, resolvable, HookEventName.Notification)).toBe(
       true,
     );
     expect(breaker.getMuteState(KEY)?.reason).toBe('consecutiveFailures');
@@ -141,7 +163,7 @@ describe('HookCircuitBreaker', () => {
   it('never mutes onFailure:block hooks, even on ENOENT (fail-closed)', () => {
     const breaker = new HookCircuitBreaker();
     const config = commandConfig({ onFailure: 'block' });
-    expect(breaker.isEligible(config, HookEventName.PostToolUse)).toBe(false);
+    expect(breaker.isEligible(config, HookEventName.Notification)).toBe(false);
     for (let i = 0; i < 10; i++) {
       breaker.recordFailure(
         KEY,
@@ -153,17 +175,14 @@ describe('HookCircuitBreaker', () => {
     expect(breaker.getMutedStates()).toEqual([]);
   });
 
-  it('never auto-mutes synchronous PreToolUse or PermissionRequest hooks even without onFailure:block', () => {
+  it('never auto-mutes synchronous command or HTTP hooks on any of the 12 blocking-capable events, while keeping async and observational hooks eligible', () => {
     const breaker = new HookCircuitBreaker();
     const syncCmd = commandConfig({ name: 'default-policy-guard' });
     const syncHttp: HookConfig = {
       type: HookType.Http,
       url: 'https://guard.example/check',
     };
-    for (const eventName of [
-      HookEventName.PreToolUse,
-      HookEventName.PermissionRequest,
-    ]) {
+    for (const eventName of ALL_BLOCKING_CAPABLE_EVENTS) {
       for (const config of [syncCmd, syncHttp]) {
         const key = getCircuitBreakerKey(config, eventName);
         expect(breaker.isEligible(config, eventName)).toBe(false);
@@ -185,23 +204,42 @@ describe('HookCircuitBreaker', () => {
     }
     expect(breaker.getMutedStates()).toEqual([]);
 
-    // Async PreToolUse command hooks cannot block tool execution and remain eligible.
-    const asyncCmd = commandConfig({ name: 'async-pre', async: true });
-    const asyncKey = getCircuitBreakerKey(asyncCmd, HookEventName.PreToolUse);
-    expect(breaker.isEligible(asyncCmd, HookEventName.PreToolUse)).toBe(true);
-    for (let i = 0; i < 3; i++) {
-      breaker.recordOutcome(
-        asyncKey,
-        asyncCmd,
-        failure(asyncCmd, {
-          eventName: HookEventName.PreToolUse,
-          outcome: 'timeout',
-        }),
-      );
+    // Async command hooks on blocking-capable events cannot block and stay eligible.
+    for (const eventName of [
+      HookEventName.PreToolUse,
+      HookEventName.PostToolUse,
+      HookEventName.UserPromptSubmit,
+    ]) {
+      const asyncCmd = commandConfig({
+        name: `async-${eventName}`,
+        async: true,
+      });
+      const asyncKey = getCircuitBreakerKey(asyncCmd, eventName);
+      expect(breaker.isEligible(asyncCmd, eventName)).toBe(true);
+      for (let i = 0; i < 3; i++) {
+        breaker.recordOutcome(
+          asyncKey,
+          asyncCmd,
+          failure(asyncCmd, { eventName, outcome: 'timeout' }),
+        );
+      }
+      expect(breaker.isMuted(asyncKey, asyncCmd, eventName)).toBe(true);
     }
-    expect(breaker.isMuted(asyncKey, asyncCmd, HookEventName.PreToolUse)).toBe(
-      true,
-    );
+
+    // Observational events remain eligible for synchronous hooks.
+    for (const eventName of OBSERVATIONAL_EVENTS) {
+      const obsBreaker = new HookCircuitBreaker();
+      const obsKey = getCircuitBreakerKey(syncCmd, eventName);
+      expect(obsBreaker.isEligible(syncCmd, eventName)).toBe(true);
+      for (let i = 0; i < 3; i++) {
+        obsBreaker.recordOutcome(
+          obsKey,
+          syncCmd,
+          failure(syncCmd, { eventName, outcome: 'timeout' }),
+        );
+      }
+      expect(obsBreaker.isMuted(obsKey, syncCmd, eventName)).toBe(true);
+    }
   });
 
   it('never mutes function or prompt hooks', () => {
@@ -213,7 +251,9 @@ describe('HookCircuitBreaker', () => {
     };
     const prompt: HookConfig = { type: HookType.Prompt, prompt: 'check' };
     for (const config of [fn, prompt]) {
-      expect(breaker.isEligible(config, HookEventName.PostToolUse)).toBe(false);
+      expect(breaker.isEligible(config, HookEventName.Notification)).toBe(
+        false,
+      );
       for (let i = 0; i < 5; i++) {
         breaker.recordFailure(KEY, config, failure(config));
       }
@@ -286,40 +326,46 @@ describe('HookCircuitBreaker', () => {
 
   it('isolates breaker keys per event and never treats ineligible configs as muted', () => {
     const config = commandConfig();
-    const postKey = getCircuitBreakerKey(config, HookEventName.PostToolUse);
-    const stopKey = getCircuitBreakerKey(config, HookEventName.Stop);
-    expect(postKey).not.toBe(stopKey);
+    const notifyKey = getCircuitBreakerKey(config, HookEventName.Notification);
+    const startKey = getCircuitBreakerKey(config, HookEventName.SessionStart);
+    expect(notifyKey).not.toBe(startKey);
 
     const breaker = new HookCircuitBreaker();
     breaker.recordFailure(
-      postKey,
+      notifyKey,
       config,
-      failure(config, { eventName: HookEventName.PostToolUse, exitCode: 127 }),
+      failure(config, { eventName: HookEventName.Notification, exitCode: 127 }),
     );
-    expect(breaker.isMuted(postKey, config, HookEventName.PostToolUse)).toBe(
+    expect(breaker.isMuted(notifyKey, config, HookEventName.Notification)).toBe(
       true,
     );
-    expect(breaker.isMuted(stopKey, config, HookEventName.Stop)).toBe(false);
+    expect(breaker.isMuted(startKey, config, HookEventName.SessionStart)).toBe(
+      false,
+    );
 
     // Even if a blocking config somehow received a muted key, eligibility wins.
     const blockingConfig = commandConfig({ onFailure: 'block' });
     expect(
-      breaker.isMuted(postKey, blockingConfig, HookEventName.PostToolUse),
+      breaker.isMuted(notifyKey, blockingConfig, HookEventName.Notification),
     ).toBe(false);
     expect(
-      breaker.getMuteState(postKey, blockingConfig, HookEventName.PostToolUse),
+      breaker.getMuteState(
+        notifyKey,
+        blockingConfig,
+        HookEventName.Notification,
+      ),
     ).toBeUndefined();
   });
 
-  it('never mutes a key on another event after a deliberate synchronous blocking outcome', () => {
+  it('keeps an observational key immune after a deliberate synchronous blocking outcome until reset', () => {
     const breaker = new HookCircuitBreaker();
-    const config = commandConfig({ name: 'prompt-guard' });
-    const key = getCircuitBreakerKey(config, HookEventName.UserPromptSubmit);
+    const config = commandConfig({ name: 'obs-guard' });
+    const key = getCircuitBreakerKey(config, HookEventName.Notification);
     breaker.recordOutcome(
       key,
       config,
       failure(config, {
-        eventName: HookEventName.UserPromptSubmit,
+        eventName: HookEventName.Notification,
         outcome: 'blocking',
         exitCode: 2,
       }),
@@ -328,14 +374,14 @@ describe('HookCircuitBreaker', () => {
       breaker.recordOutcome(
         key,
         config,
-        failure(config, { eventName: HookEventName.UserPromptSubmit }),
+        failure(config, { eventName: HookEventName.Notification }),
       );
     }
-    expect(breaker.isMuted(key, config, HookEventName.UserPromptSubmit)).toBe(
+    expect(breaker.isMuted(key, config, HookEventName.Notification)).toBe(
       false,
     );
     expect(
-      breaker.getMuteState(key, config, HookEventName.UserPromptSubmit),
+      breaker.getMuteState(key, config, HookEventName.Notification),
     ).toBeUndefined();
     expect(breaker.getMutedStates()).toEqual([]);
 
@@ -344,40 +390,10 @@ describe('HookCircuitBreaker', () => {
       breaker.recordOutcome(
         key,
         config,
-        failure(config, { eventName: HookEventName.UserPromptSubmit }),
+        failure(config, { eventName: HookEventName.Notification }),
       );
     }
-    expect(breaker.isMuted(key, config, HookEventName.UserPromptSubmit)).toBe(
-      true,
-    );
-  });
-
-  it('keeps an HTTP hook on another event immune after a deliberate deny outcome', () => {
-    const breaker = new HookCircuitBreaker();
-    const config: HookConfig = { type: HookType.Http, url: 'https://guard' };
-    const key = getCircuitBreakerKey(config, HookEventName.UserPromptSubmit);
-    breaker.recordOutcome(
-      key,
-      config,
-      failure(config, {
-        eventName: HookEventName.UserPromptSubmit,
-        outcome: 'blocking',
-      }),
-    );
-    for (let i = 0; i < 3; i++) {
-      breaker.recordOutcome(
-        key,
-        config,
-        failure(config, {
-          eventName: HookEventName.UserPromptSubmit,
-          success: true,
-          outcome: 'non_blocking_error',
-        }),
-      );
-    }
-    expect(breaker.isMuted(key, config, HookEventName.UserPromptSubmit)).toBe(
-      false,
-    );
+    expect(breaker.isMuted(key, config, HookEventName.Notification)).toBe(true);
   });
 
   it('counts exit-2 failures for async hooks while never muting sync exit-2 blocks', () => {
@@ -407,10 +423,10 @@ describe('HookCircuitBreaker', () => {
       url: 'http://127.0.0.1:9/hook',
       name: 'webhook',
     };
-    const key = getCircuitBreakerKey(httpConfig, HookEventName.PostToolUse);
+    const key = getCircuitBreakerKey(httpConfig, HookEventName.Notification);
     breaker.recordOutcome(key, httpConfig, {
       hookConfig: httpConfig,
-      eventName: HookEventName.PostToolUse,
+      eventName: HookEventName.Notification,
       success: true,
       outcome: 'non_blocking_error',
       error: new Error('HTTP hook returned 500'),
@@ -418,39 +434,39 @@ describe('HookCircuitBreaker', () => {
     });
     breaker.recordOutcome(key, httpConfig, {
       hookConfig: httpConfig,
-      eventName: HookEventName.PostToolUse,
+      eventName: HookEventName.Notification,
       success: true,
       outcome: 'timeout',
       error: new Error('HTTP hook timed out'),
       duration: 1,
     });
-    expect(breaker.isMuted(key, httpConfig, HookEventName.PostToolUse)).toBe(
+    expect(breaker.isMuted(key, httpConfig, HookEventName.Notification)).toBe(
       false,
     );
     breaker.recordOutcome(key, httpConfig, {
       hookConfig: httpConfig,
-      eventName: HookEventName.PostToolUse,
+      eventName: HookEventName.Notification,
       success: true,
       outcome: 'cancelled',
       error: new Error('aborted'),
       duration: 1,
     });
-    expect(breaker.isMuted(key, httpConfig, HookEventName.PostToolUse)).toBe(
+    expect(breaker.isMuted(key, httpConfig, HookEventName.Notification)).toBe(
       false,
     );
     breaker.recordOutcome(key, httpConfig, {
       hookConfig: httpConfig,
-      eventName: HookEventName.PostToolUse,
+      eventName: HookEventName.Notification,
       success: true,
       outcome: 'non_blocking_error',
       error: new Error('HTTP hook returned 503'),
       duration: 1,
     });
-    expect(breaker.isMuted(key, httpConfig, HookEventName.PostToolUse)).toBe(
+    expect(breaker.isMuted(key, httpConfig, HookEventName.Notification)).toBe(
       true,
     );
     expect(
-      breaker.getMuteState(key, httpConfig, HookEventName.PostToolUse)?.reason,
+      breaker.getMuteState(key, httpConfig, HookEventName.Notification)?.reason,
     ).toBe('consecutiveFailures');
   });
 });

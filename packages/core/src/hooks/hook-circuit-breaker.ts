@@ -11,6 +11,7 @@ import {
   getHookKey,
   HookEventName,
   HookType,
+  onFailureNoEffectReason,
   type CommandHookConfig,
   type HookConfig,
   type HookExecutionResult,
@@ -34,13 +35,17 @@ export interface HookMuteState {
 const HOOK_EVENT_VALUES = new Set<string>(Object.values(HookEventName));
 
 /**
- * Synchronous command/HTTP hooks on these events can deny tool execution via
- * exit code 2 or a deny response even without `onFailure: "block"`. They are
- * never auto-muted so transient failures cannot silently disable a safety guard.
+ * Events outside `ON_FAILURE_BLOCKING_EVENTS` (which `onFailureNoEffectReason`
+ * excludes only because turning operational errors into blocks would loop)
+ * whose deliberate `exit 2` / `decision: "block"` output is still consumed as a
+ * blocking decision by `hookAggregator`, `hookRunner`, `todoWrite`, or
+ * `toolHookTriggers`.
  */
-const DENIAL_CAPABLE_EVENTS: ReadonlySet<HookEventName> = new Set([
-  HookEventName.PreToolUse,
-  HookEventName.PermissionRequest,
+const EXTRA_BLOCKING_DECISION_EVENTS: ReadonlySet<HookEventName> = new Set([
+  HookEventName.Stop,
+  HookEventName.SubagentStop,
+  HookEventName.PostToolUseFailure,
+  HookEventName.TodoCompleted,
 ]);
 
 const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -301,8 +306,11 @@ function formatMuteMessage(
  *
  * Fail-closed invariants:
  * - Hooks with `onFailure: 'block'` are NEVER eligible on any event.
- * - Synchronous command/HTTP hooks on denial-capable events (`PreToolUse`,
- *   `PermissionRequest`) are NEVER eligible, even without `onFailure: 'block'`.
+ * - Synchronous command/HTTP hooks on any blocking-capable event (every event
+ *   accepted by `onFailureNoEffectReason` plus `Stop`, `SubagentStop`,
+ *   `PostToolUseFailure`, and `TodoCompleted`) are NEVER eligible, even without
+ *   `onFailure: 'block'`. Async hooks cannot block and remain eligible on every
+ *   event.
  * - Any hook that has produced a synchronous blocking decision is immune for
  *   the session until explicit reset.
  * - Function and prompt hooks are NEVER eligible.
@@ -324,12 +332,16 @@ export class HookCircuitBreaker {
     if (config.onFailure === 'block') {
       return false;
     }
-    if (
-      !isAsyncCommandHook(config) &&
-      eventName !== undefined &&
-      DENIAL_CAPABLE_EVENTS.has(eventName)
-    ) {
-      return false;
+    if (!isAsyncCommandHook(config) && eventName !== undefined) {
+      if (
+        onFailureNoEffectReason(
+          { ...config, onFailure: 'block' },
+          eventName,
+        ) === undefined ||
+        EXTRA_BLOCKING_DECISION_EVENTS.has(eventName)
+      ) {
+        return false;
+      }
     }
     return true;
   }

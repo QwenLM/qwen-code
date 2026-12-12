@@ -159,11 +159,11 @@ describe('buildHooksListing resilience fields', () => {
       name: 'listed',
     };
     breaker.recordFailure(
-      getCircuitBreakerKey(missingHook, HookEventName.PostToolUse),
+      getCircuitBreakerKey(missingHook, HookEventName.Notification),
       missingHook,
       {
         hookConfig: missingHook,
-        eventName: HookEventName.PostToolUse,
+        eventName: HookEventName.Notification,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
@@ -173,7 +173,7 @@ describe('buildHooksListing resilience fields', () => {
     const listing = buildHooksListing(
       makeConfig({
         entries: [
-          entry({ config: missingHook, eventName: HookEventName.PostToolUse }),
+          entry({ config: missingHook, eventName: HookEventName.Notification }),
         ],
         breaker,
       }),
@@ -207,11 +207,11 @@ describe('buildHooksListing resilience fields', () => {
       name: 'listed',
     };
     breaker.recordFailure(
-      getCircuitBreakerKey(missingHook, HookEventName.PostToolUse),
+      getCircuitBreakerKey(missingHook, HookEventName.Notification),
       missingHook,
       {
         hookConfig: missingHook,
-        eventName: HookEventName.PostToolUse,
+        eventName: HookEventName.Notification,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
@@ -223,7 +223,7 @@ describe('buildHooksListing resilience fields', () => {
         entries: [
           entry({
             config: missingHook,
-            eventName: HookEventName.PostToolUse,
+            eventName: HookEventName.Notification,
             enabled: false,
           }),
         ],
@@ -241,11 +241,11 @@ describe('buildHooksListing resilience fields', () => {
       name: 'listed',
     };
     breaker.recordFailure(
-      getCircuitBreakerKey(missingHook, HookEventName.PostToolUse),
+      getCircuitBreakerKey(missingHook, HookEventName.Notification),
       missingHook,
       {
         hookConfig: missingHook,
-        eventName: HookEventName.PostToolUse,
+        eventName: HookEventName.Notification,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
@@ -255,7 +255,7 @@ describe('buildHooksListing resilience fields', () => {
     const listing = buildHooksListing(
       makeConfig({
         entries: [
-          entry({ config: missingHook, eventName: HookEventName.PostToolUse }),
+          entry({ config: missingHook, eventName: HookEventName.Notification }),
         ],
         breaker,
         disableAll: true,

@@ -41,6 +41,14 @@ const SCRIPT_INTERPRETERS = new Set([
 // flag fails closed (returns no script) so unknown value-taking flags such as
 // `bash --init-file <rc>` are never misread as the script path.
 const SHELL_NO_ARG_SHORT_FLAGS = /^[+-][aefhmnuvxlp]+$/;
+const SHELL_NO_ARG_LONG_FLAGS = new Set([
+  '--noprofile',
+  '--norc',
+  '--posix',
+  '--login',
+  '--restricted',
+  '--verbose',
+]);
 const PYTHON_NO_ARG_SHORT_FLAGS = /^-[BEIOsSuvqP]+$/;
 const NODE_NO_ARG_FLAGS = new Set([
   '--experimental-strip-types',
@@ -108,7 +116,7 @@ function inspectExecForm(
   if (platformProblem) {
     return platformProblem;
   }
-  return inspectInvocationMissingPaths(command, args);
+  return inspectInvocationMissingPaths(command, args, false);
 }
 
 function inspectShellForm(
@@ -136,16 +144,13 @@ function inspectShellForm(
     }
   }
 
-  if (hasShellGlobOrBrace(command)) {
-    return undefined;
-  }
-
   for (const segment of segments) {
     const split = splitSegmentHead(segment);
     if (!split) continue;
     const missingProblem = inspectInvocationMissingPaths(
       split.head,
       split.rest,
+      true,
     );
     if (missingProblem) {
       return missingProblem;
@@ -199,8 +204,13 @@ function inspectInvocationPlatformPaths(
 function inspectInvocationMissingPaths(
   head: string,
   rest: string[],
+  skipGlobTokens: boolean,
 ): HookHealthStatus | undefined {
-  if (isProbeableAbsolutePath(head) && !existsSync(head)) {
+  const canProbe = (token: string): boolean =>
+    isProbeableAbsolutePath(token) &&
+    (!skipGlobTokens || !hasShellGlobOrBrace(token));
+
+  if (canProbe(head) && !existsSync(head)) {
     return {
       status: 'broken',
       code: 'missing_executable',
@@ -213,7 +223,7 @@ function inspectInvocationMissingPaths(
   }
   if (
     unwrapped.executable !== head &&
-    isProbeableAbsolutePath(unwrapped.executable) &&
+    canProbe(unwrapped.executable) &&
     !existsSync(unwrapped.executable)
   ) {
     return {
@@ -223,7 +233,7 @@ function inspectInvocationMissingPaths(
     };
   }
   const script = findInterpreterScriptArg(unwrapped.executable, unwrapped.args);
-  if (script && isProbeableAbsolutePath(script) && !existsSync(script)) {
+  if (script && canProbe(script) && !existsSync(script)) {
     return {
       status: 'broken',
       code: 'missing_script',
@@ -415,7 +425,10 @@ function findInterpreterScriptArg(
         i++;
         continue;
       }
-      if (SHELL_NO_ARG_SHORT_FLAGS.test(arg)) {
+      if (
+        SHELL_NO_ARG_SHORT_FLAGS.test(arg) ||
+        SHELL_NO_ARG_LONG_FLAGS.has(arg)
+      ) {
         continue;
       }
       return undefined;

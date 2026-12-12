@@ -118,15 +118,18 @@ interface HookHealthStatus {
   语法过滤，因此带 glob 参数（`--include=*.ts`）的缺失绝对路径仍能被诊断。
 - `missing_script`（broken）：`bash/sh/zsh/node/python/python3` 引用的绝对路径
   脚本不存在，包括带空格的引号路径、明确无参/固定元数解释器标志
-  （`bash -eu /abs/script.sh`、`bash -o errexit`、`python3 -u`）、`env` /
-  `env -S` 包装、命令中段引用（`cd x && bash /abs/script.sh`）以及 exec 形式
-  参数。对任何未识别的解释器或 `env` 标志（如 `bash --init-file`）、未闭合
-  引号、悬挂或跨行重定向、heredoc、命令/进程替换以及未展开 shell 变量
-  （`$VAR`、`${VAR}`），探针一律 fail-closed 不报错，避免误伤健康命令。
+  （`bash -eu /abs/script.sh`、`bash -o errexit`、`bash --noprofile --norc`、
+  `python3 -u`）、`env` / `env -S` 包装、命令中段引用
+  （`cd x && bash /abs/script.sh`）以及 exec 形式参数。对任何未识别的解释器或
+  `env` 标志（如 `bash --init-file`）、未闭合引号、悬挂或跨行重定向、heredoc、
+  命令/进程替换以及未展开 shell 变量（`$VAR`、`${VAR}`），探针一律 fail-closed
+  不报错，避免误伤健康命令。
 - `legacy_ms_timeout`（warning）：统一走 `describeHookTimeout`，包括数字字符串
   形式的遗留毫秒 timeout，而不只接受数值型 `timeout`。
-- shell glob 与花括号在完成纯文本平台路径检查后跳过 `existsSync` 探测；heredoc
-  与命令/进程替换则直接跳过静态探测，避免在只读诊断里误判运行时展开或执行替换。
+- shell glob 与花括号在完成纯文本平台路径检查后按被探测的路径 token 跳过
+  `existsSync`（因此 `/missing-bin *.txt` 仍可检出 `missing_executable`，而
+  `bash /opt/*.sh` 跳过存在性探测）；heredoc 与命令/进程替换则直接跳过静态探测，
+  避免在只读诊断里误判运行时展开或执行替换。
 
 非 command hook 报告 `{ status: 'ok' }`。
 
@@ -186,13 +189,18 @@ session 的上下文仍被拒绝。
   `HookRunner.executeHook` 也做防御性跳过并返回无 `output` 的成功结果，避免
   虚增 `stopHookCount` 或产出合成输出；异步结果在后台执行完成时记录，而非启动时。
 - Fail-closed 守卫：任何 `onFailure: 'block'` 的 hook 在任何事件上、无论失败
-  多少次都绝不自动静音。可拒绝工具执行事件（`PreToolUse`、`PermissionRequest`）
-  上的同步 command/HTTP hook 即使未设 `onFailure: 'block'` 也先验豁免（因其退出码
-  2 或 HTTP deny 即可拦截工具执行），而同事件上的异步 hook 不能阻塞、仍可自动
-  静音。其他事件上曾返回明确同步阻塞决定的 key 在显式 reset/reload 前也受保护，
-  阻塞结果同时清零普通失败连击。function 与 prompt hook 同样不合格。每次查询
-  （`isMuted` / `getMuteState`）都会复核 `isEligible(config, eventName)` 与该
-  阻塞历史做纵深防御。
+  多少次都绝不自动静音。所有可阻塞事件上的同步 command/HTTP hook——由
+  `onFailureNoEffectReason` 判定的全部 8 个事件（`PreToolUse`、`PostToolUse`、
+  `PostToolBatch`、`UserPromptSubmit`、`UserPromptExpansion`、`PreCompact`、
+  `PermissionRequest`、`TodoCreated`）以及 `Stop`、`SubagentStop`、
+  `PostToolUseFailure`、`TodoCompleted`——即使未设 `onFailure: 'block'` 也先验
+  豁免自动静音，确保瞬时失败绝不会提前屏蔽随后的 `exit 2` 或 deny 拒绝决策。
+  异步 command hook 不能阻塞，在全部 23 个事件上均保持可静音；纯观测事件
+  （`Notification`、`SessionStart`、`SessionEnd`、`FileChanged` 等）上的同步
+  hook 也保持可静音。其他可静音事件上曾返回明确同步阻塞决定的 key 在显式
+  reset/reload 前也受保护，阻塞结果同时清零普通失败连击。function 与 prompt
+  hook 同样不合格。每次查询（`isMuted` / `getMuteState`）都会复核
+  `isEligible(config, eventName)` 与该阻塞历史做纵深防御。
 - 恢复路径：在当前 CLI 中，面向用户的恢复方式是重载 hooks（如运行 `/hooks`），
   会触发 `HookSystem.reload()` 重置熔断器与异步去重签名；`autoMuted` 文案直接
   指向重载 hooks，不承诺 PR 2 / PR 3 才落地的交互按钮。编程接口方面，

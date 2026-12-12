@@ -6,7 +6,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Config } from '../config/config.js';
@@ -24,9 +24,24 @@ const input: HookInput = {
   session_id: 'session-1',
   transcript_path: '/tmp/transcript.jsonl',
   cwd: '/tmp',
-  hook_event_name: HookEventName.PostToolUse,
+  hook_event_name: HookEventName.Notification,
   timestamp: new Date().toISOString(),
 };
+
+const ALL_BLOCKING_CAPABLE_EVENTS: HookEventName[] = [
+  HookEventName.PreToolUse,
+  HookEventName.PostToolUse,
+  HookEventName.PostToolBatch,
+  HookEventName.UserPromptSubmit,
+  HookEventName.UserPromptExpansion,
+  HookEventName.PreCompact,
+  HookEventName.PermissionRequest,
+  HookEventName.TodoCreated,
+  HookEventName.Stop,
+  HookEventName.SubagentStop,
+  HookEventName.PostToolUseFailure,
+  HookEventName.TodoCompleted,
+];
 
 function asyncCommand(command: string, name: string): CommandHookConfig {
   return { type: HookType.Command, command, async: true, name };
@@ -194,7 +209,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(runner.getAsyncRegistry().getPendingHooks()).toHaveLength(0);
     });
 
-    it('auto-mutes an eligible sync hook after 3 consecutive failures; the 4th call skips', async () => {
+    it('auto-mutes an eligible observational sync hook after 3 consecutive failures; the 4th call skips', async () => {
       const runner = new HookRunner();
       const config: CommandHookConfig = {
         type: HookType.Command,
@@ -204,25 +219,25 @@ describe.skipIf(process.platform === 'win32')(
       for (let i = 0; i < 3; i++) {
         const result = await runner.executeHook(
           config,
-          HookEventName.PostToolUse,
+          HookEventName.Notification,
           input,
         );
         expect(result.success).toBe(false);
       }
-      const key = getCircuitBreakerKey(config, HookEventName.PostToolUse);
+      const key = getCircuitBreakerKey(config, HookEventName.Notification);
       expect(
         runner
           .getCircuitBreaker()
-          .isMuted(key, config, HookEventName.PostToolUse),
+          .isMuted(key, config, HookEventName.Notification),
       ).toBe(true);
       expect(
         runner
           .getCircuitBreaker()
-          .getMuteState(key, config, HookEventName.PostToolUse)?.reason,
+          .getMuteState(key, config, HookEventName.Notification)?.reason,
       ).toBe('consecutiveFailures');
       const skipped = await runner.executeHook(
         config,
-        HookEventName.PostToolUse,
+        HookEventName.Notification,
         input,
       );
       expect(skipped.success).toBe(true);
@@ -230,30 +245,52 @@ describe.skipIf(process.platform === 'win32')(
       expect(skipped.output).toBeUndefined();
     });
 
-    it('never auto-mutes a sync PreToolUse guard even without onFailure:block', async () => {
-      const runner = new HookRunner();
-      const config: CommandHookConfig = {
-        type: HookType.Command,
-        command: 'exit 1',
-        name: 'default-pretool-guard',
-      };
-      for (let i = 0; i < 4; i++) {
-        const result = await runner.executeHook(
-          config,
-          HookEventName.PreToolUse,
-          input,
-        );
-        expect(result.success).toBe(false);
+    it('executes the 4th exit-2 denial after 3 transient failures on every blocking-capable event', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'hook-runner-blocking-events-'));
+      try {
+        for (const eventName of ALL_BLOCKING_CAPABLE_EVENTS) {
+          const runner = new HookRunner();
+          const counter = join(root, `${eventName}.count`);
+          const script = join(root, `${eventName}.sh`);
+          writeFileSync(
+            script,
+            `#!/bin/sh\nn=$(wc -l < "${counter}" 2>/dev/null || printf 0)\nprintf 'run\\n' >> "${counter}"\nif [ "$n" -lt 3 ]; then exit 1; fi\necho "denied-${eventName}" >&2\nexit 2\n`,
+            { mode: 0o755 },
+          );
+          const config: CommandHookConfig = {
+            type: HookType.Command,
+            command: '/bin/sh',
+            args: [script],
+            name: `guard-${eventName}`,
+          };
+          for (let i = 0; i < 3; i++) {
+            const failRes = await runner.executeHook(config, eventName, {
+              ...input,
+              hook_event_name: eventName,
+            });
+            expect(failRes.success).toBe(false);
+          }
+          const denyRes = await runner.executeHook(config, eventName, {
+            ...input,
+            hook_event_name: eventName,
+          });
+          expect(denyRes.outcome).toBe('blocking');
+          expect(readFileSync(counter, 'utf8').trim().split('\n')).toHaveLength(
+            4,
+          );
+          expect(
+            runner
+              .getCircuitBreaker()
+              .isMuted(
+                getCircuitBreakerKey(config, eventName),
+                config,
+                eventName,
+              ),
+          ).toBe(false);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
       }
-      expect(
-        runner
-          .getCircuitBreaker()
-          .isMuted(
-            getCircuitBreakerKey(config, HookEventName.PreToolUse),
-            config,
-            HookEventName.PreToolUse,
-          ),
-      ).toBe(false);
     });
 
     it('never auto-mutes an onFailure:block hook (fail-closed negative witness)', async () => {
@@ -284,31 +321,31 @@ describe.skipIf(process.platform === 'win32')(
       ).toBe(false);
     });
 
-    it('does not cross-mute the same missing command on a different event', async () => {
+    it('does not cross-mute the same missing command on a different observational event', async () => {
       const runner = new HookRunner();
       const shared: CommandHookConfig = {
         type: HookType.Command,
         command: '/nonexistent/hook-pr1-event-isolation.sh',
       };
-      await runner.executeHook(shared, HookEventName.PostToolUse, input);
+      await runner.executeHook(shared, HookEventName.Notification, input);
       expect(
         runner
           .getCircuitBreaker()
           .isMuted(
-            getCircuitBreakerKey(shared, HookEventName.PostToolUse),
+            getCircuitBreakerKey(shared, HookEventName.Notification),
             shared,
-            HookEventName.PostToolUse,
+            HookEventName.Notification,
           ),
       ).toBe(true);
 
-      // Stop with the exact same command still executes (not muted by PostToolUse).
-      const stopResult = await runner.executeHook(
+      // SessionStart with the exact same command still executes (not muted by Notification).
+      const startResult = await runner.executeHook(
         shared,
-        HookEventName.Stop,
+        HookEventName.SessionStart,
         input,
       );
-      expect(stopResult.success).toBe(false);
-      expect(stopResult.exitCode).toBe(127);
+      expect(startResult.success).toBe(false);
+      expect(startResult.exitCode).toBe(127);
     });
 
     it('waits for 3 failures on exit 127 when the hook executable itself exists (inner command missing)', async () => {
@@ -318,24 +355,27 @@ describe.skipIf(process.platform === 'win32')(
         command: 'sh -c "definitely_not_a_real_inner_cmd_xyz"',
         name: 'inner-127',
       };
-      const key = getCircuitBreakerKey(innerMissing, HookEventName.PostToolUse);
-      await runner.executeHook(innerMissing, HookEventName.PostToolUse, input);
-      await runner.executeHook(innerMissing, HookEventName.PostToolUse, input);
+      const key = getCircuitBreakerKey(
+        innerMissing,
+        HookEventName.Notification,
+      );
+      await runner.executeHook(innerMissing, HookEventName.Notification, input);
+      await runner.executeHook(innerMissing, HookEventName.Notification, input);
       expect(
         runner
           .getCircuitBreaker()
-          .isMuted(key, innerMissing, HookEventName.PostToolUse),
+          .isMuted(key, innerMissing, HookEventName.Notification),
       ).toBe(false);
-      await runner.executeHook(innerMissing, HookEventName.PostToolUse, input);
+      await runner.executeHook(innerMissing, HookEventName.Notification, input);
       expect(
         runner
           .getCircuitBreaker()
-          .isMuted(key, innerMissing, HookEventName.PostToolUse),
+          .isMuted(key, innerMissing, HookEventName.Notification),
       ).toBe(true);
       expect(
         runner
           .getCircuitBreaker()
-          .getMuteState(key, innerMissing, HookEventName.PostToolUse)?.message,
+          .getMuteState(key, innerMissing, HookEventName.Notification)?.message,
       ).toContain('a command invoked by the hook was not found');
     });
 
@@ -389,37 +429,37 @@ describe.skipIf(process.platform === 'win32')(
         command: `test -f ${marker} && exit 0 || exit 1`,
         name: 'intermittent',
       };
-      const key = getCircuitBreakerKey(config, HookEventName.PostToolUse);
+      const key = getCircuitBreakerKey(config, HookEventName.Notification);
       try {
-        await runner.executeHook(config, HookEventName.PostToolUse, input);
-        await runner.executeHook(config, HookEventName.PostToolUse, input);
+        await runner.executeHook(config, HookEventName.Notification, input);
+        await runner.executeHook(config, HookEventName.Notification, input);
         writeFileSync(marker, '');
         const success = await runner.executeHook(
           config,
-          HookEventName.PostToolUse,
+          HookEventName.Notification,
           input,
         );
         expect(success.success).toBe(true);
         rmSync(marker);
-        await runner.executeHook(config, HookEventName.PostToolUse, input);
-        await runner.executeHook(config, HookEventName.PostToolUse, input);
+        await runner.executeHook(config, HookEventName.Notification, input);
+        await runner.executeHook(config, HookEventName.Notification, input);
         expect(
           runner
             .getCircuitBreaker()
-            .isMuted(key, config, HookEventName.PostToolUse),
+            .isMuted(key, config, HookEventName.Notification),
         ).toBe(false);
-        await runner.executeHook(config, HookEventName.PostToolUse, input);
+        await runner.executeHook(config, HookEventName.Notification, input);
         expect(
           runner
             .getCircuitBreaker()
-            .isMuted(key, config, HookEventName.PostToolUse),
+            .isMuted(key, config, HookEventName.Notification),
         ).toBe(true);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
     });
 
-    it('auto-mutes a non-blocking HTTP hook after 3 real HTTP 500s while never muting an onFailure:block HTTP hook', async () => {
+    it('auto-mutes an observational HTTP hook after 3 real HTTP 500s while never muting an onFailure:block HTTP hook', async () => {
       let hits = 0;
       const server = createServer((_req, res) => {
         hits++;
@@ -445,7 +485,7 @@ describe.skipIf(process.platform === 'win32')(
         for (let i = 0; i < 4; i++) {
           await runner.executeHook(
             nonBlocking,
-            HookEventName.PostToolUse,
+            HookEventName.Notification,
             input,
           );
         }
@@ -454,9 +494,9 @@ describe.skipIf(process.platform === 'win32')(
           runner
             .getCircuitBreaker()
             .isMuted(
-              getCircuitBreakerKey(nonBlocking, HookEventName.PostToolUse),
+              getCircuitBreakerKey(nonBlocking, HookEventName.Notification),
               nonBlocking,
-              HookEventName.PostToolUse,
+              HookEventName.Notification,
             ),
         ).toBe(true);
 

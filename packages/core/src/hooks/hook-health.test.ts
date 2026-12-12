@@ -460,6 +460,32 @@ describe('inspectHookHealth', () => {
     });
   });
 
+  it('diagnoses shell-form missing paths with glob arguments or known no-arg long flags while skipping globbed paths', () => {
+    const missingBin = join(tmpRoot(), 'missing-shell-bin');
+    const missingScript = join(tmpRoot(), 'missing-norc.sh');
+    expect(
+      inspectHookHealth(command({ command: `${missingBin} *.txt` })),
+    ).toMatchObject({
+      status: 'broken',
+      code: 'missing_executable',
+      message: `Executable not found: ${missingBin}`,
+    });
+    expect(
+      inspectHookHealth(
+        command({ command: `bash --noprofile --norc ${missingScript}` }),
+      ),
+    ).toMatchObject({
+      status: 'broken',
+      code: 'missing_script',
+      message: `Script not found: ${missingScript}`,
+    });
+    expect(
+      inspectHookHealth(
+        command({ command: `bash ${join(tmpRoot(), '*.sh')}` }),
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
   it('ignores macOS paths inside heredoc bodies while catching globbed macOS scripts', () => {
     expect(
       withPlatform('linux', () =>

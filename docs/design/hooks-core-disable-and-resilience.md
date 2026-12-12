@@ -133,19 +133,22 @@ ever executed. For command hooks (exec or shell form):
   diagnosed.
 - `missing_script` (broken): an absolute script path referenced by
   `bash/sh/zsh/node/python/python3` that does not exist, including quoted paths
-  with spaces, positively known no-argument flags (`bash -eu /abs/script.sh`,
-  `bash -o errexit`, `python3 -u`), `env` / `env -S` wrappers, mid-command
-  references (`cd x && bash /abs/script.sh`), and exec-form interpreter args.
-  The probe fails closed on any unrecognized interpreter or `env` flag (such as
-  `bash --init-file`), unclosed quotes, dangling/newline redirections, heredocs,
-  command/process substitutions, and unexpanded shell variables (`$VAR`,
-  `${VAR}`), returning no path error rather than misclassifying healthy hooks.
+  with spaces, positively known no-argument/fixed-arity flags (`bash -eu
+/abs/script.sh`, `bash -o errexit`, `bash --noprofile --norc`, `python3 -u`),
+  `env` / `env -S` wrappers, mid-command references (`cd x && bash
+/abs/script.sh`), and exec-form interpreter args. The probe fails closed on
+  any unrecognized interpreter or `env` flag (such as `bash --init-file`),
+  unclosed quotes, dangling/newline redirections, heredocs, command/process
+  substitutions, and unexpanded shell variables (`$VAR`, `${VAR}`), returning no
+  path error rather than misclassifying healthy hooks.
 - `legacy_ms_timeout` (warning): read via `describeHookTimeout`, including
   numeric-string legacy milliseconds, not only numeric `timeout` values.
-- Shell globs/braces skip `existsSync` probing (after the pure platform-path
-  check), and heredocs / command or process substitutions skip probing
-  altogether: runtime-only expansions are not safe to inspect statically, and
-  command substitution must never run during a read-only diagnosis.
+- Shell globs/braces skip `existsSync` probing per probed path token (after the
+  pure platform-path check, so `/missing-bin *.txt` still diagnoses
+  `missing_executable` while `bash /opt/*.sh` skips probing), and heredocs /
+  command or process substitutions skip probing altogether: runtime-only
+  expansions are not safe to inspect statically, and command substitution must
+  never run during a read-only diagnosis.
 
 Non-command hooks report `{ status: 'ok' }`.
 
@@ -226,15 +229,20 @@ id validation; a context belonging to another session is still rejected.
   completes, not at launch.
 - Fail-closed guard: any hook with `onFailure: 'block'` is never auto-muted,
   on any event, no matter how often it fails. Synchronous command and HTTP
-  hooks on denial-capable events (`PreToolUse`, `PermissionRequest`) are also
-  exempt a priori even without `onFailure: 'block'` (since exit 2 or an HTTP
-  deny response blocks tool execution there), while async hooks on those events
-  cannot block and remain eligible. On any other event, a key that has returned
-  a deliberate synchronous blocking decision is protected until an explicit
-  reset/reload; the blocking outcome clears the ordinary failure streak.
-  Function and prompt hooks are likewise ineligible. Every lookup (`isMuted` /
-  `getMuteState`) re-checks `isEligible(config, eventName)` and blocking
-  history as defense in depth.
+  hooks on every blocking-capable event — all 8 events accepted by
+  `onFailureNoEffectReason` (`PreToolUse`, `PostToolUse`, `PostToolBatch`,
+  `UserPromptSubmit`, `UserPromptExpansion`, `PreCompact`, `PermissionRequest`,
+  `TodoCreated`) plus `Stop`, `SubagentStop`, `PostToolUseFailure`, and
+  `TodoCompleted` — are also exempt a priori even without `onFailure: 'block'`
+  so transient failures can never pre-empt a deliberate `exit 2` or deny
+  decision. Asynchronous command hooks cannot block and remain eligible on every
+  event, and synchronous hooks on purely observational events (`Notification`,
+  `SessionStart`, `SessionEnd`, `FileChanged`, etc.) remain eligible. On any
+  eligible event, a key that returns a deliberate synchronous blocking decision
+  is also protected until an explicit reset/reload; the blocking outcome clears
+  the ordinary failure streak. Function and prompt hooks are likewise
+  ineligible. Every lookup (`isMuted` / `getMuteState`) re-checks
+  `isEligible(config, eventName)` and blocking history as defense in depth.
 - Recovery: in today's CLI, the user-facing recovery path is reloading hooks
   (for example via `/hooks`), which calls `HookSystem.reload()` and resets the
   breaker plus async dedup signatures; the `autoMuted` message points directly

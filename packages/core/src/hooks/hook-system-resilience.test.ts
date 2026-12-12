@@ -17,6 +17,7 @@ import { registerSkillHooks } from './registerSkillHooks.js';
 import {
   HookEventName,
   HookType,
+  NotificationType,
   PermissionMode,
   type CommandHookConfig,
   type HookDefinition,
@@ -141,25 +142,25 @@ describe.skipIf(process.platform === 'win32')(
       };
       const { system } = await makeSystem({
         userHooks: {
-          [HookEventName.PostToolUse]: [{ hooks: [missingNamed, unnamed] }],
+          [HookEventName.Notification]: [{ hooks: [missingNamed, unnamed] }],
         },
       });
       const breaker = system.getHookCircuitBreaker();
       const namedKey = getCircuitBreakerKey(
         missingNamed,
-        HookEventName.PostToolUse,
+        HookEventName.Notification,
       );
       const unnamedBreakerKey = getCircuitBreakerKey(
         unnamed,
-        HookEventName.PostToolUse,
+        HookEventName.Notification,
       );
       const unnamedStableKey = computeHookKey(
         unnamed,
-        HookEventName.PostToolUse,
+        HookEventName.Notification,
       );
       breaker.recordFailure(namedKey, missingNamed, {
         hookConfig: missingNamed,
-        eventName: HookEventName.PostToolUse,
+        eventName: HookEventName.Notification,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
@@ -167,30 +168,30 @@ describe.skipIf(process.platform === 'win32')(
       });
       breaker.recordFailure(unnamedBreakerKey, unnamed, {
         hookConfig: unnamed,
-        eventName: HookEventName.PostToolUse,
+        eventName: HookEventName.Notification,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
         duration: 1,
       });
       expect(
-        breaker.isMuted(namedKey, missingNamed, HookEventName.PostToolUse),
+        breaker.isMuted(namedKey, missingNamed, HookEventName.Notification),
       ).toBe(true);
       expect(
-        breaker.isMuted(unnamedBreakerKey, unnamed, HookEventName.PostToolUse),
+        breaker.isMuted(unnamedBreakerKey, unnamed, HookEventName.Notification),
       ).toBe(true);
 
       system.setHookEnabled('noisy', true);
       expect(
-        breaker.isMuted(namedKey, missingNamed, HookEventName.PostToolUse),
+        breaker.isMuted(namedKey, missingNamed, HookEventName.Notification),
       ).toBe(false);
       expect(
-        breaker.isMuted(unnamedBreakerKey, unnamed, HookEventName.PostToolUse),
+        breaker.isMuted(unnamedBreakerKey, unnamed, HookEventName.Notification),
       ).toBe(true);
 
       system.setHookEnabled(unnamedStableKey, true);
       expect(
-        breaker.isMuted(unnamedBreakerKey, unnamed, HookEventName.PostToolUse),
+        breaker.isMuted(unnamedBreakerKey, unnamed, HookEventName.Notification),
       ).toBe(false);
     });
 
@@ -300,20 +301,37 @@ describe.skipIf(process.platform === 'win32')(
       expect(existsSync(marker)).toBe(true);
     });
 
-    it('un-mutes a session hook by stable key', async () => {
-      const { system } = await makeSystem();
+    it('un-mutes a session hook by stable key, but refuses when disabled by settings', async () => {
+      const userHooks: {
+        [K in HookEventName]?: HookDefinition[];
+      } & { disabled?: string[] } = {};
+      const { system } = await makeSystem({ userHooks });
       const config: CommandHookConfig = {
         type: HookType.Command,
         command: '/nonexistent/hook-pr1-skill-guard.sh',
         name: 'skill-guard',
       };
+      const stableKey = computeHookKey(
+        config,
+        HookEventName.Notification,
+        'idle_prompt',
+      );
       system
         .getSessionHooksManager()
-        .addSessionHook('session-1', HookEventName.PostToolUse, 'Bash', config);
-      const key = getCircuitBreakerKey(config, HookEventName.PostToolUse);
+        .addSessionHook(
+          'session-1',
+          HookEventName.Notification,
+          'idle_prompt',
+          config,
+        );
+      const key = getCircuitBreakerKey(config, HookEventName.Notification);
+
+      // When disabled via hooks.disabled, setHookEnabled must refuse to un-mute.
+      userHooks.disabled = [stableKey];
+      await system.reload();
       system.getHookCircuitBreaker().recordFailure(key, config, {
         hookConfig: config,
-        eventName: HookEventName.PostToolUse,
+        eventName: HookEventName.Notification,
         success: false,
         outcome: 'non_blocking_error',
         exitCode: 127,
@@ -322,16 +340,36 @@ describe.skipIf(process.platform === 'win32')(
       expect(
         system
           .getHookCircuitBreaker()
-          .isMuted(key, config, HookEventName.PostToolUse),
+          .isMuted(key, config, HookEventName.Notification),
       ).toBe(true);
-      system.setHookEnabled(
-        computeHookKey(config, HookEventName.PostToolUse, 'Bash'),
-        true,
-      );
+      system.setHookEnabled(stableKey, true);
       expect(
         system
           .getHookCircuitBreaker()
-          .isMuted(key, config, HookEventName.PostToolUse),
+          .isMuted(key, config, HookEventName.Notification),
+      ).toBe(true);
+
+      // Removing from hooks.disabled and reloading restores programmatic un-mute.
+      userHooks.disabled = [];
+      await system.reload();
+      system.getHookCircuitBreaker().recordFailure(key, config, {
+        hookConfig: config,
+        eventName: HookEventName.Notification,
+        success: false,
+        outcome: 'non_blocking_error',
+        exitCode: 127,
+        duration: 1,
+      });
+      expect(
+        system
+          .getHookCircuitBreaker()
+          .isMuted(key, config, HookEventName.Notification),
+      ).toBe(true);
+      system.setHookEnabled(stableKey, true);
+      expect(
+        system
+          .getHookCircuitBreaker()
+          .isMuted(key, config, HookEventName.Notification),
       ).toBe(false);
     });
 
@@ -370,13 +408,13 @@ describe.skipIf(process.platform === 'win32')(
       const stub = {
         ...makeStub({
           userHooks: {
-            [HookEventName.Stop]: [
+            [HookEventName.Notification]: [
               {
                 hooks: [
                   {
                     type: HookType.Command,
-                    command: '/nonexistent/hook-pr1-stop-missing.sh',
-                    name: 'bad-stop',
+                    command: '/nonexistent/hook-pr1-notify-missing.sh',
+                    name: 'bad-notify',
                   },
                 ],
               },
@@ -390,14 +428,17 @@ describe.skipIf(process.platform === 'win32')(
       const system = new HookSystem(stub as unknown as Config);
       await system.initialize({ skipFileWatching: true });
 
-      await system.fireStopEvent(false);
+      await system.fireNotificationEvent('hello', NotificationType.IdlePrompt);
       const firstCount = progressEvents.length;
       expect(firstCount).toBeGreaterThan(0);
 
       // Second fire: already auto-muted, so neither progress events nor outputs fire.
-      const second = await system.fireStopEvent(false);
+      const second = await system.fireNotificationEvent(
+        'hello',
+        NotificationType.IdlePrompt,
+      );
       expect(progressEvents.length).toBe(firstCount);
-      expect(second?.allOutputs).toEqual([]);
+      expect(second).toBeUndefined();
     });
 
     it('disabled session hooks stay listed, do not trigger hasHooksForEvent, and do not duplicate on skill reload', async () => {
