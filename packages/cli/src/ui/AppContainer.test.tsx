@@ -2080,6 +2080,7 @@ describe('AppContainer State Management', () => {
         kind: 'built-in';
         canRunDuringStreaming?: boolean;
       }>,
+      streamingState: 'idle' | 'responding' = 'responding',
     ) => {
       const handleSlashCommand = vi.fn();
       const submitQuery = vi.fn();
@@ -2096,7 +2097,7 @@ describe('AppContainer State Management', () => {
         confirmationRequest: null,
       });
       mockedUseLlmStream.mockReturnValue({
-        streamingState: 'responding',
+        streamingState,
         submitQuery,
         initError: null,
         pendingHistoryItems: [],
@@ -3679,6 +3680,31 @@ describe('AppContainer State Management', () => {
         false,
       );
     });
+
+    const wtNotice = 'Active worktree: "wt-1" at /tmp/wt-1.';
+    const wtReminder = `<system-reminder>\n${wtNotice}\n</system-reminder>\n\n`;
+    it.each([
+      ['idle', [], [`${wtReminder}?btw side question`, 'continue']],
+      ['responding', ['?btw side question'], [`${wtReminder}continue`]],
+    ] as const)(
+      'applies the worktree reminder to a ?btw sent while %s unless it forks',
+      async (streamingState, submitted, queued) => {
+        vi.spyOn(
+          mockConfig,
+          'consumePendingStartupWorktreeNotice',
+        ).mockReturnValue(wtNotice);
+        const { submitQuery, addMessage } = renderRespondingInput(
+          [],
+          streamingState,
+        );
+        await flushConfigInitialization();
+        for (const text of ['?btw side question', 'continue']) {
+          capturedUIActions.handleFinalSubmit(text, { submittedPrompt: text });
+        }
+        expect(submitQuery.mock.calls.map((c) => c[0])).toEqual(submitted);
+        expect(addMessage.mock.calls.map((c) => c[0])).toEqual(queued);
+      },
+    );
 
     it('runs opted-in slash commands outside the active turn while responding', () => {
       const { handleSlashCommand, submitQuery, addMessage } =
