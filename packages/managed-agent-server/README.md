@@ -844,9 +844,13 @@ are exported as counters and timers: `managed.action_park.parks`,
 suspension counters (`managed.harness.suspension.*`,
 `managed.harness.cold_opens`, and `managed.harness.action_park.refusals` tagged
 by `reason`). Each Java instance records only the events and acknowledged poll
-deltas it handles, so aggregate them across instances with `sum`. In
-listener-less pull mode, the Harness also writes its cumulative `suspension`
-snapshot to `hosted-harness-health.json`.
+deltas it handles, so aggregate them across instances with `sum`. Because
+`dispatch_sweep` and `expiry` rely on bounded per-instance tracking maps,
+turns claimed on a different replica (or after a restart) skip those samples
+rather than misattributing them, while durable `unparks`/`duration` and
+Harness reopen samples remain complete. In listener-less pull mode, the
+Harness also writes its cumulative `suspension` snapshot to
+`hosted-harness-health.json`.
 
 ## Managed automation (H6)
 

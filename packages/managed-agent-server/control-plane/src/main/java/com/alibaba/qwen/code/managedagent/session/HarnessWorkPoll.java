@@ -248,7 +248,11 @@ public class HarnessWorkPoll {
         byte[] capabilities = authenticate(token, poll);
         harness.recordHolderPoller(poll.instanceId(), poll.bootId(), capabilities);
         if (poll.suspension() != null) {
-            actionParkingMetrics.recordHarnessSuspension(poll.suspension().toDelta());
+            try {
+                actionParkingMetrics.recordHarnessSuspension(poll.suspension().toDelta());
+            } catch (RuntimeException error) {
+                LOG.warn("Action parking metrics failed on work poll", error);
+            }
         }
         long wait = Math.min(Math.max(poll.waitMillis(), 0), MAX_WAIT_MILLIS);
         var key = new ProcessKey(poll.instanceId(), poll.bootId());

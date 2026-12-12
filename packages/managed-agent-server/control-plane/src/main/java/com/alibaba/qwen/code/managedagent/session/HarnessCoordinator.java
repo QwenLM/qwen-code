@@ -316,7 +316,12 @@ public class HarnessCoordinator {
         if (claimed == null) {
             return;
         }
-        actionParkingMetrics.recordTurnClaimed(tenantId, sessionId, turnId, clock.millis(), claimed.retryAfter());
+        try {
+            actionParkingMetrics.recordTurnClaimed(tenantId, sessionId, turnId, clock.millis(), claimed.retryAfter());
+        } catch (RuntimeException error) {
+            LOG.warn("Action parking metrics failed on turn claim tenant={} session={} turn={}",
+                    tenantId, sessionId, turnId, error);
+        }
         boolean initialDispatch = !claimed.submissionAttempted()
                 && claimed.retryCount() == 0
                 && "ACCEPTED".equals(claimed.status())

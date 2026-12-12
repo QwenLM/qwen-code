@@ -6,6 +6,7 @@ import java.util.Map;
 /**
  * Optional observability sink for Action parking lifecycle events and pull-mode Hosted Harness suspension reports.
  * Control-plane and persistence modules depend only on this contract so Micrometer remains optional in {@code server}.
+ * Implementations must be non-throwing; callers also isolate runtime exceptions so telemetry cannot disrupt commits.
  */
 public interface ActionParkingMetrics {
     ActionParkingMetrics NOOP = new ActionParkingMetrics() {

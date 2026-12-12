@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -13,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 final class AgentActionParking {
+    private static final Logger LOG = LoggerFactory.getLogger(AgentActionParking.class);
     private final AgentStoreRows storeRows;
     private final JdbcTemplate jdbc;
     private final Clock clock;
@@ -104,11 +107,6 @@ final class AgentActionParking {
     private record ParkedTurnRow(String turnId, long parkedAtMs) {
     }
 
-    static void unparkActionTurns(JdbcTemplate jdbc, String tenantId,
-            String sessionId, long now) {
-        unparkActionTurns(jdbc, tenantId, sessionId, now, "other", ActionParkingMetrics.NOOP);
-    }
-
     static void unparkActionTurns(JdbcTemplate jdbc, AgentStateStore sessions, String tenantId,
             String sessionId, long now, String reason) {
         ActionParkingMetrics metrics = sessions instanceof ManagedAgentReadEntries entries
@@ -150,11 +148,6 @@ final class AgentActionParking {
     }
 
     static void unparkForApprovalChange(JdbcTemplate jdbc, String tenantId,
-            String sessionId, long now) {
-        unparkForApprovalChange(jdbc, tenantId, sessionId, now, ActionParkingMetrics.NOOP);
-    }
-
-    static void unparkForApprovalChange(JdbcTemplate jdbc, String tenantId,
             String sessionId, long now, ActionParkingMetrics metrics) {
         unparkActionTurns(jdbc, tenantId, sessionId, now, "approval_change", metrics);
         // A wake-started Turn has no Turn row to unpark. Make its head due
@@ -171,11 +164,19 @@ final class AgentActionParking {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    action.run();
+                    safeRun(action);
                 }
             });
         } else {
+            safeRun(action);
+        }
+    }
+
+    private static void safeRun(Runnable action) {
+        try {
             action.run();
+        } catch (RuntimeException error) {
+            LOG.warn("Action parking metrics callback failed", error);
         }
     }
 

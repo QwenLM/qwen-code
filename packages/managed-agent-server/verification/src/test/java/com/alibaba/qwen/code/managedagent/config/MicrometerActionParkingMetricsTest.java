@@ -1,24 +1,38 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics.HarnessSuspensionDelta;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcRuntimeStageStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
+import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
+import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.alibaba.qwen.code.managedagent.session.HarnessWorkPoll;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.binder.MeterBinder;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import javax.sql.DataSource;
+
+import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -82,15 +96,15 @@ class MicrometerActionParkingMetricsTest {
         metrics.bindTo(registry);
 
         metrics.recordHarnessSuspension(new HarnessSuspensionDelta(
-                3, 1, 2, 1, 1, 4, 5,
+                3, 7, 2, 9, 11, 4, 5,
                 Map.of("team_lead_profile", 7L, "mcp_not_parkable", 2L),
                 List.of(40L, 55L), List.of(110L, 130L), List.of(20L, 35L)));
 
         assertThat(registry.get("managed.harness.suspension.clean").counter().count()).isEqualTo(3.0);
-        assertThat(registry.get("managed.harness.suspension.reverted").counter().count()).isEqualTo(1.0);
+        assertThat(registry.get("managed.harness.suspension.reverted").counter().count()).isEqualTo(7.0);
         assertThat(registry.get("managed.harness.suspension.eligibility_failures").counter().count()).isEqualTo(2.0);
-        assertThat(registry.get("managed.harness.suspension.blocked_teardowns").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get("managed.harness.suspension.reconciled_gates").counter().count()).isEqualTo(1.0);
+        assertThat(registry.get("managed.harness.suspension.blocked_teardowns").counter().count()).isEqualTo(9.0);
+        assertThat(registry.get("managed.harness.suspension.reconciled_gates").counter().count()).isEqualTo(11.0);
         assertThat(registry.get("managed.harness.suspension.open_busy_refusals").counter().count()).isEqualTo(4.0);
         assertThat(registry.get("managed.harness.cold_opens").counter().count()).isEqualTo(5.0);
         assertThat(registry.get("managed.harness.action_park.refusals").tag("reason", "team_lead_profile")
@@ -112,7 +126,7 @@ class MicrometerActionParkingMetricsTest {
     }
 
     @Test
-    void workPollForwardsValidSuspensionDeltasAndRefusesMalformedReports() {
+    void workPollForwardsValidSuspensionDeltasAndRefusesMalformedReports() throws Exception {
         var properties = new ManagedAgentProperties();
         properties.getHarness().setToken("test-token");
         properties.getHarness().setCapabilityDigest(DIGEST);
@@ -127,31 +141,80 @@ class MicrometerActionParkingMetricsTest {
             metrics.bindTo(registry);
             work.configureActionParkingMetrics(metrics);
 
-            var valid = new HarnessWorkPoll.SuspensionReport(
-                    1, 0, 0, 0, 0, 0, 1,
-                    Map.of("team_lead_profile", 2L), List.of(25L), List.of(80L), List.of(12L));
-            work.poll("test-token", new HarnessWorkPoll.Poll(
-                    "pod-a", "boot-a", DIGEST, FEATURES, 1, 0, CAPABILITIES, 0, null, null, valid));
+            // Deserialize a CLI-shaped wire JSON payload to pin field-name parity across TS and Java.
+            String cliPollJson = JSON.writeValueAsString(Map.of(
+                    "instanceId", "pod-a",
+                    "bootId", "boot-a",
+                    "capabilityDigest", DIGEST,
+                    "features", FEATURES,
+                    "freeSlots", 1,
+                    "waitMillis", 0,
+                    "capabilities", Map.of("v", 1),
+                    "preparationSlots", 0,
+                    "suspension", Map.ofEntries(
+                            Map.entry("cleanSuspensions", 1),
+                            Map.entry("revertedAttempts", 2),
+                            Map.entry("eligibilityFailures", 3),
+                            Map.entry("blockedTeardowns", 4),
+                            Map.entry("reconciledGates", 5),
+                            Map.entry("openBusyRefusals", 6),
+                            Map.entry("coldOpens", 7),
+                            Map.entry("parkRefusals", Map.of("team_lead_profile", 2)),
+                            Map.entry("approvalColdOpenStoreSamplesMs", List.of(25)),
+                            Map.entry("approvalColdOpenTotalSamplesMs", List.of(80)),
+                            Map.entry("approvalRecoveryStartSamplesMs", List.of(12)))));
+            HarnessWorkPoll.Poll deserialized = JSON.readValue(cliPollJson, HarnessWorkPoll.Poll.class);
+            assertThat(deserialized.suspension()).isNotNull();
+            assertThat(deserialized.suspension().approvalColdOpenStoreSamplesMs()).containsExactly(25L);
+            assertThat(deserialized.suspension().approvalColdOpenTotalSamplesMs()).containsExactly(80L);
+            assertThat(deserialized.suspension().approvalRecoveryStartSamplesMs()).containsExactly(12L);
+
+            work.poll("test-token", deserialized);
 
             assertThat(registry.get("managed.harness.suspension.clean").counter().count()).isEqualTo(1.0);
+            assertThat(registry.get("managed.harness.suspension.reverted").counter().count()).isEqualTo(2.0);
+            assertThat(registry.get("managed.harness.suspension.eligibility_failures").counter().count())
+                    .isEqualTo(3.0);
+            assertThat(registry.get("managed.harness.suspension.blocked_teardowns").counter().count()).isEqualTo(4.0);
+            assertThat(registry.get("managed.harness.suspension.reconciled_gates").counter().count()).isEqualTo(5.0);
+            assertThat(registry.get("managed.harness.suspension.open_busy_refusals").counter().count())
+                    .isEqualTo(6.0);
+            assertThat(registry.get("managed.harness.cold_opens").counter().count()).isEqualTo(7.0);
             assertThat(registry.get("managed.harness.action_park.refusals").tag("reason", "team_lead_profile")
                     .counter().count()).isEqualTo(2.0);
-            assertThat(registry.get("managed.action_park.reopen.cold_open_store").timer().count()).isEqualTo(1L);
-            assertThat(registry.get("managed.action_park.reopen.recovery_driver_start").timer().count()).isEqualTo(1L);
+            assertThat(registry.get("managed.action_park.reopen.cold_open_store").timer()
+                    .totalTime(TimeUnit.MILLISECONDS)).isEqualTo(25.0);
+            assertThat(registry.get("managed.action_park.reopen.cold_open_total").timer()
+                    .totalTime(TimeUnit.MILLISECONDS)).isEqualTo(80.0);
+            assertThat(registry.get("managed.action_park.reopen.recovery_driver_start").timer()
+                    .totalTime(TimeUnit.MILLISECONDS)).isEqualTo(12.0);
 
             Map<String, Long> nullValueRefusals = new HashMap<>();
             nullValueRefusals.put("team_lead_profile", null);
             List<Long> nullSample = new ArrayList<>();
             nullSample.add(null);
+            Map<String, Long> tooManyRefusals = new LinkedHashMap<>();
+            for (int i = 0; i < 65; i++) {
+                tooManyRefusals.put("reason_" + i, 1L);
+            }
+            List<Long> tooManySamples = Collections.nCopies(65, 10L);
             List<HarnessWorkPoll.SuspensionReport> malformed = List.of(
                     new HarnessWorkPoll.SuspensionReport(-1, 0, 0, 0, 0, 0, 0,
                             Map.of(), List.of(), List.of(), List.of()),
                     new HarnessWorkPoll.SuspensionReport(0, 0, 0, 0, 0, 0, 0,
                             Map.of(" ", 1L), List.of(), List.of(), List.of()),
                     new HarnessWorkPoll.SuspensionReport(0, 0, 0, 0, 0, 0, 0,
+                            Map.of("x".repeat(65), 1L), List.of(), List.of(), List.of()),
+                    new HarnessWorkPoll.SuspensionReport(0, 0, 0, 0, 0, 0, 0,
+                            tooManyRefusals, List.of(), List.of(), List.of()),
+                    new HarnessWorkPoll.SuspensionReport(0, 0, 0, 0, 0, 0, 0,
                             nullValueRefusals, List.of(), List.of(), List.of()),
                     new HarnessWorkPoll.SuspensionReport(0, 0, 0, 0, 0, 0, 0,
-                            Map.of(), nullSample, List.of(), List.of()));
+                            Map.of(), nullSample, List.of(), List.of()),
+                    new HarnessWorkPoll.SuspensionReport(0, 0, 0, 0, 0, 0, 0,
+                            Map.of(), tooManySamples, List.of(), List.of()),
+                    new HarnessWorkPoll.SuspensionReport(0, 0, 0, 0, 0, 0, 0,
+                            Map.of(), List.of(-1L), List.of(), List.of()));
             for (var bad : malformed) {
                 assertThatThrownBy(() -> work.poll("test-token", new HarnessWorkPoll.Poll(
                         "pod-a", "boot-a", DIGEST, FEATURES, 1, 0, CAPABILITIES, 0, null, null, bad)))
@@ -160,13 +223,22 @@ class MicrometerActionParkingMetricsTest {
                                 .isEqualTo("harness_work_poller_refused"));
             }
             assertThat(registry.get("managed.harness.suspension.clean").counter().count()).isEqualTo(1.0);
+
+            // A throwing metrics sink must not break work-poll acceptance.
+            work.configureActionParkingMetrics(new ActionParkingMetrics() {
+                @Override
+                public void recordHarnessSuspension(HarnessSuspensionDelta delta) {
+                    throw new IllegalStateException("registry closed");
+                }
+            });
+            assertThat(work.poll("test-token", deserialized)).isNotNull();
         } finally {
             ReflectionTestUtils.invokeMethod(work, "shutdown");
         }
     }
 
     @Test
-    void binderIsRegisteredOnlyWhenHarnessIsEnabled() {
+    void binderIsRegisteredOnlyWhenHarnessIsEnabledAndWiresIntoProducers() {
         var runner = new ApplicationContextRunner()
                 .withUserConfiguration(HarnessConfiguration.ActionParkingObservability.class);
         runner.run(context -> {
@@ -174,9 +246,46 @@ class MicrometerActionParkingMetricsTest {
             assertThat(context).doesNotHaveBean(MeterBinder.class);
         });
         runner.withPropertyValues("qwen.managed-agent.harness.enabled=true")
+                .withClassLoader(new FilteredClassLoader(MeterBinder.class))
                 .run(context -> {
-                    assertThat(context).hasSingleBean(ActionParkingMetrics.class);
-                    assertThat(context).hasSingleBean(MeterBinder.class);
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).doesNotHaveBean(ActionParkingMetrics.class);
                 });
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            runner.withPropertyValues(
+                            "qwen.managed-agent.harness.enabled=true",
+                            "qwen.managed-agent.session-store.enabled=true")
+                    .withBean("managedJdbcTemplate", JdbcTemplate.class, () -> new JdbcTemplate(mock(DataSource.class)))
+                    .withBean(JdbcRuntimeStageStore.class)
+                    .withBean(HarnessPlacementStore.class, () -> mock(HarnessPlacementStore.class))
+                    .withBean(HarnessRequestStore.class, () -> mock(HarnessRequestStore.class))
+                    .withBean(HarnessConnector.class, () -> mock(HarnessConnector.class))
+                    .withBean(ManagedAgentProperties.class, ManagedAgentProperties::new)
+                    .withBean(HarnessWorkPoll.class)
+                    .withBean(AgentStateStore.class, () -> mock(AgentStateStore.class))
+                    .withBean(HarnessEventProjector.class, HarnessEventProjector::new)
+                    .withBean(RuntimeWarmer.class, () -> mock(RuntimeWarmer.class))
+                    .withBean("managedAgentExecutor", ExecutorService.class, () -> executor)
+                    .withBean("managedAgentClock", Clock.class, Clock::systemUTC)
+                    .withBean(HarnessCoordinator.class)
+                    .run(context -> {
+                        assertThat(context).hasNotFailed();
+                        assertThat(context).hasSingleBean(ActionParkingMetrics.class);
+                        assertThat(context).hasSingleBean(MeterBinder.class);
+                        ActionParkingMetrics bean = context.getBean(ActionParkingMetrics.class);
+                        assertThat(ReflectionTestUtils.getField(
+                                context.getBean(JdbcRuntimeStageStore.class), "actionParkingMetrics"))
+                                .isSameAs(bean);
+                        assertThat(ReflectionTestUtils.getField(
+                                context.getBean(HarnessWorkPoll.class), "actionParkingMetrics"))
+                                .isSameAs(bean);
+                        assertThat(ReflectionTestUtils.getField(
+                                context.getBean(HarnessCoordinator.class), "actionParkingMetrics"))
+                                .isSameAs(bean);
+                    });
+        } finally {
+            executor.shutdownNow();
+        }
     }
 }

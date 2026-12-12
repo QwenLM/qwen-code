@@ -10,7 +10,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import supertest from 'supertest';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { createHostedHarnessContract } from './hosted-harness-contract.js';
 import { createHostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
@@ -26,9 +26,9 @@ import {
   SESSION_ID,
   app,
   headers,
-  setupHostedTextSession,
   state,
   store,
+  useHostedTextSession,
 } from './hosted-harness-session.test-helper.js';
 import { startHostedHarnessWorkPoll } from './hosted-harness-work-poll.js';
 import { HOSTED_TOOL_APPROVAL_POLICY } from './hosted-tool-approval.js';
@@ -44,12 +44,9 @@ const registrationOf = (server: Server) =>
   ).harnessRegistration;
 
 describe('Action parking observability (#20037)', () => {
+  useHostedTextSession();
   const extraServers = new Set<Server>();
   const pollStops = new Set<() => Promise<void>>();
-
-  beforeEach(async () => {
-    await setupHostedTextSession();
-  });
 
   afterEach(async () => {
     await Promise.all([...pollStops].map((stop) => stop()));
@@ -116,16 +113,18 @@ describe('Action parking observability (#20037)', () => {
     )?.payload['requestId'] as string | undefined;
     expect(actionId).toBeTruthy();
 
-    // First delta snapshot captures the clean suspension before reopening.
+    // Peek the clean suspension delta BEFORE reopening, and leave it unacked
+    // across the cold-open + allow so we pin the in-flight snapshot invariant:
+    // acking an earlier peek must preserve counters and samples accrued while
+    // that poll was in flight, and a duplicate ack must be a no-op.
     const registration = registrationOf(server);
     const beforeReopen = registration.peekSuspensionReport();
     expect(beforeReopen?.report.cleanSuspensions).toBe(1);
     expect(beforeReopen?.report.coldOpens).toBe(1);
     expect(beforeReopen?.report.approvalColdOpenStoreSamplesMs).toEqual([]);
-    beforeReopen?.ack();
-    expect(registration.peekSuspensionReport()).toBeUndefined();
 
-    // Cold-open on passive takeover and allow the parked approval.
+    // Cold-open on passive takeover and allow the parked approval while the
+    // first snapshot is still unacknowledged.
     const loaded = await headers(
       supertest(server).post(`/session/${SESSION_ID}/load`),
     )
@@ -160,6 +159,11 @@ describe('Action parking observability (#20037)', () => {
       { timeout: 5000 },
     );
 
+    // Now acknowledge the pre-reopen snapshot twice; only the pre-reopen counts
+    // should be consumed, leaving the mid-flight reopen delta and samples intact.
+    beforeReopen!.ack();
+    beforeReopen!.ack();
+
     const cumulative = statsOf(server);
     expect(cumulative.cleanSuspensions).toBe(1);
     expect(cumulative.coldOpens).toBe(2);
@@ -193,6 +197,11 @@ describe('Action parking observability (#20037)', () => {
       receivedPolls.push(req.body as Record<string, unknown>);
       if (attempt === 1) {
         res.status(500).json({ code: 'temporary_failure' });
+        return;
+      }
+      if (attempt === 2) {
+        // Malformed 200 body must also leave the suspension delta unacked.
+        res.status(200).json({ claims: 'not-an-array', requests: [] });
         return;
       }
       res.status(200).json({ claims: [], requests: [] });
@@ -262,7 +271,7 @@ describe('Action parking observability (#20037)', () => {
     pollStops.add(stop);
 
     await vi.waitFor(
-      () => expect(receivedPolls.length).toBeGreaterThanOrEqual(3),
+      () => expect(receivedPolls.length).toBeGreaterThanOrEqual(4),
       {
         timeout: 5000,
       },
@@ -270,9 +279,23 @@ describe('Action parking observability (#20037)', () => {
     await stop();
     pollStops.delete(stop);
 
-    expect(receivedPolls[0]['suspension']).toEqual(pendingDelta);
-    expect(receivedPolls[1]['suspension']).toEqual(pendingDelta);
-    expect(receivedPolls[2]['suspension']).toBeUndefined();
+    const wireExpected = {
+      cleanSuspensions: 2,
+      revertedAttempts: 0,
+      eligibilityFailures: 0,
+      blockedTeardowns: 0,
+      reconciledGates: 0,
+      openBusyRefusals: 0,
+      coldOpens: 1,
+      parkRefusals: { team_lead_profile: 3 },
+      approvalColdOpenStoreSamplesMs: [30],
+      approvalColdOpenTotalSamplesMs: [90],
+      approvalRecoveryStartSamplesMs: [15],
+    };
+    expect(receivedPolls[0]['suspension']).toEqual(wireExpected);
+    expect(receivedPolls[1]['suspension']).toEqual(wireExpected);
+    expect(receivedPolls[2]['suspension']).toEqual(wireExpected);
+    expect(receivedPolls[3]['suspension']).toBeUndefined();
     expect(acknowledged).toBe(true);
   });
 });

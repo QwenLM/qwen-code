@@ -2,12 +2,16 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.session.TurnExecutionStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
+import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
+import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -30,9 +34,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 class AgentActionParkingMetricsTest {
     private static final String TENANT = "park-metrics-tenant";
@@ -58,6 +65,12 @@ class AgentActionParkingMetricsTest {
         public void recordUnparked(String tenantId, String sessionId, String turnId,
                 String reason, long parkedDurationMs, long unparkedAtMs) {
             events.add("unpark:" + turnId + ":" + reason + ":" + parkedDurationMs);
+        }
+
+        @Override
+        public void recordTurnClaimed(String tenantId, String sessionId, String turnId,
+                long claimedAtMs, Long retryAfterMs) {
+            events.add("claimed:" + turnId + ":" + retryAfterMs);
         }
     };
 
@@ -194,6 +207,47 @@ class AgentActionParkingMetricsTest {
         transaction.execute(ignored -> store.insertCancelCommand(TENANT, "CANCEL_TURN",
                 "k-cancel", "d-cancel", sessionId, t1.turnId(), "actor"));
         assertThat(events).containsExactly("unpark:" + t1.turnId() + ":cancel:2500");
+    }
+
+    @Test
+    void coordinatorClaimOfExpiredParkedTurnForwardsDeadlineAndIsolatesSinkFailure() throws Exception {
+        Admission turn = parkableTurn("expired-coord");
+        long expiredUntil = store.databaseNow() - 500L;
+        jdbc.update("UPDATE ma_session_head SET wake_seal_parked_until = ? WHERE session_id = ?",
+                expiredUntil, sessionId);
+        Boolean parked = transaction.execute(
+                status -> store.parkTurnForAction(TENANT, sessionId, turn.turnId(), OWNER));
+        assertThat(parked).isTrue();
+        events.clear();
+
+        var executor = Executors.newSingleThreadExecutor();
+        var coordinator = new HarnessCoordinator(store, mock(HarnessConnector.class), new HarnessEventProjector(),
+                mock(RuntimeWarmer.class), executor, Clock.systemUTC(), new ManagedAgentProperties());
+        coordinator.configureActionParkingMetrics(recorder);
+        try {
+            coordinator.dispatch(TENANT, sessionId, turn.turnId());
+            executor.shutdown();
+            assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            coordinator.close();
+        }
+        // Pins the coupling between claimTurn preserving retry_after and HarnessCoordinator forwarding it.
+        assertThat(events).containsExactly("claimed:" + turn.turnId() + ":" + expiredUntil);
+    }
+
+    @Test
+    void throwingMetricsSinkDoesNotAbortCommittedPark() {
+        Admission turn = parkableTurn("throwing-sink");
+        store.configureActionParkingMetrics(new ActionParkingMetrics() {
+            @Override
+            public void recordParkSucceeded(String tenantId, String sessionId, String turnId,
+                    long parkedAtMs, long parkedUntilMs) {
+                throw new IllegalStateException("metrics failure");
+            }
+        });
+        Boolean parked = transaction.execute(
+                status -> store.parkTurnForAction(TENANT, sessionId, turn.turnId(), OWNER));
+        assertThat(parked).isTrue();
     }
 
     private Admission parkableTurn(String key) {
