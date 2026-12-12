@@ -293,11 +293,11 @@ export function overviewFacetHasIssue(
     }
     case 'channels':
       return (snapshot?.channels?.failed ?? 0) > 0;
-    case 'hooks':
-      return (
-        (snapshot?.hooks?.untrusted ?? 0) > 0 ||
-        (snapshot?.hooks?.broken ?? 0) > 0
-      );
+    case 'hooks': {
+      const hooks = snapshot?.hooks;
+      if (!hooks || hooks.disabled) return false;
+      return hooks.untrusted > 0 || hooks.broken > 0;
+    }
     default:
       return false;
   }

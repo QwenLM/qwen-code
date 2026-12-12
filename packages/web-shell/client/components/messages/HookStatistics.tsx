@@ -444,6 +444,7 @@ function HookStatisticsDialog({
           onClose={() => setManageOpen(false)}
         >
           <manage.Dialog
+            key={manage.workspaceCwd}
             workspaceCwd={manage.workspaceCwd}
             focusHook={manageFocus}
           />

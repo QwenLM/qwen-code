@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { WorkspaceChangePartiallyAppliedError } from './bridgeErrors.js';
 import {
   fanOutWorkspaceCommandToShards,
   type ShardBroadcastContext,
@@ -55,18 +56,18 @@ describe('shard broadcast result merging', () => {
     expect(merged.sessionsRefreshed).toEqual(['a1', 'a2', 'b1', 'b2', 'b3']);
   });
 
-  it.each(['success', 'refused', 'rejected'])(
+  it.each(['success', 'refused'] as const)(
     'requires every shard to acknowledge hooks reload: %s',
     async (outcome) => {
       const primary = makeTarget('primary', async () => ({}));
+      const retireUnacknowledged = vi.fn(async () => {});
       let calls = 0;
       const sibling = makeTarget('sibling', async () => {
         calls++;
-        if (outcome === 'rejected') throw new Error('closed');
         return { reloaded: outcome === 'success' };
       });
       const merged = await fanOutWorkspaceCommandToShards(
-        makeContext([primary, sibling]),
+        { ...makeContext([primary, sibling]), retireUnacknowledged },
         primary,
         { reloaded: true },
         SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
@@ -75,8 +76,45 @@ describe('shard broadcast result merging', () => {
       );
       expect(calls).toBe(1);
       expect(merged).toEqual({ reloaded: outcome === 'success' });
+      expect(retireUnacknowledged).not.toHaveBeenCalled();
     },
   );
+
+  it.each([{ reloaded: false }, null] as const)(
+    'returns reloaded:false when primary hooks reload is %j',
+    async (primaryResult) => {
+      const primary = makeTarget('primary', async () => ({}));
+      const sibling = makeTarget('sibling', async () => ({ reloaded: true }));
+      const merged = await fanOutWorkspaceCommandToShards(
+        makeContext([primary, sibling]),
+        primary,
+        primaryResult,
+        SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+        { cwd: '/ws' },
+        1000,
+      );
+      expect(merged).toEqual({ reloaded: false });
+    },
+  );
+
+  it('retires a sibling shard that rejects workspaceHooksReload', async () => {
+    const primary = makeTarget('primary', async () => ({}));
+    const retireUnacknowledged = vi.fn(async () => {});
+    const sibling = makeTarget('sibling', async () => {
+      throw new Error('closed');
+    });
+    await expect(
+      fanOutWorkspaceCommandToShards(
+        { ...makeContext([primary, sibling]), retireUnacknowledged },
+        primary,
+        { reloaded: true },
+        SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+        { cwd: '/ws' },
+        1000,
+      ),
+    ).rejects.toThrow(WorkspaceChangePartiallyAppliedError);
+    expect(retireUnacknowledged).toHaveBeenCalledWith(sibling);
+  });
 
   it('counts a rejected sibling as a failure in the skills-refresh result', async () => {
     const primary = makeTarget('primary', async () => ({}));

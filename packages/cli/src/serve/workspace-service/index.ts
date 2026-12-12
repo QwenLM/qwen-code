@@ -849,7 +849,7 @@ export function createDaemonWorkspaceService(
               workspaceTrusted: isWorkspaceTrusted(),
             })
           : loadBoundSettings(true);
-        status = enrichWorkspaceHooksStatus(status, settings);
+        status = enrichWorkspaceHooksStatus(status, settings, environment);
       } catch {
         // keep the unenriched status
       }

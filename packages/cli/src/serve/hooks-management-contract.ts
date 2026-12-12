@@ -44,15 +44,37 @@ function isExecutableFile(candidate: string): boolean {
   }
 }
 
+function pathDirs(searchPath: string): string[] {
+  if (process.platform === 'win32') {
+    const dirs: string[] = [];
+    for (const [, entry] of searchPath.matchAll(
+      /(?:^|;)((?:"[^"]*"|'[^']*')[^;]*|[^;]+)/g,
+    )) {
+      const dir = entry.replace(/^(['"])(.*)\1$/, '$2');
+      if (dir) dirs.push(dir);
+    }
+    return dirs;
+  }
+  return searchPath.split(path.delimiter).filter(Boolean);
+}
+
 function executableExists(
   command: string,
   workspaceCwd: string,
+  searchPath: string,
   hasCustomPath = false,
 ): boolean {
-  const direct = /[\\/]/.test(command);
+  const direct =
+    process.platform === 'win32'
+      ? /[\\/:]/.test(command)
+      : /[\\/]/.test(command);
+  // Match commandInvocation: exec form on Windows refuses .cmd/.bat even
+  // when the hook overrides PATH.
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(command)) {
+    return false;
+  }
   // Hook env is redacted. A bare name on a custom PATH cannot be ruled out.
   if (!direct && hasCustomPath) return true;
-  const searchPath = process.env['PATH'] ?? '';
   if (process.platform === 'win32') {
     // Match resolveWindowsHookExecutable: exec form does not use cmd's
     // PATHEXT (.cmd/.bat) or implicitly search the untrusted workspace.
@@ -61,22 +83,24 @@ function executableExists(
     if (direct || /\..+/.test(command)) names.unshift(command);
     if (direct)
       return names.some((name) => isFile(path.resolve(workspaceCwd, name)));
-    for (const [, entry] of searchPath.matchAll(
-      /(?:^|;)((?:"[^"]*"|'[^']*')[^;]*|[^;]+)/g,
-    )) {
-      const dir = entry.replace(/^(['"])(.*)\1$/, '$2');
-      if (
-        dir &&
-        names.some((name) => isFile(path.resolve(workspaceCwd, dir, name)))
-      )
-        return true;
-    }
-    return false;
+    return pathDirs(searchPath).some((dir) =>
+      names.some((name) => isFile(path.resolve(workspaceCwd, dir, name))),
+    );
   }
   if (direct) return isExecutableFile(path.resolve(workspaceCwd, command));
-  return searchPath
-    .split(path.delimiter)
-    .some((dir) => isExecutableFile(path.resolve(workspaceCwd, dir, command)));
+  return pathDirs(searchPath).some((dir) =>
+    isExecutableFile(path.resolve(workspaceCwd, dir, command)),
+  );
+}
+
+function scriptExistsOnPath(
+  script: string,
+  workspaceCwd: string,
+  searchPath: string,
+): boolean {
+  return pathDirs(searchPath).some((dir) =>
+    isFile(path.resolve(workspaceCwd, dir, script)),
+  );
 }
 
 /**
@@ -85,8 +109,11 @@ function executableExists(
  * backslashes are not flagged.
  */
 function platformPathMismatch(command: string): boolean {
-  if (process.platform === 'win32') return command.startsWith('/');
-  return /^[A-Za-z]:[\\/]/.test(command) || command.startsWith('\\\\');
+  const trimmed = command.trimStart();
+  const match = trimmed.match(/^"([^"]+)"|^'([^']+)'|^(\S+)/);
+  const candidate = match?.[1] ?? match?.[2] ?? match?.[3] ?? trimmed;
+  if (process.platform === 'win32') return candidate.startsWith('/');
+  return /^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith('\\\\');
 }
 
 const SCRIPT_EXTENSIONS = /\.(?:sh|bash|zsh|js|mjs|cjs|py|rb|ps1)$/i;
@@ -95,6 +122,13 @@ const SCRIPT_EXTENSIONS = /\.(?:sh|bash|zsh|js|mjs|cjs|py|rb|ps1)$/i;
 // would flag healthy hooks as broken.
 const INTERPRETER_RE =
   /^(?:bash|sh|zsh|dash|node|python3?|ruby|perl|pwsh|powershell)(?:\.exe)?$/;
+const SHELL_INTERPRETER_RE = /^(?:bash|sh|zsh|dash)(?:\.exe)?$/;
+const UNEXPANDED_VAR_RE = /\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*/;
+
+function interpreterName(command: string): string {
+  const base = path.basename(command);
+  return process.platform === 'win32' ? base.toLowerCase() : base;
+}
 // Short flags that take no value across the interpreters above. Any other
 // flag (inline code like -c/-e, stdin like -s, long flags, value-taking
 // flags like bash -O / ruby -E / python -W) stops the probe: guessing which
@@ -135,14 +169,21 @@ function* shellWords(command: string): Generator<string, void> {
   }
 }
 
-function shellScript(command: string): string | undefined {
+function shellScript(
+  command: string,
+): { script: string; searchPath: boolean } | undefined {
   const words = shellWords(command.trimStart());
   const first = words.next().value;
   if (!first) return undefined;
-  if (INTERPRETER_RE.test(path.basename(first)))
-    return interpreterScript(words);
+  const name = interpreterName(first);
+  if (INTERPRETER_RE.test(name)) {
+    const script = interpreterScript(words);
+    return script
+      ? { script, searchPath: SHELL_INTERPRETER_RE.test(name) }
+      : undefined;
+  }
   return SCRIPT_EXTENSIONS.test(first) && /[\\/]/.test(first)
-    ? first
+    ? { script: first, searchPath: false }
     : undefined;
 }
 
@@ -154,6 +195,7 @@ function shellScript(command: string): string | undefined {
 export function checkHookHealth(
   config: HookContractConfig,
   workspaceCwd: string,
+  envPath?: string,
 ): ServeHookHealthStatus {
   if (config.type !== 'command') return { status: 'ok' };
   const command = typeof config.command === 'string' ? config.command : '';
@@ -177,8 +219,10 @@ export function checkHookHealth(
 
   // The serve wire redacts exec-form args, so commandText (emitted only for
   // exec form) marks it there; settings-side callers still pass args.
+  const searchPath = envPath ?? process.env['PATH'] ?? '';
   const exec = Array.isArray(config.args) || config.commandText !== undefined;
   let script: string | undefined;
+  let searchScriptOnPath = false;
   if (exec) {
     const executable = command.replace(
       EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
@@ -186,7 +230,13 @@ export function checkHookHealth(
     );
     if (
       !executable ||
-      !executableExists(executable, workspaceCwd, config.hasCustomPath)
+      (!UNEXPANDED_VAR_RE.test(executable) &&
+        !executableExists(
+          executable,
+          workspaceCwd,
+          searchPath,
+          config.hasCustomPath,
+        ))
     ) {
       return {
         status: 'broken',
@@ -194,14 +244,15 @@ export function checkHookHealth(
         message: `executable not found: ${command || '(empty)'}`,
       };
     }
-    if (
-      Array.isArray(config.args) &&
-      INTERPRETER_RE.test(path.basename(executable))
-    ) {
+    const name = interpreterName(executable);
+    if (Array.isArray(config.args) && INTERPRETER_RE.test(name)) {
       script = interpreterScript(config.args);
+      searchScriptOnPath = SHELL_INTERPRETER_RE.test(name);
     }
   } else {
-    script = shellScript(command);
+    const parsed = shellScript(command);
+    script = parsed?.script;
+    searchScriptOnPath = parsed?.searchPath ?? false;
   }
 
   if (script) {
@@ -209,7 +260,19 @@ export function checkHookHealth(
       exec ? EXEC_FORM_PROJECT_DIR_PLACEHOLDER : SHELL_PROJECT_DIR,
       () => workspaceCwd,
     );
-    if (!isFile(path.resolve(workspaceCwd, expanded))) {
+    const dynamicUnexpanded = exec && UNEXPANDED_VAR_RE.test(expanded);
+    const bareName =
+      process.platform === 'win32'
+        ? !/[\\/:]/.test(expanded)
+        : !/[\\/]/.test(expanded);
+    const found =
+      dynamicUnexpanded ||
+      isFile(path.resolve(workspaceCwd, expanded)) ||
+      (searchScriptOnPath &&
+        bareName &&
+        (config.hasCustomPath ||
+          scriptExistsOnPath(expanded, workspaceCwd, searchPath)));
+    if (!found) {
       return {
         status: 'broken',
         code: 'missing_script',

@@ -2828,10 +2828,13 @@ export class ExtensionManager {
         config.hooks &&
         typeof config.hooks !== 'string'
       ) {
-        // Process the hooks to substitute variables like ${CLAUDE_PLUGIN_ROOT}
+        // Inline qwen-extension.json hooks already passed through
+        // resolveEnvVarsInObjectWithHooks (which stripped spoofed display
+        // fields and synthesized the real placeholders), so preserve them.
         extension.hooks = this.substituteHookVariables(
           config.hooks,
           effectiveExtensionPath,
+          { preserveDisplayFields: true },
         );
       }
 
@@ -2903,8 +2906,9 @@ export class ExtensionManager {
   private substituteHookVariables(
     hooks: { [K in HookEventName]?: HookDefinition[] } | undefined,
     extensionPath: string,
+    options?: { preserveDisplayFields?: boolean },
   ): { [K in HookEventName]?: HookDefinition[] } | undefined {
-    return substituteHookVariables(hooks, extensionPath);
+    return substituteHookVariables(hooks, extensionPath, options);
   }
 
   loadInstallMetadata(

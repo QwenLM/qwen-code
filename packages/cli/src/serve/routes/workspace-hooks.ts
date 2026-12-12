@@ -18,7 +18,10 @@ import type { Application, Request, RequestHandler, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { SettingScope } from '../../config/settings.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import {
+  SessionNotFoundError,
+  type AcpSessionBridge,
+} from '../acp-session-bridge.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import {
   requireTrustedWorkspaceRuntime,
@@ -26,7 +29,10 @@ import {
   sendGenerationClosedError,
   sendUntrustedWorkspaceResponse,
 } from '../workspace-route-runtime.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntimeEnvMetadata,
+} from '../workspace-registry.js';
 import {
   WorkspaceSettingsPartialPersistError,
   type WorkspaceSettingsWrites,
@@ -108,19 +114,21 @@ function parseKeyList(
   return value as string[];
 }
 
-/** Best-effort live reload; a cold daemon or older child answers false. */
+type ReloadOutcome = 'reloaded' | 'cold' | 'failed';
+
+/** Best-effort live reload; distinguishes cold runtimes (no live ACP child) from failures. */
 async function reloadLiveHooks(
   bridge: AcpSessionBridge,
   workspace: string,
-): Promise<boolean> {
+): Promise<ReloadOutcome> {
   try {
     const result = await bridge.invokeWorkspaceCommand<{ reloaded: boolean }>(
       SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
       { cwd: workspace },
     );
-    return result?.reloaded === true;
-  } catch {
-    return false;
+    return result?.reloaded === true ? 'reloaded' : 'failed';
+  } catch (err) {
+    return err instanceof SessionNotFoundError ? 'cold' : 'failed';
   }
 }
 
@@ -153,6 +161,15 @@ function publishHooksChanged(
  * because a workspace file can shadow the user write differently per
  * workspace. A draining or dead sibling must not fail the write.
  */
+function resolveRuntimeEnv(
+  metadata: WorkspaceRuntimeEnvMetadata | undefined,
+): Readonly<NodeJS.ProcessEnv> | undefined {
+  if (!metadata || metadata.mode === 'parent-process') {
+    return metadata?.effectiveEnv;
+  }
+  return metadata.effectiveEnv ?? {};
+}
+
 async function reloadAndPublish(
   target: HooksWriteTarget,
   scope: SettingScope,
@@ -160,17 +177,22 @@ async function reloadAndPublish(
   registry: WorkspaceRegistry,
 ): Promise<boolean> {
   const scopeLabel = scope === SettingScope.User ? 'user' : 'workspace';
-  let reloaded = await reloadLiveHooks(target.bridge, target.workspace);
+  const primaryOutcome = await reloadLiveHooks(target.bridge, target.workspace);
   publishHooksChanged(target.bridge, scopeLabel, clientId);
-  if (scope !== SettingScope.User) return reloaded;
-  for (const runtime of registry.listAll()) {
-    if (runtime.primary) continue;
-    if (!(await reloadLiveHooks(runtime.bridge, runtime.workspaceCwd))) {
-      reloaded = false;
-    }
-    publishHooksChanged(runtime.bridge, scopeLabel, undefined);
-  }
-  return reloaded;
+  if (scope !== SettingScope.User) return primaryOutcome === 'reloaded';
+  const siblings = registry.listAll().filter((runtime) => !runtime.primary);
+  const siblingOutcomes = await Promise.all(
+    siblings.map(async (runtime) => {
+      const outcome = await reloadLiveHooks(
+        runtime.bridge,
+        runtime.workspaceCwd,
+      );
+      publishHooksChanged(runtime.bridge, scopeLabel, clientId);
+      return outcome;
+    }),
+  );
+  const outcomes = [primaryOutcome, ...siblingOutcomes];
+  return outcomes.includes('reloaded') && !outcomes.includes('failed');
 }
 
 async function persistOrRespond(
@@ -252,7 +274,16 @@ export function registerWorkspaceHooksRoutes(
       });
       return;
     }
-    const clientId = parseAndValidateWorkspaceClientId(req, res, target.bridge);
+    const clientId = parseAndValidateWorkspaceClientId(
+      req,
+      res,
+      scope === SettingScope.User
+        ? [
+            target.bridge,
+            ...workspaceRegistry.listAll().map((runtime) => runtime.bridge),
+          ]
+        : target.bridge,
+    );
     if (clientId === null) return;
     const ok = await persistOrRespond(res, target, () =>
       persistSettings(
@@ -309,7 +340,16 @@ export function registerWorkspaceHooksRoutes(
       });
       return;
     }
-    const clientId = parseAndValidateWorkspaceClientId(req, res, target.bridge);
+    const clientId = parseAndValidateWorkspaceClientId(
+      req,
+      res,
+      scope === SettingScope.User
+        ? [
+            target.bridge,
+            ...workspaceRegistry.listAll().map((runtime) => runtime.bridge),
+          ]
+        : target.bridge,
+    );
     if (clientId === null) return;
     const ok = await persistOrRespond(res, target, () =>
       persistSettings(
@@ -335,7 +375,7 @@ export function registerWorkspaceHooksRoutes(
 
   const primaryTarget = (routeLabel: string): HooksWriteTarget => ({
     workspace: boundWorkspace,
-    snapshotEnvironment: workspaceRegistry.primary.env.effectiveEnv,
+    snapshotEnvironment: resolveRuntimeEnv(workspaceRegistry.primary.env),
     trusted: deps.isWorkspaceTrusted(),
     bridge: primaryBridge,
     assertGenerationOpen: captureGenerationAssertion() ?? (() => {}),
@@ -381,7 +421,7 @@ export function registerWorkspaceHooksRoutes(
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return null;
     return {
       workspace: runtime.workspaceCwd,
-      snapshotEnvironment: runtime.env.effectiveEnv,
+      snapshotEnvironment: resolveRuntimeEnv(runtime.env),
       trusted: runtime.trusted,
       bridge: runtime.bridge,
       assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),

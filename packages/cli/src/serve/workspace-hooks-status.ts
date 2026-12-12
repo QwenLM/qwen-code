@@ -63,10 +63,27 @@ function readAllDisabled(settings: LoadedSettings) {
   return { allHooksDisabled: false };
 }
 
+function readEnvPath(
+  environment?: Readonly<NodeJS.ProcessEnv>,
+): string | undefined {
+  if (!environment) return undefined;
+  if (typeof environment['PATH'] === 'string') return environment['PATH'];
+  if (process.platform === 'win32') {
+    for (const [key, value] of Object.entries(environment)) {
+      if (key.toLowerCase() === 'path' && typeof value === 'string') {
+        return value;
+      }
+    }
+  }
+  return '';
+}
+
 export function enrichWorkspaceHooksStatus(
   status: ServeWorkspaceHooksStatus,
   settings: LoadedSettings,
+  environment?: Readonly<NodeJS.ProcessEnv>,
 ): ServeWorkspaceHooksStatus {
+  const envPath = readEnvPath(environment);
   const owners = readDisabledKeys(settings);
   const positions = {
     user: indexHookPositions(settings.user.settings.hooks ?? {}),
@@ -95,13 +112,16 @@ export function enrichWorkspaceHooksStatus(
           }
         : entry.config,
       status.workspaceCwd,
+      envPath,
     );
     if (health.status === 'broken') brokenCount += 1;
     if (
-      exec ||
-      (position &&
-        'command' in entry.config &&
-        position.config.command !== entry.config.command)
+      health.code &&
+      health.code !== 'legacy_ms_timeout' &&
+      (exec ||
+        (position &&
+          'command' in entry.config &&
+          position.config.command !== entry.config.command))
     )
       delete health.message;
     const row: ServeHookEntry = { ...entry, hookKey, health };

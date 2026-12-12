@@ -19,7 +19,7 @@ import {
 vi.mock('../config/hook-approvals.js', () => ({
   applyProjectHooksApproval: vi.fn(() => undefined),
   getProjectHooksForApproval: vi.fn(() => undefined),
-  hashProjectHooks: () => 'startup',
+  hashProjectHooks: (subject: unknown) => `hash:${JSON.stringify(subject)}`,
 }));
 
 let root: string;
@@ -97,15 +97,30 @@ describe('reloadHooks', () => {
     expect(moved.config.setHooksFromSettings).toHaveBeenCalledTimes(1);
   });
 
-  it('supersedes the startup hash only after an empty replacement succeeds', async () => {
+  it('supersedes the startup hash only after a replacement succeeds and stores the fresh hash', async () => {
     const { config } = makeConfig(root, true);
+    const startupHash = loadedProjectHooksHash(config);
+    const hooks = { Stop: [{ hooks: [{ type: 'command', command: 'new' }] }] };
+    const fresh = {
+      root,
+      hooks,
+      resolved: hooks,
+      env: { files: {}, settings: { TOKEN: 'v2' } },
+    };
+    vi.mocked(getProjectHooksForApproval).mockReturnValueOnce(fresh);
     vi.mocked(config.setHooksFromSettings).mockImplementationOnce(() => {
       throw new Error('swap failed');
     });
     await expect(
       reloadHooks(makeSettings(), config, new Map(), root),
     ).rejects.toThrow('swap failed');
-    expect(loadedProjectHooksHash(config)).toBe('startup');
+    expect(loadedProjectHooksHash(config)).toBe(startupHash);
+    vi.mocked(getProjectHooksForApproval).mockReturnValueOnce(fresh);
+    await reloadHooks(makeSettings(), config, new Map(), root);
+    expect(loadedProjectHooksHash(config)).toBe(
+      `hash:${JSON.stringify(fresh)}`,
+    );
+    expect(loadedProjectHooksHash(config)).not.toBe(startupHash);
     await reloadHooks(makeSettings(), config, new Map(), root);
     expect(loadedProjectHooksHash(config)).toBeUndefined();
   });
@@ -139,12 +154,64 @@ describe('reloadHooks', () => {
     expect(bootstrap.reload).toHaveBeenCalledOnce();
   });
 
-  it('does not certify a reload with no matching configs', async () => {
+  it('does not reload settings on disk when no live config matches', async () => {
     const bootstrap = makeConfig(otherRoot);
+    const settings = makeSettings();
     await expect(
-      reloadHooks(makeSettings(), bootstrap.config, new Map(), root),
+      reloadHooks(settings, bootstrap.config, new Map(), root),
     ).resolves.toEqual({ reloaded: false });
+    expect(settings.reloadScopesFromDiskAtomically).not.toHaveBeenCalled();
     expect(bootstrap.reload).not.toHaveBeenCalled();
+  });
+
+  it('skips configs without a HookSystem, clones hook maps, and isolates per-config reload failures', async () => {
+    const first = makeConfig(root);
+    const second = makeConfig(root);
+    const headless = makeConfig(root);
+    headless.config.getHookSystem = () => undefined;
+    first.reload.mockRejectedValueOnce(new Error('reload boom'));
+    const projectHooks = {
+      PreToolUse: [{ hooks: [{ type: 'command', command: 'echo x' }] }],
+    };
+    const settings = {
+      ...makeSettings(),
+      getProjectHooks: () => projectHooks,
+    } as unknown as LoadedSettings;
+    vi.mocked(first.config.setHooksFromSettings).mockImplementation((arg) => {
+      const list = (arg.projectHooks as typeof projectHooks)?.PreToolUse;
+      if (list) Object.assign(list[0]!.hooks[0]!, { mutated: true });
+    });
+
+    await expect(
+      reloadHooks(
+        settings,
+        first.config,
+        new Map([
+          ['s2', { getConfig: () => second.config }],
+          ['ro', { getConfig: () => headless.config }],
+        ]),
+        root,
+      ),
+    ).resolves.toEqual({ reloaded: false });
+    expect(second.reload).toHaveBeenCalledOnce();
+    expect(headless.config.setHooksFromSettings).not.toHaveBeenCalled();
+    expect(projectHooks.PreToolUse[0]!.hooks[0]).not.toHaveProperty('mutated');
+  });
+
+  it('still updates bootstrapConfig and its approval hash when disableAllHooks left it without a HookSystem', async () => {
+    const bootstrap = makeConfig(root, true);
+    bootstrap.config.getHookSystem = () => undefined;
+    const settings = makeSettings();
+    const result = await reloadHooks(
+      settings,
+      bootstrap.config,
+      new Map(),
+      root,
+    );
+    expect(result).toEqual({ reloaded: true });
+    expect(settings.reloadScopesFromDiskAtomically).toHaveBeenCalledTimes(2);
+    expect(bootstrap.config.setHooksFromSettings).toHaveBeenCalledTimes(1);
+    expect(loadedProjectHooksHash(bootstrap.config)).toBeUndefined();
   });
 
   it('throws when the user/workspace settings cannot be re-read', async () => {

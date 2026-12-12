@@ -12,7 +12,8 @@
  * settings and unredacted hook secrets survive untouched.
  */
 
-import { HOOKS_CONFIG_FIELDS } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { isCommandHookArgs } from '@qwen-code/qwen-code-core/utils/exec-hook-config.js';
 import { SettingScope, type LoadedSettings } from '../config/settings.js';
 import type { WorkspaceSettingsWrite } from './workspace-service/types.js';
 import { computeHookKey } from './hooks-management-contract.js';
@@ -91,6 +92,7 @@ export function buildHooksStateWrites(
         SettingScope.System,
         SettingScope.SystemDefaults,
       ]) {
+        if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
         if (
           scope !== change.scope &&
           readDisabledList(settings, scope).some((key) => missing.has(key))
@@ -120,12 +122,19 @@ interface HookPosition {
   hookIndex: number;
 }
 
+const VALID_HOOK_EVENTS = new Set<string>(Object.values(HookEventName));
+
 function isKeyableHook(
   hook: Record<string, unknown>,
 ): hook is Record<string, unknown> & HookContractConfig {
   switch (hook['type']) {
     case 'command':
-      return typeof hook['command'] === 'string' && hook['command'] !== '';
+      return (
+        typeof hook['command'] === 'string' &&
+        (hook['args'] === undefined
+          ? hook['command'] !== ''
+          : hook['command'].trim() !== '' && isCommandHookArgs(hook['args']))
+      );
     case 'http':
       return typeof hook['url'] === 'string' && hook['url'] !== '';
     case 'prompt':
@@ -135,6 +144,21 @@ function isKeyableHook(
     default:
       return false;
   }
+}
+
+function isRawHookCompatible(
+  hook: Record<string, unknown>,
+  expectedType: string,
+): boolean {
+  if (hook['type'] === expectedType && isKeyableHook(hook)) return true;
+  // A raw entry whose `type` is an env placeholder (e.g. `${HOOK_TYPE}`)
+  // expands to a valid hook in the resolved layer; still validate its fields
+  // against the resolved hook type so a drifted malformed object is refused.
+  return (
+    typeof hook['type'] === 'string' &&
+    /\$(?:\w+|\{[^}]+\})/.test(hook['type']) &&
+    isKeyableHook({ ...hook, type: expectedType })
+  );
 }
 
 /**
@@ -148,7 +172,7 @@ export function indexHookPositions(
 ): Map<string, HookPosition | null> {
   const positions = new Map<string, HookPosition | null>();
   for (const [event, definitions] of Object.entries(resolvedHooks)) {
-    if (HOOKS_CONFIG_FIELDS.includes(event)) continue;
+    if (!VALID_HOOK_EVENTS.has(event)) continue;
     if (eventName !== undefined && event !== eventName) continue;
     if (!Array.isArray(definitions)) continue;
     for (const [definitionIndex, definition] of definitions.entries()) {
@@ -228,7 +252,10 @@ export function buildHookDeleteWrites(
   if (
     !rawHook ||
     typeof rawHook !== 'object' ||
-    !isKeyableHook(rawHook as Record<string, unknown>)
+    !isRawHookCompatible(
+      rawHook as Record<string, unknown>,
+      position.config.type,
+    )
   ) {
     throw new WorkspaceHookNotFoundError(hookKey);
   }

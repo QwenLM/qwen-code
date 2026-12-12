@@ -3400,6 +3400,11 @@ export function createServeApp(
     safeBody,
   });
 
+  const hooksWriteAvailable = Boolean(
+    deps.persistSetting &&
+      deps.persistSettings &&
+      !opts.experimentalPairedEngines,
+  );
   registerWorkspaceDiagnosticStatusRoutes(app, {
     workspaceRegistry,
     boundWorkspace: primaryBoundWorkspace,
@@ -3408,10 +3413,12 @@ export function createServeApp(
     mutate,
     sendBridgeError,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
+    hooksWriteAvailable,
   });
   registerWorkspaceQualifiedDiagnosticStatusRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
+    hooksWriteAvailable,
   });
 
   const stopManagedPackagePreparation = registerWorkspaceExtensionRoutes(app, {

@@ -72,24 +72,36 @@ describe('hooks management client methods', () => {
     });
   });
 
-  it('targets the exact workspace on the qualified surface', async () => {
+  it('targets the exact workspace on the qualified surface and forwards clientId', async () => {
     const fetch = ok({ scope: 'workspace', reloaded: true });
     const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
     await client
       .workspaceByCwd('/work with space')
-      .updateWorkspaceHooksState({ scope: 'workspace', enable: ['k1'] });
+      .updateWorkspaceHooksState(
+        { scope: 'workspace', enable: ['k1'] },
+        'viewer-patch',
+      );
     await client
       .workspaceByCwd('/work with space')
-      .deleteWorkspaceHook({ scope: 'workspace', hookKey: 'k1' });
+      .deleteWorkspaceHook(
+        { scope: 'workspace', hookKey: 'k1' },
+        'viewer-delete',
+      );
     const calls = fetch.mock.calls as unknown as [string, RequestInit][];
     expect(calls[0][0]).toBe(
       'http://daemon/workspaces/%2Fwork%20with%20space/hooks/state',
     );
     expect(calls[0][1].method).toBe('PATCH');
+    expect(new Headers(calls[0][1].headers).get('x-qwen-client-id')).toBe(
+      'viewer-patch',
+    );
     expect(calls[1][0]).toBe(
       'http://daemon/workspaces/%2Fwork%20with%20space/hooks',
     );
     expect(calls[1][1].method).toBe('DELETE');
+    expect(new Headers(calls[1][1].headers).get('x-qwen-client-id')).toBe(
+      'viewer-delete',
+    );
   });
 
   it('propagates a scope refusal instead of swallowing it', async () => {

@@ -16,6 +16,7 @@ import {
   readSettingsSnapshot,
   SETTINGS_VERSION,
 } from '../../config/settings.js';
+import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { createMutationGate } from '../auth.js';
 import {
   WorkspaceSettingsPartialPersistError,
@@ -71,14 +72,16 @@ function readSettings(dir: string): Record<string, unknown> {
   );
 }
 
-function makeBridge(overrides: { reloadFails?: boolean } = {}) {
+function makeBridge(
+  overrides: { reloadFails?: boolean; clientIds?: string[] } = {},
+) {
   return {
     invokeWorkspaceCommand: vi.fn(async () => {
       if (overrides.reloadFails) throw new Error('no live channel');
       return { reloaded: true };
     }),
     publishWorkspaceEvent: vi.fn(),
-    knownClientIds: () => new Set<string>(),
+    knownClientIds: () => new Set<string>(overrides.clientIds ?? []),
   };
 }
 
@@ -89,6 +92,7 @@ function makeRuntime(
   primary: boolean,
   bridge: ReturnType<typeof makeBridge>,
   guard = createWorkspaceGenerationGuard(),
+  envOverride?: WorkspaceRuntime['env'],
 ): WorkspaceRuntime {
   return {
     workspaceId,
@@ -97,7 +101,7 @@ function makeRuntime(
     primary,
     bridge,
     generationGuard: guard,
-    env: {
+    env: envOverride ?? {
       mode: 'parent-process',
       overlayKeys: [],
       effectiveEnv: primary
@@ -116,15 +120,21 @@ function makeApp(
     secondaryTrusted?: boolean;
     primaryTrusted?: boolean;
     tokenConfigured?: boolean;
+    primaryClientIds?: string[];
+    secondaryClientIds?: string[];
+    secondaryEnv?: WorkspaceRuntime['env'];
+    extraRuntimes?: WorkspaceRuntime[];
   } = {},
 ) {
   const app = express();
   app.use(express.json());
   const primaryBridge = makeBridge({
     reloadFails: overrides.primaryReloadFails,
+    clientIds: overrides.primaryClientIds,
   });
   const secondaryBridge = makeBridge({
     reloadFails: overrides.secondaryReloadFails,
+    clientIds: overrides.secondaryClientIds,
   });
   const primaryGuard = createWorkspaceGenerationGuard();
   if (overrides.primaryGuardClosed) primaryGuard.close();
@@ -139,7 +149,9 @@ function makeApp(
       false,
       secondaryBridge,
       secondaryGuard,
+      overrides.secondaryEnv,
     ),
+    ...(overrides.extraRuntimes ?? []),
   ]);
   const mutate = createMutationGate({
     tokenConfigured: overrides.tokenConfigured ?? true,
@@ -275,6 +287,23 @@ describe('PATCH /workspace/hooks/state (primary)', () => {
       .patch('/workspace/hooks/state')
       .send({ scope, disable: Array(1001).fill('k') })
       .expect(400);
+    await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope, disable: ['ok', ''] })
+      .expect(400);
+    await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope, disable: ['ok', 42] })
+      .expect(400);
+    const atLimit = Array.from({ length: 1000 }, (_, i) => `k-${i}`);
+    await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope, disable: atLimit })
+      .expect(200);
+    await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope, enable: atLimit })
+      .expect(200);
     await request(app)
       .patch('/workspace/hooks/state')
       .send({ scope, disable: [hookKey] })
@@ -725,6 +754,114 @@ describe('user-scope fan-out across runtimes', () => {
     expect(res.status).toBe(200);
     expect(secondaryBridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
     expect(secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+  });
+
+  it('accepts a secondary workspace X-Qwen-Client-Id on user-scope writes and rejects it on workspace writes', async () => {
+    const { app, secondaryBridge } = makeApp({
+      primaryClientIds: ['client-primary'],
+      secondaryClientIds: ['client-secondary'],
+    });
+    const ok = await request(app)
+      .patch('/workspace/hooks/state')
+      .set('X-Qwen-Client-Id', 'client-secondary')
+      .send({ scope: 'user', disable: ['k1'] });
+    expect(ok.status).toBe(200);
+    expect(secondaryBridge.publishWorkspaceEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ originatorClientId: 'client-secondary' }),
+    );
+    const rejected = await request(app)
+      .patch('/workspace/hooks/state')
+      .set('X-Qwen-Client-Id', 'client-secondary')
+      .send({ scope: 'workspace', disable: ['k1'] });
+    expect(rejected.status).toBe(400);
+    expect(rejected.body.code).toBe('invalid_client_id');
+  });
+
+  it('keeps runtime-overlay isolated with an empty snapshot env when effectiveEnv is absent', async () => {
+    const { app, persistSettings } = makeApp({
+      secondaryEnv: { mode: 'runtime-overlay', overlayKeys: [] },
+    });
+    persistSettings.mockResolvedValueOnce(undefined);
+    const res = await request(app)
+      .patch(`/workspaces/${encodeURIComponent(secondary)}/hooks/state`)
+      .send({ scope: 'workspace', disable: ['k1'] });
+    expect(res.status).toBe(200);
+    expect(persistSettings).toHaveBeenCalledWith(
+      secondary,
+      expect.any(Function),
+      expect.any(Function),
+      {},
+    );
+  });
+
+  it('fans out non-primary user-scope reloads in parallel so a slow sibling does not block a fast one', async () => {
+    const third = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-route-ws3-'));
+    try {
+      const order: string[] = [];
+      let releaseSlow!: () => void;
+      const slowGate = new Promise<void>((resolve) => {
+        releaseSlow = resolve;
+      });
+      const thirdBridge = makeBridge();
+      thirdBridge.invokeWorkspaceCommand.mockImplementation(async () => {
+        order.push('reload:fast');
+        return { reloaded: true };
+      });
+      thirdBridge.publishWorkspaceEvent.mockImplementation(() => {
+        order.push('publish:fast');
+      });
+      const { app, secondaryBridge } = makeApp({
+        extraRuntimes: [makeRuntime('third', third, true, false, thirdBridge)],
+      });
+      secondaryBridge.invokeWorkspaceCommand.mockImplementation(async () => {
+        order.push('reload:slow:start');
+        await slowGate;
+        order.push('reload:slow:end');
+        return { reloaded: true };
+      });
+      secondaryBridge.publishWorkspaceEvent.mockImplementation(() => {
+        order.push('publish:slow');
+      });
+      const pending = request(app)
+        .patch('/workspace/hooks/state')
+        .send({ scope: 'user', disable: ['k1'] })
+        .then((res) => res);
+      await vi.waitFor(() => expect(order).toContain('publish:fast'));
+      expect(order).not.toContain('publish:slow');
+      releaseSlow();
+      const res = await pending;
+      expect(res.status).toBe(200);
+      expect(order.indexOf('publish:fast')).toBeLessThan(
+        order.indexOf('publish:slow'),
+      );
+    } finally {
+      fs.rmSync(third, { recursive: true, force: true });
+    }
+  });
+
+  it('returns reloaded:true on user-scope writes when a sibling runtime is merely cold (SessionNotFoundError)', async () => {
+    const { app, primaryBridge, secondaryBridge } = makeApp();
+    secondaryBridge.invokeWorkspaceCommand.mockRejectedValueOnce(
+      new SessionNotFoundError('no live session'),
+    );
+    const mixed = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'user', disable: ['k1'] });
+    expect(mixed.status).toBe(200);
+    expect(mixed.body).toEqual({ scope: 'user', reloaded: true });
+
+    // When every runtime is cold, reloaded stays false.
+    primaryBridge.invokeWorkspaceCommand.mockRejectedValueOnce(
+      new SessionNotFoundError('no live session'),
+    );
+    secondaryBridge.invokeWorkspaceCommand.mockRejectedValueOnce(
+      new SessionNotFoundError('no live session'),
+    );
+    const allCold = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'user', disable: ['k2'] });
+    expect(allCold.status).toBe(200);
+    expect(allCold.body).toEqual({ scope: 'user', reloaded: false });
   });
 
   it.each(['primary', 'secondary'])(

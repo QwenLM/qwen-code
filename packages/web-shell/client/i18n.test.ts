@@ -2406,23 +2406,18 @@ describe('hooks management catalog parity', () => {
   // the hooks-core PR lands, so the copy must disclose that instead of
   // promising enforcement.
   it('discloses that the disable list is not enforced yet', () => {
-    const pending = {
-      en: 'does not enforce it yet',
-      'zh-CN': '尚不强制执行',
-      'zh-TW': '尚不強制執行',
-      ru: 'пока не применяет',
-    } as const;
-    const badge = {
-      en: 'not yet enforced',
-      'zh-CN': '尚未生效',
-      'zh-TW': '尚未生效',
-      ru: 'пока не применяется',
-    } as const;
-    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru'] as const) {
+    const expected = [
+      ['en', 'does not enforce it yet', 'not yet enforced'],
+      ['zh-CN', '尚不强制执行', '尚未生效'],
+      ['zh-TW', '尚不強制執行', '尚未生效'],
+      ['ru', 'пока не применяет', 'пока не применяется'],
+      ['ar', 'لا يطبّق هذا الإصدار القائمة بعد', 'لم يُطبّق بعد'],
+    ] as const;
+    for (const [language, pending, badge] of expected) {
       const t = getTranslator(language);
       expect(t('workspaceHooks.reinjectNote')).toContain('hooks.disabled');
-      expect(t('workspaceHooks.reinjectNote')).toContain(pending[language]);
-      expect(t('workspaceHooks.disabledByKey')).toContain(badge[language]);
+      expect(t('workspaceHooks.reinjectNote')).toContain(pending);
+      expect(t('workspaceHooks.disabledByKey')).toContain(badge);
     }
   });
 });

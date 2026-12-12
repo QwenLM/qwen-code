@@ -240,14 +240,38 @@ describe('enrichWorkspaceHooksStatus', () => {
     },
   );
 
-  it('distinguishes an overridable system default from a system policy', () => {
-    const settings = load();
-    settings.systemDefaults.settings.disableAllHooks = true;
-    expect(enrichWorkspaceHooksStatus(baseStatus(), settings)).toMatchObject({
-      allHooksDisabled: true,
-      allHooksDisabledScope: 'systemDefaults',
-    });
-  });
+  it.each([true, false])(
+    'distinguishes an overridable system default (%s) and lets user and workspace win over it',
+    (defaultVal) => {
+      const onlyDefault = load();
+      onlyDefault.systemDefaults.settings.disableAllHooks = defaultVal;
+      expect(
+        enrichWorkspaceHooksStatus(baseStatus(), onlyDefault),
+      ).toMatchObject({
+        allHooksDisabled: defaultVal,
+        allHooksDisabledScope: 'systemDefaults',
+      });
+
+      const withUser = load();
+      withUser.systemDefaults.settings.disableAllHooks = defaultVal;
+      withUser.user.settings.disableAllHooks = !defaultVal;
+      expect(enrichWorkspaceHooksStatus(baseStatus(), withUser)).toMatchObject({
+        allHooksDisabled: !defaultVal,
+        allHooksDisabledScope: 'user',
+      });
+
+      const withWorkspace = load();
+      withWorkspace.systemDefaults.settings.disableAllHooks = defaultVal;
+      withWorkspace.user.settings.disableAllHooks = !defaultVal;
+      withWorkspace.workspace.settings.disableAllHooks = defaultVal;
+      expect(
+        enrichWorkspaceHooksStatus(baseStatus(), withWorkspace),
+      ).toMatchObject({
+        allHooksDisabled: defaultVal,
+        allHooksDisabledScope: 'workspace',
+      });
+    },
+  );
 
   it('reports the actual key owners even on a different source, excluding session hooks', () => {
     fs.writeFileSync(
@@ -304,6 +328,57 @@ describe('enrichWorkspaceHooksStatus', () => {
     expect(result.hooks[0].ambiguous).toBe(true);
     expect(result.hooks[1].ambiguous).toBeUndefined();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'uses the runtime environment PATH and preserves legacy_ms_timeout messages on exec hooks',
+    () => {
+      const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-env-bin-'));
+      try {
+        const tool = path.join(binDir, 'overlay-tool');
+        fs.writeFileSync(tool, '#!/bin/sh\n', { mode: 0o755 });
+        const execHook = {
+          type: 'command' as const,
+          command: 'overlay-tool',
+          args: ['--check'],
+          timeout: 5000,
+        };
+        const status = baseStatus();
+        status.hooks = [
+          {
+            kind: 'hook',
+            eventName: 'PreToolUse',
+            matcher: 'Bash',
+            source: 'project',
+            enabled: true,
+            hookKey: computeHookKey('PreToolUse', 'Bash', execHook),
+            config: {
+              type: 'command',
+              command: 'overlay-tool',
+              commandText: 'overlay-tool --check',
+              timeout: 5000,
+            },
+          },
+        ];
+        const withOverlay = enrichWorkspaceHooksStatus(status, load(), {
+          PATH: binDir,
+        });
+        expect(withOverlay.hooks[0].health).toMatchObject({
+          status: 'warning',
+          code: 'legacy_ms_timeout',
+          message: expect.stringContaining('5000'),
+        });
+        const withoutTool = enrichWorkspaceHooksStatus(status, load(), {
+          PATH: '',
+        });
+        expect(withoutTool.hooks[0].health).toEqual({
+          status: 'broken',
+          code: 'missing_executable',
+        });
+      } finally {
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('keeps the approval fields and idle placeholder shape intact', () => {
     const idle: ServeWorkspaceHooksStatus = {

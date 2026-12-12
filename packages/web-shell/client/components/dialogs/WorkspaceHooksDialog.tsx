@@ -147,12 +147,18 @@ export function WorkspaceHooksDialog({
   const [decisionError, setDecisionError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string>();
+  const [reloadIncomplete, setReloadIncomplete] = useState(false);
+  const busyRef = useRef(false);
+  const activeWorkspaceCwdRef = useRef(workspaceCwd);
+  activeWorkspaceCwdRef.current = workspaceCwd;
+  const prevWorkspaceCwdRef = useRef(workspaceCwd);
   const focusedCard = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState<HooksFilter>('all');
   const [deleteTarget, setDeleteTarget] = useState<DaemonHookEntry | null>(
     null,
   );
   const requestIdRef = useRef(0);
+  const writing = busy || decisionBusy;
 
   const load = useCallback(async () => {
     const requestId = ++requestIdRef.current;
@@ -167,7 +173,6 @@ export function WorkspaceHooksDialog({
       }
     } catch (err) {
       if (requestId === requestIdRef.current) {
-        setStatus(undefined);
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
@@ -178,32 +183,48 @@ export function WorkspaceHooksDialog({
   }, [workspace.client, workspaceCwd]);
 
   useEffect(() => {
+    if (prevWorkspaceCwdRef.current === workspaceCwd) return;
+    prevWorkspaceCwdRef.current = workspaceCwd;
+    setStatus(undefined);
+    setFilter('all');
+    setDeleteTarget(null);
+    setActionError(undefined);
+    setReloadIncomplete(false);
+    setDecisionError(false);
+    setError(null);
+  }, [workspaceCwd]);
+
+  useEffect(() => {
     void load();
   }, [load, signals?.settingsVersion]);
 
   const decide = useCallback(
     async (decision: 'approve' | 'reject') => {
-      if (decisionBusy) return;
+      if (busyRef.current) return;
+      const targetCwd = workspaceCwd;
+      busyRef.current = true;
       setDecisionBusy(true);
       setDecisionError(false);
       try {
         await workspace.client
-          .workspaceByCwd(workspaceCwd)
+          .workspaceByCwd(targetCwd)
           .approveWorkspaceHooks(decision, status?.pendingApprovalHash);
       } catch {
-        setDecisionError(true);
+        if (activeWorkspaceCwdRef.current === targetCwd) {
+          setDecisionError(true);
+        }
       } finally {
-        await load();
-        setDecisionBusy(false);
+        try {
+          if (activeWorkspaceCwdRef.current === targetCwd) {
+            await load();
+          }
+        } finally {
+          busyRef.current = false;
+          setDecisionBusy(false);
+        }
       }
     },
-    [
-      decisionBusy,
-      load,
-      status?.pendingApprovalHash,
-      workspace.client,
-      workspaceCwd,
-    ],
+    [load, status?.pendingApprovalHash, workspace.client, workspaceCwd],
   );
 
   // User-scope writes go through the primary surface (the qualified surface
@@ -213,40 +234,98 @@ export function WorkspaceHooksDialog({
     async (req: DaemonHooksStateUpdateRequest) => {
       const client = workspace.client;
       if (req.scope === 'user') {
-        await client.updateWorkspaceHooksState(req);
-      } else {
-        await client
-          .workspaceByCwd(workspaceCwd)
-          .updateWorkspaceHooksState(req);
+        return client.updateWorkspaceHooksState(req);
       }
+      return client.workspaceByCwd(workspaceCwd).updateWorkspaceHooksState(req);
     },
     [workspace.client, workspaceCwd],
   );
 
   const runAction = useCallback(
-    async (action: (write: typeof writeState) => Promise<void>) => {
-      if (busy) return;
+    async (
+      action: (
+        write: (req: DaemonHooksStateUpdateRequest) => Promise<void>,
+        observeReload: (res?: {
+          reloaded?: boolean;
+          requiresRestart?: boolean;
+        }) => void,
+      ) => Promise<void>,
+    ) => {
+      if (busyRef.current) return;
+      const targetCwd = workspaceCwd;
+      const wasInitialized = status?.initialized === true;
+      busyRef.current = true;
       setBusy(true);
       setActionError(undefined);
+      setReloadIncomplete(false);
       let saved = false;
+      let partialReload = false;
+      const observeReload = (res?: {
+        reloaded?: boolean;
+        requiresRestart?: boolean;
+      }) => {
+        if (wasInitialized && res?.reloaded === false && !res.requiresRestart) {
+          partialReload = true;
+        }
+      };
       try {
         await action(async (req) => {
-          await writeState(req);
+          const res = await writeState(req);
           saved = true;
-        });
+          observeReload(res);
+        }, observeReload);
+        if (partialReload && activeWorkspaceCwdRef.current === targetCwd) {
+          setReloadIncomplete(true);
+        }
       } catch {
-        setActionError(
-          saved ? 'workspaceHooks.partialSave' : 'workspaceHooks.actionFailed',
-        );
+        if (activeWorkspaceCwdRef.current === targetCwd) {
+          setActionError(
+            saved
+              ? 'workspaceHooks.partialSave'
+              : 'workspaceHooks.actionFailed',
+          );
+        }
       } finally {
-        await load();
-        setBusy(false);
+        try {
+          if (activeWorkspaceCwdRef.current === targetCwd) {
+            await load();
+          }
+        } finally {
+          busyRef.current = false;
+          setBusy(false);
+        }
       }
     },
-    [busy, load, writeState],
+    [load, status?.initialized, workspaceCwd, writeState],
   );
 
   const hooks = useMemo(() => status?.hooks ?? [], [status]);
+  const writesAvailable = status?.writable !== false;
+  const workspaceEntry = workspace.capabilities?.workspaces?.find(
+    (entry) => entry.cwd === workspaceCwd,
+  );
+  const workspaceTrusted =
+    workspaceEntry !== undefined
+      ? workspaceEntry.trusted !== false
+      : !hooks.some(
+          (hook) =>
+            hook.source === 'project' && hook.disabledReason === 'untrusted',
+        );
+  const scopeWritable = useCallback(
+    (scope: 'user' | 'workspace') =>
+      writesAvailable && (scope === 'user' || workspaceTrusted),
+    [writesAvailable, workspaceTrusted],
+  );
+  const canToggleHere = useCallback(
+    (hook: DaemonHookEntry) =>
+      canToggle(hook) &&
+      (hook.enabled
+        ? scopeWritable(hookWriteScope(hook))
+        : (hook.disabledScopes ?? []).every(
+            (scope) => writable(scope) && scopeWritable(scope),
+          )),
+    [scopeWritable],
+  );
   const brokenHooks = useMemo(
     () => hooks.filter((hook) => hook.health?.status === 'broken'),
     [hooks],
@@ -255,8 +334,8 @@ export function WorkspaceHooksDialog({
   // session entries honor their own switch, so a settings write could never
   // disable them (hooks-core registry exempts agent-scope entries).
   const brokenSettingsHooks = useMemo(
-    () => brokenHooks.filter((hook) => hook.enabled && canToggle(hook)),
-    [brokenHooks],
+    () => brokenHooks.filter((hook) => hook.enabled && canToggleHere(hook)),
+    [brokenHooks, canToggleHere],
   );
   const visibleHooks = useMemo(
     () => hooks.filter((hook) => matchesFilter(hook, filter)),
@@ -285,7 +364,7 @@ export function WorkspaceHooksDialog({
     );
   }
 
-  if (error) {
+  if (error && !status) {
     return (
       <Alert variant="destructive">
         <AlertDescription>{error}</AlertDescription>
@@ -313,21 +392,22 @@ export function WorkspaceHooksDialog({
     });
 
   const confirmDelete = () => {
+    if (busyRef.current) return;
     const target = deleteTarget;
     setDeleteTarget(null);
     if (!target?.hookKey) return;
-    void runAction(async () => {
+    void runAction(async (_write, observeReload) => {
       const req = {
         scope: hookWriteScope(target),
         hookKey: target.hookKey!,
         eventName: target.eventName,
       };
       const client = workspace.client;
-      if (req.scope === 'user') {
-        await client.deleteWorkspaceHook(req);
-      } else {
-        await client.workspaceByCwd(workspaceCwd).deleteWorkspaceHook(req);
-      }
+      const res =
+        req.scope === 'user'
+          ? await client.deleteWorkspaceHook(req)
+          : await client.workspaceByCwd(workspaceCwd).deleteWorkspaceHook(req);
+      observeReload(res);
     });
   };
 
@@ -368,16 +448,44 @@ export function WorkspaceHooksDialog({
         <Switch
           id="workspace-hooks-master-switch"
           checked={allDisabled}
-          disabled={busy || !status || masterScope === 'system'}
+          disabled={
+            writing ||
+            !status ||
+            masterScope === 'system' ||
+            !scopeWritable(masterScope)
+          }
           aria-label={t('workspaceHooks.allDisabled')}
           onCheckedChange={(next) =>
             masterScope !== 'system' &&
+            scopeWritable(masterScope) &&
             void runAction((write) =>
               write({ scope: masterScope, disableAllHooks: next }),
             )
           }
         />
       </div>
+
+      {!writesAvailable ? (
+        <Alert data-testid="workspace-hooks-readonly-notice">
+          <AlertDescription>
+            {t('workspaceHooks.writesUnavailable')}
+          </AlertDescription>
+        </Alert>
+      ) : !workspaceTrusted ? (
+        <Alert data-testid="workspace-hooks-untrusted-notice">
+          <AlertDescription>
+            {t('workspaceHooks.untrustedWriteNote')}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {reloadIncomplete ? (
+        <Alert data-testid="workspace-hooks-reload-incomplete">
+          <AlertDescription>
+            {t('workspaceHooks.reloadIncomplete')}
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       {brokenHooks.length > 0 && !allDisabled ? (
         <Alert
@@ -393,7 +501,7 @@ export function WorkspaceHooksDialog({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={busy}
+                disabled={writing}
                 title={t('workspaceHooks.bulkScopeNote')}
                 onClick={() => void disableAllBroken()}
               >
@@ -412,6 +520,12 @@ export function WorkspaceHooksDialog({
       {actionError ? (
         <Alert variant="destructive">
           <AlertDescription>{t(actionError)}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {error ? (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
 
@@ -441,7 +555,7 @@ export function WorkspaceHooksDialog({
               type="button"
               size="sm"
               variant="outline"
-              disabled={decisionBusy}
+              disabled={writing}
               onClick={() => void decide('reject')}
             >
               {t('hooksApproval.reject')}
@@ -449,7 +563,7 @@ export function WorkspaceHooksDialog({
             <Button
               type="button"
               size="sm"
-              disabled={decisionBusy}
+              disabled={writing}
               onClick={() => void decide('approve')}
             >
               {t('hooksApproval.approve')}
@@ -491,7 +605,8 @@ export function WorkspaceHooksDialog({
             const deletable =
               !hook.ambiguous &&
               (hook.source === 'user' || hook.source === 'project') &&
-              !!hook.hookKey;
+              !!hook.hookKey &&
+              scopeWritable(hook.source === 'user' ? 'user' : 'workspace');
             const reason = `workspaceHooks.reason.${hook.disabledReason}`;
             const reasonLabel = t(reason);
             const locked = hook.disabledScopes?.some(
@@ -558,7 +673,7 @@ export function WorkspaceHooksDialog({
                       <Switch
                         size="sm"
                         checked={hook.enabled}
-                        disabled={busy || !canToggle(hook)}
+                        disabled={writing || !canToggleHere(hook)}
                         aria-label={t(
                           hook.enabled
                             ? 'workspaceHooks.disable'
@@ -588,7 +703,7 @@ export function WorkspaceHooksDialog({
                         type="button"
                         size="sm"
                         variant="ghost"
-                        disabled={busy}
+                        disabled={writing}
                         aria-label={t('workspaceHooks.delete')}
                         onClick={() => setDeleteTarget(hook)}
                       >
@@ -628,10 +743,10 @@ export function WorkspaceHooksDialog({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy}>
+            <AlertDialogCancel disabled={writing}>
               {t('workspaceHooks.deleteCancel')}
             </AlertDialogCancel>
-            <AlertDialogAction disabled={busy} onClick={confirmDelete}>
+            <AlertDialogAction disabled={writing} onClick={confirmDelete}>
               {t('workspaceHooks.deleteConfirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

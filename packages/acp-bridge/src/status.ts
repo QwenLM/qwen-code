@@ -1769,6 +1769,8 @@ export interface ServeWorkspaceHooksStatus {
   disabledHookKeys?: string[];
   /** Entries whose static health is `broken`. */
   brokenCount?: number;
+  /** False when the daemon omitted the hooks write routes (e.g. paired engines). */
+  writable?: boolean;
 }
 
 export interface ServeSessionHooksStatus {

@@ -170,6 +170,7 @@ export interface DaemonWorkspaceHooksStatus {
   allHooksDisabledScope?: 'user' | 'workspace' | 'system' | 'systemDefaults';
   disabledHookKeys?: string[];
   brokenCount?: number;
+  writable?: boolean;
 }
 
 export interface DaemonSessionHooksStatus {

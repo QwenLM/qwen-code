@@ -377,6 +377,163 @@ describe('checkHookHealth (read-only static)', () => {
     ).toEqual({ status: 'ok' });
   });
 
+  it('treats unexpanded env placeholders in exec hooks conservatively beside a missing-path control', () => {
+    expect(
+      checkHookHealth(
+        {
+          type: 'command',
+          command: '${TOOL_HOME}/bin/check',
+          args: ['--check'],
+        },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
+    expect(
+      checkHookHealth(
+        {
+          type: 'command',
+          command: path.join(dir, 'no-such-bin'),
+          args: ['--check'],
+        },
+        dir,
+      ),
+    ).toMatchObject({ status: 'broken', code: 'missing_executable' });
+    expect(
+      checkHookHealth(
+        {
+          type: 'command',
+          command: process.execPath,
+          args: ['${HOOK_DIR}/run.js'],
+        },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
+  it('refuses .cmd/.bat exec hooks and treats Windows drive-relative paths as explicit', () => {
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-win-exec-'));
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      fs.writeFileSync(path.join(binDir, 'eslint.cmd'), '@echo off\r\n');
+      fs.writeFileSync(path.join(binDir, 'runner.exe'), '');
+      expect(
+        checkHookHealth(
+          { type: 'command', command: 'eslint', args: ['--check'] },
+          dir,
+          binDir,
+        ),
+      ).toMatchObject({ status: 'broken', code: 'missing_executable' });
+      expect(
+        checkHookHealth(
+          { type: 'command', command: 'eslint.cmd', args: ['--check'] },
+          dir,
+          binDir,
+        ),
+      ).toMatchObject({ status: 'broken', code: 'missing_executable' });
+      expect(
+        checkHookHealth(
+          {
+            type: 'command',
+            command: 'eslint.cmd',
+            args: ['--check'],
+            hasCustomPath: true,
+          },
+          dir,
+          binDir,
+        ),
+      ).toMatchObject({ status: 'broken', code: 'missing_executable' });
+      expect(
+        checkHookHealth(
+          { type: 'command', command: 'runner', args: ['--check'] },
+          dir,
+          binDir,
+        ),
+      ).toEqual({ status: 'ok' });
+
+      // Drive-relative command: on native win32 derive from `dir`'s drive so
+      // `path.win32.resolve(dir, driveCmd)` resolves to `<dir>\\tool.exe`; on
+      // POSIX simulation `path.resolve(dir, 'C:tool.exe')` checks `<dir>/C:tool.exe`.
+      const driveCmd =
+        platform.value === 'win32'
+          ? `${path.parse(dir).root.slice(0, 2)}tool.exe`
+          : 'C:tool.exe';
+      fs.writeFileSync(path.resolve(dir, driveCmd), '');
+      expect(
+        checkHookHealth(
+          { type: 'command', command: driveCmd, args: [] },
+          dir,
+          binDir,
+        ),
+      ).toEqual({ status: 'ok' });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not search workspaceCwd on empty PATH and resolves bare shell scripts on PATH',
+    () => {
+      const wsTool = path.join(dir, 'local-tool');
+      fs.writeFileSync(wsTool, '#!/bin/sh\n', { mode: 0o755 });
+      expect(
+        checkHookHealth(
+          { type: 'command', command: 'local-tool', args: [] },
+          dir,
+          '',
+        ),
+      ).toMatchObject({ status: 'broken', code: 'missing_executable' });
+
+      const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-path-bin-'));
+      try {
+        const pathScript = path.join(binDir, 'my-path-hook.sh');
+        fs.writeFileSync(pathScript, '#!/bin/sh\necho ok\n', { mode: 0o755 });
+        expect(
+          checkHookHealth(
+            { type: 'command', command: 'bash my-path-hook.sh' },
+            dir,
+            binDir,
+          ),
+        ).toEqual({ status: 'ok' });
+        expect(
+          checkHookHealth(
+            { type: 'command', command: 'bash missing-path-hook.sh' },
+            dir,
+            binDir,
+          ),
+        ).toMatchObject({ status: 'broken', code: 'missing_script' });
+      } finally {
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('handles quoted cross-platform paths and case-insensitive Windows interpreters', () => {
+    for (const command of process.platform === 'win32'
+      ? ['"/usr/local/bin/hook.sh"', '"/usr/local/bin/hook.sh" --flag']
+      : ['"C:\\hooks\\check.ps1"', '"C:\\hooks\\check.ps1" --strict']) {
+      expect(checkHookHealth({ type: 'command', command }, dir)).toMatchObject({
+        status: 'broken',
+        code: 'platform_path_mismatch',
+      });
+    }
+
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      expect(
+        checkHookHealth(
+          { type: 'command', command: 'Node.EXE missing.js' },
+          dir,
+          '',
+        ),
+      ).toMatchObject({ status: 'broken', code: 'missing_script' });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('stops probing at unknown or value-taking interpreter flags', () => {
     for (const command of [
       `node --require helper.js ${path.join(dir, 'gone.js')}`,

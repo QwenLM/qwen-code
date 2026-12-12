@@ -222,12 +222,11 @@ runtime。bridge 会把重载转发给存活的兄弟 ACP 分片，并要求每�
 - 顶部控制区：`disableAllHooks` 总开关标明写入目标或系统锁定；存在失效 hook
   且总开关未禁用全部 hook 时显示警告横幅。批量禁用按钮按设置作用域各发一次
   `disable` 请求，仅针对已启用且可写的失效 hook，无符合条件的条目时隐藏；
-- 筛选芯片：全部 / 异常 / 已禁用 / User / Project；
+- 筛选芯片：全部 / 异常 / 已禁用 / 用户 / 项目；
 - 单 hook 卡片：健康徽章（`ok` / `warning` / `broken` 与原因文案）、写
   `hooks.disabled` 的启用/禁用 Switch（附注说明该列表当前只被记录，待
-  hooks-core PR 落地后才强制执行）、对
-  `user` / `project` 条目的删除按钮，AlertDialog 二次确认区分「禁用」与
-  「从 settings.json 删除」；
+  hooks-core PR 落地后才强制执行）、对 `user` / `project` 条目的删除按钮，
+  AlertDialog 二次确认说明将从对应作用域设置中永久移除该条目；
 - user 作用域写入走 primary 路由，workspace 作用域写入走该弹窗工作区的
   qualified 路由；禁用开关面向 settings 来源（user、project、system、
   extensions），session hooks 保持只读（持久列表不作用于临时条目）；删除仍
@@ -265,8 +264,9 @@ runtime。bridge 会把重载转发给存活的兄弟 ACP 分片，并要求每�
 - 管理键与原始块删除映射假设 env 解析保持条目结构（它按位置映射值）。
   registry 跳过的畸形条目不会匹配任何键，无法经此 API 删除（404），这是安全
   结果。
-- 静态健康探针在 daemon 进程环境里解析可执行文件与 PATH，可能与 ACP 子进程
-  环境不同；结论是 advisory 诊断，不构成对执行的保证。
+- 静态健康探针优先使用所选 runtime 的 `effectiveEnv` PATH（缺省时回退到
+  daemon 进程环境），仍可能与 hook 运行时的自定义 shell 环境不同；结论是
+  advisory 诊断，不构成对执行的保证。
 - PR 1 落地前，持久化的 `hooks.disabled` 由 serve 覆盖反映到 UI，但 core hook
   系统尚未消费；活会话执行跟随 PR 1。reload 调用向前兼容。
 - 应用启动时注册管理弹窗。抽取 Tab 焦点助手后，`App.tsx` 低于收紧后的体积上限。
@@ -392,7 +392,8 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   `args` 泄漏了解析后的 secret 值，并使合并后的 `acpAgent` 列表用例红
   （Linux unit 分片及其 ubuntu 聚合门）。wire 现在只带 `commandText`；
   子进程用 registry config 计算 `hookKey`，exec 形态键与 core 契约天然一致；
-  serve 增强优先用子进程带来的键，旧子进程回退 wire config。bridge 与 SDK
+  serve 增强优先用子进程带来的键，旧子进程回退 wire config（第 6 轮已取消
+  该 wire 回退：旧子进程未提供键的 hook 改为只读）。bridge 与 SDK
   command-hook 类型上的死 `args` 字段移除。
 - **带值短旗标 `-O`/`-E` 移出布尔集**（发现 1）：`bash -O extglob x.sh`、
   `ruby -E utf-8 x.rb` 报健康；新增 3 个契约形态，加回变异即杀。
@@ -444,7 +445,9 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   静态导入打红 managed-host 边界守卫、删掉 `PATH` 登记打红 env 守卫；每次源码
   均逐字节还原。本机 `acpAgent.test.ts` 为 952/1030，78 条失败全部带
   MCP/managed-parent 家族的继承签名 `getProjectMemoryOwner is not a function`
-  ——即第 4 轮在纯 main 对照臂复现的同一签名，与本次两字段省略无关。
+  ——即第 4 轮在纯 main 对照臂复现的同一签名，与本次两字段省略无关（该「继承」
+  归因已由下一段修订撤回：这 78 条失败实为 `QWEN_CODE_SERVE=1` 泄漏进测试
+  进程导致的本地假红，清除该变量后 1030/1030 全绿）。
   shard 2/2 其余红均属继承：#16771 带来的 4 条 acp-bridge shutdown 用例
   （对齐修复 #20065 未合）与 broker 首选端口用例（#20051 未合）；本 PR
   两个子系统都未触及。
@@ -459,7 +462,7 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   其他类型透传；acpAgent 列表期望同步更新；把 `env` 或 `headers` 加回序列化器
   即杀新用例。
 - **并行 WIP 接管。** 一个 idle 并行会话把该硬化以未提交状态留在共享 worktree。
-  已审计跨面（bridge/SDK 为旧子进程保留可选字段；UI 不读两字段）、纠正其
+  已审计跨面（UI 不读两字段；公开 bridge/SDK 类型均已移除两字段）、纠正其
   「继承失败不再复现」的无证据声称（仍复现；单用例与单文件对照臂见下），
   并完成验证、提交与推送。
 - **d78260ffb9a 的 CI（run 48841408771）。** `Lint & Static` 红 = runner 隔离

@@ -441,6 +441,7 @@ export function registerWorkspaceDiagnosticStatusRoutes(
   app: Application,
   deps: RegisterWorkspaceStatusRoutesDeps & {
     workspaceRegistry: WorkspaceRegistry;
+    hooksWriteAvailable?: boolean;
   },
 ): void {
   const { boundWorkspace, workspace, mutate, sendBridgeError } = deps;
@@ -488,15 +489,22 @@ export function registerWorkspaceDiagnosticStatusRoutes(
   app.get('/workspace/hooks', async (_req, res) => {
     try {
       const ctx = buildWorkspaceCtx('GET /workspace/hooks');
+      const status = await runInCapturedGeneration(
+        deps.captureGenerationAssertion,
+        () =>
+          workspace.getWorkspaceHooksStatus(
+            ctx,
+            deps.workspaceRegistry.primary.env.mode === 'runtime-overlay'
+              ? (deps.workspaceRegistry.primary.env.effectiveEnv ?? {})
+              : deps.workspaceRegistry.primary.env.effectiveEnv,
+          ),
+      );
       res
         .status(200)
         .json(
-          await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
-            workspace.getWorkspaceHooksStatus(
-              ctx,
-              deps.workspaceRegistry.primary.env.effectiveEnv,
-            ),
-          ),
+          deps.hooksWriteAvailable === false
+            ? { ...status, writable: false }
+            : status,
         );
     } catch (err) {
       sendBridgeError(res, err, { route: 'GET /workspace/hooks' });
@@ -561,6 +569,7 @@ export function registerWorkspaceQualifiedDiagnosticStatusRoutes(
   app: Application,
   deps: Pick<RegisterWorkspaceStatusRoutesDeps, 'sendBridgeError'> & {
     workspaceRegistry: WorkspaceRegistry;
+    hooksWriteAvailable?: boolean;
   },
 ): void {
   const { workspaceRegistry, sendBridgeError } = deps;
@@ -594,14 +603,21 @@ export function registerWorkspaceQualifiedDiagnosticStatusRoutes(
               runtime.workspaceService.getWorkspacePreflightStatus(ctx),
             );
             break;
-          case 'getWorkspaceHooksStatus':
-            result = await runInRuntimeGeneration(runtime, () =>
+          case 'getWorkspaceHooksStatus': {
+            const hooksStatus = await runInRuntimeGeneration(runtime, () =>
               runtime.workspaceService.getWorkspaceHooksStatus(
                 ctx,
-                runtime.env.effectiveEnv,
+                runtime.env.mode === 'runtime-overlay'
+                  ? (runtime.env.effectiveEnv ?? {})
+                  : runtime.env.effectiveEnv,
               ),
             );
+            result =
+              deps.hooksWriteAvailable === false
+                ? { ...hooksStatus, writable: false }
+                : hooksStatus;
             break;
+          }
           default:
             throw new Error(
               `Unsupported workspace status method: ${methodName}`,

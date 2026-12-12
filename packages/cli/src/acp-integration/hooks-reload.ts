@@ -46,9 +46,14 @@ export async function reloadHooks(
       bootstrapConfig,
       ...[...sessions.values()].map((s) => s.getConfig()),
     ].filter(
-      (config) => normalizeProjectRoot(sessionWorkspaceRoot(config)) === root,
+      (config) =>
+        normalizeProjectRoot(sessionWorkspaceRoot(config)) === root &&
+        (config === bootstrapConfig || Boolean(config.getHookSystem())),
     ),
   );
+  if (configs.size === 0) {
+    return { reloaded: false };
+  }
   // Keep the startup settings paths and never run corruption recovery while
   // refreshing live sessions; a broken administrator file must not block the
   // user's own edit, so system scopes reload separately and best-effort.
@@ -66,16 +71,17 @@ export async function reloadHooks(
     SettingScope.System,
     SettingScope.SystemDefaults,
   ]);
+  let allReloaded = systemReloaded;
   for (const config of configs) {
     const approval = getProjectHooksForApproval(settings);
     const hash = approval && hashProjectHooks(approval);
     config.setHooksFromSettings(
       resolveHookSettingsForConfig(
-        settings.merged.hooks,
+        structuredClone(settings.merged.hooks),
         {
-          systemHooks: settings.getSystemHooks(),
-          userHooks: settings.getUserHooks(),
-          projectHooks: settings.getProjectHooks(),
+          systemHooks: structuredClone(settings.getSystemHooks()),
+          userHooks: structuredClone(settings.getUserHooks()),
+          projectHooks: structuredClone(settings.getProjectHooks()),
         },
         config.getBareMode() || config.isSafeMode(),
         config.getTopTierMcpServers()?.['external-context'],
@@ -88,7 +94,11 @@ export async function reloadHooks(
     if (config.isProjectHooksApprovalGated()) {
       applyProjectHooksApproval(config, approval);
     }
-    await config.getHookSystem()?.reload();
+    try {
+      await config.getHookSystem()?.reload();
+    } catch {
+      allReloaded = false;
+    }
   }
-  return { reloaded: configs.size > 0 && systemReloaded };
+  return { reloaded: allReloaded };
 }

@@ -90,6 +90,7 @@ export function recursivelyHydrateStrings(
 export function substituteHookVariables(
   hooks: { [K in HookEventName]?: HookDefinition[] } | undefined,
   basePath: string,
+  options?: { preserveDisplayFields?: boolean },
 ): { [K in HookEventName]?: HookDefinition[] } | undefined {
   if (!hooks) return hooks;
 
@@ -103,6 +104,14 @@ export function substituteHookVariables(
       for (const hookDef of eventHooks) {
         if (hookDef.hooks && Array.isArray(hookDef.hooks)) {
           for (const hook of hookDef.hooks) {
+            if (
+              !options?.preserveDisplayFields &&
+              hook &&
+              typeof hook === 'object'
+            ) {
+              delete hook.commandForDisplay;
+              delete hook.argsForDisplay;
+            }
             if (hook.type === 'command' && hook.command) {
               hook.command = hook.command.replace(
                 /\$\{CLAUDE_PLUGIN_ROOT\}/g,

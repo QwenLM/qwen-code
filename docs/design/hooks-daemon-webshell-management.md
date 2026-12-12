@@ -260,7 +260,7 @@ from each. Event publication failures are logged.
   copy), an enable/disable Switch writing `hooks.disabled` (with a note that
   the list is recorded now and enforced once the hooks-core PR lands), and a
   delete button for `user` / `project` entries with an AlertDialog
-  confirmation that distinguishes "disable" from "remove from settings.json";
+  confirmation stating permanent removal from settings and the target scope;
 - user-scope writes go through the primary route, workspace-scope writes
   through the qualified route for the dialog's workspace; the disable switch
   is offered for settings-backed sources (user, project, system, extensions),
@@ -307,9 +307,10 @@ New interactive copy is available in EN, zh-CN, zh-TW, ru and ar.
   preserves entry structure (it maps values in place). A malformed entry the
   registry skips simply never matches a key and cannot be deleted through
   this API (404), which is the safe outcome.
-- The static health probe resolves executables and PATH in the daemon
-  process environment, which can differ from the ACP child's; verdicts are
-  advisory diagnostics, never a guarantee about execution.
+- The static health probe prefers the selected runtime's `effectiveEnv` PATH
+  (falling back to the daemon process PATH when unavailable), which can still
+  differ from a custom hook shell environment; verdicts are advisory
+  diagnostics, never a guarantee about execution.
 - Before PR 1 lands, the persisted `hooks.disabled` is reflected in the UI by
   the serve overlay but is not yet consumed by the core hook system; live
   execution follows PR 1. The reload call is forward-compatible.
@@ -472,7 +473,9 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   only `commandText`, and the child computes `hookKey` from its registry
   config so exec-form keys stay identical to the core contract; the serve
   enrichment prefers the child-supplied key and falls back to the wire
-  config for older children. The dead `args` field is removed from the
+  config for older children (superseded in round 6: the wire fallback was
+  removed and hooks without a child-supplied key stay read-only). The dead
+  `args` field is removed from the
   bridge and SDK command-hook types.
 - **Value-taking short flags `-O`/`-E` removed from the boolean set**
   (finding 1): `bash -O extglob x.sh` and `ruby -E utf-8 x.rb` report
@@ -542,7 +545,9 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   952/1030 with all 78 failures carrying the inherited
   `getProjectMemoryOwner is not a function` signature in the MCP/managed-parent
   family — the signature round 4 reproduced on a pure-main base arm, unrelated
-  to this two-field omission. The remaining shard-2/2 reds are inherited: four
+  to this two-field omission (retracted in the next revision below: these 78
+  failures were a local false red caused by `QWEN_CODE_SERVE=1` leaking into
+  the test process; clearing the variable passes 1030/1030). The remaining shard-2/2 reds are inherited: four
   acp-bridge shutdown cases from #16771 (alignment fix #20065 open) and the
   broker preferred-port case (#20051 open); this PR touches neither subsystem.
 
@@ -558,8 +563,8 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   shell-form and other-type passthrough; the acpAgent listing expectations are
   updated; re-adding `env` or `headers` to the serializer kills the new tests.
 - **Concurrent-WIP takeover.** An idle parallel session left this hardening
-  uncommitted in the shared worktree. Audited cross-surface (bridge/SDK keep
-  the optional fields for older children; the UI reads neither), corrected its
+  uncommitted in the shared worktree. Audited cross-surface (the UI reads
+  neither field; public bridge/SDK types remove both fields), corrected its
   unsupported doc claim that the inherited failures stopped reproducing (they
   do not; single-test and single-file control arms below), and completed
   verification, commit and push.

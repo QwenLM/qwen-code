@@ -267,7 +267,8 @@ export async function fanOutWorkspaceCommandToShards<
   if (
     isPermissions ||
     isDirectories ||
-    method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
+    method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove ||
+    method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload
   ) {
     await throwIfUnacknowledged(
       ctx,
@@ -277,7 +278,9 @@ export async function fanOutWorkspaceCommandToShards<
         ? 'directories'
         : isPermissions
           ? 'permissions'
-          : 'projectHooksApprove',
+          : method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
+            ? 'projectHooksApprove'
+            : 'workspaceHooksReload',
       primaryResult,
     );
   }

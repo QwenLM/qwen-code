@@ -763,21 +763,30 @@ describe('DaemonSessionProvider', () => {
     expect(reopened.answer(row)).toEqual({ text: 'Rewritten' });
   });
 
-  it('carries the workspace cwd on the hook statistics source', async () => {
+  it.each([
+    ['ws-1', '/primary', undefined, '/primary'],
+    ['live-1', '/conv', { kind: 'live' as const }, undefined],
+  ] as const)('scopes hook statistics (%s)', async (id, cwd, ctx, expected) => {
     sdkMocks.capabilities.mockResolvedValue({
-      workspaceCwd: '/mock-workspace',
-      features: [],
+      workspaceCwd: '/primary',
+      features: ['multi_workspace_sessions'],
+      workspaces: [
+        { id: 'p', cwd: '/primary', primary: true, trusted: true },
+        { id: 'l', cwd: '/conv', kind: 'live', primary: false, trusted: true },
+      ],
     });
-    sdkMocks.sessions.push(createMockSession());
-    let current: ContextType<typeof HookStatisticsContext>;
-    function Harness() {
-      current = useContext(HookStatisticsContext);
-      return null;
-    }
-    await renderWithProvider(<Harness />, { autoConnect: true });
-    await flushPromises();
-    expect(current?.sessionId).toBe('session-1');
-    expect(current?.workspaceCwd).toBe('/mock-workspace');
+    sdkMocks.sessions.push(
+      createMockSession({ sessionId: id, workspaceCwd: cwd }),
+    );
+    let cur: ContextType<typeof HookStatisticsContext>;
+    const H = () => ((cur = useContext(HookStatisticsContext)), null);
+    await renderWithProvider(<H />, {
+      autoConnect: true,
+      sessionId: id,
+      sessionContext: ctx,
+    });
+    await vi.waitFor(() => expect(cur?.sessionId).toBe(id));
+    expect(cur?.workspaceCwd).toBe(expected);
   });
 
   it.each(['request', 'tool'] as const)(

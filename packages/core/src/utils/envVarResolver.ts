@@ -190,14 +190,21 @@ function resolveEnvVarsInObjectInternal<T>(
     }
     if (isCommandHook) {
       const hook = newObj as Record<string, unknown>;
+      // Never trust caller-supplied display fields from settings.json; they
+      // are synthesized only from the literal command/args below.
+      delete hook['commandForDisplay'];
+      delete hook['argsForDisplay'];
       if (typeof raw['command'] === 'string') {
-        hook['commandForDisplay'] = raw['command'];
-        hook['command'] = resolveEnvVarsInString(
+        const resolved = resolveEnvVarsInString(
           raw['command'],
           customEnv,
           options,
           isExecHook,
         );
+        hook['command'] = resolved;
+        if (resolved !== raw['command']) {
+          hook['commandForDisplay'] = raw['command'];
+        }
       }
       if (isExecHook) {
         const expand = (value: string) =>

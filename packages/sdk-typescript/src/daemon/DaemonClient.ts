@@ -9948,23 +9948,25 @@ export class WorkspaceDaemonClient {
 
   updateWorkspaceHooksState(
     req: DaemonHooksStateUpdateRequest,
+    clientId?: string,
   ): Promise<DaemonHooksStateUpdateResult> {
     return this.client.workspaceJsonRequest(
       this.workspaceSelector,
       '/hooks/state',
       'PATCH /workspaces/:workspace/hooks/state',
-      { method: 'PATCH', body: req, mode: 'rest' },
+      { method: 'PATCH', body: req, clientId, mode: 'rest' },
     );
   }
 
   deleteWorkspaceHook(
     req: DaemonHookDeleteRequest,
+    clientId?: string,
   ): Promise<DaemonHookDeleteResult> {
     return this.client.workspaceJsonRequest(
       this.workspaceSelector,
       '/hooks',
       'DELETE /workspaces/:workspace/hooks',
-      { method: 'DELETE', body: req, mode: 'rest' },
+      { method: 'DELETE', body: req, clientId, mode: 'rest' },
     );
   }
 

@@ -426,6 +426,106 @@ describe('buildHookDeleteWrites', () => {
     ]);
   });
 
+  it('ignores invalid command args so they cannot poison a valid sibling', () => {
+    writeWorkspaceSettings({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [
+              { type: 'command', command: 'echo target', args: 'not-an-array' },
+              target,
+              sibling,
+            ],
+          },
+        ],
+      },
+    });
+    const fresh = load();
+    fresh.setValues(
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
+    );
+    expect(readWorkspaceSettings()['hooks']).toEqual({
+      PreToolUse: [
+        {
+          matcher: 'Bash',
+          hooks: [
+            { type: 'command', command: 'echo target', args: 'not-an-array' },
+            sibling,
+          ],
+        },
+      ],
+    });
+  });
+
+  it('splices a raw entry whose type uses an env placeholder', () => {
+    vi.stubEnv('HOOK_TYPE', 'command');
+    try {
+      const raw = { type: '${HOOK_TYPE}', command: 'echo env-typed' };
+      writeWorkspaceSettings({
+        hooks: { PreToolUse: [{ hooks: [raw, sibling] }] },
+      });
+      const fresh = load();
+      const key = computeHookKey('PreToolUse', undefined, {
+        type: 'command',
+        command: 'echo env-typed',
+      });
+      fresh.setValues(
+        buildHookDeleteWrites(fresh, SettingScope.Workspace, key),
+      );
+      expect(readWorkspaceSettings()['hooks']).toEqual({
+        PreToolUse: [{ hooks: [sibling] }],
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('never indexes non-event dotted keys under hooks', () => {
+    writeWorkspaceSettings({
+      hooks: {
+        'a.b': [{ hooks: [{ type: 'command', command: 'echo dotted' }] }],
+      },
+    });
+    const fresh = load();
+    const key = computeHookKey('a.b', undefined, {
+      type: 'command',
+      command: 'echo dotted',
+    });
+    expect(() =>
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, key),
+    ).toThrow(WorkspaceHookNotFoundError);
+  });
+
+  it('deletes a registered whitespace shell-form command matching HookRegistry rules', () => {
+    const blankShell = { type: 'command', command: ' ' };
+    writeWorkspaceSettings({
+      hooks: { PreToolUse: [{ hooks: [blankShell, sibling] }] },
+    });
+    const fresh = load();
+    const key = computeHookKey('PreToolUse', undefined, blankShell);
+    fresh.setValues(buildHookDeleteWrites(fresh, SettingScope.Workspace, key));
+    expect(readWorkspaceSettings()['hooks']).toEqual({
+      PreToolUse: [{ hooks: [sibling] }],
+    });
+  });
+
+  it.each([
+    { type: '$bad', nope: 1 },
+    { type: '$T', command: 'echo x', args: 'not-an-array' },
+  ])('refuses to splice a drifted placeholder-type raw entry %j', (badRaw) => {
+    fixture();
+    const fresh = load();
+    const raw = fresh.forScope(SettingScope.Workspace).originalSettings
+      .hooks as Record<string, unknown>;
+    (raw['PreToolUse'] as Array<Record<string, unknown>>)[0]['hooks'] = [
+      badRaw,
+    ];
+    expect(() =>
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
+    ).toThrow(WorkspaceHookNotFoundError);
+  });
+
   it('refuses to splice past the end of a drifted raw hooks array', () => {
     fixture();
     const fresh = load();

@@ -9,6 +9,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { WORKSPACE_HOOKS_MESSAGES_EN } from './workspace-hooks-messages';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -30,9 +31,14 @@ const client = {
   deleteWorkspaceHook,
 };
 
+let capabilities:
+  | { workspaces?: Array<{ cwd: string; trusted?: boolean }> }
+  | undefined;
+
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
     client,
+    capabilities,
   }),
   useWorkspaceEventSignals: () => undefined,
 }));
@@ -44,6 +50,7 @@ let container: HTMLDivElement;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  capabilities = undefined;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -371,7 +378,11 @@ describe('WorkspaceHooksDialog management', () => {
     expect(findSwitch('Disable hook').hasAttribute('disabled')).toBe(true);
     expect(container.querySelector('[aria-label="Delete"]')).toBeNull();
     expect(container.textContent).not.toContain('Disable all broken hooks');
-    expect(container.textContent).not.toContain('legacy millisecond timeout');
+    expect(container.textContent).not.toContain(
+      String(
+        WORKSPACE_HOOKS_MESSAGES_EN['workspaceHooks.health.legacy_ms_timeout'],
+      ),
+    );
   });
 
   it('scrolls the focused card inside its own shadow root', async () => {
@@ -564,8 +575,6 @@ describe('WorkspaceHooksDialog management', () => {
   it.each([
     ['bareMode', 'Bare mode'],
     ['safeMode', 'Safe mode'],
-    ['legacy_timeout', 'Legacy timeout'],
-    ['broken', 'Broken hook'],
     ['allHooksDisabled', 'All hooks disabled'],
     ['untrusted', 'Untrusted workspace'],
     ['pendingApproval', 'Awaiting approval'],
@@ -578,10 +587,9 @@ describe('WorkspaceHooksDialog management', () => {
       await renderDialog(
         statusWith([{ ...projectHook, enabled: false, disabledReason }]),
       );
-      expect(container.textContent).not.toContain(disabledReason);
-      expect(
-        container.querySelector('div.rounded-md.gap-1')?.textContent,
-      ).toContain(label);
+      const card = container.querySelector('div.rounded-md.gap-1')!;
+      expect(card.textContent).not.toContain(disabledReason);
+      expect(card.textContent).toContain(label);
       expect(container.querySelector('[aria-label="Enable hook"]')).toBeNull();
     },
   );
@@ -700,10 +708,19 @@ describe('WorkspaceHooksDialog management', () => {
   ])(
     'matches lifecycle label %s by event, source and type',
     async (name, raw) => {
-      const config = { type: 'command', name: raw, command: 'target' };
+      const config = { type: 'command' as const, name: raw, command: 'target' };
       await renderDialog(
         statusWith([
-          { ...projectHook, config: { ...config, command: 'wrong' } },
+          { ...projectHook, config: { ...config, command: 'wrong-source' } },
+          {
+            ...userHook,
+            eventName: 'Stop',
+            config: { ...config, command: 'wrong-event' },
+          },
+          {
+            ...userHook,
+            config: { type: 'http', name: raw, url: 'https://wrong.type' },
+          },
           { ...userHook, config },
         ]),
         {
@@ -763,6 +780,212 @@ describe('WorkspaceHooksDialog management', () => {
       });
     });
     expect(updateWorkspaceHooksState).not.toHaveBeenCalled();
+  });
+
+  it('serializes rapid double-clicks and keeps management and approval writes mutually exclusive', async () => {
+    await renderDialog(
+      statusWith([projectHook], {
+        pendingApproval: true,
+        pendingApprovalHash: 'hash-1',
+        pendingApprovalHooks: ['PreToolUse: echo proj-cmd'],
+      }),
+    );
+
+    let releaseWrite!: () => void;
+    updateWorkspaceHooksStateQualified.mockReturnValueOnce(
+      new Promise((resolve) => {
+        releaseWrite = () => resolve({ scope: 'workspace', reloaded: true });
+      }),
+    );
+
+    await act(async () => {
+      const toggle = findSwitch('Disable hook');
+      toggle.click();
+      toggle.click();
+      findButton('Approve hooks').click();
+    });
+
+    expect(updateWorkspaceHooksStateQualified).toHaveBeenCalledTimes(1);
+    expect(approveWorkspaceHooks).not.toHaveBeenCalled();
+    expect(findButton('Approve hooks').hasAttribute('disabled')).toBe(true);
+    expect(findButton('Keep disabled').hasAttribute('disabled')).toBe(true);
+    expect(findSwitch('Disable all hooks').hasAttribute('disabled')).toBe(true);
+    expect(findSwitch('Disable hook').hasAttribute('disabled')).toBe(true);
+    expect(findButton('Delete').hasAttribute('disabled')).toBe(true);
+
+    await act(async () => {
+      releaseWrite();
+    });
+    await vi.waitFor(() => {
+      expect(findButton('Approve hooks').hasAttribute('disabled')).toBe(false);
+    });
+
+    let releaseApprove!: () => void;
+    approveWorkspaceHooks.mockReturnValueOnce(
+      new Promise((resolve) => {
+        releaseApprove = () => resolve({ ok: true });
+      }),
+    );
+
+    await act(async () => {
+      const approve = findButton('Approve hooks');
+      approve.click();
+      approve.click();
+      findSwitch('Disable hook').click();
+    });
+
+    expect(approveWorkspaceHooks).toHaveBeenCalledTimes(1);
+    expect(updateWorkspaceHooksStateQualified).toHaveBeenCalledTimes(1);
+    expect(findSwitch('Disable hook').hasAttribute('disabled')).toBe(true);
+    expect(findButton('Delete').hasAttribute('disabled')).toBe(true);
+    expect(findButton('Approve hooks').hasAttribute('disabled')).toBe(true);
+
+    await act(async () => {
+      releaseApprove();
+    });
+    await vi.waitFor(() => {
+      expect(findSwitch('Disable hook').hasAttribute('disabled')).toBe(false);
+    });
+  });
+
+  it('clears stale status, errors and delete confirmation when workspaceCwd changes', async () => {
+    await renderDialog(
+      statusWith([projectHook], {
+        workspaceCwd: '/work/a',
+        pendingApproval: true,
+        pendingApprovalHash: 'hash-a',
+        pendingApprovalHooks: ['PreToolUse: echo proj-cmd'],
+      }),
+      { workspaceCwd: '/work/a' },
+    );
+
+    updateWorkspaceHooksStateQualified.mockRejectedValueOnce(new Error('fail'));
+    await act(async () => {
+      findSwitch('Disable hook').click();
+    });
+    expect(container.textContent).toContain(
+      'The hooks change could not be saved',
+    );
+
+    approveWorkspaceHooks.mockRejectedValueOnce(new Error('decide fail'));
+    await act(async () => {
+      findButton('Approve hooks').click();
+    });
+    expect(container.textContent).toContain('The decision could not be saved.');
+
+    await act(async () => {
+      findButton('Delete').click();
+    });
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    let releaseNext!: (value: ReturnType<typeof statusWith>) => void;
+    workspaceHooks.mockReturnValueOnce(
+      new Promise((resolve) => {
+        releaseNext = resolve;
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceHooksDialog workspaceCwd="/work/b" />
+        </I18nProvider>,
+      );
+    });
+
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(container.textContent).toContain('Loading hooks…');
+    expect(container.textContent).not.toContain('echo proj-cmd');
+    expect(container.textContent).not.toContain(
+      'The hooks change could not be saved',
+    );
+    expect(container.textContent).not.toContain(
+      'The decision could not be saved.',
+    );
+    expect(deleteWorkspaceHook).not.toHaveBeenCalled();
+    expect(deleteWorkspaceHookQualified).not.toHaveBeenCalled();
+
+    await act(async () => {
+      releaseNext(
+        statusWith(
+          [
+            {
+              ...projectHook,
+              hookKey: 'v1:PreToolUse:Bash:b',
+              config: { type: 'command', command: 'echo workspace-b-cmd' },
+            },
+          ],
+          { workspaceCwd: '/work/b' },
+        ),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('echo workspace-b-cmd');
+    });
+    expect(deleteWorkspaceHookQualified).not.toHaveBeenCalled();
+  });
+
+  it('keeps the list and partialSave notice when the post-write refresh fails', async () => {
+    await renderDialog(statusWith([brokenUserHook, brokenProjectHook]));
+    updateWorkspaceHooksStateQualified.mockRejectedValueOnce(
+      new Error('workspace failed'),
+    );
+    workspaceHooks.mockRejectedValueOnce(new Error('transient refresh error'));
+
+    await act(async () => {
+      findButton('Disable all broken hooks').click();
+    });
+
+    expect(container.textContent).toContain('Some hook changes were saved');
+    expect(container.textContent).toContain('bash user-broken.sh');
+    expect(container.textContent).toContain('bash broken-cmd.sh');
+    expect(container.textContent).toContain('transient refresh error');
+  });
+
+  it('surfaces reloadIncomplete when a live write reports reloaded:false without requiresRestart', async () => {
+    await renderDialog(statusWith([projectHook]));
+    updateWorkspaceHooksStateQualified.mockResolvedValueOnce({
+      scope: 'workspace',
+      reloaded: false,
+    });
+    await act(async () => findSwitch('Disable hook').click());
+    expect(
+      container.querySelector(
+        '[data-testid="workspace-hooks-reload-incomplete"]',
+      )?.textContent,
+    ).toContain('not all active sessions reloaded');
+  });
+
+  it('locks all write controls when the daemon marks hooks status read-only', async () => {
+    await renderDialog({
+      ...statusWith([brokenProjectHook, userHook]),
+      writable: false,
+    });
+    expect(
+      container.querySelector('[data-testid="workspace-hooks-readonly-notice"]')
+        ?.textContent,
+    ).toContain('read-only');
+    expect(findSwitch('Disable all hooks').hasAttribute('disabled')).toBe(true);
+    expect(container.querySelector('[aria-label="Delete"]')).toBeNull();
+    expect(container.textContent).not.toContain('Disable all broken hooks');
+  });
+
+  it('disables workspace-scope writes on an untrusted workspace while keeping user-scope writes enabled', async () => {
+    capabilities = { workspaces: [{ cwd: '/work/w', trusted: false }] };
+    await renderDialog(statusWith([projectHook, userHook]));
+    expect(
+      container.querySelector(
+        '[data-testid="workspace-hooks-untrusted-notice"]',
+      )?.textContent,
+    ).toContain('untrusted');
+    expect(container.querySelectorAll('[aria-label="Delete"]')).toHaveLength(1);
+    const switches = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[aria-label="Disable hook"]',
+      ),
+    );
+    expect(switches[0]?.hasAttribute('disabled')).toBe(true);
+    expect(switches[1]?.hasAttribute('disabled')).toBe(false);
   });
 });
 

@@ -146,6 +146,26 @@ export function getProjectHooksForApprovalFromRawWorkspace(settings: {
   };
 }
 
+function stripUntrustedDisplayFields(
+  hooks: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!hooks) return undefined;
+  const cloned = structuredClone(hooks);
+  for (const definitions of Object.values(cloned)) {
+    if (!Array.isArray(definitions)) continue;
+    for (const definition of definitions) {
+      if (!isRecord(definition) || !Array.isArray(definition['hooks']))
+        continue;
+      for (const hook of definition['hooks']) {
+        if (!isRecord(hook)) continue;
+        delete hook['commandForDisplay'];
+        delete hook['argsForDisplay'];
+      }
+    }
+  }
+  return cloned;
+}
+
 /** The separated hook scopes `loadCliConfig` takes, with the block it gates. */
 export function getSeparatedHookSettings(
   settings: Parameters<typeof getProjectHooksForApproval>[0] & {
@@ -164,7 +184,9 @@ export function getSeparatedHookSettings(
     // Display-only: when the settings layer withheld the workspace scope,
     // the listing still shows the raw block as disabled (untrusted). This
     // never feeds execution — getProjectHooks() reads projectHooks only.
-    projectHooksDisplayOnly: structuredClone(
+    // Strip caller-supplied display fields so an untrusted repo cannot spoof
+    // the command or args shown during review.
+    projectHooksDisplayOnly: stripUntrustedDisplayFields(
       settings.workspace?.originalSettings?.hooks as
         | Record<string, unknown>
         | undefined,
@@ -186,11 +208,15 @@ export function hashProjectHooks(
 function hashHookBlock(
   approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
   execForm: boolean,
+  stripDisabled = true,
 ): string {
   // The decision covers all definitions, including currently disabled ones.
   // Only the per-hook switch list is independent of that decision.
-  const hooks = { ...approval.hooks };
-  delete hooks['disabled'];
+  let hooks = approval.hooks;
+  if (stripDisabled) {
+    hooks = { ...approval.hooks };
+    delete hooks['disabled'];
+  }
   const stable = JSON.stringify(
     {
       hooks,
@@ -423,10 +449,15 @@ export class LoadedHookApprovals {
     const status = record['status'];
     if (status !== 'approved' && status !== 'rejected') return 'pending';
     if (record['hash'] === hashProjectHooks(approval)) return status;
-    // Migration widens execution, so an unchanged veto must survive it.
+    // Migration widens execution, so an unchanged veto must survive it —
+    // including pre-upgrade vetoes hashed before `hooks.disabled` was stripped.
     if (
       status === 'rejected' &&
-      record['hash'] === hashHookBlock(approval, false)
+      (record['hash'] === hashHookBlock(approval, false) ||
+        ('disabled' in approval.hooks &&
+          (record['hash'] ===
+            hashHookBlock(approval, hasExecFormHook(approval.hooks), false) ||
+            record['hash'] === hashHookBlock(approval, false, false))))
     ) {
       return 'rejected';
     }

@@ -6486,7 +6486,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         ? connection.sessionContext.cwd
         : undefined;
     return {
-      workspaceCwd: session.workspaceCwd,
+      workspaceCwd: workspace,
       sessionId: session.sessionId,
       navigation: turnNavigationStore,
       async readPage(promptId, options) {

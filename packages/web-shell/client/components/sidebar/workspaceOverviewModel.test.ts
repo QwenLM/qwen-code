@@ -166,6 +166,25 @@ describe('summarizeHooks', () => {
     );
   });
 
+  it('does not flag broken or untrusted hooks as an issue when hooks are disabled', () => {
+    const disabledSnapshot: WorkspaceOverviewSnapshot = {
+      hooks: {
+        initialized: true,
+        count: 2,
+        disabled: true,
+        untrusted: 1,
+        broken: 1,
+      },
+      fetchedAt: 0,
+    };
+    expect(overviewFacetHasIssue(disabledSnapshot, 'hooks')).toBe(false);
+    const t = (key: string, vars?: Record<string, string | number>) =>
+      `${key}:${vars?.['count'] ?? ''}`;
+    expect(overviewDetail(t as never, disabledSnapshot, 'hooks')).toBe(
+      'sidebar.overview.hooksDisabled:2',
+    );
+  });
+
   it('keeps an uninitialized runtime unknown', () => {
     const snapshot: WorkspaceOverviewSnapshot = {
       hooks: summarizeHooks({
@@ -182,7 +201,13 @@ describe('summarizeHooks', () => {
     expect(
       isOverviewFacetKnown(
         {
-          hooks: { initialized: true, count: 0, disabled: false },
+          hooks: {
+            initialized: true,
+            count: 0,
+            disabled: false,
+            untrusted: 0,
+            broken: 0,
+          },
           fetchedAt: 1,
         },
         'hooks',
@@ -605,7 +630,13 @@ describe('formatOverviewValue', () => {
     expect(
       formatOverviewValue(
         {
-          hooks: { initialized: true, count: 3, disabled: true },
+          hooks: {
+            initialized: true,
+            count: 3,
+            disabled: true,
+            untrusted: 0,
+            broken: 0,
+          },
           fetchedAt: 1,
         },
         'hooks',
@@ -614,7 +645,13 @@ describe('formatOverviewValue', () => {
     expect(
       formatOverviewValue(
         {
-          hooks: { initialized: true, count: 1, disabled: false },
+          hooks: {
+            initialized: true,
+            count: 1,
+            disabled: false,
+            untrusted: 0,
+            broken: 0,
+          },
           fetchedAt: 1,
         },
         'hooks',
@@ -624,7 +661,13 @@ describe('formatOverviewValue', () => {
     expect(
       formatOverviewValue(
         {
-          hooks: { initialized: false, count: 0, disabled: false },
+          hooks: {
+            initialized: false,
+            count: 0,
+            disabled: false,
+            untrusted: 0,
+            broken: 0,
+          },
           fetchedAt: 1,
         },
         'hooks',

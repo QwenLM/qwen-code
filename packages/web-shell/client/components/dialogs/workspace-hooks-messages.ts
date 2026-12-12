@@ -38,8 +38,12 @@ export const WORKSPACE_HOOKS_MESSAGES_EN: Record<string, MessageEntry> = {
   'workspaceHooks.reason.pendingApproval': 'Awaiting approval',
   'workspaceHooks.reason.rejected': 'Approval denied',
   'workspaceHooks.reason.registryDisabled': 'Disabled in registry',
-  'workspaceHooks.reason.legacy_timeout': 'Legacy timeout',
-  'workspaceHooks.reason.broken': 'Broken hook',
+  'workspaceHooks.reloadIncomplete':
+    'Changes were saved, but not all active sessions reloaded them.',
+  'workspaceHooks.writesUnavailable':
+    'Hook edits are unavailable on this daemon (read-only).',
+  'workspaceHooks.untrustedWriteNote':
+    'Workspace is untrusted; project-scope hook edits are disabled.',
   'workspaceHooks.masterScope': (v) => `Scope: ${v?.scope ?? ''}`,
   'workspaceHooks.brokenBanner': (v) =>
     `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'} statically broken (missing executable or script, or cross-platform path).`,
@@ -95,8 +99,12 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'workspaceHooks.reason.pendingApproval': '等待批准',
   'workspaceHooks.reason.rejected': '已拒绝批准',
   'workspaceHooks.reason.registryDisabled': '已在注册表中禁用',
-  'workspaceHooks.reason.legacy_timeout': '旧版超时设置',
-  'workspaceHooks.reason.broken': 'Hook 已失效',
+  'workspaceHooks.reloadIncomplete':
+    '更改已保存，但并非所有活跃会话都完成了热重载。',
+  'workspaceHooks.writesUnavailable':
+    '当前守护进程不支持编辑 Hooks（仅只读）。',
+  'workspaceHooks.untrustedWriteNote':
+    '工作区未受信任，已禁用项目作用域的 Hook 编辑。',
   'workspaceHooks.masterScope': (v) => `作用域：${v?.scope ?? ''}`,
   'workspaceHooks.brokenBanner': (v) =>
     `${v?.count ?? 0} 个 hook 静态失效（可执行文件或脚本缺失、跨平台路径）。`,
@@ -150,8 +158,12 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'workspaceHooks.reason.pendingApproval': '等待核准',
   'workspaceHooks.reason.rejected': '已拒絕核准',
   'workspaceHooks.reason.registryDisabled': '已在登錄表中停用',
-  'workspaceHooks.reason.legacy_timeout': '舊版逾時設定',
-  'workspaceHooks.reason.broken': 'Hook 已失效',
+  'workspaceHooks.reloadIncomplete':
+    '變更已儲存，但並非所有活躍工作階段都完成了熱重載。',
+  'workspaceHooks.writesUnavailable':
+    '目前守護行程不支援編輯 Hooks（僅唯讀）。',
+  'workspaceHooks.untrustedWriteNote':
+    '工作區未受信任，已停用專案作用域的 Hook 編輯。',
   'workspaceHooks.masterScope': (v) => `作用域：${v?.scope ?? ''}`,
   'workspaceHooks.brokenBanner': (v) =>
     `${v?.count ?? 0} 個 hook 靜態失效（可執行檔或腳本缺失、跨平台路徑）。`,
@@ -207,8 +219,12 @@ export const WORKSPACE_HOOKS_MESSAGES_RU: Record<string, MessageEntry> = {
   'workspaceHooks.reason.pendingApproval': 'Ожидает одобрения',
   'workspaceHooks.reason.rejected': 'Отклонено',
   'workspaceHooks.reason.registryDisabled': 'Отключено в реестре',
-  'workspaceHooks.reason.legacy_timeout': 'Устаревший таймаут',
-  'workspaceHooks.reason.broken': 'Хук неисправен',
+  'workspaceHooks.reloadIncomplete':
+    'Изменения сохранены, но не все активные сеансы их перезагрузили.',
+  'workspaceHooks.writesUnavailable':
+    'Редактирование хуков недоступно в этом демоне (только чтение).',
+  'workspaceHooks.untrustedWriteNote':
+    'Рабочая область недоверена; редактирование хуков проекта отключено.',
   'workspaceHooks.masterScope': (v) => `Область: ${v?.scope ?? ''}`,
   'workspaceHooks.brokenBanner': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук сломан', 'хука сломаны', 'хуков сломано')} (нет исполняемого файла или скрипта, путь другой платформы).`,
@@ -266,8 +282,12 @@ export const WORKSPACE_HOOKS_MESSAGES_AR: Record<string, MessageEntry> = {
   'workspaceHooks.reason.pendingApproval': 'بانتظار الموافقة',
   'workspaceHooks.reason.rejected': 'رُفض الطلب',
   'workspaceHooks.reason.registryDisabled': 'معطّل في السجل',
-  'workspaceHooks.reason.legacy_timeout': 'مهلة قديمة',
-  'workspaceHooks.reason.broken': 'خطاف معطوب',
+  'workspaceHooks.reloadIncomplete':
+    'حُفظت التغييرات، لكن لم تُعد جميع الجلسات النشطة تحميلها.',
+  'workspaceHooks.writesUnavailable':
+    'تعديل الخطافات غير متاح في هذه الخدمة (للقراءة فقط).',
+  'workspaceHooks.untrustedWriteNote':
+    'مساحة العمل غير موثوقة؛ تم تعطيل تعديل خطافات المشروع.',
   'workspaceHooks.masterScope': (v) => `النطاق: ${v?.scope ?? ''}`,
   'workspaceHooks.brokenBanner': (v) =>
     `عدد الخطافات المعطوبة حسب الفحص الثابت: ${v?.count ?? 0} (ملف تنفيذي أو نص برمجي مفقود، أو مسار لمنصة أخرى).`,
