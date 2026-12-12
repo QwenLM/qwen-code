@@ -29,7 +29,9 @@ const SUMMARY: TrajectorySummary = {
   plottedCount: 37,
   missingStartCount: 0,
   missingTimingCount: 0,
-  tokens: { input: 412_000, output: 6_800 },
+  tokens: { input: 412_000, output: 6_800, reports: 18 },
+  longest: [],
+  mostTokens: [],
 };
 
 type Props = ComponentProps<typeof TrajectorySummaryBar>;
@@ -47,6 +49,7 @@ async function mount(
   });
   const props: Props = {
     summary: SUMMARY,
+    onLocate: vi.fn(),
     pill: 'live',
     onPill: vi.fn(),
     warnings: [],

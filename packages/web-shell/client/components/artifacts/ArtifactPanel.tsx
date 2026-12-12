@@ -161,6 +161,7 @@ import { TokenUsagePanel } from './TokenUsagePanel';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 import { ChangeOverviewPanel } from './ChangeOverviewPanel';
 import { TrajectoryPanel } from './TrajectoryPanel';
+import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
 import type { TrajectoryPageLoader } from '../../trajectory/useTrajectoryWindow';
 import type { ContextUsageControls } from '../../hooks/useContextUsageControls';
 import { ContextUsagePanel } from './ContextUsagePanel';
@@ -541,6 +542,7 @@ interface ArtifactPanelProps {
    * than for any trajectory tab at all.
    */
   trajectoryTabId?: string;
+  trajectoryNavigation?: TrajectoryNavigation;
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
   onOpenWebPreview?: () => void;
@@ -790,6 +792,7 @@ export function ArtifactPanel({
   onOpenTerminal,
   onOpenTrajectory,
   trajectoryTabId,
+  trajectoryNavigation,
   onOpenFiles,
   onReferenceFile,
   onOpenWebPreview,
@@ -1973,6 +1976,11 @@ export function ArtifactPanel({
             key={activeTab.id}
             loadPage={activeTab.loadPage}
             historyGapRevision={activeTab.historyGapRevision}
+            navigation={
+              trajectoryNavigation?.sessionId === activeTab.sessionId
+                ? trajectoryNavigation
+                : undefined
+            }
           />
         ) : activeTab.kind === 'token_usage' ? (
           <TokenUsagePanel

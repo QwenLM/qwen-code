@@ -316,6 +316,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/message-deletion-messages.transcript-stub.ts',
     ],
     [
+      './client/trajectory/TrajectoryLink.tsx',
+      './client/trajectory/TrajectoryLink.transcript-stub.tsx',
+    ],
+    [
       './client/trajectory/execution-messages.ts',
       './client/trajectory/execution-messages.transcript-stub.ts',
     ],

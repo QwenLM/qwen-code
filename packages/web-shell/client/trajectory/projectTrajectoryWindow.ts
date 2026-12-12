@@ -116,8 +116,21 @@ export function projectTrajectoryWindow(
           uiEvent.parentToolCallId === undefined
         ) {
           flush();
+          // The SDK zero-fills one absent side. Keep that distinct from measured zero.
+          const meta = update?.['_meta'];
+          const raw = isRecord(meta) ? meta['usage'] : undefined;
+          const entry: TrajectoryEntry = {
+            kind: 'usage',
+            usage: uiEvent.usage,
+          };
+          if (isRecord(raw)) {
+            if (!Number.isFinite(raw['inputTokens']))
+              entry.missingUsage = 'input';
+            if (!Number.isFinite(raw['outputTokens']))
+              entry.missingUsage = 'output';
+          }
           meters.push({
-            entry: { kind: 'usage', usage: uiEvent.usage },
+            entry,
             afterBlockCount: state.blocks.length,
           });
         }

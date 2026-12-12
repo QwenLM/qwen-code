@@ -50,6 +50,11 @@ import {
 import { summarizeTrajectory } from '../../trajectory/summarizeTrajectory';
 import { formatTimelinePoint, TrajectoryOverview } from './TrajectoryOverview';
 import { TrajectoryDetail } from './TrajectoryDetail';
+import { TrajectoryTrends } from './TrajectoryTrends';
+import {
+  trajectoryTarget,
+  type TrajectoryNavigation,
+} from '../../trajectory/trajectory-links';
 import {
   ResizableHandle,
   ResizablePanel,
@@ -92,7 +97,8 @@ function filtering(filter: TrajectoryFilter) {
   return (
     filter.query.trim() !== '' ||
     filter.type !== 'all' ||
-    filter.status !== 'all'
+    filter.status !== 'all' ||
+    filter.slow !== undefined
   );
 }
 function filterSignature(
@@ -104,6 +110,7 @@ function filterSignature(
     filter.query.trim().toLowerCase(),
     filter.type,
     filter.status,
+    filter.slow,
     range?.start,
     range?.end,
     mode,
@@ -123,6 +130,7 @@ export interface TrajectoryPanelProps {
    */
   loadPage?: TrajectoryPageLoader;
   historyGapRevision?: number;
+  navigation?: TrajectoryNavigation;
 }
 
 function usageSummary(usage: DaemonTurnUsage): string {
@@ -163,7 +171,7 @@ function firstLine(text: string): string {
   return end === -1 ? trimmed : trimmed.slice(0, end);
 }
 
-/** Right-hand metrics for one row; an empty list renders as an em dash. */
+/** Timing comes first so it stays readable ahead of usage and rollups. */
 function metricsOf(
   row: TrajectoryRow,
   t: (key: string, vars?: Record<string, string | number>) => string,
@@ -329,7 +337,9 @@ function hasAnyTiming(trajectory: Trajectory): boolean {
 export function TrajectoryPanel({
   loadPage,
   historyGapRevision = 0,
+  navigation: chat,
 }: TrajectoryPanelProps) {
+  const navigation = chat?.loader === loadPage ? chat : undefined;
   const { t, language, isRtl } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
   // The same tier the container queries pick, for the code that has to choose
@@ -486,7 +496,8 @@ export function TrajectoryPanel({
         current.loader === loadPage &&
         current.value.query === value.query &&
         current.value.type === value.type &&
-        current.value.status === value.status
+        current.value.status === value.status &&
+        current.value.slow === value.slow
           ? current
           : { loader: loadPage, value, scope: current.scope },
       );
@@ -1338,6 +1349,28 @@ export function TrajectoryPanel({
     ],
   );
 
+  const [missingTarget, setMissingTarget] = useState(false);
+  useEffect(() => setMissingTarget(false), [trajectory]);
+  useEffect(() => {
+    if (selectedKey) setMissingTarget(false);
+  }, [selectedKey]);
+  const consumed = useRef<TrajectoryNavigation['target']>(undefined);
+  useEffect(() => {
+    if (
+      !navigation?.target ||
+      navigation.target === consumed.current ||
+      (status !== 'ready' && status !== 'error')
+    )
+      return;
+    consumed.current = navigation.target;
+    const key = trajectoryTarget(trajectory?.rows ?? [], navigation.target);
+    navigation.consume();
+    setInspectorOpen(false);
+    setMissingTarget(!key);
+    if (key) selectSpan(key);
+    else setSelectedKey(undefined);
+  }, [navigation, status, trajectory, selectSpan]);
+
   useLayoutEffect(() => {
     const key = pendingRevealRef.current;
     if (key === undefined) return;
@@ -1561,6 +1594,8 @@ export function TrajectoryPanel({
     <TrajectoryDetail
       presentation={detailPresentation}
       row={inspectorRow}
+      rows={trajectory?.rows}
+      onLocateChat={navigation?.locate}
       turn={inspectorTurn}
       lifecycle={
         inspectorCurrent && inspectorRow && !inspectorTurn
@@ -1619,8 +1654,12 @@ export function TrajectoryPanel({
 
   return (
     <div ref={panelRef} className={styles.panel} data-testid="trajectory-panel">
+      {missingTarget && navigation && !selectedKey && (
+        <div role="status">{t('trajectory.link.missing')}</div>
+      )}
       <TrajectorySummaryBar
         summary={summary}
+        onLocate={selectSpan}
         pill={pill}
         onPill={() => {
           if (pill === 'paused' || pill === 'history') returnToLatest();
@@ -1654,32 +1693,40 @@ export function TrajectoryPanel({
           flex sibling of the scrolled rows, so a box that appeared or grew
           would move every row under the reader. The no-timing notice lives
           inside it for the same reason. */}
-      <TrajectoryOverview
-        model={timeline}
-        viewportControl={{
-          ...viewportControl,
-          applyViewport: (next) => {
-            pauseFollowing();
-            viewportControl.applyViewport(next);
-          },
-        }}
-        {...(timingAbsent || allStartsMissing
-          ? {
-              notice: t(
-                allStartsMissing ? 'trajectory.noStart' : 'trajectory.noTiming',
-              ),
-            }
-          : {})}
-        selectedKey={selectedKey}
+      <TrajectoryTrends
+        rows={trajectory?.rows}
         onSelect={selectSpan}
-        describe={describeSpan}
-        {...(range !== undefined ? { range } : {})}
-        onRangeChange={setRange}
-        onModeChange={(next) => {
-          pauseFollowing();
-          setMode(next);
-        }}
-      />
+        selectedKey={selectedKey}
+      >
+        <TrajectoryOverview
+          model={timeline}
+          viewportControl={{
+            ...viewportControl,
+            applyViewport: (next) => {
+              pauseFollowing();
+              viewportControl.applyViewport(next);
+            },
+          }}
+          {...(timingAbsent || allStartsMissing
+            ? {
+                notice: t(
+                  allStartsMissing
+                    ? 'trajectory.noStart'
+                    : 'trajectory.noTiming',
+                ),
+              }
+            : {})}
+          selectedKey={selectedKey}
+          onSelect={selectSpan}
+          describe={describeSpan}
+          {...(range !== undefined ? { range } : {})}
+          onRangeChange={setRange}
+          onModeChange={(next) => {
+            pauseFollowing();
+            setMode(next);
+          }}
+        />
+      </TrajectoryTrends>
 
       <ResizablePanelGroup
         className={styles.split}
@@ -1853,7 +1900,8 @@ export function TrajectoryPanel({
                             <TurnHeaderRow
                               turn={entry.turn}
                               prompt={
-                                entry.turn.userRowKey
+                                entry.turn.userRowKey &&
+                                !visibleKeys.has(entry.turn.userRowKey)
                                   ? trajectory?.rows[
                                       trajectory.rowIndexByKey.get(
                                         entry.turn.userRowKey,
@@ -2015,12 +2063,13 @@ function TurnHeaderRow({
         </span>
       )}
       <span className={styles.turnSummary}>
-        {t('trajectory.turnSummary', {
-          requests: turn.requestCount,
-          tools: turn.toolCount,
-          duration:
-            turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
-        })}
+        {turn.requestCount > 0
+          ? t('trajectory.turnSummary', {
+              requests: turn.requestCount,
+              tools: turn.toolCount,
+              duration: formatDuration(turn.requestMs),
+            })
+          : t('trajectory.summary.tools', { count: turn.toolCount })}
       </span>
     </div>
   );
@@ -2054,6 +2103,18 @@ function RecordRow({
   const { t } = useI18n();
   const label = labelOf(row, t);
   const metrics = metricsOf(row, t);
+  const timingCount =
+    (row.kind === 'request' && row.usage) ||
+    (row.kind === 'tool' && row.subagentSummary)
+      ? metrics.length - 1
+      : metrics.length;
+  const toolTitle = row.kind === 'tool' ? row.block.title : undefined;
+  const repeatsTool =
+    row.kind === 'tool' &&
+    !!row.block.toolName &&
+    (!toolTitle ||
+      toolTitle.split(':', 1)[0]!.trim().replaceAll('_', '').toLowerCase() ===
+        row.block.toolName.replaceAll('_', '').toLowerCase());
   return (
     <div
       className={`${styles.record} ${selected ? styles.selected : ''}`}
@@ -2084,10 +2145,15 @@ function RecordRow({
           aria-hidden="true"
         />
       )}
-      <span className={`${styles.badge} ${label.badgeTone ?? ''}`}>
-        {label.badge}
-      </span>
-      <span className={`${styles.text} ${label.faint ? styles.faint : ''}`}>
+      {!repeatsTool && (
+        <span className={`${styles.badge} ${label.badgeTone ?? ''}`}>
+          {label.badge}
+        </span>
+      )}
+      <span
+        className={`${styles.text} ${label.faint ? styles.faint : ''} ${repeatsTool ? (label.badgeTone ?? '') : ''}`}
+        title={repeatsTool ? label.badge : undefined}
+      >
         {label.text}
       </span>
       {unresolvedParent && (
@@ -2120,7 +2186,8 @@ function RecordRow({
         data-testid="trajectory-row-metrics"
         title={metrics.length > 0 ? metrics.join(' · ') : undefined}
       >
-        {metrics.length > 0 ? metrics.join(' · ') : '—'}
+        {metrics.slice(0, timingCount).join(' · ')}
+        {metrics.length > timingCount && <span>{metrics[timingCount]}</span>}
       </span>
     </div>
   );

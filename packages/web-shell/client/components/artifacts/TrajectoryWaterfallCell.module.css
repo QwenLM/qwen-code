@@ -15,13 +15,6 @@
   --traj-subagent: #199e70;
 }
 
-.missing {
-  display: flex;
-  height: 100%;
-  align-items: center;
-  justify-content: center;
-  color: var(--muted-foreground);
-}
 .bar {
   position: absolute;
   top: 12px;

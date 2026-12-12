@@ -394,6 +394,12 @@ import {
 import { SessionOverviewPanel } from './components/SessionOverviewPanel';
 import { RestartRecoveryPanel } from './components/RestartRecoveryPanel';
 import { createTrajectoryPageLoader } from './trajectory/transcriptPageLoader';
+import { OpenTrajectory } from './trajectory/TrajectoryLink';
+import {
+  chatTarget,
+  type ChatTarget,
+  type TrajectoryNavigation,
+} from './trajectory/trajectory-links';
 import { WorkspacesOverviewPanel } from './components/workspaces/WorkspacesOverviewPanel';
 import { WorkspaceLocation } from './components/workspaces/WorkspaceLocation';
 import {
@@ -26830,9 +26836,68 @@ export function App({
   });
   primaryContextControlsRef.current = primaryContextControls;
 
+  const [trajectoryJump, setTrajectoryJump] = useState<{
+    loader: TrajectoryNavigation['loader'];
+    target: ChatTarget;
+  }>();
+  const trajectorySession =
+    trajectoryAvailable && !managedMode && !activePanel && mainView === 'chat'
+      ? connection.sessionId
+      : undefined;
+  const chatLoader = trajectorySession
+    ? createTrajectoryPageLoader(
+        workspace.client,
+        trajectorySession,
+        sessionContextKey(connection.sessionContext),
+      )
+    : undefined;
+  const openFromChat = useCallback(
+    (target: ChatTarget) => {
+      if (
+        !trajectorySession ||
+        !chatLoader ||
+        currentSessionIdRef.current !== trajectorySession
+      )
+        return;
+      setTrajectoryJump({ loader: chatLoader, target: { ...target } });
+      openTrajectoryPanel(trajectorySession);
+    },
+    [trajectorySession, chatLoader, openTrajectoryPanel],
+  );
+  const jumpActive =
+    trajectorySession &&
+    chatLoader &&
+    artifactPanelOpen &&
+    activeArtifactPanelTabId === trajectoryTabId(trajectorySession) &&
+    trajectoryJump?.loader === chatLoader;
+  useEffect(() => {
+    if (trajectoryJump && !jumpActive) setTrajectoryJump(undefined);
+  }, [trajectoryJump, jumpActive]);
+  const trajectoryNavigation: TrajectoryNavigation | undefined =
+    trajectorySession && chatLoader
+      ? {
+          sessionId: trajectorySession,
+          loader: chatLoader,
+          target: jumpActive ? trajectoryJump.target : undefined,
+          consume: () => setTrajectoryJump(undefined),
+          locate: (row) => {
+            if (currentSessionIdRef.current !== trajectorySession) return false;
+            const hit = chatTarget(messagesRef.current, row);
+            if (
+              !hit ||
+              !messageListRef.current?.scrollToMessage(hit.id, hit.callId)
+            )
+              return false;
+            if (useFloatingArtifactPanel) closeArtifactPanel();
+            else setArtifactPanelFullscreen(false);
+            return true;
+          },
+        }
+      : undefined;
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
+    trajectoryNavigation,
     onSelectTurnCallsPrompt: openTurnCalls,
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
@@ -29870,7 +29935,9 @@ export function App({
                               <TurnCallsProvider
                                 onOpen={showToolCalls ? openTurnCalls : undefined}
                               >
-                                {messageListContent}
+                                <OpenTrajectory.Provider value={trajectorySession ? openFromChat : undefined}>
+                                  {messageListContent}
+                                </OpenTrajectory.Provider>
                               </TurnCallsProvider>
                             );
                             const messageListWithWorkflowDetails = (

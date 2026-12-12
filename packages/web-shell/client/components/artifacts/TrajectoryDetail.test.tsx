@@ -145,6 +145,40 @@ it('shows input and output together without tabs', async () => {
   expect(fact(container, 'Tool')?.textContent).toBe('read_file');
 });
 
+it('keeps search inputs and explicit null in raw JSON alongside the parallel group', async () => {
+  const row = tool({ path: '/src', pattern: 'needle' }, null, 'grep_search');
+  row.timing = { startedAt: 100, durationMs: 1000 };
+  const other = {
+    ...tool({}, undefined),
+    key: 'tool:2',
+    timing: { startedAt: 600, durationMs: 1500 },
+  };
+  other.block.toolCallId = 'call_2';
+  const { container } = await mount({ row, rows: [row, other] });
+  expect(fact(container, 'Path')?.textContent).toBe('/src');
+  expect(fact(container, 'Search pattern')?.textContent).toBe('needle');
+  expect(fact(container, 'Group wall time')?.textContent).toMatch(/^2(\.0)?s$/);
+  expect(section(container, 'parallel')?.textContent).toContain('call_2');
+  expect(section(container, 'raw')?.textContent).toContain('"rawOutput": null');
+});
+
+it('puts an edit diff ahead of raw arguments and reports an unavailable chat target', async () => {
+  const row = tool(
+    { file_path: 'x', old_string: 'before', new_string: 'after' },
+    undefined,
+    'edit',
+  );
+  const { container } = await mount({ row, onLocateChat: () => false });
+  expect(section(container, 'input')?.tagName).toBe('DETAILS');
+  expect(section(container, 'output')?.textContent).toContain('after');
+  expect(section(container, 'raw')?.textContent).toContain('old_string');
+  const jump = [...container.querySelectorAll('button')].find(
+    (b) => b.textContent === 'Show in chat',
+  );
+  act(() => jump!.click());
+  expect(container.textContent).toContain('No unique match');
+});
+
 it('reads a shell call as its command and output', async () => {
   const container = await render(
     tool({ command: 'ls -la', description: 'List' }, 'total 0\n', 'Shell'),

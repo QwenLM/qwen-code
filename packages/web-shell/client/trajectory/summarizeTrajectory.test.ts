@@ -85,7 +85,20 @@ describe('summarizeTrajectory', () => {
         tool('W', undefined, undefined, 'cancelled'),
       ]),
     );
-    expect(summary).toEqual({
+    expect(summary.longest.map((call) => call.key)).toEqual([
+      'A',
+      'S',
+      'X',
+      'Y',
+      'B',
+    ]);
+    expect(summary.longest.map((call) => call.value)).toEqual([
+      1000, 600, 600, 600, 500,
+    ]);
+    expect(summary).toMatchObject({
+      mostTokens: [],
+      requestActiveMs: 1500,
+      toolActiveMs: 800,
       turnCount: 1,
       requestCount: 3,
       toolCount: 4,
@@ -98,6 +111,36 @@ describe('summarizeTrajectory', () => {
       missingStartCount: 1,
       missingTimingCount: 1,
     });
+  });
+
+  it('ranks reported main usage only and never adds cached input twice', () => {
+    const rows = [
+      request('A', 0, T, 1),
+      request('B', 0, T, 1),
+      request('S', 1, T, 1),
+    ];
+    for (const row of rows) {
+      if (row.kind === 'request')
+        row.usage =
+          row.key === 'A'
+            ? { inputTokens: 10, outputTokens: 2, cachedTokens: 9 }
+            : { inputTokens: 9, outputTokens: 5 };
+    }
+    const summary = summarizeTrajectory(trajectory(rows));
+    expect(summary.tokens).toEqual({
+      input: 19,
+      output: 7,
+      cached: 9,
+      reports: 2,
+    });
+    expect(summary.mostTokens.map(({ key, value }) => [key, value])).toEqual([
+      ['B', 14],
+      ['A', 12],
+    ]);
+    expect(rows.map((row) => row.key)).toEqual(['A', 'B', 'S']);
+    expect(
+      summarizeTrajectory(trajectory(rows.slice(1))).tokens?.cached,
+    ).toBeUndefined();
   });
 
   it('keeps missing starts distinct from missing durations', () => {

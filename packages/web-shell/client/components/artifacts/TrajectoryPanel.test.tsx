@@ -205,11 +205,51 @@ function toolCall(
       _meta: {
         qwenTranscript: { sourceRecordIds: [recordId] },
         'qwen.session.recordId': recordId,
-        qwenToolName: toolName,
+        toolName,
       },
     },
   } as unknown as DaemonEvent;
 }
+
+it.each(['own', 'foreign'])(
+  'only links a matching session loader: %s',
+  async (scope) => {
+    const client = {
+      getSessionTranscriptPage: async () =>
+        page([toolCall('same', 'read_file', 'Read note', 'r')]),
+    };
+    const loader = createTrajectoryPageLoader(client, 'session', 'own');
+    const consume = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <TrajectoryPanel
+            loadPage={loader}
+            navigation={{
+              sessionId: 'session',
+              loader: createTrajectoryPageLoader(client, 'session', scope),
+              target: { callId: 'same' },
+              consume,
+              locate: () => true,
+            }}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const row = container.querySelector<HTMLElement>('[data-row-key]')!;
+    expect(row.textContent).toContain('Read note');
+    expect(consume).toHaveBeenCalledTimes(scope === 'own' ? 1 : 0);
+    expect(row.getAttribute('aria-selected')).toBe(String(scope === 'own'));
+    act(() => row.click());
+    expect(container.textContent).toContain(
+      scope === 'own' ? 'Show in chat' : 'No unique match',
+    );
+  },
+);
 
 function timingFrame(
   timing: Record<string, unknown>,
@@ -1488,7 +1528,7 @@ describe('TrajectoryPanel', () => {
     expect(body).toContain('First token');
   });
 
-  it('shows a dash where no duration was recorded', async () => {
+  it('keeps the prompt and tool title once without untimed placeholders', async () => {
     const container = await render(async () =>
       page([
         userText('go', 'rec-1'),
@@ -1498,7 +1538,18 @@ describe('TrajectoryPanel', () => {
 
     // An in-flight call, or a session older than timing frames, has no
     // duration to show — and none is invented from arrival times.
-    expect(metricsOf(container)).toContain('—');
+    expect(metricsOf(container)).toEqual(['', '']);
+    const turn = container.querySelector('[data-testid="trajectory-turn"]')!;
+    expect(turn.textContent).not.toContain('go');
+    expect(
+      text(container.querySelector('[data-testid="trajectory-row-user"]')),
+    ).toContain('go');
+    expect(
+      text(container.querySelector('[data-testid="trajectory-row-tool"]')),
+    ).toBe('ReadFile: note.txt');
+    expect(turn.textContent).not.toContain('—');
+    await act(async () => turn.querySelector('button')!.click());
+    expect(turn.textContent).toContain('go');
     expect(container.textContent).not.toContain('0ms');
     expect(container.textContent).not.toContain('NaN');
   });
@@ -1541,7 +1592,7 @@ describe('TrajectoryPanel', () => {
     ).toContain('Recorded durations have no start time');
     expect(
       text(container.querySelector('[data-testid="trajectory-metrics"]')),
-    ).toMatch(/^—elapsed/);
+    ).toMatch(/^Loaded window —elapsed/);
     await openAbout(container);
     expect(document.body.textContent).toContain('1 without start');
   });
@@ -2763,7 +2814,13 @@ describe('collapsible trajectory', () => {
       )
         .find((row) => row.textContent?.includes('Inspect a file'))!
         .querySelector<HTMLButtonElement>('button')!;
-    await act(async () => turnButton().click());
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="trajectory-turn"] button',
+        )!
+        .click(),
+    );
     expect(turnButton().getAttribute('aria-expanded')).toBe('false');
     older = true;
     await act(async () =>

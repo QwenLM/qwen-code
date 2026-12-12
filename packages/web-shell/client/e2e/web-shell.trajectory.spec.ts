@@ -118,10 +118,10 @@ function transcriptEvents(turns: number, firstTurn = 1): DaemonEvent[] {
 /** Picks a facet in the toolbar's Filter popover, opening it when needed. */
 async function chooseFilter(
   page: Page,
-  group: 'Record type' | 'Execution status',
+  group: 'Record type' | 'Execution status' | 'Slow calls',
   option: string,
 ) {
-  const popover = page.getByRole('dialog');
+  const popover = page.locator('[role="dialog"][data-state="open"]');
   if (!(await popover.isVisible()))
     await page
       .locator('[data-trajectory-filters]')
@@ -135,10 +135,10 @@ async function chooseFilter(
 
 async function expectFilter(
   page: Page,
-  group: 'Record type' | 'Execution status',
+  group: 'Record type' | 'Execution status' | 'Slow calls',
   option: string,
 ) {
-  const popover = page.getByRole('dialog');
+  const popover = page.locator('[role="dialog"][data-state="open"]');
   if (!(await popover.isVisible()))
     await page
       .locator('[data-trajectory-filters]')
@@ -180,6 +180,77 @@ async function openTrajectory(
   await expect(grid).toBeVisible();
   return grid;
 }
+
+test('P3 links chat tools and replies to selected records and back', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const events = transcriptEvents(1);
+  events.push(
+    sessionUpdate({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Final response' },
+      _meta: recordMeta('final'),
+    }),
+  );
+  const scenario = createWebShellDaemonScenario({
+    events,
+    transcriptPage: { events },
+  });
+  await installMockDaemon(page, scenario, { baseURL: baseURL! });
+  await page.goto(`/session/${scenario.sessionId}`);
+  const chat = page.locator('[data-web-shell-message-list]');
+  const links = chat.getByRole('button', { name: 'Show in trajectory' });
+  await chat.getByRole('button', { name: 'Expand steps' }).click();
+  await expect(links).toHaveCount(2);
+  await links.first().click();
+  const grid = page.getByTestId('trajectory-rows');
+  const selected = grid.locator('[aria-selected="true"]');
+  await expect(selected).toContainText('note-1.txt');
+  await selected.click();
+  const detail = page.getByTestId('trajectory-detail');
+  await detail.getByText('Raw JSON').click();
+  await expect(detail.locator('[data-section="raw"] pre')).toContainText(
+    'file_path',
+  );
+  await detail.getByRole('button', { name: 'Show in chat' }).click();
+  await expect(chat.locator('[class*="_flash_"]')).toContainText('note-1.txt');
+  await links.last().click();
+  await expect(selected).toContainText('Final response');
+  await selected.click();
+  await detail.getByRole('button', { name: 'Show in chat' }).click();
+  await expect(chat.locator('[class*="_flash_"]')).toContainText(
+    'Final response',
+  );
+});
+
+test('P3 does not guess by text or ordinal across history windows', async ({
+  page,
+  baseURL,
+}) => {
+  const answer = (id: string) =>
+    sessionUpdate({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Same reply' },
+      _meta: recordMeta(id),
+    });
+  const prompt = transcriptEvents(1)[0]!;
+  const scenario = createWebShellDaemonScenario({
+    events: [prompt, answer('chat')],
+    transcriptPage: { events: [prompt, answer('trajectory')] },
+  });
+  await installMockDaemon(page, scenario, { baseURL: baseURL! });
+  await page.goto(`/session/${scenario.sessionId}`);
+  await page.getByRole('button', { name: 'Show in trajectory' }).click();
+  const panel = page.getByTestId('trajectory-panel');
+  await expect(panel.getByText(/No unique match/)).toBeVisible();
+  await expect(panel.locator('[aria-selected="true"]')).toHaveCount(0);
+  await panel.getByText('Same reply').click();
+  const detail = page.getByTestId('trajectory-detail');
+  await detail.getByRole('button', { name: 'Show in chat' }).click();
+  await expect(detail.getByText(/No unique match/)).toBeVisible();
+});
 
 function overviewSpans(page: Page): Locator {
   return page.locator(
@@ -225,6 +296,85 @@ function mountedRows(page: Page): Locator {
 }
 
 test.describe('trajectory panel', () => {
+  test('P4 shows recorded trends and reveals insight rows', async ({
+    page,
+    baseURL,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const usage = (inputTokens: number) =>
+      sessionUpdate({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: { usage: { inputTokens, outputTokens: 13 } },
+      });
+    const events = [
+      ...transcriptEvents(1),
+      usage(1000),
+      ...transcriptEvents(1, 2),
+      usage(2500),
+      sessionUpdate({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Compressed history' },
+        _meta: {
+          ...recordMeta('compressed'),
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: 2600,
+            newTokenCount: 800,
+            newTokenCountIsEstimated: true,
+          },
+        },
+      }),
+      ...transcriptEvents(20, 3),
+      usage(2500),
+    ];
+    const grid = await openTrajectory(page, baseURL!, {
+      transcriptPage: { events },
+    });
+    await resizePanel(page, 320);
+    const panel = page.getByTestId('trajectory-panel');
+    const button = (name: string) =>
+      panel.getByRole('button', { name, exact: true });
+    await button('Tokens').click();
+    await expect(button('2513 #2')).toBeVisible();
+    await expect(panel.getByLabel('Not recorded').first()).toBeVisible();
+    const last = button('2513 #22');
+    await expect(last).not.toBeInViewport();
+    await last.click();
+    await expect(last).toHaveAttribute('aria-current', 'true');
+    for (const [view, point] of [
+      ['Tokens', '2513 #22'],
+      ['Context', '2500 #22'],
+    ] as const) {
+      await button('Duration').click();
+      await button(view).click();
+      await expect(button(point)).toHaveAttribute('aria-current', 'true');
+      await expect(button(point)).toBeInViewport({ ratio: 0.95 });
+    }
+    await button('Context').click();
+    await expect(button('2500 #2')).toBeVisible();
+    await button('2600 → ~800 ↓ Compression').click();
+    await expect(await activeRowOf(page, grid)).toContainText(
+      'Compressed history',
+    );
+    const toggle = panel.getByRole('button', { name: /Insights \(1\)/ });
+    await toggle.click();
+    await panel
+      .getByRole('button', { name: /Input tokens ≥ 2×.*1000 → 2500/ })
+      .click();
+    const active = await activeRowOf(page, grid);
+    await expect(active.getByTestId('trajectory-row-request')).toHaveAttribute(
+      'data-row-key',
+      'req:rec-2-timing',
+    );
+    await panel.screenshot({
+      path: resolve(process.cwd(), '../../.qwen/e2e-tests/trajectory-p4.png'),
+    });
+    await toggle.click();
+    await button('Duration').click();
+    await expect(page.getByTestId('trajectory-overview')).toBeVisible();
+  });
+
   test('preserves a paused execution anchor through live updates and collapse @smoke', async ({
     page,
   }, testInfo) => {
@@ -594,6 +744,27 @@ test.describe('trajectory panel', () => {
         '../../.qwen/e2e-tests/trajectory-pr1',
       );
       mkdirSync(output, { recursive: true });
+      const checkTiming = async (waterfall: boolean) => {
+        const request = panel.getByTestId('trajectory-row-request').last();
+        const metrics = request.getByTestId('trajectory-row-metrics');
+        await expect(metrics).toContainText(
+          /1\.0s · (First token|首 token) 440ms/,
+        );
+        expect(
+          await metrics.evaluate((el) =>
+            parseFloat(getComputedStyle(el).fontSize),
+          ),
+        ).toBeGreaterThanOrEqual(11);
+        expect(
+          await metrics.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBeLessThanOrEqual(1);
+        expect(
+          await request.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBeLessThanOrEqual(1);
+        await expect(
+          request.getByTestId('trajectory-waterfall-cell'),
+        ).toBeVisible({ visible: waterfall });
+      };
       for (const width of [320, 480, 960]) {
         const current = (await panel.boundingBox())!.width;
         const handle = (await resizeHandle.boundingBox())!;
@@ -606,6 +777,7 @@ test.describe('trajectory panel', () => {
         await expect
           .poll(async () => Math.round((await panel.boundingBox())!.width))
           .toBe(width);
+        await expect(panel.getByTestId('trajectory-totals')).toBeInViewport();
         await expect(panel.getByTestId('trajectory-mode-active')).toBeVisible();
         await expect(panel.getByTestId('trajectory-mode-clock')).toBeVisible();
         const request = panel.getByTestId('trajectory-row-request').last();
@@ -615,6 +787,7 @@ test.describe('trajectory panel', () => {
         const metricsBox = (await request
           .getByTestId('trajectory-row-metrics')
           .boundingBox())!;
+        await checkTiming(width === 960);
         expect(labelBox.width).toBeGreaterThanOrEqual(95);
         expect(metricsBox.y).toBeGreaterThanOrEqual(rowBox.y - 1);
         expect(metricsBox.y + metricsBox.height).toBeLessThanOrEqual(
@@ -631,6 +804,11 @@ test.describe('trajectory panel', () => {
           path: resolve(output, `${language}-${theme}-${width}.png`),
         });
         if (width === 320) {
+          for (const action of ['in', 'out', 'reset']) {
+            const zoom = panel.getByTestId(`trajectory-zoom-${action}`);
+            const box = (await zoom.boundingBox())!;
+            expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(24);
+          }
           const gridY = (await panel
             .getByTestId('trajectory-rows')
             .boundingBox())!.y;
@@ -649,6 +827,7 @@ test.describe('trajectory panel', () => {
         await panel.getByTestId('trajectory-row-tool').last().click();
         const inspector = panel.getByTestId('trajectory-detail');
         await expect(inspector).toBeVisible();
+        await checkTiming(false);
         const evidenceDir = resolve(
           process.cwd(),
           '../../.qwen/e2e-tests/trajectory-pr2',
@@ -717,9 +896,9 @@ test.describe('trajectory panel', () => {
     });
     await panel.getByRole('button', { name: 'Refresh' }).click();
     await panel.getByTestId('trajectory-warnings').click();
-    await expect(page.getByRole('dialog')).toContainText(
-      'Refresh failed; showing the last successful read',
-    );
+    await expect(
+      page.locator('[role="dialog"][data-state="open"]'),
+    ).toContainText('Refresh failed; showing the last successful read');
     await expect(panel.getByTestId('trajectory-rows')).toBeVisible();
     expect((await panel.getByTestId('trajectory-rows').boundingBox())!.y).toBe(
       gridY,
@@ -758,9 +937,12 @@ test.describe('trajectory panel', () => {
     await expect(lastRequest).toContainText(
       `${((1000 + TURNS) / 1000).toFixed(1)}s`,
     );
-    await expect(
-      page.locator('[data-testid="trajectory-row-tool"]').last(),
-    ).toContainText('read_file');
+    const tool = page.getByTestId('trajectory-row-tool').last();
+    await expect(tool.getByTitle('read_file')).toHaveText(
+      `ReadFile: note-${TURNS}.txt`,
+    );
+    await expect(tool).not.toContainText('read_file');
+    await expect(tool.getByTestId('trajectory-row-metrics')).toHaveText('60ms');
   });
 
   test('keeps its rows through the fullscreen toggle @smoke', async ({
@@ -898,6 +1080,52 @@ test.describe('trajectory panel', () => {
     await expect(
       page.locator('[data-testid="trajectory-span"][data-lane="1"]'),
     ).toHaveCount(TURNS);
+  });
+
+  test('filters slow calls and reveals both rankings in record order', async ({
+    page,
+  }, testInfo) => {
+    const events = transcriptEvents(3);
+    events.splice(
+      3,
+      0,
+      sessionUpdate({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: {
+          usage: { inputTokens: 123, outputTokens: 7, cachedReadTokens: 90 },
+        },
+      }),
+    );
+    const grid = await openTrajectory(
+      page,
+      String(testInfo.project.use.baseURL),
+      {
+        transcriptPage: { events },
+      },
+    );
+    const metrics = page.getByTestId('trajectory-metrics');
+    const before = await metrics.innerText();
+    await expectFilter(page, 'Slow calls', 'No threshold');
+    await chooseFilter(page, 'Slow calls', '≥ 5 s');
+    await expectFilter(page, 'Slow calls', '≥ 5 s');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('trajectory-row-request')).toHaveCount(0);
+    expect(await metrics.innerText()).toBe(before);
+    await metrics.click();
+    const stats = page.getByTestId('trajectory-statistics');
+    await expect(stats).toContainText('123 / 7 / 90');
+    await stats.getByRole('button').first().click();
+    await expect(await activeRowOf(page, grid)).toContainText('#3');
+    await expect(stats).toBeHidden();
+    await metrics.click();
+    await stats.getByRole('button', { name: /130$/ }).click();
+    await expect(await activeRowOf(page, grid)).toContainText('#1');
+    await expect(grid.getByTestId('trajectory-row-tool')).toHaveText([
+      /note-1/,
+      /note-2/,
+      /note-3/,
+    ]);
   });
 
   test('clicking a span selects and reveals its row @smoke', async ({

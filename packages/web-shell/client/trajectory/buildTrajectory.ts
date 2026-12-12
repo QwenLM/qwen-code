@@ -316,7 +316,10 @@ export function buildTrajectory(
       // The first counts reported after a round's frame are that round's.
       const request =
         usageRowIndex !== undefined ? rows[usageRowIndex] : undefined;
-      if (request?.kind === 'request') request.usage = entry.usage;
+      if (request?.kind === 'request') {
+        request.usage = entry.usage;
+        if (entry.missingUsage) request.missingUsage = entry.missingUsage;
+      }
       usageRowIndex = undefined;
     } else if (entry.timing.kind === 'request') {
       addRequest(entry.timing, entry.recordId);

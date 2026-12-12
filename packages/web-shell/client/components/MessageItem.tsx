@@ -248,6 +248,7 @@ export const MessageItem = memo(function MessageItem({
         return (
           <AssistantMessageRow
             messageId={message.id}
+            sourceRecordIds={message.sourceRecordIds}
             hookTurn={hookTurn}
             content={message.content}
             author={message.author}
@@ -649,6 +650,7 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
     case 'assistant':
       return (
         next.role === 'assistant' &&
+        stableJson(prev.sourceRecordIds) === stableJson(next.sourceRecordIds) &&
         prev.content === next.content &&
         prev.isStreaming === next.isStreaming &&
         agentMessagesEqual(prev.agentMessage, next.agentMessage)
