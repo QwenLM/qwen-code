@@ -619,6 +619,64 @@ describe('session-scan split audit lexing', () => {
     ]);
   });
 
+  it('recognises a generic parameter list that spans lines', () => {
+    const baseline = [
+      'fn f<',
+      '    T,',
+      '>(_: T) -> usize',
+      'where',
+      '    T: Copy,',
+      '{',
+      '    #[cfg(unix)]',
+      '    let v = 1;',
+      '    #[cfg(windows)]',
+      '    let v = 2;',
+      '    v',
+      '}',
+    ];
+    const swapped = baseline
+      .join('\n')
+      .replace('#[cfg(unix)]', '#[cfg(__T__)]')
+      .replace('#[cfg(windows)]', '#[cfg(unix)]')
+      .replace('#[cfg(__T__)]', '#[cfg(windows)]')
+      .split('\n');
+    expect(findings(baseline, baseline)).toEqual([]);
+    expect(findings(baseline, swapped)).toEqual([
+      'fn-body: f @ s.rs:1 differs',
+    ]);
+  });
+
+  it('allows blank and comment lines before the parameter list', () => {
+    for (const [leading, parameters] of [
+      ['fn f', '() -> usize {'],
+      ['fn', 'f() -> usize {'],
+    ]) {
+      for (const separator of ['', '// between', '/* between */']) {
+        const baseline = [
+          leading,
+          separator,
+          parameters,
+          '    #[cfg(unix)]',
+          '    let v = 1;',
+          '    #[cfg(windows)]',
+          '    let v = 2;',
+          '    v',
+          '}',
+        ];
+        const swapped = baseline
+          .join('\n')
+          .replace('#[cfg(unix)]', '#[cfg(__T__)]')
+          .replace('#[cfg(windows)]', '#[cfg(unix)]')
+          .replace('#[cfg(__T__)]', '#[cfg(windows)]')
+          .split('\n');
+        expect(findings(baseline, baseline)).toEqual([]);
+        expect(findings(baseline, swapped)).toEqual([
+          'fn-body: f @ s.rs:1 differs',
+        ]);
+      }
+    }
+  });
+
   it('fails closed on a container left open at end of file', () => {
     expect(() => keys(['struct S {', '    a: u32,'], [])).toThrow(
       /declaration struct S is still open at end of file/,

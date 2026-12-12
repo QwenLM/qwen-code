@@ -110,7 +110,9 @@ const ITEM_RE = new RegExp(
 const FN_RE = new RegExp(
   `^(\\s*)${VIS_RE}${MOD_RE}fn\\s+((?:r#)?[A-Za-z0-9_]+)\\s*(<[^>]*>)?\\(`,
 );
-const FN_START_RE = new RegExp(`^\\s*${VIS_RE}${MOD_RE}fn\\b`);
+const FN_HEAD_RE = new RegExp(
+  `^(\\s*)${VIS_RE}${MOD_RE}fn\\s+((?:r#)?[A-Za-z0-9_]+)`,
+);
 const FIELD_RE = new RegExp(`^\\s*${VIS_RE}((?:r#)?[A-Za-z0-9_]+)\\s*:(?!:)`);
 const VARIANT_RE = /^\s*((?:r#)?[A-Za-z0-9_]+)\s*(?:[,({=]|$)/;
 const TUPLE_FIELD_RE = new RegExp(`^\\s*${VIS_RE}[A-Za-z0-9_:<>, &\\[\\]()]`);
@@ -610,11 +612,8 @@ function fnBodies(lines) {
   const decl = code.map(maskGenerics);
   const out = new Map();
   for (let i = 0; i < lines.length; i++) {
-    const m =
-      decl[i].match(FN_RE) ??
-      (FN_START_RE.test(decl[i])
-        ? `${decl[i]} ${decl[i + 1] ?? ''}`.match(FN_RE)
-        : null);
+    let m = decl[i].match(FN_RE);
+    if (!m && code[i].trim()) m = code.slice(i).join(' ').match(FN_HEAD_RE);
     if (!m) continue;
     // Body-vs-declaration is a lexical property, not a textual one: a trailing
     // comment must not turn a one-liner into a multi-line body, and a wrapped
