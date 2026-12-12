@@ -22,10 +22,16 @@ export const chunk = (text: string): FakeEvent => ({
 export const turnComplete = (
   promptId: string,
   stopReason = 'end_turn',
+  outputTruncated?: true,
 ): FakeEvent => ({
   v: 1,
   type: 'turn_complete',
-  data: { sessionId: '', stopReason, promptId },
+  data: {
+    sessionId: '',
+    stopReason,
+    promptId,
+    ...(outputTruncated ? { outputTruncated } : {}),
+  },
 });
 export const turnError = (promptId: string, message: string): FakeEvent => ({
   v: 1,

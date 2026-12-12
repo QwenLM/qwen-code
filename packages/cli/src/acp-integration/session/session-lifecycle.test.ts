@@ -3907,12 +3907,19 @@ describe('Session', () => {
         )
         .mockResolvedValueOnce(createEmptyStream());
 
+      // Three cut-off responses exhaust the bounded retry, so the turn ends
+      // with the answer still truncated: the ACP reply says max_tokens and
+      // flags the truncation, even though the loop-protection branch itself
+      // resolved end_turn.
       await expect(
         session.prompt({
           sessionId: 'test-session-id',
           prompt: [{ type: 'text', text: 'write it' }],
         }),
-      ).resolves.toEqual({ stopReason: 'end_turn' });
+      ).resolves.toMatchObject({
+        stopReason: 'max_tokens',
+        _meta: { 'qwen.outputTruncated': true },
+      });
 
       expect(execute).not.toHaveBeenCalled();
       const sent = vi

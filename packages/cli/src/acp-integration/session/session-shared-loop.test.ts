@@ -1604,6 +1604,27 @@ describe('Session', () => {
       expect(result.stopReason).toBe(stopReason);
     });
 
+    it.each([
+      [undefined, FinishReason.MAX_TOKENS, 'max_tokens'],
+      [undefined, FinishReason.STOP, 'end_turn'],
+      [false, FinishReason.STOP, 'end_turn'],
+      [true, FinishReason.MAX_TOKENS, 'max_tokens'],
+    ] as const)(
+      'uses the final finish (continuation=%s, reason=%s) for %s',
+      async (isContinuation, reason, expected) => {
+        const events = [text('Half an ans')];
+        if (isContinuation !== undefined) {
+          events.push(finished(FinishReason.MAX_TOKENS), {
+            type: core.LlmEventType.Retry,
+            isContinuation,
+          } as unknown as RoundEvent);
+          if (!isContinuation) events.push(text('The whole answer, redone.'));
+        }
+        useSharedRounds([...events, finished(reason)]);
+        expect((await prompt()).stopReason).toBe(expected);
+      },
+    );
+
     it('rejects a prompt whose model round the client stopped as a loop', async () => {
       useSharedRounds([
         {
@@ -2042,27 +2063,33 @@ describe('Session', () => {
       expect(send).toHaveBeenCalledOnce();
     });
 
-    it('ends the turn when a tool asks to end it', async () => {
-      useTool(core.Kind.Other, 'goal_checkpoint');
-      runAcpToolBatchSpy.mockImplementation(
-        async (
-          host: unknown,
-          options: { requests: core.ToolCallRequestInfo[] },
-        ) => ({
-          ...(await runEachTool(host, options)),
-          stop: 'tool_ended_turn',
-        }),
-      );
-      const send = useSharedRounds([
-        toolCall({ id: 'call-end', name: 'goal_checkpoint', args: {} }),
-        finished(),
-      ]);
+    it.each([
+      [FinishReason.STOP, 'end_turn'],
+      [FinishReason.MAX_TOKENS, 'max_tokens'],
+    ] as const)(
+      'reports a tool-terminated turn with finish %s as %s',
+      async (finishReason, stopReason) => {
+        useTool(core.Kind.Other, 'goal_checkpoint');
+        runAcpToolBatchSpy.mockImplementation(
+          async (
+            host: unknown,
+            options: { requests: core.ToolCallRequestInfo[] },
+          ) => ({
+            ...(await runEachTool(host, options)),
+            stop: 'tool_ended_turn',
+          }),
+        );
+        const send = useSharedRounds([
+          toolCall({ id: 'call-end', name: 'goal_checkpoint', args: {} }),
+          finished(finishReason),
+        ]);
 
-      const result = await prompt();
+        const result = await prompt();
 
-      expect(result.stopReason).toBe('end_turn');
-      expect(send).toHaveBeenCalledOnce();
-    });
+        expect(result.stopReason).toBe(stopReason);
+        expect(send).toHaveBeenCalledOnce();
+      },
+    );
 
     it.each([
       {

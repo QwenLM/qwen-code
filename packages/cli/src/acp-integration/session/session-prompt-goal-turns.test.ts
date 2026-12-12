@@ -33,6 +33,7 @@ import { Session } from './Session.js';
 import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 
 import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
+import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 
 import type { Content, Part } from '@google/genai';
 
@@ -1636,6 +1637,34 @@ describe('Session', () => {
             });
           });
           expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
+        });
+
+        it('does not pause a Goal whose answer the output limit cut off', async () => {
+          const permit = { goalId: 'goal-1', revision: 1, turnId: 'cap' };
+          mockGoalRuntime.getSnapshot.mockReturnValue(
+            activeGoalSnapshot('running'),
+          );
+          mockGoalRuntime.permitForTurn.mockImplementation((key: string) =>
+            key === 'goal-runtime:cap' ? permit : undefined,
+          );
+          sharedRounds(() => [
+            { type: core.LlmEventType.Content, value: 'half an answer' },
+            {
+              type: core.LlmEventType.Finished,
+              value: { reason: FinishReason.MAX_TOKENS },
+            },
+          ]);
+
+          await boundGoalHost!.startGoalTurn({
+            permit,
+            continuationContext: 'check weather',
+          });
+
+          await vi.waitFor(() =>
+            expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit),
+          );
+          // An output cap must not pause the Goal.
+          expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
         });
 
         it('hands back a runtime continuation whose request never went out', async () => {
