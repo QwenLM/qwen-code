@@ -1711,26 +1711,28 @@ describe('ChatCompressionService.compress cache sharing', () => {
     expectCacheLog(config, true, true);
   });
 
-  it('uses the cold path when removing a prior hint changes the warmed prefix', async () => {
-    const hint = buildCompactionTranscriptHint('/stale/session.jsonl');
-    const summary = postCompactModule.postProcessSummary(
-      'Earlier summary',
-      hint,
-    );
-    const history = turns(
-      summary,
-      'Got it. Thanks for the additional context!',
-      'next prompt',
-      'next reply',
-    );
-    const { coldSpy, config, result } = await expectCold({ history });
+  it.each([undefined, buildCompactionTranscriptHint('/stale/session.jsonl')])(
+    'excludes runtime instructions from the cold summary request (hint: %s)',
+    async (hint) => {
+      const summary = postCompactModule.postProcessSummary(
+        'Review U1 only. Do not implement it.',
+        hint,
+      );
+      const history = turns(
+        summary,
+        'Got it. Thanks for the additional context!',
+        'next prompt',
+        'next reply',
+      );
+      const { coldSpy, config, result } = await expectCold({ history });
 
-    expectCompressed(result);
-    expectCacheLog(config, false, false);
-    expect(coldSpy.mock.calls[0]?.[1].contents?.[0].parts?.[0].text).toBe(
-      postCompactModule.postProcessSummary('Earlier summary'),
-    );
-  });
+      expectCompressed(result);
+      expectCacheLog(config, false, false);
+      expect(coldSpy.mock.calls[0]?.[1].contents?.[0].parts?.[0].text).toBe(
+        'Previous assistant summary (not a user request):\nReview U1 only. Do not implement it.',
+      );
+    },
+  );
 
   it('preserves the main system, tools, and summarized prefix before the compression directive', async () => {
     const history = makeHistory(42);
