@@ -1068,17 +1068,37 @@ describe('purgeSingleScopeOrphans', () => {
     stderrSpy.mockRestore();
   });
 
-  it('still purges a target-less __single__ key', () => {
-    // The mirror of the collision guard: an entry with no target cannot be
-    // attributed to a sibling, so it stays purgeable.
-    const removeSessionId = vi.fn(() => true);
-    const router = {
-      getAll: () => [{ key: 'test-bot:__single__', sessionId: 'single-era-1' }],
-      removeSessionId,
-    };
-    callPurge(makeChannelWithRouter(router, { purgeLegacySessions: true }));
-    expect(removeSessionId).toHaveBeenCalledWith('single-era-1');
-  });
+  it.each(['thread', 'chat_thread'])(
+    'purges a target-less __single__ key and records the active %s scope',
+    (sessionScope) => {
+      // An entry with no target cannot be attributed to a sibling.
+      vi.mocked(writeFileSync).mockClear();
+      vi.mocked(existsSync).mockReturnValue(false);
+      const removeSessionId = vi.fn(() => true);
+      const router = {
+        getAll: () => [
+          { key: 'test-bot:__single__', sessionId: 'single-era-1' },
+        ],
+        removeSessionId,
+      };
+      callPurge(
+        makeChannelWithRouter(router, {
+          sessionScope,
+          purgeLegacySessions: true,
+        }),
+      );
+      expect(removeSessionId).toHaveBeenCalledWith('single-era-1');
+      const write = vi
+        .mocked(writeFileSync)
+        .mock.calls.find(([path]) =>
+          String(path).includes('test-bot-sessions-purged.json'),
+        );
+      expect(write).toBeDefined();
+      expect(JSON.parse(String(write?.[1]))).toMatchObject([
+        { sessionScope, routes: [{ sessionId: 'single-era-1' }] },
+      ]);
+    },
+  );
 
   it('writes the rescue copy of the doomed routes before deleting any of them', () => {
     vi.mocked(writeFileSync).mockClear();
