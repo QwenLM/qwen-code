@@ -269,4 +269,4 @@ triage 询问“行尾原始 U+2028 切分后的空余段（或空行）是否�
 
 评审给出的验收变异只在**部分**嵌套拒绝下才可观测，而 `prlimit` 无法确定性造出该形态：`RLIMIT_NPROC` 按 UID 计数，因此每次创建都会被拒。用 `LD_PRELOAD` shim 在第 N 次 `pthread_create` 注入 `EAGAIN` 即可观测——`FAIL_AT=2/3/4` 时变异体输出 `status:"fallback"`，而修复后的 helper 输出 `status:"ok"` 且 3 条请求齐全；`FAIL_AT=0/1/5/6` 两臂完全一致。该注入需要 C shim 与编译器，故保留为本地对抗证据而非已提交测试；同一不变量的确定性常驻见证是缺失槽 merge 用例。
 
-本轮 Rust release 套件：**99/99**（`-D warnings`），含两条拒绝用例。§8.8–§8.9 的计数属于此前那次改动。
+本轮 Rust release 套件：**102/102**（`-D warnings`），含两条拒绝用例以及从 `main` 合入的上游用例。§8.8–§8.9 的计数属于此前那次改动。

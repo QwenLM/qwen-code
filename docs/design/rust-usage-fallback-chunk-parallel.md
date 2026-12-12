@@ -269,4 +269,4 @@ Measured mutation witnesses on the x64-linux helper (source and binary restored 
 
 The review's acceptance mutation is observable only under _partial_ nested refusal, which `prlimit` cannot produce deterministically: `RLIMIT_NPROC` is per-UID, so it refuses every creation. Injecting `EAGAIN` at the Nth `pthread_create` with an `LD_PRELOAD` shim makes it observable — at `FAIL_AT=2/3/4` the mutant emits `status:"fallback"` where the fixed helper emits `status:"ok"` with all 3 requests, while `FAIL_AT=0/1/5/6` are identical. That injection stays local adversarial evidence rather than a committed test because it needs a C shim and a compiler; the deterministic committed pin for the same invariant is the missing-slot merge test.
 
-Rust release suite after this round: **99/99** with `-D warnings`, including both refusal tests. The counts in §8.8–§8.9 belong to the earlier change.
+Rust release suite after this round: **102/102** with `-D warnings`, including both refusal tests and the upstream tests merged from `main`. The counts in §8.8–§8.9 belong to the earlier change.
