@@ -47,9 +47,8 @@ reused `executionCallId` with a different idempotency key is rejected.
 ## Lifecycle and fencing
 
 The record exposes `PREPARED`, `DISPATCHING`, `EXECUTING`,
-`CANCEL_REQUESTED`, `SETTLED`, and `UNKNOWN` states. Repository mutations
-split into three shapes: a fenced dispatch path, an open cancellation path,
-and a claim-less recovery path.
+`CANCEL_REQUESTED`, `SETTLED`, and `UNKNOWN` states. Dispatch writes require a claim. Cancellation and evidence-based recovery
+use separate operations that do not require one.
 
 The fenced path is `compareAndSet`. The caller presents its own dispatch
 owner and generation alongside the `expected` snapshot; the write succeeds
@@ -72,14 +71,14 @@ re-written as `DISPATCHING`. The legal transitions are `PREPARED` →
 record before the Runtime may physically start the Tool call — this ordering
 is what makes re-dispatching a taken-over `DISPATCHING` record safe),
 `EXECUTING` → `CANCEL_REQUESTED`, `DISPATCHING` / `EXECUTING` /
-`CANCEL_REQUESTED` → `SETTLED` or `UNKNOWN`, and `UNKNOWN` → `SETTLED`
-(recovery). The repository rejects every other move.
+`CANCEL_REQUESTED` → `SETTLED` or `UNKNOWN`. Evidence-based recovery can also
+move `EXECUTING`, `CANCEL_REQUESTED`, or `UNKNOWN` directly to `SETTLED`.
 
 Dispatch ownership moves only through `claimDispatch` and `renewDispatch`. A
 live claim blocks another owner. After expiry, a new owner increments the
 generation, making updates from the former owner stale; this takeover rule
-applies only to records whose execution never reached the Runtime. Taking
-over an `EXECUTING` or `CANCEL_REQUESTED` record never re-dispatches it: the
+applies only to records whose execution never reached the Runtime. Attempting to claim
+an expired `EXECUTING` or `CANCEL_REQUESTED` record never re-dispatches it: the
 physical Tool call may still be running, so the record transitions to
 `UNKNOWN`, keeps the expired claim for attestation, and grants no ownership.
 `UNKNOWN` records cannot be claimed or renewed. Lease expiry is decided by
@@ -97,11 +96,16 @@ settling it, so an in-flight `resolveUnknown` snapshot is invalidated and
 must be re-read. Cancellation intent is advisory until the claim holder
 settles with the actual result or with physical stop evidence.
 
-The recovery path is `resolveUnknown`, the only exit from `UNKNOWN`. It
+Explicit reconciliation uses `resolveUnknown`. It
 requires the complete immutable identity, the current record version and
 state `UNKNOWN`, and deliberately no dispatch claim: a takeover-fenced
 record's claim is expired by construction, so an adapter must not add a lease
 predicate to it. The settled record retains the last claim for attestation.
+
+During [Session adoption](managed-runtime-takeover-scan.md), terminal evidence
+from the original Runtime generation lets `resolveUnsettled` settle an
+`EXECUTING`, `CANCEL_REQUESTED`, or `UNKNOWN` record directly. It checks
+identity, version, and state and preserves the dispatch claim.
 
 A settled record requires an allowed execution status, result, and settlement
 time and is immutable after settlement. Result sequence numbers cannot move
@@ -128,16 +132,16 @@ redaction contract.
 - A live dispatch claim excludes another owner; an expired claim on a record
   that never reached the Runtime can be taken over only with a higher
   generation.
-- Settlement and dispatcher mutations require the caller to present the
-  stored owner and generation with an unexpired lease; a stale owner
+- On the fenced path, settlement and dispatcher mutations require the caller
+  to present the stored owner and generation with an unexpired lease; a stale owner
   presenting its old generation, or a caller that never claimed, is rejected
   even at the current record version.
 - State transitions never move backwards toward `PREPARED`, and only a
   `DISPATCHING` record may be re-written as `DISPATCHING`; the dispatcher's
   own `EXECUTING` → `UNKNOWN` report stays legal.
-- Taking over an expired `EXECUTING` or `CANCEL_REQUESTED` claim marks the
-  execution `UNKNOWN` instead of re-dispatching it; only `resolveUnknown`
-  settles it.
+- A dispatch retry on an expired `EXECUTING` or `CANCEL_REQUESTED` claim
+  fences it to `UNKNOWN`. Adoption can settle either state in one write when
+  the original Runtime supplies terminal evidence.
 - Cancellation intent does not require the dispatch claim, settles a
   never-dispatched execution immediately, survives ownership takeover, and
   cannot be dropped by a later replacement.
@@ -154,8 +158,8 @@ redaction contract.
 - Dispatch ownership cannot be renewed or mutated with a stale generation.
 - On the fenced path, a caller that does not present the stored dispatch
   owner and generation cannot settle or mutate the execution.
-- An expired `EXECUTING` or `CANCEL_REQUESTED` claim transitions to
-  `UNKNOWN` instead of a new dispatch.
+- Retrying dispatch on an expired `EXECUTING` or `CANCEL_REQUESTED` claim
+  fences the record to `UNKNOWN` without replay.
 - Cancellation intent is recordable without the dispatch claim and survives
   ownership takeover.
 - Immutable execution identity cannot be replaced through compare-and-set.
