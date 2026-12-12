@@ -859,6 +859,16 @@ describe('daemon-status-export', () => {
       // A hyphenated access key is a credential; `sort-key` stays benign because
       // the compound rule still requires an underscore before `key`.
       ['hyphenated access key', 'access-key=hyphenAccessKey99'],
+      // The authority puts no limit on segment count. A four-segment bound on
+      // the mirror leaked every one of these in all three entrances.
+      ['bare word five tails', 'TOKEN_A_B_C_D_E=tailFiveSecret99'],
+      ['bare word five tails colon', 'JWT_A_B_C_D_E: tailFiveColon99'],
+      [
+        'multi-prefix eight tails',
+        'MY_APP_TOKEN_A_B_C_D_E_F_G_H=tailEightSecret99',
+      ],
+      ['eight prefixes', 'A_B_C_D_E_F_G_H_JWT=eightPrefixSecret99'],
+      ['eight prefixes json', '{"A_B_C_D_E_F_G_H_COOKIE":"eightPrefixJson99"}'],
       // A wrapped Digest/SigV4 header keeps its credentials on folded
       // continuation lines; the structured-auth clause must cross them.
       [
@@ -970,6 +980,11 @@ describe('daemon-status-export', () => {
       'hyphenAccessKey99',
       'camelDbUrlSecret99',
       'camelRedisUri99',
+      'tailFiveSecret99',
+      'tailFiveColon99',
+      'tailEightSecret99',
+      'eightPrefixSecret99',
+      'eightPrefixJson99',
       'Sup3rS3cret',
     ];
     for (const [label, input] of shapes) {

@@ -94,7 +94,13 @@ const SECRET_ENV_SEGMENT_KEY = String.raw`[A-Za-z][A-Za-z0-9]{0,120}_(?:TOKEN|SE
 // No plural `S?`: the authority's whole-segment test does not match `TOKENS` or
 // `CREDENTIALS`, so `TOKENS_LIMIT=100000` / `CREDENTIALS_SUPPORTED=2` are limits,
 // not credentials, and must stay readable in a pasted report.
-const SECRET_ENV_NAME_KEY = String.raw`(?:[A-Za-z][A-Za-z0-9]{0,60}_){0,4}(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|AUTH_CONFIG|COOKIE)(?:_[A-Za-z0-9]{1,60}){0,4}`;
+// Eight segments per side, not four: the authority has no segment-count limit,
+// and a four-segment bound leaked `TOKEN_A_B_C_D_E` and `MY_APP_TOKEN_A_B_C_D_E`
+// in every entrance. The bound is what keeps the work per start position
+// constant — the prefix is tried at every position, so it must stay bounded,
+// while `_`-free segments make each attempt unambiguous. A name with more than
+// eight segments on either side is outside the mirror (documented residual).
+const SECRET_ENV_NAME_KEY = String.raw`(?:[A-Za-z][A-Za-z0-9]{0,60}_){0,8}(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|AUTH_CONFIG|COOKIE)(?:_[A-Za-z0-9]{1,60}){0,8}`;
 // `…_AUTH` / `…_KEY` require a preceding segment AND end the name: bare
 // `auth`/`key` are ordinary words, and the authority anchors these two as
 // `_(?:AUTH|KEY)$`, so neither a plural nor a trailing segment qualifies.
