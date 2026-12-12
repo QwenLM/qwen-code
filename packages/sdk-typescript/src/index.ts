@@ -341,6 +341,7 @@ export {
   type DaemonStatusReport,
   type DaemonUpdateStatus,
   type DaemonStatusReportDetail,
+  type DaemonStatusRequestOptions,
   type DaemonStatusReportIssue,
   type DaemonStatusReportLevel,
   type DaemonStatusReportSection,
