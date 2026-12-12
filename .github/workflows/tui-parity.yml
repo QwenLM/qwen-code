@@ -172,18 +172,21 @@ jobs:
               }
             } catch (error) {
               all();
-              const message =
+              const sanitize = (v) =>
+                String(v)
+                  .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ')
+                  .replace(/\s+/g, ' ')
+                  .trim();
+              const status = error?.status ? sanitize(`HTTP ${error.status}`) : '';
+              const rawMessage =
                 typeof error === 'string'
                   ? error
                   : typeof error?.message === 'string'
                     ? error.message
                     : '';
-              const detail = [error?.status ? `HTTP ${error.status}` : '', message]
+              const detail = [status, sanitize(rawMessage)]
                 .filter(Boolean)
                 .join(': ')
-                .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ')
-                .replace(/\s+/g, ' ')
-                .trim()
                 .slice(0, 300);
               reasons.add('Impact detection failed: conservative full acceptance');
               core.setFailed(

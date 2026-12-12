@@ -725,7 +725,10 @@ export async function actOnDecisions(client, targets, decisions) {
 }
 
 export function isRateLimitError(error) {
-  const text = `${error?.message ?? ''}\n${error?.stderr ?? ''}`;
+  const text =
+    typeof error === 'string'
+      ? error
+      : `${error?.message ?? ''}\n${error?.stderr ?? ''}`;
   return /(?:API )?rate limit (?:already )?exceeded|secondary rate limit|\bRATE_LIMITED\b/i.test(
     text,
   );

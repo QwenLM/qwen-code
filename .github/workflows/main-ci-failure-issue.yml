@@ -299,7 +299,9 @@ jobs:
                   )" && [[ -n "${matched}" ]]; then
                     pr="${matched}"
                     pr_number="$(jq -r '.number // empty' <<< "${pr}")"
-                    [[ -n "${pr_number}" ]] && break
+                    if [[ -n "${pr_number}" ]]; then
+                      break
+                    fi
                   fi
                 done
               fi

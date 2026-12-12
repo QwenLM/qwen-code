@@ -400,13 +400,15 @@ describe('TUI product evidence', () => {
     expect(rateLimited.outputs.reason).toBe(
       'Impact detection failed: conservative full acceptance',
     );
-    const nonStringError = await impact([], 0, 'pull_request', {
-      status: 502,
-      message: { nested: true },
-    });
-    expect(nonStringError.core.setFailed).toHaveBeenCalledWith(
-      'Cannot classify a complete PR diff (HTTP 502); full acceptance requested',
-    );
+    for (const err of [
+      { status: 502, message: { nested: true } },
+      { status: 502, message: ' \n\u202E\t ' },
+    ]) {
+      const res = await impact([], 0, 'pull_request', err);
+      expect(res.core.setFailed).toHaveBeenCalledWith(
+        'Cannot classify a complete PR diff (HTTP 502); full acceptance requested',
+      );
+    }
   });
 
   it.each(['schedule', 'workflow_dispatch'])(
