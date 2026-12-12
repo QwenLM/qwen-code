@@ -244,6 +244,26 @@ function collectDroppedFiles(dataTransfer: DataTransfer): File[] {
   return files;
 }
 
+// A stop click within this window of an activating click on the same composer
+// button is ignored. It covers the second click of a double-click and the
+// clicks key auto-repeat produces, and lets a deliberate later click through
+// even while the browser still counts it as part of the same multi-click.
+export const COMPOSER_CLICK_WINDOW_MS = 500;
+
+/** Enter with Shift, Alt, Ctrl or Meta: the composer's newline shortcuts. */
+function isModifiedEnter(event: {
+  key: string;
+  shiftKey: boolean;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+}): boolean {
+  return (
+    event.key === 'Enter' &&
+    (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey)
+  );
+}
+
 const ACTIVE_TOOLBAR_ACTIONS = [
   'approvalMode',
   'plan',
@@ -2442,8 +2462,12 @@ export const ChatEditor = memo(
     // Assigned below once insertVoiceText exists; useComposerCore awaits it
     // before a user-initiated submit so dictation lands in the sent message.
     const prepareVoiceSubmitRef = useRef<() => Promise<void>>(async () => {});
+    const lastStopActivationAtRef = useRef<number | null>(null);
     const core = useComposerCore({
-      onSubmit,
+      onSubmit: (...args) => {
+        lastStopActivationAtRef.current = null;
+        return onSubmit(...args);
+      },
       // Only install the finalizer while a capture is active (voiceActive
       // stays true through transcribing), so plain typed sends keep the
       // synchronous submit path.
@@ -3029,6 +3053,13 @@ export const ChatEditor = memo(
         if (pressWasTouchRef.current) event.preventDefault();
       },
     };
+    // `event.detail > 1` would drop every click of a rapid burst, so the
+    // duplicate-activation guard is a short window after the last activating
+    // click on the same composer button.
+    const lastActivationAtRef = useRef<number | null>(null);
+    const withinClickWindow = (lastActivationAt: number | null) =>
+      lastActivationAt !== null &&
+      performance.now() - lastActivationAt < COMPOSER_CLICK_WINDOW_MS;
     const [mobileFocused, setMobileFocused] = useState(false);
     const [expandedEditor, setExpandedEditor] = useState(false);
     const expandedSelectionRef = useRef<[number, number]>([0, 0]);
@@ -4886,8 +4917,21 @@ export const ChatEditor = memo(
                   data-web-shell-composer-stop
                   {...touchDownGuard}
                   aria-label={t('composerMobile.stop')}
+                  onKeyDown={(event) => {
+                    // A held key must not repeat the cancel, and a modified
+                    // Enter is the composer's newline shortcut: neither stops.
+                    if (
+                      (event.key === 'Enter' || event.key === ' ') &&
+                      (event.repeat || isModifiedEnter(event))
+                    ) {
+                      event.preventDefault();
+                    }
+                  }}
                   onClick={(event) => {
                     event.stopPropagation();
+                    if (withinClickWindow(lastStopActivationAtRef.current))
+                      return;
+                    lastStopActivationAtRef.current = performance.now();
                     onCancel?.();
                   }}
                 >
@@ -4911,11 +4955,28 @@ export const ChatEditor = memo(
               }
               data-web-shell-composer-submit
               {...touchDownGuard}
+              onKeyDown={(event) => {
+                // A held key must not repeat the press. In the stop role a
+                // modified Enter is the composer's newline shortcut, so it
+                // never cancels the turn.
+                if (
+                  (event.key === 'Enter' || event.key === ' ') &&
+                  (event.repeat || (stopAffordance && isModifiedEnter(event)))
+                ) {
+                  event.preventDefault();
+                }
+              }}
               onClick={(e) => {
                 e.stopPropagation();
-                if (submitLoading) {
+                // A retained draft must remain retryable after a refused send.
+                if (
+                  submitLoading ||
+                  (stopAffordance &&
+                    withinClickWindow(lastActivationAtRef.current))
+                ) {
                   return;
                 }
+                lastActivationAtRef.current = performance.now();
                 if (stopAffordance) {
                   onCancel?.();
                   return;
