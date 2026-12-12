@@ -14,6 +14,7 @@ import {
   nativeRaceRetainsValues,
   WS_A,
 } from './internal/testUtils.js';
+import { SessionAttachmentStore } from './sessionAttachments.js';
 import { BridgeChannelClosedError, BridgeTimeoutError } from './status.js';
 import { WorkspaceDrainingError } from './bridgeErrors.js';
 
@@ -106,7 +107,7 @@ describe('channel transport', () => {
     }
   });
 
-  it('retries a hanging teardown at the configured deadline without reopening the bridge', async () => {
+  it('forces a hanging teardown at the configured deadline and retries it on the next shutdown', async () => {
     vi.useFakeTimers();
     const handle = makeChannel();
     const cleanup = handle.channel.kill;
@@ -140,13 +141,14 @@ describe('channel transport', () => {
         timeoutMs: 40,
       });
       expect(killSync).toHaveBeenCalledOnce();
-      // Settled teardown can be retried, without duplicating an in-flight one.
+      // A channel-only failure is not cached: the next shutdown retries the
+      // teardown, and callers joining it share that attempt.
       const retry = bridge.shutdown();
       expect(retry).not.toBe(shutdown);
       expect(bridge.shutdown()).toBe(retry);
+      expect(kill).toHaveBeenCalledTimes(2);
       release();
       await expect(retry).resolves.toBeUndefined();
-      expect(kill).toHaveBeenCalledTimes(2);
       await expect(bridge.closeSession(sessionId)).rejects.toBeInstanceOf(
         WorkspaceDrainingError,
       );
@@ -182,20 +184,19 @@ describe('channel transport', () => {
           .catch((reason: unknown) => reason);
         expect(kill).toHaveBeenCalledOnce();
         expect(killSync).toHaveBeenCalledOnce();
-        expect(error).toBeInstanceOf(AggregateError);
-        expect(error).toMatchObject({
+        const teardownFailure = {
           message: 'ACP channel teardown failed (bridge shutdown)',
           errors: [failure, forceFailure],
-        });
+        };
+        expect(error).toBeInstanceOf(AggregateError);
+        expect(error).toMatchObject(teardownFailure);
+        // Both stages fail again, so the retried shutdown reports them again.
         const retryError = await bridge
           .shutdown()
           .catch((reason: unknown) => reason);
         expect(retryError).not.toBe(error);
         expect(retryError).toBeInstanceOf(AggregateError);
-        expect(retryError).toMatchObject({
-          message: 'ACP channel teardown failed (bridge shutdown)',
-          errors: [failure, forceFailure],
-        });
+        expect(retryError).toMatchObject(teardownFailure);
         expect(kill).toHaveBeenCalledTimes(2);
         expect(killSync).toHaveBeenCalledTimes(2);
       } finally {
@@ -203,6 +204,27 @@ describe('channel transport', () => {
       }
     },
   );
+
+  it('replays a shutdown failure that session cleanup caused instead of retrying it', async () => {
+    const handle = makeChannel();
+    const failure = new Error('attachment cleanup EACCES');
+    const close = vi
+      .spyOn(SessionAttachmentStore.prototype, 'close')
+      .mockRejectedValue(failure);
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const first = bridge.shutdown();
+      await expect(first).rejects.toBe(failure);
+      // Session cleanup cannot be replayed: with nothing left to close, the
+      // next shutdowns replay the failure instead of running the teardown again.
+      expect(bridge.shutdown()).toBe(first);
+      await expect(bridge.shutdown()).rejects.toBe(failure);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      close.mockRestore();
+    }
+  });
 
   it('maps rejected transport failure to channel-closed before process exit', async () => {
     let rejectTransport!: (error: Error) => void;

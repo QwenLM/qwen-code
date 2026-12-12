@@ -14,6 +14,10 @@ import com.alibaba.qwen.code.managedagent.session.OwnerSubscriptions;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.actuate.health.Health;
+import org.springframework.boot.actuate.health.HealthIndicator;
+import org.springframework.boot.actuate.health.Status;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder;
@@ -155,26 +159,55 @@ public class EventTransportConfiguration {
     public ScheduledFuture<?> eventTransportOwnerReconcileTask(
             @Qualifier("eventTransportScheduler")
                     ThreadPoolTaskScheduler eventTransportScheduler,
+            RocketMqEventClients provider,
             OwnerSubscriptions owners,
-            // Ensures the owner consumer is bound before the first tick.
+            // Ensures both consumer lanes are registered before the first tick.
             @Qualifier("eventTransportOwnerConsumer")
                     EventSubscriptions ownerConsumer,
+            @Qualifier("eventTransportWakeBootstrapConsumer")
+                    EventSubscriptions wakeBootstrapConsumer,
             ManagedAgentProperties properties) {
-        return eventTransportScheduler.scheduleWithFixedDelay(owners::reconcile,
-                properties.getEventTransport().getOwnerReconcileInterval());
+        return eventTransportScheduler.scheduleWithFixedDelay(() -> {
+            if (provider.reconnectIfNeeded() || provider.isConnected()) {
+                owners.reconcile();
+            }
+        }, properties.getEventTransport().getOwnerReconcileInterval());
     }
 
-    // #13200 hardening: fail fast at startup on a broker that cannot serve
-    // LiteTopics (needs RocketMQ 5.5.0+ with enableLmq), instead of silently
-    // degrading to a classic topic. This probe subscribes and unsubscribes and
-    // writes nothing; the send probe below writes one message. Building the
-    // consumer also catches an unreachable or non-gRPC (classic 4.x) broker.
+    /**
+     * {@code eventTransport}: surfaces degraded or misconfigured broker state
+     * without entering the readiness group, because EventTransport is
+     * best-effort and SQL remains authoritative. Actuator is optional.
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.health.HealthIndicator")
+    static class TransportHealth {
+        private static final Status DEGRADED = new Status("DEGRADED");
 
-    // The subscription probe passes on a NORMAL topic too — a group binds to
-    // a topic whatever its message type — and every envelope would then be
-    // refused at send time. One synchronous send to the probe's own lite
-    // topic is refused by a topic that is not LITE, so that misconfiguration
-    // fails startup instead. Nothing consumes the probe lite topic beyond
-    // the subscription probe's own brief subscribe, whose listener only
-    // acknowledges; the broker expires it.
+        @Bean
+        HealthIndicator eventTransportHealthIndicator(RocketMqEventClients provider) {
+            return () -> {
+                RocketMqEventClients.StatusSnapshot status = provider.status();
+                Health.Builder builder = switch (status.state()) {
+                    case CONNECTED -> Health.up();
+                    case DEGRADED_UNREACHABLE, DEGRADED_MISCONFIGURED -> Health.status(DEGRADED);
+                    case IDLE, CLOSED -> Health.unknown();
+                };
+                builder.withDetail("state", status.state().name())
+                        .withDetail("endpoints", status.endpoints())
+                        .withDetail("topic", status.topic())
+                        .withDetail("reconnectAttempts", status.reconnectAttempts());
+                if (status.lastError() != null) {
+                    builder.withDetail("lastError", status.lastError());
+                }
+                return builder.build();
+            };
+        }
+    }
+
+    // #13200 / #14249 startup probes: fail fast on a broker that answers and
+    // refuses LiteTopics, the LITE topic message type, or a required LITE
+    // group, instead of silently degrading. When the broker is unreachable at
+    // startup (nothing answers), start degraded and re-run both probes in the
+    // background before carrying traffic.
 }
