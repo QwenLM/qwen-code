@@ -57,6 +57,11 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text('<!DOCTYPE x><testsuites/>')
     assert not m['slow_tests']()
 assert len(m['top20']({str(x): x for x in range(22)})) == 20
+def cache_note(text):
+    return dict(annotation_level='notice', title='CI workspace cache', message=text)
+hit = cache_note('core=1 cli=0 web-shell=1')
+for invalid in ([], [hit, hit], [cache_note('')], [cache_note('core=1 cli=2 web-shell=1')], [cache_note(hit['message'] + ' extra')]):
+    assert m['workspace_cache']({'check_run_url': 'checks/3'}, lambda _: invalid) is None
 def get(path):
     if path == 'rules/branches/main':
         return []
@@ -67,6 +72,9 @@ def get(path):
                          created_at='2026-12-09T00:00:00Z') for i in (1, 2)]
         return dict(total_count=len(runs), workflow_runs=runs)
     if '/annotations?' in path:
+        if '/3/' in path:
+            return [hit]
+        assert '/4/' not in path, 'skipped workspace restores have no measurements'
         title, message = ('CI linter archive', 'hit') if '/1/' in path else ('CI slow tests', slow)
         return [dict(annotation_level='notice', title=title, message=message)]
     assert 'jobs?filter=all' in path
@@ -77,6 +85,10 @@ def get(path):
         if name == m['BUILD']:
             job['steps'] = [dict(name=step, conclusion='skipped' if step.startswith('Pack') else 'success')
                             for step in ('Restore the build cache', 'Build', 'Pack the build cache')]
+            restored = '/runs/1/' in path
+            job['check_run_url'] = 'checks/3' if restored else 'checks/4'
+            job['steps'].append(dict(name='Restore large workspace outputs',
+                                     conclusion='success' if restored else 'skipped'))
         if name in m['NO_AK']:
             job['steps'] = [dict(name='Run required no-AK integration gate',
                                  conclusion='skipped' if '/runs/2/' in path else 'success')]
@@ -94,7 +106,13 @@ m['report'](date(2026,12,10), get)
     expect(pr).toContain('15-minute target missed');
     expect(pr).toContain('1 / 15.00 / 15.00');
     expect(pr).toContain('Excluded 1 due to');
-    expect(pr).toContain('including fallback: 2/2 (100%)');
+    expect(pr).toContain(
+      'Shared tree and scoped cache restore including fallback: 2/2 (100%)',
+    );
+    expect(pr).toContain('Core dist cache: 1/1 (100%)');
+    expect(pr).toContain('CLI dist cache: 0/1 (0%)');
+    expect(pr).toContain('Web Shell dist cache: 1/1 (100%)');
+    expect(push).not.toContain('dist cache');
     expect(pr).toContain('archive cache: 2/2 (100%)');
     expect(pr).toContain('4.00 runner-min');
     expect(pr).toContain('91.50s `packages/core/src/slow.test.ts`');

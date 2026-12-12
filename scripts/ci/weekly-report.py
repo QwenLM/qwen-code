@@ -88,8 +88,17 @@ def measurements(job, get):
     notes = get(f"check-runs/{int(check)}/annotations?per_page=50")
     for note in notes:
         message = note.get("message", "")
-        if note.get("annotation_level") == "notice" and len(message) <= 5000:
-            yield note.get("title"), message
+        if note.get("annotation_level") == "notice":
+            yield note.get("title"), message if isinstance(message, str) and len(message) <= 5000 else ""
+
+
+def workspace_cache(job, get):
+    notices = [text for title, text in measurements(job, get) if title == "CI workspace cache"]
+    if len(notices) == 1:
+        match = re.fullmatch(r"core=([01]) cli=([01]) web-shell=([01])", notices[0])
+        if match:
+            return tuple(int(bit) for bit in match.groups())
+    return None
 
 
 def record_peaks(peaks, message):
@@ -120,6 +129,7 @@ def step_results(job):
 def summarize(event, days, rules, get):
     durations = defaultdict(list)
     peaks, build_hits, lint_hits = {}, [], []
+    workspace_hits = {"Core": [], "CLI": [], "Web Shell": []}
     gate, gate_days = [], set()
     recovered = rpc = incomplete = skipped = 0
     observed_shards = 0
@@ -162,16 +172,17 @@ def summarize(event, days, rules, get):
 
             build = latest.get(BUILD, {})
             steps = step_results(build)
-            # ci.yml packs a fresh tree on PR cache miss, including a miss
-            # after a successful restore step. Push always packs a clean tree.
-            pack = steps.get("Pack the build cache")
-            if (
-                event == "pull_request"
-                and build.get("conclusion") == "success"
-                and steps.get("Build") == steps.get("Restore the build cache") == "success"
-                and pack in ("success", "skipped")
-            ):
-                build_hits.append(pack == "skipped")
+            if event == "pull_request" and build.get("conclusion") == steps.get("Build") == "success":
+                # Pack measures the shared tree or scoped cache only. A tree
+                # miss can still reuse any of the three independent outputs.
+                pack = steps.get("Pack the build cache")
+                if steps.get("Restore the build cache") == "success" and pack in ("success", "skipped"):
+                    build_hits.append(pack == "skipped")
+                if steps.get("Restore large workspace outputs") == "success":
+                    hits = workspace_cache(build, get)
+                    if hits is not None:
+                        for index, samples in enumerate(workspace_hits.values()):
+                            samples.append(hits[index])
 
             for name in (SHARDS | {LINT}) & latest.keys():
                 for title, message in measurements(latest[name], get):
@@ -225,9 +236,12 @@ def summarize(event, days, rules, get):
     for name, times in sorted(durations.items()):
         print("| `" + name + "` | " + " | ".join(distribution(times)) + " |")
     print(
-        "\n- Build cache restore including fallback: "
+        "\n- Shared tree and scoped cache restore including fallback: "
         + (rate(build_hits) if event == "pull_request" else "disabled on push")
     )
+    if event == "pull_request":
+        for workspace, samples in workspace_hits.items():
+            print(f"- {workspace} dist cache: {rate(samples)}")
     print("- Verified lint tool archive cache: " + rate(lint_hits))
     print(
         f"- Suspected flaky rerun cost: {recovered / 60:.2f} runner-min on successful repeats of failed jobs."
