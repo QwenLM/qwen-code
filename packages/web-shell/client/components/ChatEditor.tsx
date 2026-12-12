@@ -4695,6 +4695,7 @@ export const ChatEditor = memo(
               onFocus={() => {
                 clearSlashPanelPointerState();
                 setMobileFocused(true);
+                core.mobileComposer?.onFocus?.();
               }}
               onBlur={(event) => {
                 setMobileFocused(false);
@@ -4707,7 +4708,12 @@ export const ChatEditor = memo(
                 core.mobileComposer?.onBlur(event, { keepSlashMenu });
               }}
               placeholder={core.mobileComposer.placeholder}
-              disabled={core.disabled}
+              // `disabled` makes the browser drop focus on the populated value
+              // while a first prompt prepares, closing the keyboard before the
+              // composer can clear and blur it. `readOnly` keeps focus; the
+              // hook's submit guards still refuse the send.
+              readOnly={core.disabled}
+              aria-disabled={core.disabled || undefined}
               rows={1}
               enterKeyHint="enter"
               autoCapitalize="off"
@@ -5884,6 +5890,7 @@ export const ChatEditor = memo(
                 value={core.mobileComposer.value}
                 onChange={core.mobileComposer.onChange}
                 onPasteCapture={core.imageTransferHandlers.onPasteCapture}
+                onFocus={() => core.mobileComposer?.onFocus?.()}
                 onBlur={(event) => {
                   expandedSelectionRef.current = [
                     event.currentTarget.selectionStart,
@@ -5891,7 +5898,8 @@ export const ChatEditor = memo(
                   ];
                   core.mobileComposer?.onBlur();
                 }}
-                disabled={core.disabled}
+                readOnly={core.disabled}
+                aria-disabled={core.disabled || undefined}
                 onSelect={(event) => {
                   expandedSelectionRef.current = [
                     event.currentTarget.selectionStart,
