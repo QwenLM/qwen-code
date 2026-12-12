@@ -22,16 +22,6 @@ const RUST_USAGE_REPLAY_DEFAULT_MIN_FILES = 16;
 const RUST_USAGE_REPLAY_DEFAULT_MIN_BYTES = 1024 * 1024;
 const RUST_USAGE_DISCOVERY_DEFAULT_MIN_DIRS = 32;
 const RUST_TOKEN_LEDGER_DEFAULT_MIN_BYTES = 256 * 1024;
-// Readline changes can be backported to an LTS release.
-const HOST_READLINE_UNICODE_SEPARATORS = (() => {
-  const input = new PassThrough();
-  const reader = readline.createInterface({ input, crlfDelay: Infinity });
-  let lines = 0;
-  reader.on('line', () => lines++);
-  input.end('a\u2028b\u2029c\n');
-  reader.close();
-  return lines === 3;
-})();
 
 const MAX_LEDGER_STDOUT_BYTES = 64 * 1024 * 1024;
 const PERMANENT_SPAWN_ERROR_CODES = new Set([
@@ -81,8 +71,23 @@ export function setUsageReadlineUnicodeSeparatorsForTesting(
   readlineUnicodeSeparatorsOverride = value;
 }
 
+let hostReadlineUnicodeSeparators: boolean | undefined;
+
 function usesReadlineUnicodeSeparators(): boolean {
-  return readlineUnicodeSeparatorsOverride ?? HOST_READLINE_UNICODE_SEPARATORS;
+  if (readlineUnicodeSeparatorsOverride !== undefined) {
+    return readlineUnicodeSeparatorsOverride;
+  }
+  if (hostReadlineUnicodeSeparators === undefined) {
+    // Readline changes can be backported to an LTS release.
+    const input = new PassThrough();
+    const reader = readline.createInterface({ input, crlfDelay: Infinity });
+    let lines = 0;
+    reader.on('line', () => lines++);
+    input.end('a\u2028b\u2029c\n');
+    reader.close();
+    hostReadlineUnicodeSeparators = lines === 3;
+  }
+  return hostReadlineUnicodeSeparators;
 }
 
 export function resetUsageScannerForTesting(): void {
