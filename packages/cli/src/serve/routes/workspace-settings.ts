@@ -10,6 +10,7 @@ import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
   loadSettings,
+  readSettingsSnapshot,
   SettingScope,
   workspaceTightenOnlyVerdict,
 } from '../../config/settings.js';
@@ -302,11 +303,11 @@ function getReadableKeys(allowedKeys: ReadonlySet<string>): Set<string> {
 function buildSettingsResponse(
   boundWorkspace: string,
   keys: ReadonlySet<string>,
+  environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted = true,
 ): SettingsResponse {
-  const loaded = loadSettings(boundWorkspace, {
-    skipLoadEnvironment: true,
-    skipWorkspaceSettings: !workspaceTrusted,
+  const loaded = readSettingsSnapshot(boundWorkspace, {
+    environment,
     workspaceTrusted,
   });
   const settings: SettingDescriptor[] = [];
@@ -616,6 +617,7 @@ async function reloadLiveGeneratedUi(
 
 export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
+  env?: Readonly<NodeJS.ProcessEnv>;
   isWorkspaceTrusted?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
@@ -741,6 +743,7 @@ export function registerWorkspaceSettingsRoutes(
       const response = buildSettingsResponse(
         boundWorkspace,
         readableKeys,
+        deps.env ?? process.env,
         deps.isWorkspaceTrusted?.() ?? true,
       );
       res.status(200).json(response);
@@ -1116,6 +1119,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       const response = buildSettingsResponse(
         runtime.workspaceCwd,
         readableKeys,
+        runtime.env.effectiveEnv ?? {},
       );
       res.status(200).json(response);
     } catch (err) {

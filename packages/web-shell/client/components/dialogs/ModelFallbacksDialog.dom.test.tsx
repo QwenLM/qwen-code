@@ -180,6 +180,23 @@ describe('ModelFallbacksDialog', () => {
     expect(confirm.disabled).toBe(true);
   });
 
+  it('explains why Confirm is blocked after a refresh fails with retained rows', () => {
+    const { container, props } = renderDialog({
+      error: new Error('refresh failed'),
+    });
+    expect(options(container)).toHaveLength(4);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'refresh failed',
+    );
+    expect(container.textContent).not.toContain('No selectable models.');
+    const confirm = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Confirm',
+    )!;
+    expect(confirm.disabled).toBe(true);
+    act(() => confirm.click());
+    expect(props.onConfirm).not.toHaveBeenCalled();
+  });
+
   it('surfaces a catalog error as an alert and blocks Confirm', () => {
     const { container, props } = renderDialog({
       models: [],

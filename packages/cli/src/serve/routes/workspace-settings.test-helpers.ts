@@ -163,6 +163,7 @@ export function makeQualifiedApp(
     current: {
       runtime: {
         trusted: overrides.trusted ?? true,
+        env: { effectiveEnv: process.env },
         workspaceCwd,
         routeFileSystemFactory: ssh
           ? {

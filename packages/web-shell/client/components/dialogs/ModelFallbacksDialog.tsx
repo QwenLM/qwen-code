@@ -79,9 +79,7 @@ export function ModelFallbacksDialog({
         aria-label={t('settings.models.fallbacks.title')}
         aria-busy={loading || undefined}
       >
-        {/* A background refresh keeps the previous rows, so the placeholder only
-            belongs in the slot when there is nothing to show yet. */}
-        {rows.length === 0 && (
+        {(error || rows.length === 0) && (
           <div className={styles.empty} {...(error ? { role: 'alert' } : {})}>
             {error
               ? error.message

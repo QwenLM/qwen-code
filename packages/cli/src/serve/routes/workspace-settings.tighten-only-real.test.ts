@@ -9,7 +9,15 @@
 // they built themselves. This one writes real settings files and lets the real
 // loader decide, pinning the premise the clear branch depends on — the raw
 // workspace scope still carries a key the merge has already stripped.
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { makeQualifiedApp } from './workspace-settings.test-helpers.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -97,7 +105,27 @@ describe('tighten-only clear against the real settings loader', () => {
   afterAll(() => {
     if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
     else process.env['QWEN_HOME'] = previousQwenHome;
+    rmSync(root, { recursive: true, force: true });
   });
+
+  it.each(['/workspace/settings', '/workspaces/primary/settings'])(
+    'GET %s reports malformed JSON without repairing or moving it',
+    async (url) => {
+      seed({}, {});
+      const { app } =
+        url === '/workspace/settings'
+          ? makeRealApp()
+          : makeQualifiedApp({ workspaceCwd: workspace });
+      await request(app).get(url).expect(200);
+      const broken = '{ "tools": {';
+      writeFileSync(workspaceFile, broken);
+      const response = await request(app).get(url);
+      expect(readFileSync(workspaceFile, 'utf8')).toBe(broken);
+      expect(readdirSync(join(workspace, '.qwen'))).toEqual(['settings.json']);
+      expect(response.status).toBe(500);
+      expect(response.body.code).toBe('internal_error');
+    },
+  );
 
   it('clears a stored override the merge strips because User already sets it', async () => {
     // User true + workspace true: the workspace value cannot tighten, so the
