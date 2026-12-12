@@ -249,27 +249,36 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   directory, and generated inline script are opened and removed through
   `/proc/self/fd/<fd>/...` for a verified parent-directory
   descriptor, so replacing the directory name after it was opened cannot
-  redirect deletion to a foreign parent. Other platforms use the compensating
-  parent/candidate identity re-check; this is not a claim that Node supplies a
-  portable atomic `unlinkat(dirfd)` operation. In either case a refusal skips
-  the destructive cleanup and retains the file safely over the cap. Stale
+  redirect deletion to a foreign parent. On restricted Linux namespaces where
+  `/proc/self/fd/<fd>` cannot be verified, deletion closes the descriptor and
+  falls back to the same compensating parent/candidate identity re-check used
+  on other platforms rather than silently no-oping deletes; this is not a
+  claim that Node supplies a portable atomic `unlinkat(dirfd)` operation. In
+  either case a refusal skips the destructive cleanup and retains the file
+  safely over the cap. Snapshot persistence (`persistWorkflowSnapshot`) also
+  refuses a symlinked runs directory before and after `mkdir`, matching the
+  checkpoint, journal, read, listing, delete, and prune boundaries. Stale
   snapshot-temp checks/removals and explicit single-run history deletion use
   the same verified-directory scope for the snapshot, journal, and inline
-  script; the existing well-formed-run-ID guard still controls recursive
-  journal deletion. Linux inline deletion separately opens `generated` and
-  `inline` through their pinned parents with directory/no-follow flags rather
-  than traversing an intervening symlink. Prune's journal/inline cleanup runs
-  under the same fail-fast workflow mutation claim as resume startup: an
-  already-active run refuses the cleanup, and a competing start is refused
-  before it runs, while ordinary stale-snapshot eviction remains best effort.
-  The shared active predicate includes the current claim itself, so the claim
+  script; both prune and explicit deletion remove the journal and inline
+  script before unlinking `<runId>.json` so an inline-delete failure cannot
+  orphan artifacts, and the existing well-formed-run-ID guard still controls
+  recursive journal deletion. Linux inline deletion separately opens
+  `generated` and `inline` through their pinned parents with
+  directory/no-follow flags rather than traversing an intervening symlink.
+  Prune's journal/inline cleanup runs under the same fail-fast workflow
+  mutation claim as resume startup: an already-active in-process run keeps
+  its existing stale-snapshot eviction behavior without deleting live
+  artifacts, and a competing start is refused before it runs. The shared
+  active predicate includes the current claim itself, so the claim
   re-evaluates only registry/starting state after the outer active-marker
   check. A later start refused by that fail-fast acquisition has not begun
   and does not block this expiration. Before journal/inline cleanup, both
   prune and explicit deletion also require the run's checkpoint writer to be
   provably exited (or absent); an unreadable checkpoint, a live foreign
-  writer, or a writer on another host blocks destructive cleanup. Inline
-  parents are preflighted before any journal or snapshot removal, so a
+  writer, or a writer on another host blocks destructive cleanup and retains
+  the candidate as a whole (including `<runId>.json`) safely over the cap.
+  Inline parents are preflighted before any journal or snapshot removal, so a
   refused inline path cannot leave a half-deleted run. An already absent runs
   directory still makes explicit single-run deletion succeed. Reader parent
   checks are bounded observations, not an
@@ -288,14 +297,19 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   promise that every filesystem supports identity-safe resumption. Ordinary
   checkpoint absence remains silent, while a refused read is logged with its
   run id without changing the `undefined` result. Replay-prefix invalidation
-  distinguishes permanent type/identity refusals from transient read failures:
-  its `WorkflowJournalWriteError` does not advise retrying the former, retains
-  the original `cause` and `__wfRunFailure`, and preserves the existing
-  storage-retry advice for the latter. This also covers the earlier static
-  symlink guard and a non-file discovered by the initial `stat`, including a
-  UNIX socket. The journal path's ensure-exists creation step opens
-  non-blocking and checks the opened descriptor's regular-file type rather
-  than hanging on a FIFO or claiming success for a socket.
+  distinguishes permanent type/identity/ownership refusals from transient read
+  failures: its `WorkflowJournalWriteError` does not advise retrying the
+  former, retains the original `cause` and `__wfRunFailure`, and preserves the
+  existing storage-retry advice for the latter. This also covers the earlier
+  static symlink guard, a journal owned by another user, and a non-file
+  discovered by the initial `stat`, including a UNIX socket. Both the
+  journal's `ensureExists` creation step and `append()` open through the
+  cross-platform non-blocking no-follow write helper (`openNoFollowWrite`)
+  and verify the opened descriptor's regular-file type rather than following
+  a late symlink on platforms without `O_NOFOLLOW`, hanging on a FIFO, or
+  claiming success for a socket. Permanent type/identity refusals in
+  `append()` reject immediately with `WorkflowJournalWriteError`
+  (`__wfRunFailure: true`).
 - Recovery journal JSONL loading retains the existing root/run-directory
   guards, missing/unreadable distinction, replay construction, and tolerant
   recovery, but obtains its content through the same non-blocking no-follow,

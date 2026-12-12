@@ -208,9 +208,16 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   claim：已经活跃的 run 会拒绝清理，竞争启动也会被拒入；普通过期 snapshot 淘汰
   仍为 best-effort。该共享 active 谓词包含当前 claim 自身，因此 claim 内只复核
   registry/starting 状态，外层读取持久化活跃标记。被 fail-fast 拒入的启动尚未
-  运行，不会反过来阻止该次过期清理。journal/inline 清理前，prune 与显式删除还
-  要求该 run 的 checkpoint writer 已可证明退出（或不存在）；checkpoint 不可读、
-  同机 foreign writer 仍存活、或 writer 位于另一台主机，都会阻止破坏性清理。
+  运行，不会反过来阻止该次过期清理。在缺少 `/proc/self/fd/<fd>` 的受限 Linux
+  命名空间中，删除路径会先探测该 procfs 入口并在不可用时关闭句柄、回退到与
+  其他平台相同的补偿式父目录／候选身份复检，避免静默空操作。快照写入
+  （`persistWorkflowSnapshot`）在 `mkdir` 前后同样拒绝软链 runs 根目录，
+  与 checkpoint、journal、读取、列表、删除和 prune 保持对称。prune 与显式
+  删除统一先删 journal 与 inline 脚本、仅在 inline 删除成功后才 unlink
+  `<runId>.json`，防止 inline 失败留下孤儿产物。journal/inline 清理前，
+  prune 与显式删除还要求该 run 的 checkpoint writer 已可证明退出（或不存在）；
+  checkpoint 不可读、同机 foreign writer 仍存活、或 writer 位于另一台主机，
+  都会阻止破坏性清理并将该候选整体（含 `<runId>.json`）安全保留在上限之上。
   inline 父目录在任何 journal/snapshot 删除之前先 preflight，因此 inline 路径
   被拒不会留下半删除的 run。整个 runs 目录已缺失时显式删除仍成功。
   读取端的父目录检查只是有界观察，不是抵抗 ABA 恢复的祖先遍历。Linux 固定目录
@@ -224,12 +231,15 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   一律 fail-closed，不信任该数据；这与没有 checkpoint 时的尽力可见性限制
   相同，不声称所有文件系统都支持身份安全重启。普通 checkpoint 缺失保持
   静默，其他读取拒绝连同 run id 记录日志，但仍返回 `undefined`。回放前缀
-  失效处理区分永久类型／身份拒绝与瞬时读取失败：前者包装为
+  失效处理区分永久类型／身份／属主拒绝与瞬时读取失败：前者包装为
   `WorkflowJournalWriteError` 时不再建议重试，保留原始 `cause` 与
-  `__wfRunFailure`；后者继续保留原有的存储重试建议。更早的静态软链守卫和
-  初次 `stat` 发现的非普通文件（包括 UNIX socket）也归入永久拒绝。journal 的
-  ensure-exists 创建步骤采用非阻塞打开并检查实际 descriptor 的常规文件类型，
-  不会在 FIFO 上挂住，也不会对 socket 报告创建成功。
+  `__wfRunFailure`；后者继续保留原有的存储重试建议。更早的静态软链守卫、
+  异用户属主检查和初次 `stat` 发现的非普通文件（包括 UNIX socket）也归入
+  永久拒绝。journal 的 `ensureExists` 创建步骤与 `append()` 均通过跨平台
+  非阻塞 no-follow 写入原语（`openNoFollowWrite`）打开并校验实际 descriptor
+  的常规文件类型，避免在无 `O_NOFOLLOW` 平台上跟随迟到软链、在 FIFO 上挂住
+  或对 socket 报告成功；`append()` 遇到永久类型／身份拒绝时立即抛出携带
+  `__wfRunFailure: true` 的 `WorkflowJournalWriteError`。
 - 恢复用 journal 的 JSONL 读取保留原先 root/runDir 守卫、missing/unreadable
   区分、replay 构造和容错恢复，但内容改为通过非阻塞 no-follow 打开，在
   同一句柄上验证常规文件并读取。open 前发生换链会被拒绝；open 后替换同

@@ -96,7 +96,7 @@ import type {
 import * as qwenCore from '@qwen-code/qwen-code-core';
 import * as serverModule from './server.js';
 import * as daemonLoggerModule from './daemon-logger.js';
-import { expectWorkflowRuntimeLoggerPropagation } from './workflow-runtime-log-check.js';
+import { expectWorkflowRuntimeLoggerPropagation } from './workflow-runtime-log.test-helpers.js';
 import * as sharedEnvKeysModule from '../config/shared-env-keys.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';

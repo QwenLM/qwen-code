@@ -22,7 +22,7 @@ import type { WorkspaceRegistry } from './workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from './fs/workspace-file-system.js';
 import { Storage } from '@qwen-code/qwen-code-core';
 import type { DaemonLogger } from './daemon-logger.js';
-import { getServeAppLifecycle } from './serve-app-lifecycle.js';
+import type { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { MAX_SESSION_RESTORE_TIMEOUT_MS } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import { createChildHeapPolicy } from '@qwen-code/acp-bridge/childHeapPolicy';
@@ -165,6 +165,8 @@ describe('createServeApp default bridge wiring', () => {
         });
 
         const { createServeApp } = await import('./server.js');
+        const { getServeAppLifecycle: getFreshServeAppLifecycle } =
+          await import('./serve-app-lifecycle.js');
         const app = createServeApp(
           {
             port: 0,
@@ -174,7 +176,8 @@ describe('createServeApp default bridge wiring', () => {
           undefined,
           { daemonLog, primaryWorkspaceTrusted: true },
         );
-        lifecycle = getServeAppLifecycle(app);
+        lifecycle = getFreshServeAppLifecycle(app);
+        expect(lifecycle).toBeDefined();
         expect(bridgeOptions).toBeDefined();
         bridgeOptions!.sessionLifecycle!({
           type: 'registered',

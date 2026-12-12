@@ -27,6 +27,7 @@ import {
   claimInterruptedWorkflowRuns,
   INTERRUPTED_WORKFLOW_ERROR,
   readWorkflowCheckpoint,
+  readWorkflowCheckpointDetailed,
   removeWorkflowCheckpoint,
   writeWorkflowCheckpoint,
   type WorkflowCheckpoint,
@@ -744,7 +745,12 @@ describe('checkpoint file read hardening', () => {
         opened = reader;
         return reader;
       });
-      expect(await readWorkflowCheckpoint(config, RUN_ID)).toBeUndefined();
+      // Pin the detailed refusal outcome as `unreadable`, not `missing`:
+      // callers such as `canDeleteWorkflowRunArtifacts` treat `missing` as
+      // safe to delete while `unreadable` must fail closed.
+      expect(await readWorkflowCheckpointDetailed(config, RUN_ID)).toEqual({
+        kind: 'unreadable',
+      });
       expect(opened?.readFile).not.toHaveBeenCalled();
       expect(opened?.close).toHaveBeenCalledOnce();
       expect(openSpy).toHaveBeenCalledOnce();
@@ -935,4 +941,62 @@ describe('checkpoint file read hardening', () => {
       openSpy.mockRestore();
     }
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'returns unreadable when the runs root itself is a symlink to a real run directory',
+    async () => {
+      const foreignRuns = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'wf-foreign-runs-root-'),
+      );
+      const linkedRuns = path.join(root, 'linked-runs');
+      const foreignRunDir = path.join(foreignRuns, RUN_ID);
+      await fs.mkdir(foreignRunDir, { recursive: true });
+      await fs.writeFile(
+        path.join(foreignRunDir, 'checkpoint.json'),
+        JSON.stringify(checkpoint()),
+        'utf8',
+      );
+      await fs.symlink(foreignRuns, linkedRuns, 'dir');
+      const linkedConfig = {
+        storage: {
+          getWorkflowRunsDir: () => linkedRuns,
+          getWorkflowRunJournalPath: (runId: string) =>
+            path.join(linkedRuns, runId, 'journal.jsonl'),
+        },
+      } as unknown as Config;
+      const previousRuntimeBaseDir = Storage.getRuntimeBaseDir();
+      const previousDebugLogFile = process.env['QWEN_DEBUG_LOG_FILE'];
+      Storage.setRuntimeBaseDir(root);
+      process.env['QWEN_DEBUG_LOG_FILE'] = '1';
+      resetDebugLoggingState();
+      const diagSessionId = '33333333-3333-4333-8333-333333333333';
+      try {
+        const logPath = Storage.getDebugLogPath(diagSessionId);
+        // The run directory itself is a real directory under foreignRuns, so
+        // openNoFollowWithParentIdentity would succeed without the runs-root
+        // guard in readWorkflowCheckpointDetailed.
+        const result = await runWithDebugLogSession(
+          { getSessionId: () => diagSessionId },
+          () => readWorkflowCheckpointDetailed(linkedConfig, RUN_ID),
+        );
+        expect(result).toEqual({ kind: 'unreadable' });
+        await vi.waitFor(async () => {
+          const logged = await fs.readFile(logPath, 'utf8');
+          expect(logged).toContain('[WARN] [WORKFLOW_CHECKPOINT]');
+          expect(logged).toContain(
+            `${RUN_ID} checkpoint directory is symlinked`,
+          );
+        });
+      } finally {
+        resetDebugLoggingState();
+        Storage.setRuntimeBaseDir(previousRuntimeBaseDir);
+        if (previousDebugLogFile === undefined) {
+          delete process.env['QWEN_DEBUG_LOG_FILE'];
+        } else {
+          process.env['QWEN_DEBUG_LOG_FILE'] = previousDebugLogFile;
+        }
+        await fs.rm(foreignRuns, { recursive: true, force: true });
+      }
+    },
+  );
 });

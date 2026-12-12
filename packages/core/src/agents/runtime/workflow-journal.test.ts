@@ -532,7 +532,11 @@ describe('WorkflowJournal', () => {
       vi.spyOn(fs, 'stat').mockResolvedValueOnce(stat);
       const journal = new WorkflowJournal(journalPath, dir);
       await expect(journal.retainReplayPrefix(new Set())).rejects.toMatchObject(
-        { cause: { message: 'Workflow journal is owned by another user.' } },
+        {
+          message: expect.stringContaining('Do not retry.'),
+          cause: { message: 'Workflow journal is owned by another user.' },
+          __wfRunFailure: true,
+        },
       );
       expect(await fs.readFile(journalPath, 'utf8')).toBe(original);
       expect(await fs.readdir(dir)).toEqual(['journal.jsonl']);
@@ -564,16 +568,28 @@ describe('WorkflowJournal', () => {
   it.skipIf(process.platform === 'win32')(
     'does not misroute a socket substitution as transient storage failure',
     async () => {
-      const journalPath = path.join(dir, 'journal.jsonl');
-      const backup = path.join(dir, 'original.jsonl');
+      // AF_UNIX paths are capped near 104–108 bytes; isolate the socket under
+      // a short directory so a long runner TMPDIR cannot suppress bind.
+      const sockDir = await fs.mkdtemp(path.join('/tmp', 'wf-s-'));
+      const journalPath = path.join(sockDir, 'j.sock');
+      const backup = path.join(sockDir, 'original.jsonl');
       const original = '{"type":"launched","version":1}\n';
-      await fs.writeFile(journalPath, original);
-      const journal = new WorkflowJournal(journalPath, dir);
-      expect((await journal.load()).kind).toBe('loaded');
-      await fs.rename(journalPath, backup);
       const server = createServer();
-      await new Promise<void>((resolve) => server.listen(journalPath, resolve));
+      let listening = false;
       try {
+        await fs.writeFile(journalPath, original);
+        const journal = new WorkflowJournal(journalPath, sockDir);
+        expect((await journal.load()).kind).toBe('loaded');
+        await fs.rename(journalPath, backup);
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(journalPath, () => {
+            server.off('error', reject);
+            listening = true;
+            resolve();
+          });
+        });
+        expect((await fs.lstat(journalPath)).isSocket()).toBe(true);
         await expect(journal.ensureExists()).resolves.toBe(false);
         await expect(
           journal.retainReplayPrefix(new Set()),
@@ -586,9 +602,159 @@ describe('WorkflowJournal', () => {
         });
         expect(await fs.readFile(backup, 'utf8')).toBe(original);
       } finally {
-        await new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()));
+        if (listening) {
+          await new Promise<void>((resolve, reject) => {
+            server.close((error) => (error ? reject(error) : resolve()));
+          });
+        }
+        await fs.rm(sockDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a journal swapped to a symlink after the temp file is written',
+    async () => {
+      const journalPath = path.join(dir, 'journal.jsonl');
+      const foreign = path.join(dir, 'foreign.jsonl');
+      const original =
+        '{"type":"result","key":"a","agentId":"1","result":"old"}\n';
+      await fs.writeFile(journalPath, original);
+      await fs.writeFile(foreign, 'FOREIGN_TARGET\n');
+      const originalOpen = fs.open.bind(fs);
+      let swapped = false;
+      vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await originalOpen(...args);
+        if (!swapped && String(args[0]).endsWith('.tmp')) {
+          const originalSync = handle.sync.bind(handle);
+          vi.spyOn(handle, 'sync').mockImplementationOnce(async () => {
+            await originalSync();
+            await fs.unlink(journalPath);
+            await fs.symlink(foreign, journalPath);
+            swapped = true;
+          });
+        }
+        return handle;
+      });
+      const journal = new WorkflowJournal(journalPath, dir);
+      await expect(journal.retainReplayPrefix(new Set())).rejects.toMatchObject(
+        {
+          message: expect.stringContaining('Do not retry.'),
+          cause: { message: 'Workflow journal path is symlinked.' },
+          __wfRunFailure: true,
+        },
+      );
+      expect(swapped).toBe(true);
+      expect(await fs.readFile(foreign, 'utf8')).toBe('FOREIGN_TARGET\n');
+      expect((await fs.readdir(dir)).filter((f) => f.endsWith('.tmp'))).toEqual(
+        [],
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects append on a swapped FIFO without hanging and refuses a reader-backed FIFO via isFile',
+    async () => {
+      const journalPath = path.join(dir, 'wf_fifo', 'journal.jsonl');
+      const journal = new WorkflowJournal(journalPath, dir);
+      await expect(journal.ensureExists()).resolves.toBe(true);
+      await fs.unlink(journalPath);
+      execFileSync('mkfifo', [journalPath]);
+
+      // No reader: O_WRONLY | O_NONBLOCK fails immediately with ENXIO.
+      await expect(
+        journal.append({ type: 'started', key: 'k1', agentId: '1' }),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining('Do not retry.'),
+        __wfRunFailure: true,
+      });
+
+      // With an active reader, O_WRONLY | O_NONBLOCK open succeeds so the
+      // regular-file guard on the opened handle must refuse both paths.
+      const reader = await fs.open(
+        journalPath,
+        fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
+      );
+      try {
+        await expect(journal.ensureExists()).resolves.toBe(false);
+        await expect(
+          journal.append({ type: 'started', key: 'k2', agentId: '2' }),
+        ).rejects.toMatchObject({
+          message: expect.stringContaining('Do not retry.'),
+          cause: {
+            message: `Workflow journal is not a regular file: ${journalPath}`,
+          },
+          __wfRunFailure: true,
         });
+      } finally {
+        await reader.close();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects append and ensureExists when the journal is swapped to a symlink',
+    async () => {
+      const journalPath = path.join(dir, 'wf_link', 'journal.jsonl');
+      const foreign = path.join(dir, 'foreign.jsonl');
+      await fs.writeFile(foreign, 'FOREIGN\n', { mode: 0o644 });
+      const journal = new WorkflowJournal(journalPath, dir);
+      await expect(journal.ensureExists()).resolves.toBe(true);
+      await fs.unlink(journalPath);
+      await fs.symlink(foreign, journalPath);
+
+      await expect(
+        journal.append({ type: 'started', key: 'k1', agentId: '1' }),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining('Do not retry.'),
+        __wfRunFailure: true,
+      });
+      await expect(journal.ensureExists()).resolves.toBe(false);
+      expect(await fs.readFile(foreign, 'utf8')).toBe('FOREIGN\n');
+      expect((await fs.stat(foreign)).mode & 0o777).toBe(0o644);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a mid-race symlink planted after hasSymlinkedPath on ensureExists and append',
+    async () => {
+      const journalPath = path.join(dir, 'wf_race', 'journal.jsonl');
+      const foreign = path.join(dir, 'foreign-race.jsonl');
+      await fs.writeFile(foreign, 'FOREIGN\n', { mode: 0o644 });
+      const journal = new WorkflowJournal(journalPath, dir);
+      await expect(journal.ensureExists()).resolves.toBe(true);
+
+      const originalOpen = fs.open.bind(fs);
+      let swapped = false;
+      const openSpy = vi
+        .spyOn(fs, 'open')
+        .mockImplementation(async (...args) => {
+          if (!swapped && String(args[0]) === journalPath) {
+            swapped = true;
+            await fs.unlink(journalPath);
+            await fs.symlink(foreign, journalPath);
+          }
+          return originalOpen(...args);
+        });
+      try {
+        await expect(journal.ensureExists()).resolves.toBe(false);
+        expect(swapped).toBe(true);
+        expect((await fs.stat(foreign)).mode & 0o777).toBe(0o644);
+
+        // Reset to a regular file, then plant the symlink on the open inside append().
+        await fs.unlink(journalPath);
+        await fs.writeFile(journalPath, '{"type":"launched","version":1}\n');
+        swapped = false;
+        await expect(
+          journal.append({ type: 'started', key: 'k1', agentId: '1' }),
+        ).rejects.toMatchObject({
+          message: expect.stringContaining('Do not retry.'),
+          __wfRunFailure: true,
+        });
+        expect(swapped).toBe(true);
+        expect(await fs.readFile(foreign, 'utf8')).toBe('FOREIGN\n');
+      } finally {
+        openSpy.mockRestore();
       }
     },
   );

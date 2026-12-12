@@ -13,8 +13,10 @@ import {
 
 /**
  * Whether destructive cleanup of a run's journal/inline artifacts may proceed.
- * A checkpoint whose writer cannot be proven exited blocks cleanup; a local
- * pid is left to the registry/claim that owns this process's runs.
+ * Settled runs remove their checkpoint on completion, so `missing` indicates
+ * no live-writer claim exists. A checkpoint whose writer cannot be proven
+ * exited blocks cleanup; a local pid is left to the registry/claim that owns
+ * this process's runs.
  */
 export async function canDeleteWorkflowRunArtifacts(
   config: Config,

@@ -161,6 +161,23 @@ function unlinkVerifiedCreatedEntry(
   }
 }
 
+async function unlinkVerifiedCreatedEntryAsync(
+  filePath: string,
+  created: BigIntStats,
+): Promise<void> {
+  try {
+    if (!hasVerifiableInode(created.ino)) return;
+    const atPath = await fs.promises.lstat(filePath, { bigint: true });
+    if (!atPath.isFile() || atPath.nlink !== 1n) return;
+    if (!hasVerifiableInode(atPath.ino)) return;
+    if (atPath.dev !== created.dev || atPath.ino !== created.ino) return;
+    await fs.promises.unlink(filePath);
+  } catch {
+    // Best-effort cleanup; the refusal the caller is about to rethrow is the
+    // primary error.
+  }
+}
+
 /**
  * The platform's O_NOFOLLOW flag, or `undefined` when the runtime does not
  * expose it (Windows) — the caller then takes the compensating path.
@@ -308,6 +325,74 @@ export function openSyncNoFollowWrite(
     throw error;
   }
   return fd;
+}
+
+/** Async counterpart to {@link OpenSyncNoFollowWriteOptions}. */
+export type OpenNoFollowWriteOptions = OpenSyncNoFollowWriteOptions;
+
+/**
+ * Async write/append counterpart to {@link openNoFollow}. Returns a
+ * {@link FileHandle}; the caller owns closing it.
+ */
+export async function openNoFollowWrite(
+  filePath: string,
+  {
+    access,
+    createExclusive = false,
+    mode = 0o600,
+    nonBlocking = false,
+  }: OpenNoFollowWriteOptions,
+): Promise<FileHandle> {
+  const accessFlags =
+    (fs.constants?.O_WRONLY ?? 0) |
+    (access === 'append' ? (fs.constants?.O_APPEND ?? 0) : 0) |
+    (createExclusive
+      ? (fs.constants?.O_CREAT ?? 0) | (fs.constants?.O_EXCL ?? 0)
+      : 0) |
+    (nonBlocking ? (fs.constants?.O_NONBLOCK ?? 0) : 0);
+  const noFollowFlag = getNoFollowFlag();
+  if (typeof noFollowFlag === 'number') {
+    return createExclusive
+      ? fs.promises.open(filePath, accessFlags | noFollowFlag, mode)
+      : fs.promises.open(filePath, accessFlags | noFollowFlag);
+  }
+
+  if (createExclusive) {
+    const handle = await fs.promises.open(filePath, accessFlags, mode);
+    let created: BigIntStats | undefined;
+    try {
+      created = await handle.stat({ bigint: true });
+      const atPath = await fs.promises.lstat(filePath, { bigint: true });
+      if (atPath.isSymbolicLink()) {
+        throw noFollowRejection(filePath, 'the path is a symlink');
+      }
+      assertSameIdentity(filePath, atPath, created);
+    } catch (error) {
+      await handle.close().catch(() => {
+        // The rejection below is the primary error; closing is best-effort.
+      });
+      if (created !== undefined) {
+        await unlinkVerifiedCreatedEntryAsync(filePath, created);
+      }
+      throw error;
+    }
+    return handle;
+  }
+
+  const before = await fs.promises.lstat(filePath, { bigint: true });
+  if (before.isSymbolicLink()) {
+    throw noFollowRejection(filePath, 'the path is a symlink');
+  }
+  const handle = await fs.promises.open(filePath, accessFlags);
+  try {
+    assertSameIdentity(filePath, before, await handle.stat({ bigint: true }));
+  } catch (error) {
+    await handle.close().catch(() => {
+      // The rejection below is the primary error; closing is best-effort.
+    });
+    throw error;
+  }
+  return handle;
 }
 
 /**

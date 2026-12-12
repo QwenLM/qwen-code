@@ -33,7 +33,10 @@ import {
   openNoFollowWithParentIdentity,
 } from '../utils/no-follow-open.js';
 import { canDeleteWorkflowRunArtifacts } from './workflow-artifact-liveness.js';
-import { deleteInlineWorkflowScriptAtPath } from './runtime/workflow-saved.js';
+import {
+  deleteInlineWorkflowScriptAtPath,
+  isSymlinkedRoot,
+} from './runtime/workflow-saved.js';
 import type { WorkflowMeta } from './runtime/workflow-sandbox.js';
 import {
   getWorkflowTaskMutationKey,
@@ -299,7 +302,9 @@ export async function persistWorkflowSnapshot(
   if (!storage) return false;
   try {
     const dir = storage.getWorkflowRunsDir();
+    if (await isSymlinkedRoot(dir)) return false;
     await fs.mkdir(dir, { recursive: true });
+    if (!(await fs.lstat(dir)).isDirectory()) return false;
     // Temp-and-rename, so the file on disk is either the whole previous
     // snapshot or the whole new one. A snapshot carries the run's script and
     // up to 256 KiB of args, which is long enough to be interrupted, and two
@@ -505,7 +510,6 @@ export async function deleteWorkflowSnapshot(
       throw error;
     }
     try {
-      const snapshotPath = directory.resolve(`${runId}.json`);
       let handle: FileHandle | undefined;
       try {
         try {
@@ -522,27 +526,12 @@ export async function deleteWorkflowSnapshot(
             );
           }
         }
-        const inline = await directory.prepareInline(runId);
-        try {
-          await fs.rm(directory.resolve(runId), {
-            recursive: true,
-            force: true,
-          });
-          if (!(await inline.delete())) return false;
-          try {
-            await fs.unlink(snapshotPath);
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-              debugLogger.warn(
-                `deleteWorkflowSnapshot failed for ${runId}: ${error}`,
-              );
-              return false;
-            }
-          }
-          return true;
-        } finally {
-          await inline.close();
-        }
+        return await deleteRunArtifactsInDirectory(
+          directory,
+          runId,
+          `${runId}.json`,
+          true,
+        );
       } catch (error) {
         debugLogger.warn(
           `deleteWorkflowSnapshot failed for ${runId}: ${error}`,
@@ -791,12 +780,6 @@ function isWorkflowSnapshot(value: unknown): value is WorkflowSnapshot {
   );
 }
 
-/**
- * Remove temp files left by snapshot writes that never reached their rename.
- * A snapshot name and its temp differ by suffix, so neither the listing nor
- * the pruning below can mistake one for the other; this only keeps them from
- * accumulating.
- */
 interface InlineDeletion {
   delete(): Promise<boolean>;
   close(): Promise<void>;
@@ -807,6 +790,34 @@ interface WorkflowDeletionDirectory {
   resolve(...entries: string[]): string;
   prepareInline(runId: string): Promise<InlineDeletion>;
   close(): Promise<void>;
+}
+
+async function deleteRunArtifactsInDirectory(
+  directory: WorkflowDeletionDirectory,
+  runId: string,
+  snapshotName: string,
+  deleteArtifacts: boolean,
+): Promise<boolean> {
+  const inline = deleteArtifacts
+    ? await directory.prepareInline(runId)
+    : undefined;
+  try {
+    if (deleteArtifacts && inline) {
+      await fs.rm(directory.resolve(runId), {
+        recursive: true,
+        force: true,
+      });
+      if (!(await inline.delete())) return false;
+    }
+    try {
+      await fs.unlink(directory.resolve(snapshotName));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    return true;
+  } finally {
+    await inline?.close();
+  }
 }
 
 async function openWorkflowDeletionDirectory(
@@ -835,6 +846,38 @@ async function openWorkflowDeletionDirectory(
         // The identity or stat refusal is the primary error.
       });
       throw error;
+    }
+    let procStat: BigIntStats | undefined;
+    try {
+      procStat = await fs.stat(`/proc/self/fd/${directory.fd}`, {
+        bigint: true,
+      });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code === 'ENOENT' ||
+        code === 'ENOTDIR' ||
+        code === 'EACCES' ||
+        code === 'EPERM'
+      ) {
+        // Restricted Linux namespaces may lack procfs; fall back to the
+        // compensating plain-path branch instead of silently no-oping deletes.
+        await directory.close().catch(() => {
+          // Best-effort close before falling back to plain paths.
+        });
+        directory = undefined;
+      } else {
+        await directory.close().catch(() => {
+          // The stat error is primary; closing is best-effort.
+        });
+        throw error;
+      }
+    }
+    if (directory && procStat && !isSameFileIdentity(named, procStat)) {
+      await directory.close().catch(() => {
+        // The identity mismatch refusal is primary; closing is best-effort.
+      });
+      throw new Error('procfs fd indirection identity mismatch');
     }
   }
   const resolve = (...entries: string[]) =>
@@ -932,6 +975,12 @@ async function openWorkflowDeletionDirectory(
   };
 }
 
+/**
+ * Remove temp files left by snapshot writes that never reached their rename.
+ * A snapshot name and its temp differ by suffix, so neither the listing nor
+ * the pruning below can mistake one for the other; this only keeps them from
+ * accumulating.
+ */
 async function sweepSnapshotTempFiles(
   dir: string,
   entries: readonly string[],
@@ -1074,38 +1123,17 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
           );
           try {
             const handle = await directory.open(s.f);
-            let inline: InlineDeletion | undefined;
             try {
               if (!isSameFileIdentity(s, await handle.stat({ bigint: true }))) {
                 throw new Error('candidate identity changed before unlink');
               }
-              if (deleteArtifacts) {
-                inline = await directory.prepareInline(runId);
-              }
-              await Promise.all([
-                fs
-                  .unlink(directory.resolve(s.f))
-                  .catch((e) =>
-                    debugLogger.warn(`prune unlink failed for ${s.f}: ${e}`),
-                  ),
-                ...(deleteArtifacts && inline
-                  ? [
-                      fs
-                        .rm(directory.resolve(runId), {
-                          recursive: true,
-                          force: true,
-                        })
-                        .catch((e) =>
-                          debugLogger.warn(
-                            `prune journal dir failed for ${runId}: ${e}`,
-                          ),
-                        ),
-                      inline.delete(),
-                    ]
-                  : []),
-              ]);
+              await deleteRunArtifactsInDirectory(
+                directory,
+                runId,
+                s.f,
+                deleteArtifacts,
+              );
             } finally {
-              await inline?.close();
               try {
                 await handle.close();
               } catch (closeError) {
@@ -1124,19 +1152,24 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
         return removeFiles(false);
       }
       // Inside the claim, the active predicate would include the claim itself.
-      const attempt = await tryWithWorkflowTaskMutation(
+      await tryWithWorkflowTaskMutation(
         getWorkflowTaskMutationKey(config, runId),
-        async () =>
-          removeFiles(
-            !(registry?.list() ?? []).some(
+        async () => {
+          const inProcessActive =
+            (registry?.list() ?? []).some(
               (entry) =>
                 entry.runId === runId && isActiveWorkflowStatus(entry.status),
-            ) &&
-              !(registry?.listStartingRunIds() ?? []).includes(runId) &&
-              (await canDeleteWorkflowRunArtifacts(config, runId)),
-          ),
+            ) || (registry?.listStartingRunIds() ?? []).includes(runId);
+          if (inProcessActive) {
+            await removeFiles(false);
+            return;
+          }
+          if (!(await canDeleteWorkflowRunArtifacts(config, runId))) {
+            return;
+          }
+          await removeFiles(true);
+        },
       );
-      return attempt.acquired ? attempt.value : removeFiles(false);
     }),
   );
 }

@@ -443,7 +443,7 @@ describe('createSameHostBridgeOptions', () => {
     await fs.mkdir(workflowDir, { recursive: true });
     await fs.writeFile(
       path.join(workflowDir, 'wf_aa000009.json'),
-      wfSnapshotFixture('wf_aa000009'),
+      wfSnapshotFixture('wf_aa000009', 300),
       'utf8',
     );
     const daemonLog = { warn: vi.fn() };
@@ -460,7 +460,7 @@ describe('createSameHostBridgeOptions', () => {
       const secondId = `wf_bb00000${index}`;
       await fs.writeFile(
         path.join(workflowDir, secondId + '.json'),
-        wfSnapshotFixture(secondId),
+        wfSnapshotFixture(secondId, 200 - index * 10),
         'utf8',
       );
       let entered = false;
@@ -1123,10 +1123,10 @@ describe('local workflow history failure paths', () => {
       runtimeBaseDir,
     ).getWorkflowRunsDir();
     await fs.mkdir(workflowDir, { recursive: true });
-    for (const runId of ['wf_ca000001', 'wf_ca000002']) {
+    for (const [index, runId] of ['wf_ca000001', 'wf_ca000002'].entries()) {
       await fs.writeFile(
         path.join(workflowDir, `${runId}.json`),
-        wfSnapshotFixture(runId),
+        wfSnapshotFixture(runId, 200 - index * 10),
         'utf8',
       );
     }
@@ -1362,6 +1362,7 @@ describe('local workflow history failure paths', () => {
           ['ELOOP', ['ELOOP', 'EACCES']],
           [undefined, ['ELOOP', 'EACCES']],
           ['ELOOP', ['ELOOP', 'EACCES', 'ELOOP']],
+          ['EACCES', ['ELOOP', 'EACCES', 'ELOOP', 'EACCES']],
         ] as const) {
           if (code === undefined) {
             await fs.rm(workflowDir, { recursive: true, force: true });
@@ -1510,7 +1511,7 @@ describe('local workflow history failure paths', () => {
   );
 });
 
-const wfSnapshotFixture = (runId: string) =>
+const wfSnapshotFixture = (runId: string, startTime = 1) =>
   JSON.stringify({
     runId,
     workflowName: runId,
@@ -1518,8 +1519,8 @@ const wfSnapshotFixture = (runId: string) =>
     meta: null,
     status: 'completed',
     script: '',
-    startTime: 1,
-    endTime: 2,
+    startTime,
+    endTime: startTime + 1,
     phases: [],
     phaseVisits: [],
     dispatches: [],

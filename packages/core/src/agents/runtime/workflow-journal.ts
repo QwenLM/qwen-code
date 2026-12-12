@@ -47,9 +47,10 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
+  openNoFollowAppendRegularFile,
   parseLineTolerantWithIntegrity,
   writeLine,
 } from '../../utils/jsonl-utils.js';
@@ -313,18 +314,23 @@ function describeError(error: unknown): string {
 
 class WorkflowJournalEntryTypeError extends Error {}
 
+function isPermanentJournalError(cause: unknown): boolean {
+  const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+  return (
+    cause instanceof WorkflowJournalEntryTypeError ||
+    isUnverifiableIdentityError(cause) ||
+    code === 'ELOOP' ||
+    code === 'ENXIO' ||
+    code === 'EISDIR'
+  );
+}
+
 export class WorkflowJournalWriteError extends Error {
   readonly __wfRunFailure = true;
 
   constructor(cause: unknown) {
-    const code = (cause as NodeJS.ErrnoException | undefined)?.code;
-    const permanent =
-      cause instanceof WorkflowJournalEntryTypeError ||
-      isUnverifiableIdentityError(cause) ||
-      code === 'ELOOP' ||
-      code === 'ENXIO';
     super(
-      permanent
+      isPermanentJournalError(cause)
         ? 'The journal cannot be read safely for replay because its type or identity cannot be verified. Do not retry.'
         : 'Could not persist workflow replay invalidation; subsequent agents were not started. Check storage and retry.',
       { cause },
@@ -414,20 +420,9 @@ export class WorkflowJournal {
   async ensureExists(): Promise<boolean> {
     try {
       if (await this.hasSymlinkedPath()) return false;
-      await fs.mkdir(path.dirname(this.path), { recursive: true });
-      if (await this.hasSymlinkedPath()) return false;
-      const noFollow = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW;
-      const file = await fs.open(
-        this.path,
-        constants.O_APPEND |
-          constants.O_CREAT |
-          constants.O_WRONLY |
-          noFollow |
-          (constants.O_NONBLOCK ?? 0),
-        0o600,
-      );
+      const file = await openNoFollowAppendRegularFile(this.path, 0o600);
       try {
-        if (!(await file.stat()).isFile()) return false;
+        if (await this.hasSymlinkedPath()) return false;
         await file.chmod(0o600);
       } finally {
         await file.close();
@@ -522,7 +517,9 @@ export class WorkflowJournal {
           );
         }
         if (process.geteuid && stat.uid !== process.geteuid()) {
-          throw new Error('Workflow journal is owned by another user.');
+          throw new WorkflowJournalEntryTypeError(
+            'Workflow journal is owned by another user.',
+          );
         }
         const entries = await readEntries(this.path);
         const replay = buildReplay(entries);
@@ -569,9 +566,30 @@ export class WorkflowJournal {
 
   /** Append one entry; a failed invalidation blocks all later writes. */
   append(entry: JournalEntry): Promise<void> {
-    const operation = this.pending.then(() => {
+    const operation = this.pending.then(async () => {
       if (this.writeError) throw this.writeError;
-      return writeLine(this.path, entry);
+      if (await this.hasSymlinkedPath()) {
+        throw new WorkflowJournalWriteError(
+          new WorkflowJournalEntryTypeError(
+            'Workflow journal path is symlinked.',
+          ),
+        );
+      }
+      try {
+        await writeLine(this.path, entry, { noFollow: true, mode: 0o600 });
+      } catch (cause) {
+        if ((cause as { nonRegularFile?: boolean })?.nonRegularFile === true) {
+          throw new WorkflowJournalWriteError(
+            new WorkflowJournalEntryTypeError(
+              `Workflow journal is not a regular file: ${this.path}`,
+            ),
+          );
+        }
+        if (isPermanentJournalError(cause)) {
+          throw new WorkflowJournalWriteError(cause);
+        }
+        throw cause;
+      }
     });
     this.pending = operation.catch(() => undefined);
     return operation;
