@@ -11,8 +11,6 @@
 //! single raw byte. TypeScript still re-reads and confirms every reported line
 //! against the real transcript, so the projection is a coarse filter only.
 
-#[cfg(unix)]
-use std::collections::BinaryHeap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -20,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use crate::json::trim_js_line_bytes;
 use crate::platform::{
@@ -29,13 +28,13 @@ use crate::platform::{
 use crate::search::{
     emit_search_file_result, enumerate_search_candidates, fold_search_record_text,
     line_has_complete_top_level_object, normalize_search_query, parse_search_record,
-    scan_one_search_file, try_fast_skip_non_searchable, FileSearchResult, ParseSearchErr,
-    QueryPrefilter, SearchWorkerScratch, MAX_SEARCH_LINE_BYTES,
+    scan_one_search_file, search_worker_count, try_fast_skip_non_searchable, FileSearchResult,
+    ParseSearchErr, QueryPrefilter, SearchOutState, SearchWorkerScratch, MAX_SEARCH_LINE_BYTES,
 };
 #[cfg(unix)]
 use crate::search::{
-    probe_large_search_file, run_tail_chunk_task, LargeProbeOutcome, TailChunkTask,
-    SEARCH_PARALLEL_FILE_MIN_BYTES,
+    probe_large_search_file, run_tail_chunk_task, tick_search_progress, LargeProbeOutcome,
+    ProbeQueue, TailChunkTask,
 };
 use crate::sha256::Sha256;
 
@@ -933,8 +932,8 @@ fn build_one_file(
             Loaded::Hit => return BuildOutcome::Skipped,
             Loaded::Append(p, h) => {
                 let start = p.stamp.size;
-                let existing_bytes: u64 =
-                    serialized_base_bytes(p.session_id.len(), p.cwd.len()).saturating_add(
+                let existing_bytes: u64 = serialized_base_bytes(p.session_id.len(), p.cwd.len())
+                    .saturating_add(
                         p.entries
                             .iter()
                             .map(|e| ENTRY_OVERHEAD_BYTES + e.text.len() as u64)
@@ -1031,8 +1030,12 @@ fn run_search_sessions_text(
     threads: usize,
     cache: &TextCacheOptions,
     emit: &(dyn Fn(usize, FileSearchResult) + Sync),
+    tick: &(dyn Fn() + Sync),
     stop: &AtomicBool,
 ) {
+    // The callback is only useful inside the unix chunk loop, so explicitly
+    // mark the parameter consumed rather than dropping it on other targets.
+    let _ = tick;
     let total = candidates.len();
     if total == 0 {
         return;
@@ -1042,18 +1045,9 @@ fn run_search_sessions_text(
     let max_raw_files = cache.max_raw_files.max(1);
 
     #[cfg(unix)]
-    let has_large_file = threads > 1
-        && candidates
-            .iter()
-            .any(|(_, _, sz)| *sz >= SEARCH_PARALLEL_FILE_MIN_BYTES);
+    let worker_count = search_worker_count(threads, total, candidates.iter().map(|(_, _, sz)| *sz));
     #[cfg(not(unix))]
-    let has_large_file = false;
-
-    let worker_count = if has_large_file {
-        threads.max(1)
-    } else {
-        threads.max(1).min(total.max(1))
-    };
+    let worker_count = search_worker_count(threads, total, std::iter::empty());
 
     struct TextSearchQueue {
         next_classify: usize,
@@ -1063,9 +1057,7 @@ fn run_search_sessions_text(
         raw_slots_used: usize,
         raw_ready: BTreeSet<usize>,
         #[cfg(unix)]
-        active_probes: usize,
-        #[cfg(unix)]
-        continuations: BinaryHeap<TailChunkTask>,
+        probes: ProbeQueue,
     }
 
     impl TextSearchQueue {
@@ -1095,7 +1087,8 @@ fn run_search_sessions_text(
 
         fn is_drained(&self, total: usize) -> bool {
             #[cfg(unix)]
-            let probes_idle = self.active_probes == 0 && self.continuations.is_empty();
+            let probes_idle =
+                !self.probes.has_active_probes() && self.probes.continuations_is_empty();
             #[cfg(not(unix))]
             let probes_idle = true;
             self.next_classify >= total
@@ -1122,9 +1115,7 @@ fn run_search_sessions_text(
         raw_slots_used: 0,
         raw_ready: BTreeSet::new(),
         #[cfg(unix)]
-        active_probes: 0,
-        #[cfg(unix)]
-        continuations: BinaryHeap::new(),
+        probes: ProbeQueue::default(),
     });
     let queue_cv = Condvar::new();
 
@@ -1148,16 +1139,13 @@ fn run_search_sessions_text(
                                 break None;
                             }
                             #[cfg(unix)]
-                            if let Some(tc) = q.continuations.pop() {
+                            if let Some(tc) = q.probes.pop_continuation() {
                                 break Some(Task::TailChunk(tc));
                             }
                             if let Some(&file_idx) = q.raw_ready.iter().next() {
                                 q.raw_ready.remove(&file_idx);
                                 #[cfg(unix)]
-                                if threads > 1
-                                    && candidates_ref[file_idx].2 >= SEARCH_PARALLEL_FILE_MIN_BYTES
-                                {
-                                    q.active_probes += 1;
+                                if q.probes.claim_probe(threads, candidates_ref[file_idx].2) {
                                     break Some(Task::LargeProbe(file_idx));
                                 }
                                 break Some(Task::WholeRaw(file_idx));
@@ -1228,7 +1216,7 @@ fn run_search_sessions_text(
                             let immediate_res = match outcome {
                                 LargeProbeOutcome::Immediate(res) => {
                                     let mut q = queue_mu_ref.lock().unwrap();
-                                    q.active_probes -= 1;
+                                    q.probes.finish_probe();
                                     if q.is_drained(total) {
                                         queue_cv_ref.notify_all();
                                     }
@@ -1236,10 +1224,8 @@ fn run_search_sessions_text(
                                 }
                                 LargeProbeOutcome::Tail(tasks) => {
                                     let mut q = queue_mu_ref.lock().unwrap();
-                                    q.active_probes -= 1;
-                                    for tc in tasks {
-                                        q.continuations.push(tc);
-                                    }
+                                    q.probes.finish_probe();
+                                    q.probes.push_continuations(tasks);
                                     queue_cv_ref.notify_all();
                                     None
                                 }
@@ -1258,6 +1244,11 @@ fn run_search_sessions_text(
                                 &mut scratch,
                             ) {
                                 emit(file_idx, res);
+                            } else {
+                                // Mirror search.rs: a multi-GB transcript
+                                // consuming tail chunks while every other
+                                // candidate completed still has to heartbeat.
+                                tick();
                             }
                         }
                     }
@@ -1298,17 +1289,20 @@ pub(crate) fn cmd_search_sessions_text(
         return write_empty_stream();
     }
 
-    let out_state = Mutex::new((
-        BufWriter::with_capacity(64 * 1024, io::stdout()),
-        0usize,
-        BTreeMap::<usize, FileSearchResult>::new(),
-    ));
+    let out_state = Mutex::new(SearchOutState {
+        out: BufWriter::with_capacity(64 * 1024, io::stdout()),
+        next_emit: 0,
+        pending: BTreeMap::new(),
+        scanned: 0,
+        total: candidates.len(),
+        last_progress: Instant::now(),
+    });
     {
         let mut guard = out_state.lock().unwrap();
         if let Err(e) = guard
-            .0
+            .out
             .write_all(b"{\"version\":1,\"type\":\"header\"}\n")
-            .and_then(|()| guard.0.flush())
+            .and_then(|()| guard.out.flush())
         {
             if e.kind() == io::ErrorKind::BrokenPipe {
                 return Ok(());
@@ -1327,14 +1321,18 @@ pub(crate) fn cmd_search_sessions_text(
         threads,
         &cache,
         &|idx, res| emit_search_file_result(&out_state, &stop, &write_error, idx, res),
+        &|| {
+            #[cfg(unix)]
+            tick_search_progress(&out_state, &stop, &write_error);
+        },
         &stop,
     );
 
     let mut guard = out_state.lock().unwrap();
     if let Err(e) = guard
-        .0
+        .out
         .write_all(b"{\"type\":\"done\"}\n")
-        .and_then(|()| guard.0.flush())
+        .and_then(|()| guard.out.flush())
     {
         if e.kind() != io::ErrorKind::BrokenPipe {
             return Err(e);
@@ -1539,7 +1537,12 @@ mod tests {
     fn extract(
         bytes: &[u8],
         query: &str,
-    ) -> (Vec<Entry>, Option<String>, Option<String>, Option<(u64, u32)>) {
+    ) -> (
+        Vec<Entry>,
+        Option<String>,
+        Option<String>,
+        Option<(u64, u32)>,
+    ) {
         let dir = temp_dir("extract");
         let path = dir.join("t.jsonl");
         fs::write(&path, bytes).unwrap();
@@ -1724,11 +1727,7 @@ mod tests {
             let mut pos = 0usize;
             for (i, line) in [a.as_str(), b.as_str(), c.as_str()].iter().enumerate() {
                 assert_eq!(entries[i].offset, pos as u64, "sep={sep:?} line={i}");
-                assert_eq!(
-                    entries[i].length,
-                    line.len() as u32,
-                    "sep={sep:?} line={i}"
-                );
+                assert_eq!(entries[i].length, line.len() as u32, "sep={sep:?} line={i}");
                 assert_eq!(&bytes[pos..pos + line.len()], line.as_bytes());
                 pos += line.len() + sep.len();
             }
@@ -2154,7 +2153,10 @@ mod tests {
 
         // Second build must skip before touching budget or reading bytes.
         let s2 = run_build_search_text(&chats, &candidates, 1, 1, &cache);
-        assert_eq!(s2.oversize, 0, "QSS1 skip must happen before size/budget checks");
+        assert_eq!(
+            s2.oversize, 0,
+            "QSS1 skip must happen before size/budget checks"
+        );
         assert_eq!(s2.built, 0);
         assert_eq!(s2.bytes, 0);
 
@@ -2175,6 +2177,7 @@ mod tests {
                     hits.lock().unwrap().push(session_id);
                 }
             },
+            &|| {},
             &stop,
         );
         assert_eq!(*hits.lock().unwrap(), vec![id]);
@@ -2235,6 +2238,7 @@ mod tests {
                     hits.lock().unwrap().push(session_id);
                 }
             },
+            &|| {},
             &stop,
         );
         assert_eq!(*hits.lock().unwrap(), vec![id]);
@@ -2291,6 +2295,7 @@ mod tests {
                         matched.lock().unwrap().push((idx, session_id));
                     }
                 },
+                &|| {},
                 &stop,
             );
             assert_eq!(
@@ -2318,6 +2323,7 @@ mod tests {
                     past_cutoff.lock().unwrap().push((idx, session_id));
                 }
             },
+            &|| {},
             &stop,
         );
         assert!(
@@ -2352,13 +2358,57 @@ mod tests {
                     matched.lock().unwrap().push((idx, session_id));
                 }
             },
+            &|| {},
             &stop,
         );
-        assert_eq!(
-            *matched.lock().unwrap(),
-            vec![(deeper_rank, deeper_id)]
-        );
+        assert_eq!(*matched.lock().unwrap(), vec![(deeper_rank, deeper_id)]);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_immediate_arm_of_text_loop_returns_a_probe_region_match() {
+        let chats = temp_dir("text-probe-arm");
+        let cache = temp_dir("text-probe-arm-cache");
+        let id = sid(777);
+        let name = format!("{id}.jsonl");
+        // Needle lands within SEARCH_PROBE_BYTES (2 MiB), while the file clears
+        // SEARCH_PARALLEL_FILE_MIN_BYTES (8 MiB): this is the exact shape that
+        // reaches LargeProbeOutcome::Immediate.
+        let filler = "z".repeat(200_000);
+        let mut body = format!("{}\n", record(&id, "user", "probe immediate needle"));
+        for _ in 0..55 {
+            body.push_str(&record(&id, "assistant", &filler));
+            body.push('\n');
+        }
+        assert!(body.len() as u64 > 8 * 1024 * 1024);
+        fs::write(chats.join(&name), &body).unwrap();
+        let size = fs::metadata(chats.join(&name)).unwrap().len();
+        let candidates = vec![(name, 1.0, size)];
+        let matched = Mutex::new(0usize);
+        let stop = AtomicBool::new(false);
+        run_search_sessions_text(
+            &chats,
+            &candidates,
+            "probe immediate needle",
+            4,
+            &TextCacheOptions {
+                dir: cache.clone(),
+                max_raw_files: 8,
+            },
+            &|idx, res| {
+                assert_eq!(idx, 0);
+                if matches!(res, FileSearchResult::Match { .. }) {
+                    *matched.lock().unwrap() += 1;
+                }
+            },
+            &|| {},
+            &stop,
+        );
+        assert_eq!(*matched.lock().unwrap(), 1);
+
+        let _ = fs::remove_dir_all(&chats);
+        let _ = fs::remove_dir_all(&cache);
     }
 }
