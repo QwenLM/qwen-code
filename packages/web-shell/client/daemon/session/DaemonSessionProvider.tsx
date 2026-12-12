@@ -60,7 +60,6 @@ import {
   type DaemonTurnCompleteData,
   type DaemonUiEvent,
   type DaemonUnrecognizedDiagnostic,
-  type RestoreStandaloneSessionRequest,
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import {
@@ -2197,31 +2196,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         if (disposed) return;
       }
       const client = resolveSessionClient();
-      const restoreStandaloneSession = async (
-        id: string,
-        request: RestoreStandaloneSessionRequest,
-        requestClientId: string | undefined,
-        resume = false,
-      ) => {
-        const adapter = sessionAdapterRef.current;
-        if (!adapter) {
-          const restore = resume
-            ? DaemonSessionClient.resumeStandalone
-            : DaemonSessionClient.loadStandalone;
-          return restore(client, id, request, requestClientId);
-        }
-        const loaded = await adapter.load(
-          client,
-          id,
-          request,
-          requestClientId,
-          DaemonSessionClient,
-        );
-        adapterOwnedSessions.add(loaded);
-        inFlight.set(loaded);
-        await loaded.hydrateReplaySnapshot(abort.signal);
-        return loaded;
-      };
       let session: DaemonSessionClient | undefined;
       let capabilities:
         | Awaited<ReturnType<DaemonClient['capabilities']>>
@@ -2783,80 +2757,64 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               sessionAdapterRef.current?.supportsWorkspace
                 ? sessionAdapterRef.current
                 : undefined;
-            if (
-              targetSessionId &&
-              workspaceAdapter &&
-              effectWorkspaceCwd &&
-              !suppliedSession
-            ) {
-              nextSession = await workspaceAdapter.load(
-                client,
-                targetSessionId,
-                {
-                  ...restoreRequest,
-                  workspaceCwd: effectWorkspaceCwd,
-                  signal: abort.signal,
-                  ...(shouldResumeRequestedSession ? { resume: true } : {}),
-                },
-                requestClientId,
-                DaemonSessionClient,
-              );
-              requireWorkspaceSession(
-                nextSession,
-                effectWorkspaceCwd,
-                targetSessionId,
-              );
-              adapterOwnedSessions.add(nextSession);
-              inFlight.set(nextSession);
-              await nextSession.hydrateReplaySnapshot(abort.signal);
-            } else if (restoreSessionId) {
-              if (effectSessionContext?.kind === 'standalone') {
-                nextSession = await restoreStandaloneSession(
-                  restoreSessionId,
+            if (suppliedSession) {
+              nextSession = suppliedSession;
+            } else if (targetSessionId) {
+              const standalone = effectSessionContext?.kind === 'standalone';
+              const standaloneAdapter = standalone
+                ? sessionAdapterRef.current
+                : undefined;
+              if (workspaceAdapter && effectWorkspaceCwd) {
+                nextSession = await workspaceAdapter.load(
+                  client,
+                  targetSessionId,
+                  {
+                    ...restoreRequest,
+                    workspaceCwd: effectWorkspaceCwd,
+                    signal: abort.signal,
+                    ...(shouldResumeRequestedSession ? { resume: true } : {}),
+                  },
+                  requestClientId,
+                  DaemonSessionClient,
+                );
+                requireWorkspaceSession(
+                  nextSession,
+                  effectWorkspaceCwd,
+                  targetSessionId,
+                );
+              } else if (standaloneAdapter) {
+                nextSession = await standaloneAdapter.load(
+                  client,
+                  targetSessionId,
                   restoreRequest,
                   requestClientId,
-                  shouldResumeRequestedSession,
+                  DaemonSessionClient,
                 );
-              } else if (shouldResumeRequestedSession) {
-                nextSession = await DaemonSessionClient.resume(
-                  client,
-                  restoreSessionId,
-                  {
-                    ...restoreRequest,
-                    workspaceCwd: effectWorkspaceCwd,
-                  },
-                  requestClientId,
-                );
-              } else if (suppliedSession) {
-                nextSession = suppliedSession;
               } else {
-                nextSession = await DaemonSessionClient.load(
+                const method = standalone
+                  ? shouldResumeRequestedSession
+                    ? 'resumeStandalone'
+                    : 'loadStandalone'
+                  : shouldResumeRequestedSession
+                    ? 'resume'
+                    : 'load';
+                nextSession = await DaemonSessionClient[method](
                   client,
-                  restoreSessionId,
-                  {
-                    ...restoreRequest,
-                    workspaceCwd: effectWorkspaceCwd,
-                  },
+                  targetSessionId,
+                  standalone
+                    ? restoreRequest
+                    : { ...restoreRequest, workspaceCwd: effectWorkspaceCwd },
                   requestClientId,
                 );
               }
-            } else if (reconnectSessionId) {
-              nextSession =
-                effectSessionContext?.kind === 'standalone'
-                  ? await restoreStandaloneSession(
-                      reconnectSessionId,
-                      restoreRequest,
-                      requestClientId,
-                    )
-                  : await DaemonSessionClient.load(
-                      client,
-                      reconnectSessionId,
-                      {
-                        ...restoreRequest,
-                        workspaceCwd: effectWorkspaceCwd,
-                      },
-                      requestClientId,
-                    );
+              if (
+                standaloneAdapter ||
+                (workspaceAdapter && effectWorkspaceCwd)
+              ) {
+                adapterOwnedSessions.add(nextSession);
+                inFlight.set(nextSession);
+                await nextSession.hydrateReplaySnapshot(abort.signal);
+              }
             } else if (effectSessionContext?.kind === 'standalone') {
               standaloneCreateAttempted = true;
               const createOptions: CreateStandaloneSessionOptions = {
