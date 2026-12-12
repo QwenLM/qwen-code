@@ -8,6 +8,8 @@ The [three-run sample](2026-12-12-linux-unit-sharding.md) puts median JUnit time
 
 ## Decisions
 
+The [autofix verification sample](2026-12-02-session-test-partitioning.md) took 391.94 seconds locally for 73 cases. Split the 43 baseline and growth checks from the 30 coverage protection checks. Both files share the same isolated Git fixture and retain their own source-based checks. Keep the existing timeouts and worker counts.
+
 Separate model requests and host services (store, environment, settings and telemetry) from the remaining runtime tests. Split middleware failure recovery and timeout cases from registration and API checks. Each file owns its runtime and log arrays and retains the original disposal hook. Keep real workers, test bodies, per-file isolation and the existing per-test retry policy. Disabling isolation could share mocks, timers and process state across files.
 
 On ECS the Linux main lane normally caps Vitest at four workers and the side lane at two. Keep those first attempts. For each workspace or scripts suite with an all-passing report and only worker RPC timeouts, retry alone at half its lane's cap, rounded down to at least one. This reduces competing worker updates but may lengthen the retry. Each extra attempt needs the same evidence from its immediate predecessor. A recovered suite stops, and a different error stays fatal even when another suite can retry. The 55-minute step limit still applies.
