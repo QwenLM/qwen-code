@@ -37,7 +37,7 @@ Live `qwen serve` over loopback, isolated home and workspace, transcript copied 
 
 | Corpus MiB | Cold page ms before → after | Cursor page ms before → after |
 | ---------- | --------------------------- | ----------------------------- |
-| 525.12     | 6638.9 → 572.7              | 160.4 → 1108.1                |
-| 181.22     | 4645.3 → 420.9              | 40.5 → 751.0                  |
+| 525.12     | 4476.4 → 289.2              | 92.6 → 242.6                  |
+| 181.22     | 3642.7 → 299.0              | 58.5 → 268.3                  |
 
-The cursor page is the cost of not retaining an index: the legacy arm reuses its warm index while the native arm rescans the prefix. Two pages still favour native overall; browsing many pages of one huge transcript can favour the legacy track. Sizes differ from the reader table because the fixture rewrites each record's workspace field.
+Measured at head `1878440891d2`. The cursor page is the cost of not retaining an index: the legacy arm reuses its warm index while the native arm rescans the prefix. Two pages still favour native overall; browsing many pages of one huge transcript can favour the legacy track. Sizes differ from the reader table because the fixture rewrites each record's workspace field.
