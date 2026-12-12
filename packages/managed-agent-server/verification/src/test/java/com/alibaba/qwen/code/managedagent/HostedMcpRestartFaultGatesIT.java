@@ -2286,11 +2286,7 @@ class HostedMcpRestartFaultGatesIT {
         if (parkingIdle != null) {
             env.put("QWEN_E2E_IDLE_SUSPEND_MS", "3000");
         }
-        for (String key : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH",
-                "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
-                "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
-            env.put(key, home.resolve(key + ".json").toString());
-        }
+        env.put("QWEN_CODE_TRUSTED_FOLDERS_PATH", home.resolve("QWEN_CODE_TRUSTED_FOLDERS_PATH.json").toString());
         harness = builder.start();
         waitFor(() -> {
             assertThat(harness.isAlive())

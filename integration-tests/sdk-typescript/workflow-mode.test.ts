@@ -64,7 +64,6 @@ describe('DW04: native SDK session Workflow mode', () => {
         model: { skipNextSpeakerCheck: true },
       }),
     );
-    await helper.createFile('system.json', '{}');
     server = await startFakeOpenAIServer(
       () => ({ content: 'DW04_DONE' }),
       fakeServerHostOptions(),
@@ -85,8 +84,6 @@ describe('DW04: native SDK session Workflow mode', () => {
       USERPROFILE: home,
       QWEN_HOME: home,
       QWEN_RUNTIME_DIR: join(home, 'runtime'),
-      QWEN_CODE_SYSTEM_SETTINGS_PATH: join(cwd, 'system.json'),
-      QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(cwd, 'system.json'),
       QWEN_CODE_DISABLE_WORKFLOWS: '0',
       // The session stays off the kernel, so it runs the shared loop's
       // procedural path even where the kernel is on by default.

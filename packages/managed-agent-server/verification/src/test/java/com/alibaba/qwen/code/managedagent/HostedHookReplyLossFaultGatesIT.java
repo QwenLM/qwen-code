@@ -845,9 +845,7 @@ class HostedHookReplyLossFaultGatesIT {
                 "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
         env.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
         env.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
-        for (String key : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_DEFAULTS_PATH", "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
-            env.put(key, home.resolve(key + ".json").toString());
-        }
+        env.put("QWEN_CODE_TRUSTED_FOLDERS_PATH", home.resolve("QWEN_CODE_TRUSTED_FOLDERS_PATH.json").toString());
         harness = builder.start();
         HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
         HostedGateTestSupport.awaitHarnessContract(spring);

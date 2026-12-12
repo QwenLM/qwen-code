@@ -45,17 +45,8 @@ describe('DW04: persistent headless Workflow mode', () => {
         telemetry: { enabled: false },
       }),
     );
-    rig.createFile('system.json', '{}');
     vi.stubEnv('QWEN_HOME', join(rig.testDir!, 'home'));
     vi.stubEnv('QWEN_RUNTIME_DIR', join(rig.testDir!, 'runtime'));
-    vi.stubEnv(
-      'QWEN_CODE_SYSTEM_SETTINGS_PATH',
-      join(rig.testDir!, 'system.json'),
-    );
-    vi.stubEnv(
-      'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
-      join(rig.testDir!, 'system.json'),
-    );
     vi.stubEnv('QWEN_CODE_DISABLE_WORKFLOWS', '0');
     // The session stays off the kernel, so it runs the shared loop's
     // procedural path even where the kernel is on by default.
