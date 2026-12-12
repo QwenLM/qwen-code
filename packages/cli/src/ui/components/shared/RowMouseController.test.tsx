@@ -113,8 +113,9 @@ describe('RowMouseController', () => {
 
   it('selects the row under the pointer on left-press', () => {
     const handler = mountAndGetHandler();
-    handler(makeEvent({ name: 'left-press', row: 1 })); // layout row 0 → item 0
-    expect(onSelectIndex).toHaveBeenCalledWith(0);
+    const press = makeEvent({ name: 'left-press', row: 1 });
+    handler(press);
+    expect(onSelectIndex).toHaveBeenCalledWith(0, press);
     expect(onHoverIndex).not.toHaveBeenCalled();
   });
 
@@ -229,8 +230,9 @@ describe('RowMouseController', () => {
     expect(call[1]).toMatchObject({ isActive: true, tracking: 'button' });
     const handler = call[0];
 
-    handler(makeEvent({ name: 'left-press', row: 1, col: 12 })); // x=11 -> chip 1 (x=10..17)
-    expect(onSelectIndex).toHaveBeenCalledWith(1);
+    const press = makeEvent({ name: 'left-press', row: 1, col: 12 });
+    handler(press); // x=11 -> chip 1 (x=10..17)
+    expect(onSelectIndex).toHaveBeenCalledWith(1, press);
 
     // Gap between chip 0 (x=0..7) and chip 1 (x=10..17)
     onSelectIndex.mockClear();

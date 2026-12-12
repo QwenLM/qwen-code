@@ -5,7 +5,7 @@
  */
 
 import type React from 'react';
-import { useContext, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Box, Text, type DOMElement } from 'ink';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
@@ -18,6 +18,7 @@ import { keyMatchers, Command } from '../../keyMatchers.js';
 import { SettingsContext } from '../../contexts/SettingsContext.js';
 import { useVirtualViewport } from '../../contexts/VirtualViewportContext.js';
 import { useMouseTrackingEnabled } from '../../hooks/use-mouse-tracking-enabled.js';
+import type { MouseEvent } from '../../utils/mouse.js';
 import { RowMouseController } from '../shared/RowMouseController.js';
 import { TextInput } from '../shared/TextInput.js';
 import {
@@ -125,9 +126,8 @@ interface AskUserQuestionDialogProps {
 /**
  * A double-click aimed at one option row can straddle the 150ms auto-advance:
  * the second press lands on the next question's first row, at the same screen
- * cell, and would record an answer the user never saw. Clicks within this
- * window after an advance are dropped. Same-question clicks happen before the
- * advance, so they are unaffected.
+ * cell, and would record an answer the user never saw. Only guard that cell
+ * after a mouse-driven advance.
  */
 export const AUTO_ADVANCE_CLICK_GUARD_MS = 400;
 
@@ -149,7 +149,16 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
   >({});
   const customInputValuesRef = useRef<Record<number, string>>({});
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastAutoAdvanceAtRef = useRef<number | null>(null);
+  const advanceClickRef = useRef<MouseEvent | undefined>(undefined);
+  const guardUntilRef = useRef(0);
+  const cancelPendingAdvance = useCallback(() => {
+    if (advanceTimerRef.current !== null) {
+      clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+    advanceClickRef.current = undefined;
+  }, []);
+  useEffect(() => cancelPendingAdvance, [cancelPendingAdvance]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [multiSelectedOptions, setMultiSelectedOptions] = useState<
     Record<number, string[]>
@@ -275,7 +284,11 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
   };
 
   // Select a value for the current question, then submit (single question) or advance to the next tab (multi-question).
-  const selectAndAdvance = (value: string, isCustom = false) => {
+  const selectAndAdvance = (
+    value: string,
+    isCustom = false,
+    click?: MouseEvent,
+  ) => {
     setSelectedOptions((prev) => ({ ...prev, [currentQuestionIndex]: value }));
     setSelectedOptionIsCustom((prev) => ({
       ...prev,
@@ -289,10 +302,12 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
     } else if (currentQuestionIndex < totalTabs - 1) {
       // Coalesce repeated activations (a double-click, or two fast number keys)
       // into one advance; stacking a second timer would skip the next question.
+      advanceClickRef.current = click;
+      guardUntilRef.current = 0;
       if (advanceTimerRef.current !== null) return;
       advanceTimerRef.current = setTimeout(() => {
         advanceTimerRef.current = null;
-        lastAutoAdvanceAtRef.current = Date.now();
+        guardUntilRef.current = Date.now() + AUTO_ADVANCE_CLICK_GUARD_MS;
         setCurrentQuestionIndex((prev) => Math.min(prev + 1, totalTabs - 1));
         setSelectedIndex(0);
       }, 150);
@@ -362,12 +377,7 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
 
   const handleSelectTab = (tabIndex: number) => {
     if (tabIndex < 0 || tabIndex >= totalTabs) return;
-    // An explicit tab click must win over a pending auto-advance: the timer's
-    // functional increment would otherwise override the navigation 150ms later.
-    if (advanceTimerRef.current !== null) {
-      clearTimeout(advanceTimerRef.current);
-      advanceTimerRef.current = null;
-    }
+    cancelPendingAdvance();
     setCurrentQuestionIndex(tabIndex);
     setSelectedIndex(0);
   };
@@ -390,19 +400,21 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
   // of the Submit tab, depending on where the layout moved it. Drop the whole
   // press: no highlight change, no checkbox toggle, no TextInput focus, no
   // submit/cancel action.
-  const dropsPostAdvanceClick = (): boolean => {
-    const advancedAt = lastAutoAdvanceAtRef.current;
+  const dropsPostAdvanceClick = ({ col, row }: MouseEvent): boolean => {
+    const click = advanceClickRef.current;
     return (
-      advancedAt !== null &&
-      Date.now() - advancedAt < AUTO_ADVANCE_CLICK_GUARD_MS
+      click?.col === col &&
+      click.row === row &&
+      Date.now() < guardUntilRef.current
     );
   };
 
-  const handleClickOption = (index: number) => {
+  const handleClickOption = (index: number, event: MouseEvent) => {
     if (!currentQuestion || index < 0 || index >= totalOptions) return;
-    if (dropsPostAdvanceClick()) return;
+    if (dropsPostAdvanceClick(event)) return;
     setSelectedIndex(index);
     if (index === currentQuestion.options.length) {
+      cancelPendingAdvance();
       return;
     }
     if (isMultiSelect) {
@@ -411,12 +423,12 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
     }
     const option = currentQuestion.options[index];
     if (option) {
-      selectAndAdvance(option.label);
+      selectAndAdvance(option.label, false, event);
     }
   };
 
-  const handleClickSubmitOption = (index: number) => {
-    if (dropsPostAdvanceClick()) return;
+  const handleClickSubmitOption = (index: number, event: MouseEvent) => {
+    if (dropsPostAdvanceClick(event)) return;
     setSelectedIndex(index);
     if (index === 0) {
       void handleSubmit();
@@ -464,17 +476,11 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
 
       // Tab navigation (left/right arrows)
       if (key.name === 'left' && hasMultipleQuestions) {
-        if (currentQuestionIndex > 0) {
-          setCurrentQuestionIndex(currentQuestionIndex - 1);
-          setSelectedIndex(0);
-        }
+        handleSelectTab(currentQuestionIndex - 1);
         return;
       }
       if (key.name === 'right' && hasMultipleQuestions) {
-        if (currentQuestionIndex < totalTabs - 1) {
-          setCurrentQuestionIndex(currentQuestionIndex + 1);
-          setSelectedIndex(0);
-        }
+        handleSelectTab(currentQuestionIndex + 1);
         return;
       }
 
@@ -484,6 +490,9 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
         return;
       }
       if (keyMatchers[Command.SELECTION_DOWN](key)) {
+        if (selectedIndex + 1 === currentQuestion?.options.length) {
+          cancelPendingAdvance();
+        }
         setSelectedIndex(Math.min(totalOptions - 1, selectedIndex + 1));
         return;
       }
@@ -492,6 +501,9 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
       const numKey = input && /^[1-9]\d*$/.test(input) ? Number(input) : NaN;
       if (Number.isSafeInteger(numKey) && numKey <= totalOptions) {
         const targetIndex = numKey - 1;
+        if (targetIndex === currentQuestion?.options.length) {
+          cancelPendingAdvance();
+        }
         setSelectedIndex(targetIndex);
 
         // For single-select, auto-submit when selecting a predefined option (not "Other")

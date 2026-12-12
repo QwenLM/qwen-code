@@ -220,6 +220,7 @@ describe('MultiSelect mouse interactions', () => {
 
     await sendMouse(5, epsilonRow, 'click');
     expect(onChange).toHaveBeenLastCalledWith(['e']);
+    expect(onHighlight).toHaveBeenLastCalledWith('e');
 
     result.unmount();
   });

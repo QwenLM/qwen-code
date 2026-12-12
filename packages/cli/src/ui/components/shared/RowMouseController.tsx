@@ -28,7 +28,7 @@ export interface RowMouseControllerProps {
   /** Clear hover highlight when the pointer moves off interactive items. */
   onHoverLeave?: () => void;
   /** Select the item under the pointer (click). */
-  onSelectIndex: (index: number) => void;
+  onSelectIndex: (index: number, event: MouseEvent) => void;
 }
 
 /**
@@ -98,7 +98,7 @@ export function RowMouseController({
       if (event.name === 'move') {
         onHoverIndex?.(index);
       } else {
-        onSelectIndex(index);
+        onSelectIndex(index, event);
       }
     },
     [resolveIndex, isDisabled, onHoverIndex, onHoverLeave, onSelectIndex],

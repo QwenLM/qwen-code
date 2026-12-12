@@ -6,7 +6,7 @@
 
 import { act } from 'react';
 import { render } from 'ink-testing-library';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ToolConfirmationOutcome,
   type ToolAskUserQuestionConfirmationDetails,
@@ -16,7 +16,16 @@ import { ContextMenuProvider } from '../../context-menu/ContextMenuContext.js';
 import { KeypressProvider } from '../../contexts/KeypressContext.js';
 import { SettingsContext } from '../../contexts/SettingsContext.js';
 import { VirtualViewportContext } from '../../contexts/VirtualViewportContext.js';
-import { AskUserQuestionDialog } from './AskUserQuestionDialog.js';
+import {
+  AskUserQuestionDialog,
+  AUTO_ADVANCE_CLICK_GUARD_MS,
+} from './AskUserQuestionDialog.js';
+
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
 
 function makeSettings(ui: {
   useTerminalBuffer?: boolean;
@@ -57,7 +66,7 @@ function enableTty(
         result.stdin.write(`\x1b[<0;${col};${row}M`);
         result.stdin.write(`\x1b[<0;${col};${row}m`);
       }
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
     });
   };
 }
@@ -89,7 +98,42 @@ function findTextPosition(
   throw new Error(`Could not find "${text}" in frame:\n${frame}`);
 }
 
+async function renderDialog(details: ToolAskUserQuestionConfirmationDetails) {
+  const { onConfirm } = details;
+  const ui = (
+    <SettingsContext.Provider
+      value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+    >
+      <VirtualViewportContext.Provider value={true}>
+        <ContextMenuProvider>
+          <KeypressProvider kittyProtocolEnabled={false}>
+            <AskUserQuestionDialog
+              confirmationDetails={details}
+              availableWidth={80}
+              onConfirm={onConfirm}
+            />
+          </KeypressProvider>
+        </ContextMenuProvider>
+      </VirtualViewportContext.Provider>
+    </SettingsContext.Provider>
+  );
+
+  const result = render(ui);
+  const sendMouse = enableTty(result);
+  result.rerender(ui);
+  await advance(20);
+  return { result, sendMouse };
+}
+
 describe('AskUserQuestionDialog mouse interactions', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('toggles multi-select checkboxes, switches tabs, and submits via mouse clicks', async () => {
     const onConfirm = vi.fn(async () => {});
     const details: ToolAskUserQuestionConfirmationDetails = {
@@ -118,30 +162,7 @@ describe('AskUserQuestionDialog mouse interactions', () => {
       onConfirm,
     };
 
-    const ui = (
-      <SettingsContext.Provider
-        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
-      >
-        <VirtualViewportContext.Provider value={true}>
-          <ContextMenuProvider>
-            <KeypressProvider kittyProtocolEnabled={false}>
-              <AskUserQuestionDialog
-                confirmationDetails={details}
-                availableWidth={80}
-                onConfirm={onConfirm}
-              />
-            </KeypressProvider>
-          </ContextMenuProvider>
-        </VirtualViewportContext.Provider>
-      </SettingsContext.Provider>
-    );
-
-    const result = render(ui);
-    const sendMouse = enableTty(result);
-    result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    const { result, sendMouse } = await renderDialog(details);
 
     // Hover and click second multi-select option
     const backendPos = findTextPosition(lastRenderedFrame(result), 'Backend');
@@ -164,25 +185,20 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     expect(lastRenderedFrame(result)).toContain('[✓] 2. Backend');
 
     // Click the Priority tab
+    await sendMouse(backendPos.col, backendPos.row, 'move');
+    expect(lastRenderedFrame(result)).toContain('❯ [✓] 2. Backend');
     const priorityTab = findTextPosition(lastRenderedFrame(result), 'Priority');
     await sendMouse(priorityTab.col, priorityTab.row, 'click');
     expect(lastRenderedFrame(result)).toContain('How urgent is this?');
+    expect(lastRenderedFrame(result)).toContain('❯ 1. High');
 
     // Click single-select option "High" -> selects and advances to Submit tab
     const highPos = findTextPosition(lastRenderedFrame(result), 'High');
     await sendMouse(highPos.col, highPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
+    await advance(200);
     expect(lastRenderedFrame(result)).toContain(
       'Ready to submit your answers?',
     );
-
-    // Let the post-advance guard window expire before clicking the Submit tab
-    // row; this test is about the checkbox/tab wiring, not that guard.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    });
 
     // Click "1. Submit answers" on the Submit tab
     const submitRow = findTextPosition(
@@ -241,9 +257,7 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     const result = render(ui);
     enableTty(result);
     result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await advance(20);
 
     const frame = lastRenderedFrame(result);
     const frontendPos = findTextPosition(frame, 'Frontend');
@@ -254,7 +268,7 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     await act(async () => {
       result.stdin.write(`\x1b[<0;${frontendPos.col};${frontendPos.row}M`);
       result.stdin.write(`\x1b[<0;${backendPos.col};${backendPos.row}M`);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
     });
 
     const toggledFrame = lastRenderedFrame(result);
@@ -267,7 +281,7 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     await act(async () => {
       result.stdin.write(`\x1b[<0;${backendPos.col};${backendPos.row}M`);
       result.stdin.write(`\x1b[<0;${backendPos.col};${backendPos.row}M`);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
     });
 
     const netFrame = lastRenderedFrame(result);
@@ -299,30 +313,7 @@ describe('AskUserQuestionDialog mouse interactions', () => {
       onConfirm,
     };
 
-    const ui = (
-      <SettingsContext.Provider
-        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
-      >
-        <VirtualViewportContext.Provider value={true}>
-          <ContextMenuProvider>
-            <KeypressProvider kittyProtocolEnabled={false}>
-              <AskUserQuestionDialog
-                confirmationDetails={details}
-                availableWidth={80}
-                onConfirm={onConfirm}
-              />
-            </KeypressProvider>
-          </ContextMenuProvider>
-        </VirtualViewportContext.Provider>
-      </SettingsContext.Provider>
-    );
-
-    const result = render(ui);
-    const sendMouse = enableTty(result);
-    result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    const { result, sendMouse } = await renderDialog(details);
 
     const submitTab = findTextPosition(lastRenderedFrame(result), 'Submit');
     await sendMouse(submitTab.col, submitTab.row, 'click');
@@ -331,6 +322,8 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     );
 
     const cancelRow = findTextPosition(lastRenderedFrame(result), '2. Cancel');
+    await sendMouse(cancelRow.col, cancelRow.row, 'move');
+    expect(lastRenderedFrame(result)).toContain('❯ 2. Cancel');
     await sendMouse(cancelRow.col, cancelRow.row, 'click');
     expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel);
 
@@ -356,30 +349,7 @@ describe('AskUserQuestionDialog mouse interactions', () => {
       onConfirm,
     };
 
-    const ui = (
-      <SettingsContext.Provider
-        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
-      >
-        <VirtualViewportContext.Provider value={true}>
-          <ContextMenuProvider>
-            <KeypressProvider kittyProtocolEnabled={false}>
-              <AskUserQuestionDialog
-                confirmationDetails={details}
-                availableWidth={80}
-                onConfirm={onConfirm}
-              />
-            </KeypressProvider>
-          </ContextMenuProvider>
-        </VirtualViewportContext.Provider>
-      </SettingsContext.Provider>
-    );
-
-    const result = render(ui);
-    const sendMouse = enableTty(result);
-    result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    const { result, sendMouse } = await renderDialog(details);
 
     // Hovering "Type something..." does not steal focus to TextInput
     const customPos = findTextPosition(
@@ -433,37 +403,12 @@ describe('AskUserQuestionDialog mouse interactions', () => {
       onConfirm,
     };
 
-    const ui = (
-      <SettingsContext.Provider
-        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
-      >
-        <VirtualViewportContext.Provider value={true}>
-          <ContextMenuProvider>
-            <KeypressProvider kittyProtocolEnabled={false}>
-              <AskUserQuestionDialog
-                confirmationDetails={details}
-                availableWidth={80}
-                onConfirm={onConfirm}
-              />
-            </KeypressProvider>
-          </ContextMenuProvider>
-        </VirtualViewportContext.Provider>
-      </SettingsContext.Provider>
-    );
-
-    const result = render(ui);
-    const sendMouse = enableTty(result);
-    result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    const { result, sendMouse } = await renderDialog(details);
 
     const alphaPos = findTextPosition(lastRenderedFrame(result), 'Alpha');
     await sendMouse(alphaPos.col, alphaPos.row, 'click');
     await sendMouse(alphaPos.col, alphaPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
+    await advance(200);
 
     expect(lastRenderedFrame(result)).toContain('Pick the second');
     expect(lastRenderedFrame(result)).not.toContain(
@@ -472,15 +417,11 @@ describe('AskUserQuestionDialog mouse interactions', () => {
 
     // Let the post-advance double-click guard expire before answering the
     // second question; this test is about the merge, not that guard.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    });
+    await advance(AUTO_ADVANCE_CLICK_GUARD_MS);
 
     const betaPos = findTextPosition(lastRenderedFrame(result), 'Beta');
     await sendMouse(betaPos.col, betaPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
+    await advance(200);
 
     const submitFrame = lastRenderedFrame(result);
     expect(submitFrame).toContain('Ready to submit your answers?');
@@ -490,7 +431,7 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     result.unmount();
   });
 
-  it('stays on the clicked tab when a tab is selected during the pending auto-advance', async () => {
+  it('cancels a pending advance on keyboard navigation, custom input and tab clicks', async () => {
     const onConfirm = vi.fn(async () => {});
     const details: ToolAskUserQuestionConfirmationDetails = {
       type: 'ask_user_question',
@@ -518,41 +459,41 @@ describe('AskUserQuestionDialog mouse interactions', () => {
       onConfirm,
     };
 
-    const ui = (
-      <SettingsContext.Provider
-        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
-      >
-        <VirtualViewportContext.Provider value={true}>
-          <ContextMenuProvider>
-            <KeypressProvider kittyProtocolEnabled={false}>
-              <AskUserQuestionDialog
-                confirmationDetails={details}
-                availableWidth={80}
-                onConfirm={onConfirm}
-              />
-            </KeypressProvider>
-          </ContextMenuProvider>
-        </VirtualViewportContext.Provider>
-      </SettingsContext.Provider>
-    );
+    const { result, sendMouse } = await renderDialog(details);
 
-    const result = render(ui);
-    const sendMouse = enableTty(result);
-    result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-
-    // Clicking an option arms the 150ms auto-advance. The two clicks below take
-    // ~40ms, so the tab click lands inside that window.
+    // Explicit navigation and custom input both take precedence over the timer.
     const alphaPos = findTextPosition(lastRenderedFrame(result), 'Alpha');
-    await sendMouse(alphaPos.col, alphaPos.row, 'click');
+    await sendMouse(alphaPos.col, alphaPos.row);
+    await act(async () => {
+      result.stdin.write('\x1b[C');
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    await advance(200);
+    expect(lastRenderedFrame(result)).toContain('Pick the second');
+    const betaPos = findTextPosition(lastRenderedFrame(result), 'Beta');
+    await sendMouse(betaPos.col, betaPos.row);
+    expect(lastRenderedFrame(result)).toContain('Beta ✓');
+    const custom = findTextPosition(
+      lastRenderedFrame(result),
+      'Type something...',
+    );
+    await sendMouse(custom.col, custom.row);
+    await advance(200);
+    expect(lastRenderedFrame(result)).toContain('Pick the second');
+    expect(lastRenderedFrame(result)).not.toContain('❯ 1. Beta');
+
+    const firstTab = findTextPosition(lastRenderedFrame(result), 'First');
+    await sendMouse(firstTab.col, firstTab.row);
+    await sendMouse(alphaPos.col, alphaPos.row);
+    await advance(160);
+    expect(lastRenderedFrame(result)).toContain('Pick the second');
+    await sendMouse(firstTab.col, firstTab.row);
+    await sendMouse(alphaPos.col, alphaPos.row);
+    expect(lastRenderedFrame(result)).toContain('Alpha ✓');
     const thirdTab = findTextPosition(lastRenderedFrame(result), 'Third');
     await sendMouse(thirdTab.col, thirdTab.row, 'click');
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    });
+    await advance(250);
 
     expect(lastRenderedFrame(result)).toContain('Pick the third');
     expect(lastRenderedFrame(result)).not.toContain(
@@ -600,9 +541,7 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     const result = render(ui);
     const sendMouse = enableTty(result);
     result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await advance(20);
 
     const optAPos = findTextPosition(lastRenderedFrame(result), 'Option A');
     await sendMouse(optAPos.col, optAPos.row, 'click');
@@ -633,59 +572,29 @@ describe('AskUserQuestionDialog mouse interactions', () => {
       onConfirm,
     };
 
-    const ui = (
-      <SettingsContext.Provider
-        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
-      >
-        <VirtualViewportContext.Provider value={true}>
-          <ContextMenuProvider>
-            <KeypressProvider kittyProtocolEnabled={false}>
-              <AskUserQuestionDialog
-                confirmationDetails={details}
-                availableWidth={80}
-                onConfirm={onConfirm}
-              />
-            </KeypressProvider>
-          </ContextMenuProvider>
-        </VirtualViewportContext.Provider>
-      </SettingsContext.Provider>
-    );
+    const { result, sendMouse } = await renderDialog(details);
 
-    const result = render(ui);
-    const sendMouse = enableTty(result);
-    result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-
-    // Answer the first question, then let the 150ms auto-advance fire.
+    // The press advances after 150 ms. A repeat 300 ms after that must
+    // still be suppressed, even if the window is accidentally shortened.
     const alphaPos = findTextPosition(lastRenderedFrame(result), 'Alpha');
     await sendMouse(alphaPos.col, alphaPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    });
+    await advance(150 + 300 - 20);
     expect(lastRenderedFrame(result)).toContain('Pick the second');
 
     // The second half of the double-click lands on the same cell, which is now
     // the second question's first option. It must not answer that question.
     await sendMouse(alphaPos.col, alphaPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
+    await advance(200);
     const afterStrayClick = lastRenderedFrame(result);
     expect(afterStrayClick).toContain('Pick the second');
     expect(afterStrayClick).not.toContain('Ready to submit your answers?');
     expect(afterStrayClick).not.toContain('Second: Beta');
 
     // Past the guard window the same click is an ordinary answer again.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    });
+    await advance(AUTO_ADVANCE_CLICK_GUARD_MS);
     const betaPos = findTextPosition(lastRenderedFrame(result), 'Beta');
     await sendMouse(betaPos.col, betaPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
+    await advance(200);
     const submitFrame = lastRenderedFrame(result);
     expect(submitFrame).toContain('Ready to submit your answers?');
     expect(submitFrame).toContain('First: Alpha');
@@ -719,30 +628,7 @@ describe('AskUserQuestionDialog mouse interactions', () => {
       onConfirm,
     };
 
-    const ui = (
-      <SettingsContext.Provider
-        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
-      >
-        <VirtualViewportContext.Provider value={true}>
-          <ContextMenuProvider>
-            <KeypressProvider kittyProtocolEnabled={false}>
-              <AskUserQuestionDialog
-                confirmationDetails={details}
-                availableWidth={80}
-                onConfirm={onConfirm}
-              />
-            </KeypressProvider>
-          </ContextMenuProvider>
-        </VirtualViewportContext.Provider>
-      </SettingsContext.Provider>
-    );
-
-    const result = render(ui);
-    const sendMouse = enableTty(result);
-    result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    const { result, sendMouse } = await renderDialog(details);
 
     // Two clicks inside the pending 150ms window: the second one changes the
     // selection of the same question and must still win.
@@ -750,23 +636,16 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     const gammaPos = findTextPosition(lastRenderedFrame(result), 'Gamma');
     await sendMouse(alphaPos.col, alphaPos.row, 'click');
     await sendMouse(gammaPos.col, gammaPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    });
+    await advance(250);
     expect(lastRenderedFrame(result)).toContain('Pick the second');
     expect(lastRenderedFrame(result)).not.toContain(
       'Ready to submit your answers?',
     );
 
-    // Past the auto-advance guard window the second question answers normally.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    });
+    // A deliberate click in another cell should work immediately.
     const betaPos = findTextPosition(lastRenderedFrame(result), 'Beta');
     await sendMouse(betaPos.col, betaPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
+    await advance(200);
     const submitFrame = lastRenderedFrame(result);
     expect(submitFrame).toContain('Ready to submit your answers?');
     expect(submitFrame).toContain('First: Gamma');
@@ -797,36 +676,11 @@ describe('AskUserQuestionDialog mouse interactions', () => {
       onConfirm,
     };
 
-    const ui = (
-      <SettingsContext.Provider
-        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
-      >
-        <VirtualViewportContext.Provider value={true}>
-          <ContextMenuProvider>
-            <KeypressProvider kittyProtocolEnabled={false}>
-              <AskUserQuestionDialog
-                confirmationDetails={details}
-                availableWidth={80}
-                onConfirm={onConfirm}
-              />
-            </KeypressProvider>
-          </ContextMenuProvider>
-        </VirtualViewportContext.Provider>
-      </SettingsContext.Provider>
-    );
-
-    const result = render(ui);
-    const sendMouse = enableTty(result);
-    result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    const { result, sendMouse } = await renderDialog(details);
 
     const alphaPos = findTextPosition(lastRenderedFrame(result), 'Alpha');
     await sendMouse(alphaPos.col, alphaPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    });
+    await advance(250);
     expect(lastRenderedFrame(result)).toContain('Pick the second');
     expect(lastRenderedFrame(result)).toContain('❯ [ ] 1. Frontend');
 
@@ -839,9 +693,7 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     );
 
     // Control: once the window has passed, the same click ticks the box.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    });
+    await advance(AUTO_ADVANCE_CLICK_GUARD_MS);
     await sendMouse(alphaPos.col, alphaPos.row, 'click');
     expect(lastRenderedFrame(result)).toContain('[✓] 1. Frontend');
 
@@ -879,38 +731,13 @@ describe('AskUserQuestionDialog mouse interactions', () => {
       onConfirm,
     };
 
-    const ui = (
-      <SettingsContext.Provider
-        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
-      >
-        <VirtualViewportContext.Provider value={true}>
-          <ContextMenuProvider>
-            <KeypressProvider kittyProtocolEnabled={false}>
-              <AskUserQuestionDialog
-                confirmationDetails={details}
-                availableWidth={80}
-                onConfirm={onConfirm}
-              />
-            </KeypressProvider>
-          </ContextMenuProvider>
-        </VirtualViewportContext.Provider>
-      </SettingsContext.Provider>
-    );
-
-    const result = render(ui);
-    const sendMouse = enableTty(result);
-    result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    const { result, sendMouse } = await renderDialog(details);
 
     // Answer the first question from its fourth row, so the advance moves the
     // custom-input row of the second question under the same cell.
     const deltaPos = findTextPosition(lastRenderedFrame(result), 'Delta');
     await sendMouse(deltaPos.col, deltaPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    });
+    await advance(250);
     expect(lastRenderedFrame(result)).toContain('Pick the second');
     expect(lastRenderedFrame(result)).toContain('❯ 1. Echo');
 
@@ -919,16 +746,14 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     expect(lastRenderedFrame(result)).toContain('❯ 1. Echo');
 
     // Control: past the window the same cell focuses the custom input.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    });
+    await advance(AUTO_ADVANCE_CLICK_GUARD_MS);
     await sendMouse(deltaPos.col, deltaPos.row, 'click');
     expect(lastRenderedFrame(result)).not.toContain('❯ 1. Echo');
 
     result.unmount();
   });
 
-  it('does not let the Submit tab row cancel the answers when a double-click straddles the advance', async () => {
+  it('only guards the triggering cell when advancing to Submit', async () => {
     const onConfirm = vi.fn(async () => {});
     const details: ToolAskUserQuestionConfirmationDetails = {
       type: 'ask_user_question',
@@ -944,69 +769,36 @@ describe('AskUserQuestionDialog mouse interactions', () => {
           header: 'Second',
           question: 'Pick the second',
           multiSelect: false,
-          options: [{ label: 'Beta', description: '' }],
+          // Put an answer under the cell that becomes Cancel after advancing.
+          options: Array.from({ length: 8 }, (_, i) => ({
+            label: `Beta ${i + 1}`,
+            description: '',
+          })),
         },
       ],
       onConfirm,
     };
 
-    const ui = (
-      <SettingsContext.Provider
-        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
-      >
-        <VirtualViewportContext.Provider value={true}>
-          <ContextMenuProvider>
-            <KeypressProvider kittyProtocolEnabled={false}>
-              <AskUserQuestionDialog
-                confirmationDetails={details}
-                availableWidth={80}
-                onConfirm={onConfirm}
-              />
-            </KeypressProvider>
-          </ContextMenuProvider>
-        </VirtualViewportContext.Provider>
-      </SettingsContext.Provider>
-    );
-
-    const result = render(ui);
-    const sendMouse = enableTty(result);
-    result.rerender(ui);
+    const { result, sendMouse } = await renderDialog(details);
+    const submit = findTextPosition(lastRenderedFrame(result), 'Submit');
+    await sendMouse(submit.col, submit.row);
+    const cancelPos = findTextPosition(lastRenderedFrame(result), 'Cancel');
+    const first = findTextPosition(lastRenderedFrame(result), 'First');
+    await sendMouse(first.col, first.row);
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      result.stdin.write('1');
+      await vi.advanceTimersByTimeAsync(200);
     });
-
-    const alphaPos = findTextPosition(lastRenderedFrame(result), 'Alpha');
-    await sendMouse(alphaPos.col, alphaPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    });
-    // Wait past the guard window so answering the second question is a
-    // deliberate click, then let its own auto-advance reach the Submit tab.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    });
-    const betaPos = findTextPosition(lastRenderedFrame(result), 'Beta');
-    await sendMouse(betaPos.col, betaPos.row, 'click');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    });
+    expect(lastRenderedFrame(result)).toContain('Pick the second');
+    await sendMouse(cancelPos.col, cancelPos.row);
+    await advance(250);
     expect(lastRenderedFrame(result)).toContain(
       'Ready to submit your answers?',
     );
 
-    // The straddling press lands on the Submit tab's Cancel row.
-    const cancelPos = findTextPosition(lastRenderedFrame(result), 'Cancel');
     await sendMouse(cancelPos.col, cancelPos.row, 'click');
     expect(onConfirm).not.toHaveBeenCalled();
-    expect(lastRenderedFrame(result)).toContain(
-      'Ready to submit your answers?',
-    );
-
-    // Control: past the window the Cancel row acts normally.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    });
-    await sendMouse(cancelPos.col, cancelPos.row, 'click');
+    await sendMouse(cancelPos.col + 1, cancelPos.row, 'click');
     expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel);
 
     result.unmount();
