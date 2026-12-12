@@ -22,6 +22,7 @@ mod prune;
 mod search;
 mod search_text;
 mod sha256;
+mod transcript_select;
 mod usage;
 mod verify_prefix;
 
@@ -60,11 +61,25 @@ fn main() {
         return;
     }
     if args.len() < 2 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|select-restore|select-transcript-page|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
     let subcmd = args[1].as_str();
+    if subcmd == "select-restore" {
+        if let Err((code, msg)) = transcript_select::run_select_restore(&args[2..]) {
+            eprintln!("qwen-session-scan: {}", msg);
+            std::process::exit(code);
+        }
+        return;
+    }
+    if subcmd == "select-transcript-page" {
+        if let Err((code, msg)) = transcript_select::run_select_transcript_page(&args[2..]) {
+            eprintln!("qwen-session-scan: {}", msg);
+            std::process::exit(code);
+        }
+        return;
+    }
     let mut threads = default_threads();
     let mut max_files = DEFAULT_MAX_FILES;
     let mut cursor_mtime: Option<f64> = None;

@@ -228,7 +228,26 @@ import {
   type TurnProjectionModeEvent,
 } from './session-transcript-turn-projection.js';
 
-export { navigationKindForRecord };
+import {
+  backwardPageBytesFit,
+  findBoundaryAtOrBefore,
+  isNativeTranscriptSelectEligible,
+  isReplayPageStart,
+  isReplayTurnStartType,
+  recordSegmentBytes,
+  resetNativeTranscriptSelectForTest,
+  selectAnchoredPageUuids,
+  selectionOrphansToolResult,
+  selectPageUuids,
+  tryReadPageWithRustSelect,
+  tryReadRestoreProjectionWithRustSelect,
+} from './session-transcript-native-select.js';
+
+export {
+  findBoundaryAtOrBefore,
+  isReplayTurnStartType,
+  navigationKindForRecord,
+};
 
 // `limit` counts active ChatRecords (replay uuids), not replay events: one
 // record can produce several events, and a backward page may expand past
@@ -1492,148 +1511,9 @@ function normalizeMaxBytes(maxBytes: number | undefined): number | undefined {
   return maxBytes;
 }
 
-function recordSegmentBytes(index: TranscriptIndex, uuid: string): number {
-  const entry = index.byUuid.get(uuid);
-  return (
-    entry?.segments.reduce((total, segment) => total + segment.length, 0) ?? 0
-  );
-}
-
-function selectPageUuids(
-  index: TranscriptIndex,
-  position: number,
-  limit: number,
-  maxBytes: number | undefined,
-): string[] {
-  const candidates = index.replayUuids.slice(position, position + limit);
-  if (maxBytes === undefined) return candidates;
-
-  const selected: string[] = [];
-  let selectedBytes = 0;
-  for (const uuid of candidates) {
-    const bytes = recordSegmentBytes(index, uuid);
-    // A single aggregate record may itself exceed the budget; it cannot be
-    // split, so always take at least one record or pagination dead-ends.
-    if (selected.length > 0 && selectedBytes + bytes > maxBytes) break;
-    selected.push(uuid);
-    selectedBytes += bytes;
-  }
-  return selected;
-}
-
-function selectAnchoredPageUuids(
-  index: TranscriptIndex,
-  sessionId: string,
-  targetPosition: number,
-  limit: number,
-  maxBytes: number | undefined,
-): { uuids: string[]; startPosition: number } {
-  const base = selectPageUuids(index, targetPosition, limit, maxBytes);
-  const floor = Math.max(0, targetPosition - limit);
-  const candidate = findReplayBoundaryAtOrBefore(
-    index,
-    targetPosition,
-    floor,
-    isReplayPageStart,
-  );
-  if (
-    candidate === targetPosition ||
-    !isReplayPageStart(index, index.replayUuids[candidate]!)
-  ) {
-    return { uuids: base, startPosition: targetPosition };
-  }
-
-  const expanded = [
-    ...index.replayUuids.slice(candidate, targetPosition),
-    ...base,
-  ];
-  const expansionByteBudget =
-    maxBytes === undefined
-      ? getExpandedPageBytes()
-      : Math.min(2 * maxBytes, getExpandedPageBytes());
-  if (
-    backwardPageBytesFit(
-      index,
-      candidate,
-      candidate + expanded.length,
-      expansionByteBudget,
-    )
-  ) {
-    return { uuids: expanded, startPosition: candidate };
-  }
-
-  debugLogger.debug(
-    `anchored boundary expansion skipped session=${sessionId} ` +
-      `target=${index.replayUuids[targetPosition]!} reason=byte-budget`,
-  );
-  return { uuids: base, startPosition: targetPosition };
-}
-
-// User-role records the turn loop persists mid-turn. Replay renders them
-// as inline messages, not turn boundaries (see projectUserRecord in
-// transcript-replay), so turn alignment and page starts must pass over
-// them. realtime_message is deliberately absent: a realtime user record is
-// a genuine user turn start even though it is not a page start (see
-// isReplayPageStart).
-const REPLAY_MID_TURN_USER_SUBTYPES: ReadonlySet<string> = new Set([
-  'goal_runtime',
-  'notification',
-  'cron',
-  'mid_turn_user_message',
-  // Session multi-agent records render inline and never open a turn.
-  'agent_mention',
-  'agent_message',
-] satisfies ReadonlyArray<NonNullable<ChatRecord['subtype']>>);
-
-export function isReplayTurnStartType(
-  type: ChatRecord['type'] | undefined,
-  subtype: string | undefined,
-): boolean {
-  return (
-    type === 'user' &&
-    (subtype === undefined || !REPLAY_MID_TURN_USER_SUBTYPES.has(subtype))
-  );
-}
-
 function isReplayTurnStart(index: TranscriptIndex, uuid: string): boolean {
   const entry = index.byUuid.get(uuid);
   return isReplayTurnStartType(entry?.type, entry?.subtype);
-}
-
-// A backward page can safely start at a replay turn start or at the
-// assistant record owning any following tool results. The turn loop
-// persists one assistant record per model response and records each tool
-// run's results as one contiguous batch before the next assistant record,
-// so the nearest matching assistant below a tool_result run owns it.
-// Realtime conversation records are the exception: they interleave at
-// wall-clock time and own no tool results, so the walk must pass through
-// them instead of splitting the pair.
-function isReplayPageStart(index: TranscriptIndex, uuid: string): boolean {
-  const entry = index.byUuid.get(uuid);
-  return (
-    entry?.subtype !== 'realtime_message' &&
-    (entry?.type === 'assistant' ||
-      isReplayTurnStartType(entry?.type, entry?.subtype))
-  );
-}
-
-// Walk backward from `from` toward the nearest item matching `isBoundary`,
-// never below `floor`. The returned index is a boundary only if one exists
-// within the bound; otherwise it is `floor` itself, so callers must re-check
-// the result. Shared by the uuid-indexed reader and the record-array
-// selectors (ACP bulk replay) so the walk/floor/accept policy lives in one
-// place.
-export function findBoundaryAtOrBefore<T>(
-  items: ArrayLike<T>,
-  from: number,
-  floor: number,
-  isBoundary: (item: T) => boolean,
-): number {
-  let candidate = from;
-  while (candidate > floor && !isBoundary(items[candidate]!)) {
-    candidate--;
-  }
-  return candidate;
 }
 
 function findReplayBoundaryAtOrBefore(
@@ -1645,41 +1525,6 @@ function findReplayBoundaryAtOrBefore(
   return findBoundaryAtOrBefore(index.replayUuids, from, floor, (uuid) =>
     isBoundary(index, uuid),
   );
-}
-
-function backwardPageBytesFit(
-  index: TranscriptIndex,
-  start: number,
-  end: number,
-  budget: number,
-): boolean {
-  let total = 0;
-  for (let i = start; i < end; i++) {
-    total += recordSegmentBytes(index, index.replayUuids[i]!);
-    if (total > budget) return false;
-  }
-  return true;
-}
-
-// True when the first tool_result in [start, end) lost its owning call
-// below `start`, i.e. the selection begins mid-pair. Only the first result
-// needs checking: later results belong to calls at or after it, all inside
-// the page once the first pair is whole.
-function selectionOrphansToolResult(
-  index: TranscriptIndex,
-  start: number,
-  end: number,
-): boolean {
-  for (let i = start; i < end; i++) {
-    if (index.byUuid.get(index.replayUuids[i]!)?.type !== 'tool_result') {
-      continue;
-    }
-    for (let owner = i - 1; owner >= start; owner--) {
-      if (isReplayPageStart(index, index.replayUuids[owner]!)) return false;
-    }
-    return true;
-  }
-  return false;
 }
 
 // Selects one backward page. Worst case the page holds 3 * limit records:
@@ -3460,6 +3305,76 @@ async function buildIndex(params: {
   await indexBuildCompleteHookForTest?.(filePath);
 
   return builtIndex;
+}
+
+async function canUseColdNativeSelect(
+  filePath: string,
+  fileIdentity: SessionTranscriptFileIdentity,
+  snapshotSize: number,
+  lastUpdated: string,
+  runtimeBaseDir?: string,
+): Promise<boolean> {
+  if (
+    snapshotSize > SESSION_TRANSCRIPT_MAX_INDEX_BYTES ||
+    !isNativeTranscriptSelectEligible(snapshotSize) ||
+    computeIndexHeapBudgets().maxIndexBuildBytes <
+      SESSION_TRANSCRIPT_MAX_INDEX_ESTIMATE_BYTES
+  ) {
+    return false;
+  }
+  const now = Date.now();
+  const cached = indexCache.get(
+    makeCacheKey(filePath, fileIdentity, snapshotSize, lastUpdated),
+  );
+  if (
+    cached &&
+    cached.expiresAt > now &&
+    (cached.value !== undefined ||
+      (cached.pending !== undefined && !cached.task?.aborted()))
+  ) {
+    return false;
+  }
+  if (findExtendableBaseIndex(filePath, fileIdentity, snapshotSize, now))
+    return false;
+  if (
+    runtimeBaseDir &&
+    snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
+    !isPersistedTranscriptIndexCacheDisabled()
+  ) {
+    try {
+      await fsp.lstat(
+        persistedTranscriptIndexCachePath(runtimeBaseDir, filePath),
+      );
+      return false;
+    } catch (error) {
+      return isFileMissingError(error);
+    }
+  }
+  return true;
+}
+
+function makeNativeSelectErrorFactories() {
+  return {
+    acquireBuildPermit: (signal?: AbortSignal) =>
+      transcriptBuildSemaphore.acquire(signal),
+    createEmptyTranscriptError: (sid: string) =>
+      new EmptySessionTranscriptError(sid),
+    createSnapshotUnavailableError: (sid: string) =>
+      new SessionTranscriptSnapshotUnavailableError(sid),
+    createInvalidCursorError: () => new InvalidSessionTranscriptCursorError(),
+    createInvalidTurnAnchorError: () =>
+      new InvalidSessionTranscriptTurnAnchorError(),
+    createReplayTooLargeError: (
+      sid: string,
+      size: number,
+      max: number,
+      measuredBytes: number,
+    ) =>
+      new SessionTranscriptTooLargeError(sid, size, max, {
+        dimension: 'replay',
+        measuredBytes,
+      }),
+  };
 }
 
 async function getCachedIndex(params: {
@@ -5961,6 +5876,39 @@ export class SessionTranscriptReader {
     }
     const fileIdentity = fileIdentityFromStats(stats);
     const lastUpdated = new Date(stats.mtimeMs).toISOString();
+    if (
+      await canUseColdNativeSelect(
+        filePath,
+        fileIdentity,
+        stats.size,
+        lastUpdated,
+        this.allowPersistedIndexCache
+          ? this.storage.getRuntimeBaseDir()
+          : undefined,
+      )
+    ) {
+      const nativeResult = await tryReadRestoreProjectionWithRustSelect({
+        sessionId,
+        filePath,
+        fileIdentity,
+        snapshotSize: stats.size,
+        lastUpdated,
+        options,
+        readOptions,
+        replayLimit:
+          options.replay.kind === 'recent'
+            ? normalizeLimit(options.replay.limit)
+            : SESSION_TRANSCRIPT_DEFAULT_LIMIT,
+        replayMaxBytes: SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+        maxAllReplayBytes: getMaxAllReplayBytes(),
+        expandedPageBytes: getExpandedPageBytes(),
+        maxLineBytes: getSessionTranscriptMaxLineBytes(),
+        hasSnapshotSignature,
+        onSelectedLineRead: selectedLineReadHookForTest,
+        ...makeNativeSelectErrorFactories(),
+      });
+      if (nativeResult.kind === 'ok') return nativeResult.projection;
+    }
     let index: TranscriptIndex;
     const indexStartedAt = performance.now();
     try {
@@ -7042,14 +6990,53 @@ export class SessionTranscriptReader {
       throw new SessionTranscriptSnapshotUnavailableError(sessionId);
     }
 
+    const resolvedLastUpdated =
+      cursor?.lastUpdated ??
+      snapshot?.lastUpdated ??
+      new Date(stats.mtimeMs).toISOString();
+    if (
+      await canUseColdNativeSelect(
+        filePath,
+        fileIdentity,
+        snapshotSize,
+        resolvedLastUpdated,
+        this.allowPersistedIndexCache
+          ? this.storage.getRuntimeBaseDir()
+          : undefined,
+      )
+    ) {
+      const nativeDirection =
+        cursor?.direction ??
+        options.direction ??
+        (options.beforeRecordId !== undefined ? 'backward' : 'forward');
+      const nativePage = await tryReadPageWithRustSelect({
+        sessionId,
+        filePath,
+        fileIdentity,
+        snapshotSize,
+        lastUpdated: resolvedLastUpdated,
+        cursor,
+        frozenLeafUuid: cursor?.leafUuid ?? snapshot?.leafUuid,
+        direction: nativeDirection,
+        limit,
+        maxBytes,
+        expandedPageBytes: getExpandedPageBytes(),
+        maxLineBytes: getSessionTranscriptMaxLineBytes(),
+        beforeRecordId: options.beforeRecordId,
+        atRecordId: options.atRecordId,
+        cursorVersion: SESSION_TRANSCRIPT_CURSOR_VERSION,
+        signal: options.signal,
+        onSelectedLineRead: selectedLineReadHookForTest,
+        ...makeNativeSelectErrorFactories(),
+      });
+      if (nativePage.kind === 'ok') return nativePage.page;
+    }
+
     const physicalIndex = await getCachedIndex({
       filePath,
       fileIdentity,
       snapshotSize,
-      lastUpdated:
-        cursor?.lastUpdated ??
-        snapshot?.lastUpdated ??
-        new Date(stats.mtimeMs).toISOString(),
+      lastUpdated: resolvedLastUpdated,
       runtimeBaseDir: this.storage.getRuntimeBaseDir(),
       allowPersistedIndexCache: this.allowPersistedIndexCache,
       signal: options.signal,
@@ -7122,7 +7109,14 @@ export class SessionTranscriptReader {
         : undefined;
     const anchoredPage =
       options.atRecordId !== undefined
-        ? selectAnchoredPageUuids(index, sessionId, position, limit, maxBytes)
+        ? selectAnchoredPageUuids(
+            index,
+            sessionId,
+            position,
+            limit,
+            maxBytes,
+            getExpandedPageBytes(),
+          )
         : undefined;
     const pageUuids =
       backwardPage?.uuids ??
@@ -7207,6 +7201,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   indexCache.clear();
   clearTurnProjectionCache();
   clearSideRecordUnavailableCache();
+  resetNativeTranscriptSelectForTest();
   setTurnProjectionModeHookForTest(undefined);
   cursorHmacKeys.clear();
   indexCacheMaxBytesForTest = undefined;
