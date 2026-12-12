@@ -407,6 +407,8 @@ describe('useSessionPrHeaderSync', () => {
       .fn()
       .mockResolvedValueOnce(
         makeSummary('standalone-1', {
+          worktree: { slug: 'wt', path: '/repo/wt', branch: 'feat/pr' },
+          branch: { name: 'feat/pr', baseBranch: 'main' },
           prs: [
             {
               number: 77,
@@ -428,6 +430,8 @@ describe('useSessionPrHeaderSync', () => {
     let latestSummary: DaemonSessionSummary | undefined;
     let latestWorktreeResolved: string | undefined;
     let triggerRefresh: (() => void) | undefined;
+    const setSessionWorktree = vi.fn();
+    const setSessionBranch = vi.fn();
     const requestRef = { current: 0 };
     const keyRef: { current: string | undefined } = { current: 'standalone-A' };
 
@@ -447,8 +451,8 @@ describe('useSessionPrHeaderSync', () => {
         sessionStatusRequestRef: requestRef,
         worktreeSessionKeyRef: keyRef,
         setCurrentSessionSummary: setSummary,
-        setSessionWorktree: vi.fn(),
-        setSessionBranch: vi.fn(),
+        setSessionWorktree,
+        setSessionBranch,
         setSessionStatusDisplayName: vi.fn(),
       });
       triggerRefresh = sync.refresh;
@@ -469,6 +473,8 @@ describe('useSessionPrHeaderSync', () => {
     });
     expect(getStandaloneSession).toHaveBeenCalledTimes(1);
     expect(sessionStatus).not.toHaveBeenCalled();
+    expect(setSessionWorktree).toHaveBeenLastCalledWith(undefined);
+    expect(setSessionBranch).toHaveBeenLastCalledWith(undefined);
     expect(latestWorktreeResolved).toBe('standalone-1');
     expect(latestSummary?.prs?.map((pr) => pr.number)).toEqual([77]);
 
@@ -609,8 +615,11 @@ describe('useSessionPrHeaderSync refresh gating', () => {
     expect(setBranch).toHaveBeenLastCalledWith(undefined);
   });
 
-  it('ignores an error envelope on the standalone refresh branch', async () => {
-    const getStandaloneSession = vi.fn().mockResolvedValue({ state: 'error' });
+  it('ignores a creating-state payload on the standalone refresh branch', async () => {
+    const getStandaloneSession = vi.fn().mockResolvedValue({
+      sessionId: 'standalone-1',
+      state: 'creating',
+    });
     const client = {
       listWorkspaceSessionsPage: vi.fn(),
       sessionStatus: vi.fn(),

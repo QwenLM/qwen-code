@@ -352,7 +352,8 @@ export function runFixStart(args: FixStartArgs): AutofixPrFixAttempt & {
       `${JSON.stringify(attempt, null, 2)}\n`,
       NO_FOLLOW,
     );
-    recordActivity(paths, state, 'fixStarted');
+    const { reportedLostSnapshotAttempt: _cleared, ...cleanState } = state;
+    recordActivity(paths, cleanState, 'fixStarted');
     return { ...attempt, marker: paths.fixPath };
   });
 }
@@ -405,8 +406,12 @@ export function runFixEnd(args: FixEndArgs): FixEndResult {
       // Gone, the attempt has no round to go on from: it is left to go
       // stale, and the round after it discards and redoes it.
       if (!isRegularFile(paths.snapshotPath)) {
-        if (state.activity?.events.at(-1)?.kind !== 'lostSnapshot') {
-          recordActivity(paths, state, 'lostSnapshot');
+        if (state.reportedLostSnapshotAttempt !== args.attempt) {
+          recordActivity(
+            paths,
+            { ...state, reportedLostSnapshotAttempt: args.attempt },
+            'lostSnapshot',
+          );
         }
         return { attempt: args.attempt, lostSnapshot: true };
       }
@@ -415,7 +420,10 @@ export function runFixEnd(args: FixEndArgs): FixEndResult {
     }
     rmSync(paths.fixPath, { force: true });
     const outcome = args.abandon ? 'unclaimed' : args.outcome;
-    if (outcome) recordActivity(paths, state, outcome);
+    if (outcome) {
+      const { reportedLostSnapshotAttempt: _cleared, ...cleanState } = state;
+      recordActivity(paths, cleanState, outcome);
+    }
     let roundId: string | undefined;
     if (!args.abandon && isRegularFile(snapshot)) {
       try {
