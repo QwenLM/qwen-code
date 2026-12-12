@@ -805,16 +805,9 @@ jobs:
             export QWEN_DESKTOP_PATCHELF PATCHELF
           fi
           args=( ${{ matrix.tauri_args }} )
-          if [ -z "$TAURI_SIGNING_RPM_KEY" ] && [ -z "$TAURI_SIGNING_RPM_KEY_PASSPHRASE" ]; then
+          if [ '${{ matrix.rpm }}' != 'true' ] || [ "$DRY_RUN" = 'true' ] || [ "$GITHUB_REPOSITORY" != 'QwenLM/qwen-code' ]; then
             # Tauri treats even an empty RPM key as a request to sign.
             unset TAURI_SIGNING_RPM_KEY TAURI_SIGNING_RPM_KEY_PASSPHRASE
-            if [ '${{ matrix.rpm }}' = 'true' ] && [ "$DRY_RUN" != 'true' ]; then
-              if [ '${{ inputs.verify_only }}' = 'true' ]; then
-                echo '::error::Signed verification requires both RPM signing secrets.'
-                exit 1
-              fi
-              echo '::warning::RPM signing is not configured. The RPM will be unsigned.'
-            fi
           elif [ -z "$TAURI_SIGNING_RPM_KEY" ] || [ -z "$TAURI_SIGNING_RPM_KEY_PASSPHRASE" ]; then
             echo '::error::RPM signing requires both the private key and its passphrase.'
             exit 1
@@ -1138,7 +1131,7 @@ jobs:
             printf '%s' "$RPM_PUBLIC_KEY" | base64 --decode | cmp - rpm/RPM-GPG-KEY-Qwen-Code
           fi
           docker run --rm -i --volume "$PWD/rpm:/rpms:ro" '${{ matrix.image }}' \
-            bash -s -- /rpms '${{ matrix.root }}' false < .github/scripts/verify-desktop-rpm.sh
+            bash -s -- /rpms '${{ matrix.root }}' '${{ github.event_name == 'release' || inputs.dry_run == false }}' < .github/scripts/verify-desktop-rpm.sh
 
   publish:
     name: 'Publish GitHub release'

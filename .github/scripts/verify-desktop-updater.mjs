@@ -113,8 +113,11 @@ if (import.meta.main) {
     const { plugins } = JSON.parse(readFileSync(config, 'utf8'));
     const [input, output] = process.argv.slice(2);
     verifyDesktopUpdater(input, output, plugins.updater.pubkey);
-  } catch {
-    console.error('Desktop updater signature verification failed.');
+  } catch (error) {
+    console.error(
+      'Desktop updater signature verification failed.',
+      error.message,
+    );
     process.exitCode = 1;
   }
 }

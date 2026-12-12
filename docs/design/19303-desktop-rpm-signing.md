@@ -18,9 +18,9 @@ Pass `TAURI_SIGNING_RPM_KEY` and
 the RPM before generating its updater signature. Changing the package after
 that point would invalidate the updater signature.
 
-Keep both secrets out of dry runs and other platforms. On a regular release,
-warn and retain the unsigned build if both are absent. Reject partial
-configuration and signing failures. Ship the public key with signed packages
+Keep both secrets out of dry runs and other platforms. Block official RPM
+publication if either secret is missing, signing fails, or either package
+fails verification against the repository key. Ship the public key
 and include it in the release checksums. Clean installation checks trust the
 key in the repository. Users must verify its fingerprint and import it into
 their own RPM keyring.
@@ -52,7 +52,7 @@ for confidential testing.
 ## Acceptance
 
 Both distribution targets must accept packages signed by the project key
-and reject an unsigned or incorrectly signed package when signing is enabled.
+and reject an unsigned or incorrectly signed package before publication.
 The updater manifest must still reference the matching signature for each
 RPM. Check a dry run without release credentials. Apple signing, Windows
 signing and application identifiers stay unchanged.

@@ -423,7 +423,7 @@ describe('desktop rpm clean-container installation', () => {
     expect(install.run).toContain('--volume "$PWD/rpm:/rpms:ro"');
     expect(install.run).toContain("'${{ matrix.image }}'");
     expect(install.run).toContain(
-      "bash -s -- /rpms '${{ matrix.root }}' false",
+      "bash -s -- /rpms '${{ matrix.root }}' '${{ github.event_name == 'release' || inputs.dry_run == false }}'",
     );
     expect(install.run).toContain('< .github/scripts/verify-desktop-rpm.sh');
     expect(script).toContain('if [ "$2" = rhel10 ]; then');

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   mkdirSync,
@@ -842,13 +842,32 @@ describe('Desktop release event', () => {
     const source = jobs.prepare.steps.find((step) => step.id === 'source');
     expect(source.env.VERIFY_ONLY).toBe('${{ inputs.verify_only }}');
     expect(source.run).toContain('INPUT_REF="$GITHUB_SHA"');
-    const installers = jobs.build.steps.find(
-      (step) => step.id === 'installers',
-    );
-    expect(installers.run).toContain(
-      'Signed verification requires both RPM signing secrets.',
-    );
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'stops official RPM packaging without signing credentials',
+    () => {
+      const step = releaseYaml.jobs.build.steps.find(
+        (step) => step.id === 'installers',
+      );
+      const script = step.run
+        .replaceAll('${{ matrix.rpm }}', 'true')
+        .replaceAll(/\$\{\{ .*? \}\}/g, '');
+      const result = spawnSync('bash', ['-c', script], {
+        encoding: 'utf8',
+        env: {
+          RUNNER_OS: 'Linux',
+          GITHUB_WORKSPACE: process.cwd(),
+          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+          DRY_RUN: 'false',
+          TAURI_SIGNING_RPM_KEY: '',
+          TAURI_SIGNING_RPM_KEY_PASSPHRASE: '',
+        },
+      });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('RPM signing requires both');
+    },
+  );
 
   it('keeps signed verification packages off Actions and out of release jobs', () => {
     const { build, verify_manifest: manifest } = releaseYaml.jobs;
