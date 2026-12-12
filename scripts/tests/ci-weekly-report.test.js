@@ -45,7 +45,7 @@ it.skipIf(process.platform === 'win32')(
         '-I',
         '-c',
         `
-import json, runpy, tempfile, os
+import json, runpy, subprocess, tempfile, os
 from datetime import date
 from pathlib import Path
 m = runpy.run_path('${script}')
@@ -72,6 +72,17 @@ for candidates in ([pr, pr], [dict(pr, base={'ref':'release'})],
                    [dict(pr, head=dict(pr['head'], sha='b'*40))],
                    [dict(pr, closed_at='2026-12-08T12:00:00Z')]):
     assert not m['targets_main'](run, lambda _: candidates)
+# A failed lookup is not an unrelated PR: stay visible, never silently excluded.
+def failing(error):
+    def lookup(path):
+        raise error
+    return lookup
+for error in (subprocess.CalledProcessError(1, 'gh'), ValueError('bad json')):
+    try:
+        verdict = m['targets_main'](run, failing(error))
+    except type(error):
+        continue
+    raise AssertionError(f'lookup failure must propagate, got {verdict!r}')
 def cache_note(text):
     return dict(annotation_level='notice', title='CI workspace cache', message=text)
 hit = cache_note('core=1 cli=0 web-shell=1')

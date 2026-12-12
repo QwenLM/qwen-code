@@ -142,10 +142,7 @@ def targets_main(run, get):
         repo = (run.get("head_repository") or {}).get("full_name")
         if not repo or not re.fullmatch("[0-9a-f]{40}", sha):
             return False
-        try:
-            candidates = get(f"commits/{sha}/pulls?per_page=100")
-        except (subprocess.SubprocessError, ValueError):
-            return False
+        candidates = get(f"commits/{sha}/pulls?per_page=100")
         if len(candidates) >= 100:
             return False
         prs = [
