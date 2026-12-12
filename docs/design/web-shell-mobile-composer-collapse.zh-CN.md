@@ -29,7 +29,7 @@
 包含范围：
 
 - 触控输入框模式（`useIsTouchComposer() === true`）下，由 `App.tsx` 与 `ChatSurface` 渲染的主聊天视图（`mainView === 'chat'`）。
-- 默认输入框样式（`composerVariant !== 'simple'`）且会话已有消息内容时（`!isChatEmptyState`）。
+- 默认输入框样式（`composerVariant !== 'simple'`）且会话有可收起内容或正在加载已有会话回放（`!isChatEmptyState && (hasCollapsibleChatContent || isLoadingSessionTranscript)`），以及开启 `defaultMobileComposerCollapsed === 'always'` 时的空白/欢迎页会话。
 - Web Shell 全部五种内置语言目录（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）及对应一致性测试。
 
 不包含范围：
@@ -80,11 +80,11 @@
 
 由 `useMobileComposerCollapseState` / `useMobileComposerCollapseController`（`packages/web-shell/client/hooks/useMobileComposerCollapse.ts`）统一维护内存布尔态 `mobileComposerCollapsed` 与收起态底部留白联动，初始值取自 `WebShellProps` / `WebShellWithProvidersProps` 上的可选配置 `defaultMobileComposerCollapsed?: boolean | 'always'`（默认 `false`，保持独立版 Web Shell 既有默认展开行为不变）。
 
-- **可收起条件（`canCollapseMobileComposer`）**：`isTouchComposer && mainView === 'chat' && (defaultMobileComposerCollapsed === 'always' || (!isChatEmptyState && hasCollapsibleChatContent)) && composerVariant !== 'simple'`，其中 `hasCollapsibleChatContent` 为 `displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage)`。
-  - 传入 `defaultMobileComposerCollapsed={true}` 时，已有会话在异步加载 transcript 期间（`isLoadingSessionTranscript = Boolean(connection.sessionId) && (connection.status === 'connecting' || Boolean(connection.loadingTranscript) || Boolean(connection.catchingUp))`）保持 `effectiveComposerCollapsed` 生效，从而确保有内容的触控会话从首帧即直接渲染为收起态，不在回放落地前闪烁展开输入框；若该会话加载完成后确认无任何可阅读内容，则自动落回展开态并清除 `mobileComposerCollapsed`，而无 `sessionId` 的全新空白会话从一开始即保持展开。
-  - 传入 `defaultMobileComposerCollapsed="always"` 时，欢迎页/空白会话也允许并默认以收起态进入（适用于在 `renderWelcomeFooter` 中渲染公告、卡片或推荐项的嵌入式移动宿主）。收起空白态下通过 `.footerCollapsedEmpty` 将悬浮展开入口（及宿主 `CustomFooter` / `bottomPanels`）锚定到 `.chatPane` 底部（解除 `.footerWithCustomFooter` 的 `display: contents`，为 `.mobileWelcomeGroupCollapsed` 预留 `56px` 底部避让，并在紧凑侧边栏悬浮菜单按钮存在时预留 `56px` 顶部避让）。内置 `WelcomeSuggestions` 渲染在 `composerStatus` 内，因此在 `'always'` 收起空态下随输入框一并隐藏，展开后即可正常使用；使用 `'always'` 的宿主通过 `renderWelcomeFooter` 提供收起态欢迎页卡片或入口。
-  - 桌面/细指针浏览器及 `composerVariant="simple"` 在所有取值下均保持展开且输入零额外重渲染。
-- **实际生效态（`effectiveComposerCollapsed`）**：`isTouchComposer && mainView === 'chat' && composerVariant !== 'simple' && mobileComposerCollapsed && !approvalOverlayActive && !projectHooksApprovalActive && (defaultMobileComposerCollapsed === 'always' || (!isChatEmptyState && (hasCollapsibleChatContent || isLoadingSessionTranscript)))`。
+- **可收起条件（`canCollapseMobileComposer`）**：`isTouchComposer && mainView === 'chat' && composerVariant !== 'simple' && (defaultMobileComposerCollapsed === 'always' || (!isChatEmptyState && (hasCollapsibleChatContent || isLoadingSessionTranscript)))`，其中 `hasCollapsibleChatContent` 为 `displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage)`，`isLoadingSessionTranscript` 为 `Boolean(connection.sessionId) && (connection.status === 'connecting' || Boolean(connection.loadingTranscript) || Boolean(connection.catchingUp))`。
+  - 传入 `defaultMobileComposerCollapsed={true}` 时，已有会话在异步加载 transcript 期间保持可收起并默认收起，从而确保有内容的触控会话从首帧即直接渲染为收起态、不在回放落地前闪烁展开输入框，且用户在加载中点开后仍可通过 `Hide input` 重新收起；若该会话加载完成后确认无任何可阅读内容，则自动落回展开态并清除 `mobileComposerCollapsed`，而无 `sessionId` 的全新空白会话从一开始即保持展开。
+  - 传入 `defaultMobileComposerCollapsed="always"` 时，欢迎页/空白会话也允许并默认以收起态进入（适用于在 `renderWelcomeFooter` 中渲染公告、卡片或推荐项的嵌入式移动宿主）。收起空白态下通过 `.footerCollapsedEmpty` 将悬浮展开入口（及宿主 `CustomFooter` / `bottomPanels`）锚定到 `.chatPane` 底部（解除 `.footerWithCustomFooter` 的 `display: contents`）。当宿主同时开启 `mobileWelcomeFooterMiddle={true}` 与 `renderWelcomeFooter` 时，欢迎底部内容经 `.mobileWelcomeGroup` 渲染在欢迎标题下方：在紧凑壳层（`[data-compact-sidebar]`，`<= 760px`）下由 `.mobileWelcomeGroupCollapsed` 承担 `56px` 底部留白（并将内层 `MessageList` 的 inset 置零），仅当紧凑悬浮侧栏按钮实际渲染时再叠加 `.mobileWelcomeGroupCollapsedWithFloatingToggle` 的 `56px` 顶部避让；在更宽触控壳层（`!compactShell`）下 `.mobileWelcomeGroup` 保持 `display: contents`，底部 `56px` 留白由 `MessageList` 继续通过 `--web-shell-bottom-panel-inset` 承担。未开启 `mobileWelcomeFooterMiddle` 时，`renderWelcomeFooter` 渲染在 `.footerCollapsedEmpty` 内的 `.emptyWelcomeFooter` 中。内置 `WelcomeSuggestions` 渲染在 `composerStatus` 内，因此在 `'always'` 收起空态下随输入框一并隐藏，展开后即可正常使用；使用 `'always'` 的宿主通过 `renderWelcomeFooter` 提供收起态欢迎页卡片或入口。
+  - 桌面/细指针浏览器、`composerVariant="simple"` 及非主聊天视图（`mainView !== 'chat'`，如分屏/侧任务）在所有取值下均保持展开且输入零额外重渲染。
+- **实际生效态（`effectiveComposerCollapsed`）**：`canCollapseMobileComposer && mobileComposerCollapsed && !approvalOverlayActive && !projectHooksApprovalActive`。
 - **审批 / 问答 / Hooks 卡片**：这些卡片渲染在 `.composer` 之外的 `ChatSurface` `decisionCards` / `panels` 槽位。激活期间 `effectiveComposerCollapsed` 临时为 `false`，干净隐藏悬浮按钮而不覆盖用户的收起偏好；审批完成后恢复先前的阅读态。
 - **点击展开行为**：点击悬浮展开按钮将 `mobileComposerCollapsed` 置为 `false`，不主动调用文本框 `focus()`，避免用户在只想点工具栏按钮（语音、附件、模型选择）时于 iOS/Android 上误弹软键盘。
 - **会话切换与自动展开规则**：

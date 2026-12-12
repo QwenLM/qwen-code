@@ -164,6 +164,65 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
     },
     { times: 1 },
   );
+  // Install a document-level MutationObserver *before* navigation so even a
+  // single first-paint expanded frame before `toBeHidden()` or across
+  // `releaseInitialLoad()` -> `replay_complete` is caught.
+  await page.addInitScript((targetSessionId) => {
+    if (!window.location.search.includes(`sessionId=${targetSessionId}`)) {
+      return;
+    }
+    const win = window as typeof window & {
+      __composerFirstPaintSeen?: boolean;
+      __composerExpandedBeforeReplay?: boolean;
+      __composerFirstPaintObserver?: MutationObserver;
+      __composerFirstPaintInspect?: (records: MutationRecord[]) => void;
+    };
+    win.__composerFirstPaintSeen = false;
+    win.__composerExpandedBeforeReplay = false;
+    const checkWrapper = (wrapper: Element | null) => {
+      if (!wrapper) return;
+      win.__composerFirstPaintSeen = true;
+      if (!wrapper.className.includes('composerHidden')) {
+        win.__composerExpandedBeforeReplay = true;
+      }
+    };
+    const inspect = (records: MutationRecord[]) => {
+      for (const record of records) {
+        if (
+          record.type === 'attributes' &&
+          record.target instanceof Element &&
+          record.target.querySelector('[data-web-shell-composer]') !== null
+        ) {
+          win.__composerFirstPaintSeen = true;
+          if (!String(record.oldValue ?? '').includes('composerHidden')) {
+            win.__composerExpandedBeforeReplay = true;
+          }
+          checkWrapper(record.target);
+        } else if (record.type === 'childList') {
+          for (const node of record.addedNodes) {
+            if (!(node instanceof Element)) continue;
+            const composer = node.matches('[data-web-shell-composer]')
+              ? node
+              : node.querySelector('[data-web-shell-composer]');
+            if (composer) {
+              checkWrapper(composer.parentElement);
+            }
+          }
+        }
+      }
+    };
+    const observer = new MutationObserver(inspect);
+    observer.observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class'],
+      attributeOldValue: true,
+    });
+    win.__composerFirstPaintInspect = inspect;
+    win.__composerFirstPaintObserver = observer;
+  }, collapsedScenario.sessionId);
+
   const expandButton = page.locator(
     '[data-web-shell-collapsed-composer-expand]',
   );
@@ -174,57 +233,32 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
     await expect.poll(() => initialLoadSeen).toBe(true);
     await expect(expandButton).toBeVisible();
     await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
-    // Observe every class transition on the composer wrapper across load release
-    // and replay completion so even a single-frame expand->collapse flash fails.
-    await page.evaluate(() => {
-      const wrapper = document.querySelector(
-        '[data-web-shell-composer]',
-      )?.parentElement;
-      const win = window as typeof window & {
-        __composerExpandedDuringReplay?: boolean;
-        __composerReplayObserver?: MutationObserver;
-        __composerReplayInspect?: (records: MutationRecord[]) => void;
-      };
-      win.__composerExpandedDuringReplay =
-        !wrapper || !wrapper.className.includes('composerHidden');
-      if (wrapper) {
-        const inspect = (records: MutationRecord[]) => {
-          for (const record of records) {
-            if (!String(record.oldValue ?? '').includes('composerHidden')) {
-              win.__composerExpandedDuringReplay = true;
-            }
-          }
-          if (!wrapper.className.includes('composerHidden')) {
-            win.__composerExpandedDuringReplay = true;
-          }
-        };
-        const observer = new MutationObserver(inspect);
-        observer.observe(wrapper, {
-          attributes: true,
-          attributeFilter: ['class'],
-          attributeOldValue: true,
-        });
-        win.__composerReplayInspect = inspect;
-        win.__composerReplayObserver = observer;
-      }
-    });
   } finally {
     releaseInitialLoad();
   }
   await completeReplay(page, collapsedDaemon, collapsedScenario.sessionId);
-  const expandedDuringReplay = await page.evaluate(() => {
+  const firstPaintTrace = await page.evaluate(() => {
     const win = window as typeof window & {
-      __composerExpandedDuringReplay?: boolean;
-      __composerReplayObserver?: MutationObserver;
-      __composerReplayInspect?: (records: MutationRecord[]) => void;
+      __composerFirstPaintSeen?: boolean;
+      __composerExpandedBeforeReplay?: boolean;
+      __composerFirstPaintObserver?: MutationObserver;
+      __composerFirstPaintInspect?: (records: MutationRecord[]) => void;
     };
-    if (win.__composerReplayObserver && win.__composerReplayInspect) {
-      win.__composerReplayInspect(win.__composerReplayObserver.takeRecords());
+    if (win.__composerFirstPaintObserver && win.__composerFirstPaintInspect) {
+      win.__composerFirstPaintInspect(
+        win.__composerFirstPaintObserver.takeRecords(),
+      );
     }
-    win.__composerReplayObserver?.disconnect();
-    return Boolean(win.__composerExpandedDuringReplay);
+    win.__composerFirstPaintObserver?.disconnect();
+    return {
+      seen: Boolean(win.__composerFirstPaintSeen),
+      expandedBeforeReplay: Boolean(win.__composerExpandedBeforeReplay),
+    };
   });
-  expect(expandedDuringReplay).toBe(false);
+  expect(firstPaintTrace).toEqual({
+    seen: true,
+    expandedBeforeReplay: false,
+  });
 
   await expect(expandButton).toBeVisible();
   await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
@@ -260,7 +294,8 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   await expect(expandButton).toBeVisible();
   await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
 
-  // Switching to a fresh empty session expands the composer.
+  // Switching to a fresh empty session expands the composer and stays expanded
+  // after welcome fade-in and post-switch frames settle.
   await page.getByRole('button', { name: 'Toggle menu' }).tap();
   await expect(sidebar).toBeVisible();
   await sidebar.getByRole('button', { name: 'New session' }).first().tap();
@@ -271,10 +306,15 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
   await expect
     .poll(() =>
       page
-        .getByText('Welcome to')
+        .locator('[data-welcome-header]')
         .evaluate((el) => Number(getComputedStyle(el).opacity)),
     )
     .toBe(1);
+  await waitTwoFrames(page);
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
   await page.screenshot({
     path: testInfo.outputPath('default-collapsed-empty-session.png'),
   });
@@ -339,12 +379,14 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   await expect
     .poll(() =>
       page
-        .getByText('Welcome to')
+        .locator('[data-welcome-header]')
         .evaluate((el) => Number(getComputedStyle(el).opacity)),
     )
     .toBe(1);
   const standaloneExpandBox = (await expandButton.boundingBox())!;
-  const headingBox = (await page.getByText('Welcome to').boundingBox())!;
+  const headingBox = (await page
+    .locator('[data-welcome-header]')
+    .boundingBox())!;
   expect(standaloneExpandBox.x).toBeGreaterThan(300);
   expect(standaloneExpandBox.x + standaloneExpandBox.width).toBeLessThanOrEqual(
     390,
@@ -444,7 +486,17 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
     '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&welcomeShowcase=true&defaultMobileComposerCollapsed=true&sidebar=true&tags=false',
   );
   await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+  await expect(welcomeHeader).toBeVisible();
   await expect(welcomeFooter).toBeVisible();
+  const expandedComposerBox = await rectOf(
+    page.locator('[data-web-shell-composer]'),
+  );
+  const expandedShowcaseFooterBox = await rectOf(welcomeFooter);
+  expect(expandedComposerBox.height).toBeGreaterThan(80);
+  expect(expandedShowcaseFooterBox.height).toBeGreaterThan(0);
   await page.screenshot({
     path: testInfo.outputPath('default-always-welcome-cards-expanded.png'),
   });

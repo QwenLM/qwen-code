@@ -22,6 +22,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 interface HarnessProps {
   defaultMobileComposerCollapsed?: DefaultMobileComposerCollapsed;
   isTouchComposer?: boolean;
+  compactShell?: boolean;
   mainView?: string;
   composerVariant?: 'default' | 'simple';
   connection?: DaemonConnectionState;
@@ -33,6 +34,7 @@ interface HarnessProps {
   streamingState?: string;
   sessionHasActivePrompt?: boolean;
   standaloneWriterBlocked?: boolean;
+  initialComposerText?: string;
 }
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
@@ -51,7 +53,10 @@ function renderCollapseHarness(initialProps: HarnessProps) {
 
   function Harness(props: HarnessProps) {
     const defaultCollapsed = props.defaultMobileComposerCollapsed ?? false;
-    const composerTextRef = useRef('');
+    const composerTextRef = useRef(props.initialComposerText ?? '');
+    if (props.initialComposerText !== undefined) {
+      composerTextRef.current = props.initialComposerText;
+    }
     const [hasComposerText, setHasComposerText] = useState(false);
     const effectiveComposerCollapsedRef = useRef(false);
     const state = useMobileComposerCollapseState({
@@ -72,6 +77,7 @@ function renderCollapseHarness(initialProps: HarnessProps) {
       state,
       defaultMobileComposerCollapsed: defaultCollapsed,
       isTouchComposer: props.isTouchComposer ?? true,
+      compactShell: props.compactShell ?? true,
       mainView: props.mainView ?? 'chat',
       composerVariant: props.composerVariant ?? 'default',
       connection: props.connection ?? {
@@ -141,9 +147,21 @@ describe('useMobileComposerCollapse', () => {
       hasCollapsibleChatContent: false,
     });
 
-    // Frame 1 (connecting): collapsed immediately, no Hide input button yet.
+    // Frame 1 (connecting): collapsed immediately and still collapsible if the
+    // user expands during load.
     expect(view.result.effectiveComposerCollapsed).toBe(true);
-    expect(view.result.canCollapseMobileComposer).toBe(false);
+    expect(view.result.canCollapseMobileComposer).toBe(true);
+
+    // Expanding during load exposes re-collapse cleanly before replay settles.
+    act(() => {
+      view.state.expandMobileComposerIfCollapsed();
+    });
+    expect(view.result.effectiveComposerCollapsed).toBe(false);
+    expect(view.result.canCollapseMobileComposer).toBe(true);
+    act(() => {
+      view.state.collapseMobileComposer();
+    });
+    expect(view.result.effectiveComposerCollapsed).toBe(true);
 
     // Frame 2 (loadingTranscript): stays collapsed.
     view.rerender({
@@ -281,6 +299,84 @@ describe('useMobileComposerCollapse', () => {
     view.rerender({
       connection: { status: 'connected', sessionId: 'sess-new' },
       hasCollapsibleChatContent: true,
+    });
+    expect(view.result.effectiveComposerCollapsed).toBe(false);
+  });
+
+  it('re-collapses on same-mount switch to a still-loading session, disables outside main chat, resyncs draft text, and scopes welcome inset to compactShell', () => {
+    // R4-12: same-mount switch under boolean `true` into a session that has no
+    // content yet (hasCollapsibleChatContent: false) while loadingTranscript is
+    // true must re-collapse immediately via `|| isLoadingSessionTranscript`.
+    const view = renderCollapseHarness({
+      defaultMobileComposerCollapsed: true,
+      connection: { status: 'connected', sessionId: 'sess-a' },
+      hasCollapsibleChatContent: true,
+      compactShell: true,
+    });
+    expect(view.result.effectiveComposerCollapsed).toBe(true);
+    expect(
+      (view.result.mobileWelcomeContentStyle as Record<string, string>)[
+        '--web-shell-bottom-panel-inset'
+      ],
+    ).toBe('0px');
+
+    // R4-1: on wider touch shells (!compactShell), .mobileWelcomeGroup uses
+    // display: contents so mobileWelcomeContentStyle must NOT zero out the
+    // 56px bottom clearance consumed by MessageList.
+    view.rerender({ compactShell: false });
+    expect(
+      (view.result.mobileWelcomeContentStyle as Record<string, string>)[
+        '--web-shell-bottom-panel-inset'
+      ],
+    ).toBe('56px');
+
+    act(() => {
+      view.state.expandMobileComposerIfCollapsed();
+    });
+    expect(view.result.effectiveComposerCollapsed).toBe(false);
+
+    // Switch to sess-b while transcript is still loading (no content yet).
+    view.rerender({
+      connection: {
+        status: 'connecting',
+        sessionId: 'sess-b',
+        loadingTranscript: true,
+      },
+      hasCollapsibleChatContent: false,
+      initialComposerText: 'unsent draft before switch',
+    });
+    expect(view.result.canCollapseMobileComposer).toBe(true);
+    expect(view.result.effectiveComposerCollapsed).toBe(true);
+    // Resync layout effect syncs hasComposerDraft from composerTextRef when
+    // programmatic collapse runs without collapseMobileComposer().
+    expect(view.result.hasComposerDraft).toBe(true);
+
+    // Once sess-b replay populates, it remains collapsed.
+    view.rerender({
+      connection: {
+        status: 'connected',
+        sessionId: 'sess-b',
+        loadingTranscript: false,
+      },
+      hasCollapsibleChatContent: true,
+    });
+    expect(view.result.effectiveComposerCollapsed).toBe(true);
+
+    // R4-13: outside main chat (e.g. split view), collapse is completely disabled.
+    view.rerender({
+      defaultMobileComposerCollapsed: 'always',
+      mainView: 'split',
+    });
+    expect(view.result.canCollapseMobileComposer).toBe(false);
+    expect(view.result.effectiveComposerCollapsed).toBe(false);
+
+    // Blocking alert active when entering empty state under 'always' expands.
+    view.rerender({
+      mainView: 'chat',
+      connection: { status: 'connected', sessionId: undefined },
+      isChatEmptyState: true,
+      hasCollapsibleChatContent: false,
+      standaloneWriterBlocked: true,
     });
     expect(view.result.effectiveComposerCollapsed).toBe(false);
   });

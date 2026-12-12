@@ -88,6 +88,7 @@ export interface MobileComposerCollapseControllerOptions {
   state: MobileComposerCollapseState;
   defaultMobileComposerCollapsed: DefaultMobileComposerCollapsed;
   isTouchComposer: boolean;
+  compactShell: boolean;
   mainView: string;
   composerVariant: 'default' | 'simple';
   connection: DaemonConnectionState;
@@ -130,6 +131,7 @@ export function useMobileComposerCollapseController({
   state,
   defaultMobileComposerCollapsed,
   isTouchComposer,
+  compactShell,
   mainView,
   composerVariant,
   connection,
@@ -175,20 +177,20 @@ export function useMobileComposerCollapseController({
 
   const baseEligible =
     isTouchComposer && mainView === 'chat' && composerVariant !== 'simple';
-  const canCollapseMobileComposer =
-    baseEligible &&
-    (collapseOnEmpty || (!isChatEmptyState && hasCollapsibleChatContent));
-  // Keep an existing session collapsed while its transcript is loading so
-  // opt-in hosts render directly in reading mode from first paint without
-  // flashing the expanded 3-row composer before replay lands.
+  // Keep an existing session collapsible & collapsed while its transcript is
+  // loading so opt-in hosts render directly in reading mode from first paint
+  // without flashing the expanded 3-row composer before replay lands, and
+  // users who expand during load can still re-collapse.
+  const hasCollapsibleSurface =
+    collapseOnEmpty ||
+    (!isChatEmptyState &&
+      (hasCollapsibleChatContent || isLoadingSessionTranscript));
+  const canCollapseMobileComposer = baseEligible && hasCollapsibleSurface;
   const effectiveComposerCollapsed =
-    baseEligible &&
+    canCollapseMobileComposer &&
     mobileComposerCollapsed &&
     !approvalOverlayActive &&
-    !projectHooksApprovalActive &&
-    (collapseOnEmpty ||
-      (!isChatEmptyState &&
-        (hasCollapsibleChatContent || isLoadingSessionTranscript)));
+    !projectHooksApprovalActive;
   effectiveComposerCollapsedRef.current = effectiveComposerCollapsed;
 
   useLayoutEffect(() => {
@@ -409,18 +411,20 @@ export function useMobileComposerCollapseController({
     ],
   );
 
-  // When mobileWelcomeFooterMiddle renders the welcome footer below the header
-  // inside .mobileWelcomeGroup, the bottom clearance belongs on the outer group
-  // rather than on MessageList between welcomeHeader and welcomeFooter.
+  // When compactShell renders .mobileWelcomeGroup as a flex box with the
+  // welcome footer below the header, the bottom clearance belongs on the outer
+  // group rather than on MessageList between welcomeHeader and welcomeFooter.
+  // On wider touch viewports (!compactShell), .mobileWelcomeGroup uses
+  // display: contents, so MessageList keeps --web-shell-bottom-panel-inset.
   const mobileWelcomeContentStyle = useMemo(
     () =>
-      effectiveComposerCollapsed
+      effectiveComposerCollapsed && compactShell
         ? ({
             ...contentStyle,
             '--web-shell-bottom-panel-inset': '0px',
           } as CSSProperties)
         : contentStyle,
-    [contentStyle, effectiveComposerCollapsed],
+    [compactShell, contentStyle, effectiveComposerCollapsed],
   );
 
   return {

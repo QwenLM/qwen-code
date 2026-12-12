@@ -25932,6 +25932,7 @@ export function App({
     state: mobileComposerCollapseState,
     defaultMobileComposerCollapsed,
     isTouchComposer,
+    compactShell,
     mainView,
     composerVariant,
     connection,
@@ -26459,6 +26460,13 @@ export function App({
   ]);
   const showEmptyStateChatHeader =
     emptyStateChatHeader || mobileEmptyHeaderContextActive;
+  const showFloatingCompactSidebarToggle =
+    sidebarOptions.enabled &&
+    !managedMode &&
+    sidebarOptions.showCompactToggle &&
+    (!chatHeaderEnabled || (isChatEmptyState && !showEmptyStateChatHeader)) &&
+    !activePanel &&
+    mainView === 'chat';
   // The rail adds 56px of persistent navigation chrome beside the Home
   // column. Exclude it from the dock budget so the environment panel keeps
   // docking at the same window widths hosts had before the rail (1440px
@@ -28461,13 +28469,7 @@ export function App({
                 .filter(Boolean)
                 .join(' ')}
             >
-              {sidebarOptions.enabled &&
-                !managedMode &&
-                sidebarOptions.showCompactToggle &&
-                (!chatHeaderEnabled ||
-                  (isChatEmptyState && !showEmptyStateChatHeader)) &&
-                !activePanel &&
-                mainView === 'chat' && (
+              {showFloatingCompactSidebarToggle && (
                   <button
                     type="button"
                     className={`${styles.hamburgerButton} ${styles.hamburgerButtonFloating}`}
@@ -30066,11 +30068,18 @@ export function App({
                               return (
                                 <div
                                   style={contentStyle}
-                                  className={
+                                  className={[
+                                    styles.mobileWelcomeGroup,
                                     effectiveComposerCollapsed
-                                      ? `${styles.mobileWelcomeGroup} ${styles.mobileWelcomeGroupCollapsed}`
-                                      : styles.mobileWelcomeGroup
-                                  }
+                                      ? styles.mobileWelcomeGroupCollapsed
+                                      : undefined,
+                                    effectiveComposerCollapsed &&
+                                    showFloatingCompactSidebarToggle
+                                      ? styles.mobileWelcomeGroupCollapsedWithFloatingToggle
+                                      : undefined,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' ')}
                                 >
                                   <div
                                     style={mobileWelcomeContentStyle}

@@ -69,6 +69,17 @@ describe('App defaultMobileComposerCollapsed', () => {
       attributeOldValue: true,
     });
     return {
+      sawFlicker() {
+        inspect(observer.takeRecords());
+        return sawExpandedToCollapsed;
+      },
+      expectStillCollapsedWithoutFlicker(container: HTMLElement) {
+        inspect(observer.takeRecords());
+        expect(sawExpandedToCollapsed).toBe(false);
+        expect(composerWrapper(container).className).toContain(
+          'composerHidden',
+        );
+      },
       expectCollapsedOnFirstCommit(container: HTMLElement) {
         inspect(observer.takeRecords());
         observer.disconnect();
@@ -77,10 +88,27 @@ describe('App defaultMobileComposerCollapsed', () => {
           'composerHidden',
         );
       },
+      disconnect() {
+        observer.disconnect();
+      },
     };
   }
 
   it('supports defaultMobileComposerCollapsed on populated touch sessions (including async replay) while keeping empty, desktop, and simple views expanded with zero typing rerenders', async () => {
+    // Positive control for observeFirstPaintCollapse: verify the observer
+    // actually catches an expanded -> collapsed class transition on a wrapper.
+    const controlObserver = observeFirstPaintCollapse();
+    const probeWrapper = document.createElement('div');
+    probeWrapper.className = 'composerWrap';
+    const probeComposer = document.createElement('div');
+    probeComposer.setAttribute('data-web-shell-composer', '');
+    probeWrapper.appendChild(probeComposer);
+    document.body.appendChild(probeWrapper);
+    probeWrapper.className = 'composerWrap composerHidden';
+    expect(controlObserver.sawFlicker()).toBe(true);
+    controlObserver.disconnect();
+    probeWrapper.remove();
+
     enableTouchComposer();
     seedPopulatedMessages();
     const firstPaint = observeFirstPaintCollapse();
@@ -116,14 +144,14 @@ describe('App defaultMobileComposerCollapsed', () => {
 
     // Async transcript replay: opening an existing sessionId whose transcript
     // is still loading must render collapsed from first paint (no expand->collapse
-    // flicker) and stay collapsed once messages populate.
+    // flicker) and stay continuously collapsed through catchingUp until populated.
     mockConnection.sessionId = 'session-async-replay';
     mockConnection.status = 'connecting';
     mockConnection.loadingTranscript = true;
     testState.messages = [];
     const asyncFirstPaint = observeFirstPaintCollapse();
     const asyncView = renderApp({ defaultMobileComposerCollapsed: true });
-    asyncFirstPaint.expectCollapsedOnFirstCommit(asyncView.container);
+    asyncFirstPaint.expectStillCollapsedWithoutFlicker(asyncView.container);
     expect(
       asyncView.container.querySelector(
         '[data-web-shell-collapsed-composer-expand]',
@@ -134,16 +162,12 @@ describe('App defaultMobileComposerCollapsed', () => {
     mockConnection.loadingTranscript = false;
     mockConnection.catchingUp = true;
     asyncView.rerender();
-    expect(composerWrapper(asyncView.container).className).toContain(
-      'composerHidden',
-    );
+    asyncFirstPaint.expectStillCollapsedWithoutFlicker(asyncView.container);
     seedPopulatedMessages();
     mockConnection.catchingUp = false;
     asyncView.rerender();
     await flush();
-    expect(composerWrapper(asyncView.container).className).toContain(
-      'composerHidden',
-    );
+    asyncFirstPaint.expectCollapsedOnFirstCommit(asyncView.container);
     expect(
       asyncView.container.querySelector(
         '[data-web-shell-collapsed-composer-expand]',
@@ -152,13 +176,32 @@ describe('App defaultMobileComposerCollapsed', () => {
     asyncView.unmount();
 
     // Tapping Expand while an existing session's transcript is still loading
-    // expands immediately and stays expanded once replay finishes.
+    // expands immediately, keeps Hide input available to re-collapse during load,
+    // and stays expanded once replay finishes if left expanded.
     mockConnection.sessionId = 'session-async-expand-during-load';
     mockConnection.status = 'connecting';
     mockConnection.loadingTranscript = true;
     testState.messages = [];
     const expandDuringLoad = renderApp({
       defaultMobileComposerCollapsed: true,
+    });
+    expect(composerWrapper(expandDuringLoad.container).className).toContain(
+      'composerHidden',
+    );
+    act(() => {
+      expandDuringLoad.container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-collapsed-composer-expand]',
+        )!
+        .click();
+    });
+    expect(composerWrapper(expandDuringLoad.container).className).not.toContain(
+      'composerHidden',
+    );
+    // R4-2: re-collapsing while still loading must remain possible.
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeDefined();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
     });
     expect(composerWrapper(expandDuringLoad.container).className).toContain(
       'composerHidden',
@@ -625,6 +668,76 @@ describe('App defaultMobileComposerCollapsed', () => {
     );
     stoppedEmpty.unmount();
     mockConnection.runtimeStopped = false;
+
+    // R4-6: 56px top clearance class is only added when the floating compact
+    // sidebar toggle is actually rendered (absent when emptyStateChatHeader
+    // hosts the toggle in the header bar or showCompactToggle is false).
+    mockConnection.sessionId = undefined;
+    testState.messages = [];
+    const welcomeWithFloatingToggle = renderApp({
+      defaultMobileComposerCollapsed: 'always',
+      mobileWelcomeFooterMiddle: true,
+      renderWelcomeFooter: () => <div data-testid="floating-welcome-footer" />,
+      sidebar: { enabled: true },
+      header: false,
+    });
+    await flush();
+    expect(
+      welcomeWithFloatingToggle.container.querySelector(
+        'button[class*="hamburgerButtonFloating"]',
+      ),
+    ).not.toBeNull();
+    const floatingGroup = welcomeWithFloatingToggle.container.querySelector(
+      '[class*="mobileWelcomeGroup"]',
+    );
+    expect(floatingGroup?.className).toContain(
+      'mobileWelcomeGroupCollapsedWithFloatingToggle',
+    );
+    welcomeWithFloatingToggle.unmount();
+
+    const welcomeWithHeaderToggle = renderApp({
+      defaultMobileComposerCollapsed: 'always',
+      mobileWelcomeFooterMiddle: true,
+      renderWelcomeFooter: () => <div data-testid="header-welcome-footer" />,
+      sidebar: { enabled: true },
+      header: { showMobileAccess: true },
+    });
+    await flush();
+    expect(
+      welcomeWithHeaderToggle.container.querySelector(
+        'button[class*="hamburgerButtonFloating"]',
+      ),
+    ).toBeNull();
+    const headerGroup = welcomeWithHeaderToggle.container.querySelector(
+      '[class*="mobileWelcomeGroup"]',
+    );
+    expect(headerGroup?.className).toContain('mobileWelcomeGroupCollapsed');
+    expect(headerGroup?.className).not.toContain(
+      'mobileWelcomeGroupCollapsedWithFloatingToggle',
+    );
+    welcomeWithHeaderToggle.unmount();
+
+    const welcomeWithoutCompactToggle = renderApp({
+      defaultMobileComposerCollapsed: 'always',
+      mobileWelcomeFooterMiddle: true,
+      renderWelcomeFooter: () => <div data-testid="no-toggle-welcome-footer" />,
+      sidebar: { enabled: true, showCompactToggle: false },
+      header: false,
+    });
+    await flush();
+    expect(
+      welcomeWithoutCompactToggle.container.querySelector(
+        'button[class*="hamburgerButtonFloating"]',
+      ),
+    ).toBeNull();
+    const noToggleGroup = welcomeWithoutCompactToggle.container.querySelector(
+      '[class*="mobileWelcomeGroup"]',
+    );
+    expect(noToggleGroup?.className).toContain('mobileWelcomeGroupCollapsed');
+    expect(noToggleGroup?.className).not.toContain(
+      'mobileWelcomeGroupCollapsedWithFloatingToggle',
+    );
+    welcomeWithoutCompactToggle.unmount();
 
     // simple variant ignores defaultMobileComposerCollapsed="always".
     const simpleEmpty = renderApp({
