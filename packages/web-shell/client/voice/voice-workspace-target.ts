@@ -209,7 +209,10 @@ export function supportsVoiceModelSettings(
   ].every((feature) => features.includes(feature));
 }
 
-function qualifiedClient(client: DaemonClient, target: VoiceWorkspaceTarget) {
+export function qualifiedWorkspaceClient(
+  client: DaemonClient,
+  target: VoiceWorkspaceTarget,
+) {
   if (target.route !== 'workspace-qualified') return undefined;
   return target.selector.kind === 'id'
     ? client.workspaceById(target.selector.value)
@@ -219,11 +222,15 @@ function qualifiedClient(client: DaemonClient, target: VoiceWorkspaceTarget) {
 export async function loadVoiceStatus(
   client: DaemonClient,
   target: VoiceWorkspaceTarget,
+  options?: { refreshModels?: boolean },
 ): Promise<DaemonWorkspaceVoiceStatus> {
   const status =
     target.route === 'legacy-primary'
-      ? await client.workspaceVoice()
-      : await qualifiedClient(client, target)!.workspaceVoice();
+      ? await client.workspaceVoice(undefined, options)
+      : await qualifiedWorkspaceClient(client, target)!.workspaceVoice(
+          undefined,
+          options,
+        );
   if (target.cwd && status.workspaceCwd !== target.cwd) {
     throw new Error(
       'Voice status workspace does not match the selected target.',
@@ -238,7 +245,7 @@ export async function loadVoiceSettings(
 ): Promise<DaemonWorkspaceSettingsStatus> {
   return target.route === 'legacy-primary'
     ? await client.workspaceSettings()
-    : await qualifiedClient(client, target)!.workspaceSettings();
+    : await qualifiedWorkspaceClient(client, target)!.workspaceSettings();
 }
 
 export async function setVoiceModelSetting(
@@ -248,11 +255,80 @@ export async function setVoiceModelSetting(
   value: string,
 ): Promise<DaemonSettingUpdateResult> {
   if (target.route === 'workspace-qualified' && scope === 'workspace') {
-    return await qualifiedClient(client, target)!.setWorkspaceSetting(
+    return await qualifiedWorkspaceClient(client, target)!.setWorkspaceSetting(
       'workspace',
       'voiceModel',
       value,
     );
   }
   return await client.setWorkspaceSetting(scope, 'voiceModel', value);
+}
+
+export async function unsetVoiceModelSetting(
+  client: DaemonClient,
+  target: VoiceWorkspaceTarget,
+  scope: 'workspace' | 'user',
+): Promise<DaemonSettingUpdateResult> {
+  if (target.route === 'workspace-qualified' && scope === 'workspace') {
+    return await qualifiedWorkspaceClient(
+      client,
+      target,
+    )!.unsetWorkspaceSetting('workspace', 'voiceModel');
+  }
+  return await client.unsetWorkspaceSetting(scope, 'voiceModel');
+}
+
+export async function unsetTargetedModelSetting(params: {
+  client: DaemonClient;
+  target: VoiceWorkspaceTarget | null | undefined;
+  features: readonly string[];
+  sessionIsStandalone: boolean;
+  scope: 'workspace' | 'user';
+  key: 'visionModel' | 'visionBridgeTimeoutMs' | 'imageModel' | 'voiceModel';
+  unsetWorkspaceSetting: (
+    scope: 'workspace' | 'user',
+    key: string,
+  ) => Promise<DaemonSettingUpdateResult>;
+  bumpVoiceRevision: (
+    target: VoiceWorkspaceTarget,
+    scope: 'workspace' | 'user',
+  ) => void;
+  unavailableMessage: string;
+}): Promise<DaemonSettingUpdateResult> {
+  const {
+    client,
+    target,
+    features,
+    sessionIsStandalone,
+    scope,
+    key,
+    unsetWorkspaceSetting,
+    bumpVoiceRevision,
+    unavailableMessage,
+  } = params;
+  if (key === 'voiceModel') {
+    if (!target || !supportsVoiceModelSettings(target, features)) {
+      throw new Error(
+        'Voice model settings are unavailable for this workspace.',
+      );
+    }
+    try {
+      if (target.route === 'legacy-primary' || scope === 'user') {
+        return await unsetWorkspaceSetting(scope, 'voiceModel');
+      }
+      return await unsetVoiceModelSetting(client, target, scope);
+    } finally {
+      bumpVoiceRevision(target, scope);
+    }
+  }
+  if (
+    scope === 'user' ||
+    target?.route === 'legacy-primary' ||
+    (sessionIsStandalone && (key === 'visionModel' || key === 'imageModel'))
+  ) {
+    return await unsetWorkspaceSetting(scope, key);
+  }
+  const scopedClient = target && qualifiedWorkspaceClient(client, target);
+  if (!scopedClient) throw new Error(unavailableMessage);
+  return await scopedClient.unsetWorkspaceSetting('workspace', key);
 }

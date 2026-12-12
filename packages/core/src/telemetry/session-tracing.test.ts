@@ -2127,6 +2127,18 @@ describe('session-tracing', () => {
       endToolSpan(toolSpan, { success: false, error: 'cancelled' });
     });
 
+    it('records an interrupted hook wait without an error status', () => {
+      const hookSpan = startHookSpan({
+        hookEvent: 'PostToolUse',
+        toolName: 'Bash',
+      });
+      endHookSpan(hookSpan, { waitInterrupted: true });
+
+      expect(attrOf('hook', 'wait_interrupted')).toBe(true);
+      expect(attrOf('hook', 'error.type')).toBeUndefined();
+      expect(rec('hook')?.statuses).toHaveLength(0);
+    });
+
     it('returns NOOP span when SDK is not initialized', () => {
       mockState.sdkInitialized = false;
       const hookSpan = startHookSpan({
@@ -2912,6 +2924,38 @@ describe('session-tracing', () => {
         // Parented under interaction span, NOT subagent (ALS frame exited).
         expect(parentOf(rec('llm_request'))).toBe(interactionRecord);
         endAll(subagent.span);
+      });
+    });
+
+    describe('InteractionSpanConfig structural narrowing', () => {
+      it('accepts minimal structural config with parentContext for Hosted Harness turns', async () => {
+        const parentContext = ROOT_CONTEXT;
+        const result = await withInteractionSpan(
+          {
+            getSessionId: () => 'hosted-sess-1',
+            getApprovalMode: () => 'yolo',
+          },
+          {
+            promptId: 'hosted-prompt-1',
+            model: 'hosted-harness',
+            messageType: 'userQuery',
+            parentContext,
+          },
+          async () => 'done',
+        );
+
+        expect(result).toBe('done');
+        const interaction = mockSpans.find(
+          (s) => s.name === 'qwen-code.interaction',
+        );
+        expect(interaction).toBeDefined();
+        expect(interaction?.attributes['session.id']).toBe('hosted-sess-1');
+        expect(interaction?.attributes['qwen-code.approval_mode']).toBe('yolo');
+        expect(interaction?.attributes['qwen-code.prompt_id']).toBe(
+          'hosted-prompt-1',
+        );
+        expect(interaction?.parentContext).toBe(parentContext);
+        expect(interaction?.ended).toBe(true);
       });
     });
   });

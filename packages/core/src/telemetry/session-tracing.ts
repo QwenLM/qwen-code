@@ -55,6 +55,13 @@ const debugLogger = createDebugLogger('SESSION_TRACING');
 
 type InteractionStatus = 'ok' | 'error' | 'cancelled';
 
+export interface InteractionSpanConfig {
+  getSessionId(): string;
+  getApprovalMode(): string;
+  getTelemetryUserId?: () => string | undefined;
+  getJsonSchema?: () => unknown;
+}
+
 export interface StartInteractionOptions {
   promptId: string;
   model: string;
@@ -487,11 +494,11 @@ function getTracer() {
 // --- Interaction Spans ---
 
 function buildInteractionAttributes(
-  config: Config,
+  config: InteractionSpanConfig,
   options: StartInteractionOptions,
 ): Attributes {
   const sessionId = config.getSessionId();
-  const userId = config.getTelemetryUserId();
+  const userId = config.getTelemetryUserId?.();
   const ownsStructuredOutputContract =
     options.messageType === 'userQuery' ||
     options.messageType === 'retry' ||
@@ -627,7 +634,7 @@ function resolveGenAiParentContext(parent: SpanContext | undefined): Context {
 }
 
 export function startInteractionSpan(
-  config: Config,
+  config: InteractionSpanConfig,
   options: StartInteractionOptions,
 ): void {
   if (!isTelemetrySdkInitialized()) return;
@@ -684,7 +691,7 @@ export function endAllInteractionSpans(
 }
 
 export async function withInteractionSpan<T>(
-  config: Config,
+  config: InteractionSpanConfig,
   options: StartInteractionOptions & { parentContext?: Context },
   fn: () => Promise<T>,
   getResultStatus?: (result: T) => InteractionSpanResultStatus,
@@ -1414,11 +1421,19 @@ export type ToolBlockedDecision =
   | 'cancel'
   | 'aborted'
   | 'auto_approved'
+  // The wait left this process undecided; a later resume answers it.
+  | 'parked'
   // System-error close — distinct from user 'cancel' so dashboards counting
   // user cancels don't double-count thrown exceptions in the approval path.
   | 'error';
 
-export type ToolBlockedSource = 'cli' | 'ide' | 'hook' | 'auto' | 'system';
+export type ToolBlockedSource =
+  | 'cli'
+  | 'ide'
+  | 'user'
+  | 'hook'
+  | 'auto'
+  | 'system';
 
 /**
  * Brackets the time a tool spends in `awaiting_approval` waiting on the user.
@@ -1551,6 +1566,8 @@ export interface StartHookSpanOptions {
 export interface HookSpanMetadata {
   /** Whether the hook fire site completed without throwing. */
   success?: boolean;
+  /** The turn stopped waiting before the hook outcome was available. */
+  waitInterrupted?: boolean;
   /** PreToolUse: false means the hook blocked tool execution. */
   shouldProceed?: boolean;
   /** PostToolUse: true means the hook stopped further processing. */
@@ -1646,6 +1663,8 @@ export function endHookSpan(span: Span, metadata?: HookSpanMetadata): void {
     if (metadata) {
       if (metadata.success !== undefined)
         endAttributes['success'] = metadata.success;
+      if (metadata.waitInterrupted !== undefined)
+        endAttributes['wait_interrupted'] = metadata.waitInterrupted;
       if (metadata.shouldProceed !== undefined)
         endAttributes['should_proceed'] = metadata.shouldProceed;
       if (metadata.shouldStop !== undefined)

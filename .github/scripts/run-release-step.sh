@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # RELEASE_TAG/RELEASE_VERSION/NPM_TAG/IS_DRY_RUN/labels/*_RESULT etc. are injected by the invoking steps' env blocks in release.yml (and the chrome-extension/vscode-companion release workflows); GITHUB_OUTPUT/GITHUB_REPOSITORY/GITHUB_SERVER_URL/RUNNER_TEMP are runner-provided.
 # Fail closed like the sibling runners in this directory. Without pipefail a
 # connection-level `gh` failure inside a `gh ... | jq ...` substitution reads as
 # an empty result (jq exits 0 on empty input), which sent notify-failure down
@@ -41,6 +42,27 @@ publish_package() {
   )
 }
 
+post_reconcile_skip_comment() {
+  local issue_number="$1"
+  local issue_url="$2"
+  local release_version="$3"
+  local skip_reason="$4"
+  local body_file
+  body_file="$(mktemp)"
+  cat > "${body_file}" <<BODY
+The release completed successfully on a later attempt of this run.
+
+Release tag: ${release_version}
+Run: ${DETAILS_URL} (attempt ${RUN_ATTEMPT:-unknown})
+
+${skip_reason}
+BODY
+  gh issue comment "${issue_number}" --repo "${GH_REPO}" --body-file "${body_file}" || {
+    echo "::warning::Failed to comment on ${issue_url}; leaving it open."
+  }
+  rm -f "${body_file}"
+}
+
 case "${step}" in
   set-flags)
     release_is_nightly="false"
@@ -67,6 +89,19 @@ case "${step}" in
     ;;
 
   resolve-version)
+    if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
+      for attempt in 1 2 3; do
+        if git fetch --depth=1 --filter=tree:0 --no-tags origin '+refs/tags/v*:refs/tags/v*'; then
+          break
+        fi
+        if [[ "${attempt}" -eq 3 ]]; then
+          echo "::error::Failed to fetch version tags for release version resolution."
+          exit 1
+        fi
+        sleep 2
+      done
+    fi
+
     version_args=()
     if [[ "${IS_NIGHTLY}" == "true" ]]; then
       version_args+=(--type=nightly)
@@ -99,11 +134,15 @@ case "${step}" in
 
   pack-build)
     build_paths=('dist' 'packages/web-templates/src/generated')
+    if [[ -d 'dist-native' ]]; then
+      build_paths+=('dist-native')
+    fi
+    base_path_count=${#build_paths[@]}
     while IFS= read -r -d '' path; do
       build_paths+=("${path}")
     done < <(find packages integrations -type d -name node_modules -prune -o -type d -name dist -prune -print0)
     printf '%s\n' "${build_paths[@]}"
-    [[ ${#build_paths[@]} -gt 2 ]] || {
+    [[ ${#build_paths[@]} -gt ${base_path_count} ]] || {
       echo "::error::Pack Build Outputs found no build outputs beyond the hardcoded paths."
       exit 1
     }
@@ -173,6 +212,86 @@ case "${step}" in
     release_branch_name="${BRANCH_NAME:?}"
     commit_release_version
     if [[ "${IS_DRY_RUN}" == "false" ]]; then
+      # A release branch left behind by an earlier attempt means this version
+      # may be partially published. Resume it instead of force-pushing over
+      # it: when the regenerated tree matches the branch tip, reuse that
+      # commit so the publish step can skip already-published packages and
+      # ship the rest. A divergent tree is a different release under the same
+      # version and stays refused. This restores the retry semantics the
+      # push-time "already shipped" guard (#9076) accidentally killed: it ran
+      # before publish and failed any rerun whose first attempt had already
+      # pushed the branch, so the per-package skip never got to run.
+      remote_branch="$(git ls-remote --heads origin "refs/heads/${release_branch_name}")"
+      if [[ -n "${remote_branch}" ]]; then
+        # Read-only probes only, ahead of the write-credential export; the
+        # channel guard's code rides the workflow-pinned checkout.
+        if [[ -z "${RELEASE_SHA:-}" ]]; then
+          echo "::error::RELEASE_SHA is not set; refusing to resume an existing release branch without provenance."
+          exit 1
+        fi
+        git fetch --no-tags origin "refs/heads/${release_branch_name}"
+        release_commit="$(git rev-parse FETCH_HEAD)"
+        # A completed release outranks every other refusal, including the
+        # finalize CHANGELOG commit that advanced the branch after shipping.
+        if release_state="$(gh release view "${RELEASE_TAG}" --json isDraft --jq '.isDraft' 2>&1)"; then
+          if [[ "${release_state}" == "false" ]]; then
+            echo "::notice::Release ${RELEASE_TAG} is already published; nothing to resume."
+            echo "version_refusal=true" >> "${GITHUB_OUTPUT}"
+            exit 1
+          fi
+        elif ! echo "${release_state}" | grep -qi 'not found'; then
+          echo "::error::Cannot confirm GitHub Release ${RELEASE_TAG} state: ${release_state}"
+          exit 1
+        fi
+        # Same parentage restore-release enforces: the source itself (no
+        # bump needed) or a single-parent bump commit on it; merges fail.
+        if [[ "${release_commit}" != "${RELEASE_SHA}" ]] &&
+          [[ "$(git rev-list --parents -n 1 "${release_commit}")" != "${release_commit} ${RELEASE_SHA}" ]]; then
+          echo "::error::${release_branch_name} tip ${release_commit} is not the release source ${RELEASE_SHA} or its direct single-parent version commit. Refusing to resume."
+          exit 1
+        fi
+        if [[ "$(git rev-parse 'HEAD^{tree}')" != "$(git rev-parse "${release_commit}^{tree}")" ]]; then
+          echo "::error::${release_branch_name} already exists with different contents. Resume from that release commit instead."
+          echo "version_refusal=true" >> "${GITHUB_OUTPUT}"
+          exit 1
+        fi
+        # gh release create ignores --target for an existing tag, so a tag
+        # on another commit would split npm and the Release across commits.
+        remote_tag="$(git ls-remote origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")"
+        if [[ -n "${remote_tag}" ]]; then
+          # Prefer the peeled commit of an annotated tag; else the ref itself.
+          tag_commit="$(printf '%s\n' "${remote_tag}" | awk '/\^\{\}$/{sha=$1} END{if(!sha) sha=$1; print sha}')"
+          if [[ "${tag_commit}" != "${release_commit}" ]]; then
+            echo "::error::Remote tag ${RELEASE_TAG} points at ${tag_commit}, not the release commit ${release_commit}. Refusing to resume."
+            exit 1
+          fi
+        fi
+        # Same exit-code contract as the pre-push guard below: only 2 retries.
+        for attempt in 1 2 3; do
+          channel_status=0
+          node .release-workflow/scripts/assert-release-version.mjs --assert-channel-resumable --version="${RELEASE_VERSION}" --tag="${NPM_TAG}" || channel_status=$?
+          if [[ "${channel_status}" -ne 2 ]]; then
+            break
+          fi
+          if [[ "${attempt}" -lt 3 ]]; then
+            echo "Resume channel probe failed (exit 2); retrying in $(( attempt * 15 ))s (attempt ${attempt} of 3)..."
+            sleep $(( attempt * 15 ))
+          fi
+        done
+        if [[ "${channel_status}" -eq 1 ]]; then
+          echo "version_refusal=true" >> "${GITHUB_OUTPUT}"
+          exit 1
+        fi
+        if [[ "${channel_status}" -ne 0 ]]; then
+          exit "${channel_status}"
+        fi
+        # -C overwrites the restored handoff's stale same-name branch so the
+        # rebuild below builds the adopted commit.
+        git switch -C "${release_branch_name}" "${release_commit}"
+        echo "reused_commit=true" >> "${GITHUB_OUTPUT}"
+        echo "::notice::Reusing ${release_branch_name} at ${release_commit}; published npm versions will be skipped."
+        exit 0
+      fi
       # Keep the write credential unavailable until the push step needs it.
       export GH_TOKEN="${CI_BOT_PAT}"
       gh auth setup-git
@@ -199,7 +318,48 @@ case "${step}" in
         exit "${guard_status}"
       fi
       echo "Pushing release branch to remote..."
-      git push --force --set-upstream origin "${release_branch_name}" --follow-tags
+      # Best-effort mitigation for transient GitHub pre-receive workflow-check
+      # timeouts on a version-only release commit (`! [remote rejected]` with
+      # "Unable to determine if workflow can be created or updated due to
+      # timeout; `workflows` scope may be required.", seen in runs 46111541566
+      # and 46663399850). Four attempts with 60s / 180s / 360s backoff give a
+      # 10-minute bounded window (well under publish's 90-minute timeout);
+      # multi-hour outages still fail closed with git's original exit code.
+      # Retry only that exact timeout signature (never permission refusals or
+      # non-fast-forward rejections). Because `RELEASE_TAG` is created in a
+      # later step and `--force` is never used, a retry cannot overwrite a
+      # branch or break the resume path above.
+      push_log="$(mktemp)"
+      trap 'rm -f "${push_log:-}"' EXIT
+      push_delays=(0 60 180 360)
+      for attempt in 1 2 3 4; do
+        : > "${push_log}"
+        push_status=0
+        git push --set-upstream origin "${release_branch_name}" --follow-tags 2>&1 | tee "${push_log}" >&2 || {
+          pipe_statuses=("${PIPESTATUS[@]}")
+          push_status="${pipe_statuses[0]}"
+          if [[ "${pipe_statuses[1]:-0}" -ne 0 ]]; then
+            echo "::warning::push log capture failed; continuing on git's exit status (${push_status})"
+          fi
+        }
+        push_output="$(cat "${push_log}")"
+        if [[ "${push_status}" -eq 0 ]]; then
+          break
+        fi
+        if [[ "${push_output}" != *"remote rejected"* ]] ||
+          [[ "${push_output}" != *"Unable to determine if workflow can be created or updated due to timeout"* ]]; then
+          break
+        fi
+        if [[ "${attempt}" -lt 4 ]]; then
+          retry_delay="${push_delays[${attempt}]}"
+          echo "::warning::Release branch push rejected by GitHub workflow-check timeout (attempt ${attempt} of 4); retrying in ${retry_delay}s..."
+          sleep "${retry_delay}"
+        fi
+      done
+      rm -f "${push_log}"
+      if [[ "${push_status}" -ne 0 ]]; then
+        exit "${push_status}"
+      fi
     else
       echo "Dry run enabled. Skipping push."
     fi
@@ -220,6 +380,12 @@ case "${step}" in
     node .release-workflow/scripts/check-release-tarball-exec-bits.mjs dist
     ;;
 
+  apply-macos-helpers)
+    node "$(dirname "$0")/../../scripts/macos-native-helpers.mjs" apply \
+      --signed-dir "${QWEN_MACOS_HELPERS_DIR:?}" \
+      --vendor-dir 'packages/core/vendor'
+    ;;
+
   build-archives)
     preview_args=""
     if [[ "${OPENTUI_PREVIEW_RELEASE_ENABLED}" == "true" ]]; then
@@ -229,6 +395,10 @@ case "${step}" in
     ;;
 
   publish-packages)
+    if [[ "${QWEN_REQUIRE_MACOS_NATIVE_SIGNING:-}" == "1" ]]; then
+      node "$(dirname "$0")/../../scripts/check-release-tarball-exec-bits.mjs" dist
+    fi
+    native_ids="$(node "$(dirname "$0")/../../scripts/release-packages.mjs" --native-ids dist/package.json --verify-dir dist-native)"
     package_names="$(node "$(dirname "$0")/../../scripts/release-packages.mjs")"
     publish_args=(--access public "--tag=${NPM_TAG}" --no-git-checks --provenance)
     while IFS= read -r name; do
@@ -239,6 +409,12 @@ case "${step}" in
       publish_args+=(--dry-run --force)
     fi
     corepack pnpm -r publish "${publish_args[@]}"
+    if [[ -n "${native_ids}" ]]; then
+      while IFS= read -r native_id; do
+        [[ -n "${native_id}" ]] || continue
+        publish_package "dist-native/${native_id}"
+      done <<< "${native_ids}"
+    fi
     publish_package 'dist'
     ;;
 
@@ -248,6 +424,11 @@ case "${step}" in
       preview_args="--include-opentui-preview"
     fi
     npm run verify:installation-release -- --dir dist/standalone ${preview_args}
+    if [[ "${QWEN_REQUIRE_MACOS_NATIVE_SIGNING:-}" == "1" ]]; then
+      node "$(dirname "$0")/../../scripts/macos-native-helpers.mjs" verify-standalone \
+        --dir 'dist/standalone' \
+        --signed-dir "${QWEN_MACOS_HELPERS_DIR:?}"
+    fi
     ;;
 
   label-release-prs)
@@ -256,16 +437,50 @@ case "${step}" in
       echo "::error::Cannot enumerate commits since ${PREVIOUS_RELEASE_TAG}; skipping auto-labeling."
       exit 1
     }
-    while read -r commit; do
+    concurrency="${LABEL_RELEASE_PRS_CONCURRENCY:-8}"
+    [[ "${concurrency}" =~ ^[1-9][0-9]*$ ]] || concurrency=8
+    pr_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/release-prs.XXXXXX")"
+    trap 'rm -rf -- "${pr_dir}"' EXIT
+    idx=0
+    active=0
+    while IFS= read -r commit; do
       [[ -z "${commit}" ]] && continue
-      gh api "repos/${GITHUB_REPOSITORY}/commits/${commit}/pulls" \
-        --jq '.[] | select(.merged_at != null) | {number, title, labels}' \
-        || echo "::warning::Failed to fetch PRs for commit ${commit}; skipping." >&2
-    done <<< "${commits}" | jq -s 'unique_by(.number)' | \
+      idx=$((idx + 1))
+      out_file="${pr_dir}/${idx}.json"
+      (
+        gh api "repos/${GITHUB_REPOSITORY}/commits/${commit}/pulls" \
+          --jq '.[] | select(.merged_at != null) | {number, title, labels}' \
+          > "${out_file}" \
+          || {
+            rm -f "${out_file}"
+            echo "::warning::Failed to fetch PRs for commit ${commit}; skipping." >&2
+          }
+      ) &
+      active=$((active + 1))
+      if (( active >= concurrency )); then
+        if wait -n 2>/dev/null; then
+          active=$((active - 1))
+        else
+          wait || true
+          active=0
+        fi
+      fi
+    done <<< "${commits}"
+    wait
+    shopt -s nullglob
+    pr_files=("${pr_dir}"/*.json)
+    shopt -u nullglob
+    if (( ${#pr_files[@]} > 0 )); then
+      cat "${pr_files[@]}"
+    fi | jq -s 'unique_by(.number)' | \
       node .release-workflow/.github/scripts/classify-release-notes.mjs
     ;;
 
   create-github-release)
+    if gh release view "${RELEASE_TAG}" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx 'false'; then
+      echo "::notice::Release ${RELEASE_TAG} already published; skipping creation."
+      exit 0
+    fi
     prerelease_flag=""
     if [[ "${IS_NIGHTLY}" == "true" || "${IS_PREVIEW}" == "true" ]]; then
       prerelease_flag="--prerelease"
@@ -322,6 +537,7 @@ case "${step}" in
         "integration_none:${INTEGRATION_NONE_RESULT}" \
         "integration_docker:${INTEGRATION_DOCKER_RESULT}" \
         "audio_capture_prebuilds:${AUDIO_PREBUILDS_RESULT}" \
+        "macos_native_helpers:${MACOS_NATIVE_HELPERS_RESULT}" \
         "build_release:${BUILD_RELEASE_RESULT}" \
         "publish:${PUBLISH_RESULT}"; do
         name="${job%%:*}"
@@ -351,14 +567,17 @@ BODY
     # an open v0.18.10 issue. The bot-authored issue is preferred because the
     # `// .[0]` fallback would otherwise hand a human's same-titled issue to
     # the autofix dispatch below.
+    # Without a tag, only another attempt of the same run may reuse the issue.
     existing_issue="$(
       gh issue list --repo "${GH_REPO}" \
         --state open \
         --search "\"Release Failed for ${RELEASE_TAG}\" in:title" \
         --limit 30 \
-        --json number,url,labels,author,title \
-      | jq -c --arg tag "${RELEASE_TAG}" \
-        '[ .[] | select(.title | startswith("Release Failed for " + $tag + " on ")) ] | (map(select(.author.login == "github-actions[bot]"))[0] // .[0]) // empty'
+        --json number,url,labels,author,title,body \
+      | jq -c --arg tag "${RELEASE_TAG}" --arg run "${DETAILS_URL}" '
+        [ .[] | select(.title | startswith("Release Failed for " + $tag + " on "))
+          | select($tag != "N/A" or ((.body // "") | split("\n") | any(endswith("Run: " + $run)))) ]
+        | (map(select(.author.login == "app/github-actions"))[0] // .[0]) // empty'
     )"
     gh label create "${AUTOFIX_APPROVED_LABEL}" --repo "${GH_REPO}" \
       --description 'Maintainer explicitly approved this issue for autonomous autofix' \
@@ -370,13 +589,15 @@ BODY
       # Only a workflow-owned issue may be reused: commenting on and
       # labelling a human's issue would attach autofix to someone else's
       # report.
-      if [[ "${issue_author}" != "github-actions[bot]" ]]; then
+      if [[ "${issue_author}" != "app/github-actions" ]]; then
         echo "::warning::Existing ${issue_url} was opened by ${issue_author:-unknown}; creating a workflow-owned issue instead."
         existing_issue=''
       elif jq -e \
         '(.labels // []) | map(.name) | any(. == "autofix/skip" or . == "autofix/in-progress")' \
         <<< "${existing_issue}" >/dev/null; then
         echo "::warning::Release failed but existing ${issue_url} has an autofix exclusion label; no autofix dispatched."
+        gh issue comment "${issue_number}" --repo "${GH_REPO}" --body-file "${body_file}"
+        echo "issue_url=${issue_url}" >> "${GITHUB_OUTPUT:?}"
         exit 0
       else
         gh issue comment "${issue_number}" --repo "${GH_REPO}" --body-file "${body_file}" \
@@ -436,23 +657,105 @@ BODY
     # release.yml's.
     release_version="${RELEASE_VERSION:-${RELEASE_TAG:-unknown}}"
     title_prefix="${FAILURE_TITLE_PREFIX:-Release Failed for }"
-    existing_issue="$(
+    repo_owner="${GH_REPO%/*}"
+    repo_name="${GH_REPO#*/}"
+    # Timeline cross-references, not `closedByPullRequestsReferences`: the
+    # latter only sees closing-keyword links, so an open PR citing the issue
+    # as `Refs #<n>` — the shape #19475 was filed for — stays invisible.
+    linked_pr_query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) { pageInfo { hasPreviousPage } nodes { __typename ... on CrossReferencedEvent { source { __typename ... on PullRequest { number state url } } } } } } } }'
+    existing_issues="$(
       gh issue list --repo "${GH_REPO}" \
         --state open \
         --search "\"${title_prefix}${release_version}\" in:title" \
         --limit 30 \
         --json number,url,labels,author,title \
       | jq -c --arg prefix "${title_prefix}" --arg version "${release_version}" \
-        '[ .[] | select(.title | startswith($prefix + $version + " on ")) | select(.author.login == "github-actions[bot]") ][0] // empty'
+        '[ .[] | select(.title | startswith($prefix + $version + " on ")) | select(.author.login == "app/github-actions") ]'
     )"
-    if [[ -z "${existing_issue}" ]]; then
+    if [[ "${existing_issues}" == '[]' ]]; then
       echo "No workflow-owned release-failure issue is open for ${release_version}; nothing to reconcile."
       exit 0
     fi
-    issue_number="$(jq -r '.number' <<< "${existing_issue}")"
-    issue_url="$(jq -r '.url' <<< "${existing_issue}")"
-    body_file="$(mktemp)"
-    cat > "${body_file}" <<BODY
+    while IFS= read -r existing_issue; do
+      [[ -z "${existing_issue}" ]] && continue
+      issue_number="$(jq -r '.number' <<< "${existing_issue}")"
+      issue_url="$(jq -r '.url' <<< "${existing_issue}")"
+      # `status/ready-for-agent` and `autofix/approved` are deliberately not
+      # opt-outs: notify-failure files every release-failure issue carrying
+      # both, so honoring either would leave the whole population open and
+      # re-break #19475. Work actually under way carries `autofix/in-progress`.
+      opt_out_labels="$(
+        jq -r '(.labels // []) | map(.name) | map(select(. == "autofix/in-progress" or . == "status/need-information" or . == "status/need-retesting")) | unique | join(", ")' \
+          <<< "${existing_issue}"
+      )"
+      if [[ -n "${opt_out_labels}" ]]; then
+        echo "::notice::${issue_url} has opt-out label(s) (${opt_out_labels}); leaving it open."
+        post_reconcile_skip_comment \
+          "${issue_number}" \
+          "${issue_url}" \
+          "${release_version}" \
+          "Leaving this issue open because it has opt-out label(s): ${opt_out_labels}."
+        continue
+      fi
+
+      linked_pr_response=""
+      linked_pr_lookup_error=""
+      if ! linked_pr_response="$(
+        gh api graphql \
+          -f query="${linked_pr_query}" \
+          -f owner="${repo_owner}" \
+          -f name="${repo_name}" \
+          -F number="${issue_number}"
+      )"; then
+        linked_pr_lookup_error="gh api graphql failed while checking linked pull requests"
+      # Every filter below keys off source.__typename, so a source whose
+      # discriminator is missing or unrecognized would read as "no open PR".
+      elif ! jq -e '
+        (.data.repository.issue.timelineItems) as $timeline
+        | type == "object"
+        and ((.errors // []) | length == 0)
+        and ($timeline | type == "object")
+        and ($timeline.pageInfo.hasPreviousPage | type == "boolean")
+        and ($timeline.nodes | type == "array")
+        and ($timeline.nodes | all(type == "object" and (.source | (type == "object") and (.__typename | IN("PullRequest", "Issue")))))
+        and ([ $timeline.nodes[] | .source | select(.__typename == "PullRequest") ]
+             | all((.state | IN("OPEN", "MERGED", "CLOSED")) and (.url | type == "string" and length > 0)))
+      ' <<< "${linked_pr_response}" >/dev/null 2>&1; then
+        linked_pr_lookup_error="GraphQL response for linked pull requests was incomplete or returned errors"
+      fi
+
+      if [[ -z "${linked_pr_lookup_error}" ]]; then
+        open_linked_prs="$(
+          jq -r '[.data.repository.issue.timelineItems.nodes[] | .source | select(.__typename == "PullRequest" and .state == "OPEN") | .url] | unique | join(", ")' \
+            <<< "${linked_pr_response}"
+        )"
+        if [[ -n "${open_linked_prs}" ]]; then
+          echo "::notice::${issue_url} has open linked pull request(s) (${open_linked_prs}); leaving it open."
+          post_reconcile_skip_comment \
+            "${issue_number}" \
+            "${issue_url}" \
+            "${release_version}" \
+            "Leaving this issue open because it is linked to open pull request(s): ${open_linked_prs}."
+          continue
+        fi
+        if jq -e '.data.repository.issue.timelineItems.pageInfo.hasPreviousPage == true' \
+          <<< "${linked_pr_response}" >/dev/null; then
+          linked_pr_lookup_error="linked pull request list was truncated (hasPreviousPage=true)"
+        fi
+      fi
+
+      if [[ -n "${linked_pr_lookup_error}" ]]; then
+        echo "::warning::Could not verify linked pull requests for ${issue_url} (${linked_pr_lookup_error}); leaving it open."
+        post_reconcile_skip_comment \
+          "${issue_number}" \
+          "${issue_url}" \
+          "${release_version}" \
+          "Leaving this issue open because linked pull request status could not be verified (${linked_pr_lookup_error})."
+        continue
+      fi
+
+      body_file="$(mktemp)"
+      cat > "${body_file}" <<BODY
 The release completed successfully on a later attempt of this run, so the failure this issue reported is no longer current.
 
 Release tag: ${release_version}
@@ -460,15 +763,70 @@ Run: ${DETAILS_URL} (attempt ${RUN_ATTEMPT:-unknown})
 
 Closing as not planned. Reopen if the ${release_version} artifacts later prove incomplete.
 BODY
-    gh issue comment "${issue_number}" --repo "${GH_REPO}" --body-file "${body_file}" || {
-      echo "::warning::Failed to comment on ${issue_url}; closing regardless."
-    }
-    # Removed one at a time: `gh issue edit --remove-label` fails the whole call
-    # when any label is absent, and an absent label must not block the close.
-    for label in 'status/ready-for-agent' 'autofix/approved' 'autofix/in-progress'; do
-      gh issue edit "${issue_number}" --repo "${GH_REPO}" --remove-label "${label}" || true
-    done
-    gh issue close "${issue_number}" --repo "${GH_REPO}" --reason 'not planned'
+      gh issue comment "${issue_number}" --repo "${GH_REPO}" --body-file "${body_file}" || {
+        echo "::warning::Failed to comment on ${issue_url}; closing regardless."
+      }
+      rm -f "${body_file}"
+      # Removed one at a time: `gh issue edit --remove-label` fails the whole call
+      # when any label is absent, and an absent label must not block the close.
+      for label in 'status/ready-for-agent' 'autofix/approved' 'autofix/in-progress'; do
+        gh issue edit "${issue_number}" --repo "${GH_REPO}" --remove-label "${label}" || true
+      done
+      gh issue close "${issue_number}" --repo "${GH_REPO}" --reason 'not planned' || {
+        echo "::warning::Failed to close ${issue_url}; continuing with the remaining matches."
+      }
+    done < <(jq -c '.[]' <<< "${existing_issues}")
+    ;;
+
+  publish-export-renderer)
+    if [[ -z "${ALIBABA_CLOUD_ACCESS_KEY_ID:-}" || -z "${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}" || -z "${ALIBABA_CLOUD_SECURITY_TOKEN:-}" ]]; then
+      echo "::error::Missing Aliyun STS credentials from OIDC authentication. Set ALIYUN_OIDC_PROVIDER_ARN and ALIYUN_OSS_ROLE_ARN in the production-release environment variables."
+      exit 1
+    fi
+    ossutil_url="${OSSUTIL_URL:-https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip}"
+    ossutil_sha256="${OSSUTIL_SHA256:-dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343}"
+
+    tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ossutil-export-renderer.XXXXXX")"
+    ossutil_config="${tmp_dir}/.ossutilconfig"
+    trap 'rm -rf -- "${tmp_dir}"' EXIT
+
+    if ! command -v ossutil >/dev/null 2>&1; then
+      curl -fsSL --connect-timeout 15 --max-time 300 "${ossutil_url}" -o "${tmp_dir}/ossutil.zip"
+      echo "${ossutil_sha256}  ${tmp_dir}/ossutil.zip" | sha256sum -c -
+      unzip -q "${tmp_dir}/ossutil.zip" -d "${tmp_dir}/unzipped"
+      ossutil_path="$(find "${tmp_dir}/unzipped" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
+      if [[ -z "${ossutil_path}" ]]; then
+        echo "::error::ossutil binary not found in downloaded archive"
+        exit 1
+      fi
+      chmod +x "${ossutil_path}"
+      mkdir -p "${HOME}/.local/bin"
+      install -m 0755 "${ossutil_path}" "${HOME}/.local/bin/ossutil"
+      export PATH="${HOME}/.local/bin:${PATH}"
+    fi
+
+    umask 077
+    ossutil config \
+      -e 'https://oss-cn-hangzhou.aliyuncs.com' \
+      -i "${ALIBABA_CLOUD_ACCESS_KEY_ID}" \
+      -k "${ALIBABA_CLOUD_ACCESS_KEY_SECRET}" \
+      -t "${ALIBABA_CLOUD_SECURITY_TOKEN}" \
+      -L EN \
+      -c "${ossutil_config}"
+
+    # The pinned action exports all three aliases job-wide. Only this step
+    # needs them; later package publication must not inherit Aliyun credentials.
+    sts_env=(
+      ALIBABA_CLOUD_ACCESS_KEY_ID ALIBABA_CLOUD_ACCESS_KEY_SECRET ALIBABA_CLOUD_SECURITY_TOKEN
+      ALICLOUD_ACCESS_KEY ALICLOUD_SECRET_KEY ALICLOUD_SECURITY_TOKEN
+      ALIBABACLOUD_ACCESS_KEY_ID ALIBABACLOUD_ACCESS_KEY_SECRET ALIBABACLOUD_SECURITY_TOKEN
+    )
+    printf '%s=\n' "${sts_env[@]}" >> "${GITHUB_ENV:?}"
+    unset "${sts_env[@]}"
+
+    node "$(dirname "$0")/../../scripts/publish-export-renderer-oss.js" \
+      --bucket 'qwen-code-assets' \
+      --config "${ossutil_config}"
     ;;
 
   *)

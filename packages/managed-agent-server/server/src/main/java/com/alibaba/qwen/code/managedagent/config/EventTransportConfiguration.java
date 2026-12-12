@@ -5,13 +5,19 @@ import com.alibaba.qwen.code.managedagent.adapters.event.LiteTopicPublicEventTra
 import com.alibaba.qwen.code.managedagent.adapters.event.RocketMqEventClients;
 import com.alibaba.qwen.code.managedagent.contracts.event.EventSubscriptions;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.event.EventTransportConsumer;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
 import com.alibaba.qwen.code.managedagent.event.TransportWakeActivator;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcTransportConsumerStore;
 import com.alibaba.qwen.code.managedagent.session.OwnerSubscriptions;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.actuate.health.Health;
+import org.springframework.boot.actuate.health.HealthIndicator;
+import org.springframework.boot.actuate.health.Status;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder;
@@ -71,8 +77,12 @@ public class EventTransportConfiguration {
     }
 
     @Bean
-    public LiteTopicEventTransport liteTopicEventTransport(RocketMqEventClients.Publisher producer, RocketMqEventClients provider, ManagedAgentProperties properties) {
-        return provider.journal(producer, properties);
+    public LiteTopicEventTransport liteTopicEventTransport(RocketMqEventClients.Publisher producer,
+            RocketMqEventClients provider, ManagedAgentProperties properties,
+            ObjectProvider<ManagedTracer> tracer) {
+        var transport = provider.journal(producer, properties);
+        transport.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        return transport;
     }
 
     @Bean
@@ -81,9 +91,13 @@ public class EventTransportConfiguration {
     }
 
     @Bean(destroyMethod = "close")
-    public LiteTopicPublicEventTransport liteTopicPublicEventTransport(RocketMqEventClients.Publisher producer, RocketMqEventClients provider,
-            ManagedAgentProperties properties, @Qualifier("managedAgentObjectMapper") ObjectMapper objectMapper, JdbcTransportConsumerStore store) {
-        return provider.publicEvents(producer, properties, objectMapper, store::workspaceOf);
+    public LiteTopicPublicEventTransport liteTopicPublicEventTransport(RocketMqEventClients.Publisher producer,
+            RocketMqEventClients provider, ManagedAgentProperties properties,
+            @Qualifier("managedAgentObjectMapper") ObjectMapper objectMapper, JdbcTransportConsumerStore store,
+            ObjectProvider<ManagedTracer> tracer) {
+        var transport = provider.publicEvents(producer, properties, objectMapper, store::workspaceOf);
+        transport.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        return transport;
     }
 
     @Bean
@@ -95,15 +109,19 @@ public class EventTransportConfiguration {
     @Bean(destroyMethod = "close")
     public TransportWakeActivator transportWakeActivator(
             JdbcTransportConsumerStore store, HarnessConnector harness,
-            OwnerSubscriptions owners) {
-        return new TransportWakeActivator(store, harness, owners::subscribe);
+            OwnerSubscriptions owners, ObjectProvider<ManagedTracer> tracer) {
+        var activator = new TransportWakeActivator(store, harness, owners::subscribe);
+        activator.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        return activator;
     }
 
     @Bean(destroyMethod = "close")
     public EventTransportConsumer eventTransportConsumer(
             TransportWakeActivator wakes, JdbcTransportConsumerStore store,
-            MessageMaterializer materializer) {
-        return new EventTransportConsumer(wakes, store, materializer);
+            MessageMaterializer materializer, ObjectProvider<ManagedTracer> tracer) {
+        var consumer = new EventTransportConsumer(wakes, store, materializer);
+        consumer.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        return consumer;
     }
 
     /**
@@ -111,15 +129,20 @@ public class EventTransportConfiguration {
      * never to a fixed LiteTopic.
      */
     @Bean(destroyMethod = "close")
-    public EventSubscriptions eventTransportOwnerConsumer(RocketMqEventClients provider, ManagedAgentProperties properties,
-            EventTransportConsumer listener, OwnerSubscriptions owners) throws Exception {
-        return provider.owner(properties, listener, owners::bind);
+    public EventSubscriptions eventTransportOwnerConsumer(RocketMqEventClients provider,
+            ManagedAgentProperties properties, EventTransportConsumer listener, OwnerSubscriptions owners,
+            ObjectProvider<ManagedTracer> tracer) throws Exception {
+        return provider.owner(properties, listener, owners::bind,
+                tracer.getIfAvailable(() -> ManagedTracer.NOOP));
     }
 
     /** The shared wake bootstrap lane: every node subscribes the one LiteTopic. */
     @Bean(destroyMethod = "close")
-    public EventSubscriptions eventTransportWakeBootstrapConsumer(RocketMqEventClients provider, ManagedAgentProperties properties,
-            EventTransportConsumer listener) throws Exception { return provider.wake(properties, listener); }
+    public EventSubscriptions eventTransportWakeBootstrapConsumer(RocketMqEventClients provider,
+            ManagedAgentProperties properties, EventTransportConsumer listener,
+            ObjectProvider<ManagedTracer> tracer) throws Exception {
+        return provider.wake(properties, listener, tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+    }
 
     /**
      * Owner reconciliation runs on its own thread: it calls the broker, and
@@ -136,26 +159,55 @@ public class EventTransportConfiguration {
     public ScheduledFuture<?> eventTransportOwnerReconcileTask(
             @Qualifier("eventTransportScheduler")
                     ThreadPoolTaskScheduler eventTransportScheduler,
+            RocketMqEventClients provider,
             OwnerSubscriptions owners,
-            // Ensures the owner consumer is bound before the first tick.
+            // Ensures both consumer lanes are registered before the first tick.
             @Qualifier("eventTransportOwnerConsumer")
                     EventSubscriptions ownerConsumer,
+            @Qualifier("eventTransportWakeBootstrapConsumer")
+                    EventSubscriptions wakeBootstrapConsumer,
             ManagedAgentProperties properties) {
-        return eventTransportScheduler.scheduleWithFixedDelay(owners::reconcile,
-                properties.getEventTransport().getOwnerReconcileInterval());
+        return eventTransportScheduler.scheduleWithFixedDelay(() -> {
+            if (provider.reconnectIfNeeded() || provider.isConnected()) {
+                owners.reconcile();
+            }
+        }, properties.getEventTransport().getOwnerReconcileInterval());
     }
 
-    // #13200 hardening: fail fast at startup on a broker that cannot serve
-    // LiteTopics (needs RocketMQ 5.5.0+ with enableLmq), instead of silently
-    // degrading to a classic topic. This probe subscribes and unsubscribes and
-    // writes nothing; the send probe below writes one message. Building the
-    // consumer also catches an unreachable or non-gRPC (classic 4.x) broker.
+    /**
+     * {@code eventTransport}: surfaces degraded or misconfigured broker state
+     * without entering the readiness group, because EventTransport is
+     * best-effort and SQL remains authoritative. Actuator is optional.
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.health.HealthIndicator")
+    static class TransportHealth {
+        private static final Status DEGRADED = new Status("DEGRADED");
 
-    // The subscription probe passes on a NORMAL topic too — a group binds to
-    // a topic whatever its message type — and every envelope would then be
-    // refused at send time. One synchronous send to the probe's own lite
-    // topic is refused by a topic that is not LITE, so that misconfiguration
-    // fails startup instead. Nothing consumes the probe lite topic beyond
-    // the subscription probe's own brief subscribe, whose listener only
-    // acknowledges; the broker expires it.
+        @Bean
+        HealthIndicator eventTransportHealthIndicator(RocketMqEventClients provider) {
+            return () -> {
+                RocketMqEventClients.StatusSnapshot status = provider.status();
+                Health.Builder builder = switch (status.state()) {
+                    case CONNECTED -> Health.up();
+                    case DEGRADED_UNREACHABLE, DEGRADED_MISCONFIGURED -> Health.status(DEGRADED);
+                    case IDLE, CLOSED -> Health.unknown();
+                };
+                builder.withDetail("state", status.state().name())
+                        .withDetail("endpoints", status.endpoints())
+                        .withDetail("topic", status.topic())
+                        .withDetail("reconnectAttempts", status.reconnectAttempts());
+                if (status.lastError() != null) {
+                    builder.withDetail("lastError", status.lastError());
+                }
+                return builder.build();
+            };
+        }
+    }
+
+    // #13200 / #14249 startup probes: fail fast on a broker that answers and
+    // refuses LiteTopics, the LITE topic message type, or a required LITE
+    // group, instead of silently degrading. When the broker is unreachable at
+    // startup (nothing answers), start degraded and re-run both probes in the
+    // background before carrying traffic.
 }

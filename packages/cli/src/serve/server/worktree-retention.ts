@@ -1,0 +1,1466 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import {
+  GitWorktreeService,
+  hasHiddenIndexBit,
+  worktreeHasPendingGitOperation,
+  worktreeHasPopulatedGitlink,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  pruneWorktreeSnapshots,
+  selectWorktreeSnapshot,
+  verifyRestoredWorktreeSnapshot,
+  type WorktreeSnapshotPaths,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import {
+  inspectSessionRuntimeLiveness,
+  readWorktreeSessionStrict,
+  writeWorktreeSession,
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import {
+  assertWorktreeRootContainment,
+  parseWorktreeRoot,
+  type ParsedWorktreeRoot,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import { readSettingsSnapshot } from '../../config/settings.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
+import type { SessionArchiveCoordinator } from './session-archive.js';
+import { invalidateWorkspaceSessionListCache } from './session-list.js';
+import {
+  buildWorktreeSidecarIndex,
+  canonicalPathForTesting,
+  executeWorktreeCleanup,
+  preclassifyWorktreeCleanup,
+  verifyWorktreeCleanupOwnership,
+  acquireWorktreeCleanupLock,
+  type WorktreeCleanupPlan,
+} from './worktree-orphan-cleanup.js';
+import {
+  getActiveRetentionSchedulerCountForTesting,
+  registerWorkspaceRetention,
+  triggerWorktreeRetentionSweep,
+} from './worktree-retention-scheduler.js';
+import { selectWorktreeEvictionOrder } from './worktree-retention-priority.js';
+import {
+  boundSessionIdsAcrossHolders,
+  createPinnedAcrossHoldersChecker,
+  evaluateSharedRootCoordination,
+  isSessionLiveAcrossHolders,
+  isSessionPinnedAcrossHolders,
+  isSessionRetirementFencedAcrossHolders,
+  verifyCoordinatedSharedRootUnchanged,
+  type CoordinatedSharedRootContext,
+  type RetentionScopeDescriptor,
+  type SharedRootCoordinationOptions,
+} from './worktree-retention-shared-root.js';
+
+export {
+  getActiveRetentionSchedulerCountForTesting,
+  triggerWorktreeRetentionSweep,
+};
+import {
+  reconcileUnrecordedRemovedWorktree,
+  resolveManagedWorktreePath,
+} from './worktree-snapshot-binding.js';
+import {
+  createWorkspaceRuntimeSessionService,
+  runWithWorkspaceRuntimeStorage,
+} from '../workspace-runtime-storage.js';
+import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { safeLogValue } from './request-helpers.js';
+
+const DEFAULT_RETENTION_COUNT = 15;
+const RETENTION_INTERVAL_MS = 30_000;
+const SNAPSHOT_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const RETENTION_FAILURE_BACKOFF_BASE_MS = 60_000;
+const RETENTION_FAILURE_BACKOFF_MAX_MS = 30 * 60_000;
+
+/**
+ * Per-session backoff state for candidates whose removal attempt errored
+ * (typically a snapshot capture or guard failure). Without it a persistently
+ * failing checkout is re-captured in full on every 30 s tick.
+ */
+export interface RetentionFailureBackoff {
+  failures: number;
+  retryAt: number;
+}
+
+export interface RetentionScope {
+  runtime: WorkspaceRuntime;
+  repoTop: string | undefined;
+  root: string | undefined;
+  worktreeRoot: ParsedWorktreeRoot;
+  /**
+   * Managed worktree directories belonging to this runtime: the repository
+   * top-level root (shared-root collision key) plus the workspace cwd root
+   * when registered at a monorepo subdirectory.
+   */
+  managedRoots: ReadonlySet<string>;
+  limit: number;
+  /** An attested root with unreadable settings blocks only that root. */
+  settingsError?: string;
+  /** A non-active, non-removed sibling workspace (transitioning/blocked/draining) shares this root. */
+  sharedWithNonActive?: boolean;
+}
+
+export interface WorktreeRetentionReport {
+  removed: string[];
+  skipped: string[];
+  issues: string[];
+}
+
+function readRetentionSettings(runtime: WorkspaceRuntime): {
+  limit: number;
+  worktreeRoot: ParsedWorktreeRoot;
+} {
+  const environment = runtime.env.effectiveEnv;
+  if (!environment) {
+    throw new Error(
+      'workspace environment is unavailable; retention is paused',
+    );
+  }
+  const settings = readSettingsSnapshot(runtime.workspaceCwd, {
+    environment: runtime.env.effectiveEnv,
+    workspaceTrusted: runtime.trusted,
+  });
+  const activeLayers = [
+    settings.systemDefaults.settings,
+    settings.user.settings,
+    ...(runtime.trusted ? [settings.workspace.settings] : []),
+    settings.system.settings,
+    settings.merged,
+  ];
+  for (const layer of activeLayers) {
+    const section: unknown = (layer as Record<string, unknown>)['worktree'];
+    if (
+      section !== undefined &&
+      (section === null ||
+        typeof section !== 'object' ||
+        Array.isArray(section))
+    ) {
+      throw new Error(
+        'worktree settings must be an object; retention is paused',
+      );
+    }
+  }
+  const configuredLimit = settings.merged.worktree?.maxRetained;
+  const value =
+    configuredLimit === undefined ? DEFAULT_RETENTION_COUNT : configuredLimit;
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(
+      'worktree.maxRetained must be a nonnegative safe integer; retention is paused',
+    );
+  }
+  let worktreeRoot: ParsedWorktreeRoot;
+  try {
+    worktreeRoot = parseWorktreeRoot(settings.merged.worktree?.root);
+  } catch (error) {
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}; retention is paused`,
+    );
+  }
+  return { limit: value, worktreeRoot };
+}
+
+async function retentionRepoTop(
+  workspaceCwd: string,
+): Promise<string | undefined> {
+  const service = new GitWorktreeService(workspaceCwd);
+  const repoTop = await service.getRepoTopLevel();
+  if (repoTop === null) {
+    let directory = resolveManagedWorktreePath(workspaceCwd);
+    for (;;) {
+      try {
+        await fs.lstat(path.join(directory, '.git'));
+        throw new Error(
+          `Git metadata exists but the repository root is unavailable: ${workspaceCwd}`,
+        );
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      const parent = path.dirname(directory);
+      if (parent === directory) return undefined;
+      directory = parent;
+    }
+  }
+  return canonicalPathForTesting(repoTop);
+}
+
+async function retentionRootForRepoTop(
+  canonicalRepoTop: string,
+  parsedRoot: ParsedWorktreeRoot,
+): Promise<string> {
+  const managedRootService = new GitWorktreeService(canonicalRepoTop, {
+    worktreeRoot: parsedRoot.normalized,
+  });
+  const dir = managedRootService.getUserWorktreesDir();
+  await assertWorktreeRootContainment(
+    canonicalRepoTop,
+    dir,
+    parsedRoot,
+    path.join(canonicalRepoTop, '.git'),
+  );
+  return resolveManagedWorktreePath(dir);
+}
+
+/**
+ * A live owner outside this daemon (for example a TUI that resumed the same
+ * session) never appears on this runtime's bridge, but its runtime record
+ * names the checkout it is working in. Search only the runtime bases (not the
+ * arbitrary repository source tree, which would stall retention on large repos
+ * or unreadable source subdirectories): `missing` is what daemon-created chats
+ * return, while `active` or `unknown` (an unreadable, corrupt, newer-schema,
+ * or foreign-host/namespace record) preserves the checkout.
+ */
+async function ownerProcessActive(
+  sessionId: string,
+  sidecar: { originalCwd: string; worktreePath: string; workspaceCwd?: string },
+): Promise<boolean> {
+  try {
+    const roots = [
+      sidecar.originalCwd,
+      sidecar.worktreePath,
+      ...(sidecar.workspaceCwd ? [sidecar.workspaceCwd] : []),
+    ];
+    const normalized = normalizeSessionIdForLookup(sessionId);
+    const ids =
+      normalized === sessionId ? [sessionId] : [sessionId, normalized];
+    for (const candidateId of ids) {
+      const inspected = await inspectSessionRuntimeLiveness(
+        candidateId,
+        roots,
+        { scanProjectRoots: false },
+      );
+      if (inspected === 'active' || inspected === 'unknown') {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * A linked worktree (or a subdirectory inside it) can be registered as its own
+ * daemon workspace. Its own `git rev-parse --show-toplevel` names the linked
+ * worktree rather than the primary repository, so root equality does not detect
+ * it. Never sweep a checkout that contains any registered workspace.
+ */
+function hasRegisteredWorkspaceInsideCheckout(
+  registry: WorkspaceRegistry,
+  checkoutPath: string,
+): boolean {
+  const foldsCase =
+    process.platform === 'win32' || process.platform === 'darwin';
+  const normalizePath = (value: string) =>
+    foldsCase ? value.toLowerCase() : value;
+  const realCheckout = normalizePath(resolveManagedWorktreePath(checkoutPath));
+  for (const entry of registry.listEntries()) {
+    const realWorkspace = normalizePath(
+      resolveManagedWorktreePath(entry.workspaceCwd),
+    );
+    if (
+      realWorkspace === realCheckout ||
+      realWorkspace.startsWith(realCheckout + path.sep)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function assertCurrentRuntime(
+  registry: WorkspaceRegistry,
+  runtime: WorkspaceRuntime,
+  canContinue: () => boolean,
+): boolean {
+  if (!canContinue()) return false;
+  const entry = registry.getManagedEntryByWorkspaceId(runtime.workspaceId);
+  if (
+    entry?.state !== 'active' ||
+    entry.current?.runtime !== runtime ||
+    entry.current.guard.closed
+  ) {
+    return false;
+  }
+  try {
+    entry.current.guard.assertOpen();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function discoverRegistryRetentionScopes(
+  registry: WorkspaceRegistry,
+): Promise<{ scopes: RetentionScope[]; logSignature: string }> {
+  const scopes: RetentionScope[] = [];
+  const erroredRepoTops = new Map<string, string>();
+  for (const candidate of registry.list()) {
+    // Root discovery also covers maxRetained=0: conflicts still block all
+    // automatic reclamation shared by more than one runtime.
+    const repoTop = await retentionRepoTop(candidate.workspaceCwd);
+    if (repoTop === undefined) continue;
+    // Untrusted scopes are never swept, but their roots still count in the
+    // collision proof; their separately managed records must not be ignored.
+    let limit = 0;
+    let worktreeRoot: ParsedWorktreeRoot = parseWorktreeRoot(undefined);
+    let root: string | undefined;
+    let settingsError: string | undefined;
+    try {
+      const parsed = readRetentionSettings(candidate);
+      limit = parsed.limit;
+      worktreeRoot = parsed.worktreeRoot;
+      root = await retentionRootForRepoTop(repoTop, worktreeRoot);
+    } catch (error) {
+      settingsError = error instanceof Error ? error.message : String(error);
+      erroredRepoTops.set(repoTop, settingsError);
+    }
+    const workspaceManagedRoot = resolveManagedWorktreePath(
+      new GitWorktreeService(canonicalPathForTesting(candidate.workspaceCwd), {
+        worktreeRoot: worktreeRoot.normalized,
+      }).getUserWorktreesDir(),
+    );
+    scopes.push({
+      runtime: candidate,
+      repoTop,
+      root,
+      worktreeRoot,
+      managedRoots: new Set(
+        root !== undefined
+          ? [root, workspaceManagedRoot]
+          : [workspaceManagedRoot],
+      ),
+      limit,
+      ...(settingsError === undefined ? {} : { settingsError }),
+    });
+  }
+  for (const scope of scopes) {
+    if (
+      scope.settingsError === undefined &&
+      scope.repoTop !== undefined &&
+      erroredRepoTops.has(scope.repoTop)
+    ) {
+      scope.settingsError = erroredRepoTops.get(scope.repoTop);
+    }
+  }
+  // Registered siblings in transitioning/blocked/draining states are omitted
+  // from registry.list() but still claim their repository until removed.
+  const nonActiveRepoTops = new Set<string>();
+  for (const entry of registry.listEntries()) {
+    if (entry.state === 'active') continue;
+    const repoTop = await retentionRepoTop(entry.workspaceCwd);
+    if (repoTop !== undefined) nonActiveRepoTops.add(repoTop);
+  }
+  for (const scope of scopes) {
+    if (scope.repoTop !== undefined && nonActiveRepoTops.has(scope.repoTop)) {
+      scope.sharedWithNonActive = true;
+    }
+  }
+  const logSignature = JSON.stringify(
+    scopes.map((scope) => ({
+      id: scope.runtime.workspaceId,
+      primary: scope.runtime.primary,
+      trusted: scope.runtime.trusted,
+      root: scope.root,
+      limit: scope.limit,
+      ...(scope.settingsError !== undefined
+        ? { settingsError: scope.settingsError }
+        : {}),
+    })),
+  );
+  return { scopes, logSignature };
+}
+
+async function loadScopes(
+  runtime: WorkspaceRuntime,
+  registry: WorkspaceRegistry,
+  options?: { silent?: boolean },
+): Promise<RetentionScope[] | undefined> {
+  if (readRetentionSettings(runtime).limit === 0) return undefined;
+  const { scopes, logSignature } =
+    await discoverRegistryRetentionScopes(registry);
+  if (!options?.silent) {
+    writeStderrLine(`qwen serve: retention scopes=${logSignature}`);
+  }
+  return scopes;
+}
+
+async function candidateActivityNs(
+  service: ReturnType<typeof createWorkspaceRuntimeSessionService>,
+  plan: WorktreeCleanupPlan,
+): Promise<bigint> {
+  const archiveState =
+    plan.sidecarPath === service.getWorktreeSessionPath(plan.sessionId)
+      ? 'active'
+      : 'archived';
+  const promptTime = await service.getLastUserPromptAt(
+    plan.sessionId,
+    archiveState,
+  );
+  if (promptTime !== undefined) {
+    const milliseconds = Date.parse(promptTime);
+    if (!Number.isFinite(milliseconds)) {
+      throw new Error('invalid persisted session timestamp');
+    }
+    return BigInt(milliseconds) * 1_000_000n;
+  }
+  const transcriptPath = path.join(
+    path.dirname(plan.sidecarPath),
+    `${plan.sessionId}.jsonl`,
+  );
+  try {
+    return (await fs.lstat(transcriptPath, { bigint: true })).mtimeNs;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return (await fs.lstat(plan.sidecarPath, { bigint: true })).mtimeNs;
+  }
+}
+
+function isSessionBound(
+  boundSessions: ReadonlySet<string>,
+  sessionId: string,
+): boolean {
+  return (
+    boundSessions.has(sessionId) ||
+    boundSessions.has(normalizeSessionIdForLookup(sessionId))
+  );
+}
+
+async function collectEligible(
+  scope: RetentionScope,
+  registry: WorkspaceRegistry,
+  service: ReturnType<typeof createWorkspaceRuntimeSessionService>,
+  coordinator: SessionArchiveCoordinator,
+  report: WorktreeRetentionReport,
+  coordinated?: CoordinatedSharedRootContext,
+): Promise<{
+  candidates: WorktreeCleanupPlan[];
+  presentSessionIds: ReadonlySet<string>;
+  referencedArchiveKeys: ReadonlySet<string>;
+  scannedDirectories: Array<{
+    dir: string;
+    archiveState: 'active' | 'archived';
+  }>;
+}> {
+  const effectiveHolders: readonly RetentionScopeDescriptor[] = coordinated
+    ? coordinated.repoSiblings
+    : [scope];
+  const siblingSidecarDirs = coordinated?.siblingSidecarDirs ?? [];
+  const isSessionLive = (id: string) =>
+    isSessionLiveAcrossHolders(effectiveHolders, id);
+  const isSessionPinned = createPinnedAcrossHoldersChecker(effectiveHolders);
+  const boundSessions = await boundSessionIdsAcrossHolders(effectiveHolders);
+  const candidates: Array<{
+    plan: WorktreeCleanupPlan;
+    lockKey: string;
+    activityNs: bigint;
+    archiveState: 'active' | 'archived';
+  }> = [];
+  const seen = new Set<string>();
+  const archiveStates = ['active', 'archived'] as const;
+  const entriesByState = new Map<(typeof archiveStates)[number], string[]>();
+  const locationsByLowerId = new Map<string, Set<string>>();
+  const scannedDirectories: Array<{
+    dir: string;
+    archiveState: 'active' | 'archived';
+  }> = [];
+  for (const archiveState of archiveStates) {
+    const directory = path.dirname(
+      service.getWorktreeSessionPathForArchiveState('', archiveState),
+    );
+    let entries: string[];
+    try {
+      entries = (await fs.readdir(directory)).sort();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    scannedDirectories.push({ dir: directory, archiveState });
+    entriesByState.set(archiveState, entries);
+    for (const entry of entries) {
+      let id: string | undefined;
+      if (entry.endsWith('.worktree.json')) {
+        id = entry.slice(0, -'.worktree.json'.length);
+      } else if (entry.endsWith('.jsonl')) {
+        id = entry.slice(0, -'.jsonl'.length);
+      }
+      if (!id) continue;
+      const lower = id.toLowerCase();
+      let set = locationsByLowerId.get(lower);
+      if (!set) {
+        set = new Set<string>();
+        locationsByLowerId.set(lower, set);
+      }
+      set.add(`${archiveState}:${id}`);
+    }
+  }
+  const ownSidecarDirs = archiveStates.map((archiveState) =>
+    path.dirname(
+      service.getWorktreeSessionPathForArchiveState('', archiveState),
+    ),
+  );
+  const sidecarIndex = await buildWorktreeSidecarIndex([
+    ...ownSidecarDirs,
+    ...siblingSidecarDirs,
+  ]);
+  for (const archiveState of archiveStates) {
+    const entries = entriesByState.get(archiveState);
+    if (!entries) continue;
+    for (const entry of entries) {
+      if (!entry.endsWith('.worktree.json')) continue;
+      const sessionId = entry.slice(0, -'.worktree.json'.length);
+      if (seen.has(sessionId)) continue;
+      seen.add(sessionId);
+      const caseVariants = locationsByLowerId.get(sessionId.toLowerCase());
+      const location = await service.getMaintainableSessionLocation(sessionId);
+      const otherState = archiveState === 'active' ? 'archived' : 'active';
+      const otherSidecar = await fs
+        .lstat(
+          service.getWorktreeSessionPathForArchiveState(sessionId, otherState),
+        )
+        .catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw error;
+        });
+      if (
+        (caseVariants?.size ?? 0) > 1 ||
+        location !== archiveState ||
+        otherSidecar !== null
+      ) {
+        report.skipped.push(
+          `session archive location is not unique: ${sessionId}`,
+        );
+        continue;
+      }
+      const plan = await preclassifyWorktreeCleanup(
+        service,
+        sessionId,
+        scope.runtime.workspaceCwd,
+        { worktreeRoot: scope.worktreeRoot.normalized },
+      );
+      if (!plan || plan.sidecar.worktreeRemoved !== undefined) continue;
+      const planRoot = resolveManagedWorktreePath(
+        new GitWorktreeService(plan.sidecar.originalCwd, {
+          worktreeRoot: scope.worktreeRoot.normalized,
+        }).getUserWorktreesDir(),
+      );
+      if (!scope.managedRoots.has(planRoot)) {
+        throw new Error('management root is not attested to this runtime');
+      }
+      if (isSessionLive(sessionId)) {
+        continue;
+      }
+      if (isSessionRetirementFencedAcrossHolders(effectiveHolders, sessionId)) {
+        continue;
+      }
+      if (hasRegisteredWorkspaceInsideCheckout(registry, plan.lockKey)) {
+        continue;
+      }
+      if (await ownerProcessActive(sessionId, plan.sidecar)) continue;
+      if (await isSessionPinned(sessionId)) continue;
+      const release = await acquireWorktreeCleanupLock(plan);
+      try {
+        const eligibility = await coordinator.runExclusiveMany(
+          [sessionId],
+          async () => {
+            const ownership = await verifyWorktreeCleanupOwnership(
+              plan,
+              isSessionLive,
+              sidecarIndex,
+              siblingSidecarDirs,
+            );
+            const claimed =
+              isSessionLive(sessionId) ||
+              isSessionBound(boundSessions, sessionId);
+            if (!claimed && ownership.ok) return 'eligible';
+            if (claimed) return 'ineligible';
+            return (await reconcileUnrecordedRemovedWorktree(
+              service,
+              plan.sessionId,
+              plan.sidecarPath,
+              plan.lockKey,
+              planRoot,
+              isSessionLive,
+              scope.worktreeRoot.normalized,
+              siblingSidecarDirs,
+            ))
+              ? 'reconciled'
+              : 'ineligible';
+          },
+        );
+        if (eligibility === 'ineligible') continue;
+        if (eligibility === 'reconciled') {
+          report.skipped.push(
+            `worktree removal record reconciled from snapshot: ${sessionId}`,
+          );
+          continue;
+        }
+      } catch {
+        // A moved sidecar or an archive transition only makes this advisory
+        // candidate ineligible; the locked deletion check remains decisive.
+        continue;
+      } finally {
+        release();
+      }
+      candidates.push({
+        plan,
+        lockKey: plan.lockKey,
+        activityNs: await candidateActivityNs(service, plan),
+        archiveState,
+      });
+    }
+  }
+  const ordered = await selectWorktreeEvictionOrder(candidates, scope.limit);
+  return {
+    candidates: ordered.map((entry) => entry.plan),
+    presentSessionIds: seen,
+    referencedArchiveKeys: sidecarIndex.referencedArchiveKeys,
+    scannedDirectories,
+  };
+}
+
+async function discardPreservedAttemptSnapshot(
+  runtime: WorkspaceRuntime,
+  registry: WorkspaceRegistry,
+  plan: WorktreeCleanupPlan,
+  snapshot: NonNullable<
+    Awaited<ReturnType<typeof executeWorktreeCleanup>>['snapshot']
+  >,
+  canContinue: () => boolean,
+  isSessionLive: (sessionId: string) => boolean,
+  siblingSidecarDirs: readonly string[],
+): Promise<void> {
+  const service = createWorkspaceRuntimeSessionService(runtime);
+  const current = await preclassifyWorktreeCleanup(
+    service,
+    plan.sessionId,
+    runtime.workspaceCwd,
+    { worktreeRoot: plan.worktreeRoot },
+  );
+  if (!current || current.sidecar.worktreeRemoved !== undefined) return;
+  const ownership = await verifyWorktreeCleanupOwnership(
+    current,
+    isSessionLive,
+    undefined,
+    siblingSidecarDirs,
+  );
+  if (!ownership.ok) return;
+  if (!assertCurrentRuntime(registry, runtime, canContinue)) {
+    return;
+  }
+  // Restrict deletion to the pair created by this attempt. Pre-existing or
+  // other-session archives are never promoted or pruned as orphans.
+  const selected = await selectWorktreeSnapshot({
+    directory: path.dirname(plan.sidecarPath),
+    sessionId: plan.sessionId,
+    slug: plan.sidecar.slug,
+    archiveKey: path.basename(snapshot.snapshotPath),
+  });
+  if (
+    !selected ||
+    selected.snapshotPath !== snapshot.snapshotPath ||
+    selected.metaPath !== snapshot.metaPath
+  ) {
+    return;
+  }
+  const [hiddenIndex, pending, populatedGitlink] = await Promise.all([
+    hasHiddenIndexBit(current.lockKey),
+    worktreeHasPendingGitOperation(current.lockKey),
+    worktreeHasPopulatedGitlink(current.lockKey),
+  ]);
+  if (hiddenIndex || pending || populatedGitlink) return;
+  if (
+    !(await verifyRestoredWorktreeSnapshot({
+      worktreePath: current.lockKey,
+      snapshotPath: selected.snapshotPath,
+      meta: selected.meta,
+      worktreeRoot: current.worktreeRoot,
+    }))
+  ) {
+    return;
+  }
+  // Pin/liveness vetoes checkout removal. It does not require keeping an
+  // already redundant pair once ownership and the intact checkout are proven.
+  if (
+    !assertCurrentRuntime(registry, runtime, canContinue) ||
+    !(
+      await verifyWorktreeCleanupOwnership(
+        current,
+        isSessionLive,
+        undefined,
+        siblingSidecarDirs,
+      )
+    ).ok
+  ) {
+    return;
+  }
+  await fs.unlink(selected.metaPath);
+  await fs.unlink(selected.snapshotPath);
+}
+
+async function persistRetainedAttemptBinding(
+  plan: WorktreeCleanupPlan,
+  snapshot: WorktreeSnapshotPaths,
+): Promise<void> {
+  const archiveKey = path.basename(snapshot.snapshotPath);
+  const selected = await selectWorktreeSnapshot({
+    directory: path.dirname(plan.sidecarPath),
+    sessionId: plan.sessionId,
+    slug: plan.sidecar.slug,
+    archiveKey,
+  });
+  if (
+    !selected ||
+    selected.snapshotPath !== snapshot.snapshotPath ||
+    selected.metaPath !== snapshot.metaPath
+  ) {
+    throw new Error('The retained snapshot pair is incomplete');
+  }
+  if (
+    !(await verifyRestoredWorktreeSnapshot({
+      worktreePath: plan.lockKey,
+      snapshotPath: selected.snapshotPath,
+      meta: selected.meta,
+      worktreeRoot: plan.worktreeRoot,
+    }))
+  ) {
+    throw new Error('The checkout no longer matches the retained snapshot');
+  }
+  const current = await readWorktreeSessionStrict(plan.sidecarPath);
+  // This binding must be durable before the destructive operation. A failed
+  // write therefore abandons the removal rather than losing recovery state.
+  if (
+    current.state !== 'valid' ||
+    (current.session.worktreeRemoved !== undefined &&
+      current.session.worktreeRemoved.archiveKey !== archiveKey)
+  ) {
+    throw new Error('The worktree record changed before retention binding');
+  }
+  await writeWorktreeSession(plan.sidecarPath, {
+    ...current.session,
+    worktreeRemoved: { archiveKey },
+  });
+  const persisted = await readWorktreeSessionStrict(plan.sidecarPath);
+  if (
+    persisted.state !== 'valid' ||
+    persisted.session.worktreeRemoved?.archiveKey !== archiveKey
+  ) {
+    throw new Error('The retained snapshot binding could not be persisted');
+  }
+}
+
+async function clearRejectedAttemptBinding(
+  plan: WorktreeCleanupPlan,
+  snapshot: WorktreeSnapshotPaths,
+  removalAttempted: boolean,
+  isSessionLive: (sessionId: string) => boolean,
+  siblingSidecarDirs: readonly string[],
+): Promise<boolean> {
+  const archiveKey = path.basename(snapshot.snapshotPath);
+  const current = await readWorktreeSessionStrict(plan.sidecarPath);
+  if (
+    current.state !== 'valid' ||
+    current.session.worktreeRemoved?.archiveKey !== archiveKey ||
+    !(
+      await verifyWorktreeCleanupOwnership(
+        plan,
+        isSessionLive,
+        undefined,
+        siblingSidecarDirs,
+      )
+    ).ok
+  ) {
+    return false;
+  }
+  // A late prune or branch cleanup might have partly removed the checkout.
+  if (removalAttempted) {
+    const selected = await selectWorktreeSnapshot({
+      directory: path.dirname(plan.sidecarPath),
+      sessionId: plan.sessionId,
+      slug: plan.sidecar.slug,
+      archiveKey,
+    });
+    if (
+      !selected ||
+      selected.snapshotPath !== snapshot.snapshotPath ||
+      selected.metaPath !== snapshot.metaPath ||
+      !(await verifyRestoredWorktreeSnapshot({
+        worktreePath: plan.lockKey,
+        snapshotPath: snapshot.snapshotPath,
+        meta: selected.meta,
+        worktreeRoot: plan.worktreeRoot,
+      }))
+    ) {
+      return false;
+    }
+  }
+  const restored = { ...current.session };
+  delete restored.worktreeRemoved;
+  await writeWorktreeSession(plan.sidecarPath, restored);
+  const persisted = await readWorktreeSessionStrict(plan.sidecarPath);
+  return (
+    persisted.state === 'valid' &&
+    persisted.session.worktreeRemoved === undefined
+  );
+}
+
+type RetainedCheckoutRemovalOutcome =
+  | 'removed'
+  | 'skipped'
+  | 'failed'
+  | 'disabled'
+  | 'limit-changed'
+  | 'root-changed';
+
+async function removeRetainedCheckout(
+  scope: RetentionScope,
+  registry: WorkspaceRegistry,
+  coordinator: SessionArchiveCoordinator,
+  plan: WorktreeCleanupPlan,
+  canContinue: () => boolean,
+  onBindingPersisted?: () => void,
+  coordinated?: CoordinatedSharedRootContext,
+  coordination?: SharedRootCoordinationOptions,
+): Promise<RetainedCheckoutRemovalOutcome> {
+  const runtime = scope.runtime;
+  const expectedRoot = scope.root;
+  const expectedRepoTop = scope.repoTop;
+  const expectedWorktreeRoot = scope.worktreeRoot.normalized;
+  const expectedLimit = scope.limit;
+  const effectiveHolders: readonly RetentionScopeDescriptor[] = coordinated
+    ? coordinated.repoSiblings
+    : [scope];
+  const siblingSidecarDirs = coordinated?.siblingSidecarDirs ?? [];
+  const isSessionLive = (id: string) =>
+    isSessionLiveAcrossHolders(effectiveHolders, id);
+  const release = await acquireWorktreeCleanupLock(plan);
+  try {
+    return await coordinator.runExclusiveMany([plan.sessionId], async () => {
+      const ownership = await verifyWorktreeCleanupOwnership(
+        plan,
+        isSessionLive,
+        undefined,
+        siblingSidecarDirs,
+      );
+      if (!ownership.ok || plan.sidecar.worktreeRemoved !== undefined) {
+        return 'skipped';
+      }
+      if (
+        await isSessionPinnedAcrossHolders(effectiveHolders, plan.sessionId)
+      ) {
+        return 'skipped';
+      }
+      if (
+        isSessionRetirementFencedAcrossHolders(effectiveHolders, plan.sessionId)
+      ) {
+        return 'skipped';
+      }
+      // Re-read the configured retention limit and root after acquiring the
+      // ownership and session locks, before starting snapshot capture: settings
+      // may have been disabled (`0`), raised, or retargeted while waiting.
+      const locked = readRetentionSettings(runtime);
+      if (locked.limit === 0) {
+        return 'disabled';
+      }
+      if (locked.worktreeRoot.normalized !== expectedWorktreeRoot) {
+        return 'root-changed';
+      }
+      if (locked.limit !== expectedLimit) {
+        return 'limit-changed';
+      }
+      if (coordinated !== undefined) {
+        const holderRuntimeSet = new Set(
+          coordinated.holders.map((holder) => holder.runtime),
+        );
+        for (const sibling of coordinated.siblingHolders) {
+          try {
+            const siblingSettings = readRetentionSettings(sibling.runtime);
+            if (
+              holderRuntimeSet.has(sibling.runtime) &&
+              siblingSettings.limit === 0
+            ) {
+              return 'skipped';
+            }
+          } catch {
+            return 'skipped';
+          }
+        }
+      }
+      let attemptSnapshot: WorktreeSnapshotPaths | undefined;
+      let physicalRemovalEntered = false;
+      let outcome: Awaited<ReturnType<typeof executeWorktreeCleanup>>;
+      try {
+        outcome = await executeWorktreeCleanup(plan, {
+          requireSnapshot: true,
+          beforeRemoval: async (snapshot) => {
+            if (!assertCurrentRuntime(registry, runtime, canContinue)) {
+              return false;
+            }
+            if (
+              await isSessionPinnedAcrossHolders(
+                effectiveHolders,
+                plan.sessionId,
+              )
+            ) {
+              return false;
+            }
+            if (isSessionLive(plan.sessionId)) return false;
+            if (
+              isSessionRetirementFencedAcrossHolders(
+                effectiveHolders,
+                plan.sessionId,
+              )
+            ) {
+              return false;
+            }
+            if (hasRegisteredWorkspaceInsideCheckout(registry, plan.lockKey))
+              return false;
+            if (await ownerProcessActive(plan.sessionId, plan.sidecar))
+              return false;
+            if (
+              isSessionBound(
+                await boundSessionIdsAcrossHolders(effectiveHolders),
+                plan.sessionId,
+              )
+            ) {
+              return false;
+            }
+            if (snapshot) {
+              attemptSnapshot = snapshot;
+              await persistRetainedAttemptBinding(plan, snapshot);
+              onBindingPersisted?.();
+            }
+            return true;
+          },
+          beforePhysicalRemoval: async () => {
+            if (
+              !runtime.trusted ||
+              expectedRoot === undefined ||
+              !assertCurrentRuntime(registry, runtime, canContinue)
+            ) {
+              return false;
+            }
+            const scopes = await loadScopes(runtime, registry, {
+              silent: true,
+            });
+            if (!scopes) return false;
+            const current = scopes.find(
+              (candidate) => candidate.runtime === runtime,
+            );
+            if (
+              current?.root !== expectedRoot ||
+              current.worktreeRoot.normalized !== expectedWorktreeRoot ||
+              current.sharedWithNonActive
+            ) {
+              return false;
+            }
+            const evaluated = new Set(
+              scopes.map((candidate) => candidate.runtime.workspaceId),
+            );
+            for (const entry of registry.listEntries()) {
+              if (
+                entry.state === 'active' &&
+                evaluated.has(entry.workspaceId)
+              ) {
+                continue;
+              }
+              if (entry.workspaceId === runtime.workspaceId) {
+                if (entry.state !== 'active') return false;
+                continue;
+              }
+              const entryRepoTop = await retentionRepoTop(entry.workspaceCwd);
+              if (
+                entryRepoTop !== undefined &&
+                entryRepoTop === expectedRepoTop
+              ) {
+                return false;
+              }
+              // Plain non-Git workspaces are excluded only after the full ancestor
+              // probe proves that absence, never when Git discovery is unreadable.
+              evaluated.add(entry.workspaceId);
+            }
+            const latestEntries = registry.listEntries();
+            if (
+              latestEntries.some((entry) => !evaluated.has(entry.workspaceId))
+            ) {
+              return false;
+            }
+            if (
+              !registry.list().includes(runtime) ||
+              !assertCurrentRuntime(registry, runtime, canContinue)
+            ) {
+              return false;
+            }
+            if (coordinated !== undefined) {
+              if (
+                !verifyCoordinatedSharedRootUnchanged(
+                  coordinated,
+                  scopes,
+                  coordination,
+                )
+              ) {
+                return false;
+              }
+              const freshOwnership = await verifyWorktreeCleanupOwnership(
+                plan,
+                isSessionLive,
+                undefined,
+                siblingSidecarDirs,
+              );
+              if (!freshOwnership.ok) {
+                return false;
+              }
+            } else {
+              const holders = scopes.filter(
+                (candidate) => candidate.root === expectedRoot,
+              );
+              if (
+                holders.length !== 1 ||
+                holders[0]?.runtime !== runtime ||
+                holders.some(
+                  (candidate) =>
+                    candidate.settingsError !== undefined ||
+                    candidate.sharedWithNonActive,
+                )
+              ) {
+                return false;
+              }
+            }
+            // These reads intentionally follow the current scope discovery, rather
+            // than repeating the stale state seen before binding persistence.
+            if (
+              await isSessionPinnedAcrossHolders(
+                effectiveHolders,
+                plan.sessionId,
+              )
+            ) {
+              return false;
+            }
+            if (isSessionLive(plan.sessionId)) return false;
+            if (
+              isSessionRetirementFencedAcrossHolders(
+                effectiveHolders,
+                plan.sessionId,
+              )
+            ) {
+              return false;
+            }
+            if (hasRegisteredWorkspaceInsideCheckout(registry, plan.lockKey))
+              return false;
+            if (await ownerProcessActive(plan.sessionId, plan.sidecar))
+              return false;
+            if (
+              isSessionBound(
+                await boundSessionIdsAcrossHolders(effectiveHolders),
+                plan.sessionId,
+              )
+            ) {
+              return false;
+            }
+            const allowed = runtime.trusted && canContinue();
+            // Only the post-binding pass (after beforeRemoval assigned
+            // attemptSnapshot) precedes removeUserWorktree.
+            if (allowed && attemptSnapshot !== undefined) {
+              physicalRemovalEntered = true;
+            }
+            return allowed;
+          },
+        });
+      } catch (error) {
+        if (attemptSnapshot && !physicalRemovalEntered) {
+          await clearRejectedAttemptBinding(
+            plan,
+            attemptSnapshot,
+            false,
+            isSessionLive,
+            siblingSidecarDirs,
+          ).catch(() => undefined);
+        }
+        throw error;
+      }
+      if (outcome.removed) {
+        return outcome.snapshot !== undefined ? 'removed' : 'skipped';
+      }
+      if (
+        attemptSnapshot &&
+        !(await clearRejectedAttemptBinding(
+          plan,
+          attemptSnapshot,
+          outcome.removal !== undefined,
+          isSessionLive,
+          siblingSidecarDirs,
+        )) &&
+        outcome.failed !== true
+      ) {
+        return 'skipped';
+      }
+      if (
+        outcome.snapshot?.checkoutMatchesCapture &&
+        assertCurrentRuntime(registry, runtime, canContinue)
+      ) {
+        await discardPreservedAttemptSnapshot(
+          runtime,
+          registry,
+          plan,
+          outcome.snapshot,
+          canContinue,
+          isSessionLive,
+          siblingSidecarDirs,
+        );
+      }
+      return outcome.failed === true ? 'failed' : 'skipped';
+    });
+  } finally {
+    release();
+  }
+}
+
+export async function sweepWorktreeRetentionOnce(
+  runtime: WorkspaceRuntime,
+  registry: WorkspaceRegistry,
+  coordinator: SessionArchiveCoordinator,
+  canContinue: () => boolean = () => true,
+  failureBackoff?: Map<string, RetentionFailureBackoff>,
+  options?: {
+    preloadedScopes?: RetentionScope[];
+    pruneSnapshots?: boolean;
+    coordination?: SharedRootCoordinationOptions;
+  },
+): Promise<WorktreeRetentionReport & { prunedSnapshots?: boolean }> {
+  return runWithWorkspaceRuntimeStorage(runtime, () =>
+    sweepWorktreeRetentionOnceInStorage(
+      runtime,
+      registry,
+      coordinator,
+      canContinue,
+      failureBackoff,
+      options,
+    ),
+  );
+}
+
+async function sweepWorktreeRetentionOnceInStorage(
+  runtime: WorkspaceRuntime,
+  registry: WorkspaceRegistry,
+  coordinator: SessionArchiveCoordinator,
+  canContinue: () => boolean,
+  failureBackoff?: Map<string, RetentionFailureBackoff>,
+  options?: {
+    preloadedScopes?: RetentionScope[];
+    pruneSnapshots?: boolean;
+    coordination?: SharedRootCoordinationOptions;
+  },
+): Promise<WorktreeRetentionReport & { prunedSnapshots?: boolean }> {
+  const report: WorktreeRetentionReport & { prunedSnapshots?: boolean } = {
+    removed: [],
+    skipped: [],
+    issues: [],
+  };
+  if (!runtime.trusted) {
+    report.skipped.push('runtime is not trusted');
+    return report;
+  }
+  if (!assertCurrentRuntime(registry, runtime, canContinue)) {
+    const entry = registry.getManagedEntryByWorkspaceId(runtime.workspaceId);
+    writeStderrLine(
+      `qwen serve: retention inactive workspace=${safeLogValue(runtime.workspaceCwd)} id=${safeLogValue(runtime.workspaceId)} state=${safeLogValue(entry?.state)} identityMatch=${safeLogValue(entry?.current?.runtime === runtime)} guardClosed=${safeLogValue(entry?.current?.guard.closed)}`,
+    );
+    report.skipped.push('runtime is not active');
+    return report;
+  }
+  let scopes: RetentionScope[] | undefined;
+  if (options?.preloadedScopes !== undefined) {
+    if (readRetentionSettings(runtime).limit === 0) return report;
+    scopes = options.preloadedScopes;
+  } else {
+    scopes = await loadScopes(runtime, registry);
+  }
+  if (!scopes) return report;
+  const scope = scopes.find((candidate) => candidate.runtime === runtime);
+  if (scope?.settingsError !== undefined) {
+    report.skipped.push(
+      `retention settings cannot be read for this root: ${scope.settingsError}`,
+    );
+    return report;
+  }
+  if (
+    !scope?.root ||
+    scopes.some(
+      (candidate) =>
+        !candidate.root &&
+        (candidate.repoTop === undefined ||
+          candidate.repoTop === scope.repoTop),
+    )
+  ) {
+    report.skipped.push('management root cannot be uniquely attested');
+    return report;
+  }
+  const sharedRoot = evaluateSharedRootCoordination(
+    scope,
+    scopes,
+    options?.coordination,
+  );
+  if (sharedRoot.kind === 'settings-error') {
+    report.skipped.push(
+      `retention settings cannot be read for this root: ${sharedRoot.error}`,
+    );
+    return report;
+  }
+  if (sharedRoot.kind === 'refused') {
+    report.skipped.push(sharedRoot.reason);
+    return report;
+  }
+  const coordinated =
+    sharedRoot.kind === 'coordinated' ? sharedRoot.context : undefined;
+  const service = createWorkspaceRuntimeSessionService(runtime);
+  let candidates: WorktreeCleanupPlan[];
+  let presentSessionIds: ReadonlySet<string>;
+  let referencedArchiveKeys: ReadonlySet<string>;
+  let scannedDirectories: Array<{
+    dir: string;
+    archiveState: 'active' | 'archived';
+  }>;
+  let bindingPersisted = false;
+  let snapshotPruneChanged = false;
+  try {
+    try {
+      const collected = await collectEligible(
+        scope,
+        registry,
+        service,
+        coordinator,
+        report,
+        coordinated,
+      );
+      candidates = collected.candidates;
+      presentSessionIds = collected.presentSessionIds;
+      referencedArchiveKeys = collected.referencedArchiveKeys;
+      scannedDirectories = collected.scannedDirectories;
+    } catch (error) {
+      report.issues.push(
+        error instanceof Error ? error.message : String(error),
+      );
+      return report;
+    }
+    writeStderrLine(
+      `qwen serve: retention candidates workspace=${safeLogValue(runtime.workspaceCwd)} count=${candidates.length}`,
+    );
+    if (failureBackoff) {
+      // Shed entries only for sessions that are really gone (their sidecar is
+      // absent) or whose backoff is far past the maximum window. A session
+      // merely absent from this sweep's candidates (pinned, live owner,
+      // registered workspace) keeps its accumulated failure count.
+      for (const [sessionId, entry] of failureBackoff) {
+        const sidecarAbsent = !presentSessionIds.has(sessionId);
+        const stale =
+          Date.now() >= entry.retryAt + RETENTION_FAILURE_BACKOFF_MAX_MS;
+        if (sidecarAbsent || stale) failureBackoff.delete(sessionId);
+      }
+    }
+    const recordFailure = (sessionId: string) => {
+      if (!failureBackoff) return;
+      const failures = (failureBackoff.get(sessionId)?.failures ?? 0) + 1;
+      const delay = Math.min(
+        RETENTION_FAILURE_BACKOFF_BASE_MS * 2 ** (failures - 1),
+        RETENTION_FAILURE_BACKOFF_MAX_MS,
+      );
+      failureBackoff.set(sessionId, {
+        failures,
+        retryAt: Date.now() + delay,
+      });
+      // The suppressed sweep is otherwise silent (it pushes nothing into
+      // report.skipped/issues), so log each escalation once here — not per
+      // tick — to keep "backed off, still over limit" distinguishable from
+      // "converged".
+      writeStderrLine(
+        `qwen serve: worktree retention backed off session=${safeLogValue(sessionId)} failures=${failures} nextRetryMs=${delay}`,
+      );
+    };
+    for (const plan of candidates) {
+      if (!assertCurrentRuntime(registry, runtime, canContinue)) {
+        report.skipped.push(`${plan.sessionId}: runtime drained`);
+        continue;
+      }
+      // Re-read the limit for every candidate: a capture is minutes of work
+      // on a large checkout, so retention may have been disabled
+      // (`worktree.maxRetained: 0`) or raised since this sweep started.
+      // Without this re-check the sweep kept capturing and removing remaining
+      // candidates against a stale plan.
+      let sweepSettings: ReturnType<typeof readRetentionSettings>;
+      try {
+        sweepSettings = readRetentionSettings(runtime);
+      } catch (error) {
+        report.issues.push(
+          error instanceof Error ? error.message : String(error),
+        );
+        break;
+      }
+      if (sweepSettings.limit === 0) {
+        report.skipped.push('retention disabled during sweep');
+        break;
+      }
+      if (
+        sweepSettings.worktreeRoot.normalized !== scope.worktreeRoot.normalized
+      ) {
+        report.skipped.push('worktree.root retargeted during sweep');
+        break;
+      }
+      if (sweepSettings.limit !== scope.limit) {
+        report.skipped.push('retention limit changed during sweep');
+        break;
+      }
+      const backoff = failureBackoff?.get(plan.sessionId);
+      if (backoff !== undefined && Date.now() < backoff.retryAt) {
+        continue;
+      }
+      try {
+        const outcome = await removeRetainedCheckout(
+          scope,
+          registry,
+          coordinator,
+          plan,
+          canContinue,
+          () => {
+            bindingPersisted = true;
+          },
+          coordinated,
+          options?.coordination,
+        );
+        if (outcome === 'removed') {
+          failureBackoff?.delete(plan.sessionId);
+          report.removed.push(plan.sessionId);
+        } else if (outcome === 'disabled') {
+          report.skipped.push('retention disabled during sweep');
+          break;
+        } else if (outcome === 'root-changed') {
+          report.skipped.push('worktree.root retargeted during sweep');
+          break;
+        } else if (outcome === 'limit-changed') {
+          report.skipped.push('retention limit changed during sweep');
+          break;
+        } else {
+          if (outcome === 'failed') recordFailure(plan.sessionId);
+          report.skipped.push(plan.sessionId);
+        }
+      } catch (error) {
+        report.issues.push(
+          `${plan.sessionId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        recordFailure(plan.sessionId);
+      }
+    }
+    if (
+      options?.pruneSnapshots &&
+      scannedDirectories.length > 0 &&
+      assertCurrentRuntime(registry, runtime, canContinue)
+    ) {
+      try {
+        const pruned = await pruneWorktreeSnapshots({
+          directories: scannedDirectories,
+          referencedArchiveKeys,
+          repoDir: scope.repoTop,
+        });
+        report.prunedSnapshots = true;
+        if (pruned.removedFiles > 0) {
+          snapshotPruneChanged = true;
+          writeStderrLine(
+            `qwen serve: worktree snapshot prune workspace=${safeLogValue(runtime.workspaceCwd)} removedGroups=${pruned.removedGroups} freedBytes=${pruned.freedBytes}`,
+          );
+        }
+      } catch (error) {
+        report.issues.push(
+          `snapshot prune failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return report;
+  } finally {
+    const catalogChanged =
+      bindingPersisted ||
+      snapshotPruneChanged ||
+      report.removed.length > 0 ||
+      report.skipped.some((entry) =>
+        entry.startsWith('worktree removal record reconciled from snapshot: '),
+      );
+    if (catalogChanged) {
+      invalidateWorkspaceSessionListCache({
+        runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+        workspaceCwd: runtime.workspaceCwd,
+        archiveStates: ['active', 'archived'],
+      });
+      if (assertCurrentRuntime(registry, runtime, canContinue)) {
+        runtime.bridge.markSessionCatalogChanged?.();
+      }
+    }
+  }
+}
+
+export interface WorktreeRetentionController {
+  stop: () => Promise<void>;
+  readonly activeWork: boolean;
+}
+
+export function startWorktreeRetention(
+  runtime: WorkspaceRuntime,
+  registry: WorkspaceRegistry,
+  coordinator: SessionArchiveCoordinator,
+  intervalMs = RETENTION_INTERVAL_MS,
+): WorktreeRetentionController {
+  writeStderrLine(
+    `qwen serve: worktree retention scheduler start workspace=${safeLogValue(runtime.workspaceCwd)}`,
+  );
+  return registerWorkspaceRetention<RetentionScope, RetentionFailureBackoff>(
+    registry,
+    {
+      runtime,
+      coordinator,
+      intervalMs,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled: () => readRetentionSettings(runtime).limit > 0,
+      runSweep: async (
+        preloadedScopes,
+        canContinue,
+        failureBackoff,
+        shouldPruneSnapshots,
+        coordination,
+      ) => {
+        const result = await sweepWorktreeRetentionOnce(
+          runtime,
+          registry,
+          coordinator,
+          canContinue,
+          failureBackoff,
+          {
+            preloadedScopes,
+            pruneSnapshots: shouldPruneSnapshots,
+            coordination,
+          },
+        );
+        return {
+          skipped: result.skipped,
+          issues: result.issues,
+          prunedSnapshots: result.prunedSnapshots === true,
+        };
+      },
+    },
+    {
+      discoverScopes: discoverRegistryRetentionScopes,
+      snapshotPruneIntervalMs: SNAPSHOT_PRUNE_INTERVAL_MS,
+    },
+  );
+}

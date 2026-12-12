@@ -10,6 +10,7 @@ import {
   type SessionServiceOptions,
 } from '@qwen-code/qwen-code-core';
 import type { WorkspaceRuntime } from './workspace-registry.js';
+import { resolveRuntimeWorktreeRootSetting } from './server/worktree-root.js';
 
 export function runWithWorkspaceRuntimeStorage<T>(
   runtime: Pick<WorkspaceRuntime, 'sessionRuntimeBaseDir'>,
@@ -23,10 +24,20 @@ export function runWithWorkspaceRuntimeStorage<T>(
 
 export function createWorkspaceRuntimeSessionService(
   runtime: WorkspaceRuntime,
-  options: Omit<SessionServiceOptions, 'runtimeBaseDir'> = {},
+  options: Omit<
+    SessionServiceOptions,
+    'runtimeBaseDir' | 'allowPersistedIndexCache'
+  > = {},
 ): SessionService {
+  const worktreeRoot =
+    options.worktreeRoot ??
+    (runtime.env !== undefined
+      ? resolveRuntimeWorktreeRootSetting(runtime)
+      : undefined);
   return new SessionService(runtime.workspaceCwd, {
     ...options,
+    allowPersistedIndexCache: runtime.trusted,
+    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
   });
 }

@@ -2817,6 +2817,8 @@ describe('createTranscriptReplayMachine', () => {
       'agent_message_chunk',
       'agent_message_chunk',
     ]);
+    expect(assistant[0]?._meta?.['source']).toBe('history_gap');
+    expect(assistant[1]?._meta?.['source']).toBeUndefined();
     expect(
       assistant
         .slice(0, 2)
@@ -2996,6 +2998,23 @@ describe('ui_telemetry timing frames', () => {
     expect(projectedWith).toEqual(projectedWithout);
     expect(withTelemetry.snapshot()).toEqual(withoutTelemetry.snapshot());
   });
+
+  it.each([EVENT_API_RESPONSE, EVENT_API_ERROR])(
+    'keeps classifier stats out of request timing frames for %s',
+    (eventName) => {
+      expect(
+        updates(
+          timingMachine(),
+          telemetry('classifier-timing', {
+            ...API_RESPONSE_EVENT,
+            'event.name': eventName,
+            call_id: 'tool-call',
+            permission_classifier: true,
+          }),
+        ),
+      ).toEqual([]);
+    },
+  );
 
   it('projects a model request as an inert empty-text frame', () => {
     const projected = updates(

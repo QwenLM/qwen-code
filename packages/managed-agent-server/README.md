@@ -70,7 +70,8 @@ executable and worker entry. `QWEN_MANAGED_AGENT_WORKSPACE_ID` is the first
 it identifies the fallback Runtime and Session Store, independently of
 the bound Workspace IDs created through the API. Public API requests use signed authentication;
 the front door retains the signing key and fixed tenant/actor identity.
-Java, Harness and Broker listeners must stay on loopback. Readiness is
+Java and Harness listeners must stay on loopback; the Broker routes share the
+Java Spring listener rather than opening another port. Readiness is
 `GET /actuator/health/readiness`, which includes the database and Spring's
 readiness state. The public front door opens after readiness and the
 authenticated Harness capability probe succeed.
@@ -361,9 +362,9 @@ export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/qwen_managed_agent'
 export SPRING_DATASOURCE_USERNAME='qwen'
 export SPRING_DATASOURCE_PASSWORD='replace-me'
 export QWEN_MANAGED_AGENT_HARNESS_ENABLED='true'
-export QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:4170'
 export QWEN_MANAGED_AGENT_HARNESS_TOKEN='replace-me'
 export QWEN_MANAGED_AGENT_CAPABILITY_DIGEST='sha256:replace-with-64-hex-characters'
+export QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY='replace-with-a-private-random-key'
 export QWEN_MANAGED_AGENT_WORKSPACE_ID='local-dev-workspace'
 
 mvn -pl server -am -DskipTests install
@@ -384,7 +385,7 @@ sets the Harness's `QWEN_MANAGED_RUNTIME_BROKER_URL` and
 of them, or with either one empty, refuses startup. Write each of these keys as `KEY=value` on one line,
 with no whitespace around the `=` and only letters, digits and `._:/+=-` in the
 value (the Broker URL may also use `[` and `]` to bracket an IPv6 literal, as
-in `http://[::1]:4182`), and start comments with `#`. The server
+in `http://[::1]:8080`), and start comments with `#`. The server
 refuses, by file and line, any line it might read differently from systemd or
 a shell, such as a continuation, a carriage return from CRLF line endings, a
 `;` comment, an unterminated quote or text after a closing quote.
@@ -429,6 +430,37 @@ while prior Session history follows the existing retention policy. Existing
 development databases must be recreated after this V1 schema baseline change.
 See the [personal memory design](../../docs/design/2026-11-07-managed-user-memory.md)
 for isolation and recovery requirements.
+
+## Workspace and user instructions
+
+Hosted Sessions read their instructions from the Managed store, never from the
+Runtime. Each Session pins two layers when the Harness first creates it, and
+both reach the model on the first request: the owner's user instructions, then
+the Workspace instructions (the project's `QWEN.md` and `AGENTS.md`). Later
+changes affect only Sessions created afterwards. The Harness must advertise
+`managed-instructions/1`, and Session Store must be enabled.
+
+- **Workspace layer.** Read with `GET /v1/agents/workspaces/{workspaceId}/instructions`
+  (read grant). Replace it with `POST` (operator grant) and
+  `{ "expectedRevision": n, "text": "..." }`, or re-read the repository files
+  with `{ "expectedRevision": n, "importFromWorkspace": true }`. A record that
+  was never set is imported once from the Workspace root on the first Session.
+  `LOCAL` and `SSH_LOCAL` storage only: other storage starts empty.
+- **`EXTERNAL` Workspaces.** The operator passes `instructionFiles` to
+  `workspace:materialize-external` and syncs later changes through
+  `POST /internal/managed-workspaces/v1/workspaces/{workspaceId}/instructions`.
+- **User layer.** Each actor reads and writes their own text through
+  `/v1/agents/me/instructions`. It applies to every Session the actor owns,
+  Workspace Sessions included, so anyone who can read such a Session can see
+  its effect: keep preferences there, not secrets. Without a record, the
+  tenant default applies; the operator sets it through
+  `/internal/managed-workspaces/v1/default-user-instructions`.
+
+Each layer is capped at 64 KiB, and writes use `expectedRevision`. Editing a
+repository `QWEN.md` no longer changes running or new Sessions until it is
+re-imported or synced. Existing development databases must be recreated after
+this V1 schema baseline change. See the
+[design](../../docs/design/2026-12-10-hosted-managed-instructions.md).
 
 ## Public Session lifecycle
 
@@ -592,9 +624,11 @@ that physically reaches a collected byte copy fails the named check
 
 This revision starts with a new empty database. Existing development or application databases keep their historical data under the old binary; the new service refuses legacy catalogs before running its baseline. Session identities and public URLs remain stable within their own environment.
 
-The public listener intentionally ignores end-user `Authorization`. The
-optional Runtime Broker listener still requires a separate machine bearer and
-must remain private.
+The public API listener intentionally ignores end-user `Authorization`. The
+optional Runtime Broker routes under `/internal/runtime-broker/v1/**` instead
+require their separate machine bearer on the Managed Agent internal surface;
+public API signatures and Session Store writer credentials do not authorize
+them.
 
 ## Private Managed Session store
 
@@ -612,9 +646,10 @@ secrets are rejected. Restore,
 transaction-page, and resource reads require the same current, unexpired
 writer secret.
 
-Restore transaction pages are bounded to 8 MiB of unencoded record bytes even
-when the requested item limit is larger. Unknown head states, unsafe counters,
-or missing transaction revisions fail closed as storage corruption.
+Restore transaction pages hold at most 1,000 transactions and are bounded to
+8 MiB of unencoded record bytes even when the requested item limit is larger.
+Unknown head states, unsafe counters, or missing transaction revisions fail
+closed as storage corruption.
 
 The routes follow `qwen.managed-agent.harness.enabled` by default, because
 the Hosted Harness requires them; `QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED`
@@ -733,6 +768,91 @@ The [English design](../../docs/design/2026-10-18-hosted-wake-recovery.md) and
 [Chinese design](../../docs/design/2026-10-18-hosted-wake-recovery.zh-CN.md) describe
 the recovery boundary and acceptance criteria.
 
+Suspension with pending wake inputs is opt-in through
+`qwen.managed-agent.wake-dispatch.enabled=true` (default `false`). The Store
+then advertises `wakeDispatch` in its writer grants, and a Harness that sees it
+may suspend an idle Session whose only pending inputs are deferred,
+unattempted wake inputs. Its seal stamps the head with what the wake pump would pick: the scan
+skips the head until its earliest input is due, then loads it without replaying
+the journal. Any later writer acquisition clears the stamp. Disabling the flag
+stops new such suspensions; heads already stamped are still delivered when due.
+See the [English design](../../docs/design/2026-11-19-managed-control-plane-wake-seal-stamp.md)
+and [Chinese design](../../docs/design/2026-11-19-managed-control-plane-wake-seal-stamp.zh-CN.md).
+
+### Pull-only Harness scheduling
+
+When `qwen.managed-agent.harness.enabled=true`, Java configures no Push
+members or direct Harness URL: every Hosted Harness reaches the control plane
+over `/internal/managed-harness-work/v1/poll`. Startup requires the Session
+Store, its `binding-key`, and the shared Harness token and `sha256:`
+capability digest. Each Harness sets `QWEN_HOSTED_HARNESS_INSTANCE_ID` and
+`QWEN_MANAGED_HARNESS_WORK_URL` to the server's internal origin.
+
+The feature contract comes from the first poller whose capabilities
+negotiate; a later poller with a different contract receives no claims. Until
+a poller has reached an instance, its `harnessContract` health contributor
+reports down, so include it in the readiness group, for example
+`management.endpoint.health.group.readiness.include=readinessState,db,harnessContract`.
+
+Every Session without a live pull holder records claim demand and waits for a
+claim. A Turn that has not been submitted fails with
+`hosted_harness_capacity_unavailable` once its wait exceeds
+`qwen.managed-agent.harness.claim-deadline` (120 seconds by default), counted
+from the later of its acceptance and the Session's demand. Lifecycle
+operations, side queries, client-files registration, MCP management,
+extensions, automations, and channels all route over claims and the holder
+channel.
+
+Package preparation, inspection and preview need object storage
+(`qwen.managed-agent.object-storage.enabled`); without it they are reported
+unsupported. Java stages the input in the tool publication bucket under
+`extension-preparation/`, and any Harness that advertises
+`managed-package-preparation-link/1` with a free preparation slot takes the
+job through its poll, reading the input and writing the archive through
+signed links, so a custom `ToolPublicationObjectStore` must implement
+`presign`. Each Harness needs direct egress to that bucket's endpoint, without
+an HTTP proxy. Java deletes both objects when the call ends; add an expiry
+lifecycle rule on `extension-preparation/`, for example one day, for what a
+crash leaves. A job that no such poller receives within the claim deadline
+fails with `package_preparation_unavailable`. See the
+[English design](../../docs/design/2026-12-01-managed-harness-pull-package-preparation.md)
+and [Chinese design](../../docs/design/2026-12-01-managed-harness-pull-package-preparation.zh-CN.md).
+
+Two Micrometer gauges report the demand waiting for a claim, so a deployment
+can scale on it: `managed.harness.claim.demand` counts active Sessions with
+recorded demand and no live claim reservation, and
+`managed.harness.claim.oldest_age` is the age of the oldest such demand in
+database time, 0 when there is none. One database-wide query serves both and is
+cached for 5 seconds, so every Java instance reports the same values; aggregate
+them across instances with `max`, not `sum` (`sum` multiplies the signal by the
+replica count). They need Micrometer, which the actuator brings. The default web
+exposure (`health,info`) does not publish them; expose them through a management
+endpoint that is not public. See the
+[English design](../../docs/design/2026-12-02-managed-harness-pull-remove-push.md)
+and [Chinese design](../../docs/design/2026-12-02-managed-harness-pull-remove-push.zh-CN.md).
+
+Under the same Micrometer configuration, Action parking lifecycle events and
+acknowledged suspension deltas reported over `/internal/managed-harness-work/v1/poll`
+are exported as counters and timers: `managed.action_park.parks`,
+`managed.action_park.cas_refusals` (tagged by `reason`: `delayed_delivery`,
+`race`), `managed.action_park.unparks` and `managed.action_park.duration`
+(tagged by `reason`: `decision`, `approval_change`, `background_stage`,
+`cancel`, `expiry`), the three-way reopen latency split
+`managed.action_park.reopen.dispatch_sweep` (tagged by `reason`),
+`managed.action_park.reopen.cold_open_store` (plus `cold_open_total`), and
+`managed.action_park.reopen.recovery_driver_start`, as well as Harness
+suspension counters (`managed.harness.suspension.*`,
+`managed.harness.cold_opens`, and `managed.harness.action_park.refusals` tagged
+by `reason`). Each Java instance records only the events and acknowledged poll
+deltas it handles, so aggregate them across instances with `sum`. Because
+`dispatch_sweep` and `expiry` unparks/durations rely on bounded per-instance
+tracking maps, turns claimed on a different replica (or after a restart) skip
+those samples rather than misattributing them, while DB-driven
+`unparks`/`duration` (`decision`, `approval_change`, `background_stage`,
+`cancel`) and Harness reopen samples remain complete. In listener-less pull mode,
+the Harness also writes its cumulative `suspension` snapshot to
+`hosted-harness-health.json`.
+
 ## Managed automation (H6)
 
 The control plane runs the H6 automation runtime for `persistent`
@@ -804,38 +924,28 @@ Harness `401` means a launcher restarted without restarting Spring —
 re-source the new `spring.env` and restart Spring.
 
 To wire the pieces by hand instead, keep the ordinary daemon on 4170 (the
-vite proxy's default) and start the private Hosted Harness on a distinct
-port. The profile refuses to start without credentials, so the launch
-reuses the same credential pair the Prerequisites section exports for
-Spring — CLI-side the token travels as `QWEN_SERVER_TOKEN` and the
-capability digest as `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` — plus
-`--no-web`, which the profile requires and no environment variable supplies:
+vite proxy's default) and start the listener-less pull-mode Hosted Harness. The
+profile refuses to start without credentials, so the launch reuses the same
+credential pair the Prerequisites section exports for Spring — CLI-side the
+token travels as `QWEN_SERVER_TOKEN` and the capability digest as
+`QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` — plus `--no-web`, which the profile
+requires and no environment variable supplies:
 
 ```bash
 QWEN_SERVER_TOKEN="$QWEN_MANAGED_AGENT_HARNESS_TOKEN" \
 QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST="$QWEN_MANAGED_AGENT_CAPABILITY_DIGEST" \
-qwen serve --profile hosted-harness --port 4171 --hostname 127.0.0.1 --no-web
+QWEN_HOSTED_HARNESS_INSTANCE_ID='local-harness' \
+QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080' \
+qwen serve --profile hosted-harness --no-web
 ```
 
-— and Spring must point at it with the matching base URL. The Hosted
-Harness rejects every attach without a store descriptor; the HTTP Session
-Store follows the Harness, defaults to this server's loopback listener and is
-scoped by the workspace ID exported in Prerequisites, so only the Harness URL
-changes:
-
-```bash
-export QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:4171'
-```
-
-It is read once at JVM startup, so if `mvn spring-boot:run` is already up
-on the 4170 value exported in Prerequisites, restart it with the override in
-place.
-
-The ordinary daemon treats `--port` as a request and moves to the next free
-port on a collision, and 4171 is exactly where a daemon displaced from 4170
-lands. The Hosted Harness profile never moves: it fails to start when its
-port is taken, naming the port. Start the Harness first, or confirm the
-daemon's bound port in its startup line.
+The Harness polls Spring's internal work route on `http://127.0.0.1:8080`
+without binding any local HTTP port (`--port` and `--hostname` are rejected when
+`QWEN_MANAGED_HARNESS_WORK_URL` is set), so Spring needs no Harness base URL
+and the Harness cannot collide with the ordinary daemon's port. The Hosted
+Harness rejects every attach without a store descriptor; the HTTP Session Store
+follows the Harness, defaults to this server's loopback listener, uses the
+binding key, and is scoped by the workspace ID exported in Prerequisites.
 
 With both up, run from the repository root:
 
@@ -910,7 +1020,7 @@ deployment passes #12904, #13010 and public FG6f physical failure gates. See
 
 ### Public child agents
 
-`QWEN_MANAGED_AGENT_WORKSPACE_CHILD_AGENTS_ENABLED` defaults to true and enables public `agent` delegation for qualified new built-in `qwen-code` Workspace Sessions. Set it to false to disable new delegation. Admission requires public Shell, a durable LOCAL process Broker, Session isolation, and a Harness advertising `public-child-agents/1`, approval selection and Shell lifecycle v2. Other deployment profiles continue to start without public child admission. Existing Sessions remain opted out. SSH, custom definitions, Team, Workflow, messaging, nesting and isolated child Workspaces are excluded from this first release.
+`QWEN_MANAGED_AGENT_WORKSPACE_CHILD_AGENTS_ENABLED` defaults to true and enables public `agent` delegation for qualified new built-in `qwen-code` Workspace Sessions. Set it to false to disable new delegation. Admission requires public Shell, Session isolation, a durable LOCAL process Broker or an SSH Broker with configured nodes and Session isolation, and a single or pooled Harness advertising `public-child-agents/1`, approval selection and Shell lifecycle v2. AgentDefinition children additionally require managed extension execution. Resident/CSI Workspaces never qualify — the provisioner capability arms and the public Shell profile requirement exclude them structurally. Team, Workflow, messaging, nesting and isolated child Workspaces remain excluded. Other deployment profiles continue to start without public child admission. Existing Sessions remain opted out.
 
 Children share the parent's directory, definition and owner, start without its conversation, and keep the effective approval mode, actual model route and Skills captured at launch. Later parent policy changes apply only to new children. Default execution is background; explicit foreground waits retain the existing mount restrictions. Each root admits at most four active children and 64 launches over its lifetime.
 
@@ -1188,7 +1298,11 @@ internal surface
 (`/internal/**`) may move to its own listener via
 `QWEN_MANAGED_AGENT_INTERNAL_SERVER_PORT` and
 `QWEN_MANAGED_AGENT_INTERNAL_SERVER_ADDRESS` (default `127.0.0.1`); either
-port then answers 404 for the other surface's routes. Leaving loopback —
+port then answers 404 for the other surface's routes. The Broker's Spring routes
+share the selected internal listener and open no dedicated port. A standalone
+main connector bound beyond loopback requires this separate internal connector
+when the Broker is enabled; remote Harness calls use the deployment's
+TLS-protected internal ingress. Leaving loopback —
 public or internal — requires signed mode or a configured binding key
 respectively, unless `QWEN_MANAGED_AGENT_AUTH_ALLOW_INSECURE_BIND=true`
 explicitly overrides the guard. Loopback is a trust boundary only as strong
@@ -1206,9 +1320,10 @@ Design: [English](../../docs/design/2026-10-26-retire-managed-cwd-change.md) | [
 
 ### Broker deployment
 
-The Broker starts before the first Hosted Harness connection, so the supported
-startup order is Spring/Broker first, Hosted Harness second, traffic last. The
-Harness SDK handshake is lazy and occurs on the first admitted Turn.
+The Broker service and its routes on the shared Spring listener start with the
+control plane, before the first Hosted Harness connection; the supported startup
+order is control plane first, Hosted Harness second, traffic last. The Harness
+SDK handshake is lazy and occurs on the first admitted Turn.
 
 For the single-node local-process provisioner, also set:
 
@@ -1309,11 +1424,10 @@ The YAML-only ring, the retirement query, the operator-recovery ring and the
 single-key-pair migration entry are normative in [Rotate the Runtime credential key](../../docs/users/managed-agent-reference-deployment.md#rotate-the-runtime-credential-key),
 with the rationale in the [rotation design](../../docs/design/2026-10-15-runtime-credential-key-rotation.md).
 
-Two optional settings change how the Broker listens and how long it waits for
-a dispatched v3 execution's result: `runtime-broker.allow-non-loopback` and
-`runtime-broker.v3-result-window`. Read their entries in the
+The optional `runtime-broker.v3-result-window` setting changes how long the
+Broker waits for a dispatched v3 execution's result. Read its entry in the
 [configuration reference](../../docs/users/managed-agent-configuration-reference.md#qwenmanaged-agentruntime-broker)
-before changing either.
+before changing it.
 
 Every `qwen.managed-agent.*` duration setting binds a suffix-less number as
 seconds except for `runtime-broker.retention.max-age`,
@@ -1349,8 +1463,12 @@ fails before traffic is accepted. The derivation does not apply to
 `external-scratch`, which requires an explicit ID because its worker-side cwd
 cannot be hashed on the Broker host.
 
-The Hosted file profile connects through the private Broker endpoint, which
-defaults to `http://127.0.0.1:4182`. When enabled, the embedded
+The Hosted file profile connects to the Broker's
+`/internal/runtime-broker/v1/**` routes on the Managed Agent internal surface.
+The standalone bootstrap points `QWEN_MANAGED_RUNTIME_BROKER_URL` at the shared
+loopback origin `http://127.0.0.1:8080`; deployments with an internal connector
+or TLS ingress set the Harness URL to that same internal origin used by the
+Session Store. There is no independent Broker listener. When enabled, the embedded
 Broker always uses the Spring `DataSource` and Flyway-managed Runtime tables;
 it does not fall back to in-memory repositories. The active credential key and
 every configured previous key must decode to exactly 32 bytes and protect
@@ -1392,6 +1510,22 @@ worker across Broker restarts; budget process, memory and state-directory growth
 for it. Physical cleanup needs an evidence-preserving lifecycle;
 do not delete records to reclaim capacity.
 See the [adoption design](../../docs/design/2026-09-27-local-runtime-adoption.md).
+
+To opt in to cgroup stop verification for new durable Linux local-process
+Workspace bindings, set
+`qwen.managed-agent.runtime-broker.provider-options.cgroup-root` to a dedicated,
+writable cgroup v2 directory delegated to the Broker. The Broker and its worker
+must be able to move the worker into a child of that directory, and the Broker
+needs access to `cgroup.kill` and `cgroup.events`. Preserve the directory and its
+mount namespace across Broker restarts. This setting supports Session-exclusive
+Workspace bindings. It requires trusted tools and a Broker-controlled hierarchy.
+Use a separate deployment for Managed executable extensions. Command Hooks,
+background Shell and Monitor operations that need a separate cgroup supervisor
+are unavailable in this profile. The original unit remains bound to its saved
+Runtime identity when configuration changes. A LOST binding whose original
+unit is still populated requires an operator to stop that unit before the
+existing offline recovery command can attest it. See the [cgroup stop-proof
+design (Simplified Chinese)](../../docs/design/managed-agents/2026-11-21-managed-hosted-confinement.zh-CN.md#持久-cgroup-身份与停止证明).
 
 Trusted same-host reboot recovery is also on by default on Linux and macOS. It requires
 durable local mode with the `local-process` provisioner, so a deployment that
@@ -1436,14 +1570,16 @@ The former separate Broker `schema.sql` has been removed.
 
 ### Terminal Runtime record retention
 
-Runtime JDBC retention is disabled by default. It removes old terminal
+Runtime JDBC retention runs automatically whenever
+`qwen.managed-agent.runtime-broker.enabled` is `true`. It removes old terminal
 executions, Sessions and bindings in bounded batches on a dedicated scheduler;
 it does not stop workers or delete Workspace files. Its settings use the
 `qwen.managed-agent.runtime-broker.retention` prefix; the
 [configuration reference](../../docs/users/managed-agent-configuration-reference.md#qwenmanaged-agentruntime-brokerretention)
 lists them with their environment variables, defaults and limits.
 
-Recovery records and Workspace holders keep their bindings.
+Recovery records, Workspace holders, owed Hosted cleanup references, and
+unverified cleanup histories keep their bindings.
 Child Session lineage also keeps a binding until its canonical parent child_run
 has a committed terminal projection; a missing projection remains protected.
 This lets cascade and relay repair a stopped child's original Runtime identity.
@@ -1457,32 +1593,38 @@ The lookup deduplicates owning Sessions by both raw value and binary identity
 before checking their records on the sweep connection.
 Publication references keep the original execution and its parents,
 including already collected publications; unreferenced siblings may be removed.
-Nonterminal children, live operation/dispatch leases and managed bindings without
-stop evidence remain retained. Binding slots and generation counters, placement
+Nonterminal children and live operation or dispatch leases prevent cleanup.
+For a managed binding in `RELEASED`, a valid drain receipt is sufficient proof
+of a physical stop. Without a drain receipt, cleanup requires both loss evidence
+and stopped-writer evidence. Binding slots and generation counters, placement
 guards, harness drains and storage fences remain durable. Successful ticks log
 scanned, skipped and deleted counts and duration; failures retry on the next tick.
 
-Enabling retention allows eligible, unreferenced historical records to be deleted
+Retention allows eligible, unreferenced historical records to be deleted
 once they age past `max-age`; it does not guarantee deletion by that age.
 Publication references retain executions and their parent sessions and
 bindings regardless of age, including COLLECTED publications.
 After cleanup, existing missing-record responses apply. Callers must not reuse
 expired Runtime Session IDs or idempotency keys. Initialize a fresh database with
-the single canonical 38-table V1 baseline and keep cleanup disabled. Legacy
-catalogs are rejected; no in-place upgrade or old-data migration is provided.
-Verify repeated initialization preserves terminal receipts, retain the old
-environment for historical reads and settle its in-flight work before cutover.
-Shared publication and Session record variants are checked
-by their typed discriminators; their metadata and physical owner headers are
-not collected. Every publication writer must use the locking protocol, and
-retention stays disabled until the exact-identity Hosted cleanup
-release-proof contract in [#13992](https://github.com/QwenLM/qwen-code/issues/13992)
-is delivered and verified. An owed cleanup descriptor can outlive its RELEASED binding;
-collection then makes the original release conflict and blocks the Hosted
-Session. This PR does not implement that release-proof contract.
-Disable retention before reverting to older writers;
-disabling prevents future cleanup but cannot restore deleted records. See the
-[retention design](../../docs/design/runtime-broker-jdbc-retention.md).
+the single canonical V1 baseline. Legacy catalogs are rejected; no in-place
+upgrade or old-data migration is provided. Verify repeated initialization
+preserves terminal receipts, retain the old environment for historical reads
+and settle its in-flight work before cutover. Shared publication and Session
+record variants are checked by their typed discriminators; their metadata and
+physical owner headers are not collected. Every publication writer must use
+the locking protocol. The retired `qwen.managed-agent.runtime-broker.retention.enabled`
+property and `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED` environment variable
+are no longer read (a startup warning is logged if either is still set), and
+retention follows `qwen.managed-agent.runtime-broker.enabled`. Cleanup can only
+be stopped by starting with `qwen.managed-agent.runtime-broker.enabled=false`
+(which also stops Runtime admission) or deferred by raising
+`qwen.managed-agent.runtime-broker.retention.max-age`; do not run mixed-version
+writers that predate the publication locking protocol against an active Broker,
+and deleted records cannot be restored. The exact-identity Hosted cleanup
+protection from [#13992](https://github.com/QwenLM/qwen-code/issues/13992) keeps
+owed cleanup bindings available until every debt is confirmed; see the
+[retention design](../../docs/design/runtime-broker-jdbc-retention.md) and the
+[Hosted cleanup retention design](../../docs/design/2026-10-20-hosted-cleanup-retention.md).
 
 ### Private Workspace tool execution (W0c-3)
 
@@ -1666,9 +1808,10 @@ container-visible host — or Flyway's boot probe is denied (`ERROR 1142`)
 and startup stops.
 
 Publishing the API needs no Runtime Broker face: the broker ships disabled
-by default, and a non-loopback broker bind is a separate opt-in — the broker
-refuses one unless `QWEN_MANAGED_AGENT_RUNTIME_BROKER_ALLOW_NON_LOOPBACK=true`
-is also set (see Broker deployment above).
+by default. If it is enabled, a non-loopback `server.address` requires a
+separate `qwen.managed-agent.internal-server.port`; the Harness reaches the
+Broker through that internal listener's TLS-protected ingress, not through
+the published public API connector (see Broker deployment above).
 
 The opt-in makes the authentication consequence load-bearing. Under the
 shipped default — `auto` resolving to `open` — there is no HTTP
@@ -1718,6 +1861,65 @@ still stop all contexts and child processes. State is preserved between methods,
 nested classes, and context restarts inside one class. See the
 [isolation design](../../docs/design/2026-10-20-hosted-it-database-isolation.md)
 ([简体中文](../../docs/design/2026-10-20-hosted-it-database-isolation.zh-CN.md)).
+
+### Disposable MySQL safety
+
+A leaked MySQL 8 `mysqld` whose datadir was removed keeps looping on
+`MY-012894 Unable to open './#innodb_redo/...'`, and the stray log can reach
+hundreds of GB within hours — enough to fill the volume. MariaDB emits no
+`MY-0*` codes and fails silently instead, so the pre-delete presence check in
+rule 3 is what has to work there. Scripted fixtures such as
+`integration-tests/helpers/provider-media-mysql.mjs` already pair start and
+stop; these rules are for instances started by hand:
+
+1. Cap the output. Start the server under bash with `ulimit -f 8388608`
+   (8 GiB in bash's 1024-byte blocks; dash counts 512-byte blocks, so the
+   same value is 4 GiB there) and pass `--log-error=<path>` so the server
+   keeps its own log, including startup notes, independent of the launching
+   shell. A runaway writer then dies with SIGXFSZ at the cap. The limit
+   bounds shell redirects too; the server's own log is preferred because it
+   survives the shell, not because a redirect would be uncapped.
+   `RLIMIT_FSIZE` is per-process: it also caps the datadir's own files, so
+   keep the bound well above the expected datadir size or a legitimate
+   `ibdata`/redo grow fails with SIGXFSZ and reads as a mysterious crash.
+2. Pair start and stop in the same shell, and always pass `--pid-file=`.
+   Trap EXIT for the stop and make INT/TERM exit, so the stop runs exactly
+   once:
+
+   ```bash
+   (ulimit -f 8388608; exec mysqld --no-defaults --datadir="$DATADIR" \
+     --socket="$SOCKET" --pid-file="$DATADIR/mysql.pid" \
+     --log-error="$DATADIR/mysql.log") &
+   PID=$!
+   trap 'mysqladmin --socket="$SOCKET" -uroot shutdown 2>/dev/null;
+         kill -0 "$PID" 2>/dev/null && kill -9 "$PID"' EXIT
+   trap 'exit 130' INT; trap 'exit 143' TERM
+   ```
+
+   With `exec`, `$PID` is the server itself. The guarded `kill -9` fires
+   only if the graceful shutdown left the server alive, so a recycled PID
+   is not signalled.
+
+3. Confirm the process is actually gone **before** removing the datadir,
+   and fail closed on unknown — an empty or missing pid file is not "gone":
+
+   ```bash
+   PID=$(cat "$DATADIR/mysql.pid") && [ -n "$PID" ] \
+     || { echo 'no pid recorded — do not delete'; exit 1; }
+   if kill -0 "$PID" 2>/dev/null; then
+     echo 'server still alive — do not delete'; exit 1
+   fi
+   ```
+
+   `pgrep -f <datadir>` is argv-text matching, not a presence check: it
+   misses a server started from a config file (no datadir on argv) and
+   matches any launcher whose argv merely mentions the path. Use it only
+   as a secondary sweep when `--datadir` is on the command line.
+
+4. A background wrapper reporting "terminated by signal 9" killed only the
+   wrapper. Re-check the real child with a pid-file `kill -0` (or
+   `pgrep -f <datadir>` when the datadir is on argv) and stop it explicitly
+   before deleting anything.
 
 ## Managed extension packages
 
@@ -2082,7 +2284,7 @@ The [SQL wake scan](#wake-recovery-after-harness-loss) has separate local
 macOS/MySQL 8.4 evidence; it does not yet have Linux/Windows, real-MQ or deployed
 provider acceptance. The scope below does not extend those claims.
 
-The first Hosted release supports recovery for one Java control-plane instance
+First-release Hosted recovery acceptance covers one Java control-plane instance
 on one trusted Linux host. That control plane replaces reachable Hosted Harness
 process generations one after another, and a Runtime Session stays exclusive
 to its Session. Recovery covers only the profiles and parked states that are
@@ -2096,25 +2298,36 @@ durable engine ownership, capability and journal-contract checks and
 fail-closed recovery apply throughout. A refused recovery is never replayed
 through another Runtime or the Legacy engine.
 
-The frozen control-plane arm shows that a woken former control plane's stale
-claim is refused and changes nothing, and a store test pins the bind guards
-that claim never reaches. Neither makes two live control planes a supported
-deployment. Routing between them is out of scope: a new Turn could
-be claimed by either one. Cross-host takeover, physical-ownership handoff
-between hosts, real providers and mixed-version clusters still need their own
-acceptance before they are supported.
+The frozen control-plane arm verifies that a former control plane's stale
+claim is fenced. A store test verifies the binding guards independently.
+Separate MySQL integration tests use two Java control-plane instances with the
+same Session Store and Hosted Harness. They cover reusing an existing
+attachment for the first Turn, cancelling the original Turn, and delivering
+Shell approval decisions from a replica with no local attachment. See the
+[cross-instance attachment recovery design](https://github.com/QwenLM/qwen-code/blob/f43f4d1813674f0f2e3b4e10fdd72afda965c9ef/docs/design/2026-11-26-managed-control-plane-attachments.md)
+([简体中文](https://github.com/QwenLM/qwen-code/blob/f43f4d1813674f0f2e3b4e10fdd72afda965c9ef/docs/design/2026-11-26-managed-control-plane-attachments.zh-CN.md)).
 
-The `--big-output` long-answer mode is also Workspace-bound:
+Multi-replica release acceptance needs routing evidence in the intended
+topology. When Workspace tools are enabled, acceptance also covers Runtime
+Broker and Workspace ownership. Cross-host takeover, physical-ownership
+handoff between hosts, real providers, and mixed-version clusters also need
+their own acceptance.
+
+The Linux Hosted failover job runs the Workspace-bound `--big-output`
+long-answer scenario:
 
 ```bash
 npm run test:e2e:managed-big-output
 ```
 
 It streams a long answer, verifies the complete public text and stored record,
-deletes the original Harness and Runtime homes, and checks the complete answer
-in a cold replacement's model context. A short answer remains inline. This
-mode executes no tools and does not test Runtime takeover, so it keeps
-`durable-local-process` disabled and does not require Linux.
+deletes the original Harness home, and checks the complete answer in a cold
+replacement's model context. A short answer remains inline, and the scenario
+executes no tools. The worker survives the Broker crash with its Runtime home
+intact, so the replacement Broker can adopt it through its durable registration
+before admitting the second text-only Turn; durable local-process is supported
+on Linux and macOS, and the Hosted job runs the arm on Linux. Teardown stops the
+original process group.
 
 A zero-delay run checks the real-model path as shown above; a controlled
 cold-start delay additionally tests serial preparation before model output:
@@ -2136,10 +2349,13 @@ The real-model check extracts only the selected model provider, its referenced
 environment credential, the selected model, and the authentication policy
 from the supplied settings file into a private temporary Qwen home. It does
 not copy hooks, MCP servers, extensions, tools, permissions, or other provider
-credentials. The runner removes that file, the MySQL data directory,
-workspaces, and child processes on exit. Override the source with
-`--settings /path/to/settings.json`; credentials are never printed by the
-runner.
+credentials. The runner never prints credentials. Override the source with
+`--settings /path/to/settings.json`.
+The runner stops its child processes and removes its temporary directory by
+default. Set `QWEN_MANAGED_E2E_KEEP_TMP=1` to keep the directory on setup
+failure, run failure, or interruption. The runner removes the Harness settings
+copy before printing the retained path to stderr. Successful runs always remove
+the directory.
 
 ### W1c offline Workspace migration
 

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithCodeModeFields } from '../../code-mode/tool-call-runtime.js';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -928,13 +929,16 @@ await agent('scan package.json')
     expect(invocation.getDescription()).toContain('deep-research.js');
   });
 
-  it('rejects background runs outside the TUI and ACP clients, or without a completion channel', () => {
+  it('takes background runs in any host with a completion channel', () => {
     const background = { script: 'return 1', run_in_background: true };
     const headless = configWithRegistry({ isInteractive: () => false });
-    headless.registry.setCompletionCallback(vi.fn());
     expect(() => new WorkflowTool(headless.config).build(background)).toThrow(
-      /only in the interactive TUI and ACP clients/i,
+      /completion channel/i,
     );
+    headless.registry.setCompletionCallback(vi.fn());
+    expect(
+      new WorkflowTool(headless.config).build(background).params,
+    ).toMatchObject({ run_in_background: true });
 
     const { config, registry } = configWithRegistry({
       isInteractive: () => true,
@@ -2188,12 +2192,23 @@ await agent('scan package.json')
     }
 
     it('names the persisted script, the journal and the resume call', async () => {
-      const { storage, result, parts, trailer } = await runStored(
-        { script: 'await agent("one"); return "done";' },
-        async () => 'answer',
+      const { storage, result, parts, trailer } = await runWithCodeModeFields(
+        () =>
+          runStored(
+            { script: 'await agent("one"); return "done";' },
+            async () => 'answer',
+          ),
       );
       expect(parts[0]).toBe('done');
       const runId = runIdOf(result.scriptPath!);
+      expect(result.codeModeData).toEqual({
+        fields: {
+          run_id: runId,
+          result: 'done',
+          script_path: result.scriptPath,
+          journal_path: result.journalPath,
+        },
+      });
       expectText(trailer, [
         `runId: ${runId}`,
         `script: ${storage.getInlineWorkflowScriptPath(runId)}`,
@@ -2208,6 +2223,31 @@ await agent('scan package.json')
       );
       await expect(fs.stat(result.journalPath!)).resolves.toBeDefined();
       expect(trailer).toContain('longest unchanged prefix');
+    });
+
+    it('returns the public script value without exposing run internals or a serialization fallback', async () => {
+      const { result } = await runWithCodeModeFields(() =>
+        runStored({ script: 'return {answer: 42};' }),
+      );
+      expect(result.codeModeData).toEqual({
+        fields: {
+          run_id: expect.any(String),
+          script_path: result.scriptPath,
+          journal_path: result.journalPath,
+          result: { answer: 42 },
+        },
+      });
+      const fallback = await runWithCodeModeFields(() =>
+        runStored({ script: 'return 2n;' }),
+      );
+      expect(fallback.parts[0]).toContain('non-JSON-serializable');
+      expect(fallback.result.codeModeData).toEqual({
+        fields: {
+          run_id: expect.any(String),
+          script_path: fallback.result.scriptPath,
+          journal_path: fallback.result.journalPath,
+        },
+      });
     });
 
     it('creates the journal before a dispatch-free result names it', async () => {
@@ -2623,16 +2663,26 @@ await agent('scan package.json')
       Object.assign(config, { isInteractive: () => true });
       config.getWorkflowRunRegistry()!.setCompletionCallback(vi.fn());
       let resolveDispatch: ((value: string) => void) | undefined;
-      const result = await runTool(
-        { script: 'return await agent("slow");', run_in_background: true },
-        () =>
-          new Promise<string>((resolve) => {
-            resolveDispatch = resolve;
-          }),
-        config,
+      const result = await runWithCodeModeFields(() =>
+        runTool(
+          { script: 'return await agent("slow");', run_in_background: true },
+          () =>
+            new Promise<string>((resolve) => {
+              resolveDispatch = resolve;
+            }),
+          config,
+        ),
       );
 
       const runId = result.workflowRunId!;
+      expect(result.codeModeData).toEqual({
+        fields: {
+          run_id: runId,
+          run_status: 'running',
+          script_path: result.scriptPath,
+          journal_path: result.journalPath,
+        },
+      });
       const text = texts(result)[0];
       expectText(text, [
         `Script file: ${storage.getInlineWorkflowScriptPath(runId)}`,
@@ -3093,7 +3143,7 @@ describe('WorkflowTool — name-only sessions', () => {
       const matched = await run({ scriptPath: top }, 'audit');
       expect(matched.resumeName).toBe('audit');
       expect(completion.mock.calls[0][1] as string).toContain(
-        `Resume: Workflow({ name: "audit", resumeFromRunId: "${matched.runId}" })`,
+        `Resume: Workflow({ name: "audit", resumeFromRunId: "${matched.runId}", run_in_background: true })`,
       );
 
       const unmatched = await run({ scriptPath: nested }, 'report');

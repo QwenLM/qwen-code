@@ -22,6 +22,7 @@ import type {
   ToolResult,
   ToolResultDisplay,
 } from '../tools/tools.js';
+import type { ProjectCodeModeResult } from '../code-mode/tool-call-runtime.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import { getResponseText } from '../utils/partUtils.js';
 import { reportError } from '../utils/errorReporting.js';
@@ -57,6 +58,7 @@ import type {
 } from '../goals/goal-protocol.js';
 import { getProviderToolCallId } from './toolCallIdUtils.js';
 import { toolCallArgumentsWereIncomplete } from './incomplete-tool-call-args.js';
+import { isFunctionCallStreamingReady } from './streaming-tool-call-boundary.js';
 import {
   getToolCallPreparations,
   type ToolCallPreparation,
@@ -245,6 +247,13 @@ export interface ToolCallRequestInfo {
    * distinction. See `incomplete-tool-call-args.ts`.
    */
   hadIncompleteArguments?: boolean;
+  /**
+   * True when this tool call arrived from an authoritative per-call stream
+   * completion boundary (e.g. OpenAI Responses `response.output_item.done`)
+   * with cleanly parsed arguments and is therefore eligible for speculative
+   * streaming dispatch.
+   */
+  streamingReady?: boolean;
   goalContext?: GoalTurnPermit;
   /**
    * Provenance of this request. Only set by in-process callers; absent on
@@ -266,6 +275,7 @@ export type ToolExecutionStatus =
   | 'cancelled';
 
 export interface ToolCallResponseInfo {
+  projectCodeModeResult?: ProjectCodeModeResult;
   callId: string;
   responseParts: Part[];
   resultDisplay: ToolResultDisplay | undefined;
@@ -276,6 +286,11 @@ export interface ToolCallResponseInfo {
   persistedOutputFiles?: string[];
   modelOverride?: string;
   terminateTurn?: boolean;
+  /**
+   * A tool hook returned `continue: false` without blocking: the turn ends
+   * after this batch, and this is the reason shown to the user.
+   */
+  hookStopReason?: string;
   /**
    * Set only when the call was denied because it needed user approval and the
    * session had no way to ask for it (non-interactive mode). Headless front
@@ -539,6 +554,16 @@ export enum CompressionStatus {
    * apart from model output quality failures.
    */
   COMPRESSION_FAILED_API_ERROR,
+
+  /**
+   * The compression request could not leave the summary a usable output
+   * budget in the receiving model's window, even after its text was
+   * truncated (#9455).
+   * Either it was refused before it was sent, or the provider rejected it for
+   * context length and no smaller request could be built, or the one retry
+   * was rejected for context length too.
+   */
+  COMPRESSION_FAILED_INPUT_TOO_LARGE,
 }
 
 export function isCompressionFailureStatus(
@@ -549,7 +574,8 @@ export function isCompressionFailureStatus(
     status === CompressionStatus.COMPRESSION_FAILED_TOKEN_COUNT_ERROR ||
     status === CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY ||
     status === CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED ||
-    status === CompressionStatus.COMPRESSION_FAILED_API_ERROR
+    status === CompressionStatus.COMPRESSION_FAILED_API_ERROR ||
+    status === CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE
   );
 }
 
@@ -584,6 +610,7 @@ export interface ChatCompressionInfo {
   newTokenCountIsEstimated?: boolean;
   compressionStatus: CompressionStatus;
   triggerReason?: CompactionTriggerReason;
+  hookBlockReason?: string;
   /** Set when the compaction model was swapped for the main model at runtime. */
   warning?: string;
 }
@@ -625,6 +652,7 @@ export type ServerLlmCitationEvent = {
 export type ServerLlmHookSystemMessageEvent = {
   type: LlmEventType.HookSystemMessage;
   value: string;
+  isStopReason?: true;
 };
 
 export type ServerLlmGoalSettlementFailedEvent = {
@@ -678,6 +706,17 @@ export type ServerLlmStreamEvent =
   | ServerLlmUserCancelledEvent
   | ServerLlmSessionTokenLimitExceededEvent
   | ServerLlmRetryEvent;
+
+/**
+ * Whether a stream event restarts the current attempt from scratch: the
+ * failed attempt's partial output is discarded and streamed again.
+ */
+export function isAttemptRestartEvent(event: ServerLlmStreamEvent): boolean {
+  return (
+    event.type === LlmEventType.Retry ||
+    event.type === LlmEventType.ModelFallback
+  );
+}
 
 /** @deprecated Use `ServerLlmRetryEvent`; retained until a future major release. */
 export type ServerGeminiRetryEvent = ServerLlmRetryEvent;
@@ -802,6 +841,7 @@ export class Turn {
     private readonly isExplicitRetry?: boolean,
     private readonly isSessionTurn?: boolean,
     private readonly ledgerTurnKey?: string,
+    private readonly retractToolCallsOnRetry?: boolean,
   ) {
     this.goalContext = goalContext ? { ...goalContext } : undefined;
   }
@@ -834,6 +874,9 @@ export class Turn {
         ...(this.promptIdentity ? { promptId: this.promptIdentity } : {}),
         ...(this.retractDeliveredOutputOnRetry
           ? { retractDeliveredOutputOnRetry: true }
+          : {}),
+        ...(this.retractToolCallsOnRetry
+          ? { retractToolCallsOnRetry: true }
           : {}),
         ...(this.isExplicitRetry ? { isExplicitRetry: true } : {}),
         ...(this.ledgerTurnKey ? { ledgerTurnKey: this.ledgerTurnKey } : {}),
@@ -1120,7 +1163,9 @@ export class Turn {
       response_id: this.currentResponseId,
       ...(toolCallArgumentsWereIncomplete(fnCall)
         ? { hadIncompleteArguments: true }
-        : {}),
+        : isFunctionCallStreamingReady(fnCall)
+          ? { streamingReady: true }
+          : {}),
       ...(this.goalContext ? { goalContext: { ...this.goalContext } } : {}),
     };
 

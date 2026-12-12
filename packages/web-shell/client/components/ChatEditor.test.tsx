@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, createRef, type ComponentProps } from 'react';
+import {
+  act,
+  createRef,
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  type ComponentProps,
+} from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonWorkspaceGitStatus,
@@ -21,9 +28,14 @@ import type {
   SlashMenuState,
 } from '../hooks/useComposerCore';
 import type { AtMentionWorkspaceActions } from '../hooks/useAtMentionSources';
-import { MODEL_SHEET_QUERY } from '../hooks/useIsTouchComposer';
+import {
+  MODEL_SHEET_QUERY,
+  TOUCH_COMPOSER_QUERY,
+} from '../hooks/useIsTouchComposer';
 import { ChatEditor, type ComposerToolbarAction } from './ChatEditor';
+import type { ComposerIntegrations } from './composer/composer-integrations';
 import styles from './ChatEditor.module.css';
+import type { LiveVoiceButtonHandle } from '../live/LiveVoiceButton';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   WebShellUnavailableModel,
@@ -53,31 +65,7 @@ const mockComposerCoreState = vi.hoisted(() => ({
   removeTopTag: vi.fn(),
 }));
 
-// Stand in for the branch picker so the tests can assert what the composer
-// hands it (the git status behind its action hints) without driving Radix.
-vi.mock('./BranchPickerPopover', async () => {
-  const { createElement } = await import('react');
-  return {
-    BranchPickerPopover: ({
-      children,
-      status,
-    }: {
-      children?: unknown;
-      status?: { operation?: string; unstaged?: number };
-    }) =>
-      createElement(
-        'div',
-        {
-          'data-testid': 'branch-picker',
-          'data-status-operation': status?.operation ?? undefined,
-          'data-status-unstaged': status?.unstaged ?? undefined,
-        },
-        children,
-      ),
-  };
-});
-
-// Mock useWorkspace so BranchPickerPopover can render without a real provider.
+// Mock useWorkspace for workspace-aware composer helpers without a real provider.
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -165,13 +153,25 @@ const composerCoreState = vi.hoisted(() => ({
   getText: vi.fn(() => ''),
   setText: vi.fn(),
   insertText: vi.fn(),
+  pressEditingKey: vi.fn(),
+  setComposing: vi.fn(),
+  resetVerticalColumn: vi.fn(),
   expandPastedText: vi.fn(),
   slashMenu: null as SlashMenuState | null,
   focus: vi.fn(),
   closeSlashMenu: vi.fn(),
+  acceptSlashCompletion: vi.fn(),
   mobileComposer: null as unknown,
+  followupState: { isVisible: false, suggestion: '' } as {
+    isVisible: boolean;
+    suggestion: string;
+  },
+  onAcceptFollowup: vi.fn(),
+  onDismissFollowup: vi.fn(),
   searchMode: false,
   openHistorySearch: vi.fn(),
+  closeSearch: vi.fn(),
+  closeAtMenu: vi.fn(),
   imageDropCapture: vi.fn(),
   ingestFiles: vi.fn(),
   clearImageDragState: vi.fn(),
@@ -220,6 +220,15 @@ const uploadWorkspaceState = vi.hoisted(() => ({
 
 const voiceButtonState = vi.hoisted(() => ({
   onActiveChange: undefined as ((active: boolean) => void) | undefined,
+  onAvailableChange: undefined as ((available: boolean) => void) | undefined,
+  onInsert: undefined as
+    | ((text: string, options?: { focus?: boolean }) => void)
+    | undefined,
+  onSend: undefined as (() => void) | undefined,
+  onSendTranscript: undefined as ((text: string) => void) | undefined,
+  sessionKey: undefined as string | undefined,
+  portalContainer: undefined as HTMLElement | null | undefined,
+  portalVariant: undefined as 'collapsed' | undefined,
   flush: vi.fn(async () => ''),
 }));
 
@@ -311,6 +320,9 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
         addTags: composerCoreState.addTags,
         removeInlineTags: vi.fn(),
         insertText: composerCoreState.insertText,
+        pressEditingKey: composerCoreState.pressEditingKey,
+        setComposing: composerCoreState.setComposing,
+        resetVerticalColumn: composerCoreState.resetVerticalColumn,
         setText: composerCoreState.setText,
         submit: vi.fn(),
         clear: vi.fn(),
@@ -329,23 +341,23 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           searchInputRef: React.createRef<HTMLInputElement>(),
           searchUiRef: React.createRef<HTMLDivElement>(),
           openHistorySearch: composerCoreState.openHistorySearch,
-          closeSearch: vi.fn(),
+          closeSearch: composerCoreState.closeSearch,
           submitSearchMatch: vi.fn(),
           handleSearchKeyDown: vi.fn(),
           handleSearchInput: vi.fn(),
           handleSearchCompositionEnd: vi.fn(),
         },
         showShortcutHints: false,
-        followupState: { isVisible: false, suggestion: '' },
+        followupState: composerCoreState.followupState,
         disabled: Boolean(options?.disabled),
-        onAcceptFollowup: vi.fn(),
-        onDismissFollowup: vi.fn(),
+        onAcceptFollowup: composerCoreState.onAcceptFollowup,
+        onDismissFollowup: composerCoreState.onDismissFollowup,
         slashMenu: composerCoreState.slashMenu,
         closeSlashMenu: composerCoreState.closeSlashMenu,
         selectSlashCompletion: vi.fn(),
-        acceptSlashCompletion: vi.fn(),
+        acceptSlashCompletion: composerCoreState.acceptSlashCompletion,
         atMenu: null,
-        closeAtMenu: vi.fn(),
+        closeAtMenu: composerCoreState.closeAtMenu,
         selectAtCompletion: vi.fn(),
         acceptAtCompletion: vi.fn(),
         enterAtCategory: vi.fn(),
@@ -357,46 +369,82 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
   };
 });
 
-vi.mock('../voice/VoiceButton', async () => {
-  const React = await import('react');
-  return {
-    VoiceButton: ({
-      ref,
-      onActiveChange,
-    }: {
-      ref?: React.Ref<VoiceButtonHandle>;
-      onActiveChange?: (active: boolean) => void;
-    }) => {
-      voiceButtonState.onActiveChange = onActiveChange;
-      React.useImperativeHandle(
-        ref,
-        () => ({ flush: voiceButtonState.flush }),
-        [],
-      );
-      return <span data-testid="voice-button" />;
-    },
-  };
+const liveVoiceState = {
+  supported: false,
+  active: false,
+  portalVariant: undefined as 'sidebar' | 'collapsed' | undefined,
+  prepareOpenFromGesture: vi.fn(),
+};
+
+const TestBranchPickerPopover: NonNullable<
+  ComposerIntegrations['BranchPickerPopover']
+> = ({ children, status }) => (
+  <div
+    data-testid="branch-picker"
+    data-status-operation={status?.operation ?? undefined}
+    data-status-unstaged={status?.unstaged ?? undefined}
+  >
+    {children}
+  </div>
+);
+
+const TestVoiceButton = forwardRef<
+  VoiceButtonHandle,
+  ComponentProps<NonNullable<ComposerIntegrations['VoiceButton']>>
+>(function TestVoiceButton(
+  {
+    onActiveChange,
+    onAvailableChange,
+    onInsert,
+    onSend,
+    onSendTranscript,
+    sessionKey,
+    portalContainer,
+    portalVariant,
+  },
+  ref,
+) {
+  voiceButtonState.onActiveChange = onActiveChange;
+  voiceButtonState.onAvailableChange = onAvailableChange;
+  voiceButtonState.onInsert = onInsert;
+  voiceButtonState.onSend = onSend;
+  voiceButtonState.onSendTranscript = onSendTranscript;
+  voiceButtonState.sessionKey = sessionKey;
+  voiceButtonState.portalContainer = portalContainer;
+  voiceButtonState.portalVariant = portalVariant;
+  useImperativeHandle(ref, () => ({ flush: voiceButtonState.flush }), []);
+  return <span data-testid="voice-button" />;
 });
 
-const liveVoiceState = vi.hoisted(() => ({ supported: false }));
-vi.mock('../live/LiveVoiceButton', async () => {
-  const React = await import('react');
-  return {
-    LiveVoiceButton: ({
-      open,
-      onSupportedChange,
-    }: {
-      open?: boolean;
-      onSupportedChange?: (supported: boolean) => void;
-    }) => {
-      const supported = liveVoiceState.supported;
-      React.useEffect(() => {
-        onSupportedChange?.(supported);
-      }, [onSupportedChange, supported]);
-      return <span data-testid="live-voice-button" data-open={open} />;
-    },
-  };
+const TestLiveVoiceButton = forwardRef<
+  LiveVoiceButtonHandle,
+  ComponentProps<NonNullable<ComposerIntegrations['LiveVoiceButton']>>
+>(function TestLiveVoiceButton(
+  { open, onSupportedChange, onActiveChange, portalVariant },
+  ref,
+) {
+  const supported = liveVoiceState.supported;
+  const active = liveVoiceState.active;
+  liveVoiceState.portalVariant = portalVariant;
+  useImperativeHandle(
+    ref,
+    () => ({ prepareOpenFromGesture: liveVoiceState.prepareOpenFromGesture }),
+    [],
+  );
+  useEffect(() => {
+    onSupportedChange?.(supported);
+  }, [onSupportedChange, supported]);
+  useEffect(() => {
+    onActiveChange?.(supported && active);
+  }, [onActiveChange, active, supported]);
+  return <span data-testid="live-voice-button" data-open={open} />;
 });
+
+const TEST_COMPOSER_INTEGRATIONS: ComposerIntegrations = {
+  BranchPickerPopover: TestBranchPickerPopover,
+  VoiceButton: TestVoiceButton,
+  LiveVoiceButton: TestLiveVoiceButton,
+};
 
 const mounted: Array<{
   root: Root;
@@ -410,12 +458,21 @@ afterEach(() => {
   composerCoreState.getText.mockReset().mockReturnValue('');
   composerCoreState.setText.mockReset();
   composerCoreState.insertText.mockReset();
+  composerCoreState.pressEditingKey.mockReset();
+  composerCoreState.setComposing.mockReset();
+  composerCoreState.resetVerticalColumn.mockReset();
   composerCoreState.expandPastedText.mockReset();
   composerCoreState.focus.mockReset();
   composerCoreState.closeSlashMenu.mockReset();
+  composerCoreState.acceptSlashCompletion.mockReset();
   composerCoreState.mobileComposer = null;
+  composerCoreState.followupState = { isVisible: false, suggestion: '' };
+  composerCoreState.onAcceptFollowup.mockReset();
+  composerCoreState.onDismissFollowup.mockReset();
   composerCoreState.searchMode = false;
   composerCoreState.openHistorySearch.mockReset();
+  composerCoreState.closeSearch.mockReset();
+  composerCoreState.closeAtMenu.mockReset();
   composerCoreState.imageDropCapture.mockReset();
   composerCoreState.ingestFiles.mockReset();
   composerCoreState.clearImageDragState.mockReset();
@@ -432,8 +489,18 @@ afterEach(() => {
   composerCoreState.imageDragActive = false;
   composerCoreState.onFileUploadRequest = undefined;
   voiceButtonState.onActiveChange = undefined;
+  voiceButtonState.onAvailableChange = undefined;
+  voiceButtonState.onInsert = undefined;
+  voiceButtonState.onSend = undefined;
+  voiceButtonState.onSendTranscript = undefined;
+  voiceButtonState.sessionKey = undefined;
+  voiceButtonState.portalContainer = undefined;
+  voiceButtonState.portalVariant = undefined;
   voiceButtonState.flush.mockReset().mockResolvedValue('');
   liveVoiceState.supported = false;
+  liveVoiceState.active = false;
+  liveVoiceState.portalVariant = undefined;
+  liveVoiceState.prepareOpenFromGesture.mockReset();
   for (const { root, container, portalRoot } of mounted.splice(0)) {
     act(() => root.unmount());
     container.remove();
@@ -452,11 +519,16 @@ interface ChatEditorRenderProps
     | 'btwEnabled'
     | 'isPreparing'
     | 'contextChipPlacement'
+    | 'mobileControlsRow'
     | 'gitContextControl'
     | 'standaloneTargetSupported'
     | 'onSelectStandaloneTarget'
     | 'workspaceSelectionDisabled'
+    | 'workspaces'
+    | 'onSelectWorkspace'
     | 'selectedWorkspaceCwd'
+    | 'gitModeIntent'
+    | 'onGitModeIntentChange'
     | 'contextUsageAlwaysVisible'
     | 'contextUsageControls'
     | 'onOpenContextUsage'
@@ -465,6 +537,7 @@ interface ChatEditorRenderProps
     | 'workflowModePending'
     | 'onWorkflowModeChange'
     | 'modelPickerScope'
+    | 'onCollapseComposer'
   > {
   composerTags?: WebShellComposerTag[];
   pastedImages?: Array<{ data: string; media_type: string }>;
@@ -492,6 +565,7 @@ interface ChatEditorRenderProps
   onCancel?: () => void;
   currentModel?: string;
   modelControlsDisabled?: boolean;
+  modelRefresh?: ComponentProps<typeof ChatEditor>['modelRefresh'];
   availableModels?: Array<{ id: string; label?: string }>;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
@@ -529,6 +603,7 @@ interface ChatEditorRenderProps
   skillsLoaded?: boolean;
   reasoning?: DaemonReasoningControls;
   onSelectReasoningEffort?: (value: ReasoningSelection) => Promise<void> | void;
+  composerIntegrations?: ComposerIntegrations;
 }
 
 function renderChatEditorInto(
@@ -546,6 +621,10 @@ function renderChatEditorInto(
     onComposerTagClick,
     ...chatEditorProps
   } = props;
+  const resolvedIntegrations =
+    'composerIntegrations' in props
+      ? props.composerIntegrations
+      : TEST_COMPOSER_INTEGRATIONS;
   if (composerTags) {
     mockComposerCoreState.composerTags = composerTags;
   }
@@ -574,12 +653,24 @@ function renderChatEditorInto(
               currentMode="default"
               currentModel="qwen"
               {...chatEditorProps}
+              composerIntegrations={resolvedIntegrations}
             />
           </I18nProvider>
         </WebShellCustomizationProvider>
       </WebShellPortalRootContext.Provider>,
     );
   });
+}
+
+function touchComposer() {
+  composerCoreState.mobileComposer = {
+    textareaRef: createRef<HTMLTextAreaElement>(),
+    expandedTextareaRef: createRef<HTMLTextAreaElement>(),
+    value: '',
+    onChange: vi.fn(),
+    onBlur: vi.fn(),
+    placeholder: 'Ask anything',
+  } satisfies MobileComposerBackend;
 }
 
 function renderChatEditor(props: ChatEditorRenderProps) {
@@ -688,6 +779,33 @@ describe('ChatEditor simple composer', () => {
     expect(
       compact.querySelector('[data-web-shell-composer-editor]'),
     ).not.toBeNull();
+  });
+
+  it('requests editor focus after expanding and collapsing the mobile composer', () => {
+    touchComposer();
+    const container = renderChatEditor({ customization: simple });
+    const composer = container.querySelector('[data-web-shell-composer]')!;
+    expect(composer.getAttribute('data-web-shell-composer-variant')).toBe(
+      'simple',
+    );
+
+    for (const [action, variant] of [
+      ['expand', 'default'],
+      ['collapse', 'simple'],
+    ]) {
+      const toggle = composer.querySelector<HTMLButtonElement>(
+        `[data-web-shell-composer-${action}]`,
+      )!;
+      composerCoreState.focus.mockClear();
+      act(() => toggle.click());
+      expect(composer.getAttribute('data-web-shell-composer-variant')).toBe(
+        variant,
+      );
+      expect(
+        composerCoreState.focus,
+        `focus after ${action}`,
+      ).toHaveBeenCalled();
+    }
   });
 
   it('preserves the editor mount when switching between variants', () => {
@@ -1168,17 +1286,6 @@ describe('ChatEditor add menu (+)', () => {
     expect(trigger(container)).toBeNull();
   });
 
-  function touchComposer() {
-    composerCoreState.mobileComposer = {
-      textareaRef: createRef<HTMLTextAreaElement>(),
-      expandedTextareaRef: createRef<HTMLTextAreaElement>(),
-      value: '',
-      onChange: vi.fn(),
-      onBlur: vi.fn(),
-      placeholder: 'Ask anything',
-    } satisfies MobileComposerBackend;
-  }
-
   it('yields the touch commands-only entry to the host too', () => {
     touchComposer();
     const container = renderChatEditor({
@@ -1224,6 +1331,42 @@ describe('ChatEditor add menu (+)', () => {
   it('stays off by default when the host passes no toolbar list', () => {
     const container = renderChatEditor({});
     expect(trigger(container)).toBeNull();
+  });
+
+  it('keeps the skills submenu open when the draft materializes its session', async () => {
+    const props = {
+      visibleToolbarActions: ['addMenu' as const],
+      addMenuScopeKey: 'draft-scope',
+      skills: [{ name: 'session-skill', description: 'Session skill' }],
+      onSkillsOpenChange: vi.fn(),
+    };
+    const container = renderChatEditor({
+      ...props,
+      sessionId: undefined,
+      atWorkspaceCwd: undefined,
+    });
+    const portalRoot = await openAddSubmenu(
+      container,
+      'composer-add-menu-skills',
+    );
+    const item = () =>
+      portalRoot.querySelector('[data-testid="composer-add-menu-skills-item"]');
+    expect(item()).not.toBeNull();
+
+    rerenderChatEditor(container, {
+      ...props,
+      sessionId: 'session-1',
+      atWorkspaceCwd: '/work/b',
+    });
+    expect(item()).not.toBeNull();
+
+    rerenderChatEditor(container, {
+      ...props,
+      addMenuScopeKey: 'session-1',
+      sessionId: 'session-1',
+      atWorkspaceCwd: '/work/b',
+    });
+    expect(item()).toBeNull();
   });
 
   it('discards a pending file picker when the composer owner changes', async () => {
@@ -2218,6 +2361,28 @@ describe('ChatEditor attachment reporting', () => {
         .querySelector('[class*="fileChip"]')
         ?.querySelectorAll('button'),
     ).toHaveLength(2);
+  });
+
+  it('labels the image remove button in Chinese', () => {
+    const container = renderChatEditor({
+      language: 'zh-CN',
+      pastedImages: [{ data: 'abc', media_type: 'image/png' }],
+    });
+    const img = container.querySelector('img');
+    expect(img).not.toBeNull();
+    const remove = img!.nextElementSibling as HTMLButtonElement;
+    expect(remove.getAttribute('aria-label')).toBe('移除图片');
+  });
+
+  it('labels the file chip remove button in Chinese', () => {
+    const container = renderChatEditor({
+      language: 'zh-CN',
+      pastedFiles: [{ name: 'notes.txt', media_type: 'text/plain', size: 16 }],
+    });
+    const remove = container.querySelector<HTMLButtonElement>(
+      'button[class*="fileChipRemove"]',
+    );
+    expect(remove?.getAttribute('aria-label')).toBe('移除 notes.txt');
   });
 });
 
@@ -3713,33 +3878,6 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     expect(composerCoreState.focus).toHaveBeenCalled();
   });
 
-  it('keeps focus on a row that survives a narrowing', () => {
-    const props = {
-      visibleToolbarActions: ['approvalMode'] as const,
-      availableModes: ['default', 'auto', 'yolo'],
-    };
-    const container = renderChatEditor(props);
-    act(() =>
-      container
-        .querySelector<HTMLButtonElement>('[data-web-shell-mode-button]')!
-        .click(),
-    );
-    const rows = () =>
-      document.querySelectorAll<HTMLElement>(
-        '[data-web-shell-mode-popover] button[title]',
-      );
-    expect(rows()).toHaveLength(3);
-    act(() => rows()[0]!.focus());
-    composerCoreState.focus.mockClear();
-    rerenderChatEditor(container, {
-      ...props,
-      availableModes: ['default', 'auto'],
-    });
-    expect(rows()).toHaveLength(2);
-    expect(document.activeElement).toBe(rows()[0]);
-    expect(composerCoreState.focus).not.toHaveBeenCalled();
-  });
-
   it('leaves the composer unfocused when the mode list widens with no row lost', () => {
     const props = {
       visibleToolbarActions: ['approvalMode'] as const,
@@ -4543,6 +4681,30 @@ describe('ChatEditor toolbar popovers', () => {
     }
   });
 
+  it('refreshes only the local catalog each time the model popover opens', () => {
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const refreshLocal = vi.fn().mockResolvedValue(undefined);
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      availableModels: [{ id: 'qwen-plus', label: 'Qwen Plus' }],
+      modelRefresh: { refresh, refreshLocal, refreshing: false },
+    });
+    const openButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-model-button]',
+    )!;
+
+    act(() => openButton.click());
+    expect(refreshLocal).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
+
+    act(() => openButton.click());
+    expect(refreshLocal).toHaveBeenCalledTimes(1);
+
+    act(() => openButton.click());
+    expect(refreshLocal).toHaveBeenCalledTimes(2);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it('opens a searchable model popover and selects the filtered model', () => {
     const onSelectModel = vi.fn();
     const container = renderChatEditor({
@@ -5121,6 +5283,31 @@ describe('ChatEditor model picker host content', () => {
     );
   }
 
+  // A real coarse-pointer device matches both queries: the sheet's own query
+  // and the raw pointer check the touch sizing is gated on. The file-level
+  // afterEach never resets matchMedia, so every caller must restore.
+  function mockCoarsePointerMedia({ coarse = true } = {}) {
+    const media = vi.mocked(window.matchMedia).mockImplementation(
+      (query: string) =>
+        ({
+          matches:
+            query === MODEL_SHEET_QUERY ||
+            (coarse && query === TOUCH_COMPOSER_QUERY),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    return () =>
+      media.mockImplementation(
+        () =>
+          ({
+            matches: false,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as MediaQueryList,
+      );
+  }
+
   function filter(query: string) {
     const search = document.querySelector<HTMLInputElement>(
       '[data-web-shell-toolbar-popover] input[type="search"]',
@@ -5445,14 +5632,7 @@ describe('ChatEditor model picker host content', () => {
   });
 
   it('opens the model picker as a bottom sheet on coarse pointers', async () => {
-    const media = vi.mocked(window.matchMedia).mockImplementation(
-      (query: string) =>
-        ({
-          matches: query === MODEL_SHEET_QUERY,
-          addEventListener: vi.fn(),
-          removeEventListener: vi.fn(),
-        }) as unknown as MediaQueryList,
-    );
+    const restoreMedia = mockCoarsePointerMedia();
     try {
       const onSelectModel = vi.fn();
       const props: ChatEditorRenderProps = {
@@ -5578,26 +5758,86 @@ describe('ChatEditor model picker host content', () => {
         );
       });
     } finally {
-      media.mockImplementation(
-        () =>
-          ({
-            matches: false,
-            addEventListener: vi.fn(),
-            removeEventListener: vi.fn(),
-          }) as unknown as MediaQueryList,
-      );
+      restoreMedia();
+    }
+  });
+
+  it('gives the sheet search field a touch height and a 16px floor', () => {
+    const restoreMedia = mockCoarsePointerMedia();
+    try {
+      const container = renderChatEditor({
+        visibleToolbarActions: ['model'],
+        currentModel: modelA.id,
+        availableModels: [modelA, modelB],
+      });
+      open(container);
+      const sheet = document.querySelector('[data-web-shell-model-sheet]')!;
+      expect(sheet).not.toBeNull();
+      const search = sheet.querySelector<HTMLInputElement>(
+        'input[type="search"]',
+      )!;
+      expect(search).not.toBeNull();
+      // Whole tokens, not substrings: 'md:h-11' contains 'h-11' but leaves
+      // the phone at the primitive's h-8.
+      const tokens = search.className.split(/\s+/);
+      expect(tokens).toContain('h-11');
+      // The shared Input shrinks to text-sm at md, which a landscape tablet
+      // still matches; iOS zooms the page below 16px.
+      expect(tokens).toContain('md:text-base');
+      expect(search.getAttribute('autocapitalize')).toBe('off');
+      expect(search.getAttribute('autocorrect')).toBe('off');
+      expect(search.getAttribute('enterkeyhint')).toBe('search');
+      expect(search.getAttribute('spellcheck')).toBe('false');
+    } finally {
+      restoreMedia();
+    }
+  });
+
+  it('leaves the desktop popover search field at its default size', () => {
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: modelA.id,
+      availableModels: [modelA, modelB],
+    });
+    open(container);
+    const search = document.querySelector<HTMLInputElement>(
+      '[data-web-shell-toolbar-popover] input[type="search"]',
+    )!;
+    expect(search).not.toBeNull();
+    const tokens = search.className.split(/\s+/);
+    expect(tokens).not.toContain('h-11');
+    expect(tokens).not.toContain('md:text-base');
+    expect(search.getAttribute('enterkeyhint')).toBeNull();
+  });
+
+  it('keeps the compact field when the sheet stands in for a narrow desktop window', () => {
+    // MODEL_SHEET_QUERY also matches (max-width: 639px), so a mouse-driven
+    // narrow window gets the sheet without being a touch device.
+    const restoreMedia = mockCoarsePointerMedia({ coarse: false });
+    try {
+      const container = renderChatEditor({
+        visibleToolbarActions: ['model'],
+        currentModel: modelA.id,
+        availableModels: [modelA, modelB],
+      });
+      open(container);
+      const sheet = document.querySelector('[data-web-shell-model-sheet]')!;
+      expect(sheet).not.toBeNull();
+      const search = sheet.querySelector<HTMLInputElement>(
+        'input[type="search"]',
+      )!;
+      const tokens = search.className.split(/\s+/);
+      expect(tokens).not.toContain('h-11');
+      expect(tokens).not.toContain('md:text-base');
+      expect(search.getAttribute('enterkeyhint')).toBeNull();
+      expect(search.getAttribute('spellcheck')).toBeNull();
+    } finally {
+      restoreMedia();
     }
   });
 
   it('keeps the mode picker as a popover on coarse pointers', () => {
-    const media = vi.mocked(window.matchMedia).mockImplementation(
-      (query: string) =>
-        ({
-          matches: query === MODEL_SHEET_QUERY,
-          addEventListener: vi.fn(),
-          removeEventListener: vi.fn(),
-        }) as unknown as MediaQueryList,
-    );
+    const restoreMedia = mockCoarsePointerMedia();
     try {
       const container = renderChatEditor({
         visibleToolbarActions: ['approvalMode'],
@@ -5614,26 +5854,12 @@ describe('ChatEditor model picker host content', () => {
         document.querySelector('[data-web-shell-mode-popover]'),
       ).not.toBeNull();
     } finally {
-      media.mockImplementation(
-        () =>
-          ({
-            matches: false,
-            addEventListener: vi.fn(),
-            removeEventListener: vi.fn(),
-          }) as unknown as MediaQueryList,
-      );
+      restoreMedia();
     }
   });
 
   it('keeps the bottom sheet open when interacting with host overlays', async () => {
-    const media = vi.mocked(window.matchMedia).mockImplementation(
-      (query: string) =>
-        ({
-          matches: query === MODEL_SHEET_QUERY,
-          addEventListener: vi.fn(),
-          removeEventListener: vi.fn(),
-        }) as unknown as MediaQueryList,
-    );
+    const restoreMedia = mockCoarsePointerMedia();
     try {
       const hostAction = vi.fn();
       const mountHeader = vi.fn<
@@ -5749,14 +5975,7 @@ describe('ChatEditor model picker host content', () => {
         ).toBeNull();
       });
     } finally {
-      media.mockImplementation(
-        () =>
-          ({
-            matches: false,
-            addEventListener: vi.fn(),
-            removeEventListener: vi.fn(),
-          }) as unknown as MediaQueryList,
-      );
+      restoreMedia();
     }
   });
 });
@@ -5766,7 +5985,7 @@ describe('ChatEditor slash command popovers', () => {
     { source: 'plugin-command', extensionName: undefined },
     { source: 'skill', extensionName: 'suite' },
   ])(
-    'separates Extension Skill details for $source',
+    'shows only the Skill name in the slash menu and highlights the Extension in the hover detail for $source',
     ({ source, extensionName }) => {
       const name = 'suite:rust:chat';
       composerCoreState.slashMenu = {
@@ -5776,7 +5995,13 @@ describe('ChatEditor slash command popovers', () => {
         query: '',
         selectedIndex: 0,
         items: [
-          { id: name, label: `/${name}`, apply: `/${name} `, detail: 'Chat' },
+          {
+            id: name,
+            label: `/${name}`,
+            apply: `/${name} `,
+            detail: 'Chat',
+            category: 'skill',
+          },
         ],
       };
       renderChatEditor({
@@ -5786,6 +6011,9 @@ describe('ChatEditor slash command popovers', () => {
       const option = document.querySelector(
         '[data-web-shell-slash-menu] [role="option"]',
       );
+      const commandLabel = option?.querySelector(`.${styles.slashCommand}`);
+      expect(commandLabel?.textContent).toBe('/rust:chat');
+      expect(option?.textContent).not.toContain('suite:');
       act(() =>
         option?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
       );
@@ -5793,11 +6021,153 @@ describe('ChatEditor slash command popovers', () => {
       expect(detail?.firstElementChild?.children[0]?.textContent).toBe(
         'rust:chat',
       );
-      expect(detail?.firstElementChild?.children[1]?.textContent).toBe(
-        'Extension: suite',
+      const extensionRow = detail?.querySelector(
+        `.${styles.slashDetailExtension}`,
       );
+      expect(extensionRow).not.toBeNull();
+      expect(extensionRow?.classList.contains(styles.slashDetailText)).toBe(
+        false,
+      );
+      expect(
+        extensionRow?.querySelector(`.${styles.slashDetailExtensionLabel}`)
+          ?.textContent,
+      ).toBe('Extension');
+      expect(
+        extensionRow?.querySelector(`.${styles.slashDetailExtensionName}`)
+          ?.textContent,
+      ).toBe('suite');
+      expect(
+        detail?.querySelector(`.${styles.slashDetailText}`)?.textContent,
+      ).toBe('Chat');
     },
   );
+
+  it('shows the hover detail for an Extension Skill without a description', () => {
+    const name = 'suite:rust:chat';
+    composerCoreState.slashMenu = {
+      kind: 'command',
+      from: 0,
+      to: 1,
+      query: '',
+      selectedIndex: 0,
+      items: [
+        { id: name, label: `/${name}`, apply: `/${name} `, category: 'skill' },
+      ],
+    };
+    renderChatEditor({
+      commands: [{ name, description: '', source: 'skill' }],
+      skills: [{ name, description: '', extensionName: 'suite' }],
+    });
+    const option = document.querySelector(
+      '[data-web-shell-slash-menu] [role="option"]',
+    );
+    expect(option?.querySelector(`.${styles.slashCommand}`)?.textContent).toBe(
+      '/rust:chat',
+    );
+    act(() =>
+      option?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+    );
+    const detail = document.querySelector('[data-web-shell-slash-detail]');
+    expect(
+      detail?.querySelector(`.${styles.slashDetailCommand}`)?.textContent,
+    ).toBe('rust:chat');
+    expect(
+      detail?.querySelector(`.${styles.slashDetailExtensionName}`)?.textContent,
+    ).toBe('suite');
+    expect(detail?.querySelector(`.${styles.slashDetailText}`)).toBeNull();
+  });
+
+  it('uses the host command label in details when a same-named Skill exists', () => {
+    composerCoreState.slashMenu = {
+      kind: 'command',
+      from: 0,
+      to: 1,
+      query: '',
+      selectedIndex: 0,
+      items: [
+        {
+          id: 'account',
+          label: 'Account',
+          detail: 'Manage your account',
+          apply: '/account ',
+          category: 'custom',
+        },
+      ],
+    };
+    renderChatEditor({
+      skills: [{ name: 'account', description: 'Account Skill' }],
+    });
+
+    const option = document.querySelector(
+      '[data-web-shell-slash-menu] [role="option"]',
+    );
+    act(() =>
+      option?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+    );
+    expect(
+      document.querySelector(
+        `[data-web-shell-slash-detail] .${styles.slashDetailCommand}`,
+      )?.textContent,
+    ).toBe('Account');
+  });
+
+  it('strips the Extension prefix in /skills subcommand rows while leaving other subcommands intact', () => {
+    const name = 'suite:rust:chat';
+    composerCoreState.slashMenu = {
+      kind: 'subcommand',
+      from: 0,
+      to: 8,
+      query: '',
+      selectedIndex: 0,
+      items: [
+        {
+          id: `/skills ${name}`,
+          label: name,
+          apply: `/skills ${name} `,
+          detail: 'Chat',
+          type: 'skill',
+        },
+        {
+          id: name,
+          label: name,
+          apply: `/other ${name} `,
+          detail: 'Plain subcommand',
+        },
+      ],
+    };
+    renderChatEditor({
+      commands: [{ name, description: 'Chat', source: 'skill' }],
+      skills: [{ name, description: 'Chat', extensionName: 'suite' }],
+    });
+    const options = document.querySelectorAll(
+      '[data-web-shell-slash-menu] [role="option"]',
+    );
+    expect(
+      options[0]?.querySelector(`.${styles.slashCommand}`)?.textContent,
+    ).toBe('rust:chat');
+    expect(
+      options[1]?.querySelector(`.${styles.slashCommand}`)?.textContent,
+    ).toBe(name);
+
+    act(() =>
+      options[0]?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+    );
+    const detail = document.querySelector('[data-web-shell-slash-detail]');
+    expect(
+      detail?.querySelector(`.${styles.slashDetailCommand}`)?.textContent,
+    ).toBe('rust:chat');
+    expect(
+      detail?.querySelector(`.${styles.slashDetailExtensionName}`)?.textContent,
+    ).toBe('suite');
+
+    act(() =>
+      options[1]?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+    );
+    expect(
+      detail?.querySelector(`.${styles.slashDetailCommand}`)?.textContent,
+    ).toBe(name);
+    expect(detail?.querySelector(`.${styles.slashDetailExtension}`)).toBeNull();
+  });
 
   it.each([true, false])(
     'preserves colon names without an Extension (Skill: %s)',
@@ -5810,7 +6180,13 @@ describe('ChatEditor slash command popovers', () => {
         query: '',
         selectedIndex: 0,
         items: [
-          { id: name, label: `/${name}`, apply: `/${name} `, detail: 'Report' },
+          {
+            id: name,
+            label: `/${name}`,
+            apply: `/${name} `,
+            detail: 'Report',
+            category: isSkill ? 'skill' : 'custom',
+          },
         ],
       };
       renderChatEditor({
@@ -5826,6 +6202,9 @@ describe('ChatEditor slash command popovers', () => {
       const option = document.querySelector(
         '[data-web-shell-slash-menu] [role="option"]',
       );
+      expect(
+        option?.querySelector(`.${styles.slashCommand}`)?.textContent,
+      ).toBe(`/${name}`);
       act(() =>
         option?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
       );
@@ -5833,7 +6212,10 @@ describe('ChatEditor slash command popovers', () => {
       expect(detail?.firstElementChild?.children[0]?.textContent).toBe(
         isSkill ? name : `/${name}`,
       );
-      expect(detail?.textContent).not.toContain('Extension:');
+      expect(
+        detail?.querySelector(`.${styles.slashDetailExtension}`),
+      ).toBeNull();
+      expect(detail?.textContent).not.toContain('Extension');
     },
   );
 
@@ -5993,6 +6375,147 @@ describe('ChatEditor mobile composer actions', () => {
     });
   }
 
+  it('keeps Send from blurring the mobile editor before its click', () => {
+    const backend = mobileComposer('draft');
+    composerCoreState.hasContent = true;
+    const container = renderChatEditor({});
+    act(() => backend.textareaRef.current!.focus());
+    const send = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-submit]',
+    )!;
+    const mouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+
+    act(() => {
+      send.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      send.dispatchEvent(mouseDown);
+    });
+
+    expect(mouseDown.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(backend.textareaRef.current);
+    expect(backend.onBlur).not.toHaveBeenCalled();
+    act(() => send.click());
+    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+  });
+
+  it('guards the mobile Stop touch-down the same way as Send', () => {
+    mobileComposer('draft');
+    composerCoreState.hasContent = true;
+    const onCancel = vi.fn();
+    const container = renderChatEditor({ isRunning: true, onCancel });
+    const stop = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-stop]',
+    );
+    expect(stop).not.toBeNull();
+    const mouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+
+    act(() => {
+      stop!.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      stop!.dispatchEvent(mouseDown);
+    });
+
+    expect(mouseDown.defaultPrevented).toBe(true);
+    act(() => stop!.click());
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the desktop Send mousedown unprevented so outside clicks still close', () => {
+    composerCoreState.hasContent = true;
+    const container = renderChatEditor({});
+    const send = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-submit]',
+    )!;
+    const mouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+
+    act(() => {
+      send.dispatchEvent(mouseDown);
+    });
+
+    // The history-search panel closes on an unprevented window `mousedown`;
+    // preventing a desktop click on Send would leave the panel open over the
+    // just-cleared editor and restore the sent draft on the next click.
+    expect(mouseDown.defaultPrevented).toBe(false);
+  });
+
+  it('leaves a mouse click on Send unprevented while the mobile backend is active', () => {
+    mobileComposer('draft');
+    composerCoreState.hasContent = true;
+    const container = renderChatEditor({});
+    const send = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-submit]',
+    )!;
+    const mouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+
+    // The guard keys on the pointer, not `core.mobileComposer`: a mouse press
+    // must reach the history-search panel's window `mousedown` outside handler
+    // unprevented, or that panel survives over the just-sent draft.
+    act(() => {
+      send.dispatchEvent(mouseDown);
+    });
+
+    expect(mouseDown.defaultPrevented).toBe(false);
+  });
+
+  it('clears the touch flag when the press starts from a real mouse pointer', () => {
+    mobileComposer('draft');
+    composerCoreState.hasContent = true;
+    const container = renderChatEditor({});
+    const send = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-submit]',
+    )!;
+    const pointerDown = new MouseEvent('pointerdown', { bubbles: true });
+    Object.defineProperty(pointerDown, 'pointerType', { value: 'mouse' });
+    const mouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+
+    // A hybrid device sends `pointerdown` for the mouse press that follows a
+    // touch press; that writer is the only one clearing the flag, so without
+    // it this `mousedown` stays prevented and the history-search outside
+    // handler bails, leaving the panel over the sent draft.
+    act(() => {
+      send.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      send.dispatchEvent(pointerDown);
+      send.dispatchEvent(mouseDown);
+    });
+
+    expect(mouseDown.defaultPrevented).toBe(false);
+  });
+
+  it('marks a touch pointer press as touch so its mousedown stays prevented', () => {
+    mobileComposer('draft');
+    composerCoreState.hasContent = true;
+    const container = renderChatEditor({});
+    const send = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-submit]',
+    )!;
+    const pointerDown = new MouseEvent('pointerdown', { bubbles: true });
+    Object.defineProperty(pointerDown, 'pointerType', { value: 'touch' });
+    const mouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+
+    act(() => {
+      send.dispatchEvent(pointerDown);
+      send.dispatchEvent(mouseDown);
+    });
+
+    expect(mouseDown.defaultPrevented).toBe(true);
+  });
+
   it('opens history from the add drawer without simulated keyboard keys', async () => {
     mobileComposer();
     renderChatEditor({ visibleToolbarActions: ['addMenu'] });
@@ -6006,8 +6529,47 @@ describe('ChatEditor mobile composer actions', () => {
         ['Tab', 'Esc', '←', '→'].includes(button.textContent ?? ''),
       ),
     ).toBe(false);
-    await clickButton('Input history');
+    const drawer = document.querySelector('[data-web-shell-mobile-add-menu]')!;
+    const historyRow = Array.from(drawer.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Input history',
+    )!;
+    await act(async () => {
+      historyRow.click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     expect(composerCoreState.openHistorySearch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps Input history one tap away when the add menu owns the toolbar', async () => {
+    mobileComposer();
+    const container = renderChatEditor({ visibleToolbarActions: ['addMenu'] });
+    const history = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-history]',
+    )!;
+    expect(history.getAttribute('aria-label')).toBe('Input history');
+    expect(
+      history.closest('[data-web-shell-mobile-editing-keys]'),
+    ).not.toBeNull();
+    await act(async () => {
+      history.click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(composerCoreState.openHistorySearch).toHaveBeenCalledOnce();
+    expect(
+      document.querySelector('[data-web-shell-mobile-add-menu]'),
+    ).toBeNull();
+  });
+
+  it('renders one Input history control, not a toolbar copy, without the add menu', () => {
+    mobileComposer();
+    const container = renderChatEditor({ visibleToolbarActions: [] });
+    const controls = container.querySelectorAll(
+      'button[aria-label="Input history"]',
+    );
+    expect(controls).toHaveLength(1);
+    expect(
+      controls[0]!.closest('[data-web-shell-mobile-editing-keys]'),
+    ).not.toBeNull();
   });
 
   it('hides the mobile Shell entry for Managed while retaining the ordinary default', () => {
@@ -6020,12 +6582,15 @@ describe('ChatEditor mobile composer actions', () => {
       container.querySelector('[data-web-shell-mobile-editing-actions]'),
     ).not.toBeNull();
     const shellButton = () =>
-      [...container.querySelectorAll('button')].find(
-        (button) => button.textContent === 'Shell mode',
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Shell mode"]',
       );
-    expect(shellButton()).toBeUndefined();
+    expect(shellButton()).toBeNull();
     rerenderChatEditor(container, { visibleToolbarActions: [] });
-    expect(shellButton()).toBeDefined();
+    expect(shellButton()).not.toBeNull();
+    expect(
+      shellButton()!.closest('[data-web-shell-mobile-editing-actions]'),
+    ).toBe(null);
   });
 
   it('returns focus to the composer after entering Shell from the drawer', async () => {
@@ -6041,19 +6606,311 @@ describe('ChatEditor mobile composer actions', () => {
     ).toBeNull();
   });
 
+  it('renders mobile slash menu with stacked layout, accepts on click across iOS touch-blur, and closes on expand/hide/add', async () => {
+    const backend = mobileComposer('/ver');
+    composerCoreState.slashMenu = {
+      kind: 'command',
+      query: 'ver',
+      from: 0,
+      to: 4,
+      selectedIndex: 0,
+      items: [
+        {
+          id: 'verify-pr',
+          label: '/verify-pr',
+          apply: '/verify-pr ',
+          type: 'skill',
+          category: 'skill',
+          section: 'Skills',
+          detail: 'Verify a pull request',
+        },
+      ],
+    };
+    const container = renderChatEditor({
+      visibleToolbarActions: ['addMenu'],
+      skills: [{ name: 'verify-pr', description: 'Verify a pull request' }],
+    });
+
+    const panel = document.querySelector<HTMLElement>(
+      '[data-web-shell-slash-menu]',
+    );
+    expect(panel).not.toBeNull();
+    expect(panel?.hasAttribute('data-web-shell-mobile-slash-menu')).toBe(true);
+    expect(panel?.hasAttribute('data-web-shell-compact-overlay')).toBe(true);
+
+    const option = panel!.querySelector<HTMLButtonElement>('[role="option"]')!;
+    expect(option.textContent).toContain('/verify-pr');
+
+    // Touch hover must not spawn desktop detail popovers on mobile.
+    act(() => {
+      option.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(document.querySelector('[data-web-shell-slash-detail]')).toBeNull();
+
+    // Simulate iOS tap: touchstart -> touchend -> textarea blur(relatedTarget: null) -> mousedown -> click.
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-web-shell-composer-editor]',
+    )!;
+    act(() => {
+      option.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      option.dispatchEvent(new Event('touchend', { bubbles: true }));
+    });
+    act(() => {
+      textarea.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+      );
+    });
+    expect(backend.onBlur).toHaveBeenCalledWith(expect.anything(), {
+      keepSlashMenu: true,
+    });
+
+    // mousedown preserves focus without prematurely accepting before click.
+    const mouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      option.dispatchEvent(mouseDown);
+    });
+    expect(mouseDown.defaultPrevented).toBe(true);
+    expect(composerCoreState.acceptSlashCompletion).not.toHaveBeenCalled();
+
+    act(() => {
+      option.click();
+    });
+    expect(composerCoreState.acceptSlashCompletion).toHaveBeenCalledWith(
+      0,
+      true,
+    );
+
+    // Hiding the keyboard closes an open slash menu even right after panel
+    // touch. On device the editing-keys row is covered by the panel while the
+    // menu is open (the e2e pins that geometry); these clicks exercise the
+    // shared handlers, which the expanded dialog also uses.
+    act(() => {
+      textarea.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    });
+    act(() => {
+      option.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      option.dispatchEvent(new Event('touchend', { bubbles: true }));
+    });
+    composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
+    await clickButton('Hide keyboard');
+    expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
+
+    // Expanding the mobile editor or opening AddMenu closes an open slash menu.
+    composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
+    await clickButton('Expand editor');
+    expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
+    await clickButton('Done');
+
+    composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
+    await clickButton('Add to message');
+    expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
+  });
+
+  it('caps mobile slash panel max-height to visible room above composer using visualViewport', () => {
+    mobileComposer('/');
+    composerCoreState.slashMenu = {
+      kind: 'command',
+      query: '',
+      from: 0,
+      to: 1,
+      selectedIndex: 0,
+      items: [
+        {
+          id: 'verify-pr',
+          label: '/verify-pr',
+          apply: '/verify-pr ',
+          type: 'skill',
+          category: 'skill',
+          section: 'Skills',
+          detail: 'Verify a pull request',
+        },
+      ],
+    };
+
+    const listeners = new Map<string, Set<EventListener>>();
+    const fakeVisualViewport = {
+      height: 400,
+      offsetTop: 300,
+      addEventListener: (type: string, fn: EventListener) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    const originalVisualViewport = Object.getOwnPropertyDescriptor(
+      window,
+      'visualViewport',
+    );
+    const originalGetBoundingClientRect =
+      HTMLElement.prototype.getBoundingClientRect;
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: fakeVisualViewport,
+    });
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.hasAttribute('data-web-shell-composer-surface')) {
+        return {
+          top: 600,
+          bottom: 680,
+          left: 12,
+          right: 378,
+          width: 366,
+          height: 80,
+          x: 12,
+          y: 600,
+          toJSON: () => ({}),
+        };
+      }
+      return originalGetBoundingClientRect.call(this);
+    };
+
+    try {
+      renderChatEditor({ visibleToolbarActions: ['addMenu'] });
+      const panelInner = document.querySelector<HTMLElement>(
+        '[data-web-shell-slash-menu] > div',
+      );
+      expect(
+        panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
+      ).toBe('296px');
+
+      fakeVisualViewport.offsetTop = 360;
+      act(() => {
+        for (const fn of listeners.get('resize') ?? []) {
+          fn(new Event('resize'));
+        }
+      });
+      expect(
+        panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
+      ).toBe('236px');
+
+      // The panel covers the editing-keys row between the composer's top
+      // edge and the textarea, so the cap grows by that overlap (640-600-4)
+      // instead of stopping at the composer's top edge.
+      HTMLElement.prototype.getBoundingClientRect = function () {
+        if (this.hasAttribute('data-web-shell-composer-surface')) {
+          return {
+            top: 600,
+            bottom: 680,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 80,
+            x: 12,
+            y: 600,
+            toJSON: () => ({}),
+          };
+        }
+        if (this.matches('textarea[data-web-shell-composer-editor]')) {
+          return {
+            top: 640,
+            bottom: 684,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 44,
+            x: 12,
+            y: 640,
+            toJSON: () => ({}),
+          };
+        }
+        return originalGetBoundingClientRect.call(this);
+      };
+      fakeVisualViewport.offsetTop = 300;
+      act(() => {
+        for (const fn of listeners.get('resize') ?? []) {
+          fn(new Event('resize'));
+        }
+      });
+      expect(
+        panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
+      ).toBe('332px');
+
+      // The span covers whatever chrome sits above the input, not just the
+      // editing keys: a follow-up chips row between them (textarea top 680)
+      // grows the overlap to 76 and the cap with it.
+      HTMLElement.prototype.getBoundingClientRect = function () {
+        if (this.hasAttribute('data-web-shell-composer-surface')) {
+          return {
+            top: 600,
+            bottom: 680,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 80,
+            x: 12,
+            y: 600,
+            toJSON: () => ({}),
+          };
+        }
+        if (this.matches('textarea[data-web-shell-composer-editor]')) {
+          return {
+            top: 680,
+            bottom: 724,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 44,
+            x: 12,
+            y: 680,
+            toJSON: () => ({}),
+          };
+        }
+        return originalGetBoundingClientRect.call(this);
+      };
+      act(() => {
+        for (const fn of listeners.get('resize') ?? []) {
+          fn(new Event('resize'));
+        }
+      });
+      expect(
+        panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
+      ).toBe('372px');
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect =
+        originalGetBoundingClientRect;
+      if (originalVisualViewport) {
+        Object.defineProperty(window, 'visualViewport', originalVisualViewport);
+      } else {
+        Reflect.deleteProperty(window, 'visualViewport');
+      }
+    }
+  });
+
   it('prevents mousedown default on the remaining migrated buttons', async () => {
     mobileComposer('draft');
     renderChatEditor({ visibleToolbarActions: [] });
 
-    const actions = document.querySelector(
-      '[data-web-shell-mobile-editing-actions]',
+    expect(
+      document
+        .querySelector('[data-web-shell-mobile-editing-actions]')!
+        .querySelectorAll('button'),
+    ).toHaveLength(8);
+    const insertAtButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Insert @"]',
     )!;
-    const historyButton = actions.querySelector<HTMLButtonElement>(
-      '[aria-label="Input history"]',
+    const historyButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Input history"]',
     )!;
-    const shellButton = Array.from(actions.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Shell mode',
+    const shellButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Shell mode"]',
     )!;
+    expect(
+      historyButton.closest('[data-web-shell-mobile-editing-actions]'),
+    ).not.toBeNull();
+    expect(
+      shellButton.closest('[data-web-shell-mobile-editing-actions]'),
+    ).toBeNull();
 
     const expectMousedownPrevented = (button: HTMLButtonElement) => {
       const pointerDown = new Event('pointerdown', {
@@ -6070,6 +6927,7 @@ describe('ChatEditor mobile composer actions', () => {
       expect(mouseDown.defaultPrevented).toBe(true);
     };
 
+    expectMousedownPrevented(insertAtButton);
     expectMousedownPrevented(historyButton);
     expectMousedownPrevented(shellButton);
 
@@ -6279,6 +7137,109 @@ describe('ChatEditor mobile composer actions', () => {
     } finally {
       document.removeEventListener('click', onClick);
     }
+  });
+
+  it('reuses the keyboard slot for Hide input when blurred, stays enabled when disabled, and closes open composer overlays without refocusing', async () => {
+    const backend = mobileComposer('draft');
+    const onCollapseComposer = vi.fn();
+    const container = renderChatEditor({
+      sessionId: 'a',
+      onCollapseComposer,
+      disabled: true,
+    });
+
+    // Blurred + callback provided -> the slot renders enabled Hide input button
+    // even while the composer itself is disabled.
+    const collapseButton = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-collapse-composer]',
+      );
+    expect(collapseButton()).not.toBeNull();
+    expect(collapseButton()!.getAttribute('aria-label')).toBe('Hide input');
+    expect(collapseButton()!.disabled).toBe(false);
+    expect(
+      container.querySelector(
+        '[data-web-shell-mobile-editing-actions] [aria-label="Hide keyboard"]',
+      ),
+    ).toBeNull();
+    expect(
+      container.querySelectorAll('[data-web-shell-mobile-editing-keys] button')
+        .length,
+    ).toBe(8);
+
+    // Focused -> the slot switches to Hide keyboard; blurring returns Hide input
+    // as a distinct DOM node (separate React keys prevent click-through).
+    rerenderChatEditor(container, {
+      sessionId: 'a',
+      onCollapseComposer,
+      disabled: false,
+    });
+    act(() => backend.textareaRef.current!.focus());
+    expect(collapseButton()).toBeNull();
+    const hideKeyboardButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-editing-actions] [aria-label="Hide keyboard"]',
+    );
+    expect(hideKeyboardButton).not.toBeNull();
+    await clickButton('Hide keyboard');
+    expect(document.activeElement).not.toBe(backend.textareaRef.current);
+    expect(collapseButton()).not.toBeNull();
+    expect(collapseButton()).not.toBe(hideKeyboardButton);
+
+    // Open history search, then collapse: overlays must close without pulling
+    // focus back to the textarea.
+    composerCoreState.searchMode = true;
+    rerenderChatEditor(container, {
+      sessionId: 'a',
+      onCollapseComposer,
+      disabled: false,
+    });
+    expect(
+      container.querySelector('[data-web-shell-composer-history-search]'),
+    ).not.toBeNull();
+    composerCoreState.focus.mockClear();
+    composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
+    composerCoreState.closeSearch.mockClear();
+    act(() => {
+      collapseButton()!.click();
+    });
+    expect(onCollapseComposer).toHaveBeenCalledOnce();
+    expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeSearch).toHaveBeenCalledWith(true, false);
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(backend.textareaRef.current);
+    composerCoreState.searchMode = false;
+
+    // When searchMode is false, collapsing must NOT call closeSearch (which
+    // would overwrite the live draft with a stale search snapshot).
+    rerenderChatEditor(container, {
+      sessionId: 'a',
+      onCollapseComposer,
+      disabled: false,
+    });
+    onCollapseComposer.mockClear();
+    composerCoreState.closeSearch.mockClear();
+    act(() => {
+      collapseButton()!.click();
+    });
+    expect(onCollapseComposer).toHaveBeenCalledOnce();
+    expect(composerCoreState.closeSearch).not.toHaveBeenCalled();
+
+    // Without onCollapseComposer, the blurred slot reverts to the hidden
+    // Hide keyboard placeholder.
+    rerenderChatEditor(container, {
+      sessionId: 'a',
+      onCollapseComposer: undefined,
+      disabled: false,
+    });
+    expect(collapseButton()).toBeNull();
+    const placeholder = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-editing-actions] [aria-label="Hide keyboard"]',
+    );
+    expect(placeholder).not.toBeNull();
+    expect(placeholder!.disabled).toBe(true);
+    expect(placeholder!.getAttribute('aria-hidden')).toBe('true');
   });
 
   function historyPanelFit(container: HTMLElement) {
@@ -6546,6 +7507,18 @@ describe('ChatEditor mobile composer actions', () => {
     expect(
       document.querySelector('[data-web-shell-mobile-add-menu]')!.textContent,
     ).not.toContain('Open Live Voice');
+    await clickButton('close');
+    rerenderChatEditor(container, {
+      visibleToolbarActions: ['addMenu', 'voice'],
+      composerIntegrations: undefined,
+    });
+    expect(
+      container.querySelector('[data-testid="live-voice-button"]'),
+    ).toBeNull();
+    await clickButton('Add to message');
+    expect(
+      document.querySelector('[data-web-shell-mobile-add-menu]')!.textContent,
+    ).not.toContain('Open Live Voice');
   });
 
   it('keeps stop and send reachable with a draft without clearing it', async () => {
@@ -6648,6 +7621,991 @@ describe('ChatEditor mobile composer actions', () => {
     act(() => voiceButtonState.onActiveChange?.(false));
     expect(
       container.querySelector('[data-mobile-voice-active="true"]'),
+    ).toBeNull();
+  });
+
+  it('places mode, plan, and model on a dedicated labelled row on narrow new-session mobile viewports only', () => {
+    mobileComposer('draft');
+    const mediaSpy = vi.mocked(window.matchMedia).mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === TOUCH_COMPOSER_QUERY,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    const { observers, restore } = captureResizeObservers();
+    let containerWidth = 350;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[data-web-shell-composer-surface]')) {
+          return { width: containerWidth } as DOMRect;
+        }
+        return { width: 0 } as DOMRect;
+      });
+    try {
+      const baseProps: ChatEditorRenderProps = {
+        mobileControlsRow: true,
+        currentMode: 'yolo',
+        availableModes: ['default', 'yolo'],
+        currentModel: 'qwen3.5-plus',
+        availableModels: [{ id: 'qwen3.5-plus', label: 'qwen3.5-plus' }],
+        planMode: true,
+        onTogglePlan: vi.fn(),
+        visibleToolbarActions: ['addMenu', 'approvalMode', 'plan', 'model'],
+      };
+      const container = renderChatEditor(baseProps);
+
+      const controlsRow = container.querySelector(
+        '[data-web-shell-mobile-controls-row]',
+      )!;
+      expect(controlsRow).not.toBeNull();
+      const modeButton = controlsRow.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mode-button]',
+      )!;
+      const planButton = controlsRow.querySelector<HTMLButtonElement>(
+        '[data-web-shell-plan-button]',
+      )!;
+      const modelButton = controlsRow.querySelector<HTMLButtonElement>(
+        '[data-web-shell-model-button]',
+      )!;
+      expect(modeButton.textContent).toContain('Full Access');
+      expect(modeButton.className).not.toContain('toolBtnCompact');
+      expect(planButton.textContent).toContain('Plan');
+      expect(modelButton.textContent).toContain('qwen3.5-plus');
+      expect(modelButton.className).not.toContain('toolBtnCompact');
+      // Each session control must render once (in the dedicated row only, never
+      // duplicated into the bottom toolbar).
+      expect(
+        container.querySelectorAll('[data-web-shell-mode-button]'),
+      ).toHaveLength(1);
+      expect(
+        container.querySelectorAll('[data-web-shell-plan-button]'),
+      ).toHaveLength(1);
+      expect(
+        container.querySelectorAll('[data-web-shell-model-button]'),
+      ).toHaveLength(1);
+      // Add menu stays in the bottom action toolbar below the controls row.
+      const toolbarLeading = container.querySelector(
+        '[data-web-shell-toolbar-leading]',
+      )!;
+      expect(toolbarLeading.contains(modeButton)).toBe(false);
+      expect(
+        toolbarLeading.querySelector('[data-web-shell-mode-button]'),
+      ).toBeNull();
+      expect(
+        toolbarLeading.querySelector('[data-web-shell-model-button]'),
+      ).toBeNull();
+      expect(
+        toolbarLeading.querySelector(
+          '[data-testid="composer-add-menu-trigger"]',
+        ),
+      ).not.toBeNull();
+
+      // Pending model label stays compact until modelLabelReady becomes true.
+      rerenderChatEditor(container, {
+        ...baseProps,
+        currentModel: '',
+        availableModels: [],
+      });
+      const pendingModel = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+      )!;
+      expect(pendingModel.className).toContain('toolBtnCompact');
+      expect(pendingModel.textContent?.trim()).toBe('');
+
+      // Focus handoff inside the dedicated controls row moves to the model
+      // button when the focused approval mode control becomes disabled.
+      rerenderChatEditor(container, baseProps);
+      const activeMode = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+      )!;
+      act(() => activeMode.focus());
+      expect(document.activeElement).toBe(activeMode);
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        modeControlsDisabled: true,
+      });
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+        ),
+      );
+
+      // Focus handoff when an open mode picker loses its control while the
+      // dedicated row is mounted, while transitioning to the single-row
+      // toolbar, or while both row and toolbarLeading unmount into simple mode.
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+          )!
+          .click(),
+      );
+      const openRowInControlsRow = document.querySelector<HTMLElement>(
+        '[data-web-shell-mode-popover] button[title]',
+      )!;
+      expect(openRowInControlsRow).not.toBeNull();
+      act(() => openRowInControlsRow.focus());
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        modeControlsDisabled: true,
+      });
+      expect(
+        document.querySelector('[data-web-shell-mode-popover]'),
+      ).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+        ),
+      );
+
+      // Simultaneous first-send transition (dedicated row unmounts as the
+      // session starts and mode controls lock) still closes the picker and
+      // hands focus to the single-row toolbar's model trigger.
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+          )!
+          .click(),
+      );
+      const openRowOnSend = document.querySelector<HTMLElement>(
+        '[data-web-shell-mode-popover] button[title]',
+      )!;
+      act(() => openRowOnSend.focus());
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        mobileControlsRow: false,
+        modeControlsDisabled: true,
+      });
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-mode-popover]'),
+      ).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-toolbar-leading] [data-web-shell-model-button]',
+        ),
+      );
+
+      // Prop-driven row unmount (first send) with the MODEL trigger focused and
+      // mode controls still enabled: focus must follow the moved control.
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+          )!
+          .focus(),
+      );
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        mobileControlsRow: false,
+      });
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-toolbar-leading] [data-web-shell-model-button]',
+        ),
+      );
+
+      // When both mobileControlsRowRef and toolbarLeadingRef unmount (entering
+      // simple mode) while mode locks, toolbarRef keeps focus handoff intact
+      // (returns to composer) and never steals focus from an unrelated element.
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+          )!
+          .click(),
+      );
+      const openRowBeforeSimple = document.querySelector<HTMLElement>(
+        '[data-web-shell-mode-popover] button[title]',
+      )!;
+      act(() => openRowBeforeSimple.focus());
+      composerCoreState.focus.mockClear();
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        customization: { composerVariant: 'simple' },
+        modeControlsDisabled: true,
+      });
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-web-shell-toolbar-leading]'),
+      ).toBeNull();
+      expect(composerCoreState.focus).toHaveBeenCalled();
+
+      // External focus must NOT be stolen when both refs unmount and mode locks,
+      // even if hadFocus stayed true after a body-level blur prior to external focus.
+      const externalButton = document.createElement('button');
+      document.body.appendChild(externalButton);
+      try {
+        rerenderChatEditor(container, { ...baseProps, planMode: false });
+        act(() =>
+          container
+            .querySelector<HTMLButtonElement>(
+              '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+            )!
+            .click(),
+        );
+        const openRowBeforeExternal = document.querySelector<HTMLElement>(
+          '[data-web-shell-mode-popover] button[title]',
+        )!;
+        act(() => openRowBeforeExternal.focus());
+        // Emulate a body-level blur (relatedTarget === null) that leaves
+        // modeControlHadFocusRef true before focus lands on an external button.
+        act(() => openRowBeforeExternal.blur());
+        act(() => externalButton.focus());
+        composerCoreState.focus.mockClear();
+        rerenderChatEditor(container, {
+          ...baseProps,
+          planMode: false,
+          customization: { composerVariant: 'simple' },
+          modeControlsDisabled: true,
+        });
+        expect(document.activeElement).toBe(externalButton);
+        expect(composerCoreState.focus).not.toHaveBeenCalled();
+      } finally {
+        externalButton.remove();
+      }
+
+      // Focus handoff when the focused Plan chip turns off inside the row.
+      rerenderChatEditor(container, baseProps);
+      const activePlan = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-plan-button]',
+      )!;
+      act(() => activePlan.focus());
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+        ),
+      );
+
+      // Resizing across the 420px boundary preserves focus on the moved
+      // mode/model control in both directions instead of dropping to body.
+      const surface = container.querySelector<HTMLElement>(
+        '[data-web-shell-composer-surface]',
+      )!;
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+        ),
+      );
+      containerWidth = 500;
+      act(() => fireResize(observers, surface));
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+      const wideModeButton = container.querySelector(
+        '[data-web-shell-toolbar-leading] [data-web-shell-mode-button]',
+      );
+      expect(wideModeButton).not.toBeNull();
+      expect(document.activeElement).toBe(wideModeButton);
+
+      // Returning to narrow restores the row and keeps focus on mode.
+      containerWidth = 350;
+      act(() => fireResize(observers, surface));
+      const narrowModeButton = container.querySelector(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+      );
+      expect(narrowModeButton).not.toBeNull();
+      expect(document.activeElement).toBe(narrowModeButton);
+
+      // Model trigger focus also survives narrow -> wide rotation.
+      const narrowModelButton = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+      )!;
+      act(() => narrowModelButton.focus());
+      expect(document.activeElement).toBe(narrowModelButton);
+      containerWidth = 500;
+      act(() => fireResize(observers, surface));
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-toolbar-leading] [data-web-shell-model-button]',
+        ),
+      );
+
+      // Blurring a trigger to body before rotating must NOT restore focus back
+      // onto the trigger on the subsequent tier change.
+      containerWidth = 350;
+      act(() => fireResize(observers, surface));
+      const blurredModel = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+      )!;
+      act(() => blurredModel.focus());
+      act(() => blurredModel.blur());
+      expect(document.activeElement).toBe(document.body);
+      containerWidth = 500;
+      act(() => fireResize(observers, surface));
+      expect(document.activeElement).toBe(document.body);
+
+      // Returning to narrow restores the row, and existing sessions
+      // (mobileControlsRow: false) or empty control sets never render it.
+      containerWidth = 350;
+      act(() => fireResize(observers, surface));
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).not.toBeNull();
+
+      rerenderChatEditor(container, { ...baseProps, mobileControlsRow: false });
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+
+      rerenderChatEditor(container, {
+        ...baseProps,
+        mobileControlsRow: true,
+        visibleToolbarActions: ['addMenu'],
+      });
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+    } finally {
+      rectSpy.mockRestore();
+      restore();
+      mediaSpy.mockImplementation(
+        () =>
+          ({
+            matches: false,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as MediaQueryList,
+      );
+    }
+  });
+
+  it('suppresses the touch mousedown default on row controls so a press cannot blur the editor', () => {
+    mobileComposer('draft');
+    const mediaSpy = vi.mocked(window.matchMedia).mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === TOUCH_COMPOSER_QUERY,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[data-web-shell-composer-surface]')) {
+          return { width: 350 } as DOMRect;
+        }
+        return { width: 0 } as DOMRect;
+      });
+    try {
+      const container = renderChatEditor({
+        mobileControlsRow: true,
+        currentMode: 'yolo',
+        availableModes: ['default', 'yolo'],
+        currentModel: 'qwen3.5-plus',
+        availableModels: [{ id: 'qwen3.5-plus', label: 'qwen3.5-plus' }],
+        visibleToolbarActions: ['addMenu', 'approvalMode', 'model'],
+      });
+      const row = container.querySelector(
+        '[data-web-shell-mobile-controls-row]',
+      )!;
+      for (const attr of [
+        'data-web-shell-mode-button',
+        'data-web-shell-model-button',
+      ]) {
+        const trigger = row.querySelector<HTMLButtonElement>(`[${attr}]`)!;
+        expect(trigger).not.toBeNull();
+        // A finger press: pointerdown(touch) then the compatibility mousedown.
+        // Without the guard the mousedown blurs the editor, the keyboard
+        // placeholder collapses, and the row shifts out from under the finger
+        // before mouseup — the click then retargets to an ancestor and the
+        // control is dead.
+        const pointerDown = new MouseEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+        });
+        Object.defineProperty(pointerDown, 'pointerType', { value: 'touch' });
+        act(() => {
+          trigger.dispatchEvent(pointerDown);
+        });
+        const mouseDown = new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          trigger.dispatchEvent(mouseDown);
+        });
+        expect(mouseDown.defaultPrevented).toBe(true);
+      }
+    } finally {
+      rectSpy.mockRestore();
+      mediaSpy.mockImplementation(
+        () =>
+          ({
+            matches: false,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as MediaQueryList,
+      );
+    }
+  });
+
+  it('keeps the dedicated row off for embedders that never pass mobileControlsRow', () => {
+    mobileComposer('draft');
+    const mediaSpy = vi.mocked(window.matchMedia).mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === TOUCH_COMPOSER_QUERY,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    const { observers, restore } = captureResizeObservers();
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[data-web-shell-composer-surface]')) {
+          return { width: 350 } as DOMRect;
+        }
+        return { width: 0 } as DOMRect;
+      });
+    try {
+      // Deliberately omit mobileControlsRow: flipping the embedder-facing
+      // default to true must fail here even though every other suite passes
+      // the prop explicitly.
+      const container = renderChatEditor({
+        currentMode: 'yolo',
+        availableModes: ['default', 'yolo'],
+        currentModel: 'qwen3.5-plus',
+        availableModels: [{ id: 'qwen3.5-plus', label: 'qwen3.5-plus' }],
+        planMode: true,
+        onTogglePlan: vi.fn(),
+        visibleToolbarActions: ['addMenu', 'approvalMode', 'plan', 'model'],
+      });
+      const surface = container.querySelector<HTMLElement>(
+        '[data-web-shell-composer-surface]',
+      )!;
+      act(() => fireResize(observers, surface));
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+      expect(
+        container.querySelector(
+          '[data-web-shell-toolbar-leading] [data-web-shell-mode-button]',
+        ),
+      ).not.toBeNull();
+    } finally {
+      rectSpy.mockRestore();
+      restore();
+      mediaSpy.mockImplementation(
+        () =>
+          ({
+            matches: false,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as MediaQueryList,
+      );
+    }
+  });
+
+  it('switches mobile context placement across wide (iPad), medium (split), and narrow (phone 3A) widths', () => {
+    const backend = mobileComposer('draft');
+    const { observers, restore } = captureResizeObservers();
+    let containerWidth = 768;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[data-web-shell-composer-surface]')) {
+          return { width: containerWidth } as DOMRect;
+        }
+        return { width: 0 } as DOMRect;
+      });
+    const workspaces = [
+      {
+        id: 'w1',
+        label: 'primary',
+        cwd: '/tmp/primary',
+        primary: true,
+        trusted: true,
+      },
+      {
+        id: 'w2',
+        label: 'secondary',
+        cwd: '/tmp/secondary',
+        primary: false,
+        trusted: true,
+      },
+    ];
+    try {
+      const container = renderChatEditor({
+        workspaces,
+        selectedWorkspaceCwd: '/tmp/secondary',
+        onSelectWorkspace: vi.fn(),
+        gitBranch: 'feature/mobile-bar',
+        contextChipPlacement: 'below',
+      });
+      const surface = container.querySelector<HTMLElement>(
+        '[data-web-shell-composer-surface]',
+      )!;
+      const actions = () =>
+        container.querySelector<HTMLElement>(
+          '[data-web-shell-mobile-editing-actions]',
+        )!;
+
+      // Wide (iPad): inline workspace + full git branch alongside the keys.
+      expect(actions().getAttribute('data-mobile-layout')).toBe('wide');
+      expect(
+        actions().querySelector('[class*="mobileContextRow"]'),
+      ).not.toBeNull();
+      expect(
+        actions().querySelector('[aria-label="Workspace"]')?.textContent,
+      ).toContain('secondary');
+      expect(
+        actions().querySelector('[data-web-shell-git-branch]')?.className,
+      ).not.toContain('gitBranchChipCompact');
+      expect(
+        container.querySelector('[data-web-shell-composer-context-row]'),
+      ).toBeNull();
+
+      // Medium (iPad narrow split): inline workspace + compact git branch.
+      containerWidth = 480;
+      act(() => fireResize(observers, surface));
+      expect(actions().getAttribute('data-mobile-layout')).toBe('medium');
+      expect(
+        actions().querySelector('[class*="mobileContextRow"]'),
+      ).not.toBeNull();
+      expect(
+        actions().querySelector('[aria-label="Workspace"]')?.textContent,
+      ).toContain('secondary');
+      expect(
+        actions().querySelector('[data-web-shell-git-branch]')?.className,
+      ).toContain('gitBranchChipCompact');
+      expect(
+        container.querySelector('[data-web-shell-composer-context-row]'),
+      ).toBeNull();
+
+      // Narrow (phone 3A): top row has only the editing keys; workspace + git
+      // move below the composer while blurred and hide while focused.
+      containerWidth = 390;
+      act(() => fireResize(observers, surface));
+      expect(actions().getAttribute('data-mobile-layout')).toBe('narrow');
+      expect(actions().querySelector('[class*="mobileContextRow"]')).toBeNull();
+      const belowRow = container.querySelector(
+        '[data-web-shell-composer-context-row]',
+      )!;
+      expect(belowRow).not.toBeNull();
+      expect(
+        belowRow.querySelector('[aria-label="Workspace"]')?.textContent,
+      ).toContain('secondary');
+      expect(
+        belowRow.querySelector('[data-web-shell-git-branch]')?.textContent,
+      ).toContain('feature/mobile-bar');
+
+      act(() => backend.textareaRef.current!.focus());
+      expect(
+        container.querySelector('[data-web-shell-composer-context-row]'),
+      ).toBeNull();
+
+      act(() => backend.textareaRef.current!.blur());
+      expect(
+        container.querySelector('[data-web-shell-composer-context-row]'),
+      ).not.toBeNull();
+
+      // Narrow + existing session (`header`): workspace is owned by the header
+      // and is not duplicated under the composer.
+      rerenderChatEditor(container, {
+        workspaces,
+        selectedWorkspaceCwd: '/tmp/secondary',
+        onSelectWorkspace: vi.fn(),
+        gitBranch: 'feature/mobile-bar',
+        contextChipPlacement: 'header',
+      });
+      const headerBelowRow = container.querySelector(
+        '[data-web-shell-composer-context-row]',
+      )!;
+      expect(headerBelowRow).not.toBeNull();
+      expect(
+        headerBelowRow.querySelector('[aria-label="Workspace"]'),
+      ).toBeNull();
+      expect(
+        headerBelowRow.querySelector('[data-web-shell-git-branch]'),
+      ).not.toBeNull();
+      for (const width of [480, 560]) {
+        containerWidth = width;
+        act(() => fireResize(observers, surface));
+        expect(actions().querySelector('[aria-label="Workspace"]')).toBeNull();
+        expect(
+          actions().querySelector('[data-web-shell-git-branch]'),
+        ).not.toBeNull();
+      }
+
+      // Without git either, existing sessions render zero rows below.
+      rerenderChatEditor(container, {
+        workspaces,
+        selectedWorkspaceCwd: '/tmp/secondary',
+        onSelectWorkspace: vi.fn(),
+        contextChipPlacement: 'header',
+      });
+      expect(
+        container.querySelector('[data-web-shell-composer-context-row]'),
+      ).toBeNull();
+      for (const [width, tier] of [
+        [419, 'narrow'],
+        [420, 'medium'],
+        [559, 'medium'],
+        [560, 'wide'],
+      ] as const) {
+        containerWidth = width;
+        act(() => fireResize(observers, surface));
+        expect(actions().getAttribute('data-mobile-layout')).toBe(tier);
+        if (tier !== 'narrow') {
+          expect(
+            actions().querySelector('[class*="mobileContextRow"]'),
+          ).toBeNull();
+        }
+        expect(container.querySelector('[aria-label="Workspace"]')).toBeNull();
+      }
+    } finally {
+      rectSpy.mockRestore();
+      restore();
+    }
+  });
+
+  it('preserves the read-only workspace indicator through responsive context placement', () => {
+    const backend = mobileComposer('draft');
+    const { observers, restore } = captureResizeObservers();
+    let containerWidth = 768;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[data-web-shell-composer-surface]')) {
+          return { width: containerWidth } as DOMRect;
+        }
+        return { width: 0 } as DOMRect;
+      });
+    const props = {
+      workspaceName: 'api',
+      workspaceTitle: 'api',
+      workspaceFeaturesEnabled: true,
+      visibleToolbarActions: ['workspace'] as const,
+      contextChipPlacement: 'below' as const,
+    };
+    try {
+      const container = renderChatEditor(props);
+      const surface = container.querySelector<HTMLElement>(
+        '[data-web-shell-composer-surface]',
+      )!;
+      const actions = () =>
+        container.querySelector('[data-web-shell-mobile-editing-actions]')!;
+      for (const width of [768, 480]) {
+        containerWidth = width;
+        act(() => fireResize(observers, surface));
+        const selector = actions().querySelector('[data-web-shell-workspace]')!;
+        expect(selector).not.toBeNull();
+        expect(selector.getAttribute('data-web-shell-workspace-title')).toBe(
+          'api',
+        );
+      }
+      containerWidth = 390;
+      act(() => fireResize(observers, surface));
+      const below = () =>
+        container.querySelector('[data-web-shell-composer-context-row]')!;
+      expect(actions().querySelector('[class*="mobileContextRow"]')).toBeNull();
+      expect(
+        below().querySelector('[data-web-shell-workspace]'),
+      ).not.toBeNull();
+      act(() => backend.textareaRef.current!.focus());
+      expect(
+        container.querySelector('[data-web-shell-composer-context-row]'),
+      ).toBeNull();
+      act(() => backend.textareaRef.current!.blur());
+      expect(below()).not.toBeNull();
+
+      rerenderChatEditor(container, {
+        ...props,
+        contextChipPlacement: 'header',
+      });
+      containerWidth = 390;
+      act(() => fireResize(observers, surface));
+      expect(
+        container.querySelector('[data-web-shell-composer-context-row]'),
+      ).toBeNull();
+    } finally {
+      rectSpy.mockRestore();
+      restore();
+    }
+  });
+
+  it('clears stale Git menu ownership when Git capability disappears and recovers', () => {
+    mobileComposer('draft');
+    const onGitModeIntentChange = vi.fn();
+    const withGit = {
+      gitBranch: 'feature/mobile-bar',
+      gitModeIntent: { mode: 'current' as const },
+      onGitModeIntentChange,
+      visibleToolbarActions: ['gitBranch'] as const,
+      contextChipPlacement: 'below' as const,
+    };
+    const container = renderChatEditor(withGit);
+    const chip = container.querySelector<HTMLButtonElement>(
+      '[data-testid="git-mode-chip"]',
+    )!;
+    expect(chip).not.toBeNull();
+
+    act(() => chip.click());
+    expect(
+      document.querySelector('[data-slot="popover-content"]'),
+    ).not.toBeNull();
+
+    // Simulate a failed Git poll removing gitBranch and gitModeIntent.
+    rerenderChatEditor(container, {
+      visibleToolbarActions: ['gitBranch'] as const,
+      contextChipPlacement: 'below' as const,
+    });
+    expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+
+    // Restoring the same Git props must keep the popover closed until tapped again.
+    rerenderChatEditor(container, withGit);
+    expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+
+    const restoredChip = container.querySelector<HTMLButtonElement>(
+      '[data-testid="git-mode-chip"]',
+    )!;
+    act(() => restoredChip.click());
+    expect(
+      document.querySelector('[data-slot="popover-content"]'),
+    ).not.toBeNull();
+  });
+
+  function visibleFollowup() {
+    composerCoreState.followupState = {
+      isVisible: true,
+      suggestion: 'run the tests',
+    };
+  }
+
+  it('shows the follow-up chip bar as the only touch accept surface', () => {
+    mobileComposer();
+    visibleFollowup();
+    const container = renderChatEditor({ visibleToolbarActions: [] });
+    expect(
+      container.querySelector('[data-web-shell-mobile-followup]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-mobile-followup-accept]')
+        ?.textContent,
+    ).toBe('run the tests');
+    const editingRow = container.querySelector(
+      '[data-web-shell-mobile-editing-actions]',
+    )!;
+    expect(editingRow).not.toBeNull();
+    expect(
+      editingRow.querySelector('[data-web-shell-mobile-followup-accept]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-mobile-followup-fill]'),
+    ).toBeNull();
+    const accept = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-followup-accept]',
+    )!;
+    const mouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    accept.dispatchEvent(mouseDown);
+    expect(mouseDown.defaultPrevented).toBe(true);
+    expect(
+      container
+        .querySelector('[data-web-shell-mobile-caret-right]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Accept suggestion');
+  });
+
+  it('wires the editing-row direction and completion keys to the composer core', async () => {
+    mobileComposer('draft');
+    const container = renderChatEditor({ visibleToolbarActions: [] });
+    for (const [hook, key] of [
+      ['[data-web-shell-mobile-caret-up]', 'up'],
+      ['[data-web-shell-mobile-caret-down]', 'down'],
+      ['[data-web-shell-mobile-caret-right]', 'right'],
+      ['[data-web-shell-mobile-insert-slash]', 'slash'],
+      ['[data-web-shell-mobile-insert-at]', 'at'],
+    ] as const) {
+      const button = container.querySelector<HTMLButtonElement>(hook)!;
+      expect(button).not.toBeNull();
+      await act(async () => {
+        button.click();
+      });
+      expect(composerCoreState.pressEditingKey).toHaveBeenCalledWith(key);
+    }
+    expect(composerCoreState.pressEditingKey).toHaveBeenCalledTimes(5);
+  });
+
+  it('announces the accept on the right key exactly when a completion matches', () => {
+    mobileComposer('run');
+    visibleFollowup();
+    const container = renderChatEditor({ visibleToolbarActions: [] });
+    expect(
+      container
+        .querySelector('[data-web-shell-mobile-caret-right]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Accept suggestion');
+    mobileComposer('other');
+    rerenderChatEditor(container, { visibleToolbarActions: [] });
+    expect(
+      container
+        .querySelector('[data-web-shell-mobile-caret-right]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Move cursor right');
+    mobileComposer('run the tests');
+    rerenderChatEditor(container, { visibleToolbarActions: [] });
+    expect(
+      container
+        .querySelector('[data-web-shell-mobile-caret-right]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Move cursor right');
+  });
+
+  it('keeps the editing-row keys out of the simple variant', () => {
+    mobileComposer();
+    const container = renderChatEditor({
+      customization: { composerVariant: 'simple' },
+    });
+    expect(
+      container.querySelector('[data-web-shell-mobile-caret-up]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-mobile-insert-slash]'),
+    ).toBeNull();
+  });
+
+  it('accepts the follow-up into the draft without submitting', async () => {
+    mobileComposer();
+    visibleFollowup();
+    renderChatEditor({ visibleToolbarActions: [] });
+    await clickButton('run the tests');
+    expect(composerCoreState.onAcceptFollowup).toHaveBeenCalledWith('tab');
+    expect(composerCoreState.submitText).not.toHaveBeenCalled();
+  });
+
+  it('dismisses the follow-up suggestion without accepting it', async () => {
+    mobileComposer();
+    visibleFollowup();
+    renderChatEditor({ visibleToolbarActions: [] });
+    await clickButton('Dismiss suggestion');
+    expect(composerCoreState.onDismissFollowup).toHaveBeenCalledOnce();
+    expect(composerCoreState.onAcceptFollowup).not.toHaveBeenCalled();
+  });
+
+  it('dismisses without focusing the empty textarea', async () => {
+    mobileComposer();
+    visibleFollowup();
+    renderChatEditor({ visibleToolbarActions: [] });
+    await clickButton('Dismiss suggestion');
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+  });
+
+  it('wires IME composition and caret-column resets on the touch textarea', () => {
+    const backend = mobileComposer();
+    renderChatEditor({ visibleToolbarActions: [] });
+    const textarea = backend.textareaRef.current!;
+    act(() => {
+      textarea.dispatchEvent(
+        new CompositionEvent('compositionstart', { bubbles: true }),
+      );
+    });
+    expect(composerCoreState.setComposing).toHaveBeenLastCalledWith(true);
+    act(() => {
+      textarea.dispatchEvent(
+        new CompositionEvent('compositionend', { bubbles: true }),
+      );
+    });
+    expect(composerCoreState.setComposing).toHaveBeenLastCalledWith(false);
+    // React synthesizes onSelect from selectionchange/keyup, not from a
+    // native select event, and suppresses it while a mousedown is open —
+    // sibling tests dispatch unpaired mousedowns, so close one first.
+    act(() => {
+      textarea.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      textarea.focus();
+      textarea.setSelectionRange(1, 2);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    expect(composerCoreState.resetVerticalColumn).toHaveBeenCalled();
+  });
+
+  it('keeps the suggestion on the expanded textarea while the draft is empty', async () => {
+    const backend = mobileComposer();
+    visibleFollowup();
+    const container = renderChatEditor({ visibleToolbarActions: [] });
+    await clickButton('Expand editor');
+    const expanded = document.querySelector<HTMLTextAreaElement>(
+      '[data-web-shell-expanded-editor] textarea',
+    )!;
+    expect(expanded.placeholder).toBe('run the tests');
+    expect(expanded.getAttribute('aria-label')).toBe('run the tests');
+    backend.value = 'draft';
+    rerenderChatEditor(container, { visibleToolbarActions: [] });
+    expect(expanded.placeholder).toBe('Ask anything');
+    expect(expanded.getAttribute('aria-label')).toBe('Ask anything');
+  });
+
+  it('hides the follow-up controls once the draft has text', () => {
+    mobileComposer('draft');
+    visibleFollowup();
+    const container = renderChatEditor({ visibleToolbarActions: [] });
+    expect(
+      container.querySelector('[data-web-shell-mobile-followup]'),
+    ).toBeNull();
+  });
+
+  it('hides the follow-up controls when no suggestion is visible', () => {
+    mobileComposer();
+    const container = renderChatEditor({ visibleToolbarActions: [] });
+    expect(
+      container.querySelector('[data-web-shell-mobile-followup]'),
+    ).toBeNull();
+  });
+
+  it('keeps the follow-up controls off the desktop backend', () => {
+    visibleFollowup();
+    const container = renderChatEditor({});
+    expect(
+      container.querySelector('[data-web-shell-mobile-followup]'),
+    ).toBeNull();
+  });
+
+  it('hides the follow-up controls while the composer is disabled', () => {
+    mobileComposer();
+    visibleFollowup();
+    const container = renderChatEditor({
+      disabled: true,
+      visibleToolbarActions: [],
+    });
+    expect(
+      container.querySelector('[data-web-shell-mobile-followup]'),
+    ).toBeNull();
+  });
+
+  it('shows the follow-up chip bar in the simple variant', () => {
+    mobileComposer();
+    visibleFollowup();
+    const container = renderChatEditor({
+      customization: { composerVariant: 'simple' },
+    });
+    expect(
+      container.querySelector('[data-web-shell-mobile-followup]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-mobile-editing-actions]'),
     ).toBeNull();
   });
 });
@@ -8148,6 +10106,22 @@ describe('ChatEditor Workflow mode', () => {
     ).toBeNull();
   });
 
+  it('keeps the zh-CN workflow chip visible text a substring of its accessible name', () => {
+    const container = renderChatEditor({
+      ...ready,
+      language: 'zh-CN',
+      visibleToolbarActions: ['addMenu', 'workflowMode', 'model'],
+      onWorkflowModeChange: vi.fn(),
+    });
+    const chip = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-workflow-chip]',
+    )!;
+    const aria = chip.getAttribute('aria-label') ?? '';
+    expect(aria).toBe('工作流模式');
+    expect(chip.textContent?.trim()).toBe('工作流');
+    expect(aria).toContain(chip.textContent!.trim());
+  });
+
   it('keeps the chip dismissible but marked while the requested mode is unavailable', () => {
     const onWorkflowModeChange = vi.fn();
     const container = renderChatEditor({
@@ -8329,4 +10303,243 @@ describe('ChatEditor Workflow mode', () => {
       }
     },
   );
+});
+
+describe('ChatEditor composerIntegrations boundary', () => {
+  it('omits voice, live voice, and branch picker when composerIntegrations is not provided', () => {
+    const container = renderChatEditor({
+      visibleToolbarActions: ['voice', 'gitBranch'],
+      gitBranch: 'main',
+      composerIntegrations: undefined,
+    });
+
+    expect(container.querySelector('[data-testid="voice-button"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="live-voice-button"]'),
+    ).toBeNull();
+    expect(container.querySelector('[data-testid="branch-picker"]')).toBeNull();
+    expect(
+      container.querySelector('[data-toolbar-measure="gitBranch:expanded"]'),
+    ).toBeNull();
+  });
+
+  it('still renders GitModePopover when gitModeIntent is provided without BranchPickerPopover', () => {
+    const container = renderChatEditor({
+      visibleToolbarActions: ['gitBranch'],
+      gitBranch: 'main',
+      gitModeIntent: { mode: 'current' },
+      onGitModeIntentChange: vi.fn(),
+      composerIntegrations: undefined,
+    });
+
+    expect(container.querySelector('[data-testid="branch-picker"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="git-mode-chip"]'),
+    ).not.toBeNull();
+  });
+
+  it('injects only the voice button when only VoiceButton is provided', () => {
+    const container = renderChatEditor({
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: { VoiceButton: TestVoiceButton },
+    });
+
+    expect(
+      container.querySelector('[data-testid="voice-button"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="live-voice-button"]'),
+    ).toBeNull();
+  });
+
+  it('injects only live voice when only LiveVoiceButton is provided', () => {
+    const container = renderChatEditor({
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: { LiveVoiceButton: TestLiveVoiceButton },
+    });
+
+    expect(
+      container.querySelector('[data-testid="live-voice-button"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="voice-button"]')).toBeNull();
+  });
+
+  it('injects only the branch picker when only BranchPickerPopover is provided', () => {
+    const container = renderChatEditor({
+      visibleToolbarActions: ['voice', 'gitBranch'],
+      gitBranch: 'main',
+      composerIntegrations: { BranchPickerPopover: TestBranchPickerPopover },
+    });
+
+    expect(
+      container.querySelector('[data-testid="branch-picker"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="voice-button"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="live-voice-button"]'),
+    ).toBeNull();
+  });
+
+  it('resets active voice state when VoiceButton integration is removed', () => {
+    const container = renderChatEditor({
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: TEST_COMPOSER_INTEGRATIONS,
+    });
+    const entry = mounted.find((item) => item.container === container)!;
+
+    act(() => voiceButtonState.onActiveChange?.(true));
+    const submitBefore = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-submit]',
+    )!;
+    expect(submitBefore.disabled).toBe(false);
+
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: undefined,
+    });
+
+    expect(container.querySelector('[data-testid="voice-button"]')).toBeNull();
+    const submitAfter = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-submit]',
+    )!;
+    expect(submitAfter.disabled).toBe(true);
+  });
+
+  it('notifies onSubmitBlockedChange across submitBlocked, submitPreparing, and unmount', () => {
+    const onSubmitBlockedChange = vi.fn();
+    const container = renderChatEditor({ onSubmitBlockedChange });
+    const entry = mounted.find((item) => item.container === container)!;
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
+
+    composerCoreState.submitBlocked = true;
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      onSubmitBlockedChange,
+    });
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(true);
+
+    composerCoreState.submitBlocked = false;
+    composerCoreState.submitPreparing = true;
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      onSubmitBlockedChange,
+    });
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(true);
+
+    act(() => entry.root.unmount());
+    mounted.splice(mounted.indexOf(entry), 1);
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('bridges collapsed voice availability, inserts without focusing to auto-expand, and keeps Direct Send collapsed via flush', async () => {
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const onStateChange = vi.fn();
+    const onTranscriptInserted = vi.fn();
+    liveVoiceState.supported = true;
+    liveVoiceState.active = true;
+
+    renderChatEditor({
+      sessionId: 'session-collapsed-1',
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: TEST_COMPOSER_INTEGRATIONS,
+      liveVoicePortalContainer: slot,
+      collapsedVoice: {
+        livePortalVariant: 'collapsed',
+        voicePortalContainer: slot,
+        onStateChange,
+        onTranscriptInserted,
+      },
+    });
+    const entry = mounted[mounted.length - 1]!;
+
+    expect(liveVoiceState.portalVariant).toBe('collapsed');
+    expect(voiceButtonState.portalContainer).toBe(slot);
+    expect(voiceButtonState.portalVariant).toBe('collapsed');
+
+    act(() => {
+      voiceButtonState.onAvailableChange?.(true);
+      voiceButtonState.onActiveChange?.(true);
+    });
+    expect(onStateChange).toHaveBeenLastCalledWith({
+      voiceAvailable: true,
+      voiceActive: true,
+      liveAvailable: true,
+      liveActive: true,
+    });
+
+    // Normal dictation stop while collapsed: insert text WITHOUT focusing the
+    // textarea and invoke onTranscriptInserted to expand the composer.
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    act(() => voiceButtonState.onInsert?.('hello from collapsed mic'));
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'hello from collapsed mic ',
+    );
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).toHaveBeenCalledOnce();
+
+    // Collapsed Direct Send: calls core.submitText, and prepareSubmit flushes
+    // without focusing or expanding.
+    onTranscriptInserted.mockClear();
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    voiceButtonState.flush.mockResolvedValue('direct send phrase');
+    act(() => voiceButtonState.onSend?.());
+    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+    const prepareSubmit = latestComposerCoreOptions.current?.prepareSubmit as
+      | (() => Promise<void>)
+      | undefined;
+    expect(prepareSubmit).toBeTypeOf('function');
+    await act(async () => {
+      await prepareSubmit!();
+    });
+    expect(voiceButtonState.flush).toHaveBeenCalledOnce();
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'direct send phrase ',
+    );
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).not.toHaveBeenCalled();
+
+    // Collapsed Review Card Send: inserts without focusing or expanding and submits directly.
+    composerCoreState.submitText.mockClear();
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    onTranscriptInserted.mockClear();
+    act(() => voiceButtonState.onSendTranscript?.('reviewed collapsed prompt'));
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'reviewed collapsed prompt ',
+    );
+    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).not.toHaveBeenCalled();
+
+    // Switching sessions mid-flush discards the stale flushed transcript instead of inserting into the new session.
+    let resolveStaleFlush!: (text: string) => void;
+    voiceButtonState.flush.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveStaleFlush = resolve;
+        }),
+    );
+    composerCoreState.insertText.mockClear();
+    const staleFlushPending = prepareSubmit!();
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      sessionId: 'session-collapsed-2',
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: TEST_COMPOSER_INTEGRATIONS,
+      liveVoicePortalContainer: slot,
+      collapsedVoice: {
+        livePortalVariant: 'collapsed',
+        voicePortalContainer: slot,
+        onStateChange,
+        onTranscriptInserted,
+      },
+    });
+    await act(async () => {
+      resolveStaleFlush('must not insert into session 2');
+      await staleFlushPending;
+    });
+    expect(composerCoreState.insertText).not.toHaveBeenCalled();
+
+    slot.remove();
+  });
 });
