@@ -1097,6 +1097,7 @@ const EXPECTED_STAGE1_FEATURES = [
   // Baseline (always advertised) — presence means the `/voice/stream`
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
+  'session_search_stream',
 ] as const;
 
 // Issue #4175 PR 15. `require_auth` is registered but conditionally
@@ -1233,7 +1234,8 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_move_v1' &&
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
-      f !== 'realtime_voice_web',
+      f !== 'realtime_voice_web' &&
+      f !== 'session_search_stream',
   ),
   'workspace_settings',
   'workspace_model_preferences',
@@ -1338,6 +1340,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'realtime_voice',
   'realtime_voice_web',
   'web_terminal',
+  'session_search_stream',
 ] as const;
 
 interface FakeBridgeOpts {

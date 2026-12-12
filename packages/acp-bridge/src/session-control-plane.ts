@@ -6683,6 +6683,8 @@ export function createSessionControlPlane(
 
   const isShardHealthy = (info: ChannelInfo): boolean =>
     channelUnavailableReason(info) === undefined &&
+    !info.harness.retireWhenSessionsDrain &&
+    !info.harness.emptyReapPending &&
     info.unsettledAbandonedRestores.size === 0 &&
     info.unsettledAbandonedNewSessions.size === 0;
 
@@ -6702,10 +6704,11 @@ export function createSessionControlPlane(
     const current = currentChannelInfo();
     if (current && !current.harness.isDying) {
       if (!shardingEnabled || isShardHealthy(current)) return current;
-      const healthy = liveChannelInfos().find(isShardHealthy);
-      return healthy ?? current;
+      return liveChannelInfos().find(isShardHealthy) ?? current;
     }
-    return shardingEnabled ? liveChannelInfos()[0] : undefined;
+    if (!shardingEnabled) return undefined;
+    const live = liveChannelInfos();
+    return live.find(isShardHealthy) ?? live[0];
   };
 
   const channelInfoForEntry = (
