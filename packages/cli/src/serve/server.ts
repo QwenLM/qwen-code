@@ -3262,13 +3262,13 @@ export function createServeApp(
   const memoryImportMount = mountLazyRoutes(app, {
     match: (req) =>
       /^\/workspaces\/[^/]+\/memory\/import(?:\/|$)/i.test(req.path),
-    register: async (r, isStopped) => {
+    register: async (r, stopSignal) => {
       const { mountMemoryImportRoutes } = await import('./memory-import.js');
-      if (isStopped()) return;
+      if (stopSignal.aborted) return;
       return mountMemoryImportRoutes(r, {
         workspaceRegistry,
         mutate,
-        isStopped,
+        stopSignal,
       });
     },
   });

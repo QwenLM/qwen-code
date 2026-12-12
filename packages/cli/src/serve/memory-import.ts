@@ -35,15 +35,16 @@ export function mountMemoryImportRoutes(
   deps: {
     workspaceRegistry: WorkspaceRegistry;
     mutate: (opts?: { strict?: boolean }) => RequestHandler;
-    isStopped?: () => boolean;
+    stopSignal?: AbortSignal;
   },
 ): () => Promise<void> {
   const services = new WeakMap<WorkspaceRuntime, MemoryImportService>();
   const recoveries = new WeakMap<WorkspaceRuntime, Promise<void>>();
   const shutdown = new AbortController();
+  const shutdownSignal = deps.stopSignal
+    ? AbortSignal.any([shutdown.signal, deps.stopSignal])
+    : shutdown.signal;
   const inFlightWork = new Set<Promise<void>>();
-  const isStopped = () =>
-    shutdown.signal.aborted || deps.isStopped?.() === true;
   const track = (work: Promise<unknown>): void => {
     const settled = work
       .then(
@@ -60,7 +61,7 @@ export function mountMemoryImportRoutes(
       runtime.workspaceId,
     );
     if (
-      isStopped() ||
+      shutdownSignal.aborted ||
       !entry ||
       entry.state !== 'active' ||
       entry.current?.runtime !== runtime ||
@@ -92,7 +93,7 @@ export function mountMemoryImportRoutes(
       value = new MemoryImportService({
         projectRoot: runtime.workspaceCwd,
         assertActive: () => active(runtime),
-        shutdownSignal: shutdown.signal,
+        shutdownSignal,
         onWorkerStart: track,
         propose: async (input, signal) => {
           signal.throwIfAborted();
@@ -140,13 +141,25 @@ export function mountMemoryImportRoutes(
       if (!runtime) return;
       try {
         active(runtime);
-        const result = await withRuntime(runtime, () => action(req, runtime));
+        const work = Promise.resolve().then(() =>
+          withRuntime(runtime, () => action(req, runtime)),
+        );
+        track(work);
+        const result = await work;
         // Admission already persisted a 202 receipt; closing afterward must not
         // hide its task ID. Reads still recheck access before returning content.
         if (status !== 202) active(runtime);
         res.status(status).json(result);
       } catch (error) {
-        sendError(res, error);
+        sendError(
+          res,
+          shutdownSignal.aborted &&
+            !(error instanceof WorkspaceGenerationClosedError)
+            ? new WorkspaceGenerationClosedError(
+                'Workspace memory import is unavailable.',
+              )
+            : error,
+        );
       }
     };
   const assertManagedMemoryAvailable = async (
@@ -211,7 +224,7 @@ export function mountMemoryImportRoutes(
   );
   // Recover registered trusted runtimes at daemon startup; later runtimes recover
   // on their first import request. No source/model work occurs for previews.
-  if (!isStopped()) {
+  if (!shutdownSignal.aborted) {
     for (const runtime of deps.workspaceRegistry.list()) {
       void withRuntime(runtime, () => service(runtime)).catch(() => {
         // Recovery failures are logged and retried by the next import request.

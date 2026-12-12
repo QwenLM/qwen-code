@@ -444,7 +444,8 @@ export class MemoryImportService {
     const dir = this.taskDir(id);
     return this.locked(
       path.join(this.state, 'admission', this.owner),
-      async () => {
+      async (signal) => {
+        signal.throwIfAborted();
         this.options.assertActive();
         if (await exists(path.join(dir, 'task.json'))) {
           const task = await this.readState<StoredTask>(
@@ -457,7 +458,9 @@ export class MemoryImportService {
           this.kick(id);
           return publicTask(task);
         }
+        signal.throwIfAborted();
         await privateDirectory(dir, this.base);
+        signal.throwIfAborted();
         await writeJson(path.join(dir, 'source.json'), { sections: selected });
         const now = new Date().toISOString();
         const task: StoredTask = {
@@ -479,10 +482,12 @@ export class MemoryImportService {
             status: 'pending',
           })),
         };
+        signal.throwIfAborted();
         await writeJson(path.join(dir, 'task.json'), task);
         this.kick(id);
         return publicTask(task);
       },
+      this.options.shutdownSignal,
     );
   }
   private kick(id: string): void {
@@ -591,22 +596,31 @@ export class MemoryImportService {
     // the race and failed items stay unpromoted.
     await this.workers.get(id);
     const dir = this.taskDir(id);
-    const result = await this.locked(dir, async () => {
-      const task = await this.readState<StoredTask>(
-        path.join(dir, 'task.json'),
-      );
-      if (task.status === 'completed') return publicTask(task);
-      await fs.rm(path.join(dir, 'cancel.json'), { force: true });
-      for (const item of task.items)
-        if (item.status === 'failed') {
-          item.status = 'pending';
-          delete item.reason;
-        }
-      task.status = 'queued';
-      task.updatedAt = new Date().toISOString();
-      await writeJson(path.join(dir, 'task.json'), task);
-      return publicTask(task);
-    });
+    const result = await this.locked(
+      dir,
+      async (signal) => {
+        signal.throwIfAborted();
+        this.options.assertActive();
+        const task = await this.readState<StoredTask>(
+          path.join(dir, 'task.json'),
+        );
+        if (task.status === 'completed') return publicTask(task);
+        signal.throwIfAborted();
+        this.options.assertActive();
+        await fs.rm(path.join(dir, 'cancel.json'), { force: true });
+        for (const item of task.items)
+          if (item.status === 'failed') {
+            item.status = 'pending';
+            delete item.reason;
+          }
+        task.status = 'queued';
+        task.updatedAt = new Date().toISOString();
+        signal.throwIfAborted();
+        await writeJson(path.join(dir, 'task.json'), task);
+        return publicTask(task);
+      },
+      this.options.shutdownSignal,
+    );
     this.kick(id);
     return result;
   }

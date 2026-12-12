@@ -500,6 +500,113 @@ describe('qwen-realtime-session', () => {
     }
   });
 
+  it('ignores non-completed stale idless response.done frames without killing the next response or double-billing', async () => {
+    const socket = new FakeSocket();
+    const callbacks = {
+      onUsage: vi.fn(),
+      onResponseDone: vi.fn(),
+      onOutputTextDelta: vi.fn(),
+      onIgnoredEvent: vi.fn(),
+    } satisfies QwenRealtimeCallbacks;
+    const session = await connect(socket, callbacks);
+
+    // Sub-case A: late idless client_cancelled / incomplete after cancelResponse()
+    // must not terminate active response-b or swallow response-b output/usage.
+    responseCreated(socket, 'response-a');
+    session.cancelResponse();
+    responseCreated(socket, 'response-b');
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-a-idless-cancel',
+      response: {
+        status: 'cancelled',
+        status_details: { type: 'cancelled', reason: 'client_cancelled' },
+        usage: { input_tokens: 20, output_tokens: 2, total_tokens: 22 },
+      },
+    });
+    expect(
+      callbacks.onResponseDone.mock.calls.map(([done]) => done.responseId),
+    ).toEqual(['response-a']);
+    socket.message({
+      type: 'response.output_text.delta',
+      event_id: 'response-b-delta',
+      response_id: 'response-b',
+      delta: 'B still alive',
+    });
+    expect(callbacks.onOutputTextDelta).toHaveBeenCalledWith(
+      expect.objectContaining({
+        responseId: 'response-b',
+        text: 'B still alive',
+      }),
+    );
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-b-done',
+      response: {
+        id: 'response-b',
+        status: 'incomplete',
+        usage: { input_tokens: 34, output_tokens: 6, total_tokens: 40 },
+      },
+    });
+
+    // Sub-case B: idle duplicate idless non-completed frame must not bill again.
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-b-idless-retry',
+      response: {
+        status: 'incomplete',
+        usage: { input_tokens: 34, output_tokens: 6, total_tokens: 40 },
+      },
+    });
+
+    expect(
+      callbacks.onUsage.mock.calls.map(([event]) => event.usage.totalTokens),
+    ).toEqual([40]);
+    expect(callbacks.onIgnoredEvent).toHaveBeenCalledTimes(2);
+    expect(callbacks.onIgnoredEvent).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        eventId: 'response-a-idless-cancel',
+        reason: 'stale_response',
+      }),
+    );
+    expect(callbacks.onIgnoredEvent).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        eventId: 'response-b-idless-retry',
+        reason: 'stale_response',
+      }),
+    );
+    expect(
+      callbacks.onResponseDone.mock.calls.map(([done]) => done.responseId),
+    ).toEqual(['response-a', 'response-b']);
+  });
+
+  it('rejects an unsolicited idless response.done as a protocol error without billing usage', async () => {
+    const socket = new FakeSocket();
+    const callbacks = {
+      onUsage: vi.fn(),
+      onError: vi.fn(),
+      onResponseDone: vi.fn(),
+    } satisfies QwenRealtimeCallbacks;
+    await connect(socket, callbacks);
+
+    socket.message({
+      type: 'response.done',
+      event_id: 'unsolicited-idless-done',
+      response: {
+        status: 'completed',
+        usage: { input_tokens: 8, output_tokens: 2, total_tokens: 10 },
+      },
+    });
+
+    expect(callbacks.onUsage).not.toHaveBeenCalled();
+    expect(callbacks.onResponseDone).not.toHaveBeenCalled();
+    expect(callbacks.onError).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'invalid_response' }),
+    );
+  });
+
   it('uses the active response for idless completions in successive direct turns', async () => {
     const socket = new FakeSocket();
     const callbacks = {

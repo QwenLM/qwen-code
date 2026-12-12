@@ -248,12 +248,12 @@ describe('createServeApp lazy-route wiring regressions', () => {
     } as never);
 
     await vi.waitFor(() => expect(mountSpy).toHaveBeenCalledTimes(1));
-    expect(typeof mountSpy.mock.calls[0]?.[1].isStopped).toBe('function');
-    expect(mountSpy.mock.calls[0]?.[1].isStopped?.()).toBe(false);
+    expect(mountSpy.mock.calls[0]?.[1].stopSignal).toBeInstanceOf(AbortSignal);
+    expect(mountSpy.mock.calls[0]?.[1].stopSignal?.aborted).toBe(false);
 
     await getServeAppLifecycle(app).close();
     expect(stopSpy).toHaveBeenCalledTimes(1);
-    expect(mountSpy.mock.calls[0]?.[1].isStopped?.()).toBe(true);
+    expect(mountSpy.mock.calls[0]?.[1].stopSignal?.aborted).toBe(true);
   });
 
   it('skips mounting memory-import routes when lifecycle closes before the dynamic import settles', async () => {

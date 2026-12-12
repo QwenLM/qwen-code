@@ -51,10 +51,11 @@ export interface LazyRouteMountOptions {
   /**
    * Loads the route module and registers its handlers onto the provided router.
    * May return a synchronous or asynchronous cleanup callback invoked on shutdown.
+   * `stopSignal` aborts synchronously when `stop()` or `stopSync()` is called.
    */
   register: (
     app: Application,
-    isStopped: () => boolean,
+    stopSignal: AbortSignal,
   ) => Promise<void | (() => void | Promise<void>)>;
 }
 
@@ -86,16 +87,28 @@ export function mountLazyRoutes(
 ): LazyRouteHandle {
   let routerPromise: Promise<Router> | undefined;
   let stopFn: (() => void | Promise<void>) | undefined;
-  let stopped = false;
+  let stopPromise: Promise<void> | undefined;
+  const stopController = new AbortController();
 
-  const invokeStop = (): void | Promise<void> => {
-    const fn = stopFn;
-    stopFn = undefined;
-    return fn?.();
+  const invokeStop = (): Promise<void> => {
+    if (!stopPromise) {
+      const fn = stopFn;
+      stopFn = undefined;
+      if (!fn) return Promise.resolve();
+      try {
+        stopPromise = Promise.resolve(fn());
+      } catch (err) {
+        stopPromise = Promise.reject(err);
+      }
+    }
+    return stopPromise;
   };
 
   const ensureLoaded = (): Promise<Router> => {
     if (!routerPromise) {
+      if (stopController.signal.aborted) {
+        return Promise.resolve(express.Router());
+      }
       routerPromise = (async () => {
         const router = express.Router();
         // Forward `app.locals` so route registrars that inspect or populate
@@ -106,12 +119,12 @@ export function mountLazyRoutes(
         });
         const cleanup = await options.register(
           router as unknown as Application,
-          () => stopped,
+          stopController.signal,
         );
         if (typeof cleanup === 'function') {
           stopFn = cleanup;
-          if (stopped) {
-            await invokeStop();
+          if (stopController.signal.aborted) {
+            void invokeStop().catch(() => {});
           }
         }
         return router;
@@ -136,7 +149,7 @@ export function mountLazyRoutes(
   });
 
   const stop = async (): Promise<void> => {
-    stopped = true;
+    stopController.abort();
     const pending = routerPromise;
     if (pending) {
       await pending.catch(() => {});
@@ -145,9 +158,9 @@ export function mountLazyRoutes(
   };
 
   const stopSync = (): void => {
-    stopped = true;
+    stopController.abort();
     if (stopFn) {
-      void Promise.resolve(invokeStop()).catch(() => {});
+      void invokeStop().catch(() => {});
     }
   };
 

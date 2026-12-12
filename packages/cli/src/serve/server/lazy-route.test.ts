@@ -295,6 +295,68 @@ describe('lazy-route lifecycle and safety primitives', () => {
       expect(loadedCleanup).toHaveBeenCalledTimes(1);
       await new Promise((r) => setTimeout(r, 10));
     });
+
+    it('shares async cleanup across concurrent stop()/stopSync(), propagates cleanup rejection, and skips registration after idle stop()', async () => {
+      // 1) Concurrent stop() and stopSync()+stop() wait for async cleanup to finish.
+      const sharedApp = express();
+      const cleanupGate = deferred();
+      const cleanup = vi.fn(() => cleanupGate.promise);
+      const sharedHandle = mountLazyRoutes(sharedApp, {
+        match: (req) => req.path === '/shared-stop',
+        register: async () => cleanup,
+      });
+      await sharedHandle.ensureLoaded();
+      let secondResolved = false;
+      sharedHandle.stopSync();
+      const stop1 = sharedHandle.stop();
+      const stop2 = sharedHandle.stop().then(() => {
+        secondResolved = true;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(secondResolved).toBe(false);
+      cleanupGate.resolve();
+      await Promise.all([stop1, stop2]);
+      expect(secondResolved).toBe(true);
+
+      // 2) Rejecting async cleanup during an in-flight stop() propagates to stop()
+      //    and does not clear routerPromise for a second registration.
+      const rejectApp = express();
+      const registerGate = deferred();
+      const failingRegister = vi.fn(async () => async () => {
+        throw new Error('drain exploded');
+      });
+      const rejectHandle = mountLazyRoutes(rejectApp, {
+        match: (req) => req.path === '/reject-cleanup',
+        register: async () => {
+          await registerGate.promise;
+          return failingRegister();
+        },
+      });
+      const inFlight = rejectHandle.ensureLoaded();
+      const stopping = rejectHandle.stop();
+      registerGate.resolve();
+      await inFlight;
+      await expect(stopping).rejects.toThrow('drain exploded');
+      await rejectHandle.ensureLoaded();
+      expect(failingRegister).toHaveBeenCalledTimes(1);
+
+      // 3) An idle stop() prevents late ensureLoaded() or late matching HTTP from registering.
+      const lateApp = express();
+      const lateRegister = vi.fn(async (r: express.Application) => {
+        r.get('/late', (_req, res) => res.json({ ok: true }));
+      });
+      const lateHandle = mountLazyRoutes(lateApp, {
+        match: (req) => req.path === '/late',
+        register: lateRegister,
+      });
+      await lateHandle.stop();
+      await lateHandle.ensureLoaded();
+      const lateRes = await request(lateApp).get('/late');
+      expect(lateRes.status).toBe(404);
+      expect(lateRegister).not.toHaveBeenCalled();
+    });
   });
 
   describe('createLazyVoiceWsConnectionHandler (R1-3)', () => {

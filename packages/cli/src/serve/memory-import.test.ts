@@ -766,4 +766,113 @@ describe('selected-workspace memory import HTTP', () => {
       await stopResumed();
     }
   });
+  it('shares a single stopSignal across mountLazyRoutes and MemoryImportService without marking items failed during stop()', async () => {
+    const h = await setup();
+    const invoke = vi.mocked(h.secondary.bridge.invokeWorkspaceCommand);
+    const originalModel = invoke.getMockImplementation()!;
+    invoke.mockRejectedValueOnce(new Error('Synthetic interruption'));
+    const base = '/workspaces/secondary/memory/import';
+    const submitted = await request(h.app)
+      .post(`${base}/batches`)
+      .set('x-confirm', 'yes')
+      .send({
+        source,
+        selection: selection(),
+        idempotencyKey: 'unified-stop-signal',
+      });
+    expect((await terminal(h.app, base, submitted.body.id))['status']).toBe(
+      'partial',
+    );
+    const owner = createHash('sha256')
+      .update(path.resolve(h.secondary.workspaceCwd))
+      .digest('hex');
+    const taskPath = path.join(
+      h.secondary.sessionRuntimeBaseDir,
+      'memory-import',
+      'batches',
+      owner,
+      submitted.body.id,
+      'task.json',
+    );
+    const queued = JSON.parse(await fs.readFile(taskPath, 'utf8'));
+    queued.status = 'queued';
+    queued.items[0].status = 'pending';
+    delete queued.items[0].reason;
+    await fs.writeFile(taskPath, JSON.stringify(queued));
+    invoke.mockImplementation(originalModel);
+    invoke.mockClear();
+
+    const app = express();
+    const handle = mountLazyRoutes(app, {
+      match: (req) =>
+        /^\/workspaces\/[^/]+\/memory\/import(?:\/|$)/i.test(req.path),
+      register: async (r, stopSignal) =>
+        mountMemoryImportRoutes(r, {
+          workspaceRegistry: h.registry,
+          mutate: () => (_req, _res, next) => next(),
+          stopSignal,
+        }),
+    });
+    await handle.ensureLoaded();
+    await handle.stop();
+
+    const persisted = JSON.parse(await fs.readFile(taskPath, 'utf8'));
+    expect(persisted.status).not.toBe('partial');
+    expect(persisted.status).not.toBe('cancelled');
+    expect(persisted.items[0].status).not.toBe('failed');
+  });
+  it('drains concurrent HTTP submit and retry locks before stop() resolves', async () => {
+    const h = await setup();
+    const base = '/workspaces/secondary/memory/import';
+    const app = express();
+    app.use(express.json());
+    const stop = mountMemoryImportRoutes(app, {
+      workspaceRegistry: h.registry,
+      mutate: () => (_req, _res, next) => next(),
+    });
+
+    const originalSubmit = MemoryImportService.prototype.submit;
+    let enteredSubmit!: () => void;
+    const submitEntered = new Promise<void>((resolve) => {
+      enteredSubmit = resolve;
+    });
+    let releaseSubmit!: () => void;
+    const submitGate = new Promise<void>((resolve) => {
+      releaseSubmit = resolve;
+    });
+    const submitSpy = vi
+      .spyOn(MemoryImportService.prototype, 'submit')
+      .mockImplementationOnce(async function (
+        this: MemoryImportService,
+        ...args
+      ) {
+        enteredSubmit();
+        await submitGate;
+        return originalSubmit.apply(this, args);
+      });
+
+    const httpReq = request(app)
+      .post(`${base}/batches`)
+      .send({
+        source,
+        selection: selection(),
+        idempotencyKey: 'concurrent-http-stop',
+      })
+      .then((res) => res);
+    await submitEntered;
+
+    let stopResolved = false;
+    const stopPromise = stop().then(() => {
+      stopResolved = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(stopResolved).toBe(false);
+
+    releaseSubmit();
+    const [httpRes] = await Promise.all([httpReq, stopPromise]);
+    expect(stopResolved).toBe(true);
+    expect(submitSpy).toHaveBeenCalledTimes(1);
+    expect(httpRes.status).toBe(503);
+  });
 });
