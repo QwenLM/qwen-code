@@ -1146,6 +1146,74 @@ describe('workflow wiring', () => {
     assert.deepEqual(await scan(), expected);
   });
 
+  it('enqueues every open PR when two share a head commit', async () => {
+    const script = readFileSync(
+      join(repoRoot, '.github/workflows/approval-gate-reconcile.yml'),
+      'utf8',
+    )
+      .split('script: |\n')[1]
+      .split('\n\n  reconcile:')[0];
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+    const discover = new AsyncFunction('github', 'context', script);
+    const fork = (number) => ({
+      number,
+      isCrossRepository: true,
+      headRefOid: HEAD,
+      reviews: {
+        nodes: [
+          {
+            submittedAt: '2026-12-12T05:38:30Z',
+            author: { login: 'maintainer', __typename: 'User' },
+            authorAssociation: 'COLLABORATOR',
+          },
+        ],
+      },
+      timelineItems: { nodes: [] },
+    });
+    let statusReads = 0;
+    const github = {
+      rest: {
+        actions: {},
+        repos: {
+          listCommitStatusesForRef: async () => {
+            statusReads += 1;
+            // A completed evaluation of the sibling PR, newer than the held
+            // signal, would push the cutoff past both PRs' reviews.
+            return {
+              data: [
+                {
+                  context: CONTEXT,
+                  description: '1/1 non-bot approvals',
+                  created_at: '2026-12-12T06:00:03Z',
+                },
+                {
+                  context: CONTEXT,
+                  description: 'Evaluating approvals',
+                  created_at: '2026-12-12T06:00:00Z',
+                },
+              ],
+            };
+          },
+        },
+      },
+      paginate: async () => [
+        {
+          head_branch: 'fix/omni',
+          head_sha: HEAD,
+          created_at: '2026-12-12T05:38:33Z',
+        },
+      ],
+      graphql: async () => ({
+        repository: { pullRequests: { nodes: [fork(19891), fork(20090)] } },
+      }),
+    };
+    assert.deepEqual(await discover(github, { repo: {} }), [
+      { pr: '19891', sha: HEAD },
+      { pr: '20090', sha: HEAD },
+    ]);
+    assert.equal(statusReads, 0);
+  });
+
   it('pins the signal run-name, permissions, and whole job if expression', () => {
     const runName = /^run-name:\s*'([^']+)'$/m.exec(signalYml)?.[1];
     assert.equal(

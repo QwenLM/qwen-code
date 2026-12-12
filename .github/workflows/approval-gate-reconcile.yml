@@ -37,7 +37,7 @@ jobs:
               event: 'pull_request_review', status: 'action_required',
               created: '>=' + since, per_page: 100,
             })
-            const prs = new Map()
+            const candidates = []
             for (const branch of new Set(runs.map(r => r.head_branch).filter(Boolean))) {
               const { repository } = await github.graphql(`
                 query($owner: String!, $repo: String!, $branch: String!) {
@@ -65,21 +65,34 @@ jobs:
                   r.author?.__typename === 'User' && !/^qwen-(?:.*-)?bot$/i.test(r.author.login))
                 const dismissals = pr.timelineItems.nodes
                 if (!reviews.length && !dismissals.length) continue
+                candidates.push({ number: pr.number, sha, signals, reviews, dismissals })
+              }
+            }
 
-                // A dismissal can land after the review read but before the verdict.
-                // Only the start of a completed evaluation is a safe cutoff.
-                const { data } = await github.rest.repos.listCommitStatusesForRef({
-                  ...context.repo, ref: sha, per_page: 100,
-                })
-                const [latest, start] = data.filter(s => s.context === 'Approval gate')
-                const completed = latest && !latest.description?.startsWith('Evaluating approvals')
-                const cutoff = completed && start?.description === 'Evaluating approvals'
-                  ? Date.parse(start.created_at) : 0
-                if (!signals.some(r => Date.parse(r.created_at) >= cutoff)) continue
-                if (dismissals.some(e => Date.parse(e.createdAt) >= cutoff) ||
-                    reviews.some(r => Date.parse(r.submittedAt) >= cutoff)) {
-                  prs.set(pr.number, { pr: String(pr.number), sha })
-                }
+            // `Approval gate` statuses are commit-level and carry no PR identity,
+            // so a shared head commit makes the history unattributable. Enqueue
+            // those instead of risking a skip; the gate re-reads live state.
+            const heads = candidates.map(c => c.sha)
+            const prs = new Map()
+            for (const { number, sha, signals, reviews, dismissals } of candidates) {
+              if (heads.indexOf(sha) !== heads.lastIndexOf(sha)) {
+                prs.set(number, { pr: String(number), sha })
+                continue
+              }
+
+              // A dismissal can land after the review read but before the verdict.
+              // Only the start of a completed evaluation is a safe cutoff.
+              const { data } = await github.rest.repos.listCommitStatusesForRef({
+                ...context.repo, ref: sha, per_page: 100,
+              })
+              const [latest, start] = data.filter(s => s.context === 'Approval gate')
+              const completed = latest && !latest.description?.startsWith('Evaluating approvals')
+              const cutoff = completed && start?.description === 'Evaluating approvals'
+                ? Date.parse(start.created_at) : 0
+              if (!signals.some(r => Date.parse(r.created_at) >= cutoff)) continue
+              if (dismissals.some(e => Date.parse(e.createdAt) >= cutoff) ||
+                  reviews.some(r => Date.parse(r.submittedAt) >= cutoff)) {
+                prs.set(number, { pr: String(number), sha })
               }
             }
             return [...prs.values()]
