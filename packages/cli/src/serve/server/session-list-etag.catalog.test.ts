@@ -627,4 +627,74 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     const single = await get('size=20').expect(200);
     expect(single.headers['cache-control']).toBe('private, no-cache');
   });
+
+  it('isolates batch catalog ETags and member order between createdAt and recencyAt', async () => {
+    await writeTranscript(
+      chatsDirA,
+      workspaceA,
+      sessionA,
+      'older',
+      '2026-06-01T00:01:00.000Z',
+    );
+    await writeTranscript(
+      chatsDirA,
+      workspaceA,
+      sessionB,
+      'newer',
+      '2026-06-01T00:02:00.000Z',
+    );
+    liveSessions = [
+      {
+        sessionId: sessionA,
+        workspaceCwd: workspaceA,
+        createdAt: '2026-06-01T00:01:00.000Z',
+        recencyAt: '2026-06-01T00:10:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: false,
+      },
+    ];
+    const { post } = makePrimaryApp();
+    const recency = await post({
+      workspaces: [{ workspace: workspaceA }],
+      options: { size: 20, sortBy: 'recencyAt' },
+      includeGroups: false,
+    }).expect(200);
+    expect(
+      recency.body.workspaces[0].sessions.map(
+        (s: { sessionId: string }) => s.sessionId,
+      ),
+    ).toEqual([sessionA, sessionB]);
+
+    const created = await post({
+      workspaces: [
+        { workspace: workspaceA, etag: recency.body.workspaces[0].etag },
+      ],
+      options: { size: 20, sortBy: 'createdAt' },
+      includeGroups: false,
+    }).expect(200);
+    expect(created.body.workspaces[0].notModified).toBeUndefined();
+    expect(
+      created.body.workspaces[0].sessions.map(
+        (s: { sessionId: string }) => s.sessionId,
+      ),
+    ).toEqual([sessionB, sessionA]);
+
+    const createdSettledEtag = await settleFastRecord(
+      post,
+      workspaceA,
+      { size: 20, sortBy: 'createdAt' },
+      false,
+      created.body.workspaces[0].etag,
+    );
+    const created304 = await post({
+      workspaces: [{ workspace: workspaceA, etag: createdSettledEtag }],
+      options: { size: 20, sortBy: 'createdAt' },
+      includeGroups: false,
+    }).expect(200);
+    expect(created304.body.workspaces[0]).toMatchObject({
+      status: 304,
+      notModified: true,
+      etag: createdSettledEtag,
+    });
+  });
 });
