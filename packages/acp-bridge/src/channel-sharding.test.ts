@@ -11,6 +11,7 @@ import {
   DEFAULT_SHARD_RSS_HIGH_WATER_FRACTION,
   ShardStartupCoordinator,
   deriveShardRssHighWaterBytes,
+  describeShardCandidateFor,
   resolveMaxSessionsPerChild,
   resolveShardMemoryHighWaterBytes,
   selectFallbackHealthyShard,
@@ -241,5 +242,72 @@ describe('channel-sharding policy helpers', () => {
         hasNoChannelWork: () => true,
       }),
     ).toBeUndefined();
+  });
+
+  it('kicks an RSS refresh for an unsampled shard without treating it as over high-water', () => {
+    let refreshes = 0;
+    const described = describeShardCandidateFor(
+      { retireWhenSessionsDrain: false, emptyReapPending: false },
+      {
+        sessionIds: { size: 2 },
+        sessionSpawnsInFlight: 0,
+        pendingRestoreIds: { size: 0 },
+        unsettledAbandonedRestores: { size: 0 },
+        unsettledAbandonedNewSessions: { size: 0 },
+      },
+      {
+        unavailable: false,
+        rssBytes: undefined,
+        highWaterEnabled: true,
+        refreshRss: async () => {
+          refreshes += 1;
+        },
+      },
+    );
+    // The daemon only samples while a client watches, so this kick is what
+    // makes RSS-based overflow reachable at all. An unsampled shard must stay
+    // selectable rather than being read as over the high-water mark.
+    expect(refreshes).toBe(1);
+    expect(described.rssBytes).toBeUndefined();
+    expect(described.healthy).toBe(true);
+    expect(described.load).toBe(2);
+    expect(
+      selectShardForFreshSession(
+        [
+          {
+            info: 'unsampled',
+            load: described.load,
+            healthy: described.healthy,
+            dying: false,
+            retiring: described.retiring,
+            isPrimary: true,
+          },
+        ],
+        { maxSessionsPerChild: 8, rssHighWaterBytes: 1 },
+      ),
+    ).toBe('unsampled');
+  });
+
+  it('releases a startup slot when the startup promise rejects', async () => {
+    const coordinator = new ShardStartupCoordinator<string>();
+    let rejectFirst!: (error: unknown) => void;
+    const firstPromise = new Promise<string>((_, reject) => {
+      rejectFirst = reject;
+    });
+    const r0 = coordinator.register(firstPromise, 1);
+    const r1 = coordinator.tryReserve(1);
+    expect(r1).toBeUndefined();
+    rejectFirst(new Error('factory failed'));
+    await firstPromise.catch(() => undefined);
+    await Promise.resolve();
+    // A rejected startup must free its slot, otherwise every later create in
+    // the workspace waits on a startup that can never fulfil.
+    expect(coordinator.size).toBe(0);
+    r0.release();
+    const next = coordinator.tryReserve(1);
+    expect(next).toBeUndefined();
+    const fresh = coordinator.register(Promise.resolve('shard-2'), 1);
+    expect(coordinator.size).toBe(1);
+    fresh.release();
   });
 });

@@ -142,6 +142,10 @@ describe('workspace runtime changes on sibling ACP shards', () => {
       '/user-scope',
     ]);
     const initial = ownerWithDirectories(['/session-cwd'], '/session-cwd');
+    // A session that /cd'd into the revoked path: without this owner the two
+    // `not.toContain` assertions below hold by construction and the
+    // initial-directory guard could be deleted with the suite still green.
+    const rooted = ownerWithDirectories(['/revoked', '/other'], '/revoked');
 
     const result = await applyWorkspaceRuntimeChange(
       {
@@ -151,14 +155,19 @@ describe('workspace runtime changes on sibling ACP shards', () => {
         cwd: '/primary',
         path: '/revoked',
       },
-      [fixture.owner, initial.owner],
+      [fixture.owner, initial.owner, rooted.owner],
     );
 
     expect(fixture.current.sort()).toEqual(['/primary', '/user-scope']);
     expect(initial.current).toEqual(['/session-cwd']);
+    expect(rooted.current).toEqual(['/revoked', '/other']);
     expect(fixture.actions).toContain('remove:/revoked');
     expect(fixture.actions).not.toContain('remove:/user-scope');
     expect(initial.actions).not.toContain('remove:/session-cwd');
+    expect(rooted.actions).not.toContain('remove:/revoked');
+    expect((result as { warnings?: string[] }).warnings).toContain(
+      'A session keeps /revoked as its working directory',
+    );
     expect(fixture.actions).toContain('refresh-memory');
     expect(fixture.actions).toContain('refresh-model');
     expect(result).toMatchObject({ revision: 4, acknowledged: true });
