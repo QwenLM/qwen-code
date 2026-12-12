@@ -1262,12 +1262,13 @@ describe('DaemonStatusDialog', () => {
     for (const h of container!.querySelectorAll('h3')) {
       expect(h.querySelector('button')).toBeNull();
     }
-    // The two highest-value disambiguations render in the DOM: the model-health
-    // errors-vs-retries explanation, and that the HTTP "Requests" chart is NOT
-    // model calls (resolving the "two errors charts" confusion).
-    const text = container!.textContent ?? '';
-    expect(text).toContain('Each failed attempt = 1 error');
-    expect(text).toContain('NOT model calls');
+    // The two highest-value disambiguations ride on the triggers' aria-labels;
+    // the bubble is portaled and only mounts when opened.
+    const labels = helpButtons
+      .map((b) => b.getAttribute('aria-label') ?? '')
+      .join(' ');
+    expect(labels).toContain('Each failed attempt = 1 error');
+    expect(labels).toContain('NOT model calls');
     expect(
       container!.querySelector(
         'button[aria-label*="Provider-side LLM failures"]',
