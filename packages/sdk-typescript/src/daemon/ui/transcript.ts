@@ -81,6 +81,15 @@ const truncationCallbacks = new WeakMap<
   DaemonTranscriptState,
   NonNullable<DaemonTranscriptReducerOptions['onTruncation']>
 >();
+// Tracks FIFO order of TRIMMED_* sentinel keys so trimTranscriptState can
+// update and cap trimmed indexes in O(evicted) instead of scanning every
+// entry on every eviction. States created outside createDaemonTranscriptState
+// fall back to a full scan once and then populate these sets.
+const trimmedToolCallIdSets = new WeakMap<DaemonTranscriptState, Set<string>>();
+const trimmedPermissionRequestIdSets = new WeakMap<
+  DaemonTranscriptState,
+  Set<string>
+>();
 type TimestampFormatOptions = {
   locale?: string;
   timeZone?: string;
@@ -114,6 +123,8 @@ export function createDaemonTranscriptState(
     retainSubagentBlocks: opts.retainSubagentBlocks ?? true,
   };
   if (opts.onTruncation) truncationCallbacks.set(state, opts.onTruncation);
+  trimmedToolCallIdSets.set(state, new Set());
+  trimmedPermissionRequestIdSets.set(state, new Set());
   return state;
 }
 
@@ -188,6 +199,41 @@ export function appendLocalUserTranscriptMessage(
   return trimTranscriptState(next);
 }
 
+export function updateLocalUserTranscriptMessage(
+  state: DaemonTranscriptState,
+  blockId: string,
+  patch: {
+    files?: Array<{
+      name: string;
+      mimeType: string;
+      data?: Blob;
+      text?: string;
+      attachmentId?: string;
+    }>;
+  },
+  opts: DaemonTranscriptReducerOptions = {},
+): DaemonTranscriptState {
+  const index = state.blockIndexById[blockId];
+  if (index === undefined) return state;
+  const existing = state.blocks[index];
+  if (!existing || existing.kind !== 'user') return state;
+  const next = cloneTranscriptState(state, opts);
+  const updated: DaemonTextTranscriptBlock = { ...existing };
+  if (patch.files !== undefined) {
+    if (patch.files.length > 0) {
+      updated.files = [...patch.files];
+    } else {
+      delete updated.files;
+    }
+  }
+  takeBlocksOwnership(next);
+  (next.blocks as DaemonTranscriptBlock[])[index] = updated;
+  next.retainedBytes =
+    Math.max(0, next.retainedBytes - estimateBlockBytes(existing)) +
+    estimateBlockBytes(updated);
+  return trimTranscriptState(next);
+}
+
 // Freeze retained COW collections at the dispatch boundary to catch consumers
 // that mutate a shared snapshot (see reduceDaemonTranscriptEvents). This is a
 // dev/CI safety net; the reducer's own ownership discipline does not depend on
@@ -237,6 +283,31 @@ export function reduceDaemonTranscriptEvents(
     Object.freeze(result.toolProgress);
   }
   return result;
+}
+
+export function applyOfflineDaemonTranscriptEvents(
+  state: DaemonTranscriptState,
+  events: readonly DaemonUiEvent[],
+  opts: DaemonTranscriptReducerOptions = {},
+): DaemonTranscriptState {
+  if (events.length === 0) return state;
+  // Offline projection owns `state` exclusively and never shares intermediate
+  // snapshots, so mutating in place avoids O(N²) cloning of side indexes.
+  if (opts.now !== undefined) state.now = opts.now;
+  if (opts.maxBlocks !== undefined) state.maxBlocks = opts.maxBlocks;
+  if (opts.maxRetainedBytes !== undefined) {
+    state.maxRetainedBytes = opts.maxRetainedBytes;
+  }
+  if (opts.retainSubagentBlocks !== undefined) {
+    state.retainSubagentBlocks = opts.retainSubagentBlocks;
+  }
+  if (opts.onTruncation !== undefined) {
+    truncationCallbacks.set(state, opts.onTruncation);
+  }
+  ownedBlocks.set(state, state.blocks);
+  ownedBlockIndexes.set(state, state.blockIndexById);
+  for (const event of events) applyDaemonTranscriptEvent(state, event);
+  return trimTranscriptState(state, false);
 }
 
 export function finalizeOfflineDaemonTranscriptState(
@@ -556,7 +627,13 @@ function applyDaemonTranscriptEvent(
       // (no wire round-trip).
       next.lastFollowupSuggestion = {
         suggestion: event.suggestion,
+        ...(event.suggestions && event.suggestions.length > 0
+          ? { suggestions: event.suggestions }
+          : {}),
         promptId: event.promptId,
+        ...(event.daemonPromptId
+          ? { daemonPromptId: event.daemonPromptId }
+          : {}),
       };
       break;
     case 'session.replay_complete':
@@ -1139,7 +1216,11 @@ function upsertToolBlock(
       existing.subagentSessionReady =
         existing.subagentSessionReady === true || event.subagentSessionReady;
     }
-    if (event.title !== undefined) existing.title = event.title;
+    if (event.title !== undefined) {
+      existing.title = event.title;
+      if (event.titleIsMachine === undefined) delete existing.titleIsMachine;
+      else existing.titleIsMachine = event.titleIsMachine;
+    }
     if (event.status !== undefined) existing.status = event.status;
     if (event.rawInput !== undefined) {
       existing.preview = createDaemonToolPreview(event.rawInput, {
@@ -1289,6 +1370,9 @@ function upsertToolBlock(
     ...(event.startedAt !== undefined ? { startedAt: event.startedAt } : {}),
     ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
     title: event.title ?? toolName ?? event.toolKind ?? 'Tool',
+    ...(event.title !== undefined && event.titleIsMachine !== undefined
+      ? { titleIsMachine: event.titleIsMachine }
+      : {}),
     status: event.status ?? 'pending',
     preview: createDaemonToolPreview(event.rawInput, {
       title: event.title,
@@ -1336,6 +1420,7 @@ function upsertToolBlock(
   };
   appendBlock(state, block);
   state.toolBlockByCallId[event.toolCallId] = block.id;
+  trimmedToolCallIdSets.get(state)?.delete(event.toolCallId);
   // PR-K back-fill: if any previously created child block recorded this
   // tool call as its parent (child-before-parent ordering) but couldn't
   // resolve `parentBlockId` at the time, fill it in now. Cheap O(n) scan;
@@ -1409,6 +1494,7 @@ function discardToolBlock(
   ownedBlocks.set(state, state.blocks);
   ownedBlockIndexes.set(state, state.blockIndexById);
   delete state.toolBlockByCallId[toolCallId];
+  trimmedToolCallIdSets.get(state)?.delete(toolCallId);
   delete state.toolProgress[toolCallId];
   if (state.currentToolCallId === toolCallId) {
     state.currentToolCallId = undefined;
@@ -1670,6 +1756,7 @@ function upsertPermissionBlock(
   };
   appendBlock(state, block);
   state.permissionBlockByRequestId[event.requestId] = block.id;
+  trimmedPermissionRequestIdSets.get(state)?.delete(event.requestId);
   clearActiveText(state);
 }
 
@@ -1730,6 +1817,7 @@ function resolvePermissionBlock(
   };
   appendBlock(state, block);
   state.permissionBlockByRequestId[event.requestId] = block.id;
+  trimmedPermissionRequestIdSets.get(state)?.delete(event.requestId);
   clearActiveText(state);
 }
 
@@ -2035,6 +2123,14 @@ function cloneTranscriptState(
   };
   const onTruncation = opts.onTruncation ?? truncationCallbacks.get(state);
   if (onTruncation) truncationCallbacks.set(next, onTruncation);
+  if (!shareSideIndexes) {
+    const trimmedTools = trimmedToolCallIdSets.get(state);
+    if (trimmedTools) trimmedToolCallIdSets.set(next, new Set(trimmedTools));
+    const trimmedPerms = trimmedPermissionRequestIdSets.get(state);
+    if (trimmedPerms) {
+      trimmedPermissionRequestIdSets.set(next, new Set(trimmedPerms));
+    }
+  }
   return next;
 }
 
@@ -2150,7 +2246,6 @@ function trimTranscriptState(
   state.retainedBytes = Math.max(0, bytes);
   const blocks =
     removeCount > 0 ? retainedBlocks.slice(removeCount) : retainedBlocks;
-  const keptIds = new Set(blocks.map((block) => block.id));
   state.blocks = blocks;
   state.blockIndexById = rebuildDaemonTranscriptBlockIndex(blocks);
   // Trim replaces both collections with fresh objects; register ownership so
@@ -2172,65 +2267,178 @@ function trimTranscriptState(
       state.permissionBlockByRequestId,
     );
   }
-  for (const [toolCallId, blockId] of Object.entries(state.toolBlockByCallId)) {
-    if (!keptIds.has(blockId)) {
-      state.toolBlockByCallId[toolCallId] = TRIMMED_TOOL_BLOCK_ID;
-    }
-  }
-  pruneTrimmedToolIndexes(state);
-  for (const [toolCallId] of Object.entries(
-    state.trimmedToolNotificationByCallId,
-  )) {
-    if (state.toolBlockByCallId[toolCallId] !== TRIMMED_TOOL_BLOCK_ID) {
-      delete state.trimmedToolNotificationByCallId[toolCallId];
-    }
-  }
-  for (const [requestId, blockId] of Object.entries(
-    state.permissionBlockByRequestId,
-  )) {
-    if (!keptIds.has(blockId)) {
-      state.permissionBlockByRequestId[requestId] = TRIMMED_PERMISSION_BLOCK_ID;
-    }
-  }
-  pruneTrimmedPermissionIndexes(state);
-  // PR-K: tool blocks that survived trimming may still reference a
-  // `parentBlockId` whose parent was just trimmed. The dangling id no
-  // longer resolves via `blockIndexById`. Null it to give renderers a
-  // clear "parent gone" signal. `parentToolCallId` stays — selectors keyed
-  // on tool call id (not block id) survive trimming, and a downstream
-  // re-fetch could resurrect the relationship if the parent ever
-  // re-enters state via replay.
-  for (const block of state.blocks) {
-    if (block.kind !== 'tool') continue;
-    if (block.parentBlockId && !keptIds.has(block.parentBlockId)) {
-      const writable = getWritableBlockById(state, block.id);
-      if (writable?.kind === 'tool') {
-        writable.parentBlockId = undefined;
+  const trackedTrimmedTools = sideIndexesShared
+    ? undefined
+    : trimmedToolCallIdSets.get(state);
+  const trackedTrimmedPerms = sideIndexesShared
+    ? undefined
+    : trimmedPermissionRequestIdSets.get(state);
+  if (trackedTrimmedTools && trackedTrimmedPerms) {
+    const evictedIds = new Set<string>(droppedModLogs);
+    let evictedToolBlockIds: Set<string> | undefined;
+    for (let i = 0; i < removeCount; i += 1) {
+      const evicted = retainedBlocks[i]!;
+      evictedIds.add(evicted.id);
+      if (evicted.kind === 'tool') {
+        (evictedToolBlockIds ??= new Set()).add(evicted.id);
+        if (state.toolBlockByCallId[evicted.toolCallId] === evicted.id) {
+          state.toolBlockByCallId[evicted.toolCallId] = TRIMMED_TOOL_BLOCK_ID;
+          trackedTrimmedTools.add(evicted.toolCallId);
+        }
+      } else if (evicted.kind === 'permission') {
+        if (
+          state.permissionBlockByRequestId[evicted.requestId] === evicted.id
+        ) {
+          state.permissionBlockByRequestId[evicted.requestId] =
+            TRIMMED_PERMISSION_BLOCK_ID;
+          trackedTrimmedPerms.add(evicted.requestId);
+        }
       }
     }
-  }
-  if (!keptIds.has(state.activeUserBlockId ?? '')) {
-    state.activeUserBlockId = undefined;
-  }
-  if (!keptIds.has(state.activeAssistantBlockId ?? '')) {
-    state.activeAssistantBlockId = undefined;
-  }
-  if (!keptIds.has(state.activeThoughtBlockId ?? '')) {
-    state.activeThoughtBlockId = undefined;
-  }
-  for (const [parentId, blockId] of Object.entries(
-    state.activeAssistantBlockByParent,
-  )) {
-    if (!keptIds.has(blockId)) {
-      delete state.activeAssistantBlockByParent[parentId];
+    const maxTrimmedEntries = Math.max(0, state.maxBlocks);
+    while (trackedTrimmedTools.size > maxTrimmedEntries) {
+      const oldest = trackedTrimmedTools.values().next().value;
+      if (oldest === undefined) break;
+      trackedTrimmedTools.delete(oldest);
+      if (state.toolBlockByCallId[oldest] === TRIMMED_TOOL_BLOCK_ID) {
+        delete state.toolBlockByCallId[oldest];
+      }
+      delete state.trimmedToolNotificationByCallId[oldest];
     }
-  }
-  for (const [parentId, blockId] of Object.entries(
-    state.activeThoughtBlockByParent,
-  )) {
-    if (!keptIds.has(blockId)) {
-      delete state.activeThoughtBlockByParent[parentId];
+    while (trackedTrimmedPerms.size > maxTrimmedEntries) {
+      const oldest = trackedTrimmedPerms.values().next().value;
+      if (oldest === undefined) break;
+      trackedTrimmedPerms.delete(oldest);
+      if (
+        state.permissionBlockByRequestId[oldest] === TRIMMED_PERMISSION_BLOCK_ID
+      ) {
+        delete state.permissionBlockByRequestId[oldest];
+      }
     }
+    if (evictedToolBlockIds) {
+      for (const block of state.blocks) {
+        if (
+          block.kind === 'tool' &&
+          block.parentBlockId &&
+          evictedToolBlockIds.has(block.parentBlockId)
+        ) {
+          const writable = getWritableBlockById(state, block.id);
+          if (writable?.kind === 'tool') {
+            writable.parentBlockId = undefined;
+          }
+        }
+      }
+    }
+    if (state.activeUserBlockId && evictedIds.has(state.activeUserBlockId)) {
+      state.activeUserBlockId = undefined;
+    }
+    if (
+      state.activeAssistantBlockId &&
+      evictedIds.has(state.activeAssistantBlockId)
+    ) {
+      state.activeAssistantBlockId = undefined;
+    }
+    if (
+      state.activeThoughtBlockId &&
+      evictedIds.has(state.activeThoughtBlockId)
+    ) {
+      state.activeThoughtBlockId = undefined;
+    }
+    for (const [parentId, blockId] of Object.entries(
+      state.activeAssistantBlockByParent,
+    )) {
+      if (evictedIds.has(blockId)) {
+        delete state.activeAssistantBlockByParent[parentId];
+      }
+    }
+    for (const [parentId, blockId] of Object.entries(
+      state.activeThoughtBlockByParent,
+    )) {
+      if (evictedIds.has(blockId)) {
+        delete state.activeThoughtBlockByParent[parentId];
+      }
+    }
+  } else {
+    const keptIds = new Set(blocks.map((block) => block.id));
+    for (const [toolCallId, blockId] of Object.entries(
+      state.toolBlockByCallId,
+    )) {
+      if (!keptIds.has(blockId)) {
+        state.toolBlockByCallId[toolCallId] = TRIMMED_TOOL_BLOCK_ID;
+      }
+    }
+    pruneTrimmedToolIndexes(state);
+    for (const [toolCallId] of Object.entries(
+      state.trimmedToolNotificationByCallId,
+    )) {
+      if (state.toolBlockByCallId[toolCallId] !== TRIMMED_TOOL_BLOCK_ID) {
+        delete state.trimmedToolNotificationByCallId[toolCallId];
+      }
+    }
+    for (const [requestId, blockId] of Object.entries(
+      state.permissionBlockByRequestId,
+    )) {
+      if (!keptIds.has(blockId)) {
+        state.permissionBlockByRequestId[requestId] =
+          TRIMMED_PERMISSION_BLOCK_ID;
+      }
+    }
+    pruneTrimmedPermissionIndexes(state);
+    // PR-K: tool blocks that survived trimming may still reference a
+    // `parentBlockId` whose parent was just trimmed. The dangling id no
+    // longer resolves via `blockIndexById`. Null it to give renderers a
+    // clear "parent gone" signal. `parentToolCallId` stays — selectors keyed
+    // on tool call id (not block id) survive trimming, and a downstream
+    // re-fetch could resurrect the relationship if the parent ever
+    // re-enters state via replay.
+    for (const block of state.blocks) {
+      if (block.kind !== 'tool') continue;
+      if (block.parentBlockId && !keptIds.has(block.parentBlockId)) {
+        const writable = getWritableBlockById(state, block.id);
+        if (writable?.kind === 'tool') {
+          writable.parentBlockId = undefined;
+        }
+      }
+    }
+    if (!keptIds.has(state.activeUserBlockId ?? '')) {
+      state.activeUserBlockId = undefined;
+    }
+    if (!keptIds.has(state.activeAssistantBlockId ?? '')) {
+      state.activeAssistantBlockId = undefined;
+    }
+    if (!keptIds.has(state.activeThoughtBlockId ?? '')) {
+      state.activeThoughtBlockId = undefined;
+    }
+    for (const [parentId, blockId] of Object.entries(
+      state.activeAssistantBlockByParent,
+    )) {
+      if (!keptIds.has(blockId)) {
+        delete state.activeAssistantBlockByParent[parentId];
+      }
+    }
+    for (const [parentId, blockId] of Object.entries(
+      state.activeThoughtBlockByParent,
+    )) {
+      if (!keptIds.has(blockId)) {
+        delete state.activeThoughtBlockByParent[parentId];
+      }
+    }
+    const nextTrimmedTools = new Set<string>();
+    for (const [toolCallId, blockId] of Object.entries(
+      state.toolBlockByCallId,
+    )) {
+      if (blockId === TRIMMED_TOOL_BLOCK_ID) nextTrimmedTools.add(toolCallId);
+    }
+    trimmedToolCallIdSets.set(state, nextTrimmedTools);
+    const nextTrimmedPerms = new Set<string>();
+    for (const [requestId, blockId] of Object.entries(
+      state.permissionBlockByRequestId,
+    )) {
+      if (blockId === TRIMMED_PERMISSION_BLOCK_ID) {
+        nextTrimmedPerms.add(requestId);
+      }
+    }
+    trimmedPermissionRequestIdSets.set(state, nextTrimmedPerms);
   }
   // Fired after the mutation completes so listeners observe the post-trim
   // window (e.g. re-anchoring an exclusive pagination anchor to the oldest
@@ -2425,6 +2633,8 @@ function rebuildTranscriptIndexes(state: DaemonTranscriptState): void {
       delete state.toolProgress[toolCallId];
     }
   }
+  trimmedToolCallIdSets.set(state, new Set());
+  trimmedPermissionRequestIdSets.set(state, new Set());
 }
 
 function appendBlock(
@@ -2822,7 +3032,7 @@ export function selectApprovalMode(
  */
 export function selectLastFollowupSuggestion(
   state: DaemonTranscriptState,
-): { suggestion: string; promptId: string } | undefined {
+): DaemonTranscriptState['lastFollowupSuggestion'] {
   return state.lastFollowupSuggestion;
 }
 

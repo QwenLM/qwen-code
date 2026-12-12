@@ -53,6 +53,7 @@ import {
   ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -72,10 +73,21 @@ import type {
 import {
   isReservedStandaloneSessionSourceType,
   isScheduledTaskRunSource,
+  SUB_SESSION_SOURCE_TYPE,
+  WORKSPACE_SEND_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
 import { isWithinRoot } from '../config/path-comparison.js';
-import { normalizeSessionIdForLookup } from '../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
+import {
+  resolveLinkedWorkspace,
+  streamLinkedLaunch,
+  type DaemonLinkError,
+} from './daemon-link-client.js';
+import {
+  readDaemonLinks as readDaemonLinkFile,
+  type DaemonLink,
+} from './daemon-links.js';
 import type { StandaloneSessionService } from './conversations/standalone-session-service.js';
 import {
   resolveSessionIdForRestore,
@@ -119,7 +131,7 @@ export const MAX_CONCURRENT_SUB_SESSIONS_PER_CALLER = 16;
  * launch is charged to. Overridable via
  * `serve.maxConcurrentSubSessionsTotal`.
  *
- * The default is kept below the bridge's default `maxSessions` (32): a finished sub-session
+ * The default is kept below the bridge's default `maxSessions` (128): a finished sub-session
  * stays registered (idle) for up to `sessionIdleTimeoutMs`, so a total cap at
  * the session-table limit would make the next fan-out wave fail at bridge
  * admission instead of this cap, and starve interactive sessions of slots.
@@ -129,6 +141,10 @@ export const MAX_CONCURRENT_SUB_SESSIONS_TOTAL = 24;
 /** Wall-clock ceiling for `first-turn`: a hung sub-session turn must not block
  * the caller forever. On timeout we return whatever text accumulated so far. */
 const FIRST_TURN_TIMEOUT_MS = 5 * 60_000;
+
+/** A linked target starts its own first-turn timer before it accepts a
+ * launch; this covers only the delivery of its answer. */
+const LINKED_FIRST_TURN_SLACK_MS = 5_000;
 
 const SENT_MODE_DISPATCH_TIMEOUT_MS = 30_000;
 
@@ -159,13 +175,14 @@ const MAX_RESULT_CHARS = 32_000;
 /** Agent-side validation applies to the fully serialized model text. */
 const MAX_SENT_COMPLETION_MODEL_TEXT_CHARS = 32_768;
 
+const SENT_COMPLETION_RESULT_SUFFIX = '</result></task-notification>';
 const SENT_COMPLETION_RESULT_TRUNCATION_MARKER = '\n[…result truncated]';
 
 /** Cap on the session display name (a label, not the full prompt). */
 const MAX_NAME_LENGTH = 60;
 
 /** How many spawned sub-session ids the depth-1 gate remembers. Far above any
- * plausible live sub-session count (`maxSessions` defaults to 32), so eviction
+ * plausible live sub-session count (`maxSessions` defaults to 128), so eviction
  * only ever discards long-reaped sessions. */
 export const MAX_TRACKED_SPAWNED_SESSIONS = 1024;
 
@@ -194,8 +211,9 @@ export interface SubSessionLauncher {
     request: PersonSubSessionRequest,
   ): Promise<CreateSubSessionResult>;
   /**
-   * The `sent` launches this session made that the daemon reports back to
-   * it, newest last. Kept in memory, a bounded number per caller.
+   * The launches this session made that its page lists, newest last: the
+   * `sent` launches the daemon reports back to it, and its `first-turn`
+   * launches. Kept in memory, a bounded number per caller.
    */
   listOutgoing(callerSessionId: string): OutgoingSubSessionTask[];
   /** Stop accepting new sub-sessions (daemon shutdown). Idempotent. */
@@ -210,7 +228,7 @@ export interface PersonSubSessionRequest {
   sessionId?: string;
 }
 
-/** A `sent` launch whose result the daemon reports back to its caller. */
+/** A launch its caller's page lists until the target's turn settles. */
 export interface OutgoingSubSessionTask {
   /** The completion's task id: the session id, or `<session>:<prompt>`. */
   id: string;
@@ -224,6 +242,12 @@ export interface OutgoingSubSessionTask {
   byPerson: boolean;
   /** The target is waiting on a permission or a question. */
   waitingForInput: boolean;
+  /** The linked daemon it runs on; `sessionId` and `workspaceCwd` are there. */
+  daemonLink?: string;
+  workspaceId?: string;
+  workspaceGeneration?: string;
+  /** Contact with the linked daemon was lost, so the final status is unknown. */
+  lostContact?: boolean;
 }
 
 export type OutgoingSubSessionStatus =
@@ -232,19 +256,35 @@ export type OutgoingSubSessionStatus =
   | 'failed'
   | 'cancelled';
 
-/** Records a reported launch on the caller's launcher. */
+/** Records a listed launch on the caller's launcher. */
 interface OutgoingReport {
   readonly signal: AbortSignal;
   reserve(): () => void;
+  /**
+   * For a launch that reports nothing back (first-turn, or a plain sent one).
+   * Counted apart from `reserve`, so it never refuses a send. Undefined past
+   * its own cap: the launch then runs unlisted.
+   */
+  reserveFirstTurn(): (() => void) | undefined;
   started(
     task: Pick<
       OutgoingSubSessionTask,
-      'id' | 'sessionId' | 'workspaceCwd' | 'label' | 'byPerson'
+      | 'id'
+      | 'sessionId'
+      | 'workspaceCwd'
+      | 'label'
+      | 'byPerson'
+      | 'daemonLink'
+      | 'workspaceId'
+      | 'workspaceGeneration'
     >,
     sentRecord?: BridgeSessionExternalRecordRequest,
   ): void;
   waiting(waitingForInput: boolean): void;
-  settled(status: Exclude<OutgoingSubSessionStatus, 'running'>): void;
+  settled(
+    status: Exclude<OutgoingSubSessionStatus, 'running'>,
+    lostContact?: boolean,
+  ): void;
 }
 
 type SentMessageTarget = Pick<
@@ -284,8 +324,25 @@ function sentMessageRecord(
 /** Room for a `/send` message in a record (the child's cap is 65,536). */
 const MAX_SENT_MESSAGE_TEXT_CHARS = 60_000;
 
-/** Outgoing records kept per caller; the oldest settled ones go first. */
+/**
+ * Per caller: running `sent` records, running `first-turn` records, and
+ * records kept; the oldest settled ones go first.
+ */
 export const MAX_OUTGOING_PER_CALLER = 20;
+
+/** A refusal another daemon's launch route answers with its own code. */
+export class SubSessionLaunchRefusal extends Error {
+  constructor(
+    readonly code:
+      | 'too_many'
+      | 'parent_not_persisted'
+      | 'unauthorized'
+      | 'approval_mode_incompatible',
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 /** What a target launcher needs to know about a caller in another workspace. */
 export interface RemoteSubSessionCaller {
@@ -301,6 +358,12 @@ export interface RemoteSubSessionCaller {
   report?: OutgoingReport;
   /** Who sent it, as the target's transcript names it. */
   source?: SubSessionPromptSource;
+  /**
+   * A launch from another daemon. It is counted under `capKey` instead of the
+   * caller session, refused unless the child's parent marker persisted, and
+   * holds its slot until the turn ends rather than until the tool's wait does.
+   */
+  link?: { capKey: string };
 }
 
 /** The sending session, stamped on the prompt the target receives. */
@@ -346,7 +409,22 @@ export type SubSessionWorkspaceResolution =
       workspaceGeneration: string;
       assertCurrent(): void;
     }
-  | { kind: 'refused'; reason: string };
+  | {
+      kind: 'refused';
+      reason: string;
+      code:
+        | 'not_ready'
+        | 'draining'
+        | 'workspace_not_found'
+        | 'workspace_untrusted';
+    };
+
+/** A workspace another session or daemon can start a sub-session in. */
+export interface SubSessionTargetWorkspace {
+  workspaceId: string;
+  workspaceCwd: string;
+  displayName?: string;
+}
 
 export interface CreateSubSessionLauncherOptions {
   getArchiveCoordinator?: () => SessionArchiveCoordinator | undefined;
@@ -380,8 +458,12 @@ export interface CreateSubSessionLauncherOptions {
    * means this launcher cannot run sub-sessions in another workspace.
    */
   resolveWorkspace?: (selector: string) => SubSessionWorkspaceResolution;
+  /** The daemons this daemon's operator linked; defaults to the link file. */
+  readDaemonLinks?: () => DaemonLink[];
   /** Whether this launcher's own workspace is trusted, read per launch. */
   isTrusted?: (bridge: AcpSessionBridge) => boolean;
+  /** Optional lazy resolver for the workspace's `worktree.root` setting (or fail-closed sentinel). */
+  getWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
 }
 
 /**
@@ -400,10 +482,12 @@ export function createSubSessionWorkspaceIndex(
     WorkspaceRuntime,
     { launcher: SubSessionLauncher; workspaceGeneration: string }
   >();
-  const nameable = (registry: WorkspaceRegistry): string =>
+  const targets = (registry: WorkspaceRegistry) =>
     registry
       .list()
-      .filter((runtime) => runtime.trusted && launchers.has(runtime))
+      .filter((runtime) => runtime.trusted && launchers.has(runtime));
+  const nameable = (registry: WorkspaceRegistry): string =>
+    targets(registry)
       .map((runtime) =>
         runtime.displayName
           ? `${runtime.displayName} (${runtime.workspaceCwd})`
@@ -412,14 +496,22 @@ export function createSubSessionWorkspaceIndex(
       .join(', ') || 'none';
   return {
     register(runtime: WorkspaceRuntime, launcher: SubSessionLauncher): void {
-      launchers.set(runtime, { launcher, workspaceGeneration: randomUUID() });
+      // `GET /capabilities` lists the guard id, so a browser can match it.
+      launchers.set(runtime, {
+        launcher,
+        workspaceGeneration: runtime.generationGuard?.id ?? randomUUID(),
+      });
     },
     getLauncher: (runtime: WorkspaceRuntime) =>
       launchers.get(runtime)?.launcher,
     resolve(selector: string): SubSessionWorkspaceResolution {
       const registry = getRegistry();
       if (!registry) {
-        return { kind: 'refused', reason: 'Workspaces are not available yet.' };
+        return {
+          kind: 'refused',
+          code: 'not_ready',
+          reason: 'Workspaces are not available yet.',
+        };
       }
       const runtime =
         registry.getByWorkspaceId(selector) ??
@@ -428,14 +520,28 @@ export function createSubSessionWorkspaceIndex(
           : undefined);
       const registered = runtime && launchers.get(runtime);
       if (!runtime || !registered) {
+        // A workspace that is draining or being replaced has no active
+        // runtime; one whose launcher is not registered is still starting.
+        const entry = runtime
+          ? undefined
+          : (registry.getEntryByWorkspaceId(selector) ??
+            registry.getEntryByWorkspaceCwd(selector));
         return {
           kind: 'refused',
+          code: runtime
+            ? 'not_ready'
+            : entry?.state === 'draining'
+              ? 'draining'
+              : entry && entry.state !== 'removed'
+                ? 'not_ready'
+                : 'workspace_not_found',
           reason: `No registered workspace matches "${selector}". Workspaces you can use: ${nameable(registry)}.`,
         };
       }
       if (!runtime.trusted) {
         return {
           kind: 'refused',
+          code: 'workspace_untrusted',
           reason: `Workspace ${runtime.workspaceCwd} is not trusted. Workspaces you can use: ${nameable(registry)}.`,
         };
       }
@@ -454,6 +560,18 @@ export function createSubSessionWorkspaceIndex(
           }
         },
       };
+    },
+    listTargets(): SubSessionTargetWorkspace[] {
+      const registry = getRegistry();
+      return registry
+        ? targets(registry).map((runtime) => ({
+            workspaceId: runtime.workspaceId,
+            workspaceCwd: runtime.workspaceCwd,
+            ...(runtime.displayName
+              ? { displayName: runtime.displayName }
+              : {}),
+          }))
+        : [];
     },
     isTrusted(workspaceCwd: string, bridge: AcpSessionBridge): boolean {
       const runtime = getRegistry()?.getByWorkspaceCwd(workspaceCwd);
@@ -478,7 +596,8 @@ function delegatedApprovalMode(
     target === ApprovalMode.AUTO ||
     (caller === ApprovalMode.AUTO && target === ApprovalMode.AUTO_EDIT)
   ) {
-    throw new Error(
+    throw new SubSessionLaunchRefusal(
+      'approval_mode_incompatible',
       `Cannot combine caller approval mode "${caller}" with target mode "${target}" for cross-workspace delegation.`,
     );
   }
@@ -560,6 +679,23 @@ function truncateUtf16(value: string, max: number): string {
 /** How much of a person's `/send` message the reply's notification repeats. */
 const MAX_PERSON_MESSAGE_CHARS = 2_000;
 
+function formatSentCompletionModelText(prefix: string, result: string): string {
+  const resultBudget = Math.max(
+    0,
+    MAX_SENT_COMPLETION_MODEL_TEXT_CHARS -
+      prefix.length -
+      SENT_COMPLETION_RESULT_SUFFIX.length,
+  );
+  const preview = escapeXmlWithinBudget(result, resultBudget);
+  const marker = SENT_COMPLETION_RESULT_TRUNCATION_MARKER;
+  const text =
+    preview.truncated && marker.length <= resultBudget
+      ? escapeXmlWithinBudget(result, resultBudget - marker.length).text +
+        marker
+      : preview.text;
+  return `${prefix}${text}${SENT_COMPLETION_RESULT_SUFFIX}`;
+}
+
 function buildSentCompletionNotification(
   sessionId: string,
   label: string,
@@ -607,26 +743,12 @@ function buildSentCompletionNotification(
       : []),
     '<result>',
   ].join('');
-  const modelTextSuffix = '</result></task-notification>';
-  const resultBudget = Math.max(
-    0,
-    MAX_SENT_COMPLETION_MODEL_TEXT_CHARS -
-      modelTextPrefix.length -
-      modelTextSuffix.length,
-  );
-  let preview = escapeXmlWithinBudget(safeResult, resultBudget);
-  const marker = SENT_COMPLETION_RESULT_TRUNCATION_MARKER;
-  if (preview.truncated && marker.length <= resultBudget) {
-    preview = escapeXmlWithinBudget(safeResult, resultBudget - marker.length);
-    preview.text += marker;
-  }
-  const modelText = `${modelTextPrefix}${preview.text}${modelTextSuffix}`;
   return {
     displayText:
       personMessage === undefined
         ? `Sub-session ${sessionLink} ${statusText}.`
         : `Session ${sessionLink} replied (${statusText}).`,
-    modelText,
+    modelText: formatSentCompletionModelText(modelTextPrefix, safeResult),
     taskId,
     status,
     kind: 'agent' as const,
@@ -638,6 +760,93 @@ function buildSentCompletionNotification(
     // retryable and gives up 30 minutes later, so the parent's completion turn
     // never runs. An absent label is valid; an empty one is not.
     ...(modelLabel.trim() ? { label: modelLabel } : {}),
+  };
+}
+
+function readLinkedCompletionResult(modelText: unknown): string | undefined {
+  if (
+    typeof modelText !== 'string' ||
+    modelText.length > MAX_SENT_COMPLETION_MODEL_TEXT_CHARS ||
+    !modelText.startsWith('<task-notification>') ||
+    !modelText.endsWith(SENT_COMPLETION_RESULT_SUFFIX)
+  ) {
+    return undefined;
+  }
+  // Protocol v1 sends a serialized notification. Read only its result text.
+  const resultTag = '<result>';
+  const resultStart = modelText.indexOf(resultTag);
+  if (resultStart === -1) return undefined;
+  const encoded = modelText.slice(
+    resultStart + resultTag.length,
+    -SENT_COMPLETION_RESULT_SUFFIX.length,
+  );
+  if (encoded.includes('<')) return undefined;
+  // Decode the sender's escaping once; the caller escapes again on formatting.
+  return encoded
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/**
+ * A completion from a linked daemon, as the caller receives it. Its session
+ * lives on that daemon: the display text links there by workspace binding,
+ * and nothing in it links to a session here.
+ */
+function linkedCompletionNotification(
+  link: string,
+  binding: { workspaceId: string; workspaceGeneration?: string },
+  sessionId: string,
+  label: string,
+  remote: Record<string, unknown> | undefined,
+  lostContactNote: string,
+): BridgeBackgroundNotification {
+  const remoteStatus = remote?.['status'];
+  const status =
+    remoteStatus === 'completed' ||
+    remoteStatus === 'failed' ||
+    remoteStatus === 'cancelled'
+      ? remoteStatus
+      : 'failed';
+  const statusText =
+    remote === undefined
+      ? 'lost contact'
+      : status === 'completed'
+        ? 'completed'
+        : status === 'cancelled'
+          ? 'was cancelled'
+          : 'failed';
+  const result =
+    remote === undefined
+      ? lostContactNote
+      : (readLinkedCompletionResult(remote['modelText']) ??
+        'The linked daemon did not provide a readable result.');
+  const modelTextPrefix = [
+    '<task-notification>',
+    `<task-id>${escapeXml(sessionId)}</task-id>`,
+    `<status>${status}</status>`,
+    `<summary>Sub-session &quot;${escapeXml(label)}&quot; ${statusText}.</summary>`,
+    `<daemon>${escapeXml(link)}</daemon>`,
+    '<result>',
+  ].join('');
+  return {
+    displayText: `Sub-session ${
+      binding.workspaceGeneration
+        ? remoteSessionMarkdownLink({
+            daemon: link,
+            sessionId,
+            workspaceId: binding.workspaceId,
+            workspaceGeneration: binding.workspaceGeneration,
+          })
+        : sessionId
+    } on daemon "${link}": ${statusText}.`,
+    modelText: formatSentCompletionModelText(modelTextPrefix, result),
+    taskId: sessionId,
+    status,
+    kind: 'agent',
+    ...(label.trim() ? { label } : {}),
   };
 }
 
@@ -734,10 +943,12 @@ async function awaitSentCompletionAcceptance(
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
   deadline: number,
+  assertCallerCurrent?: () => void,
 ): Promise<'accepted' | 'missing'> {
   let lastError: unknown;
   let attempt = 0;
   while (!stopSignal.aborted) {
+    assertCallerCurrent?.();
     try {
       const acknowledgement = await bridge.enqueueBackgroundNotification(
         parentSessionId,
@@ -767,6 +978,7 @@ async function deliverSentCompletion(
   parentSessionId: string,
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
+  assertCallerCurrent?: () => void,
   isolatedWorkspace?: IsolatedWorkspace,
   standaloneService?: StandaloneSubSessionService,
 ): Promise<void> {
@@ -777,9 +989,11 @@ async function deliverSentCompletion(
     notification,
     stopSignal,
     deadline,
+    assertCallerCurrent,
   );
   if (initialDelivery === 'accepted') return;
 
+  assertCallerCurrent?.();
   if (standaloneService) {
     await standaloneService.resume(parentSessionId);
     let ownerBridge: AcpSessionBridge | undefined;
@@ -799,6 +1013,7 @@ async function deliverSentCompletion(
           notification,
           stopSignal,
           deadline,
+          assertCallerCurrent,
         );
       },
     );
@@ -887,6 +1102,7 @@ async function deliverSentCompletion(
       notification,
       stopSignal,
       deadline,
+      assertCallerCurrent,
     );
     if (recoveredDelivery === 'missing') {
       throw new SessionNotFoundError(parentSessionId);
@@ -1084,9 +1300,14 @@ async function awaitFirstTurn(
           appendChunk(d.update.content.text);
         }
       } else if (e.type === 'turn_complete') {
-        const d = e.data as { promptId?: string; stopReason?: string };
+        const d = e.data as {
+          promptId?: string;
+          stopReason?: string;
+          promptBlocked?: boolean;
+        };
         if (d?.promptId === promptId) {
-          stopReason = d.stopReason ?? 'end_turn';
+          stopReason =
+            d.promptBlocked === true ? 'blocked' : (d.stopReason ?? 'end_turn');
           break;
         }
       } else if (e.type === 'turn_error') {
@@ -1137,7 +1358,9 @@ export function createSubSessionLauncher(
     notifySentCompletion = false,
     isolatedWorkspace,
     resolveWorkspace,
+    readDaemonLinks = readDaemonLinkFile,
     isTrusted,
+    getWorktreeRoot,
   } = opts;
   const firstTurnTimeoutMs = opts.firstTurnTimeoutMs ?? FIRST_TURN_TIMEOUT_MS;
   const sentModeDispatchTimeoutMs =
@@ -1252,7 +1475,10 @@ export function createSubSessionLauncher(
     if (sessionClosed && opts.removeUnusedTranscript) {
       try {
         const removeTranscript = async () => {
-          const service = new SessionService(boundWorkspace);
+          const worktreeRoot = await getWorktreeRoot?.();
+          const service = new SessionService(boundWorkspace, {
+            ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+          });
           if (!opts.named) return service.removeSession(sessionId);
           const coordinator = getArchiveCoordinator?.();
           if (!coordinator) return false;
@@ -1301,7 +1527,11 @@ export function createSubSessionLauncher(
     if (sessionId === normalizeSessionIdForLookup(callerSessionId)) {
       throw new Error('A session cannot send a message to itself.');
     }
-    const service = new SessionService(boundWorkspace, { runtimeBaseDir });
+    const worktreeRoot = await getWorktreeRoot?.();
+    const service = new SessionService(boundWorkspace, {
+      runtimeBaseDir,
+      ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+    });
     const storedId = await resolveSessionIdForRestore(service, sessionId);
     let metadata:
       | { parentSessionId?: string; sourceType?: string; sourceId?: string }
@@ -1476,9 +1706,19 @@ export function createSubSessionLauncher(
           : 'This workspace uses consensus approvals and does not support tool follow-ups. Open the destination session and send the message there.',
       );
     }
+    const reportsBack = notifySentCompletion || remote || reusing || byPerson;
     const report =
-      info.completion === 'sent' &&
-      (notifySentCompletion || remote || reusing || byPerson)
+      info.completion === 'sent' && reportsBack
+        ? (remote?.report ?? localReport)
+        : undefined;
+    // A first-turn launch returns its result through the tool and a plain
+    // sent one returns nothing, but a target waiting on a person would show
+    // nowhere on the caller's page. A scheduled run has its own place.
+    const listedReport =
+      info.completion === 'first-turn' ||
+      (info.completion === 'sent' &&
+        !reportsBack &&
+        !isScheduledTaskRunSource(info))
         ? (remote?.report ?? localReport)
         : undefined;
     const localToolFollowUp = reusing && !byPerson && !remote;
@@ -1502,11 +1742,13 @@ export function createSubSessionLauncher(
 
     // Per-caller concurrency key. Always a real, bridge-authenticated session
     // id: an anonymous fallback (a per-launch UUID) would give every call its
-    // own bucket, which is the same as having no cap at all.
-    const key = info.callerSessionId;
+    // own bucket, which is the same as having no cap at all. A launch from
+    // another daemon is counted by its grant.
+    const key = remote?.link?.capKey ?? info.callerSessionId;
     const current = inflight.get(key) ?? 0;
     if (current >= maxConcurrentPerCaller) {
-      throw new Error(
+      throw new SubSessionLaunchRefusal(
+        'too_many',
         `Too many concurrent sub-sessions for this session ` +
           `(cap ${maxConcurrentPerCaller}); wait for one to finish.`,
       );
@@ -1514,7 +1756,8 @@ export function createSubSessionLauncher(
     // Forge-proof backstop: the per-caller cap above trusts `callerSessionId`,
     // this one does not. See MAX_CONCURRENT_SUB_SESSIONS_TOTAL.
     if (inflightTotal >= maxConcurrentTotal) {
-      throw new Error(
+      throw new SubSessionLaunchRefusal(
+        'too_many',
         `Too many concurrent sub-sessions in this workspace ` +
           `(cap ${maxConcurrentTotal}); wait for one to finish.`,
       );
@@ -1628,7 +1871,9 @@ export function createSubSessionLauncher(
           // Record the caller as the sub-session's parent so the UI can link it
           // back. Persisted into the sub-session's transcript at spawn time.
           parentSessionId: info.callerSessionId,
-          ...(info.sourceType ? { sourceType: info.sourceType } : {}),
+          sourceType:
+            info.sourceType ||
+            (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
           ...(info.model ? { modelServiceId: info.model } : {}),
         });
@@ -1636,6 +1881,14 @@ export function createSubSessionLauncher(
       // A reused session is never rolled back: it is not this launch's to close.
       if (!reusing) spawnedSession = sub;
       const sessionId = sub.sessionId;
+      // Without the marker on disk, a restart would let the child delegate
+      // again and lose where it came from.
+      if (remote?.link && sub.parentSessionPersisted !== true) {
+        throw new SubSessionLaunchRefusal(
+          'parent_not_persisted',
+          'The sub-session could not record where it came from; it was not used.',
+        );
+      }
       // Fail closed only for scheduled-task runs; every other caller keeps
       // the bridge's best-effort contract (warn and stay on the agent's
       // default model rather than tearing down the spawned session).
@@ -1743,7 +1996,7 @@ export function createSubSessionLauncher(
           throw new Error('The target workspace stopped before dispatch.');
         }
         lastEventId = bridge.getSessionLastEventId(sessionId);
-        if (report) {
+        if (report || listedReport) {
           pendingPermissionIds =
             bridge.getSessionPendingPermissionIds(sessionId);
         }
@@ -1777,6 +2030,17 @@ export function createSubSessionLauncher(
           dispatchSignal ?? (remote || guardedSent ? stopAc.signal : undefined),
           {
             promptId,
+            // A prompt from another session is input to this one: the
+            // target's UserPromptSubmit hooks see it and its sender.
+            ...(source
+              ? {
+                  userPrompt: true as const,
+                  promptSource: {
+                    sessionId: source.sessionId,
+                    workspaceCwd: source.workspaceCwd,
+                  },
+                }
+              : {}),
             onPromptAdmitted,
             onPromptDispatched,
             dispatchSignal: followUpDispatchAbort?.signal ?? dispatchSignal,
@@ -1899,7 +2163,7 @@ export function createSubSessionLauncher(
         // A person's message goes into the caller's conversation as a record;
         // the reply comes back as a turn in which the caller's model tells the
         // person what the target said, named by where it came from.
-        const notify = notifySentCompletion || remote || reusing || byPerson;
+        const notify = reportsBack;
         const notificationLabel = byPerson
           ? `${basename(boundWorkspace)} · ${label}`
           : label;
@@ -1910,7 +2174,9 @@ export function createSubSessionLauncher(
         const sentRecord = byPerson
           ? sentMessageRecord(task, info.prompt)
           : undefined;
-        report?.started(task, sentRecord);
+        const releaseListed = listedReport?.reserveFirstTurn();
+        const listed = report ?? (releaseListed ? listedReport : undefined);
+        listed?.started(task, sentRecord);
         // Hold the concurrency slot until the sub-session's turn finishes
         // (or the daemon shuts down via stop(), or a wall-clock ceiling is
         // reached). Without this the cap is a no-op for sent mode — the
@@ -1950,9 +2216,9 @@ export function createSubSessionLauncher(
                   drainSignal,
                   {
                     requirePromptId: reusing,
-                    ...(report
+                    ...(listed
                       ? {
-                          onWaitingChange: (waiting) => report.waiting(waiting),
+                          onWaitingChange: (waiting) => listed.waiting(waiting),
                           pendingPermissionIds,
                         }
                       : {}),
@@ -2019,7 +2285,8 @@ export function createSubSessionLauncher(
                 sentRecord?.modelText,
               );
             } finally {
-              report?.settled(settledStatus);
+              listed?.settled(settledStatus);
+              releaseListed?.();
               if (remote) {
                 drainAc.abort();
                 releaseOnce();
@@ -2037,6 +2304,7 @@ export function createSubSessionLauncher(
                   info.callerSessionId,
                   notification,
                   stopAc.signal,
+                  undefined,
                   isolatedWorkspace,
                   standaloneService,
                 );
@@ -2067,6 +2335,7 @@ export function createSubSessionLauncher(
         };
       }
 
+      let slotFollowsTurn = false;
       // first-turn: hold the slot synchronously until the turn completes.
       // stopAc.signal is composed inside awaitFirstTurn so stop() aborts
       // the subscription (stopReason: 'shutdown'). Also race against the
@@ -2076,11 +2345,13 @@ export function createSubSessionLauncher(
       try {
         const turnError: Promise<never> = turn.then(
           () => new Promise<never>(() => {}), // never resolves on success
-          (err) =>
+          (err: unknown) =>
             Promise.reject(
-              new Error(
-                `sub-session dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-              ),
+              err instanceof SubSessionLaunchRefusal
+                ? err
+                : new Error(
+                    `sub-session dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
+                  ),
             ),
         );
         const firstTurn = awaitFirstTurn(
@@ -2092,6 +2363,58 @@ export function createSubSessionLauncher(
           stopAc.signal,
           { requirePromptId: reusing },
         );
+        // The record follows the turn on the observation budget, which pauses
+        // while the target waits on a person; the wait above must not pause,
+        // or an unanswered approval would hold the caller's turn. Subscribing
+        // second leaves a full event bus to refuse the record, not the launch.
+        const releaseListed = listedReport?.reserveFirstTurn();
+        if (listedReport && releaseListed) {
+          slotFollowsTurn = remote?.link !== undefined;
+          const listed = listedReport;
+          listed.started({
+            id: completionTaskId,
+            sessionId,
+            workspaceCwd: boundWorkspace,
+            label: subSessionName(info.name ?? info.prompt),
+            byPerson: false,
+          });
+          const followAc = new AbortController();
+          const followSignal = AbortSignal.any([
+            stopAc.signal,
+            listed.signal,
+            followAc.signal,
+          ]);
+          void (async () => {
+            let status: Exclude<OutgoingSubSessionStatus, 'running'> = 'failed';
+            try {
+              const { stopReason } = await Promise.race([
+                awaitFirstTurn(
+                  bridge,
+                  sessionId,
+                  promptId,
+                  lastEventId,
+                  sentModeDrainTimeoutMs,
+                  followSignal,
+                  {
+                    requirePromptId: reusing,
+                    onWaitingChange: (waiting) => listed.waiting(waiting),
+                    pendingPermissionIds,
+                  },
+                ),
+                turnError,
+              ]);
+              status = sentCompletionStatus(stopReason);
+            } catch {
+              if (followSignal.aborted) status = 'cancelled';
+            } finally {
+              // A failed dispatch settles the record while its stream is open.
+              followAc.abort();
+              listed.settled(status);
+              releaseListed();
+              if (slotFollowsTurn) releaseOnce();
+            }
+          })();
+        }
         const { result, stopReason } = await Promise.race([
           firstTurn,
           turnError,
@@ -2106,7 +2429,7 @@ export function createSubSessionLauncher(
             : {}),
         };
       } finally {
-        releaseOnce();
+        if (!slotFollowsTurn) releaseOnce();
         releaseReusedClient();
       }
     } catch (err) {
@@ -2140,8 +2463,11 @@ export function createSubSessionLauncher(
         if (sessionClosed) {
           if (!promptAdmitted) {
             try {
+              const worktreeRoot = await getWorktreeRoot?.();
               const removeTranscript = () =>
-                new SessionService(boundWorkspace).removeSession(sessionId);
+                new SessionService(boundWorkspace, {
+                  ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+                }).removeSession(sessionId);
               const transcriptRemoved = runtimeBaseDir
                 ? await Storage.runWithResolvedRuntimeBaseDir(
                     runtimeBaseDir,
@@ -2215,11 +2541,8 @@ export function createSubSessionLauncher(
     }
   };
 
-  const getNamedTarget = (
-    callerSessionId: string,
-    workspace: string,
-    byPerson = false,
-  ) => {
+  /** The checks on the caller before it may launch somewhere else. */
+  const checkCaller = (callerSessionId: string, byPerson: boolean) => {
     if (stopAc.signal.aborted) {
       throw new Error(
         'The daemon is shutting down; cannot create a sub-session.',
@@ -2239,11 +2562,6 @@ export function createSubSessionLauncher(
       );
     }
     if (!byPerson) assertMayDelegate(callerSessionId, caller.parentSessionId);
-    if (!resolveWorkspace) {
-      throw new Error(
-        'Sub-sessions in another workspace are not available here.',
-      );
-    }
     const assertCallerCurrent = () => {
       if (stopAc.signal.aborted || isTrusted?.(bridge) !== true) {
         throw new Error(
@@ -2253,16 +2571,62 @@ export function createSubSessionLauncher(
       }
     };
     assertCallerCurrent();
+    return { bridge, assertCallerCurrent };
+  };
+
+  const getNamedTarget = (
+    callerSessionId: string,
+    workspace: string,
+    byPerson = false,
+  ) => {
+    const { bridge, assertCallerCurrent } = checkCaller(
+      callerSessionId,
+      byPerson,
+    );
+    if (!resolveWorkspace) {
+      throw new Error(
+        'Sub-sessions in another workspace are not available here.',
+      );
+    }
     const target = resolveWorkspace(workspace);
     if (target.kind === 'refused') throw new Error(target.reason);
     target.assertCurrent();
     return { bridge, target, assertCallerCurrent };
   };
 
-  const resolveDestination: ResolveSubSessionWorkspaceHandler = (
+  /** The link the model named, refused with the names it could use. */
+  const findLink = (name: string): DaemonLink => {
+    let links: DaemonLink[];
+    try {
+      links = readDaemonLinks();
+    } catch {
+      throw new Error(
+        'The daemon link file is unreadable. Ask the operator to check it with `qwen daemon link list`.',
+      );
+    }
+    const link = links.find((entry) => entry.name === name);
+    if (link) return link;
+    throw new Error(
+      links.length === 0
+        ? `No daemon is linked, so "${name}" is unknown. The operator links one with \`qwen daemon link add\`.`
+        : `No daemon is linked as "${name}". Linked daemons: ${links.map((entry) => entry.name).join(', ')}.`,
+    );
+  };
+
+  const resolveDestination: ResolveSubSessionWorkspaceHandler = async (
     callerSessionId,
     workspace,
+    daemon,
   ) => {
+    if (daemon !== undefined) {
+      checkCaller(callerSessionId, false);
+      const binding = await resolveLinkedWorkspace(
+        findLink(daemon),
+        workspace,
+        stopAc.signal,
+      );
+      return { ...binding, sameWorkspace: false };
+    }
     const { target } = getNamedTarget(callerSessionId, workspace);
     return {
       workspaceId: target.workspaceId,
@@ -2272,9 +2636,27 @@ export function createSubSessionLauncher(
     };
   };
 
-  // Reported `sent` launches per caller, for the caller's task list.
+  // Listed launches per caller, for the caller's task list.
   const outgoing = new Map<string, OutgoingSubSessionTask[]>();
   const activeOutgoing = new Map<string, number>();
+  const activeFirstTurn = new Map<string, number>();
+  const trimOutgoing = (list: OutgoingSubSessionTask[]) => {
+    while (list.length > MAX_OUTGOING_PER_CALLER) {
+      const settled = list.findIndex((entry) => entry.status !== 'running');
+      if (settled === -1) break;
+      list.splice(settled, 1);
+    }
+  };
+  const take = (counts: Map<string, number>, key: string) => {
+    const count = counts.get(key) ?? 0;
+    if (count >= MAX_OUTGOING_PER_CALLER) return undefined;
+    counts.set(key, count + 1);
+    return () => {
+      const active = counts.get(key)!;
+      if (active === 1) counts.delete(key);
+      else counts.set(key, active - 1);
+    };
+  };
   const outgoingChanged = (callerSessionId: string) => {
     getBridge()?.publishWorkspaceEvent({
       type: 'sub_session_task_changed',
@@ -2287,19 +2669,15 @@ export function createSubSessionLauncher(
     return {
       signal: stopAc.signal,
       reserve() {
-        const count = activeOutgoing.get(key) ?? 0;
-        if (count >= MAX_OUTGOING_PER_CALLER) {
+        const release = take(activeOutgoing, key);
+        if (!release) {
           throw new Error(
             `Too many outgoing sub-sessions for this session (cap ${MAX_OUTGOING_PER_CALLER}); wait for one to finish.`,
           );
         }
-        activeOutgoing.set(key, count + 1);
-        return () => {
-          const active = activeOutgoing.get(key)!;
-          if (active === 1) activeOutgoing.delete(key);
-          else activeOutgoing.set(key, active - 1);
-        };
+        return release;
       },
+      reserveFirstTurn: () => take(activeFirstTurn, key),
       started(task, sentRecord) {
         if (sentRecord !== undefined) {
           getBridge()
@@ -2317,10 +2695,7 @@ export function createSubSessionLauncher(
           waitingForInput: false,
         };
         const list = [...(outgoing.get(key) ?? []), record];
-        if (list.length > MAX_OUTGOING_PER_CALLER) {
-          const settled = list.findIndex((entry) => entry.status !== 'running');
-          if (settled !== -1) list.splice(settled, 1);
-        }
+        trimOutgoing(list);
         outgoing.set(key, list);
         outgoingChanged(callerSessionId);
       },
@@ -2330,11 +2705,14 @@ export function createSubSessionLauncher(
         record.waitingForInput = waitingForInput;
         outgoingChanged(callerSessionId);
       },
-      settled(status) {
+      settled(status, lostContact) {
         if (!record || record.status !== 'running') return;
         record.status = status;
         record.endTime = Date.now();
         record.waitingForInput = false;
+        if (lostContact) record.lostContact = true;
+        const list = outgoing.get(key);
+        if (list) trimOutgoing(list);
         outgoingChanged(callerSessionId);
       },
     };
@@ -2351,11 +2729,29 @@ export function createSubSessionLauncher(
     const {
       workspace,
       workspaceGeneration,
+      daemon,
       requiresYolo,
       requiresAutoMode,
       ...local
     } = info;
     const report = outgoingReport(info.callerSessionId);
+    if (daemon !== undefined) {
+      if (
+        byPerson ||
+        workspace === undefined ||
+        local.sessionId !== undefined
+      ) {
+        throw new Error(
+          'A sub-session on another daemon needs a workspace there and cannot follow up a session.',
+        );
+      }
+      return runOnLinkedDaemon(
+        local,
+        { daemon, workspace, workspaceGeneration },
+        { requiresYolo, requiresAutoMode },
+        report,
+      );
+    }
     if (workspace === undefined)
       return run(local, undefined, undefined, byPerson, report);
     const { bridge, target, assertCallerCurrent } = getNamedTarget(
@@ -2436,6 +2832,270 @@ export function createSubSessionLauncher(
       releaseCompletionSlot?.();
       throw error;
     }
+  };
+
+  /**
+   * Send a launch to a linked daemon and follow its stream. This launcher
+   * holds the stream, not the tool call, so the record keeps following the
+   * turn after the tool stops waiting. A launch is never resent.
+   */
+  const runOnLinkedDaemon = async (
+    local: CreateSubSessionInfo,
+    target: { daemon: string; workspace: string; workspaceGeneration?: string },
+    approval: { requiresYolo?: true; requiresAutoMode?: true },
+    report: OutgoingReport,
+  ): Promise<CreateSubSessionResult> => {
+    const callerSessionId = local.callerSessionId;
+    const { bridge, assertCallerCurrent } = checkCaller(callerSessionId, false);
+    const link = findLink(target.daemon);
+    const callerApproval = await readApprovalMode(bridge, callerSessionId);
+    if (
+      (approval.requiresYolo && callerApproval.mode !== ApprovalMode.YOLO) ||
+      (approval.requiresAutoMode && callerApproval.mode !== ApprovalMode.AUTO)
+    ) {
+      throw new Error('A named workspace requires one-time approval.');
+    }
+    if (callerApproval.mode === undefined) {
+      throw new Error(
+        'This session did not report its approval mode, so it cannot run ' +
+          'sub-sessions on another daemon.',
+      );
+    }
+    const sent = local.completion === 'sent';
+    if (sent && !callerApproval.canAcceptBackgroundNotifications) {
+      throw new Error(
+        'A sub-session on another daemon reports back only to a session that records its chat. Use first-turn to wait for the result.',
+      );
+    }
+    const binding = await resolveLinkedWorkspace(
+      link,
+      target.workspace,
+      stopAc.signal,
+    );
+    if (
+      !target.workspaceGeneration ||
+      binding.workspaceGeneration !== target.workspaceGeneration
+    ) {
+      throw new Error('The workspace target changed. Request approval again.');
+    }
+    // Counted as if they ran here, so a link adds no launch capacity.
+    const key = callerSessionId;
+    if ((inflight.get(key) ?? 0) >= maxConcurrentPerCaller) {
+      throw new Error(
+        `Too many concurrent sub-sessions for this session (cap ${maxConcurrentPerCaller}); wait for one to finish.`,
+      );
+    }
+    if (inflightTotal >= maxConcurrentTotal) {
+      throw new Error(
+        `Too many concurrent sub-sessions in this workspace (cap ${maxConcurrentTotal}); wait for one to finish.`,
+      );
+    }
+    const releaseListed = sent ? report.reserve() : report.reserveFirstTurn();
+    // Past its own cap a first-turn launch runs unlisted, as it does here.
+    const record = releaseListed ? report : undefined;
+    inflight.set(key, (inflight.get(key) ?? 0) + 1);
+    inflightTotal += 1;
+    let launchReleased = false;
+    const releaseLaunch = () => {
+      if (launchReleased) return;
+      launchReleased = true;
+      release(key);
+    };
+    let released = false;
+    const releaseSlot = () => {
+      if (released) return;
+      released = true;
+      releaseLaunch();
+      releaseListed?.();
+    };
+    try {
+      assertCallerCurrent();
+      callerApproval.assertCurrent();
+    } catch (error) {
+      releaseSlot();
+      throw error;
+    }
+
+    // The target refuses empty or control-character text in these fields.
+    const title = subSessionName(sessionTitle(bridge, callerSessionId) ?? '');
+    const name = local.name ? subSessionName(local.name) : '';
+    const label = name || subSessionName(local.prompt);
+    const request = {
+      workspaceId: binding.workspaceId,
+      workspaceCwd: binding.workspaceCwd,
+      workspaceGeneration: binding.workspaceGeneration,
+      prompt: local.prompt,
+      completion: local.completion,
+      approvalMode: callerApproval.mode,
+      callerSessionId,
+      callerWorkspaceCwd: boundWorkspace,
+      ...(title ? { callerTitle: title } : {}),
+      ...(name ? { name } : {}),
+      ...(local.model ? { model: local.model } : {}),
+    };
+
+    return new Promise<CreateSubSessionResult>((resolve, reject) => {
+      let sessionId: string | undefined;
+      let workspaceCwd = binding.workspaceCwd;
+      let answered = false;
+      type FinalStatus = BridgeBackgroundNotification['status'];
+      let deliveredStatus: FinalStatus | undefined;
+      let settledStatus: FinalStatus | undefined;
+      let firstTurnTimer: ReturnType<typeof setTimeout> | undefined;
+      const unlistedRead = !sent && !record ? new AbortController() : undefined;
+      const answer = (result: CreateSubSessionResult | Error) => {
+        if (answered) return;
+        answered = true;
+        clearTimeout(firstTurnTimer);
+        // As for a local launch, an answered first turn stops counting
+        // against the caps; its row keeps following the target.
+        if (!sent) releaseLaunch();
+        unlistedRead?.abort();
+        if (result instanceof Error) reject(result);
+        else resolve(result);
+      };
+      // One result per launch, even when the stream drops just before
+      // `settled`.
+      const deliver = (notification: BridgeBackgroundNotification) => {
+        if (deliveredStatus !== undefined) return;
+        deliveredStatus = notification.status;
+        void deliverSentCompletion(
+          bridge,
+          boundWorkspace,
+          callerSessionId,
+          notification,
+          stopAc.signal,
+          assertCallerCurrent,
+        ).catch((error: unknown) => {
+          writeStderrLine(
+            `qwen serve: could not deliver a completion from daemon "${link.name}" to session ${callerSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+      };
+      streamLinkedLaunch(
+        link,
+        request,
+        (event) => {
+          switch (event.type) {
+            case 'accepted': {
+              if (sessionId !== undefined) return;
+              sessionId = event.sessionId;
+              workspaceCwd = event.workspaceCwd;
+              record?.started({
+                id: sessionId,
+                sessionId,
+                workspaceCwd,
+                label,
+                byPerson: false,
+                daemonLink: link.name,
+                workspaceId: event.workspaceId,
+                workspaceGeneration: event.workspaceGeneration,
+              });
+              if (sent) {
+                answer({ sessionId, workspaceCwd, taskId: sessionId });
+                return;
+              }
+              // Bounded here too, whatever the target does.
+              const timedOut: CreateSubSessionResult = {
+                sessionId,
+                workspaceCwd,
+                result: '',
+                stopReason: 'timeout',
+              };
+              const timer = setTimeout(
+                () => answer(timedOut),
+                firstTurnTimeoutMs + LINKED_FIRST_TURN_SLACK_MS,
+              );
+              timer.unref();
+              firstTurnTimer = timer;
+              return;
+            }
+            case 'waiting':
+              record?.waiting(event.waitingForInput);
+              return;
+            case 'first_turn':
+              if (sessionId === undefined || sent) return;
+              answer({
+                sessionId,
+                workspaceCwd,
+                result: truncateUtf16(event.result, MAX_RESULT_CHARS),
+                stopReason: event.stopReason,
+              });
+              return;
+            case 'completion':
+              if (sessionId === undefined || !sent) return;
+              deliver(
+                linkedCompletionNotification(
+                  link.name,
+                  binding,
+                  sessionId,
+                  label,
+                  event.notification,
+                  '',
+                ),
+              );
+              return;
+            case 'settled':
+              settledStatus = event.status;
+              return;
+            default:
+              return;
+          }
+        },
+        unlistedRead
+          ? AbortSignal.any([stopAc.signal, unlistedRead.signal])
+          : stopAc.signal,
+      )
+        .then(
+          () => {
+            const ended = `Daemon "${link.name}" ended the launch without a result.`;
+            answer(new Error(ended));
+            if (sent && sessionId !== undefined) {
+              deliver(
+                linkedCompletionNotification(
+                  link.name,
+                  binding,
+                  sessionId,
+                  label,
+                  undefined,
+                  ended,
+                ),
+              );
+            }
+            record?.settled(settledStatus ?? 'failed');
+          },
+          (error: unknown) => {
+            const message =
+              error instanceof Error ? error.message : String(error);
+            const note =
+              sessionId !== undefined
+                ? ` Sub-session ${sessionId} may still be running on daemon "${link.name}".`
+                : (error as Partial<DaemonLinkError>).mayHaveStarted
+                  ? ` A sub-session may have started on daemon "${link.name}".`
+                  : '';
+            answer(new Error(`${message}${note}`));
+            if (sessionId === undefined) return;
+            if (deliveredStatus !== undefined) {
+              record?.settled(deliveredStatus);
+              return;
+            }
+            if (sent) {
+              deliver(
+                linkedCompletionNotification(
+                  link.name,
+                  binding,
+                  sessionId,
+                  label,
+                  undefined,
+                  `${message}${note}`,
+                ),
+              );
+            }
+            record?.settled('failed', true);
+          },
+        )
+        .finally(releaseSlot);
+    });
   };
 
   const launch = (info: CreateSubSessionInfo) => launchAs(info, false);

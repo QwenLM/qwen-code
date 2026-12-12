@@ -70,6 +70,20 @@ export interface AutoMemoryMetadata {
   lastDreamTouchedTopics?: AutoMemoryType[];
   lastDreamStatus?: 'updated' | 'noop';
   recentSessionIdsSinceDream?: string[];
+  /**
+   * Outcome of the one-time import from the pre-injective (`sanitizeCwd`) key.
+   * Recorded for both outcomes so a later read never re-imports a shared
+   * legacy directory; a timestamp cannot stand in for this because the
+   * scaffold writes `meta.json` and the cursor from the same instant.
+   */
+  legacyMemoryImport?: 'imported' | 'empty';
+  /**
+   * High-water ISO timestamp recorded when the one-time legacy import (or a
+   * later `/memory migrate-worktree` reconciliation of the legacy directory)
+   * completed. Used to detect subsequent writes to the legacy directory (e.g.
+   * after a CLI rollback or mixed-version session) without false positives.
+   */
+  legacyMemoryImportedAt?: string;
 }
 
 export type UserAutoMemoryDreamStatus =
@@ -96,5 +110,6 @@ export interface AutoMemoryExtractCursor {
   sessionId?: string;
   processedOffset?: number;
   projectIndexRebuildPending?: true;
+  sessions?: Record<string, { processedOffset?: number; updatedAt: string }>;
   updatedAt: string;
 }

@@ -1,0 +1,30 @@
+diff --git a/node_modules/chokidar/esm/handler.js b/node_modules/chokidar/esm/handler.js
+--- a/node_modules/chokidar/esm/handler.js
++++ b/node_modules/chokidar/esm/handler.js
+@@ -549,6 +549,11 @@ export class NodeFsHandler {
+                     return;
+                 this._handleRead(dirPath, false, wh, target, dir, depth, throttler);
+             });
++            // A child created after the first snapshot but before the watch
++            // attached generated no event. Reconcile newly discovered dirs
++            // once while watched; leave the initial scan and its events alone.
++            if (closer && !initialAdd && !target && !tracked)
++                this._handleRead(dir, false, wh, target, dir, depth, throttler);
+         }
+         return closer;
+     }
+diff --git a/node_modules/chokidar/handler.js b/node_modules/chokidar/handler.js
+--- a/node_modules/chokidar/handler.js
++++ b/node_modules/chokidar/handler.js
+@@ -554,6 +554,11 @@ class NodeFsHandler {
+                     return;
+                 this._handleRead(dirPath, false, wh, target, dir, depth, throttler);
+             });
++            // A child created after the first snapshot but before the watch
++            // attached generated no event. Reconcile newly discovered dirs
++            // once while watched; leave the initial scan and its events alone.
++            if (closer && !initialAdd && !target && !tracked)
++                this._handleRead(dir, false, wh, target, dir, depth, throttler);
+         }
+         return closer;
+     }

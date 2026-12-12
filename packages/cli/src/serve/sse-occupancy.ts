@@ -29,7 +29,9 @@ export type SseStreamSurface =
   | 'artifactLibrary'
   | 'hostedEvents'
   | 'acpSse'
-  | 'acpWs';
+  | 'acpWs'
+  | 'daemonLink'
+  | 'sessionSearch';
 
 export interface StreamOccupancySnapshot {
   total: number;
@@ -48,6 +50,8 @@ const bySurface: Record<SseStreamSurface, number> = {
   hostedEvents: 0,
   acpSse: 0,
   acpWs: 0,
+  daemonLink: 0,
+  sessionSearch: 0,
 };
 const byListener: Record<ListenerKind, number> = {
   primary: 0,

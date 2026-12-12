@@ -16,13 +16,17 @@ import { readSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/ses
 import {
   isReservedStandaloneSessionSource,
   readLoadableLiveConversationMetadata,
-} from '../../runtime/live-session-source.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   SessionNotFoundError,
   type BridgeRestoredSession,
 } from '../acp-session-bridge.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import {
+  type DisconnectReleaseOutcome,
+  logDisconnectRelease,
+} from './disconnect-release.js';
 import {
   assertSessionRestorable,
   resolveSessionIdForRestore,
@@ -30,11 +34,18 @@ import {
 } from './session-archive.js';
 import { acquireWorktreeOwnershipOp } from './worktree-ownership-op.js';
 import {
+  isWorktreePathInManagedRoots,
+  readRuntimeWorktreeRoot,
+  resolveRuntimeWorktreeRootSetting,
+} from './worktree-root.js';
+import { WorktreeRestoreUnavailableError } from './worktree-restore-errors.js';
+import {
   WorktreeMarkerMissingError,
   WorktreeResetInterruptedError,
   WorktreeSessionSupersededError,
 } from './worktree-reset-errors.js';
 import {
+  readDanglingPromptReconciliationTarget,
   readRecentPromptTerminals,
   reconcileDanglingPromptTerminals,
   withPromptTerminals,
@@ -69,6 +80,19 @@ function ownershipLockKeyForWorktree(recordedPath: string): string {
 
 export const ownershipLockKeyForWorktreeForTesting =
   ownershipLockKeyForWorktree;
+
+/**
+ * `isCancelled` is a general predicate — the scheduled-task drain passes
+ * "the runtime is stopping", not a disconnected caller — so these lines
+ * name the cancellation, not its cause, and a refused kill is never
+ * reported as a reap.
+ */
+const RESTORE_CLEANUP_MESSAGES: Record<DisconnectReleaseOutcome, string> = {
+  removed: 'restored session reaped (restore cancelled)',
+  kept: 'restored session kept (restore cancelled)',
+  detached: 'restored session detached (restore cancelled)',
+  failed: 'restored session cleanup failed',
+};
 
 /**
  * Refuses a restore whose worktree checks would act on a checkout this
@@ -122,9 +146,10 @@ interface ReconcileRestoredSessionWorktreeInput {
   assertRuntimeGenerationOpen: (() => void) | undefined;
   /**
    * Releases the restored session, discarding a deferred question first;
-   * awaited before any failure is rethrown.
+   * awaited before any failure is rethrown. The reported outcome is for the
+   * caller's disconnect log — every path here only awaits the release.
    */
-  cleanupRestoredSession: () => Promise<void>;
+  cleanupRestoredSession: () => Promise<unknown>;
   daemonLog: DaemonLogger | undefined;
 }
 
@@ -209,27 +234,20 @@ async function reconcileRestoredSessionWorktree({
           workspaceRoots.push(realRepoTop);
         }
       }
+      const parsedWorktreeRoot = readRuntimeWorktreeRoot(runtime);
       const realOriginalCwd = fs.realpathSync(sidecar.originalCwd);
       if (!workspaceRoots.includes(realOriginalCwd)) {
         throw new Error('legacy sidecar belongs to another workspace');
       }
       candidateRoots = workspaceRoots.map((root) =>
-        path.join(root, '.qwen', 'worktrees'),
+        path.join(root, ...parsedWorktreeRoot.segments),
       );
       realTarget = fs.realpathSync(sidecar.worktreePath);
-      const contained = candidateRoots.some((root) => {
-        try {
-          const realRoot = fs.realpathSync(root);
-          const relative = path.relative(realRoot, realTarget!);
-          return (
-            relative.length > 0 &&
-            !relative.startsWith('..') &&
-            !path.isAbsolute(relative)
-          );
-        } catch {
-          return false;
-        }
-      });
+      const contained = isWorktreePathInManagedRoots(
+        realTarget,
+        workspaceRoots,
+        parsedWorktreeRoot,
+      );
       if (!contained) {
         throw new Error('worktree sidecar path failed containment');
       }
@@ -316,6 +334,11 @@ async function reconcileRestoredSessionWorktree({
           sidecar.supersededBy,
         );
       }
+      if (sidecar.worktreeRemoved !== undefined) {
+        throw new WorktreeRestoreUnavailableError(
+          'This session has a retained worktree. Use /session/:id/worktree-restore to restore its snapshot.',
+        );
+      }
       const realWorkspace = fs.realpathSync(workspaceCwd);
       if (sidecar.workspaceCwd !== undefined) {
         let realSidecarWorkspace: string;
@@ -351,8 +374,9 @@ async function reconcileRestoredSessionWorktree({
       if (!workspaceRoots.includes(realOriginalCwd)) {
         throw new Error('Worktree sidecar belongs to another workspace');
       }
+      const parsedWorktreeRoot = readRuntimeWorktreeRoot(runtime);
       const candidateRoots = workspaceRoots.map((root) =>
-        path.join(root, '.qwen', 'worktrees'),
+        path.join(root, ...parsedWorktreeRoot.segments),
       );
       // Compared with the ownership lock key below, so it must keep the
       // rule stated in `server/worktree-ownership-op.ts`.
@@ -365,19 +389,11 @@ async function reconcileRestoredSessionWorktree({
       // Again on the path the checks below act on, in case the
       // checkout appeared since the key was derived from the raw path.
       assertWorktreeOwnershipLockHeld(heldWorktreeOwnershipLockKey, realTarget);
-      const contained = candidateRoots.some((root) => {
-        try {
-          const realRoot = fs.realpathSync(root);
-          const relative = path.relative(realRoot, realTarget);
-          return (
-            relative.length > 0 &&
-            !relative.startsWith('..') &&
-            !path.isAbsolute(relative)
-          );
-        } catch {
-          return false;
-        }
-      });
+      const contained = isWorktreePathInManagedRoots(
+        realTarget,
+        workspaceRoots,
+        parsedWorktreeRoot,
+      );
       if (!contained) {
         throw new Error('Worktree sidecar path failed containment');
       }
@@ -487,6 +503,11 @@ async function reconcileRestoredSessionWorktree({
   }
 }
 
+export interface WorktreeRestoreHandoff {
+  worktreeKey: string;
+  release: () => void;
+}
+
 export type SessionRestoreResult =
   | { kind: 'restored'; session: BridgeRestoredSession }
   | { kind: 'cancelled' };
@@ -508,6 +529,8 @@ export async function restoreSessionCore(options: {
   runtime: WorkspaceRuntime;
   workspaceCwd: string;
   sessionId: string;
+  /** Already-held ownership from the immediately preceding snapshot restore. */
+  worktreeRestoreHandoff?: WorktreeRestoreHandoff;
   archiveCoordinator: SessionArchiveCoordinator;
   requestedSessionIdAdmission: RequestedSessionIdAdmission;
   assertRuntimeGenerationOpen: (() => void) | undefined;
@@ -521,7 +544,10 @@ export async function restoreSessionCore(options: {
   clientId: string | undefined;
   approvalMode: ApprovalMode | undefined;
   restoreSource: { sourceType?: string; sourceId?: string };
-  /** True once the caller no longer wants the result (HTTP: `!res.writable`). */
+  /**
+   * True once the caller no longer wants the result. HTTP callers pass
+   * `isClientDisconnected(res)`; `!res.writable` never flips on a disconnect.
+   */
   isCancelled: () => boolean;
   /** HTTP telemetry sink; an in-process caller has none. */
   onWorkspaceResolved?: (workspaceCwd: string) => void;
@@ -531,6 +557,7 @@ export async function restoreSessionCore(options: {
     runtime,
     workspaceCwd,
     sessionId,
+    worktreeRestoreHandoff,
     archiveCoordinator,
     requestedSessionIdAdmission,
     assertRuntimeGenerationOpen,
@@ -546,23 +573,23 @@ export async function restoreSessionCore(options: {
     onWorkspaceResolved,
   } = options;
   let sessionIdReservation: RequestedSessionIdReservation | undefined;
-  if (!isInternalWorkspaceRuntime(runtime)) {
-    sessionIdReservation = requestedSessionIdAdmission.reserveRestore(
-      sessionId,
-      {
-        bridge: runtime.bridge,
-        workspaceCwd,
-        workspaceId: runtime.workspaceId,
-      },
-    );
-  }
   let restoredStorageSessionId = sessionId;
   let suppressWorktreeContextRestore = false;
   let deferRestoreAskUserQuestionPrompt = false;
   let deferAutomaticWorkUntilCwdRestore = false;
-  let releaseWorktreeRestore: (() => void) | undefined;
-  let heldWorktreeOwnershipLockKey: string | undefined;
+  let releaseWorktreeRestore = worktreeRestoreHandoff?.release;
+  let heldWorktreeOwnershipLockKey = worktreeRestoreHandoff?.worktreeKey;
   try {
+    if (!isInternalWorkspaceRuntime(runtime)) {
+      sessionIdReservation = requestedSessionIdAdmission.reserveRestore(
+        sessionId,
+        {
+          bridge: runtime.bridge,
+          workspaceCwd,
+          workspaceId: runtime.workspaceId,
+        },
+      );
+    }
     // The coordinator canonicalizes lock keys (every case variant of a
     // caller id contends on one key), so the request spelling alone
     // covers the raw-spelled batch delete/archive/unarchive locks.
@@ -583,6 +610,7 @@ export async function restoreSessionCore(options: {
           restoredStorageSessionId,
           sessionId,
           runtime.sessionRuntimeBaseDir,
+          resolveRuntimeWorktreeRootSetting(runtime),
         );
         if (location === undefined && isInternalWorkspaceRuntime(runtime)) {
           throw new SessionNotFoundError(sessionId);
@@ -676,6 +704,17 @@ export async function restoreSessionCore(options: {
         } else {
           suppressWorktreeContextRestore = isChannelRestore;
         }
+        if (worktreeRestoreHandoff) {
+          if (!isPart4AWorktreeRestore || part4AWorktreeKey === undefined) {
+            throw new Error(
+              'Restored worktree binding changed before session load',
+            );
+          }
+          assertWorktreeOwnershipLockHeld(
+            worktreeRestoreHandoff.worktreeKey,
+            part4AWorktreeKey,
+          );
+        }
         const canDeferRestoreQuestion =
           runtime.bridge.fireDeferredRestoreAskUserQuestionPrompt !==
             undefined &&
@@ -689,9 +728,11 @@ export async function restoreSessionCore(options: {
         // the pre-existing lock-free legacy behavior.
         let sidecarStrictUnderLock = false;
         if (isPart4AWorktreeRestore && part4AWorktreeKey !== undefined) {
-          releaseWorktreeRestore =
-            await acquireWorktreeOwnershipOp(part4AWorktreeKey);
-          heldWorktreeOwnershipLockKey = part4AWorktreeKey;
+          if (!worktreeRestoreHandoff) {
+            releaseWorktreeRestore =
+              await acquireWorktreeOwnershipOp(part4AWorktreeKey);
+            heldWorktreeOwnershipLockKey = part4AWorktreeKey;
+          }
           const sidecarUnderLock = await readWorktreeSessionStrict(
             sessionService.getWorktreeSessionPath(restoredStorageSessionId),
           );
@@ -699,6 +740,11 @@ export async function restoreSessionCore(options: {
             sidecarUnderLock.state === 'valid' &&
             sidecarUnderLock.session.workspaceCwd !== undefined
           ) {
+            if (sidecarUnderLock.session.worktreeRemoved !== undefined) {
+              throw new WorktreeRestoreUnavailableError(
+                'This session has a retained worktree. Use /session/:id/worktree-restore before ordinary load or resume.',
+              );
+            }
             sidecarStrictUnderLock = true;
             if (isChannelRestore) {
               assertWorktreeOwnershipLockHeld(
@@ -765,6 +811,13 @@ export async function restoreSessionCore(options: {
           liveConversationCwd = await materialize(sessionId);
         }
         assertRuntimeGenerationOpen?.();
+        const promptReconciliationTarget =
+          action === 'load' && runtime.provenance !== 'live-conversation'
+            ? await readDanglingPromptReconciliationTarget(
+                sessionService,
+                restoredStorageSessionId,
+              )
+            : undefined;
         const restored =
           action === 'load'
             ? await runtime.bridge.loadSession({
@@ -787,6 +840,9 @@ export async function restoreSessionCore(options: {
                   : {}),
                 ...(clientId !== undefined ? { clientId } : {}),
                 ...(approvalMode !== undefined ? { approvalMode } : {}),
+                ...(promptReconciliationTarget !== undefined
+                  ? { promptReconciliationTarget }
+                  : {}),
                 ...restoreRequestMetadata,
               })
             : await runtime.bridge.resumeSession({
@@ -876,7 +932,11 @@ export async function restoreSessionCore(options: {
           runtime.provenance !== 'live-conversation'
         ) {
           try {
-            await reconcileDanglingPromptTerminals(sessionService, sessionId);
+            await reconcileDanglingPromptTerminals(
+              sessionService,
+              sessionId,
+              restored.promptTerminalReconciliation,
+            );
           } catch {
             // Best-effort: a failure leaves dangling prompts unknown
             // (fail-closed) and must never fail the load itself.
@@ -885,21 +945,32 @@ export async function restoreSessionCore(options: {
         return restored;
       }),
     );
-    const cleanupRestoredSession = async (): Promise<void> => {
-      if (deferRestoreAskUserQuestionPrompt) {
-        runtime.bridge.discardDeferredRestoreAskUserQuestionPrompt?.(
-          session.sessionId,
-          session.clientId,
-        );
-      }
-      if (session.attached) {
-        await runtime.bridge
-          .detachClient(session.sessionId, session.clientId)
-          .catch(() => {});
-      } else {
-        await runtime.bridge
-          .killSession(session.sessionId, { requireZeroAttaches: true })
-          .catch(() => {});
+    // Returns the outcome instead of swallowing it: the cleanup stays
+    // best-effort (no caller is forced to handle a rejection), but a caller
+    // that logs the result must not report success for a refused kill.
+    const cleanupRestoredSession = async (): Promise<
+      'detached' | 'removed' | 'kept' | 'failed'
+    > => {
+      try {
+        if (deferRestoreAskUserQuestionPrompt) {
+          runtime.bridge.discardDeferredRestoreAskUserQuestionPrompt?.(
+            session.sessionId,
+            session.clientId,
+          );
+        }
+        if (session.attached) {
+          await runtime.bridge.detachClient(
+            session.sessionId,
+            session.clientId,
+          );
+          return 'detached';
+        }
+        const killed = await runtime.bridge.killSession(session.sessionId, {
+          requireZeroAttaches: true,
+        });
+        return killed ? 'removed' : 'kept';
+      } catch {
+        return 'failed';
       }
     };
     try {
@@ -909,15 +980,24 @@ export async function restoreSessionCore(options: {
       throw error;
     }
     // Mirror the `POST /session` disconnect-cleanup path (see the
-    // long comment above the matching `if (!res.writable)` there
-    // for the rationale around `res.writable` vs `req.aborted` /
-    // `req.destroyed`, plus the `requireZeroAttaches` race
+    // long comment above the matching `if (isClientDisconnected(res))`
+    // there for why `res.writable` is the wrong signal and why
+    // `req.aborted` / `req.destroyed` do not work either, plus the
+    // `requireZeroAttaches` race
     // and the attach-rollback case). Restore needs the
     // same cleanup because a client that disconnects during a
     // multi-second `session/load` would otherwise leave a freshly
     // restored session in `byId` with no client holding its id.
     if (isCancelled()) {
-      void cleanupRestoredSession();
+      void cleanupRestoredSession().then((outcome) => {
+        logDisconnectRelease(
+          daemonLog,
+          runtime,
+          RESTORE_CLEANUP_MESSAGES,
+          sessionId,
+          outcome,
+        );
+      });
       return { kind: 'cancelled' };
     }
     if (runtime.provenance !== 'live-conversation') {
@@ -987,6 +1067,7 @@ export async function restoreSessionCore(options: {
         await reconcileDanglingPromptTerminals(
           createWorkspaceRuntimeSessionService(runtime),
           sessionId,
+          session.promptTerminalReconciliation,
         );
       } catch {
         // Best-effort: a failure leaves dangling prompts unknown
@@ -1008,7 +1089,7 @@ export async function restoreSessionCore(options: {
     const responseSession = withPromptTerminals(
       session,
       action === 'load'
-        ? readRecentPromptTerminals(
+        ? await readRecentPromptTerminals(
             createWorkspaceRuntimeSessionService(runtime),
             sessionId,
           )

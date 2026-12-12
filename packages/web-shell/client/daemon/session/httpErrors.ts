@@ -51,6 +51,16 @@ export function isSessionLimitExceededError(error: unknown): boolean {
   );
 }
 
+export function isSystemOverloadedError(error: unknown): boolean {
+  if (!(error instanceof DaemonHttpError) || !isRecord(error.body))
+    return false;
+  const body = error.body;
+  const data = isRecord(body['data']) ? body['data'] : undefined;
+  return [body['code'], data?.['errorKind'], data?.['code']].includes(
+    'system_overloaded',
+  );
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -73,4 +83,84 @@ export function isRecoverableAcpCapacityError(error: unknown): boolean {
     (code === 'standalone_creation_rolled_back' &&
       payload['retryable'] === true)
   );
+}
+
+function conflictCode(error: unknown): unknown {
+  if (!(error instanceof DaemonHttpError) || error.status !== 409) return;
+  return isRecord(error.body) ? error.body['code'] : undefined;
+}
+
+/**
+ * The daemon answers 409 `{ code: 'session_archived' }` for every active-route
+ * load/resume/attach of an archived session. A plain 409 (for example a
+ * session-writer conflict) stays retriable: that conflict can clear on its own.
+ * An archived session will not, so retrying loops forever on an empty
+ * transcript — treat the error as terminal and park with a visible error
+ * instead of reconnecting.
+ */
+export function isSessionArchivedHttpError(error: unknown): boolean {
+  return conflictCode(error) === 'session_archived';
+}
+
+/** The workspace was registered again; the expected generation never returns. */
+export function isWorkspaceChangedHttpError(error: unknown): boolean {
+  return conflictCode(error) === 'workspace_changed';
+}
+
+const RESTORE_IN_PROGRESS_RETRY_MAX_MS = 60_000;
+
+export function isRetryablePayloadTooLargeHttpError(error: unknown): boolean {
+  const status = extractHttpStatus(error);
+  return (
+    status === 413 &&
+    error instanceof DaemonHttpError &&
+    isRecord(error.body) &&
+    error.body['retryable'] === true
+  );
+}
+
+export function isClosingSessionLoadError(
+  error: unknown,
+  allowLegacyMessage = false,
+): boolean {
+  if (!(error instanceof DaemonHttpError) || error.status !== 404) return false;
+  const body = isRecord(error.body) ? error.body : undefined;
+  return (
+    body?.['code'] === 'session_closing' ||
+    (allowLegacyMessage &&
+      typeof body?.['error'] === 'string' &&
+      body['error'].endsWith(
+        'The session is closing; retry after close completes',
+      ))
+  );
+}
+
+export function isRestoreInProgressLoadError(
+  error: unknown,
+): error is DaemonHttpError {
+  if (!(error instanceof DaemonHttpError) || error.status !== 409) return false;
+  const body = isRecord(error.body) ? error.body : undefined;
+  return body?.['code'] === 'restore_in_progress';
+}
+
+export function getRestoreInProgressRetryDelayMs(
+  error: unknown,
+): number | undefined {
+  if (!isRestoreInProgressLoadError(error)) return undefined;
+  const body = isRecord(error.body) ? error.body : undefined;
+  if (
+    body?.['retryable'] !== true ||
+    body['reason'] === 'awaiting_abandoned_cleanup'
+  ) {
+    return undefined;
+  }
+  const retryAfterSeconds = body['retryAfterSeconds'];
+  return typeof retryAfterSeconds === 'number' &&
+    Number.isFinite(retryAfterSeconds) &&
+    retryAfterSeconds > 0
+    ? Math.min(
+        Math.ceil(retryAfterSeconds * 1000),
+        RESTORE_IN_PROGRESS_RETRY_MAX_MS,
+      )
+    : 5000;
 }

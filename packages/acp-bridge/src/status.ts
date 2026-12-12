@@ -7,6 +7,7 @@
 import type { AvailableCommand } from '@agentclientprotocol/sdk';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
 import { SkillError } from '@qwen-code/qwen-code-core';
+import type { HookHealthStatus } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
 
@@ -218,10 +219,14 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionRewind: 'qwen/control/session/rewind',
   sessionContinue: 'qwen/control/session/continue',
   sessionTitle: 'qwen/control/session/title',
+  sessionTitleSuggest: 'qwen/control/session/title/suggest',
+  sessionTitleSuggestCancel: 'qwen/control/session/title/suggest/cancel',
   sessionParent: 'qwen/control/session/parent',
   sessionSource: 'qwen/control/session/source',
   sessionLiveConversation: 'qwen/control/session/live-conversation',
   sessionLiveTranscript: 'qwen/control/session/live-transcript',
+  /** Record a daemon-side model call (Live, voice) as session API usage. */
+  sessionModelUsage: 'qwen/control/session/model-usage',
   sessionBackgroundNotification: 'qwen/control/session/background_notification',
   /**
    * Session multi-agent: write an `agent_mention` / `agent_message` record
@@ -972,6 +977,7 @@ export interface ServeSessionShellTaskStatus {
   pid?: number;
   exitCode?: number;
   error?: string;
+  toolUseId?: string;
 }
 
 export interface ServeSessionMonitorTaskStatus {
@@ -1230,6 +1236,22 @@ export interface ServeSessionWorkflowTaskStatus {
   error?: string;
 }
 
+export interface ServeSessionScheduledTaskStatus {
+  id: string;
+  /** 'cron' for session-scoped cron_create jobs, 'wakeup' for self-paced loop_wakeup. */
+  source: 'cron' | 'wakeup';
+  cronExpr: string;
+  prompt: string;
+  recurring: boolean;
+  createdAt: number;
+  expiresAt: number | null;
+  lastFiredAt: number | null;
+  nextRunAt: number | null;
+  gate?: string;
+  /** False when the owning session's scheduler has been disabled. */
+  enabled?: boolean;
+}
+
 export type ServeSessionTaskStatus =
   | ServeSessionAgentTaskStatus
   | ServeSessionShellTaskStatus
@@ -1241,6 +1263,8 @@ export interface ServeSessionTasksStatus {
   sessionId: string;
   now: number;
   tasks: ServeSessionTaskStatus[];
+  /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
+  scheduledTasks?: ServeSessionScheduledTaskStatus[];
 }
 
 /**
@@ -1282,6 +1306,11 @@ export interface ServeSessionTaskRuntimeStatus {
   taskId: string;
   /** Null when the task is unknown/evicted or is not a shell task. */
   runtime: ServeSessionShellTaskRuntime | null;
+  /**
+   * Reconstructed shell task metadata when the task was evicted from the
+   * in-memory registry but its terminal sidecar remains on disk.
+   */
+  task?: ServeSessionShellTaskStatus;
 }
 
 export interface ServeSessionAgentsStatus {
@@ -1396,6 +1425,8 @@ export interface ServeSessionStatsToolByName {
   success: number;
   fail: number;
   durationMs: number;
+  /** Measured parts of the raw duration, in milliseconds. */
+  timing?: { attributedMs: number; overlapMs: number };
   decisions: {
     accept: number;
     reject: number;
@@ -1419,6 +1450,20 @@ export interface ServeSessionStatsSource {
   /** Business/task name for this invocation. */
   name: string;
   tokens: ServeSessionStatsModelMetrics['tokens'];
+}
+
+/**
+ * One model call the daemon made on a session's behalf (Live realtime reply,
+ * voice dictation), recorded in the session's usage like an agent API call.
+ */
+export interface SessionModelUsage {
+  model: string;
+  source: 'live' | 'voice';
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  durationMs: number;
 }
 
 export interface ServeSessionStatsStatus {
@@ -1587,6 +1632,8 @@ export interface ServeHookEventMeta {
 export interface ServeCommandHookConfig {
   type: 'command';
   command: string;
+  /** Display text for an exec-form hook, with settings placeholders intact. */
+  commandText?: string;
   name?: string;
   description?: string;
   timeout?: number;
@@ -1661,6 +1708,9 @@ export interface ServeHookEntry {
   enabled: boolean;
   /** Why a disabled hook is off; absent when enabled or the reason is entry-local. */
   disabledReason?: string;
+  hookKey?: string;
+  health?: HookHealthStatus;
+  muteMessage?: string;
   hookId?: string;
   skillRoot?: string;
 }
@@ -1824,6 +1874,8 @@ export interface ServeExtensionDetails {
 }
 
 export interface ServeExtensionEntry {
+  /** SHA-256 of the verified replacement ZIP. The original source identifies the installation. */
+  archiveSha256?: string;
   kind: 'extension';
   id: string;
   name: string;

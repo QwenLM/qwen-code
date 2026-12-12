@@ -1,7 +1,10 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ManagedArtifactPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
+import com.alibaba.qwen.code.managedagent.extensions.DefaultManagedExtensionPermissionPolicy;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -203,5 +206,13 @@ public class ManagedArtifactConfiguration {
                         && publishOriginal(tenantId, workspaceId, sessionId);
             }
         };
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ManagedExtensionPermissionPolicy.class)
+    public ManagedExtensionPermissionPolicy managedExtensionPermissionPolicy(
+            ManagedAgentProperties properties,
+            HarnessRules harnessRules) {
+        return new DefaultManagedExtensionPermissionPolicy(properties, harnessRules);
     }
 }

@@ -5,13 +5,13 @@
  */
 
 import { parseSessionStartupConfig } from '@qwen-code/acp-bridge/sessionStartupConfig';
-import {
-  APPROVAL_MODES,
-  MAX_CRON_TASK_ROUTING_ID_LENGTH,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
-  type ApprovalMode,
-  type SessionArchiveState,
+import type {
+  ApprovalMode,
+  SessionArchiveState,
 } from '@qwen-code/qwen-code-core';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { MAX_CRON_TASK_ROUTING_ID_LENGTH } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import type {
   CreateStandaloneSessionRequest,
@@ -27,8 +27,11 @@ import { InvalidCursorError } from '../server/session-list.js';
 import {
   parseSessionExportFormat,
   sessionExportFormatValues,
+  writeSessionExportBody,
 } from '../server/session-export.js';
+import { isClientDisconnected } from '../server/client-disconnect.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
+import { acceptsGzip } from '../gzip-response.js';
 
 const MAX_PAGE_SIZE = 100;
 
@@ -204,7 +207,7 @@ function parseListOptions(
   res: Response,
 ):
   | {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt';
+      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
       cursor?: string;
       size?: number;
       archiveState?: SessionArchiveState;
@@ -223,11 +226,12 @@ function parseListOptions(
   if (
     sortBy !== undefined &&
     sortBy !== 'updatedAt' &&
-    sortBy !== 'lastUserPromptAt'
+    sortBy !== 'lastUserPromptAt' &&
+    sortBy !== 'recencyAt'
   ) {
     sendInvalidRequest(
       res,
-      '`sortBy` must be `updatedAt` or `lastUserPromptAt`.',
+      '`sortBy` must be `updatedAt`, `lastUserPromptAt`, or `recencyAt`.',
     );
     return undefined;
   }
@@ -400,9 +404,21 @@ export function registerStandaloneSessionRoutes(
       const options = parseListOptions(req, res);
       if (!options) return;
       try {
-        const result = await deps.service.list(options);
+        const { result, etag } = await deps.service.listConditional(
+          options,
+          req.header('if-none-match'),
+        );
         options.signal.throwIfAborted();
         if (res.destroyed || !res.writable) return;
+        res.setHeader('Cache-Control', 'private, no-cache');
+        res.setHeader('ETag', etag);
+        if (result === undefined) {
+          if (acceptsGzip(req.headers['accept-encoding'])) {
+            res.vary('Accept-Encoding');
+          }
+          res.status(304).end();
+          return;
+        }
         res.status(200).json(result);
       } catch (error) {
         if (options.signal.aborted || res.destroyed) return;
@@ -530,6 +546,47 @@ export function registerStandaloneSessionRoutes(
       }),
   );
 
+  app.post(
+    '/standalone/sessions/:id/title/suggest',
+    deps.mutate({ strict: true }),
+    (req, res) =>
+      handle(
+        'POST /standalone/sessions/:id/title/suggest',
+        req,
+        res,
+        async () => {
+          const body = requireExactBody(req, res, []);
+          if (!body) return;
+          const clientId = parseClientIdHeader(req, res);
+          if (clientId === null) return;
+          const suggestAbort = new AbortController();
+          const onResponseClose = (): void => {
+            if (!res.writableEnded) {
+              suggestAbort.abort();
+            }
+          };
+          res.once('close', onResponseClose);
+          if (isClientDisconnected(res)) {
+            suggestAbort.abort();
+          }
+          try {
+            const result = await deps.service.suggestTitle(
+              req.params['id'] ?? '',
+              clientId,
+              suggestAbort.signal,
+            );
+            if (suggestAbort.signal.aborted || res.writableEnded) return;
+            res.status(200).json(result);
+          } catch (err) {
+            if (suggestAbort.signal.aborted || res.writableEnded) return;
+            throw err;
+          } finally {
+            res.off('close', onResponseClose);
+          }
+        },
+      ),
+  );
+
   app.get('/standalone/sessions/:id/export', (req, res) =>
     handle('GET /standalone/sessions/:id/export', req, res, async () => {
       if (!Object.keys(req.query).every((key) => key === 'format')) {
@@ -544,16 +601,33 @@ export function registerStandaloneSessionRoutes(
         );
         return;
       }
-      const exported = await deps.service.export(
-        req.params['id'] ?? '',
-        format,
-      );
-      res.set('Content-Type', exported.mimeType);
-      res.set(
-        'Content-Disposition',
-        `attachment; filename="${exported.filename}"`,
-      );
-      res.status(200).send(exported.content);
+      const exportAbort = new AbortController();
+      const onResponseClose = (): void => {
+        if (!res.writableEnded) {
+          exportAbort.abort();
+        }
+      };
+      res.once('close', onResponseClose);
+      try {
+        const exported = await deps.service.export(
+          req.params['id'] ?? '',
+          format,
+          exportAbort.signal,
+        );
+        if (exportAbort.signal.aborted) return;
+        res.set('Content-Type', exported.mimeType);
+        res.set(
+          'Content-Disposition',
+          `attachment; filename="${exported.filename}"`,
+        );
+        res.status(200);
+        await writeSessionExportBody(res, exported);
+      } catch (err) {
+        if (exportAbort.signal.aborted) return;
+        throw err;
+      } finally {
+        res.off('close', onResponseClose);
+      }
     }),
   );
 

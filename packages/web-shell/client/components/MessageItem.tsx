@@ -74,6 +74,7 @@ interface MessageItemProps {
   showRetryHint?: boolean;
   onRetryClick?: () => void;
   sendFailed?: boolean;
+  sendFailedStatus?: 'failed' | 'uncertain';
   onRetrySend?: () => void;
   /**
    * Open the in-place editor for this user message. Return `true` when a host
@@ -105,6 +106,7 @@ interface MessageItemProps {
     rating: WebShellAssistantFeedbackRating | null,
   ) => void;
   isLocateFlashing?: boolean;
+  expandOnSearch?: boolean;
   assistantTurnFooterInfo?: WebShellAssistantTurnFooterRenderInfo;
   turnSources?: readonly WebShellSource[];
   onSourceOpen?: (source: WebShellSource) => void;
@@ -126,6 +128,7 @@ export const MessageItem = memo(function MessageItem({
   showRetryHint = false,
   onRetryClick,
   sendFailed = false,
+  sendFailedStatus,
   onRetrySend,
   onEditUserMessage,
   onDeleteMessage,
@@ -142,6 +145,7 @@ export const MessageItem = memo(function MessageItem({
   assistantFeedbackRating,
   onAssistantFeedbackRate,
   isLocateFlashing = false,
+  expandOnSearch,
   assistantTurnFooterInfo,
   turnSources,
   onSourceOpen,
@@ -225,7 +229,9 @@ export const MessageItem = memo(function MessageItem({
             files={message.files}
             inputAnnotations={message.inputAnnotations}
             isLocateFlashing={isLocateFlashing}
+            expandOnSearch={expandOnSearch}
             sendFailed={sendFailed}
+            sendFailedStatus={sendFailedStatus}
             onRetrySend={onRetrySend}
             editing={editingUserMessage}
             submittingEdit={submittingUserMessageEdit}
@@ -518,6 +524,7 @@ function areMessageItemPropsEqual(
   if (prev.showRetryHint !== next.showRetryHint) return false;
   if (prev.onRetryClick !== next.onRetryClick) return false;
   if (prev.sendFailed !== next.sendFailed) return false;
+  if (prev.sendFailedStatus !== next.sendFailedStatus) return false;
   if (prev.onRetrySend !== next.onRetrySend) return false;
   if (prev.onEditUserMessage !== next.onEditUserMessage) return false;
   if (prev.onDeleteMessage !== next.onDeleteMessage) return false;
@@ -546,6 +553,7 @@ function areMessageItemPropsEqual(
   if (prev.onAssistantFeedbackRate !== next.onAssistantFeedbackRate)
     return false;
   if (prev.isLocateFlashing !== next.isLocateFlashing) return false;
+  if (prev.expandOnSearch !== next.expandOnSearch) return false;
   if (prev.generateContent !== next.generateContent) return false;
   if (
     prev.turnSources !== next.turnSources ||

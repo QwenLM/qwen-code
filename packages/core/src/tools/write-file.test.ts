@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import {
   describe,
   it,
@@ -64,6 +65,7 @@ let mockLlmClientInstance: Mocked<LlmClient>;
 const fsService = new StandardFileSystemService();
 const fileReadCache = new FileReadCache();
 const mockFileHistoryService = { trackEdit: vi.fn() };
+let commitAttributionService = new CommitAttributionService();
 const mockConfigInternal = {
   getTargetDir: () => rootDir,
   getProjectRoot: () => rootDir,
@@ -97,6 +99,7 @@ const mockConfigInternal = {
   getFileReadCache: () => fileReadCache,
   getFileReadCacheDisabled: () => false,
   getFileHistoryService: () => mockFileHistoryService,
+  getCommitAttributionService: () => commitAttributionService,
   isRecordArtifactEnabled: vi.fn(() => false),
 };
 const mockConfig = mockConfigInternal as unknown as Config;
@@ -141,6 +144,7 @@ describe('WriteFileTool', () => {
     // it to start each test from an empty cache. CI surfaced the leak on
     // Linux only because file-creation order across tests differs by platform.
     fileReadCache.clear();
+    commitAttributionService = new CommitAttributionService();
     // A unique directory for files created outside the root.
     tempDir = fs.mkdtempSync(
       path.join(os.tmpdir(), 'write-file-test-external-'),
@@ -587,7 +591,10 @@ describe('WriteFileTool', () => {
       const filePath = p('execute_new_file.txt');
       const proposedContent = 'Proposed new content for execute.';
 
-      const result = await confirmAndRun(filePath, proposedContent);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        confirmAndRun(filePath, proposedContent),
+      );
+      expect(result.codeModeData).toEqual({ fields: { created: true } });
 
       expect(result.llmContent).toMatch(CREATED);
       expect(mockFileHistoryService.trackEdit).toHaveBeenCalledWith(filePath);
@@ -816,7 +823,10 @@ describe('WriteFileTool', () => {
       const proposedContent = 'Proposed overwrite for execute.';
       const filePath = seeded('execute_existing_file.txt', initialContent);
 
-      const result = await confirmAndRun(filePath, proposedContent);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        confirmAndRun(filePath, proposedContent),
+      );
+      expect(result.codeModeData).toEqual({ fields: { created: false } });
 
       expect(result.llmContent).toMatch(/Successfully overwrote file/);
       expect(await readBack(filePath)).toBe(proposedContent);
@@ -1073,12 +1083,8 @@ describe('WriteFileTool', () => {
   // empty file (`''` old content); these tests pin both shapes so the
   // distinction can't drift silently.
   describe('commit-attribution wiring', () => {
-    beforeEach(() => {
-      CommitAttributionService.resetInstance();
-    });
-
     const attributionFor = (filePath: string) =>
-      CommitAttributionService.getInstance().getFileAttribution(filePath);
+      commitAttributionService.getFileAttribution(filePath);
 
     it('records AI-originated writes in the attribution service', async () => {
       const filePath = p('attr_write.txt');

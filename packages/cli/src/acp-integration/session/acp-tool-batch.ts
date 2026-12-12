@@ -7,12 +7,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type {
   AgentEventEmitter,
+  Config,
   ToolCallConfirmationDetails,
   ToolCallRequestInfo,
   ToolConfirmationPayload,
   ToolResultDisplay,
 } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { restorableAskUserQuestionCallIds } from '@qwen-code/qwen-code-core/core/ask-user-question-restore.js';
 import { goalToolResultProvenance } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
 import type { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { createToolLifecycle } from '@qwen-code/qwen-code-core/telemetry/tool-lifecycle.js';
@@ -26,10 +28,15 @@ import {
   ToolConfirmationOutcome,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { USER_CANCEL_ABORT_REASON } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  USER_CANCEL_ABORT_REASON,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   createSchedulerExecutor,
   type AgentLoopDuplicateState,
+  type AgentLoopHost,
+  type AgentLoopRound,
   type AgentLoopStopReason,
   type AgentLoopToolResult,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
@@ -46,7 +53,10 @@ import type {
   SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import type { Part } from '@google/genai';
-import type { SharedLoopRound } from '../../ui/hooks/shared-loop-round.js';
+import {
+  startSharedLoopRound,
+  type SharedLoopRound,
+} from '../../ui/hooks/shared-loop-round.js';
 import type { ToolCallEmitter } from './emitters/tool-call-emitter.js';
 import type { MessageEmitter } from './emitters/MessageEmitter.js';
 import {
@@ -118,6 +128,8 @@ export interface AcpToolBatchHost {
 export interface AcpToolBatchResult {
   parts: Part[];
   stop?: AgentLoopStopReason;
+  /** The hook reason to show, including when a tool also ended the turn. */
+  hookStopReason?: string;
   /** A permission request was cancelled: the turn stops after the batch. */
   stopAfterPermissionCancel: boolean;
   /** Every result of the batch, in request order. */
@@ -142,6 +154,28 @@ interface CallState {
   cancelMessage?: string;
 }
 
+const retryCountsBySession = new WeakMap<
+  SessionContext,
+  { sessionId: string; counts: Map<string, number> }
+>();
+
+/** ACP keeps the same context object when /clear starts a new conversation. */
+function sessionRetryCounts(ctx: SessionContext): Map<string, number> {
+  const sessionId = ctx.config.getSessionId();
+  const current = retryCountsBySession.get(ctx);
+  if (current?.sessionId === sessionId) {
+    return current.counts;
+  }
+  const counts = new Map<string, number>();
+  retryCountsBySession.set(ctx, { sessionId, counts });
+  return counts;
+}
+
+/** A rewind keeps the session id but discards the timeline the counts saw. */
+export function resetAcpToolRetryCounts(ctx: SessionContext): void {
+  retryCountsBySession.delete(ctx);
+}
+
 /**
  * Runs one tool batch of an ACP prompt turn on the shared loop's batch, in
  * the `runAgentLoop` call of the round that requested it: one
@@ -156,12 +190,36 @@ export async function runAcpToolBatch(
     /** The loop call of the round that requested `requests`. */
     loop: Pick<SharedLoopRound, 'runBatch'>;
     signal: AbortSignal;
+    /** Session owns lifecycle interruption versus explicit user cancellation. */
+    preserveInterruptedQuestion?: (sessionClosed: boolean) => boolean;
     duplicates: AgentLoopDuplicateState;
     onFullTurnModel?: (model: string) => boolean;
+    onShellMovable?: (
+      callId: string,
+      promote: AbortController | undefined,
+    ) => void;
+    onCallSettled?: (
+      callId: string,
+      status: AgentLoopToolResult['status'],
+    ) => void;
   },
 ): Promise<AcpToolBatchResult> {
   const { config } = host.ctx;
+  const batchCallIds = new Set(options.requests.map(({ callId }) => callId));
   const { signal } = options;
+  let questionDeclined = false;
+  let questionSessionClosed = false;
+  const preservedQuestionCallIds = (results: AgentLoopToolResult[]) =>
+    !questionDeclined &&
+    options.preserveInterruptedQuestion?.(questionSessionClosed) === true &&
+    results.some((result) => result.status === 'cancelled')
+      ? restorableAskUserQuestionCallIds({
+          role: 'model',
+          parts: options.requests.map(({ callId, name, args }) => ({
+            functionCall: { id: callId, name, args },
+          })),
+        })
+      : undefined;
   const managed = config.getSessionExecutionEngine?.() === 'managed';
   // Tools run under their own signal, so a cancelled permission request can
   // stop the rest of the batch without cancelling the turn.
@@ -298,6 +356,12 @@ export async function runAcpToolBatch(
         rawInput: request.args,
         _meta: {
           toolName: request.name,
+          ...(host.toolCallEmitter.isMachineTitleTool(
+            request.name,
+            request.args,
+          )
+            ? { titleIsMachine: true }
+            : {}),
           ...interactionMetaFields(details),
           ...(todoPlanApproval
             ? { qwenTodoApproval: todoPlanApproval.revision }
@@ -345,6 +409,22 @@ export async function runAcpToolBatch(
       return;
     }
     if (outcome === ToolConfirmationOutcome.Cancel) {
+      // Retain the user's decision before later awaits can race application exit.
+      const cancelReason =
+        output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
+      if (
+        details.type === 'ask_user_question' &&
+        cancelReason === 'session_closed'
+      ) {
+        questionSessionClosed = true;
+      }
+      if (
+        details.type === 'ask_user_question' &&
+        cancelReason !== 'timeout' &&
+        cancelReason !== 'session_closed'
+      ) {
+        questionDeclined = true;
+      }
       stopBatch();
       await cancel(
         state,
@@ -434,6 +514,9 @@ export async function runAcpToolBatch(
     const state = stateOf(request);
     if (state.settled) return;
     state.settled = true;
+    if (batchCallIds.has(request.callId)) {
+      options.onCallSettled?.(request.callId, status);
+    }
     state.settleRelatedAgent?.(status === 'success');
     state.cleanupTracker?.();
     const isTodoWrite =
@@ -521,8 +604,20 @@ export async function runAcpToolBatch(
       switch (call.status) {
         case 'validating':
         case 'scheduled':
+          trackAgent(call, state);
+          break;
         case 'executing':
           trackAgent(call, state);
+          if (
+            batchCallIds.has(call.request.callId) &&
+            !state.settled &&
+            canonicalToolName(call.request.name) === ToolNames.SHELL
+          ) {
+            options.onShellMovable?.(
+              call.request.callId,
+              call.promoteAbortController,
+            );
+          }
           break;
         case 'awaiting_approval':
           trackAgent(call, state);
@@ -595,6 +690,7 @@ export async function runAcpToolBatch(
       toolSignal: tools.signal,
       ...(managed && { getPendingToolSettlement }),
       executor: createSchedulerExecutor(config, {
+        validationRetryCounts: sessionRetryCounts(host.ctx),
         onManagedRuntimeOutcomeUnknown: (error, callId) => {
           runtimeBatchError ??= error;
           closed = true;
@@ -639,6 +735,7 @@ export async function runAcpToolBatch(
       onToolResult: (result) => {
         results.set(result.request, result);
         if (result.origin === 'replayed' || result.origin === 'duplicate') {
+          options.onCallSettled?.(result.request.callId, result.status);
           emitDuplicate(host, result, (task, what) => emit(task, what, true));
         }
       },
@@ -703,6 +800,7 @@ export async function runAcpToolBatch(
         false,
         false,
       );
+      const preserved = preservedQuestionCallIds(completed);
       const kept = completed.map((result, index) => {
         const { request, response, status, executionRequest } = result;
         const { responseParts } = budgeted[index];
@@ -710,26 +808,31 @@ export async function runAcpToolBatch(
         if (call && states.get(request.callId)?.runtimeSettled) {
           settle({ ...call, status, response: { ...response, responseParts } });
         }
-        config.getChatRecordingService()?.recordToolResult(
-          responseParts,
-          {
-            callId: result.request.callId,
-            status,
-            resultDisplay: response.resultDisplay,
-            persistedOutputFiles: response.persistedOutputFiles,
-            artifacts: response.artifacts,
-            error: response.error,
-            errorType: response.errorType,
-            executionStatus: response.executionStatus,
-          },
-          goalToolResultProvenance(executionRequest, responseParts),
-        );
+        if (!preserved?.has(request.callId)) {
+          config.getChatRecordingService()?.recordToolResult(
+            responseParts,
+            {
+              callId: result.request.callId,
+              status,
+              resultDisplay: response.resultDisplay,
+              persistedOutputFiles: response.persistedOutputFiles,
+              artifacts: response.artifacts,
+              error: response.error,
+              errorType: response.errorType,
+              executionStatus: response.executionStatus,
+            },
+            goalToolResultProvenance(executionRequest, responseParts),
+          );
+        }
         return { ...result, response: { ...response, responseParts } };
       });
       drainCompletedUpdates = true;
       return {
         parts: budgeted.flatMap(({ responseParts }) => responseParts),
         stop: batch.stop,
+        ...(batch.hookStopReason !== undefined
+          ? { hookStopReason: batch.hookStopReason }
+          : {}),
         stopAfterPermissionCancel,
         results: kept,
       };
@@ -741,9 +844,16 @@ export async function runAcpToolBatch(
       await Promise.all(approvals);
     }
     await emissions;
+    const preserved = preservedQuestionCallIds([...results.values()]);
+    for (const response of batch.responses ?? []) {
+      if (!preserved?.has(response.callId)) response.record?.();
+    }
     return {
       parts: batch.parts,
       stop: batch.stop,
+      ...(batch.hookStopReason !== undefined
+        ? { hookStopReason: batch.hookStopReason }
+        : {}),
       stopAfterPermissionCancel,
       results: options.requests.flatMap(
         (request) => results.get(request) ?? [],
@@ -818,4 +928,33 @@ function emitDuplicate(
       }),
     'duplicate tool update',
   );
+}
+
+/**
+ * Start a model round on the shared agent loop for an ACP session, configuring
+ * event-bus kernel opt-in, streaming read-only tool dispatch, and cancellation
+ * settlement policy for local vs managed runtimes.
+ */
+export function startAcpSharedLoopRound(options: {
+  config: Config;
+  request: AgentLoopRound;
+  signal: AbortSignal;
+  hasModToolHooks: boolean;
+  onModelEvent: NonNullable<AgentLoopHost['onModelEvent']>;
+}): SharedLoopRound {
+  const isLocalEngine =
+    options.config.getSessionExecutionEngine?.() !== 'managed';
+  return startSharedLoopRound(options.config.getLlmClient(), options.request, {
+    config: options.config,
+    signal: options.signal,
+    // Cancellation intent must settle before ACP decides whether an
+    // interrupted question batch belongs in the durable transcript.
+    deferRecording: options.config.getRestoreAskUserQuestion?.() === true,
+    useEventBus: options.config.isEventBusAgentLoopEnabled?.('acp') === true,
+    streamingToolDispatch: !options.hasModToolHooks && isLocalEngine,
+    // The next prompt waits for this one, so a cancelled batch's
+    // tools must stop first; a Managed session waits for its Runtime.
+    waitForCancelledToolBatch: isLocalEngine,
+    onModelEvent: options.onModelEvent,
+  });
 }

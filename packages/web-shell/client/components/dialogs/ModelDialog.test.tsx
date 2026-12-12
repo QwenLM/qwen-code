@@ -40,6 +40,40 @@ afterEach(() => {
 });
 
 describe('ModelDialog current marker', () => {
+  it('matches an endpoint-qualified voice setting to a legacy API-key row', () => {
+    mount(
+      <ModelDialog
+        mode="voice"
+        onSelect={vi.fn()}
+        currentModelId={'openai:qwen3-asr-flash\0https://voice.example/v1'}
+        models={[
+          {
+            id: 'qwen3-asr-flash',
+            authType: 'openai',
+            baseUrl: 'https://voice.example/v1',
+          },
+        ]}
+      />,
+    );
+    expect(container!.querySelector('[aria-selected="true"]')).not.toBeNull();
+  });
+  it('shows subscription voice identity without an API-key field', () => {
+    mount(
+      <ModelDialog
+        mode="voice"
+        onSelect={vi.fn()}
+        models={[
+          {
+            id: 'qwen-subscription:qwen3-asr-flash',
+            authType: 'qwen-subscription',
+            label: 'Qwen ASR',
+          },
+        ]}
+      />,
+    );
+    expect(container!.textContent).toContain('[qwen-subscription]');
+    expect(container!.textContent).not.toContain('API Key');
+  });
   it('marks exactly one row current when two models share an id', () => {
     // Two providers expose the same model id "qwen"; `currentModel` is only an
     // id, so both used to be flagged. Only the first match should be current.
@@ -253,5 +287,125 @@ describe('ModelDialog highlight follows the current model', () => {
       );
     });
     expect(activeDescendant()).toBe('model-opt-1');
+  });
+});
+
+it('preserves metadata for the advisor use-main-model selection', () => {
+  mount(
+    <ModelDialog
+      mode="advisor"
+      onSelect={vi.fn()}
+      currentModelId=""
+      models={[{ id: '', label: 'Use main model' }]}
+    />,
+  );
+  expect(container!.textContent).toContain('Use main model');
+  expect(container!.textContent).toContain('Modality');
+  expect(container!.textContent).toContain('Context Window');
+});
+
+it('hides metadata for the disabled image selection', () => {
+  mount(
+    <ModelDialog
+      mode="image"
+      onSelect={vi.fn()}
+      currentModelId=""
+      models={[{ id: '', label: 'Disabled' }]}
+    />,
+  );
+  expect(container!.textContent).toContain('Disabled');
+  expect(container!.textContent).not.toContain('API Key');
+  expect(container!.textContent).not.toContain('Modality');
+});
+it('retains an unavailable image selection without offering it for selection', () => {
+  const onSelect = vi.fn();
+  const selected = 'qwen-subscription:qwen-image-3.0';
+  mount(
+    <ModelDialog
+      mode="image"
+      onSelect={onSelect}
+      currentModelId={selected}
+      models={[
+        { id: '', label: 'Disabled' },
+        { id: selected, disabled: true },
+      ]}
+    />,
+  );
+  const current = container!.querySelector<HTMLElement>(
+    '[aria-selected="true"]',
+  )!;
+  expect(current.dataset.modelId).toBe(selected);
+  expect(current.getAttribute('aria-disabled')).toBe('true');
+  expect(current.textContent).toContain('Unavailable');
+  act(() => current.click());
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(container!.textContent).not.toContain('API Key');
+});
+
+describe('ModelDialog vision highlight', () => {
+  it('does not auto-highlight row 0 when the stored vision model is absent', () => {
+    const onSelect = vi.fn();
+    mount(
+      <ModelDialog
+        mode="vision"
+        onSelect={onSelect}
+        currentModelId="old-vision(openai)"
+        models={[{ id: 'new-vision(openai)', authType: 'openai' }]}
+      />,
+    );
+    // A stored value the catalog no longer offers must not silently select the
+    // first row: one Enter would overwrite a value the user never chose.
+    // `aria-selected` marks the *current model*; the keyboard highlight is
+    // `aria-activedescendant`, which is what this change controls.
+    expect(container!.querySelector('[aria-activedescendant]')).toBeNull();
+    act(() => {
+      container!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('still highlights the stored vision model when the catalog offers it', () => {
+    mount(
+      <ModelDialog
+        mode="vision"
+        onSelect={vi.fn()}
+        currentModelId="kept-vision(openai)"
+        models={[
+          { id: 'other(openai)', authType: 'openai' },
+          { id: 'kept-vision(openai)', authType: 'openai' },
+        ]}
+      />,
+    );
+    const list = container!.querySelector<HTMLElement>(
+      '[aria-activedescendant]',
+    );
+    expect(list?.getAttribute('aria-activedescendant')).toBe('model-opt-1');
+  });
+
+  it('does not describe a pinned disabled row as text-only with an unknown context', () => {
+    // The stored vision model is no longer in the catalogue, so it is pinned as
+    // a disabled row and highlighted on open. It carries no modality facts;
+    // claiming "text only / unknown" would contradict what is configured.
+    const onSelect = vi.fn();
+    mount(
+      <ModelDialog
+        mode="vision"
+        onSelect={onSelect}
+        currentModelId="openai:old-vision"
+        models={[
+          { id: 'other(openai)', authType: 'openai' },
+          { id: 'openai:old-vision', label: 'old-vision', disabled: true },
+        ]}
+      />,
+    );
+    const list = container!.querySelector<HTMLElement>(
+      '[aria-activedescendant]',
+    );
+    expect(list?.getAttribute('aria-activedescendant')).toBe('model-opt-1');
+    expect(container!.textContent).not.toContain('Modality');
+    expect(container!.textContent).not.toContain('Context Window');
+    expect(container!.textContent).not.toContain('text-only');
   });
 });

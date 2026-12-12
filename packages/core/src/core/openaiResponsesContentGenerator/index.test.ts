@@ -307,6 +307,14 @@ describe('OpenAIResponsesContentGenerator', () => {
       );
     });
 
+    it('routes an unset baseUrl to the DashScope proxy env', async () => {
+      vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', 'https://proxy.example/v1');
+      await embedWith(makeGeneratorConfig());
+      expect(mockOpenAIConstructor).toHaveBeenCalledWith(
+        expect.objectContaining({ baseURL: 'https://proxy.example/v1' }),
+      );
+    });
+
     it('applies the repository default timeout when none is configured', async () => {
       await embedWith(makeGeneratorConfig());
       expect(mockOpenAIConstructor).toHaveBeenCalledWith(

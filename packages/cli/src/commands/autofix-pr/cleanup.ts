@@ -37,8 +37,10 @@ import {
   withWatchLock,
   writeState,
   type AutofixPrPaths,
+  type AutofixPrSavedWatchOptions,
   type AutofixPrState,
 } from './state.js';
+import { appendActivity } from './activity.js';
 import { assertNoFixInFlight } from './fix.js';
 import {
   branchHolder,
@@ -172,8 +174,14 @@ export function runCleanup(
   let state: AutofixPrState | null;
   try {
     state = readState(paths.statePath);
+    if (state && state.prNumber !== prNumber) {
+      throw new Error(
+        `PR #${prNumber}'s state file (${paths.statePath}) records PR #${state.prNumber}; delete ${paths.statePath} or run \`qwen autofix-pr cleanup ${prNumber} --force\` to remove only PR #${prNumber}'s watch files.`,
+      );
+    }
   } catch (err) {
-    // An unreadable state file must not pin the watch: --force discards it.
+    // An unreadable or PR-mismatched state file must not pin the watch:
+    // --force removes only this PR's watch files without reading the state.
     if (!force) throw err;
     state = null;
   }
@@ -286,11 +294,26 @@ export function runCleanup(
       // Taken over meanwhile: the watch is the new owner's, and goes on.
       if (!force) assertStoppable(current);
       assertNoFixInFlight(paths, prNumber);
-      const { watch: _ended, ...rest } = current;
-      // Ended under this session, as a stop of its own would.
+      const { watch: endedWatch, ...rest } = current;
+      const savedWatch: AutofixPrSavedWatchOptions | undefined = endedWatch
+        ? {
+            every: endedWatch.every,
+            reply: endedWatch.reply,
+            ...(endedWatch.resolve !== undefined
+              ? { resolve: endedWatch.resolve }
+              : {}),
+            instructions: endedWatch.instructions,
+          }
+        : current.lastWatch;
+      // Ended under this session, as a stop of its own would. Preserve the
+      // user's restart settings apart from the ended task id.
       writeState(paths.statePath, {
         ...rest,
+        ...(savedWatch ? { lastWatch: savedWatch } : {}),
         sessionId: currentSessionId(),
+        ...(!current.ended
+          ? { activity: appendActivity(current.activity, 'stopped') }
+          : {}),
         ended: { at: new Date().toISOString(), reason },
       });
       // Its gate answers `watch_ended` from now on and checks nothing,
@@ -349,6 +372,9 @@ export function runCleanup(
     // it to.
     if (refExists(`refs/heads/${paths.branch}`)) {
       git('branch', '-D', paths.branch);
+    }
+    if (refExists(paths.headRef)) {
+      gitOpt('update-ref', '-d', paths.headRef);
     }
     return removeWatchFiles(watch);
   };

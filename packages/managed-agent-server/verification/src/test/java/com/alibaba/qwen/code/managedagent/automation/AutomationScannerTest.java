@@ -5,9 +5,10 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.managedagent.AutomationHarnessFake;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.automation.AutomationSessionModels;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
-import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessFailure;
@@ -29,6 +30,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import io.opentelemetry.api.trace.StatusCode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -129,7 +131,7 @@ class AutomationScannerTest {
         // class shares one H2: earlier methods' armed rows must never be
         // the current method's fake's fires.
         for (String previousTenant : jdbc.queryForList("SELECT DISTINCT tenant_id FROM ma_session", String.class)) {
-            if (previousTenant.startsWith("tenant-automation-")) {
+            if (previousTenant.startsWith("automation-")) {
                 jdbc.update("DELETE FROM ma_schedule_occurrence WHERE tenant_id=?", previousTenant);
                 jdbc.update("DELETE FROM ma_schedule WHERE tenant_id=?", previousTenant);
                 jdbc.update("DELETE FROM ma_resource_ref WHERE owner_kind='SESSION_RECORD' AND tenant_id=?", previousTenant);
@@ -137,7 +139,7 @@ class AutomationScannerTest {
                 jdbc.update("DELETE FROM ma_request_receipt WHERE namespace='AUTOMATION' AND tenant_id=?", previousTenant);
             }
         }
-        tenant = "tenant-automation-" + UUID.randomUUID();
+        tenant = "automation-" + UUID.randomUUID().toString().substring(0, 25);
         jdbc.update("INSERT INTO ma_workspace (tenant_id,"
                         + " workspace_id, workspace_generation, storage_id,"
                         + " display_name, config_ref, policy_ref, state)"
@@ -346,7 +348,7 @@ class AutomationScannerTest {
         assertThat(sessionStore.creatorActor(tenant, nullKeySession)).isEmpty();
         // The tenant predicate is part of the identity: the same session id
         // under another tenant must not read this tenant's creator key.
-        String otherTenant = "tenant-automation-" + UUID.randomUUID();
+        String otherTenant = UUID.randomUUID().toString();
         assertThat(sessionStore.creatorActor(otherTenant, sessionId)).isEmpty();
     }
 
@@ -777,6 +779,51 @@ class AutomationScannerTest {
     }
 
     @Test
+    void everyRetriedFireLinksToTheSpanThatRecordedItsOccurrence() {
+        SpanRecorder recorder = new SpanRecorder();
+        ledger.configureTracer(recorder.tracer);
+        scanner.configureTracer(recorder.tracer);
+        try {
+            PublicAutomation automation = define("* * * * *", "allow", "none",
+                    null, true);
+            fake.failNextFire = new IllegalStateException("answer lost");
+            clock.set(T0 + MINUTE + 1_000);
+            scanner.tick(clock.get());
+            clock.set(T0 + MINUTE + 11_000);
+            assertThat(scanner.tick(clock.get())).isEqualTo(1);
+            var fires = recorder.spans("managed_agent.automation.fire");
+            assertThat(fires).hasSize(2);
+            assertThat(SpanRecorder.links(fires.get(0))).isEmpty();
+            assertThat(fires.get(0).getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+            assertThat(fires.get(0).getStatus().getDescription()).isEmpty();
+            assertThat(fires.get(0).getEvents()).isEmpty();
+            assertThat(SpanRecorder.links(fires.get(1)))
+                    .containsExactly(fires.get(0).getSpanId());
+            assertThat(fires.get(1).getTraceId())
+                    .isNotEqualTo(fires.get(0).getTraceId());
+
+            fake.failNextFire = new HarnessFailure("connection lost");
+            String request = recorder.tracer.spanBuilder("request").call(span -> {
+                assertThatThrownBy(() -> service.run(tenant, ACTOR,
+                        automation.id(), "manual-key"))
+                        .isInstanceOf(ManagedAgentException.class);
+                return span.traceContext().orElseThrow().spanId();
+            });
+            recorder.tracer.spanBuilder("retry").call(span -> service.run(
+                    tenant, ACTOR, automation.id(), "manual-key"));
+            fires = recorder.spans("managed_agent.automation.fire");
+            assertThat(fires).hasSize(4);
+            assertThat(fires.get(2).getParentSpanId()).isEqualTo(request);
+            assertThat(SpanRecorder.links(fires.get(2))).isEmpty();
+            assertThat(SpanRecorder.links(fires.get(3))).containsExactly(request);
+            assertThat(fires.get(3).getAttributes().asMap().values().toString())
+                    .doesNotContain("manual-key");
+        } finally {
+            ledger.configureTracer(ManagedTracer.NOOP);
+        }
+    }
+
+    @Test
     void doesNotDeriveSlotsFromADefinitionReplacedBeforeTick() {
         PublicAutomation automation = define("* * * * *", "skip", "none", null,
                 true);
@@ -884,14 +931,13 @@ class AutomationScannerTest {
         // The first run settles in the Session store: its projection row
         // reads completed, so the next manual run is admitted.
         jdbc.update("INSERT INTO ma_session_record"
-                        + " (record_key, tenant_id,"
+                        + " (tenant_id,"
                         + " workspace_id, session_id, domain, record_id,"
-                        + " operation_hash, revision, record_resource_id,"
+                        + " operation_id, revision, record_resource_id,"
                         + " task_kind, task_state, gmt_create)"
-                        + " VALUES (?, ?, ?, ?, 'automation_run', ?, ?, 3,"
+                        + " VALUES (?, ?, ?, 'automation_run', ?, ?, 3,"
                         + " 'resource', 'automation_run', 'completed', ?)",
-                ManagedExtensionProjection.recordKey(sessionId, "automation_run",
-                        first.id()), tenant, WORKSPACE, sessionId, first.id(),
+                tenant, WORKSPACE, sessionId, first.id(),
                 "0".repeat(64), clock.get());
         jdbc.update("UPDATE ma_schedule_occurrence SET is_run_terminal = 1"
                         + " WHERE tenant_id = ? AND schedule_id = ? AND session_id = ? AND run_id = ?",
@@ -1928,33 +1974,30 @@ class AutomationScannerTest {
                         tenantId, sessionId, body);
                 if (!applied && "reconcile_run".equals(body.get("kind"))) {
                     applied = true;
-                    String scope = ManagedSessionStore.sessionScopeKey(tenant,
-                            sessionId);
                     byte[] bytes = "{}".getBytes(StandardCharsets.UTF_8);
                     jdbc.update("INSERT INTO ma_resource"
-                            + " (resource_key, tenant_id, workspace_id,"
+                            + " (tenant_id, workspace_id,"
                             + " session_id, resource_id, kind, schema_version,"
                             + " byte_length, sha256, storage_kind,"
                             + " inline_bytes, publish_command_id, state,"
                             + " gmt_create)"
-                            + " VALUES (?, ?, ?, ?, 'wedged-run-rev-3',"
+                            + " VALUES (?, ?, ?, 'wedged-run-rev-3',"
                             + " 'managed-automation-run', 1, ?, ?,"
                             + " 'MYSQL_INLINE', ?, 'publish', 'REFERENCED', ?)",
-                            com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(scope, "wedged-run-rev-3"), tenant, WORKSPACE, sessionId, bytes.length,
+                            tenant, WORKSPACE, sessionId, bytes.length,
                             AutomationLedgerStore.sha256(
                                     new String(bytes, StandardCharsets.UTF_8)),
                             bytes, new java.sql.Timestamp(clock.get()));
                     jdbc.update(
                             "INSERT INTO ma_session_record"
-                            + " (record_key, tenant_id,"
+                            + " (tenant_id,"
                             + " workspace_id, session_id, domain, record_id,"
-                            + " operation_hash, revision, record_resource_id,"
+                            + " operation_id, revision, record_resource_id,"
                             + " task_kind, task_state, definition_revision,"
                             + " gmt_create)"
-                            + " VALUES (?, ?, ?, ?, 'automation_run', ?, ?, 3,"
+                            + " VALUES (?, ?, ?, 'automation_run', ?, ?, 3,"
                             + " 'wedged-run-rev-3', 'automation_run', 'failed',"
-                            + " 1, ?)", ManagedExtensionProjection.recordKey(
-                                    sessionId, "automation_run", wedgedRunId),
+                            + " 1, ?)",
                             tenant, WORKSPACE, sessionId, wedgedRunId,
                             "0".repeat(64), clock.get());
                     jdbc.update("UPDATE ma_schedule_occurrence SET is_run_terminal = 1"
@@ -2924,6 +2967,10 @@ class AutomationScannerTest {
                     }
                 };
         ThreadPoolTaskExecutor rows = rowPool(1);
+        Logger log = (Logger) LoggerFactory.getLogger(AutomationScanner.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        log.addAppender(logged);
         try {
             AutomationScanner broken = new AutomationScanner(
                     downAtFirstClaim, connector, settings, clock::get,
@@ -2934,7 +2981,11 @@ class AutomationScannerTest {
                     .hasMessageContaining("claim store down");
             assertThat(secondDone).isTrue();
             assertThat(claims.get()).isEqualTo(2);
+            assertThat(logged.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .noneMatch(message -> message.contains("additionalObservedTaskFailures="));
         } finally {
+            log.detachAppender(logged);
+            logged.stop();
             rows.destroy();
         }
     }

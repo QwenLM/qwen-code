@@ -115,8 +115,17 @@ afterEach(() => {
 describe('mention parsing', () => {
   it('follows core: no word character before @, no path after', () => {
     expect(
-      mentionTokens('请@迁移助手 看一下, mail a@b.dev, @Lead/x, @Rev'),
+      mentionTokens(
+        '请@迁移助手 看一下, mail a@b.dev, @Lead/x, @session:Notes\\ @Alice, @Rev',
+      ),
     ).toEqual(['迁移助手', 'rev']);
+  });
+
+  it('finds agent mentions adjacent to session references', () => {
+    expect(mentionTokens('对比@session:方案A然后@alice继续')).toEqual([
+      'alice继续',
+    ]);
+    expect(mentionTokens('@session: please review')).toEqual(['session']);
   });
 
   it('resolves the longest name a token starts with, and skips paused agents', () => {

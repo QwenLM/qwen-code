@@ -1,0 +1,234 @@
+# Daemon Disk Space Indicator in Web Shell
+
+[English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
+
+Status: Landed in #19842 (2026-12-10); post-merge review hardening (2026-12-11).
+
+## Problem
+
+Web Shell currently alerts the user in the top-left sidebar when the daemon is CPU- or event-loop-overloaded (`runtime.loadAdmission`), pausing new session allocations until pressure subsides. Disk exhaustion (`ENOSPC`) is more destructive than transient CPU load: once a filesystem holding `~/.qwen`, a registered workspace, or `os.tmpdir()` runs out of bytes or inodes, transcript persistence, git worktrees, dependency installs, and daemon logging fail together. Today `qwen serve` performs no proactive disk-space monitoring, and Web Shell surfaces no warning in the sidebar or mobile header — at best a hidden `daemon_log_degraded` issue appears inside Daemon Status after file logging has already broken.
+
+## Goals
+
+- Monitor free bytes and free inodes asynchronously in `qwen serve` across `~/.qwen`, all registered local workspaces, and `os.tmpdir()`, deduplicated by filesystem device (`stat().dev`).
+- Apply adaptive, monotonic two-tier thresholds with hysteresis so neither small container disks nor multi-terabyte development drives trigger false alarms or flicker at boundaries.
+- Expose cached disk-space readings additively via `GET /daemon/status?detail=summary` (`runtime.diskSpace`) and corresponding `DaemonStatusReport.issues` entries (`daemon_disk_low` / `daemon_disk_critical`), reusing the existing 5-second summary poll with zero extra HTTP requests.
+- Render a clickable disk-space warning/critical strip in the Web Shell top-left sidebar (coexisting with the overload strip up to two strips, plus a compact rail icon when collapsed) and a lightweight severity dot on the mobile top-bar menu button when the drawer is closed.
+- Clicking the disk strip opens `DaemonStatusDialog` with a dedicated localized Disk Space Diagnostics card (affected mounts, roles, free/total bytes & inodes, thresholds, and one-click copy).
+- Keep the indicator strictly advisory: neither warning nor critical state blocks creating new sessions, creating worktrees, restoring cold sessions, or sending prompts, so users can always open or use sessions to inspect and reclaim disk space.
+
+## Scope Boundaries
+
+- **No operation blocking or 503 refusals.** Unlike `loadAdmission`, disk alerts never disable "New session", never reject worktree creation, and need no reactive 503 cooldown state machine.
+- **No extra polling loop.** Web Shell reads `runtime.diskSpace` from the existing `useDaemonOverloadPause` summary poll (which already stops on hidden tabs and guards in-flight requests).
+- **Zero export-bundle growth.** All five-language disk-space copy (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) lives in an interactive-only module (`daemon-disk-copy.ts`), never imported by the HTML transcript export bundle.
+- **Managed-mode exemption.** Consistent with `overloadPaused`, hosted `managedMode` hides local-daemon disk-space indicators and mobile menu alert badges.
+- **Backward compatibility.** Older daemons omit `runtime.diskSpace`; Web Shell treats missing or `enabled: false` snapshots as inactive.
+- **Fail-open probing.** Platforms or filesystems where `statfs` is unavailable, throws, or reports zero capacity (`totalBytes <= 0`) are skipped silently instead of inventing false alerts.
+
+## Design
+
+### Monitoring Scope & Sampling
+
+`packages/cli/src/serve/disk-space-monitor.ts` implements `createDiskSpaceMonitor(...)`:
+
+1. **Dynamic target collection.** Each tick collects targets via `getTargets()`:
+   - Global Qwen data root (`Storage.getGlobalQwenDir()`, role `qwen_home`), covering transcripts, artifacts, logs, caches, and default worktrees.
+   - Every non-internal registered local workspace `workspaceCwd` from `workspaceRegistry.listAll()` (role `workspace`); before the runtime registry is available (e.g. bootstrap phase or single-workspace direct embed), falls back to `boundWorkspace`.
+   - `os.tmpdir()` (role `tmpdir`), where builds and installers frequently exhaust space first.
+2. **Ancestor fallback & device deduplication.** For each normalized path, `fs.promises.stat` walks up to the nearest existing ancestor if the leaf does not exist yet. Targets sharing the same `String(stat.dev)` are merged into a single mount group recording the deduplicated `paths` and ordered `roles` (`qwen_home`, `workspace`, `tmpdir`), and `fs.promises.statfs` is called once per unique filesystem.
+3. **Async interval & single-flight.** Sampling runs asynchronously on startup and every `DISK_SPACE_SAMPLE_MS = 30_000` ms on an `unref()`'d interval, with an `inFlight` guard so slow mounts cannot overlap ticks. `snapshot()` is synchronous and returns the latest cached `DiskSpaceSnapshot` (never doing disk I/O on `/daemon/status`). `dispose()` clears the timer and freezes the last snapshot so late in-flight completions cannot mutate disposed state.
+4. **Lifecycle ownership.**
+   - In `run-qwen-serve.ts`, one `diskSpaceMonitor` is created early before the bootstrap app and passed to both the bootstrap `/daemon/status` route and the runtime `createServeApp` deps; `getTargets` dynamically reads the active `workspaceRegistry` once built. It is disposed on shutdown/rebuild.
+   - In direct `createServeApp` calls (`server.ts`) without an injected `getDiskSpaceSnapshot`, a default monitor is created alongside `loadAdmissionMonitor` (via a shared `server/health-monitors.ts` helper) and disposed on `serveAppLifecycle` drain.
+
+### Thresholds & Hysteresis
+
+Each mount independently tracks byte state and inode state (`ok` | `warning` | `critical`) using per-mount hysteresis stored by `deviceKey`. After each tick, only devices that left the current target set are pruned; a device whose path resolution fails, whose probe throws, or whose reading is rejected keeps its prior state, and its last mount reading is carried into that failed tick at its retained level. Never-seen devices do not fabricate a reading, and a reading without usable inode data cannot clear an established inode alert — it retains both the inode level and the last measured inode figures/thresholds so every renderer stays on inode wording instead of falling back to bytes. `sampledAtMs` advances only when every monitored device yields a real reading; a healthy sibling does not complete the sample:
+
+- **Bytes** (`freeBytes = bavail * bsize`, `totalBytes = blocks * bsize`; skipped if `totalBytes <= 0` or non-finite):
+  - `warnEnterBytes = Math.min(5 GiB, totalBytes * 0.10)`
+  - `warnExitBytes  = Math.min(6 GiB, totalBytes * 0.12)`
+  - `critEnterBytes = Math.min(1 GiB, totalBytes * 0.02)`
+  - `critExitBytes  = Math.min(1.5 GiB, totalBytes * 0.03)`
+  - Monotonicity `critEnter < critExit < warnEnter < warnExit` holds for all `totalBytes > 0`.
+- **Inodes** (`freeInodes = ffree`, `totalInodes = files`; enabled only when `totalInodes >= 1_000` and `0 <= freeInodes <= totalInodes` so APFS/NTFS/FUSE/virtual filesystems reporting `files === 0` never false-alarm):
+  - `warnEnterInodes = Math.min(50_000, Math.floor(totalInodes * 0.05))`
+  - `warnExitInodes  = Math.min(60_000, Math.floor(totalInodes * 0.06))`
+  - `critEnterInodes = Math.min(10_000, Math.floor(totalInodes * 0.01))`
+  - `critExitInodes  = Math.min(15_000, Math.floor(totalInodes * 0.015))`
+- **State transitions per metric**:
+  - From `ok`: `< critEnter` -> `critical`; `< warnEnter` -> `warning`; else `ok`.
+  - From `warning`: `< critEnter` -> `critical`; `>= warnExit` -> `ok`; else `warning`.
+  - From `critical`: `>= warnExit` -> `ok`; `>= critExit` -> `warning`; else `critical`.
+- **Mount & aggregate rollup**:
+  - A mount's `level` is `max(bytesLevel, inodesLevel)` (`critical > warning > ok`); `reason` is `'both'` when both are non-`ok`, `'bytes'` or `'inodes'` when only one is non-`ok`, or `null` when `ok`.
+  - `mounts` are sorted deterministically by severity descending (`critical` > `warning` > `ok`), then `freeBytes` ascending, then `probePath` ascending.
+  - Snapshot `level` is the highest level across all measured mounts (`ok` when empty).
+
+### Status Contract
+
+- `GET /daemon/status?detail=summary` and `?detail=full` include optional `runtime.diskSpace?: DaemonDiskSpaceSnapshot` (types defined in `packages/sdk-typescript/src/daemon/disk-space-types.ts` and re-exported from `@qwen-code/sdk`, `@qwen-code/sdk/daemon`, and `@qwen-code/web-shell`).
+- When `diskSpace.enabled && diskSpace.level !== 'ok'`, `buildDiskSpaceIssue` appends an issue to `report.issues`:
+  - `warning`: `{ code: 'daemon_disk_low', severity: 'warning', message }`
+  - `critical`: `{ code: 'daemon_disk_critical', severity: 'error', message }`
+
+### Sidebar & Mobile Indicator
+
+- `useDaemonOverloadPause` derives `diskSpace` from the same `summary` response (gated by `enabled && error === undefined && rawDiskSpace?.enabled === true`).
+- `SidebarHealthStrips.tsx` encapsulates the top-left health indicators rendered in `WebShellSidebar`:
+  - Expanded sidebar (above the "New session" row): renders up to two strips — the existing overload strip (`data-web-shell-overload-strip`) and/or the disk-space strip (`data-web-shell-disk-strip`, `data-level="warning"|"critical"`). Warning uses warning amber styling; critical uses error/destructive red styling.
+  - Label summarizes the worst mount (e.g., `Low disk space · 2.1 GB free`, `Disk almost full · 420 MB free`, or `Low disk inodes · 12k free`), appending `(+N)` when additional mounts are also alerting.
+  - Compact navigation rail (when home panel is hidden or collapsed): renders up to two compact icon buttons at the top of `railPrimary`, adjusting `railNavAvailableWithoutExtraMore` for both slots (`(overloadInRail ? 38 : 0) + (diskInRail ? 38 : 0)`), and suppressing duplicate hover tooltips while keeping keyboard focus hints.
+  - Clicking the disk strip calls `onInspectDiskSpace` (opening `DaemonStatusDialog` on `overview` and closing the mobile drawer).
+- **Mobile header alert badge.** When `!managedMode && !mobileDrawerOpen` and either `diskSpace` is `warning`/`critical` or `overloadPaused` is active, the non-managed compact hamburger buttons in `App.tsx` render a corner status dot (`data-web-shell-mobile-alert-badge="error"|"warning"`, red for critical disk, amber for disk warning or overload) and append the alert state to `aria-label`.
+- **Live announcement.** `App.tsx`'s existing `aria-live="polite"` portal node announces a stable non-volatile onset string when disk space enters `warning` or `critical` (without fluctuating byte numbers).
+
+### Diagnostics Card & Freshness Arbitration
+
+- `DiskSpaceDiagnosticsCard.tsx` renders above the tabs in `DaemonStatusDialog` whenever `liveDiskSpace?.enabled && liveDiskSpace.level !== 'ok'`, displaying:
+  - Header with severity badge (`Low` / `Critical`) and one-click `Copy diagnostics` (using `writeClipboardText` + `useCopiedFlash`).
+  - Non-blocking note explaining sessions remain usable so users can reclaim space.
+  - Per-mount breakdown listing roles (`~/.qwen`, `Workspace`, `Temp dir`), affected paths (isolated LTR via `<MachineText>` / `.diskMountPath` with `direction: ltr`), free/total bytes and percentage with trigger/recover thresholds, and inode figures/thresholds when reported.
+- The Overview `Runtime` card adds a `Disk space` row showing `Healthy (min X free)`, `Low (X free)`, `Critical (X free)`, `Sampling…`, or `Disabled`.
+- `SUMMARY_REDERIVED_ISSUE_CODES` adds `'daemon_disk_low'` and `'daemon_disk_critical'` so fresher summary polls cleanly replace/clear stale full-report disk issues; duplicate raw English `daemon_disk_*` rows are suppressed while `DiskSpaceDiagnosticsCard` is displayed, and `effectiveStatus` accounts for live disk severity (`critical` -> `'error'`, `warning` -> `'warning'`).
+
+### Localization & Bundle Budget
+
+- `daemon-disk-copy.ts` provides complete five-language copy (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) with LTR isolation helpers (`LRI`…`PDI`) for Arabic strings and Traditional Chinese glyph hygiene.
+- Because `daemon-disk-copy.ts` is imported only by interactive shell/dialog modules, the HTML export renderer bundle grows by 0 bytes.
+
+## Design Decisions & Rationale
+
+- **Adaptive capped thresholds (`min(absCap, ratio * total)`) instead of pure percentage or pure absolute.** Pure percentage alarms at 100 GiB free on a 2 TiB drive; pure absolute alarms at 50% full on a 10 GiB container. Taking `min` behaves sensibly across all disk sizes while keeping all four hysteresis points strictly monotonic.
+- **Advisory-only even at critical.** Blocking new sessions when disk is full traps users who rely on a session to inspect disk usage and clean up worktrees or caches.
+- **Shared summary poll and shared `SidebarHealthStrips` extraction.** Reusing the existing 5-second `summary` poll adds zero network overhead; extracting `SidebarHealthStrips.tsx` and `DiskSpaceDiagnosticsCard.tsx` keeps `WebShellSidebar.tsx`, `App.tsx`, and `DaemonStatusDialog.tsx` modular and safely below the TypeScript file-size ratchet.
+- **Device deduplication with role aggregation.** On single-partition hosts `~/.qwen`, workspaces, and `/tmp` all live on `/`; deduplicating by `stat.dev` avoids three duplicate rows while still listing all affected roles/paths.
+
+## Constraints & Risks
+
+- **Network mounts / stale NFS.** `fs.promises.statfs` on a hung network mount could stall one sampling pass. Mitigated by async probing, single-flight guard, and never invoking `statfs` on HTTP request paths.
+- **Cross-platform inode semantics.** Filesystems without fixed inode tables (`files === 0` or `< 1000`) skip inode evaluation to avoid false alerts.
+- **TS file-size ratchet.** `server.ts`, `run-qwen-serve.ts`, `types.ts`, `App.tsx`, and `WebShellSidebar.tsx` sit near their ratchet ceilings; new logic must live in extracted modules.
+
+## Validation Plan
+
+- **Daemon monitor unit tests (`disk-space-monitor.test.ts`)**: byte & inode thresholds across small (10 GiB) and large (2 TiB) volumes, full hysteresis transitions (`ok -> warning -> critical -> warning -> ok`, direct `critical -> ok`, boundary hold), `dev` deduplication and role/path aggregation, ancestor fallback on missing leaf paths, fail-open on `statfs` failure and `totalBytes === 0` / `files === 0`, deterministic sorting, single-flight overlap prevention, stale device pruning, and `dispose()` freeze semantics.
+- **Daemon status & wiring tests (`daemon-status.test.ts`, `server-default-bridge-wiring.test.ts`, `run-qwen-serve` bootstrap/runtime)**: `runtime.diskSpace` projection, `daemon_disk_low` (`warning`) and `daemon_disk_critical` (`error`) issue generation, bootstrap status inclusion, and monitor disposal.
+- **SDK public surface test (`daemon-public-surface.test.ts`)**: compile-time type fence for `DaemonDiskSpaceSnapshot`, `DaemonDiskSpaceMountSnapshot`, `DaemonDiskSpaceLevel`, and `DaemonStatusReport['runtime']['diskSpace']`.
+- **Web Shell unit tests**:
+  - `useDaemonOverloadPause.test.ts`: exposes `diskSpace`, gates on `enabled && error === undefined`, clears on poll failure/disabled.
+  - `daemon-disk-copy.test.ts`: all 5 locales complete, no simplified-only glyphs in `zh-TW`, strip label formatting (bytes/inodes/`+N`), plain-text diagnostic formatter.
+  - `WebShellSidebar.overload-strip.test.tsx`: disk warning/critical strips, coexistence with overload strip (2 stacked strips), compact rail icons & hover/focus hint behavior, non-blocking ("New session" remains enabled when only disk alerts), click navigation.
+  - `DaemonStatusDialog.test.tsx`: Disk Space Diagnostics card rendering, copy diagnostics, Runtime row states, `daemon_disk_*` suppression/dedup, freshness arbitration between summary and full reports, toolbar badge sync.
+  - `AppPresentation.test.tsx`: mobile hamburger alert badge (hidden when drawer open or managed mode, amber for warning/overload, red for critical disk, accessible `aria-label`), live region onset announcement.
+  - `rtl-code-direction.css.test.ts`: `.diskMountPath` pinned to `direction: ltr`.
+- **Build & gate checks**: `npm run build`, `npm run typecheck`, `node scripts/ts-file-size-ratchet.mjs`, `packages/web-templates` export bundle check.
+
+## Acceptance Criteria
+
+- `qwen serve` asynchronously samples `~/.qwen`, registered local workspaces, and `os.tmpdir()` every 30 s, deduplicated by filesystem device, and exposes cached `runtime.diskSpace` on `GET /daemon/status`.
+- When any monitored filesystem crosses the adaptive warning or critical threshold (bytes or inodes), Web Shell displays a clickable disk strip in the top-left sidebar (or compact rail icon when collapsed), stacking cleanly with the overload strip when both are active, without disabling new sessions or blocking work.
+- When the mobile drawer is closed, the top-bar menu button displays an amber or red corner dot with an accessible alert label; opening the drawer reveals the full strip.
+- Clicking the disk strip opens `DaemonStatusDialog` showing the localized Disk Space Diagnostics card with per-mount paths, roles, byte/inode figures, thresholds, and working plain-HTTP clipboard copy, while suppressing duplicate raw `daemon_disk_*` issue rows.
+- Recovery past hysteresis exits clears the strip, badge, diagnostics card, and status issue automatically; older daemons omitting `runtime.diskSpace` remain unaffected.
+
+## Post-merge Review Hardening (2026-12-11)
+
+The original implementation landed in #19842. Its six approved non-blocking review items are addressed in this follow-up:
+
+- Per-device hysteresis is now pruned only when a device leaves the target set; transient `statfs` exceptions and rejected bsize/block readings no longer reset established warning/critical state.
+- The bootstrap `/daemon/status` error-severity rollup is covered directly by a dedicated bootstrap app test: a critical disk snapshot produces `status: 'error'` and `daemon_disk_critical`, while a healthy or missing snapshot preserves the existing warning-only startup state.
+- A fresher summary whose disk snapshot has never completed its first sample (`sampledAtMs === 0`) can no longer clear a retained full-report disk issue or downgrade its badge; `hadStaleDiskIssue` and the summary re-derived row filter both require real sampling evidence.
+- Disk alerting intentionally shares one compact formatter across the sidebar strip, diagnostics card, Runtime disk row, and copied text. Comments explicitly distinguish it from the memory chart's more precise `formatBytes`, avoiding accidental drift between the two distinct presentation contracts.
+- Collection tests now exclude provenance-only `live-conversation` scratch workspaces and assert that the bound-workspace fallback still applies when such an internal runtime is the only registry candidate.
+- The producer-side advisory contract is now exercised through an actual `POST /session` against a default admission app reporting critical disk pressure; creation succeeds and the bridge spawn is called.
+
+### Follow-up validation counts
+
+- `disk-space-monitor.test.ts`: 12 tests, including two transient-probe hysteresis cases and provenance-only internal workspace exclusion with fallback.
+- `run-qwen-serve.bootstrap-disk-status.test.ts`: 2 bootstrap rollup tests (critical promotion and warning-only non-regression).
+- `server-default-bridge-wiring.test.ts`: 21 tests, including actual session creation under a critical disk snapshot with load admission enabled on its default path.
+- `daemon-disk-copy.test.ts`: 4 tests, including a shared-formatter consistency assertion across the strip, runtime value, and copied diagnostics.
+- `DaemonStatusDialog.test.tsx`: 81 tests, including the never-sampled snapshot discriminator and a fresher, genuinely sampled recovery arm.
+- Production mutation witnesses: restoring successful-sample-only pruning kills both hysteresis tests with `warning -> ok` and `critical -> warning`; collapsing bootstrap severity to runtime-failure alone kills the critical promotion test; removing the never-sampled protections produces the false all-clear; dropping the internal-provenance disjunct exposes the scratch workspace candidate.
+
+## Verification Follow-up Hardening (2026-12-11, round 2)
+
+Independent sandbox verification of the first follow-up head, plus a self-run drift matrix, produced three items addressed here:
+
+- **Resolution-stage failures now preserve hysteresis too.** `stat()` errors other than `ENOENT`/`ENOTDIR` abort path resolution before any device group exists, so the `statfs`-stage guard alone still let such a tick prune the device. The monitor now remembers the last device each targeted path resolved to and marks it attempted when resolution fails, so a transient `EIO`/`EPERM` on a still-monitored path no longer clears its warning/critical state. Paths that leave the target set drop both their state and their remembered device.
+- **Disk freshness coverage is exercised where it actually fires: a cached full report arbitrated against a fresher summary.** All fixtures keep the issue and its runtime snapshot reachable from one daemon payload (a report never carries a disk issue while its own snapshot reads `ok`, because the producer builds both from the same snapshot). Two round-2 identity-fallback arms were later removed as synthetic shapes no daemon could emit; the never-sampled and completed-sample arms described here are the real coverage.
+- **Disk freshness tests moved to a focused sibling file** `DaemonStatusDialog.disk-freshness.test.tsx`, leaving the large dialog suite at its upstream size under the diff-scoped test-size gate.
+
+Known limitation at round 2 (superseded in round 3): a tick whose probe fails then omitted that filesystem from `mounts`, so the strip and card could be absent for one 30 s interval. Round 3 removes this gap — see the next section.
+
+### Round-2 validation counts
+
+- `disk-space-monitor.test.ts`: 17 tests (adds `EIO`-warning and `EPERM`-critical resolution-stage arms, plus consecutive-failure persistence, departed-target pruning while another path fails, and re-mount onto a different device).
+- `DaemonStatusDialog.disk-freshness.test.tsx`: 5 tests (new sibling file, including an arm proving disk recovery does not launder an unrelated retained full-report error).
+- `DaemonStatusDialog.test.tsx`: no net growth from this PR; the follow-up's dialog assertions live in the sibling file.
+- Mutation witnesses: dropping the remembered-device marking fails both resolution arms (`ok` vs `warning`, `warning` vs `critical`); requiring parseable timestamps inside `hadStaleDiskIssue` fails exactly the identity-fallback completed-sample arm and no other.
+
+## Reviewer Follow-up Hardening (2026-12-11, round 3)
+
+The third review round (on `98941cc11d`) raised one Critical and six Suggestions; all are addressed here:
+
+- **Critical, fixed: a tick whose probes fail no longer publishes an `ok` snapshot.** At round 3, `sampledAtMs` was still stamped per tick (superseded in round 4) and the level used to be derived from `mounts` alone, so a failed probe could silently downgrade or clear a real critical device both in `/daemon/status` and in the dialog. The monitor now carries each attempted device's retained level AND its last mount reading into the published snapshot (pruning `lastMounts` by attempted devices, same as state). A device that has never been sampled carries nothing. The failing tick therefore still reports its retained level and still names the device, and `sampledAtMs === 0` keeps its documented "first sample not completed yet" meaning.
+- **Load admission now honors the same unsampled rule as disk.** `hadStaleOverloadIssue` additionally requires `enabled === false || sampledAtMs > 0`, so a restarted daemon's first summary cannot erase a retained `system_overloaded` row, while `DISABLED_LOAD_ADMISSION_SNAPSHOT` still clears (three arms cover unsampled-keeps, sampled-clears, disabled-clears).
+- **Bootstrap coverage now separates healthy from absent snapshots**: an explicit healthy snapshot must be echoed and must NOT promote severity, and the absent case is its own arm.
+- **The producer-side advisory test now proves its premise.** The same app is asked for `GET /daemon/status?detail=summary` first and must show `runtime.diskSpace.level === 'critical'` plus a `daemon_disk_critical` issue (and `loadAdmission.enabled === true` from the injected non-overloaded snapshot) before `POST /session` returns 200. Dropping the snapshot passthrough therefore turns the case red.
+- **CLI byte formatting gained the TB tier**, so daemon issue text and Web Shell surfaces agree above 1 TiB too; a `buildDiskSpaceIssue` case with a 20 TiB total asserts `20.0 TB`.
+- **The departed-target arm now discriminates correctly** by re-adding at 5.5 GiB (inside `[warnEnter, warnExit)`) and asserting `ok`: 2 GiB was below warnEnter and proved nothing.
+- **The remembered-device cleanup (revisited in round 5).** At round 3, `lastDeviceByPath` pruning appeared behavior-inert on single-device full departure because `deviceStates` and `lastMounts` were already pruned by `attemptedDevices`; round 5 later showed that on a shared device with partial departure followed by a failing re-entry, pruning `lastDeviceByPath` is independently load-bearing.
+- **Unreachable synthetic freshness payloads were dropped**; see the round-2 correction above.
+
+### Round-3 validation counts
+
+- `disk-space-monitor.test.ts`: 20 tests (adds the two-device partial-probe-failure arm, the remembered-device cleanup arm, a 20 TiB issue-format case, and asserts the failing tick itself).
+- `run-qwen-serve.bootstrap-disk-status.test.ts`: 3 tests (critical promotion, healthy echo, absent snapshot).
+- `server-default-bridge-wiring.test.ts`: 21 tests, now asserting the critical premise on status before session creation with an enabled, non-overloaded load snapshot.
+- `DaemonStatusDialog.freshness.test.tsx`: 6 tests (renamed sibling; three disk arms plus three load-admission arms).
+- Production mutation witnesses: removing the carry-forward fold turns the failing-tick arms red (`ok` vs `warning`, `ok` vs `critical`); removing the overload unsampled conjunct fails exactly the unsampled arm; removing the hygiene prune is behavior-inert (documented above).
+
+## Fourth Review Hardening (2026-12-12)
+
+The fourth review round (on `e0282236580`) found one Critical and six Suggestions. This round closes them across the producer, SDK, diagnostics and test fixtures:
+
+- **The timestamp sentinel now means a complete sample.** `sampledAtMs` advances only when every monitored device yielded a real reading; a tick whose only successful probe is a healthy sibling or whose entire probe fails cannot advance time and certify recovery. Never-seen devices keep sentinel `0` with no mount entry, including across a daemon restart. A new partial-sample arm and a nothing-read arm pin both directions, plus a previously-critical device whose `stat()` fails before a group exists: even when its sibling reads healthy, the sentinel cannot advance.
+- **Carried mounts now identify their actual reading correctly and their current targets.** Each mount has an optional `sampledAtMs`, so carried entries preserve their original reading time. Their `probePath` still names the device while `paths` and `roles` are rebuilt from this tick's targeted paths; a departed workspace path no longer appears in the attribution. Copied diagnostics initially compared `mount.sampledAtMs < snapshot.sampledAtMs` (superseded in round 5, which compares against the newest mount reading in the snapshot so the `last real reading: <ISO timestamp>` marker actually fires on incomplete ticks). The optional field is additive in the TypeScript SDK public-surface fence.
+- **A lack of usable inode data does not lower an established inode alert.** Unreadable `files`/`ffree` retains the prior inode level rather than writing `ok`, while a valid healthy inode reading can still recover normally.
+- **Normative docs and the PR body's risk note no longer claim that a failed tick omits the last reading.** The actual rules are: retain and republish the level and last known reading, rebuild target attribution, advance time only for a complete sample. They also retain the distinction between that semantic behavior and the remembered-device map's memory-hygiene pruning.
+- **Dialog freshness tests now share typed base fixtures and badge helpers.** `daemon-status-test-fixtures.ts` provides the `DaemonStatusReport` runtime/report shape and an overrides factory, migrated into the large dialog suite, the metrics-sync suite, and the freshness suite; the `unknown`-shaped hook payload is used only at the existing compatibility boundary. This replaces the third copy instead of adding another one.
+
+### Round-4 validation counts
+
+- `disk-space-monitor.test.ts`: 25 tests (adds complete-sample sentinel, nothing-read sentinel, carried attribution and carried reading time, inode preservation, and the adversarial pre-group `stat()`-failure case found during this audit).
+- `daemon-disk-copy.test.ts`: 5 tests (adds the carried reading's original timestamp marker).
+- `DaemonStatusDialog.freshness.test.tsx`: 6 tests (three disk arms and three load-admission arms), using the shared typed fixtures.
+- Bootstrap disk status: 3 tests. Producer-side session creation wiring: 21 tests. Two fixture-migrated dialog suites: 138 tests. SDK public-surface fences: 35 tests, including the carried-mount optional timestamp type assertion.
+- Production mutation checks: always advancing tick time fails both unsampled-sentinel arms; carrying the old path/role while re-stamping reading time fails the departed-path arm; resetting inode state on unusable data returns `critical -> ok` and fails its dedicated arm. All three were restored immediately and re-verified.
+
+## Fifth Review Hardening & `#19883` Export Alignment (2026-12-12)
+
+The fifth review round (on `31092d3f39a`), sandboxed verification findings F-1…F-4, and the merge with `#19883` (unified daemon status polling and clipboard diagnostics export) closed seven remaining contract and fixture gaps:
+
+- **Carried-reading age markers now actually fire on real monitor payloads (R5-1 / F-1).** Because `snapshot.sampledAtMs` advances only on complete samples, comparing `mount.sampledAtMs < snapshot.sampledAtMs` was unsatisfiable on a monotonic clock. `formatDiskDiagnosticsText` now computes `newestReading = Math.max(snapshot.sampledAtMs, ...mounts.map(m => m.sampledAtMs ?? 0))`, marks carried mounts where `mount.sampledAtMs < newestReading`, and annotates the `Sampled at:` header when a tick is partial (`(last complete: ...)` or `(partial sample)`).
+- **Retained inode alerts now carry their last measured inode figures and thresholds (R5-3).** When a previously inode-alerting device yields a valid byte reading without usable inode data (`files < 1_000` or `files === 0`), the monitor carries forward the previously measured `freeInodes`/`totalInodes`/`freeInodeRatio` and inode thresholds alongside `state.inodes`, keeping daemon issues, sidebar strips, runtime rows, and diagnostics on inode wording instead of misreporting a half-empty disk as a byte shortage. Healthy (`ok`) mounts with unusable inode data continue to publish `null`.
+- **Runtime overview row no longer claims "Healthy" on a partial cold-start `ok` snapshot (F-4).** `formatDiskRuntimeValue` now returns `Sampling…` whenever `level === 'ok'` and `sampledAtMs === 0 || mounts.length === 0`, removing the contradiction next to a retained critical issue row and Error badge while still rendering `Critical` / `Low` on partial alert snapshots.
+- **Clipboard diagnostics export (`#19883`) honors the same unsampled and partial-sample rules.** `DaemonStatusDialog`'s `exportIssues` retains cached full-report `daemon_disk_*` (when `!showDiskSpaceCard`) and `system_overloaded` rows while the fresher summary has `enabled === true && sampledAtMs === 0`, and `daemon-status-export.ts` renders partial cold-start mounts (`sampledAtMs === 0 && mounts.length > 0`) with `(partial sample)` instead of hiding them under `Level: not yet sampled`.
+- **Both prune loops (`lastDeviceByPath` and `lastMounts`) are independently observed and load-bearing (R6-2).** Removing `lastDeviceByPath` pruning alone resurrects a critical device when one path departs a shared device and later re-enters while failing `stat()` after its sibling departs; removing `lastMounts` pruning alone resurrects a stale mount when a new path resolves onto a departed device and fails `statfs()`.
+- **Fixture fidelity and assertion cleanup (R5-2, R5-4, R5-5 / F-2, R4-7 / F-3).** Removed the shadowed local `topBadgeText` from `DaemonStatusDialog.test.tsx`, tightened the rate-limit rejects assertion to inspect the row's own value span (`'29'`, eliminating false matches against `http://localhost:4170`), replaced relabelled recovery fixtures in `DaemonStatusDialog.freshness.test.tsx` with a real 20 GiB post-recovery mount guarded by a `warnExitBytes <= freeBytes` assertion, added the disk `enabled: false` clearing arm (closing the round-4 deferred item), and marked round 3's superseded `sampledAtMs` statement in both languages.
+
+### Round-5 validation counts
+
+- `disk-space-monitor.test.ts`: 26 tests (adds carried-inode figure/wording/non-carry assertions, tick-3 non-resurrection check, and independent `lastDeviceByPath` + `lastMounts` prune killers).
+- `daemon-disk-copy.test.ts`: 5 tests (monitor-shaped two-mount incomplete tick for `[last real reading: ...]` and partial-sample headers, plus partial-sample `formatDiskRuntimeValue` arms).
+- `DaemonStatusDialog.freshness.test.tsx`: 8 tests (real 20 GiB recovery fixtures + threshold invariant, disk `enabled: false` clearing arm, and `#19883` clipboard-export unsampled retention + partial-critical dedupe arm).
+- `daemon-status-export.test.ts`: 12 tests (adds partial cold-start critical disk snapshot arm).
+- `DaemonStatusDialog.test.tsx`: 128 tests (live shared `topBadgeText` import and row-scoped rate-limit sum assertion).
+- Production mutation matrix: 13/13 guards killed with byte-exact file restoration (R5-1 `newestReading`, R5-2 single-tier rate limit, R5-3 `carryInodes`, R6-2 `lastDeviceByPath`-only / `lastMounts`-only / joint prune, F-4 partial `ok` runtime wording, round-4 deferred disk `enabled: false`, `#19883` export unsampled disk / unsampled load / partial dedupe / partial mount rendering, and partial-sample diagnostics header).
+
+## Open Questions
+
+- None. All threshold, non-blocking, monitoring-scope, and mobile-badge policy choices are finalized.

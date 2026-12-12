@@ -127,9 +127,16 @@ export const RU_PART3: Record<
   'editor.sessionLoading': 'Сессия ещё загружается. Повторите чуть позже.',
   'editor.processing': 'Идёт обработка. Новые сообщения попадут в очередь.',
   'editor.searchHint':
-    'ctrl+r далее · tab принять · enter отправить · esc отмена',
+    '↑/↓ выбор · tab вставить · enter отправить · esc отмена',
   'editor.searchLabel': 'reverse-i-search:',
   'editor.searchPlaceholder': 'введите для поиска...',
+  'editor.historySection.pinned': 'Закреплённые',
+  'editor.historySection.frequent': 'Частые',
+  'editor.historySection.recent': 'Недавние',
+  'editor.historyPin': 'Закрепить',
+  'editor.historyUnpin': 'Открепить',
+  'editor.historySend': 'Отправить',
+  'editor.historyDelete': 'Удалить из истории',
   'editor.newSessionSuggestionTitle': 'Похоже на новую тему',
   'editor.newSessionSuggestionStart': 'Отправить в новой сессии',
   'editor.btwSuggestionTitle': 'Похоже на побочный вопрос',
@@ -291,6 +298,7 @@ export const RU_PART3: Record<
   'scheduledTasks.error.goalActive':
     'Нельзя запустить задачу по расписанию, пока активна цель.',
   'scheduledTasks.error.toggleFailed': 'Не удалось обновить задачу',
+  'scheduledTasks.error.cancelFailed': 'Не удалось остановить задачу',
   'scheduledTasks.error.deleteFailed': 'Не удалось удалить задачу',
   'scheduledTasks.edit': 'Изменить',
   'scheduledTasks.editTitle': 'Изменить задачу по расписанию',
@@ -334,6 +342,15 @@ export const RU_PART3: Record<
   'scheduledTasks.model': 'Модель',
   'scheduledTasks.model.workspaceDefault':
     'Модель рабочей области по умолчанию',
+  'scheduledTasks.sessionScopedActive':
+    'Активна в этой сессии. Остановка немедленно отменяет будущие запуски.',
+  'scheduledTasks.sessionScopedPaused':
+    'Приостановлена в этой сессии. Остановка удалит оставшееся расписание.',
+  'scheduledTasks.sessionScopedCancelled':
+    'Задача в рамках сессии больше не активна.',
+  'scheduledTasks.stopSessionTask': 'Остановить задачу',
+  'tasks.pill.scheduled': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'задача по расписанию', 'задачи по расписанию', 'задач по расписанию')}`,
   'scheduledTasks.model.hint':
     'Выбранная модель применяется при создании каждой новой сессии запуска.',
   'scheduledTasks.group': 'Группа сессий',
@@ -346,6 +363,13 @@ export const RU_PART3: Record<
   'scheduledTasks.group.nameRequired': 'Введите название новой группы.',
   'scheduledTasks.routing.loading': 'Загрузка моделей и групп…',
   'scheduledTasks.delivery.channel': 'Канал доставки',
+  'scheduledTasks.delivery.addChannel': 'Добавить канал доставки',
+  'scheduledTasks.delivery.chooseChannel': 'Выберите канал',
+  'scheduledTasks.delivery.removeChannel': (v) => `Удалить ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    'Отправляет итоговый ответ успешно завершённой задачи всем выбранным адресатам.',
+  'scheduledTasks.delivery.limit': (v) =>
+    `Можно выбрать не более ${v?.count ?? 0} каналов.`,
   'scheduledTasks.delivery.configuredGroupHint':
     'Сообщения отправляются в группу, заданную для этого канала.',
   'scheduledTasks.delivery.configuredEndpointHint':
@@ -396,6 +420,24 @@ export const RU_PART3: Record<
   'scheduledTasks.gate.hint':
     'Запускается из каталога проекта перед каждым срабатыванием по расписанию, вне модели. Код 0 с выводом будит сессию и прикладывает вывод как данные; код 0 без stdout пропускает срабатывание без хода; ненулевой код сообщает только stderr и только когда гейт начинает сбоить. Без подтверждения выполняется лишь там, где сессия запустила бы ту же команду без вопроса — сохранённое правило Monitor(…) или Bash(…), команда только для чтения либо сессия auto/yolo; иначе каждое срабатывание блокируется.',
   'scheduledTasks.gate.cardPrefix': 'Гейт:',
+  'watchManagement.all': 'Все',
+  'watchManagement.attention': 'Требуют внимания',
+  'watchManagement.fixing': 'Исправление',
+  'watchManagement.normal': 'Наблюдение',
+  'watchManagement.ended': 'Завершены',
+  'watchManagement.search': 'Номер, репозиторий или название сеанса',
+  'watchManagement.noResults': 'Нет совпадений',
+  'watchManagement.here': 'Этот сеанс',
+  'watchManagement.other': 'Другой сеанс',
+  'watchManagement.interval': (v) => `Каждые ${v?.minutes} мин`,
+  'watchManagement.inPlace': 'На месте',
+  'watchManagement.worktree': 'Отдельное рабочее дерево',
+  'watchManagement.reply': 'Ответы',
+  'watchManagement.resolve': 'Закрытие обсуждений',
+  'watchManagement.on': 'Вкл.',
+  'watchManagement.off': 'Выкл.',
+  'watchManagement.passing': 'CI пройден',
+  'watchManagement.none': 'Нет проверок',
   'autofixPrWatches.title': 'Наблюдение за PR',
   'autofixPrWatches.description':
     'Наблюдения /autofix-pr ваших рабочих областей: что сделал каждый раунд и что ждёт вас.',
@@ -431,6 +473,73 @@ export const RU_PART3: Record<
   'autofixPrWatches.stopFailed': 'Не удалось остановить наблюдение',
   'autofixPrWatches.noOwner': (v) =>
     `Ни одна сессия этого Web Shell его не выполняет. В сессии его рабочей области /autofix-pr stop ${v?.pr ?? ''} очистит его, а /autofix-pr resume ${v?.pr ?? ''} запустит снова.`,
+  'autofixPrWatches.addWatch': 'Отслеживать PR',
+  'autofixPrWatches.resume': 'Возобновить',
+  'autofixPrWatches.resumeHint': (v) =>
+    `Запускает /autofix-pr resume ${v?.pr ?? ''} для возобновления наблюдения`,
+  'autofixPrWatches.restart': 'Запустить снова',
+  'autofixPrWatches.restartHint': (v) =>
+    `Запускает /autofix-pr ${v?.pr ?? ''} в новой сессии для повторного наблюдения`,
+  'autofixPrWatches.cleanUp': 'Очистить',
+  'autofixPrWatches.cleanUpHint': (v) =>
+    `Запускает /autofix-pr stop ${v?.pr ?? ''} в сессии-владельце для очистки наблюдения`,
+  'autofixPrWatches.cleanUpNewSessionHint': (v) =>
+    `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для очистки наблюдения`,
+  'autofixPrWatches.stopNewSessionHint': (v) =>
+    `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для остановки наблюдения`,
+  'autofixPrWatches.resumeFailed': 'Не удалось возобновить наблюдение',
+  'autofixPrWatches.startFailed': 'Не удалось запустить /autofix-pr',
+  'autofixPr.action.start': 'Автоисправление',
+  'autofixPr.action.startHint': (v) =>
+    `Запустить /autofix-pr для PR #${v?.number ?? ''} в новой сессии`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `Запустить /autofix-pr для PR #${v?.number ?? ''} в этой сессии`,
+  'autofixPr.action.resume': 'Возобновить',
+  'autofixPr.action.resumeHint': (v) =>
+    `Возобновить наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
+  'autofixPr.action.watching': 'Наблюдение',
+  'autofixPr.action.fixing': 'Исправление',
+  'autofixPr.action.retrying': 'Повтор',
+  'autofixPr.action.needsHuman': (v) => `Ждёт вас (${v?.count ?? 0})`,
+  'autofixPr.action.openWatchHint': (v) =>
+    `Открыть наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `Автоисправление PR #${v?.number ?? ''}`,
+  'autofixPr.dialog.title': 'Отслеживать пулл-реквест',
+  'autofixPr.dialog.workspace': 'Рабочая область',
+  'autofixPr.dialog.prLabel': 'Пулл-реквест',
+  'autofixPr.dialog.prPlaceholder': 'URL PR или #номер',
+  'autofixPr.dialog.prInvalid':
+    'Введите URL пулл-реквеста GitHub или положительный номер PR.',
+  'autofixPr.dialog.openPrs': 'Открытые пулл-реквесты',
+  'autofixPr.dialog.loadingPrs': 'Загрузка открытых пулл-реквестов…',
+  'autofixPr.dialog.watchedBadge': 'Отслеживается',
+  'autofixPr.dialog.mode': 'Режим',
+  'autofixPr.dialog.modeWatch': 'Постоянное наблюдение',
+  'autofixPr.dialog.modeOnce': 'Один проход (--once)',
+  'autofixPr.dialog.every': 'Интервал проверки (мин)',
+  'autofixPr.dialog.everyInvalid':
+    'Выберите одно из допустимых значений в минутах: 1, 2, 5, 10, 15, 30 или 60.',
+  'autofixPr.dialog.reply': 'Публиковать ответы в PR',
+  'autofixPr.dialog.instructions': 'Дополнительные инструкции (необязательно)',
+  'autofixPr.dialog.instructionsPlaceholder':
+    'например: Не менять публичный API',
+  'autofixPr.dialog.cancel': 'Отмена',
+  'autofixPr.dialog.submit': 'Запустить автоисправление',
+  'autofixPr.dialog.openWatch': 'Открыть наблюдение',
+  'autofixPr.dialog.alreadyWatched':
+    'Для этого пулл-реквеста уже идёт активное наблюдение.',
+  'autofixPr.error.workspaceUnavailable':
+    'Выбранная рабочая область недоступна или не является доверенной.',
+  'autofixPr.menu.start': (v) =>
+    `Автоисправить PR #${v?.number ?? ''} в этой сессии`,
+  'autofixPr.menu.resume': (v) =>
+    `Возобновить наблюдение PR #${v?.number ?? ''}`,
+  'autofixPr.menu.openWatch': (v) =>
+    `Наблюдение PR #${v?.number ?? ''} (${v?.status ?? ''})`,
+  'sidebar.prWatchesActive': (v) =>
+    `Наблюдение за PR · активно: ${v?.count ?? 0}`,
+  'sidebar.prWatchesNeedsHuman': (v) =>
+    `Наблюдение за PR · ждёт вас: ${v?.count ?? 0}`,
   'scheduledTasks.gate.notRunYet': 'гейт ещё не запускался',
   'scheduledTasks.gate.neverDelivered': 'никогда',
   'scheduledTasks.gate.lastFailed': 'последний запуск не удался',
@@ -619,6 +728,9 @@ export const RU_PART3: Record<
   'sidebar.toggleMenu': 'Переключить меню',
   'sidebar.newChat': 'Новый чат',
   'sidebar.newTask': 'Новая сессия',
+  'sidebar.overloadPaused': 'Система перегружена — новые задачи приостановлены',
+  'sidebar.overloadDetail': (v) =>
+    `Коэффициент нагрузки хоста ${v?.['ratio'] ?? '?'}, p99 цикла событий ${v?.['lag'] ?? '?'} мс (${v?.['reason'] ?? 'unknown'}). Новые задачи возобновятся после спада нагрузки.`,
   'sidebar.newWorktreeTask': 'Новая сессия worktree',
   'sidebar.moveWorkspaceUp': 'Выше',
   'sidebar.moveWorkspaceDown': 'Ниже',
@@ -788,6 +900,8 @@ export const RU_PART3: Record<
   'sidebar.openWorkspaceTerminalFailed': 'Не удалось открыть терминал',
   'sidebar.openWorkspaceTerminalOpened': 'Терминал открыт в рабочей области',
   'sidebar.manageWorkspace': 'Управление',
+  'sidebar.trustWorkspace': 'Доверять рабочей области',
+  'sidebar.trustingWorkspace': 'Установка доверия…',
   'sidebar.reloadWorkspace': 'Перезагрузить среду',
   'sidebar.reloadWorkspaceFailed':
     'Не удалось перезагрузить среду рабочей области',
@@ -831,6 +945,13 @@ export const RU_PART3: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')} (отключено)`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.untrusted ?? 0} не загружено (папка без доверия). Включите security.folderTrust.enabled и доверьтесь папке или запустите qwen интерактивно для проверки.`,
+  'sidebar.overview.openFacet': (v) =>
+    `Управление «${v?.facet ?? ''}» для ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
+  'workspaceHooks.title': 'Hooks',
+  'workspaceHooks.loading': 'Загрузка хуков…',
+  'workspaceHooks.empty': 'Для этой рабочей области хуки не настроены.',
+  'workspaceHooks.enabled': 'Включено',
+  'workspaceHooks.disabled': 'Отключено',
   'sidebar.forceRemoveWorkspace': 'Принудительно удалить',
   'sidebar.removeWorkspaceTitle': 'Удалить рабочую область',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -888,6 +1009,9 @@ export const RU_PART3: Record<
   'sidebar.showMoreSessions': (v) => `Показать ещё ${v?.['count'] ?? 0}`,
   'sidebar.subSessions': (v) =>
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'подсессия', 'подсессии', 'подсессий')}`,
+  'sidebar.parentSession': 'Родительская сессия',
+  'sidebar.parentSessionNamed': (v) => `Родительская: ${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': 'Ошибка',
   'sidebar.collapseProject': 'Свернуть рабочую область',
   'sidebar.expandProject': 'Развернуть рабочую область',
   'sidebar.search': 'Поиск сессий',
@@ -898,6 +1022,20 @@ export const RU_PART3: Record<
   'sidebar.searchEmptyHint': 'Попробуйте другое название или фразу из диалога.',
   'sidebar.searchRecentEmpty': 'Здесь появятся ваши недавние сессии.',
   'sidebar.searchPartialFailure': 'Некоторые сессии не удалось найти.',
+  'sidebar.searchStageMetadata': 'Сопоставление названий, веток и PR',
+  'sidebar.searchStageContent': 'Поиск по содержимому сессий',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} ${ruPlural(v?.['total'], 'рабочая область', 'рабочие области', 'рабочих областей')}`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} ${ruPlural(v?.['total'], 'файл', 'файла', 'файлов')}`,
+  'sidebar.searchStop': 'Остановить',
+  'sidebar.searchStopped': 'Поиск остановлен.',
+  'sidebar.searchTimedOut':
+    'Некоторые рабочие области не успели завершить поиск, результаты неполные.',
+  'sidebar.searchTruncated':
+    'В каждой рабочей области просматриваются только 200 последних сессий.',
+  'sidebar.searchScopeAll': 'Все рабочие области',
+  'sidebar.searchScopeCurrent': 'Текущая рабочая область',
   'sidebar.searchNavigate': 'Перейти',
   'sidebar.searchOpen': 'Открыть',
   'sidebar.rename': 'Переименовать',
