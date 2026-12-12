@@ -1,0 +1,75 @@
+.badge {
+  appearance: none;
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.badge:hover,
+.badge:focus-visible {
+  background: color-mix(in srgb, var(--primary) 24%, transparent);
+  border-color: var(--primary);
+  outline: none;
+}
+
+.badge:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 45%, transparent);
+}
+
+.badgeStatic {
+  cursor: default;
+}
+
+.quickAdd {
+  appearance: none;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.45;
+  transition:
+    opacity 0.12s ease,
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.quickAdd:hover,
+.quickAdd:focus-visible {
+  opacity: 1;
+  background: var(--muted);
+  color: var(--primary);
+  outline: none;
+}
+
+.quickAdd:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 45%, transparent);
+}
+
+@media (pointer: coarse) {
+  .badge {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0 6px;
+  }
+}

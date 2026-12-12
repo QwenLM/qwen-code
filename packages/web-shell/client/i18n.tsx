@@ -1,3 +1,4 @@
+import { SPLIT_VIEW_MESSAGES_EN } from './components/split-view-messages.js';
 import { MANAGED_EXTENSION_MESSAGES_EN } from './components/managed/managed-extension-messages.js';
 import { MANAGED_LIFECYCLE_MESSAGES_EN } from './components/managed/managed-lifecycle-messages.js';
 import { plural } from './utils/plural.js';
@@ -2938,6 +2939,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.splitAtCapacity': (v) =>
     `Split View already shows ${v?.max ?? 6} sessions — close a pane to add another`,
   'sidebar.splitAlreadyOpen': 'This session is already open in Split View',
+  ...SPLIT_VIEW_MESSAGES_EN,
   'sidebar.splitCurrentDisabled':
     'The current session cannot be added while Split View is closed',
   'sidebar.settings': 'Settings',

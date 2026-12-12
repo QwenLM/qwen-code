@@ -6,14 +6,17 @@
 
 import { randomUUID } from '../utils/random-uuid.js';
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from 'react';
+import { Columns2, LayoutGrid } from 'lucide-react';
 import {
   DaemonSessionProvider,
   useConnection,
@@ -46,6 +49,15 @@ import {
 import { SplitViewMaximizedTabs } from './SplitViewMaximizedTabs';
 import { SplitViewSessionPicker } from './SplitViewSessionPicker';
 import { ErrorBoundary } from './ErrorBoundary';
+import { SplitNewSessionControl } from './SplitNewSessionControl';
+import { SplitShareControls } from './SplitShareControls';
+import { SplitViewDivider } from './SplitViewDivider';
+import {
+  reorderPaneIds,
+  resolveEffectiveLayoutMode,
+  resolveGridColumns,
+  useSplitLayout,
+} from '../hooks/useSplitLayout';
 import { useSuspendDaemonSessionEventStream } from '../daemon/session/session-event-stream.js';
 import { MAX_SPLIT_PANES } from '../utils/splitUrl';
 import type {
@@ -74,6 +86,7 @@ import type { WebShellAssistantTurnSettledEvent } from '../customization';
 import styles from './SplitView.module.css';
 
 const MAX_PANES = MAX_SPLIT_PANES;
+const SPLIT_PANE_DRAG_MIME = 'application/x-qwen-split-pane';
 
 // A deterministic 409 that is not the not-found answer: the daemon knows the
 // id but refuses to serve it as a standalone session (a session-id case
@@ -212,9 +225,14 @@ export interface SplitViewProps {
   historyPageSize?: number;
   voiceUserRevision?: number;
   voiceWorkspaceRevisions?: Readonly<Record<string, number>>;
-  voiceWorkspaces?: readonly DaemonWorkspaceCapability[];
+  /** Merged daemon workspaces used by voice and trusted session creation. */
+  workspaces?: readonly DaemonWorkspaceCapability[];
   sessionWorkflowEnabled?: boolean;
   planControlVisible?: boolean;
+  /** Disable in-split new session creation while the daemon is overloaded. */
+  overloadPaused?: boolean;
+  /** Imperative request (e.g. sidebar split badge click) to focus a pane. */
+  focusPaneRequest?: { sessionId: string; nonce: number } | null;
 }
 
 /**
@@ -255,10 +273,12 @@ export function SplitView({
   historyPageSize = WEB_SHELL_HISTORY_PAGE_SIZE,
   voiceUserRevision = 0,
   voiceWorkspaceRevisions = {},
-  voiceWorkspaces,
+  workspaces,
   sessionWorkflowEnabled = false,
   showResponseTokensPerSecond = false,
   planControlVisible = false,
+  overloadPaused = false,
+  focusPaneRequest = null,
 }: SplitViewProps) {
   const { t } = useI18n();
   const connection = useConnection();
@@ -557,9 +577,90 @@ export function SplitView({
   // register the same daemon client id, or suppressOwnUserEcho would treat one
   // tab's prompt as the other's own echo and drop it from the transcript.
   const [instanceId] = useState(() => randomUUID());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const getContainerWidth = useCallback(() => {
+    const row = panesRef.current;
+    if (!row) return 0;
+    const style = getComputedStyle(row);
+    const padding =
+      (Number.parseFloat(style.paddingInlineStart) || 0) +
+      (Number.parseFloat(style.paddingInlineEnd) || 0);
+    return Math.max(0, row.clientWidth - padding);
+  }, []);
+  const {
+    layoutMode,
+    setLayoutMode,
+    weights,
+    beginResize,
+    resizeFromStart,
+    endResize,
+    nudgeDivider,
+    jumpDividerExtreme,
+    resetWeights,
+  } = useSplitLayout(paneIds, getContainerWidth);
+  const [creatingPane, setCreatingPane] = useState(false);
+  const creatingPaneRef = useRef(false);
+  const createSeqRef = useRef(0);
+  // Newly created pane metadata: preserve the create-time clientId (so the
+  // newly mounted provider reuses the same attachment without a cold restart),
+  // workspaceCwd (for frame-1 multi-workspace key stability), and temporary
+  // catalog-absence prune exemption until list refresh observes the session.
+  const createdPaneClientIdsRef = useRef<Map<string, string>>(new Map());
+  const createdPaneWorkspacesRef = useRef<Map<string, string>>(new Map());
+  const pendingCreatedPaneIdsRef = useRef<Set<string>>(new Set());
+  const [draggingPaneId, setDraggingPaneId] = useState<string | null>(null);
+  const [dropTargetPaneId, setDropTargetPaneId] = useState<string | null>(null);
+  const draggingPaneIdRef = useRef<string | null>(null);
 
   const paneIdsRef = useRef(paneIds);
   paneIdsRef.current = paneIds;
+
+  const prevCleanupPaneIdsRef = useRef<Set<string>>(new Set(paneIds));
+  useEffect(() => {
+    const active = new Set(paneIds);
+    for (const id of prevCleanupPaneIdsRef.current) {
+      if (!active.has(id)) {
+        createdPaneClientIdsRef.current.delete(id);
+        createdPaneWorkspacesRef.current.delete(id);
+        pendingCreatedPaneIdsRef.current.delete(id);
+      }
+    }
+    if (draggingPaneIdRef.current && !active.has(draggingPaneIdRef.current)) {
+      draggingPaneIdRef.current = null;
+      setDraggingPaneId(null);
+      setDropTargetPaneId(null);
+    }
+    prevCleanupPaneIdsRef.current = active;
+  }, [paneIds]);
+
+  useEffect(() => {
+    for (const id of Array.from(pendingCreatedPaneIdsRef.current)) {
+      if (knownSessionIds.has(id)) {
+        pendingCreatedPaneIdsRef.current.delete(id);
+      }
+    }
+  }, [knownSessionIds]);
+
+  const lastFocusNonceRef = useRef<number | null>(
+    focusPaneRequest?.nonce ?? null,
+  );
+  useEffect(() => {
+    if (!focusPaneRequest) return;
+    if (lastFocusNonceRef.current === focusPaneRequest.nonce) return;
+    lastFocusNonceRef.current = focusPaneRequest.nonce;
+    if (!paneIdsRef.current.includes(focusPaneRequest.sessionId)) return;
+    setActivePaneId(focusPaneRequest.sessionId);
+    setMaximizedPaneId((current) =>
+      current !== null ? focusPaneRequest.sessionId : null,
+    );
+    setPaneFocusId(focusPaneRequest.sessionId);
+  }, [focusPaneRequest]);
   // Parent-appended panes (controlled mode): reveal and focus the new one.
   // paneIds derives from the prop, so by the time this runs the render-time
   // ref above is already current — track the previous commit here instead.
@@ -574,6 +675,7 @@ export function SplitView({
     if (addedSessionId) {
       setMaximizedPaneId(null);
       setActivePaneId(addedSessionId);
+      setPaneFocusId(addedSessionId);
     }
   }, [normalizedSessionIds, sessionIdsControlled]);
 
@@ -663,6 +765,10 @@ export function SplitView({
         const known = lastKnownById.current.get(id);
         if (known) map.set(id, known.workspaceCwd);
       }
+      if (!map.has(id)) {
+        const createdCwd = createdPaneWorkspacesRef.current.get(id);
+        if (createdCwd) map.set(id, createdCwd);
+      }
     }
     if (seedSessionId && connection.workspaceCwd && !map.has(seedSessionId)) {
       map.set(seedSessionId, connection.workspaceCwd);
@@ -693,9 +799,10 @@ export function SplitView({
       }
       const next = [...currentPaneIds, sessionId];
       // Reveal the freshly added pane rather than leaving it hidden behind a
-      // still-maximized one.
+      // still-maximized one, including off the right edge of an overflowing row.
       setMaximizedPaneId(null);
       setActivePaneId(sessionId);
+      setPaneFocusId(sessionId);
       if (sessionIdsControlled) {
         onPanesChange?.(next);
       } else {
@@ -739,6 +846,230 @@ export function SplitView({
     [onPanesChange, sessionIdsControlled],
   );
 
+  const reorderPane = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      const currentPaneIds = paneIdsRef.current;
+      const next = reorderPaneIds(currentPaneIds, fromIndex, toIndex);
+      if (next === currentPaneIds) return;
+      if (sessionIdsControlled) {
+        onPanesChange?.(next);
+      } else {
+        setStatePaneIds(next);
+      }
+    },
+    [onPanesChange, sessionIdsControlled],
+  );
+
+  // Only the merged list includes dynamically registered or locked workspaces
+  // missing from a stale capabilities snapshot. Older callers fall back to the
+  // snapshot; a known catalog never permits an unknown locked cwd.
+  const advertisedWorkspaces =
+    workspaces ?? connection.capabilities?.workspaces;
+  const trustedWorkspaces = useMemo(() => {
+    if (workspaceCwd || !includeOtherWorkspaces) return [];
+    return (advertisedWorkspaces ?? []).filter(
+      (ws) => ws.kind !== 'live' && ws.trusted,
+    );
+  }, [workspaceCwd, includeOtherWorkspaces, advertisedWorkspaces]);
+  const canCreateInTrustedWorkspace = useMemo(() => {
+    if (
+      !advertisedWorkspaces ||
+      (advertisedWorkspaces.length === 0 && workspaces === undefined)
+    ) {
+      return true;
+    }
+    if (workspaceCwd) {
+      const entry = advertisedWorkspaces.find((ws) => ws.cwd === workspaceCwd);
+      // A locked cwd absent from the daemon's advertised list cannot be
+      // established as trusted; never silently create in an unknown workspace.
+      return Boolean(entry && entry.kind !== 'live' && entry.trusted);
+    }
+    if (!includeOtherWorkspaces) {
+      const primary =
+        advertisedWorkspaces.find((ws) => ws.primary) ??
+        advertisedWorkspaces[0];
+      return primary ? primary.kind !== 'live' && primary.trusted : false;
+    }
+    return trustedWorkspaces.length > 0;
+  }, [
+    advertisedWorkspaces,
+    includeOtherWorkspaces,
+    trustedWorkspaces.length,
+    workspaceCwd,
+    workspaces,
+  ]);
+
+  const createNewPaneSession = useCallback(
+    (requestedWorkspaceCwd?: string) => {
+      if (
+        creatingPaneRef.current ||
+        overloadPaused ||
+        !canCreateInTrustedWorkspace
+      ) {
+        return false;
+      }
+      if (paneIdsRef.current.length >= MAX_PANES) return false;
+      const targetCwd =
+        workspaceCwd ?? requestedWorkspaceCwd ?? workspace.workspaceCwd;
+      const paneClientId = `split-pane:${instanceId}:new:${++createSeqRef.current}`;
+
+      creatingPaneRef.current = true;
+      setCreatingPane(true);
+      return workspace.client
+        .createOrAttachSession(
+          {
+            sessionScope: 'thread',
+            ...(targetCwd ? { workspaceCwd: targetCwd } : {}),
+          },
+          paneClientId,
+        )
+        .then(
+          (created) => {
+            const attachedClientId = created.clientId ?? paneClientId;
+            const currentPaneIds = paneIdsRef.current;
+            if (
+              !mountedRef.current ||
+              currentPaneIds.length >= MAX_PANES ||
+              currentPaneIds.includes(created.sessionId)
+            ) {
+              void workspace.client
+                .detachSession(created.sessionId, attachedClientId)
+                .catch(() => undefined);
+              return false;
+            }
+            const resolvedCwd = created.workspaceCwd ?? targetCwd;
+            createdPaneClientIdsRef.current.set(
+              created.sessionId,
+              attachedClientId,
+            );
+            if (resolvedCwd) {
+              createdPaneWorkspacesRef.current.set(
+                created.sessionId,
+                resolvedCwd,
+              );
+            }
+            pendingCreatedPaneIdsRef.current.add(created.sessionId);
+            const next = [...currentPaneIds, created.sessionId];
+            setPickerOpen(false);
+            setMaximizedPaneId(null);
+            setActivePaneId(created.sessionId);
+            setPaneFocusId(created.sessionId);
+            if (sessionIdsControlled) {
+              onPanesChange?.(next);
+            } else {
+              setStatePaneIds(next);
+            }
+            void reload().catch(() => undefined);
+            if (resolvedCwd && resolvedCwd !== workspace.workspaceCwd) {
+              void reloadOther().catch(() => undefined);
+            }
+            return true;
+          },
+          (error: unknown) => {
+            if (mountedRef.current) {
+              onError?.(error, t('splitView.newSessionFailed'));
+            }
+            return false;
+          },
+        )
+        .finally(() => {
+          creatingPaneRef.current = false;
+          if (mountedRef.current) setCreatingPane(false);
+        });
+    },
+    [
+      canCreateInTrustedWorkspace,
+      instanceId,
+      onError,
+      onPanesChange,
+      overloadPaused,
+      reload,
+      reloadOther,
+      sessionIdsControlled,
+      t,
+      workspace.client,
+      workspace.workspaceCwd,
+      workspaceCwd,
+    ],
+  );
+
+  const handlePaneDragStart = useCallback(
+    (sessionId: string, event: React.DragEvent<HTMLButtonElement>) => {
+      draggingPaneIdRef.current = sessionId;
+      setDraggingPaneId(sessionId);
+      setDropTargetPaneId(null);
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move';
+        // Use a private MIME type instead of text/plain so dropping a pane over
+        // an editor (e.g. CodeMirror) never inserts the raw session id as text.
+        event.dataTransfer.setData(SPLIT_PANE_DRAG_MIME, sessionId);
+      }
+    },
+    [],
+  );
+
+  const handlePaneDragOver = useCallback(
+    (sessionId: string, event: React.DragEvent<HTMLDivElement>) => {
+      const sourceId = draggingPaneIdRef.current;
+      const isPaneDrag =
+        Boolean(sourceId) ||
+        Array.from(event.dataTransfer?.types ?? []).includes(
+          SPLIT_PANE_DRAG_MIME,
+        );
+      if (!isPaneDrag) return;
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = 'move';
+      }
+      if (sourceId && sourceId !== sessionId) {
+        setDropTargetPaneId(sessionId);
+      }
+    },
+    [],
+  );
+
+  const handlePaneDragLeave = useCallback(
+    (sessionId: string, event: React.DragEvent<HTMLDivElement>) => {
+      if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        return;
+      }
+      setDropTargetPaneId((current) =>
+        current === sessionId ? null : current,
+      );
+    },
+    [],
+  );
+
+  const handlePaneDrop = useCallback(
+    (targetSessionId: string, event: React.DragEvent<HTMLDivElement>) => {
+      const sourceId =
+        draggingPaneIdRef.current ??
+        event.dataTransfer?.getData(SPLIT_PANE_DRAG_MIME) ??
+        null;
+      draggingPaneIdRef.current = null;
+      setDraggingPaneId(null);
+      setDropTargetPaneId(null);
+      if (!sourceId) return;
+      // Always consume pane drops — including drops back onto the source pane —
+      // so the browser never hands the drag payload to a descendant editor.
+      event.preventDefault();
+      if (sourceId === targetSessionId) return;
+      const current = paneIdsRef.current;
+      const fromIndex = current.indexOf(sourceId);
+      const toIndex = current.indexOf(targetSessionId);
+      if (fromIndex >= 0 && toIndex >= 0) {
+        reorderPane(fromIndex, toIndex);
+      }
+    },
+    [reorderPane],
+  );
+
+  const handlePaneDragEnd = useCallback(() => {
+    draggingPaneIdRef.current = null;
+    setDraggingPaneId(null);
+    setDropTargetPaneId(null);
+  }, []);
+
   // Reconcile the live pane set with the settled active catalog: a pane whose
   // session has left it (archived or deleted) has nothing left to load — the
   // provider parks on a terminal error with an empty transcript, and the
@@ -779,7 +1110,11 @@ export function SplitView({
     const staleIds = listInferenceOff
       ? []
       : paneIds.filter((id) => {
-          if (id === seedSessionId || terminalArchivedIds.has(id)) {
+          if (
+            id === seedSessionId ||
+            terminalArchivedIds.has(id) ||
+            pendingCreatedPaneIdsRef.current.has(id)
+          ) {
             return false;
           }
           if (knownSessionIds.has(id)) return false;
@@ -954,12 +1289,13 @@ export function SplitView({
     const pane = Array.from(panesRef.current?.children ?? []).find(
       (element) => element.getAttribute('data-pane-session-id') === paneFocusId,
     );
-    pane?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (!pane) return;
+    pane.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     // Approval panels submit on Escape, Enter, and digits. Navigation must
     // stop outside those keyboard scopes until the user deliberately enters.
     if (pane instanceof HTMLElement) pane.focus({ preventScroll: true });
     setPaneFocusId(null);
-  }, [paneFocusId]);
+  }, [paneFocusId, paneIds]);
 
   // Maximize only makes sense against another pane, so drop it whenever it no
   // longer can hold: the maximized pane left the set (closed here, or removed by
@@ -1063,6 +1399,15 @@ export function SplitView({
   // Only offer per-pane maximize once there's another pane to maximize against —
   // a lone pane already fills the split.
   const canMaximize = paneIds.length > 1;
+  const effectiveLayout = resolveEffectiveLayoutMode(
+    layoutMode,
+    paneIds.length,
+    maximizedPaneId !== null,
+  );
+  const gridColumns = resolveGridColumns(paneIds.length);
+  const showLayoutToggle = paneIds.length >= 3 && maximizedPaneId === null;
+  const showColumnDividers =
+    effectiveLayout === 'columns' && paneIds.length > 1;
 
   return (
     <div className={styles.split} data-testid="split-view">
@@ -1090,7 +1435,11 @@ export function SplitView({
         <span className={styles.count}>
           {t('splitView.count', { count: paneIds.length })}
         </span>
-        <span className="sr-only" role="status">
+        <span
+          className="sr-only"
+          role="status"
+          data-testid="split-view-pending-status"
+        >
           {pendingIds.length > 0
             ? t('splitView.pendingCount', { count: pendingIds.length })
             : ''}
@@ -1110,24 +1459,68 @@ export function SplitView({
             {t('splitView.pendingCount', { count: pendingIds.length })}
           </button>
         )}
-        <SplitViewSessionPicker
-          open={pickerOpen}
-          onOpenChange={setPickerOpen}
-          disabled={!canAdd}
-          sessions={available}
-          showWorkspaceTag={multiWorkspace}
-          workspaceLabelFor={pickerWorkspaceLabelFor}
-          titleFor={pickerTitleFor}
-          onSelectSession={addPane}
-        />
-        {toolbarActions && (
-          <div
-            className={styles.toolbarActions}
-            data-testid="split-toolbar-actions"
-          >
-            {toolbarActions}
-          </div>
-        )}
+        <div
+          className={styles.toolbarActions}
+          data-testid="split-toolbar-actions"
+        >
+          {showLayoutToggle && (
+            <div
+              className={styles.layoutToggle}
+              role="group"
+              aria-label={t('splitView.layoutGroup')}
+            >
+              <button
+                type="button"
+                className={`${styles.layoutButton} ${
+                  layoutMode === 'columns' ? styles.layoutButtonActive : ''
+                }`.trim()}
+                data-testid="split-layout-columns"
+                aria-pressed={layoutMode === 'columns'}
+                title={t('splitView.layoutColumns')}
+                onClick={() => setLayoutMode('columns')}
+              >
+                <Columns2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{t('splitView.layoutColumns')}</span>
+              </button>
+              <button
+                type="button"
+                className={`${styles.layoutButton} ${
+                  layoutMode === 'grid' ? styles.layoutButtonActive : ''
+                }`.trim()}
+                data-testid="split-layout-grid"
+                aria-pressed={layoutMode === 'grid'}
+                title={t('splitView.layoutGrid')}
+                onClick={() => setLayoutMode('grid')}
+              >
+                <LayoutGrid size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{t('splitView.layoutGrid')}</span>
+              </button>
+            </div>
+          )}
+          <SplitNewSessionControl
+            workspaces={trustedWorkspaces}
+            disabled={
+              !canAdd ||
+              creatingPane ||
+              overloadPaused ||
+              !canCreateInTrustedWorkspace
+            }
+            creating={creatingPane}
+            onCreateSession={createNewPaneSession}
+          />
+          <SplitShareControls paneIds={paneIds} onError={onError} />
+          <SplitViewSessionPicker
+            open={pickerOpen}
+            onOpenChange={setPickerOpen}
+            disabled={!canAdd}
+            sessions={available}
+            showWorkspaceTag={multiWorkspace}
+            workspaceLabelFor={pickerWorkspaceLabelFor}
+            titleFor={pickerTitleFor}
+            onSelectSession={addPane}
+          />
+          {toolbarActions}
+        </div>
       </header>
 
       {maximizedPaneId && maximizedTabItems.length > 1 && (
@@ -1138,163 +1531,251 @@ export function SplitView({
         />
       )}
 
-      <div className={styles.panes} ref={panesRef}>
+      <div
+        className={styles.panes}
+        ref={panesRef}
+        data-layout={effectiveLayout}
+        data-grid-columns={
+          effectiveLayout === 'grid' ? String(gridColumns) : undefined
+        }
+        style={
+          effectiveLayout === 'grid'
+            ? ({ '--split-grid-cols': gridColumns } as CSSProperties)
+            : undefined
+        }
+      >
         {paneIds.length === 0 ? (
           <div className={styles.empty}>{t('splitView.empty')}</div>
         ) : (
-          paneIds.map((sessionId) => {
+          paneIds.map((sessionId, index) => {
             const paneWorkspaceCwd = workspaceCwdById.get(sessionId);
             const isMaximized = maximizedPaneId === sessionId;
             // When one pane is maximized, the rest stay mounted (their sessions
             // keep streaming) but are hidden via CSS — a purely visual solo.
             const isHidden = maximizedPaneId !== null && !isMaximized;
+            const paneKey = scopePanesByWorkspace
+              ? `${sessionId}:${paneWorkspaceCwd ?? ''}`
+              : sessionId;
+            const paneTitle = titleById.get(sessionId) ?? sessionId.slice(0, 8);
+            const paneWeight = weights[sessionId] ?? 1;
+            const nextSessionId = paneIds[index + 1];
+            const nextTitle = nextSessionId
+              ? (titleById.get(nextSessionId) ?? nextSessionId.slice(0, 8))
+              : '';
+            const nextWeight = nextSessionId
+              ? (weights[nextSessionId] ?? 1)
+              : 1;
+            const pairSum = paneWeight + nextWeight;
+            const leftPercent = pairSum > 0 ? (paneWeight / pairSum) * 100 : 50;
             return (
-              <div
-                className={styles.paneSlot}
-                data-pane-session-id={sessionId}
-                data-pane-hidden={isHidden ? '' : undefined}
-                role="group"
-                aria-label={titleById.get(sessionId) ?? sessionId.slice(0, 8)}
-                tabIndex={-1}
-                onPointerDownCapture={(event) => {
-                  if (event.currentTarget.contains(event.target as Node)) {
-                    setActivePaneId(sessionId);
+              <Fragment key={paneKey}>
+                <div
+                  className={styles.paneSlot}
+                  style={
+                    effectiveLayout === 'columns'
+                      ? { flexGrow: paneWeight }
+                      : undefined
                   }
-                }}
-                onFocusCapture={(event) => {
-                  if (event.currentTarget.contains(event.target as Node)) {
-                    setActivePaneId(sessionId);
+                  data-pane-session-id={sessionId}
+                  data-pane-hidden={isHidden ? '' : undefined}
+                  data-pane-dragging={
+                    draggingPaneId === sessionId ? '' : undefined
                   }
-                }}
-                // Include the resolved workspace in the key on a multi-workspace
-                // daemon so a pane whose workspace resolves only after mount (e.g.
-                // a `?split=` deep link) remounts under the right workspace rather
-                // than staying attached with the primary cwd.
-                key={
-                  scopePanesByWorkspace
-                    ? `${sessionId}:${paneWorkspaceCwd ?? ''}`
-                    : sessionId
-                }
-              >
-                {/* Contain a render crash to its own pane — a malformed block in
-                  one session must not white-screen the whole split. */}
-                <ErrorBoundary
-                  label={`split-pane:${sessionId}`}
-                  resetKeys={[sessionId]}
-                  fallback={(error) => (
-                    <div className={styles.paneError} role="alert">
-                      <div className={styles.paneErrorTitle}>
-                        {titleById.get(sessionId) ?? sessionId.slice(0, 8)}
-                      </div>
-                      <div className={styles.paneErrorMessage}>
-                        {t('splitView.paneError')}: {error.message}
-                      </div>
-                      <button
-                        type="button"
-                        className={styles.paneErrorClose}
-                        onClick={() => removePane(sessionId)}
-                      >
-                        {t('splitView.closePane')}
-                      </button>
-                    </div>
-                  )}
-                >
-                  <DaemonSessionProvider
-                    sessionId={sessionId}
-                    // Attach the pane under its session's own workspace. Only on
-                    // a multi-workspace daemon — passing it on a single-workspace
-                    // daemon would flip a deep-linked pane's prop from undefined
-                    // to the primary cwd once the list resolves, needlessly
-                    // re-attaching it. Undefined falls back to the provider's
-                    // primary cwd, i.e. today's behavior.
-                    workspaceCwd={
-                      scopePanesByWorkspace
-                        ? (paneWorkspaceCwd ?? workspaceCwd)
-                        : undefined
+                  data-pane-drop-target={
+                    dropTargetPaneId === sessionId &&
+                    draggingPaneId !== sessionId
+                      ? ''
+                      : undefined
+                  }
+                  role="group"
+                  aria-label={paneTitle}
+                  tabIndex={-1}
+                  onDragOver={(event) => handlePaneDragOver(sessionId, event)}
+                  onDragLeave={(event) => handlePaneDragLeave(sessionId, event)}
+                  onDrop={(event) => handlePaneDrop(sessionId, event)}
+                  onPointerDownCapture={(event) => {
+                    if (event.currentTarget.contains(event.target as Node)) {
+                      setActivePaneId(sessionId);
+                      setPaneFocusId((pending) =>
+                        pending && pending !== sessionId ? null : pending,
+                      );
                     }
-                    // Distinct from the main view's client (and from any other
-                    // tab's panes) for the same session, so the attachments don't
-                    // collide on one client identity.
-                    clientId={`split-pane:${instanceId}:${sessionId}`}
-                    historyPageSize={historyPageSize}
-                    subagentTranscriptMode="summary"
-                    maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
-                    suppressOwnUserEcho
-                    restartEventStreamOnPrompt={restartSseOnPrompt}
+                  }}
+                  onFocusCapture={(event) => {
+                    if (event.currentTarget.contains(event.target as Node)) {
+                      setActivePaneId(sessionId);
+                      setPaneFocusId((pending) =>
+                        pending && pending !== sessionId ? null : pending,
+                      );
+                    }
+                  }}
+                >
+                  {/* Contain a render crash to its own pane — a malformed block in
+                    one session must not white-screen the whole split. */}
+                  <ErrorBoundary
+                    label={`split-pane:${sessionId}`}
+                    resetKeys={[sessionId]}
+                    fallback={(error) => (
+                      <div className={styles.paneError} role="alert">
+                        <div className={styles.paneErrorTitle}>{paneTitle}</div>
+                        <div className={styles.paneErrorMessage}>
+                          {t('splitView.paneError')}: {error.message}
+                        </div>
+                        <button
+                          type="button"
+                          className={styles.paneErrorClose}
+                          onClick={() => removePane(sessionId)}
+                        >
+                          {t('splitView.closePane')}
+                        </button>
+                      </div>
+                    )}
                   >
-                    <TerminalArchivedReporter
+                    <DaemonSessionProvider
                       sessionId={sessionId}
-                      onReport={reportTerminalArchived}
-                    />
-                    <PaneLiveReporter
-                      sessionId={sessionId}
-                      onReport={reportPaneLive}
-                    />
-                    {onAssistantTurnSettled ? (
-                      <AssistantTurnSettlementObserver
-                        onAssistantTurnSettled={onAssistantTurnSettled}
+                      // Attach the pane under its session's own workspace. Only on
+                      // a multi-workspace daemon — passing it on a single-workspace
+                      // daemon would flip a deep-linked pane's prop from undefined
+                      // to the primary cwd once the list resolves, needlessly
+                      // re-attaching it. Undefined falls back to the provider's
+                      // primary cwd, i.e. today's behavior.
+                      workspaceCwd={
+                        scopePanesByWorkspace
+                          ? (paneWorkspaceCwd ?? workspaceCwd)
+                          : undefined
+                      }
+                      // Distinct from the main view's client (and from any other
+                      // tab's panes) for the same session, so the attachments don't
+                      // collide on one client identity.
+                      // Reuse create-time id for sessions spawned
+                      // directly from this SplitView.
+                      clientId={
+                        createdPaneClientIdsRef.current.get(sessionId) ??
+                        `split-pane:${instanceId}:${sessionId}`
+                      }
+                      historyPageSize={historyPageSize}
+                      subagentTranscriptMode="summary"
+                      maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
+                      suppressOwnUserEcho
+                      restartEventStreamOnPrompt={restartSseOnPrompt}
+                    >
+                      <TerminalArchivedReporter
+                        sessionId={sessionId}
+                        onReport={reportTerminalArchived}
                       />
-                    ) : null}
-                    <ChatPane
-                      sessionId={sessionId}
-                      showResponseTokensPerSecond={showResponseTokensPerSecond}
-                      title={titleById.get(sessionId)}
-                      sessionSummary={sessionById.get(sessionId)}
-                      showSessionDetails={showSessionDetails}
-                      isActive={activeId === sessionId}
-                      onApprovalChange={handleApprovalChange}
-                      onStatusChange={handlePaneStatusChange}
-                      onOpenInChat={
-                        onOpenSessionInChat
-                          ? () =>
-                              onOpenSessionInChat(
-                                sessionId,
-                                paneWorkspaceCwd ??
-                                  sessionById.get(sessionId)?.workspaceCwd,
-                              )
-                          : undefined
-                      }
-                      workspaceCwd={paneWorkspaceCwd}
-                      reportCatalogTurnCompletion={
-                        sessionId !== currentSessionId ||
-                        paneWorkspaceCwd !== connection.workspaceCwd
-                      }
-                      renderHeaderActions={renderPaneHeaderActions}
-                      hidden={isHidden}
-                      voiceUserRevision={voiceUserRevision}
-                      voiceWorkspaceRevisions={voiceWorkspaceRevisions}
-                      voiceWorkspaces={voiceWorkspaces}
-                      onClose={() => removePane(sessionId)}
-                      onToggleMaximize={
-                        canMaximize
-                          ? () => toggleMaximize(sessionId)
-                          : undefined
-                      }
-                      isMaximized={isMaximized}
-                      onError={onError}
-                      onImageIngestionNotice={onImageIngestionNotice}
-                      onSlashCommand={onSlashCommand}
-                      modelManagement={modelManagement}
-                      unavailableModels={unavailableModels}
-                      mountUnavailableModelTooltip={
-                        mountUnavailableModelTooltip
-                      }
-                      onOpenGoals={onOpenGoals}
-                      onRightPanelOpen={onRightPanelOpen}
-                      onOpenMonitor={onOpenMonitor}
-                      onPaneArtifactsChange={onPaneArtifactsChange}
-                      registerContextUsageControls={
-                        registerContextUsageControls
-                      }
-                      onBeforeContextCompress={onBeforeContextCompress}
-                      onOpenContextUsage={onOpenContextUsage}
-                      messageTurnOutputs={messageTurnOutputs}
-                      sessionWorkflowEnabled={sessionWorkflowEnabled}
-                      planControlVisible={planControlVisible}
-                    />
-                  </DaemonSessionProvider>
-                </ErrorBoundary>
-              </div>
+                      <PaneLiveReporter
+                        sessionId={sessionId}
+                        onReport={reportPaneLive}
+                      />
+                      {onAssistantTurnSettled ? (
+                        <AssistantTurnSettlementObserver
+                          onAssistantTurnSettled={onAssistantTurnSettled}
+                        />
+                      ) : null}
+                      <ChatPane
+                        sessionId={sessionId}
+                        showResponseTokensPerSecond={
+                          showResponseTokensPerSecond
+                        }
+                        title={titleById.get(sessionId)}
+                        sessionSummary={sessionById.get(sessionId)}
+                        showSessionDetails={showSessionDetails}
+                        isActive={activeId === sessionId}
+                        onApprovalChange={handleApprovalChange}
+                        onStatusChange={handlePaneStatusChange}
+                        onOpenInChat={
+                          onOpenSessionInChat
+                            ? () =>
+                                onOpenSessionInChat(
+                                  sessionId,
+                                  paneWorkspaceCwd ??
+                                    sessionById.get(sessionId)?.workspaceCwd,
+                                )
+                            : undefined
+                        }
+                        workspaceCwd={paneWorkspaceCwd}
+                        reportCatalogTurnCompletion={
+                          sessionId !== currentSessionId ||
+                          paneWorkspaceCwd !== connection.workspaceCwd
+                        }
+                        renderHeaderActions={renderPaneHeaderActions}
+                        hidden={isHidden}
+                        voiceUserRevision={voiceUserRevision}
+                        voiceWorkspaceRevisions={voiceWorkspaceRevisions}
+                        voiceWorkspaces={workspaces}
+                        onClose={() => removePane(sessionId)}
+                        onToggleMaximize={
+                          canMaximize
+                            ? () => toggleMaximize(sessionId)
+                            : undefined
+                        }
+                        isMaximized={isMaximized}
+                        paneOrderIndex={index}
+                        paneOrderCount={paneIds.length}
+                        keyboardReorderEnabled={effectiveLayout !== 'grid'}
+                        onMovePane={
+                          canMaximize
+                            ? (direction) =>
+                                reorderPane(index, index + direction)
+                            : undefined
+                        }
+                        onPaneDragStart={
+                          canMaximize
+                            ? (event) => handlePaneDragStart(sessionId, event)
+                            : undefined
+                        }
+                        onPaneDragEnd={
+                          canMaximize ? handlePaneDragEnd : undefined
+                        }
+                        onError={onError}
+                        onImageIngestionNotice={onImageIngestionNotice}
+                        onSlashCommand={onSlashCommand}
+                        modelManagement={modelManagement}
+                        unavailableModels={unavailableModels}
+                        mountUnavailableModelTooltip={
+                          mountUnavailableModelTooltip
+                        }
+                        onOpenGoals={onOpenGoals}
+                        onRightPanelOpen={onRightPanelOpen}
+                        onOpenMonitor={onOpenMonitor}
+                        onPaneArtifactsChange={onPaneArtifactsChange}
+                        registerContextUsageControls={
+                          registerContextUsageControls
+                        }
+                        onBeforeContextCompress={onBeforeContextCompress}
+                        onOpenContextUsage={onOpenContextUsage}
+                        messageTurnOutputs={messageTurnOutputs}
+                        sessionWorkflowEnabled={sessionWorkflowEnabled}
+                        planControlVisible={planControlVisible}
+                      />
+                    </DaemonSessionProvider>
+                  </ErrorBoundary>
+                </div>
+                {showColumnDividers && nextSessionId && (
+                  <SplitViewDivider
+                    leftLabel={paneTitle}
+                    rightLabel={nextTitle}
+                    leftPercent={leftPercent}
+                    onResizeStart={beginResize}
+                    onResize={(totalDeltaPx, resizeToken) =>
+                      resizeFromStart(
+                        index,
+                        totalDeltaPx,
+                        getContainerWidth(),
+                        resizeToken,
+                      )
+                    }
+                    onResizeEnd={endResize}
+                    onNudge={(direction) =>
+                      nudgeDivider(index, direction, getContainerWidth())
+                    }
+                    onJumpExtreme={(extreme) =>
+                      jumpDividerExtreme(index, extreme, getContainerWidth())
+                    }
+                    onReset={resetWeights}
+                  />
+                )}
+              </Fragment>
             );
           })
         )}

@@ -199,6 +199,32 @@ describe('disambiguateWorkspaceLabels', () => {
     ]);
   });
 
+  it('uses the full cwd when parent-directory suffixes still collide', () => {
+    const labels = disambiguateWorkspaceLabels([
+      { label: 'app', cwd: '/home/team/app' },
+      { label: 'app', cwd: '/srv/team/app' },
+      { label: 'app', cwd: '/opt/work/app' },
+    ]).map((entry) => entry.label);
+    expect(labels).toEqual([
+      'app (team) (/home/team/app)',
+      'app (team) (/srv/team/app)',
+      'app (work)',
+    ]);
+  });
+
+  it('disambiguates a suffix colliding with a pre-existing unique label', () => {
+    const labels = disambiguateWorkspaceLabels([
+      { label: 'app', cwd: '/home/team/app' },
+      { label: 'app', cwd: '/srv/other/app' },
+      { label: 'app (team)', cwd: '/native' },
+    ]).map((entry) => entry.label);
+    expect(labels).toEqual([
+      'app (team) (/home/team/app)',
+      'app (other)',
+      'app (team) (/native)',
+    ]);
+  });
+
   it('keeps bare labels when every label is unique or has no parent segment', () => {
     const entries = [
       { label: 'a', cwd: '/x/a' },

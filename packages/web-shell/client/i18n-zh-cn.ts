@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { SPLIT_VIEW_MESSAGES_ZH } from './components/split-view-messages.js';
 import { MANAGED_EXTENSION_MESSAGES_ZH } from './components/managed/managed-extension-messages.js';
 import { MANAGED_LIFECYCLE_MESSAGES_ZH } from './components/managed/managed-lifecycle-messages.js';
 import { ACTIVITY_MESSAGES_ZH } from './components/sidebar/activity-messages.js';
@@ -2834,6 +2835,7 @@ export const ZH: Messages = {
   'sidebar.splitAtCapacity': (v) =>
     `分屏视图已显示 ${v?.max ?? 6} 个会话 — 请先关闭一个面板再添加`,
   'sidebar.splitAlreadyOpen': '该会话已在分屏视图中打开',
+  ...SPLIT_VIEW_MESSAGES_ZH,
   'sidebar.splitCurrentDisabled': '分屏视图关闭时，无法添加当前会话',
   'sidebar.settings': '设置',
   'update.button': '更新',

@@ -19,9 +19,10 @@
 }
 
 .toolbarActions {
+  margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   flex: 0 0 auto;
 }
 
@@ -52,9 +53,44 @@
   font-size: 12px;
 }
 
+.layoutToggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  gap: 2px;
+}
+
+.layoutButton {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.layoutButton:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+
+.layoutButtonActive {
+  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+  color: var(--foreground);
+}
+
 .addWrap {
   position: relative;
-  margin-inline-start: auto;
 }
 
 .pendingButton {
@@ -295,20 +331,49 @@
 }
 
 /* Panes fill the remaining height and share the width; each pane scrolls its
-   own transcript. Below the fit width they keep a minimum and scroll sideways. */
+   own transcript. Below the fit width they keep a minimum and scroll sideways
+   in columns mode, or switch to a 2x2 / 3x2 grid with zero-min cells. */
 .panes {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
-  gap: 10px;
+  gap: 0;
   padding: 10px;
   overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.panes[data-layout='grid'] {
+  display: grid;
+  grid-template-columns: repeat(var(--split-grid-cols, 2), minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 10px;
+  overflow: hidden;
+}
+
+.panes[data-layout='solo'] {
+  display: flex;
+  gap: 0;
+  overflow: hidden;
 }
 
 .paneSlot {
-  flex: 1 1 0;
-  min-width: 340px;
+  flex: 1 1 0%;
+  min-width: 300px;
   height: 100%;
+  min-height: 0;
+}
+
+.panes[data-layout='grid'] .paneSlot {
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.panes[data-layout='solo'] .paneSlot {
+  flex: 1 1 0%;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -316,6 +381,16 @@
    their sessions keep streaming). The lone visible slot then fills the row. */
 .paneSlot[data-pane-hidden] {
   display: none;
+}
+
+.paneSlot[data-pane-dragging] {
+  opacity: 0.6;
+}
+
+.paneSlot[data-pane-drop-target] {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+  border-radius: 10px;
 }
 
 .empty {

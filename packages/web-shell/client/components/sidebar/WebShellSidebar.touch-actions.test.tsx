@@ -1077,4 +1077,73 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     });
     expect(startInNewSession).not.toHaveBeenCalled();
   });
+
+  it('lists a touch ActionSheet Focus pane item for sessions open in Split View and calls onFocusSplitPane without loading single chat', async () => {
+    setTouchMedia(true);
+    active.sessions = [
+      makeSession('alpha', {
+        displayName: 'Alpha pane',
+        workspaceCwd: '/tmp/project',
+      }),
+      makeSession('beta', {
+        displayName: 'Beta pane',
+        workspaceCwd: '/tmp/project',
+      }),
+    ];
+    const onFocusSplitPane = vi.fn();
+    const onAddSessionToSplitView = vi.fn();
+    const portalRoot = document.createElement('div');
+    document.body.appendChild(portalRoot);
+
+    act(() => {
+      root?.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <WebShellSidebar
+              collapsed={false}
+              onCollapsedChange={() => {}}
+              onOpenSettings={() => {}}
+              onOpenDaemonStatus={() => {}}
+              onOpenScheduledTasks={() => {}}
+              onOpenGoals={() => {}}
+              onOpenSessions={() => {}}
+              onOpenSplitView={() => {}}
+              canOpenSplitView
+              splitSessionIds={['alpha', 'beta']}
+              onAddSessionToSplitView={onAddSessionToSplitView}
+              onFocusSplitPane={onFocusSplitPane}
+              onNewSession={() => false}
+              onLoadSession={loadSession}
+              onError={() => {}}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flushSidebar();
+
+    const moreButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="More actions"]',
+      ),
+    );
+    act(() => {
+      click(moreButtons[1]!);
+    });
+
+    const sheet = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    expect(sheet).not.toBeNull();
+    const focusAction = Array.from(sheet.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Focus pane 2'),
+    );
+    expect(focusAction).toBeDefined();
+    act(() => {
+      click(focusAction!);
+    });
+    expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('beta');
+    expect(loadSession).not.toHaveBeenCalled();
+    portalRoot.remove();
+  });
 });

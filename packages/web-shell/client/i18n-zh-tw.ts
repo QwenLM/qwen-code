@@ -18,6 +18,8 @@ type MessageValue =
   | string
   | ((vars?: Record<string, string | number>) => string);
 
+import { SPLIT_VIEW_MESSAGES_ZH_TW } from './components/split-view-messages.js';
+
 export const ZH_TW: Record<string, MessageValue> = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
@@ -2754,6 +2756,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.splitAtCapacity': (v) =>
     `分屏檢視已顯示 ${v?.max ?? 6} 個會話 — 請先關閉一個面板再新增`,
   'sidebar.splitAlreadyOpen': '該會話已在分屏檢視中開啟',
+  ...SPLIT_VIEW_MESSAGES_ZH_TW,
   'sidebar.splitCurrentDisabled': '分屏檢視關閉時，無法新增當前會話',
   'sidebar.settings': '設定',
   'update.button': '更新',

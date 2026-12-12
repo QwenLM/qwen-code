@@ -1,0 +1,664 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { I18nProvider } from '../i18n';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+let connectionState: any;
+let sessionsState: any[];
+let otherSessionsState: any[];
+let workspaceClient: {
+  getStandaloneSession: ReturnType<typeof vi.fn>;
+  createOrAttachSession: ReturnType<typeof vi.fn>;
+  detachSession: ReturnType<typeof vi.fn>;
+};
+let reloadPrimaryMock: ReturnType<typeof vi.fn>;
+let reloadOtherMock: ReturnType<typeof vi.fn>;
+
+const PaneSessionContext = React.createContext<string | undefined>(undefined);
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  DaemonSessionProvider: (props: any) => (
+    <PaneSessionContext.Provider value={props.sessionId}>
+      <div
+        data-provider-session={props.sessionId}
+        data-clientid={props.clientId}
+        data-workspace={props.workspaceCwd}
+      >
+        {props.children}
+      </div>
+    </PaneSessionContext.Provider>
+  ),
+  useConnection: () => connectionState,
+  useWorkspace: () => ({
+    client: workspaceClient,
+    capabilities: connectionState.capabilities,
+    workspaceCwd: connectionState.workspaceCwd,
+  }),
+  useSession: () => {
+    const sessionId = React.useContext(PaneSessionContext);
+    return {
+      connection: { status: 'connected', sessionId, error: undefined },
+    };
+  },
+}));
+
+vi.mock('../hooks/useScopedSessions', () => ({
+  useScopedSessions: () => {
+    const [settled, setSettled] = React.useState(false);
+    const [sessions, setSessions] = React.useState<any[]>(() => sessionsState);
+    React.useEffect(() => {
+      setSettled(true);
+      setSessions([...sessionsState]);
+    }, []);
+    const reload = React.useCallback(async () => {
+      reloadPrimaryMock();
+      setSessions([...sessionsState]);
+      return sessionsState;
+    }, []);
+    return {
+      sessions,
+      reload,
+      data: settled ? { sessions } : undefined,
+      nextCursor: undefined,
+      liveMergeFailed: false,
+      truncated: false,
+      error: undefined,
+      stale: false,
+    };
+  },
+}));
+
+vi.mock('../hooks/useOtherWorkspaceSessions', () => ({
+  useOtherWorkspaceSessions: () => ({
+    sessions: otherSessionsState,
+    loading: false,
+    queriedCwds: Array.from(
+      new Set(otherSessionsState.map((s) => s.workspaceCwd)),
+    ),
+    notReadyCwds: [],
+    reload: async () => {
+      reloadOtherMock();
+    },
+  }),
+}));
+
+vi.mock('./ChatPane', () => ({
+  ChatPane: (props: any) => {
+    const sessionId = React.useContext(PaneSessionContext);
+    return (
+      <section
+        data-testid="chat-pane"
+        data-pane-id={sessionId}
+        data-pane-active={props.isActive ? '' : undefined}
+        data-maximized={props.isMaximized ? 'true' : 'false'}
+      >
+        <span data-testid="pane-title">{props.title ?? sessionId}</span>
+        {props.onToggleMaximize && (
+          <button
+            type="button"
+            data-testid="pane-maximize"
+            onClick={props.onToggleMaximize}
+          >
+            max
+          </button>
+        )}
+        <button type="button" data-testid="pane-close" onClick={props.onClose}>
+          close
+        </button>
+      </section>
+    );
+  },
+}));
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+import { SplitView, type SplitViewProps } from './SplitView';
+
+function makeSession(
+  id: string,
+  displayName: string,
+  workspaceCwd = '/repo/primary',
+) {
+  return {
+    sessionId: id,
+    displayName,
+    workspaceCwd,
+    updatedAt: '2026-12-10T10:00:00Z',
+  };
+}
+
+describe('SplitView slice 2 in-split new-session creation and trust boundaries', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const scrollIntoViewMock = vi.fn();
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    scrollIntoViewMock.mockReset();
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+    reloadPrimaryMock = vi.fn();
+    reloadOtherMock = vi.fn();
+
+    workspaceClient = {
+      getStandaloneSession: vi.fn().mockRejectedValue(new Error('not found')),
+      createOrAttachSession: vi.fn(),
+      detachSession: vi.fn().mockResolvedValue(undefined),
+    };
+
+    connectionState = {
+      sessionId: 's1',
+      workspaceCwd: '/repo/primary',
+      capabilities: {
+        features: [],
+        workspaces: [
+          {
+            id: 'ws-primary',
+            cwd: '/repo/primary',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    sessionsState = [
+      makeSession('s1', 'One'),
+      makeSession('s2', 'Two'),
+      makeSession('s3', 'Three'),
+      makeSession('s4', 'Four'),
+      makeSession('s5', 'Five'),
+      makeSession('s6', 'Six'),
+    ];
+    otherSessionsState = [];
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    act(() => root.unmount());
+    container.remove();
+    sessionStorage.clear();
+  });
+
+  function renderSplit(props: Partial<SplitViewProps> = {}) {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SplitView onExit={vi.fn()} {...props} />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  function paneSlots(): HTMLDivElement[] {
+    return Array.from(
+      container.querySelectorAll<HTMLDivElement>('[data-pane-session-id]'),
+    );
+  }
+
+  function paneOrder(): string[] {
+    return paneSlots().map((el) => el.getAttribute('data-pane-session-id')!);
+  }
+
+  it('creates a new session pane, focuses and scrolls it into view in controlled mode, reuses its create-time clientId, and exempts it from immediate catalog pruning', async () => {
+    const onPanesChange = vi.fn();
+    workspaceClient.createOrAttachSession.mockImplementation(
+      async (_req: unknown, clientId: string) => ({
+        sessionId: 's-new-1',
+        clientId,
+        workspaceCwd: '/repo/primary',
+      }),
+    );
+
+    function ControlledHarness() {
+      const [ids, setIds] = React.useState(['s1', 's2']);
+      return (
+        <I18nProvider language="en">
+          <SplitView
+            sessionIds={ids}
+            onPanesChange={(next) => {
+              onPanesChange(next);
+              setIds(next);
+            }}
+            onExit={vi.fn()}
+          />
+        </I18nProvider>
+      );
+    }
+
+    act(() => root.render(<ControlledHarness />));
+    act(() => {
+      paneSlots()[0]!
+        .querySelector<HTMLButtonElement>('[data-testid="pane-maximize"]')!
+        .click();
+    });
+    expect(paneSlots()[1]!.hasAttribute('data-pane-hidden')).toBe(true);
+    scrollIntoViewMock.mockClear();
+
+    const newBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    await act(async () => {
+      newBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(workspaceClient.createOrAttachSession).toHaveBeenCalledOnce();
+    const [req, createClientId] =
+      workspaceClient.createOrAttachSession.mock.calls[0]!;
+    expect(req).toEqual({
+      sessionScope: 'thread',
+      workspaceCwd: '/repo/primary',
+    });
+    expect(createClientId).toMatch(/^split-pane:.*:new:1$/);
+    expect(onPanesChange).toHaveBeenLastCalledWith(['s1', 's2', 's-new-1']);
+    expect(paneOrder()).toEqual(['s1', 's2', 's-new-1']);
+    expect(paneSlots()[2]!.hasAttribute('data-pane-hidden')).toBe(false);
+    expect(scrollIntoViewMock).toHaveBeenCalled();
+    expect(document.activeElement).toBe(paneSlots()[2]);
+
+    const providerEl = container.querySelector(
+      '[data-provider-session="s-new-1"]',
+    )!;
+    expect(providerEl.getAttribute('data-clientid')).toBe(createClientId);
+    expect(reloadPrimaryMock).toHaveBeenCalled();
+    expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+  });
+
+  it('offers only trusted non-live workspaces in multi-workspace new-session menu, defers Escape while maximized, and spawns in chosen cwd', async () => {
+    connectionState = {
+      sessionId: 's1',
+      workspaceCwd: '/repo/primary',
+      capabilities: {
+        features: [],
+        workspaces: [
+          { id: 'w1', cwd: '/repo/primary', primary: true, trusted: true },
+          { id: 'w2', cwd: '/repo/backend', primary: false, trusted: true },
+          { id: 'w3', cwd: '/repo/untrusted', primary: false, trusted: false },
+          {
+            id: 'w4',
+            cwd: '/repo/live',
+            primary: false,
+            trusted: true,
+            kind: 'live',
+          },
+        ],
+      },
+    };
+    workspaceClient.createOrAttachSession.mockResolvedValue({
+      sessionId: 's-backend',
+      clientId: 'srv-client',
+      workspaceCwd: '/repo/backend',
+    });
+
+    const onPanesChange = vi.fn();
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
+
+    act(() => {
+      paneSlots()[0]!
+        .querySelector<HTMLButtonElement>('[data-testid="pane-maximize"]')!
+        .click();
+    });
+    expect(paneSlots()[1]!.hasAttribute('data-pane-hidden')).toBe(true);
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    act(() => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Enter',
+        }),
+      );
+    });
+    const openMenu = document.querySelector<HTMLElement>(
+      '[data-testid="split-new-session-menu"]',
+    )!;
+    expect(openMenu).not.toBeNull();
+    act(() => {
+      openMenu.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Escape',
+        }),
+      );
+    });
+    expect(
+      document.querySelector('[data-testid="split-new-session-menu"]'),
+    ).toBeNull();
+    expect(paneSlots()[1]!.hasAttribute('data-pane-hidden')).toBe(true);
+
+    act(() => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Enter',
+        }),
+      );
+    });
+    const menuItems = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-testid="split-new-session-menu"] [role="menuitem"]',
+      ),
+    );
+    expect(menuItems.map((b) => b.title)).toEqual([
+      '/repo/primary',
+      '/repo/backend',
+    ]);
+
+    await act(async () => {
+      menuItems[1]!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(workspaceClient.createOrAttachSession).toHaveBeenCalledWith(
+      { sessionScope: 'thread', workspaceCwd: '/repo/backend' },
+      expect.any(String),
+    );
+    expect(onPanesChange).toHaveBeenCalledWith(['s1', 's2', 's-backend']);
+    expect(reloadOtherMock).toHaveBeenCalled();
+  });
+
+  it('detaches newly created session on unmount, capacity race, or duplicate id, and reports errors without breaking panes', async () => {
+    let resolveCreate!: (value: unknown) => void;
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCreate = resolve;
+      }),
+    );
+
+    renderSplit({ sessionIds: ['s1', 's2'] });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+    });
+
+    act(() => root.unmount());
+    await act(async () => {
+      resolveCreate({
+        sessionId: 's-orphan',
+        clientId: 'orphan-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledWith(
+      's-orphan',
+      'orphan-client',
+    );
+
+    root = createRoot(container);
+    workspaceClient.detachSession.mockClear();
+    let resolveCapacity!: (value: unknown) => void;
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCapacity = resolve;
+      }),
+    );
+    const onPanesChangeCapacity = vi.fn();
+    renderSplit({
+      sessionIds: ['s1', 's2', 's3', 's4', 's5'],
+      onPanesChange: onPanesChangeCapacity,
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+    });
+    renderSplit({
+      sessionIds: ['s1', 's2', 's3', 's4', 's5', 's6'],
+      onPanesChange: onPanesChangeCapacity,
+    });
+    await act(async () => {
+      resolveCapacity({
+        sessionId: 's-over-cap',
+        clientId: 'over-cap-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledWith(
+      's-over-cap',
+      'over-cap-client',
+    );
+    expect(onPanesChangeCapacity).not.toHaveBeenCalled();
+
+    workspaceClient.detachSession.mockClear();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's2',
+      clientId: 'dup-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const onPanesChangeDup = vi.fn();
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: onPanesChangeDup,
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledWith(
+      's2',
+      'dup-client',
+    );
+    expect(onPanesChangeDup).not.toHaveBeenCalled();
+
+    const createErr = new Error('daemon overloaded');
+    workspaceClient.createOrAttachSession.mockRejectedValueOnce(createErr);
+    const onError = vi.fn();
+    renderSplit({ sessionIds: ['s1', 's2'], onError });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledWith(createErr, 'Failed to create session');
+    expect(paneOrder()).toEqual(['s1', 's2']);
+
+    renderSplit({ sessionIds: ['s1', 's2'], overloadPaused: true });
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="split-new-session"]',
+      )!.disabled,
+    ).toBe(true);
+
+    connectionState = {
+      sessionId: 's1',
+      workspaceCwd: '/repo/untrusted',
+      capabilities: {
+        features: [],
+        workspaces: [
+          {
+            id: 'w-u',
+            cwd: '/repo/untrusted',
+            primary: true,
+            trusted: false,
+          },
+        ],
+      },
+    };
+    renderSplit({ sessionIds: ['s1', 's2'], overloadPaused: false });
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="split-new-session"]',
+      )!.disabled,
+    ).toBe(true);
+  });
+
+  it('allows a locked trusted workspace from the merged list before the capability snapshot includes it', () => {
+    connectionState.capabilities.workspaces = [
+      {
+        id: 'stale-snapshot',
+        cwd: '/repo/stale',
+        primary: true,
+        trusted: true,
+      },
+    ];
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      workspaceCwd: '/repo/locked',
+      workspaces: [
+        {
+          id: 'locked',
+          cwd: '/repo/locked',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    });
+    const createBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(createBtn.disabled).toBe(false);
+    workspaceClient.createOrAttachSession.mockResolvedValue({
+      sessionId: 's-locked',
+      workspaceCwd: '/repo/locked',
+    });
+    act(() => createBtn.click());
+    expect(
+      workspaceClient.createOrAttachSession,
+    ).toHaveBeenCalledExactlyOnceWith(
+      { sessionScope: 'thread', workspaceCwd: '/repo/locked' },
+      expect.stringMatching(/^split-pane:/),
+    );
+  });
+
+  it('restores the workspace trigger when a selected workspace creation is rejected', async () => {
+    connectionState.capabilities.workspaces.push({
+      id: 'secondary',
+      cwd: '/repo/secondary',
+      primary: false,
+      trusted: true,
+    });
+    const error = new Error('workspace unavailable');
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockRejectedValue(error);
+    renderSplit({ sessionIds: ['s1', 's2'], onError });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    act(() => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Enter',
+        }),
+      );
+    });
+    const item = document.querySelector<HTMLElement>(
+      '[data-testid="split-new-session-menu"] [role="menuitem"]',
+    )!;
+    await act(async () => {
+      item.click();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(workspaceClient.createOrAttachSession).toHaveBeenCalledWith(
+      { sessionScope: 'thread', workspaceCwd: '/repo/primary' },
+      expect.stringMatching(/^split-pane:/),
+    );
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      error,
+      'Failed to create session',
+    );
+    expect(document.activeElement).toBe(trigger);
+    expect(paneOrder()).toEqual(['s1', 's2']);
+  });
+
+  it('fails closed when the locked workspace is absent from both workspace lists', () => {
+    connectionState = {
+      sessionId: 's1',
+      workspaceCwd: '/repo/locked',
+      capabilities: {
+        features: [],
+        workspaces: [
+          {
+            id: 'other',
+            cwd: '/repo/elsewhere',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    renderSplit({ sessionIds: ['s1', 's2'], workspaceCwd: '/repo/locked' });
+    const createBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(createBtn.disabled).toBe(true);
+    act(() => createBtn.click());
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(['s1', 's2']);
+  });
+
+  it('does not treat an explicitly empty merged list as the legacy fallback', () => {
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      workspaceCwd: '/repo/locked',
+      workspaces: [],
+    });
+    const createBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(createBtn.disabled).toBe(true);
+    act(() => createBtn.click());
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+  });
+
+  it('preserves create-time clientId across an intermediate controlled-mode rerender before parent appends the new id', async () => {
+    workspaceClient.createOrAttachSession.mockImplementation(
+      async (_req: unknown, clientId: string) => ({
+        sessionId: 's-delayed',
+        clientId,
+        workspaceCwd: '/repo/primary',
+      }),
+    );
+
+    const onPanesChange = vi.fn();
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const createClientId =
+      workspaceClient.createOrAttachSession.mock.calls[0]![1];
+    expect(onPanesChange).toHaveBeenCalledWith(['s1', 's2', 's-delayed']);
+
+    renderSplit({ sessionIds: ['s1'], onPanesChange });
+    renderSplit({ sessionIds: ['s1', 's-delayed'], onPanesChange });
+    const provider = container.querySelector(
+      '[data-provider-session="s-delayed"]',
+    )!;
+    expect(provider.getAttribute('data-clientid')).toBe(createClientId);
+  });
+});

@@ -257,6 +257,7 @@ import {
   runBackendCompressSlashCommand,
   useAppContextUsageRegistry,
 } from './hooks/useBackendContextUsageSync';
+import { useSplitViewBridge } from './hooks/useSplitViewBridge';
 import { useAppWorkspaceLiveState } from './session-catalog/use-app-workspace-live-state';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
@@ -11678,11 +11679,6 @@ export function App({
   // Sessions to seed the split view with (e.g. the selection from the overview).
   const [splitSessionIds, setSplitSessionIds] = useState<string[]>([]);
   const [outerSplitPanePending, setOuterSplitPanePending] = useState(false);
-  const handleSplitPendingPanesChange = useCallback(
-    (ids: string[]) =>
-      setOuterSplitPanePending(ids.includes(connection.sessionId ?? '')),
-    [connection.sessionId],
-  );
   // False until the split bootstrap has decided whether a split view is
   // coming (URL deep link, per-tab sessionStorage, or controlled prop). The
   // pane-tab reclaim below must wait for it: at restore-commit time
@@ -12802,20 +12798,20 @@ export function App({
     workspace.status,
     workspaceCapabilitiesReady,
   ]);
-  const handleSplitPanesChange = useCallback(
-    (sessionIds: string[]) => {
-      const nextIds = new Set(sessionIds);
-      closeUsageTabs(
-        splitSessionIdsRef.current.filter((id) => !nextIds.has(id)),
-        true,
-      );
-      if (!externalSplitControlled) {
-        setSplitSessionIds(sessionIds);
-      }
-      onSplitSessionIdsChangeRef.current?.(sessionIds);
-    },
-    [closeUsageTabs, externalSplitControlled],
-  );
+  const closeUsageTabsRef = useRef(closeUsageTabs);
+  closeUsageTabsRef.current = closeUsageTabs;
+  const splitBridge = useSplitViewBridge({
+    mainView,
+    overloadPaused: overloadPaused && !managedMode,
+    sessionId: connection.sessionId,
+    closeUsageTabsRef,
+    splitSessionIdsRef,
+    externalSplitControlled,
+    setSplitSessionIds,
+    setOuterSplitPanePending,
+    onSplitSessionIdsChangeRef,
+  });
+  const { onPanesChange: splitPanesChange } = splitBridge;
   const addSessionToSplitView = useCallback(
     (sessionId: string) => {
       if (!isLargeScreen || !projectFeaturesAvailable) return;
@@ -12835,7 +12831,7 @@ export function App({
       }
       closeMobileDrawer();
       if (mainView === 'split' && previous) {
-        handleSplitPanesChange([...previous, sessionId]);
+        splitPanesChange([...previous, sessionId]);
         return;
       }
       const requested = Array.from(
@@ -12845,7 +12841,7 @@ export function App({
     },
     [
       closeMobileDrawer,
-      handleSplitPanesChange,
+      splitPanesChange,
       isLargeScreen,
       mainView,
       projectFeaturesAvailable,
@@ -27937,6 +27933,7 @@ export function App({
                   onOpenSplitView={openSplitViewFromSidebar}
                   canOpenSplitView={canOpenSplitView}
                   onAddSessionToSplitView={addSessionToSplitView}
+                  {...splitBridge.sidebarProps}
                   splitSessionIds={
                     mainView === 'split'
                       ? splitSessionIds
@@ -29672,13 +29669,13 @@ export function App({
                         // and re-entering restores the same panes. Keep this
                         // callback stable to avoid looping SplitView's reporting
                         // effect.
-                        onPanesChange={handleSplitPanesChange}
+                        onPanesChange={splitPanesChange}
                         onPaneWorkspacesChange={
                           sidebarOptions.enabled
                             ? undefined
                             : reportSplitPaneWorkspaces
                         }
-                        onPendingPanesChange={handleSplitPendingPanesChange}
+                        onPendingPanesChange={splitBridge.onPendingPanesChange}
                         includeOtherWorkspaces={!lockedWorkspaceCwd}
                         workspaceCwd={lockedWorkspaceCwd}
                         onExit={handleSplitExit}
@@ -29706,13 +29703,14 @@ export function App({
                         renderPaneHeaderActions={resolvedPaneHeaderActions}
                         voiceUserRevision={voiceUserRevision}
                         voiceWorkspaceRevisions={voiceWorkspaceRevisions}
-                        voiceWorkspaces={
+                        workspaces={
                           workspace.capabilities?.workspaces ||
                           lockedWorkspaceCapability
                             ? ordinaryWorkspaces
                             : undefined
                         }
                         sessionWorkflowEnabled={sessionWorkflowEnabled}
+                        {...splitBridge.paneProps}
                       />
                     </McpAppVisibilityContext.Provider>
                   </WebShellCustomizationProvider>

@@ -1,3 +1,4 @@
+import { SPLIT_VIEW_MESSAGES_AR } from '../components/split-view-messages.js';
 import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
@@ -2356,6 +2357,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.splitAtCapacity': (v) =>
     `يعرض العرض المقسم بالفعل ${v?.['max'] ?? 6} جلسات — أغلق جزءًا لإضافة جلسة أخرى`,
   'sidebar.splitAlreadyOpen': 'هذه الجلسة مفتوحة بالفعل في العرض المقسم',
+  ...SPLIT_VIEW_MESSAGES_AR,
   'sidebar.splitCurrentDisabled':
     'لا يمكن إضافة الجلسة الحالية بينما العرض المقسم مغلق',
   'sidebar.settings': 'الإعدادات',

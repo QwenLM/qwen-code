@@ -23,6 +23,8 @@ const SPLIT_PARAM = 'split';
  */
 export const MAX_SPLIT_PANES = 6;
 
+export type SplitLayoutMode = 'columns' | 'grid';
+
 /**
  * Build an absolute URL that opens the app straight into the split view for the
  * given sessions. Derived from the current location so it inherits the origin
@@ -31,7 +33,7 @@ export const MAX_SPLIT_PANES = 6;
  * path, so no single session competes with the split.
  */
 export function buildSplitUrl(
-  sessionIds: string[],
+  sessionIds: readonly string[],
   currentHref: string,
   token?: string,
 ): string {
@@ -43,6 +45,64 @@ export function buildSplitUrl(
   // token-auth (`serve --open`) deployment opens the split tab unauthenticated.
   if (token) {
     url.hash = new URLSearchParams({ token }).toString();
+  }
+  return url.toString();
+}
+
+/**
+ * Build a shareable split URL safe to copy into the clipboard. Reuses
+ * {@link buildSplitUrl} and strips any bearer token from both query parameters
+ * and fragment so credentials in the current location can never leak.
+ */
+export function buildShareableSplitUrl(
+  sessionIds: readonly string[],
+  currentHref: string,
+): string {
+  const url = new URL(buildSplitUrl(sessionIds, currentHref));
+  for (const key of Array.from(url.searchParams.keys())) {
+    if (key.toLowerCase() === 'token') {
+      url.searchParams.delete(key);
+    }
+  }
+  if (url.hash) {
+    const rawHash = url.hash.slice(1);
+    // Hash routers carry their query after the route (`#/session/s1?token=x`),
+    // so the whole fragment is not itself a query string: URLSearchParams would
+    // key it as `/session/s1?token` and the token check would never match.
+    // Strip the routed query separately, and never re-serialize a hash that
+    // held no token (benign links stay byte-identical).
+    const routeQueryIndex = rawHash.startsWith('/') ? rawHash.indexOf('?') : -1;
+    if (routeQueryIndex !== -1) {
+      const routeParams = new URLSearchParams(
+        rawHash.slice(routeQueryIndex + 1),
+      );
+      let routeRemoved = false;
+      for (const key of Array.from(routeParams.keys())) {
+        if (key.toLowerCase() === 'token') {
+          routeParams.delete(key);
+          routeRemoved = true;
+        }
+      }
+      if (routeRemoved) {
+        const rest = routeParams.toString();
+        url.hash = `#${rawHash.slice(0, routeQueryIndex)}${
+          rest ? `?${rest}` : ''
+        }`;
+        return url.toString();
+      }
+    }
+    const hashParams = new URLSearchParams(rawHash);
+    let removed = false;
+    for (const key of Array.from(hashParams.keys())) {
+      if (key.toLowerCase() === 'token') {
+        hashParams.delete(key);
+        removed = true;
+      }
+    }
+    if (removed) {
+      const rest = hashParams.toString();
+      url.hash = rest ? `#${rest}` : '';
+    }
   }
   return url.toString();
 }
@@ -59,6 +119,7 @@ export function parseSplitSessionIds(search: string): string[] {
 
 const SPLIT_STORAGE_KEY = 'qwen-webshell-split-sessions';
 const SPLIT_OWNER_KEY = 'qwen-webshell-split-sessions-for';
+const SPLIT_LAYOUT_STORAGE_KEY = 'qwen-webshell-split-layout-mode';
 const SPLIT_RETURN_TARGET_KEY = 'qwen-webshell-split-return-target';
 
 export type SplitReturnTarget = 'chat' | 'sessions';
@@ -162,6 +223,25 @@ export function clearSplitSessions(): void {
     sessionStorage.removeItem(SPLIT_STORAGE_KEY);
     sessionStorage.removeItem(SPLIT_OWNER_KEY);
     sessionStorage.removeItem(SPLIT_RETURN_TARGET_KEY);
+  } catch {
+    // best-effort
+  }
+}
+
+/** Per-tab split layout preference (`columns` by default for compatibility). */
+export function loadSplitLayoutMode(): SplitLayoutMode {
+  try {
+    return sessionStorage.getItem(SPLIT_LAYOUT_STORAGE_KEY) === 'grid'
+      ? 'grid'
+      : 'columns';
+  } catch {
+    return 'columns';
+  }
+}
+
+export function saveSplitLayoutMode(mode: SplitLayoutMode): void {
+  try {
+    sessionStorage.setItem(SPLIT_LAYOUT_STORAGE_KEY, mode);
   } catch {
     // best-effort
   }

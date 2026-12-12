@@ -7,11 +7,14 @@
 
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  buildShareableSplitUrl,
   buildSplitUrl,
   clearSplitSessions,
+  loadSplitLayoutMode,
   loadSplitReturnTarget,
   loadSplitSessions,
   parseSplitSessionIds,
+  saveSplitLayoutMode,
   saveSplitReturnTarget,
   saveSplitSessions,
 } from './splitUrl';
@@ -181,5 +184,99 @@ describe('split session persistence (sessionStorage)', () => {
     expect(
       sessionStorage.getItem('qwen-webshell-split-return-target'),
     ).toBeNull();
+  });
+});
+
+describe('buildShareableSplitUrl', () => {
+  it('strips query and fragment bearer tokens while keeping daemon and base path', () => {
+    const url = buildShareableSplitUrl(
+      ['s1', 's2'],
+      'https://host:7777/sub/session/s1?daemon=http%3A%2F%2F127.0.0.1%3A4170&token=secret&Token=SECRET2#token=frag-secret&view=1',
+    );
+    expect(url).toBe(
+      'https://host:7777/sub?daemon=http%3A%2F%2F127.0.0.1%3A4170&split=s1%2Cs2#view=1',
+    );
+  });
+
+  it('strips percent-encoded and hash-query tokens while preserving non-token bare hash anchors', () => {
+    expect(
+      buildShareableSplitUrl(
+        ['s1', 's2'],
+        'https://host:7777/session/s1?%74oken=enc-secret#?token=hash-query-secret',
+      ),
+    ).toBe('https://host:7777/?split=s1%2Cs2');
+
+    expect(
+      buildShareableSplitUrl(
+        ['s1', 's2'],
+        'https://host:7777/session/s1#section-1',
+      ),
+    ).toBe('https://host:7777/?split=s1%2Cs2#section-1');
+  });
+
+  it('clears the fragment completely when token was the only fragment param', () => {
+    const url = buildShareableSplitUrl(
+      ['a', 'b'],
+      'https://host:7777/session/a#token=only-secret',
+    );
+    expect(url).toBe('https://host:7777/?split=a%2Cb');
+  });
+
+  it('strips tokens from slash-routed hashes instead of keying the whole route', () => {
+    expect(
+      buildShareableSplitUrl(
+        ['s1'],
+        'https://host:7777/#/?token=router-root-secret&view=grid',
+      ),
+    ).toBe('https://host:7777/?split=s1#/?view=grid');
+
+    expect(
+      buildShareableSplitUrl(
+        ['s1'],
+        'https://host:7777/#/session/s1?token=router-nested-secret&view=grid',
+      ),
+    ).toBe('https://host:7777/?split=s1#/session/s1?view=grid');
+
+    expect(
+      buildShareableSplitUrl(
+        ['s1'],
+        'https://host:7777/#/session/s1?%74oken=router-encoded-secret&view=grid',
+      ),
+    ).toBe('https://host:7777/?split=s1#/session/s1?view=grid');
+
+    expect(
+      buildShareableSplitUrl(
+        ['s1'],
+        'https://host:7777/#/session/s1?token=only-secret',
+      ),
+    ).toBe('https://host:7777/?split=s1#/session/s1');
+  });
+
+  it('leaves a benign routed fragment byte-identical', () => {
+    expect(
+      buildShareableSplitUrl(
+        ['s1'],
+        'https://host:7777/#/session/s1?view=grid&next=a%20b',
+      ),
+    ).toBe('https://host:7777/?split=s1#/session/s1?view=grid&next=a%20b');
+  });
+});
+
+describe('split layout mode storage', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+  });
+
+  it('defaults to columns and round-trips grid per tab', () => {
+    expect(loadSplitLayoutMode()).toBe('columns');
+    saveSplitLayoutMode('grid');
+    expect(loadSplitLayoutMode()).toBe('grid');
+    saveSplitLayoutMode('columns');
+    expect(loadSplitLayoutMode()).toBe('columns');
+  });
+
+  it('falls back to columns on unexpected stored values', () => {
+    sessionStorage.setItem('qwen-webshell-split-layout-mode', 'masonry');
+    expect(loadSplitLayoutMode()).toBe('columns');
   });
 });

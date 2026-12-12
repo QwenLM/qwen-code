@@ -35,6 +35,7 @@ import {
   type DaemonSessionStatsStatus,
 } from '@qwen-code/sdk/daemon';
 import type { WebShellApi } from './App';
+import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 
 import { loadSplitSessions, saveSplitSessions } from './utils/splitUrl';
 
@@ -749,6 +750,33 @@ describe('App session callbacks', () => {
     expect(messages?.closest('[aria-hidden="true"]')).not.toBeNull();
   });
 
+  it('passes non-managed overload to SplitView but not managed overload', async () => {
+    const managedAgentProvider: ManagedAgentProvider = {
+      storageKey: 'managed-overload-test',
+      canCancel: true,
+      listSessions: vi.fn(),
+      getSession: vi.fn(),
+      getTranscript: vi.fn(),
+      createSession: vi.fn(),
+      submitPrompt: vi.fn(),
+      cancel: vi.fn(),
+      queryCancelOperation: vi.fn(),
+      async *subscribeEvents() {
+        yield* [];
+      },
+    };
+    saveSplitSessions(['s1']);
+    overloadPauseStub.paused = true;
+    const { unmount } = renderApp();
+    await flush();
+    expect(testState.latestSplitViewProps?.overloadPaused).toBe(true);
+    unmount();
+    window.history.replaceState(null, '', '/?managed=1');
+    renderApp({ managedAgentProvider });
+    await flush();
+    expect(testState.latestSplitViewProps?.overloadPaused).toBe(false);
+  });
+
   it('preserves the legacy split Voice workspace fallback', async () => {
     mockWorkspace.capabilities = {
       features: ['voice_transcribe'],
@@ -762,7 +790,7 @@ describe('App session callbacks', () => {
     expect(
       container.querySelector('[data-testid="split-voice-workspaces"]')
         ?.textContent,
-    ).toBe('legacy');
+    ).toBe('{"workspaces":null,"overloadPaused":false}');
   });
 
   it('opens current and selected sessions from the sidebar split action', async () => {

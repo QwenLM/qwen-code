@@ -1,3 +1,4 @@
+import { SPLIT_VIEW_MESSAGES_RU } from './components/split-view-messages.js';
 import { ruPlural } from './utils/plural.js';
 
 export const RU_PART6: Record<
@@ -369,6 +370,7 @@ export const RU_PART6: Record<
   'splitView.noOtherSessions': 'Других сессий нет',
   'splitView.empty': 'В разделении нет сессий. Добавьте одну, чтобы начать.',
   'splitView.composerPlaceholder': 'Сообщение этой сессии…',
+  ...SPLIT_VIEW_MESSAGES_RU,
   'splitView.openInChat': 'Открыть в чате',
   'splitView.paneReconnect': 'Переподключить',
   'splitView.paneReconnecting': 'Переподключение…',

@@ -36,6 +36,9 @@ import { ZH } from './i18n-zh-cn';
 import { RU } from './i18n-ru';
 import { RU_PART3 } from './i18n-ru-part3';
 import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive';
+import * as splitViewStub from './components/split-view-messages.transcript-stub';
+import * as splitViewReal from './components/split-view-messages';
+import { SPLIT_VIEW_MESSAGES_EN } from './components/split-view-messages';
 
 // getTranslator returns the raw key when EN has no entry. SettingsMessage
 // translateSettingText then substitutes the settingsSchema.ts description,
@@ -2370,6 +2373,71 @@ describe('splitView slice 1 catalog parity', () => {
   });
 });
 
+describe('split view slice 2 catalog parity', () => {
+  const SPLIT_SLICE2_KEYS: ReadonlyArray<{
+    key: string;
+    vars?: Record<string, string | number>;
+  }> = [
+    { key: 'splitView.layoutGroup' },
+    { key: 'splitView.layoutColumns' },
+    { key: 'splitView.layoutGrid' },
+    { key: 'splitView.resizePanes', vars: { left: 'One', right: 'Two' } },
+    { key: 'splitView.resizeHint' },
+    { key: 'splitView.dragPaneToReorder', vars: { title: 'One' } },
+    { key: 'splitView.reorderHint' },
+    { key: 'splitView.movePaneEarlier' },
+    { key: 'splitView.movePaneLater' },
+    { key: 'splitView.newSession' },
+    { key: 'splitView.newSessionCreating' },
+    { key: 'splitView.newSessionSelectWorkspace' },
+    { key: 'splitView.newSessionFailed' },
+    { key: 'splitView.copyLink' },
+    { key: 'splitView.linkCopied' },
+    { key: 'splitView.copyLinkFailed' },
+    { key: 'splitView.openInNewTab' },
+    { key: 'sidebar.splitPaneBadge', vars: { index: 2 } },
+    { key: 'sidebar.focusSplitPane', vars: { index: 2 } },
+  ];
+
+  it('localizes all split layout, reorder, new session, share, and sidebar badge keys across every shipped language', () => {
+    expect(Object.keys(SPLIT_VIEW_MESSAGES_EN).sort()).toEqual(
+      SPLIT_SLICE2_KEYS.map((entry) => entry.key).sort(),
+    );
+    // toMatchObject({ name: {} }) only proves the export exists, so a stub that
+    // re-exported the real catalogs would pass while the transcript entry
+    // swallowed 19 keys x 5 locales. Derive both export sets from the modules.
+    expect(Object.keys(splitViewStub).sort()).toEqual(
+      Object.keys(splitViewReal).sort(),
+    );
+    for (const value of Object.values(splitViewStub)) {
+      expect(value).toEqual({});
+    }
+    for (const { key, vars } of SPLIT_SLICE2_KEYS) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (vars?.min !== undefined) {
+          expect(translated).toContain(String(vars.min));
+        }
+        if (vars?.max !== undefined) {
+          expect(translated).toContain(String(vars.max));
+        }
+        if (vars?.min !== undefined && vars?.max !== undefined) {
+          expect(translated.indexOf(String(vars.min))).toBeLessThan(
+            translated.indexOf(String(vars.max)),
+          );
+        }
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
 describe('settings validation and scope-policy catalog parity', () => {
   it('ships all settings validation and tighten-only copy across every language', () => {
     const entries: Array<
@@ -2396,10 +2464,12 @@ describe('settings validation and scope-policy catalog parity', () => {
           en.indexOf(String(vars.max)),
         );
       }
+
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
+
         if (vars?.min !== undefined) {
           expect(translated).toContain(String(vars.min));
         }
@@ -2411,6 +2481,7 @@ describe('settings validation and scope-policy catalog parity', () => {
             translated.indexOf(String(vars.max)),
           );
         }
+
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }

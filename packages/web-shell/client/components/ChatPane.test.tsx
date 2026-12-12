@@ -3558,6 +3558,33 @@ describe('ChatPane', () => {
     expect(container!.querySelector('[aria-label="Maximize pane"]')).toBeNull();
   });
 
+  it('gates pane reorder controls on multi-pane non-maximized headers', () => {
+    const onMovePane = vi.fn();
+    const order = (count: number, maximized = false) => ({
+      paneOrderIndex: 0,
+      paneOrderCount: count,
+      onMovePane,
+      isMaximized: maximized,
+    });
+    const controls = () =>
+      ['pane-drag-handle', 'pane-move-earlier', 'pane-move-later'].map((id) =>
+        container!.querySelector(`[data-testid="${id}"]`),
+      );
+    render(order(2));
+    expect(controls().every(Boolean)).toBe(true);
+    act(() =>
+      container!
+        .querySelector<HTMLButtonElement>('[data-testid="pane-move-later"]')!
+        .click(),
+    );
+    expect(onMovePane).toHaveBeenCalledExactlyOnceWith(1);
+    // A lone pane, and a maximized pane, both hide the reorder controls.
+    rerender(order(1));
+    expect(controls().some(Boolean)).toBe(false);
+    rerender(order(2, true));
+    expect(controls().some(Boolean)).toBe(false);
+  });
+
   it('renders host header actions scoped to the pane session', () => {
     const renderHeaderActions = vi.fn(
       (info: { sessionId: string; workspaceCwd?: string }) => (
