@@ -374,6 +374,8 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellTaskEvent")),
                     entry(WebShellTaskQueryRequest.class,
                             List.of("WebShellTaskQueryRequest")),
+                    entry(ApiModels.WebShellDiagnosticStatsRequest.class,
+                            List.of("WebShellDiagnosticStatsRequest")),
                     entry(ApiModels.WebShellDiagnosticTraceRequest.class,
                             List.of("WebShellDiagnosticTraceRequest")),
                     entry(WebShellTaskGetRequest.class,
@@ -2043,16 +2045,18 @@ class ManagedAgentApiContractTest {
         for (String[] route : routes) {
             String path = "/v1/agents/sessions/{id}/" + route[0];
             String operation = "getSessionDiagnostic" + route[2];
-            exchange(drift, operation, 200,
-                    get(path, session).header(TENANT, tenant).principal(principal), null);
+            JsonNode self = json(exchange(drift, operation, 200,
+                    get(path, session).header(TENANT, tenant).principal(principal), null));
+            assertThat(self.has("rollup")).isFalse();
             exchange(drift, operation, 401, get(path, session).header(TENANT, tenant), null);
             exchange(drift, operation, 404,
                     get(path, session).header(TENANT, otherTenant).principal(actor(otherTenant)), null);
             String webPath = WEB_SHELL + "/" + route[1] + "/query";
             String webOperation = "querySessionDiagnostic" + route[2];
             String body = "{\"sessionId\":\"" + session + "\"}";
-            exchange(drift, webOperation, 200,
-                    post(webPath).header(TENANT, tenant).principal(principal), body);
+            JsonNode webSelf = json(exchange(drift, webOperation, 200,
+                    post(webPath).header(TENANT, tenant).principal(principal), body));
+            assertThat(webSelf.has("rollup")).isFalse();
             exchange(drift, webOperation, 401, post(webPath).header(TENANT, tenant), body);
             exchange(drift, webOperation, 400,
                     post(webPath).header(TENANT, tenant).principal(principal), "{}");
@@ -2073,7 +2077,7 @@ class ManagedAgentApiContractTest {
             if (!statistics) {
                 read.param("kind", "tools");
             }
-            exchange(drift, "get" + operation, 200, read, null);
+            assertThat(json(exchange(drift, "get" + operation, 200, read, null)).has("rollup")).isFalse();
             var unauthorized = get(path, session).header(TENANT, tenant);
             if (!statistics) {
                 unauthorized.param("kind", "tools");
@@ -2081,9 +2085,33 @@ class ManagedAgentApiContractTest {
             exchange(drift, "get" + operation, 401, unauthorized, null);
             String body = "{\"sessionId\":\"" + session + "\"" + (statistics ? "}" : ",\"kind\":\"tools\"}");
             String web = WEB_SHELL + "/session-" + suffix + "/query";
-            exchange(drift, "query" + operation, 200, post(web).header(TENANT, tenant).principal(principal), body);
+            JsonNode webSelf = json(exchange(drift, "query" + operation, 200,
+                    post(web).header(TENANT, tenant).principal(principal), body));
+            assertThat(webSelf.has("rollup")).isFalse();
             exchange(drift, "query" + operation, 401, post(web).header(TENANT, tenant), body);
             exchange(drift, "query" + operation, 400, post(web).header(TENANT, tenant).principal(principal), "{}");
+        }
+        for (String suffix : List.of("stats", "activity-stats")) {
+            String operation = "stats".equals(suffix) ? "SessionDiagnosticModelStatistics" : "SessionActivityStatistics";
+            String path = "/v1/agents/sessions/{id}/" + suffix;
+            String web = WEB_SHELL + "/session-" + suffix + "/query";
+            JsonNode nullScope = json(exchange(drift, "query" + operation, 200,
+                    post(web).header(TENANT, tenant).principal(principal),
+                    "{\"sessionId\":\"" + session + "\",\"includeChildren\":null}"));
+            assertThat(nullScope.has("rollup")).isFalse();
+            for (boolean includeChildren : List.of(false, true)) {
+                JsonNode read = json(exchange(drift, "get" + operation, 200,
+                        get(path, session).header(TENANT, tenant).principal(principal)
+                                .param("includeChildren", Boolean.toString(includeChildren)), null));
+                JsonNode query = json(exchange(drift, "query" + operation, 200,
+                        post(web).header(TENANT, tenant).principal(principal),
+                        "{\"sessionId\":\"" + session + "\",\"includeChildren\":" + includeChildren + "}"));
+                assertThat(read.has("rollup")).isEqualTo(includeChildren);
+                assertThat(query.path("rollup")).isEqualTo(read.path("rollup"));
+                if (includeChildren) {
+                    assertThat(read.at("/rollup/scope").asText()).isEqualTo("subtree");
+                }
+            }
         }
     }
 
@@ -3993,7 +4021,7 @@ class ManagedAgentApiContractTest {
         }
         MockHttpServletResponse response = target.perform(request).andReturn()
                 .getResponse();
-        if (expectedStatus == 200 && operationId.contains("SessionDiagnostic")) {
+        if (expectedStatus == 200 && (operationId.contains("SessionDiagnostic") || operationId.contains("SessionActivity"))) {
             assertThat(response.getHeader("Cache-Control")).contains("no-store", "private");
         }
         String content = response.getContentAsString(StandardCharsets.UTF_8);

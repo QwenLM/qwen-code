@@ -80,6 +80,25 @@ class ManagedExtensionRecordStoreTest {
     private JdbcTemplate jdbc;
 
     @Test
+    void limitsUsageTasksByRecordIdWithinTimestampTiesAndSessionScope() {
+        String session = UUID.randomUUID().toString();
+        String insert = "INSERT INTO ma_session_record (tenant_id, session_id, domain, record_id,"
+                + " revision, task_kind, task_state, gmt_create, workspace_id, record_resource_id)"
+                + " VALUES (?, ?, ?, ?, 1, ?, 'completed', 1000, 'workspace', 'resource')";
+        jdbc.update(insert, TENANT, session, "child_run", "c", "workflow");
+        jdbc.update(insert, TENANT, session, "child_run", "b", "child_agent");
+        jdbc.update(insert, TENANT, session, "child_run", "a", "workflow");
+        jdbc.update(insert, TENANT, session, "child_run", "0", "background_shell");
+        jdbc.update(insert, TENANT, session, "monitor_run", "1", "child_agent");
+        jdbc.update(insert, TENANT, session + "-other", "child_run", "2", "workflow");
+        jdbc.update(insert, "other-tenant", session, "child_run", "3", "child_agent");
+        assertThat(records.listUsageTasks(TENANT, session, 2))
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("a", "b");
+        assertThat(records.listUsageTasks(TENANT, session, 3))
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("a", "b", "c");
+    }
+
+    @Test
     void commitsAndProjectsTheSharedMonitorChains() throws Exception {
         for (JsonNode chain : fixtures().required("monitorChainCases")) {
             String sessionId = UUID.randomUUID().toString();

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.141.0",
+    "version": "1.142.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -8230,11 +8230,11 @@
         }
       ],
       "get": {
-        "description": "Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
+        "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
-            "description": "Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained.",
+            "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -8268,16 +8268,24 @@
           }
         },
         "tags": ["Public Sessions"],
-        "operationId": "getSessionDiagnosticModelStatistics"
+        "operationId": "getSessionDiagnosticModelStatistics",
+        "parameters": [
+          {
+            "name": "includeChildren",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "boolean", "default": false }
+          }
+        ]
       }
     },
     "/api/agent/web-shell/v1/session-stats/query": {
       "post": {
-        "description": "Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
+        "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
-            "description": "Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained.",
+            "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -8317,7 +8325,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WebShellSessionRequest"
+                "$ref": "#/components/schemas/WebShellDiagnosticStatsRequest"
               }
             }
           }
@@ -8553,7 +8561,7 @@
         }
       ],
       "get": {
-        "description": "Persisted execution diagnostics since the recorded collection start. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
+        "description": "Persisted execution diagnostics since the recorded collection start. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. No Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
@@ -8591,12 +8599,20 @@
           }
         },
         "tags": ["Public Sessions"],
-        "operationId": "getSessionActivityStatistics"
+        "operationId": "getSessionActivityStatistics",
+        "parameters": [
+          {
+            "name": "includeChildren",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "boolean", "default": false }
+          }
+        ]
       }
     },
     "/api/agent/web-shell/v1/session-activity-stats/query": {
       "post": {
-        "description": "Persisted execution diagnostics since the recorded collection start. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
+        "description": "Persisted execution diagnostics since the recorded collection start. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. No Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
@@ -8640,7 +8656,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WebShellSessionRequest"
+                "$ref": "#/components/schemas/WebShellDiagnosticStatsRequest"
               }
             }
           }
@@ -21417,6 +21433,118 @@
           }
         }
       },
+      "ManagedDiagnosticTokenCounters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["prompt", "candidates", "total", "cached", "thoughts"],
+        "properties": {
+          "prompt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "candidates": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cached": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "thoughts": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "ManagedDiagnosticAgentSource": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "taskId",
+          "sessionId",
+          "name",
+          "type",
+          "depth",
+          "availability",
+          "tokens",
+          "usageKnown",
+          "latencyMs"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "taskId": { "type": "string" },
+          "sessionId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "name": { "type": "string" },
+          "type": { "type": "string", "enum": ["child_agent", "workflow"] },
+          "depth": { "type": "integer", "minimum": 1 },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded", "unsupported"]
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/ManagedDiagnosticTokenCounters"
+          },
+          "usageKnown": {
+            "$ref": "#/components/schemas/ManagedDiagnosticTokenCounters"
+          },
+          "latencyMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "ManagedDiagnosticStatsRollup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope",
+          "availability",
+          "coverageReasons",
+          "statistics",
+          "sources",
+          "childSessionsIncluded",
+          "childSessionsOmitted",
+          "truncated"
+        ],
+        "properties": {
+          "scope": { "type": "string", "const": "subtree" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded", "unsupported"]
+          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
+          "statistics": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ManagedModelStatisticsSnapshot" },
+              { "type": "null" }
+            ]
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedDiagnosticAgentSource"
+            }
+          },
+          "childSessionsIncluded": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "childSessionsOmitted": { "type": "integer", "minimum": 0 },
+          "truncated": { "type": "boolean" }
+        }
+      },
       "ManagedDiagnosticStats": {
         "type": "object",
         "additionalProperties": false,
@@ -21466,6 +21594,9 @@
                 "type": "null"
               }
             ]
+          },
+          "rollup": {
+            "$ref": "#/components/schemas/ManagedDiagnosticStatsRollup"
           },
           "statistics": {
             "anyOf": [
@@ -22060,6 +22191,19 @@
           }
         }
       },
+      "WebShellDiagnosticStatsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": { "type": "string", "format": "uuid" },
+          "includeChildren": {
+            "type": ["boolean", "null"],
+            "default": false,
+            "description": "Only true requests a subtree rollup. Null and omission select self only."
+          }
+        }
+      },
       "WebShellDiagnosticTraceRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -22092,6 +22236,34 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "ManagedDiagnosticDecimalCounter": {
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]*)$"
+      },
+      "ManagedActivityTimingTotals": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "executionDurationMs",
+          "executionDurationSamples",
+          "attributedMs",
+          "overlapMs"
+        ],
+        "properties": {
+          "executionDurationMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "executionDurationSamples": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "attributedMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "overlapMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
           }
         }
       },
@@ -22200,6 +22372,9 @@
           },
           "measurements": {
             "$ref": "#/components/schemas/ManagedActivityMeasurementTotals"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/ManagedActivityTimingTotals"
           }
         }
       },
@@ -22546,6 +22721,110 @@
           }
         }
       },
+      "ManagedDiagnosticToolRollup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "name",
+          "count",
+          "success",
+          "fail",
+          "durationMs",
+          "measuredCount",
+          "attributedMs",
+          "overlapMs",
+          "timingComplete"
+        ],
+        "properties": {
+          "key": { "type": "string" },
+          "name": { "type": "string" },
+          "count": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "success": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "fail": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "durationMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "measuredCount": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "attributedMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "overlapMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "timingComplete": { "type": "boolean" }
+        }
+      },
+      "ManagedDiagnosticActivityRollup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope",
+          "availability",
+          "coverageReasons",
+          "tools",
+          "totalCalls",
+          "totalSuccess",
+          "totalFail",
+          "totalDurationMs",
+          "totalAttributedMs",
+          "totalOverlapMs",
+          "childSessionsIncluded",
+          "childSessionsOmitted",
+          "truncated"
+        ],
+        "properties": {
+          "scope": { "type": "string", "const": "subtree" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded", "unsupported"]
+          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
+          "tools": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/ManagedDiagnosticToolRollup"
+            }
+          },
+          "otherTools": {
+            "$ref": "#/components/schemas/ManagedDiagnosticToolRollup"
+          },
+          "totalCalls": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "totalSuccess": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "totalFail": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "totalDurationMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "totalAttributedMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "totalOverlapMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "childSessionsIncluded": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "childSessionsOmitted": { "type": "integer", "minimum": 0 },
+          "truncated": { "type": "boolean" }
+        }
+      },
       "ManagedDiagnosticActivityStats": {
         "type": "object",
         "additionalProperties": false,
@@ -22623,6 +22902,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "rollup": {
+            "$ref": "#/components/schemas/ManagedDiagnosticActivityRollup"
           },
           "statistics": {
             "anyOf": [
