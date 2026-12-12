@@ -1008,7 +1008,7 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (method === 'POST' && path === '/workspaces') return true;
   if (method === 'POST' && path === '/remote-workspaces') return true;
   if (
-    (method === 'GET' || method === 'POST') &&
+    (method === 'GET' || method === 'POST' || method === 'DELETE') &&
     path === '/workspace/settings'
   ) {
     return true;
@@ -1033,7 +1033,7 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (method === 'GET' && path === '/workspace/mcp') return true;
   if (method === 'GET' && path === '/workspace/voice') return true;
   if (
-    (method === 'GET' || method === 'POST') &&
+    (method === 'GET' || method === 'POST' || method === 'DELETE') &&
     /^\/workspaces\/[^/]+\/settings\/?$/.test(path)
   ) {
     return true;
@@ -1621,6 +1621,31 @@ async function handleDaemonRoute(
     });
     return;
   }
+  if (method === 'DELETE' && path === '/workspace/settings') {
+    const scope = deleteSettingField(body, searchParams, 'scope');
+    const key = deleteSettingField(body, searchParams, 'key');
+    if (scope !== 'workspace' && scope !== 'user') {
+      await json(
+        route,
+        {
+          error: 'scope must be one of: workspace, user',
+          code: 'invalid_scope',
+        },
+        400,
+      );
+      return;
+    }
+    if (!key) {
+      await json(
+        route,
+        { error: 'key is required and must be a string', code: 'invalid_key' },
+        400,
+      );
+      return;
+    }
+    await json(route, { key, scope, unset: true, requiresRestart: false });
+    return;
+  }
   if (method === 'GET' && path === '/workspace/models') {
     await json(route, { models: [] });
     return;
@@ -1693,6 +1718,28 @@ async function handleDaemonRoute(
       value: getRecordValue(body, 'value'),
       requiresRestart: false,
     });
+    return;
+  }
+  if (method === 'DELETE' && /^\/workspaces\/[^/]+\/settings\/?$/.test(path)) {
+    const scope = deleteSettingField(body, searchParams, 'scope');
+    const key = deleteSettingField(body, searchParams, 'key');
+    if (scope !== 'workspace') {
+      await json(
+        route,
+        { error: 'scope must be one of: workspace', code: 'invalid_scope' },
+        400,
+      );
+      return;
+    }
+    if (!key) {
+      await json(
+        route,
+        { error: 'key is required and must be a string', code: 'invalid_key' },
+        400,
+      );
+      return;
+    }
+    await json(route, { key, scope, unset: true, requiresRestart: false });
     return;
   }
   if (method === 'GET' && /^\/workspace\/mcp\/[^/]+\/tools\/?$/.test(path)) {
@@ -3389,6 +3436,21 @@ function isApprovalMode(mode: string): mode is DaemonApprovalMode {
 function getRecordValue(body: unknown, key: string): unknown {
   if (!isRecord(body)) return undefined;
   return body[key];
+}
+
+// Mirrors the route's per-field resolution: a body own-property wins for that
+// field, the query fills the other. A present-but-non-string value (e.g. null)
+// must stay non-string so the caller refuses it instead of defaulting.
+function deleteSettingField(
+  body: unknown,
+  searchParams: URLSearchParams,
+  field: 'scope' | 'key',
+): string | undefined {
+  const raw =
+    isRecord(body) && Object.prototype.hasOwnProperty.call(body, field)
+      ? body[field]
+      : searchParams.get(field);
+  return typeof raw === 'string' ? raw : undefined;
 }
 
 function isRecord(body: unknown): body is Record<string, unknown> {
