@@ -747,10 +747,45 @@ describe('declaredBuildHeapMb', () => {
 });
 
 describe('hasUnmodeledWorkspaceGlob', () => {
+  it.each([
+    'packages/{a,b}',
+    'packages/cli?',
+    'packages/[ab]',
+    'packages/@(a|b)',
+    'packages/{a,b}/*',
+    '!packages/{a,b}',
+    'packages/{a,a}',
+    'packages/{1..1}',
+  ])('is true for unsupported non-star glob %s', (glob) => {
+    expect(hasUnmodeledWorkspaceGlob([glob])).toBe(true);
+  });
+
   it('is false for the shapes the walker models — literals and a trailing /*', () => {
     expect(hasUnmodeledWorkspaceGlob(GLOBS)).toBe(false);
     expect(hasUnmodeledWorkspaceGlob(['packages/*', 'apps/web'])).toBe(false);
     expect(hasUnmodeledWorkspaceGlob(['!packages/desktop'])).toBe(false);
+    expect(hasUnmodeledWorkspaceGlob(['packages/foo(bar)'])).toBe(false);
+    // npm does not expand a single-alternative brace, so it stays a literal.
+    expect(hasUnmodeledWorkspaceGlob(['packages/{a}'])).toBe(false);
+  });
+
+  it("falls back instead of throwing on an entry over minimatch's 64 KiB limit", () => {
+    expect(hasUnmodeledWorkspaceGlob(['packages/' + 'a'.repeat(70_000)])).toBe(
+      true,
+    );
+  });
+
+  it('treats an unbalanced brace, bracket or extglob as a literal instead of throwing', () => {
+    // minimatch does not throw on these: with nothing to expand they are plain
+    // path text, which is how the walker resolved them before this guard existed.
+    expect(
+      hasUnmodeledWorkspaceGlob([
+        'packages/{a,b',
+        'packages/a}',
+        'packages/[ab',
+        'packages/@(a|b',
+      ]),
+    ).toBe(false);
   });
 
   it('is true for `**`, an inner `*`, or a `foo-*` prefix the walker cannot model', () => {
