@@ -1026,11 +1026,11 @@ describe('CreateSubSessionTool', () => {
     });
     expect(res.error).toBeUndefined();
     expect(res.llmContent).toContain('the answer');
-    expect(res.llmContent).toContain('sub-1');
+    expect(res.llmContent).toMatch(/^taskId: sub-1$/m);
   });
 
   it('sent: returns immediately with the session id, not a result', async () => {
-    const spawner = vi.fn(async () => ({ sessionId: 'sub-2' }));
+    const spawner = vi.fn(async () => ({ sessionId: 'sub-2', taskId: 't2' }));
     const tool = new CreateSubSessionTool(makeConfig(spawner));
     const res = await tool
       .build({ prompt: 'go', completion: 'sent' })
@@ -1039,6 +1039,7 @@ describe('CreateSubSessionTool', () => {
     expect(spawner).toHaveBeenCalledWith({ prompt: 'go', completion: 'sent' });
     expect(res.error).toBeUndefined();
     expect(res.llmContent).toContain('sub-2');
+    expect(res.llmContent).toMatch(/^taskId: t2$/m);
     expect(res.llmContent).toMatch(/did not wait/i);
     expect(res.returnDisplay).toBe('[sub-2](qwen-session://sub-2) started');
   });
@@ -1091,7 +1092,7 @@ describe('CreateSubSessionTool', () => {
 
       expect(res.returnDisplay).toBe('[sub-3](qwen-session://sub-3) timed out');
       expect(res.llmContent).toBe(
-        'Timed out waiting for the first turn of [sub-3](qwen-session://sub-3). It may still be running.' +
+        'Timed out waiting for the first turn of [sub-3](qwen-session://sub-3). It may still be running.\ntaskId: sub-3' +
           (result ? `\n\nPartial output:\n\n${result}` : ''),
       );
     },

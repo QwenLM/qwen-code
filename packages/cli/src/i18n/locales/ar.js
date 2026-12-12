@@ -317,6 +317,8 @@ export default {
   'toolDisplayName.AutofixPr': 'إصلاح PR تلقائيًا',
   'toolDisplayName.LoopWakeup': 'إيقاظ الحلقة',
   'toolDisplayName.CreateSubSession': 'إنشاء جلسة فرعية',
+  'toolDisplayName.ListSubSessions': 'سرد الجلسات الفرعية',
+  'toolDisplayName.WaitSubSessions': 'انتظار الجلسات الفرعية',
   'toolDisplayName.ListAgents': 'سرد الوكلاء',
   'toolDisplayName.TaskCreate': 'إنشاء مهمة',
   'toolDisplayName.TaskUpdate': 'تحديث مهمة',

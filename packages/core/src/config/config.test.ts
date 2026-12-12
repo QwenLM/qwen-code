@@ -12393,6 +12393,18 @@ describe('Server Config (config.ts)', () => {
       ).not.toContain(ToolNames.CREATE_SUB_SESSION);
     });
 
+    it('registers sub-session queries only with a daemon querier', async () => {
+      const config = await initConfig();
+      const names = [ToolNames.LIST_SUB_SESSIONS, ToolNames.WAIT_SUB_SESSIONS];
+      for (const name of names)
+        expect(registeredToolNames()).not.toContain(name);
+
+      config.setSubSessionQuerier(async () => ({}));
+      registerFactory().mockClear();
+      await rebuildForSubAgent(Object.create(config) as Config);
+      expect(registeredToolNames()).toEqual(expect.arrayContaining(names));
+    });
+
     it('registers create_sub_session on a subagent registry rebuilt after the spawner is wired', async () => {
       // The daemon ACP session wires the spawner only after its own registry
       // exists, so a later subagent rebuild must pick the tool up here

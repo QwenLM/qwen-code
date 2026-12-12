@@ -773,6 +773,15 @@ export interface BridgeOptions {
    * reports itself unavailable (daemon-only).
    */
   onCreateSubSession?: CreateSubSessionHandler;
+  onQuerySubSessions?: (
+    info: {
+      callerSessionId: string;
+      taskIds?: string[];
+      mode?: 'all' | 'any';
+      timeoutMs?: number;
+    },
+    signal: AbortSignal,
+  ) => Promise<Record<string, unknown>>;
   /** Resolve the destination shown in the caller's one-time approval. */
   onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler;
   /** Handles a trusted `cron_create` request to bind a durable task to the

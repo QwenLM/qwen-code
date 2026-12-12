@@ -53,6 +53,7 @@ export type SubSessionWorkspaceResolver = (
  * first-turn output) is present only for `completion: 'first-turn'`. */
 export interface SubSessionSpawnResult {
   sessionId: string;
+  taskId?: string;
   worktreePath?: string;
   /** Canonical workspace for the session link. */
   workspaceCwd?: string;

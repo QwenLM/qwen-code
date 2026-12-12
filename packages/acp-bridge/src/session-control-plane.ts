@@ -5234,6 +5234,7 @@ export function createSessionControlPlane(
           entry.recencyAt = timestamp;
         }
       },
+      opts.onQuerySubSessions,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5319,6 +5320,7 @@ export function createSessionControlPlane(
     info: ChannelInfo,
     exitInfo: AcpChannelExitInfo | undefined,
   ): void {
+    info.client.abortSubSessionQueries();
     const sessions = Array.from(info.sessionIds);
     info.sessionIds.clear();
     // Operator breadcrumb for UNEXPECTED channel exits. Without

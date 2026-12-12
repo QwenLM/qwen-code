@@ -1,0 +1,17 @@
+# Querying outgoing sub-session tasks
+
+[English](sub-session-query.md) | [简体中文](sub-session-query.zh-CN.md)
+
+## Problem and scope
+
+A session can receive several prompts. A session link alone cannot identify which one finished. Expose the existing task ID from `create_sub_session` and let the caller inspect its own tracked work without sending another prompt. This does not cancel tasks, persist results across restart or change notification delivery.
+
+## Design
+
+Core registers `list_sub_sessions` and `wait_sub_sessions` only with a daemon query callback. With tool search enabled, all three schemas stay out of startup preload, including after `/clear`. Use `tool_search` and `tool_call` for discovery and invocation. The CLI ACP session supplies its identity; the bridge verifies ownership and routes to that runtime's launcher. Never accept a caller selector from the model. List returns metadata only. Wait takes 1–20 distinct `taskIds`, `mode` (`all` by default or `any`) and `timeoutMs` (0–300000, default 30000). Zero reads a snapshot.
+
+Reuse the outgoing records in `create-sub-session.ts`. Cache up to 128 results per launcher, each limited to 8000 UTF-16 code units, separately from Web Shell snapshots. If only a final status is available (for example after a linked protocol v1 first-turn timeout or result-cache eviction while the task record remains tracked), wait returns `resultUnavailable: true` instead of partial text. Return `unavailable` for unknown, ambiguous or outgoing-evicted IDs; do not disclose other callers' work. Lost contact is not success. Listen for changes rather than polling; release listeners on settlement, timeout, cancellation and shutdown. Stopping a wait never stops the child.
+
+## Acceptance
+
+Test new and repeated prompts, caller isolation, invalid inputs, concurrent waits, timeout followed by successful reread, cleanup and bounded output. Verify registration through an isolated daemon with a local model fixture. No open design questions.

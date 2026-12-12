@@ -523,6 +523,10 @@ import { SESSION_MENTION_PREFIX } from '../../ui/hooks/session-mention-ref.js';
 import { escapeJsonTagCharacters } from '@qwen-code/qwen-code-core/utils/formatters.js';
 import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
 import {
+  ListSubSessionsTool,
+  WaitSubSessionsTool,
+} from '@qwen-code/qwen-code-core/tools/sub-session-query.js';
+import {
   READ_SESSION_TOOL_NAME,
   ReadSessionTool,
   resolveSessionReferences,
@@ -2034,14 +2038,13 @@ function collectMcpServerMentionRefs(
 }
 
 /**
- * Register `create_sub_session` on a daemon session's tool registry — the one
- * registry the core-side gate in `Config.createToolRegistry` cannot cover,
- * because `config.initialize()` builds it before the {@link Session}
- * constructor wires the sub-session spawner. Registries built later (sub-agent
- * / override rebuilds) pick the tool up from that gate instead;
+ * Register sub-session tools on the one registry the core-side gate in
+ * `Config.createToolRegistry` cannot cover: `config.initialize()` builds it
+ * before the {@link Session} constructor wires the daemon callbacks. Later
+ * registries (sub-agent / override rebuilds) pick them up from that gate;
  * `copyDiscoveredToolsFrom` never carries built-ins.
  *
- * Gated on the spawner being wired: only daemon-backed sessions wire it (see
+ * Only daemon-backed sessions wire these callbacks (see
  * {@link Session.#registerSubSessionSpawner}). A standalone `--acp` session's
  * peer is the editor, which does not implement the bridge's `qwen/control/*`
  * methods — declaring the tool there would only advertise an action whose
@@ -2058,41 +2061,31 @@ function collectMcpServerMentionRefs(
 export async function registerCreateSubSessionTool(
   config: Config,
 ): Promise<void> {
-  if (!config.getSubSessionSpawner()) {
-    return;
+  const tools = [
+    ...(config.getSubSessionSpawner() ? [CreateSubSessionTool] : []),
+    ...(config.getSubSessionQuerier()
+      ? [ListSubSessionsTool, WaitSubSessionsTool]
+      : []),
+  ];
+  if (!tools.length) return;
+  const pm = config.getPermissionManager();
+  const registry = config.getToolRegistry();
+  let changed = false;
+  for (const Tool of tools) {
+    const status = await pm?.getToolRegistrationStatus(Tool.Name);
+    if (status === 'disabled') continue;
+    changed = true;
+    if (status === 'deferred')
+      registry.registerPermissionDeferredFactory(
+        Tool.Name,
+        async () => new Tool(config),
+      );
+    else registry.registerTool(new Tool(config));
   }
-  const permissionManager = config.getPermissionManager();
-  const registrationStatus = permissionManager
-    ? await permissionManager.getToolRegistrationStatus(
-        ToolNames.CREATE_SUB_SESSION,
-      )
-    : 'registered';
-  if (registrationStatus === 'disabled') {
-    return;
-  }
-  const toolRegistry = config.getToolRegistry();
-  if (registrationStatus === 'deferred') {
-    toolRegistry.registerPermissionDeferredFactory(
-      ToolNames.CREATE_SUB_SESSION,
-      async () => new CreateSubSessionTool(config),
-    );
-    await config.getLlmClient().setTools();
-    return;
-  }
-  toolRegistry.registerTool(new CreateSubSessionTool(config));
-  // The registration lands after `config.initialize()` → `startChat()` already
-  // snapshotted the chat's tool declarations, and the tool is deferred — so it
-  // stays filtered out of the declarations until revealed. Reveal it and
-  // refresh the snapshot so the model is actually offered the tool this
-  // session. Pin the reveal so a `/clear`-style `startChat` re-run
-  // re-declares it: the startup preload that would otherwise restore it is
-  // all-or-nothing on a schema-size budget (and off entirely when the
-  // operator threshold is ≤ 0 / non-finite), so an unpinned reveal would
-  // silently drop the tool from the declarations on the first `/clear` in
-  // those configurations.
-  toolRegistry.revealDeferredTool(ToolNames.CREATE_SUB_SESSION);
-  toolRegistry.pinDeferredToolReveal(ToolNames.CREATE_SUB_SESSION);
-  await config.getLlmClient().setTools();
+  if (!changed) return;
+  const llmClient = config.getLlmClient();
+  await llmClient.setTools();
+  await llmClient.refreshStartupContextReminder?.();
 }
 
 export interface AvailableCommandsSnapshot {
@@ -4166,6 +4159,25 @@ export class Session implements SessionContext {
         throw error;
       }
     };
+    this.config.setSubSessionQuerier(async (query, signal) => {
+      signal.throwIfAborted();
+      const requestId = randomUUID();
+      const pending = request(SERVE_CONTROL_EXT_METHODS.querySubSessions, {
+        ...query,
+        requestId,
+      });
+      // Prevent an unhandled rejection when the daemon responds after abort.
+      pending.catch(() => undefined);
+      try {
+        return await raceWithAbort(signal, () => pending);
+      } finally {
+        if (signal.aborted) {
+          void request(SERVE_CONTROL_EXT_METHODS.cancelSubSessionQuery, {
+            requestId,
+          }).catch(() => undefined);
+        }
+      }
+    });
     this.config.setSubSessionSpawner(
       async (req) => {
         const resp = await request(
@@ -4188,6 +4200,9 @@ export class Session implements SessionContext {
         }
         return {
           sessionId: resp['sessionId'],
+          ...(typeof resp['taskId'] === 'string' && resp['taskId']
+            ? { taskId: resp['taskId'] }
+            : {}),
           ...(typeof resp['worktreePath'] === 'string'
             ? { worktreePath: resp['worktreePath'] }
             : {}),
@@ -5436,6 +5451,7 @@ export class Session implements SessionContext {
     this.unsubscribeChatRecordingFailure?.();
     this.unsubscribeChatRecordingFailure = undefined;
     this.config.setSubSessionSpawner(undefined);
+    this.config.setSubSessionQuerier(undefined);
     this.config.setCurrentSessionScheduledTaskCreator(undefined);
     this.config
       .getWorkflowRunRegistry?.()

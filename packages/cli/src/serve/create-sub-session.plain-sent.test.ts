@@ -47,6 +47,33 @@ describe('plain sent sub-session launches', () => {
         }),
       ]),
     );
+    const signal = new AbortController().signal;
+    const info = {
+      callerSessionId: 'parent-1',
+      taskIds: [res.sessionId],
+      timeoutMs: 0,
+    };
+    const [row] = launcher.listOutgoing('parent-1');
+    expect(row).not.toHaveProperty('result');
+    const list = await launcher.queryOutgoing(
+      { callerSessionId: 'parent-1' },
+      signal,
+    );
+    expect(list).toMatchObject({
+      tasks: [{ taskId: res.sessionId, status: 'completed' }],
+      timedOut: false,
+    });
+    expect(list).not.toHaveProperty('tasks.0.result');
+    await expect(launcher.queryOutgoing(info, signal)).resolves.toMatchObject({
+      tasks: [{ taskId: res.sessionId, status: 'completed', result: 'done' }],
+      timedOut: false,
+    });
+    await expect(
+      launcher.queryOutgoing({ ...info, callerSessionId: 'other' }, signal),
+    ).resolves.toEqual({
+      tasks: [{ taskId: res.sessionId, status: 'unavailable' }],
+      timedOut: false,
+    });
     expect(fake.workspaceEvents).toEqual([
       { type: 'sub_session_task_changed', data: { sessionId: 'parent-1' } },
       { type: 'sub_session_task_changed', data: { sessionId: 'parent-1' } },
@@ -85,6 +112,192 @@ describe('plain sent sub-session launches', () => {
       }),
     );
     expect(fake.notifications).toEqual([]);
+  });
+
+  it.each(['sent', 'first-turn'] as const)(
+    'does not cache a partial %s response when the stream ends early',
+    async (completion) => {
+      const fake = makeFakeBridge({ events: () => [chunk('fragment')] });
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        boundWorkspace: WS,
+      });
+      const callerSessionId = 'parent';
+      const launch = await launcher.launch({
+        prompt: 'work',
+        completion,
+        callerSessionId,
+      });
+      if (completion === 'first-turn') {
+        expect(launch.result).toBe('fragment');
+      }
+      const snapshot = await launcher.queryOutgoing(
+        { callerSessionId, taskIds: [launch.sessionId] },
+        new AbortController().signal,
+      );
+      expect(snapshot).toMatchObject({
+        tasks: [{ status: 'failed', resultUnavailable: true }],
+      });
+      expect(snapshot).not.toHaveProperty('tasks.0.result');
+      launcher.stop();
+    },
+  );
+
+  it('releases only the pending wait on abort and all remaining waits on stop', async () => {
+    const fake = makeFakeBridge({ blockAfterEvents: true });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    vi.useFakeTimers();
+    try {
+      const callerSessionId = 'parent-1';
+      const { sessionId } = await launcher.launch({
+        callerSessionId,
+        prompt: 'work',
+        completion: 'sent',
+      });
+      const info = { callerSessionId, taskIds: [sessionId] };
+      const abort = new AbortController();
+      const signal = new AbortController().signal;
+      const count = vi.getTimerCount();
+      const one = launcher.queryOutgoing(info, abort.signal);
+      const two = launcher.queryOutgoing(info, signal);
+      expect(vi.getTimerCount()).toBe(count + 2);
+      abort.abort();
+      await expect(one).rejects.toMatchObject({ name: 'AbortError' });
+      expect(vi.getTimerCount()).toBe(count + 1);
+      await expect(
+        launcher.queryOutgoing({ ...info, timeoutMs: 0 }, signal),
+      ).resolves.toMatchObject({
+        tasks: [{ status: 'running' }],
+        timedOut: true,
+      });
+      launcher.stop();
+      await expect(two).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      launcher.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds cached results per task and across callers', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [chunk('x'.repeat(9000)), turnComplete(pid)],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    const signal = new AbortController().signal;
+    for (let i = 0; i <= 128; i++) {
+      const callerSessionId = `parent-${i}`;
+      const { sessionId } = await launcher.launch({
+        callerSessionId,
+        prompt: 'work',
+        completion: 'sent',
+      });
+      const read = await launcher.queryOutgoing(
+        { callerSessionId, taskIds: [sessionId] },
+        signal,
+      );
+      expect(read).toMatchObject({
+        tasks: [{ status: 'completed', result: 'x'.repeat(7999) + '…' }],
+      });
+    }
+    expect(launcher.listOutgoing('parent-0')).toHaveLength(1);
+    // List still exposes metadata even after the 128-entry result cache evicts text.
+    await expect(
+      launcher.queryOutgoing({ callerSessionId: 'parent-0' }, signal),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: 'sub-1', status: 'completed' }],
+      timedOut: false,
+    });
+    // Wait preserves truthful status and marks the evicted text unavailable.
+    const evicted = await launcher.queryOutgoing(
+      { callerSessionId: 'parent-0', taskIds: ['sub-1'] },
+      signal,
+    );
+    expect(evicted).toMatchObject({
+      tasks: [
+        { taskId: 'sub-1', status: 'completed', resultUnavailable: true },
+      ],
+      timedOut: false,
+    });
+    expect(evicted).not.toHaveProperty('tasks.0.result');
+
+    // Outgoing-list eviction past MAX_OUTGOING_PER_CALLER reports unavailable.
+    for (let i = 0; i < MAX_OUTGOING_PER_CALLER; i++) {
+      const { sessionId } = await launcher.launch({
+        callerSessionId: 'parent-0',
+        prompt: `trim-${i}`,
+        completion: 'sent',
+      });
+      await launcher.queryOutgoing(
+        { callerSessionId: 'parent-0', taskIds: [sessionId] },
+        signal,
+      );
+    }
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId: 'parent-0', taskIds: ['sub-1'] },
+        signal,
+      ),
+    ).resolves.toEqual({
+      tasks: [{ taskId: 'sub-1', status: 'unavailable' }],
+      timedOut: false,
+    });
+    launcher.stop();
+  });
+
+  it('does not let failed tasks without result text evict cached results', async () => {
+    let fail = false;
+    const fake = makeFakeBridge({
+      events: (pid) =>
+        fail ? [chunk('partial')] : [chunk('keep-me'), turnComplete(pid)],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    const signal = new AbortController().signal;
+    const { sessionId } = await launcher.launch({
+      callerSessionId: 'keeper',
+      prompt: 'good',
+      completion: 'sent',
+    });
+    await launcher.queryOutgoing(
+      { callerSessionId: 'keeper', taskIds: [sessionId] },
+      signal,
+    );
+    fail = true;
+    for (let i = 0; i < 130; i++) {
+      const callerSessionId = `fail-${i}`;
+      const failed = await launcher.launch({
+        callerSessionId,
+        prompt: 'bad',
+        completion: 'sent',
+      });
+      await expect(
+        launcher.queryOutgoing(
+          { callerSessionId, taskIds: [failed.sessionId] },
+          signal,
+        ),
+      ).resolves.toMatchObject({
+        tasks: [{ status: 'failed', resultUnavailable: true }],
+      });
+    }
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId: 'keeper', taskIds: [sessionId] },
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: sessionId, status: 'completed', result: 'keep-me' }],
+    });
+    launcher.stop();
   });
 
   it('does not list a scheduled-task run', async () => {

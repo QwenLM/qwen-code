@@ -1,0 +1,111 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import type { Config, SubSessionQuerier } from '../config/config.js';
+import {
+  ListSubSessionsTool,
+  WaitSubSessionsTool,
+} from './sub-session-query.js';
+import { ToolErrorType } from './tool-error.js';
+
+function config(query?: SubSessionQuerier): Config {
+  return { getSubSessionQuerier: () => query } as Config;
+}
+
+describe('sub-session queries', () => {
+  const signal = new AbortController().signal;
+
+  it('lists only the caller’s tasks and defers both schemas', async () => {
+    const query = vi.fn(async () => ({ tasks: [{ taskId: 'a' }] }));
+    const list = new ListSubSessionsTool(config(query));
+    for (const tool of [list, new WaitSubSessionsTool(config(query))]) {
+      expect(tool.shouldDefer).toBe(true);
+      expect(tool.alwaysLoad).toBe(false);
+    }
+    expect(() => list.build({ caller: 'other' } as never)).toThrow();
+    const res = await list.build({}).execute(signal);
+    expect(query).toHaveBeenCalledWith({}, signal);
+    expect(res.llmContent).toBe('{"tasks":[{"taskId":"a"}]}');
+  });
+
+  it('forwards wait defaults, snapshot mode and cancellation signal', async () => {
+    const query = vi.fn(async () => ({ timedOut: true }));
+    const wait = new WaitSubSessionsTool(config(query));
+    const taskIds = ['a', 'b'];
+    const res = await wait.build({ taskIds }).execute(signal);
+    expect(query).toHaveBeenCalledWith(
+      { taskIds, mode: 'all', timeoutMs: 30000 },
+      signal,
+    );
+    expect(res.llmContent).toBe('{"timedOut":true}');
+    const snapshot = { taskIds, mode: 'any' as const, timeoutMs: 0 };
+    await wait.build(snapshot).execute(signal);
+    expect(query).toHaveBeenLastCalledWith(snapshot, signal);
+  });
+
+  it('accepts inclusive upper bounds', () => {
+    const taskIds = Array.from({ length: 20 }, (_, i) =>
+      String(i).padStart(256, 'x'),
+    );
+    expect(
+      new WaitSubSessionsTool(config()).validateToolParams({
+        taskIds,
+        timeoutMs: 300000,
+      }),
+    ).toBeNull();
+  });
+
+  it.each([
+    {},
+    { taskIds: [] },
+    { taskIds: ['a', 'a'] },
+    { taskIds: Array.from({ length: 21 }, (_, i) => String(i)) },
+    { taskIds: [''] },
+    { taskIds: ['a b'] },
+    { taskIds: ['x'.repeat(257)] },
+    { taskIds: [1] },
+    { taskIds: ['a'], mode: 'one' },
+    { taskIds: ['a'], timeoutMs: -1 },
+    { taskIds: ['a'], timeoutMs: 1.5 },
+    { taskIds: ['a'], timeoutMs: 300001 },
+    { taskIds: ['a'], caller: 'other' },
+  ])('rejects invalid waits: %j', (params) => {
+    expect(() =>
+      new WaitSubSessionsTool(config()).build(params as never),
+    ).toThrow();
+  });
+
+  it('fails as JSON when the daemon is no longer wired', async () => {
+    const res = await new ListSubSessionsTool(config())
+      .build({})
+      .execute(signal);
+    expect(res.error?.message).toContain('qwen serve');
+    expect(res.error?.type).toBe(ToolErrorType.EXECUTION_FAILED);
+    expect(res.llmContent).toBe(JSON.stringify({ error: res.error?.message }));
+  });
+
+  it('rethrows abort errors instead of reporting a tool execution failure', async () => {
+    const controller = new AbortController();
+    const query = vi.fn(async (_q, sig: AbortSignal) => {
+      controller.abort(new Error('cancelled'));
+      sig.throwIfAborted();
+      return {};
+    });
+    await expect(
+      new WaitSubSessionsTool(config(query))
+        .build({ taskIds: ['a'] })
+        .execute(controller.signal),
+    ).rejects.toThrow('cancelled');
+  });
+
+  it('rejects non-object params on list_sub_sessions strictly', () => {
+    expect(
+      new ListSubSessionsTool(config()).validateToolParams(
+        null as unknown as Record<string, never>,
+      ),
+    ).not.toBeNull();
+  });
+});

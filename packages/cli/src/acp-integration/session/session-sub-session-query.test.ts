@@ -1,0 +1,102 @@
+/**
+ * @license
+ * Copyright 2025 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  setupSessionTests,
+  mockConfig,
+  mockClient,
+  mockLlmClient,
+  mockToolRegistry,
+} from './__tests__/session-test-fixture.js';
+import { describe, it, expect, vi } from 'vitest';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import { registerCreateSubSessionTool } from './Session.js';
+
+describe('Session — sub-session query and deferred tool registration', () => {
+  setupSessionTests();
+
+  it('returns the per-prompt task id from create', async () => {
+    const spawn = vi.mocked(mockConfig.setSubSessionSpawner).mock.calls[0][0];
+    const result = { sessionId: 'worker', taskId: 'prompt-2' };
+    vi.mocked(mockClient.extMethod).mockResolvedValueOnce(result);
+    await expect(spawn?.({ prompt: 'p', completion: 'sent' })).resolves.toEqual(
+      result,
+    );
+  });
+
+  it('binds queries to the current caller, aborts immediately, and avoids unhandled rejection on late daemon error', async () => {
+    const query = vi.mocked(mockConfig.setSubSessionQuerier).mock.calls[0][0];
+    const controller = new AbortController();
+    const ext = vi.mocked(mockClient.extMethod);
+    let rejectQuery!: (err: Error) => void;
+    ext.mockReturnValueOnce(
+      new Promise<Record<string, unknown>>((_resolve, reject) => {
+        rejectQuery = reject;
+      }),
+    );
+    const params = {
+      taskIds: ['t'],
+      mode: 'all' as const,
+      timeoutMs: 30000,
+      callerSessionId: 'forged',
+    };
+    const pending = query?.(params, controller.signal);
+    const requestId = ext.mock.lastCall?.[1]?.['requestId'];
+    expect(requestId).toBeTypeOf('string');
+    expect(ext).toHaveBeenLastCalledWith(
+      SERVE_CONTROL_EXT_METHODS.querySubSessions,
+      {
+        ...params,
+        callerSessionId: 'test-session-id',
+        requestId,
+      },
+    );
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      controller.abort();
+      await expect(pending).rejects.toBe(controller.signal.reason);
+      expect(ext).toHaveBeenLastCalledWith(
+        SERVE_CONTROL_EXT_METHODS.cancelSubSessionQuery,
+        {
+          callerSessionId: 'test-session-id',
+          requestId,
+        },
+      );
+      // Simulate the bridge responding with an abort error after our local race settled.
+      rejectQuery(new Error('Aborted on daemon'));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('registers query tools independently, honors permissions, and refreshes startup reminder after setTools', async () => {
+    mockConfig.getSubSessionQuerier = vi.fn().mockReturnValue(vi.fn());
+    mockConfig.getPermissionManager = vi.fn().mockReturnValue({
+      getToolRegistrationStatus: (name: string) =>
+        name === 'list_sub_sessions' ? 'registered' : 'deferred',
+    });
+    await registerCreateSubSessionTool(mockConfig);
+    expect(mockToolRegistry.registerTool).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'list_sub_sessions' }),
+    );
+    expect(
+      mockToolRegistry.registerPermissionDeferredFactory,
+    ).toHaveBeenCalledWith('wait_sub_sessions', expect.any(Function));
+    expect(mockToolRegistry.revealDeferredTool).not.toHaveBeenCalled();
+    expect(mockLlmClient.setTools).toHaveBeenCalledTimes(1);
+    expect(mockLlmClient.refreshStartupContextReminder).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(mockLlmClient.setTools.mock.invocationCallOrder[0]).toBeLessThan(
+      mockLlmClient.refreshStartupContextReminder.mock.invocationCallOrder[0],
+    );
+  });
+});

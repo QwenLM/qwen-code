@@ -2561,6 +2561,8 @@ export default {
   'toolDisplayName.AutofixPr': 'Автоисправление PR',
   'toolDisplayName.LoopWakeup': 'Пробуждение цикла',
   'toolDisplayName.CreateSubSession': 'Создать подсессию',
+  'toolDisplayName.ListSubSessions': 'Список подсессий',
+  'toolDisplayName.WaitSubSessions': 'Дождаться подсессий',
   'toolDisplayName.ListAgents': 'Список Agent',
   'toolDisplayName.TaskCreate': 'Создать задачу',
   'toolDisplayName.TaskUpdate': 'Обновить задачу',
