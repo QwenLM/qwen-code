@@ -60,6 +60,192 @@ export { attributeShellReceipts } from './hosted-harness-session/workspace-resto
 // The most Turn slots the control plane accepts in one poll.
 const MAX_TURN_SLOTS = 100;
 
+const MAX_REOPEN_SAMPLES = 64;
+
+export function createHostedSuspensionMetrics(): {
+  readonly stats: HostedSuspensionStats;
+  readonly snapshot: () => HostedSuspensionStats;
+  readonly recordApprovalColdOpen: (storeMs: number, totalMs: number) => void;
+  readonly recordApprovalRecoveryStart: (durationMs: number) => void;
+  readonly peekReport: () =>
+    | {
+        readonly report: HostedSuspensionPollReport;
+        readonly ack: () => void;
+      }
+    | undefined;
+} {
+  let nextSampleSeq = 0;
+  type ReopenSampleEntry = { readonly seq: number; readonly ms: number };
+  const approvalColdOpenStoreSamples: ReopenSampleEntry[] = [];
+  const approvalColdOpenTotalSamples: ReopenSampleEntry[] = [];
+  const approvalRecoveryStartSamples: ReopenSampleEntry[] = [];
+
+  const pushSample = (bucket: ReopenSampleEntry[], value: number): void => {
+    const clamped = Math.max(0, Math.round(value));
+    if (bucket.length >= MAX_REOPEN_SAMPLES) bucket.shift();
+    bucket.push({ seq: ++nextSampleSeq, ms: clamped });
+  };
+
+  const dropSamplesThrough = (
+    bucket: ReopenSampleEntry[],
+    throughSeq: number,
+  ): void => {
+    while (bucket.length > 0 && bucket[0].seq <= throughSeq) bucket.shift();
+  };
+
+  const stats: HostedSuspensionStats = {
+    cleanSuspensions: 0,
+    revertedAttempts: 0,
+    eligibilityFailures: 0,
+    blockedTeardowns: 0,
+    reconciledGates: 0,
+    openBusyRefusals: 0,
+    coldOpens: 0,
+    coldOpenTotalMs: 0,
+    coldOpenStoreMs: 0,
+    mcpReadyMs: 0,
+    approvalColdOpens: 0,
+    approvalColdOpenTotalMs: 0,
+    approvalColdOpenStoreMs: 0,
+    approvalRecoveryStarts: 0,
+    approvalRecoveryStartMs: 0,
+    parkRefusals: {} as Partial<Record<HostedActionParkRefusal, number>>,
+  };
+
+  const ackedStats = {
+    cleanSuspensions: 0,
+    revertedAttempts: 0,
+    eligibilityFailures: 0,
+    blockedTeardowns: 0,
+    reconciledGates: 0,
+    openBusyRefusals: 0,
+    coldOpens: 0,
+    parkRefusals: {} as Partial<Record<HostedActionParkRefusal, number>>,
+  };
+
+  const recordApprovalColdOpen = (storeMs: number, totalMs: number): void => {
+    const clampedStore = Math.max(0, Math.round(storeMs));
+    const clampedTotal = Math.max(0, Math.round(totalMs));
+    stats.approvalColdOpens += 1;
+    stats.approvalColdOpenStoreMs += clampedStore;
+    stats.approvalColdOpenTotalMs += clampedTotal;
+    pushSample(approvalColdOpenStoreSamples, clampedStore);
+    pushSample(approvalColdOpenTotalSamples, clampedTotal);
+  };
+
+  const recordApprovalRecoveryStart = (durationMs: number): void => {
+    const clamped = Math.max(0, Math.round(durationMs));
+    stats.approvalRecoveryStarts += 1;
+    stats.approvalRecoveryStartMs += clamped;
+    pushSample(approvalRecoveryStartSamples, clamped);
+  };
+
+  const peekReport = () => {
+    const storeThrough = approvalColdOpenStoreSamples.at(-1)?.seq ?? 0;
+    const totalThrough = approvalColdOpenTotalSamples.at(-1)?.seq ?? 0;
+    const recoveryThrough = approvalRecoveryStartSamples.at(-1)?.seq ?? 0;
+    const parkRefusals: Partial<Record<HostedActionParkRefusal, number>> = {};
+    let hasRefusalDelta = false;
+    for (const [reason, total] of Object.entries(stats.parkRefusals) as Array<
+      [HostedActionParkRefusal, number | undefined]
+    >) {
+      const delta = (total ?? 0) - (ackedStats.parkRefusals[reason] ?? 0);
+      if (delta > 0) {
+        parkRefusals[reason] = delta;
+        hasRefusalDelta = true;
+      }
+    }
+    const report: HostedSuspensionPollReport = {
+      cleanSuspensions: Math.max(
+        0,
+        stats.cleanSuspensions - ackedStats.cleanSuspensions,
+      ),
+      revertedAttempts: Math.max(
+        0,
+        stats.revertedAttempts - ackedStats.revertedAttempts,
+      ),
+      eligibilityFailures: Math.max(
+        0,
+        stats.eligibilityFailures - ackedStats.eligibilityFailures,
+      ),
+      blockedTeardowns: Math.max(
+        0,
+        stats.blockedTeardowns - ackedStats.blockedTeardowns,
+      ),
+      reconciledGates: Math.max(
+        0,
+        stats.reconciledGates - ackedStats.reconciledGates,
+      ),
+      openBusyRefusals: Math.max(
+        0,
+        stats.openBusyRefusals - ackedStats.openBusyRefusals,
+      ),
+      coldOpens: Math.max(0, stats.coldOpens - ackedStats.coldOpens),
+      parkRefusals,
+      approvalColdOpenStoreSamplesMs: approvalColdOpenStoreSamples.map(
+        (entry) => entry.ms,
+      ),
+      approvalColdOpenTotalSamplesMs: approvalColdOpenTotalSamples.map(
+        (entry) => entry.ms,
+      ),
+      approvalRecoveryStartSamplesMs: approvalRecoveryStartSamples.map(
+        (entry) => entry.ms,
+      ),
+    };
+    const hasData =
+      hasRefusalDelta ||
+      report.cleanSuspensions > 0 ||
+      report.revertedAttempts > 0 ||
+      report.eligibilityFailures > 0 ||
+      report.blockedTeardowns > 0 ||
+      report.reconciledGates > 0 ||
+      report.openBusyRefusals > 0 ||
+      report.coldOpens > 0 ||
+      report.approvalColdOpenStoreSamplesMs.length > 0 ||
+      report.approvalColdOpenTotalSamplesMs.length > 0 ||
+      report.approvalRecoveryStartSamplesMs.length > 0;
+    if (!hasData) return undefined;
+    let acknowledged = false;
+    return {
+      report,
+      ack: () => {
+        if (acknowledged) return;
+        acknowledged = true;
+        ackedStats.cleanSuspensions += report.cleanSuspensions;
+        ackedStats.revertedAttempts += report.revertedAttempts;
+        ackedStats.eligibilityFailures += report.eligibilityFailures;
+        ackedStats.blockedTeardowns += report.blockedTeardowns;
+        ackedStats.reconciledGates += report.reconciledGates;
+        ackedStats.openBusyRefusals += report.openBusyRefusals;
+        ackedStats.coldOpens += report.coldOpens;
+        for (const [reason, delta] of Object.entries(parkRefusals) as Array<
+          [HostedActionParkRefusal, number | undefined]
+        >) {
+          ackedStats.parkRefusals[reason] =
+            (ackedStats.parkRefusals[reason] ?? 0) + (delta ?? 0);
+        }
+        if (storeThrough > 0)
+          dropSamplesThrough(approvalColdOpenStoreSamples, storeThrough);
+        if (totalThrough > 0)
+          dropSamplesThrough(approvalColdOpenTotalSamples, totalThrough);
+        if (recoveryThrough > 0)
+          dropSamplesThrough(approvalRecoveryStartSamples, recoveryThrough);
+      },
+    };
+  };
+
+  return {
+    stats,
+    snapshot: () => ({
+      ...stats,
+      parkRefusals: { ...stats.parkRefusals },
+    }),
+    recordApprovalColdOpen,
+    recordApprovalRecoveryStart,
+    peekReport,
+  };
+}
+
 export function registerHostedHarnessSessionRoutes(
   app: Application,
   contract: HostedHarnessContract,
@@ -107,72 +293,13 @@ export function registerHostedHarnessSessionRoutes(
 
   const sessions = new Map<string, HostedSession>();
 
-  const MAX_REOPEN_SAMPLES = 64;
-  let nextSampleSeq = 0;
-  type ReopenSampleEntry = { readonly seq: number; readonly ms: number };
-  const approvalColdOpenStoreSamples: ReopenSampleEntry[] = [];
-  const approvalColdOpenTotalSamples: ReopenSampleEntry[] = [];
-  const approvalRecoveryStartSamples: ReopenSampleEntry[] = [];
-
-  const pushSample = (bucket: ReopenSampleEntry[], value: number): void => {
-    const clamped = Math.max(0, Math.round(value));
-    if (bucket.length >= MAX_REOPEN_SAMPLES) bucket.shift();
-    bucket.push({ seq: ++nextSampleSeq, ms: clamped });
-  };
-
-  const dropSamplesThrough = (
-    bucket: ReopenSampleEntry[],
-    throughSeq: number,
-  ): void => {
-    while (bucket.length > 0 && bucket[0].seq <= throughSeq) bucket.shift();
-  };
-
-  const suspensionStats: HostedSuspensionStats = {
-    cleanSuspensions: 0,
-    revertedAttempts: 0,
-    eligibilityFailures: 0,
-    blockedTeardowns: 0,
-    reconciledGates: 0,
-    openBusyRefusals: 0,
-    coldOpens: 0,
-    coldOpenTotalMs: 0,
-    coldOpenStoreMs: 0,
-    mcpReadyMs: 0,
-    approvalColdOpens: 0,
-    approvalColdOpenTotalMs: 0,
-    approvalColdOpenStoreMs: 0,
-    approvalRecoveryStarts: 0,
-    approvalRecoveryStartMs: 0,
-    parkRefusals: {} as Partial<Record<HostedActionParkRefusal, number>>,
-  };
-
-  const ackedStats = {
-    cleanSuspensions: 0,
-    revertedAttempts: 0,
-    eligibilityFailures: 0,
-    blockedTeardowns: 0,
-    reconciledGates: 0,
-    openBusyRefusals: 0,
-    coldOpens: 0,
-    parkRefusals: {} as Partial<Record<HostedActionParkRefusal, number>>,
-  };
-
-  const recordApprovalColdOpen = (storeMs: number, totalMs: number): void => {
-    const clampedStore = Math.max(0, Math.round(storeMs));
-    const clampedTotal = Math.max(0, Math.round(totalMs));
-    suspensionStats.approvalColdOpens += 1;
-    suspensionStats.approvalColdOpenStoreMs += clampedStore;
-    suspensionStats.approvalColdOpenTotalMs += clampedTotal;
-    pushSample(approvalColdOpenStoreSamples, clampedStore);
-    pushSample(approvalColdOpenTotalSamples, clampedTotal);
-  };
-
-  const recordApprovalRecoveryStart = (durationMs: number): void => {
-    const clamped = Math.max(0, Math.round(durationMs));
-    suspensionStats.approvalRecoveryStarts += 1;
-    suspensionStats.approvalRecoveryStartMs += clamped;
-    pushSample(approvalRecoveryStartSamples, clamped);
-  };
+  const {
+    stats: suspensionStats,
+    snapshot: suspensionStatsSnapshot,
+    recordApprovalColdOpen,
+    recordApprovalRecoveryStart,
+    peekReport: peekSuspensionReport,
+  } = createHostedSuspensionMetrics();
 
   const openings: HostedSessionOpenings = {
     inFlight: new Set(),
@@ -453,105 +580,7 @@ export function registerHostedHarnessSessionRoutes(
       [...sessions.keys(), ...openings.inFlight].some(
         (candidate) => candidate.toLowerCase() === id.toLowerCase(),
       ),
-    suspensionStats: () => ({
-      ...suspensionStats,
-      parkRefusals: { ...suspensionStats.parkRefusals },
-    }),
-    peekSuspensionReport: () => {
-      const storeThrough = approvalColdOpenStoreSamples.at(-1)?.seq ?? 0;
-      const totalThrough = approvalColdOpenTotalSamples.at(-1)?.seq ?? 0;
-      const recoveryThrough = approvalRecoveryStartSamples.at(-1)?.seq ?? 0;
-      const parkRefusals: Partial<Record<HostedActionParkRefusal, number>> = {};
-      let hasRefusalDelta = false;
-      for (const [reason, total] of Object.entries(
-        suspensionStats.parkRefusals,
-      ) as Array<[HostedActionParkRefusal, number | undefined]>) {
-        const delta = (total ?? 0) - (ackedStats.parkRefusals[reason] ?? 0);
-        if (delta > 0) {
-          parkRefusals[reason] = delta;
-          hasRefusalDelta = true;
-        }
-      }
-      const report: HostedSuspensionPollReport = {
-        cleanSuspensions: Math.max(
-          0,
-          suspensionStats.cleanSuspensions - ackedStats.cleanSuspensions,
-        ),
-        revertedAttempts: Math.max(
-          0,
-          suspensionStats.revertedAttempts - ackedStats.revertedAttempts,
-        ),
-        eligibilityFailures: Math.max(
-          0,
-          suspensionStats.eligibilityFailures - ackedStats.eligibilityFailures,
-        ),
-        blockedTeardowns: Math.max(
-          0,
-          suspensionStats.blockedTeardowns - ackedStats.blockedTeardowns,
-        ),
-        reconciledGates: Math.max(
-          0,
-          suspensionStats.reconciledGates - ackedStats.reconciledGates,
-        ),
-        openBusyRefusals: Math.max(
-          0,
-          suspensionStats.openBusyRefusals - ackedStats.openBusyRefusals,
-        ),
-        coldOpens: Math.max(
-          0,
-          suspensionStats.coldOpens - ackedStats.coldOpens,
-        ),
-        parkRefusals,
-        approvalColdOpenStoreSamplesMs: approvalColdOpenStoreSamples.map(
-          (entry) => entry.ms,
-        ),
-        approvalColdOpenTotalSamplesMs: approvalColdOpenTotalSamples.map(
-          (entry) => entry.ms,
-        ),
-        approvalRecoveryStartSamplesMs: approvalRecoveryStartSamples.map(
-          (entry) => entry.ms,
-        ),
-      };
-      const hasData =
-        hasRefusalDelta ||
-        report.cleanSuspensions > 0 ||
-        report.revertedAttempts > 0 ||
-        report.eligibilityFailures > 0 ||
-        report.blockedTeardowns > 0 ||
-        report.reconciledGates > 0 ||
-        report.openBusyRefusals > 0 ||
-        report.coldOpens > 0 ||
-        report.approvalColdOpenStoreSamplesMs.length > 0 ||
-        report.approvalColdOpenTotalSamplesMs.length > 0 ||
-        report.approvalRecoveryStartSamplesMs.length > 0;
-      if (!hasData) return undefined;
-      let acknowledged = false;
-      return {
-        report,
-        ack: () => {
-          if (acknowledged) return;
-          acknowledged = true;
-          ackedStats.cleanSuspensions += report.cleanSuspensions;
-          ackedStats.revertedAttempts += report.revertedAttempts;
-          ackedStats.eligibilityFailures += report.eligibilityFailures;
-          ackedStats.blockedTeardowns += report.blockedTeardowns;
-          ackedStats.reconciledGates += report.reconciledGates;
-          ackedStats.openBusyRefusals += report.openBusyRefusals;
-          ackedStats.coldOpens += report.coldOpens;
-          for (const [reason, delta] of Object.entries(parkRefusals) as Array<
-            [HostedActionParkRefusal, number | undefined]
-          >) {
-            ackedStats.parkRefusals[reason] =
-              (ackedStats.parkRefusals[reason] ?? 0) + (delta ?? 0);
-          }
-          if (storeThrough > 0)
-            dropSamplesThrough(approvalColdOpenStoreSamples, storeThrough);
-          if (totalThrough > 0)
-            dropSamplesThrough(approvalColdOpenTotalSamples, totalThrough);
-          if (recoveryThrough > 0)
-            dropSamplesThrough(approvalRecoveryStartSamples, recoveryThrough);
-        },
-      };
-    },
+    suspensionStats: suspensionStatsSnapshot,
+    peekSuspensionReport,
   };
 }

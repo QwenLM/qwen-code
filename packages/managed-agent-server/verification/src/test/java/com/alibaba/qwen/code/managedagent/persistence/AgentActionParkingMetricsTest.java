@@ -1,14 +1,16 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import com.alibaba.qwen.code.managedagent.VerificationFixtures;
+import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.session.TurnExecutionStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
@@ -39,7 +41,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class AgentActionParkingMetricsTest {
     private static final String TENANT = "park-metrics-tenant";
@@ -76,6 +81,7 @@ class AgentActionParkingMetricsTest {
 
     private JdbcTemplate jdbc;
     private TransactionTemplate transaction;
+    private Clock clock;
     private ManagedAgentStore store;
     private JdbcManagedActionStore actionStore;
     private String sessionId;
@@ -88,7 +94,7 @@ class AgentActionParkingMetricsTest {
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
-        Clock clock = new Clock() {
+        clock = new Clock() {
             @Override
             public ZoneId getZone() {
                 return ZoneOffset.UTC;
@@ -111,11 +117,7 @@ class AgentActionParkingMetricsTest {
         jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                         + " VALUES (?, 'workspace', ?, 'OWNER')",
                 TENANT, "actor".getBytes(StandardCharsets.UTF_8));
-        var properties = new ManagedAgentProperties();
-        properties.getHarness().setWorkspaceFilesEnabled(true);
-        store = VerificationFixtures.managedAgentStore(jdbc, JSON, clock, ignored -> {},
-                new JdbcManagedWorkspaceRegistry(jdbc), properties, new SdkHarnessRules());
-        store.configureActionParkingMetrics(recorder);
+        store = storeWithMetrics(recorder);
         actionStore = new JdbcManagedActionStore(jdbc, store);
         sessionId = transaction.execute(ignored -> store.insertWorkspaceSessionCommand(
                 SessionCreationCommand.builder()
@@ -223,7 +225,18 @@ class AgentActionParkingMetricsTest {
         var executor = Executors.newSingleThreadExecutor();
         var coordinator = new HarnessCoordinator(store, mock(HarnessConnector.class), new HarnessEventProjector(),
                 mock(RuntimeWarmer.class), executor, Clock.systemUTC(), new ManagedAgentProperties());
-        coordinator.configureActionParkingMetrics(recorder);
+        var tracer = mock(ManagedTracer.class);
+        when(tracer.spanBuilder(anyString()))
+                .thenAnswer(inv -> ManagedTracer.NOOP.spanBuilder(inv.getArgument(0)));
+        coordinator.configureTracer(tracer);
+        coordinator.configureActionParkingMetrics(new ActionParkingMetrics() {
+            @Override
+            public void recordTurnClaimed(String tenantId, String sessionId, String turnId,
+                    long claimedAtMs, Long retryAfterMs) {
+                recorder.recordTurnClaimed(tenantId, sessionId, turnId, claimedAtMs, retryAfterMs);
+                throw new IllegalStateException("coordinator metrics failure");
+            }
+        });
         try {
             coordinator.dispatch(TENANT, sessionId, turn.turnId());
             executor.shutdown();
@@ -231,14 +244,15 @@ class AgentActionParkingMetricsTest {
         } finally {
             coordinator.close();
         }
-        // Pins the coupling between claimTurn preserving retry_after and HarnessCoordinator forwarding it.
+        // Pins both the claimTurn retry_after forwarding and coordinator isolation of a throwing sink.
         assertThat(events).containsExactly("claimed:" + turn.turnId() + ":" + expiredUntil);
+        verify(tracer).spanBuilder("managed_agent.turn.dispatch");
     }
 
     @Test
     void throwingMetricsSinkDoesNotAbortCommittedPark() {
         Admission turn = parkableTurn("throwing-sink");
-        store.configureActionParkingMetrics(new ActionParkingMetrics() {
+        ManagedAgentStore throwingStore = storeWithMetrics(new ActionParkingMetrics() {
             @Override
             public void recordParkSucceeded(String tenantId, String sessionId, String turnId,
                     long parkedAtMs, long parkedUntilMs) {
@@ -246,8 +260,17 @@ class AgentActionParkingMetricsTest {
             }
         });
         Boolean parked = transaction.execute(
-                status -> store.parkTurnForAction(TENANT, sessionId, turn.turnId(), OWNER));
+                status -> throwingStore.parkTurnForAction(TENANT, sessionId, turn.turnId(), OWNER));
         assertThat(parked).isTrue();
+    }
+
+    private ManagedAgentStore storeWithMetrics(ActionParkingMetrics metrics) {
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        return new ManagedAgentStore(jdbc, JSON, clock, ignored -> {},
+                new JdbcManagedWorkspaceRegistry(jdbc), properties, new SdkHarnessRules(),
+                new LocalWorktreeFiles(), new JdbcManagedSessionSkills(jdbc, JSON, new RequestDigests(), null),
+                null, null, null, null, null, null, null, null, metrics);
     }
 
     private Admission parkableTurn(String key) {

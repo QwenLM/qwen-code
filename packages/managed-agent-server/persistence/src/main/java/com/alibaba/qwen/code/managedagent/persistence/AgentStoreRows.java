@@ -39,11 +39,7 @@ final class AgentStoreRows {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final ManagedTracer tracer;
-    private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
-
-    void configureActionParkingMetrics(ActionParkingMetrics value) {
-        this.actionParkingMetrics = value == null ? ActionParkingMetrics.NOOP : value;
-    }
+    private final ActionParkingMetrics actionParkingMetrics;
 
     ActionParkingMetrics actionParkingMetrics() {
         return actionParkingMetrics;
@@ -73,7 +69,17 @@ final class AgentStoreRows {
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             ManagedTracer tracer) {
+        this(harnessRules, jdbc, objectMapper, tracer, null);
+    }
+
+    AgentStoreRows(HarnessRules harnessRules,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            ManagedTracer tracer,
+            ActionParkingMetrics actionParkingMetrics) {
         this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
+        this.actionParkingMetrics = actionParkingMetrics == null
+                ? ActionParkingMetrics.NOOP : actionParkingMetrics;
         this.harnessRules = harnessRules;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;

@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
@@ -113,7 +114,8 @@ public class RuntimeBrokerConfiguration {
             SshWorkspaceService ssh,
             ManagedExtensionPackageService extensions,
             ManagedExtensionCommandVerifier extensionCommands,
-            ObjectProvider<ManagedTracer> tracer) {
+            ObjectProvider<ManagedTracer> tracer,
+            ObjectProvider<ActionParkingMetrics> actionParkingMetrics) {
         var broker = new EmbeddedRuntimeBroker(store, properties,
                 bindingRepository, sessionRepository, executionRepository,
                 workspaceExecutionStore, publications.getIfAvailable(),
@@ -121,6 +123,8 @@ public class RuntimeBrokerConfiguration {
         broker.configureExtensions(extensions);
         broker.service().configureExtensionCommandVerifier(extensionCommands);
         broker.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        broker.configureActionParkingMetrics(
+                actionParkingMetrics.getIfAvailable(() -> ActionParkingMetrics.NOOP));
         return broker;
     }
 

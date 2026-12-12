@@ -4,22 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express from 'express';
-import { createHash } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import path from 'node:path';
-import supertest from 'supertest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
-import { createHostedHarnessContract } from './hosted-harness-contract.js';
-import { createHostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
-import type { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
-import {
-  mockApprovalTurn,
-  statsOf,
-  statusOf,
-} from './hosted-harness-session-suspension.test-helper.js';
 import {
   BOOT_ID,
   PROMPT_ID,
@@ -30,6 +14,26 @@ import {
   store,
   useHostedTextSession,
 } from './hosted-harness-session.test-helper.js';
+import express from 'express';
+import { createHash } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import supertest from 'supertest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
+import { createHostedHarnessContract } from './hosted-harness-contract.js';
+import { createHostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
+import {
+  createHostedSuspensionMetrics,
+  type registerHostedHarnessSessionRoutes,
+} from './hosted-harness-session.js';
+import type { HostedSuspensionPollReport } from './hosted-harness-session/session-state.js';
+import {
+  mockApprovalTurn,
+  statsOf,
+  statusOf,
+} from './hosted-harness-session-suspension.test-helper.js';
 import { startHostedHarnessWorkPoll } from './hosted-harness-work-poll.js';
 import { HOSTED_TOOL_APPROVAL_POLICY } from './hosted-tool-approval.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
@@ -225,7 +229,7 @@ describe('Action parking observability (#20037)', () => {
     });
 
     let acknowledged = false;
-    const pendingDelta = {
+    const pendingDelta: HostedSuspensionPollReport = {
       cleanSuspensions: 2,
       revertedAttempts: 0,
       eligibilityFailures: 0,
@@ -297,5 +301,70 @@ describe('Action parking observability (#20037)', () => {
     expect(receivedPolls[2]['suspension']).toEqual(wireExpected);
     expect(receivedPolls[3]['suspension']).toBeUndefined();
     expect(acknowledged).toBe(true);
+  });
+
+  it('preserves deltas accrued between peek and ack, keeps ack idempotent, and caps sample buckets at 64', () => {
+    const metrics = createHostedSuspensionMetrics();
+    metrics.stats.cleanSuspensions += 2;
+    metrics.stats.parkRefusals.team_lead_profile = 3;
+    metrics.recordApprovalColdOpen(10, 40);
+    metrics.recordApprovalRecoveryStart(5);
+
+    const first = metrics.peekReport();
+    expect(first?.report).toEqual({
+      cleanSuspensions: 2,
+      revertedAttempts: 0,
+      eligibilityFailures: 0,
+      blockedTeardowns: 0,
+      reconciledGates: 0,
+      openBusyRefusals: 0,
+      coldOpens: 0,
+      parkRefusals: { team_lead_profile: 3 },
+      approvalColdOpenStoreSamplesMs: [10],
+      approvalColdOpenTotalSamplesMs: [40],
+      approvalRecoveryStartSamplesMs: [5],
+    });
+
+    metrics.stats.cleanSuspensions += 1;
+    metrics.stats.revertedAttempts += 4;
+    metrics.stats.parkRefusals.team_lead_profile = 5;
+    metrics.stats.parkRefusals.mcp_not_parkable = 1;
+    metrics.recordApprovalColdOpen(25, 75);
+    metrics.recordApprovalRecoveryStart(12);
+
+    first!.ack();
+    first!.ack();
+
+    const second = metrics.peekReport();
+    expect(second?.report).toEqual({
+      cleanSuspensions: 1,
+      revertedAttempts: 4,
+      eligibilityFailures: 0,
+      blockedTeardowns: 0,
+      reconciledGates: 0,
+      openBusyRefusals: 0,
+      coldOpens: 0,
+      parkRefusals: { team_lead_profile: 2, mcp_not_parkable: 1 },
+      approvalColdOpenStoreSamplesMs: [25],
+      approvalColdOpenTotalSamplesMs: [75],
+      approvalRecoveryStartSamplesMs: [12],
+    });
+    second!.ack();
+    expect(metrics.peekReport()).toBeUndefined();
+
+    for (let i = 1; i <= 70; i += 1) {
+      metrics.recordApprovalRecoveryStart(i);
+    }
+    const capped = metrics.peekReport();
+    expect(capped?.report.approvalRecoveryStartSamplesMs).toHaveLength(64);
+    expect(capped?.report.approvalRecoveryStartSamplesMs[0]).toBe(7);
+    expect(capped?.report.approvalRecoveryStartSamplesMs[63]).toBe(70);
+
+    metrics.recordApprovalRecoveryStart(71);
+    capped!.ack();
+    const trailing = metrics.peekReport();
+    expect(trailing?.report.approvalRecoveryStartSamplesMs).toEqual([71]);
+    trailing!.ack();
+    expect(metrics.peekReport()).toBeUndefined();
   });
 });

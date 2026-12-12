@@ -106,6 +106,10 @@ class ManagedAgentStoreWiringTest {
             assertThat(store).isInstanceOf(ManagedAgentReadEntries.class);
             assertThat(store.actionParkingMetrics()).isSameAs(sink);
         });
+        runner("").run(context -> {
+            ManagedAgentStore store = context.getBean(ManagedAgentStore.class);
+            assertThat(store.actionParkingMetrics()).isSameAs(ActionParkingMetrics.NOOP);
+        });
     }
 
     @ParameterizedTest
@@ -161,7 +165,7 @@ class ManagedAgentStoreWiringTest {
                 }
             }
         }
-        assertThat(autowiredMethods).containsExactly("configureActionParkingMetrics");
+        assertThat(autowiredMethods).isEmpty();
         assertThat(Arrays.stream(ManagedAgentStore.class.getDeclaredMethods()).map(java.lang.reflect.Method::getName))
                 .doesNotContain("configureWorktreeFiles", "setWorkspaceLifecycleStore", "setManagedAgentDefinitionStore",
                         "setSessionWorktrees", "setExtensionPackages", "setManagedSessionSkills", "setJournalEventTransport");

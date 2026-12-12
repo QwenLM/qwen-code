@@ -4160,6 +4160,15 @@ export class HostedWorkspaceToolTurn {
         'Unsupported saved batch owner.',
       );
     this.uncertain = true;
+    const refuseCancelled = () =>
+      this.refuseBatch(
+        plan.calls.map((item) => item.call),
+        plan.calls.map(() => APPROVAL_REFUSALS.cancelled),
+        plan.calls.map(() => 'denied'),
+        undefined,
+        plan.model,
+        undefined,
+      );
     try {
       // An occurrence with a record but no result, or one that ran after the
       // capture, makes the saved decisions uncertain.
@@ -4208,14 +4217,7 @@ export class HostedWorkspaceToolTurn {
               signal,
             ))
           )
-            return this.refuseBatch(
-              plan.calls.map((item) => item.call),
-              plan.calls.map(() => APPROVAL_REFUSALS.cancelled),
-              plan.calls.map(() => 'denied'),
-              undefined,
-              plan.model,
-              undefined,
-            );
+            return refuseCancelled();
           if (this.childDepth === 1) this.questionChild = true;
           if (!this.questionsAdmitted())
             throw new Error('Original question Session is not qualified.');
@@ -4338,14 +4340,7 @@ export class HostedWorkspaceToolTurn {
         signal.aborted &&
         cause === signal.reason
       )
-        return this.refuseBatch(
-          plan.calls.map((item) => item.call),
-          plan.calls.map(() => APPROVAL_REFUSALS.cancelled),
-          plan.calls.map(() => 'denied'),
-          undefined,
-          plan.model,
-          undefined,
-        );
+        return refuseCancelled();
       throw new HostedToolRecoveryRequiredError(cause);
     }
   }

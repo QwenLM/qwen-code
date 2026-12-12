@@ -22,7 +22,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
-import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.Collection;
 import java.util.List;
@@ -53,11 +52,6 @@ class ManagedAgentReadEntries {
         this.turnExecution = turnExecution;
         this.turnHandOff = turnHandOff;
         this.storeRows = storeRows;
-    }
-
-    @Autowired(required = false)
-    public void configureActionParkingMetrics(ActionParkingMetrics value) {
-        storeRows.configureActionParkingMetrics(value);
     }
 
     ActionParkingMetrics actionParkingMetrics() {

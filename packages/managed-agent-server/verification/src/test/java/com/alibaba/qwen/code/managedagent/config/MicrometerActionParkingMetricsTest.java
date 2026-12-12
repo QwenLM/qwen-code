@@ -1,17 +1,23 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics.HarnessSuspensionDelta;
-import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcRuntimeStageStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionCommandVerifier;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.alibaba.qwen.code.managedagent.session.HarnessWorkPoll;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.binder.MeterBinder;
@@ -21,6 +27,7 @@ import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
 
@@ -253,29 +260,66 @@ class MicrometerActionParkingMetricsTest {
                 });
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
-            runner.withPropertyValues(
+            ManagedAgentProperties props = new ManagedAgentProperties();
+            props.getHarness().setCapabilityDigest(DIGEST);
+            var brokerProps = props.getRuntimeBroker();
+            brokerProps.setEnabled(true);
+            brokerProps.setToken("broker-token");
+            brokerProps.setCredentialKeyId("test-key");
+            brokerProps.setCredentialKey("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=");
+            brokerProps.setProvisioner("static");
+            brokerProps.setTrustedLocalRebootRecovery(false);
+            brokerProps.setWorkspaceId("workspace");
+            brokerProps.setWorkspaceCwd("workspace");
+            brokerProps.setIsolationClass("workspace");
+            brokerProps.setStaticEndpoint("http://127.0.0.1:9");
+            brokerProps.setStaticToken("runtime-token");
+            DataSource dataSource = mock(DataSource.class);
+
+            runner.withUserConfiguration(RuntimeBrokerConfiguration.class)
+                    .withPropertyValues(
                             "qwen.managed-agent.harness.enabled=true",
-                            "qwen.managed-agent.session-store.enabled=true")
-                    .withBean("managedJdbcTemplate", JdbcTemplate.class, () -> new JdbcTemplate(mock(DataSource.class)))
-                    .withBean(JdbcRuntimeStageStore.class)
-                    .withBean(HarnessPlacementStore.class, () -> mock(HarnessPlacementStore.class))
-                    .withBean(HarnessRequestStore.class, () -> mock(HarnessRequestStore.class))
-                    .withBean(HarnessConnector.class, () -> mock(HarnessConnector.class))
-                    .withBean(ManagedAgentProperties.class, ManagedAgentProperties::new)
+                            "qwen.managed-agent.session-store.enabled=true",
+                            "qwen.managed-agent.runtime-broker.enabled=true")
+                    .withInitializer(ctx -> {
+                        var beans = ctx.getBeanFactory();
+                        beans.registerSingleton("managedAgentDataSource", dataSource);
+                        beans.registerSingleton("managedJdbcTemplate", new JdbcTemplate(dataSource));
+                        beans.registerSingleton("managedAgentTransactionManager",
+                                mock(PlatformTransactionManager.class));
+                        beans.registerSingleton("managedAgentObjectMapper", new ObjectMapper());
+                        beans.registerSingleton("jdbcWorkspaceExecutionStore",
+                                mock(JdbcWorkspaceExecutionStore.class));
+                        beans.registerSingleton("sshWorkspaceService", mock(SshWorkspaceService.class));
+                        beans.registerSingleton("managedExtensionPackageService",
+                                mock(ManagedExtensionPackageService.class));
+                        beans.registerSingleton("managedExtensionCommandVerifier",
+                                mock(ManagedExtensionCommandVerifier.class));
+                        beans.registerSingleton("managedAgentService", mock(ManagedAgentService.class));
+                        beans.registerSingleton("workspaceTerminalRelayService",
+                                mock(WorkspaceTerminalRelayService.class));
+                        beans.registerSingleton("harnessPlacementStore", mock(HarnessPlacementStore.class));
+                        beans.registerSingleton("harnessRequestStore", mock(HarnessRequestStore.class));
+                        beans.registerSingleton("harnessConnector", mock(HarnessConnector.class));
+                        beans.registerSingleton("managedAgentProperties", props);
+                        beans.registerSingleton("agentStateStore", mock(AgentStateStore.class));
+                        beans.registerSingleton("harnessEventProjector", new HarnessEventProjector());
+                        beans.registerSingleton("managedAgentExecutor", executor);
+                        beans.registerSingleton("managedAgentClock", Clock.systemUTC());
+                    })
                     .withBean(HarnessWorkPoll.class)
-                    .withBean(AgentStateStore.class, () -> mock(AgentStateStore.class))
-                    .withBean(HarnessEventProjector.class, HarnessEventProjector::new)
-                    .withBean(RuntimeWarmer.class, () -> mock(RuntimeWarmer.class))
-                    .withBean("managedAgentExecutor", ExecutorService.class, () -> executor)
-                    .withBean("managedAgentClock", Clock.class, Clock::systemUTC)
                     .withBean(HarnessCoordinator.class)
                     .run(context -> {
                         assertThat(context).hasNotFailed();
                         assertThat(context).hasSingleBean(ActionParkingMetrics.class);
                         assertThat(context).hasSingleBean(MeterBinder.class);
                         ActionParkingMetrics bean = context.getBean(ActionParkingMetrics.class);
-                        assertThat(ReflectionTestUtils.getField(
-                                context.getBean(JdbcRuntimeStageStore.class), "actionParkingMetrics"))
+                        EmbeddedRuntimeBroker broker = context.getBean(EmbeddedRuntimeBroker.class);
+                        Object observationCoordinator = ReflectionTestUtils.getField(
+                                broker.service(), "observationCoordinator");
+                        Object brokerStageStore = ReflectionTestUtils.getField(observationCoordinator, "stageStore");
+                        assertThat(brokerStageStore).isInstanceOf(JdbcRuntimeStageStore.class);
+                        assertThat(ReflectionTestUtils.getField(brokerStageStore, "actionParkingMetrics"))
                                 .isSameAs(bean);
                         assertThat(ReflectionTestUtils.getField(
                                 context.getBean(HarnessWorkPoll.class), "actionParkingMetrics"))
