@@ -2,6 +2,10 @@ package com.alibaba.qwen.code.managedagent.adapters.event;
 
 import apache.rocketmq.v2.Code;
 import apache.rocketmq.v2.Status;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.managedagent.contracts.event.EventMessageListener;
 import com.alibaba.qwen.code.managedagent.contracts.event.EventSubscriptions;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
@@ -32,6 +36,7 @@ import org.apache.rocketmq.shaded.io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.SSLHandshakeException;
 
@@ -757,5 +762,87 @@ public class RocketMqEventClientsTest {
                 () -> new RocketMqEventClients(provider).producer(settings));
         assertTrue(missingTopic.getMessage().contains("topic"), missingTopic.getMessage());
         verify(provider, never()).newProducerBuilder();
+    }
+
+    @Test
+    public void aclCredentialsTrimTrailingNewlinesAndEndpointConfigToStringRedactsSecrets() throws Exception {
+        ManagedAgentSettings.EventTransport config = settings.getEventTransport();
+        when(config.getNamespace()).thenReturn(" rmq-ns-trim ");
+        when(config.getAccessKey()).thenReturn("  rmq-ak-trim\n");
+        when(config.getSecretKey()).thenReturn("rmq-sk-secret-value\r\n");
+
+        RocketMqEventClients.EndpointConfig redacted = RocketMqEventClients.EndpointConfig.from(config);
+        String rendered = redacted.toString();
+        assertTrue(rendered.contains("aclConfigured=true"), rendered);
+        assertFalse(rendered.contains("rmq-ak-trim"), rendered);
+        assertFalse(rendered.contains("rmq-sk-secret-value"), rendered);
+
+        LitePushConsumerBuilder probeBuilder = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        when(probeBuilder.build()).thenReturn(mock(LitePushConsumer.class));
+        when(provider.newLitePushConsumerBuilder()).thenReturn(probeBuilder);
+        ProducerBuilder producerBuilder = mock(ProducerBuilder.class, RETURNS_SELF);
+        when(producerBuilder.build()).thenReturn(producer);
+        when(provider.newProducerBuilder()).thenReturn(producerBuilder);
+
+        RocketMqEventClients.Publisher pub = new RocketMqEventClients(provider).producer(settings);
+        ArgumentCaptor<ClientConfiguration> captor = ArgumentCaptor.forClass(ClientConfiguration.class);
+        verify(producerBuilder).setClientConfiguration(captor.capture());
+        SessionCredentials creds = captor.getValue().getCredentialsProvider().orElseThrow().getSessionCredentials();
+        assertEquals("rmq-ak-trim", creds.getAccessKey());
+        assertEquals("rmq-sk-secret-value", creds.getAccessSecret());
+        pub.close();
+
+        when(config.getAccessKey()).thenReturn("");
+        when(config.getSecretKey()).thenReturn("");
+        String unauthenticated = RocketMqEventClients.EndpointConfig.from(config).toString();
+        assertTrue(unauthenticated.contains("aclConfigured=false"), unauthenticated);
+    }
+
+    @Test
+    public void consecutiveMisconfiguredReconnectsEmitSingleErrorOnTransition() throws Exception {
+        LitePushConsumerBuilder unreachableProbe = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        when(unreachableProbe.build()).thenThrow(
+                new StatusRuntimeException(org.apache.rocketmq.shaded.io.grpc.Status.UNAVAILABLE));
+        LitePushConsumerBuilder rejectedProbe1 = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        LitePushConsumerBuilder rejectedProbe2 = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        LitePushConsumer probe1 = mock(LitePushConsumer.class);
+        LitePushConsumer probe2 = mock(LitePushConsumer.class);
+        doThrow(new UnauthorizedException(40100, "req-1", "bad secret"))
+                .when(probe1).subscribeLite(RocketMqEventClients.CAPABILITY_PROBE_LITE);
+        doThrow(new UnauthorizedException(40100, "req-2", "bad secret"))
+                .when(probe2).subscribeLite(RocketMqEventClients.CAPABILITY_PROBE_LITE);
+        when(rejectedProbe1.build()).thenReturn(probe1);
+        when(rejectedProbe2.build()).thenReturn(probe2);
+        when(provider.newLitePushConsumerBuilder())
+                .thenReturn(unreachableProbe, rejectedProbe1, rejectedProbe2);
+
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        RocketMqEventClients clients = new RocketMqEventClients(
+                provider, clock::get, Duration.ofSeconds(1), Duration.ofSeconds(15));
+        Logger logger = (Logger) LoggerFactory.getLogger(RocketMqEventClients.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            RocketMqEventClients.Publisher pub = clients.producer(settings);
+            assertEquals(RocketMqEventClients.State.DEGRADED_UNREACHABLE, clients.status().state());
+
+            clock.addAndGet(Duration.ofSeconds(1).toNanos());
+            assertFalse(clients.reconnectIfNeeded());
+            assertEquals(RocketMqEventClients.State.DEGRADED_MISCONFIGURED, clients.status().state());
+
+            clock.addAndGet(Duration.ofSeconds(2).toNanos());
+            assertFalse(clients.reconnectIfNeeded());
+            assertEquals(RocketMqEventClients.State.DEGRADED_MISCONFIGURED, clients.status().state());
+
+            long errorCount = appender.list.stream()
+                    .filter(event -> event.getLevel() == Level.ERROR)
+                    .count();
+            assertEquals(1L, errorCount);
+            pub.close();
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 }

@@ -350,8 +350,8 @@
       "zh": "启动时 LiteTopic 能力探测所使用的 RocketMQ 消费组。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；探测无法订阅时启动失败。"
     },
     "qwen.managed-agent.event-transport.enabled": {
-      "en": "Whether committed Session journal records and public events are also published to a RocketMQ LiteTopic broker, whose consumers carry wakes and materialization notices between nodes. Needs RocketMQ 5.5.0 or later with `enableLmq` and a pre-created LITE topic and groups; startup fails when the broker cannot serve them.",
-      "zh": "是否将已提交的 Session 日志记录和公开事件同时发布到 RocketMQ LiteTopic broker，由其消费者在节点间传递唤醒与物化通知。需要 RocketMQ 5.5.0 及以上版本并开启 `enableLmq`，且须预先创建 LITE 主题和消费组；broker 无法提供时启动失败。"
+      "en": "Whether committed Session journal records and public events are also published to a RocketMQ LiteTopic broker, whose consumers carry wakes and materialization notices between nodes. Needs RocketMQ 5.5.0 or later with `enableLmq` and a pre-created LITE topic and groups; startup fails when a reachable broker refuses them, whereas an unreachable broker starts degraded and reconnects in the background.",
+      "zh": "是否将已提交的 Session 日志记录和公开事件同时发布到 RocketMQ LiteTopic broker，由其消费者在节点间传递唤醒与物化通知。需要 RocketMQ 5.5.0 及以上版本并开启 `enableLmq`，且须预先创建 LITE 主题和消费组；可达的 broker 无法提供或拒绝时启动失败，broker 不可达时软降级启动并在后台重连。"
     },
     "qwen.managed-agent.event-transport.endpoints": {
       "en": "The RocketMQ proxy gRPC endpoint the event transport connects to, as `host:port` (for example `host:8081`). Required when `qwen.managed-agent.event-transport.enabled` is true; if the broker is unreachable at startup the node starts degraded and reconnects in the background after re-running capability probes, whereas a reachable broker that refuses LiteTopics or is not a compatible gRPC (RocketMQ 5) proxy fails startup fast.",

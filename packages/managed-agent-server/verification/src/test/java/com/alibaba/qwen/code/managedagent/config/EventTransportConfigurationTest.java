@@ -20,6 +20,8 @@ import org.apache.rocketmq.client.apis.consumer.LitePushConsumerBuilder;
 import org.apache.rocketmq.client.apis.message.Message;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.apache.rocketmq.client.apis.producer.ProducerBuilder;
+import org.apache.rocketmq.client.java.exception.InternalErrorException;
+import org.apache.rocketmq.client.java.exception.UnauthorizedException;
 import org.apache.rocketmq.shaded.io.grpc.Status;
 import org.apache.rocketmq.shaded.io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.BeforeEach;
@@ -358,5 +360,34 @@ class EventTransportConfigurationTest {
                 "qwen.managed-agent.event-transport.access-key=ak-only")
                 .run(started -> assertThat(started).hasFailed()
                         .getFailure().hasStackTraceContaining("access-key and secret-key"));
+    }
+
+    @Test
+    void aclRefusalOnCapabilityProbeNamesCredentialsInsteadOfLiteTopicRemedy() throws Exception {
+        doThrow(new UnauthorizedException(40100, "req-acl", "invalid secret"))
+                .when(probe).subscribeLite(RocketMqEventClients.CAPABILITY_PROBE_LITE);
+        enabled().withPropertyValues(
+                "qwen.managed-agent.event-transport.access-key=ak-bad",
+                "qwen.managed-agent.event-transport.secret-key=sk-bad")
+                .run(started -> assertThat(started).hasFailed()
+                        .getFailure()
+                        .hasStackTraceContaining("ACL credentials")
+                        .satisfies(failure -> {
+                            String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
+                            assertThat(trace).doesNotContain("enableLmq").doesNotContain("mqadmin");
+                        }));
+    }
+
+    @Test
+    void brokerStoreErrorOnCapabilityProbeNamesStoreHealthInsteadOfLiteTopicRemedy() throws Exception {
+        doThrow(new InternalErrorException(50001, "req-disk", "disk full"))
+                .when(probe).subscribeLite(RocketMqEventClients.CAPABILITY_PROBE_LITE);
+        enabled().run(started -> assertThat(started).hasFailed()
+                .getFailure()
+                .hasStackTraceContaining("disk space, message store and HA")
+                .satisfies(failure -> {
+                    String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
+                    assertThat(trace).doesNotContain("enableLmq").doesNotContain("mqadmin");
+                }));
     }
 }

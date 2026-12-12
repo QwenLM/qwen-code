@@ -6,45 +6,29 @@
 
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import process from 'node:process';
 import test from 'node:test';
 import { fileURLToPath, URL } from 'node:url';
-import { promisify } from 'node:util';
-import { parseAllDocuments } from 'yaml';
+import { parse } from 'yaml';
+import {
+  chart,
+  env,
+  execute,
+  find,
+  helm,
+  inputs,
+  render,
+} from './chart-test-helpers.mjs';
 
-const execute = promisify(execFile);
-const helm = process.env.HELM_BIN || 'helm';
-const chart = fileURLToPath(new URL('./chart', import.meta.url));
-const inputs = [
-  '--namespace',
-  'test-space',
-  '--set',
-  'server.image=server:test',
-  '--set',
-  'harness.image=harness:test',
-  '--set',
-  'model.id=test-model',
-  '--set',
-  'model.baseUrl=https://model.example/v1',
-  '--set',
-  'model.apiKey=fixture-key',
-];
-
-const renderRaw = async (args = [], baseInputs = inputs) => {
-  const { stdout } = await execute(helm, [
-    'template',
-    'fixture',
-    chart,
-    ...baseInputs,
-    ...args,
-  ]);
-  return stdout;
-};
+const applicationYmlPath = fileURLToPath(
+  new URL(
+    '../../packages/managed-agent-server/server/src/main/resources/application.yml',
+    import.meta.url,
+  ),
+);
 
 const renderNotes = async (args = [], baseInputs = inputs) => {
   const { stdout } = await execute(helm, [
@@ -63,22 +47,6 @@ const renderNotes = async (args = [], baseInputs = inputs) => {
   );
   return stdout.slice(index + marker.length);
 };
-
-const render = async (args = [], baseInputs = inputs) =>
-  parseAllDocuments(await renderRaw(args, baseInputs)).map((document) => {
-    assert.deepEqual(document.errors, []);
-    return document.toJSON();
-  });
-
-const find = (objects, kind, name) =>
-  objects.find(
-    (object) =>
-      object.kind === kind &&
-      (name === undefined || object.metadata?.name === name),
-  );
-
-const env = (container) =>
-  Object.fromEntries(container.env.map((item) => [item.name, item]));
 
 test('default render omits EventTransport env vars on server, harness, and web', async () => {
   const objects = await render([
@@ -216,13 +184,51 @@ test('multi-replica render with optional EventTransport injects server-only env 
     assert.deepEqual(keys, [], container.name);
   }
 
-  // NOTES output documents EventTransport endpoints, topic, TLS mode, and uninspected external Secret.
+  // NOTES output documents EventTransport endpoints, topic, TLS mode, ACL rotation rollout, and uninspected external Secret.
   const notes = await renderNotes(args);
   assert(notes.includes('rmq-proxy.rmq.svc.cluster.local:8081'));
   assert(notes.includes('qwen-events-prod'));
   assert(notes.includes('TLS: disabled'));
   assert(notes.includes('rmq-acl-secret'));
   assert(notes.includes('excluded from Kubernetes readiness probes'));
+  assert(
+    notes.includes('kubectl -n test-space rollout restart deployment/fixture'),
+  );
+});
+
+test('Helm EventTransport env vars match application.yml placeholders one-for-one', async () => {
+  const appConfig = parse(await readFile(applicationYmlPath, 'utf8'));
+  const eventTransportBlock =
+    appConfig?.qwen?.['managed-agent']?.['event-transport'];
+  assert(eventTransportBlock && typeof eventTransportBlock === 'object');
+  const expectedEnvVars = Object.values(eventTransportBlock)
+    .map((value) => {
+      const match = String(value).match(/^\$\{([A-Z0-9_]+):/);
+      assert(
+        match,
+        `Expected placeholder env var in application.yml, got: ${value}`,
+      );
+      return match[1];
+    })
+    .sort();
+
+  const objects = await render([
+    '--set',
+    'eventTransport.enabled=true',
+    '--set',
+    'eventTransport.endpoints=rmq-proxy:8081',
+    '--set',
+    'eventTransport.namespace=rmq-ns-1',
+    '--set',
+    'eventTransport.existingSecret=rmq-acl',
+  ]);
+  const [server] = find(objects, 'Deployment', 'fixture').spec.template.spec
+    .containers;
+  const renderedEnvVars = Object.keys(env(server))
+    .filter((key) => key.startsWith('QWEN_MANAGED_AGENT_EVENT_TRANSPORT_'))
+    .sort();
+
+  assert.deepEqual(renderedEnvVars, expectedEnvVars);
 });
 
 test('EventTransport without namespace or existingSecret omits those env vars (including null overrides)', async () => {
@@ -269,6 +275,7 @@ test('EventTransport without namespace or existingSecret omits those env vars (i
     const notes = await renderNotes(args);
     assert(!notes.includes('<nil>'));
     assert(!notes.includes('could not inspect external EventTransport Secret'));
+    assert(!notes.includes('rollout restart deployment/fixture'));
   }
 
   // Disabled with null existingSecret still renders cleanly.

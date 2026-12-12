@@ -71,7 +71,7 @@ public final class RocketMqEventClients {
             String lastError) {
     }
 
-    private record EndpointConfig(
+    record EndpointConfig(
             String endpoints,
             String topic,
             String namespace,
@@ -88,8 +88,8 @@ public final class RocketMqEventClients {
                     StringUtils.trimToEmpty(config.getTopic()),
                     StringUtils.trimToEmpty(config.getNamespace()),
                     config.isSslEnabled(),
-                    StringUtils.defaultString(config.getAccessKey()),
-                    StringUtils.defaultString(config.getSecretKey()),
+                    StringUtils.trimToEmpty(config.getAccessKey()),
+                    StringUtils.trimToEmpty(config.getSecretKey()),
                     config.getCapabilityProbeGroup(),
                     config.getWakeBootstrapLiteTopic(),
                     config.getWakeBootstrapGroup(),
@@ -512,9 +512,19 @@ public final class RocketMqEventClients {
         }
         long nextDelayMs = TimeUnit.NANOSECONDS.toMillis(delayNanos);
         if (nextState == State.DEGRADED_MISCONFIGURED) {
-            LOG.error("event-transport reconnect attempt {} rejected by broker at {} on topic {} (retrying in {} ms);"
-                    + " traffic remains disabled: {}", attempt, cfg.endpoints(), cfg.topic(), nextDelayMs, summary,
-                    failure);
+            if (previous != nextState) {
+                LOG.error("event-transport reconnect attempt {} rejected by broker at {} on topic {}"
+                        + " (retrying in {} ms); traffic remains disabled: {}",
+                        attempt, cfg.endpoints(), cfg.topic(), nextDelayMs, summary, failure);
+            } else if (attempt == 1L || attempt % 5L == 0L) {
+                LOG.warn("event-transport reconnect attempt {} still rejected by broker at {} on topic {}"
+                        + " (retrying in {} ms); traffic remains disabled: {}",
+                        attempt, cfg.endpoints(), cfg.topic(), nextDelayMs, summary);
+            } else {
+                LOG.debug("event-transport reconnect attempt {} still rejected by broker at {} on topic {}"
+                        + " (retrying in {} ms); traffic remains disabled: {}",
+                        attempt, cfg.endpoints(), cfg.topic(), nextDelayMs, summary);
+            }
         } else if (previous != nextState || attempt == 1L || attempt % 5L == 0L) {
             LOG.warn("event-transport broker still unreachable at {} on topic {} (attempt {}, retrying in {} ms): {}",
                     cfg.endpoints(), cfg.topic(), attempt, nextDelayMs, summary);
@@ -687,6 +697,24 @@ public final class RocketMqEventClients {
             probe.subscribeLite(CAPABILITY_PROBE_LITE);
             probe.unsubscribeLite(CAPABILITY_PROBE_LITE);
         } catch (Exception failure) {
+            if (hasCause(failure, InternalErrorException.class, ProxyTimeoutException.class)) {
+                throw new IllegalStateException("the event-transport broker"
+                        + " could not run the LiteTopic capability probe on topic " + topic
+                        + ": check the broker's disk space, message store and HA"
+                        + " state, and the proxy-to-broker path, not LiteTopic support",
+                        failure);
+            }
+            if (hasCause(failure, TooManyRequestsException.class,
+                    LiteTopicQuotaExceededException.class,
+                    LiteSubscriptionQuotaExceededException.class,
+                    UnauthorizedException.class,
+                    ForbiddenException.class)) {
+                throw new IllegalStateException("the event-transport broker"
+                        + " answered and refused the LiteTopic capability probe on"
+                        + " topic " + topic + ": check the broker's ACL credentials,"
+                        + " quota and flow control, not LiteTopic support",
+                        failure);
+            }
             if (isUnreachable(failure)) {
                 throw brokerUnreachable(cfg, "LiteTopic capability probe", failure);
             }
@@ -700,6 +728,19 @@ public final class RocketMqEventClients {
                     + "); check qwen.managed-agent.event-transport.endpoints",
                     failure);
         }
+    }
+
+    @SafeVarargs
+    private static boolean hasCause(Throwable failure, Class<? extends Throwable>... types) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable current = failure; current != null && visited.add(current); current = current.getCause()) {
+            for (Class<? extends Throwable> type : types) {
+                if (type.isInstance(current)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static void verifyTopicAcceptsLiteMessages(

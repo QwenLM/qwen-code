@@ -326,12 +326,17 @@ kubectl -n qwen-managed-agent create secret generic rocketmq-acl \
   --from-literal=secret-key=<rocketmq-secret-key>
 ```
 
-在部署 values 文件中启用 EventTransport（空库首次安装仍建议保持 `server.replicas: 1`
-完成 Flyway V1 初始化后再扩为多副本）：
+轮换 `eventTransport.existingSecret` 中的 `access-key` 或 `secret-key` 后，需要
+重启服务端 Deployment（`kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`）
+才会生效，因为 Kubernetes 仅在容器启动时读取 `secretKeyRef` 环境变量。
+
+在部署 values 文件中启用 EventTransport（空库首次安装保持 `server.replicas: 1`
+以完成 Flyway V1 初始化，就绪后再扩为 `2` 及以上多副本）：
 
 ```yaml
 server:
-  replicas: 2
+  # 空库首次安装保持 1（完成 Flyway V1 初始化），就绪后扩至 2 及以上。
+  replicas: 1
 harness:
   replicas: 2
 eventTransport:
@@ -368,9 +373,9 @@ eventTransport:
    部署，执行 `smoke.mjs` 验证跨副本正常完成 Turn，并确认服务端日志无 EventTransport
    告警（开启健康详情时也可通过 `port-forward` 查看 `/actuator/health`）。
 2. 验证 broker 不可达韧性：使用临时 `NetworkPolicy` 阻断服务端 Pod 访问 RocketMQ
-   proxy，执行 `kubectl rollout restart deployment/managed-agent`，确认新服务端 Pod
-   正常进入 `Ready`、日志出现 `event-transport broker unreachable` 且 `smoke.mjs` 仍可
-   完成 Turn；随后解除阻断，确认无需重启 Pod 即可在日志中看到
+   proxy，执行 `kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`，
+   确认新服务端 Pod 正常进入 `Ready`、日志出现 `event-transport broker unreachable` 且
+   `smoke.mjs` 仍可完成 Turn；随后解除阻断，确认无需重启 Pod 即可在日志中看到
    `event-transport connected to broker`。
 
 ## 验证 Session

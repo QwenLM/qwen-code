@@ -380,12 +380,20 @@ kubectl -n qwen-managed-agent create secret generic rocketmq-acl \
   --from-literal=secret-key=<rocketmq-secret-key>
 ```
 
-Enable EventTransport in your values file (keep `server.replicas: 1` for the
-initial empty-database Flyway V1 install, then scale `server.replicas` up):
+Rotating `access-key` or `secret-key` in `eventTransport.existingSecret` takes
+effect only after restarting the server Deployment
+(`kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`),
+because Kubernetes reads `secretKeyRef` environment variables at container
+start.
+
+Enable EventTransport in your values file (start with `server.replicas: 1` for
+the initial empty-database Flyway V1 install, then scale `server.replicas` to
+`2` or more once ready):
 
 ```yaml
 server:
-  replicas: 2
+  # Keep 1 for the initial empty-database Flyway V1 install, then scale to 2+ once Ready.
+  replicas: 1
 harness:
   replicas: 2
 eventTransport:
@@ -428,8 +436,9 @@ To verify multi-replica EventTransport behavior in a real cluster:
    warnings (or inspect `/actuator/health` via `port-forward` if health details
    are enabled).
 2. Verify broker-outage resilience by blocking server Pod egress to the
-   RocketMQ proxy (for example with a temporary `NetworkPolicy`), rolling
-   `deployment/managed-agent`, confirming new server Pods become `Ready` with
+   RocketMQ proxy (for example with a temporary `NetworkPolicy`), running
+   `kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`,
+   confirming new server Pods become `Ready` with
    `event-transport broker unreachable` in server logs while `smoke.mjs` still
    completes Turns, then removing the egress block and confirming server logs
    report `event-transport connected to broker` without restarting Pods.
