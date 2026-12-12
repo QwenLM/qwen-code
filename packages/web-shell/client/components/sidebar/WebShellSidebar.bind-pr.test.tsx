@@ -1980,11 +1980,11 @@ describe('WebShellSidebar bind PR', () => {
     // The newest copy of #401 is merged, so no autofix is offered for it at
     // all; each active PR is offered once, newest binding first.
     expect(prItems).toEqual([
-      'Autofix PR #403 in this session',
-      'Autofix PR #404 in this session',
+      'Watch and fix PR #403 in this session',
+      'Watch and fix PR #404 in this session',
     ]);
 
-    act(() => click(menuItem(menu, 'Autofix PR #403 in this session')!));
+    act(() => click(menuItem(menu, 'Watch and fix PR #403 in this session')!));
     await flushSidebar();
     expect(startInSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/403 --in-place --watch',
