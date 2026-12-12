@@ -606,7 +606,8 @@ export function TrajectoryDetail({
   /** For a turn, its prompt; absent when the window cut the turn's head off. */
   row?: TrajectoryRow;
   rows?: readonly TrajectoryRow[];
-  onLocateChat?: (row: TrajectoryRow) => boolean;
+  /** Resolves once the transcript has answered, which can take a layout pass. */
+  onLocateChat?: (row: TrajectoryRow) => boolean | Promise<boolean>;
   turn?: TrajectoryTurn;
   lifecycle?: TrajectoryLifecycleEntry;
   execution?: TrajectoryExecutionRow;
@@ -853,9 +854,11 @@ export function TrajectoryDetail({
               <>
                 <button
                   type="button"
-                  onClick={() =>
-                    setMissing(onLocateChat(row) ? undefined : row)
-                  }
+                  onClick={() => {
+                    void Promise.resolve(onLocateChat(row)).then((found) => {
+                      if (alive.current) setMissing(found ? undefined : row);
+                    });
+                  }}
                 >
                   {t('trajectory.link.chat')}
                 </button>

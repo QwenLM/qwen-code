@@ -175,7 +175,11 @@ it('puts an edit diff ahead of raw arguments and reports an unavailable chat tar
   const jump = [...container.querySelectorAll('button')].find(
     (b) => b.textContent === 'Show in chat',
   );
-  act(() => jump!.click());
+  // The transcript answers after a layout pass, so the notice follows it.
+  await act(async () => {
+    jump!.click();
+    await Promise.resolve();
+  });
   expect(container.textContent).toContain('No unique match');
 });
 

@@ -65,6 +65,50 @@ describe('chat jump landing', () => {
     expect(text(selected)).toContain('Read note');
   });
 
+  it('still locates over rows retained after a failed refresh', async () => {
+    let fail = false;
+    const loadPage = async () => {
+      if (fail) throw new Error('offline');
+      return page([toolCall('call_1', 'read_file', 'Read note', 'r1')]);
+    };
+    const consume = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const draw = (target?: { callId: string }) =>
+      act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <TrajectoryPanel
+              loadPage={loadPage}
+              navigation={{
+                sessionId: 's',
+                loader: loadPage,
+                ...(target ? { target } : {}),
+                consume,
+                locate: () => true,
+              }}
+            />
+          </I18nProvider>,
+        ),
+      );
+    await draw();
+    fail = true;
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Refresh"]')!
+        .click(),
+    );
+    expect(container.querySelector('[data-row-key]')).not.toBeNull();
+    // The records are still on screen, so a jump must still land on them.
+    await draw({ callId: 'call_1' });
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(text(container.querySelector('[data-selected="true"]'))).toContain(
+      'Read note',
+    );
+  });
+
   it('clears the execution selection when the target matches nothing', async () => {
     const loadPage = async () =>
       page([toolCall('call_1', 'read_file', 'Read note', 'r1')]);

@@ -1356,13 +1356,12 @@ export function TrajectoryPanel({
   }, [selectedKey]);
   const consumed = useRef<TrajectoryNavigation['target']>(undefined);
   useEffect(() => {
-    // A failed first read leaves no rows to search. Consuming the target there
-    // would spend the jump on an empty window and leave the retry with nothing
-    // to select, so the target waits for records instead.
+    // Rows are the precondition, not a clean status: a failed first read has
+    // nothing to search, and spending the jump there would leave the retry
+    // with no target. A failed refresh over retained rows can still locate.
     if (
       !navigation?.target ||
       navigation.target === consumed.current ||
-      status !== 'ready' ||
       !trajectory?.rows.length
     )
       return;
@@ -1374,12 +1373,12 @@ export function TrajectoryPanel({
     if (key) selectSpan(key);
     else {
       setSelectedKey(undefined);
-      // The docked inspector renders in place of the table on a narrow panel;
-      // leaving an execution selected would keep the list inert with no way
-      // back after a jump that matched nothing.
-      setExecutionSelection(undefined);
+      // Only the docked inspector replaces the table, so only there would a
+      // kept execution selection leave the list inert with no way back. Beside
+      // the table it is the reader's own selection and stays.
+      if (!wide) setExecutionSelection(undefined);
     }
-  }, [navigation, status, trajectory, selectSpan]);
+  }, [navigation, trajectory, selectSpan, wide]);
 
   useLayoutEffect(() => {
     const key = pendingRevealRef.current;

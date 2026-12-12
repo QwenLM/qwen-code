@@ -20,7 +20,7 @@ export interface TrajectoryNavigation {
   loader: TrajectoryPageLoader;
   target?: ChatTarget;
   consume: () => void;
-  locate: (row: TrajectoryRow) => boolean;
+  locate: (row: TrajectoryRow) => boolean | Promise<boolean>;
 }
 
 function intersects(
@@ -41,7 +41,7 @@ function sameOccurrence(
   right: readonly string[] | undefined,
 ) {
   if (!left?.length || !right?.length) return true;
-  return intersects(left, right as string[]);
+  return intersects(left, right);
 }
 
 export function trajectoryTarget(

@@ -26884,17 +26884,30 @@ export function App({
             if (currentSessionIdRef.current !== trajectorySession) return false;
             const hit = chatTarget(messagesRef.current, row);
             if (!hit) return false;
-            // Give the transcript its width back before measuring: a scroll
-            // taken while the panel still covers the list lands at an offset
-            // that is wrong once the layout settles.
+            // The list renders a folded projection of these messages, so a
+            // match here is not proof the row can be reached. Ask it first and
+            // report its answer; claiming success would swallow the failure.
+            // Give the transcript its width back before measuring: the offset
+            // taken while the panel still covers the list is wrong once the
+            // layout settles, and a row the folded list cannot reach yet may
+            // become reachable after it. Answer only after that pass.
             if (useFloatingArtifactPanel) closeArtifactPanel();
             else setArtifactPanelFullscreen(false);
             const session = trajectorySession;
-            requestAnimationFrame(() => {
-              if (currentSessionIdRef.current !== session) return;
-              messageListRef.current?.scrollToMessage(hit.id, hit.callId);
+            return new Promise<boolean>((resolve) => {
+              requestAnimationFrame(() => {
+                if (currentSessionIdRef.current !== session) {
+                  resolve(false);
+                  return;
+                }
+                resolve(
+                  messageListRef.current?.scrollToMessage(
+                    hit.id,
+                    hit.callId,
+                  ) === true,
+                );
+              });
             });
-            return true;
           },
         }
       : undefined;
