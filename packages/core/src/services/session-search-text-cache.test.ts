@@ -88,8 +88,8 @@ describe.skipIf(!hasLocalScanner)(
       vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
       vi.stubEnv('QWEN_SESSION_SEARCH_MIN_BYTES', '0');
       resetSessionScannerCacheForTesting();
-      // Tests that assert builder scheduling opt back in explicitly so detached
-      // builds never race synchronous `buildCache()` calls.
+      // Tests that assert builder scheduling opt back in explicitly so
+      // background builds never race synchronous `buildCache()` calls.
       setSessionSearchTextBuildForTesting(false);
       spawnArgs = [];
       const realSpawn: SessionSearchSpawn = spawn;
@@ -408,14 +408,21 @@ describe.skipIf(!hasLocalScanner)(
         fireDeadline?.();
         expect(builderChildren[0].kill).toHaveBeenCalledWith('SIGTERM');
 
-        const nowSpy = vi
-          .spyOn(Date, 'now')
-          .mockReturnValue(Date.now() + 120_000);
-        await search('needle');
-        expect(builderChildren).toHaveLength(2);
-        nowSpy.mockRestore();
-        builderChildren[0].emit('close', null, 'SIGTERM');
-        builderChildren[1].emit('close', 0, null);
+        const baseNow = Date.now();
+        const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 120_000);
+        try {
+          await search('needle');
+          expect(builderChildren).toHaveLength(2);
+          // A late `close` from the timed-out child must not release the
+          // replacement build's in-flight slot.
+          builderChildren[0].emit('close', null, 'SIGTERM');
+          nowSpy.mockReturnValue(baseNow + 240_000);
+          await search('needle');
+          expect(builderChildren).toHaveLength(2);
+          builderChildren[1].emit('close', 0, null);
+        } finally {
+          nowSpy.mockRestore();
+        }
       } finally {
         setTimeoutSpy.mockRestore();
         setSessionSearchTextBuildForTesting(false);

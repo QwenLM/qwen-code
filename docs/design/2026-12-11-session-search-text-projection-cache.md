@@ -284,15 +284,16 @@ and ignores exit codes so it never gates or retires the helper binary.
   sessions; it reaches deeper as the background builder warms the cache. This is
   deliberate: it trades instant full coverage for a bounded worst case and no
   search-path regression.
-- **Background disk work.** The builder reads up to 1 GiB per invocation, at most
-  once per minute per cache directory. The 5-minute deadline is enforced by the
+- **Background disk work.** The builder reads up to 1 GiB per invocation,
+  throttled to at most once per minute per cache directory (tracked in a
+  bounded 256-entry table). The 5-minute deadline is enforced by the
   spawning parent, not by the builder. Both the child and the deadline timer are
   unref'd — two separate unrefs, each load-bearing — so neither holds the process
   open, which also means a one-shot CLI can exit before the timer fires and leave
   a byte-bounded, not wall-clock-bounded, build running. The child is not
-  `detached`: it shares the parent's process group, so an interrupt still reaches
-  it. An orphan left behind stays safe: its `.tmp` may be reclaimed by another
-  process's prune, and its rename then simply fails.
+  `detached`: it shares the parent's process group, so a foreground terminal
+  interrupt still reaches it. An orphan left behind stays safe: its `.tmp` may
+  be reclaimed by another process's prune, and its rename then simply fails.
 - **Disk growth.** Bounded by the per-sidecar cap, the entry count cap, the total
   byte cap and orphan pruning. At the measured 0.51% text ratio the whole store
   projects to roughly 0.5% of its raw size.
@@ -308,26 +309,29 @@ and ignores exit codes so it never gates or retires the helper binary.
   classification; `create_new_nofollow` refusing existing files, live symlinks,
   and dangling symlinks (with mode `0600` positive control); planted symlink at
   `.qst` replaced without touching its target; oversized projections and owners
-  > 64 KiB refused; a planted sidecar above the read cap refused before any byte
-  > is read, with an at-cap positive control; incremental 16 MiB cap abort
-  > writing 80-byte `QSS1` skip markers that `parse_header` refuses while
-  > `build-search-text` skips with 0 bytes; build budget skipping current entries
-  > and resuming across runs; single-file `oversize` reporting; deterministic
-  > mtime-desc raw-slot assignment under parallel workers; the shared
-  > `ProbeQueue` claim boundary (size threshold and thread count), its idle
-  > predicate, and that slot claiming consults the same listing-time `fans_out`
-  > predicate that sizes the worker pool; the shared pool-width decision widens
-  > to the full thread count for a fan-out run and otherwise caps at the file
-  > count.
+  over 64 KiB refused; a planted sidecar above the read cap refused before any
+  byte is read, with an at-cap positive control; incremental 16 MiB cap abort
+  writing 80-byte `QSS1` skip markers that `parse_header` refuses while
+  `build-search-text` skips with 0 bytes; build budget skipping current entries
+  and resuming across runs; single-file `oversize` reporting; deterministic
+  mtime-desc raw-slot assignment under parallel workers; the shared
+  `ProbeQueue` claim boundary (size threshold and thread count), its idle
+  predicate, and that slot claiming consults the same listing-time `fans_out`
+  predicate that sizes the worker pool; the shared pool-width decision widens
+  to the full thread count for a fan-out run and otherwise caps at the file
+  count; the `LargeProbeOutcome::Immediate` arm of the projection search loop
+  returns a probe-region match and releases its probe slot without hanging.
 - A Rust parity test asserts that for a diverse corpus (CJK, Greek final sigma,
   `İ`, Kelvin sign, escaped quotes, lone surrogates, `displayText`, hook context,
   subtype, multi-part, and cross-part queries) every match the raw fold reports
   survives in the projection fold, with anti-vacuity guards on the number of
   checks, hits, distinct hitting queries, and explicit cross-part hits.
 - TypeScript tests: cold search answers from the legacy matcher and schedules a
-  throttled, in-flight-deduplicated background build; the build deadline timer is
-  unref'd, kills a stalled child and frees the in-flight slot so a later search
-  can warm again; warm search reuses the
+  throttled, in-flight-deduplicated background build; the build spawn is not
+  `detached` with `ignore` stdio, its deadline timer is unref'd, kills a stalled
+  child and frees the in-flight slot so a later search can warm again, and a
+  late `close` from the timed-out child does not clear the replacement build's
+  in-flight slot; warm search reuses the
   projection without rewriting it (sidecar inode stability); stale-candidate
   rejection; append extension parsing only the appended region; truncation,
   same-size/same-mtime inode swap, sub-second nanosecond mtime change, and

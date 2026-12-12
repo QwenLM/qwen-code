@@ -276,7 +276,7 @@ describe.skipIf(!hasLocalScanner)(
         (f) => fs.statSync(path.join(cacheDir(), f)).ino,
       );
 
-      // Enable the detached builder so the negative assertion is non-vacuous.
+      // Enable the background builder so the negative assertion is non-vacuous.
       setSessionSearchTextBuildForTesting(true);
       const realSpawn: SessionSearchSpawn = spawn;
       const builderSpawns: string[][] = [];
