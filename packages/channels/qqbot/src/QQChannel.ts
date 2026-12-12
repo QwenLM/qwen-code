@@ -17,6 +17,7 @@ import {
   ChannelProactiveDeliveryError,
   SessionRouter,
   getGlobalQwenDir,
+  getWorkspaceScopeDirName,
   sanitizeSenderName,
   sanitizePromptText,
   sanitizeLogText,
@@ -4885,7 +4886,13 @@ export class QQChannel extends ChannelBase {
           writeFileSync(
             tmpPath,
             JSON.stringify(
-              appendPurgeRecord(earlier, this.name, scope, doomed),
+              appendPurgeRecord(
+                earlier,
+                this.name,
+                getWorkspaceScopeDirName(this.config.cwd),
+                scope,
+                doomed,
+              ),
               null,
               2,
             ),

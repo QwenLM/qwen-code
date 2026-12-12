@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { join } from 'node:path';
 import {
   SessionRouter,
+  getWorkspaceScopeDirName,
   singleScopeRoutingKey,
   unwrapMessageRoutingKey,
   wrapMessageRoutingKey,
@@ -2138,36 +2139,9 @@ describe('purgeSingleScopeOrphans', () => {
     expect(records[1].routes[0].sessionId).toBe('user-era-1');
   });
 
-  it('keeps the last 20 purges per channel and preserves untagged records', () => {
-    // Both names map to the same file. Only qa:pilot is at its limit.
-    const prior = Array.from({ length: 20 }, (_v, i) => ({
-      channelName: 'qa:pilot',
-      purgedAt: new Date(i).toISOString(),
-      sessionScope: 'thread',
-      routes: [{ kind: 'user', sessionId: `prior-${i}` }],
-    }));
-    const legacy = { routes: [{ sessionId: 'legacy' }] };
-    const sibling = {
-      channelName: 'qa_pilot',
-      routes: [{ sessionId: 'other' }],
-    };
-    const path = join(
-      '/tmp/test-qwen',
-      'channels',
-      'qa_pilot-sessions-purged.json',
-    );
-    const files = new Map([
-      [
-        path,
-        JSON.stringify([
-          legacy,
-          prior[0],
-          prior[1],
-          sibling,
-          ...prior.slice(2),
-        ]),
-      ],
-    ]);
+  function mockPurgeLedger(filename: string, initial: unknown[]) {
+    const path = join('/tmp/test-qwen', 'channels', filename);
+    const files = new Map([[path, JSON.stringify(initial)]]);
     vi.mocked(writeFileSync).mockImplementation(((
       path: unknown,
       data: unknown,
@@ -2185,6 +2159,64 @@ describe('purgeSingleScopeOrphans', () => {
     vi.mocked(existsSync).mockImplementation((path: unknown) =>
       files.has(String(path)),
     );
+    return (): unknown[] => JSON.parse(files.get(path) as string);
+  }
+
+  it('keeps independent histories for the same channel name in two workspaces', () => {
+    const legacy = { channelName: 'test-bot', routes: [{ sessionId: 'old' }] };
+    const readLedger = mockPurgeLedger('test-bot-sessions-purged.json', [
+      legacy,
+    ]);
+    function purge(cwd: string, sessionId: string) {
+      const router = {
+        getAll: () => [{ key: 'test-bot:__single__', sessionId }],
+        removeSessionId: vi.fn(() => true),
+      };
+      callPurge(
+        makeChannelWithRouter(router, { cwd, purgeLegacySessions: true }),
+      );
+    }
+
+    purge('/a/app', 'a');
+    const first = readLedger()[1];
+    expect(first).toMatchObject({ routes: [{ sessionId: 'a' }] });
+    for (let i = 1; i <= 20; i++) purge('/b/app', `b-${i}`);
+    expect(readLedger()).toHaveLength(22);
+    expect(readLedger().slice(0, 2)).toEqual([legacy, first]);
+
+    purge('/b/app/', 'b-21');
+    expect(readLedger()).toMatchObject([
+      legacy,
+      first,
+      ...Array.from({ length: 20 }, (_, i) => ({
+        routes: [{ sessionId: `b-${i + 2}` }],
+      })),
+    ]);
+  });
+
+  it('keeps the last 20 purges per channel and preserves untagged records', () => {
+    // Both names map to the same file. Only qa:pilot is at its limit.
+    const workspaceScope = getWorkspaceScopeDirName('/tmp');
+    const prior = Array.from({ length: 20 }, (_v, i) => ({
+      channelName: 'qa:pilot',
+      workspaceScope,
+      purgedAt: new Date(i).toISOString(),
+      sessionScope: 'thread',
+      routes: [{ kind: 'user', sessionId: `prior-${i}` }],
+    }));
+    const legacy = { routes: [{ sessionId: 'legacy' }] };
+    const sibling = {
+      channelName: 'qa_pilot',
+      workspaceScope,
+      routes: [{ sessionId: 'other' }],
+    };
+    const readLedger = mockPurgeLedger('qa_pilot-sessions-purged.json', [
+      legacy,
+      prior[0],
+      prior[1],
+      sibling,
+      ...prior.slice(2),
+    ]);
 
     const removeSessionId = vi.fn(() => true);
     const router = {
@@ -2206,7 +2238,7 @@ describe('purgeSingleScopeOrphans', () => {
       ),
     );
 
-    const records: unknown[] = JSON.parse(files.get(path) as string);
+    const records = readLedger();
     expect(records.slice(0, -1)).toEqual([
       legacy,
       prior[1],
@@ -2215,6 +2247,7 @@ describe('purgeSingleScopeOrphans', () => {
     ]);
     expect(records.at(-1)).toMatchObject({
       channelName: 'qa:pilot',
+      workspaceScope,
       routes: [{ sessionId: 'user-era-1' }],
     });
   });
