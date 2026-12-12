@@ -29,21 +29,50 @@ describe('specialized workflow triggers', () => {
       const workflow = parse(
         readFileSync('.github/workflows/verify-landlock-helper.yml', 'utf8'),
       );
-      expect(workflow.on[event].paths).toEqual(
-        expect.arrayContaining(['package.json', 'pnpm-lock.yaml']),
-      );
+      expect(workflow.on[event].paths).toEqual([
+        '.github/workflows/verify-landlock-helper.yml',
+        'packages/core/vendor/landlock-run/**',
+        'scripts/build_landlock_run.mjs',
+        'scripts/tests/stdio-relay.test.py',
+        'scripts/tests/sandbox-stdio.test.py',
+        'scripts/tests/native-sandbox-cli.mjs',
+        'scripts/tests/managed-private-root-bwrap-linux.test.mjs',
+        'packages/core/src/sandbox/**',
+        'packages/cli/src/commands/sandbox*',
+        'packages/cli/src/config/**',
+        'packages/settings/src/config/**',
+        'packages/cli/src/utils/write-with-backup*',
+        'packages/settings/src/utils/write-with-backup*',
+        'packages/cli/src/utils/flush-output*',
+        'integration-tests/fake-openai-server.ts',
+        'packages/core/src/services/shellExecutionService.ts',
+        'packages/core/src/tools/shell.ts',
+        'packages/cli/src/nonInteractive/io/BaseJsonOutputAdapter.ts',
+        'esbuild.config.js',
+        'scripts/copy_bundle_assets.js',
+        'scripts/prepare.js',
+        'package.json',
+        'pnpm-lock.yaml',
+        '!**/*.md',
+        '!packages/**/*.test.*',
+        '!packages/**/*.spec.*',
+        '!packages/**/__tests__/**',
+        '!packages/**/__snapshots__/**',
+      ]);
     },
   );
 
   it.each(['mobile-shell', 'sdk-python', 'verify-landlock-helper'])(
-    'groups %s PR updates together and keeps distinct push commits queued',
+    'groups %s by PR, push commit or individual manual run',
     (file) => {
       const workflow = parse(
         readFileSync(`.github/workflows/${file}.yml`, 'utf8'),
       );
       expect(workflow.concurrency).toEqual({
         group:
-          '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}',
+          file === 'sdk-python'
+            ? '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}'
+            : "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.run_id) || github.sha }}",
         'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
       });
     },

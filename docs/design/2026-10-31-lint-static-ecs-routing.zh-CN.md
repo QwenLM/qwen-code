@@ -10,7 +10,14 @@
 
 ## 改了什么
 
-`classify_pr` 的 `pick_runner` 从 `AUTHOR_ASSOCIATION` 推导出 `trusted_author`
+`pick_runner` 通过 runner 提供的 `GITHUB_REPOSITORY` 判断工作流在哪个仓库运行。
+在 `QwenLM/qwen-code` 以外的仓库中，所有事件都禁用两个 ECS 池，三个输出均为
+`ubuntu-latest`，即使 fork 所有者手动指定自托管 runner 也一样。
+Windows 任务单独检查 `github.repository`，在 fork 中手动触发、定时运行或由合并队列
+触发时均使用 `windows-2022`。
+从 fork 向上游提交的 PR 在 `QwenLM/qwen-code` 中运行，遵循下方规则。
+
+在 `QwenLM/qwen-code` 内，`pick_runner` 从 `AUTHOR_ASSOCIATION` 推导出 `trusted_author`
 （`OWNER`、`MEMBER` 或 `COLLABORATOR` 为 `true`，其余为 `false`）并发布三套路由。
 常驻机群（persistent fleet）的分配统一取自解析好的 `fleet_runner` 阶梯
 （`["self-hosted", "linux", "x64", "ecs-qwen"]`，或当 `LINUX_RUNNER_FLEET=arm64`
@@ -37,9 +44,8 @@
 `classify_pr` 的 `runs-on` 上加入了 `github.repository == 'QwenLM/qwen-code'`
 合取项：门禁很轻量，不可信 fork 排 hosted 队的延迟可以接受，默认把未评审 fork
 挡在持久池外是值得的，同时避免名为 `qwen-code` 的 fork 在不可达的上游池上无限排队。
-这是吞吐策略，不是围栏——fork 能改写这条 `runs-on`（见下方残余面说明）。注意
-`pick_runner` 本身目前尚未携带 `github.repository == 'QwenLM/qwen-code'` 守卫
-（另见 #17222；PR #17231 已未合并关闭）。association 门禁仍在 `ubuntu_runner`
+这是吞吐策略，不是围栏——fork 能改写这条 `runs-on`（见下方残余面说明）。
+association 门禁仍在 `ubuntu_runner`
 （`integration_cli`、`web_shell_e2e_smoke` 及结果汇总 job）上约束常驻池执行，并
 在 `pr_test_runner` 与 `lint_runner` 上划分常驻机群与 `ecs-qwen-ephemeral` 路由。
 
@@ -239,9 +245,7 @@ lane。
   恰恰是没人会接走门禁的时候。
 - PR 自身 CI 在池上验证路由管道（作者是 collaborator，该运行中两个输出一致）；
   fork 分歧由路由回归矩阵证明，其首个线上端到端见证是下一个不可信 fork PR。
-- 另行拥有的后续：`pick_runner` 内部的仓库身份守卫（当前仅 `classify_pr`
-  自身的 `runs-on` 检查 `github.repository == 'QwenLM/qwen-code'`；PR #17231
-  未合并关闭后 #17222 仍处于开放状态）；磁盘下限门覆盖 `/tmp` inode；fleet
+- 后续工作包括让磁盘下限检查覆盖 `/tmp` inode、fleet
   metadata 加固；`test` 车道固定 `qwen-ci-home` 的持久化问题；若重新审视已接受的
   残余暴露面，则建隔离 fleet。2026-11-27 已落地：两条 ungated 车道的热共享 pnpm store，通过
   `XDG_DATA_HOME` 并置于信任门控之后（见上文隔离边界）。该修订的初稿曾用
