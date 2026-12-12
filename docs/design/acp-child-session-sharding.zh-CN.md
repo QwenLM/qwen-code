@@ -2,8 +2,8 @@
 
 [English](acp-child-session-sharding.md) | [简体中文](acp-child-session-sharding.zh-CN.md)
 
-状态：已提出并实现（切片 S9）  
-日期：2026-12-11
+状态：已实现（切片 S9；已随 #19983 合入）  
+日期：2026-12-12
 
 ## 问题背景
 
@@ -56,7 +56,8 @@
 单工厂分片模式下，新会话创建（`doSpawn`）与冷恢复（`restoreSessionWithReplay`）遵循以下选槽流程：
 
 1. 计算每个已就绪槽位的实时负载：
-   `slotLoad(ci) = ci.sessionIds.size + ci.sessionSpawnsInFlight + ci.pendingRestoreIds.size + (ci.harness.shardReservations ?? 0)`。
+   `slotLoad(ci) = |ci.sessionIds ∪ ci.pendingRestoreIds| + ci.sessionSpawnsInFlight + (ci.harness.shardReservations ?? 0)`。
+   对 `sessionIds` 与 `pendingRestoreIds` 取并集，避免原地 rewind 中的会话被重复计数，同时独立的并发冷恢复仍各自计入。
    被选中的 live 槽位在调用方登记会话计数之前一直处于预留状态，因此并发选槽不会越过上限超接纳——与启动中槽位协调器使用的是同一套记账。
 2. 过滤合格槽位：
    - `handshakeComplete && !isDying && !retireWhenSessionsDrain && !emptyReapPending`
@@ -92,8 +93,8 @@
 - **严格会话亲和**：每个 `SessionEntry` 固定绑定其所属的 `entry.channel` 与 `entry.connection`，所有会话级操作（`sendPrompt`、`cancelSession`、`getSessionContext`、`setSessionModel`、`setSessionApprovalMode`、`closeSession`、`detachClient`、SSE 订阅等）一律通过 `entry.connection` / `channelInfoForEntry(entry)` 路由到所属槽位。
 - **工作区级广播扇出**：
   - `setUserLanguage` 与 `refreshExtensionsForAllSessions` 已遍历全部活跃槽位 / 连接。
-  - `workspaceCommand` 将 `workspaceReload`、`workspaceModelProvidersReload`、`workspaceSkillsRefresh`、`workspaceSessionWorkflow`、`workspaceMcpRestart`、`workspaceDirectories` 与 `projectHooksApprove` 扇出到除主控制通道外的所有活跃兄弟槽位。对 `qwen/permissions/setRules` 与 `workspaceDirectories`，先由主通道落盘生效，再向兄弟槽位发送不取消进行中任务的 `workspaceChange`（`kind: 'permissions'` / `'directories'`、`tightening: false`）从磁盘同步或重放单条目录变更，避免多子进程并发写文件；`projectHooksApprove` 仅修改内存审批状态，直接广播。非 Skills 广播结果会跨槽位汇总 `configsRefreshed/Failed`、`sessionsRefreshed/Failed`、`sessionsSkipped`、`warnings` 与 `errors`，避免主槽位成功掩盖兄弟槽位的局部失败。
-  - 安全相关扇出（`permissions`、`directories`、`projectHooksApprove`、MCP `manage` 与运行时 MCP `remove`）采用**失败闭合**：任一兄弟槽位拒绝或超时，bridge 会终止该未确认槽位（`retireUnacknowledged`），使其会话无法继续使用过期权限/工具，并返回 `WorkspaceChangePartiallyAppliedError`。普通 reload 扇出仍为 best-effort。
+  - `workspaceCommand` 将 `workspaceReload`、`workspaceModelProvidersReload`、`workspaceSkillsRefresh`、`workspaceSessionWorkflow`、`workspaceMcpRestart`、`workspaceDirectories` 与 `projectHooksApprove` 扇出到除主控制通道外的所有活跃兄弟槽位。对 `qwen/permissions/setRules` 与 `workspaceDirectories`，先由主通道落盘生效，再向兄弟槽位发送不取消进行中任务的 `workspaceChange`（`kind: 'permissions'` / `'directories'`、`tightening: false`）从磁盘同步或重放单条目录变更，避免多子进程并发写文件；`projectHooksApprove` 仅修改内存审批状态，直接广播。广播结果（含 skills refresh）会跨槽位汇总 `configsRefreshed/Failed`、`sessionsRefreshed/Failed`、`sessionsSkipped`、`warnings` 与 `errors`，避免主槽位成功掩盖兄弟槽位的局部失败。
+  - 安全相关与设置重载扇出（`permissions`、`directories`、`projectHooksApprove`、非 `generatedUiOnly` 的设置 `workspaceReload`、MCP `manage` 与运行时 MCP `remove`）采用**失败闭合**：任一兄弟槽位拒绝或超时，bridge 会终止该未确认槽位（`retireUnacknowledged`），使其会话无法继续使用过期权限/设置/工具，并返回 `WorkspaceChangePartiallyAppliedError`。普通 reload 扇出仍为 best-effort。
   - `reloadWorkspaceMcp` 将 `workspaceMcpReload` 扇出到所有活跃兄弟槽位。
   - `manageMcpServer`（`approve` / `enable` / `disable` / `authenticate` / `clear-auth`）在主槽位完成后向兄弟槽位扇出仅运行时的 `workspaceChange`（`kind: 'mcpManage'`），使兄弟槽位收敛 live 工具状态而不重复落盘或发起第二次 OAuth。主槽位的状态刷新与 `mcp_server_changed` 广播在该扇出**之前**发布，因此扇出部分失败时客户端仍能看到主槽位已应用的变更。由于 OAuth 是异步完成的，请求时的 reconcile 到达兄弟槽位时服务器仍是 `pending`；当后续状态刷新观察到它离开 `pending`，桥会再扇出一次同样的 reconcile（尽力而为、仅告警），使兄弟槽位基于共享凭据收敛，而不是一直没有该服务器的工具直到下次新建会话。内部 runtime-change 处理器要求可信 daemon parent，并复用 agent 的 live MCP config 枚举器（bootstrap + discovery + 活跃会话），因此即使某槽位没有活跃会话也能收敛。兄弟槽位的目录变更同样应用到该槽位自己的 agent 级 config 与会话级 config，并给出与主槽位相同的「某会话仍保留该目录」告警。
   - skills refresh 中 reject 的兄弟槽位计入 `sessionsFailed` / `configsFailed`，使调用方的部分失败判定不会为从未刷新的槽位推进已应用状态。合并结果按主槽位观测到的值类型处理，因此 `sessionsRefreshed` 在 reload 下按 id 数组合并、在 skills 下按数值计数合并。

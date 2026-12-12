@@ -31,7 +31,6 @@ import {
   makeWorkflowApproval,
   channelWorkflowOrigin,
   setTestSession,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -3894,9 +3893,6 @@ describe('Session', () => {
     });
 
     it('adds the retry directive to repeated cut-off responses without stopping', async () => {
-      // The shared loop's scheduler counts refusals per batch, so it never
-      // reaches the directive across rounds.
-      pinLegacyLoop();
       const execute = useTool(core.Kind.Edit, 'write_file');
       mockChat.sendMessageStream = vi
         .fn()
@@ -3919,13 +3915,15 @@ describe('Session', () => {
       ).resolves.toEqual({ stopReason: 'end_turn' });
 
       expect(execute).not.toHaveBeenCalled();
-      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
-      const warned = JSON.stringify(
-        vi.mocked(mockChat.sendMessageStream).mock.calls[2][1].message,
-      );
-      expect(warned).toContain('RETRY LOOP DETECTED');
-      expect(warned).not.toContain('stops this turn');
-      expect(warned).not.toContain('parameter schema');
+      const sent = vi
+        .mocked(mockChat.sendMessageStream)
+        .mock.calls.map(([, request]) => JSON.stringify(request.message));
+      // The third refusal in a row carries the directive.
+      expect(
+        sent.map((message) => message.includes('RETRY LOOP DETECTED')),
+      ).toEqual([false, false, false, true]);
+      expect(sent[3]).not.toContain('stops this turn');
+      expect(sent[3]).not.toContain('parameter schema');
     });
 
     it('starts the count again after the model recovers', async () => {
