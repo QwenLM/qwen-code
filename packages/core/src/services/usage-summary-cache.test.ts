@@ -235,6 +235,28 @@ describe.skipIf(!native)('native usage checkpoints', () => {
       expect(actual).toEqual(await load());
     },
   );
+  it('keeps a files-stdin checkpoint usable after switching to native discovery', async () => {
+    vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', '9999');
+    fs.writeFileSync(file, header + row('a', 10));
+    const first = await load(true);
+    expect(first[0]?.requestExecutionIds).toBeUndefined();
+    _resetReplayCacheForTest();
+    vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', '0');
+    const wire = trace();
+    const open = vi.spyOn(fs.promises, 'open');
+    expect(await load(true)).toEqual(first);
+    expect(wire()).toContain('"st":"unchanged"');
+    expect(open.mock.calls.some(([p]) => p === file)).toBe(false);
+  });
+  it('isolates returned replay rows on both cold and warm reads', async () => {
+    fs.writeFileSync(file, header + row('a', 10));
+    for (const n of [42, 84]) {
+      const [record] = await load();
+      expect(record!.models['m']!.totalTokens).toBe(11);
+      record!.models['m']!.totalTokens = n;
+    }
+    expect((await load())[0]!.models['m']!.totalTokens).toBe(11);
+  });
   it('ignores a damaged checkpoint and honors the disk opt-out', async () => {
     fs.writeFileSync(file, header + row('a', 10));
     await load();

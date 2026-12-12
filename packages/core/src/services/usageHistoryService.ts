@@ -1274,40 +1274,20 @@ interface CandidateFileStats {
   nativeDev?: string;
   nativeIno?: string;
   nativeCtimeNs?: string;
-  ctimeMs?: number;
-}
-
-function candidateChangeTime(stats: CandidateFileStats): string | undefined {
-  if (stats.nativeCtimeNs !== undefined) return stats.nativeCtimeNs;
-  return stats.ctimeMs === undefined ? undefined : `ms:${stats.ctimeMs}`;
 }
 
 function statsDevIno(stats: CandidateFileStats): {
   dev?: string;
   ino?: string;
 } {
-  if (stats.nativeDev !== undefined && stats.nativeIno !== undefined) {
-    return { dev: stats.nativeDev, ino: stats.nativeIno };
-  }
-  const raw = stats as Partial<fs.Stats>;
-  if (
-    typeof raw.dev === 'number' &&
-    Number.isSafeInteger(raw.dev) &&
-    raw.dev >= 0 &&
-    typeof raw.ino === 'number' &&
-    Number.isSafeInteger(raw.ino) &&
-    raw.ino > 0
-  ) {
-    return { dev: String(raw.dev), ino: String(raw.ino) };
-  }
-  return {};
+  return { dev: stats.nativeDev, ino: stats.nativeIno };
 }
 
 function replayEntryIdentityMatches(
   cached: ReplayCacheEntry,
   stats: CandidateFileStats,
 ): boolean {
-  if (cached.ctime !== candidateChangeTime(stats)) return false;
+  if (cached.ctime !== stats.nativeCtimeNs) return false;
   if (cached.dev === undefined || cached.ino === undefined) return true;
   const current = statsDevIno(stats);
   if (current.dev === undefined || current.ino === undefined) return true;
@@ -2117,7 +2097,7 @@ async function rebuildFromSessionJsonl(
       fileSessionId: string;
       filePath: string;
       isRegularEntry: boolean;
-      stats: fs.Stats | undefined;
+      stats: CandidateFileStats | undefined;
       statError: unknown;
     };
     type DiscoveredDir = { files: DiscoveredFile[] } | { readError: unknown };
@@ -2189,9 +2169,21 @@ async function rebuildFromSessionJsonl(
       while (statCursor < statTasks.length) {
         const file = statTasks[statCursor++]!;
         try {
-          file.stats = await withDiscoverySlot(() =>
-            fs.promises.stat(file.filePath),
+          const st = await withDiscoverySlot(() =>
+            fs.promises.stat(file.filePath, { bigint: true }),
           );
+          const seconds = st.mtimeNs / 1_000_000_000n;
+          const nanos = st.mtimeNs % 1_000_000_000n;
+          file.stats = {
+            isFile: () => st.isFile(),
+            size: Number(st.size),
+            mtimeMs: Number(seconds) * 1000 + Number(nanos) / 1_000_000,
+            nativeMtimeSecs: Number(seconds),
+            nativeMtimeNanos: Number(nanos),
+            nativeDev: String(st.dev),
+            nativeIno: String(st.ino),
+            nativeCtimeNs: String(st.ctimeNs),
+          };
         } catch (e) {
           file.statError = e;
         }
@@ -2712,7 +2704,7 @@ async function rebuildFromSessionJsonl(
         if (nextCache && !rejectedSupplemental) {
           nextCache.set(filePath, {
             mtimeMs: stats.mtimeMs,
-            ctime: candidateChangeTime(stats),
+            ctime: stats.nativeCtimeNs,
             size: stats.size,
             ...(entryNativeMtimeSecs !== undefined &&
             entryNativeMtimeNanos !== undefined
@@ -2745,7 +2737,11 @@ async function rebuildFromSessionJsonl(
         if (entryOmittedExecutionIds) {
           omittedPaths.set(filePath, entryHasRequestExecutionIds);
         }
-        summarizedByPath.set(filePath, summarized);
+        // Register omission evidence on the caller's copy, never on cache-owned rows.
+        summarizedByPath.set(
+          filePath,
+          nextCache ? structuredClone(summarized) : summarized,
+        );
       } catch (e) {
         debugLogger.debug(
           `rebuildFromSessionJsonl: failed to process ${filePath}: ${e}`,
@@ -2812,7 +2808,10 @@ async function rebuildFromSessionJsonl(
           undefined,
           scopeArgs,
         );
-        summarizedByPath.set(filePath, hydrated);
+        summarizedByPath.set(
+          filePath,
+          nextCache ? structuredClone(hydrated) : hydrated,
+        );
         omittedPaths.delete(filePath);
         if (nextCache) {
           if (scopeArgs.rejectedSupplemental) {
@@ -2821,7 +2820,7 @@ async function rebuildFromSessionJsonl(
             const hydratedId = statsDevIno(stats);
             nextCache.set(filePath, {
               mtimeMs: stats.mtimeMs,
-              ctime: candidateChangeTime(stats),
+              ctime: stats.nativeCtimeNs,
               size: stats.size,
               ...(stats.nativeMtimeSecs !== undefined &&
               stats.nativeMtimeNanos !== undefined
