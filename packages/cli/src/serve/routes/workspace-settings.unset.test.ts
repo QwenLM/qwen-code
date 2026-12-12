@@ -591,13 +591,16 @@ describe('DELETE /workspaces/:workspace/settings', () => {
     const { app, persistSetting, invalidateServeFeaturesCache } =
       makeQualifiedApp();
 
-    expect(
-      (
-        await request(app).delete(
-          '/workspaces/secondary/settings?scope=user&key=ui.theme',
-        )
-      ).status,
-    ).toBe(400);
+    // Assert status and code together so a widened accepted-scope set fails
+    // with a diff that names the scope code, not a bare status mismatch.
+    const userScopeQuery = await request(app).delete(
+      '/workspaces/secondary/settings?scope=user&key=ui.theme',
+    );
+    expect({
+      status: userScopeQuery.status,
+      code: userScopeQuery.body.code,
+    }).toEqual({ status: 400, code: 'invalid_scope' });
+
     expect(
       (
         await request(app).delete(
@@ -650,6 +653,18 @@ describe('DELETE /workspaces/:workspace/settings', () => {
     );
     expect(untrustedRes.status).toBe(403);
     expect(untrusted.persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('refuses a user scope supplied in the body on the qualified route', async () => {
+    const { app, persistSetting } = makeQualifiedApp();
+    const res = await request(app)
+      .delete('/workspaces/secondary/settings?key=ui.theme')
+      .send({ scope: 'user' });
+    expect({ status: res.status, code: res.body.code }).toEqual({
+      status: 400,
+      code: 'invalid_scope',
+    });
+    expect(persistSetting).not.toHaveBeenCalled();
   });
 
   it('does not read scope or key from the query for qualified set requests', async () => {
