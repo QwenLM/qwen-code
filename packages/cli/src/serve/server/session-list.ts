@@ -65,6 +65,8 @@ import {
   type PersistedSessionListScope,
   type PersistedSessionListSnapshot,
   type PersistedSessionPromptTimeEntry,
+  type PersistedSessionRecencyEntry,
+  type PersistedSessionRecencyInFlight,
   type PersistedSessionStorageMeta,
   type SessionListLoad,
 } from './persisted-session-list-cache.js';
@@ -938,22 +940,27 @@ async function enrichPrSidecars(
   }
 }
 
-function toSummary(item: {
-  sessionId: string;
-  cwd: string;
-  startTime: string;
-  mtime: number;
-  prompt: string;
-  customTitle?: string;
-  titleSource?: 'manual' | 'auto';
-  parentSessionId?: string;
-  sourceType?: string;
-  sourceId?: string;
-  isArchived?: boolean;
-}): BridgeSessionSummary {
+function toSummary(
+  item: {
+    sessionId: string;
+    startTime: string;
+    mtime: number;
+    prompt: string;
+    customTitle?: string;
+    titleSource?: 'manual' | 'auto';
+    parentSessionId?: string;
+    sourceType?: string;
+    sourceId?: string;
+    isArchived?: boolean;
+  },
+  workspaceCwd: string,
+): BridgeSessionSummary {
   return {
     sessionId: item.sessionId,
-    workspaceCwd: item.cwd,
+    // Report the owning registered workspace rather than the transcript's
+    // recorded `cwd`: worktree sessions record their checkout path, which is
+    // not a registered workspace and is rejected by session load/restore.
+    workspaceCwd,
     createdAt: item.startTime,
     updatedAt: new Date(item.mtime).toISOString(),
     displayName: item.customTitle || item.prompt,
@@ -1495,6 +1502,7 @@ function compareStorageMeta(
 
 async function refreshPersistedCatalogFiles(
   sessionService: SessionService,
+  workspaceCwd: string,
   archiveState: SessionArchiveState,
   filenames: ReadonlySet<string>,
   current: PersistedSessionListSnapshot,
@@ -1568,7 +1576,7 @@ async function refreshPersistedCatalogFiles(
           updates.set(fileId, null);
         } else {
           updates.set(fileId, {
-            summary: toSummary(item),
+            summary: toSummary(item, workspaceCwd),
             meta: {
               mtimeMs: item.mtime,
               fileName: path.basename(item.filePath),
@@ -1619,20 +1627,26 @@ async function refreshPersistedCatalogFiles(
   const nextPromptTimes = new Map<string, PersistedSessionPromptTimeEntry>(
     current.promptTimesBySessionId,
   );
+  const nextRecency = new Map<string, PersistedSessionRecencyEntry>(
+    current.recencyBySessionId,
+  );
   for (const [fileId, update] of updates) {
     const prevKey = existingKeyByFileName.get(`${fileId}.jsonl`);
     if (prevKey !== undefined) {
       nextSummaryById.delete(prevKey);
       nextStorageMetaById.delete(prevKey);
       nextPromptTimes.delete(prevKey);
+      nextRecency.delete(prevKey);
       sessionService.invalidateLastUserPromptAt(prevKey);
     }
     nextPromptTimes.delete(fileId);
+    nextRecency.delete(fileId);
     sessionService.invalidateLastUserPromptAt(fileId);
     if (update !== null) {
       nextSummaryById.set(update.summary.sessionId, update.summary);
       nextStorageMetaById.set(update.summary.sessionId, update.meta);
       nextPromptTimes.delete(update.summary.sessionId);
+      nextRecency.delete(update.summary.sessionId);
       sessionService.invalidateLastUserPromptAt(update.summary.sessionId);
     }
   }
@@ -1651,6 +1665,8 @@ async function refreshPersistedCatalogFiles(
     storageMetaById: nextStorageMetaById,
     summaryById: nextSummaryById,
     promptTimesBySessionId: nextPromptTimes,
+    recencyBySessionId: nextRecency,
+    recencyInFlight: new Map<string, PersistedSessionRecencyInFlight>(),
   };
   return retryFilenames.size > 0
     ? { snapshot: nextSnapshot, retryFilenames }
@@ -1659,6 +1675,7 @@ async function refreshPersistedCatalogFiles(
 
 async function loadAllPersistedSummaries(
   sessionService: SessionService,
+  workspaceCwd: string,
   archiveState: SessionArchiveState,
   signal: AbortSignal,
 ): Promise<PersistedSessionListSnapshot> {
@@ -1692,7 +1709,7 @@ async function loadAllPersistedSummaries(
     }
     const remaining = MAX_ORGANIZED_SESSIONS - sessions.length;
     for (const item of page.items.slice(0, remaining)) {
-      const summary = toSummary(item);
+      const summary = toSummary(item, workspaceCwd);
       sessions.push(summary);
       storageMetaById.set(summary.sessionId, {
         mtimeMs: item.mtime,
@@ -1727,6 +1744,8 @@ async function loadAllPersistedSummaries(
     storageMetaById,
     summaryById: bySessionId,
     promptTimesBySessionId: new Map<string, PersistedSessionPromptTimeEntry>(),
+    recencyBySessionId: new Map<string, PersistedSessionRecencyEntry>(),
+    recencyInFlight: new Map<string, PersistedSessionRecencyInFlight>(),
     ...(retryFilenames.size > 0 ? { retryFilenames } : {}),
   };
 }
@@ -1750,7 +1769,12 @@ async function listAllPersistedSummaries(
   const lookup = await persistedSessionListCache.lookup(
     scope,
     (loadSignal) =>
-      loadAllPersistedSummaries(sessionService, archiveState, loadSignal),
+      loadAllPersistedSummaries(
+        sessionService,
+        workspaceCwd,
+        archiveState,
+        loadSignal,
+      ),
     {
       signal,
       watchDir: sessionService.getChatsDirForArchiveState(archiveState),
@@ -1758,6 +1782,7 @@ async function listAllPersistedSummaries(
       refreshFiles: (filenames, current, refreshSignal) =>
         refreshPersistedCatalogFiles(
           sessionService,
+          workspaceCwd,
           archiveState,
           filenames,
           current,
@@ -2001,6 +2026,8 @@ function applyOrganization(
 interface InternalListWorkspaceSessionsResult {
   result: ListWorkspaceSessionsResult;
   promptTimesBySessionId?: Map<string, PersistedSessionPromptTimeEntry>;
+  recencyBySessionId?: Map<string, PersistedSessionRecencyEntry>;
+  recencyInFlight?: Map<string, PersistedSessionRecencyInFlight>;
   liveSessionIds?: ReadonlySet<string>;
 }
 
@@ -2184,6 +2211,9 @@ async function listOrganizedWorkspaceSessionsForResponse(
       sessionService,
       archiveState,
       readOptions,
+      persisted.recencyBySessionId,
+      liveSessionIds,
+      persisted.recencyInFlight,
     );
     for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
@@ -2277,6 +2307,8 @@ async function listOrganizedWorkspaceSessionsForResponse(
       ...(persisted.truncated ? { truncated: true } : {}),
     },
     promptTimesBySessionId: persisted.promptTimesBySessionId,
+    recencyBySessionId: persisted.recencyBySessionId,
+    recencyInFlight: persisted.recencyInFlight,
     liveSessionIds,
   };
 }
@@ -2435,6 +2467,9 @@ async function listWorkspaceSessionsByMetadataForResponse(
       sessionService,
       archiveState,
       readOptions,
+      persisted.recencyBySessionId,
+      liveSessionIds,
+      persisted.recencyInFlight,
     );
     for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
@@ -2507,6 +2542,8 @@ async function listWorkspaceSessionsByMetadataForResponse(
       ...(persisted.truncated ? { truncated: true } : {}),
     },
     promptTimesBySessionId: persisted.promptTimesBySessionId,
+    recencyBySessionId: persisted.recencyBySessionId,
+    recencyInFlight: persisted.recencyInFlight,
     liveSessionIds,
   };
 }
@@ -2581,7 +2618,13 @@ export async function listWorkspaceSessionsForResponse(
         runtimeBaseDir,
       }),
   );
-  const { result, promptTimesBySessionId, liveSessionIds } = listed;
+  const {
+    result,
+    promptTimesBySessionId,
+    recencyBySessionId,
+    recencyInFlight,
+    liveSessionIds,
+  } = listed;
   readOptions.signal?.throwIfAborted();
   if (options?.sortBy !== 'lastUserPromptAt') {
     await enrichPromptTimes(
@@ -2602,14 +2645,18 @@ export async function listWorkspaceSessionsForResponse(
   if (options?.sortBy !== 'recencyAt') {
     await enrichRecencyTimes(
       result.sessions,
-      new SessionService(workspaceCwd, {
-        runtimeBaseDir,
-        ...(readOptions.worktreeRoot !== undefined
-          ? { worktreeRoot: readOptions.worktreeRoot }
-          : {}),
-      }),
+      () =>
+        new SessionService(workspaceCwd, {
+          runtimeBaseDir,
+          ...(readOptions.worktreeRoot !== undefined
+            ? { worktreeRoot: readOptions.worktreeRoot }
+            : {}),
+        }),
       archiveState,
       readOptions,
+      recencyBySessionId,
+      liveSessionIds,
+      recencyInFlight,
     );
   }
   if (
@@ -2635,36 +2682,130 @@ export async function listWorkspaceSessionsForResponse(
 
 async function enrichRecencyTimes(
   sessions: BridgeSessionSummary[],
-  service: SessionService,
+  service: SessionService | (() => SessionService),
   archiveState: SessionArchiveState,
   readOptions: Pick<
     ListWorkspaceSessionsReadOptions,
     'signal' | 'mergeLive' | 'allowSidecarWrite'
   >,
+  recencyCache?: Map<string, PersistedSessionRecencyEntry>,
+  liveSessionIds?: ReadonlySet<string>,
+  recencyInFlight?: Map<string, PersistedSessionRecencyInFlight>,
 ): Promise<Map<string, number>> {
+  readOptions.signal?.throwIfAborted();
   const persistedTimes = new Map<string, number>();
   const allowSidecarWrite =
     readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false;
+  const applyPersisted = (
+    session: BridgeSessionSummary,
+    persisted: string | undefined,
+  ) => {
+    persisted ??= session.createdAt;
+    persistedTimes.set(session.sessionId, Date.parse(persisted) || 0);
+    session.recencyAt = laterActivityTimestamp(session.recencyAt, persisted);
+  };
+  const toResolve: BridgeSessionSummary[] = [];
+  for (const session of sessions) {
+    if (recencyCache !== undefined && !liveSessionIds?.has(session.sessionId)) {
+      const cached = recencyCache.get(session.sessionId);
+      if (cached !== undefined && (!allowSidecarWrite || cached.persisted)) {
+        applyPersisted(session, cached.value);
+        continue;
+      }
+    }
+    toResolve.push(session);
+  }
+  if (toResolve.length === 0) return persistedTimes;
+  const resolvedService = typeof service === 'function' ? service() : service;
   await runWithConcurrency(
-    sessions,
+    toResolve,
     RECENCY_ENRICH_CONCURRENCY,
     async (session) => {
       let persisted: string | undefined;
+      let sidecarWriteObserved = false;
+      let sidecarReadObserved = false;
+      let sidecarUnreadableObserved = false;
+      let transientReadErrorObserved = false;
+      const cacheable =
+        recencyCache !== undefined && !liveSessionIds?.has(session.sessionId);
+      const inFlightKey =
+        cacheable && recencyInFlight !== undefined
+          ? session.sessionId.toLowerCase()
+          : undefined;
+      let inFlightState: PersistedSessionRecencyInFlight | undefined;
+      let epochBefore = 0;
+      if (inFlightKey !== undefined && recencyInFlight !== undefined) {
+        inFlightState = recencyInFlight.get(inFlightKey);
+        if (inFlightState === undefined) {
+          inFlightState = { count: 0, epoch: 0 };
+          recencyInFlight.set(inFlightKey, inFlightState);
+        }
+        inFlightState.count += 1;
+        epochBefore = inFlightState.epoch;
+      }
       try {
-        persisted = await service.getSessionRecencyAt(
-          session.sessionId,
-          archiveState,
-          {
+        persisted = await waitForQuestionTime(
+          resolvedService.getSessionRecencyAt(session.sessionId, archiveState, {
             allowSidecarWrite,
             ...(readOptions.signal ? { signal: readOptions.signal } : {}),
-          },
+            ...(cacheable
+              ? {
+                  onSidecarRead: () => {
+                    sidecarReadObserved = true;
+                  },
+                  onSidecarUnreadable: () => {
+                    sidecarUnreadableObserved = true;
+                  },
+                  onTransientReadError: () => {
+                    transientReadErrorObserved = true;
+                  },
+                }
+              : {}),
+            ...(cacheable && allowSidecarWrite
+              ? {
+                  onSidecarWrite: () => {
+                    sidecarWriteObserved = true;
+                  },
+                }
+              : {}),
+          }),
+          readOptions.signal,
         );
+        readOptions.signal?.throwIfAborted();
+        const authoritative =
+          sidecarWriteObserved ||
+          sidecarReadObserved ||
+          sidecarUnreadableObserved;
+        if (
+          cacheable &&
+          persisted !== undefined &&
+          (authoritative ||
+            (!allowSidecarWrite && !transientReadErrorObserved)) &&
+          (inFlightState === undefined || inFlightState.epoch === epochBefore)
+        ) {
+          recencyCache.set(session.sessionId, {
+            value: persisted,
+            persisted: authoritative,
+            ...(sidecarWriteObserved
+              ? { ignoreSidecarEchoUntil: Date.now() + 500 }
+              : {}),
+          });
+        }
       } catch {
         readOptions.signal?.throwIfAborted();
+      } finally {
+        if (
+          inFlightKey !== undefined &&
+          inFlightState !== undefined &&
+          recencyInFlight !== undefined
+        ) {
+          inFlightState.count -= 1;
+          if (inFlightState.count === 0) {
+            recencyInFlight.delete(inFlightKey);
+          }
+        }
       }
-      persisted ??= session.createdAt;
-      persistedTimes.set(session.sessionId, Date.parse(persisted) || 0);
-      session.recencyAt = laterActivityTimestamp(session.recencyAt, persisted);
+      applyPersisted(session, persisted);
     },
     { signal: readOptions.signal },
   );
@@ -2913,6 +3054,8 @@ async function listWorkspaceSessionsForResponseInRuntime(
       return {
         result: { sessions: pageRows, nextCursor },
         promptTimesBySessionId: cachedCatalog.promptTimesBySessionId,
+        recencyBySessionId: cachedCatalog.recencyBySessionId,
+        recencyInFlight: cachedCatalog.recencyInFlight,
       };
     }
 
@@ -2957,6 +3100,8 @@ async function listWorkspaceSessionsForResponseInRuntime(
     return {
       result: { sessions: mergedPage, nextCursor },
       promptTimesBySessionId: cachedCatalog.promptTimesBySessionId,
+      recencyBySessionId: cachedCatalog.recencyBySessionId,
+      recencyInFlight: cachedCatalog.recencyInFlight,
       liveSessionIds,
     };
   }
@@ -2974,7 +3119,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
   const bySessionId = new Map<string, BridgeSessionSummary>();
 
   for (const item of persisted.items) {
-    bySessionId.set(item.sessionId, toSummary(item));
+    bySessionId.set(item.sessionId, toSummary(item, workspaceCwd));
   }
 
   await enrichPersistedSummariesSidecars(
@@ -3193,7 +3338,7 @@ export async function searchWorkspaceSessionsForResponse(
           const item = await sessionService.getSessionListItem(hit.sessionId);
           if (item && !isHiddenCatalogSource(item.sourceType)) {
             const summary = applyOrganization(
-              toSummary(item),
+              toSummary(item, workspaceCwd),
               organizationSnapshot.sessions.get(hit.sessionId),
             );
             bySessionId.set(hit.sessionId, summary);
