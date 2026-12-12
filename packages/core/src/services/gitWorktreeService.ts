@@ -753,8 +753,8 @@ export async function worktreeHasPopulatedGitlink(
 
 /**
  * Agent and Workflow completion share the pre-status checks with the CLI
- * startup sweep and the daemon's orphan reaper. The reapers also account
- * for carried files and the configured worktree root.
+ * startup sweep and the daemon's orphan reaper. Only the daemon's orphan
+ * reaper supplies carried files and the configured worktree root.
  *
  * Runs `git status --porcelain --untracked-files=normal
  * --ignored=matching`: tracked, untracked and ignored entries all count

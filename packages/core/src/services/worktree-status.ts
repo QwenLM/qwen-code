@@ -91,7 +91,19 @@ async function matchesBuildIgnoreRules(
   return entries.every((entry, i) => {
     const pattern = fields[i * 4 + 2];
     if (fields[i * 4 + 3] !== entry || pattern.startsWith('!')) return false;
-    const rule = `/${pattern}`;
+    const rule = pattern.startsWith('/') ? pattern : `/${pattern}`;
+    // A package-local .gitignore can have the same pattern, and Git can
+    // collapse a whole directory (dist/app.js/) under a file glob.
+    if (
+      rule === '/dist/*.js' ||
+      rule === '/dist/*.ts' ||
+      rule === '/coverage/*.json'
+    ) {
+      return (
+        !entry.endsWith('/') &&
+        path.posix.dirname(entry) === `.${path.posix.dirname(rule)}`
+      );
+    }
     // Strip only whole wildcard components. A rule like coverage/*.csv
     // selects reports, even when the directory also holds build output.
     const directoryRule = rule.replace(/(?:\/\*{1,2})+$/, '/');
@@ -154,9 +166,13 @@ export async function hasWorktreeStatusChanges(
       if (line.length === 0) continue;
       const entry = line.slice(3);
       const status = line.slice(0, 2);
+      const sessionMarker =
+        (status === '!!' || status === '??') &&
+        (entry === WORKTREE_SESSION_FILE ||
+          WORKTREE_SESSION_TMP_PATTERN.test(entry));
       if (agentCompletion) {
         // A fresh agent's untracked output can itself be a symlink.
-        if (status !== '!!') return true;
+        if (status !== '!!' && !sessionMarker) return true;
         agentWaivers++;
         // Check contents in bulk, before any per-file filesystem probes.
         const relative = `/${entry.replace(/\/$/, '')}`;
@@ -167,11 +183,7 @@ export async function hasWorktreeStatusChanges(
         }
       }
       let waived: string | null = null;
-      if (
-        (status === '!!' || status === '??') &&
-        (entry === WORKTREE_SESSION_FILE ||
-          WORKTREE_SESSION_TMP_PATTERN.test(entry))
-      ) {
+      if (sessionMarker) {
         waived = 'session-marker';
       } else if (
         status === '!!' &&
@@ -209,7 +221,7 @@ export async function hasWorktreeStatusChanges(
     }
     if (agentWaivers) {
       debugLogger.debug(
-        `hasAgentWorktreeChanges: waiving ${agentWaivers} ignored entries at ${worktreePath}`,
+        `hasAgentWorktreeChanges: waiving ${agentWaivers} entries at ${worktreePath}`,
       );
     }
     return false;

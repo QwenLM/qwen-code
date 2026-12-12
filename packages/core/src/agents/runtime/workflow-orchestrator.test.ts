@@ -4944,41 +4944,32 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
   it.each([
     [
       "isolation:'worktree' cleanup: removeUserWorktree failure preserves path+branch",
-      () => ({
-        // Clean on both checks, so cleanup reaches the failing remove.
-        hasWorktreeChanges: vi
-          .fn(async () => false)
-          .mockImplementation(async () => false),
-        removeUserWorktree: vi.fn(async () => ({
-          success: false,
-          error: 'simulated remove failure',
-        })),
-      }),
+      vi.fn(async () => ({
+        success: false,
+        error: 'simulated remove failure',
+      })),
       [/\[worktree preserved:.*\(branch worktree-agent-deadbe1\)\]/],
     ],
     [
       // AgentTool's suffix verbatim, with the recover hint.
       "isolation:'worktree' cleanup: branchPreserved race yields branch-only suffix",
-      () => ({
-        removeUserWorktree: vi.fn(async () => ({
-          success: true,
-          branchPreserved: true, // race: commits landed between checks and delete
-        })),
-      }),
+      vi.fn(async () => ({
+        success: true,
+        branchPreserved: true, // race: commits landed between checks and delete
+      })),
       [/worktree directory removed/, /git worktree add/],
     ],
     [
       "isolation:'worktree' cleanup: thrown removeUserWorktree preserves path+branch",
-      () => ({
-        removeUserWorktree: vi.fn(async () => {
-          throw new Error('simulated git crash during remove');
-        }),
+      vi.fn(async () => {
+        throw new Error('simulated git crash during remove');
       }),
       [/\[worktree preserved:.*\(branch worktree-agent-deadbe1\)\]/],
     ],
-  ])('%s', async (_title, overrides, suffixes) => {
-    await stubWorktree(overrides);
+  ])('%s', async (_title, removeUserWorktree, suffixes) => {
+    await stubWorktree(() => ({ removeUserWorktree }));
     const result = await isolated({ onCreate: ends('done') }).result;
+    expect(removeUserWorktree).toHaveBeenCalledOnce();
     for (const suffix of suffixes) expect(String(result)).toMatch(suffix);
   });
 

@@ -121,6 +121,11 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
     ['**/dist/**', 'pkg/dist/index.js', false],
     ['*.csv', 'docs/result.csv', true],
     ['dist/**/*', 'dist/bundle.js', false],
+    ['dist/*.js', 'dist/a.js', false],
+    ['dist/*.ts', 'dist/a.d.ts', false],
+    ['/coverage/*.json', 'coverage/test.json', false],
+    ['coverage/*.csv', 'coverage/report.csv', true],
+    ['*.csv', 'dist/report.csv', true],
     ['coverage/lcov.info', 'coverage/lcov.info', false],
     [
       'node_modules/.package-lock.json',
@@ -145,6 +150,28 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
     expect(status(wt)).toBe(`!! ${entry}\0`);
     await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(keep);
   });
+
+  it('keeps a directory that matches a build file glob', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), 'dist/*.js\n');
+    git(repo, 'commit', '-qam', 'set ignore rule');
+    const wt = await createWorktree();
+    await fs.mkdir(path.join(wt, 'dist/app.js'), { recursive: true });
+    await fs.writeFile(path.join(wt, 'dist/app.js/report.csv'), 'report');
+    expect(status(wt)).toBe('!! dist/app.js/\0');
+    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(true);
+  });
+
+  it.each(['.qwen-session', '.qwen-session.debeef.tmp'])(
+    'waives untracked %s without waiving other untracked files',
+    async (marker) => {
+      const wt = await createWorktree();
+      await fs.writeFile(path.join(wt, marker), 'session-1');
+      expect(status(wt)).toBe(`?? ${marker}\0`);
+      await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(false);
+      await fs.writeFile(path.join(wt, 'result.txt'), 'report');
+      await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(true);
+    },
+  );
 
   it('checks every file in one batch of ignored build output', async () => {
     const wt = await createWorktree();
