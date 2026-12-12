@@ -39,6 +39,7 @@ import {
   interactionMetaFields,
   type PermissionPersistencePolicy,
   requestPermissionWithAbort,
+  unattendedPermissionNotice,
   resolvePermissionOutcome,
   toPermissionOptions,
 } from './permissionUtils.js';
@@ -407,12 +408,7 @@ export class SubAgentTracker {
         ) {
           const cause =
             output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
-          const notice =
-            cause === 'timeout'
-              ? 'Permission request timed out. Stop and await further instructions; do not retry.'
-              : cause === 'session_closed'
-                ? 'The session closed during permission approval. Stop and do not retry.'
-                : undefined;
+          const notice = unattendedPermissionNotice(cause);
           this.onPermissionCancel?.(rejectionReason, notice);
         }
       } catch (error) {

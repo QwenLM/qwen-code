@@ -21,7 +21,7 @@ Clients may also select the offered `cancel` option. The namespaced key takes pr
 
 ## Attribution and delivery
 
-Apply voter eligibility before attributing feedback. At consensus, use the deciding vote's reason or the first eligible reason for that option. Keep feedback scoped to the parent call and append it once across deadline reconstruction. A daemon timeout or closed session must not imply an intentional user rejection. Treat text as untrusted user input visible in history. Avoid adding it to audit logs.
+Apply voter eligibility before attributing feedback. At consensus, use the deciding vote's reason or the first eligible reason for that option. Keep feedback scoped to the parent call and append it once across deadline reconstruction. A daemon timeout or closed session must not imply an intentional user rejection. Treat text as untrusted user input visible in history. Exclude feedback from audit callbacks, the audit ring and the resolved-request cache.
 
 ## Verification
 

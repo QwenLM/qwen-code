@@ -2368,7 +2368,8 @@ describe('Session', () => {
       ]);
 
       expect(result.parts[0].functionResponse?.response).toEqual({
-        error: 'The tool had already completed; its output was discarded.',
+        error:
+          'The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.',
       });
       expect(endExecutionSpanSpy).toHaveBeenCalledWith(
         expect.anything(),
@@ -3359,7 +3360,8 @@ describe('Session', () => {
         );
 
         expect(result.parts[0].functionResponse?.response).toEqual({
-          error: 'The tool had already completed; its output was discarded.',
+          error:
+            'The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.',
         });
         expect(logToolCallSpy).toHaveBeenCalledWith(
           mockConfig,
@@ -3440,7 +3442,8 @@ describe('Session', () => {
 
       expect(execute).toHaveBeenCalledOnce();
       expect(result.parts[0].functionResponse?.response).toEqual({
-        error: 'The tool had already completed; its output was discarded.',
+        error:
+          'The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.',
       });
       expect(logToolCallSpy).toHaveBeenCalledWith(
         mockConfig,
@@ -5560,7 +5563,8 @@ describe('Session', () => {
           result.parts.map((part) => part.functionResponse?.response),
         ).toEqual([
           {
-            error: 'The tool had already completed; its output was discarded.',
+            error:
+              'The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.',
           },
           { error: 'Tool call was cancelled before execution.' },
         ]);

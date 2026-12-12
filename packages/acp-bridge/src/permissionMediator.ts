@@ -23,6 +23,7 @@ import {
   type PermissionMediator,
   type PermissionPolicy,
   type PermissionRequestRecord,
+  permissionDecision,
   type PermissionResolution,
   type PermissionVote,
   type PermissionVoteOutcome,
@@ -70,11 +71,17 @@ export const CANCEL_VOTE_SENTINEL = '__cancelled__' as const;
  * `resolvedOrder.shift()` (drop oldest), not LRU; mirrors the FIFO
  * `PermissionAuditRing` correction. Mirrors the
  * `MAX_RESOLVED_PERMISSION_RECORDS` constant from the previous inline
- * implementation in `httpAcpBridge.ts` (512 entries). Stores only
- * requestId / sessionId / outcome, so 512 records stays well under
- * 100 KB across normal UI reconnect/race windows.
+ * implementation in `httpAcpBridge.ts` (512 entries). Retain identifiers and the decision
+ * only. The capacity bounds the record count, not the byte size.
  */
 const MAX_RESOLVED_PERMISSION_RECORDS = 512;
+
+function auditVote({
+  rejectionReason: _private,
+  ...vote
+}: PermissionVote): PermissionVote {
+  return vote;
+}
 
 /**
  * Structured "why did this resolve like that?" record attached to
@@ -604,7 +611,11 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       };
       // Audit ordering invariant: `voted` before `resolved`.
       this.safeAudit(() =>
-        this.deps.audit.recordVoted(this.toRecord(pending), vote, outcome),
+        this.deps.audit.recordVoted(
+          this.toRecord(pending),
+          auditVote(vote),
+          outcome,
+        ),
       );
       this.resolveEntry(
         pending,
@@ -815,7 +826,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         this.safeAudit(() =>
           this.deps.audit.recordVoted(
             this.toRecord(pending),
-            { ...vote, optionId: originalOptionId },
+            { ...auditVote(vote), optionId: originalOptionId },
             outcome,
           ),
         );
@@ -858,7 +869,11 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       votesNeeded: this.votesNeededFor(pending),
     };
     this.safeAudit(() =>
-      this.deps.audit.recordVoted(this.toRecord(pending), vote, outcome),
+      this.deps.audit.recordVoted(
+        this.toRecord(pending),
+        auditVote(vote),
+        outcome,
+      ),
     );
     this.safeEmit(pending.sessionId, {
       type: 'permission_partial_vote',
@@ -956,7 +971,11 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       resolvedOptionId: vote.optionId,
     };
     this.safeAudit(() =>
-      this.deps.audit.recordVoted(this.toRecord(pending), vote, outcome),
+      this.deps.audit.recordVoted(
+        this.toRecord(pending),
+        auditVote(vote),
+        outcome,
+      ),
     );
     this.resolveEntry(
       pending,
@@ -979,7 +998,11 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     stderrDetail: string,
   ): PermissionVoteOutcome {
     this.safeAudit(() =>
-      this.deps.audit.recordForbidden(this.toRecord(pending), vote, reason),
+      this.deps.audit.recordForbidden(
+        this.toRecord(pending),
+        auditVote(vote),
+        reason,
+      ),
     );
     this.safeEmit(pending.sessionId, {
       type: 'permission_forbidden',
@@ -1161,14 +1184,14 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       requestId: pending.requestId,
       sessionId: pending.sessionId,
       promptId: pending.promptId,
-      resolution,
+      resolution: permissionDecision(resolution),
       resolverClientId,
     });
     if (decisionReason !== undefined) {
       this.safeAudit(() =>
         this.deps.audit.recordResolved(
           this.toRecord(pending),
-          resolution,
+          permissionDecision(resolution),
           decisionReason,
         ),
       );

@@ -133,6 +133,22 @@ describe('MultiClientPermissionMediator — first-responder', () => {
     vi.useRealTimers();
   });
 
+  it.each([CANCEL_VOTE_SENTINEL, 'reject_once'])(
+    'delivers private feedback only to the requester (%s)',
+    async (optionId) => {
+      const { mediator, calls } = makeMediator();
+      const pending = mediator.request(makeRecord(), 5000);
+      const rejectionReason = 'Private feedback';
+      mediator.vote(makeVote({ optionId, rejectionReason }));
+      await expect(pending).resolves.toMatchObject({ rejectionReason });
+      expect(calls.map((call) => call.kind)).toContain('resolved');
+      expect(JSON.stringify(calls)).not.toContain(rejectionReason);
+      expect(mediator['resolved'].get('req-1')?.resolution).not.toHaveProperty(
+        'rejectionReason',
+      );
+    },
+  );
+
   it('synchronously registers pending in `request()` (N1 invariant)', () => {
     const { mediator } = makeMediator();
     const record = makeRecord({ promptId: 'prompt-permission' });
@@ -932,7 +948,7 @@ describe('MultiClientPermissionMediator — consensus', () => {
   it.each([undefined, 'Ask the user first.'])(
     'preserves a rejection reason at quorum (final reason: %s)',
     async (finalReason) => {
-      const { mediator } = makeMediator(
+      const { mediator, calls } = makeMediator(
         'consensus',
         new Set(['client_A', 'client_B']),
       );
@@ -965,6 +981,7 @@ describe('MultiClientPermissionMediator — consensus', () => {
         optionId: 'reject_once',
         rejectionReason: finalReason ?? rejectionReason,
       });
+      expect(JSON.stringify(calls)).not.toContain('rejectionReason');
     },
   );
 
@@ -1301,7 +1318,10 @@ describe('MultiClientPermissionMediator — local-only', () => {
     const { mediator, events, calls } = makeMediator('local-only');
     const record = makeRecord({ originatorClientId: 'client_PROMPT' });
     const promise = mediator.request(record, 5_000);
-    const outcome = mediator.vote(makeVote({ fromLoopback: false }));
+    const outcome = mediator.vote(
+      makeVote({ fromLoopback: false, rejectionReason: 'Private feedback' }),
+    );
+    expect(JSON.stringify(calls)).not.toContain('Private feedback');
     expect(outcome).toEqual({
       kind: 'forbidden',
       reason: 'remote_not_allowed',

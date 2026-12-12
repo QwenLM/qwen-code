@@ -47,7 +47,6 @@ import {
   INCOMPLETE_ARGS_EDIT_REJECTION,
   INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE,
   isToolCallConcurrencySafe,
-  TOOL_DISCARDED_FOR_USER_MESSAGE,
   TOOL_INTERRUPTED_FOR_USER_MESSAGE,
   TRUNCATION_EDIT_REJECTION,
   TRUNCATION_RETRY_LOOP_DIRECTIVE,
@@ -636,7 +635,7 @@ import {
   type PermissionPersistencePolicy,
   requestPermissionWithAbort,
   resolvePermissionOutcome,
-  TOOL_POST_EXECUTION_CANCELLED_MESSAGE,
+  unattendedPermissionNotice,
   toPermissionOptions,
 } from './permissionUtils.js';
 import {
@@ -19856,11 +19855,13 @@ export class Session implements SessionContext {
                   // Route through the terminal helper so the declined call is
                   // emitted and recorded consistently without marking its span
                   // as an error.
+                  const unattended = unattendedPermissionNotice(cancelReason);
                   return stopAfterPermissionCancel(
-                    confirmationPayload?.cancelMessage,
+                    unattended ?? confirmationPayload?.cancelMessage,
                     {
                       skipPersistence,
-                      isRejectionReason: rejectionReason !== undefined,
+                      isRejectionReason:
+                        !unattended && rejectionReason !== undefined,
                     },
                   );
                 }
@@ -20627,10 +20628,7 @@ export class Session implements SessionContext {
             if (activeToolAbortSignal.aborted && !movedToBackground) {
               return earlyErrorResponse(
                 new Error(
-                  activeToolAbortSignal.reason ===
-                  MID_TURN_SEND_NOW_ABORT_REASON
-                    ? TOOL_DISCARDED_FOR_USER_MESSAGE
-                    : TOOL_POST_EXECUTION_CANCELLED_MESSAGE,
+                  describeToolCancellation(false, activeToolAbortSignal),
                 ),
                 toolName,
                 {
@@ -20756,13 +20754,11 @@ export class Session implements SessionContext {
           }
 
           const interrupted = toolResult.interruptedBeforeCompletion === true;
-          const forUserMessage =
-            activeToolAbortSignal.reason === MID_TURN_SEND_NOW_ABORT_REASON;
           const cancelReason =
             nestedNotice ??
             describeToolCancellation(
               interrupted || nestedPermissionCancelled,
-              forUserMessage,
+              activeToolAbortSignal,
               nestedPermissionRejectionReason,
             );
           if (

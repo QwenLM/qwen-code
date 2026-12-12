@@ -30,11 +30,34 @@ import { CANCEL_SETTLEMENT_CAP_MS } from '@qwen-code/qwen-code-core/event-bus/co
 
 describe('ACP batch rejection reasons', () => {
   it.each([
-    { outcome: 'cancelled' },
-    { outcome: 'selected', optionId: ToolConfirmationOutcome.Cancel },
+    {
+      outcome: { outcome: 'cancelled' },
+      cause: undefined,
+      expected: undefined,
+    },
+    {
+      outcome: {
+        outcome: 'selected',
+        optionId: ToolConfirmationOutcome.Cancel,
+      },
+      cause: undefined,
+      expected: undefined,
+    },
+    ...[
+      {
+        cause: 'timeout',
+        expected:
+          'Permission request timed out. Stop and await further instructions; do not retry.',
+      },
+      {
+        cause: 'session_closed',
+        expected:
+          'The session closed during permission approval. Stop and do not retry.',
+      },
+    ].map((row) => ({ ...row, outcome: { outcome: 'cancelled' } })),
   ] as const)(
-    'preserves the rejection reason in the model result from the real scheduler ($outcome)',
-    async (outcome) => {
+    'preserves the rejection reason in the model result from the real scheduler ($outcome, $cause)',
+    async ({ outcome, cause, expected }) => {
       batch.useRealExecutor = true;
       const config = makeFakeConfig({
         approvalMode: ApprovalMode.DEFAULT,
@@ -65,25 +88,24 @@ describe('ACP batch rejection reasons', () => {
       const rejectionReason = 'Use a read-only operation.';
       requestPermission.mockResolvedValue({
         outcome,
-        _meta: { 'qwen-code/rejectionReason': rejectionReason },
+        _meta: cause
+          ? { 'qwen.daemon.permissionCancelReason': cause }
+          : { 'qwen-code/rejectionReason': rejectionReason },
       });
       const turn = new AbortController();
       const result = await runOnKernel([rejected, remaining], turn.signal);
 
+      const notice =
+        expected ??
+        `Tool "${rejected.name}" was canceled by the user. Reason: ${rejectionReason}`;
       expect(
         result.parts.find(
           (part) => part.functionResponse?.id === rejected.callId,
         )?.functionResponse?.response,
-      ).toEqual({ error: `[Operation Cancelled] Reason: ${rejectionReason}` });
+      ).toEqual({ error: `[Operation Cancelled] Reason: ${notice}` });
       expect(log).toContainEqual([
         'error',
-        [
-          rejected.callId,
-          rejected.name,
-          new Error(
-            `Tool "${rejected.name}" was canceled by the user. Reason: ${rejectionReason}`,
-          ),
-        ],
+        [rejected.callId, rejected.name, new Error(notice)],
       ]);
       expect(requestPermission).toHaveBeenCalledOnce();
       expect(executeRejected).not.toHaveBeenCalled();

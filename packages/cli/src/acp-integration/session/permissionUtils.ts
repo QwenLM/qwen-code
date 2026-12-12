@@ -9,8 +9,8 @@ import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
 import {
-  TOOL_DISCARDED_FOR_USER_MESSAGE,
-  TOOL_INTERRUPTED_FOR_USER_MESSAGE,
+  cancelledAfterCompletionMessage,
+  cancelledBeforeCompletionMessage,
 } from '@qwen-code/qwen-code-core/core/tool-interruption.js';
 import type {
   AgentSideConnection,
@@ -21,25 +21,22 @@ import type {
   ToolCallContent,
 } from '@agentclientprotocol/sdk';
 
-export const TOOL_POST_EXECUTION_CANCELLED_MESSAGE =
-  'The tool had already completed; its output was discarded.';
-// Mirrors the scheduler's wording for a producer that reports interruption by
-// returning (the shell tool on user cancel) instead of throwing.
-const TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE =
-  'User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.';
+export function unattendedPermissionNotice(cause: unknown): string | undefined {
+  return cause === 'timeout'
+    ? 'Permission request timed out. Stop and await further instructions; do not retry.'
+    : cause === 'session_closed'
+      ? 'The session closed during permission approval. Stop and do not retry.'
+      : undefined;
+}
 
 export function describeToolCancellation(
   interrupted: boolean,
-  forUserMessage: boolean,
+  signal: AbortSignal,
   rejectionReason?: string,
 ): string {
   const notice = interrupted
-    ? forUserMessage
-      ? TOOL_INTERRUPTED_FOR_USER_MESSAGE
-      : TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE
-    : forUserMessage
-      ? TOOL_DISCARDED_FOR_USER_MESSAGE
-      : TOOL_POST_EXECUTION_CANCELLED_MESSAGE;
+    ? cancelledBeforeCompletionMessage(signal)
+    : cancelledAfterCompletionMessage(signal);
   return rejectionReason === undefined
     ? notice
     : `${notice}\nRejection reason: ${rejectionReason}`;

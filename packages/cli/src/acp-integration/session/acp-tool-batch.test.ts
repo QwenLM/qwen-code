@@ -747,7 +747,8 @@ describe('runAcpToolBatch', () => {
         ...(rejectionReason ? { _meta: { rejectionReason } } : {}),
       });
       const cancelMessage =
-        rejectionReason ?? 'Tool "write_file" was canceled by the user.';
+        'Tool "write_file" was canceled by the user.' +
+        (rejectionReason ? ' Reason: ' + rejectionReason : '');
       const onConfirm = vi.fn().mockResolvedValue(undefined);
       let toolSignal: AbortSignal | undefined;
       batch.run = async (shared) => {
@@ -789,16 +790,7 @@ describe('runAcpToolBatch', () => {
       expect(result.stopAfterPermissionCancel).toBe(true);
       expect(log.at(-1)).toEqual([
         'error',
-        [
-          'call_write',
-          'write_file',
-          new Error(
-            rejectionReason === undefined
-              ? cancelMessage
-              : 'Tool "write_file" was canceled by the user. Reason: ' +
-                rejectionReason,
-          ),
-        ],
+        ['call_write', 'write_file', new Error(cancelMessage)],
       ]);
     },
   );

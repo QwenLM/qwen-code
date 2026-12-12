@@ -9,6 +9,11 @@ import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 
 it.each([
   {
+    label: 'Unicode line breaks',
+    metadata: { rejectionReason: 'a\u000bb\u000cc\u0085d\u2028e\u2029f' },
+    expected: 'a b c d e f',
+  },
+  {
     label: '1024 code points in more than 1024 UTF-16 units',
     metadata: { rejectionReason: '😀'.repeat(1024) },
     expected: '😀'.repeat(1024),

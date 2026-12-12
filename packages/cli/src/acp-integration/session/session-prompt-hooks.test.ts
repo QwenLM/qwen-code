@@ -4402,7 +4402,7 @@ describe('Session', () => {
                 name: core.ToolNames.ASK_USER_QUESTION,
                 response: {
                   error:
-                    '[Operation Cancelled] Reason: Please wait for more context.',
+                    '[Operation Cancelled] Reason: Tool "ask_user_question" was canceled by the user. Reason: Please wait for more context.',
                 },
               }),
             }),

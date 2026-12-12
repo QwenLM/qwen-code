@@ -30,7 +30,9 @@ export function readPermissionRejectionReason(
     response._meta?.['rejectionReason'];
   const trimmed =
     typeof reason === 'string'
-      ? stripAnsiAndControl(reason.replace(/[\r\n\t]+/g, ' '))
+      ? stripAnsiAndControl(
+          reason.replace(/[\r\n\t\v\f\u0085\u2028\u2029]+/g, ' '),
+        )
           .replace(/\p{Bidi_Control}/gu, '')
           .trim()
       : '';
@@ -188,6 +190,15 @@ export type PermissionResolution =
       readonly reason: 'timeout' | 'session_closed' | 'agent_cancelled';
       readonly rejectionReason?: string;
     };
+
+/** Only the live requester needs the payload. Keep feedback and answers out of audit and replay state. */
+export function permissionDecision(
+  resolution: PermissionResolution,
+): PermissionResolution {
+  return resolution.kind === 'option'
+    ? { kind: 'option', optionId: resolution.optionId }
+    : { kind: 'cancelled', reason: resolution.reason };
+}
 
 /**
  * The contract `qwen serve`'s permission route layer talks to.

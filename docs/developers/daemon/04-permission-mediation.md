@@ -96,7 +96,7 @@ Each pending request is keyed by `requestId` and carries:
 
 ### Resolved FIFO
 
-`MAX_RESOLVED_PERMISSION_RECORDS = 512`. Eviction is FIFO via `resolvedOrder.shift()` (DeepSeek review #4335 / 3271627446 — mirrors `PermissionAuditRing`). Stores only `{requestId, sessionId, outcome}`, so 512 records stay under 100 KB across normal UI reconnect/race windows.
+`MAX_RESOLVED_PERMISSION_RECORDS = 512`. Eviction is FIFO via `resolvedOrder.shift()` (DeepSeek review #4335 / 3271627446 — mirrors `PermissionAuditRing`). The cache keeps request, session, prompt and resolver identifiers with the selected option ID or cancellation code. It excludes answer metadata and free-text rejection reasons. The limit counts records. Memory usage depends on identifier lengths.
 
 ## Workflow
 

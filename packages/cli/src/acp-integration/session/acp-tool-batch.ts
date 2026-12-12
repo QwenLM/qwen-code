@@ -65,6 +65,7 @@ import {
 import type { ToolCallEmitter } from './emitters/tool-call-emitter.js';
 import type { MessageEmitter } from './emitters/MessageEmitter.js';
 import {
+  unattendedPermissionNotice,
   buildPermissionCancellation,
   buildPermissionRequestContent,
   interactionMetaFields,
@@ -305,9 +306,8 @@ export async function runAcpToolBatch(
     state: CallState,
     details: ToolCallConfirmationDetails,
     cancelMessage: string,
-    cardMessage = cancelMessage,
   ) => {
-    state.cancelMessage = cardMessage;
+    state.cancelMessage = cancelMessage;
     return details.onConfirm(ToolConfirmationOutcome.Cancel, { cancelMessage });
   };
 
@@ -416,18 +416,14 @@ export async function runAcpToolBatch(
       }
       stopBatch();
       const rejectionReason = readPermissionRejectionReason(output, outcome);
+      const unattended = unattendedPermissionNotice(cancelReason);
       const { error } = buildPermissionCancellation(
         request.name,
         false,
-        rejectionReason,
-        { isRejectionReason: true },
+        unattended ?? rejectionReason,
+        { isRejectionReason: !unattended },
       );
-      await cancel(
-        state,
-        details,
-        rejectionReason ?? error.message,
-        error.message,
-      );
+      await cancel(state, details, error.message);
       return;
     }
     state.todoPlanApproval = todoPlanApproval;

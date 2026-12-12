@@ -212,6 +212,21 @@ describe('createPermissionAuditPublisher', () => {
     });
   });
 
+  it('omits private feedback when recording a resolution', () => {
+    const ring = new PermissionAuditRing();
+    const publisher = createPermissionAuditPublisher({ ring });
+    publisher.recordResolved(
+      RECORD,
+      {
+        kind: 'option',
+        optionId: 'cancel',
+        rejectionReason: 'Private feedback',
+      },
+      { type: 'first-responder', resolverClientId: 'client_A' },
+    );
+    expect(ring.snapshot()[0]).not.toHaveProperty('resolution.rejectionReason');
+  });
+
   it('writes the timeout entry without resolution data', () => {
     const ring = new PermissionAuditRing();
     const publisher = createPermissionAuditPublisher({

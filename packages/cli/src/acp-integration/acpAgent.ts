@@ -19104,7 +19104,8 @@ class QwenAgent implements Agent {
         options.fileDerivedApprovalMode ?? config.getApprovalMode(),
       );
       published = true;
-      // Publish the updated Session set so the daemon can track this session.
+      // The Session set itself is part of the snapshot: publish so the daemon
+      // learns about this Session from a report rather than inferring it.
       this.activeWorkReporter?.notifyChanged();
       this.initializingConfigs.delete(config);
       if (options.enableLiveScreenContext) {
