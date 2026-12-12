@@ -86,12 +86,17 @@ function fixture(changed = true) {
     'dist/review-sources.sha256',
     'dist/standalone/SHA256SUMS',
     'dist/vendor/rg',
+    'dist-native/linux-x64/vendor/ripgrep/x64-linux/rg',
     'packages/audio-capture/dist/index.js',
     'packages/web-templates/src/generated/template.js',
     'packages/audio-capture/prebuilds/linux-x64/audio.node',
   ])
     write(producer, path, 'built output');
   chmodSync(join(producer, 'dist/vendor/rg'), 0o755);
+  chmodSync(
+    join(producer, 'dist-native/linux-x64/vendor/ripgrep/x64-linux/rg'),
+    0o755,
+  );
   const packed = step(producer, 'pack-release');
   expect(packed.status, packed.stderr).toBe(0);
   return {
@@ -122,6 +127,14 @@ describe.skipIf(process.platform === 'win32')(
         expect(statSync(join(f.consumer, 'dist/vendor/rg')).mode & 0o111).toBe(
           0o111,
         );
+        expect(
+          statSync(
+            join(
+              f.consumer,
+              'dist-native/linux-x64/vendor/ripgrep/x64-linux/rg',
+            ),
+          ).mode & 0o111,
+        ).toBe(0o111);
         expect(
           readFileSync(
             join(

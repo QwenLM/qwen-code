@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,

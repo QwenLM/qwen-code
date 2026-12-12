@@ -18,6 +18,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.net.URLDecoder;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 @Service
 @Qualifier("managedAgentTransactionManager")
@@ -37,6 +39,8 @@ public class JdbcManagedUserMessageStore
     public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
 
     private static final TypeReference<List<Map<String, Object>>> INPUT = new TypeReference<>() { };
+    // Shared by the claim's early-out and the lock-free empty-claim check, so they agree on which messages count.
+    static final String CLAIMABLE_STATES = "state IN ('queued', 'claimed')";
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final RequestDigests digests;
@@ -172,7 +176,36 @@ public class JdbcManagedUserMessageStore
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Message> claim(String tenant, String session, String promptId, boolean initialOnly) {
-        lock(tenant, session);
+        return claimLocked(tenant, session, lockSession(tenant, session), promptId, initialOnly);
+    }
+
+    /** Runs the writer authorization in the claim's transaction, so its Session lock covers the claim. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public List<Message> claimAuthorized(String tenant, String session, Supplier<String> authorizedStatus,
+            String promptId, boolean initialOnly) {
+        return claimWithLockedSession(tenant, session, authorizedStatus.get(), promptId, initialOnly);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<Message> claimWithLockedSession(String tenant, String session, String lockedSessionStatus,
+            String promptId, boolean initialOnly) {
+        String status = lockedSessionStatus != null && JournalFencing.isTransactional(jdbc)
+                ? lockedSessionStatus : lockSession(tenant, session);
+        return claimLocked(tenant, session, status, promptId, initialOnly);
+    }
+
+    private List<Message> claimLocked(String tenant, String session, String status, String promptId,
+            boolean initialOnly) {
+        // With no queued or claimed message the pass below claims and answers
+        // nothing. Every writer of those states takes this Session row first,
+        // so none can add one before this claim ends. A queue pause that
+        // reconcile would set here is set by the next queue command, read or
+        // dispatch before it acts on the flag.
+        if ("ACTIVE".equals(status) && jdbc.queryForList("SELECT 1 FROM ma_user_message WHERE tenant_id = ?"
+                + " AND session_id = ? AND " + CLAIMABLE_STATES + " LIMIT 1", tenant, session).isEmpty()) {
+            return List.of();
+        }
+        requireActiveAndEnsureQueue(tenant, session, status);
         reconcile(tenant, session);
         if (initialOnly) {
             return read(tenant, session, "state = 'claimed' AND prompt_id = ?", promptId);

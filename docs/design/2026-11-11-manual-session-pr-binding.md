@@ -286,10 +286,16 @@ language instead of the daemon's process language).
   no-clear semantics, now reachable by free-form input — a removal path
   (`--clear` or a nullable `pr`) is deliberate follow-up scope, not this
   change.
-- **The refresh sweep only heals same-repository URLs.**
+- **The refresh sweep heals same-repository URLs — and, in a workspace that
+  resolves no GitHub repository, the repository the binding itself names.**
   `session-pr-refresh` skips bindings whose repository is not the
-  workspace's (`isForeign`), so a cross-repo URL bound without state stays
-  stateless; the badge still renders and links correctly.
+  workspace's (`isForeign`), so in a GitHub checkout a cross-repo URL bound
+  without state stays stateless; the badge still renders and links correctly.
+  A workspace that resolves no GitHub repository — a directory that is not a
+  checkout, or a checkout whose only remote is a non-GitHub host — has no
+  repository of its own to compare against, and the sweep then addresses the
+  binding's own repository on a rotating window, restricted to hosts `gh` may
+  serve ([design](2026-12-02-session-pr-refresh-fallback-repo.md)).
 - **The two writers' re-bind semantics differ by design.** `/pr`
   (`upsertSessionPrs`) keeps position and `createdAt` on a same-URL
   re-bind; the dialog/REST path (`upsertSessionPr`) refreshes `createdAt`

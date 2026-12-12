@@ -26,7 +26,7 @@ import {
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import { LoadedSettings, SettingScope } from '../config/settings.js';
 import { getWritableScopes } from '../config/modelProvidersScope.js';
-import { publicProviderBaseUrl } from '../utils/acpModelUtils.js';
+import { publicProviderBaseUrl } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 
 function modelKey(
   scope: SettingScope,

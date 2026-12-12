@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  buildBackgroundEntryLabel,
-  type AgentTask,
-  type MonitorTask,
-  type ShellTask,
+import type {
+  AgentTask,
+  MonitorTask,
+  ShellTask,
 } from '@qwen-code/qwen-code-core';
+import { buildBackgroundEntryLabel } from '@qwen-code/qwen-code-core/agents/background-tasks.js';
 import type { SlashCommand } from './types.js';
 import { CommandKind } from './types.js';
 import { t } from '../../i18n/index.js';

@@ -218,6 +218,28 @@ public class WakeRecoveryStoreTest {
     }
 
     @Test
+    void aWakeLinksTheSessionsLatestTracedTurn() {
+        var wake = new JdbcWakeRecoveryStore.Candidate("tenant", "workspace", "session", 0, 0, 0, null, null, false);
+        assertThat(store.latestTurnTraceContext(wake)).isNull();
+        String older = "00-" + "1".repeat(32) + "-" + "a".repeat(16) + "-01";
+        String latest = "00-" + "2".repeat(32) + "-" + "b".repeat(16) + "-01";
+        insertTurn("session", "older", older, "vendor=older");
+        insertTurn("session", "latest", latest, "vendor=latest");
+        insertTurn("session", "untraced", null, null);
+        insertTurn("other", "other", "00-" + "3".repeat(32) + "-" + "c".repeat(16) + "-01", null);
+        var linked = store.latestTurnTraceContext(wake);
+        assertThat(linked.traceparent()).isEqualTo(latest);
+        assertThat(linked.tracestate()).isEqualTo("vendor=latest");
+    }
+
+    private void insertTurn(String session, String turn, String traceparent, String tracestate) {
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,"
+                        + " status, gmt_create, gmt_modified, traceparent, tracestate)"
+                        + " VALUES ('tenant', ?, ?, ?, '[]', 'digest', 'COMPLETED', 1, 1, ?, ?)",
+                session, turn, session + "-" + turn, traceparent, tracestate);
+    }
+
+    @Test
     void aFutureSettlementOutsideTheHeadCannotConsumeTheInput() {
         append("input.accepted", "turn", "monitor");
         append("turn.settled", "turn", null);

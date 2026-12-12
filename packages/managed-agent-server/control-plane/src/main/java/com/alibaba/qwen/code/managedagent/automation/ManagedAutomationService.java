@@ -442,7 +442,10 @@ public class ManagedAutomationService {
                     throw deferred(occurrence);
                 }
                 try {
-                    scanner.fire(held, occurrence, owner, fence, now);
+                    scanner.fireSpan(held, occurrenceKey, occurrence.trigger())
+                            .link(replayed ? occurrence.traceContext() : null)
+                            .call(span -> scanner.fire(held, occurrence, owner,
+                                    fence, now));
                 } catch (RuntimeException error) {
                     // The claim is durable and re-driven by the scanner
                     // with backoff; the same key answers it once known.

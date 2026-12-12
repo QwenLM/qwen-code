@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.workspace;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceException;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProvider;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorktreeOperations;
@@ -90,6 +91,12 @@ public class ChildWorkspaceService {
     private final LeaseRenewalRunner runner;
     private final String owner;
     private final long renewMillis;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value;
+    }
 
     @Autowired
     public ChildWorkspaceService(SessionQueryStore sessions, ChildWorkspaceStore store,
@@ -519,7 +526,13 @@ public class ChildWorkspaceService {
             String execution = leases.holdForMaintenance(storage, claimed.childWorkspaceId(), claimed.claimGeneration());
             boolean stopped = true;
             try {
-                return provider.git().runWhileLive(live::get, () -> work.apply(root));
+                return tracer.spanBuilder("managed_agent.child_workspace.git").root()
+                        .attribute("managed_agent.tenant_id", claimed.tenantId())
+                        .attribute("session.id", claimed.parentSessionId())
+                        .attribute("managed_agent.child_run_id", claimed.childRunId())
+                        .attribute("managed_agent.child_workspace_state", claimed.state())
+                        .attribute("managed_agent.attempt", claimed.attempts() + 1L)
+                        .call(span -> provider.git().runWhileLive(live::get, () -> work.apply(root)));
             } catch (ChildWorkspaceException error) {
                 stopped = !ChildWorkspaceException.STOP_UNVERIFIED.equals(error.code());
                 throw error;

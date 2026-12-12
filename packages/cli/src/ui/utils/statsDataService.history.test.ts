@@ -624,7 +624,7 @@ describe('stats cross-session transcript reconstruction', () => {
       seedTranscript(home, path.dirname(filePath), sessionId, project);
       return filePath;
     });
-    const directorySpy = vi.spyOn(fs, 'readdirSync');
+    const directorySpy = vi.spyOn(fs.promises, 'readdir');
     const openSpy = vi.spyOn(fs.promises, 'open');
     const selectedPaths = new Set(files);
     try {
@@ -660,7 +660,7 @@ describe('stats cross-session transcript reconstruction', () => {
     expect(fs.existsSync(sourcePath)).toBe(true);
     const missingA = path.join(path.dirname(sourcePath), `${A}.jsonl`);
     expect(fs.existsSync(missingA)).toBe(false);
-    const directorySpy = vi.spyOn(fs, 'readdirSync');
+    const directorySpy = vi.spyOn(fs.promises, 'readdir');
     try {
       const first = await loadStatsData('all', live, B, home);
       const second = await loadStatsData('all', live, B, home);
@@ -668,7 +668,11 @@ describe('stats cross-session transcript reconstruction', () => {
         expect(data.report.models['qwen-max']?.totalTokens).toBe(1105);
         expect(data.report.sessionCount).toBe(2);
       }
-      expect(directorySpy).not.toHaveBeenCalled();
+      expect(
+        directorySpy.mock.calls.filter(([p]) =>
+          String(p).startsWith(path.join(home, 'projects')),
+        ),
+      ).toEqual([]);
     } finally {
       directorySpy.mockRestore();
     }

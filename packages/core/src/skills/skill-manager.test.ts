@@ -1852,6 +1852,29 @@ describe('SkillManager', () => {
       ]);
     });
 
+    it('keeps if on command and HTTP hooks', () => {
+      const config = parseHooks(
+        'name: guard-skill\ndescription: Skill with conditional hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: check-rm.sh
+          if: 'Bash(rm *)'
+        - type: http
+          url: 'https://example.com/hook'
+          if: 'Bash(git *)'`,
+      );
+
+      expect(config.hooks?.PreToolUse?.[0]?.hooks).toEqual([
+        expect.objectContaining({ command: 'check-rm.sh', if: 'Bash(rm *)' }),
+        expect.objectContaining({
+          url: 'https://example.com/hook',
+          if: 'Bash(git *)',
+        }),
+      ]);
+    });
+
     it('does not enable blocking for a skill hook declared async', () => {
       const config = parseHooks(
         'name: guard-skill\ndescription: Skill with an async hook',

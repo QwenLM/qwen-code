@@ -10,7 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, afterAll, describe, expect, it, vi } from 'vitest';
 import { resetHomeEnvBootstrapForTesting } from '../../config/settings.js';
-import { isSlowTestHost } from '../../test-utils/slow-test-host.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { runQwenServe } from '../run-qwen-serve.js';
 import { getLiveDiscoveryPath } from './discovery.js';
 import { LIVE_HOST_PROTOCOL_VERSION } from './types.js';

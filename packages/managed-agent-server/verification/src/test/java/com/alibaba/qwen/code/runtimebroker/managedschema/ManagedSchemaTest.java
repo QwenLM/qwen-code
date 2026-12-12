@@ -47,6 +47,8 @@ class ManagedSchemaTest {
             Map.entry("ma_request_receipt", List.of("receipt_key")),
             Map.entry("ma_memory_store", List.of("tenant_id", "memory_store_id")),
             Map.entry("ma_memory_entry", List.of("tenant_id", "memory_store_id", "memory_id")),
+            Map.entry("ma_user_instructions", List.of("tenant_id", "actor_key")),
+            Map.entry("ma_default_user_instructions", List.of("tenant_id")),
             Map.entry("ma_side_query", List.of("tenant_id", "query_id")),
             Map.entry("ma_operation", List.of("operation_ref")),
             Map.entry("ma_operation_work", List.of("operation_ref", "work_kind", "target_id")),

@@ -10,6 +10,7 @@ import {
   resolveDaemonDiscoveryDir,
 } from '../serve/daemon-discovery.js';
 import type * as GrantStoreModule from '../serve/daemon-link-grants.js';
+import type * as LinkStoreModule from '../serve/daemon-links.js';
 import {
   ignoreBrokenPipe,
   writeStderrLine,
@@ -28,52 +29,91 @@ interface GrantArgs extends RevokeArgs {
   workspace?: string[];
 }
 
-type GrantStore = typeof GrantStoreModule;
+interface AddArgs {
+  name: string;
+  url: string;
+  allowHttp?: boolean;
+}
 
-async function run(
-  port: number | undefined,
-  action: (store: GrantStore, filePath: string) => Promise<void>,
-): Promise<void> {
+interface RemoveArgs {
+  name: string;
+}
+
+type GrantStore = typeof GrantStoreModule;
+type LinkStore = typeof LinkStoreModule;
+
+async function report(action: () => Promise<void>): Promise<void> {
   ignoreBrokenPipe();
   try {
-    if (
-      port !== undefined &&
-      (!Number.isInteger(port) || port < 1 || port > 65535)
-    ) {
-      throw new Error('--port must be an integer from 1 to 65535.');
-    }
-    const discoveryDir = resolveDaemonDiscoveryDir();
-    const { entries } = readDaemonDiscoveries(discoveryDir);
-    const candidates =
-      port === undefined
-        ? entries
-        : entries.filter(({ record }) => record.port === port);
-    if (candidates.length === 0) {
-      throw new Error(
-        port === undefined
-          ? 'No daemon is registered in this runtime directory. Start one with `qwen serve`.'
-          : `No daemon is registered on port ${port} in this runtime directory.`,
-      );
-    }
-    if (candidates.length > 1) {
-      throw new Error(
-        port === undefined
-          ? 'More than one daemon is registered. Pass --port to select one.'
-          : `More than one daemon discovery record matches port ${port}.`,
-      );
-    }
-    const store = await import('../serve/daemon-link-grants.js');
-    const filePath = store.daemonLinkGrantsPath(
-      candidates[0]!.record,
-      discoveryDir,
-    );
-    await action(store, filePath);
+    await action();
   } catch (error) {
     writeStderrLine(
       `qwen daemon link: ${error instanceof Error ? error.message : String(error)}`,
     );
     process.exitCode = 1;
   }
+}
+
+/** The grant file of the daemon `--port` selects, or the only one. */
+async function grantsFile(port: number | undefined) {
+  if (
+    port !== undefined &&
+    (!Number.isInteger(port) || port < 1 || port > 65535)
+  ) {
+    throw new Error('--port must be an integer from 1 to 65535.');
+  }
+  const discoveryDir = resolveDaemonDiscoveryDir();
+  const { entries } = readDaemonDiscoveries(discoveryDir);
+  const candidates =
+    port === undefined
+      ? entries
+      : entries.filter(({ record }) => record.port === port);
+  if (candidates.length === 0) {
+    throw new Error(
+      port === undefined
+        ? 'No daemon is registered in this runtime directory. Start one with `qwen serve`.'
+        : `No daemon is registered on port ${port} in this runtime directory.`,
+    );
+  }
+  if (candidates.length > 1) {
+    throw new Error(
+      port === undefined
+        ? 'More than one daemon is registered. Pass --port to select one.'
+        : `More than one daemon discovery record matches port ${port}.`,
+    );
+  }
+  const store = await import('../serve/daemon-link-grants.js');
+  return {
+    store,
+    filePath: store.daemonLinkGrantsPath(candidates[0]!.record, discoveryDir),
+  };
+}
+
+function run(
+  port: number | undefined,
+  action: (store: GrantStore, filePath: string) => Promise<void>,
+): Promise<void> {
+  return report(async () => {
+    const { store, filePath } = await grantsFile(port);
+    await action(store, filePath);
+  });
+}
+
+function withLinks(action: (store: LinkStore) => Promise<void>) {
+  return report(async () => {
+    await action(await import('../serve/daemon-links.js'));
+  });
+}
+
+async function readSecret(): Promise<string> {
+  if (process.stdin.isTTY) {
+    throw new Error(
+      'Pass the secret on standard input, for example: ssh <host> qwen daemon link grant <label> | qwen daemon link add <name> <url>',
+    );
+  }
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 const grantCommand: CommandModule<unknown, GrantArgs> = {
@@ -135,19 +175,77 @@ const revokeCommand: CommandModule<unknown, RevokeArgs> = {
     }),
 };
 
+const addCommand: CommandModule<unknown, AddArgs> = {
+  command: 'add <name> <url>',
+  describe:
+    'Link another daemon by its URL; reads the secret its grant printed from standard input',
+  builder: (yargs: Argv) =>
+    yargs
+      .positional('name', {
+        type: 'string',
+        demandOption: true,
+        describe: 'The name the model uses for that daemon',
+      })
+      .positional('url', {
+        type: 'string',
+        demandOption: true,
+        describe: "The other daemon's URL",
+      })
+      .option('allow-http', {
+        type: 'boolean',
+        describe:
+          'Allow plain HTTP to a host that is not loopback (trusted networks only)',
+      }) as Argv<AddArgs>,
+  handler: (argv) =>
+    withLinks(async ({ addDaemonLink, daemonLinksPath }) => {
+      const link = await addDaemonLink(daemonLinksPath(), {
+        name: argv.name,
+        url: argv.url,
+        secret: await readSecret(),
+        ...(argv.allowHttp ? { allowHttp: true } : {}),
+      });
+      writeStdoutLine(`Linked "${link.name}" (${link.url}).`);
+    }),
+};
+
+const removeCommand: CommandModule<unknown, RemoveArgs> = {
+  command: 'remove <name>',
+  describe: 'Remove a link to another daemon',
+  builder: (yargs: Argv) =>
+    yargs.positional('name', {
+      type: 'string',
+      demandOption: true,
+      describe: 'The link to remove',
+    }) as Argv<RemoveArgs>,
+  handler: (argv) =>
+    withLinks(async ({ removeDaemonLink, daemonLinksPath }) => {
+      if (!(await removeDaemonLink(daemonLinksPath(), argv.name))) {
+        throw new Error(`no link is named "${argv.name}".`);
+      }
+      writeStdoutLine(`Removed "${argv.name}".`);
+    }),
+};
+
 const listCommand: CommandModule<unknown, TargetArgs> = {
   command: 'list',
-  describe: 'List the grants other daemons hold',
+  describe:
+    'List the daemons linked from here and the grants other daemons hold',
   handler: (argv) =>
-    run(argv.port, async ({ readDaemonLinkGrants }, filePath) => {
-      const grants = await readDaemonLinkGrants(filePath);
-      if (grants.length === 0) {
-        writeStdoutLine('No grants.');
-        return;
+    report(async () => {
+      const { readDaemonLinks } = await import('../serve/daemon-links.js');
+      const links = readDaemonLinks();
+      writeStdoutLine(links.length === 0 ? 'No links.' : 'Links:');
+      for (const link of links) {
+        writeStdoutLine(
+          `  ${link.name}  ${link.url}  created ${link.createdAt}`,
+        );
       }
+      const { store, filePath } = await grantsFile(argv.port);
+      const grants = await store.readDaemonLinkGrants(filePath);
+      writeStdoutLine(grants.length === 0 ? 'No grants.' : 'Grants:');
       for (const grant of grants) {
         writeStdoutLine(
-          `${grant.label}  created ${grant.createdAt}  ${grant.workspaces?.join(', ') ?? 'every trusted workspace'}`,
+          `  ${grant.label}  created ${grant.createdAt}  ${grant.workspaces?.join(', ') ?? 'every trusted workspace'}`,
         );
       }
     }),
@@ -155,7 +253,8 @@ const listCommand: CommandModule<unknown, TargetArgs> = {
 
 export const daemonLinkCommand: CommandModule = {
   command: 'link',
-  describe: 'Manage the grants that let other daemons start sub-sessions here',
+  describe:
+    'Manage links to other daemons and the grants that let them start sub-sessions here',
   builder: (yargs: Argv) =>
     yargs
       .option('port', {
@@ -165,6 +264,8 @@ export const daemonLinkCommand: CommandModule = {
       })
       .command(grantCommand)
       .command(revokeCommand)
+      .command(addCommand)
+      .command(removeCommand)
       .command(listCommand)
       .demandCommand(1, 'You need at least one command before continuing.'),
   handler: () => {},

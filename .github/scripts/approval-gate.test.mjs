@@ -14,16 +14,21 @@ import { fileURLToPath } from 'node:url';
 
 import {
   CONTEXT,
+  MAX_COMPARE_DIFF_FILES,
   SIGNAL_WORKFLOW,
   approvers,
+  canonicalDiffHash,
   changesSignal,
+  defaultGh,
   evaluate,
   isExcludedBot,
   parseSignalTitle,
+  preservedApprovers,
   readPermission,
   resolvePrNumber,
   runGate,
   runMergeGroup,
+  staleApprovalReviews,
 } from './approval-gate.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -85,6 +90,25 @@ function extractIndentedMap(yaml, keyRegex) {
   return entries;
 }
 
+function extractStepEnv(yaml, stepName) {
+  const lines = yaml.split('\n');
+  const nameIdx = lines.findIndex((line) =>
+    line.includes(`name: '${stepName}'`),
+  );
+  assert.notEqual(nameIdx, -1, `missing step '${stepName}'`);
+  let endIdx = lines.length;
+  for (let i = nameIdx + 1; i < lines.length; i += 1) {
+    if (/^ {6}- /.test(lines[i])) {
+      endIdx = i;
+      break;
+    }
+  }
+  return extractIndentedMap(
+    lines.slice(nameIdx, endIdx).join('\n'),
+    /^ {8}env:\s*$/,
+  );
+}
+
 describe('isExcludedBot', () => {
   it('excludes qwen-*-bot accounts and GitHub Bots', () => {
     for (const user of [
@@ -142,6 +166,10 @@ describe('resolvePrNumber & parseSignalTitle', () => {
     assert.equal(
       resolvePrNumber({ eventName: 'workflow_dispatch', dispatchPr: '202' }),
       '202',
+    );
+    assert.equal(
+      resolvePrNumber({ eventName: 'schedule', dispatchPr: '19891' }),
+      '19891',
     );
     assert.equal(
       resolvePrNumber({
@@ -403,6 +431,29 @@ describe('runMergeGroup', () => {
   });
 });
 
+const reconcileWorkflow = readFileSync(
+  join(repoRoot, '.github/workflows/approval-gate-reconcile.yml'),
+  'utf8',
+);
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+const discover = new AsyncFunction(
+  'github',
+  'context',
+  reconcileWorkflow.split('script: |\n')[1].split('\n\n  reconcile:')[0],
+);
+
+function openHeads(...numbers) {
+  return JSON.stringify(
+    numbers.map((number) => ({
+      data: {
+        repository: {
+          pullRequests: { nodes: [{ number, headRefOid: HEAD }] },
+        },
+      },
+    })),
+  );
+}
+
 describe('runGate', () => {
   function makeFixture({
     pullState = 'open',
@@ -412,6 +463,7 @@ describe('runGate', () => {
     filePages,
     reviews = [],
     reviewPages,
+    siblingReviews,
     permissions = {},
     failOn = null,
     failPullTimes = 0,
@@ -431,7 +483,16 @@ describe('runGate', () => {
     let reviewsCalls = 0;
     const gh = (args, token) => {
       const endpoint = args.find((a) => a.startsWith('repos/'));
-      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123') {
+      if (args[1] === 'graphql') {
+        assert.ok(args.includes('--paginate'));
+        return siblingReviews ? openHeads(123, 124) : openHeads(123);
+      }
+      if (
+        endpoint === 'repos/QwenLM/qwen-code/pulls/124/reviews?per_page=100'
+      ) {
+        return JSON.stringify([siblingReviews]);
+      }
+      if (/^repos\/QwenLM\/qwen-code\/pulls\/12[34]$/.test(endpoint)) {
         pullCalls += 1;
         if (pullCalls <= failPullTimes) {
           const err = new Error(
@@ -468,7 +529,11 @@ describe('runGate', () => {
         statusTokens.push(token);
         return '{}';
       }
-      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123/files?per_page=100') {
+      if (
+        /^repos\/QwenLM\/qwen-code\/pulls\/12[34]\/files\?per_page=100$/.test(
+          endpoint,
+        )
+      ) {
         filesCalls += 1;
         if (filesCalls <= failFilesTimes) {
           throw new Error(`HTTP 502 on files attempt ${filesCalls}`);
@@ -509,6 +574,15 @@ describe('runGate', () => {
     return {
       gh,
       statuses,
+      run: (pr) =>
+        runGate({
+          repo: 'QwenLM/qwen-code',
+          pr,
+          permissionToken: 'pat',
+          gh,
+          log: () => {},
+          sleep: () => {},
+        }),
       permissionCalls,
       statusTokens,
       getPullCalls: () => pullCalls,
@@ -516,6 +590,72 @@ describe('runGate', () => {
       getReviewsCalls: () => reviewsCalls,
     };
   }
+
+  it('posts one verdict for a shared head regardless of which PR triggers the gate', () => {
+    const siblingReviews = [review('bob', 'DISMISSED')];
+    const { run, statuses } = makeFixture({
+      reviews: [review('alice', 'APPROVED')],
+      siblingReviews,
+      permissions: { alice: 'write', bob: 'write' },
+    });
+    run('124');
+    assert.equal(statuses.at(-1).state, 'pending');
+    run('123');
+    assert.equal(statuses.at(-1).state, 'pending');
+    assert.equal(statuses.at(-1).description, '#124: 0/1 non-bot approvals');
+    assert.ok(statuses.every((s) => s.state !== 'success'));
+    siblingReviews.push(review('bob', 'APPROVED'));
+    run('123');
+    assert.equal(statuses.at(-1).state, 'success');
+  });
+
+  it('recovers a held dismissal after a missed scan window and clears the prior success', async () => {
+    const reviews = [review('alice', 'APPROVED')];
+    const { run, statuses } = makeFixture({
+      reviews,
+      permissions: { alice: 'write' },
+    });
+    run('123');
+    assert.equal(statuses.at(-1).state, 'success');
+    const ago = (hours) => new Date(Date.now() - hours * 3600000).toISOString();
+    statuses[0].created_at = ago(6);
+    statuses[1].created_at = ago(5);
+    reviews[0].state = 'DISMISSED';
+    const dismissed = ago(3);
+    const github = {
+      rest: {
+        actions: {
+          listWorkflowRuns: async ({ workflow_id, status }) => {
+            assert.equal(workflow_id, 'approval-gate-reconcile.yml');
+            assert.equal(status, 'success');
+            return { data: { workflow_runs: [{ created_at: ago(4) }] } };
+          },
+        },
+        repos: {
+          listCommitStatusesForRef: async () => ({
+            data: [...statuses].reverse(),
+          }),
+        },
+      },
+      paginate: async (_, { created }) =>
+        created.slice(2) <= dismissed
+          ? [{ head_branch: 'fork', head_sha: HEAD, created_at: dismissed }]
+          : [],
+      graphql: async () => {
+        const pr = {
+          number: 123,
+          isCrossRepository: true,
+          headRefOid: HEAD,
+          reviews: { nodes: [] },
+          timelineItems: { nodes: [{ createdAt: dismissed }] },
+        };
+        return { repository: { pullRequests: { nodes: [pr] } } };
+      },
+    };
+    for (const { pr } of await discover(github, { repo: {} })) run(pr);
+    assert.equal(statuses.at(-1).state, 'pending');
+    assert.equal(statuses.at(-1).description, '0/1 non-bot approvals');
+  });
 
   it('rejects malformed repo arguments and invalid head SHAs', () => {
     assert.throws(
@@ -592,7 +732,7 @@ describe('runGate', () => {
         sha: HEAD,
         state: 'pending',
         context: CONTEXT,
-        description: 'Evaluating approvals',
+        description: 'Evaluating approvals for all PRs on this commit',
       },
       {
         sha: HEAD,
@@ -665,7 +805,7 @@ describe('runGate', () => {
         sha: HEAD,
         state: 'pending',
         context: CONTEXT,
-        description: 'Evaluating approvals',
+        description: 'Evaluating approvals for all PRs on this commit',
       },
     ]);
   });
@@ -771,7 +911,7 @@ describe('runGate', () => {
           sha: HEAD,
           state: 'pending',
           context: CONTEXT,
-          description: 'Evaluating approvals',
+          description: 'Evaluating approvals for all PRs on this commit',
         },
         {
           sha: HEAD,
@@ -903,7 +1043,9 @@ describe('CLI main() entrypoint', () => {
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, token: process.env.GH_TOKEN }) + '\\n');
 const endpoint = args.find((a) => a.startsWith('repos/')) ?? '';
-if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877') {
+if (args[1] === 'graphql') {
+  console.log(${JSON.stringify(openHeads(18877))});
+} else if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877') {
   console.log(JSON.stringify({ state: 'open', head: { sha: ${JSON.stringify(HEAD)} }, user: { login: 'author' }, changed_files: 1 }));
 } else if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877/files?per_page=100') {
   console.log(JSON.stringify([[{ filename: 'a.ts' }]]));
@@ -1029,6 +1171,93 @@ describe('workflow wiring', () => {
     join(repoRoot, '.github/workflows/ci.yml'),
     'utf8',
   );
+  const runsOnExpression = (yml) => /^\s*runs-on:\s*'(.*)'$/m.exec(yml)?.[1];
+
+  it('recovers held fork approvals and revocations once per stale head', async () => {
+    const workflow = reconcileWorkflow;
+    assert.match(
+      workflow,
+      /uses: '\.\/\.github\/workflows\/approval-gate\.yml'/,
+    );
+    assert.match(workflow, /pr: '\$\{\{ matrix\.pr \}\}'/);
+    assert.match(workflow, /head_sha: '\$\{\{ matrix\.sha \}\}'/);
+    const run = {
+      head_branch: 'fix/omni',
+      head_sha: HEAD,
+      created_at: '2026-12-12T05:38:33Z',
+      pull_requests: [],
+      display_title: 'Approval gate #999',
+    };
+    const review = {
+      submittedAt: '2026-12-12T05:38:30Z',
+      author: { login: 'maintainer', __typename: 'User' },
+      authorAssociation: 'COLLABORATOR',
+    };
+    const start = {
+      context: CONTEXT,
+      description: 'Evaluating approvals for all PRs on this commit',
+      created_at: '2026-12-11T06:38:55Z',
+    };
+    const gate = {
+      context: CONTEXT,
+      description: '0/1 non-bot approvals',
+      created_at: '2026-12-11T06:38:58Z',
+    };
+    const pr = {
+      number: 19891,
+      isCrossRepository: true,
+      headRefOid: HEAD,
+      reviews: { nodes: [review] },
+      timelineItems: { nodes: [] },
+    };
+    const github = {
+      rest: {
+        actions: {
+          listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+          getWorkflow: async () => ({ data: { created_at: run.created_at } }),
+        },
+        repos: {
+          listCommitStatusesForRef: async ({ ref }) => {
+            assert.equal(ref, HEAD);
+            return { data: [gate, start] };
+          },
+        },
+      },
+      paginate: async (_, options) => {
+        assert.equal(options.workflow_id, 'approval-gate-signal.yml');
+        assert.equal(options.status, 'action_required');
+        return [run, run];
+      },
+      graphql: async (_, { branch }) => {
+        assert.equal(branch, run.head_branch);
+        const nodes = [pr, { ...pr, number: 20090 }];
+        return { repository: { pullRequests: { nodes } } };
+      },
+    };
+    const scan = () => discover(github, { repo: {} });
+    const expected = [{ pr: '19891', sha: HEAD }];
+    assert.deepEqual(await scan(), expected);
+    review.author.login = 'qwen-code-review-bot';
+    assert.deepEqual(await scan(), []);
+    pr.timelineItems.nodes.push({ createdAt: review.submittedAt });
+    assert.deepEqual(await scan(), expected);
+    run.head_sha = OLD;
+    assert.deepEqual(await scan(), []);
+    run.head_sha = HEAD;
+    // A dismissal raced the previous evaluation's final success write.
+    start.created_at = '2026-12-12T05:38:25Z';
+    gate.created_at = '2026-12-12T05:38:36Z';
+    gate.description = '1/1 non-bot approvals';
+    assert.deepEqual(await scan(), expected);
+    start.created_at = '2026-12-12T05:38:50Z';
+    gate.created_at = '2026-12-12T05:39:00Z';
+    assert.deepEqual(await scan(), []);
+    start.description = 'Evaluating approvals';
+    assert.deepEqual(await scan(), expected);
+    start.description = 'Evaluating approvals for all PRs on this commit';
+    gate.description = 'Evaluating approvals';
+    assert.deepEqual(await scan(), expected);
+  });
 
   it('pins the signal run-name, permissions, and whole job if expression', () => {
     const runName = /^run-name:\s*'([^']+)'$/m.exec(signalYml)?.[1];
@@ -1043,11 +1272,78 @@ describe('workflow wiring', () => {
       '18864',
     );
     assert.match(signalYml, /^permissions:\s*\{\}$/m);
-    assert.match(signalYml, /^\s*runs-on:\s*'ubuntu-latest'$/m);
+    assert.equal(
+      runsOnExpression(signalYml),
+      "${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event.pull_request.head.repo.full_name == github.repository || (github.event.pull_request.head.repo.full_name != null && contains(fromJSON(''[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]''), github.event.pull_request.author_association)))) && fromJSON(''[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]'') || fromJSON(''[\"ubuntu-latest\"]'') }}",
+    );
     assert.equal(
       extractFoldedScalar(signalYml, /^ {4}if:\s*>-\s*$/),
       `\${{ github.event.action == 'dismissed' || ((github.event.review.state == 'approved' || github.event.review.state == 'changes_requested') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}`,
     );
+  });
+
+  it('pins the signal job step list to the single echo step', () => {
+    // The signal runs on the reused pool workspace with no fleet preamble, so
+    // its step list is the whole safety surface: any added checkout or gh call
+    // would run there unprotected. Pin the exact single-echo step list.
+    const stepNames = [
+      ...signalYml.matchAll(/^ {6}-\s*name:\s*'([^']+)'$/gm),
+    ].map((m) => m[1]);
+    assert.deepEqual(stepNames, ['Signal reviewed PR']);
+    assert.doesNotMatch(signalYml, /^ {6}-\s*uses:\s*/m);
+  });
+
+  it('keeps a deleted collaborator-authored fork on hosted runners', () => {
+    // The comment above runs-on promises "a deleted fork (head.repo absent)
+    // stays hosted". Evaluate the real expression with the routing terms
+    // substituted, so removing the `head.repo.full_name != null` guard reddens
+    // this test instead of silently re-admitting deleted forks to the pool.
+    const expr = runsOnExpression(signalYml);
+    const route = (headRepoFullName, authorAssociation) => {
+      let skeleton = expr.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
+      skeleton = skeleton.replace(
+        "github.repository == ''QwenLM/qwen-code''",
+        'true',
+      );
+      skeleton = skeleton.replace(
+        "vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true''",
+        'true',
+      );
+      skeleton = skeleton.replace(
+        'github.event.pull_request.head.repo.full_name == github.repository',
+        String(headRepoFullName === 'QwenLM/qwen-code'),
+      );
+      skeleton = skeleton.replace(
+        'github.event.pull_request.head.repo.full_name != null',
+        String(headRepoFullName !== null),
+      );
+      skeleton = skeleton.replace(
+        'contains(fromJSON(\'\'["OWNER","MEMBER","COLLABORATOR"]\'\'), github.event.pull_request.author_association)',
+        String(['OWNER', 'MEMBER', 'COLLABORATOR'].includes(authorAssociation)),
+      );
+      skeleton = skeleton.replace(/fromJSON\(''(\[[^\]]*\])''\)/g, '$1');
+      assert.doesNotMatch(
+        skeleton,
+        /github\.|vars\.|contains\(|fromJSON\(/,
+        `signal routing expression carries an unmodeled term: ${skeleton}`,
+      );
+      return new Function(`return (${skeleton});`)();
+    };
+    assert.deepEqual(route('QwenLM/qwen-code', 'NONE'), [
+      'self-hosted',
+      'linux',
+      'x64',
+      'ecs-qwen',
+    ]);
+    assert.deepEqual(route('alice/qwen-code', 'MEMBER'), [
+      'self-hosted',
+      'linux',
+      'x64',
+      'ecs-qwen',
+    ]);
+    // The regression the comment documents: a deleted fork (head.repo absent)
+    // must stay hosted even when its author is a collaborator.
+    assert.deepEqual(route(null, 'MEMBER'), ['ubuntu-latest']);
   });
 
   it('pins approval-gate.yml permissions, concurrency structure, job if, checkout, and env contract', () => {
@@ -1058,6 +1354,7 @@ describe('workflow wiring', () => {
     assert.deepEqual(extractIndentedMap(gateYml, /^permissions:\s*$/), {
       contents: "'read'",
       'pull-requests': "'read'",
+      issues: "'read'",
       statuses: "'write'",
     });
     assert.match(
@@ -1066,19 +1363,49 @@ describe('workflow wiring', () => {
     );
     assert.match(gateYml, /sparse-checkout: '\.github\/scripts'/);
     assert.match(gateYml, /persist-credentials: false/);
-    assert.match(gateYml, /runs-on: 'ubuntu-latest'/);
+    assert.match(gateYml, /set-safe-directory: false/);
+
+    // The checkout that fetches the trusted gate script now runs on the reused
+    // pool workspace. The reset above deletes .git, but a re-planted
+    // .git/config or a global ~/.gitconfig survives it, so the checkout itself
+    // must pin the same git/HOME hardening as the other credential-bearing
+    // pool lanes (qwen-pr-safety-precheck.yml).
+    const checkoutEnv = extractStepEnv(gateYml, 'Checkout trusted scripts');
+    assert.equal(
+      checkoutEnv.PATH,
+      "'/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'",
+    );
+    assert.equal(checkoutEnv.HOME, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_GLOBAL, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_SYSTEM, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_COUNT, "'3'");
+    assert.equal(checkoutEnv.GIT_CONFIG_KEY_0, "'core.hooksPath'");
+    assert.equal(checkoutEnv.GIT_CONFIG_VALUE_0, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_KEY_1, "'core.fsmonitor'");
+    assert.equal(checkoutEnv.GIT_CONFIG_VALUE_1, "'false'");
+    assert.equal(checkoutEnv.GIT_CONFIG_KEY_2, "'safe.directory'");
+    assert.equal(checkoutEnv.GIT_CONFIG_VALUE_2, "'${{ github.workspace }}'");
+    assert.equal(checkoutEnv.GIT_CONFIG_PARAMETERS, "''");
+    assert.equal(checkoutEnv.GIT_EXEC_PATH, "''");
+    assert.equal(checkoutEnv.GIT_TEMPLATE_DIR, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_DIR, "'${{ github.workspace }}/.git'");
+    assert.equal(checkoutEnv.GIT_WORK_TREE, "'${{ github.workspace }}'");
+    assert.equal(
+      runsOnExpression(gateYml),
+      "${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]'') || fromJSON(''[\"ubuntu-latest\"]'') }}",
+    );
     assert.match(gateYml, /cancel-in-progress: false/);
 
     assert.equal(
       extractFoldedScalar(gateYml, /^ {6}group:\s*>-\s*$/),
-      `\${{ github.event_name == 'merge_group' && format('Approval gate merge-group {0}', github.event.merge_group.head_sha) || (github.event_name == 'pull_request_target' && format('Approval gate #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('Approval gate #{0}', github.event.inputs.pr) || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' && (startsWith(github.event.workflow_run.display_title, 'Approval gate #') && github.event.workflow_run.display_title || (github.event.workflow_run.pull_requests[0].number != null && format('Approval gate #{0}', github.event.workflow_run.pull_requests[0].number))) || format('approval-gate-ignored-{0}', github.run_id)))) }}`,
+      `\${{ github.event_name == 'merge_group' && format('Approval gate merge-group {0}', github.event.merge_group.head_sha) || format('Approval gate {0}', github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.head_sha || inputs.pr) }}`,
     );
     assert.equal(
       extractFoldedScalar(gateYml, /^ {4}if:\s*>-\s*$/),
       `\${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' && (startsWith(github.event.workflow_run.display_title, 'Approval gate #') || github.event.workflow_run.pull_requests[0].number != null)) }}`,
     );
 
-    const stepEnv = extractIndentedMap(gateYml, /^ {8}env:\s*$/);
+    const stepEnv = extractStepEnv(gateYml, 'Post approval status');
     const scriptEnvReads = [
       ...new Set(
         [...scriptSrc.matchAll(/\bprocess\.env\.([A-Z0-9_]+)\b/g)].map(
@@ -1093,16 +1420,53 @@ describe('workflow wiring', () => {
     assert.equal(stepEnv.EVENT_PR, "'${{ github.event.pull_request.number }}'");
     assert.equal(
       stepEnv.EVENT_HEAD_SHA,
-      "'${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}'",
+      "'${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.head_sha }}'",
     );
     assert.equal(
       stepEnv.EVENT_WORKFLOW_RUN_PR,
       "'${{ github.event.workflow_run.pull_requests[0].number }}'",
     );
-    assert.equal(stepEnv.DISPATCH_PR, "'${{ github.event.inputs.pr }}'");
+    assert.equal(stepEnv.DISPATCH_PR, "'${{ inputs.pr }}'");
     assert.equal(
       stepEnv.SIGNAL_TITLE,
       "'${{ github.event.workflow_run.display_title }}'",
+    );
+
+    // This job now runs on the persistent ecs-qwen pool, so its gh call must
+    // not read the pool's shared, writable ~/.config/gh: a planted
+    // `http_unix_socket` there would receive PERMISSION_TOKEN and could forge
+    // the collaborator permission this gate counts approvals with. Same
+    // preamble as qwen-code-pr-review.yml's authorize gate.
+    //
+    // The gate job now leads with the workspace-heal and git-reset steps (both
+    // `run: |-`), so the Post approval status run is no longer the unique
+    // `run: |-`. Locate it by its gate-script anchor instead.
+    const postRun = (() => {
+      const lines = gateYml.split('\n');
+      for (let i = 0; i < lines.length; i += 1) {
+        if (!/^ {8}run:\s*\|-\s*$/.test(lines[i])) continue;
+        const body = [];
+        for (let j = i + 1; j < lines.length; j += 1) {
+          const line = lines[j];
+          if (line.trim() === '') break;
+          if (line.match(/^ */)[0].length <= 8) break;
+          body.push(line.trim());
+        }
+        if (body.join(' ').includes('node .github/scripts/approval-gate.mjs')) {
+          return body.join(' ').replace(/\s+/g, ' ').trim();
+        }
+      }
+      assert.fail('no gate run body invokes the gate script');
+    })();
+    assert.match(postRun, /export GH_HOST=github\.com/);
+    assert.match(postRun, /if ! GH_CONFIG_DIR="\$\(mktemp -d/);
+    assert.match(postRun, /could not create gh config dir/);
+    assert.match(postRun, /export GH_CONFIG_DIR/);
+    assert.match(postRun, /trap 'rm -rf "\$GH_CONFIG_DIR"' EXIT/);
+    assert.ok(
+      postRun.indexOf('export GH_HOST=github.com') <
+        postRun.indexOf('node .github/scripts/approval-gate.mjs'),
+      'gh has to be hardened before the gate script runs',
     );
   });
 
@@ -1115,5 +1479,537 @@ describe('workflow wiring', () => {
         `${key} must include .github/scripts/approval-gate.test.mjs`,
       );
     }
+  });
+});
+
+describe('canonicalDiffHash & no-op sync approval preservation', () => {
+  const BASE = 'dddddddddddddddddddddddddddddddddddddddd';
+  const makeDiff = ({
+    indexRange = '1111111..2222222',
+    mode = '100644',
+    hunk = '@@ -10,3 +10,3 @@ function greet()',
+    added = '+  return "hi";',
+    extra = '',
+  } = {}) =>
+    [
+      'diff --git a/src/greet.ts b/src/greet.ts',
+      `index ${indexRange} ${mode}`,
+      '--- a/src/greet.ts',
+      '+++ b/src/greet.ts',
+      hunk,
+      ' export function greet() {',
+      '-  return "hello";',
+      added,
+      ' }',
+      extra,
+    ]
+      .filter((line) => line !== '')
+      .join('\n');
+
+  it('normalizes only blob index SHAs and differs on shifted line numbers or any semantic/mode/whitespace edit', () => {
+    const before = canonicalDiffHash(makeDiff(), 1);
+    // The blob index SHA is the only normalization: changing it while the rest
+    // of the diff (including hunk offsets) stays identical must keep the hash.
+    const reindexed = canonicalDiffHash(
+      makeDiff({ indexRange: 'aaaaaaa..bbbbbbb' }),
+      1,
+    );
+    assert.ok(before);
+    assert.equal(reindexed, before);
+
+    // Shifting hunk line numbers is a substantive edit (e.g. relocating the
+    // change into a byte-identical duplicated block), so it must hash
+    // differently and require a fresh approval rather than preserve one.
+    const shifted = canonicalDiffHash(
+      makeDiff({ hunk: '@@ -42,3 +48,3 @@ function greet()' }),
+      1,
+    );
+    assert.ok(shifted);
+    assert.notEqual(shifted, before);
+
+    // Whitespace change, mode change, and function-header change must all differ.
+    assert.notEqual(
+      canonicalDiffHash(makeDiff({ added: '+   return "hi";' }), 1),
+      before,
+    );
+    assert.notEqual(canonicalDiffHash(makeDiff({ mode: '100755' }), 1), before);
+    assert.notEqual(
+      canonicalDiffHash(
+        makeDiff({ hunk: '@@ -10,3 +10,3 @@ function other()' }),
+        1,
+      ),
+      before,
+    );
+  });
+
+  it('fails closed on empty diffs, binary diffs, and file-count mismatches', () => {
+    assert.equal(canonicalDiffHash('', 1), null);
+    assert.equal(canonicalDiffHash(null, 1), null);
+    assert.equal(canonicalDiffHash(makeDiff(), 2), null);
+    assert.equal(
+      canonicalDiffHash(
+        'diff --git a/a.png b/a.png\nindex 111..222 100644\nBinary files a/a.png and b/a.png differ',
+        1,
+      ),
+      null,
+    );
+    assert.equal(
+      canonicalDiffHash(
+        'diff --git a/a.bin b/a.bin\nindex 111..222 100644\nGIT binary patch\nliteral 0',
+        1,
+      ),
+      null,
+    );
+    // A section truncated before its first hunk header must fail closed even
+    // though the section count matches.
+    assert.equal(
+      canonicalDiffHash(
+        [
+          'diff --git a/src/greet.ts b/src/greet.ts',
+          'index 1111111..2222222 100644',
+          '--- a/src/greet.ts',
+          '+++ b/src/greet.ts',
+        ].join('\n'),
+        1,
+      ),
+      null,
+    );
+    // A hunk truncated mid-body must also fail closed: the header declares
+    // 3 old + 3 new lines but only two body lines arrive.
+    assert.equal(
+      canonicalDiffHash(
+        [
+          'diff --git a/src/greet.ts b/src/greet.ts',
+          'index 1111111..2222222 100644',
+          '--- a/src/greet.ts',
+          '+++ b/src/greet.ts',
+          '@@ -10,3 +10,3 @@ function greet()',
+          ' export function greet() {',
+          '-  return "hello";',
+        ].join('\n'),
+        1,
+      ),
+      null,
+    );
+  });
+
+  it('keeps hunk counts so a header count change never hashes equal', () => {
+    const valid = canonicalDiffHash(
+      [
+        'diff --git a/src/f.ts b/src/f.ts',
+        'index 1111111..2222222 100644',
+        '--- a/src/f.ts',
+        '+++ b/src/f.ts',
+        '@@ -1,2 +1,3 @@ f()',
+        ' keep',
+        '+added',
+        ' tail',
+      ].join('\n'),
+      1,
+    );
+    // The same body under a 3/4 header is an incomplete hunk (its header
+    // declares more lines than the body carries) and must fail closed rather
+    // than hash equal to the valid 2/3 form.
+    const incomplete = canonicalDiffHash(
+      [
+        'diff --git a/src/f.ts b/src/f.ts',
+        'index 1111111..2222222 100644',
+        '--- a/src/f.ts',
+        '+++ b/src/f.ts',
+        '@@ -1,3 +1,4 @@ f()',
+        ' keep',
+        '+added',
+        ' tail',
+      ].join('\n'),
+      1,
+    );
+    assert.ok(valid);
+    assert.equal(incomplete, null);
+  });
+
+  it('preserves a multi-file compare diff instead of failing closed', () => {
+    const twoFile = [
+      'diff --git a/src/a.ts b/src/a.ts',
+      'index 1111111..2222222 100644',
+      '--- a/src/a.ts',
+      '+++ b/src/a.ts',
+      '@@ -1,1 +1,1 @@',
+      '-old',
+      '+new',
+      'diff --git a/src/b.ts b/src/b.ts',
+      'index 3333333..4444444 100644',
+      '--- a/src/b.ts',
+      '+++ b/src/b.ts',
+      '@@ -1,1 +1,1 @@',
+      '-old2',
+      '+new2',
+    ].join('\n');
+    assert.ok(canonicalDiffHash(twoFile, 2));
+  });
+
+  it('distinguishes CRLF from LF content line endings', () => {
+    const lf = canonicalDiffHash(makeDiff({ added: '+  return "hi";' }), 1);
+    const crlf = canonicalDiffHash(makeDiff({ added: '+  return "hi";\r' }), 1);
+    assert.ok(lf);
+    assert.ok(crlf);
+    assert.notEqual(lf, crlf);
+  });
+
+  it('strips only the transport newline from raw compare output, preserving a final-line CRLF content byte', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'approval-gate-gh-'));
+    const rawDiff =
+      'diff --git a/src/greet.ts b/src/greet.ts\n' +
+      'index 1111111..2222222 100644\n' +
+      '--- a/src/greet.ts\n' +
+      '+++ b/src/greet.ts\n' +
+      '@@ -1,2 +1,2 @@\n' +
+      '-old\n' +
+      '+new\r\n';
+    const stubScript = join(dir, 'gh-stub.mjs');
+    writeFileSync(
+      stubScript,
+      `process.stdout.write(${JSON.stringify(rawDiff)});\n`,
+    );
+    const shQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+    const ghBin = join(dir, 'gh');
+    writeFileSync(
+      ghBin,
+      `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(stubScript)} "$@"\n`,
+    );
+    chmodSync(ghBin, 0o755);
+
+    const prevPath = process.env.PATH;
+    try {
+      process.env.PATH = `${dir}${delimiter}${prevPath ?? ''}`;
+      const output = defaultGh(
+        [
+          'api',
+          '-H',
+          'Accept: application/vnd.github.v3.diff',
+          'repos/QwenLM/qwen-code/compare/aaaa...bbbb',
+        ],
+        'wf-token',
+      );
+      // Only the transport `\n` is stripped; the CRLF content byte survives
+      // verbatim into the hash, keeping a final-line LF and CRLF distinct.
+      assert.ok(output.endsWith('+new\r'), JSON.stringify(output));
+      assert.ok(!output.endsWith('\n'));
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  });
+
+  it('selects only non-author, non-bot latest APPROVED reviews with valid commit SHA and submitted_at', () => {
+    const reviews = [
+      {
+        ...review('alice', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        ...review('bob', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        ...review('bob', 'CHANGES_REQUESTED', HEAD),
+        submitted_at: '2026-12-01T10:05:00Z',
+      },
+      {
+        ...review('carol', 'APPROVED', OLD),
+      },
+      {
+        ...review('qwen-code-review-bot', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        ...review('author', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+    ];
+    assert.deepEqual(
+      staleApprovalReviews(reviews, HEAD, 'author').map((r) => r.user.login),
+      ['alice'],
+    );
+  });
+
+  function makeSyncFixture({
+    reviews = [],
+    permissions = { alice: 'write' },
+    events = [],
+    diffs = {},
+    changedFiles = 1,
+    files = [{ filename: 'src/greet.ts' }],
+    failEvents = false,
+  } = {}) {
+    const statuses = [];
+    const compareCalls = [];
+    let eventCalls = 0;
+    const gh = (args) => {
+      const endpoint = args.find((a) => a.startsWith('repos/')) ?? '';
+      if (args[1] === 'graphql') return openHeads(123);
+      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123') {
+        return JSON.stringify({
+          state: 'open',
+          head: { sha: HEAD },
+          base: { sha: BASE },
+          user: { login: 'author' },
+          changed_files: changedFiles,
+        });
+      }
+      if (endpoint.startsWith('repos/QwenLM/qwen-code/pulls/123/files')) {
+        return JSON.stringify([files]);
+      }
+      if (endpoint.startsWith('repos/QwenLM/qwen-code/pulls/123/reviews')) {
+        return JSON.stringify([reviews]);
+      }
+      if (endpoint.startsWith('repos/QwenLM/qwen-code/issues/123/events')) {
+        eventCalls += 1;
+        if (failEvents) throw new Error('HTTP 500');
+        return JSON.stringify([events]);
+      }
+      const compareMatch =
+        /^repos\/QwenLM\/qwen-code\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(
+          endpoint,
+        );
+      if (compareMatch) {
+        compareCalls.push(compareMatch[2]);
+        const value = diffs[compareMatch[2]];
+        if (value instanceof Error) throw value;
+        return value ?? '';
+      }
+      const permMatch =
+        /^repos\/QwenLM\/qwen-code\/collaborators\/([^/]+)\/permission$/.exec(
+          endpoint,
+        );
+      if (permMatch) {
+        return permissions[decodeURIComponent(permMatch[1])] ?? 'read';
+      }
+      const statusMatch =
+        /^repos\/QwenLM\/qwen-code\/statuses\/([0-9a-f]{40})$/.exec(endpoint);
+      if (statusMatch) {
+        const state = args.find((a) => a.startsWith('state='))?.slice(6);
+        const description = args
+          .find((a) => a.startsWith('description='))
+          ?.slice(12);
+        statuses.push({ sha: statusMatch[1], state, description });
+        return '{}';
+      }
+      throw new Error(`Unexpected gh endpoint: ${endpoint}`);
+    };
+    return { gh, statuses, compareCalls, getEventCalls: () => eventCalls };
+  }
+
+  it('preserves a write-access approval across a no-op main merge/rebase', () => {
+    const fx = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      events: [
+        { event: 'base_ref_changed', created_at: '2026-12-01T09:00:00Z' },
+      ],
+      diffs: {
+        [HEAD]: makeDiff({ indexRange: 'aaaaaaa..bbbbbbb' }),
+        [OLD]: makeDiff(),
+      },
+    });
+    const res = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat',
+      gh: fx.gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(res.state, 'success');
+    assert.equal(
+      res.description,
+      '1/1 non-bot approvals (preserved across no-op sync)',
+    );
+    assert.deepEqual(res.counted, ['alice']);
+    assert.equal(fx.statuses.at(-1).state, 'success');
+  });
+
+  it('rejects preservation when the diff changed, base was retargeted after approval, events fail, compare fails, or changed_files exceeds cap', () => {
+    // 1. Diff actually changed (even by one space)
+    const edited = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      diffs: {
+        [HEAD]: makeDiff({ added: '+  return "hi ";' }),
+        [OLD]: makeDiff(),
+      },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: edited.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+
+    // 2. Hunk line numbers shifted (relocation into an identical block) -> fail closed
+    const relocated = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      diffs: {
+        [HEAD]: makeDiff({ hunk: '@@ -30,3 +30,3 @@ function greet()' }),
+        [OLD]: makeDiff(),
+      },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: relocated.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+
+    // 3. Base branch retargeted after approval
+    const retargeted = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      events: [
+        { event: 'base_ref_changed', created_at: '2026-12-01T10:00:00Z' },
+      ],
+      diffs: { [HEAD]: makeDiff(), [OLD]: makeDiff() },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: retargeted.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+    assert.equal(retargeted.compareCalls.length, 0);
+
+    // 4. Issue events API fails -> fail closed without crashing runGate
+    const eventsFailed = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      failEvents: true,
+      diffs: { [HEAD]: makeDiff(), [OLD]: makeDiff() },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: eventsFailed.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+
+    // 5. Compare returns HTTP 406 (diff too large) -> fail closed without retrying
+    const tooLargeErr = new Error('HTTP 406 Not Acceptable');
+    const compare406 = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      diffs: { [HEAD]: tooLargeErr, [OLD]: makeDiff() },
+    });
+    let sleepCalls = 0;
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: compare406.gh,
+        sleep: () => {
+          sleepCalls += 1;
+        },
+        log: () => {},
+      }).state,
+      'pending',
+    );
+    assert.equal(compare406.compareCalls.length, 1);
+    assert.equal(sleepCalls, 0);
+
+    // 6. changed_files exceeds MAX_COMPARE_DIFF_FILES
+    assert.deepEqual(
+      preservedApprovers({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        pull: {
+          head: { sha: HEAD },
+          base: { sha: BASE },
+          user: { login: 'author' },
+          changed_files: MAX_COMPARE_DIFF_FILES + 1,
+        },
+        reviews: [
+          {
+            ...review('alice', 'APPROVED', OLD),
+            submitted_at: '2026-12-01T10:00:00Z',
+          },
+        ],
+        permissionToken: 'pat',
+        gh: () => {
+          throw new Error('must not call gh above file cap');
+        },
+      }),
+      [],
+    );
+  });
+
+  it('skips compare and events API calls when a current-head approval already satisfies the gate', () => {
+    const fx = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T09:00:00Z',
+        },
+        {
+          ...review('bob', 'APPROVED', HEAD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      permissions: { alice: 'write', bob: 'write' },
+    });
+    const res = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat',
+      gh: fx.gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(res.state, 'success');
+    assert.equal(res.description, '1/1 non-bot approvals');
+    assert.equal(fx.compareCalls.length, 0);
+    assert.equal(fx.getEventCalls(), 0);
   });
 });

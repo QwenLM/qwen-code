@@ -28,7 +28,7 @@ import type {
 } from '@qwen-code/acp-bridge/status';
 import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-bridge/status';
 import { loadSettings } from '../config/settings.js';
-import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
+import { filterModelEntriesForDisplay } from '@qwen-code/serve/support/utils/model-display-order.js';
 import type { LoadedSettings, Settings } from '../config/settings.js';
 import {
   getModelPreferenceKey,
@@ -50,8 +50,8 @@ import {
   getCurrentAcpModelId,
   parseAcpBaseModelId,
   sanitizeProviderBaseUrl,
-} from '../utils/acpModelUtils.js';
-import { publicAuxModelSelectorValue } from '../utils/aux-model-selector.js';
+} from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import { publicAuxModelSelectorValue } from '@qwen-code/serve/support/utils/aux-model-selector.js';
 import {
   buildModelReasoningRoutePreview,
   getGptReasoningOverrideState,
@@ -70,6 +70,7 @@ export interface WorkspaceProvidersStatusProviderOptions {
   argv?: Partial<CliGenerationConfigInputs['argv']>;
   env?: Record<string, string | undefined>;
   workspaceTrusted?: boolean;
+  workspaceModelPreferences?: boolean;
 }
 
 export function createWorkspaceProvidersStatusProvider(
@@ -264,6 +265,10 @@ function buildWorkspaceProvidersStatus(
             },
       );
     const settings = loaded.merged;
+    const preferences =
+      loaded.isTrusted && options.workspaceModelPreferences !== false
+        ? settings.model?.preferences
+        : undefined;
     const env = options.env ?? snapshotProcessEnv();
     const selectedAuthType =
       settings.security?.auth?.selectedType ?? getAuthTypeFromEnv(env);
@@ -381,19 +386,19 @@ function buildWorkspaceProvidersStatus(
         reasoningRouteBaseUrl: model.registryBaseUrl ?? null,
       };
       const opaqueRoute = modelId.startsWith(ACP_ROUTE_ID_PREFIX);
+      const preferenceEndpoint = () =>
+        model.registryBaseUrl ??
+        resolveModelConfig({
+          authType: model.authType,
+          cli: { baseUrl: argv.openaiBaseUrl },
+          settings: { baseUrl: settings.security?.auth?.baseUrl },
+          env,
+        }).config.baseUrl ??
+        generation.baseUrl;
       if (collectPreferenceModel) {
         if (!model.visionOnly) {
-          const baseUrl =
-            model.registryBaseUrl ??
-            resolveModelConfig({
-              authType: model.authType,
-              cli: { baseUrl: argv.openaiBaseUrl },
-              settings: { baseUrl: settings.security?.auth?.baseUrl },
-              env,
-            }).config.baseUrl ??
-            generation.baseUrl;
           collectPreferenceModel(
-            { ...generation, baseUrl },
+            { ...generation, baseUrl: preferenceEndpoint() },
             model.label,
             isCurrent,
             opaqueRoute,
@@ -401,12 +406,21 @@ function buildWorkspaceProvidersStatus(
         }
         continue;
       }
+      const preference = model.visionOnly
+        ? undefined
+        : preferences?.[
+            getModelPreferenceKey(
+              model.authType,
+              model.id,
+              preferenceEndpoint(),
+            )
+          ];
       const configOptions = buildModelReasoningRoutePreview(
         generation,
         resolveReasoningForModel(undefined, generation),
         settings.model?.reasoningEffort,
         opaqueRoute,
-        undefined,
+        preference?.reasoning,
         model.thinkingStrength,
       );
       const configurationKey = getModelConfigurationKey(

@@ -33,7 +33,8 @@ import {
   type SubagentExecutor,
   type SubagentExecutorCore,
 } from '@qwen-code/qwen-code-core/subagentRuntime';
-import { InputFormat, sanitizeChildEnv } from '@qwen-code/qwen-code-core';
+import { InputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { sanitizeChildEnv } from '@qwen-code/qwen-code-core/utils/sanitize-child-env.js';
 import { createStderrForwarder } from '@qwen-code/acp-bridge/spawnChannel';
 import {
   ProcessRegistry,

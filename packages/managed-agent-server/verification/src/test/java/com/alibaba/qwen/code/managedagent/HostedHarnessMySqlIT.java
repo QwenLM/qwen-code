@@ -404,7 +404,7 @@ class HostedHarnessMySqlIT {
                             new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 1),
                             new ExternalStorageRegistration.StorageAlias("external", "/aliases/external", "/remote/external")));
             new ExternalWorkspaceMaterializationStore(jdbc, manager)
-                    .materialize(tenant, "external", "External", "actor", "materialize");
+                    .materialize(tenant, "external", "External", "actor", "materialize", null);
             assertThat(jdbc.update("""
                     UPDATE ma_session SET workspace_id = 'external', workspace_generation = 1,
                         workspace_storage_id = 'external', cwd_relative = '.', context_config_ref = ?,
