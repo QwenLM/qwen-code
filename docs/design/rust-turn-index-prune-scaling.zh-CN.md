@@ -59,6 +59,15 @@ snapshot header 显式声明所选投影模式。模式不匹配、batch 畸形�
 - 冷建结果必须有 replay leaf，遵守 `SESSION_TRANSCRIPT_MAX_INDEX_BYTES` 与 `computeHeapBudgets()` 堆/估算上限，并在完成钩子之后复验 snapshot-signature 与 frozen-leaf 再准入缓存；
 - 最终 UUID Bloom 按实际接受的物理记录集合精确重建，与 dense-to-compact 构造器一致，且冷建摄入阶段不会因 Bloom 假阳性拒绝合法记录。
 
+在 spawn 之前，两道形态预检会拒绝可证明不支持的冷建形态，使其不必付出一次被丢弃的原生扫描：
+
+- 有界的 256 KiB 尾部窗口以填充循环读取，合法短读只会从前端缩短窗口而不会截掉尾部。当整份快照都落在窗口内（`start === 0`）时，从索引 0 起按完整冷建 leaf 规则重放；当 `start > 0` 时，以窗口内第一条非 re-anchor 会话记录为种子（跳过窗口前 base leaf 未知的前导 re-anchor），重放窗口内其余全部会话记录。这能抓住窗口内任意位置的普通分叉、末条记录分叉以及不支持的尾部 re-anchor 形态，同时不会把共享窗口前 base leaf 的兄弟 re-anchor 误判为发散。
+- 对整个快照做原始字节扫描，查找 `"subtype":"rewind"` 与 `"forkedFrom":` 两个标记：1 MiB 分块、带重叠携带、命中即提前退出并响应中止信号。由于 JSON 字符串值内部的引号均以反斜杠转义，这两个字面量不会误命中消息或工具输出里的转义文本。该扫描从不 JSON.parse。需要继续验证 Rust payload 保留的形态（`side_task`、`deletedTelemetry*`）以及无标记深部分歧（重复 UUID、损坏）仍在扫描中途 fail-closed 并回退 dense。
+
+预检只负责拒绝；准入仍要求完整原生扫描成功，dense 对所有被拒绝形态保持正确性 oracle 地位。
+
+helper 可用性只门控原生尝试本身。#19341 大 delta 规则（`base < delta × 16` → dense 重建）保留引入 helper 检查之前的条件，使不发布 scanner 二进制的正式构建（darwin-x64、win32-x64）仍能把主导性增量从持有内存的 JS 扩展路径引开。
+
 冷原生构造仅在原生 helper 可用且启用、且文件达到 `max(native-min, persisted-index-min)` 时在现有 build semaphore 内运行。缓存发布继续遵循受信任 workspace 的准入和持久化路径。小文件、不支持的转录形态、helper 失败及禁用 Rust / 无 helper 环境继续使用现有 dense-index 路径。
 
 ## 兼容性与失败语义
@@ -81,7 +90,7 @@ snapshot header 显式声明所选投影模式。模式不匹配、batch 畸形�
 - `packages/core/vendor/session-scan/src/prune.rs`：可选线性哈希与紧凑批量输出，并补 Rust 测试。
 - `packages/core/src/services/session-scanner.ts`：显式 hash/trailer 与 batch 组帧。
 - `packages/core/src/services/session-transcript-prefix-hash.ts`：chunk-only 结果与直接 record 回调。
-- `packages/core/src/services/session-transcript-turn-projection.ts`：共用直接 record 与冷线性构造，以及在 spawn 前拒绝不支持尾部形态的有界冷尾部预检。
+- `packages/core/src/services/session-transcript-turn-projection.ts`：共用直接 record 与冷线性构造，以及在 spawn 前拒绝不支持形态的有界冷形态预检（填充循环尾部重放与全快照 rewind/fork 标记扫描），还有不依赖 helper 的大 delta 回退条件。
 - `packages/core/src/services/session-transcript-reader.ts`：冷/增量投影构建接线与 max-bytes 透传。
 - `scripts/bench-transcript-index.mjs`（及 `scripts/tests/bench-transcript-index.test.js`）：下文各测量表背后的 A/B 测量 harness。
 - 相关 TypeScript 同址测试、vendored 原生二进制及本双语文档。

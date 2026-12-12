@@ -59,6 +59,15 @@ Cold construction adds an empty-base variant with these guards:
 - the cold result must contain a replay leaf, respect `SESSION_TRANSCRIPT_MAX_INDEX_BYTES` and `computeHeapBudgets()` heap/estimate limits, and pass snapshot-signature re-verification after completion hooks plus frozen-leaf checks before cache admission;
 - the final UUID Bloom is rebuilt from the exact accepted physical-record set, matching the dense-to-compact constructor without Bloom false-positive rejection during cold ingestion.
 
+Before spawning, a two-probe shape preflight declines provably unsupported cold shapes so they never pay a discarded native scan:
+
+- a bounded 256 KiB tail window, read with a fill loop so legal short reads shorten the window from the front instead of truncating its tail. When the entire snapshot fits in the window (`start === 0`), it replays the exact cold leaf rules from index 0; when `start > 0`, it seeds at the first non-reanchor conversation record (skipping leading re-anchors whose pre-window base leaf is unknown) and replays every remaining conversation record in the window. This catches mid-window non-rewind branches, final-record branches, and unsupported tail re-anchor shapes without misreading sibling re-anchors that share a pre-window base leaf.
+- a raw-byte scan of the whole snapshot for `"subtype":"rewind"` and `"forkedFrom":`, in 1 MiB chunks with an overlap carry, early exit on the first hit, and abort-signal checks. Because quotes inside JSON string values are backslash-escaped, neither literal matches escaped text in message or tool content. The scan never JSON.parses. Shapes that also exercise Rust payload retention (`side_task`, `deletedTelemetry*`) and marker-less deep divergences (duplicate UUIDs, corruption) continue to fail closed mid-scan and fall back to dense.
+
+The preflight only declines; admission still requires the full native scan to succeed, and dense remains the correctness oracle for every declined shape.
+
+Helper availability gates only the native attempt. The #19341 large-delta rule (`base < delta × 16` → dense rebuild) keeps its pre-helper condition so released builds without a scanner binary (darwin-x64, win32-x64) still steer a dominating delta away from the memory-holding JS extension path.
+
 Cold native construction runs under the existing build semaphore only when the native helper is available and enabled, and only at or above `max(native-min, persisted-index-min)`. Cache publication continues to use the existing trusted-workspace eligibility and persistence path. Small files, unsupported transcript shapes, helper failure, and disabled-Rust / no-helper environments use the current dense-index path.
 
 ## Compatibility and failure semantics
@@ -81,7 +90,7 @@ Cold native construction runs under the existing build semaphore only when the n
 - `packages/core/vendor/session-scan/src/prune.rs`: optional linear hashing and compact batch emission, with Rust tests.
 - `packages/core/src/services/session-scanner.ts`: explicit hash/trailer and batch framing.
 - `packages/core/src/services/session-transcript-prefix-hash.ts`: chunk-only result handling and direct-record callback.
-- `packages/core/src/services/session-transcript-turn-projection.ts`: shared direct-record and cold-linear construction, plus the bounded cold-tail preflight that declines unsupported tail shapes before spawning.
+- `packages/core/src/services/session-transcript-turn-projection.ts`: shared direct-record and cold-linear construction, plus the bounded cold-shape preflight (fill-loop tail replay and whole-snapshot rewind/fork marker scan) that declines unsupported shapes before spawning, and the helper-independent large-delta fallback condition.
 - `packages/core/src/services/session-transcript-reader.ts`: cold/incremental projection-build wiring and max-bytes plumbing.
 - `scripts/bench-transcript-index.mjs` (+ `scripts/tests/bench-transcript-index.test.js`): the A/B measurement harness behind the tables below.
 - Focused collocated TypeScript tests, vendored native binaries, and these bilingual design documents.

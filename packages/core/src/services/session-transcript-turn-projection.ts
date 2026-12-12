@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { open } from 'node:fs/promises';
+import { open, type FileHandle } from 'node:fs/promises';
 import { MANAGED_SESSION_HEADER_SUBTYPE } from '../managed-runtime/managed-session-records.js';
 import {
   mergeHookExecution,
@@ -1815,13 +1815,17 @@ async function tryExtendCompactTurnHookProjection(params: {
   let finalizedHash: FinalizedPrefixHashState;
   let lastByte = -1;
 
-  const rustAttemptEligible =
+  // Helper availability gates only the native attempt: the #19341 large-delta
+  // fallback below must keep firing on hosts that ship no scanner binary
+  // (x64-darwin / x64-win32 releases), where it is the only thing steering a
+  // dominating delta away from the memory-holding JS extension path.
+  const rustDeltaEligible =
     deltaBytes >= rustMinBytes &&
     !isRustTranscriptIndexDisabled() &&
-    hasPruneTranscriptHelper() &&
     (isCold ||
       verifiedBase?.kind === 'midstate' ||
       verifiedBase?.kind === 'chunk_only');
+  const rustAttemptEligible = rustDeltaEligible && hasPruneTranscriptHelper();
 
   let rustResult:
     | Awaited<ReturnType<typeof tryRunRustTranscriptIndexPass>>
@@ -1891,10 +1895,10 @@ async function tryExtendCompactTurnHookProjection(params: {
     }
     // If Rust failed on a >=threshold delta with a small base ratio, fall back
     // to full buildIndex so #19341 large-delta fallback semantics stay uniform.
-    if (rustAttemptEligible && baseSnapshotSize < deltaBytes * 16) {
+    if (rustDeltaEligible && baseSnapshotSize < deltaBytes * 16) {
       return undefined;
     }
-    if (rustAttemptEligible) {
+    if (rustDeltaEligible) {
       acc = createDeltaAcc();
       tooLargeError = undefined;
     }
@@ -2015,34 +2019,91 @@ async function tryExtendCompactTurnHookProjection(params: {
   return projection;
 }
 
-// Cheap tail preflight for the cold compact attempt. The cold accumulator only
-// admits a pure linear append (plus the supported metadata re-anchor chain), so
-// a transcript whose tail already breaks that invariant would otherwise pay a
-// full native scan before failing closed and falling back to the dense build.
-// Replay the same leaf bookkeeping over a bounded tail window seeded at the last
-// conversation record; decline only when a tail record provably fails closed.
+// Cheap shape preflight for the cold compact attempt. The cold accumulator
+// only admits a pure linear append (plus the supported metadata re-anchor
+// chain), so a transcript that already breaks that invariant would otherwise
+// pay a full native scan before failing closed and falling back to the dense
+// build. Two bounded probes decline before spawning:
+// 1. A bounded 256 KiB tail window replay: when the whole snapshot fits in the
+//    window (start === 0), replay the cold leaf rules from index 0; when
+//    start > 0, seed at the first non-reanchor conversation record (skipping
+//    leading re-anchors whose pre-window base leaf is unknown) and replay the
+//    rest of the window. This catches mid-window branches, final-record
+//    branches, and unsupported tail re-anchor shapes without misreading
+//    sibling re-anchors that share a pre-window base leaf.
+// 2. A raw-byte scan of the whole snapshot for markers that always fail closed
+//    anywhere in the file ("subtype":"rewind" and "forkedFrom":). Because
+//    quotes inside JSON string values are backslash-escaped, neither literal
+//    can match escaped text inside a message or tool output. The scan never
+//    JSON.parses, exits on the first hit, and respects abort signals. Shapes
+//    that also exercise Rust payload retention (side_task, deletedTelemetry*)
+//    and marker-less deep divergences (duplicate UUIDs, corruption) continue
+//    to fail closed mid-scan and abort the helper immediately.
 const COLD_TAIL_PREFLIGHT_BYTES = 256 * 1024;
+const COLD_FAIL_CLOSED_MARKERS = [
+  Buffer.from('"subtype":"rewind"', 'utf8'),
+  Buffer.from('"forkedFrom":', 'utf8'),
+] as const;
+const COLD_MARKER_MAX_OVERLAP =
+  Math.max(...COLD_FAIL_CLOSED_MARKERS.map((m) => m.length)) - 1;
+const COLD_MARKER_SCAN_CHUNK_BYTES = 1024 * 1024;
 
-async function coldTailSupportsCompact(
+async function fillSnapshotWindow(
+  handle: FileHandle,
+  start: number,
+  length: number,
+): Promise<Buffer> {
+  const buffer = Buffer.allocUnsafe(length);
+  let filled = 0;
+  // A single read may legally return fewer bytes than requested (network /
+  // FUSE-backed workspaces); a short read must shorten the window from the
+  // front, never truncate its tail.
+  while (filled < length) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      filled,
+      length - filled,
+      start + filled,
+    );
+    if (bytesRead === 0) break;
+    filled += bytesRead;
+  }
+  return buffer.subarray(0, filled);
+}
+
+async function readSnapshotWindow(
   filePath: string,
-  snapshotSize: number,
-): Promise<boolean> {
-  if (snapshotSize <= 0) return true;
-  const start = Math.max(0, snapshotSize - COLD_TAIL_PREFLIGHT_BYTES);
-  let text: string;
+  start: number,
+  length: number,
+): Promise<Buffer | undefined> {
   try {
     const handle = await open(filePath, 'r');
     try {
-      const length = snapshotSize - start;
-      const buffer = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, start);
-      text = buffer.subarray(0, bytesRead).toString('utf8');
+      return await fillSnapshotWindow(handle, start, length);
     } finally {
       await handle.close();
     }
   } catch {
-    return true;
+    return undefined;
   }
+}
+
+async function coldTailSupportsCompact(
+  filePath: string,
+  snapshotSize: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  if (snapshotSize <= 0) return true;
+  const start = Math.max(0, snapshotSize - COLD_TAIL_PREFLIGHT_BYTES);
+  const window = await readSnapshotWindow(
+    filePath,
+    start,
+    snapshotSize - start,
+  );
+  signal?.throwIfAborted();
+  if (!window) return true;
+  let text = window.toString('utf8');
   if (start > 0) {
     const firstNl = text.indexOf('\n');
     if (firstNl < 0) return true;
@@ -2061,36 +2122,64 @@ async function coldTailSupportsCompact(
       return true;
     }
   }
-  let seed = -1;
-  for (let i = records.length - 1; i >= 0; i -= 1) {
-    const rec = records[i] as unknown as ChatRecord;
-    if (
-      typeof rec.uuid === 'string' &&
-      isTranscriptConversationRecord(rec) &&
-      !isMetadataReanchorRecord(rec)
-    ) {
-      seed = i;
-      break;
-    }
-  }
-  if (seed < 0) return true;
-  let baseLeaf = records[seed]!['uuid'] as string;
+  let seenConv = false;
+  let baseLeaf = '';
   let anchorLeaf: string | undefined;
-  for (let i = seed + 1; i < records.length; i += 1) {
+  let replayStart = 0;
+  if (start > 0) {
+    let startIdx = -1;
+    for (let i = 0; i < records.length; i += 1) {
+      const rec = records[i] as unknown as ChatRecord;
+      if (
+        typeof rec.uuid === 'string' &&
+        isTranscriptConversationRecord(rec) &&
+        !isMetadataReanchorRecord(rec)
+      ) {
+        startIdx = i;
+        break;
+      }
+    }
+    if (startIdx < 0) return true;
+    if (records[startIdx]!['parentUuid'] === null) {
+      for (let i = 0; i < startIdx; i += 1) {
+        const rec = records[i] as unknown as ChatRecord;
+        if (
+          typeof rec.uuid === 'string' &&
+          isTranscriptConversationRecord(rec)
+        ) {
+          return false;
+        }
+      }
+    }
+    seenConv = true;
+    baseLeaf = records[startIdx]!['uuid'] as string;
+    replayStart = startIdx + 1;
+  }
+  for (let i = replayStart; i < records.length; i += 1) {
     const rec = records[i] as unknown as ChatRecord;
     if (typeof rec.uuid !== 'string' || !isTranscriptConversationRecord(rec)) {
       continue;
     }
     const parent = rec.parentUuid;
+    if (!seenConv) {
+      if (parent !== null) return false;
+      if (isMetadataReanchorRecord(rec)) {
+        anchorLeaf = rec.uuid;
+      } else {
+        baseLeaf = rec.uuid;
+      }
+      seenConv = true;
+      continue;
+    }
     if (isMetadataReanchorRecord(rec)) {
-      if (parent === baseLeaf) {
+      if (baseLeaf.length > 0 && parent === baseLeaf) {
         anchorLeaf = rec.uuid;
       } else if (anchorLeaf !== undefined && parent === anchorLeaf) {
         anchorLeaf = rec.uuid;
       } else {
         return false;
       }
-    } else if (parent === baseLeaf) {
+    } else if (baseLeaf.length > 0 && parent === baseLeaf) {
       baseLeaf = rec.uuid;
       anchorLeaf = undefined;
     } else if (anchorLeaf !== undefined && parent === anchorLeaf) {
@@ -2101,6 +2190,52 @@ async function coldTailSupportsCompact(
     }
   }
   return true;
+}
+
+async function coldSnapshotHasFailClosedMarker(
+  filePath: string,
+  snapshotSize: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  let handle: FileHandle;
+  try {
+    handle = await open(filePath, 'r');
+  } catch {
+    return false;
+  }
+  try {
+    let position = 0;
+    let prevTail: Buffer | undefined;
+    while (position < snapshotSize) {
+      signal?.throwIfAborted();
+      const length = Math.min(
+        COLD_MARKER_SCAN_CHUNK_BYTES,
+        snapshotSize - position,
+      );
+      const chunk = await fillSnapshotWindow(handle, position, length);
+      const searchBuf = prevTail ? Buffer.concat([prevTail, chunk]) : chunk;
+      for (const marker of COLD_FAIL_CLOSED_MARKERS) {
+        if (searchBuf.includes(marker)) {
+          debugLogger.debug(
+            `compact cold preflight declined file=${filePath} reason=marker chunkOffset=${position}`,
+          );
+          return true;
+        }
+      }
+      prevTail = Buffer.from(
+        chunk.subarray(Math.max(0, chunk.length - COLD_MARKER_MAX_OVERLAP)),
+      );
+      position += chunk.length;
+      if (chunk.length < length) break;
+    }
+    return false;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return false;
+  } finally {
+    await handle.close();
+  }
 }
 
 export async function resolveCompactTurnProjectionSnapshot(params: {
@@ -2317,7 +2452,8 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
     if (
       !base &&
       coldNativeEligible &&
-      (await coldTailSupportsCompact(filePath, snapshotSize))
+      (await coldTailSupportsCompact(filePath, snapshotSize, signal)) &&
+      !(await coldSnapshotHasFailClosedMarker(filePath, snapshotSize, signal))
     ) {
       const cold = await tryExtendCompactTurnHookProjection({
         sessionId,

@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RustTranscriptLineTooLargeError } from './session-scanner.js';
 import {
   forEachPrunedTranscriptLine,
+  inspectSessionScannerHealth,
   resetSessionScannerCacheForTesting,
   resolveSessionScanner,
   setSessionScannerSpawnForTesting,
@@ -40,6 +41,12 @@ interface MockSpawnWitness {
 }
 
 const mockBinaryDirs: string[] = [];
+
+const repoRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../..',
+);
+const buildScript = path.join(repoRoot, 'scripts/build_session_scan.mjs');
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -132,156 +139,166 @@ function fakeChild(
 }
 
 describe('compact-turn native protocol', () => {
-  it('verifies the active vendored helper embeds the current crate source digest', () => {
-    const binary = resolveSessionScanner();
-    if (!binary) return;
-    const repoRoot = path.resolve(
-      path.dirname(fileURLToPath(import.meta.url)),
-      '../../../..',
-    );
-    const buildScript = path.join(repoRoot, 'scripts/build_session_scan.mjs');
-    if (!fs.existsSync(buildScript)) return;
-    const expectedSha = execFileSync(
-      process.execPath,
-      [buildScript, '--print-source-sha256'],
-      { encoding: 'utf8' },
-    ).trim();
-    const actualSha = execFileSync(binary, ['--source-sha256'], {
-      encoding: 'utf8',
-    }).trim();
-    expect(
-      actualSha,
-      `vendored helper ${binary} is stale against session-scan sources; rebuild it before relying on compact-turn tests`,
-    ).toBe(expectedSha);
-  });
+  // On targets that ship a prebuilt helper a missing binary is a degraded
+  // install and must fail loudly; ripgrep-only targets (darwin-x64, win32-x64)
+  // skip visibly instead of reporting a vacuous pass.
+  it.skipIf(
+    !inspectSessionScannerHealth().sessionScanShipped ||
+      !fs.existsSync(buildScript),
+  )(
+    'verifies the active vendored helper embeds the current crate source digest',
+    () => {
+      const binary = resolveSessionScanner();
+      expect(
+        binary,
+        'this target ships a prebuilt session-scan helper but none resolved',
+      ).toBeDefined();
+      const expectedSha = execFileSync(
+        process.execPath,
+        [buildScript, '--print-source-sha256'],
+        { encoding: 'utf8' },
+      ).trim();
+      const actualSha = execFileSync(binary!, ['--source-sha256'], {
+        encoding: 'utf8',
+      }).trim();
+      expect(
+        actualSha,
+        `vendored helper ${binary} is stale against session-scan sources; rebuild it before relying on compact-turn tests`,
+      ).toBe(expectedSha);
+    },
+  );
 
-  it('preserves records, boundaries and chunk hashes across one and four threads', async () => {
-    if (!resolveSessionScanner()) return;
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-compact-turn-'));
-    try {
-      const filePath = path.join(dir, 'session.jsonl');
-      const lines = Array.from({ length: 65 }, (_, i) =>
-        JSON.stringify({
-          uuid: `record-${i}`,
-          parentUuid: i === 0 ? null : `record-${i - 1}`,
-          sessionId: '11111111-2222-4333-8444-555555555555',
-          timestamp: '2026-12-06T00:00:00.000Z',
-          type: i % 3 === 0 ? 'tool_result' : i % 2 ? 'assistant' : 'user',
-          toolCallResult: { big: 'x'.repeat(i === 12 ? 80 * 1024 : 24 * 1024) },
-          message: {
-            role: i % 2 ? 'model' : 'user',
-            parts: [{ text: `line-${i}` }],
-          },
-        }),
-      );
-      const payload = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
-      fs.writeFileSync(filePath, payload);
-      expect(payload.length).toBeGreaterThan(1024 * 1024);
-
-      const legacyValues: unknown[] = [];
-      let legacyMeta: RustPrunedTranscriptMeta | undefined;
-      for (const threads of [1, 4]) {
-        const values: unknown[] = [];
-        const meta = await forEachPrunedTranscriptLine(
-          filePath,
-          {
-            startOffset: 0,
-            endOffset: payload.length,
-            maxLineBytes: 32 * 1024 * 1024,
-            threads,
-            emitHash: true,
-            chunkSize: 128 * 1024,
-          },
-          (text, offset, length) => {
-            const value = JSON.parse(text) as Record<string, unknown>;
-            values.push({ offset, length, normalized: normalize(value) });
-          },
+  it.skipIf(!resolveSessionScanner())(
+    'preserves records, boundaries and chunk hashes across one and four threads',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-compact-turn-'));
+      try {
+        const filePath = path.join(dir, 'session.jsonl');
+        const lines = Array.from({ length: 65 }, (_, i) =>
+          JSON.stringify({
+            uuid: `record-${i}`,
+            parentUuid: i === 0 ? null : `record-${i - 1}`,
+            sessionId: '11111111-2222-4333-8444-555555555555',
+            timestamp: '2026-12-06T00:00:00.000Z',
+            type: i % 3 === 0 ? 'tool_result' : i % 2 ? 'assistant' : 'user',
+            toolCallResult: {
+              big: 'x'.repeat(i === 12 ? 80 * 1024 : 24 * 1024),
+            },
+            message: {
+              role: i % 2 ? 'model' : 'user',
+              parts: [{ text: `line-${i}` }],
+            },
+          }),
         );
-        expect(meta).toBeDefined();
-        if (threads === 1) {
-          legacyValues.push(...values);
-          legacyMeta = meta;
-        } else {
-          expect(values).toEqual(legacyValues);
-          expect(meta).toEqual(legacyMeta);
-        }
-      }
+        const payload = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
+        fs.writeFileSync(filePath, payload);
+        expect(payload.length).toBeGreaterThan(1024 * 1024);
 
-      let compactMeta: RustPrunedTranscriptMeta | undefined;
-      let compactValues: unknown[] = [];
-      let batchCount = 0;
-      for (const threads of [1, 4]) {
-        const values: unknown[] = [];
-        const meta = await forEachPrunedTranscriptLine(
-          filePath,
-          {
-            startOffset: 0,
-            endOffset: payload.length,
-            maxLineBytes: 32 * 1024 * 1024,
-            threads,
-            emitHash: true,
-            chunkOnly: true,
-            compactTurnProjection: true,
-            chunkSize: 128 * 1024,
-          },
-          (text) => {
-            batchCount += 1;
-            const entries = parseCompactBatch(text);
-            values.push(
-              ...entries.map((entry) => ({
-                offset: entry.offset,
-                length: entry.length,
-                normalized: normalize(entry.value),
-              })),
-            );
-          },
-        );
-        expect(meta?.hash?.linearOmitted).toBe(true);
-        expect(meta?.hash?.sha256).toBeUndefined();
-        expect(meta?.hash?.linearMidstate).toBeUndefined();
-        expect(meta?.hash?.chunkRoot).toBe(legacyMeta?.hash?.chunkRoot);
-        expect(meta?.hash?.deltaFullChunkHashes).toBe(
-          legacyMeta?.hash?.deltaFullChunkHashes,
-        );
-        expect(meta?.hash?.tailMidstate).toBe(legacyMeta?.hash?.tailMidstate);
-        expect(meta?.bytesRead).toBe(payload.length);
-        expect(meta?.endsWithNewline).toBe(true);
-        if (threads === 1) {
-          compactValues = values;
-          compactMeta = meta;
-        } else {
-          expect(values).toEqual(compactValues);
-          expect(meta).toEqual(compactMeta);
-        }
-      }
-      expect(compactValues).toEqual(legacyValues);
-      expect(batchCount).toBeGreaterThan(0);
-      expect(batchCount).toBeLessThan(65);
-
-      for (const threads of [1, 4]) {
-        await expect(
-          forEachPrunedTranscriptLine(
+        const legacyValues: unknown[] = [];
+        let legacyMeta: RustPrunedTranscriptMeta | undefined;
+        for (const threads of [1, 4]) {
+          const values: unknown[] = [];
+          const meta = await forEachPrunedTranscriptLine(
             filePath,
             {
               startOffset: 0,
               endOffset: payload.length,
-              maxLineBytes: 70 * 1024,
+              maxLineBytes: 32 * 1024 * 1024,
+              threads,
+              emitHash: true,
+              chunkSize: 128 * 1024,
+            },
+            (text, offset, length) => {
+              const value = JSON.parse(text) as Record<string, unknown>;
+              values.push({ offset, length, normalized: normalize(value) });
+            },
+          );
+          expect(meta).toBeDefined();
+          if (threads === 1) {
+            legacyValues.push(...values);
+            legacyMeta = meta;
+          } else {
+            expect(values).toEqual(legacyValues);
+            expect(meta).toEqual(legacyMeta);
+          }
+        }
+
+        let compactMeta: RustPrunedTranscriptMeta | undefined;
+        let compactValues: unknown[] = [];
+        let batchCount = 0;
+        for (const threads of [1, 4]) {
+          const values: unknown[] = [];
+          const meta = await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: payload.length,
+              maxLineBytes: 32 * 1024 * 1024,
               threads,
               emitHash: true,
               chunkOnly: true,
               compactTurnProjection: true,
+              chunkSize: 128 * 1024,
             },
-            () => {},
-          ),
-        ).rejects.toMatchObject({
-          name: 'RustTranscriptLineTooLargeError',
-          measuredBytes: expect.any(Number),
-        } satisfies Partial<RustTranscriptLineTooLargeError>);
+            (text) => {
+              batchCount += 1;
+              const entries = parseCompactBatch(text);
+              values.push(
+                ...entries.map((entry) => ({
+                  offset: entry.offset,
+                  length: entry.length,
+                  normalized: normalize(entry.value),
+                })),
+              );
+            },
+          );
+          expect(meta?.hash?.linearOmitted).toBe(true);
+          expect(meta?.hash?.sha256).toBeUndefined();
+          expect(meta?.hash?.linearMidstate).toBeUndefined();
+          expect(meta?.hash?.chunkRoot).toBe(legacyMeta?.hash?.chunkRoot);
+          expect(meta?.hash?.deltaFullChunkHashes).toBe(
+            legacyMeta?.hash?.deltaFullChunkHashes,
+          );
+          expect(meta?.hash?.tailMidstate).toBe(legacyMeta?.hash?.tailMidstate);
+          expect(meta?.bytesRead).toBe(payload.length);
+          expect(meta?.endsWithNewline).toBe(true);
+          if (threads === 1) {
+            compactValues = values;
+            compactMeta = meta;
+          } else {
+            expect(values).toEqual(compactValues);
+            expect(meta).toEqual(compactMeta);
+          }
+        }
+        expect(compactValues).toEqual(legacyValues);
+        expect(batchCount).toBeGreaterThan(0);
+        expect(batchCount).toBeLessThan(65);
+
+        for (const threads of [1, 4]) {
+          await expect(
+            forEachPrunedTranscriptLine(
+              filePath,
+              {
+                startOffset: 0,
+                endOffset: payload.length,
+                maxLineBytes: 70 * 1024,
+                threads,
+                emitHash: true,
+                chunkOnly: true,
+                compactTurnProjection: true,
+              },
+              () => {},
+            ),
+          ).rejects.toMatchObject({
+            name: 'RustTranscriptLineTooLargeError',
+            measuredBytes: expect.any(Number),
+          } satisfies Partial<RustTranscriptLineTooLargeError>);
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
       }
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   it.each([
     { compact: false, projection: 'compact-turn-v1' },
@@ -354,6 +371,23 @@ describe('compact-turn native protocol', () => {
       trailer: {
         version: 1,
         linearOmitted: true,
+        chunkSize: 1024,
+        deltaFullChunkHashes: '',
+        tailMidstate: `${'0'.repeat(64)}:0:`,
+        snapshotStable: true,
+      },
+    },
+    {
+      // Valid sha256 + linearMidstate alongside linearOmitted: only the
+      // explicit linearOmitted !== undefined guard on the non-chunkOnly arm
+      // can reject this trailer.
+      name: 'chunkOnly=false receiving linearOmitted alongside valid linear fields',
+      chunkOnly: false,
+      trailer: {
+        version: 1,
+        linearOmitted: true,
+        sha256: 'a'.repeat(64),
+        linearMidstate: `${'0'.repeat(64)}:0:`,
         chunkSize: 1024,
         deltaFullChunkHashes: '',
         tailMidstate: `${'0'.repeat(64)}:0:`,
@@ -451,8 +485,11 @@ describe('compact-turn native protocol', () => {
       frame: `0\t0\t${JSON.stringify([[10, -1, { uuid: 'a' }]])}\n`,
     },
     {
+      // Four elements with valid first three: only the arity clause can
+      // reject this; a two-element tuple would also fail the value-type
+      // clause and leave the arity guard unwitnessed.
       name: 'tuple is not a 3-element array',
-      frame: `0\t0\t${JSON.stringify([[10, 5]])}\n`,
+      frame: `0\t0\t${JSON.stringify([[10, 5, { uuid: 'a' }, 'extra']])}\n`,
     },
     {
       name: 'value is neither object nor null',
@@ -493,133 +530,135 @@ describe('compact-turn native protocol', () => {
     },
   );
 
-  it('matches full-file chunkRoot across non-aligned multi-chunk incremental compact scans on 1 and 4 threads', async () => {
-    if (!resolveSessionScanner()) return;
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-compact-incr-'));
-    try {
-      const filePath = path.join(dir, 'incr.jsonl');
-      const chunkSize = 128 * 1024;
-      const pad = 'p'.repeat(24 * 1024);
-      const baseLines = Array.from({ length: 14 }, (_, i) =>
-        JSON.stringify({
-          uuid: `b-${i}`,
-          parentUuid: i === 0 ? null : `b-${i - 1}`,
-          sessionId: '11111111-2222-4333-8444-555555555555',
-          timestamp: '2026-12-11T00:00:00.000Z',
-          type: i === 0 ? 'user' : 'tool_result',
-          toolCallResult: { pad },
-          ...(i === 0
-            ? { message: { role: 'user', parts: [{ text: 'base prompt' }] } }
-            : {}),
-        }),
-      );
-      const basePayload = `${baseLines.join('\n')}\n`;
-      const baseLen = Buffer.byteLength(basePayload, 'utf8');
-      expect(baseLen % chunkSize).not.toBe(0);
+  it.skipIf(!resolveSessionScanner())(
+    'matches full-file chunkRoot across non-aligned multi-chunk incremental compact scans on 1 and 4 threads',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-compact-incr-'));
+      try {
+        const filePath = path.join(dir, 'incr.jsonl');
+        const chunkSize = 128 * 1024;
+        const pad = 'p'.repeat(24 * 1024);
+        const baseLines = Array.from({ length: 14 }, (_, i) =>
+          JSON.stringify({
+            uuid: `b-${i}`,
+            parentUuid: i === 0 ? null : `b-${i - 1}`,
+            sessionId: '11111111-2222-4333-8444-555555555555',
+            timestamp: '2026-12-11T00:00:00.000Z',
+            type: i === 0 ? 'user' : 'tool_result',
+            toolCallResult: { pad },
+            ...(i === 0
+              ? { message: { role: 'user', parts: [{ text: 'base prompt' }] } }
+              : {}),
+          }),
+        );
+        const basePayload = `${baseLines.join('\n')}\n`;
+        const baseLen = Buffer.byteLength(basePayload, 'utf8');
+        expect(baseLen % chunkSize).not.toBe(0);
 
-      const deltaLines = Array.from({ length: 60 }, (_, i) =>
-        JSON.stringify({
-          uuid: `d-${i}`,
-          parentUuid: i === 0 ? 'b-13' : `d-${i - 1}`,
-          sessionId: '11111111-2222-4333-8444-555555555555',
-          timestamp: '2026-12-11T00:01:00.000Z',
-          type: i % 10 === 0 ? 'user' : 'tool_result',
-          toolCallResult: { pad: i === 25 ? 'q'.repeat(90 * 1024) : pad },
-          ...(i % 10 === 0
-            ? {
-                message: {
-                  role: 'user',
-                  parts: [{ text: `delta prompt ${i}` }],
-                },
-              }
-            : {}),
-        }),
-      );
-      const fullPayload = Buffer.from(
-        basePayload + `${deltaLines.join('\n')}\n`,
-        'utf8',
-      );
-      expect(fullPayload.length - baseLen).toBeGreaterThan(1024 * 1024);
-      fs.writeFileSync(filePath, fullPayload);
+        const deltaLines = Array.from({ length: 60 }, (_, i) =>
+          JSON.stringify({
+            uuid: `d-${i}`,
+            parentUuid: i === 0 ? 'b-13' : `d-${i - 1}`,
+            sessionId: '11111111-2222-4333-8444-555555555555',
+            timestamp: '2026-12-11T00:01:00.000Z',
+            type: i % 10 === 0 ? 'user' : 'tool_result',
+            toolCallResult: { pad: i === 25 ? 'q'.repeat(90 * 1024) : pad },
+            ...(i % 10 === 0
+              ? {
+                  message: {
+                    role: 'user',
+                    parts: [{ text: `delta prompt ${i}` }],
+                  },
+                }
+              : {}),
+          }),
+        );
+        const fullPayload = Buffer.from(
+          basePayload + `${deltaLines.join('\n')}\n`,
+          'utf8',
+        );
+        expect(fullPayload.length - baseLen).toBeGreaterThan(1024 * 1024);
+        fs.writeFileSync(filePath, fullPayload);
 
-      const fullMeta = await forEachPrunedTranscriptLine(
-        filePath,
-        {
-          startOffset: 0,
-          endOffset: fullPayload.length,
-          maxLineBytes: 32 * 1024 * 1024,
-          threads: 4,
-          emitHash: true,
-          chunkOnly: true,
-          compactTurnProjection: true,
-          chunkSize,
-        },
-        () => {},
-      );
-      expect(fullMeta?.hash?.chunkRoot).toBeDefined();
-
-      const baseMeta = await forEachPrunedTranscriptLine(
-        filePath,
-        {
-          startOffset: 0,
-          endOffset: baseLen,
-          maxLineBytes: 32 * 1024 * 1024,
-          threads: 1,
-          emitHash: true,
-          chunkOnly: true,
-          compactTurnProjection: true,
-          chunkSize,
-        },
-        () => {},
-      );
-      expect(baseMeta?.hash).toBeDefined();
-      const baseChunkState = buildPrefixChunkStateFromRustHash(
-        baseMeta!.hash!,
-        undefined,
-        baseLen,
-      );
-      expect(baseChunkState).toBeDefined();
-
-      const tailSpec = serializeSha256Midstate(baseChunkState!.tailMidstate);
-      let firstRecords: CompactEntry[] = [];
-      let firstHash: RustPrunedTranscriptMeta['hash'];
-      for (const threads of [1, 4]) {
-        const records: CompactEntry[] = [];
-        const deltaMeta = await forEachPrunedTranscriptLine(
+        const fullMeta = await forEachPrunedTranscriptLine(
           filePath,
           {
-            startOffset: baseLen,
+            startOffset: 0,
             endOffset: fullPayload.length,
             maxLineBytes: 32 * 1024 * 1024,
-            threads,
+            threads: 4,
             emitHash: true,
             chunkOnly: true,
             compactTurnProjection: true,
             chunkSize,
-            initialTailMidstate: tailSpec,
           },
-          (text) => {
-            records.push(...parseCompactBatch(text));
+          () => {},
+        );
+        expect(fullMeta?.hash?.chunkRoot).toBeDefined();
+
+        const baseMeta = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: baseLen,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkOnly: true,
+            compactTurnProjection: true,
+            chunkSize,
           },
+          () => {},
         );
-        expect(deltaMeta?.hash?.linearOmitted).toBe(true);
-        const merged = buildPrefixChunkStateFromRustHash(
-          deltaMeta!.hash!,
-          baseChunkState,
-          fullPayload.length,
+        expect(baseMeta?.hash).toBeDefined();
+        const baseChunkState = buildPrefixChunkStateFromRustHash(
+          baseMeta!.hash!,
+          undefined,
+          baseLen,
         );
-        expect(merged?.chunkRoot).toBe(fullMeta?.hash?.chunkRoot);
-        if (threads === 1) {
-          firstRecords = records;
-          firstHash = deltaMeta?.hash;
-        } else {
-          expect(records).toEqual(firstRecords);
-          expect(deltaMeta?.hash).toEqual(firstHash);
+        expect(baseChunkState).toBeDefined();
+
+        const tailSpec = serializeSha256Midstate(baseChunkState!.tailMidstate);
+        let firstRecords: CompactEntry[] = [];
+        let firstHash: RustPrunedTranscriptMeta['hash'];
+        for (const threads of [1, 4]) {
+          const records: CompactEntry[] = [];
+          const deltaMeta = await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: baseLen,
+              endOffset: fullPayload.length,
+              maxLineBytes: 32 * 1024 * 1024,
+              threads,
+              emitHash: true,
+              chunkOnly: true,
+              compactTurnProjection: true,
+              chunkSize,
+              initialTailMidstate: tailSpec,
+            },
+            (text) => {
+              records.push(...parseCompactBatch(text));
+            },
+          );
+          expect(deltaMeta?.hash?.linearOmitted).toBe(true);
+          const merged = buildPrefixChunkStateFromRustHash(
+            deltaMeta!.hash!,
+            baseChunkState,
+            fullPayload.length,
+          );
+          expect(merged?.chunkRoot).toBe(fullMeta?.hash?.chunkRoot);
+          if (threads === 1) {
+            firstRecords = records;
+            firstHash = deltaMeta?.hash;
+          } else {
+            expect(records).toEqual(firstRecords);
+            expect(deltaMeta?.hash).toEqual(firstHash);
+          }
         }
+        expect(firstRecords).toHaveLength(60);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
       }
-      expect(firstRecords).toHaveLength(60);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 });
