@@ -535,6 +535,85 @@ describe('useSessionSearch', () => {
     ).toEqual(['/a-row', '/b-row']);
   });
 
+  it('does not cache a completed crawl whose catalog generation changed mid-flight', async () => {
+    const one = [{ cwd: '/a' }];
+    const pending = new Map<string, () => void>();
+    listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => {
+      const seen = listWorkspaceSessionsPage.mock.calls.filter(
+        (call) => call[0] === cwd,
+      ).length;
+      if (seen === 1)
+        return {
+          sessions: [session(`${cwd}-recent`, cwd)],
+          nextCursor: 'page-2',
+        };
+      return new Promise((resolve) => {
+        pending.set(cwd, () =>
+          resolve({ sessions: [session(`${cwd}-stale`, cwd)] }),
+        );
+      });
+    });
+    await render({ workspaces: one, primaryWorkspaceCwd: '/a', query: 'ne' });
+    await advance();
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+
+    // The background catalog poll replaces the poll generation while the last
+    // page is in flight. It must not restart the crawl, only invalidate the
+    // write of its pre-poll rows.
+    await act(async () =>
+      root.render(
+        React.createElement(Host, {
+          ...defaults,
+          workspaces: one,
+          primaryWorkspaceCwd: '/a',
+          query: 'ne',
+          catalogKey: 'poll-2',
+        }),
+      ),
+    );
+    for (const resolve of pending.values()) resolve();
+    await advance();
+    // A longer query now has to refetch instead of replaying a stale session
+    // which the new catalog no longer serves: both pages again, not a replay.
+
+    await act(async () =>
+      root.render(
+        React.createElement(Host, {
+          ...defaults,
+          workspaces: one,
+          primaryWorkspaceCwd: '/a',
+          query: 'nee',
+          catalogKey: 'poll-2',
+        }),
+      ),
+    );
+    for (const resolve of pending.values()) resolve();
+    await advance();
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(3);
+    expect(
+      result.entries.some((entry) => entry.session.sessionId.includes('stale')),
+    ).toBe(false);
+  });
+
+  it('does not replay a completed crawl as the recent list on an empty query', async () => {
+    listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
+      sessions: [session(`${cwd}-first-page`, cwd)],
+    }));
+    await render({ query: 'ne' });
+    await advance();
+    const afterTyping = listWorkspaceSessionsPage.mock.calls.length;
+    await act(async () =>
+      root.render(React.createElement(Host, { ...defaults, query: '' })),
+    );
+    await advance();
+    // Empty queries bypass the cache: one first page per workspace each time,
+    // not all pages of the crawl returned as the latest result set.
+    expect(listWorkspaceSessionsPage.mock.calls.length - afterTyping).toBe(2);
+    expect(
+      result.entries.map((entry) => entry.session.sessionId).sort(),
+    ).toEqual(['/a-first-page', '/b-first-page']);
+  });
+
   it('restricts the search to the primary workspace in current scope', async () => {
     await render({ query: 'needle', scope: 'current' });
     await advance();
@@ -608,6 +687,15 @@ describe('useSessionSearch', () => {
       expect(result.progress?.scannedFiles).toBe(40);
       expect(result.progress?.timedOutWorkspaces).toEqual(['/b']);
       expect(result.progress?.truncatedWorkspaces).toEqual(['/b']);
+    });
+
+    it('does not scan every workspace for a single-character query', async () => {
+      await render({ query: 'a', streamingSupported: true });
+      await advance();
+      expect(searchSessionsStream).not.toHaveBeenCalled();
+      await render({ query: 'ab', streamingSupported: true });
+      await advance();
+      expect(searchSessionsStream).toHaveBeenCalledOnce();
     });
 
     it('stop aborts the stream signal and keeps the hits already received', async () => {

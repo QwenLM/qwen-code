@@ -279,6 +279,28 @@ describe('POST /sessions/search/stream', () => {
     expect(progress.at(-1)?.data['stage']).toBe('content');
   });
 
+  it('stops metadata paging once a matching page reaches maxResults', async () => {
+    listWorkspaceSessionsForResponse.mockImplementation(
+      async (_bridge: unknown, _cwd: string, options: { cursor?: string }) => ({
+        sessions: Array.from({ length: options.cursor ? 1 : 5 }, (_, index) =>
+          session(`match-${options.cursor ?? 'first'}-${index}`, {
+            displayName: 'needle in the title',
+          }),
+        ),
+        nextCursor: 'unexpected-next-page',
+      }),
+    );
+    const res = await request(makeApp([makeEntry('/a')]))
+      .post('/sessions/search/stream')
+      .send({ q: 'needle', maxResults: 1 });
+    expect(res.status).toBe(200);
+    const frames = parseSse(res.text);
+    expect(
+      frames.filter((frame) => frame.event === 'metadata_hits'),
+    ).toHaveLength(1);
+    expect(listWorkspaceSessionsForResponse).toHaveBeenCalledOnce();
+  });
+
   it('forwards bounded helper threads and never exceeds three concurrent workspaces', async () => {
     const entries = ['/a', '/b', '/c', '/d'].map((cwd) => makeEntry(cwd));
     let active = 0;

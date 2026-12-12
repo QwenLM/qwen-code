@@ -2380,9 +2380,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.searchStageMetadata': 'مطابقة العناوين والفروع وطلبات السحب',
   'sidebar.searchStageContent': 'البحث في محتوى الجلسات',
   'sidebar.searchWorkspaceProgress': (v) =>
-    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} مساحات عمل`,
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} ${arPlural(v?.['total'], 'مساحات عمل', 'مساحة عمل', 'مساحتا عمل', 'مساحات عمل', 'مساحة عمل', 'مساحات عمل')}`,
   'sidebar.searchFileProgress': (v) =>
-    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} ملفات`,
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} ${arPlural(v?.['total'], 'ملفات', 'ملف', 'ملفين', 'ملفات', 'ملف', 'ملفات')}`,
   'sidebar.searchStop': 'إيقاف',
   'sidebar.searchStopped': 'تم إيقاف البحث.',
   'sidebar.searchTimedOut':

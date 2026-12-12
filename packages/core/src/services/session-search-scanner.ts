@@ -1006,8 +1006,10 @@ async function runSearchSessionsAttempt(
       signal.throwIfAborted();
     }
     if (timedOut) {
+      // A helper that hung on exit is still dead, but a completed scan must not
+      // become partial once `done` was consumed.
       killHelper();
-      return { hits, timedOut: true };
+      return { hits, timedOut: !sawDone };
     }
 
     if (spawnError) {

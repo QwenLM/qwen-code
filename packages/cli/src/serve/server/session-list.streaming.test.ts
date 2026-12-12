@@ -106,6 +106,7 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
     hits: Hits,
     timedOut: boolean,
     streaming: boolean,
+    gateEmissions = true,
   ): Promise<{
     emitted: Array<{ sessionId: string; confirmedAt: number }>;
     result: Awaited<ReturnType<typeof searchWorkspaceSessionsForResponse>>;
@@ -133,7 +134,7 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
         // Wait for THIS hit's emission before confirming the next one. The
         // non-streaming arm has no consumer to resolve the gate; skipping it
         // also demonstrates that streaming alone drives a different shape.
-        if (streaming) await gate;
+        if (streaming && gateEmissions) await gate;
       }
       return { hits, timedOut };
     });
@@ -235,5 +236,18 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
     // Enrichment writes back to the emitted object, so streaming cannot drop
     // artifact counts / PR badges / recency timestamps the batch path carries.
     expect(result.results[0]?.session.artifactCount).toBe(7);
+  });
+  it('emits a session only once even if the native attempt confirms it twice', async () => {
+    const row = summary(0);
+    await persist(row);
+    const dupes = [
+      { sessionId: row.sessionId, snippet: 'stored prompt' },
+      { sessionId: row.sessionId, snippet: 'stored prompt' },
+    ];
+
+    const { emitted, result } = await drive(dupes, false, true, false);
+
+    expect(emitted).toHaveLength(1);
+    expect(result.results).toHaveLength(1);
   });
 });

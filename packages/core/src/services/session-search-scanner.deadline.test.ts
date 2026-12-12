@@ -441,7 +441,7 @@ describe('session-search-scanner deadline & bounded-scan contract', () => {
         aliveOpenSpy.mockRestore();
       }
 
-      // 4. Helper emits done but hangs without exiting for 30s -> killed, partial result.
+      // 4. Helper stalls without emitting done for 30s -> killed, partial result.
       let hangExitKillCalled = false;
       let stdoutHang!: PassThrough;
       const hangExitSpawn = (() => {
@@ -473,7 +473,6 @@ describe('session-search-scanner deadline & bounded-scan contract', () => {
         binaryPath: fakeBin,
       });
       stdoutHang.write('{"version":1,"type":"header"}\n');
-      stdoutHang.write('{"type":"done"}\n');
       stdoutHang.end();
       await flushIo();
       await vi.advanceTimersByTimeAsync(30_000);

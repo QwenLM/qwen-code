@@ -149,8 +149,13 @@ export function useSessionSearch({
   const pageCacheRef = useRef(
     new Map<string, { sessions: DaemonSessionSummary[]; failed: boolean }>(),
   );
+  // A crawl must not publish the pre-poll snapshot it completed while the
+  // catalog was being replaced. Bump the guard in the same effect that resets
+  // the cache; this does not abort an in-flight crawl.
+  const crawlGenerationRef = useRef(0);
   useEffect(() => {
     pageCacheRef.current.clear();
+    crawlGenerationRef.current++;
   }, [catalogKey, attempt]);
 
   useEffect(() => {
@@ -263,8 +268,15 @@ export function useSessionSearch({
       if (!client) return;
       const tasks = cwds.map(async (cwd) => {
         if (typeof client.listWorkspaceSessionsPage !== 'function') return;
+        // The write is allowed only in the generation this crawl STARTED in,
+        // never the (possibly later) generation it finished in.
+        const crawlGeneration = crawlGenerationRef.current;
         const cacheKey = JSON.stringify([cwd, listOptions, qualified]);
-        const cached = pageCacheRef.current.get(cacheKey);
+        // An empty query must fetch one recent page, never replay a whole
+        // completed crawl as if it were the recent-sessions list.
+        const cached = normalizedQuery
+          ? pageCacheRef.current.get(cacheKey)
+          : undefined;
         if (cached) {
           for (const session of cached.sessions)
             add({ session, workspaceCwd: cwd });
@@ -304,7 +316,11 @@ export function useSessionSearch({
         } while (!controller.signal.aborted);
         // Only cache a complete crawl: an empty-query first-page fetch stops
         // before nextCursor and must not shadow later pages once the user types.
-        if (reachedEnd && !controller.signal.aborted) {
+        if (
+          reachedEnd &&
+          !controller.signal.aborted &&
+          crawlGenerationRef.current === crawlGeneration
+        ) {
           pageCacheRef.current.set(cacheKey, {
             sessions: collected,
             failed: workspaceFailed,
@@ -472,7 +488,9 @@ export function useSessionSearch({
       publish(false);
     };
 
-    const useStreaming = streamingSupported && normalizedQuery.length > 0;
+    // Keep the streaming path behind the same two-character floor as legacy
+    // content search; one keystroke must not start a catalog-wide crawl.
+    const useStreaming = streamingSupported && normalizedQuery.length >= 2;
     const timer = setTimeout(
       () => void (useStreaming ? runStreaming() : runLegacy()),
       normalizedQuery ? 300 : 0,

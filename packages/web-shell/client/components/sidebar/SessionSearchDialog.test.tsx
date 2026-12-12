@@ -105,7 +105,6 @@ beforeEach(() => {
     failed: false,
     retry: vi.fn(),
     progress: undefined,
-    streaming: false,
     stopped: false,
     stop: vi.fn(),
   };
@@ -399,7 +398,9 @@ it('keeps the progress row visible after hits arrive and offers Stop', async () 
   };
   vi.mocked(useSessionSearch).mockImplementation(() => search);
   await render({ client: fakeClient });
-  const status = portal.querySelector('[role="status"]')!;
+  const status = portal.querySelector(
+    '[role="region"][aria-label="Searching conversations"]',
+  )!;
   expect(status.textContent).toContain('Searching conversations');
   expect(status.textContent).toContain('1/3 workspaces');
   expect(status.textContent).toContain('Beta');

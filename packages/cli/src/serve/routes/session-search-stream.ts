@@ -365,6 +365,10 @@ export function registerSessionSearchStreamRoutes(
         METADATA_CONCURRENCY,
         async (target) => {
           const { runtime, isCurrent } = target;
+          // Same maximum as content hits (the scanner's default is 20), so a
+          // broad query cannot flood the dialog with unbounded metadata rows.
+          const maxMetadataHits = parsed.maxResults ?? 20;
+          let metadataHits = 0;
           const cwd = runtime.workspaceCwd;
           if (!isCurrent()) {
             unavailableTargets.add(cwd);
@@ -394,14 +398,21 @@ export function registerSessionSearchStreamRoutes(
                 return;
               }
               for (const session of page.sessions) {
+                if (metadataHits >= maxMetadataHits) break;
                 if (!sessionMatchesMetadata(session, needle)) continue;
+                metadataHits++;
                 await send('metadata_hits', {
                   workspaceCwd: cwd,
                   session,
                 });
               }
               cursor = page.nextCursor;
-              if (!cursor || seenCursors.has(cursor)) break;
+              if (
+                !cursor ||
+                metadataHits >= maxMetadataHits ||
+                seenCursors.has(cursor)
+              )
+                break;
               seenCursors.add(cursor);
             } while (!controller.signal.aborted && !stream.closed);
           } catch (error) {

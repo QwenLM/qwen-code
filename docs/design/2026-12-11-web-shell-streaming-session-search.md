@@ -128,7 +128,11 @@ matches `displayName`, `sessionId`, bound PR numbers and the numbers of the
 issues those PRs close (with or without `#`), branch name, worktree branch, and
 worktree slug. This mirrors the browser's `sessionMatchesGitQuery` plus
 title/id matching, so the server finds exactly what the client used to find by
-crawling every page itself. Matches stream as `metadata_hits` immediately.
+crawling every page itself. Matches stream as `metadata_hits` immediately. Each
+target stops at the request's `maxResults` metadata hits (20 when omitted), and
+reaching that cap stops further catalog paging. Because this read-only POST is
+issued while refining a query, it uses the daemon's shared read rate-limit tier
+rather than the mutation budget.
 Targets start in priority order but overlap (concurrency 6): catalog paging is
 cheap cached I/O, and serialising it dominated the warm-cache latency in the
 first measurement round. Metadata-phase errors are recorded and merged into
@@ -147,8 +151,10 @@ enrichment run **per confirmed hit** rather than in one batch at scan end:
 which enriches it and emits its `content_hit` frame there and then. The
 organization snapshot is read once and the runtime-roots loader is shared across
 flushes, so streaming costs no extra `git rev-parse --show-toplevel` per hit, and
-a tail flush covers only hits the scanner never streamed, so nothing is emitted
-twice. Stop therefore no longer discards hits the scanner had already confirmed
+a tail flush covers only hits the scanner never streamed. A search-wide identity
+set also drops repeated confirmations before they reach a second flush. Once
+`done` is consumed, an exit watchdog merely collects a hung helper; it does not
+turn the complete scan into `timedOut`. Stop therefore no longer discards hits the scanner had already confirmed
 in the in-flight workspace, including hits confirmed before a deadline returned
 `timedOut`. Callers that omit `onHit` keep the previous batch-at-end result.
 `session-list.streaming.test.ts` pins the per-hit shape, the dedupe and the
@@ -189,8 +195,8 @@ this keeps `DaemonClient.ts` under its size-ratchet ceiling.
 
 `use-session-search.ts`:
 
-- Uses the streaming route when the daemon advertises the capability and a
-  non-empty query is present (empty queries still fetch only the first recent
+- Uses the streaming route when the daemon advertises the capability and at
+  least two characters are present (empty queries still fetch only the first recent
   page via the legacy path and never populate the full-crawl cache). Degrades
   to the legacy path when the method is absent or the route answers 404/501 or
   400 `invalid_search_workspaces`.
@@ -204,14 +210,20 @@ workspace` while the primary workspace is untrusted or unresolved), so the
   aborting and re-crawling an active search.
 - The legacy path passes `AbortSignal` to every page fetch and caches completed
   metadata crawls per workspace and list options for the dialog's lifetime, so
-  typing a longer query does not re-crawl 38 pages.
+  typing a longer query does not re-crawl 38 pages. A crawl whose catalog
+  generation changed before completion cannot populate that new generation's
+  cache; an empty query bypasses it and always gets a fresh recent page.
 - Exposes `progress` (including `truncatedWorkspaces`), `stopped`, `stop()`,
   and `retry()`.
 
 `SessionSearchDialog.tsx` adds a persistent compact status row between the
 header and the results: stage label, `completed / total` workspaces, the active
 workspace with its `scanned / total` files, a progress bar, and a Stop button.
-The row stays visible after the first hits arrive. A partial/timeout notice with
+The row stays visible after the first hits arrive. Only stage changes are
+announced through its screen-reader-only live node; the frequently-changing
+counters stay outside it and the bar exposes progressbar semantics. The notice
+owns the stopped message, so it is not duplicated in the stage label. Russian
+and Arabic counters select their plural form from the total. A partial/timeout notice with
 Retry renders when a workspace timed out or the user stopped, and the
 200-file-per-workspace cap notice renders only when at least one workspace
 reported `truncated: true`. A two-button scope group (`All workspaces` /

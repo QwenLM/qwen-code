@@ -101,7 +101,10 @@ workspace id、绝对路径、规范路径及重复选择器去重，最多 256 
 目录（`size=100`、`recencyAt`），匹配 `displayName`、`sessionId`、绑定的 PR 号及
 这些 PR 关闭的 issue 号（带或不带 `#`）、分支名、worktree 分支与 worktree slug。
 这与浏览器的 `sessionMatchesGitQuery` 加标题/id 匹配一致，因此服务端找到的正是
-客户端过去靠自己爬完每一页才找到的东西。命中立即以 `metadata_hits` 流式发出。
+客户端过去靠自己爬完每一页才找到的东西。命中立即以 `metadata_hits` 流式发出。每个
+目标最多发出请求 `maxResults` 条元数据命中（省略时为 20），达到上限立即停止后续
+目录翻页。这个只读 POST 在细化查询时发出，因此归入共享读限流档位，不消耗 mutation
+配额。
 各目标按优先级顺序启动但相互重叠（并发 6）：目录翻页是廉价的缓存 I/O，第一轮实测
 中串行翻页是暖缓存延迟的主因。元数据阶段错误暂存并在阶段 B 的唯一一条
 `workspace_done` 终止帧中合并上报，确保每个工作区严格只发 1 条终止帧。
@@ -114,8 +117,9 @@ helper 限 `--threads 6`，最坏情况是 18 个原生 worker 而不是 96。�
 进行，不再等整次扫描结束成批：`SessionContentSearchOptions.onHit` 把每条扫描命中交给
 同一 flush，在那里完成富化并立刻发出 `content_hit`。organization 快照只读一次，
 runtime-roots loader 在 flush 之间共享，因此流式化不会给每条命中多付一次
-`git rev-parse --show-toplevel`；尾部 flush 只补扫描器从未流过的命中，因此同一命中不会
-发两次。因此 Stop **不再丢弃**在扫工作区已确认的命中，包括触发 deadline 返回
+`git rev-parse --show-toplevel`；尾部 flush 只补扫描器从未流过的命中；整次搜索共用
+身份去重集合，因此重复确认的命中不会进入第二次 flush。收到 `done` 后，退出看门狗
+只负责回收挂住的 helper，不会把完整扫描标成 `timedOut`。因此 Stop **不再丢弃**在扫工作区已确认的命中，包括触发 deadline 返回
 `timedOut` 之前已确认的那些。不传 `onHit` 的调用方保持原来的成批结果。
 `session-list.streaming.test.ts` 用「发出门控」的驱动钉住逐条形态、去重与超时保留；删
 `onHit` 或删尾部去重都会把它打红。`progress` 帧携带 `stage`、
@@ -148,7 +152,7 @@ runtime-roots loader 在 flush 之间共享，因此流式化不会给每条命�
 
 `use-session-search.ts`：
 
-- daemon 公告该能力且查询非空时走流式路由（空查询仍仅拉首页最近会话，且不写入
+- daemon 公告该能力且查询至少两个字符时走流式路由（空查询仍仅拉首页最近会话，且不写入
   完整爬取缓存）；方法缺失或路由回 404/501 或 400 `invalid_search_workspaces` 时
   干净地回退到旧路径。
 - 当允许搜索的工作区集合为空（例如 `当前工作区` 下 primary 不受信任或未解析）时，
@@ -159,11 +163,14 @@ runtime-roots loader 在 flush 之间共享，因此流式化不会给每条命�
   而不是中止并重爬一个进行中的搜索。
 - 旧路径给每次翻页传 `AbortSignal`，仅在完整翻完所有页后按工作区与列表选项缓存
   元数据页，缓存生存期等于对话框打开期间，因此输入更长的查询不会重爬 38 页。
+  完成前目录代次已改变的爬取不得写入新代次缓存；空查询绕过缓存，始终读取最新首页。
 - 暴露 `progress`（含 `truncatedWorkspaces`）、`stopped`、`stop()`、`retry()`。
 
 `SessionSearchDialog.tsx` 在头部与结果之间新增一个常驻的紧凑状态行：阶段标签、
 `completed / total` 工作区、当前活动工作区及其 `scanned / total` 文件、进度条、
-停止按钮。首批命中出现后该行仍然可见。部分/超时提示带重试在超时或停止时显示，
+停止按钮。首批命中出现后该行仍然可见。仅阶段变化进入仅供读屏使用的 live 节点；
+频繁变化的计数位于其外，进度条暴露 progressbar 语义。停止文案由提示行独占，不再
+与阶段标签重复；俄语与阿拉伯语按总数选择复数形态。部分/超时提示带重试在超时或停止时显示，
 每工作区 200 文件上限提示仅在至少一个工作区上报 `truncated: true` 时渲染。结果头部行
 放一个两按钮的作用域组（`全部工作区` / `当前工作区`）；它是普通的 `role="group"`
 加 `aria-pressed` 按钮，不需要 portal，在桌面与移动视口下行为一致。`当前工作区` 把

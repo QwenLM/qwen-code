@@ -1007,9 +1007,9 @@ export const RU_PART3: Record<
   'sidebar.searchStageMetadata': 'Сопоставление названий, веток и PR',
   'sidebar.searchStageContent': 'Поиск по содержимому сессий',
   'sidebar.searchWorkspaceProgress': (v) =>
-    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} рабочих областей`,
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} ${ruPlural(v?.['total'], 'рабочая область', 'рабочие области', 'рабочих областей')}`,
   'sidebar.searchFileProgress': (v) =>
-    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} файлов`,
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} ${ruPlural(v?.['total'], 'файл', 'файла', 'файлов')}`,
   'sidebar.searchStop': 'Остановить',
   'sidebar.searchStopped': 'Поиск остановлен.',
   'sidebar.searchTimedOut':

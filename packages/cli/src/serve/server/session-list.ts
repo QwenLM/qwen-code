@@ -3179,6 +3179,9 @@ export async function searchWorkspaceSessionsForResponse(
     // Session ids the scanner has already streamed. The tail flush covers only
     // hits never streamed, so nothing is emitted twice.
     const streamed = new Set<string>();
+    // A session can be confirmed more than once before the tail. Keep one row
+    // per session for the whole search, not per flush.
+    const seenRows = new Set<string>();
     const flush = async () => {
       const batch = pending;
       pending = [];
@@ -3223,6 +3226,9 @@ export async function searchWorkspaceSessionsForResponse(
       for (const [sessionId, summary] of added)
         bySessionId.set(sessionId, summary);
       for (const hit of batch) {
+        // A session is one result even if it was confirmed more than once.
+        if (seenRows.has(hit.sessionId)) continue;
+        seenRows.add(hit.sessionId);
         const session = bySessionId.get(hit.sessionId);
         if (!session) continue;
         const row = { session, snippet: hit.snippet };

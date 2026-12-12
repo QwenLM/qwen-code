@@ -203,17 +203,26 @@ export function SessionSearchDialog({
         </div>
         {customContent === undefined && progress && (loading || stopped) && (
           <div
-            role="status"
-            aria-live="polite"
+            role="region"
+            aria-label={
+              progress.stage === 'metadata'
+                ? t('sidebar.searchStageMetadata')
+                : t('sidebar.searchStageContent')
+            }
             className="shrink-0 border-b border-border/60 px-5 py-2 text-[11px] text-muted-foreground"
           >
+            {/* Stage changes are announced once; frame-by-frame counters stay
+                out of the live region so assistive tech is not flooded. */}
+            <span className="sr-only" role="status" aria-live="polite">
+              {progress.stage === 'metadata'
+                ? t('sidebar.searchStageMetadata')
+                : t('sidebar.searchStageContent')}
+            </span>
             <div className="flex items-center gap-2">
               <span className="truncate">
-                {stopped
-                  ? t('sidebar.searchStopped')
-                  : progress.stage === 'metadata'
-                    ? t('sidebar.searchStageMetadata')
-                    : t('sidebar.searchStageContent')}
+                {progress.stage === 'metadata'
+                  ? t('sidebar.searchStageMetadata')
+                  : t('sidebar.searchStageContent')}
               </span>
               <span className="ms-auto shrink-0 tabular-nums">
                 {t('sidebar.searchWorkspaceProgress', {
@@ -253,7 +262,17 @@ export function SessionSearchDialog({
                 )}
               </div>
             )}
-            <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted">
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={progress.totalWorkspaces}
+              aria-valuenow={progress.completedWorkspaces}
+              aria-label={t('sidebar.searchWorkspaceProgress', {
+                completed: progress.completedWorkspaces,
+                total: progress.totalWorkspaces,
+              })}
+              className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted"
+            >
               <div
                 className="h-full rounded-full bg-primary transition-[width]"
                 style={{
