@@ -4743,7 +4743,7 @@ export class SessionService {
   private async loadSessionFromState(
     sessionId: string,
     state: SessionArchiveState,
-    { throwOnNonEnoentError }: SessionLoadOptions,
+    { throwOnNonEnoentError, maxBytes }: SessionLoadOptions,
     stats?: fs.Stats,
   ): Promise<ResumedSessionData | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
@@ -4755,7 +4755,7 @@ export class SessionService {
 
     const { records, sourceReadComplete } = await readSessionRestoreTranscript(
       filePath,
-      { throwOnNonEnoentError },
+      { throwOnNonEnoentError, maxBytes },
     );
     if (records.length === 0) {
       return;
