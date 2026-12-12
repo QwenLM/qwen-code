@@ -6,6 +6,7 @@
 
 import type { Content } from '@google/genai';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { estimateRawResourceTokens } from '../omni/estimation.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
   isUserPromptSubmitContextPartText,
@@ -266,26 +267,28 @@ describe('compactionInputSlimming', () => {
       ).toBe(1013 * 4);
     });
 
+    /** The head of a PNG declaring `width` × `height`, as base64. */
+    const png = (width: number, height: number) => {
+      const b = new Uint8Array(33);
+      b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      b[11] = 13;
+      b.set([0x49, 0x48, 0x44, 0x52], 12);
+      const view = new DataView(b.buffer);
+      view.setUint32(16, width);
+      view.setUint32(20, height);
+      return Buffer.from(b).toString('base64');
+    };
+    const charge = (width: number, height: number) =>
+      estimatePartChars(
+        { inlineData: { mimeType: 'image/png', data: png(width, height) } },
+        1600,
+      );
+
     it('floors the resolution charge at a per-image minimum (#17321 R11-1)', () => {
       // The raw quotient bills a 32×32 icon 1 token. Providers that price
       // small images at a flat minimum charge far more (Gemini: 258), and
       // the derived charge reaches the send-path clamp, where only an
       // under-count breaks `prompt + max_tokens ≤ window`.
-      const png = (width: number, height: number) => {
-        const b = new Uint8Array(33);
-        b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
-        b[11] = 13;
-        b.set([0x49, 0x48, 0x44, 0x52], 12);
-        const view = new DataView(b.buffer);
-        view.setUint32(16, width);
-        view.setUint32(20, height);
-        return Buffer.from(b).toString('base64');
-      };
-      const charge = (width: number, height: number) =>
-        estimatePartChars(
-          { inlineData: { mimeType: 'image/png', data: png(width, height) } },
-          1600,
-        );
       expect(charge(1, 1)).toBe(258 * 4);
       expect(charge(32, 32)).toBe(258 * 4);
       expect(charge(64, 64)).toBe(258 * 4);
@@ -293,6 +296,27 @@ describe('compactionInputSlimming', () => {
       expect(charge(128, 4128)).toBe(258 * 4);
       // ...and one more pixel row lets the quotient take over.
       expect(charge(128, 4129)).toBe(259 * 4);
+    });
+
+    it('shares the omni patch formula above the floor (#17321)', () => {
+      // One formula, two entry points: above the floor a static image
+      // charges exactly what the omni raw-resource estimator charges for the
+      // same dimensions, so neither can change without the other.
+      for (const [width, height] of [
+        [128, 4129],
+        [1024, 1024],
+        [1920, 1080],
+        [3840, 2160],
+      ]) {
+        const raw = estimateRawResourceTokens({
+          modality: 'image',
+          detectedMimeType: 'image/png',
+          sizeBytes: 33,
+          metadata: { width, height },
+        }).estimatedTokenCount;
+        expect(raw).toBeGreaterThan(258);
+        expect(charge(width, height)).toBe(raw * 4);
+      }
     });
 
     it('bills GIF at the flat estimate regardless of dimensions (#17321 R1-1)', () => {
