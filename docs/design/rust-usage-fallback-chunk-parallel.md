@@ -114,7 +114,7 @@ The NDJSON result shape and TS adaptation layer remain unchanged except for the 
 
 - `cargo test` includes a real >16 MiB transcript comparing `threads=1` versus `threads=4`, reverse-completed partition results, ordered model/tool names, exact 10,000/10,001 execution-ID behavior, a raw-Unicode and malformed-tail combination, and the bounded boundary-probe negative case.
 - The existing `usage-scanner.test.ts` keeps JavaScript parity while its native expectations distinguish newly supported forms from the intentional fallback forms above.
-- `usage-scanner-fallback-chunks.test.ts`, kept separate from the oversized legacy test file, exercises an >16 MiB chunk-crossing file and a 70 MiB physical line. The >16 MiB and 70 MiB main fixtures require direct `status:"ok"` results, an explicit Unicode/fork recovery boundary must remain `fallback`, and both tests require full JS summary parity with nonempty request/token evidence.
+- `usage-scanner-fallback-chunks.test.ts`, kept separate from the oversized legacy test file, exercises an >16 MiB chunk-crossing file and a 70 MiB physical line. The >16 MiB and 70 MiB main fixtures require direct `status:"ok"` results, the nested Unicode/fork fixture must return `fallback` only when the host splits the row (`ok` otherwise), and both tests require full JS summary parity with nonempty request/token evidence.
 
 ### 5.2 Real-corpus dual-track report
 

@@ -114,7 +114,7 @@ Unix 上，已打开的常规文件在 `threads > 1` 且长度至少为 **16 MiB
 
 - `cargo test` 用真实 >16 MiB 转录对比 `threads=1` 与 `threads=4`，覆盖乱序完成的分区结果、模型/工具出现顺序、恰好 10,000 / 10,001 个 execution ID、Unicode 原始分隔符与畸形尾行的组合，以及有界换行探针的负例。
 - 既有 `usage-scanner.test.ts` 继续比较 JavaScript parity，同时调整原生预期，区分新支持形态与前文有意保留的回退形态。
-- `usage-scanner-fallback-chunks.test.ts` 从过大的旧测试文件中独立出来，覆盖 >16 MiB 跨块文件和 70 MiB 物理行。>16 MiB 和 70 MiB 的主夹具要求直接得到 `status:"ok"`；显式的 Unicode+fork 恢复边界必须保持 `fallback`。两条测试都要求通过非零请求/token 见证完整 JS 摘要 parity。
+- `usage-scanner-fallback-chunks.test.ts` 从过大的旧测试文件中独立出来，覆盖 >16 MiB 跨块文件和 70 MiB 物理行。>16 MiB 和 70 MiB 的主夹具要求直接得到 `status:"ok"`；嵌套 Unicode+fork 夹具仅在宿主拆行时返回 `fallback`，否则返回 `ok`。两条测试都要求通过非零请求/token 见证完整 JS 摘要 parity。
 
 ### 5.2 真实语料双轨报告
 
