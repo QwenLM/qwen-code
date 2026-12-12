@@ -89,11 +89,6 @@ import {
   writeStderrLine,
   writeStderrLineSafe,
 } from '../../utils/stdioHelpers.js';
-import {
-  deleteWorkspaceSkill,
-  installWorkspaceSkill,
-  WorkspaceSkillManagementError,
-} from '../workspace-skill-management.js';
 
 import {
   WorkspacePermissionRulesSessionRequiredError,
@@ -1365,6 +1360,9 @@ export function createDaemonWorkspaceService(
       opts?: WorkspaceSkillInstallOptions & { refreshRuntime?: boolean },
     ): Promise<WorkspaceSkillMutationResult> {
       assertActiveGeneration();
+      const { installWorkspaceSkill } = await import(
+        '../workspace-skill-management.js'
+      );
       const result = await installWorkspaceSkill(
         boundWorkspace,
         request,
@@ -1386,6 +1384,8 @@ export function createDaemonWorkspaceService(
       opts?: { refreshRuntime?: boolean },
     ): Promise<WorkspaceSkillMutationResult> {
       assertActiveGeneration();
+      const { deleteWorkspaceSkill, WorkspaceSkillManagementError } =
+        await import('../workspace-skill-management.js');
       const normalizedName = requestedSkillName.trim().toLowerCase();
       const exactName = requestedSkillName.trim();
       if (opts?.refreshRuntime === false) invalidateWorkspaceSkillsInventory();

@@ -47,8 +47,7 @@ export const A2A_PROTOCOL_VERSION = '1.0';
  */
 export const A2A_TRANSPORT_BINDING = 'JSONRPC';
 
-/** Where the unauthenticated Agent Card is published (RFC 8615). */
-export const A2A_AGENT_CARD_PATH = '.well-known/agent-card.json';
+export { A2A_AGENT_CARD_PATH } from './a2a-path.js';
 
 /** Response content type for the HTTP+JSON binding and push payloads. */
 export const A2A_CONTENT_TYPE = 'application/a2a+json';

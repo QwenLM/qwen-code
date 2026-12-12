@@ -16,9 +16,9 @@ import {
   boundActionTemplateEntries,
   resolveBoundActionTemplate,
   validateBoundActionEntries,
-  PR_BINDING_ROLES,
   type BoundActionKeyVocabulary,
-} from '@qwen-code/channel-base';
+} from '@qwen-code/channel-base/bound-session-prompt';
+import { PR_BINDING_ROLES } from '@qwen-code/channel-base/types';
 
 export type PrTransitionType =
   | 'ci_failure'

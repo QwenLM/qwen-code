@@ -13,7 +13,7 @@ import type {
   BridgeDaemonStatusSnapshot,
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import * as qwenCore from '@qwen-code/qwen-code-core';
+import * as telemetryConfig from '@qwen-code/qwen-code-core/telemetry/config.js';
 import { runQwenServe } from './run-qwen-serve.js';
 import * as settingsRuntime from '../config/settings.js';
 import * as trustedFoldersRuntime from '../config/trustedFolders.js';
@@ -98,7 +98,7 @@ describe('runQwenServe per-child session cap', () => {
   async function bridgeOptionsFor(maxSessionsPerChild?: number) {
     const root = tmpDir!;
     fs.mkdirSync(path.join(root, '.qwen'), { recursive: true });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(telemetryConfig, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });

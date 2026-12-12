@@ -96,7 +96,17 @@ forwarder like `appendSessionLiveTranscript`.
 stale, because the provider billed it either way — it reports the parsed
 usage and the time since that response's `response.created`. The Live
 coordinator forwards it to the coordinator session through the bridge,
-best effort: a failure is logged and never affects the call.
+best effort: a failure is logged and never affects the call. A retried terminal
+frame is billed only once per response ID, even when it uses a fresh
+`event_id`. Any non-VAD idless terminal event after a completed response
+follows the existing stale-event guard without double-billing or ending the
+active response; anonymous VAD cancellations retain their existing reporting
+semantics. After a new input commit enables active-response fallback, only an
+anonymous `completed` terminal may adopt that response. An anonymous
+`cancelled`, `incomplete`, or otherwise non-`completed` terminal is ignored as
+`stale_response` before usage, timing, or lifecycle ownership changes, so a
+late cancellation cannot consume the next response's usage and output. A first
+anonymous completion without any owner remains `invalid_response`.
 
 ### Voice dictation
 
@@ -145,7 +155,8 @@ the same files.
 ## Validation
 
 - Unit tests: usage parser; realtime `response.done` → `onUsage`
-  (completed, cancelled, missing usage); ASR realtime and batch `onUsage`;
+  (completed, cancelled, missing usage), duplicate terminal frames with a
+  changed event ID and idless stale completions; ASR realtime and batch `onUsage`;
   `voice-ws` records for `stop` with a session id and skips without one;
   child ext-method validation and the resulting session metrics; bridge
   forwarder.

@@ -13,7 +13,7 @@ import {
   DAEMON_ATTACHMENT_CONTEXT_META_KEY,
   DAEMON_ATTACHMENT_PATH_META_KEY,
 } from './bridgeTypes.js';
-import { getSpecificMimeType } from '@qwen-code/qwen-code-core';
+import { getSpecificMimeType } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
 import {
   SessionAttachmentUploads,
   SessionAttachmentUploadError,

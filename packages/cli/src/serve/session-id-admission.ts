@@ -4,10 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  SessionIdCaseConflictError,
-  SessionService,
-} from '@qwen-code/qwen-code-core';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { access } from 'node:fs/promises';
 import {
   SessionNotFoundError,

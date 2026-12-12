@@ -170,3 +170,5 @@ export class MCPServerConfig {
 export function isSdkMcpServerConfig(config: MCPServerConfig): boolean {
   return config.type === 'sdk';
 }
+
+export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__qwenRuntimeMcpIfAbsent';

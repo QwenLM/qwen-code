@@ -12,6 +12,10 @@ import {
   parseStartupOptions,
   type SessionStartupConfig,
 } from './session-startup-config.js';
+import {
+  hasControlCharacter,
+  validateSessionDisplayName,
+} from './session-metadata.js';
 import { createTranscriptPageReader } from './local-transcript-read.js';
 import {
   createSameHostStagingManager,
@@ -38,62 +42,71 @@ import { randomUUID } from 'node:crypto';
 import { forwardPrompt } from './channel-connection.js';
 import * as path from 'node:path';
 import {
+  type CancelNotification,
   type ClientSideConnection,
+  type ContentBlock,
+  type NewSessionResponse,
+  type PromptRequest,
+  type PromptResponse,
   RequestError,
-} from '@agentclientprotocol/sdk';
-import type {
-  CancelNotification,
-  ContentBlock,
-  NewSessionResponse,
-  PromptRequest,
-  PromptResponse,
-  SetSessionConfigOptionRequest,
-  SetSessionConfigOptionResponse,
-  SetSessionModelRequest,
-  SetSessionModelResponse,
-  SessionUpdate,
+  type SessionUpdate,
+  type SetSessionConfigOptionRequest,
+  type SetSessionConfigOptionResponse,
+  type SetSessionModelRequest,
+  type SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
 import type {
   ApprovalMode,
+  InvocationContextV1,
   RebuiltSessionArtifactSnapshot,
   SessionPromptReconciliationResult,
+  ShellOutputEvent,
   TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core';
+import { TrustGateError } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
-  DAEMON_TRACEPARENT_META_KEY,
-  DAEMON_TRACESTATE_META_KEY,
-  INVOCATION_CONTEXT_META_KEY,
-  PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
-  PRIVATE_CONVERSATIONS_RUNTIME_ENV,
-  PRIVATE_PARENT_CAPABILITY_META_KEY,
-  SESSION_ARTIFACT_PERSISTENCE_VERSION,
-  SESSION_PR_LIST_LIMIT,
-  SESSION_PR_URL_MAX_LENGTH,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
   TURN_RESULT_CODE_TEXT_TRUNCATED,
   TURN_RESULT_TEXT_MAX_CHARS,
-  TrustGateError,
-  SessionSourceError,
-  GeneratedUiStateError,
-  validateSessionSourceInput,
+  normalizeTurnResultError,
+} from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { GeneratedUiStateError } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
+import {
+  SESSION_ARTIFACT_PERSISTENCE_VERSION,
+  normalizeSnapshotPayload,
+} from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import {
+  SESSION_PR_LIST_LIMIT,
+  SESSION_PR_URL_MAX_LENGTH,
   canonicalSessionPrUrl,
   isSessionPrRole,
   toSessionPrInfo,
-  normalizeTurnResultError,
-  normalizeSnapshotPayload,
-  type InvocationContextV1,
-  type ShellOutputEvent,
-} from '@qwen-code/qwen-code-core';
-import type { ShellCommandResult } from './bridgeTypes.js';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  SessionSourceError,
+  validateSessionSourceInput,
+} from '@qwen-code/qwen-code-core/services/session-sources.js';
+import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import {
+  DAEMON_TRACEPARENT_META_KEY,
+  DAEMON_TRACESTATE_META_KEY,
+} from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
+import {
+  PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
+  PRIVATE_CONVERSATIONS_RUNTIME_ENV,
+} from '@qwen-code/qwen-code-core/utils/conversations-runtime-marker.js';
+import {
+  INVOCATION_CONTEXT_META_KEY,
+  PRIVATE_PARENT_CAPABILITY_META_KEY,
+} from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import type { AcpChannel, AcpChannelExitInfo } from './channel.js';
 import { channelFactoryForwardsChildEnv } from './child-env-forwarding.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
-import type { EventBus } from './eventBus.js';
 import {
   DEFAULT_RING_SIZE,
-  normalizeMaxRingBytes,
   EVENT_SCHEMA_VERSION,
+  normalizeMaxRingBytes,
   type BridgeEvent,
+  type EventBus,
   type LiveReplayMode,
 } from './eventBus.js';
 import {
@@ -171,8 +184,8 @@ import {
   RequestedSessionIdRejectedError,
   ManagedSessionBranchUnsupportedError,
   WorkspaceChangePartiallyAppliedError,
+  type BridgeChannelUnavailableReason,
 } from './bridgeErrors.js';
-import type { BridgeChannelUnavailableReason } from './bridgeErrors.js';
 import {
   resolveSessionRestoreTimeoutMs,
   restoreRetryAfterSeconds,
@@ -240,7 +253,52 @@ import {
   activeWorkCloseRetryDelayMs,
   getPromptCancelAbortReason,
   isValidTrustedModelPrompt,
+  parseBackgroundNotificationTurn,
   sessionCloseDrainBudgetMs,
+  type ShellCommandResult,
+  type BackgroundNotificationTurn,
+  type BridgeSession,
+  type BridgeSpawnRequest,
+  type BridgeRestoreSessionRequest,
+  type BridgeSessionState,
+  type BridgeRestoredSession,
+  type BridgeSessionGoal,
+  type BridgeSessionSummary,
+  type BridgeRuntimeStopRequest,
+  type BridgeRuntimeStopResult,
+  type BridgeRuntimeStopSnapshot,
+  type SessionPrInfo,
+  type BridgeTurnStatus,
+  type BridgeSessionCatalogVersion,
+  type BridgeSessionFeedbackResult,
+  type BridgePendingInteraction,
+  type BridgeClientRequestContext,
+  type CloseSessionOpts,
+  type AcpSessionBridge,
+  type MidTurnQueueEntry,
+  type PendingPromptEntry,
+  type BridgeChannelQuarantineSnapshot,
+  type BridgeDaemonStatusSnapshot,
+  type BridgeConversationDirectoryExpectation,
+  type ChangeSessionCwdRequest,
+  type ChangeSessionCwdResult,
+  type BridgeAutoMemoryTopic,
+  type BridgeWorkspaceMemoryDreamResult,
+  type BridgeWorkspaceMemoryForgetRequest,
+  type BridgeWorkspaceMemoryForgetResult,
+  type BridgeWorkspaceMemoryForgetMatch,
+  type BridgeWorkspaceMemoryRememberRequest,
+  type BridgeWorkspaceMemoryRememberResult,
+  type BridgeSessionTranscriptPage,
+  type BridgeSessionTranscriptPageRequest,
+  type BridgeSessionTurnIndexPage,
+  type BridgeSessionTurnIndexPageRequest,
+  type BridgeGenerationStreamEvent,
+  type BridgeWorkspaceGenerationStreamEvent,
+  type BridgePromptContentBlock,
+  type BridgePromptRequest,
+  type RuntimeMcpServerAddResult,
+  type RuntimeMcpServerRemoveResult,
 } from './bridgeTypes.js';
 import type {
   ChannelWorkExclusions,
@@ -272,52 +330,6 @@ import {
 } from './channel-transport.js';
 import { raceLongLived } from './race-long-lived.js';
 import { withTimeout } from './with-timeout.js';
-import { parseBackgroundNotificationTurn } from './bridgeTypes.js';
-import type {
-  BackgroundNotificationTurn,
-  BridgeSession,
-  BridgeSpawnRequest,
-  BridgeRestoreSessionRequest,
-  BridgeSessionState,
-  BridgeRestoredSession,
-  BridgeSessionGoal,
-  BridgeSessionSummary,
-  BridgeRuntimeStopRequest,
-  BridgeRuntimeStopResult,
-  BridgeRuntimeStopSnapshot,
-  SessionPrInfo,
-  BridgeTurnStatus,
-  BridgeSessionCatalogVersion,
-  BridgeSessionFeedbackResult,
-  BridgePendingInteraction,
-  BridgeClientRequestContext,
-  CloseSessionOpts,
-  AcpSessionBridge,
-  MidTurnQueueEntry,
-  PendingPromptEntry,
-  BridgeChannelQuarantineSnapshot,
-  BridgeDaemonStatusSnapshot,
-  BridgeConversationDirectoryExpectation,
-  ChangeSessionCwdRequest,
-  ChangeSessionCwdResult,
-  BridgeAutoMemoryTopic,
-  BridgeWorkspaceMemoryDreamResult,
-  BridgeWorkspaceMemoryForgetRequest,
-  BridgeWorkspaceMemoryForgetResult,
-  BridgeWorkspaceMemoryForgetMatch,
-  BridgeWorkspaceMemoryRememberRequest,
-  BridgeWorkspaceMemoryRememberResult,
-  BridgeSessionTranscriptPage,
-  BridgeSessionTranscriptPageRequest,
-  BridgeSessionTurnIndexPage,
-  BridgeSessionTurnIndexPageRequest,
-  BridgeGenerationStreamEvent,
-  BridgeWorkspaceGenerationStreamEvent,
-  BridgePromptContentBlock,
-  BridgePromptRequest,
-  RuntimeMcpServerAddResult,
-  RuntimeMcpServerRemoveResult,
-} from './bridgeTypes.js';
 import {
   buildChannelQuarantineTelemetry,
   canClearWorkspaceChangeQuarantine,
@@ -1188,8 +1200,6 @@ function writeServeDebugLine(message: string): void {
   if (!isServeDebugLoggingEnabled()) return;
   writeStderrLine(`qwen serve debug: ${message}`);
 }
-
-const MAX_DISPLAY_NAME_LENGTH = 256;
 
 /**
  * Upper bound on how many prompt content blocks the bridge echoes per
@@ -2237,37 +2247,6 @@ function flushPromptTerminals(
     } catch {
       /* listeners must not break teardown */
     }
-  }
-}
-
-function hasControlCharacter(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function validateSessionDisplayName(displayName: string): void {
-  if (
-    typeof displayName !== 'string' ||
-    displayName.length > MAX_DISPLAY_NAME_LENGTH
-  ) {
-    throw new InvalidSessionMetadataError(
-      'displayName',
-      `must be a string of at most ${MAX_DISPLAY_NAME_LENGTH} characters`,
-    );
-  }
-  if (hasControlCharacter(displayName)) {
-    throw new InvalidSessionMetadataError(
-      'displayName',
-      'must not contain control characters',
-    );
-  }
-  if (displayName.trim() === '') {
-    throw new InvalidSessionMetadataError('displayName', 'must not be empty');
   }
 }
 

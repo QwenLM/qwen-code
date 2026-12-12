@@ -44,13 +44,18 @@ const coreMocks = vi.hoisted(() => ({
   read: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  coreMocks.realRead = actual.readWorktreeSession;
-  coreMocks.read.mockImplementation(actual.readWorktreeSession);
-  return { ...actual, readWorktreeSession: coreMocks.read };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/services/worktreeSessionService.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/worktreeSessionService.js')
+      >();
+    coreMocks.realRead = actual.readWorktreeSession;
+    coreMocks.read.mockImplementation(actual.readWorktreeSession);
+    return { ...actual, readWorktreeSession: coreMocks.read };
+  },
+);
 
 let root: string;
 

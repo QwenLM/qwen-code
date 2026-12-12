@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import {
-  getGitWorkingTreeStatus,
   resolveBranchName,
   watchRepoBranch,
-  type GitOperation,
-  type GitWorkingTreeStatus,
+} from '@qwen-code/qwen-code-core/utils/gitDirect.js';
+import type {
+  GitOperation,
+  GitWorkingTreeStatus,
 } from '@qwen-code/qwen-code-core';
 import type { WorkspaceEventPublisher } from './acp-session-bridge.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';

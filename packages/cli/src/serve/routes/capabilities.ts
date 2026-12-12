@@ -21,7 +21,7 @@ import {
   MAX_SKILL_ARCHIVE_EXPANDED_BYTES,
   MAX_SKILL_ARCHIVE_ENTRIES,
   MAX_SKILL_ARCHIVE_MANIFEST_BYTES,
-} from '../workspace-skill-management.js';
+} from '../skill-archive-limits.js';
 import {
   advertisedMaxPendingPromptsPerSession,
   advertisedMaxSessions,

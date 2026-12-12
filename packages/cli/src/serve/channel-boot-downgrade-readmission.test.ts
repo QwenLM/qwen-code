@@ -43,7 +43,7 @@ import type {
   BridgeDaemonStatusSnapshot,
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import * as qwenCore from '@qwen-code/qwen-code-core';
+import * as coreTelemetryConfig from '@qwen-code/qwen-code-core/telemetry/config.js';
 import * as settingsRuntime from '../config/settings.js';
 import * as trustedFoldersRuntime from '../config/trustedFolders.js';
 import type {
@@ -230,10 +230,12 @@ describe('issue #17479 B.2: boot channel downgrade vs late workspace registratio
       channels: { feishu: { type: 'feishu' } },
       serve: { channels: ['feishu'] },
     });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
-      enabled: false,
-      sensitiveSpanAttributeMaxLength: 1024 * 1024,
-    });
+    vi.spyOn(coreTelemetryConfig, 'resolveTelemetrySettings').mockResolvedValue(
+      {
+        enabled: false,
+        sensitiveSpanAttributeMaxLength: 1024 * 1024,
+      },
+    );
     vi.spyOn(trustedFoldersRuntime, 'getWorkspaceTrustStatus').mockReturnValue({
       effective: { state: 'trusted' },
     } as ReturnType<typeof trustedFoldersRuntime.getWorkspaceTrustStatus>);

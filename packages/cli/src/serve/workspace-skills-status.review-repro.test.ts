@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SkillManager } from '@qwen-code/qwen-code-core/skills/skill-manager.js';
 import { createWorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
@@ -181,6 +182,10 @@ describe('PR 16262 Critical reproduction', () => {
         } as never,
       );
       closeApp = () => getServeAppLifecycle(app).close();
+      // Trigger lazy mounting of workspace-skills routes before inspecting deps.
+      await request(app)
+        .get('/workspace/config/skills')
+        .set('Host', '127.0.0.1:4170');
       const deps = routeDeps.current as {
         getSkillsConfigStatus: (
           cwd: string,

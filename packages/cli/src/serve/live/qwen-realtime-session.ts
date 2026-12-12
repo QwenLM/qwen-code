@@ -638,6 +638,7 @@ export function openQwenRealtimeSession(
     let newInputEntry = false;
     let newOutputEntry = false;
     const responseStartedAt = new Map<string, number>();
+    const billedResponseIds = new Set<string>();
     let resolveClosed: (info: RealtimeCloseInfo) => void = () => undefined;
     const closed = new Promise<RealtimeCloseInfo>((res) => {
       resolveClosed = res;
@@ -2157,56 +2158,81 @@ export function openQwenRealtimeSession(
           break;
         }
         case 'response.done': {
-          const responseId =
-            readResponseId(message, true) ??
-            readResponseId(message) ??
-            activeResponseId;
-          const startedAt = responseId
-            ? responseStartedAt.get(responseId)
+          const nonBlankId = (value: string | undefined) =>
+            value && value.trim().length > 0 ? value : undefined;
+          const frameResponseId =
+            nonBlankId(readResponseId(message, true)) ??
+            nonBlankId(readResponseId(message));
+          const responseRecord = isRecord(message['response'])
+            ? message['response']
             : undefined;
-          if (responseId) responseStartedAt.delete(responseId);
-          const usage = isRecord(message['response'])
-            ? parseProviderUsage(message['response']['usage'])
+          const statusDetails = isRecord(responseRecord?.['status_details'])
+            ? responseRecord['status_details']
             : undefined;
-          if (usage) {
+          const usage = responseRecord
+            ? parseProviderUsage(responseRecord['usage'])
+            : undefined;
+          const billUsage = (id: string | undefined, startedAt?: number) => {
+            if (!usage || (id && billedResponseIds.has(id))) return;
+            // A retry may use a new event ID; bill each response only once.
+            if (id) {
+              billedResponseIds.add(id);
+              if (billedResponseIds.size > MAX_RECENT_EVENT_IDS) {
+                const oldest = billedResponseIds.values().next().value;
+                if (typeof oldest === 'string')
+                  billedResponseIds.delete(oldest);
+              }
+            }
             const durationMs =
               startedAt === undefined ? 0 : Date.now() - startedAt;
             callback(() => callbacks.onUsage?.({ usage, durationMs }));
+          };
+          // A fully anonymous VAD cancellation does not belong to activeResponseId.
+          if (
+            frameResponseId === undefined &&
+            responseRecord?.['status'] === 'cancelled' &&
+            statusDetails?.['type'] === 'cancelled' &&
+            statusDetails['reason'] === 'turn_detected'
+          ) {
+            billUsage(undefined);
+            const bound = new Set(responseInputItemIds.values());
+            const pending = [...committedInputItemIds].filter(
+              (id) => !bound.has(id) && !cancelledInputItemIds.has(id),
+            );
+            if (pending.length === 1) {
+              cancelledInputItemIds.add(pending[0]!);
+              finishCancelledInput(message, pending[0]!);
+            }
+            ignoreEvent(message, type, 'cancelled_response');
+            break;
           }
+          if (frameResponseId === undefined && lastCompletedResponseId) {
+            // Until new input resets ownership, reject ambiguous idless
+            // completions rather than billing twice or ending activeResponseId.
+            ignoreEvent(message, type, 'stale_response');
+            break;
+          }
+          const responseId = frameResponseId ?? activeResponseId;
           if (!responseId) {
-            const response = isRecord(message['response'])
-              ? message['response']
-              : undefined;
-            const details = isRecord(response?.['status_details'])
-              ? response['status_details']
-              : undefined;
-            // VAD can cancel before the provider creates an identified response.
-            if (
-              response?.['status'] === 'cancelled' &&
-              details?.['type'] === 'cancelled' &&
-              details['reason'] === 'turn_detected'
-            ) {
-              const bound = new Set(responseInputItemIds.values());
-              const pending = [...committedInputItemIds].filter(
-                (id) => !bound.has(id) && !cancelledInputItemIds.has(id),
-              );
-              if (pending.length === 1) {
-                cancelledInputItemIds.add(pending[0]!);
-                finishCancelledInput(message, pending[0]!);
-              }
-              ignoreEvent(message, type, 'cancelled_response');
-              break;
-            }
-            if (lastCompletedResponseId) {
-              ignoreEvent(message, type, 'stale_response');
-              break;
-            }
             protocolError(
               'Realtime response completion omitted its identifier.',
               'invalid_response',
             );
             break;
           }
+          if (
+            frameResponseId === undefined &&
+            responseRecord?.['status'] !== 'completed'
+          ) {
+            // Only an idless completed frame may adopt the active direct
+            // response; a delayed cancellation or incomplete must not consume
+            // its usage billing and ownership before the real terminal arrives.
+            ignoreEvent(message, type, 'stale_response');
+            break;
+          }
+          const startedAt = responseStartedAt.get(responseId);
+          responseStartedAt.delete(responseId);
+          billUsage(responseId, startedAt);
           if (cancelledResponseIds.has(responseId)) {
             const responseInputItemId = responseInputItemIds.get(responseId);
             collectDirectTranscript(responseId);

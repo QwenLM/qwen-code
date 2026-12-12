@@ -136,6 +136,7 @@ import {
   type GoalSnapshotV2,
 } from '@qwen-code/qwen-code-core';
 import * as qwenCore from '@qwen-code/qwen-code-core';
+import * as coreAtomicFileWrite from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   getSessionTranscriptIndexCacheStatsForTest,
   resetSessionTranscriptIndexCacheForTest,
@@ -38121,7 +38122,10 @@ describe('createServeApp', () => {
     });
 
     it('publishes trust_change_requested on trusted loopback without a token', async () => {
-      const atomicWriteSpy = vi.spyOn(qwenCore, 'atomicWriteFileSync');
+      const atomicWriteSpy = vi.spyOn(
+        coreAtomicFileWrite,
+        'atomicWriteFileSync',
+      );
       const requestWorkspaceTrustChange = vi.fn(async () => ({
         accepted: true,
         desiredState: 'untrusted' as const,

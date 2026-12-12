@@ -30,6 +30,20 @@ import type {
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolErrorType } from './tool-error.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
+import {
+  ARTIFACT_TITLE_MAX_LENGTH,
+  ARTIFACT_WORKSPACE_PATH_MAX_LENGTH,
+  hasControlCharacter,
+  hasUnsafeDisplayPayload,
+  isRecordableDerivedChild,
+} from './artifact/derived-child.js';
+export {
+  ARTIFACT_TITLE_MAX_LENGTH,
+  ARTIFACT_WORKSPACE_PATH_MAX_LENGTH,
+  hasControlCharacter,
+  hasUnsafeDisplayPayload,
+  isRecordableDerivedChild,
+} from './artifact/derived-child.js';
 
 export interface RecordArtifactParams {
   title: string;
@@ -49,9 +63,6 @@ const DESCRIPTION = `Registers a session artifact so clients can show it in an a
 Provide exactly one locator: workspacePath, managedId, or url. Do not use the old "path" field.
 
 For workspace files, workspacePath must be relative to the current execution directory (for example "report.csv" or "reports/summary.html") or an absolute path inside the bound workspace. Do not add workspace folder prefixes such as "w/agent/", and do not use ".." to walk up from a worktree. This tool resolves the path and verifies it stays inside the workspace. A regular file is stored as one workspace-root-relative canonical workspacePath. A directory is never stored as an artifact; each recordable file inside it is recorded separately. Word, Excel, PowerPoint, and other office documents use kind "document". A successful file result includes status=available, the canonical workspacePath, and resolvedPath. A successful directory result lists the expanded files instead of "Recorded artifact". If verification fails, the tool returns an error — do not tell the user the artifact can be opened or downloaded.`;
-
-export const ARTIFACT_TITLE_MAX_LENGTH = 200;
-export const ARTIFACT_WORKSPACE_PATH_MAX_LENGTH = 500;
 
 const WORKSPACE_PATH_HINT =
   '"workspacePath" must be relative to the current execution directory (for example "report.csv") or an absolute path inside the workspace. Do not add workspace folder prefixes such as "w/agent/".';
@@ -584,42 +595,6 @@ function isDisplayField(field: string): boolean {
   );
 }
 
-export function hasControlCharacter(
-  value: string,
-  allowLineWhitespace = false,
-): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (
-      allowLineWhitespace &&
-      (code === 0x09 || code === 0x0a || code === 0x0d)
-    ) {
-      continue;
-    }
-    if (
-      code <= 0x1f ||
-      code === 0x7f ||
-      (code >= 0x200b && code <= 0x200f) ||
-      code === 0x2028 ||
-      code === 0x2029 ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069) ||
-      code === 0xfeff
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function hasUnsafeDisplayPayload(value: string): boolean {
-  return (
-    /<\s*\/?[a-z!]|&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);|javascript\s*:|data\s*:\s*(?:text\/(?:html|javascript)|application\/javascript|image\/svg\+xml)/i.test(
-      value,
-    ) || /(?:^|[\s"'`<])on[a-z][a-z0-9-]*\s*=/i.test(value)
-  );
-}
-
 function validateWorkspacePath(
   value: string,
   cwd: string,
@@ -828,26 +803,6 @@ function metadataExceedsBudget(
 ): boolean {
   const withMarker = { ...metadata, [key]: true };
   return Buffer.byteLength(JSON.stringify(withMarker), 'utf8') > 4096;
-}
-
-export function isRecordableDerivedChild(
-  title: string,
-  workspacePath: string,
-): boolean {
-  const trimmedTitle = title.trim();
-  const trimmedPath = workspacePath.trim();
-  if (title !== trimmedTitle || workspacePath !== trimmedPath) {
-    return false;
-  }
-  return (
-    trimmedTitle.length > 0 &&
-    trimmedTitle.length <= ARTIFACT_TITLE_MAX_LENGTH &&
-    trimmedPath.length <= ARTIFACT_WORKSPACE_PATH_MAX_LENGTH &&
-    !hasControlCharacter(trimmedTitle) &&
-    !hasUnsafeDisplayPayload(trimmedTitle) &&
-    !hasControlCharacter(trimmedPath) &&
-    !hasUnsafeDisplayPayload(trimmedPath)
-  );
 }
 
 function locatorFailure(

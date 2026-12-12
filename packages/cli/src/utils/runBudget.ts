@@ -26,7 +26,7 @@ import {
   GOAL_MAX_ACTIVE_MINUTES_CAP,
   GOAL_MAX_TURNS_CAP,
   GOAL_TOKEN_BUDGET_CAP,
-} from '@qwen-code/qwen-code-core/config/config.js';
+} from '@qwen-code/qwen-code-core/config/goal-limits.js';
 
 export type BudgetKind = 'wall-time' | 'tool-calls';
 

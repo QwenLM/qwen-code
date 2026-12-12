@@ -5,18 +5,18 @@
  */
 
 import { performance } from 'node:perf_hooks';
+import { recordDaemonHttpRequest } from '@qwen-code/qwen-code-core/telemetry/daemon-metrics.js';
 import {
   emitDaemonLog,
   extractDaemonHttpTraceContext,
   extractInboundTraceId,
   hashDaemonWorkspace,
-  isTelemetrySdkInitialized,
   recordDaemonError,
-  recordDaemonHttpRequest,
   recordDaemonHttpResponse,
   withDaemonRequestSpan,
-} from '@qwen-code/qwen-code-core';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+} from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
+import { isTelemetrySdkInitialized } from '@qwen-code/qwen-code-core/telemetry/sdk.js';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import type { NextFunction, Request, Response } from 'express';
 import {
   CLIENT_ID_HEADER,

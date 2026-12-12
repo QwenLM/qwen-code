@@ -217,6 +217,14 @@ export default defineConfig({
           __dirname,
           '../audio-capture/src/index.ts',
         ),
+        '@qwen-code/sdk/daemon/capabilities': path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/capabilities.ts',
+        ),
+        '@qwen-code/sdk/daemon/pwa-assets': path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/pwa-assets.ts',
+        ),
         '@qwen-code/sdk/daemon/transcript': path.resolve(
           __dirname,
           '../sdk-typescript/src/daemon/transcript.ts',

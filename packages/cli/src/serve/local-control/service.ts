@@ -11,7 +11,7 @@ import { createServer as createSecureServer } from 'node:https';
 import type { Socket } from 'node:net';
 import type { Application } from 'express';
 import type { SleepInhibitorHandle } from '@qwen-code/qwen-code-core';
-import { sleepInhibitor } from '@qwen-code/qwen-code-core';
+import { sleepInhibitor } from '@qwen-code/qwen-code-core/services/sleepInhibitor.js';
 import type { MutableOriginAllowlist } from '../auth.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { PAIRING_LISTENER_MAX_CONNECTIONS } from '../daemon-status.js';

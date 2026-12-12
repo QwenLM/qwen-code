@@ -9,7 +9,10 @@ import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscrip
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
-import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import {
+  ModelRegistry,
+  tryResolveModelProtocol,
+} from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import {
   readCachedSubscriptionCatalog,
@@ -19,10 +22,7 @@ import {
   buildSubscriptionModelProviders,
   getSubscriptionModelConfig,
 } from '../config/subscription-model-persistence.js';
-import {
-  isImageGenerationCapable,
-  tryResolveModelProtocol,
-} from '@qwen-code/qwen-code-core';
+import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import { LoadedSettings, SettingScope } from '../config/settings.js';
 import { getWritableScopes } from '../config/modelProvidersScope.js';

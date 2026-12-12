@@ -8,31 +8,35 @@ import { createHash } from 'node:crypto';
 import { promises as fs, type BigIntStats, type Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  collectRecordableWorkspaceFiles,
-  deleteArtifactSnapshot,
-  retainArtifactSnapshot,
-  Storage,
-  isOfficeDocumentExtension,
   isPrototypeMetadataKey,
-  isRecordableDerivedChild,
   isAdoptableContentFingerprintKey,
   isReservedWorkspaceMetadataKey,
   getWebPreviewSnapshotId,
   isNonSnapshotPublishedFileUrl,
-  MAX_DIRECTORY_ARTIFACT_DEPTH,
-  MAX_DIRECTORY_ARTIFACT_FILES,
   MAX_PERSISTED_TURN_ATTRIBUTIONS,
   PUBLISHED_CONTENT_SHA256_METADATA_KEY,
   metadataBudgetBytes,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
-  pathHasSkippedDirectoryComponent,
   sessionArtifactIdentityKey,
   stableSessionArtifactId,
   WORKSPACE_CONTENT_MTIME_MS_METADATA_KEY,
   WORKSPACE_CONTENT_SHA256_METADATA_KEY,
   WORKSPACE_CONTENT_SIZE_BYTES_METADATA_KEY,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import {
+  deleteArtifactSnapshot,
+  retainArtifactSnapshot,
+} from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
+import { isRecordableDerivedChild } from '@qwen-code/qwen-code-core/tools/artifact/derived-child.js';
+import {
+  collectRecordableWorkspaceFiles,
+  isOfficeDocumentExtension,
+  MAX_DIRECTORY_ARTIFACT_DEPTH,
+  MAX_DIRECTORY_ARTIFACT_FILES,
+  pathHasSkippedDirectoryComponent,
+} from '@qwen-code/qwen-code-core/utils/workspace-artifact-directory.js';
 import type {
   PersistedSessionArtifact,
   RebuiltSessionArtifactSnapshot,

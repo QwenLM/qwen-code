@@ -6,7 +6,10 @@
 
 import { execSync, spawn } from 'node:child_process';
 import { hydrateSessionPrsForStatus } from '../routes/session-pr-bindings.js';
-import { SESSION_PR_ISSUE_LIST_LIMIT } from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
+import {
+  SESSION_PR_ISSUE_LIST_LIMIT,
+  fetchGitHubPullRequestIssues,
+} from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
@@ -14,13 +17,12 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   Storage,
-  fetchGitHubPullRequestIssues,
-  fetchGitHubPullRequests,
   readSessionPrs,
   updateSessionPrStates,
   upsertSessionPr,
   type SessionService,
 } from '@qwen-code/qwen-code-core';
+import { fetchGitHubPullRequests } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import {
   AONE_MAX_MR_VIEW_CALLS_PER_RUN,
   AoneCommandError,
@@ -119,12 +121,6 @@ vi.mock('./aone-mrs.js', async (importOriginal) => {
   };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  fetchGitHubPullRequests: vi.fn(),
-  fetchGitHubPullRequestIssues: vi.fn(),
-}));
-
 const attributionMocks = vi.hoisted(() => ({
   fetchAttributionRepoKeys: vi.fn(),
 }));
@@ -138,6 +134,17 @@ vi.mock(
       typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
     >()),
     fetchAttributionRepoKeys: attributionMocks.fetchAttributionRepoKeys,
+    fetchGitHubPullRequests: vi.fn(),
+  }),
+);
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-pr-issues.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-pr-issues.js')
+    >()),
+    fetchGitHubPullRequestIssues: vi.fn(),
   }),
 );
 

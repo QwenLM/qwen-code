@@ -2,8 +2,8 @@
 
 [English](2026-12-11-managed-event-ingest-wake.md) | [简体中文](2026-12-11-managed-event-ingest-wake.zh-CN.md)
 
-**Status:** Implemented (PR pending CI acceptance)  
-**Date:** 2026-12-11  
+**Status:** Implemented (PR pending CI acceptance)
+**Date:** 2026-12-11
 **Tracking:** Follow-up to `#19188`, `#19734`, and §9 of [Hosted Harness text delta coalescing](2026-12-06-managed-harness-text-delta-coalescing.md)
 
 ## Problem Statement

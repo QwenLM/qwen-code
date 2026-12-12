@@ -12,7 +12,7 @@ import type {
   SessionTranscriptCursorState,
   SessionTranscriptRecordPage,
 } from '@qwen-code/qwen-code-core';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   parseGoalSnapshotV2,
   parseGoalStateCause,
@@ -651,6 +651,9 @@ export async function acquireLightweightTranscriptReplayConfig(
       retired: false,
       pending: (async (): Promise<Config | undefined> => {
         try {
+          const { Config } = await import(
+            '@qwen-code/qwen-code-core/config/config.js'
+          );
           const config = new Config({
             sessionId: 'daemon-transcript-replay',
             targetDir: resolvedWorkspaceCwd,

@@ -75,6 +75,13 @@ const SDK_IMPL_ROOT = {
 };
 
 const FORBIDDEN_SOURCE_INPUTS = [
+  {
+    label: 'SDK daemon root barrel',
+    suffixes: [
+      'packages/sdk-typescript/src/daemon/index.ts',
+      'packages/sdk-typescript/dist/daemon/index.js',
+    ],
+  },
   GEMINI_RUNTIME_INPUT,
   ACP_RUNTIME_ROOT,
   ACP_STARTUP_PROFILER_INPUT,

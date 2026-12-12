@@ -32,23 +32,39 @@ const coreMock = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  class TestModelsConfig extends actual.ModelsConfig {
-    constructor(options: ConstructorParameters<typeof actual.ModelsConfig>[0]) {
-      if (coreMock.throwModelsConfigError) {
-        throw new Error(coreMock.modelsConfigErrorMessage);
-      }
-      super(options);
-    }
-  }
-  return {
-    ...actual,
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+    >()),
     createDebugLogger: () => coreMock.debugLogger,
-    ModelsConfig: TestModelsConfig,
-  };
-});
+  }),
+);
+
+vi.mock(
+  '@qwen-code/qwen-code-core/models/modelsConfig.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/models/modelsConfig.js')
+      >();
+    class TestModelsConfig extends actual.ModelsConfig {
+      constructor(
+        options: ConstructorParameters<typeof actual.ModelsConfig>[0],
+      ) {
+        if (coreMock.throwModelsConfigError) {
+          throw new Error(coreMock.modelsConfigErrorMessage);
+        }
+        super(options);
+      }
+    }
+    return {
+      ...actual,
+      ModelsConfig: TestModelsConfig,
+    };
+  },
+);
 
 describe('createWorkspaceProvidersStatusProvider', () => {
   let tmpDir: string;

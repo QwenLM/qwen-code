@@ -148,6 +148,42 @@ await esbuild.build({
   treeShaking: true,
 });
 
+// Lightweight browser-safe subpaths for daemon capability registry and PWA
+// asset constants so server-side consumers can read them without pulling in
+// DaemonClient or the UI normalizer.
+for (const entry of ['capabilities', 'pwa-assets']) {
+  for (const [format, platform, target, outfile] of [
+    [
+      'esm',
+      'browser',
+      'es2022',
+      join(rootDir, 'dist', 'daemon', `${entry}.js`),
+    ],
+    ['cjs', 'node', 'node22', join(rootDir, 'dist', 'daemon', `${entry}.cjs`)],
+  ]) {
+    await esbuild.build({
+      entryPoints: [join(rootDir, 'src', 'daemon', `${entry}.ts`)],
+      bundle: true,
+      format,
+      platform,
+      target,
+      outfile,
+      sourcemap: false,
+      minify: true,
+      minifyWhitespace: true,
+      minifyIdentifiers: true,
+      minifySyntax: true,
+      legalComments: 'none',
+      keepNames: false,
+      treeShaking: true,
+    });
+  }
+  assertNoNodeBuiltins(
+    join(rootDir, 'dist', 'daemon', `${entry}.js`),
+    `Browser daemon ${entry} bundle`,
+  );
+}
+
 // UI event normalizer subpath (`@qwen-code/sdk/daemon/ui`). Kept out of the
 // default daemon barrel so browser consumers that never render normalized UI
 // events do not pay for the normalizer.

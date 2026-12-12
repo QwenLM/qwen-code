@@ -19,6 +19,9 @@ vi.mock('../../../utils/stdioHelpers.js', () => ({
 
 const { createDaemonWorkspaceService } = await import('../index.js');
 import { createWorkspaceSkillsStatusProvider } from '../../workspace-skills-status.js';
+// Preload lazily imported skill management so its cold Vitest transform stays
+// in collection rather than eating the 15s test budget of the 6s read case.
+import '../../workspace-skill-management.js';
 import type {
   DaemonWorkspaceServiceDeps,
   WorkspaceRequestContext,

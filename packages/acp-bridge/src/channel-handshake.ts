@@ -9,7 +9,7 @@ import type {
   InitializeRequest,
   InitializeResponse,
 } from '@agentclientprotocol/sdk';
-import { PRIVATE_PARENT_CAPABILITY_META_KEY } from '@qwen-code/qwen-code-core';
+import { PRIVATE_PARENT_CAPABILITY_META_KEY } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import {
   ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
   ACTIVE_WORK_HEARTBEAT_META_KEY,
