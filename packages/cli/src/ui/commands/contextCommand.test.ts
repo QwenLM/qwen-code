@@ -908,11 +908,19 @@ describe('collectContextData (contextCommand)', () => {
       },
     );
 
-    it('charges nested tool media at the flat image budget, not as base64 text', async () => {
+    // The head of a 1920×1080 PNG: signature, IHDR, width, height.
+    const png = Buffer.alloc(33);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    png.writeUInt32BE(13, 8);
+    png.write('IHDR', 12);
+    png.writeUInt32BE(1_920, 16);
+    png.writeUInt32BE(1_080, 20);
+
+    it('charges nested tool media at its image budget, not as base64 text', async () => {
       // Tool media rides on `functionResponse.parts[k].inlineData.data` — the
       // carrier core's tools actually use. Serializing the whole part bills
       // 400,000 ASCII chars (~100,000 tokens) as conversation text.
-      const withScreenshot = [
+      const withScreenshot = (image: string) => [
         prelude,
         {
           role: 'model',
@@ -922,53 +930,46 @@ describe('collectContextData (contextCommand)', () => {
                 id: 'call-1',
                 name: 'read_file',
                 response: { output: 'ok' },
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: 'image/png',
-                      data: 'A'.repeat(400_000),
-                    },
-                  },
-                ],
+                parts: [{ inlineData: { mimeType: 'image/png', data: image } }],
               },
             },
           ],
         } as unknown as Content,
       ];
-
-      const billed = await collectContextData(
-        makeChatConfig({ total: 40_000, history: withScreenshot }),
-        false,
-      );
       const control = await collectContextData(
         makeChatConfig({ total: 40_000, history: [prelude] }),
         false,
       );
+      const wrapper = estimateContextTextTokens(
+        JSON.stringify({
+          id: 'call-1',
+          name: 'read_file',
+          response: { output: 'ok' },
+        }),
+      );
+      // Bytes no parser accepts stay at the flat per-image budget; a real
+      // header takes the resolution path through this carrier too (#17321).
+      for (const [image, tokens] of [
+        [
+          'A'.repeat(400_000),
+          resolveSlimmingConfig(undefined).imageTokenEstimate,
+        ],
+        [png.toString('base64'), 1013],
+      ] as const) {
+        const billed = await collectContextData(
+          makeChatConfig({ total: 40_000, history: withScreenshot(image) }),
+          false,
+        );
 
-      // Media belongs to messages, so no overhead row moves.
-      expect(control.breakdown.systemPrompt).toBeGreaterThan(1_000);
-      expect(billed.breakdown.systemPrompt).toBe(
-        control.breakdown.systemPrompt,
-      );
-      expect(billed.breakdown.skills).toBe(control.breakdown.skills);
-      expect(billed.breakdown.messages).toBe(
-        estimateContextTextTokens(
-          JSON.stringify({
-            id: 'call-1',
-            name: 'read_file',
-            response: { output: 'ok' },
-          }),
-        ) + resolveSlimmingConfig(undefined).imageTokenEstimate,
-      );
+        // Media belongs to messages, so no overhead row moves.
+        expect(control.breakdown.systemPrompt).toBeGreaterThan(1_000);
+        expect(billed.breakdown.systemPrompt).toBe(
+          control.breakdown.systemPrompt,
+        );
+        expect(billed.breakdown.skills).toBe(control.breakdown.skills);
+        expect(billed.breakdown.messages).toBe(wrapper + tokens);
+      }
     });
-
-    // The head of a 1920×1080 PNG: signature, IHDR, width, height.
-    const png = Buffer.alloc(33);
-    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
-    png.writeUInt32BE(13, 8);
-    png.write('IHDR', 12);
-    png.writeUInt32BE(1_920, 16);
-    png.writeUInt32BE(1_080, 20);
 
     // Pasted screenshots and the images core re-embeds after compaction ride
     // as top-level `inlineData` parts, not nested in a tool response. With no
