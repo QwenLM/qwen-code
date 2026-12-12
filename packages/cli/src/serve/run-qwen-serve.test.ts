@@ -8131,6 +8131,7 @@ describe('runQwenServe deployment profiles', () => {
         else expect(chats).toHaveBeenCalled();
         expect(attach).toHaveBeenCalledTimes(hosted ? 0 : 1);
         if (!hosted) {
+          expect(attach.mock.lastCall?.[3]).toBeTypeOf('function');
           expect(attach.mock.lastCall?.[4]).toBe(openaiLoggingDir);
         }
       } finally {
