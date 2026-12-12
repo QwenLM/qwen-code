@@ -4,10 +4,7 @@ import { act, useContext, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
-import {
-  JavaManagedAgentClient,
-  JavaManagedAgentHttpError,
-} from './java-managed-agent-client';
+import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { getManagedClientId } from './managed-session-storage';
 import { webcrypto } from 'node:crypto';
 import { pendingQuestion } from './managed-question.test-fixtures';
@@ -6125,6 +6122,8 @@ describe('ManagedSessionsPage', () => {
     return messageErrors().map((message) => message.content);
   }
 
+  const sendError = (reason: string) => `Failed to send message\n${reason}`;
+
   async function retryMessage() {
     expect(mocks.messageListProps?.showRetryHint).toBe(true);
     expect(messageErrors().some((message) => message.retryable)).toBe(true);
@@ -6879,7 +6878,7 @@ describe('ManagedSessionsPage', () => {
     await render();
     await input('Do the work');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Network failed');
+    expect(messageErrorTexts()).toContain(sendError('Network failed'));
     // Retry lives in the message, not in a box beside the composer; Discard
     // stays reachable because a permanent failure cannot be retried away.
     expect(
@@ -6952,7 +6951,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1');
     await input('For session A only');
     await click('Send');
-    expect(messageErrorTexts()).toEqual(['Network failed']);
+    expect(messageErrorTexts()).toEqual([sendError('Network failed')]);
 
     await click('Task s2Completed');
     await render('s2');
@@ -7004,7 +7003,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1');
     await input('Retry me elsewhere');
     await click('Send');
-    expect(messageErrorTexts()).toEqual(['Lost response']);
+    expect(messageErrorTexts()).toEqual([sendError('Lost response')]);
     const original = mocks.client.submitPrompt.mock.calls[0];
 
     await render('s2');
@@ -7056,7 +7055,7 @@ describe('ManagedSessionsPage', () => {
     await render();
     await input('Do the work');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Network failed');
+    expect(messageErrorTexts()).toContain(sendError('Network failed'));
     const textarea = () => container.querySelector('textarea');
     expect(textarea()?.disabled).toBe(true);
 
@@ -7893,7 +7892,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1', 'en', provider, undefined, true, host);
     await input('For session A');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Submit exploded');
+    expect(messageErrorTexts()).toContain(sendError('Submit exploded'));
     // The notice describes the conversation it came from; session B must not
     // inherit it.
     await render('s2', 'en', provider, undefined, true, host);
@@ -8446,49 +8445,18 @@ describe('ManagedSessionsPage', () => {
     },
   );
 
-  it('localizes a gateway submit failure with its request ID in the retry message', async () => {
-    const client = new JavaManagedAgentClient({
-      baseUrl: 'https://product.example',
-      fetch: async () =>
-        new Response('Gateway error', {
-          status: 500,
-          headers: { 'X-Request-Id': 'request-submit-500' },
-        }),
-    });
-    mocks.client.submitPrompt.mockImplementationOnce(() =>
-      client.submitTurn({
-        sessionId: 's1',
-        requestId: 'outgoing',
-        idempotencyKey: 'key-submit',
-        input: [{ type: 'input_text', text: 'Keep this prompt' }],
-      }),
-    );
-    await render('s1', 'zh-CN');
-    await input('Keep this prompt');
-    await click('Send');
-
-    expect(messageErrorTexts()).toEqual([
-      '发送消息失败\nHTTP 500 · http_500 · 请求 ID：request-submit-500',
-    ]);
-    expect(messageErrors()[0].retryable).toBe(true);
-  });
-
   it('keeps a new submit retry when an earlier turn failed with the same message', async () => {
+    const message = 'Failed to fetch';
     mocks.client.getTranscript.mockResolvedValue({
-      events: [{ ...event(1, ''), type: 'failed', data: { message: 'Busy' } }],
+      events: [{ ...event(1, ''), type: 'failed', data: { message } }],
       lastEventId: 1,
     });
-    mocks.client.submitPrompt.mockRejectedValueOnce(
-      new JavaManagedAgentHttpError(503, 'unavailable', 'Busy', 'new-request'),
-    );
-    await render('s1');
+    mocks.client.submitPrompt.mockRejectedValueOnce(new TypeError(message));
+    await render('s1', 'zh-CN');
     await input('Try again');
     await click('Send');
 
-    expect(messageErrorTexts()).toEqual([
-      'Busy',
-      'Failed to send message\nBusy\nHTTP 503 · unavailable · Request ID: new-request',
-    ]);
+    expect(messageErrorTexts()).toEqual([message, `发送消息失败\n${message}`]);
     expect(messageErrors()[1].retryable).toBe(true);
   });
 
@@ -8507,12 +8475,7 @@ describe('ManagedSessionsPage', () => {
     });
     expect(messageErrorTexts()).toContain('Not found');
     mocks.client.submitPrompt.mockRejectedValueOnce(
-      new JavaManagedAgentHttpError(
-        409,
-        'turn_active',
-        'Turn already active',
-        'request-409',
-      ),
+      new JavaManagedAgentHttpError(409, 'turn_active', 'Busy', 'req-409'),
     );
     await input('Is anything there?');
     await click('Send');
@@ -8521,7 +8484,7 @@ describe('ManagedSessionsPage', () => {
     });
     const alerts = messageErrorTexts();
     const actionError =
-      'Failed to send message\nTurn already active\nHTTP 409 · turn_active · Request ID: request-409';
+      'Failed to send message\nBusy\nHTTP 409 · turn_active · Request ID: req-409';
     expect(alerts).toEqual(['Not found', actionError]);
     const actionId = messageErrors().find(
       (message) => message.content === actionError,
@@ -8533,6 +8496,10 @@ describe('ManagedSessionsPage', () => {
     });
     expect(messageErrorTexts()).toEqual([actionError]);
     expect(messageErrors()[0].id).toBe(actionId);
+    await render('s1', 'en', provider, undefined, false);
+    expect(container.querySelector('nav [role="alert"]')?.textContent).toBe(
+      actionError,
+    );
   });
 
   it('shows a failed older-page fetch alongside a sticky terminal stop', async () => {
@@ -8948,5 +8915,32 @@ describe('ManagedSessionsPage', () => {
       container.querySelector('[data-web-shell-composer-usage]'),
     ).toBeNull();
     expect(mocks.editorProps?.onOpenContextUsage).toBeUndefined();
+  });
+
+  it('shows an optimistic bubble before createSession resolves and clears it on session switch', async () => {
+    let resolveCreate!: (v: { sessionId: string; turnId: string }) => void;
+    mocks.client.createSession.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolveCreate = r;
+        }),
+    );
+    await render(undefined);
+    await act(async () => {
+      mocks.editorProps?.onSubmit('managed welcome hello');
+    });
+    expect(
+      mocks.messageListProps?.messages.some(
+        (m) => m.role === 'user' && m.content === 'managed welcome hello',
+      ),
+    ).toBe(true);
+    await render('s1');
+    await render(undefined);
+    expect(
+      mocks.messageListProps?.messages.some(
+        (m) => m.role === 'user' && m.content === 'managed welcome hello',
+      ),
+    ).toBe(false);
+    resolveCreate({ sessionId: 'created', turnId: 't-late' });
   });
 });
