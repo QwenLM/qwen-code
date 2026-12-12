@@ -393,8 +393,7 @@ export class SshExecutionEnvironment implements ExecutionEnvironment {
       const rules = await Promise.all(
         splitCommands(command).map(async (part) => {
           try {
-            const extracted = await extractCommandRules(part);
-            return extracted.length ? extracted : [part];
+            return await extractCommandRules(part);
           } catch {
             return [part];
           }
