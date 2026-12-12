@@ -2000,19 +2000,29 @@ describe('release workflow', () => {
         classify,
         'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));\n',
       );
+      // The meter's counter is a read-modify-write, so it needs real mutual
+      // exclusion. `mkdir` cannot supply it: uutils coreutils 0.10.0 (the
+      // `mkdir` on Ubuntu 25.10+) exits 0 when its own mkdir(2) loses the
+      // creation race and returns EEXIST — it re-stats and treats the race it
+      // lost as success — so under contention every contender "acquired" the
+      // lock and GH_MAX drifted past the cap. Create the token with noclobber
+      // instead: dash and bash open it O_CREAT|O_EXCL, so the kernel picks a
+      // single winner wherever this suite runs.
       writeFileSync(
         join(bin, 'gh'),
         '#!/bin/sh\n' +
           'printf "%s\\n" "$*" >> "$GH_CALL_LOG"\n' +
           'if [ "$1" = label ] && [ "$2" = create ]; then exit 0; fi\n' +
-          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
+          'lock() { while ! ( set -o noclobber; : > "$GH_LOCK" ) 2>/dev/null; do :; done; }\n' +
+          'unlock() { rm -f "$GH_LOCK"; }\n' +
+          'lock\n' +
           'cur=$(cat "$GH_INFLIGHT"); cur=$((cur + 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
           'max=$(cat "$GH_MAX"); [ "$cur" -gt "$max" ] && printf "%s\\n" "$cur" > "$GH_MAX"\n' +
-          'rmdir "$GH_LOCK"\n' +
+          'unlock\n' +
           'sleep 0.05\n' +
-          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
+          'lock\n' +
           'cur=$(cat "$GH_INFLIGHT"); cur=$((cur - 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
-          'rmdir "$GH_LOCK"\n' +
+          'unlock\n' +
           'exit 0\n',
         { mode: 0o755 },
       );
