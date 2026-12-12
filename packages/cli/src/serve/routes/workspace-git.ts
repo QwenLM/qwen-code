@@ -284,6 +284,8 @@ export function registerWorkspaceQualifiedGitRoutes(
                 () => null,
               );
               // Do not let a transient failure become a cached null branch.
+              // Per-request retry is intentional: a negative cache would delay
+              // recovery, and concurrent reads already share one in-flight probe.
               if (status === null) {
                 throw new Error('worktree Git status unavailable');
               }

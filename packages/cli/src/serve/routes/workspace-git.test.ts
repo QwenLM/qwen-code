@@ -375,6 +375,62 @@ describe('qualified worktree Git status caching', () => {
     expect(getStatus).not.toHaveBeenCalled();
   });
 
+  it('retries after a forced refresh fails on a cached healthy snapshot', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    getGitWorkingTreeStatusMock
+      .mockResolvedValueOnce(workingTreeStatus())
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(workingTreeStatus());
+    const { app, getStatus } = mountWorktreeRoute();
+
+    const seeded = await request(app).get('/workspaces/primary/git');
+    expect(seeded.status).toBe(200);
+    expect(seeded.body.branch).toBe('feature');
+
+    const forced = await request(app)
+      .get('/workspaces/primary/git')
+      .query({ wait: '1' });
+    expect(forced.status).toBe(200);
+    expect(forced.body.branch).toBeNull();
+
+    const recovered = await request(app).get('/workspaces/primary/git');
+    expect(recovered.status).toBe(200);
+    expect(recovered.body.branch).toBe('feature');
+    expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(3);
+    expect(getStatus).not.toHaveBeenCalled();
+  });
+
+  it('shares one in-flight probe across concurrent unavailable reads', async () => {
+    let finish!: (status: GitWorkingTreeStatus | null) => void;
+    getGitWorkingTreeStatusMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { app, getStatus } = mountWorktreeRoute();
+    const pending = Array.from({ length: 5 }, () =>
+      request(app)
+        .get('/workspaces/primary/git')
+        .then((response) => response),
+    );
+
+    await vi.waitFor(() => {
+      expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(1);
+    });
+    finish(null);
+    const responses = await Promise.all(pending);
+
+    expect(responses.map((response) => response.status)).toEqual([
+      200, 200, 200, 200, 200,
+    ]);
+    expect(responses.every((response) => response.body.branch === null)).toBe(
+      true,
+    );
+    expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(1);
+    expect(getStatus).not.toHaveBeenCalled();
+  });
+
   it('bounds the cache with LRU eviction without creating watcher entries', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_000);
     const firstPath = '/work/main/.qwen/worktrees/first';
