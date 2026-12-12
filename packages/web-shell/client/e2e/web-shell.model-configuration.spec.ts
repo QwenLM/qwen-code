@@ -562,9 +562,12 @@ test('starts a fresh provider configuration with default limits and capabilities
 });
 
 function roleSetting(page: Page, name: string) {
-  return page.getByRole('group').filter({
-    has: page.locator('[data-slot="field-label"]').filter({ hasText: name }),
-  });
+  return page
+    .getByRole('group')
+    .filter({
+      has: page.locator('[data-slot="field-label"]').filter({ hasText: name }),
+    })
+    .locator('button:not([data-reset-setting])');
 }
 
 test('retries role configurations after closing and reopening a failed picker', async ({
@@ -585,14 +588,14 @@ test('retries role configurations after closing and reopening a failed picker', 
   });
   // Advisor Model is user-only and hidden on the Workspace tab.
   await page.getByRole('tab', { name: 'User', exact: true }).click();
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
+  await roleSetting(page, 'Advisor Model').click();
   const picker = page.getByRole('listbox', { name: 'Set Advisor Model' });
   await expect(picker.getByRole('alert')).toContainText(
     'Temporary model configuration failure',
   );
   await page.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
+  await roleSetting(page, 'Advisor Model').click();
   await expect(
     picker.getByRole('option', {
       name: /Configured (Test Model|Second Endpoint)/,
@@ -608,7 +611,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
   // Advisor Model is user-only; configure it on the User tab, then return to
   // the Workspace tab for workspace-scoped Image/Voice model picks.
   await page.getByRole('tab', { name: 'User', exact: true }).click();
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
+  await roleSetting(page, 'Advisor Model').click();
   const advisor = page.getByRole('listbox', { name: 'Set Advisor Model' });
   await expect(
     advisor.getByRole('option', {
@@ -632,7 +635,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
       key: 'advisorModel',
       value: 'openai:configured-test-model\0https://second.example/v1',
     });
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
+  await roleSetting(page, 'Advisor Model').click();
   await advisor.getByRole('option', { name: /Use main model/ }).click();
   await expect
     .poll(() =>
@@ -650,7 +653,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
     });
 
   await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
-  await roleSetting(page, 'Image Model').getByRole('button').click();
+  await roleSetting(page, 'Image Model').click();
   const images = page.getByRole('listbox', { name: 'Set Image Model' });
   await expect(
     images.getByRole('option', { name: /Image endpoint/ }),
@@ -670,7 +673,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
       key: 'imageModel',
       value: 'openai:image-model\0https://images-two.example/v1',
     });
-  await roleSetting(page, 'Image Model').getByRole('button').click();
+  await roleSetting(page, 'Image Model').click();
   await expect(
     images.getByRole('option', { name: /Image endpoint two/ }),
   ).toHaveAttribute('aria-selected', 'true');
@@ -690,7 +693,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
       value: '',
     });
 
-  await roleSetting(page, 'Voice Model').getByRole('button').click();
+  await roleSetting(page, 'Voice Model').click();
   const voices = page.getByRole('listbox', { name: 'Set Voice Model' });
   await expect(voices.getByRole('option')).toHaveCount(2);
   await voices

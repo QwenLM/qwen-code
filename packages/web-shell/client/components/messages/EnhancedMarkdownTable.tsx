@@ -4218,7 +4218,7 @@ export function EnhancedTable({
         tableContent
       )}
       <DialogContent
-        className={`${markdownStyles.content} top-0 left-0 flex h-dvh w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none p-0 ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none`}
+        className={`${markdownStyles.content} top-0 left-0 flex h-dvh max-h-[calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none p-0 ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none`}
         showCloseButton={false}
         aria-describedby={undefined}
         onOpenAutoFocus={(event) => {

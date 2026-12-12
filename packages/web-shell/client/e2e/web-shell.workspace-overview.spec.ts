@@ -84,6 +84,7 @@ function createScenario(): WebShellDaemonScenario {
         {
           kind: 'mcp_server',
           name: 'github',
+          configOrigin: 'workspace_settings',
           status: 'ok',
           transport: 'stdio',
           disabled: false,
@@ -292,16 +293,37 @@ test('shows workspace details on hover and no counts in the header', async ({
   expect(overviewRequests(daemon, PRIMARY_CWD)).toHaveLength(settled);
 });
 
-test('opens the workspace menu with management entries on the primary workspace only', async ({
+test('opens workspace menus with management entries for trusted workspaces', async ({
   page,
 }, testInfo) => {
   const scenario = createScenario();
   const daemon = await installScenario(page, scenario, testInfo);
+  const runtime = `**/workspaces/${encodeURIComponent(PRIMARY_CWD)}/runtime`;
+  await page.route(`${runtime}/{ensure,status}`, (route) =>
+    route.fulfill({
+      json: {
+        v: 1,
+        workspaceCwd: PRIMARY_CWD,
+        state: 'active',
+        runtimeLive: true,
+        runtimeEpoch: 1,
+        capabilities: {
+          mcp: { state: 'ready', revision: 1, runtimeEpoch: 1 },
+        },
+      },
+    }),
+  );
+  await page.route(`${runtime}/mcp`, (route) =>
+    route.fulfill({
+      json: { ...scenario.mcp, source: 'live', runtimeEpoch: 1 },
+    }),
+  );
   await gotoSession(page, scenario, daemon);
 
   const sidebar = page.getByRole('complementary');
 
-  // A secondary workspace has no management entries yet, but can be removed.
+  // A trusted secondary workspace exposes the management entries supported by
+  // its capabilities and can still be removed.
   const secondaryRow = sidebar
     .getByRole('button', { name: /^qwen-api-service/ })
     .locator('..');
@@ -313,6 +335,9 @@ test('opens the workspace menu with management entries on the primary workspace 
     'New session',
     'New worktree session',
     'Move up',
+    'MCP0',
+    'Extensions0',
+    'Settings',
     'Reload runtime',
     'Remove workspace',
   ]);
@@ -343,7 +368,11 @@ test('opens the workspace menu with management entries on the primary workspace 
     'Reload runtime',
   ]);
   await menu.getByRole('menuitem', { name: /^MCP/ }).click();
-  await expect(page.getByRole('region', { name: 'MCP Servers' })).toBeVisible();
+  const panel = page.getByRole('tabpanel', { name: 'MCP' });
+  await expect(
+    panel.getByRole('heading', { name: 'MCP Servers' }),
+  ).toBeVisible();
+  await expect(panel.getByText('github', { exact: true })).toBeVisible();
 });
 
 test('reads workspace metadata only while details or its menu are open @smoke', async ({
