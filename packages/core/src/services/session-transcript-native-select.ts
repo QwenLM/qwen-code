@@ -58,7 +58,6 @@ import { restoreSessionSources } from './session-sources.js';
 import { getLatestSessionPromptTurn } from './session-turn-state.js';
 import {
   createSessionScanInactivityWatchdog,
-  isRustSessionScanDisabled,
   isRustTranscriptIndexDisabled,
   resolveSessionScanner,
 } from './session-scanner.js';
@@ -291,9 +290,8 @@ export function resetNativeTranscriptSelectForTest(): void {
 }
 
 export function isRustTranscriptSelectDisabled(): boolean {
-  if (isRustSessionScanDisabled() || isRustTranscriptIndexDisabled()) {
-    return true;
-  }
+  // isRustTranscriptIndexDisabled already covers the session-scan kill switch.
+  if (isRustTranscriptIndexDisabled()) return true;
   const raw = process.env['QWEN_DISABLE_RUST_TRANSCRIPT_SELECT'];
   if (!raw) return false;
   const norm = raw.trim().toLowerCase();
