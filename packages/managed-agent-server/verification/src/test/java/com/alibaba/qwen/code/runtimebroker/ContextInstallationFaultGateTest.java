@@ -199,7 +199,7 @@ class ContextInstallationFaultGateTest {
                 () -> "unexpected attest request count for %s (status %d, code %s): %s"
                         .formatted(attester, failed.status(), failed.code(),
                                 failed.message())
-                        + rig.diagnostics());
+                        + rig.diagnostics() + rig.logs());
         if (attester == Attester.PROVISIONER) {
             assertEquals("runtime_provision_failed", failed.code());
         } else {
