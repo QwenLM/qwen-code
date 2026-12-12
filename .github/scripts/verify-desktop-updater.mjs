@@ -3,6 +3,7 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const updater = /(?:\.rpm|\.AppImage|\.deb|\.app\.tar\.gz|-setup\.exe)$/i;
 
@@ -104,7 +105,10 @@ export function verifyDesktopUpdater(input, output, publicKey) {
   }
 }
 
-if (import.meta.main) {
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
   try {
     const config = new URL(
       '../../packages/desktop/src-tauri/tauri.conf.json',
