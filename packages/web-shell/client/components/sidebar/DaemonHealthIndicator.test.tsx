@@ -13,6 +13,7 @@ import {
   DaemonStatusFooterButton,
   type DaemonStatusFooterButtonProps,
 } from './DaemonHealthIndicator';
+import styles from './DaemonHealthIndicator.module.css';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -125,5 +126,43 @@ describe('DaemonStatusFooterButton', () => {
     const badge = button.querySelector('[data-daemon-health-badge="error"]');
     expect(badge).not.toBeNull();
     expect(badge!.textContent).toBe('');
+  });
+
+  it('binds the matching tone class to the count badge and the dot in both layouts', () => {
+    const reset = () => {
+      act(() => root!.unmount());
+      root = null;
+      container?.remove();
+      container = null;
+    };
+    for (const railLayout of [false, true]) {
+      const warning = mount({
+        railLayout,
+        healthStatus: 'warning',
+        issueCount: 3,
+      });
+      const wBadge = warning.button.querySelector(
+        '[data-daemon-health-badge="warning"]',
+      )!;
+      expect(wBadge.classList.contains(styles.toneWarning)).toBe(true);
+      expect(wBadge.classList.contains(styles.toneError)).toBe(false);
+      reset();
+
+      const error = mount({ railLayout, healthStatus: 'error', issueCount: 3 });
+      const eBadge = error.button.querySelector(
+        '[data-daemon-health-badge="error"]',
+      )!;
+      expect(eBadge.classList.contains(styles.toneError)).toBe(true);
+      expect(eBadge.classList.contains(styles.toneWarning)).toBe(false);
+      reset();
+
+      const dot = mount({ railLayout, healthStatus: 'error', issueCount: 0 });
+      const dBadge = dot.button.querySelector(
+        '[data-daemon-health-badge="error"]',
+      )!;
+      expect(dBadge.classList.contains(styles.dotError)).toBe(true);
+      expect(dBadge.classList.contains(styles.dotWarning)).toBe(false);
+      reset();
+    }
   });
 });

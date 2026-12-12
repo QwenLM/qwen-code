@@ -76,6 +76,18 @@ const SECRET_KEY_NAMES = [
 // `monkey` and a bare `pwd=/work/demo` stay byte-identical.
 const SECRET_ENV_SEGMENT_KEY = String.raw`[A-Za-z][A-Za-z0-9]{0,120}_(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|COOKIE|AUTH|KEY)S?(?:_[A-Za-z0-9]+)*`;
 
+// Whole-segment mirror of that authority for env-style `NAME=value` assignments.
+// The authority's test is `(?:^|_)WORD(?:_|$)`: the credential word may be the
+// entire name or ANY underscore-delimited segment, with any number of prefix
+// segments. A single-prefix rule missed `MY_APP_JWT`, `CI_BOT_PAT` and bare
+// `JWT`. Bounded, `_`-free segments keep the split unambiguous (linear scanning)
+// and keep `tokenizer`, `keyword`, `monkey`, `secretary` intact, because the word
+// must be a whole segment delimited by `_` or the name's ends.
+const SECRET_ENV_NAME_KEY = String.raw`(?:[A-Za-z][A-Za-z0-9]{0,60}_){0,4}(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|AUTH_CONFIG|COOKIE)S?(?:_[A-Za-z0-9]{1,60}){0,4}`;
+// `…_AUTH` / `…_KEY` require a preceding segment: bare `auth`/`key` are ordinary
+// words, and the authority itself anchors these two on a leading underscore.
+const SECRET_ENV_SUFFIX_KEY = String.raw`[A-Za-z][A-Za-z0-9_]{0,120}_(?:AUTH|KEY)S?`;
+
 // `<prefix>_<suffix>` names (OPENAI_API_KEY, GITHUB_TOKEN, x-acs-…-access-token).
 // Require underscore before `key` (hyphenated secret key names like `api-key`
 // live in SECRET_KEY_NAMES) so ordinary hyphenated identifiers like `sort-key`
@@ -109,13 +121,31 @@ const QUOTED = String.raw`(?:\\"(?:[^"\\\r\n]|\\(?!").)*(?:\\"|(?=[\r\n]|$))|"(?
 // quoted value behind.
 const SECRET_VALUE = String.raw`(?:[A-Za-z0-9._-]+=${QUOTED}|${QUOTED}|[^\s,;'"}\]]+)`;
 
+// A listed scheme's bare credential runs to END OF LINE. The single-token value
+// matcher left the tail of a multi-word or bracketed dump verbatim
+// (`Bearer <token> <more>` leaked `<more>`; `Bearer <token>[0]` left a stray
+// `]`). Quoted values and `param="…"` structured clauses are excluded so the
+// Digest/OAuth trailing-param pass keeps its own shape.
+const AUTH_SCHEME_LINE_RE = new RegExp(
+  String.raw`(\\"|["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(${ASSIGN_SEP})(${FOLDABLE_AUTH_SCHEMES})[ \t]+(?!\[REDACTED\])(?![A-Za-z0-9._-]+=)(?!["'])([^\r\n]+)`,
+  'gi',
+);
+
 const AUTH_ASSIGNMENT_RE = new RegExp(
-  String.raw`(\\"|["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(${ASSIGN_SEP})(?:([A-Za-z][A-Za-z0-9._+-]*)[ \t]+|(${FOLDABLE_AUTH_SCHEMES})([ \t]*\r?\n[ \t]*)|([A-Za-z][A-Za-z0-9._+-]*)([ \t]*\r?\n[ \t]+))?(?!\[REDACTED\])(${SECRET_VALUE})`,
+  String.raw`(\\"|["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(${ASSIGN_SEP})(?!(?:${FOLDABLE_AUTH_SCHEMES})[ \t]+\[REDACTED\])(?:([A-Za-z][A-Za-z0-9._+-]*)[ \t]+|(${FOLDABLE_AUTH_SCHEMES})([ \t]*\r?\n[ \t]*)|([A-Za-z][A-Za-z0-9._+-]*)([ \t]*\r?\n[ \t]+))?(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
 const SECRET_ASSIGNMENT_RE = new RegExp(
   String.raw`(\\"|["']?)(\b(?:${SECRET_KEY_NAMES}|${COMPOUND_SECRET_KEY}|${SECRET_ENV_SEGMENT_KEY})\b)\1(${ASSIGN_SEP})(?!\[REDACTED\])(${SECRET_VALUE})`,
+  'gi',
+);
+
+// The authority governs ENV NAMES, so its whole-segment mirror is applied to
+// `NAME=value` assignments only. A colon-form prose key such as `pass: 12` is a
+// count, not an env credential, and stays byte-identical.
+const SECRET_ENV_ASSIGNMENT_RE = new RegExp(
+  String.raw`(\\"|["']?)(\b(?:${SECRET_ENV_NAME_KEY}|${SECRET_ENV_SUFFIX_KEY})\b)\1(\s*=\s*)(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
@@ -130,9 +160,12 @@ const COOKIE_ASSIGNMENT_RE = new RegExp(
 // in trailing named params. The clause must start at a REAL auth header key, not
 // at any line merely mentioning the scheme word: prose such as
 // `OAuth login failed: response=401` or `workspace digest mismatch: response=409`
-// has no header key, so its status code survives for triage.
+// has no header key, so its status code survives for triage. The body crosses
+// obs-fold continuations (a newline followed by indentation), because a wrapped
+// Digest/SigV4 header keeps `response=` / `Signature=` on the next line; a
+// top-level (unindented) line still ends the clause.
 const STRUCTURED_AUTH_CLAUSE_RE = new RegExp(
-  String.raw`(?:\\"|["']?)\b(?:authorization|proxy-authorization)\b(?:\\"|["']?)${ASSIGN_SEP}(?:Digest|AWS4(?:-[A-Za-z0-9-]+)?|OAuth)[ \t]+[^\r\n]+`,
+  String.raw`(?:\\"|["']?)\b(?:authorization|proxy-authorization)\b(?:\\"|["']?)${ASSIGN_SEP}(?:Digest|AWS4(?:-[A-Za-z0-9-]+)?|OAuth)(?:[^\r\n]|[\r\n]+[ \t]+)+`,
   'gi',
 );
 
@@ -180,12 +213,21 @@ function redactAuthValue(raw: string): string {
  * (headers, cookies, URL userinfo, query secrets, JSON/env assignments, PEM
  * private keys, JWTs, and common provider token prefixes).
  *
- * Credential NAMES are matched by class, not by an endless spelling list: the
- * explicit name list, the `<prefix>_<suffix>` compound rule, and a segment rule
- * mirroring this repo's own authority (`scripts/verify-pr-bwrap-host.mjs`
- * `SECRET_ENV_NAME_RE`) together cover any `*_TOKEN` / `*_SECRET` / `*_PASSWORD`
- * / `*_API_KEY` / `*_JWT` / `*_CREDENTIAL` / `*_COOKIE` / `*_AUTH` / `*_KEY` name
- * plus the separator-less exceptions that authority lists.
+ * Credential NAMES are matched by class, not by an endless spelling list. Three
+ * rules compose: the explicit name list, the `<prefix>_<suffix>` compound rule,
+ * and a WHOLE-SEGMENT mirror of this repo's own authority
+ * (`scripts/verify-pr-bwrap-host.mjs` `SECRET_ENV_NAME_RE`). The mirror applies
+ * that authority's `(?:^|_)WORD(?:_|$)` test, so a credential word may be the
+ * entire name or any underscore-delimited segment with any number of prefix
+ * segments: `JWT`, `MY_APP_JWT`, `CI_BOT_PAT`, `SERVICE_APP_CREDENTIAL`,
+ * `FOO_BAR_CREDENTIAL`, `…_AUTH`, `…_KEY`, plus the authority's separator-less
+ * exceptions (`PGPASSWORD`, `MYSQL_PWD`).
+ *
+ * Scope of the mirror: that authority governs ENV NAMES, so it is applied to
+ * `NAME=value` assignments. A colon-form prose key (`pass: 12`,
+ * `AUTH_SOCK: /tmp/daemon.sock`) is a count or a path rather than an env
+ * credential and stays byte-identical; colon-form credential keys are still
+ * covered by the explicit list and the compound/segment rules.
  *
  * Residual boundary: a secret carried under a name that is not a credential word
  * at all (or in unmarked free-form prose) cannot be detected heuristically. The
@@ -212,6 +254,11 @@ export function redactDiagnosticText(value: string): string {
           `${quote}${key}${quote}${sep}${redactValue(raw)}`,
       )
       .replace(
+        AUTH_SCHEME_LINE_RE,
+        (_m, quote: string, key: string, sep: string, scheme: string) =>
+          `${quote}${key}${quote}${sep}${scheme} ${REDACTED}`,
+      )
+      .replace(
         AUTH_ASSIGNMENT_RE,
         (
           match,
@@ -228,14 +275,17 @@ export function redactDiagnosticText(value: string): string {
           whole: string,
         ) => {
           const scheme = inlineScheme ?? foldedScheme;
-          // The prose guard applies to BOTH fold branches: a continuation that
-          // begins with prose ("…\n  processing request") is a wrapped log line,
-          // not a credential, so the whole match is left untouched.
+          // The prose guard applies to BOTH fold branches of a HEADER (`Key:`):
+          // a continuation that begins with prose ("…\n  processing request") is
+          // a wrapped log line, not a credential. It must NOT apply to an
+          // assignment-separated fold (`AUTHORIZATION=abcdef\n rest of dump`):
+          // there the "scheme" slot holds the credential itself, so bailing out
+          // would reinstate it verbatim.
           const foldGap = foldedGap ?? unlistedFoldGap;
           const foldScheme = foldedScheme ?? unlistedFoldScheme;
           const quoted =
             raw.startsWith('"') || raw.startsWith("'") || raw.startsWith('\\"');
-          if (foldScheme && foldGap && !quoted) {
+          if (foldScheme && foldGap && !quoted && !sep.includes('=')) {
             const rest = whole
               .slice(offset + match.length)
               .split(/\r?\n/, 1)[0];
@@ -272,6 +322,11 @@ export function redactDiagnosticText(value: string): string {
       )
       .replace(
         SECRET_ASSIGNMENT_RE,
+        (_m, quote: string, key: string, sep: string, raw: string) =>
+          `${quote}${key}${quote}${sep}${redactValue(raw)}`,
+      )
+      .replace(
+        SECRET_ENV_ASSIGNMENT_RE,
         (_m, quote: string, key: string, sep: string, raw: string) =>
           `${quote}${key}${quote}${sep}${redactValue(raw)}`,
       )

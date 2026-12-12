@@ -815,6 +815,47 @@ describe('daemon-status-export', () => {
       // hyphen-suffix compound list nor in the explicit name list.
       ['env segment jwt', 'SESSION_JWT=segJwtSecret99'],
       ['env segment cookie', 'APP_COOKIE=segCookieSecret99'],
+      // Whole-segment authority mirror: multi-segment prefixes and bare class
+      // words. A single-prefix rule leaked every one of these.
+      ['env multi-segment jwt', 'MY_APP_JWT=multiSegJwt99'],
+      ['env multi-segment credential', 'SERVICE_APP_CREDENTIAL=multiSegCred99'],
+      ['env multi-segment pat', 'CI_BOT_PAT=multiSegPat99'],
+      ['env multi-segment cookie', 'MY_APP_COOKIE=multiSegCookie99'],
+      ['env multi-segment pass', 'MY_APP_PASS=multiSegPass99'],
+      ['env three-segment credential', 'FOO_BAR_CREDENTIAL=threeSegCred99'],
+      ['env bare jwt', 'JWT=bareJwtSecret99'],
+      ['env bare pat', 'PAT=barePatSecret99'],
+      ['env bare pass', 'PASS=barePassSecret99'],
+      ['env auth_sock', 'AUTH_SOCK=/tmp/authSockSecret99'],
+      ['env auth_config', 'AUTH_CONFIG=/tmp/authConfigSecret99'],
+      ['env suffix auth', 'MY_APP_AUTH=suffixAuthSecret99'],
+      // A wrapped Digest/SigV4 header keeps its credentials on folded
+      // continuation lines; the structured-auth clause must cross them.
+      [
+        'folded digest params',
+        'Authorization: Digest username="u",\n response="foldedRespSecret99",\n cnonce="foldedCnonce99"',
+      ],
+      [
+        'folded sigv4 signature',
+        'Authorization: AWS4-HMAC-SHA256\n Credential=AKIAIOSFODNN7EXAMPLE,\n Signature=foldedSigSecret99',
+      ],
+      // Assignment-separated fold: the "scheme" slot IS the credential, so the
+      // prose bail-out must not reinstate it.
+      [
+        'assignment fold prose',
+        'AUTHORIZATION=foldAssignSecret99\n rest of dump',
+      ],
+      // A listed scheme's bare credential runs to end of line: the tail of a
+      // multi-word dump must not survive, and a bracket must not be left behind.
+      [
+        'multi-word bearer tail',
+        'Authorization: Bearer tailWordSecret99 moreTailSecret99',
+      ],
+      ['bracketed bearer value', 'Authorization: Bearer bracketSecret99[0]'],
+      [
+        'basic multi-word tail',
+        'Authorization: Basic dXNlcjpwYXNz basicTailSecret99',
+      ],
       // A cut-off quote must terminate at end of LINE: with more log lines after
       // it the dangling branch previously matched nothing and leaked verbatim.
       [
@@ -859,13 +900,47 @@ describe('daemon-status-export', () => {
       'danglingLineSecret99',
       'segJwtSecret99',
       'segCookieSecret99',
+      'multiSegJwt99',
+      'multiSegCred99',
+      'multiSegPat99',
+      'multiSegCookie99',
+      'multiSegPass99',
+      'threeSegCred99',
+      'bareJwtSecret99',
+      'barePatSecret99',
+      'barePassSecret99',
+      'authSockSecret99',
+      'authConfigSecret99',
+      'suffixAuthSecret99',
+      'foldedRespSecret99',
+      'foldedCnonce99',
+      'foldedSigSecret99',
+      'foldAssignSecret99',
+      'tailWordSecret99',
+      'moreTailSecret99',
+      'bracketSecret99',
+      'basicTailSecret99',
     ];
     for (const [label, input] of shapes) {
       const out = redactDiagnosticText(input);
       for (const secret of secrets) {
         expect(out, `${label} must not leak ${secret}`).not.toContain(secret);
       }
+      expect(
+        out,
+        `${label} must not leave a double-bracket artifact`,
+      ).not.toContain('[REDACTED]]');
     }
+    // The scheme word survives a single-token credential, and a bracketed value
+    // leaves no stray bracket behind.
+    expect(
+      redactDiagnosticText('Authorization: Bearer bracketSecret99[0]'),
+    ).toBe('Authorization: Bearer [REDACTED]');
+    expect(
+      redactDiagnosticText(
+        'Authorization: Bearer tailWordSecret99 moreTailSecret99',
+      ),
+    ).toBe('Authorization: Bearer [REDACTED]');
     expect(
       redactDiagnosticText(
         'Authorization: dXNlcjpwYXNz\n503 Service Unavailable',
@@ -913,6 +988,12 @@ describe('daemon-status-export', () => {
       'OAuth login failed: response=401',
       'oauth token refresh failed, response=invalid_grant',
       'workspace digest mismatch: response=409',
+      // The authority governs ENV names (`NAME=value`). A colon-form prose key
+      // is a count or a path, not an env credential, and must stay intact.
+      'pass: 12',
+      'pat: 3',
+      'AUTH_SOCK: /tmp/daemon.sock',
+      'AUTH_CONFIG: /etc/daemon/config',
     ]) {
       expect(redactDiagnosticText(benign)).toBe(benign);
     }
