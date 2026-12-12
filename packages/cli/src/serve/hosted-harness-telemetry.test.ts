@@ -1005,9 +1005,9 @@ describe('Hosted Harness internal trace propagation', () => {
       executions.push(running);
       return running;
     };
-    const dispose = async (): Promise<void> => {
+    const dispose = async (awaitExecutions = true): Promise<void> => {
       controller.abort();
-      await Promise.allSettled(executions);
+      if (awaitExecutions) await Promise.allSettled(executions);
       try {
         await turn.close();
       } finally {
@@ -1632,7 +1632,9 @@ describe('Hosted Harness internal trace propagation', () => {
         undefined,
       );
     } finally {
-      await parkFixture.dispose();
+      // A frozen park leaves its execution pending by design (no `finally`
+      // runs), so this turn is released without draining it.
+      await parkFixture.dispose(false);
     }
   });
 });
