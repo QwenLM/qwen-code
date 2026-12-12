@@ -138,3 +138,11 @@ Playwright 在 Chromium 上 18/18（桌面 16 条、移动 2 条），移动端 
 第五轮评审指出，双仓库用例区分 URL key 与数字 key 的唯一依据是 React 开发态警告的文案，而 `react-dom` 一旦改写该文案、或在生产构建下运行，这条警告就不会出现。该用例现在会在后台更新把较新绑定合入之后再次渲染——该行因此移到仍未合入的那一行之后——并断言：更新前显示较新 PR 的链接更新后仍显示该 PR 且带 merged 图标、另一行保持 open 图标、`console.error` 没有任何输出。若行按编号作 key，每条更新后的行会接管其所处位置上的那一行，于是原本显示较新 PR 的链接回来时显示的是较旧的 PR：变异在该链接断言处失败，完全不依赖警告文案。
 
 本次跟进的验证（实测提交 `21f4a4d1807`，Node 22）：行标识用例文件 6/6，数字 key 变异让本用例在链接断言处失败。Web Shell 包的 lint、Prettier 与 typecheck 通过。本次跟进没有改动生产代码，因此为 `f98f41f6150` 记录的 Playwright 与真实 daemon 结果仍描述这棵树。
+
+## 跟进：第二次合并 main
+
+在 `f197feea1c4` 合入 `main`，带进了此前让每个 PR 的 `Linux unit tests (shard 2/2)` 都为红的两处修复，二者都不属于本次改动：broker 门禁的端口用例（#20056），以及与 #16771 重试契约对齐的 4 条 bridge shutdown 用例（#20065）。`packages/web-shell` 下没有任何文件与 `21f4a4d1807` 不同，上文记录的变异结论仍然描述这棵树。
+
+验证（在合并提交 `841c5c0e6a3` 上实测，Node 22）：仓库构建、Web Shell 包的 lint、Prettier 与 typecheck、diff 范围的测试体积 evaluator（0 red、0 yellow）、文件行数棘轮、CI 预算与工作流体积门禁通过；16 个相关 Web Shell 单测文件 595/595；Playwright 在 Chromium 上 18/18、容器 WebKit 上 2/2。
+
+真实 daemon 场景 6/6 通过，另有一处披露：它的第一次运行在创建会话时得到 `504`——普通创建若超过子进程的初始化预算，按文档返回 `init_timeout` 并带 `Retry-After` 与 `sideEffectPossible: false`；当时机器 1 分钟负载约 42；同一棵树上的重跑在首次尝试即创建成功并通过全部 6 条断言。第一次运行的响应体没有被保留，所以错误码是由状态码与契约推断的，不是读到的。该场景现在按契约对这个状态重试，与仓库自己的过程测试做法一致。
