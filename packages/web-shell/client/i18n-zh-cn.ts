@@ -2988,6 +2988,9 @@ export const ZH: Messages = {
   'queue.insertTip': '插入当前回合',
   'queue.insertCommandDisabled': '命令不能插入当前回合',
   'queue.sendNow': '立即发送',
+  'queue.sendAll': '全部发送',
+  'queue.thisTurn': '本轮',
+  'queue.midTurnCount': (v) => `本轮有 ${v?.count} 条消息排队中`,
   'queue.sendNowTip':
     '立即发送排队的消息。可能打断当前回复或工具调用。可转后台的 shell 命令会继续运行。',
   'queue.sendNowFailed': '立即发送排队消息失败',
