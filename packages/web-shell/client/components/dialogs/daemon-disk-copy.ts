@@ -491,7 +491,9 @@ export function formatDiskRuntimeValue(
       : '0 B';
     return copy.runtimeLow(free, extraCount);
   }
-  if (snapshot.mounts.length === 0) return copy.runtimeSampling;
+  if (snapshot.sampledAtMs === 0 || snapshot.mounts.length === 0) {
+    return copy.runtimeSampling;
+  }
   const minBytes = Math.min(...snapshot.mounts.map((m) => m.freeBytes));
   return copy.runtimeHealthy(formatDiskBytes(minBytes));
 }
@@ -499,11 +501,21 @@ export function formatDiskRuntimeValue(
 export function formatDiskDiagnosticsText(
   snapshot: DaemonDiskSpaceSnapshot,
 ): string {
+  const newestReading = Math.max(
+    snapshot.sampledAtMs,
+    ...snapshot.mounts.map((m) => m.sampledAtMs ?? 0),
+  );
+  const sampledAtLine =
+    snapshot.sampledAtMs > 0 && newestReading > snapshot.sampledAtMs
+      ? `Sampled at: ${new Date(newestReading).toISOString()} (last complete: ${new Date(snapshot.sampledAtMs).toISOString()})`
+      : snapshot.sampledAtMs > 0
+        ? `Sampled at: ${new Date(snapshot.sampledAtMs).toISOString()}`
+        : newestReading > 0
+          ? `Sampled at: ${new Date(newestReading).toISOString()} (partial sample)`
+          : 'Sampled at: pending';
   const lines = [
     `Daemon disk space diagnostics (${snapshot.level})`,
-    snapshot.sampledAtMs > 0
-      ? `Sampled at: ${new Date(snapshot.sampledAtMs).toISOString()}`
-      : 'Sampled at: pending',
+    sampledAtLine,
   ];
   for (const mount of snapshot.mounts) {
     const bytesLine = `${formatDiskBytes(mount.freeBytes)} / ${formatDiskBytes(mount.totalBytes)} (${formatPercent(mount.freeRatio)})`;
@@ -515,8 +527,7 @@ export function formatDiskDiagnosticsText(
         : '';
     const roles = mount.roles.join(', ');
     const readingAge =
-      mount.sampledAtMs !== undefined &&
-      mount.sampledAtMs < snapshot.sampledAtMs
+      mount.sampledAtMs !== undefined && mount.sampledAtMs < newestReading
         ? ` [last real reading: ${new Date(mount.sampledAtMs).toISOString()}]`
         : '';
     lines.push(

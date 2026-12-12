@@ -625,13 +625,15 @@ export function formatDaemonDiagnosticsSummary({
     lines.push('', 'Disk space:');
     if (!diskSpace.enabled) {
       lines.push('  disabled');
-    } else if (diskSpace.sampledAtMs === 0) {
+    } else if (diskSpace.sampledAtMs === 0 && diskSpace.mounts.length === 0) {
       // The monitor publishes `level: 'ok', mounts: []` before its first sample
       // lands; that is not a measured host with no mounts.
       lines.push('  Level: not yet sampled');
     } else {
+      const partialSuffix =
+        diskSpace.sampledAtMs === 0 ? ' (partial sample)' : '';
       lines.push(
-        `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}`,
+        `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}${partialSuffix}`,
       );
       for (const mount of diskSpace.mounts.slice(0, 6)) {
         const freeText =

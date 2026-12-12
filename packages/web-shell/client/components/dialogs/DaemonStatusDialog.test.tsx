@@ -264,16 +264,6 @@ function mountConnections(
   });
 }
 
-// The toolbar status badge is the first span whose text is a level label; it
-// renders before the issues card, so `find` returns the top badge.
-function topBadgeText(): string | undefined {
-  return Array.from(container!.querySelectorAll('span'))
-    .map((s) => s.textContent?.trim() ?? '')
-    .find(
-      (label) => label === 'OK' || label === 'Warning' || label === 'Error',
-    );
-}
-
 // Diagnostics (sessions / workspace / auth) live under their own tab now;
 // reveal it before asserting on that content.
 function openDiagnostics(): void {
@@ -992,12 +982,16 @@ describe('DaemonStatusDialog', () => {
     expect(text).not.toContain('daemon_status');
     openConfigSection();
     expect(container!.textContent ?? '').toContain('daemon_status');
-    // rate-limit rejects are summed across tiers (37 + 4)
-    expect(text).toContain('41');
+    // rate-limit rejects are summed across tiers (5 + 11 + 13 = 29); check the
+    // row's own value span so an unrelated substring (like :4170) cannot match.
+    const rateLimitLabel = Array.from(container!.querySelectorAll('span')).find(
+      (span) => span.textContent?.trim() === 'Rate-limit rejects',
+    );
+    expect(rateLimitLabel?.nextElementSibling?.textContent?.trim()).toBe('29');
     // The badge + issues reflect the full rollup (error + preflight), not the
     // summary (warning) — otherwise the dialog would read "OK/Warning" while a
     // loaded full diagnostic is failing.
-    expect(topBadgeText()).toBe('Error');
+    expect(topBadgeText(container!)).toBe('Error');
     expect(text).toContain('preflight failed: node version too old');
   });
 
@@ -1394,7 +1388,7 @@ describe('DaemonStatusDialog', () => {
     expect(text).toContain('4242');
     // Before the full report lands the badge reflects the summary rollup, and
     // the full-only preflight issue is not shown yet.
-    expect(topBadgeText()).toBe('Warning');
+    expect(topBadgeText(container!)).toBe('Warning');
     expect(text).not.toContain('preflight failed: node version too old');
     // ...while the detail sections (under the Diagnostics tab) show a loading
     // placeholder rather than the report.
@@ -1432,7 +1426,7 @@ describe('DaemonStatusDialog', () => {
     // ...the toolbar does NOT show the summary-failure banner...
     expect(text).not.toContain('Failed to load daemon status');
     // With no full report, the badge falls back to the summary rollup.
-    expect(topBadgeText()).toBe('Warning');
+    expect(topBadgeText(container!)).toBe('Warning');
     // ...and the failure is confined to the diagnostics section (its tab).
     openDiagnostics();
     text = container!.textContent ?? '';

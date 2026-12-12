@@ -412,6 +412,15 @@ export function createDiskSpaceMonitor(
 
       deviceStates.set(deviceKey, state);
 
+      const prevMount = lastMounts.get(deviceKey);
+      const carryInodes =
+        !hasInodes &&
+        state.inodes !== 'ok' &&
+        prevMount !== undefined &&
+        prevMount.freeInodes !== null &&
+        prevMount.totalInodes !== null &&
+        prevMount.freeInodeRatio !== null;
+
       const level = highestLevel(state.bytes, state.inodes);
       const reason = resolveMountReason(state.bytes, state.inodes);
       const roles = [...group.roles].sort(
@@ -429,17 +438,45 @@ export function createDiskSpaceMonitor(
         freeBytes,
         totalBytes,
         freeRatio,
-        freeInodes: hasInodes ? ffree : null,
-        totalInodes: hasInodes ? files : null,
-        freeInodeRatio: hasInodes ? ffree / files : null,
+        freeInodes: hasInodes
+          ? ffree
+          : carryInodes
+            ? prevMount.freeInodes
+            : null,
+        totalInodes: hasInodes
+          ? files
+          : carryInodes
+            ? prevMount.totalInodes
+            : null,
+        freeInodeRatio: hasInodes
+          ? ffree / files
+          : carryInodes
+            ? prevMount.freeInodeRatio
+            : null,
         warnEnterBytes: byteThresholds.warnEnter,
         warnExitBytes: byteThresholds.warnExit,
         critEnterBytes: byteThresholds.critEnter,
         critExitBytes: byteThresholds.critExit,
-        warnEnterInodes: inodeThresholds ? inodeThresholds.warnEnter : null,
-        warnExitInodes: inodeThresholds ? inodeThresholds.warnExit : null,
-        critEnterInodes: inodeThresholds ? inodeThresholds.critEnter : null,
-        critExitInodes: inodeThresholds ? inodeThresholds.critExit : null,
+        warnEnterInodes: inodeThresholds
+          ? inodeThresholds.warnEnter
+          : carryInodes
+            ? prevMount.warnEnterInodes
+            : null,
+        warnExitInodes: inodeThresholds
+          ? inodeThresholds.warnExit
+          : carryInodes
+            ? prevMount.warnExitInodes
+            : null,
+        critEnterInodes: inodeThresholds
+          ? inodeThresholds.critEnter
+          : carryInodes
+            ? prevMount.critEnterInodes
+            : null,
+        critExitInodes: inodeThresholds
+          ? inodeThresholds.critExit
+          : carryInodes
+            ? prevMount.critExitInodes
+            : null,
       };
       mounts.push(mount);
       lastMounts.set(deviceKey, mount);
@@ -460,10 +497,9 @@ export function createDiskSpaceMonitor(
         deviceStates.delete(key);
       }
     }
-    // Memory hygiene only: a departed path must not leave a remembered device
-    // key behind forever. This is intentionally not the mechanism that resets
-    // hysteresis — deviceStates and lastMounts are pruned by attemptedDevices,
-    // so removing this loop alone cannot change any published level.
+    // Drop departed paths before the next tick so a path that leaves a shared
+    // device cannot later re-enter while failing stat() and keep that old
+    // device attempted after its remaining siblings depart.
     for (const key of lastDeviceByPath.keys()) {
       if (!targetedPaths.has(key)) {
         lastDeviceByPath.delete(key);

@@ -566,8 +566,11 @@ describe('createDiskSpaceMonitor', () => {
     await monitor.refresh();
 
     // The departed path returns with a failing stat() and no sibling target.
+    // Neither its old state nor its carried mount may resurrect on this tick.
     includeDeparted = true;
-    await monitor.refresh();
+    const returnedWhileFailing = await monitor.refresh();
+    expect(returnedWhileFailing.level).toBe('ok');
+    expect(returnedWhileFailing.mounts).toEqual([]);
 
     failAll = false;
     freeBytes = 1.2 * GIB;
@@ -576,6 +579,62 @@ describe('createDiskSpaceMonitor', () => {
     const afterRecovery = await monitor.refresh();
     expect(afterRecovery.level).toBe('warning');
     monitor.dispose();
+  });
+
+  it('prunes a departed path mapping and a departed mount independently on re-entry', async () => {
+    const GIB = 1024 ** 3;
+    // Leg 1 (lastDeviceByPath prune): /b leaves dev:7 while /a stays; next tick
+    // /a leaves and /b returns with a failing stat(). Without pruning /b's old
+    // path mapping on tick 2, tick 3 keeps dev:7 attempted and resurrects critical.
+    let targets: Array<{ path: string; role: 'qwen_home' | 'workspace' }> = [
+      { path: '/shared-a', role: 'qwen_home' },
+      { path: '/shared-b', role: 'workspace' },
+    ];
+    let failStat = false;
+    const shared = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => targets,
+      stat: async () => {
+        if (failStat) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        return { dev: 7 };
+      },
+      statfs: async () => statFsBytes(500 * MIB, 200 * GIB),
+    });
+    expect((await shared.refresh()).level).toBe('critical');
+    targets = [{ path: '/shared-a', role: 'qwen_home' }];
+    expect((await shared.refresh()).level).toBe('critical');
+    targets = [{ path: '/shared-b', role: 'workspace' }];
+    failStat = true;
+    const swapped = await shared.refresh();
+    expect(swapped.level).toBe('ok');
+    expect(swapped.mounts).toEqual([]);
+    shared.dispose();
+
+    // Leg 2 (lastMounts prune): /old departs dev:9, then /new resolves onto
+    // dev:9 and fails statfs(). Without pruning lastMounts on tick 2, tick 3
+    // resurrects /old's stale critical mount.
+    let mountTargets: Array<{ path: string; role: 'workspace' }> = [
+      { path: '/old', role: 'workspace' },
+    ];
+    let failStatFs = false;
+    const reuse = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => mountTargets,
+      stat: async () => ({ dev: 9 }),
+      statfs: async () => {
+        if (failStatFs) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        return statFsBytes(500 * MIB, 200 * GIB);
+      },
+    });
+    expect((await reuse.refresh()).level).toBe('critical');
+    mountTargets = [];
+    expect((await reuse.refresh()).mounts).toEqual([]);
+    mountTargets = [{ path: '/new', role: 'workspace' }];
+    failStatFs = true;
+    const freshFail = await reuse.refresh();
+    expect(freshFail.level).toBe('ok');
+    expect(freshFail.mounts).toEqual([]);
+    reuse.dispose();
   });
 
   it('starts fresh when a path is re-mounted onto a different device', async () => {
@@ -652,7 +711,9 @@ it('keeps the unsampled sentinel when only a healthy sibling was read', async ()
   failingHome = false;
   const completeTick = await monitor.refresh();
   expect(completeTick.sampledAtMs).toBe(1_700_000_000_000);
-  expect(completeTick.mounts.every((m) => m.sampledAtMs)).toBe(true);
+  expect(
+    completeTick.mounts.every((m) => m.sampledAtMs === 1_700_000_000_000),
+  ).toBe(true);
   monitor.dispose();
 });
 
@@ -745,27 +806,42 @@ it('refreshes carried mount attribution to exclude a departed path and keeps its
   monitor.dispose();
 });
 
-it('retains a prior critical inode level when the next read has no usable inode data', async () => {
+it('retains a prior critical inode level and figures when the next read has no usable inode data', async () => {
   const GIB = 1024 ** 3;
-  let withInodeData = true;
+  let inodeReading: { free: number; total: number } | undefined = {
+    free: 8_000,
+    total: 2_000_000,
+  };
   const monitor = createDiskSpaceMonitor({
     autoStart: false,
     getTargets: () => [{ path: '/work', role: 'workspace' }],
     stat: async () => ({ dev: 1 }),
-    statfs: async () =>
-      withInodeData
-        ? statFsBytes(100 * GIB, 200 * GIB, {
-            free: 8_000,
-            total: 2_000_000,
-          })
-        : statFsBytes(100 * GIB, 200 * GIB),
+    statfs: async () => statFsBytes(100 * GIB, 200 * GIB, inodeReading),
   });
 
   expect((await monitor.refresh()).level).toBe('critical');
-  withInodeData = false;
+  inodeReading = undefined;
   const noInodeData = await monitor.refresh();
   expect(noInodeData.level).toBe('critical');
   expect(noInodeData.mounts[0]?.reason).toBe('inodes');
+  expect(noInodeData.mounts[0]?.freeInodes).toBe(8_000);
+  expect(noInodeData.mounts[0]?.totalInodes).toBe(2_000_000);
+  expect(noInodeData.mounts[0]?.freeInodeRatio).toBeCloseTo(8_000 / 2_000_000);
+  // Carrying the measured inode figures keeps issue copy on inode wording
+  // rather than reporting a 100 GB-free disk as a byte shortage.
+  const issue = buildDiskSpaceIssue(noInodeData);
+  expect(issue?.message).toContain('8000 of 2000000 inodes free');
+  expect(issue?.message).not.toContain('100.0 GB');
+
+  // Once real healthy inode data returns, recovery clears and an ok mount
+  // with later unusable inode data must stay null rather than carrying stale ok counts.
+  inodeReading = { free: 1_000_000, total: 2_000_000 };
+  expect((await monitor.refresh()).level).toBe('ok');
+  inodeReading = undefined;
+  const okWithoutInodes = await monitor.refresh();
+  expect(okWithoutInodes.level).toBe('ok');
+  expect(okWithoutInodes.mounts[0]?.freeInodes).toBeNull();
+  expect(okWithoutInodes.mounts[0]?.totalInodes).toBeNull();
   monitor.dispose();
 });
 

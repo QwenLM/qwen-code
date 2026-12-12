@@ -161,6 +161,21 @@ describe('daemon-disk-copy', () => {
         'en',
       ),
     ).toBe('Sampling…');
+    // Partial cold-start sample (only a healthy sibling read; sampledAtMs still
+    // 0) must stay on Sampling… rather than claiming Healthy beside a retained
+    // critical issue, while a partial critical reading still reports Critical.
+    expect(
+      formatDiskRuntimeValue(
+        sampleSnapshot({ level: 'ok', sampledAtMs: 0 }),
+        'en',
+      ),
+    ).toBe('Sampling…');
+    expect(
+      formatDiskRuntimeValue(
+        sampleSnapshot({ level: 'critical', sampledAtMs: 0 }),
+        'en',
+      ),
+    ).toBe('Critical (2.1 GB free)');
     expect(formatDiskRuntimeValue(sampleSnapshot({ level: 'ok' }), 'en')).toBe(
       'Healthy (min 2.1 GB free)',
     );
@@ -188,24 +203,59 @@ describe('daemon-disk-copy', () => {
     expect(formatDiskBytes(mbBytes)).toBe('420 MB');
   });
 
-  it('marks a carried reading with its original timestamp, not the carrying tick', () => {
-    const snapshot = sampleSnapshot();
-    const oldReading = snapshot.mounts[0]!;
-    const carried = {
-      ...snapshot,
-      sampledAtMs: 1_700_000_030_000,
-      mounts: [
-        {
-          ...oldReading,
-          sampledAtMs: 1_700_000_000_000,
-        },
-      ],
+  it('marks only carried readings on a real monitor-shaped incomplete tick', () => {
+    const base = sampleSnapshot();
+    const carriedHome = {
+      ...base.mounts[0]!,
+      sampledAtMs: 1_700_000_000_000,
     };
-    expect(formatDiskDiagnosticsText(carried)).toContain(
-      'last real reading: 2023-11-14T22:13:20.000Z',
+    const freshTmp = {
+      ...base.mounts[0]!,
+      deviceKey: 'dev:2',
+      probePath: '/tmp',
+      paths: ['/tmp'],
+      roles: ['tmpdir' as const],
+      level: 'ok' as const,
+      reason: null,
+      freeBytes: 100 * GIB,
+      freeRatio: 0.5,
+      sampledAtMs: 1_700_000_030_000,
+    };
+    // Matches real monitor output when /home fails statfs on tick 2: snapshot
+    // sampledAtMs stays at the last complete sample (tick 1), carried /home
+    // holds tick 1, and freshly read /tmp advances to tick 2.
+    const partialTick: DaemonDiskSpaceSnapshot = {
+      ...base,
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [carriedHome, freshTmp],
+    };
+    const partialText = formatDiskDiagnosticsText(partialTick);
+    const partialLines = partialText.split('\n');
+    const homeLine = partialLines.find((line) => line.includes('/home/dev'));
+    const tmpLine = partialLines.find((line) => line.includes(' /tmp'));
+    expect(partialText).toContain(
+      'Sampled at: 2023-11-14T22:13:50.000Z (last complete: 2023-11-14T22:13:20.000Z)',
     );
-    expect(formatDiskDiagnosticsText(snapshot)).not.toContain(
-      'last real reading:',
-    );
+    expect(homeLine).toContain('last real reading: 2023-11-14T22:13:20.000Z');
+    expect(tmpLine).not.toContain('last real reading:');
+
+    // Cold-start partial sample (sampledAtMs 0, one mount read) marks partial.
+    expect(
+      formatDiskDiagnosticsText({
+        ...base,
+        sampledAtMs: 0,
+        mounts: [carriedHome],
+      }),
+    ).toContain('Sampled at: 2023-11-14T22:13:20.000Z (partial sample)');
+
+    // Complete tick: every mount shares the tick stamp, so no mount is marked.
+    const completeTick: DaemonDiskSpaceSnapshot = {
+      ...base,
+      sampledAtMs: 1_700_000_030_000,
+      mounts: [{ ...carriedHome, sampledAtMs: 1_700_000_030_000 }, freshTmp],
+    };
+    const completeText = formatDiskDiagnosticsText(completeTick);
+    expect(completeText).toContain('Sampled at: 2023-11-14T22:13:50.000Z\n');
+    expect(completeText).not.toContain('last real reading:');
   });
 });

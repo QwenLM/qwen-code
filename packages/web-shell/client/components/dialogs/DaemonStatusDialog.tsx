@@ -1540,6 +1540,10 @@ function DaemonStatusDialogInner({
     (Number.isFinite(summaryTs) &&
       Number.isFinite(rollupTs) &&
       (summaryStrictlyFresher || (!summary.error && summaryTs >= rollupTs)));
+  const liveDiskUnsampled =
+    liveDiskSpace?.enabled === true && liveDiskSpace.sampledAtMs === 0;
+  const liveLoadUnsampled =
+    liveLoadAdmission?.enabled === true && liveLoadAdmission.sampledAtMs === 0;
   const hadStaleOverloadIssue =
     liveLoadAdmission?.overloaded === false &&
     // Same rule as disk below: a monitor that has not completed its first tick
@@ -1593,11 +1597,7 @@ function DaemonStatusDialogInner({
         // A fresh summary before the first disk sample is not evidence that
         // recovery happened, so unlike other runtime rows these disk rows
         // must stay visible alongside the stale full report.
-        return (
-          liveDiskSpace?.enabled === true &&
-          liveDiskSpace.sampledAtMs === 0 &&
-          isDiskIssueCode(issue.code)
-        );
+        return liveDiskUnsampled && isDiskIssueCode(issue.code);
       }),
       ...resolvedOverloadReport.issues.filter(
         (issue) =>
@@ -1626,13 +1626,25 @@ function DaemonStatusDialogInner({
     );
     return [
       // `system_overloaded` is not summary-rederived, so it needs its own drop;
-      // the disk codes are already in SUMMARY_REDERIVED_ISSUE_CODES.
-      ...rollupReport.issues.filter(
-        (issue) =>
-          !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code) &&
-          issue.code !== 'system_overloaded' &&
-          !summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`),
-      ),
+      // the disk codes are already in SUMMARY_REDERIVED_ISSUE_CODES. Retain a
+      // cached full-report disk/overload issue while the fresher summary has
+      // not completed its first sample and is not already carrying a live alert.
+      ...rollupReport.issues.filter((issue) => {
+        if (summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`)) {
+          return false;
+        }
+        if (issue.code === 'system_overloaded') {
+          return liveLoadUnsampled;
+        }
+        if (SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code)) {
+          return (
+            liveDiskUnsampled &&
+            !showDiskSpaceCard &&
+            isDiskIssueCode(issue.code)
+          );
+        }
+        return true;
+      }),
       ...resolvedOverloadReport.issues,
     ];
   })();
