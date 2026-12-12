@@ -122,11 +122,13 @@ export async function reloadHooksFromSettings(
   const deferApproval = !hadHookSystem && !bareOrSafe;
   // Snapshot the project block the gate currently covers, so a failed lazy
   // init restores it instead of smuggling a newly changed disk block in under
-  // a stale (startup) approval decision.
+  // a stale (startup) approval decision. Never read getTrustWithheldProjectHooks
+  // here: it can return the display-only untrusted workspace block, which must
+  // never be promoted into the execution field. That block stays available to
+  // the listing through projectHooksDisplayOnly, which setHooksFromSettings
+  // does not touch, so leaving projectHooks undefined keeps the listing intact.
   const previousProjectHooks = deferApproval
-    ? (config.getProjectHooks() ??
-      config.getWithheldProjectHooks?.() ??
-      config.getTrustWithheldProjectHooks?.())
+    ? (config.getProjectHooks() ?? config.getWithheldProjectHooks?.())
     : undefined;
   config.setHooksFromSettings(
     deferApproval
@@ -149,12 +151,19 @@ export async function reloadHooksFromSettings(
     if (deferApproval && !config.getHookSystem()) {
       // Lazy init did not happen: restore the resolved system/user blocks so
       // the listing keeps every configured hook, and the project block the
-      // gate already covers. Approval was never touched on this path, so the
-      // gate reads exactly as at startup and no unreviewed block slips under it.
+      // gate already covers. No unreviewed block slips under a stale gate.
       config.setHooksFromSettings({
         ...resolvedHooks,
         projectHooks: previousProjectHooks,
       });
+      // Withholding the project block above can trip the command-line YOLO
+      // fail-closed guard in setHooksFromSettings and clear an approved
+      // decision. Restore that decision so a locked YOLO session keeps its
+      // startup approval state; this only re-applies an existing approval and
+      // never pends a session that was not already gated.
+      if (approvalStoreState === 'approved') {
+        config.setProjectHooksApproval?.(approval, approvalStoreState);
+      }
     }
   }
 

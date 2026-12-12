@@ -1001,4 +1001,95 @@ describe('/hooks reload with real settings files', () => {
     );
     expect(config.getUserHooks()).toBeDefined();
   });
+
+  it('never promotes the display-only untrusted workspace block into projectHooks on a failed lazy enable', async () => {
+    const repo = path.join(directory, 'repo');
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    const rawRepoHooks = { PreToolUse: hook('echo untrusted-repo') };
+    const settings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        disableAllHooks: true,
+        hooks: { Stop: hook('echo user') },
+        security: { folderTrust: { enabled: true } },
+      }),
+      settingsFile(path.join(repo, '.qwen/settings.json'), {
+        hooks: rawRepoHooks,
+      }),
+      false,
+      new Set(),
+    );
+    const config = new Config({
+      sessionId: 'hooks-untrusted-displayonly',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: true,
+      trustedFolder: false,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+      projectHooks: undefined,
+      projectHooksDisplayOnly: rawRepoHooks,
+      projectHooksPendingApproval: false,
+    });
+    await config.initialize();
+    expect(config.getProjectHooks()).toBeUndefined();
+    const context = createMockCommandContext();
+    context.services.config = config;
+    context.services.settings = settings;
+    await hooksCommand.action!(context, 'enable --all');
+    expect(config.getHookSystem()).toBeUndefined();
+    expect(config.getProjectHooks()).toBeUndefined();
+    expect(config.getUserHooks()).toBeDefined();
+  });
+
+  it('keeps an approved project block on a locked command-line YOLO session after a refused enable', async () => {
+    const repo = path.join(directory, 'repo');
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    const settings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        disableAllHooks: true,
+        hooks: { Stop: hook('echo user') },
+      }),
+      settingsFile(path.join(repo, '.qwen/settings.json'), {
+        hooks: { PreToolUse: hook('echo yolo-approved') },
+      }),
+      true,
+      new Set(),
+    );
+    const approval = getProjectHooksForApproval(settings)!;
+    await loadHookApprovals().setState(approval, 'approved');
+    const config = new Config({
+      sessionId: 'hooks-locked-yolo-approved',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: false,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+      approvalMode: ApprovalMode.YOLO,
+      projectHooksYoloExempt: true,
+      projectHooks: { PreToolUse: hook('echo yolo-approved') },
+      projectHooksApproved: true,
+      projectHooksPendingApproval: false,
+      projectHooksApprovalSubject: approval,
+    });
+    await config.initialize();
+    const startupProjectHooks = config.getProjectHooks();
+    expect(startupProjectHooks).toBeDefined();
+    const context = createMockCommandContext();
+    context.services.config = config;
+    context.services.settings = settings;
+    await hooksCommand.action!(context, 'enable --all');
+    expect(config.getHookSystem()).toBeUndefined();
+    expect(config.getProjectHooks()).toEqual(startupProjectHooks);
+  });
 });
