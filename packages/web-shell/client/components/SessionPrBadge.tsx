@@ -71,6 +71,12 @@ interface SessionPrBadgeProps {
   tabIndex?: number;
   /** Uses less spacing and no pill background in sidebar session rows. */
   compact?: boolean;
+  /**
+   * Optional in-app activation handler (e.g. opening the mobile Action Sheet
+   * instead of navigating directly to external GitHub). When set, renders a
+   * button trigger rather than an external anchor.
+   */
+  onActivate?: (triggerEl: HTMLElement) => void;
 }
 
 type Translate = ReturnType<typeof useI18n>['t'];
@@ -121,6 +127,10 @@ const PRIMARY_ATTENTION_PRIORITY: PrAttentionSignalKind[] = [
   'review_required',
   'ready_to_merge',
   'approved',
+  // Weakest signals: a new comment or a remote update is worth surfacing only
+  // when no review/CI conclusion competes for the one primary slot.
+  'comment',
+  'remote',
 ];
 
 export function selectPrimaryPrAttentionItem(
@@ -708,6 +718,7 @@ export function SessionPrBadge({
   sessionId,
   tabIndex,
   compact = false,
+  onActivate,
 }: SessionPrBadgeProps) {
   const { t } = useI18n();
   const openExternalLink = useExternalLinkOpener();
@@ -787,6 +798,35 @@ export function SessionPrBadge({
     .join(' · ');
   const hasDetails =
     described.items.length > 0 || described.metaLines.length > 0;
+  // The button branch has no href, so middle-click and modified-click open the
+  // PR explicitly. The desktop opener returns false outside the packaged shell,
+  // where the browser must open the tab itself.
+  const openPrInNewTab = () => {
+    const openedByShell = openExternalLink(undefined, primary.url, {
+      onOpened: () => acknowledgePrAttention(sessionId, primary),
+    });
+    if (openedByShell) return;
+    window.open(primary.url, '_blank', 'noopener,noreferrer');
+    acknowledgePrAttention(sessionId, primary);
+  };
+  const badgeClassName = compact
+    ? `${styles.sessionPrBadge} ${styles.sessionPrBadgeCompact}`
+    : styles.sessionPrBadge;
+  const badgeBody = (
+    <>
+      <SessionPrStateIcon state={primary.state} isDraft={attention.isDraft} />#
+      {primary.number}
+      {multiple ? ` +${ordered.length - 1}` : ''}
+      {watchStatus && (
+        <span
+          className={`${styles.watchDot} ${dotClass}`}
+          data-autofix-pr-badge-state={watchStatus.status}
+          aria-hidden="true"
+        />
+      )}
+      <PrAttentionSignals attention={attention} />
+    </>
+  );
   return (
     <TooltipProvider delayDuration={200}>
       <Tooltip
@@ -804,59 +844,81 @@ export function SessionPrBadge({
         }}
       >
         <TooltipTrigger asChild>
-          <a
-            className={
-              compact
-                ? `${styles.sessionPrBadge} ${styles.sessionPrBadgeCompact}`
-                : styles.sessionPrBadge
-            }
-            data-web-shell-pr-badge=""
-            href={primary.url}
-            target="_blank"
-            rel="noreferrer"
-            aria-label={ariaParts.join(' · ')}
-            {...(tabIndex !== undefined ? { tabIndex } : {})}
-            onClick={(event) => {
-              event.stopPropagation();
-              // Acknowledge only once the PR is actually opened: the desktop opener
-              // is async and can fail (it toasts), and clearing the badge on a
-              // failed open would lose the signal with no way to get it back.
-              const openedByShell = openExternalLink(event, primary.url, {
-                onOpened: () => acknowledgePrAttention(sessionId, primary),
-              });
-              if (!openedByShell) acknowledgePrAttention(sessionId, primary);
-            }}
-            onAuxClick={(event) => {
-              // Middle-click / "open link in new tab" opens the PR without a click
-              // event, so it acknowledges too.
-              if (event.button !== 1) return;
-              event.stopPropagation();
-              acknowledgePrAttention(sessionId, primary);
-            }}
-            onDoubleClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => {
-              // Only swallow Enter — the badge must not block roving-listbox
-              // navigation keys (ArrowUp/Down/Home/End/Space) in picker dialogs.
-              // Enter would otherwise activate the native anchor on top of the
-              // dialog's confirm handling.
-              if (event.key === 'Enter') event.stopPropagation();
-            }}
-          >
-            <SessionPrStateIcon
-              state={primary.state}
-              isDraft={attention.isDraft}
-            />
-            #{primary.number}
-            {multiple ? ` +${ordered.length - 1}` : ''}
-            {watchStatus && (
-              <span
-                className={`${styles.watchDot} ${dotClass}`}
-                data-autofix-pr-badge-state={watchStatus.status}
-                aria-hidden="true"
-              />
-            )}
-            <PrAttentionSignals attention={attention} />
-          </a>
+          {onActivate ? (
+            <button
+              type="button"
+              className={badgeClassName}
+              data-web-shell-pr-badge=""
+              aria-label={ariaParts.join(' · ')}
+              aria-haspopup="dialog"
+              {...(tabIndex !== undefined ? { tabIndex } : {})}
+              onClick={(event) => {
+                event.stopPropagation();
+                // A desktop mouse in a narrow drawer still means "open in a new
+                // tab" with a modifier held; the button has no href to honor it.
+                if (
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                ) {
+                  openPrInNewTab();
+                  return;
+                }
+                onActivate(event.currentTarget);
+              }}
+              onAuxClick={(event) => {
+                if (event.button !== 1) return;
+                event.stopPropagation();
+                openPrInNewTab();
+              }}
+              onDoubleClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.stopPropagation();
+                }
+              }}
+            >
+              {badgeBody}
+            </button>
+          ) : (
+            <a
+              className={badgeClassName}
+              data-web-shell-pr-badge=""
+              href={primary.url}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={ariaParts.join(' · ')}
+              {...(tabIndex !== undefined ? { tabIndex } : {})}
+              onClick={(event) => {
+                event.stopPropagation();
+                // Acknowledge only once the PR is actually opened: the desktop opener
+                // is async and can fail (it toasts), and clearing the badge on a
+                // failed open would lose the signal with no way to get it back.
+                const openedByShell = openExternalLink(event, primary.url, {
+                  onOpened: () => acknowledgePrAttention(sessionId, primary),
+                });
+                if (!openedByShell) acknowledgePrAttention(sessionId, primary);
+              }}
+              onAuxClick={(event) => {
+                // Middle-click / "open link in new tab" opens the PR without a click
+                // event, so it acknowledges too.
+                if (event.button !== 1) return;
+                event.stopPropagation();
+                acknowledgePrAttention(sessionId, primary);
+              }}
+              onDoubleClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => {
+                // Only swallow Enter — the badge must not block roving-listbox
+                // navigation keys (ArrowUp/Down/Home/End/Space) in picker dialogs.
+                // Enter would otherwise activate the native anchor on top of the
+                // dialog's confirm handling.
+                if (event.key === 'Enter') event.stopPropagation();
+              }}
+            >
+              {badgeBody}
+            </a>
+          )}
         </TooltipTrigger>
         <TooltipContent
           side="top"
