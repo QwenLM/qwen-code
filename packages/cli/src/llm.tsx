@@ -105,6 +105,7 @@ import {
   markAcpStartup,
   recordAcpConfigStartupEvent,
 } from './utils/acp-startup-profiler.js';
+import { maybeAwaitAcpStandbyBind } from './acp-integration/acp-standby-handoff.js';
 import {
   exitWhenSupervisorExits,
   relaunchAppInChildProcess,
@@ -468,28 +469,36 @@ export async function main() {
   setupUnhandledRejectionHandler();
   initializeWarningHandler();
 
-  const privateAcpParentCapability = process.env[PRIVATE_ACP_CAPABILITY_ENV];
+  let privateAcpParentCapability = process.env[PRIVATE_ACP_CAPABILITY_ENV];
   delete process.env[PRIVATE_ACP_CAPABILITY_ENV];
   // Captured beside the private parent capability so a Conversations
   // provenance marker can never be introduced or withdrawn later by settings
   // or environment files; acceptance below additionally requires ACP mode and
   // the capability.
-  const conversationsRuntimeMarkerSeen =
+  let conversationsRuntimeMarkerSeen =
     process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV] ===
     PRIVATE_CONVERSATIONS_RUNTIME_ENABLE;
   delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
-  const privateExternalToolGuard =
+  let privateExternalToolGuard =
     process.env[PRIVATE_EXTERNAL_TOOL_GUARD_ENV] ===
     EXTERNAL_TOOL_GUARD_REQUIRED_VALUE
       ? EXTERNAL_TOOL_GUARD_REQUIRED_VALUE
       : undefined;
   delete process.env[PRIVATE_EXTERNAL_TOOL_GUARD_ENV];
-  const privateExternalToolGuardProvider =
+  let privateExternalToolGuardProvider =
     process.env[PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV] ===
     EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       ? EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       : undefined;
   delete process.env[PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV];
+
+  const standbyBind = await maybeAwaitAcpStandbyBind();
+  if (standbyBind) {
+    privateAcpParentCapability = standbyBind.privateParentCapability;
+    conversationsRuntimeMarkerSeen = standbyBind.conversationsRuntime;
+    privateExternalToolGuard = standbyBind.externalToolGuard;
+    privateExternalToolGuardProvider = standbyBind.externalToolGuardProvider;
+  }
 
   if (process.argv.includes('--bare')) {
     process.env[QWEN_CODE_SIMPLE_ENV_VAR] = '1';

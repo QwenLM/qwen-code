@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { getHeapStatistics } from 'node:v8';
 import { CLIENT_METHODS, type AnyMessage } from '@agentclientprotocol/sdk';
@@ -22,7 +22,7 @@ import {
   zWriteTextFileRequest,
 } from '@agentclientprotocol/sdk/dist/schema/zod.gen.js';
 /* eslint-enable import/no-internal-modules */
-import type { ChannelFactory } from './channel.js';
+import type { AcpChannel, ChannelFactory } from './channel.js';
 import { markChannelFactoryForwardsChildEnv } from './child-env-forwarding.js';
 import { redactLogCredentials } from './logRedaction.js';
 import {
@@ -37,11 +37,20 @@ import {
 import { MissingCliEntryError } from './status.js';
 import { AcpChildCapacityExceededError } from './bridgeErrors.js';
 import { EXTERNAL_TOOL_GUARD_TOKEN_ENV } from './externalToolGuard.js';
-import { ProcessRegistry } from './process-registry.js';
+import {
+  ProcessRegistry,
+  type TrackedChildProcess,
+} from './process-registry.js';
 import type { ChildHeapPolicy } from './child-heap-policy.js';
 import { applyChildHeapLimit } from './child-heap-args.js';
 import { estimateJsonStringBytes } from './json-string-bytes.js';
 import { detectAvailableMemoryMb } from './daemon-memory-budget.js';
+import {
+  computeStandbyFingerprint,
+  extractStandbyClaimCapabilities,
+  PRIVATE_ACP_STANDBY_TOKEN_ENV,
+  type StandbyChannelPool,
+} from './standby-channel-pool.js';
 
 let cachedMemoryArgs: string[] | undefined;
 export { DAEMON_ACP_NDJSON_LIMITS };
@@ -414,6 +423,174 @@ export interface SpawnChannelFactoryOptions {
    */
   childHeapPolicy?: ChildHeapPolicy;
   reclaimIdleChild?: (signal?: AbortSignal) => Promise<void>;
+  /**
+   * Optional workspace-unbound pre-warmed standby pool. When supplied, cold
+   * spawns first attempt to claim a fingerprint-compatible ready standby child
+   * before falling back to spawning on demand.
+   */
+  standbyPool?: StandbyChannelPool;
+}
+
+export interface PreparedAcpChildLaunch {
+  readonly cliEntry: string;
+  readonly childEnv: NodeJS.ProcessEnv;
+  readonly nodeArgs: string[];
+  readonly cliArgs: string[];
+}
+
+export function prepareAcpChildLaunch(input: {
+  sourceEnv: Readonly<NodeJS.ProcessEnv>;
+  childEnvOverrides?: Readonly<Record<string, string | undefined>>;
+  enforcedCeiling?: number;
+  extraArgs?: readonly string[];
+}): PreparedAcpChildLaunch {
+  const cliEntry = input.sourceEnv['QWEN_CLI_ENTRY'] || process.argv[1];
+  if (!cliEntry) {
+    throw new MissingCliEntryError();
+  }
+  const childEnv = scrubChildEnv(
+    input.sourceEnv,
+    SCRUBBED_CHILD_ENV_KEYS,
+    input.childEnvOverrides,
+  );
+  childEnv['QWEN_CODE_NO_RELAUNCH'] = 'true';
+  // Marks the child as daemon-spawned so its ACP channel fallback reports
+  // channel=daemon in usage statistics (see cli/src/config/acp-channel-fallback.ts).
+  childEnv['QWEN_CODE_SERVE'] = '1';
+
+  const execArgs = process.execArgv.filter(
+    (a) => !/^--inspect(-brk)?($|=)/.test(a),
+  );
+  const enforcedArgs =
+    input.enforcedCeiling !== undefined
+      ? applyChildHeapLimit(execArgs, childEnv, input.enforcedCeiling)
+      : undefined;
+  const nodeArgs = enforcedArgs ?? [...execArgs, ...getAcpMemoryArgs()];
+  const cliArgs = ['--acp', ...(input.extraArgs ?? [])];
+  return { cliEntry, childEnv, nodeArgs, cliArgs };
+}
+
+function attachAbortSignalToTrackedChild(
+  trackedChild: TrackedChildProcess,
+  signal?: AbortSignal,
+): void {
+  if (!signal) return;
+  const abortSpawn = () => {
+    try {
+      trackedChild.killSync();
+    } catch {
+      // The child may have exited between the abort and the signal.
+    }
+  };
+  signal.addEventListener('abort', abortSpawn, { once: true });
+  void trackedChild.exited.then(
+    () => signal.removeEventListener('abort', abortSpawn),
+    () => signal.removeEventListener('abort', abortSpawn),
+  );
+  if (signal.aborted) {
+    abortSpawn();
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new Error('ACP channel spawn was aborted');
+  }
+}
+
+function wrapSpawnedChildAsChannel(
+  child: ChildProcess,
+  trackedChild: TrackedChildProcess,
+  options: Pick<SpawnChannelFactoryOptions, 'pipeLimits' | 'pipeHooks'>,
+): AcpChannel {
+  if (!child.stdin || !child.stdout) {
+    trackedChild.killSync();
+    throw new Error(
+      'Spawned ACP child has no stdin/stdout — cannot establish NDJSON channel.',
+    );
+  }
+
+  const writable = Writable.toWeb(child.stdin) as WritableStream<Uint8Array>;
+  const readable = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>;
+  const preparedResponses = options.pipeLimits
+    ? new PreparedResponseBudget(options.pipeLimits)
+    : undefined;
+  const outboundOperations = options.pipeLimits
+    ? new OutboundOperationBudget(options.pipeLimits)
+    : undefined;
+  let reportTransportFailure: ((error: unknown) => void) | undefined;
+  let transportFailureReported = false;
+  const transportFailed = options.pipeLimits
+    ? new Promise<unknown>((resolve) => {
+        reportTransportFailure = resolve;
+      })
+    : undefined;
+  const failTransport = options.pipeLimits
+    ? (error: unknown) => {
+        if (transportFailureReported) return;
+        transportFailureReported = true;
+        reportTransportFailure?.(error);
+        reportTransportFailure = undefined;
+        preparedResponses?.close();
+        outboundOperations?.close();
+        child.stdout?.destroy();
+        child.stdin?.destroy();
+        void trackedChild.terminate().catch(() => {});
+        options.pipeHooks?.onTransportError?.(error);
+      }
+    : undefined;
+  const pipeHooks = options.pipeLimits
+    ? {
+        ...options.pipeHooks,
+        onMessageObserved: (observation: NdJsonMessageObservation) => {
+          if (observation.direction === 'sent') {
+            preparedResponses?.releaseMessage(observation.message);
+          }
+          options.pipeHooks?.onMessageObserved?.(observation);
+        },
+        onTransportError: failTransport,
+      }
+    : options.pipeHooks;
+  const stream = ndJsonStream(
+    writable,
+    readable,
+    pipeHooks,
+    options.pipeLimits,
+    options.pipeLimits ? validateDaemonInboundMessage : undefined,
+    options.pipeLimits !== undefined,
+  );
+
+  return {
+    stream,
+    pid: child.pid,
+    ...(transportFailed ? { transportFailed } : {}),
+    ...(failTransport && options.pipeLimits
+      ? {
+          transportGuard: {
+            maxActiveHandlers: options.pipeLimits.maxQueuedMessages,
+            maxActiveHandlerBytes: options.pipeLimits.maxQueuedBytes,
+            reserveOutboundOperation: (value) => {
+              try {
+                return outboundOperations?.reserve(value) ?? (() => {});
+              } catch (error) {
+                failTransport(error);
+                throw error;
+              }
+            },
+            reservePreparedResponse: (value) => {
+              try {
+                preparedResponses?.reserve(value);
+              } catch (error) {
+                failTransport(error);
+                throw error;
+              }
+            },
+            fail: failTransport,
+          },
+        }
+      : {}),
+    kill: () => trackedChild.terminate(),
+    killSync: () => trackedChild.killSync(),
+    exited: trackedChild.exited,
+    registryReleased: trackedChild.registryReleased,
+  };
 }
 
 /**
@@ -464,27 +641,45 @@ export function createSpawnChannelFactory(
         ? signal.reason
         : new Error('ACP channel spawn was aborted');
     }
-    const cliEntry = sourceEnv['QWEN_CLI_ENTRY'] || process.argv[1];
-    if (!cliEntry) {
-      throw new MissingCliEntryError();
-    }
-    const childEnv = scrubChildEnv(
+    const launch = prepareAcpChildLaunch({
       sourceEnv,
-      SCRUBBED_CHILD_ENV_KEYS,
       childEnvOverrides,
-    );
-    childEnv['QWEN_CODE_NO_RELAUNCH'] = 'true';
-    // Marks the child as daemon-spawned so its ACP channel fallback reports
-    // channel=daemon in usage statistics (see cli/src/config/acp-channel-fallback.ts).
-    childEnv['QWEN_CODE_SERVE'] = '1';
+      enforcedCeiling,
+      extraArgs: options.extraArgs,
+    });
 
-    const execArgs = process.execArgv.filter(
-      (a) => !/^--inspect(-brk)?($|=)/.test(a),
-    );
-    const enforcedArgs =
-      enforcedCeiling !== undefined
-        ? applyChildHeapLimit(execArgs, childEnv, enforcedCeiling)
-        : undefined;
+    if (options.standbyPool) {
+      const fingerprint = computeStandbyFingerprint({
+        execPath: process.execPath,
+        cliEntry: launch.cliEntry,
+        nodeArgs: launch.nodeArgs,
+        cliArgs: launch.cliArgs,
+        childEnv: launch.childEnv,
+        pipeLimits: options.pipeLimits,
+      });
+      const claimed = await options.standbyPool.tryClaim({
+        fingerprint,
+        workspaceCwd,
+        capabilities: extractStandbyClaimCapabilities(childEnvOverrides),
+        signal,
+      });
+      if (claimed) {
+        attachAbortSignalToTrackedChild(claimed.trackedChild, signal);
+        const prefix = `[serve pid=${claimed.child.pid} cwd=${workspaceCwd}] `;
+        claimed.switchStderrSink(
+          createStderrForwarder({
+            prefix,
+            onDiagnosticLine: options.onDiagnosticLine,
+          }),
+        );
+        return wrapSpawnedChildAsChannel(
+          claimed.child,
+          claimed.trackedChild,
+          options,
+        );
+      }
+    }
+
     // Reserve BEFORE deciding: the reservation is what makes this spawn
     // visible to any other spawn racing it, so the count below includes this
     // child and two concurrent spawns cannot both be told they are alone.
@@ -499,7 +694,11 @@ export function createSpawnChannelFactory(
       let decision = options.childHeapPolicy?.decide(
         processRegistry.committedProcessCount,
       );
-      if (decision?.refuse && admissionEnforced && options.reclaimIdleChild) {
+      if (
+        decision?.refuse &&
+        admissionEnforced &&
+        (options.standbyPool?.hasActiveStandby() || options.reclaimIdleChild)
+      ) {
         reservation.cancel();
         if (startup) {
           startup.getTimeoutError = () =>
@@ -509,7 +708,17 @@ export function createSpawnChannelFactory(
             );
         }
         try {
-          await options.reclaimIdleChild(signal);
+          if (options.standbyPool?.hasActiveStandby()) {
+            await options.standbyPool.evict({ suppressReplenish: true });
+          }
+          const limit =
+            options.childHeapPolicy!.snapshot().maxConcurrentChildren!;
+          if (
+            processRegistry.committedProcessCount >= limit &&
+            options.reclaimIdleChild
+          ) {
+            await options.reclaimIdleChild(signal);
+          }
         } catch (error) {
           options.onDiagnosticLine?.(
             `Idle ACP reclamation failed: ${String(error)}`,
@@ -545,16 +754,15 @@ export function createSpawnChannelFactory(
           );
         }
       }
-      const nodeArgs = enforcedArgs ?? [...execArgs, ...getAcpMemoryArgs()];
       child = spawn(
         process.execPath,
-        [...nodeArgs, cliEntry, '--acp', ...(options.extraArgs ?? [])],
+        [...launch.nodeArgs, launch.cliEntry, ...launch.cliArgs],
         {
           cwd: workspaceCwd,
           stdio: ['pipe', 'pipe', 'pipe'],
           detached: process.platform !== 'win32',
           windowsHide: true,
-          env: childEnv,
+          env: launch.childEnv,
         },
       );
     } catch (error) {
@@ -562,24 +770,8 @@ export function createSpawnChannelFactory(
       throw error;
     }
     const trackedChild = reservation.attach(child, { ownsProcessTree: true });
-    const abortSpawn = () => {
-      try {
-        trackedChild.killSync();
-      } catch {
-        // The child may have exited between the abort and the signal.
-      }
-    };
-    signal?.addEventListener('abort', abortSpawn, { once: true });
-    void trackedChild.exited.then(
-      () => signal?.removeEventListener('abort', abortSpawn),
-      () => signal?.removeEventListener('abort', abortSpawn),
-    );
-    if (signal?.aborted) {
-      abortSpawn();
-      throw signal.reason instanceof Error
-        ? signal.reason
-        : new Error('ACP channel spawn was aborted');
-    }
+    options.standbyPool?.notifyColdSpawnSucceeded();
+    attachAbortSignalToTrackedChild(trackedChild, signal);
 
     // Forward child stderr to the daemon's stderr line-by-line, with a
     // `[serve pid=… cwd=…]` prefix on each line so operators can
@@ -599,97 +791,7 @@ export function createSpawnChannelFactory(
       });
     }
 
-    if (!child.stdin || !child.stdout) {
-      trackedChild.killSync();
-      throw new Error(
-        'Spawned ACP child has no stdin/stdout — cannot establish NDJSON channel.',
-      );
-    }
-
-    const writable = Writable.toWeb(child.stdin) as WritableStream<Uint8Array>;
-    const readable = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>;
-    const preparedResponses = options.pipeLimits
-      ? new PreparedResponseBudget(options.pipeLimits)
-      : undefined;
-    const outboundOperations = options.pipeLimits
-      ? new OutboundOperationBudget(options.pipeLimits)
-      : undefined;
-    let reportTransportFailure: ((error: unknown) => void) | undefined;
-    let transportFailureReported = false;
-    const transportFailed = options.pipeLimits
-      ? new Promise<unknown>((resolve) => {
-          reportTransportFailure = resolve;
-        })
-      : undefined;
-    const failTransport = options.pipeLimits
-      ? (error: unknown) => {
-          if (transportFailureReported) return;
-          transportFailureReported = true;
-          reportTransportFailure?.(error);
-          reportTransportFailure = undefined;
-          preparedResponses?.close();
-          outboundOperations?.close();
-          child.stdout?.destroy();
-          child.stdin?.destroy();
-          void trackedChild.terminate().catch(() => {});
-          options.pipeHooks?.onTransportError?.(error);
-        }
-      : undefined;
-    const pipeHooks = options.pipeLimits
-      ? {
-          ...options.pipeHooks,
-          onMessageObserved: (observation: NdJsonMessageObservation) => {
-            if (observation.direction === 'sent') {
-              preparedResponses?.releaseMessage(observation.message);
-            }
-            options.pipeHooks?.onMessageObserved?.(observation);
-          },
-          onTransportError: failTransport,
-        }
-      : options.pipeHooks;
-    const stream = ndJsonStream(
-      writable,
-      readable,
-      pipeHooks,
-      options.pipeLimits,
-      options.pipeLimits ? validateDaemonInboundMessage : undefined,
-      options.pipeLimits !== undefined,
-    );
-
-    return {
-      stream,
-      pid: child.pid,
-      ...(transportFailed ? { transportFailed } : {}),
-      ...(failTransport && options.pipeLimits
-        ? {
-            transportGuard: {
-              maxActiveHandlers: options.pipeLimits.maxQueuedMessages,
-              maxActiveHandlerBytes: options.pipeLimits.maxQueuedBytes,
-              reserveOutboundOperation: (value) => {
-                try {
-                  return outboundOperations?.reserve(value) ?? (() => {});
-                } catch (error) {
-                  failTransport(error);
-                  throw error;
-                }
-              },
-              reservePreparedResponse: (value) => {
-                try {
-                  preparedResponses?.reserve(value);
-                } catch (error) {
-                  failTransport(error);
-                  throw error;
-                }
-              },
-              fail: failTransport,
-            },
-          }
-        : {}),
-      kill: () => trackedChild.terminate(),
-      killSync: () => trackedChild.killSync(),
-      exited: trackedChild.exited,
-      registryReleased: trackedChild.registryReleased,
-    };
+    return wrapSpawnedChildAsChannel(child, trackedChild, options);
   };
   markChannelFactoryForwardsChildEnv(factory);
   return factory;
@@ -761,6 +863,7 @@ const SCRUBBED_CHILD_ENV_KEYS: ReadonlySet<string> = new Set([
   'QWEN_CODE_SIMPLE',
   EXTERNAL_TOOL_GUARD_TOKEN_ENV,
   'QWEN_MANAGED_RUNTIME_BROKER_TOKEN',
+  PRIVATE_ACP_STANDBY_TOKEN_ENV,
 ]);
 
 /**

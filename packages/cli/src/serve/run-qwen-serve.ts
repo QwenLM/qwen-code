@@ -1992,6 +1992,7 @@ async function loadServeRuntimeModules() {
     promptLedgerModule,
     sessionExecutionEngineSelectorModule,
     managedExecutionEngineModule,
+    acpStandbyControllerModule,
   ] = await Promise.all([
     import('./server.js'),
     import('@qwen-code/acp-bridge/bridge'),
@@ -2009,6 +2010,7 @@ async function loadServeRuntimeModules() {
     import('./prompt-terminal-ledger.js'),
     import('./session-execution-engine-selector.js'),
     import('./managed-execution-engine.js'),
+    import('./acp-standby-controller.js'),
   ]);
   return {
     createServeApp: serverModule.createServeApp,
@@ -2047,6 +2049,8 @@ async function loadServeRuntimeModules() {
       sessionExecutionEngineSelectorModule.createPairedExecutionEngines,
     createManagedExecutionEngine:
       managedExecutionEngineModule.createManagedExecutionEngine,
+    createServeAcpStandbyPool:
+      acpStandbyControllerModule.createServeAcpStandbyPool,
   };
 }
 
@@ -4535,6 +4539,11 @@ async function runQwenServeImpl(
     | undefined;
   let bridgeRef: AcpSessionBridge | undefined = deps.bridge;
   let managedProcessRegistry: ProcessRegistry | undefined;
+  let managedStandbyPool:
+    | ReturnType<
+        (typeof import('./acp-standby-controller.js'))['createServeAcpStandbyPool']
+      >
+    | undefined;
   // Held for daemon status: `observe` mode's whole product is the would-be
   // refusal count, which is useless unless it can be read back out.
   let managedChildHeapPolicy: ChildHeapPolicy | undefined;
@@ -5535,6 +5544,29 @@ async function runQwenServeImpl(
           }))
         : undefined;
     managedChildHeapPolicy = childHeapPolicy;
+    const extraAcpArgs = acpChildExtraArgs(opts);
+    managedStandbyPool?.killAllSync();
+    const standbyPool = runtime.createServeAcpStandbyPool({
+      enabled: shouldPreheat,
+      env: daemonRuntimeBaseEnv,
+      resolveEnv: (dir) =>
+        createRuntimeEnvMetadata(
+          dir,
+          settingsRuntime.settings.loadSettings(dir, {
+            skipLoadEnvironment: true,
+            skipWorkspaceSettings: true,
+            workspaceTrusted: false,
+          }),
+          false,
+        ).effectiveEnv,
+      childEnvOverrides,
+      processRegistry,
+      childHeapPolicy,
+      pipeLimits: runtime.daemonAcpNdJsonLimits,
+      extraArgs: extraAcpArgs,
+      onDiagnosticLine: diagnosticSink,
+    });
+    managedStandbyPool = standbyPool;
     const fsFactory = runtime.resolveBridgeFsFactory({
       // Secondary roots share a write-capable factory only after their own
       // folder trust check passes; untrusted secondary roots stay outside.
@@ -5556,16 +5588,19 @@ async function runQwenServeImpl(
       generationGuard: primaryGenerationGuard,
       ...(customIgnoreFiles !== undefined ? { customIgnoreFiles } : {}),
     });
-    const channelFactoryOptions: NonNullable<
+    const makeChannelFactoryOptions = (
+      workspaceHash: string,
+      sourceEnv: NodeJS.ProcessEnv,
+    ): NonNullable<
       Parameters<typeof runtime.createSpawnChannelFactory>[0]
-    > = {
+    > => ({
       processRegistry,
       childHeapPolicy,
       reclaimIdleChild: async (signal) => {
-        await idleReclaimerRef.current?.(daemonWorkspaceHash, signal);
+        await idleReclaimerRef.current?.(workspaceHash, signal);
       },
       pipeLimits: runtime.daemonAcpNdJsonLimits,
-      sourceEnv: runtimeEffectiveEnv,
+      sourceEnv,
       onDiagnosticLine: diagnosticSink,
       pipeHooks: {
         onMessageSent: (bytes) => recordPipeMessage('outbound', bytes),
@@ -5578,10 +5613,13 @@ async function runQwenServeImpl(
           }),
         onQueueSaturated: warnAcpQueueSaturated,
       },
-      ...(acpChildExtraArgs(opts)
-        ? { extraArgs: acpChildExtraArgs(opts) }
-        : {}),
-    };
+      ...(standbyPool ? { standbyPool } : {}),
+      ...(extraAcpArgs ? { extraArgs: extraAcpArgs } : {}),
+    });
+    const channelFactoryOptions = makeChannelFactoryOptions(
+      daemonWorkspaceHash,
+      runtimeEffectiveEnv,
+    );
     const channelFactory = runtime.createSpawnChannelFactory(
       channelFactoryOptions,
     );
@@ -6866,32 +6904,10 @@ async function runQwenServeImpl(
           ? { customIgnoreFiles: secondaryCustomIgnoreFiles }
           : {}),
       });
-      const secondaryChannelFactoryOptions: NonNullable<
-        Parameters<typeof runtime.createSpawnChannelFactory>[0]
-      > = {
-        processRegistry,
-        childHeapPolicy,
-        reclaimIdleChild: async (signal) => {
-          await idleReclaimerRef.current?.(secondaryWorkspaceHash, signal);
-        },
-        pipeLimits: runtime.daemonAcpNdJsonLimits,
-        sourceEnv: secondaryEnv.effectiveEnv,
-        onDiagnosticLine: diagnosticSink,
-        pipeHooks: {
-          onMessageSent: (bytes) => recordPipeMessage('outbound', bytes),
-          onMessageReceived: (bytes) => recordPipeMessage('inbound', bytes),
-          onMessageObserved: ({ direction, bytes, message }) =>
-            observeLargePipeFrame({
-              direction: daemonPipeDirection(direction),
-              bytes,
-              message,
-            }),
-          onQueueSaturated: warnAcpQueueSaturated,
-        },
-        ...(acpChildExtraArgs(opts)
-          ? { extraArgs: acpChildExtraArgs(opts) }
-          : {}),
-      };
+      const secondaryChannelFactoryOptions = makeChannelFactoryOptions(
+        secondaryWorkspaceHash,
+        secondaryEnv.effectiveEnv,
+      );
       const secondaryChannelFactory = runtime.createSpawnChannelFactory(
         secondaryChannelFactoryOptions,
       );
@@ -7922,32 +7938,10 @@ async function runQwenServeImpl(
                 : {}),
             })
           : wsFsFactory;
-      const wsChannelFactoryOptions: NonNullable<
-        Parameters<typeof runtime.createSpawnChannelFactory>[0]
-      > = {
-        processRegistry,
-        childHeapPolicy,
-        reclaimIdleChild: async (signal) => {
-          await idleReclaimerRef.current?.(wsHash, signal);
-        },
-        pipeLimits: runtime.daemonAcpNdJsonLimits,
-        sourceEnv: wsEnv.effectiveEnv,
-        onDiagnosticLine: diagnosticSink,
-        pipeHooks: {
-          onMessageSent: (bytes) => recordPipeMessage('outbound', bytes),
-          onMessageReceived: (bytes) => recordPipeMessage('inbound', bytes),
-          onMessageObserved: ({ direction, bytes, message }) =>
-            observeLargePipeFrame({
-              direction: daemonPipeDirection(direction),
-              bytes,
-              message,
-            }),
-          onQueueSaturated: warnAcpQueueSaturated,
-        },
-        ...(acpChildExtraArgs(opts)
-          ? { extraArgs: acpChildExtraArgs(opts) }
-          : {}),
-      };
+      const wsChannelFactoryOptions = makeChannelFactoryOptions(
+        wsHash,
+        wsEnv.effectiveEnv,
+      );
       const wsChannelFactory = runtime.createSpawnChannelFactory(
         wsChannelFactoryOptions,
       );
@@ -10625,6 +10619,7 @@ async function runQwenServeImpl(
             if (shouldPreheat && runtime.bridge) {
               startBridgePreheat(runtime.bridge, runtime.app);
             }
+            managedStandbyPool?.scheduleInitialWarmup();
             await completeRuntimeStartup(runtime.app);
           })
           .catch((err) => failRuntimeStartup(err));
@@ -10680,6 +10675,7 @@ async function runQwenServeImpl(
           daemonLog.warn(`received ${signal} during drain — forcing exit`);
           removeDiscoveryRecord();
           try {
+            managedStandbyPool?.killAllSync();
             managedProcessRegistry?.killAllSync();
             channelWorkerManager?.killAllSync();
             for (const runtimeBridge of getRuntimeBridgesForCleanup()) {
@@ -10807,13 +10803,17 @@ async function runQwenServeImpl(
               initiallyMountedHostedHarnessDrain?.();
             let processRegistryShutdown: Promise<Error | undefined> | undefined;
             const startProcessRegistryShutdown = () => {
-              processRegistryShutdown ??= managedProcessRegistry
-                ?.shutdown()
-                .then(
-                  () => undefined,
-                  (error: unknown) =>
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+              if (!managedStandbyPool && !managedProcessRegistry) return;
+              processRegistryShutdown ??= Promise.allSettled([
+                managedStandbyPool?.shutdown(),
+                managedProcessRegistry?.shutdown(),
+              ]).then(([, registryResult]) =>
+                registryResult.status === 'rejected'
+                  ? registryResult.reason instanceof Error
+                    ? registryResult.reason
+                    : new Error(String(registryResult.reason))
+                  : undefined,
+              );
             };
             startProcessRegistryShutdown();
             clearRuntimeStartAfterHealthTimer();
