@@ -435,6 +435,24 @@ describe('WebShellSidebar session row actions stylesheet', () => {
         [marker]: declsOf(`.sessionSecondaryMeta .${marker}`).get('height'),
       }).toEqual({ [marker]: '20px' });
     }
+
+    // Pin the trigger paths, not just the selectors that happen to be found.
+    // The row-hover arm carries :not(.runningSession), so on a running row the
+    // slot-hover pair is the only thing clearing the pill once the overlay
+    // actions are revealed — deleting it would leave every scoping assertion
+    // above green while a desktop running row paints the pill under them.
+    // Prettier rewraps long selector lists, so compare on collapsed whitespace.
+    const hoverCss = mediaText(/hover: hover/).replace(/\s+/g, ' ');
+    for (const marker of ['sessionAttention', 'sessionContinuation']) {
+      for (const trigger of [
+        `.sessionRow:hover:not(.runningSession) .sessionMetaSlot .${marker}`,
+        `.sessionMetaSlot:hover .${marker}`,
+      ]) {
+        expect({
+          [trigger]: hoverCss.includes(trigger),
+        }).toEqual({ [trigger]: true });
+      }
+    }
   });
 });
 

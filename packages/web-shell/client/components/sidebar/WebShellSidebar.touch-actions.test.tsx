@@ -1158,8 +1158,12 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     active.data = active.sessions;
     renderSidebar(props);
     await flushSidebar();
+    // Hoist the lookup: `expect(row()?.querySelector(...)).not.toBeNull()` also
+    // passes when no row matched at all, because undefined is not null.
+    const runningRow = row();
+    expect(runningRow).toBeDefined();
     expect(
-      row()?.querySelector('[data-web-shell-session-running]'),
+      runningRow!.querySelector('[data-web-shell-session-running]'),
     ).not.toBeNull();
 
     // Control phase: with background work cleared, the running->idle promotion
@@ -1170,8 +1174,10 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     active.data = active.sessions;
     renderSidebar(props);
     await flushSidebar();
+    const promotedRow = row();
+    expect(promotedRow).toBeDefined();
     expect(
-      row()?.querySelector('[data-web-shell-session-completed-unread]'),
+      promotedRow!.querySelector('[data-web-shell-session-completed-unread]'),
     ).not.toBeNull();
 
     // Unread + background work: the left background dot carries the state, so
@@ -1202,11 +1208,12 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     renderSidebar(props);
     await flushSidebar();
     const settledRow = row();
+    expect(settledRow).toBeDefined();
     expect(
-      settledRow?.querySelector('[data-web-shell-session-completed-unread]'),
+      settledRow!.querySelector('[data-web-shell-session-completed-unread]'),
     ).not.toBeNull();
     expect(
-      settledRow?.querySelector('[data-web-shell-session-background-running]'),
+      settledRow!.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
   });
 
@@ -1227,8 +1234,11 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       Array.from(
         container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
       ).find((r) => r.textContent?.includes('BG only mobile'));
-    const unreadDot = () =>
-      row()?.querySelector('[data-web-shell-session-completed-unread]');
+    const unreadDot = () => {
+      const found = row();
+      expect(found).toBeDefined();
+      return found!.querySelector('[data-web-shell-session-completed-unread]');
+    };
 
     // The row never ran a turn, so it is read throughout. Only the background
     // flag moves: counting background work as "running" in the promotion
@@ -1244,8 +1254,10 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     active.data = active.sessions;
     renderSidebar(props);
     await flushSidebar();
+    const bgOnlyRow = row();
+    expect(bgOnlyRow).toBeDefined();
     expect(
-      row()?.querySelector('[data-web-shell-session-background-running]'),
+      bgOnlyRow!.querySelector('[data-web-shell-session-background-running]'),
     ).not.toBeNull();
     expect(unreadDot()).toBeNull();
 
@@ -1285,10 +1297,14 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     active.data = active.sessions;
     renderSidebar(props);
     await flushSidebar();
+    const activeWorkRow = row();
+    expect(activeWorkRow).toBeDefined();
     expect(
-      row()?.querySelector('[data-web-shell-session-active-work]'),
+      activeWorkRow!.querySelector('[data-web-shell-session-active-work]'),
     ).not.toBeNull();
-    expect(row()?.querySelector('[class*="sessionLoading"]')).toBeNull();
+    expect(
+      activeWorkRow!.querySelector('[class*="sessionLoading"]'),
+    ).toBeNull();
 
     // Promote the row to unread through a real running->idle transition.
     active.sessions = [{ ...session, hasActivePrompt: true }];

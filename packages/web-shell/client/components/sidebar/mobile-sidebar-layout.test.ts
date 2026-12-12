@@ -120,6 +120,38 @@ describe('mobile-sidebar-layout', () => {
     expect(isNarrowSidebarColumn(plainDrawer(358))).toBe(false);
   });
 
+  it('lets the narrow-viewport flag override a wide or absent measured container', () => {
+    // The host width lives in a useState<number>() upstream, so it is undefined
+    // on first render and the resize listener refreshes only the viewport
+    // fields. Without this override a <=280px viewport whose container is still
+    // unmeasured (or stale-wide) would never classify as narrow.
+    const base = {
+      mobileOpen: true,
+      railLayout: false,
+      railWidth: 0,
+      drawerMinWidth: SIDEBAR_MIN_WIDTH,
+      drawerMaxWidth: DRAWER_MAX,
+    } as const;
+    for (const containerWidth of [undefined, 1280]) {
+      expect(
+        isNarrowSidebarColumn({
+          ...base,
+          containerWidth,
+          narrowViewport: true,
+        }),
+        `container ${containerWidth}`,
+      ).toBe(true);
+      expect(
+        isNarrowSidebarColumn({
+          ...base,
+          containerWidth,
+          narrowViewport: false,
+        }),
+        `container ${containerWidth} flag off`,
+      ).toBe(false);
+    }
+  });
+
   it('reserves ultra-narrow controls for <=280px hosts only', () => {
     for (const width of [320, 390, 430]) {
       expect(isUltraNarrowSidebarHost(width, false)).toBe(false);
@@ -210,7 +242,13 @@ describe('mobile-sidebar-layout', () => {
   });
 
   it('lets the drawer alone suppress rail hints, keeping mouse and keyboard paths on coarse hosts', () => {
-    const matchesSpy = vi.fn(() => true);
+    // Selector-aware on purpose: a zero-arg `() => true` cannot tell
+    // ':focus-visible' from ':focus', and relaxing the source to ':focus' would
+    // let programmatic focus restored after a menu closes pin the hint on a
+    // mouse host, with no pointer entry to clear it.
+    const matchesSpy = vi.fn(
+      (selector: string) => selector === ':focus-visible',
+    );
     const button = { matches: matchesSpy } as unknown as HTMLButtonElement;
 
     // An open drawer suppresses both triggers: the hint would pin over the
@@ -274,6 +312,20 @@ describe('mobile-sidebar-layout', () => {
         pointerType: 'mouse',
         button,
         suppressed: true,
+      }),
+    ).toBe(false);
+
+    expect(matchesSpy).toHaveBeenCalledWith(':focus-visible');
+
+    // A button that only answers ':focus' — programmatic focus, not a keyboard
+    // ring — must not raise the hint.
+    matchesSpy.mockImplementation((selector: string) => selector === ':focus');
+    expect(
+      shouldShowRailNavigationHint({
+        mobileOpen: false,
+        trigger: 'focus',
+        button,
+        suppressed: false,
       }),
     ).toBe(false);
 

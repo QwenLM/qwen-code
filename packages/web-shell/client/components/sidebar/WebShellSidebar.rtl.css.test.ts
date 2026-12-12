@@ -37,6 +37,17 @@ describe('mobile and narrow drawer session layout in RTL', () => {
   const atRoot = (target: string) => (rule: postcss.Rule, sel: string) =>
     rule.parent?.type === 'root' && sel === target;
 
+  // `data-narrow` is a column-width flag that is equally true for a fine-pointer
+  // desktop drawer, so these declarations must stay inside the coarse block.
+  // Matching the selector string alone would let them be hoisted to the root —
+  // the consolidation this file performs elsewhere — and render on a mouse.
+  const inCoarseMedia = (rule: postcss.Rule) =>
+    rule.parent?.type === 'atrule' &&
+    rule.parent.name === 'media' &&
+    /pointer:\s*coarse/.test(rule.parent.params);
+  const inCoarse = (target: string) => (rule: postcss.Rule, sel: string) =>
+    inCoarseMedia(rule) && sel === target;
+
   // The touch row layout is keyed on one attribute carrying the drawer-OR-coarse
   // union, so these rules cover phones, tablets and narrow desktop drawers alike.
   const ACTION_SHEET = '.sidebar[data-action-sheet]';
@@ -88,25 +99,30 @@ describe('mobile and narrow drawer session layout in RTL', () => {
     }
 
     const narrowIndent = collectRules(
-      (_rule, sel) =>
-        sel ===
+      inCoarse(
         `.sidebar.mobileOpen[data-narrow] ${ROW}.sessionTreeRow[data-session-tree-depth='1']`,
+      ),
     )[0];
+    expect(narrowIndent, 'narrow depth-1 indent').toBeDefined();
     expect(narrowIndent?.decls.get('padding-inline-start')).toBe('42px');
 
     const narrowStatus = collectRules(
-      (_rule, sel) =>
-        sel ===
+      inCoarse(
         `.sidebar.mobileOpen[data-narrow] ${ROW}.sessionTreeRow[data-session-tree-depth='1'] .sessionStatusSlot`,
+      ),
     )[0];
+    expect(narrowStatus, 'narrow depth-1 status slot').toBeDefined();
     expect(narrowStatus?.decls.get('inset-inline-start')).toBe('32px');
+    expect(narrowStatus?.decls.get('width')).toBe('10px');
 
     const compactToggle = collectRules(
-      (_rule, sel) =>
-        sel ===
+      inCoarse(
         `.sidebar.mobileOpen[data-ultra-narrow] ${ROW} .sessionTreeToggle`,
+      ),
     )[0];
+    expect(compactToggle, 'ultra-narrow compact toggle').toBeDefined();
     expect(compactToggle?.decls.get('padding-inline')).toBe('6px 4px');
+    expect(compactToggle?.decls.get('min-height')).toBe('24px');
   });
 
   it('keeps every touch-layout rule free of physical direction, shorthands included', () => {
