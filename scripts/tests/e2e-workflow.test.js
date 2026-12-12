@@ -173,6 +173,18 @@ describe('TUI product evidence', () => {
       'packages/serve/src/support/utils/escape-ansi-ctrl-codes.test.ts',
       ['component', 'render'],
     ],
+    [
+      'packages/serve/src/support/ui/voice/voice-stream-session.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/qwen-asr-realtime-session.test.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
+      ['component'],
+    ],
     ['packages/cli/src/ui/opentui/clipboard.ts', ['component', 'input']],
     [
       'packages/cli/src/ui/components/shared/text-buffer.ts',
