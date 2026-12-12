@@ -85,6 +85,6 @@
 
 ## 约束、风险与后续事项
 
-- **跨平台预编译二进制：** 四个平台的预编译辅助二进制（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）均按同一 Cargo 源码树 SHA-256（`Cargo.toml`、`Cargo.lock`、`src/**/*.rs`）构建并由 `verify-session-scan-helper.yml` 校验，Windows 编译已通过交叉目标 `cargo check` 验证。该车道在每个目标上断言内嵌摘要，并对该 helper 暴露的**每一个**子命令比对 committed 与 rebuilt 的输出——包括 `scan-catalog`、`scan-project-ids`、`prune-transcript`、`scan-pr-commands` 与 `project-export`——因此导出投影本身在四个目标上都被比对（riscv64 经 qemu-user），而不只是摘要钉住。
+- **跨平台预编译二进制：** 四个平台的预编译辅助二进制（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）均按同一 Cargo 源码树 SHA-256（`Cargo.toml`、`Cargo.lock`、`src/**/*.rs`）构建并由 `verify-session-scan-helper.yml` 校验，Windows 编译已通过 `cargo check --manifest-path packages/core/vendor/session-scan/Cargo.toml --release --frozen --target x86_64-pc-windows-msvc` 验证。该车道在每个目标上断言内嵌摘要，并对其对拍矩阵覆盖的子命令比对 committed 与 rebuilt 的输出——包括 `scan-catalog`、`scan-project-ids`、`prune-transcript`、`scan-pr-commands` 与 `project-export`——因此导出投影本身在四个目标上都被比对（riscv64 经 qemu-user），而不只是摘要钉住。
 - **子类型表同步：** `src/export.rs` 镜像了 `KNOWN_RECORD_SUBTYPES`、`NON_CONVERSATION_RECORD_SUBTYPES` 与 `ARTIFACT_RECORD_SUBTYPES`。未来新增未知子类型时默认 fail-closed 回退 JS oracle（绝不静默丢弃），且 `session-export-scanner.test.ts` 直接导入这些权威集合进行校验，任何漂移都会在单元测试阶段立即失败。
-- **后续演进：** 多模块 Cargo 拆分已落地（`#19611`）；常驻原生 Worker 仍由 `#19608` 跟踪。
+- **后续演进：** 多模块 Cargo 拆分已由 #19611 落地（`#19608` 阶段一）；常驻原生 Worker 仍作为阶段二由 `#19608` 跟踪。

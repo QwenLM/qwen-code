@@ -1,0 +1,41 @@
+[
+  {
+    "kind": "line",
+    "key": "/// Parses a JSON object key as a borrowed slice when it contains no escapes,",
+    "reason": "parse_key now delegates to parse_string; its contract comment was rewritten in this branch (see the item entry below)."
+  },
+  {
+    "kind": "line",
+    "key": "/// otherwise falls back to allocating.",
+    "reason": "Second line of the same rewritten parse_key contract comment."
+  },
+  {
+    "kind": "line",
+    "key": "use crate::platform::open_nonblock_following_symlinks;",
+    "reason": "Import moved with the helper it names; the module graph re-sinks shared platform helpers."
+  },
+  {
+    "kind": "line",
+    "key": "const USAGE_READ_BUF_SIZE: usize = 256 * 1024;",
+    "reason": "De-duplicated: the constant is declared once as pub(crate) in platform.rs instead of once per capability module."
+  },
+  {
+    "kind": "line",
+    "key": "use crate::platform::{file_stamp, open_regular_nofollow, FileStamp, SafeOpen};",
+    "reason": "Import list regrouped when the shared platform helpers were re-sunk."
+  },
+  {
+    "kind": "item",
+    "key": "fn parse_key",
+    "file": "json.rs",
+    "stack": "/// Parses a JSON object key by delegating to `parse_string`, so it always|/// allocates and applies the same lone-surrogate rejection.",
+    "reason": "parse_key delegates to parse_string in this branch, so its doc contract describes the delegation rather than the old borrowed-slice fast path."
+  },
+  {
+    "kind": "item",
+    "key": "const USAGE_READ_BUF_SIZE",
+    "file": "platform.rs",
+    "stack": "",
+    "reason": "The baseline declares this constant in two capability modules; this branch keeps one pub(crate) declaration in the foundation, so the baseline multiplicity drops by one."
+  }
+]

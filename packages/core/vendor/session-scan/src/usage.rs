@@ -14,9 +14,9 @@ use crate::json::{
     parse_strict_iso8601_ms, scan_string_token, trim_js_line_bytes, write_json_f64, Depth1,
     Depth1Step, JsonParser,
 };
+use crate::platform::{file_stamp, open_regular_nofollow, FileStamp, SafeOpen, USAGE_READ_BUF_SIZE};
 #[cfg(not(unix))]
 use crate::platform::system_time_to_ms;
-use crate::platform::{file_stamp, open_regular_nofollow, FileStamp, SafeOpen};
 #[cfg(unix)]
 use crate::platform::{find_lf_fast, pread_at_unix};
 
@@ -24,7 +24,6 @@ use crate::platform::{find_lf_fast, pread_at_unix};
 
 const MAX_USAGE_LINE_BYTES: usize = 128 * 1024 * 1024;
 
-const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
 #[cfg(unix)]
 const USAGE_SINGLE_FILE_MT_MIN_BYTES: u64 = 16 * 1024 * 1024;
 #[cfg(unix)]

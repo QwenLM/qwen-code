@@ -9,6 +9,9 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 
+// Shared read-buffer size for the usage replay and the monthly ledger scan.
+pub(crate) const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
+
 // Platform-specific O_NOFOLLOW | O_NONBLOCK constants (verified against OS headers).
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const OPEN_SAFE_FLAGS: i32 = 0x20000 | 0x800; // O_NOFOLLOW | O_NONBLOCK
@@ -344,6 +347,17 @@ impl<'a> BatchWorkerGuard<'a> {
             return false;
         }
         true
+    }
+}
+
+impl<'a> Drop for BatchWorkerGuard<'a> {
+    fn drop(&mut self) {
+        if self.held_bytes > 0 {
+            self.budget
+                .global_retained
+                .fetch_sub(self.held_bytes, Ordering::Relaxed);
+        }
+        self.budget.active_workers.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
