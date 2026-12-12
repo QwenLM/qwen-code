@@ -25,10 +25,10 @@ const DISABLED_ENV_VALUES = new Set(['0', 'false', 'off', 'no']);
 
 export function isServeAcpStandbyEnabled(input: {
   enabled: boolean;
-  env?: Readonly<NodeJS.ProcessEnv>;
+  env: Readonly<NodeJS.ProcessEnv>;
 }): boolean {
   if (!input.enabled) return false;
-  const raw = (input.env ?? process.env)[SERVE_ACP_STANDBY_ENV];
+  const raw = input.env[SERVE_ACP_STANDBY_ENV];
   if (typeof raw === 'string') {
     const normalized = raw.trim().toLowerCase();
     if (DISABLED_ENV_VALUES.has(normalized)) {

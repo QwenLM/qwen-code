@@ -498,4 +498,59 @@ describe('useAppTranscriptSummary', () => {
       hasActiveTaskActivity(h.getLatest().summary.toolActivityMessages),
     ).toBe(false);
   });
+
+  it('re-projects toolActivityMessages on a same-millisecond tool payload update without re-rendering on later text chunks', () => {
+    const u1 = userBlock('u1', 'track tasks');
+    const toolV1: DaemonTranscriptBlock = {
+      id: 't-1',
+      kind: 'tool',
+      toolCallId: 'call-1',
+      title: 'Agent',
+      toolName: 'agent',
+      status: 'in_progress',
+      rawOutput: { status: 'pending' },
+      clientReceivedAt: 1200,
+      createdAt: 1200,
+      updatedAt: 1200,
+    };
+    testStore.setBlocks([u1, toolV1]);
+    const h = mountHarness();
+    const initialAttachmentKey = h.getLatest().summary.attachmentActivityKey;
+    expect(
+      hasActiveTaskActivity(h.getLatest().summary.toolActivityMessages),
+    ).toBe(false);
+
+    // Same id, same status, same updatedAt — only the COW block reference and
+    // rawOutput/background metadata change (typical of burst/replay updates).
+    const toolV2: DaemonTranscriptBlock = {
+      ...toolV1,
+      background: true,
+      rawOutput: { executionMode: 'background', status: 'running' },
+    };
+    const rendersBeforeToolUpdate = h.getRenders();
+    act(() => {
+      testStore.setBlocks([u1, toolV2]);
+    });
+    expect(h.getRenders()).toBe(rendersBeforeToolUpdate + 1);
+    expect(
+      hasActiveTaskActivity(h.getLatest().summary.toolActivityMessages),
+    ).toBe(true);
+    expect(h.getLatest().summary.attachmentActivityKey).not.toBe(
+      initialAttachmentKey,
+    );
+
+    // Streaming assistant text leaves toolV2's reference intact -> 0 renders.
+    const rendersBeforeStream = h.getRenders();
+    act(() => {
+      testStore.setBlocks([u1, toolV2, assistantBlock('a1', 'working...')]);
+    });
+    act(() => {
+      testStore.setBlocks([
+        u1,
+        toolV2,
+        assistantBlock('a1', 'working... still going'),
+      ]);
+    });
+    expect(h.getRenders()).toBe(rendersBeforeStream);
+  });
 });

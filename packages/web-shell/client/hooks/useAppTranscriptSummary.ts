@@ -32,6 +32,7 @@ import {
 
 const EMPTY_MESSAGES: readonly Message[] = Object.freeze([]);
 const EMPTY_BLOCKS: readonly DaemonTranscriptBlock[] = Object.freeze([]);
+const EMPTY_REFS: readonly unknown[] = Object.freeze([]);
 
 export function subscribeTranscriptStore(
   store: { subscribe?: (listener: () => void) => () => void },
@@ -120,14 +121,33 @@ function computeTranscriptVisibility(
   };
 }
 
-function computeAttachmentAndToolSignatures(
+function sameReferenceList(
+  a: readonly unknown[],
+  b: readonly unknown[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Collects copy-on-write references for blocks that affect root tool/todo/
+ * attachment surfaces. Comparing block references rather than `updatedAt`
+ * catches same-millisecond updates (e.g. `rawOutput`/`content` mutations during
+ * burst replay) without re-projecting on unrelated streaming text chunks, which
+ * leave earlier tool and status block references untouched.
+ */
+function collectAttachmentAndToolDeps(
   blocks: readonly DaemonTranscriptBlock[],
 ): {
-  toolSignature: string;
-  attachmentSignature: string;
+  toolDeps: readonly unknown[];
+  userAfterPlanOrTodo: boolean;
+  attachmentDeps: readonly unknown[];
 } {
-  const toolParts: string[] = [];
-  const attachmentParts: string[] = [];
+  const toolDeps: unknown[] = [];
+  const attachmentDeps: unknown[] = [];
   let hasPlanOrTodoCandidate = false;
   let userAfterPlanOrTodo = false;
 
@@ -136,15 +156,14 @@ function computeAttachmentAndToolSignatures(
       case 'tool': {
         hasPlanOrTodoCandidate = true;
         userAfterPlanOrTodo = false;
-        const entry = `t:${block.id}:${block.updatedAt}:${block.status}:${block.subagentSessionReady ? 1 : 0}`;
-        toolParts.push(entry);
-        attachmentParts.push(entry);
+        toolDeps.push(block);
+        attachmentDeps.push(block);
         break;
       }
       case 'status': {
         hasPlanOrTodoCandidate = true;
         userAfterPlanOrTodo = false;
-        toolParts.push(`s:${block.id}:${block.updatedAt}`);
+        toolDeps.push(block);
         break;
       }
       case 'user': {
@@ -153,16 +172,14 @@ function computeAttachmentAndToolSignatures(
             ? block.meta['source']
             : undefined;
         if (source && isAutomaticTriggerSource(source)) {
-          toolParts.push(`a:${block.id}:${source}`);
+          toolDeps.push(block);
         }
         if (
           (block.images && block.images.length > 0) ||
           (block.files && block.files.length > 0) ||
           (block.resourceLinks && block.resourceLinks.length > 0)
         ) {
-          attachmentParts.push(
-            `u:${block.id}:${block.images?.length ?? 0}:${block.files?.length ?? 0}:${block.resourceLinks?.length ?? 0}`,
-          );
+          attachmentDeps.push(block);
         }
         if (hasPlanOrTodoCandidate && !block.parentToolCallId) {
           userAfterPlanOrTodo = true;
@@ -177,11 +194,12 @@ function computeAttachmentAndToolSignatures(
       }
       case 'assistant': {
         if (assistantBlockRendersAsSystemNotice(block)) {
-          toolParts.push(`n:${block.id}:${block.updatedAt}`);
+          toolDeps.push(block);
         }
-        const reported = readReportedArtifacts(block.meta);
-        if (reported.length > 0) {
-          toolParts.push(`r:${block.id}:${reported.length}`);
+        if (readReportedArtifacts(block.meta).length > 0) {
+          // Track `block.meta` rather than `block` so plain text deltas on an
+          // assistant block carrying reported artifacts do not re-trigger.
+          toolDeps.push(block.id, block.meta);
         }
         break;
       }
@@ -190,12 +208,11 @@ function computeAttachmentAndToolSignatures(
     }
   }
 
-  const toolSignature =
-    toolParts.length === 0
-      ? ''
-      : `${toolParts.join('|')}|ua:${userAfterPlanOrTodo ? 1 : 0}`;
-  const attachmentSignature = attachmentParts.join('|');
-  return { toolSignature, attachmentSignature };
+  return {
+    toolDeps: toolDeps.length === 0 ? EMPTY_REFS : toolDeps,
+    userAfterPlanOrTodo,
+    attachmentDeps: attachmentDeps.length === 0 ? EMPTY_REFS : attachmentDeps,
+  };
 }
 
 function computeCompressionReconcileSlice(
@@ -321,8 +338,11 @@ export function useAppTranscriptSummary(
     resolutions: ReadonlyMap<string, BackgroundAgentResolution> | undefined;
     permissionBlock: DaemonTranscriptBlock | undefined;
     permissionUpdatedAt: number | undefined;
-    toolSignature: string;
+    toolDeps: readonly unknown[];
+    userAfterPlanOrTodo: boolean;
     toolMessages: readonly Message[];
+    attachmentDeps: readonly unknown[];
+    attachmentVersion: number;
     compressionSignature: string;
     compressionBlocks: readonly DaemonTranscriptBlock[];
     summary: AppTranscriptSummary | undefined;
@@ -333,8 +353,11 @@ export function useAppTranscriptSummary(
     resolutions: undefined,
     permissionBlock: undefined,
     permissionUpdatedAt: undefined,
-    toolSignature: '',
+    toolDeps: EMPTY_REFS,
+    userAfterPlanOrTodo: false,
     toolMessages: EMPTY_MESSAGES,
+    attachmentDeps: EMPTY_REFS,
+    attachmentVersion: 0,
     compressionSignature: '',
     compressionBlocks: EMPTY_BLOCKS,
     summary: undefined,
@@ -389,19 +412,28 @@ export function useAppTranscriptSummary(
 
     const settledAgentRunsKey = settledAgentRunKey(blocks);
 
-    const { toolSignature, attachmentSignature } =
-      computeAttachmentAndToolSignatures(blocks);
+    const { toolDeps, userAfterPlanOrTodo, attachmentDeps } =
+      collectAttachmentAndToolDeps(blocks);
 
+    const toolChanged =
+      !sameReferenceList(toolDeps, memo.toolDeps) ||
+      userAfterPlanOrTodo !== memo.userAfterPlanOrTodo;
     let toolActivityMessages = memo.toolMessages;
-    if (toolSignature === '') {
+    if (toolDeps.length === 0) {
       toolActivityMessages = EMPTY_MESSAGES;
     } else if (
-      toolSignature !== memo.toolSignature ||
+      toolChanged ||
       opts.t !== memo.t ||
       resolutions !== memo.resolutions
     ) {
       toolActivityMessages = projectBlocks(blocks, opts.t);
     }
+
+    if (!sameReferenceList(attachmentDeps, memo.attachmentDeps)) {
+      memo.attachmentVersion += 1;
+    }
+    const attachmentActivityKey =
+      attachmentDeps.length === 0 ? '' : String(memo.attachmentVersion);
 
     const compression = computeCompressionReconcileSlice(blocks);
     const compressionReconcileBlocks =
@@ -415,8 +447,10 @@ export function useAppTranscriptSummary(
     memo.resolutions = resolutions;
     memo.permissionBlock = permissionBlock;
     memo.permissionUpdatedAt = permissionBlock?.updatedAt;
-    memo.toolSignature = toolSignature;
+    memo.toolDeps = toolDeps;
+    memo.userAfterPlanOrTodo = userAfterPlanOrTodo;
     memo.toolMessages = toolActivityMessages;
+    memo.attachmentDeps = attachmentDeps;
     memo.compressionSignature = compression.signature;
     memo.compressionBlocks = compressionReconcileBlocks;
 
@@ -429,7 +463,7 @@ export function useAppTranscriptSummary(
       prev.failedPromptRetryIsCurrent === failedPromptRetryIsCurrent &&
       prev.latestUserBlockForFailedPrompt === latestUserBlockForFailedPrompt &&
       prev.settledAgentRunsKey === settledAgentRunsKey &&
-      prev.attachmentActivityKey === attachmentSignature &&
+      prev.attachmentActivityKey === attachmentActivityKey &&
       prev.toolActivityMessages === toolActivityMessages &&
       prev.compressionReconcileBlocks === compressionReconcileBlocks
     ) {
@@ -444,7 +478,7 @@ export function useAppTranscriptSummary(
       failedPromptRetryIsCurrent,
       latestUserBlockForFailedPrompt,
       settledAgentRunsKey,
-      attachmentActivityKey: attachmentSignature,
+      attachmentActivityKey,
       toolActivityMessages,
       compressionReconcileBlocks,
     };

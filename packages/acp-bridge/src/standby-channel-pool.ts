@@ -7,11 +7,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Readable } from 'node:stream';
+import { PRIVATE_ACP_CAPABILITY_ENV } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import {
-  PRIVATE_ACP_CAPABILITY_ENV,
   PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
   PRIVATE_CONVERSATIONS_RUNTIME_ENV,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/conversations-runtime-marker.js';
 import {
   EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -489,6 +489,12 @@ export class StandbyChannelPool {
       slot.state !== 'ready' ||
       slot.fingerprint !== request.fingerprint
     ) {
+      if (!this.disposed && slot?.state === 'ready') {
+        this.options.onDiagnosticLine?.(
+          'ACP standby claim declined (launch spec fingerprint mismatch); falling back to cold spawn',
+          'info',
+        );
+      }
       this.claimsMissed++;
       return undefined;
     }

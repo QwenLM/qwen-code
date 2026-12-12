@@ -38,8 +38,8 @@ All constants live in `packages/acp-bridge/src/standby-channel-pool.ts` (`@qwen-
     "cwd": "<canonical-workspace-cwd>",
     "privateParentCapability": "<fresh-32-byte-hex>",
     "conversationsRuntime": false,
-    "externalToolGuard": "required",
-    "externalToolGuardProvider": "attached"
+    "externalToolGuard": "required-v1",
+    "externalToolGuardProvider": "attached-v1"
   }
   ```
 - Child -> Parent ack line: `{"qwenAcpStandbyBound":1}\n` (or `{"qwenAcpStandbyBound":0,"error":"<reason>"}\n` before exiting non-zero).
@@ -103,7 +103,7 @@ Warmup applies the daemon's **shared** `childEnvOverrides` (MCP client budget, M
 
 - `createSpawnChannelFactory()` does **not** create a standby pool unless `standbyPool` is explicitly provided, keeping all existing unit tests and single-child consumers (CLI, IDE, channels) completely untouched.
 - In `runQwenServe`:
-  - Enabled only when `!deps.bridge`, `opts.profile !== 'hosted-harness'`, `shouldPreheat` is true (which defaults to `false` under `VITEST_WORKER_ID` or when `deps.preheatBridge === false`), and `QWEN_SERVE_ACP_STANDBY` is not set to `'0'`, `'false'`, or `'off'`.
+  - Enabled only when `!deps.bridge`, `opts.profile !== 'hosted-harness'`, `shouldPreheat` is true (which defaults to `false` under `VITEST_WORKER_ID` or when `deps.preheatBridge === false`), and `QWEN_SERVE_ACP_STANDBY` is not set to `'0'`, `'false'`, `'off'`, or `'no'`.
   - Can be forced off in production or A/B benchmarks with `QWEN_SERVE_ACP_STANDBY=0`.
 
 ## Scope and Consumers

@@ -496,10 +496,16 @@ describe('StandbyChannelPool & createSpawnChannelFactory integration', () => {
     await waitForCondition(() => unoverriddenPool.snapshot().state === 'ready');
     const unoverriddenPid = unoverriddenPool.snapshot().pid!;
 
-    const cold = await matchingFactory(fixture.workspaceB, sharedOverrides);
+    const unoverriddenFactory = createSpawnChannelFactory({
+      processRegistry: registry,
+      sourceEnv: ambientEnv,
+      standbyPool: unoverriddenPool,
+    });
+    const cold = await unoverriddenFactory(fixture.workspaceB, sharedOverrides);
     expect(cold.pid).not.toBe(unoverriddenPid);
     expect((await sendRpcAndReadResult(cold))['standby']).toBe(false);
     expect(unoverriddenPool.snapshot().pid).toBe(unoverriddenPid);
+    expect(unoverriddenPool.snapshot().claimsMissed).toBe(1);
     await cold.kill();
   });
 
@@ -513,9 +519,11 @@ describe('StandbyChannelPool & createSpawnChannelFactory integration', () => {
       QWEN_CLI_ENTRY: fixture.workerScript,
     };
 
+    const diagnostics: Array<{ line: string; level?: string }> = [];
     const pool = new StandbyChannelPool({
       processRegistry: registry,
       initialWarmupDelayMs: 5,
+      onDiagnosticLine: (line, level) => diagnostics.push({ line, level }),
       resolveLaunchSpec: () => {
         const launch = prepareAcpChildLaunch({ sourceEnv: baseEnv });
         return {
@@ -546,6 +554,10 @@ describe('StandbyChannelPool & createSpawnChannelFactory integration', () => {
     expect(result['cwd']).toBe(fixture.workspaceB);
     expect(pool.snapshot().state).toBe('ready');
     expect(pool.snapshot().pid).toBe(standbyPid);
+    expect(diagnostics).toContainEqual({
+      line: expect.stringContaining('fingerprint mismatch'),
+      level: 'info',
+    });
 
     await channel.kill();
   });

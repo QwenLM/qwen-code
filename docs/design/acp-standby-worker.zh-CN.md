@@ -38,8 +38,8 @@ Issue `#19459` 已落地 `#19444` 的 Direction 1（消除 worktree 双次初始
     "cwd": "<canonical-workspace-cwd>",
     "privateParentCapability": "<fresh-32-byte-hex>",
     "conversationsRuntime": false,
-    "externalToolGuard": "required",
-    "externalToolGuardProvider": "attached"
+    "externalToolGuard": "required-v1",
+    "externalToolGuardProvider": "attached-v1"
   }
   ```
 - Child -> Parent 确认帧：`{"qwenAcpStandbyBound":1}\n`（若失败则输出 `{"qwenAcpStandbyBound":0,"error":"<reason>"}\n` 后非零退出）。
@@ -103,7 +103,7 @@ Issue `#19459` 已落地 `#19444` 的 Direction 1（消除 worktree 双次初始
 
 - `createSpawnChannelFactory()` 默认**不创建** standby 池，仅在显式传入 `standbyPool` 时启用，因此所有既有单元测试及单子进程调用方（CLI、IDE、channels）完全不受影响。
 - 在 `runQwenServe` 中：
-  - 仅在 `!deps.bridge`、`opts.profile !== 'hosted-harness'`、`shouldPreheat` 为 true（在 `VITEST_WORKER_ID` 存在或 `deps.preheatBridge === false` 时默认为 `false`），且环境变量 `QWEN_SERVE_ACP_STANDBY` 未设为 `'0'`/`'false'`/`'off'` 时启用。
+  - 仅在 `!deps.bridge`、`opts.profile !== 'hosted-harness'`、`shouldPreheat` 为 true（在 `VITEST_WORKER_ID` 存在或 `deps.preheatBridge === false` 时默认为 `false`），且环境变量 `QWEN_SERVE_ACP_STANDBY` 未设为 `'0'`/`'false'`/`'off'`/`'no'` 时启用。
   - 可通过 `QWEN_SERVE_ACP_STANDBY=0` 随时关闭（也用于 A/B 基线对照实测）。
 
 ## 改动范围与消费者
