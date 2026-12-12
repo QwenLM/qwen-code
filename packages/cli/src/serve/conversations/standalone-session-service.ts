@@ -68,7 +68,7 @@ import {
 import {
   readLoadableConversationSession,
   type LoadableConversationSession,
-} from '../../runtime/live-session-source.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
   ConversationDirectoryIdentityError,
   isSameConversationPath,
