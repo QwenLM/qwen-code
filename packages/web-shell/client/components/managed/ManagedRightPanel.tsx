@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { GaugeIcon, PackageIcon } from 'lucide-react';
+import { GaugeIcon, LayersIcon, PackageIcon } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
+import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
 import { languageDirection, useI18n } from '../../i18n';
 import {
   RightPanelShell,
@@ -23,8 +24,10 @@ import {
 } from '../right-panel/RightPanelShell';
 import shellStyles from '../artifacts/ArtifactPanel.module.css';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
+import { ManagedContextUsagePanel } from './ManagedContextUsagePanel';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
 import { ManagedUsageTab } from './ManagedUsageTab';
+import { useManagedDiagnosticsText } from './managed-diagnostics-messages';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -52,6 +55,8 @@ export interface ManagedRightPanelHost {
   running: boolean;
   sessionId: string;
   clientId: string;
+  compression?: ContextCompressionControls;
+  contextRevision?: string;
 }
 
 export interface ManagedRightPanelTab {
@@ -76,7 +81,11 @@ export interface ManagedRightPanelProps {
   running: boolean;
   sessionId: string;
   clientId: string;
+  compression?: ContextCompressionControls;
+  contextRevision?: string;
   initialItemId?: string;
+  /** Contribution kind to open on mount; defaults to tool_results. */
+  initialKind?: string;
   onClose: () => void;
   restoreFocus?: () => void;
   /** Render as a drawer even on large screens (the wide task panel owns the dock). */
@@ -95,12 +104,16 @@ export function ManagedRightPanel({
   running,
   sessionId,
   clientId,
+  compression,
+  contextRevision,
   initialItemId,
+  initialKind,
   onClose,
   restoreFocus,
   floating = false,
 }: ManagedRightPanelProps) {
   const { t, language } = useI18n();
+  const diagnosticsText = useManagedDiagnosticsText();
   const canDock = useIsLargeScreen('(min-width: 1001px)') && !floating;
   const [tabs, setTabs] = useState<ManagedRightPanelTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -117,6 +130,8 @@ export function ManagedRightPanel({
     running,
     sessionId,
     clientId,
+    compression,
+    contextRevision,
   };
 
   const contributions = useMemo<ManagedRightPanelContribution[]>(
@@ -177,9 +192,39 @@ export function ManagedRightPanel({
             },
           ]
         : []),
+      // S5: one contribution, gated on the diagnostics capability/provider.
+      ...(capabilities?.diagnostics && provider.diagnostics
+        ? [
+            {
+              kind: 'context',
+              title: t('contextUsage.title'),
+              hint: diagnosticsText('description'),
+              icon: (
+                <LayersIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'context:usage',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) =>
+                panelHost.provider.diagnostics ? (
+                  <ManagedContextUsagePanel
+                    provider={panelHost.provider.diagnostics}
+                    sessionId={panelHost.sessionId}
+                    clientId={panelHost.clientId}
+                    compression={panelHost.compression}
+                    revision={panelHost.contextRevision}
+                  />
+                ) : null,
+            },
+          ]
+        : []),
       // S3–S8: add one contribution per slice here, from its own module.
     ],
-    [t, reader, capabilities, provider],
+    [t, diagnosticsText, reader, capabilities, provider],
   );
 
   const openTab = useCallback(
@@ -200,13 +245,26 @@ export function ManagedRightPanel({
   // Open on mount and when the requested scope changes — not when a lazy
   // catalog rebuilds `t` (and thus openTab), which would yank the user's
   // active tab back to the initial one.
-  const openedInitialRef = useRef<{ itemId?: string } | undefined>(undefined);
+  const openedInitialRef = useRef<
+    { itemId?: string; kind?: string } | undefined
+  >(undefined);
   useEffect(() => {
     const opened = openedInitialRef.current;
-    if (opened && opened.itemId === initialItemId) return;
-    openedInitialRef.current = { itemId: initialItemId };
-    openTab('tool_results', initialItemId);
-  }, [openTab, initialItemId]);
+    if (
+      opened &&
+      opened.itemId === initialItemId &&
+      opened.kind === initialKind
+    )
+      return;
+    openedInitialRef.current = { itemId: initialItemId, kind: initialKind };
+    const requested = initialKind ?? 'tool_results';
+    // Fall back to the first registered contribution when the requested kind
+    // is unavailable (e.g. tool_results on a diagnostics-only session).
+    const kind = contributions.some((entry) => entry.kind === requested)
+      ? requested
+      : contributions[0]?.kind;
+    if (kind) openTab(kind, initialItemId);
+  }, [openTab, initialItemId, initialKind, contributions]);
 
   const closeTab = (tabId: string) => {
     const index = tabs.findIndex((tab) => tab.id === tabId);

@@ -114,18 +114,11 @@ describe('ManagedRightPanel usage contribution', () => {
     );
   }
 
-  it('offers usage as the only action without tool results and opens the shared panel', async () => {
+  it('opens usage directly without tool results via the initial-kind fallback', async () => {
     const diagnostics = diagnosticsProvider();
     await render({ diagnostics } as ManagedAgentProvider);
-    const actions = emptyActions();
-    expect(actions).toBeTruthy();
-    expect(buttons(actions!).map((node) => node.textContent)).toEqual([
-      expect.stringContaining('Usage & Time'),
-    ]);
-    expect(document.body.querySelectorAll('[role="tab"]').length).toBe(0);
-    await act(async () => buttons(actions!)[0]!.click());
-    await act(async () => {});
-    await flush();
+    // S1 contract: initialKind falls back to the first registered contribution,
+    // so a diagnostics-only session opens usage directly (no empty state).
     const tabs = [...document.body.querySelectorAll('[role="tab"]')];
     expect(tabs.length).toBe(1);
     expect(tabs[0]!.textContent).toContain('Usage & Time');
@@ -171,6 +164,7 @@ describe('ManagedRightPanel usage contribution', () => {
     expect(items).toEqual([
       expect.stringContaining('Outputs'),
       expect.stringContaining('Usage & Time'),
+      expect.stringContaining('Context Usage'),
     ]);
   });
 
@@ -208,7 +202,7 @@ describe('ManagedRightPanel usage contribution', () => {
       diagnostics: diagnosticsProvider(),
     } as ManagedAgentProvider;
     await render(provider);
-    await act(async () => buttons(emptyActions()!)[0]!.click());
+    // The initial-kind fallback opens usage directly (no empty-state click).
     await flush();
     expect(document.body.querySelectorAll('[role="tab"]').length).toBe(1);
     await act(async () => {

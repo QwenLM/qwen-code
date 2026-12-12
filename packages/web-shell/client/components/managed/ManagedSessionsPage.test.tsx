@@ -8848,7 +8848,8 @@ describe('ManagedSessionsPage', () => {
     expect(statsTab?.getAttribute('aria-selected')).toBe('true');
     expect(getContextUsage).not.toHaveBeenCalled();
 
-    // Close dialog via Escape, then open via onOpenContextUsage -> Context tab.
+    // Close dialog via Escape, then open via onOpenContextUsage -> the shared
+    // right panel's Context Usage tab (S5), not the diagnostics dialog.
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       await flush();
@@ -8859,9 +8860,15 @@ describe('ManagedSessionsPage', () => {
     });
     const contextTab = [
       ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].find((tab) => tab.textContent === 'Context');
+    ].find((tab) => tab.textContent === 'Context Usage');
     expect(contextTab?.getAttribute('aria-selected')).toBe('true');
     expect(getContextUsage).toHaveBeenCalledTimes(1);
+    // The diagnostics dialog stays closed; the header button keeps its label.
+    expect(
+      [...document.querySelectorAll('[role="dialog"]')].some((dialog) =>
+        dialog.textContent?.includes('Session diagnostics'),
+      ),
+    ).toBe(false);
 
     // 3) Switching sessions aborts an in-flight getStatistics request and hides
     // the usage bar when the target session does not advertise diagnostics.
