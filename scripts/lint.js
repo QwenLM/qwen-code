@@ -153,9 +153,15 @@ export function getCachedArchiveInstaller({
           [ -z "$cache_tmp" ] || rm -f "$cache_tmp"
           echo "Warning: could not persist linter archive to ${cacheArchive}" >&2
         fi
+        cache_result=miss
+      else
+        cache_result=hit
       fi
       ${extract}
       test -x "${executable}"
+      if [ "$GITHUB_JOB" = lint_and_static ]; then
+        echo "::notice title=CI linter archive::$cache_result"
+      fi
   `;
 }
 

@@ -189,6 +189,7 @@ describe('linter directories', () => {
           CURL_LOG: curlLog,
           CORRUPT_DOWNLOAD: '0',
           FIXTURE_ARCHIVE: fixture,
+          GITHUB_JOB: 'lint_and_static',
         };
 
         expect(() =>
@@ -200,7 +201,9 @@ describe('linter directories', () => {
           'validator-passing plant',
         );
 
-        execSync(installer, { env });
+        expect(execSync(installer, { env, encoding: 'utf8' })).toContain(
+          '::notice title=CI linter archive::miss',
+        );
         expect(readFileSync(cacheArchive, 'utf8')).toBe('official archive');
         expect(readFileSync(executable, 'utf8')).toBe('official archive');
         expect(readFileSync(curlLog, 'utf8')).toBe('download\ndownload\n');
@@ -221,7 +224,9 @@ describe('linter directories', () => {
         rmSync(localArchive);
         rmSync(executable);
         rmSync(fixture);
-        execSync(installer, { env });
+        expect(execSync(installer, { env, encoding: 'utf8' })).toContain(
+          '::notice title=CI linter archive::hit',
+        );
         expect(readFileSync(executable, 'utf8')).toBe('official archive');
         expect(readFileSync(curlLog, 'utf8')).toBe('download\ndownload\n');
 
