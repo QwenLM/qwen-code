@@ -789,8 +789,9 @@ describe('ManagedTrajectoryView', () => {
     });
     await flush();
     await flush();
-    // The held read started before the settlement, so it need not carry it.
-    expect(getTranscript.mock.calls.length).toBeGreaterThan(before);
+    // The held read started before the settlement, so it need not carry it:
+    // exactly one make-up read lands once the window is idle.
+    expect(getTranscript.mock.calls.length).toBe(before + 1);
     expect(
       container.querySelector('[data-testid="trajectory-panel"]'),
     ).not.toBeNull();

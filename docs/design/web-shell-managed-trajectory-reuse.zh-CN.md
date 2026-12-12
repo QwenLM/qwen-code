@@ -219,8 +219,8 @@ sessionId 键控面板，跨会话 id 不冲突）。菜单项与空态动作由
   store 级隔离、bootstrap 回放、加载期落定、切换后落定）。F4 落地后迟到的
   settlement 守卫变得可观测：递增被推迟后，来自已离开会话的 bump 会重读新
   会话已空闲的窗口。
-- F4：loading 期间到达的递增保持未见过，落定在被持有的读取 resolving 后以
-  一次额外读取落地（探针 2 → 2 → 3）。
+- F4：loading 期间到达的递增保持未见过，落定在被持有的那次读取返回后，以
+  恰好一次额外读取落地（探针 2 → 2 → 3）。
 - F6/N2（本堆叠 PR 承载的 S2 契约）：移除无生产读者的 `usageSummary` 能力与
   `readManagedTrajectoryUsage`——用量面板自行读 `diagnostics.getStatistics`；
   终态判定每个分支都有隔离见证（四个子句变异体被杀）。
