@@ -483,6 +483,8 @@ export async function createReferenceDistribution({
   const systemdFiles = [
     'qwen-hosted-harness.service',
     'qwen-managed-agent-server.service',
+    'qwen-managed-upgrade.socket',
+    'qwen-managed-upgrade.service',
     'harness.env.example',
     'server.env.example',
     'README.md',
@@ -501,6 +503,8 @@ export async function createReferenceDistribution({
     'qwen-managed-agent-bootstrap.mjs',
     'qwen-managed-agent-upgrade',
     'qwen-managed-agent-upgrade.mjs',
+    'managed-web-upgrade.mjs',
+    'managed-upgrade-runner.mjs',
   ]) {
     await copy(
       root,
@@ -626,6 +630,8 @@ export async function createReferenceDistribution({
     `${rootName}/bin/qwen-managed-agent-bootstrap.mjs`,
     `${rootName}/bin/qwen-managed-agent-upgrade`,
     `${rootName}/bin/qwen-managed-agent-upgrade.mjs`,
+    `${rootName}/bin/managed-web-upgrade.mjs`,
+    `${rootName}/bin/managed-upgrade-runner.mjs`,
     `${rootName}/config/application.example.yml`,
     ...systemdFiles.map((file) => `${rootName}/systemd/${file}`),
   ]) {

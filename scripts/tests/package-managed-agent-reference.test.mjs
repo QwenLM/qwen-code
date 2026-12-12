@@ -62,6 +62,14 @@ async function fixture(root) {
       "workspace-shell-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED:false}'\n",
     'packages/managed-agent-server/distribution/config/application.example.yml':
       'template\n',
+    'packages/managed-agent-server/distribution/systemd/qwen-managed-upgrade.socket':
+      'socket\n',
+    'packages/managed-agent-server/distribution/systemd/qwen-managed-upgrade.service':
+      'service\n',
+    'packages/managed-agent-server/distribution/bin/managed-web-upgrade.mjs':
+      'web\n',
+    'packages/managed-agent-server/distribution/bin/managed-upgrade-runner.mjs':
+      'runner\n',
     'packages/managed-agent-server/distribution/systemd/qwen-managed-agent-server.service':
       '[Service]\nKillMode=process\n',
     'packages/managed-agent-server/distribution/systemd/qwen-hosted-harness.service':

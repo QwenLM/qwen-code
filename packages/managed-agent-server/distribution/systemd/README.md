@@ -7,6 +7,16 @@ control plane, and MySQL on the same trusted Linux host. These units manage the
 Harness and the control plane only; MySQL is outside their scope. Review every
 path and user before enabling them.
 
+## Optional: upgrade the host from Managed Web Shell
+
+Trusted single-host administration sites only. Downtime affects all tenants. This grants the proxy authority to trigger root operations, never ordinary sessions, workspace processes or client-supplied identity headers. Isolate untrusted same-origin content. Disabled by default.
+
+1. Use `/opt/qwen-managed-agent` for the live installation. As root, verify the release and matching Harness offline and publish the extracted directory atomically at `/opt/qwen-managed-agent-candidates/<version>/` with `manifest.json` at its root. Publication authorizes execution. No in-place changes, non-root writers or references to untrusted files. Use SemVer such as `0.1.0-alpha.1` or `x.y.z` without build metadata.
+2. Install five root-only executables in `/etc/qwen-managed-agent/upgrade-hooks/`. Each receives only the target version and stops the operation on nonzero exit. `preflight` checks configuration, units, V1 schema compatibility, backup space, matching Harness and existing credentials; reject manual migrations. `drain` blocks admission and waits for work to settle; `harness` switches the staged matching version and `harness.env`; `verify` checks installed versions, historical sessions and a real turn through trusted ingress; only `resume` restores traffic. Bound site operations, keep administration reachable and never log secrets.
+3. Copy `bin/qwen-managed-agent-upgrade.mjs`, `bin/managed-web-upgrade.mjs` and `bin/managed-upgrade-runner.mjs` to a separate `/usr/local/lib/qwen-managed-upgrade/` and both `qwen-managed-upgrade.*` units to `/etc/systemd/system/`. Check `/usr/bin/node` is Node 22+. Set `MANAGED_UPGRADE_ORIGIN=https://admin.example.org` in `/etc/qwen-managed-agent/upgrade.env` using the actual page origin without path or trailing slash. Root must control all files and parent directories.
+4. Set the socket's `SocketGroup` to a dedicated proxy group. Enforce deployment administrator authentication for `GET /managed-upgrade/v1/status` and `POST /managed-upgrade/v1/apply`, overwrite `X-Managed-Admin: 1`, preserve path, Origin and `X-Managed-Upgrade`, disable caching, CORS and POST retries and forward to `/run/qwen-managed-upgrade.sock`. Deny all other access. Run `systemctl daemon-reload` and `systemctl enable --now qwen-managed-upgrade.socket`.
+5. Check and confirm in Managed Web Shell. The service runs preflight, drain, stop, backup, install, Harness switch, start, verification and resume. Failure or interruption never triggers automatic rollback or retry. Check `journalctl -u qwen-managed-upgrade.service`; on failure the UI version is the pre-upgrade snapshot. Follow the deployment guide to reconcile database, state and both services manually. After recovery with no active job, stop the socket and service, move `/var/lib/qwen-managed-upgrade/state.json` aside and restart the socket. Update the independent coordinator separately when idle.
+
 ## Install
 
 1. Extract the distribution to `/opt/qwen-managed-agent`.
