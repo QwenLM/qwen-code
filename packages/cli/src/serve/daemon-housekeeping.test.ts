@@ -2258,4 +2258,91 @@ describe('daemon-housekeeping', () => {
       expect(fs.existsSync(outsideLog)).toBe(true);
     },
   );
+
+  it('skips an unrelated trusted workspace OpenAI cleanup for one pass when an unrelated untrusted symlink escapes to it (bounded residual)', async () => {
+    const trustedOpenAI = path.join(
+      wsB,
+      'logs',
+      'openai',
+      'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(trustedOpenAI, 45 * MS_PER_DAY, 'trusted-stale');
+
+    const unrelatedUntrusted = path.join(tempRoot, 'unrelated-untrusted');
+    fs.mkdirSync(path.join(unrelatedUntrusted, 'logs'), { recursive: true });
+    fs.symlinkSync(
+      path.join(wsB, 'logs', 'openai'),
+      path.join(unrelatedUntrusted, 'logs', 'openai'),
+      'dir',
+    );
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsB,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+          {
+            workspaceCwd: unrelatedUntrusted,
+            trusted: false,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: (cwd) =>
+          cwd === wsB
+            ? makeSettings({ openAILogRetentionDays: 30, isTrusted: true })
+            : makeSettings({ openAILogRetentionDays: 7, isTrusted: false }),
+      },
+      new AbortController().signal,
+    );
+
+    // Bounded residual: the unrelated untrusted escape causes a one-pass skip
+    // of the trusted workspace's shared logDir. Cleanup resumes on the next
+    // pass once the symlink is removed or the untrusted workspace unregisters.
+    expect(fs.existsSync(trustedOpenAI)).toBe(true);
+  });
+
+  it('does not abort the workspace loop when global openAILoggingDir is a non-string config value', async () => {
+    const wsBDebug = path.join(
+      fakeQwenDir,
+      'debug',
+      '44444444-4444-4444-8444-444444444444.txt',
+    );
+    seedFileWithAge(wsBDebug, 45 * MS_PER_DAY, 'stale-wsb-debug');
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+          {
+            workspaceCwd: wsB,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: (cwd, opts) => {
+          if (cwd === wsA && opts?.workspaceTrusted === true) {
+            throw new Error('corrupted wsA settings');
+          }
+          if (opts?.skipWorkspaceSettings === true) {
+            const s = makeSettings({}) as unknown as {
+              merged: { model: Record<string, unknown> };
+            };
+            s.merged.model = { openAILoggingDir: 123 };
+            return s as unknown as LoadedSettings;
+          }
+          return makeSettings({});
+        },
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(wsBDebug)).toBe(false);
+  });
 });

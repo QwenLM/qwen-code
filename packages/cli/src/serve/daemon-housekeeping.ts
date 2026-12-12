@@ -361,19 +361,26 @@ export async function runDaemonHousekeepingPass(
       } catch {
         // Keep resolved path when workspace root does not exist on disk.
       }
-      const knownCustomOpenAIDir =
+      const rawCustomOpenAIDir =
         ws.openAILoggingDir || globalSettings.merged.model?.openAILoggingDir;
+      const knownCustomOpenAIDir =
+        typeof rawCustomOpenAIDir === 'string' && rawCustomOpenAIDir.length > 0
+          ? rawCustomOpenAIDir
+          : undefined;
       for (const candidateCustomDir of new Set([
         knownCustomOpenAIDir,
         undefined,
       ])) {
-        let knownOpenAILogDir = resolve(
-          resolveOpenAILogDir(candidateCustomDir, canonicalWsCwd),
-        );
+        let knownOpenAILogDir: string;
         try {
+          knownOpenAILogDir = resolve(
+            resolveOpenAILogDir(candidateCustomDir, canonicalWsCwd),
+          );
           knownOpenAILogDir = realpathSync.native(knownOpenAILogDir);
         } catch {
-          // Keep nominal path when log directory does not exist yet.
+          // Non-string config or unresolvable path: keep nominal workspace root
+          // so the loop never aborts other workspaces' cleanup.
+          knownOpenAILogDir = resolve(canonicalWsCwd, 'logs', 'openai');
         }
         skippedOpenAILogDirs.add(knownOpenAILogDir);
         openAILogTargets.delete(knownOpenAILogDir);
