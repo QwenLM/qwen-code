@@ -40,6 +40,7 @@ export const DISPOSABLE_IGNORED_SUBPATHS: readonly string[] = [
   '.qwen/worktrees',
   '.qwen/tmp',
   '.qwen/cache',
+  '.turbo/cache',
   'target/debug',
   'target/release',
 ];
@@ -62,6 +63,12 @@ function normalizeDisposableSubpath(
   return posix;
 }
 
+// Cargo writes these files next to debug/ and release/. Never exempt the
+// entire target/ directory, which can also contain user deliverables.
+export function isCargoCacheFile(entry: string): boolean {
+  return /(?:^|\/)target\/(?:CACHEDIR\.TAG|\.rustc_info\.json)$/.test(entry);
+}
+
 /**
  * Returns whether a `git status --porcelain --ignored=matching` entry (`!!`)
  * is disposable build/cache or nested-worktree output.
@@ -70,6 +77,7 @@ export function isDisposableIgnoredEntry(
   entry: string,
   worktreeRoot?: string,
 ): boolean {
+  if (isCargoCacheFile(entry)) return true;
   const isDir = entry.endsWith('/');
   const trimmed = entry.replace(/\/+$/, '');
   if (trimmed.length === 0) return false;

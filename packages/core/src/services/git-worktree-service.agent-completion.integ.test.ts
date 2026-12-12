@@ -117,20 +117,55 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
   });
 
   it.each([
-    ['src/coverage/report.csv', true],
-    ['pkg/dist/index.js', false],
-    ['docs/result.csv', true],
-  ] as const)(
-    'classifies the ignored file %s at completion',
-    async (file, keep) => {
-      const wt = await createWorktree();
-      const output = path.join(wt, file);
-      await fs.mkdir(path.dirname(output), { recursive: true });
-      await fs.writeFile(output, 'output\n');
-      expect(status(wt)).toBe(`!! ${file}\0`);
-      await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(keep);
-    },
-  );
+    ['*.csv', 'src/coverage/report.csv', true],
+    ['**/dist/**', 'pkg/dist/index.js', false],
+    ['*.csv', 'docs/result.csv', true],
+    ['dist/**/*', 'dist/bundle.js', false],
+    ['coverage/lcov.info', 'coverage/lcov.info', false],
+    [
+      'node_modules/.package-lock.json',
+      'node_modules/.package-lock.json',
+      false,
+    ],
+    ['coverage\n!src/coverage/', 'src/coverage/coverage', true],
+    ['src/coverage/*.csv', 'src/coverage/report.csv', true],
+    ['target/', 'target/CACHEDIR.TAG', false],
+    ['target/', 'target/report.csv', true],
+    ['build/', 'build/report.csv', true],
+    ['out/', 'out/report.csv', true],
+    ['.turbo/', '.turbo/cache/task.tar.zst', false],
+  ] as const)('checks %s against %s', async (rule, file, keep) => {
+    await fs.writeFile(path.join(repo, '.gitignore'), rule + '\n');
+    git(repo, 'commit', '-qam', 'set ignore rule');
+    const wt = await createWorktree();
+    const output = path.join(wt, file);
+    await fs.mkdir(path.dirname(output), { recursive: true });
+    await fs.writeFile(output, 'output\n');
+    const entry = rule.endsWith('/') && !rule.includes('\n') ? rule : file;
+    expect(status(wt)).toBe(`!! ${entry}\0`);
+    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(keep);
+  });
+
+  it('checks every file in one batch of ignored build output', async () => {
+    const wt = await createWorktree();
+    await fs.mkdir(path.join(wt, 'pkg/dist'), { recursive: true });
+    await fs.writeFile(path.join(wt, 'pkg/dist/a.js'), 'a');
+    await fs.writeFile(path.join(wt, 'pkg/dist/b.js'), 'b');
+    expect(status(wt)).toBe('!! pkg/dist/a.js\0!! pkg/dist/b.js\0');
+    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(false);
+    await fs.writeFile(path.join(wt, 'src/coverage/report.csv'), 'report');
+    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(true);
+  });
+
+  it('waives a collapsed ignored directory containing only a deep link', async () => {
+    const wt = await createWorktree();
+    const parent = path.join(wt, 'pkg/docs/a/b');
+    await fs.mkdir(parent, { recursive: true });
+    await fs.symlink(repo, path.join(parent, 'link'), 'junction');
+    expect(status(wt)).toBe('!! pkg/docs/\0');
+    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(false);
+    await expect(worktreeHasWork(wt)).resolves.toBe(true);
+  });
 
   it('does not treat nested pkg/docs/ as the configured docs root', async () => {
     const wt = await createWorktree();

@@ -378,6 +378,27 @@ describe('cleanupStaleAgentWorktrees', () => {
     );
   });
 
+  it('reaps Cargo output but keeps a sibling report under target/', async () => {
+    await addIgnoreRule('target/');
+    const build = await createAgentWorktree('agent-aabbccd');
+    const report = await createAgentWorktree('agent-aabbcce');
+    for (const wt of [build, report]) {
+      await fs.mkdir(path.join(wt, 'target/debug'), { recursive: true });
+      await fs.writeFile(path.join(wt, 'target/debug/bin'), 'binary');
+      await fs.writeFile(path.join(wt, 'target/CACHEDIR.TAG'), 'cache');
+      await fs.writeFile(path.join(wt, 'target/.rustc_info.json'), '{}');
+    }
+    await fs.writeFile(path.join(report, 'target/report.csv'), 'keep');
+    await agePastCutoff(build);
+    await agePastCutoff(report);
+
+    expect(await cleanupStaleAgentWorktrees(repoRoot)).toBe(1);
+    await expect(fs.access(build)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(
+      await fs.readFile(path.join(report, 'target/report.csv'), 'utf8'),
+    ).toBe('keep');
+  });
+
   it('preserves a stale worktree holding a nested ignored directory outside the disposable set', async () => {
     const wtPath = await createAgentWorktree('agent-aabbccd');
     // `secret.env` matches at any depth; whether git collapses this to
