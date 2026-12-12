@@ -4188,6 +4188,9 @@ export class Session implements SessionContext {
         }
         return {
           sessionId: resp['sessionId'],
+          ...(typeof resp['worktreePath'] === 'string'
+            ? { worktreePath: resp['worktreePath'] }
+            : {}),
           ...(typeof resp['workspaceCwd'] === 'string'
             ? { workspaceCwd: resp['workspaceCwd'] }
             : {}),
