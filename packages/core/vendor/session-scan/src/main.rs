@@ -20,6 +20,7 @@ mod pr_commands;
 mod prompt_time;
 mod prune;
 mod search;
+mod search_text;
 mod sha256;
 mod usage;
 mod verify_prefix;
@@ -38,6 +39,7 @@ use crate::prune::{
     EXIT_CODE_LINE_TOO_LARGE,
 };
 use crate::search::cmd_search_sessions;
+use crate::search_text::{cmd_build_search_text, cmd_search_sessions_text, TextCacheOptions};
 use crate::sha256::{hex_decode, is_valid_prefix_chunk_size, DEFAULT_PREFIX_CHUNK_SIZE};
 use crate::usage::cmd_summarize_usage;
 use crate::verify_prefix::cmd_verify_prefix;
@@ -47,6 +49,10 @@ const SOURCE_SHA256: &str = match option_env!("QWEN_SESSION_SCAN_SOURCE_SHA256")
     None => "unknown",
 };
 
+/// Raw transcript bytes one background projection build may read. Bounds the
+/// disk work a single invocation can cause; later invocations continue.
+const DEFAULT_BUILD_SEARCH_TEXT_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(|s| s.as_str()) == Some("--source-sha256") {
@@ -54,7 +60,7 @@ fn main() {
         return;
     }
     if args.len() < 2 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -72,8 +78,11 @@ fn main() {
     let mut has_max_index_bytes = false;
     let mut query_stdin = false;
     let mut files_stdin = false;
+    let mut readline_unicode_separators = false;
     let mut since_date = String::new();
     let mut emit_hash = false;
+    let mut chunk_only = false;
+    let mut compact_turn_projection = false;
     let mut chunk_size: u64 = DEFAULT_PREFIX_CHUNK_SIZE;
     let mut has_chunk_size = false;
     let mut initial_linear_midstate: Option<String> = None;
@@ -87,6 +96,8 @@ fn main() {
     let mut expected_dev: Option<u64> = None;
     let mut expected_ino: Option<u64> = None;
     let mut max_bytes: Option<u64> = None;
+    let mut text_cache_dir: Option<String> = None;
+    let mut max_raw_files: Option<usize> = None;
 
     if subcmd == "summarize-usage" || subcmd == "scan-pr-commands" {
         let mut projects_dir: Option<String> = None;
@@ -125,6 +136,9 @@ fn main() {
                 "--manifest-stdin" if subcmd == "summarize-usage" => {
                     manifest_stdin = true;
                 }
+                "--readline-unicode-separators" if subcmd == "summarize-usage" => {
+                    readline_unicode_separators = true;
+                }
                 "--threads" => {
                     i += 1;
                     if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
@@ -146,6 +160,7 @@ fn main() {
                 since_ms,
                 omit_execution_ids,
                 manifest_stdin,
+                readline_unicode_separators,
             )
         } else {
             cmd_scan_pr_commands(threads, files_stdin)
@@ -158,7 +173,7 @@ fn main() {
     }
 
     if args.len() < 3 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -176,6 +191,28 @@ fn main() {
                 i += 1;
                 if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
                     max_files = v;
+                }
+            }
+            "--max-raw-files" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    Some(v) => max_raw_files = Some(v),
+                    None => {
+                        eprintln!("invalid --max-raw-files");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--text-cache-dir" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) if !v.is_empty() && !v.starts_with("--") => {
+                        text_cache_dir = Some(v.clone());
+                    }
+                    _ => {
+                        eprintln!("--text-cache-dir requires a directory");
+                        std::process::exit(2);
+                    }
                 }
             }
             "--cursor-mtime" => {
@@ -237,6 +274,12 @@ fn main() {
             }
             "--emit-hash" => {
                 emit_hash = true;
+            }
+            "--chunk-only" => {
+                chunk_only = true;
+            }
+            "--compact-turn-projection" => {
+                compact_turn_projection = true;
             }
             "--chunk-size" => {
                 i += 1;
@@ -373,6 +416,18 @@ fn main() {
         );
         std::process::exit(2);
     }
+    if compact_turn_projection && subcmd != "prune-transcript" {
+        eprintln!("--compact-turn-projection is only valid for prune-transcript");
+        std::process::exit(2);
+    }
+    if chunk_only
+        && (subcmd != "prune-transcript" || !emit_hash || initial_linear_midstate.is_some())
+    {
+        eprintln!(
+            "--chunk-only requires prune-transcript --emit-hash without --initial-linear-midstate"
+        );
+        std::process::exit(2);
+    }
     if subcmd != "verify-prefix"
         && (prefix_size.is_some()
             || expected_chunk_root.is_some()
@@ -403,6 +458,7 @@ fn main() {
     }
 
     if subcmd != "project-export"
+        && subcmd != "build-search-text"
         && (expected_session_id.is_some()
             || expected_size.is_some()
             || expected_dev.is_some()
@@ -410,9 +466,79 @@ fn main() {
             || max_bytes.is_some())
     {
         eprintln!(
-            "--expected-session-id/--expected-size/--expected-dev/--expected-ino/--max-bytes are only valid for project-export"
+            "--expected-session-id/--expected-size/--expected-dev/--expected-ino/--max-bytes are only valid for project-export or build-search-text"
         );
         std::process::exit(2);
+    }
+    if subcmd == "build-search-text"
+        && (expected_session_id.is_some()
+            || expected_size.is_some()
+            || expected_dev.is_some()
+            || expected_ino.is_some())
+    {
+        eprintln!("--expected-* are only valid for project-export");
+        std::process::exit(2);
+    }
+
+    if subcmd != "search-sessions-text"
+        && subcmd != "build-search-text"
+        && text_cache_dir.is_some()
+    {
+        eprintln!("--text-cache-dir is only valid for search-sessions-text or build-search-text");
+        std::process::exit(2);
+    }
+    if subcmd != "search-sessions-text" && max_raw_files.is_some() {
+        eprintln!("--max-raw-files is only valid for search-sessions-text");
+        std::process::exit(2);
+    }
+
+    if subcmd == "build-search-text" {
+        let cache_dir = match text_cache_dir.as_deref() {
+            Some(v) => v,
+            None => {
+                eprintln!("build-search-text requires --text-cache-dir");
+                std::process::exit(2);
+            }
+        };
+        match cmd_build_search_text(
+            target,
+            threads,
+            max_files,
+            max_bytes.unwrap_or(DEFAULT_BUILD_SEARCH_TEXT_MAX_BYTES),
+            std::path::PathBuf::from(cache_dir),
+        ) {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if subcmd == "search-sessions-text" {
+        let cache_dir = match text_cache_dir.as_deref() {
+            Some(v) => v,
+            None => {
+                eprintln!("search-sessions-text requires --text-cache-dir");
+                std::process::exit(2);
+            }
+        };
+        match cmd_search_sessions_text(
+            target,
+            threads,
+            max_files,
+            query_stdin,
+            TextCacheOptions {
+                dir: std::path::PathBuf::from(cache_dir),
+                max_raw_files: max_raw_files.unwrap_or(max_files),
+            },
+        ) {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
     }
 
     if subcmd == "project-export" {
@@ -449,6 +575,8 @@ fn main() {
                 max_line_bytes,
                 threads,
                 emit_hash,
+                chunk_only,
+                compact_turn: compact_turn_projection,
                 chunk_size,
                 initial_linear_midstate: initial_linear_midstate.as_deref(),
                 initial_tail_midstate: initial_tail_midstate.as_deref(),

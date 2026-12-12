@@ -42,6 +42,27 @@ publish_package() {
   )
 }
 
+post_reconcile_skip_comment() {
+  local issue_number="$1"
+  local issue_url="$2"
+  local release_version="$3"
+  local skip_reason="$4"
+  local body_file
+  body_file="$(mktemp)"
+  cat > "${body_file}" <<BODY
+The release completed successfully on a later attempt of this run.
+
+Release tag: ${release_version}
+Run: ${DETAILS_URL} (attempt ${RUN_ATTEMPT:-unknown})
+
+${skip_reason}
+BODY
+  gh issue comment "${issue_number}" --repo "${GH_REPO}" --body-file "${body_file}" || {
+    echo "::warning::Failed to comment on ${issue_url}; leaving it open."
+  }
+  rm -f "${body_file}"
+}
+
 case "${step}" in
   set-flags)
     release_is_nightly="false"
@@ -359,6 +380,12 @@ case "${step}" in
     node .release-workflow/scripts/check-release-tarball-exec-bits.mjs dist
     ;;
 
+  apply-macos-helpers)
+    node "$(dirname "$0")/../../scripts/macos-native-helpers.mjs" apply \
+      --signed-dir "${QWEN_MACOS_HELPERS_DIR:?}" \
+      --vendor-dir 'packages/core/vendor'
+    ;;
+
   build-archives)
     preview_args=""
     if [[ "${OPENTUI_PREVIEW_RELEASE_ENABLED}" == "true" ]]; then
@@ -368,6 +395,9 @@ case "${step}" in
     ;;
 
   publish-packages)
+    if [[ "${QWEN_REQUIRE_MACOS_NATIVE_SIGNING:-}" == "1" ]]; then
+      node "$(dirname "$0")/../../scripts/check-release-tarball-exec-bits.mjs" dist
+    fi
     native_ids="$(node "$(dirname "$0")/../../scripts/release-packages.mjs" --native-ids dist/package.json --verify-dir dist-native)"
     package_names="$(node "$(dirname "$0")/../../scripts/release-packages.mjs")"
     publish_args=(--access public "--tag=${NPM_TAG}" --no-git-checks --provenance)
@@ -394,6 +424,11 @@ case "${step}" in
       preview_args="--include-opentui-preview"
     fi
     npm run verify:installation-release -- --dir dist/standalone ${preview_args}
+    if [[ "${QWEN_REQUIRE_MACOS_NATIVE_SIGNING:-}" == "1" ]]; then
+      node "$(dirname "$0")/../../scripts/macos-native-helpers.mjs" verify-standalone \
+        --dir 'dist/standalone' \
+        --signed-dir "${QWEN_MACOS_HELPERS_DIR:?}"
+    fi
     ;;
 
   label-release-prs)
@@ -502,6 +537,7 @@ case "${step}" in
         "integration_none:${INTEGRATION_NONE_RESULT}" \
         "integration_docker:${INTEGRATION_DOCKER_RESULT}" \
         "audio_capture_prebuilds:${AUDIO_PREBUILDS_RESULT}" \
+        "macos_native_helpers:${MACOS_NATIVE_HELPERS_RESULT}" \
         "build_release:${BUILD_RELEASE_RESULT}" \
         "publish:${PUBLISH_RESULT}"; do
         name="${job%%:*}"
@@ -621,25 +657,103 @@ BODY
     # release.yml's.
     release_version="${RELEASE_VERSION:-${RELEASE_TAG:-unknown}}"
     title_prefix="${FAILURE_TITLE_PREFIX:-Release Failed for }"
+    repo_owner="${GH_REPO%/*}"
+    repo_name="${GH_REPO#*/}"
+    # Timeline cross-references, not `closedByPullRequestsReferences`: the
+    # latter only sees closing-keyword links, so an open PR citing the issue
+    # as `Refs #<n>` — the shape #19475 was filed for — stays invisible.
+    linked_pr_query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) { pageInfo { hasPreviousPage } nodes { __typename ... on CrossReferencedEvent { source { __typename ... on PullRequest { number state url } } } } } } } }'
     existing_issues="$(
       gh issue list --repo "${GH_REPO}" \
         --state open \
-        --search "\"${title_prefix}${release_version}\" in:title -linked:pr" \
+        --search "\"${title_prefix}${release_version}\" in:title" \
         --limit 30 \
-        --json number,url,labels,author,title,assignees \
+        --json number,url,labels,author,title \
       | jq -c --arg prefix "${title_prefix}" --arg version "${release_version}" \
         '[ .[] | select(.title | startswith($prefix + $version + " on ")) | select(.author.login == "app/github-actions") ]'
     )"
-    while read -r existing_issue; do
+    if [[ "${existing_issues}" == '[]' ]]; then
+      echo "No workflow-owned release-failure issue is open for ${release_version}; nothing to reconcile."
+      exit 0
+    fi
+    while IFS= read -r existing_issue; do
       [[ -z "${existing_issue}" ]] && continue
       issue_number="$(jq -r '.number' <<< "${existing_issue}")"
       issue_url="$(jq -r '.url' <<< "${existing_issue}")"
-      if (( $(jq -r '.assignees | length' <<< "${existing_issue}") > 0 )) || jq -e \
-        '(.labels // []) | map(.name) | any(. == "autofix/in-progress" or . == "status/need-information" or . == "status/need-retesting")' \
-        <<< "${existing_issue}" >/dev/null; then
-        echo "::warning::${issue_url} looks maintainer-owned; leaving it open."
+      # `status/ready-for-agent` and `autofix/approved` are deliberately not
+      # opt-outs: notify-failure files every release-failure issue carrying
+      # both, so honoring either would leave the whole population open and
+      # re-break #19475. Work actually under way carries `autofix/in-progress`.
+      opt_out_labels="$(
+        jq -r '(.labels // []) | map(.name) | map(select(. == "autofix/in-progress" or . == "status/need-information" or . == "status/need-retesting")) | unique | join(", ")' \
+          <<< "${existing_issue}"
+      )"
+      if [[ -n "${opt_out_labels}" ]]; then
+        echo "::notice::${issue_url} has opt-out label(s) (${opt_out_labels}); leaving it open."
+        post_reconcile_skip_comment \
+          "${issue_number}" \
+          "${issue_url}" \
+          "${release_version}" \
+          "Leaving this issue open because it has opt-out label(s): ${opt_out_labels}."
         continue
       fi
+
+      linked_pr_response=""
+      linked_pr_lookup_error=""
+      if ! linked_pr_response="$(
+        gh api graphql \
+          -f query="${linked_pr_query}" \
+          -f owner="${repo_owner}" \
+          -f name="${repo_name}" \
+          -F number="${issue_number}"
+      )"; then
+        linked_pr_lookup_error="gh api graphql failed while checking linked pull requests"
+      # Every filter below keys off source.__typename, so a source whose
+      # discriminator is missing or unrecognized would read as "no open PR".
+      elif ! jq -e '
+        (.data.repository.issue.timelineItems) as $timeline
+        | type == "object"
+        and ((.errors // []) | length == 0)
+        and ($timeline | type == "object")
+        and ($timeline.pageInfo.hasPreviousPage | type == "boolean")
+        and ($timeline.nodes | type == "array")
+        and ($timeline.nodes | all(type == "object" and (.source | (type == "object") and (.__typename | IN("PullRequest", "Issue")))))
+        and ([ $timeline.nodes[] | .source | select(.__typename == "PullRequest") ]
+             | all((.state | IN("OPEN", "MERGED", "CLOSED")) and (.url | type == "string" and length > 0)))
+      ' <<< "${linked_pr_response}" >/dev/null 2>&1; then
+        linked_pr_lookup_error="GraphQL response for linked pull requests was incomplete or returned errors"
+      fi
+
+      if [[ -z "${linked_pr_lookup_error}" ]]; then
+        open_linked_prs="$(
+          jq -r '[.data.repository.issue.timelineItems.nodes[] | .source | select(.__typename == "PullRequest" and .state == "OPEN") | .url] | unique | join(", ")' \
+            <<< "${linked_pr_response}"
+        )"
+        if [[ -n "${open_linked_prs}" ]]; then
+          echo "::notice::${issue_url} has open linked pull request(s) (${open_linked_prs}); leaving it open."
+          post_reconcile_skip_comment \
+            "${issue_number}" \
+            "${issue_url}" \
+            "${release_version}" \
+            "Leaving this issue open because it is linked to open pull request(s): ${open_linked_prs}."
+          continue
+        fi
+        if jq -e '.data.repository.issue.timelineItems.pageInfo.hasPreviousPage == true' \
+          <<< "${linked_pr_response}" >/dev/null; then
+          linked_pr_lookup_error="linked pull request list was truncated (hasPreviousPage=true)"
+        fi
+      fi
+
+      if [[ -n "${linked_pr_lookup_error}" ]]; then
+        echo "::warning::Could not verify linked pull requests for ${issue_url} (${linked_pr_lookup_error}); leaving it open."
+        post_reconcile_skip_comment \
+          "${issue_number}" \
+          "${issue_url}" \
+          "${release_version}" \
+          "Leaving this issue open because linked pull request status could not be verified (${linked_pr_lookup_error})."
+        continue
+      fi
+
       body_file="$(mktemp)"
       cat > "${body_file}" <<BODY
 The release completed successfully on a later attempt of this run, so the failure this issue reported is no longer current.
@@ -652,6 +766,7 @@ BODY
       gh issue comment "${issue_number}" --repo "${GH_REPO}" --body-file "${body_file}" || {
         echo "::warning::Failed to comment on ${issue_url}; closing regardless."
       }
+      rm -f "${body_file}"
       # Removed one at a time: `gh issue edit --remove-label` fails the whole call
       # when any label is absent, and an absent label must not block the close.
       for label in 'status/ready-for-agent' 'autofix/approved' 'autofix/in-progress'; do
@@ -661,24 +776,6 @@ BODY
         echo "::warning::Failed to close ${issue_url}; continuing with the remaining matches."
       }
     done < <(jq -c '.[]' <<< "${existing_issues}")
-    linked_issues="$(
-      gh issue list --repo "${GH_REPO}" \
-        --state open \
-        --search "\"${title_prefix}${release_version}\" in:title linked:pr" \
-        --limit 30 \
-        --json url,author,title \
-      | jq -c --arg prefix "${title_prefix}" --arg version "${release_version}" \
-        '[ .[] | select(.title | startswith($prefix + $version + " on ")) | select(.author.login == "app/github-actions") ]'
-    )" || {
-      echo "::warning::Failed to look up linked release-failure issues for ${release_version}."
-      exit 0
-    }
-    if [[ "${existing_issues}" == '[]' && "${linked_issues}" == '[]' ]]; then
-      echo "No workflow-owned release-failure issue is open for ${release_version}; nothing to reconcile."
-    fi
-    while read -r issue_url; do
-      echo "::notice::${issue_url} was not reconciled because it is linked to a pull request."
-    done < <(jq -r '.[].url' <<< "${linked_issues}")
     ;;
 
   publish-export-renderer)

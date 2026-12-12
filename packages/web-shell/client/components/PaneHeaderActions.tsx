@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
 import { useI18n } from '../i18n';
+import type { ChatPaneStatus } from './ChatPane';
 import styles from './ChatPane.module.css';
 
 /** Minimum width reserved for the truncating pane title. */
@@ -31,9 +32,17 @@ const INTERACTIVE_SELECTOR =
   'button, a[href], [role="button"], input[type="button"], input[type="submit"], summary';
 
 export interface PaneHeaderActionsProps {
+  /** Compact read-only metadata (e.g. branch / PR chips); hidden before actions collapse. */
+  meta?: ReactNode;
+  /**
+   * Live pane status. The header renders a status dot for non-idle states, and
+   * that dot sits outside every box this component observes — passing the
+   * status lets the width budget re-measure when the dot appears or disappears.
+   */
+  status?: ChatPaneStatus;
   /** Host-provided actions for this pane; omit or null when none. */
   children?: ReactNode;
-  /** Built-in trailing controls (e.g. close) that stay outside the overflow. */
+  /** Built-in trailing controls (e.g. open-in-chat, maximize, close) outside overflow. */
   trailing?: ReactNode;
 }
 
@@ -158,37 +167,55 @@ function slotIsActivatable(host: HTMLElement | null, index: number): boolean {
  * host components do not need to forward internal props.
  */
 export function PaneHeaderActions({
+  meta,
+  status,
   children,
   trailing,
 }: PaneHeaderActionsProps) {
   const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const metaRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const trailingRef = useRef<HTMLDivElement | null>(null);
+  const preferredMetaWidthRef = useRef(0);
   const preferredWidthRef = useRef(0);
+  const [hideMeta, setHideMeta] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const hasHostActions = children != null && children !== false;
-  const actionElements = hasHostActions ? flattenActionElements(children) : [];
+  const hasMeta = meta != null && meta !== false;
+  const actionElements =
+    children != null && children !== false
+      ? flattenActionElements(children)
+      : [];
+  const hasHostActions = actionElements.length > 0;
   const defaultActionLabel = t('splitView.defaultActionLabel');
 
   useLayoutEffect(() => {
     if (!hasHostActions) {
       preferredWidthRef.current = 0;
       setCollapsed(false);
-      return;
     }
+    if (!hasMeta) {
+      preferredMetaWidthRef.current = 0;
+      setHideMeta(false);
+    }
+    if (!hasHostActions && !hasMeta) return;
 
     const header = rootRef.current?.parentElement;
     if (!header) return;
 
     const update = () => {
+      if (metaRef.current) {
+        preferredMetaWidthRef.current = metaRef.current.scrollWidth;
+      }
       if (hostRef.current) {
         preferredWidthRef.current = hostRef.current.scrollWidth;
       }
-      const needed = preferredWidthRef.current;
-      // Skip until the host row has a real width — jsdom and the first paint
+      const neededMeta = hasMeta ? preferredMetaWidthRef.current : 0;
+      const neededHost = hasHostActions ? preferredWidthRef.current : 0;
+      // Skip until measured content has a real width — jsdom and the first paint
       // often report 0, which would otherwise force a false collapse.
-      if (needed === 0) {
+      if (neededHost === 0 && neededMeta === 0) {
+        setHideMeta(false);
         setCollapsed(false);
         return;
       }
@@ -198,8 +225,8 @@ export function PaneHeaderActions({
       const actionsStyle = rootRef.current
         ? getComputedStyle(rootRef.current)
         : null;
-      const actionsGap =
-        trailingWidth > 0 ? parseFloat(actionsStyle?.gap ?? '') || 0 : 0;
+      const actionsGap = parseFloat(actionsStyle?.gap ?? '') || 0;
+      const trailingGap = trailingWidth > 0 ? actionsGap : 0;
       const padding =
         (parseFloat(style.paddingLeft) || 0) +
         (parseFloat(style.paddingRight) || 0);
@@ -208,25 +235,39 @@ export function PaneHeaderActions({
       );
       const workspaceTagWidth = workspaceTag?.offsetWidth ?? 0;
       const workspaceTagGap = workspaceTagWidth > 0 ? headerGap : 0;
+      const statusDot = header.querySelector<HTMLElement>(
+        '[data-web-shell-pane-status]',
+      );
+      const statusDotWidth = statusDot?.offsetWidth ?? 0;
+      const statusDotGap = statusDotWidth > 0 ? headerGap : 0;
       const available =
         header.clientWidth -
         padding -
+        statusDotWidth -
+        statusDotGap -
         workspaceTagWidth -
         workspaceTagGap -
         TITLE_MIN_WIDTH_PX -
         trailingWidth -
         headerGap -
-        actionsGap;
-      setCollapsed(needed > available);
+        trailingGap;
+      const metaHostGap = neededMeta > 0 && neededHost > 0 ? actionsGap : 0;
+      setHideMeta(
+        neededMeta > 0 && neededMeta + neededHost + metaHostGap > available,
+      );
+      setCollapsed(neededHost > 0 && neededHost > available);
     };
 
     update();
     const observer = new ResizeObserver(update);
     observer.observe(header);
+    if (metaRef.current) observer.observe(metaRef.current);
     if (hostRef.current) observer.observe(hostRef.current);
     if (trailingRef.current) observer.observe(trailingRef.current);
     return () => observer.disconnect();
-  }, [hasHostActions]);
+    // The status dot is a sibling outside every observed box, so its
+    // appearance/disappearance changes the budget without resizing any of them.
+  }, [hasHostActions, hasMeta, status]);
 
   return (
     <div
@@ -234,6 +275,22 @@ export function PaneHeaderActions({
       className={styles.headerActions}
       data-testid="pane-header-actions"
     >
+      {hasMeta && (
+        <div
+          ref={metaRef}
+          className={
+            hideMeta ? styles.headerMetaHidden : styles.headerMetaInline
+          }
+          data-testid={
+            hideMeta ? 'pane-header-meta-hidden' : 'pane-header-meta'
+          }
+          data-web-shell-pane-meta=""
+          aria-hidden={hideMeta || undefined}
+        >
+          {meta}
+        </div>
+      )}
+
       {hasHostActions && (
         <div
           ref={hostRef}

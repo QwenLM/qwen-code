@@ -187,6 +187,10 @@ export async function runHostedWorkflowTurn(input: {
    * dispatch of the run, exactly as it governs the sibling text Turn. */
   readonly agentDefinition?: HostedAgentDefinition;
   readonly modelConfig?: HostedModelConfigReader;
+  /** The Session's pinned instruction layers, which every agent() dispatch
+   * carries in its system prompt as the sibling text Turn does. */
+  readonly userInstructions?: string;
+  readonly workspaceInstructions?: string;
 }): Promise<HostedHarnessModelResult> {
   // The pin binds the bytes that run: the launch's digest must equal the
   // script's own, or this Turn never starts (decision 2).
@@ -269,6 +273,15 @@ export async function runHostedWorkflowTurn(input: {
       if (model) throw new HostedModelUnavailableError(cause);
       throw cause;
     }
+    const instructions = [
+      input.userInstructions
+        ? `# User instructions\n\n${input.userInstructions}`
+        : undefined,
+      input.workspaceInstructions,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    if (instructions) config.setUserMemory(instructions);
     const handle = await WorkflowRunner.start({
       config,
       signal: input.signal,

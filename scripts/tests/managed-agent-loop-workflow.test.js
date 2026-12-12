@@ -43,6 +43,7 @@ describe('Managed loop CI coverage', () => {
         '!packages/**/__snapshots__/**',
         '!packages/**/__tests__/**',
         '!packages/cli/src/ui/**',
+        '!packages/serve/src/support/ui/voice/**',
         '!packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts',
         '.github/actions/**',
         '.github/workflows/managed-agent-loop.yml',

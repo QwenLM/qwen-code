@@ -12,20 +12,18 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { DEFAULT_COMMAND_OPTIONS } from './top-level-options.js';
 
-// top-level-options.ts mirrors core's ApprovalMode and AuthType as literals so
-// the bootstrap entry never pulls the core barrel into its import closure. Its
-// `satisfies` checks and Record witnesses catch a member core adds or removes,
-// but not a member whose VALUE or description core rewords — that would ship a
-// silently stale `qwen --help`. Tests carry no bootstrap cost, so they can
-// import core directly and pin the copies against the real thing.
+// top-level-options.ts imports core's leaf approval-mode and auth-type modules
+// directly so the bootstrap entry stays off the core barrel without duplicating
+// enum values or descriptions. Pin the resulting option choices, descriptions,
+// and display ordering here.
 describe('shared option definitions stay in sync with core', () => {
-  it('mirrors core ApprovalMode values in the --approval-mode choices', () => {
+  it('uses core ApprovalMode values in the --approval-mode choices', () => {
     expect(DEFAULT_COMMAND_OPTIONS['approval-mode'].choices).toEqual(
       APPROVAL_MODES,
     );
   });
 
-  it('mirrors core approval-mode descriptions in the --approval-mode help', () => {
+  it('uses core approval-mode descriptions in the --approval-mode help', () => {
     const expected = `Set the approval mode: ${APPROVAL_MODES.map(
       (mode) => `${mode} (${APPROVAL_MODE_INFO[mode].description})`,
     ).join(', ')}`;
@@ -33,13 +31,19 @@ describe('shared option definitions stay in sync with core', () => {
     expect(DEFAULT_COMMAND_OPTIONS['approval-mode'].description).toBe(expected);
   });
 
-  it('mirrors core AuthType values in the --auth-type choices', () => {
-    // Compared as sets: the help output deliberately lists these in a
-    // different order than core declares them, and that order is part of the
-    // pre-existing help text this PR keeps unchanged.
+  it('includes every core AuthType in the --auth-type choices in display order', () => {
     const choices: readonly string[] =
       DEFAULT_COMMAND_OPTIONS['auth-type'].choices;
 
     expect([...choices].sort()).toEqual([...Object.values(AuthType)].sort());
+    expect(choices).toEqual([
+      AuthType.USE_OPENAI,
+      AuthType.USE_OPENAI_RESPONSES,
+      AuthType.USE_ANTHROPIC,
+      AuthType.QWEN_OAUTH,
+      AuthType.QWEN_SUBSCRIPTION,
+      AuthType.USE_GEMINI,
+      AuthType.USE_VERTEX_AI,
+    ]);
   });
 });

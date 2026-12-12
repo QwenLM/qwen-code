@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPol
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.dao.PessimisticLockingFailureException;
@@ -241,6 +242,27 @@ final class JournalFencing {
                 + " AND lifecycle_protocol_version = 2", ManagedSchemaKeys.identity(sessionId), tenantId, sessionId).isEmpty()) {
             throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
         }
+    }
+
+    Timestamp requireNoLifecycleClaimAndNow(String tenantId, String sessionId) {
+        record ClaimAndNow(boolean claimed, Timestamp now) {
+        }
+        ClaimAndNow result = jdbc.query(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ?"
+                        + " AND operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE') AND tenant_id = ? AND session_id = ?"
+                        + " AND lifecycle_protocol_version = 2) THEN 1 ELSE 0 END AS has_v2_claim, "
+                        + ManagedSchemaTime.SQL_NOW + " AS database_now",
+                (row, index) -> new ClaimAndNow(
+                        row.getInt("has_v2_claim") == 1,
+                        ManagedSchemaTime.timestamp(row, "database_now")),
+                ManagedSchemaKeys.identity(sessionId), tenantId, sessionId).getFirst();
+        if (result.claimed()) {
+            throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
+        }
+        if (result.now() == null) {
+            throw new IllegalStateException("Database time is unavailable");
+        }
+        return result.now();
     }
 
     void requireOrdinaryAdmission(String tenantId, String sessionId) {

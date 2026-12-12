@@ -289,6 +289,25 @@ export interface BoundTargetResolution {
   excludedByAuthor?: boolean;
 }
 
+/**
+ * Rewrite a carrier's durable fan-out list against freshly resolved targets.
+ * The slot is the ROLE, so a finished mark is stamped onto the new target for
+ * that role, and a finished slot whose role did not re-resolve this pass is
+ * carried forward: the mark is the evidence that outlives the bounded ring,
+ * and dropping it lets a later pass re-claim a slot that already accepted.
+ */
+export function mergeFanoutSlots(
+  prev: NonNullable<InboundTaskRecord['fanout']>,
+  targets: BoundTargetResolution['targets'],
+): NonNullable<InboundTaskRecord['fanout']> {
+  const done = new Set(prev.flatMap((s) => (s.completed ? [s.role] : [])));
+  const roles = new Set(targets.map((t) => t.role));
+  return [
+    ...targets.map((t) => (done.has(t.role) ? { ...t, completed: true } : t)),
+    ...prev.filter((s) => s.completed && !roles.has(s.role)),
+  ];
+}
+
 export function selectLegacyBoundTargets(
   followers: readonly BoundFollowerCandidate[],
   watchGateExcludes: (

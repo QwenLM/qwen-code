@@ -63,6 +63,7 @@ import {
   rerunFloors,
   sameRepository,
   withWatchLock,
+  recordActivity,
   writeGateCursor,
   writeState,
   type AutofixPrGateCursor,
@@ -70,6 +71,7 @@ import {
   type FailingCheck,
   type UnansweredHead,
 } from './state.js';
+import type { ActivityKind } from './activity.js';
 import { remoteRef } from './worktree.js';
 import {
   assertNoFixInFlight,
@@ -2476,6 +2478,35 @@ function runGate(args: SnapshotArgs): void {
   // file, which `cleanup` removes with the watch; a gate with no session is
   // no watch's, and shares only the cursor.
   if (session !== '') markChecked(paths.checkedPath);
+  if (snapshot && session !== '') {
+    const changes: ActivityKind[] = [];
+    for (const { type } of snapshot.events) {
+      if (type === 'closed' || type === 'merged') changes.push(type);
+      if (type === 'ci_failed') changes.push('ciFailed');
+      if (
+        type === 'review' ||
+        type === 'review_thread' ||
+        type === 'issue_comment'
+      )
+        changes.push('review');
+      if (type === 'abandoned_fix') changes.push('abandoned');
+    }
+    if (changes.length) {
+      try {
+        withWatchLock(paths, args.pr, () => {
+          const current = readState(paths.statePath);
+          if (
+            current?.prNumber === args.pr &&
+            !staleTask(current, target, session, args.task)
+          ) {
+            recordActivity(paths, current, ...changes);
+          }
+        });
+      } catch {
+        // A busy or removed watch must not suppress the gate's output.
+      }
+    }
+  }
   if (snapshot) writeStdoutLine(JSON.stringify(snapshot));
 }
 

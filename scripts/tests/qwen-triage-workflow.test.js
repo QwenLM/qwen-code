@@ -1132,7 +1132,7 @@ describe('qwen-triage tmux workflow', () => {
     ).toBeLessThan(workflow.indexOf("- name: 'Checkout PR merge ref'"));
   });
 
-  it('treats the moved ANSI escaper as a tmux TUI surface', () => {
+  it('treats the moved ANSI escaper and voice modules as tmux TUI surfaces', () => {
     const resolveStep = stepIn('tmux-testing', 'Resolve PR and check state');
     const pattern = resolveStep.match(/grep -qE '([^']+)'/)?.[1];
     expect(pattern).toBeTruthy();
@@ -1153,6 +1153,14 @@ describe('qwen-triage tmux workflow', () => {
     expect(
       matches(['packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts']),
     ).toBe(true);
+    // So do the moved voice modules.
+    for (const file of [
+      'packages/serve/src/support/ui/voice/voice-stream-session.ts',
+      'packages/serve/src/support/ui/voice/qwen-asr-realtime-session.ts',
+      'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
+    ]) {
+      expect(matches([file])).toBe(true);
+    }
     // The old CLI path still matches.
     expect(matches(['packages/cli/src/ui/utils/textUtils.ts'])).toBe(true);
     // A CI-only change does not.
@@ -16470,7 +16478,7 @@ describe('qwen-triage verify Java toolchain', () => {
       /elif timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_WEBKIT_CLI" install webkit/,
     );
     expect(tools).toContain(
-      'timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip',
+      'timeout -k 30 300 qwen-apt-retry apt-get install -y --no-install-recommends util-linux zip',
     );
     expect(tools).toContain(
       "timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'",

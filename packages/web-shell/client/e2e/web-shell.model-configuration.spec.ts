@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 
 test('updates the current model badge when selecting from welcome settings', async ({
   page,
@@ -176,6 +176,17 @@ async function openModelSettings(
   await page.route('**/workspace/models', async (route) => {
     if (route.request().method() === 'GET') {
       await route.fulfill({ json: { models: configurations } });
+    } else {
+      await route.fallback();
+    }
+  });
+  await page.route('**/image-models', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        json: {
+          models: configurations.filter((entry) => entry.purpose === 'image'),
+        },
+      });
     } else {
       await route.fallback();
     }
@@ -572,6 +583,8 @@ test('retries role configurations after closing and reopening a failed picker', 
         : { json: { models: configurations } },
     );
   });
+  // Advisor Model is user-only and hidden on the Workspace tab.
+  await page.getByRole('tab', { name: 'User', exact: true }).click();
   await roleSetting(page, 'Advisor Model').getByRole('button').click();
   const picker = page.getByRole('listbox', { name: 'Set Advisor Model' });
   await expect(picker.getByRole('alert')).toContainText(
@@ -592,6 +605,9 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
   page,
 }, testInfo) => {
   const { daemon } = await openModelSettings(page, testInfo);
+  // Advisor Model is user-only; configure it on the User tab, then return to
+  // the Workspace tab for workspace-scoped Image/Voice model picks.
+  await page.getByRole('tab', { name: 'User', exact: true }).click();
   await roleSetting(page, 'Advisor Model').getByRole('button').click();
   const advisor = page.getByRole('listbox', { name: 'Set Advisor Model' });
   await expect(
@@ -612,7 +628,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
         .map((request) => request.body),
     )
     .toContainEqual({
-      scope: 'workspace',
+      scope: 'user',
       key: 'advisorModel',
       value: 'openai:configured-test-model\0https://second.example/v1',
     });
@@ -628,11 +644,12 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
         .map((request) => request.body),
     )
     .toContainEqual({
-      scope: 'workspace',
+      scope: 'user',
       key: 'advisorModel',
       value: '',
     });
 
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
   await roleSetting(page, 'Image Model').getByRole('button').click();
   const images = page.getByRole('listbox', { name: 'Set Image Model' });
   await expect(
@@ -816,15 +833,16 @@ test('edits a persisted context window, retries a failure, and resets to automat
   const { configurations } = await openModelSettings(page, testInfo);
   const reloadSettings = async () => {
     await page.reload();
-    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page).toHaveURL(/\/settings\?category=Model$/);
     await expect(page.getByTestId('inline-panel')).toHaveAttribute(
       'aria-label',
       'Settings',
     );
-    await page
-      .getByRole('navigation', { name: 'Settings' })
-      .getByRole('button', { name: /^Model/ })
-      .click();
+    await expect(
+      page
+        .getByRole('navigation', { name: 'Settings' })
+        .getByRole('button', { name: /^Model/ }),
+    ).toHaveAttribute('aria-current', 'page');
   };
   const configuration = configurations.find(
     (item) => item.key === 'configured-test-key',

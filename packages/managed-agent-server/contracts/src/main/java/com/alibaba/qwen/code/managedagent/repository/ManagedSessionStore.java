@@ -98,6 +98,10 @@ public interface ManagedSessionStore {
     public ToolResultResourceRef publishAgentInstructions(String tenantId,
             String workspaceId, String sessionId, String instructions);
 
+    /** Publishes one non-empty instruction layer a Session pins, content-addressed and idempotent. */
+    public ToolResultResourceRef publishSessionInstructions(String tenantId,
+            String workspaceId, String sessionId, String kind, String text);
+
     public ToolResultResourceRef publishAgentSkills(String tenantId,
             String workspaceId, String sessionId, List<Map<String, Object>> skills);
 

@@ -428,6 +428,21 @@ public class SurfaceAdmissionAcceptanceTest {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 503, "memory_disabled");
             }
+            case PERSONAL_INSTRUCTIONS -> {
+                expect(entry, null, 401, "actor_required");
+                expectAdmitted(entry, STRANGER);
+            }
+            case WORKSPACE_INSTRUCTIONS_READER -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "workspace_not_found");
+                expectAdmitted(entry, READER);
+            }
+            case WORKSPACE_INSTRUCTIONS_OPERATOR -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "workspace_not_found");
+                expect(entry, READER, 403, "workspace_forbidden");
+                expectAdmitted(entry, OPERATOR);
+            }
             case SESSION_WORKTREE -> {
                 expect(entry, null, 401, "actor_required");
                 if (entry.template().endsWith("/options")) {
@@ -2007,6 +2022,9 @@ public class SurfaceAdmissionAcceptanceTest {
                         : path.endsWith("/resources/read") ? ",\"resourceId\":\"missing\"" : "") + "}";
             }
             case MEMORY_STORE_CREATE, MEMORY_STORE_LIST -> "{}";
+            case WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_SET, DEFAULT_USER_INSTRUCTIONS_SET ->
+                    "{\"text\":\"probe\"}";
+            case WORKSPACE_INSTRUCTIONS_SYNC -> "{\"instructionFiles\":[]}";
             case STORE_MEMORY_QUERY -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\",\"writerGeneration\":1,\"operation\":\"binding\"}";
             case SESSION_WORKTREE -> "{\"workspaceId\":\"ws\",\"cwdRelative\":\".\",\"worktreeId\":\"worktree-probe\",\"idempotencyKey\":\"cleanup-probe\"}";
             case STORE_SNAPSHOT_PUBLISH -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\","

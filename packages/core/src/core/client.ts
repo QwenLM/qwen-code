@@ -14,13 +14,11 @@ import {
 import { isTopLevelSession } from '../agents/runtime/agent-context.js';
 import { logWorkflowKeyword } from '../telemetry/loggers.js';
 import { LoopType, WorkflowKeywordEvent } from '../telemetry/types.js';
-
 import {
   captureHookExecutionOwner,
   runWithHookExecutionOwner,
   type HookExecutionOwner,
 } from '../hooks/hook-execution-context.js';
-
 // External dependencies
 import type {
   Content,
@@ -124,7 +122,7 @@ import {
 
 // Services
 import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
+import type { AttributionSnapshot } from '../services/commitAttribution.js';
 import type {
   NotificationRecordPayload,
   UserPromptRecordPayload,
@@ -1040,9 +1038,9 @@ export class LlmClient {
     }
     if (lastSnapshot && typeof lastSnapshot === 'object') {
       try {
-        CommitAttributionService.getInstance().restoreFromSnapshot(
-          lastSnapshot as import('../services/commitAttribution.js').AttributionSnapshot,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .restoreFromSnapshot(lastSnapshot as AttributionSnapshot);
         debugLogger.debug('Restored attribution state from session snapshot');
       } catch {
         debugLogger.warn('Failed to restore attribution snapshot');
@@ -4954,13 +4952,12 @@ export class LlmClient {
         // turn. Counting them inflates the "N-shotted" label in the PR
         // attribution trailer (one user message becomes "10-shotted" when it
         // triggered ten tool calls).
-        const attributionService = CommitAttributionService.getInstance();
         // A prompt a Mod submitted is not one the user typed either.
         if (
           messageType === SendMessageType.UserQuery &&
           options?.submittedByMod === undefined
         ) {
-          attributionService.incrementPromptCount();
+          this.config.getCommitAttributionService?.().incrementPromptCount();
         }
 
         // record user/cron message for session management
@@ -5029,11 +5026,9 @@ export class LlmClient {
         // Attribution snapshots are recorded on every non-retry turn. File
         // history snapshots are created only at UserQuery boundaries; later
         // tool edits update that latest snapshot through trackEdit().
-        this.config
-          .getChatRecordingService()
-          ?.recordAttributionSnapshot(
-            CommitAttributionService.getInstance().toSnapshot(),
-          );
+        const snap = this.config.getCommitAttributionService?.().toSnapshot();
+        const recorder = this.config.getChatRecordingService();
+        if (snap) recorder?.recordAttributionSnapshot(snap);
 
         this.sessionTurnCount++;
 
@@ -5122,7 +5117,7 @@ export class LlmClient {
       // via the `compressed → ChatCompressed` bridge in turn.ts. Manual /compress
       // still calls tryCompressChat directly for the full reset (env refresh +
       // forceFullIdeContext flip).
-      const model = options?.modelOverride ?? this.config.getModel();
+      let model = options?.modelOverride ?? this.config.getModel();
       const sessionTokenLimit = this.config.getSessionTokenLimit();
       if (sessionTokenLimit > 0) {
         // An exact `\0` full-turn route selector resolves to its route before
@@ -5788,6 +5783,7 @@ export class LlmClient {
       attachedSnapshotSource = requestToSend;
       pushInitiated = true;
       agentOutput.beginResponse();
+      model = options?.modelOverride ?? this.config.getModel();
       const resultStream = turn.run(model, requestToSend, signal);
       let didUpdateIdeContextState = false;
       let steerInputSettled = false;
@@ -6056,7 +6052,9 @@ export class LlmClient {
         const contextUsage = buildContextUsage(
           this.config.getContentGeneratorConfig()?.contextWindowSize ??
             DEFAULT_TOKEN_LIMIT,
-          uiTelemetryService.getLastPromptTokenCount(),
+          this.getChat().peekLastPromptTokenCount?.(
+            Boolean(options?.modelOverride),
+          ) ?? 0,
         );
 
         const response = await messageBus.request<

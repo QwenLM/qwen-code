@@ -28,6 +28,17 @@ const ACCESS_LOG_REJECT_REFILL_PER_SECOND = 1;
 const ROUTE_MAX_BYTES = 2 * 1024;
 const SESSION_ID_MAX_BYTES = 256;
 const CLIENT_ID_MAX_BYTES = 256;
+// Steady-state conditional polling is aggregated instead of logged per
+// request: an idle Web Shell revalidates the same handful of routes every
+// few seconds, and one record per poll consumes the rotating log's retained
+// window without adding diagnostics. The window is flushed lazily by the
+// next poll after it elapses, so no timer is added to the daemon, and the
+// seal flushes whatever is left.
+const NOT_MODIFIED_WINDOW_MS = 60_000;
+// Distinct routes tracked per window. At saturation a new route evicts the
+// smallest counter into one overflow line, so unbounded paths cannot grow it.
+const NOT_MODIFIED_MAX_ROUTES = 32;
+const NOT_MODIFIED_OVERFLOW_ROUTE = '(other routes)';
 
 export const ACCESS_LOG_CONTROLLER_LOCAL = 'accessLogController';
 
@@ -60,6 +71,7 @@ export function markAccessLogError(
 }
 
 export interface AccessLogController {
+  /** Seals the middleware and flushes every pending access-log aggregate. */
   sealAndFlushSuppressed(): void;
 }
 
@@ -132,6 +144,12 @@ export function installAccessLogMiddleware(
   let rejectRefillBaseline = refillBaseline;
   const suppressed = emptySuppressedCounts();
   const suppressedRejects = emptySuppressedCounts();
+  const notModified = new Map<
+    string,
+    { polls: number; originalBytes?: number }
+  >();
+  let notModifiedOverflow = 0;
+  let notModifiedWindowStart: number | undefined;
 
   const refill = (): void => {
     const now = Math.max(monotonicNow(), refillBaseline);
@@ -163,13 +181,84 @@ export function installAccessLogMiddleware(
     return true;
   };
 
+  // A restored summary keeps charging its own budget's token, as the
+  // stable-rotation design requires; only the record that triggered the
+  // flush is free. The two budgets stay separate: releasing a reject summary
+  // must never spend an operator token.
+  const flushPendingSuppressed = (): void => {
+    if (suppressed.suppressed > 0 && tokens >= 1) {
+      tokens -= 1;
+      flushSuppressed(suppressed);
+    }
+  };
+
+  const flushPendingRejects = (): void => {
+    if (suppressedRejects.suppressed > 0 && rejectTokens >= 1) {
+      rejectTokens -= 1;
+      flushSuppressed(suppressedRejects);
+    }
+  };
+
+  const flushNotModified = (windowMs: number): void => {
+    if (!daemonLog || (notModified.size === 0 && notModifiedOverflow === 0)) {
+      return;
+    }
+    // Detach counts before emission so a logger throw cannot replay them.
+    const pending = [...notModified];
+    const pendingOverflow = notModifiedOverflow;
+    notModified.clear();
+    notModifiedOverflow = 0;
+    context.with(ROOT_CONTEXT, () => {
+      for (const [route, { polls, originalBytes }] of pending) {
+        daemonLog.info(
+          'access polls aggregated',
+          {
+            route,
+            ...(originalBytes !== undefined
+              ? { routeOriginalBytes: originalBytes }
+              : {}),
+            polls,
+            status: 304,
+            windowMs,
+          },
+          { accessLog: true },
+        );
+      }
+      if (pendingOverflow > 0) {
+        daemonLog.info(
+          'access polls aggregated',
+          {
+            route: NOT_MODIFIED_OVERFLOW_ROUTE,
+            polls: pendingOverflow,
+            status: 304,
+            windowMs,
+          },
+          { accessLog: true },
+        );
+      }
+    });
+  };
+
   const controller: AccessLogController = {
     sealAndFlushSuppressed: () => {
       if (sealed) return;
       sealed = true;
       try {
         flushSuppressed(suppressed);
+      } catch {
+        // Diagnostic logging must not prevent daemon shutdown.
+      }
+      try {
         flushSuppressed(suppressedRejects);
+      } catch {
+        // Diagnostic logging must not prevent daemon shutdown.
+      }
+      try {
+        flushNotModified(
+          notModifiedWindowStart === undefined
+            ? 0
+            : Math.max(0, Math.round(monotonicNow() - notModifiedWindowStart)),
+        );
       } catch {
         // Diagnostic logging must not prevent daemon shutdown.
       }
@@ -195,6 +284,75 @@ export function installAccessLogMiddleware(
         if (method === 'GET' && reqPath.endsWith('/events') && status === 200) {
           return;
         }
+        if (status === 304) {
+          // A revalidation is not a diagnostic the operator competes for, so
+          // it spends no token and is not counted as suppression. It still
+          // releases an already-pending loss summary: a client that drains
+          // the operator budget and then settles into conditional polling
+          // must not hide the dropped records for the rest of the run.
+          refill();
+          refillReject();
+          try {
+            flushPendingSuppressed();
+          } catch {
+            // A failed release must not skip the other diagnostics or count.
+          }
+          try {
+            flushPendingRejects();
+          } catch {
+            // A failed release must not skip the aggregate or its count.
+          }
+          const now = monotonicNow();
+          const elapsed =
+            notModifiedWindowStart === undefined
+              ? 0
+              : now - notModifiedWindowStart;
+          if (elapsed >= NOT_MODIFIED_WINDOW_MS) {
+            notModifiedWindowStart = now;
+            try {
+              flushNotModified(Math.round(elapsed));
+            } catch {
+              // The old counts are already reset; count the triggering poll.
+            }
+          } else if (notModifiedWindowStart === undefined) {
+            notModifiedWindowStart = now;
+          }
+          const pollRoute = truncateUtf8(
+            `${method} ${reqPath}`,
+            ROUTE_MAX_BYTES,
+          );
+          const seen = notModified.get(pollRoute.value);
+          if (seen !== undefined) {
+            seen.polls += 1;
+            if (pollRoute.originalBytes !== undefined) {
+              seen.originalBytes = pollRoute.originalBytes;
+            }
+          } else {
+            if (notModified.size >= NOT_MODIFIED_MAX_ROUTES) {
+              // Keep frequent routes against one-shot paths; evicted counts
+              // join the existing overflow rather than a second record.
+              let victim:
+                | [string, { polls: number; originalBytes?: number }]
+                | undefined;
+              for (const entry of notModified) {
+                if (victim === undefined || entry[1].polls < victim[1].polls) {
+                  victim = entry;
+                }
+              }
+              if (victim !== undefined) {
+                notModified.delete(victim[0]);
+                notModifiedOverflow += victim[1].polls;
+              }
+            }
+            notModified.set(pollRoute.value, {
+              polls: 1,
+              ...(pollRoute.originalBytes !== undefined
+                ? { originalBytes: pollRoute.originalBytes }
+                : {}),
+            });
+          }
+          return;
+        }
         refill();
         refillReject();
         const isPreAuthReject = Boolean(
@@ -205,20 +363,14 @@ export function installAccessLogMiddleware(
         // Select the accumulator and the budget BEFORE flushing: a reject
         // flood must never spend an operator token, not even on the flush.
         if (isPreAuthReject) {
-          if (suppressedRejects.suppressed > 0 && rejectTokens >= 1) {
-            rejectTokens -= 1;
-            flushSuppressed(suppressedRejects);
-          }
+          flushPendingRejects();
           if (rejectTokens < 1) {
             countSuppressed(suppressedRejects, status);
             return;
           }
           rejectTokens -= 1;
         } else {
-          if (suppressed.suppressed > 0 && tokens >= 1) {
-            tokens -= 1;
-            flushSuppressed(suppressed);
-          }
+          flushPendingSuppressed();
           if (tokens < 1) {
             countSuppressed(suppressed, status);
             return;

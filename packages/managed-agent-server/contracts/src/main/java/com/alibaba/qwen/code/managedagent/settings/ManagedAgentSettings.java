@@ -188,6 +188,7 @@ public interface ManagedAgentSettings {
         public Duration getStreamTimeout();
         public Duration getBatchInterval();
         public Duration getMaterializeInterval();
+        public Duration getDeltaMaterializeDelay();
         public int getBatchMaxEvents();
         public int getBatchMaxBytes();
         public boolean isReplayFloorEnabled();
@@ -297,5 +298,9 @@ public interface ManagedAgentSettings {
         public boolean isEnabled();
         public String getEndpoints();
         public String getTopic();
+        public String getNamespace();
+        public boolean isSslEnabled();
+        public String getAccessKey();
+        public String getSecretKey();
     }
 }

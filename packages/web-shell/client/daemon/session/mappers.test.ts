@@ -18,6 +18,7 @@ import {
   getConfigOptionsUpdate,
   mapWorkflowMode,
   getPlanExecutionMode,
+  getReplayContextUsage,
   getReplayTokenCount,
   getReplayTokenUsage,
   mapProviderStatus,
@@ -674,6 +675,93 @@ describe('getReplayTokenCount', () => {
     expect(
       getReplayTokenCount([usageEvent(1, { inputTokens: 500 }), throwing]),
     ).toBe(500);
+  });
+});
+
+describe('usage_update context window mapping', () => {
+  const usageUpdateEvent = (
+    id: number,
+    fields: Record<string, unknown>,
+    meta?: Record<string, unknown>,
+  ): DaemonEvent =>
+    ({
+      id,
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'usage_update',
+          ...fields,
+          ...(meta ? { _meta: meta } : {}),
+        },
+      },
+    }) as unknown as DaemonEvent;
+
+  it('restores latest main-session used and size from replay usage_update and skips subagents', () => {
+    expect(
+      getReplayContextUsage([
+        usageUpdateEvent(1, { used: 12_906, size: 1_000_000 }),
+        usageUpdateEvent(2, { used: 12_932, size: 1_000_000 }),
+        usageUpdateEvent(
+          3,
+          { used: 500, size: 128_000 },
+          { parentToolCallId: 'sub-1' },
+        ),
+      ]),
+    ).toEqual({ tokenCount: 12_932, contextWindow: 1_000_000 });
+  });
+
+  it('restores context usage across turn_complete and partial replay updates', () => {
+    const usageUpdate = usageUpdateEvent(1, { used: 12_000, size: 64_000 });
+    const turnComplete = {
+      id: 2,
+      v: 1,
+      type: 'turn_complete',
+      promptId: 'turn_1',
+      data: {
+        stopReason: 'end_turn',
+        _meta: { usageUpdate: { used: 16_000, size: 80_000 } },
+      },
+    } as unknown as DaemonEvent;
+
+    expect(getReplayContextUsage([usageUpdate, turnComplete])).toEqual({
+      tokenCount: 16_000,
+      contextWindow: 80_000,
+    });
+    expect(
+      getReplayContextUsage([
+        usageUpdate,
+        turnComplete,
+        usageUpdateEvent(3, { used: 18_000 }),
+      ]),
+    ).toEqual({ tokenCount: 18_000, contextWindow: 80_000 });
+  });
+
+  it('updates connection tokenCount and contextWindow on live usage_update', () => {
+    const next = applyEvent(
+      { status: 'connected', workspaceCwd: '/workspace' },
+      usageUpdateEvent(10, { used: 12_932, size: 1_000_000 }),
+    );
+    expect(next.tokenCount).toBe(12_932);
+    expect(next.contextWindow).toBe(1_000_000);
+  });
+
+  it('updates connection tokenCount and contextWindow from turn_complete _meta.usageUpdate', () => {
+    const next = applyEvent(
+      { status: 'connected', workspaceCwd: '/workspace' },
+      {
+        id: 7,
+        v: 1,
+        type: 'turn_complete',
+        promptId: 'turn_1',
+        data: {
+          stopReason: 'end_turn',
+          _meta: { usageUpdate: { used: 15_400, size: 1_000_000 } },
+        },
+      } as unknown as DaemonEvent,
+    );
+    expect(next.tokenCount).toBe(15_400);
+    expect(next.contextWindow).toBe(1_000_000);
   });
 });
 

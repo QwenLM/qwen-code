@@ -74,6 +74,7 @@ describe('Hosted Harness private contract', () => {
         'input-attachments/1',
         'session-skills/1',
         'session-skills/2',
+        'managed-instructions/1',
         'workspace-shell-mcp/1',
         'session-mcp-management/1',
         'client-files/1',

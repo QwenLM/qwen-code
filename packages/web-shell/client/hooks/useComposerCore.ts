@@ -88,10 +88,8 @@ import {
 } from '../hooks/useInputHistory';
 import { useRemoteInputHistory } from './useRemoteInputHistory';
 import type { DaemonInputHistoryKind } from '../daemon/workspace/types';
-import {
-  MAX_INPUT_HISTORY_ENTRY_CHARS,
-  type RankedInputHistoryMatch,
-} from '@qwen-code/qwen-code-core/utils/input-history.js';
+import { MAX_INPUT_HISTORY_ENTRY_CHARS } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import type { RankedInputHistoryMatch } from '../utils/inputHistoryTypes';
 import {
   isBuiltinProviderEnabled,
   useAtMentionMenu,
@@ -765,6 +763,13 @@ export interface EditorHandle extends WebShellComposerApi {
   retainDraftDuringSessionCreation<T>(
     operation: (onSessionAllocated: (sessionId: string) => void) => Promise<T>,
   ): Promise<T>;
+  /**
+   * Arms carrying an unsent session-less draft across the next workspace scope
+   * change when the target workspace has no stored draft of its own. Resolves
+   * once the target's persisted attachments have been read, so callers must
+   * await it before switching scope.
+   */
+  carryDraftToWorkspace?(nextScopeKey: string | undefined): Promise<void>;
   clearText(): void;
   focus(): void;
   getText(): string;
@@ -1428,6 +1433,7 @@ export interface MobileComposerBackend {
     event?: React.FocusEvent<HTMLTextAreaElement>,
     options?: { keepSlashMenu?: boolean },
   ) => void;
+  onFocus?: () => void;
   placeholder: string;
 }
 
@@ -1664,6 +1670,7 @@ export function useComposerCore(
   const draftSessionAssignmentRef = useRef<ComposerDraftAssignment | undefined>(
     undefined,
   );
+  const pendingDraftTransferTargetRef = useRef<string | undefined>(undefined);
   const unscopedDraftEditedRef = useRef(false);
   const saveCurrentDraftRef = useRef<() => void>(() => undefined);
   const scheduleDraftSaveRef = useRef<() => void>(() => undefined);
@@ -3941,6 +3948,15 @@ export function useComposerCore(
     ],
   );
 
+  // Counts focus arrivals on the rendered editor. A submit compares it with
+  // its commit-time value so a composer the user re-focused after sending
+  // keeps its keyboard. Disabling the input during session creation drops
+  // focus natively without a focus event, so it does not disturb the count.
+  const editorFocusCountRef = useRef(0);
+  const handleMobileFocus = useCallback(() => {
+    editorFocusCountRef.current += 1;
+  }, []);
+
   const handleMobileBlur = useCallback(
     (
       _event?: React.FocusEvent<HTMLTextAreaElement>,
@@ -4018,6 +4034,34 @@ export function useComposerCore(
     observer.observe(el);
     mobileTextareaResizeObserverRef.current = { el, observer };
   }, [isTouchComposer, mobileText]);
+
+  const pendingTouchBlurRef = useRef(false);
+  const [touchBlurSeq, setTouchBlurSeq] = useState(0);
+
+  // Defer touch blur until after React commits the cleared value to the DOM so
+  // WebKit/iOS IMEs cannot resurrect the just-submitted text on blur.
+  const scheduleTouchKeyboardDismiss = useCallback(() => {
+    if (!isCoarsePointerDevice()) return;
+    pendingTouchBlurRef.current = true;
+    setTouchBlurSeq((seq) => seq + 1);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!pendingTouchBlurRef.current) return;
+    pendingTouchBlurRef.current = false;
+    const view = viewRef.current;
+    const editors = view
+      ? [view.contentDOM]
+      : [expandedTextareaRef.current, mobileTextareaRef.current];
+    for (const editor of editors) {
+      if (!editor) continue;
+      const active = getShadowAwareActiveElement(editor);
+      if (active instanceof HTMLElement && editor.contains(active)) {
+        active.blur();
+        return;
+      }
+    }
+  }, [touchBlurSeq]);
 
   const getFollowupCompletionForSubmit = (text: string) => {
     const followup = followupStateRef.current;
@@ -4163,6 +4207,7 @@ export function useComposerCore(
       inputHistoryWorkspaceCwd: inputHistoryTargetRef.current?.workspaceCwd,
     };
     const draftTextAtSubmit = editorText;
+    const editorFocusCountAtSubmit = editorFocusCountRef.current;
     const submittedMigratedHistory =
       historyBrowseActiveRef.current &&
       sharedDraftRef.current?.showingMigratedHistory;
@@ -4286,6 +4331,21 @@ export function useComposerCore(
           clearComposerDraftIfMatches(key, draftTextAtSubmit);
           forgetDraftAttachments(key);
         }
+        const composerText =
+          viewRef.current?.state.doc.toString() ?? mobileTextRef.current;
+        if (
+          composerMountedRef.current &&
+          submissionIdentity.sessionId === undefined &&
+          editorFocusCountRef.current === editorFocusCountAtSubmit &&
+          (composerText === '' || composerText === draftTextAtSubmit)
+        ) {
+          // An accepted first prompt leaves the welcome composer focused on
+          // the session it created, so it dismisses like an in-session send.
+          // A composer the user re-focused since submitting — including one
+          // they switched to another session to type in — or that already
+          // holds a newer draft keeps its keyboard.
+          scheduleTouchKeyboardDismiss();
+        }
         recordSlashHistory();
         return;
       }
@@ -4307,6 +4367,7 @@ export function useComposerCore(
         // draft so later editor saves and session switches also preserve it.
         setSlashMenu(null);
         applySharedDraftRef.current(shared.session, 'content', true);
+        scheduleTouchKeyboardDismiss();
         return;
       }
       historyBrowseActiveRef.current = false;
@@ -4341,6 +4402,11 @@ export function useComposerCore(
         mobileSelectionRef.current = [0, 0];
         pendingMobileCaretRef.current = null;
         closeAtMenu();
+      }
+      // A composer the user re-focused while admission was pending is being
+      // typed into again; dismissing it would close the keyboard under them.
+      if (editorFocusCountRef.current === editorFocusCountAtSubmit) {
+        scheduleTouchKeyboardDismiss();
       }
     };
     const accepted = onSubmitRef.current(
@@ -5144,7 +5210,11 @@ export function useComposerCore(
     if (restoredReferences.length)
       view.dispatch({ effects: restoredReferences });
     const handleDraftBlur = () => saveCurrentDraftRef.current();
+    const handleDraftFocus = () => {
+      editorFocusCountRef.current += 1;
+    };
     view.dom.addEventListener('blur', handleDraftBlur, true);
+    view.dom.addEventListener('focus', handleDraftFocus, true);
     // Programmatic (non-gesture) focus is suppressed on touch devices even
     // when CodeMirror is forced via ?composer=codemirror: on iOS it claims
     // document.activeElement without opening the keyboard, and later taps may
@@ -5168,6 +5238,7 @@ export function useComposerCore(
 
     return () => {
       view.dom.removeEventListener('blur', handleDraftBlur, true);
+      view.dom.removeEventListener('focus', handleDraftFocus, true);
       saveCurrentDraftRef.current();
       view.dispatch({ effects: clearInlineTagsEffect.of() });
       view.destroy();
@@ -5305,18 +5376,65 @@ export function useComposerCore(
       return;
     }
 
-    if (draftStorageChanged) resetImageIngestion(true, keepUploads);
-    endBrowseAndSearch();
-
+    const pendingTransferTarget = draftStorageChanged
+      ? pendingDraftTransferTargetRef.current
+      : undefined;
+    if (draftStorageChanged) {
+      pendingDraftTransferTargetRef.current = undefined;
+    }
     const currentText = view
       ? view.state.doc.toString()
       : mobileTextRef.current;
+    const storedReferenceDraft =
+      draftStorageChanged && (view || isTouchComposer)
+        ? loadComposerDraftData(
+            composerDraftStorageKey,
+            isTouchComposer && persistFileReferencesRef.current,
+          )
+        : null;
+    const storedDraft = storedReferenceDraft?.text ?? null;
+    const targetSharedAttachments =
+      draftStorageChanged && composerDraftStorageKey !== undefined
+        ? findComposerDraftSession(composerDraftStorageKey)?.attachments
+        : undefined;
+    const targetHasStoredDraft = Boolean(
+      (storedReferenceDraft &&
+        (storedReferenceDraft.text.length > 0 ||
+          storedReferenceDraft.inlineTags.length > 0 ||
+          storedReferenceDraft.tags.length > 0)) ||
+        (targetSharedAttachments &&
+          (targetSharedAttachments.images.length > 0 ||
+            targetSharedAttachments.files.length > 0)),
+    );
+    const currentHasDraft =
+      currentText.length > 0 ||
+      previousAttachments.images.length > 0 ||
+      previousAttachments.files.length > 0;
+    const transferDraftToTarget =
+      draftStorageChanged &&
+      pendingTransferTarget !== undefined &&
+      pendingTransferTarget === composerDraftStorageKey &&
+      !wasBrowsingHistory &&
+      !wasSearchingHistory &&
+      previousDraftIdentity.sessionId === undefined &&
+      sessionId === undefined &&
+      currentHasDraft &&
+      !targetHasStoredDraft;
+
+    if (draftStorageChanged) resetImageIngestion(true, keepUploads);
+    endBrowseAndSearch();
+
     if (draftStorageChanged && !wasBrowsingHistory && !wasSearchingHistory) {
-      saveComposerDraft(
-        previousDraftIdentity.storageKey,
-        currentText,
-        previousReferences,
-      );
+      if (transferDraftToTarget) {
+        saveComposerDraft(previousDraftIdentity.storageKey, '');
+        forgetDraftAttachments(previousDraftIdentity.storageKey);
+      } else {
+        saveComposerDraft(
+          previousDraftIdentity.storageKey,
+          currentText,
+          previousReferences,
+        );
+      }
     }
     if (draftStorageChanged) {
       draftIdentityRef.current = {
@@ -5330,11 +5448,6 @@ export function useComposerCore(
 
     if (!draftStorageChanged || (!view && !isTouchComposer)) return;
 
-    const storedReferenceDraft = loadComposerDraftData(
-      composerDraftStorageKey,
-      isTouchComposer && persistFileReferencesRef.current,
-    );
-    const storedDraft = storedReferenceDraft?.text ?? null;
     const resolvingUnscopedDraft =
       !wasBrowsingHistory &&
       !wasSearchingHistory &&
@@ -5347,37 +5460,41 @@ export function useComposerCore(
       resolvingUnscopedDraft &&
       (unscopedDraftEditedRef.current || storedDraft === null);
     unscopedDraftEditedRef.current = false;
-    const nextText = adoptUnscopedInMemoryDraft
-      ? currentText
-      : (storedDraft ?? '');
-    if (adoptUnscopedInMemoryDraft) {
+    const carryCurrentDraft =
+      adoptUnscopedInMemoryDraft || transferDraftToTarget;
+    const nextText = carryCurrentDraft ? currentText : (storedDraft ?? '');
+    if (carryCurrentDraft) {
       saveComposerDraft(
         composerDraftStorageKey,
         currentText,
-        referenceDraft(view),
+        adoptUnscopedInMemoryDraft ? referenceDraft(view) : undefined,
       );
     }
 
-    if (view && !adoptUnscopedInMemoryDraft && composerDraftStorageKey) {
+    if (view && !carryCurrentDraft && composerDraftStorageKey) {
       restoreDraftAttachments(
         composerDraftStorageKey,
         storedReferenceDraft ?? { text: '', inlineTags: [], tags: [] },
       );
     } else {
       const nextTags =
-        persistFileReferencesRef.current && !adoptUnscopedInMemoryDraft
+        persistFileReferencesRef.current && !carryCurrentDraft
           ? (storedReferenceDraft?.tags ?? [])
           : [];
       setComposerTags(nextTags);
       if (view && !adoptUnscopedInMemoryDraft) {
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: nextText },
+          changes: transferDraftToTarget
+            ? undefined
+            : { from: 0, to: view.state.doc.length, insert: nextText },
           effects: clearInlineTagsEffect.of(),
-          selection: { anchor: nextText.length },
+          selection: transferDraftToTarget
+            ? undefined
+            : { anchor: nextText.length },
         });
       } else if (!view) {
         setMobileText(nextText);
-        if (!adoptUnscopedInMemoryDraft) {
+        if (!carryCurrentDraft) {
           mobileSelectionRef.current = [nextText.length, nextText.length];
           pendingMobileCaretRef.current = null;
           setSlashMenu(null);
@@ -5385,7 +5502,7 @@ export function useComposerCore(
       }
       restoreDraftAttachments(composerDraftStorageKey);
     }
-    if (resolvingUnscopedDraft) {
+    if (resolvingUnscopedDraft || transferDraftToTarget) {
       // Read first so in-memory additions merge with an attachment-only archive.
       if (
         previousAttachments.images.length > 0 ||
@@ -5716,6 +5833,7 @@ export function useComposerCore(
   // ---- Imperative methods ----
 
   const focus = useCallback(() => {
+    pendingTouchBlurRef.current = false;
     if (isTouchComposer) {
       (expandedTextareaRef.current ?? mobileTextareaRef.current)?.focus();
       return;
@@ -6689,6 +6807,7 @@ export function useComposerCore(
         setPastedFiles([]);
         forgetDraftAttachments(draftStorageKey);
         replaceEditorText('');
+        scheduleTouchKeyboardDismiss();
       };
       const accepted = onSubmitRef.current(
         `!${text}`,
@@ -6717,6 +6836,7 @@ export function useComposerCore(
       isTouchComposer,
       replaceEditorText,
       restoreSelectedHistoryMatch,
+      scheduleTouchKeyboardDismiss,
       setShellMode,
       submitGuardsBlock,
     ],
@@ -6961,6 +7081,26 @@ export function useComposerCore(
     },
     [],
   );
+  const carryDraftToWorkspace = useCallback(
+    async (nextScopeKey: string | undefined) => {
+      if (composerIdentityRef.current.sessionId !== undefined) return;
+      const nextKey = getComposerDraftStorageKey(undefined, nextScopeKey);
+      if (!nextKey || nextKey === composerIdentityRef.current.draftStorageKey)
+        return;
+      // Persisted attachments only reach the in-memory draft session when that
+      // workspace's composer mounts, which is after the transfer decision. Read
+      // them here so an attachment-only target is never treated as empty.
+      if (draftAttachmentStore) {
+        const stored = await draftAttachmentStore.load(nextKey);
+        if (stored && (stored.images.length > 0 || stored.files.length > 0))
+          return;
+        if (composerIdentityRef.current.sessionId !== undefined) return;
+        if (nextKey === composerIdentityRef.current.draftStorageKey) return;
+      }
+      pendingDraftTransferTargetRef.current = nextKey;
+    },
+    [draftAttachmentStore],
+  );
   const handle = useMemo<EditorHandle>(() => {
     return {
       clearText,
@@ -6980,11 +7120,13 @@ export function useComposerCore(
       restoreFiles,
       restoreInputAnnotations,
       retainDraftDuringSessionCreation,
+      carryDraftToWorkspace,
       submit,
       selectFollowupChip,
     };
   }, [
     addTags,
+    carryDraftToWorkspace,
     clear,
     clearText,
     focus,
@@ -7017,6 +7159,7 @@ export function useComposerCore(
           onSelect: handleMobileSelect,
           onKeyDown: handleMobileKeyDown,
           onBlur: handleMobileBlur,
+          onFocus: handleMobileFocus,
           placeholder: composerPlaceholder,
         }
       : null,

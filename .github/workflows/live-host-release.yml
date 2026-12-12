@@ -240,12 +240,16 @@ jobs:
         shell: 'bash'
         run: |
           set -euo pipefail
+          if [ -z "${APPLE_TEAM_ID:-}" ]; then
+            echo '::error::APPLE_TEAM_ID is required to verify the Qwen Live Host signing team.'
+            exit 1
+          fi
           app_count=0
           while IFS= read -r -d '' app; do
             app_count=$((app_count + 1))
             codesign --verify --deep --strict --verbose=2 "$app"
             signature="$(codesign -dv --verbose=4 "$app" 2>&1)"
-            if ! grep -q '^Authority=Developer ID Application:' <<<"$signature" || ! grep -qx 'TeamIdentifier=NF4574S59H' <<<"$signature"; then
+            if ! grep -q '^Authority=Developer ID Application:' <<<"$signature" || ! grep -qxF "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$signature"; then
               echo '::error::Qwen Live Host was not signed by the expected Developer ID team.'
               exit 1
             fi

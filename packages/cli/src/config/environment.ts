@@ -25,7 +25,7 @@ import {
 import { VERIFY_PR_COORDINATE_ENV } from './verify-pr-coordinates.js';
 import { isWithinRoot } from './path-comparison.js';
 import { publishPendingCompileCache } from './compile-cache.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/settings/utils/stderr-line.js';
 import {
   captureEnvironmentBeforeLoad,
   resetEnvironmentSnapshotForTesting,

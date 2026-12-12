@@ -698,7 +698,7 @@ class RuntimeExternalWorkspaceDrainTest {
                             new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 1),
                             new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace")));
             new ExternalWorkspaceMaterializationStore(jdbc, manager)
-                    .materialize("tenant", "workspace", "Name", "actor", "materialize");
+                    .materialize("tenant", "workspace", "Name", "actor", "materialize", null);
             insertSession("harness");
             service = newService();
         }

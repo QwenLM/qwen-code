@@ -102,8 +102,8 @@ env:
   # step re-runs every suite after `npm ci`, and a push to main always
   # classifies `full` (classify_pr computes a profile only for pull_request),
   # so what the fast lane skips is still re-checked post-merge.
-  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs'
-  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs'
+  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs'
+  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs'
   # The growth ratchet and its vitest mirror compare each workflow against
   # the PR's base commit to tell "this PR grew the file" apart from "the
   # baseline went stale on main" (#9904). Wired once here so every lane
@@ -170,7 +170,7 @@ jobs:
           PR_TITLE: "${{ github.event_name == 'pull_request' && github.event.pull_request.title || '' }}"
           RELEASE_SYNC_HEAD_PREFIX: "${{ vars.RELEASE_SYNC_HEAD_PREFIX || 'release/' }}"
           RELEASE_SYNC_TITLE_PREFIX: "${{ vars.RELEASE_SYNC_TITLE_PREFIX || 'chore(release):' }}"
-          RELEASE_SYNC_ACTOR: "${{ vars.RELEASE_SYNC_ACTOR || 'qwen-code-ci-bot' }}"
+          RELEASE_SYNC_ACTOR: "${{ vars.RELEASE_SYNC_ACTOR || 'qwen-code-review-bot' }}"
         run: |-
           skip_ci=false
           repo_match=false
@@ -842,18 +842,22 @@ jobs:
           path: '.qwen-build-cache'
           key: 'qwen-build-v2-${{ runner.os }}-${{ steps.build_key.outputs.key }}'
 
-      # Everything the build wrote: the ignored, untracked paths outside
-      # node_modules, which each shard's own install recreates. The
-      # checkout's clean leaves nothing else ignored in the workspace. The
-      # path list comes from `ci-build-cache.mjs` so `pack` and this archive
-      # cannot disagree about what the build produces.
+      # Only a pack in this job contains the current build. A restored cache
+      # can predate workspace rebuilds and the host-specific bundle refresh.
       - name: 'Archive the built tree'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         timeout-minutes: 8
+        env:
+          PACK_OUTCOME: '${{ steps.pack_build_cache.outcome }}'
         run: |-
-          node scripts/ci-build-cache.mjs paths |
-            tar --null -T - -czf "${RUNNER_TEMP}/unit-test-tree.tgz"
-          du -h "${RUNNER_TEMP}/unit-test-tree.tgz"
+          artifact="${RUNNER_TEMP}/unit-test-tree.tgz"
+          if [ "$PACK_OUTCOME" = success ]; then
+            cp .qwen-build-cache/tree.tgz "$artifact"
+          else
+            node scripts/ci-build-cache.mjs paths |
+              tar --null -T - -czf "$artifact"
+          fi
+          du -h "$artifact"
 
       - name: 'Upload the built tree'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
@@ -3111,18 +3115,13 @@ jobs:
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && runner.environment == 'self-hosted' }}"
         uses: './.github/actions/self-hosted-node'
 
-      # Compare case-insensitively: Windows paths are case-insensitive and
-      # realpathSync returns the on-disk casing, so a drive-letter or
-      # directory-case difference is the SAME directory under one spelling,
-      # not the 8.3 alias this guards. A strict !== there would fail the
-      # self-hosted lane too — it runs this step against the runner's
-      # pre-existing RUNNER_TEMP — for a reason unrelated to the alias. The
-      # alias case (RUNNER~1 -> runneradmin) differs by more than casing and
-      # still fails; a casing-only difference warns so it stays visible.
+      # The native resolver expands 8.3 aliases and returns the on-disk
+      # casing. Warn on case-only differences so the self-hosted lane can
+      # use its pre-existing RUNNER_TEMP even when its casing differs.
       - name: 'Verify temp paths carry no short alias'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' }}"
         run: |-
-          node -e "const fs = require('node:fs'); for (const key of ['TEMP', 'TMP']) { const value = process.env[key]; if (!value) { console.error('::error::' + key + ' is not set'); process.exitCode = 1; continue; } const real = fs.realpathSync(value); if (real === value) continue; if (real.toLowerCase() === value.toLowerCase()) { console.log('::warning::' + key + ' differs from its real path only by casing: ' + value + ' -> ' + real); continue; } console.error('::error::' + key + ' carries a short alias: ' + value + ' -> ' + real); process.exitCode = 1; }"
+          node -e "const fs = require('node:fs'); for (const key of ['TEMP', 'TMP']) { const value = process.env[key]; if (!value) { console.error('::error::' + key + ' is not set'); process.exitCode = 1; continue; } const real = fs.realpathSync.native(value); if (real === value) continue; if (real.toLowerCase() === value.toLowerCase()) { console.log('::warning::' + key + ' differs from its real path only by casing: ' + value + ' -> ' + real); continue; } console.error('::error::' + key + ' carries a short alias: ' + value + ' -> ' + real); process.exitCode = 1; }"
 
       - name: 'Configure persistent npm cache (self-hosted)'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && runner.environment == 'self-hosted' }}"
@@ -3565,6 +3564,8 @@ jobs:
               ecs-qwen-*) typecheck_heap=('NODE_OPTIONS=--max-old-space-size=4096') ;;
             esac
             env "${typecheck_heap[@]}" npm run typecheck:integration
+          else
+            node docs/verification/batch-api/workflow-e2e.mjs "$PWD/dist/cli.js"
           fi
           npm run test:integration:no-ak:sandbox:none -- --shard=${{ matrix.shard }}/2
 

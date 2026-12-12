@@ -618,7 +618,7 @@ Minimum security requirements:
 - `rendererVersion` must be an exact CLI version or content hash. `latest`, `~`, `^`, comparison ranges, and `*` are forbidden.
 - Renderers explicitly declare supported schema versions. Incompatibility displays a readonly error page instead of lenient parsing.
 - A schema upgrade retains reader and safety-canary tests for the previous published version until the corresponding CLI leaves support.
-- Automatic-trigger document projection follows this increment: version 2 user blocks may add the single-key `meta.source` fixed to `cron`. Version 1 producers and files still reject that field. The HTML writer selects the version using the renderer schema ceiling declared at compile time. The current local renderer supports 2; a pre-V2 delegate selects 1 by default. An explicit ceiling of 2 is permitted only when the actual renderer, identity, and SRI all support 2. Readers accept both versions 1 and 2; any other version still triggers a readonly error page. V2's remaining metadata-exclusion rules are unchanged.
+- Automatic-trigger document projection follows this increment: version 2 user blocks may add the single-key `meta.source` fixed to `cron`. Version 1 producers omit that field, while V1 schema validation, readers, and persisted V1 files still reject it. The HTML writer selects the version using the renderer schema ceiling declared at compile time. The current local renderer supports 2; a pre-V2 delegate selects 1 by default. An explicit ceiling of 2 is permitted only when the actual renderer, identity, and SRI all support 2. Readers accept both versions 1 and 2; any other version still triggers a readonly error page. V2's remaining metadata-exclusion rules are unchanged.
 - `fixtureVersion` describes only the test-recording format and does not replace the export schema version.
 
 ## 11. Fixtures, schema, and capability matrix
@@ -648,7 +648,7 @@ Rules:
 
 - Use deterministic synthetic data only; collect no real user sessions.
 - IDs, timestamps, cwd, usernames, URLs, tokens, and images use fixed test values.
-- The manifest records source, consumer, capability, expected diagnostics, and SHA-256 for every case/schema.
+- Each case manifest records source, consumer, capability, expected diagnostics, and SHA-256 digests for every case file; shared fixture and schema digests (`capability-matrix.md` and `schema/manifest.schema.json`) are pinned in `sharedFixtureHashes` inside `integration-tests/chat-transcript-contract.test.ts`.
 - Ordinary tests validate only and never overwrite fixtures automatically.
 - Gate reports are test-run artifacts and are not written back into hash fixtures.
 - `complete: true` means the fixture case is complete, not that the migration gate passes.
@@ -671,7 +671,7 @@ Rules:
 
 ### 11.3 capability matrix
 
-Each entry in MR1's compact matrix records Capability, current source/path, Fixture/Evidence, Owner, and Gate. Path combines native source and current mapping; evidence combines contract/render evidence. When MR2 adds real consumers, split out Consumers and Render/action mapping rather than hiding unverified capabilities by omitting columns.
+MR1 started with a compact five-column matrix (Capability, current source/path, Fixture/Evidence, Owner, and Gate). The shipped `capability-matrix.md` now records the expanded MR2A columns—Capability, Native source, Contract mapping, Real consumer mapping, Consumers, Fixture/evidence, Owner, and Gate—so unverified capabilities remain explicit rather than hidden by omitted columns.
 
 Required items cannot pass with `unknown`, `TBD`, manual screenshots, or merely "the test runs." Use PASS, FAIL, BLOCKED, and DEFERRED distinctly; an anticipated future fix must not be recorded as a current PASS.
 
@@ -699,7 +699,7 @@ It explicitly excludes:
 - VS Code timeline migration or path selection.
 - HTML exporter wiring.
 
-MR1 acceptance: tests pass while `expected-gate.json` retains `overall: "fail"`, both candidates FAIL, and `selectedVscodePath: null`.
+MR1 acceptance (historical baseline): tests passed while `expected-gate.json` retained `overall: "fail"`, both candidates FAIL, and `selectedVscodePath: null`. In the current MR2A tree, `expected-gate.json` records both candidates (`directDaemon` and `acp`) as `pass` while retaining `overall: "fail"` and `selectedVscodePath: null` until MR2B.
 
 ### 12.2 MR2A: HTML Export
 
@@ -737,14 +737,14 @@ MR2B starts after MR2A and is driven by the real VS Code consumer:
 
 MR2A first converges the product HTML Export independently. MR2B then integrates the VS Code live timeline so renderer, transport, host action, VSIX, and license changes do not crowd one review. Credential URLs, sanitized paths, aggregate bytes, and resource budgets that JSON Schema cannot express remain the responsibility of a small semantic safety layer; do not restore a duplicate per-field structural validator.
 
-### 12.4 Retiring the legacy HTML renderer
+### 12.4 Retired legacy HTML renderer
 
-After MR2A lands, `@qwen-code/webui` has only one remaining consumer: the legacy HTML Export fallback. The package then retires as a whole, removing the legacy renderer with it. Evidence for deletion:
+After MR2A landed, `@qwen-code/webui` had only one remaining consumer: the legacy HTML Export fallback. That package and the legacy HTML renderer have been retired. Retirement evidence:
 
-1. **No remaining product consumers**: CLI `/export html`, Web API `session-export`, and VS Code `/export html` all unconditionally supply raw records, making the legacy branch unreachable on product paths.
-2. **Tightened interfaces**: the second argument to `toHtml(sessionData, originalRecords)` becomes required. `loadHtmlTemplate`, `injectDataIntoHtmlTemplate`, and the UMD/CDN templates are deleted, leaving the document renderer as the only HTML export implementation.
+1. **No remaining product consumers**: CLI `/export html`, Web API `session-export`, and VS Code `/export html` all unconditionally supply raw records, removing the legacy branch from product paths.
+2. **Tightened interfaces**: the second argument to `toHtml(sessionData, originalRecords)` is required, and `loadHtmlTemplate`, `injectDataIntoHtmlTemplate`, and the UMD/CDN templates have been deleted, leaving the document renderer as the only HTML export implementation.
 3. **Fallback explicitly rejected, not silently degraded**: the integration runner reports an error for legacy exported JSONL and requires source ChatRecord JSONL, avoiding an unallowlisted rendering path for old files.
-4. **One final confirmation**: before merging retirement, scan the entire repository to confirm no remaining product dependency or workspace-path reference.
+4. **Repository confirmation**: the repository scan confirmed no remaining product dependency or workspace-path reference to `@qwen-code/webui`.
 
 This section covers only the legacy HTML renderer. VS Code legacy `MessageList` is outside this section; its removal remains governed by §15's observation period and deletion evidence.
 
@@ -851,10 +851,9 @@ MR2B can select a path or change to PASS only after all three gate groups above 
 
 ### 15.2 HTML Export
 
-- New and old exporters can be switched independently.
+- The legacy HTML exporter, old/new switch, and duplicate renderers have been retired per §12.4; HTML export runs solely through the document pipeline.
 - Generation failure does not overwrite an existing file.
 - Schema/version errors display a safe readonly page.
-- Delete duplicate renderers from the integration runner and product template only after the new path stabilizes.
 - Renderer rollback must not loosen the safety semantics of an already published schema.
 
 ### 15.3 Web and Desktop

@@ -55,7 +55,7 @@ export function resolvePrNumber({
   let pr = null;
   if (eventName === 'pull_request_target') {
     pr = eventPr;
-  } else if (eventName === 'workflow_dispatch') {
+  } else if (eventName === 'workflow_dispatch' || eventName === 'schedule') {
     pr = dispatchPr;
   } else if (eventName === 'workflow_run') {
     pr = parseSignalTitle(signalTitle);
@@ -499,11 +499,15 @@ export function runGate({
     throw new Error('usage: approval-gate.mjs <owner/repo> [pr-number]');
   }
 
+  const readPull = (number) =>
+    JSON.parse(
+      retryTransient(() => gh(['api', `repos/${repo}/pulls/${number}`]), {
+        sleep,
+      }),
+    );
   let pull;
   try {
-    pull = JSON.parse(
-      retryTransient(() => gh(['api', `repos/${repo}/pulls/${pr}`]), { sleep }),
-    );
+    pull = readPull(pr);
   } catch (err) {
     // Even if the very first PR lookup fails across all retries (e.g. a 5xx
     // right after an approval dismissal), clear any prior success on the event
@@ -537,7 +541,7 @@ export function runGate({
     postStatus(gh, repo, headSha, state, description, { sleep });
   // Replace any earlier success before lookups that can fail, so a failed
   // run leaves pending rather than a verdict that predates a dismissal.
-  post('pending', 'Evaluating approvals');
+  post('pending', 'Evaluating approvals for all PRs on this commit');
 
   if (!permissionToken?.trim()) {
     throw new Error(
@@ -545,6 +549,73 @@ export function runGate({
     );
   }
 
+  const evaluatePr = (number, current) =>
+    evaluatePull({
+      repo,
+      pr: number,
+      pull: current,
+      permissionToken,
+      gh,
+      sleep,
+    });
+  let verdict = evaluatePr(pr, pull);
+  // A status belongs to the commit. A sibling can be on another branch or
+  // have no review signal at all, so discovery cannot supply this list.
+  if (verdict.state === 'success') {
+    const [owner, name] = repo.split('/');
+    const pages = JSON.parse(
+      retryTransient(
+        () =>
+          gh([
+            'api',
+            'graphql',
+            '--paginate',
+            '--slurp',
+            '-f',
+            `owner=${owner}`,
+            '-f',
+            `name=${name}`,
+            '-f',
+            `query=query($owner: String!, $name: String!, $endCursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: OPEN, first: 100, after: $endCursor) {
+                  nodes { number headRefOid }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }`,
+          ]),
+        { sleep },
+      ),
+    );
+    const heads = pages
+      .flatMap((page) => page.data.repository.pullRequests.nodes)
+      .filter((node) => node.headRefOid === headSha);
+    if (!heads.some(({ number }) => number === Number(pr))) {
+      throw new Error(`Cannot confirm PR #${pr} is open on ${headSha}`);
+    }
+    for (const { number } of heads) {
+      if (number === Number(pr)) continue;
+      const sibling = readPull(number);
+      if (sibling.state !== 'open' || sibling.head.sha !== headSha) continue;
+      const result = evaluatePr(number, sibling);
+      if (result.state !== 'success') {
+        verdict = {
+          ...result,
+          description: `#${number}: ${result.description}`,
+        };
+        break;
+      }
+    }
+  }
+  const { state, description } = verdict;
+  post(state, description);
+  log(`${CONTEXT}: ${state} — ${description} on ${headSha}`);
+  return { skipped: false, headSha, ...verdict };
+}
+
+function evaluatePull({ repo, pr, pull, permissionToken, gh, sleep }) {
+  const headSha = pull.head.sha;
   const files = JSON.parse(
     retryTransient(
       () =>
@@ -604,9 +675,7 @@ export function runGate({
     : listingIncomplete
       ? `File listing incomplete (${files.length}/${pull.changed_files}); needs an admin merge`
       : summary;
-  post(state, description);
-  log(`${CONTEXT}: ${state} — ${description} on ${headSha}`);
-  return { skipped: false, state, description, headSha, counted };
+  return { state, description, counted };
 }
 
 function main() {

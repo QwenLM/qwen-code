@@ -20,7 +20,7 @@ import {
   type DaemonPerfSnapshot,
   type DaemonSlowRouteSummary,
   type DaemonStartupSnapshot,
-  parseDaemonStatusDetail,
+  parseDaemonStatusQuery,
   summarizeNativeScannerHealth,
 } from '../daemon-status.js';
 import type { StreamOccupancySnapshot } from '../sse-occupancy.js';
@@ -76,17 +76,17 @@ export function registerDaemonStatusRoutes(
   deps: RegisterDaemonStatusRoutesDeps,
 ): void {
   app.get('/daemon/status', async (req, res) => {
-    const detail = parseDaemonStatusDetail(req.query['detail']);
-    if (!detail.ok || !detail.detail) {
+    const parsedQuery = parseDaemonStatusQuery(req.query);
+    if (!parsedQuery.ok) {
       res.status(400).json({
-        error: 'detail must be one of: summary, full',
-        code: 'invalid_detail',
+        error: parsedQuery.error,
+        code: parsedQuery.code,
       });
       return;
     }
     try {
       res.status(200).json(
-        await buildDaemonStatusResponse(detail.detail, {
+        await buildDaemonStatusResponse(parsedQuery.detail, {
           opts: deps.opts,
           boundWorkspace: deps.boundWorkspace,
           bridge: deps.bridge,
@@ -111,6 +111,7 @@ export function registerDaemonStatusRoutes(
           getPerfSnapshot: deps.getPerfSnapshot,
           getMetricsSeries: deps.getMetricsSeries,
           getSlowRoutes: deps.getSlowRoutes,
+          includeMetrics: parsedQuery.includeMetrics,
           getTotalSessionAdmissionSnapshot:
             deps.getTotalSessionAdmissionSnapshot,
           getLoadAdmissionSnapshot: deps.getLoadAdmissionSnapshot,

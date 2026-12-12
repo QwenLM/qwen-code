@@ -408,10 +408,6 @@ describe('Hosted Harness no-tool session', () => {
         snapshots: [],
         files: {},
       });
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'workspaceContext',
-      ).mockResolvedValue([]);
       const release = vi
         .spyOn(HostedWorkspaceBroker.prototype, 'release')
         .mockResolvedValue();
@@ -515,10 +511,6 @@ describe('Hosted Harness no-tool session', () => {
       snapshots: [],
       files: {},
     });
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'workspaceContext',
-    ).mockResolvedValue([]);
     // That release completes only when the test says so.
     let releaseRuntime = (): void => {};
     const release = vi
@@ -715,10 +707,6 @@ describe('Hosted Harness no-tool session', () => {
       snapshots: [],
       files: {},
     });
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'workspaceContext',
-    ).mockResolvedValue([]);
     // The turn settles, but its owed full release cannot land.
     vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockRejectedValue(
       new HostedWorkspaceBrokerRejection(503, 'runtime_unavailable'),
@@ -812,10 +800,6 @@ describe('Hosted Harness no-tool session', () => {
       snapshots: [],
       files: {},
     });
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'workspaceContext',
-    ).mockResolvedValue([]);
     const release = vi
       .spyOn(HostedWorkspaceBroker.prototype, 'release')
       .mockResolvedValue();

@@ -99,6 +99,16 @@ public enum SurfaceRegistry {
             Surface.PUBLIC, RuleClass.PERSONAL_MEMORY, EnumSet.of(Capability.MEMORY_STORE_CREATE)),
     PUBLIC_MEMORY_STORE_LIST(Method.GET, "/v1/agents/memory-stores",
             Surface.PUBLIC, RuleClass.PERSONAL_MEMORY, EnumSet.of(Capability.MEMORY_STORE_LIST)),
+    PUBLIC_WORKSPACE_INSTRUCTIONS_GET(Method.GET, "/v1/agents/workspaces/{workspaceId}/instructions",
+            Surface.PUBLIC, RuleClass.WORKSPACE_INSTRUCTIONS_READER,
+            EnumSet.of(Capability.WORKSPACE_INSTRUCTIONS_GET)),
+    PUBLIC_WORKSPACE_INSTRUCTIONS_SET(Method.POST, "/v1/agents/workspaces/{workspaceId}/instructions",
+            Surface.PUBLIC, RuleClass.WORKSPACE_INSTRUCTIONS_OPERATOR,
+            EnumSet.of(Capability.WORKSPACE_INSTRUCTIONS_SET)),
+    PUBLIC_USER_INSTRUCTIONS_GET(Method.GET, "/v1/agents/me/instructions",
+            Surface.PUBLIC, RuleClass.PERSONAL_INSTRUCTIONS, EnumSet.of(Capability.USER_INSTRUCTIONS_GET)),
+    PUBLIC_USER_INSTRUCTIONS_SET(Method.POST, "/v1/agents/me/instructions",
+            Surface.PUBLIC, RuleClass.PERSONAL_INSTRUCTIONS, EnumSet.of(Capability.USER_INSTRUCTIONS_SET)),
     INTERNAL_MEMORY_QUERY(Method.POST, "/internal/managed-session-store/v1/sessions/{sessionId}/memory:query",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER, EnumSet.of(Capability.STORE_MEMORY_QUERY)),
     INTERNAL_AUTOMATION_CREATE(Method.POST, "/internal/managed-session-store/v1/sessions/{sessionId}/automations:create",
@@ -673,6 +683,22 @@ public enum SurfaceRegistry {
             "/internal/managed-workspaces/v1/workspace:materialize-external",
             Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
             EnumSet.of(Capability.EXTERNAL_WORKSPACE_MATERIALIZE)),
+    INTERNAL_DEFAULT_USER_INSTRUCTIONS_GET(Method.GET,
+            "/internal/managed-workspaces/v1/default-user-instructions",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.DEFAULT_USER_INSTRUCTIONS_GET)),
+    INTERNAL_DEFAULT_USER_INSTRUCTIONS_SET(Method.POST,
+            "/internal/managed-workspaces/v1/default-user-instructions",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.DEFAULT_USER_INSTRUCTIONS_SET)),
+    INTERNAL_WORKSPACE_INSTRUCTIONS_GET(Method.GET,
+            "/internal/managed-workspaces/v1/workspaces/{workspaceId}/instructions",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.OPERATOR_WORKSPACE_INSTRUCTIONS_GET)),
+    INTERNAL_WORKSPACE_INSTRUCTIONS_SYNC(Method.POST,
+            "/internal/managed-workspaces/v1/workspaces/{workspaceId}/instructions",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.WORKSPACE_INSTRUCTIONS_SYNC)),
     INTERNAL_APPROVAL_QUERY(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/approval:query",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
@@ -952,6 +978,9 @@ public enum SurfaceRegistry {
         SESSION_WORKTREE,
         EXTERNAL_STORAGE_REGISTER,
         EXTERNAL_WORKSPACE_MATERIALIZE,
+        WORKSPACE_INSTRUCTIONS_GET, WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_GET, USER_INSTRUCTIONS_SET,
+        DEFAULT_USER_INSTRUCTIONS_GET, DEFAULT_USER_INSTRUCTIONS_SET, OPERATOR_WORKSPACE_INSTRUCTIONS_GET,
+        WORKSPACE_INSTRUCTIONS_SYNC,
         USER_MESSAGE_QUERY, USER_MESSAGE_COMMAND, STORE_USER_MESSAGE_CLAIM,
         SESSION_CREATE,
         SESSION_LIST,
@@ -1130,6 +1159,16 @@ public enum SurfaceRegistry {
         INTERNAL_HARNESS_WORK,
         /** Authenticated tenant actor, restricted to that actor's personal Store. */
         PERSONAL_MEMORY,
+        /** Authenticated tenant actor, restricted to that actor's own user instructions. */
+        PERSONAL_INSTRUCTIONS,
+        /** Trusted actor with a read grant on the root Workspace ({@code 404 workspace_not_found} below). */
+        WORKSPACE_INSTRUCTIONS_READER,
+        /**
+         * Trusted actor with an operator grant on the root Workspace: {@code
+         * 404 workspace_not_found} below read, {@code 403 workspace_forbidden}
+         * below operator.
+         */
+        WORKSPACE_INSTRUCTIONS_OPERATOR,
         SESSION_WORKTREE,
         /** Trusted actor with a read grant on the persisted Workspace; operation reads also retain actor ownership. */
         SESSION_EXTENSION_READER,

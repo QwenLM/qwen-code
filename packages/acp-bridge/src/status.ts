@@ -7,6 +7,7 @@
 import type { AvailableCommand } from '@agentclientprotocol/sdk';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
 import { SkillError } from '@qwen-code/qwen-code-core';
+import type { HookHealthStatus } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
 
@@ -218,10 +219,14 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionRewind: 'qwen/control/session/rewind',
   sessionContinue: 'qwen/control/session/continue',
   sessionTitle: 'qwen/control/session/title',
+  sessionTitleSuggest: 'qwen/control/session/title/suggest',
+  sessionTitleSuggestCancel: 'qwen/control/session/title/suggest/cancel',
   sessionParent: 'qwen/control/session/parent',
   sessionSource: 'qwen/control/session/source',
   sessionLiveConversation: 'qwen/control/session/live-conversation',
   sessionLiveTranscript: 'qwen/control/session/live-transcript',
+  /** Record a daemon-side model call (Live, voice) as session API usage. */
+  sessionModelUsage: 'qwen/control/session/model-usage',
   sessionBackgroundNotification: 'qwen/control/session/background_notification',
   /**
    * Session multi-agent: write an `agent_mention` / `agent_message` record
@@ -1447,6 +1452,20 @@ export interface ServeSessionStatsSource {
   tokens: ServeSessionStatsModelMetrics['tokens'];
 }
 
+/**
+ * One model call the daemon made on a session's behalf (Live realtime reply,
+ * voice dictation), recorded in the session's usage like an agent API call.
+ */
+export interface SessionModelUsage {
+  model: string;
+  source: 'live' | 'voice';
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  durationMs: number;
+}
+
 export interface ServeSessionStatsStatus {
   v: typeof STATUS_SCHEMA_VERSION;
   sessionId: string;
@@ -1689,6 +1708,9 @@ export interface ServeHookEntry {
   enabled: boolean;
   /** Why a disabled hook is off; absent when enabled or the reason is entry-local. */
   disabledReason?: string;
+  hookKey?: string;
+  health?: HookHealthStatus;
+  muteMessage?: string;
   hookId?: string;
   skillRoot?: string;
 }

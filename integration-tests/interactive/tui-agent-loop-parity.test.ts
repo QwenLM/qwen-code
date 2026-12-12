@@ -861,9 +861,9 @@ describeTui(SUITE, () => {
             async () =>
               (await session!.viewport()).includes(scenario.cancelOn!),
             'the tool starts',
+            30_000,
+            () => session!.viewport(),
           );
-          // Let the tool start before Esc reaches it.
-          await sleep(1_500);
           session.pressKey('\x1b');
         }
         if (scenario.queue) {
@@ -871,8 +871,9 @@ describeTui(SUITE, () => {
             async () =>
               (await session!.viewport()).includes(scenario.queue!.on),
             'the tool starts',
+            30_000,
+            () => session!.viewport(),
           );
-          await sleep(1_000);
           await session.send(scenario.queue.input);
         }
         const expectedAfterPrompt =
@@ -1160,8 +1161,10 @@ describeTui(SUITE, () => {
           fakeToolCall(
             'run_shell_command',
             {
+              // Split the sentinel so the TUI tool header does not satisfy
+              // `cancelOn` before the shell starts executing and prints it.
               command:
-                'echo waiting-for-esc && node -e "setTimeout(() => {}, 60000)"',
+                "node -e \"console.log('waiting' + '-for-esc'); setTimeout(() => {}, 60000)\"",
               is_background: false,
             },
             'call_slow',
@@ -1285,8 +1288,10 @@ describeTui(SUITE, () => {
                 fakeToolCall(
                   'run_shell_command',
                   {
+                    // Split the sentinel so the TUI tool header does not
+                    // satisfy `queue.on` before the shell starts executing.
                     command:
-                      'echo queue-now && node -e "setTimeout(() => {}, 5000)"',
+                      "node -e \"console.log('queue' + '-now'); setTimeout(() => {}, 5000)\"",
                     is_background: false,
                   },
                   'call_slow',
@@ -1544,6 +1549,27 @@ describeTui(SUITE, () => {
       (candidate) => candidate.name === 'input queued while a tool runs',
     );
     expect(queued?.volatile).toBe(FOREGROUND_SHELL_VOLATILE);
+  });
+
+  // The TUI prints the shell command in the tool header before execution
+  // begins; a literal sentinel in the command lets `cancelOn` / `queue.on`
+  // fire while the tool is still not started.
+  it('keeps mid-execution triggers out of shell command text', async () => {
+    let checked = 0;
+    for (const scenario of allScenarios) {
+      const triggers = [scenario.cancelOn, scenario.queue?.on].filter(
+        (trigger): trigger is string => Boolean(trigger),
+      );
+      if (triggers.length === 0) continue;
+      checked++;
+      const firstReply = await scenario.reply([], '/workspace', 0);
+      expect(firstReply.toolCalls?.length ?? 0).toBeGreaterThan(0);
+      const argsText = JSON.stringify(firstReply.toolCalls);
+      for (const trigger of triggers) {
+        expect(argsText).not.toContain(trigger);
+      }
+    }
+    expect(checked).toBeGreaterThanOrEqual(2);
   });
 
   // Both edges of the ceiling: a trim lets a stalled leader expire the gate

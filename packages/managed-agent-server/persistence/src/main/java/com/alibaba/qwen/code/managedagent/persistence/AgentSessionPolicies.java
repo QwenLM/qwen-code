@@ -675,7 +675,7 @@ final class AgentSessionPolicies {
         if (changed != 1) {
             throw new ManagedAgentException(409, "approval_selection_conflict", "The approval revision changed");
         }
-        AgentActionParking.unparkForApprovalChange(jdbc, tenantId, sessionId, now);
+        AgentActionParking.unparkForApprovalChange(jdbc, tenantId, sessionId, now, storeRows.actionParkingMetrics());
         ManagedModelDiagnosticProjection.invalidateModelContext(jdbc, tenantId, sessionId);
         Map<String, Object> result = new LinkedHashMap<>(Map.of("mode", mode, "revision", revision, "planMode", planMode));
         if (rules != null) {

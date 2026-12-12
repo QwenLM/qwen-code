@@ -75,6 +75,8 @@ export interface SessionPrActivity {
   pendingChecks?: string[];
   pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
+  approvedBy?: string[];
+  approvedByTotal?: number;
   latestComment?: SessionPrCommentActivity;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
@@ -162,6 +164,8 @@ export const SESSION_PR_LIST_LIMIT = 10;
 export const SESSION_PR_URL_MAX_LENGTH = 2048;
 export const SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT = 5;
 export const SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH = 512;
+export const SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT = 5;
+export const SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH = 100;
 
 interface SessionPrList {
   prs: SessionPr[];
@@ -265,6 +269,21 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
       v['reviewDecision'] === 'approved' ||
       v['reviewDecision'] === 'changes_requested' ||
       v['reviewDecision'] === 'review_required') &&
+    (v['approvedBy'] === undefined ||
+      (Array.isArray(v['approvedBy']) &&
+        v['approvedBy'].length <= SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT &&
+        v['approvedBy'].every(
+          (login) =>
+            typeof login === 'string' &&
+            login.length > 0 &&
+            login.length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
+            !hasControlCharacter(login),
+        ))) &&
+    (v['approvedByTotal'] === undefined ||
+      (typeof v['approvedByTotal'] === 'number' &&
+        Number.isInteger(v['approvedByTotal']) &&
+        v['approvedByTotal'] > 0 &&
+        v['approvedByTotal'] <= 10_000)) &&
     (v['failingChecks'] === undefined ||
       (Array.isArray(v['failingChecks']) &&
         v['failingChecks'].length <= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT &&
@@ -1203,6 +1222,7 @@ export function sameSessionPrActivity(
     left.failingChecksTotal === right.failingChecksTotal &&
     left.pendingChecksTotal === right.pendingChecksTotal &&
     left.reviewDecision === right.reviewDecision &&
+    left.approvedByTotal === right.approvedByTotal &&
     left.unresolvedReviewThreads === right.unresolvedReviewThreads &&
     left.unresolvedReviewThreadsTruncated ===
       right.unresolvedReviewThreadsTruncated &&
@@ -1214,6 +1234,10 @@ export function sameSessionPrActivity(
     (left.pendingChecks ?? []).length === (right.pendingChecks ?? []).length &&
     (left.pendingChecks ?? []).every(
       (name, index) => name === right.pendingChecks?.[index],
+    ) &&
+    (left.approvedBy ?? []).length === (right.approvedBy ?? []).length &&
+    (left.approvedBy ?? []).every(
+      (login, index) => login === right.approvedBy?.[index],
     )
   );
 }

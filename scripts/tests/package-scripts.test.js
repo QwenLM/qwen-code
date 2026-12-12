@@ -1089,7 +1089,12 @@ describe('package scripts', () => {
     );
 
     // A post-merge run is the only witness of a regression on main, so
-    // consecutive merges must not cancel each other.
+    // consecutive merges must not cancel each other — neither in-progress nor
+    // while queued (GitHub keeps only one pending run per concurrency group
+    // regardless of cancel-in-progress).
+    expect(workflow.concurrency.group).toBe(
+      "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
+    );
     expect(workflow.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",
     );

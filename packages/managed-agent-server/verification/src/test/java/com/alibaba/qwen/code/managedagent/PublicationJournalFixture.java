@@ -158,7 +158,7 @@ public final class PublicationJournalFixture {
                                 .ExternalStorageRegistration.StorageAlias(
                                         "workspace-1", "/aliases/workspace-1", "/workspace")));
         new com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMaterializationStore(jdbc, manager)
-                .materialize("tenant-1", "workspace-1", "Name", "actor", "materialize");
+                .materialize("tenant-1", "workspace-1", "Name", "actor", "materialize", null);
         var scope = new RuntimeScope("tenant-1", "workspace-1", "1", "/workspace",
                 com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST,
                 "session");

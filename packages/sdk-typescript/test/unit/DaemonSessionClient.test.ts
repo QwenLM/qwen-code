@@ -2248,7 +2248,9 @@ describe('DaemonSessionClient', () => {
     const { fetch, calls } = recordingFetch((req) => {
       if (
         req.method === 'GET' &&
-        req.url === 'http://daemon/session/s-1/artifacts'
+        (req.url === 'http://daemon/session/s-1/artifacts' ||
+          req.url ===
+            'http://daemon/session/s-1/artifacts?turnId=turn-1&turnIds=turn-2')
       ) {
         return jsonResponse(200, listEnvelope);
       }
@@ -2281,9 +2283,13 @@ describe('DaemonSessionClient', () => {
 
     await expect(session.artifacts()).resolves.toEqual(listEnvelope);
     await expect(
+      session.artifacts({ turnId: 'turn-1', turnIds: ['turn-2'] }),
+    ).resolves.toEqual(listEnvelope);
+    await expect(
       session.addArtifact({
         title: 'Client report',
         url: 'https://example.com/report',
+        turnId: 'turn-1',
       }),
     ).resolves.toEqual(mutationResult);
     await expect(session.removeArtifact('artifact-1')).resolves.toEqual(
@@ -2294,11 +2300,16 @@ describe('DaemonSessionClient', () => {
       'client-1',
       'client-1',
       'client-1',
+      'client-1',
     ]);
-    expect(calls[1]?.body).toBe(
+    expect(calls[1]?.url).toBe(
+      'http://daemon/session/s-1/artifacts?turnId=turn-1&turnIds=turn-2',
+    );
+    expect(calls[2]?.body).toBe(
       JSON.stringify({
         title: 'Client report',
         url: 'https://example.com/report',
+        turnId: 'turn-1',
       }),
     );
   });

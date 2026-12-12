@@ -1,0 +1,81 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export interface DaemonSessionPrCommentActivity {
+  id: string;
+  createdAt: string;
+  author?: string;
+}
+
+export type DaemonSessionPrReviewDecision =
+  | 'approved'
+  | 'changes_requested'
+  | 'review_required';
+
+export type DaemonSessionPrMergeStateStatus =
+  | 'behind'
+  | 'blocked'
+  | 'clean'
+  | 'dirty'
+  | 'draft'
+  | 'has_hooks'
+  | 'unknown'
+  | 'unstable';
+
+export interface DaemonSessionPrActivity {
+  observedAt: string;
+  commentsObservedAt?: string;
+  headSha?: string;
+  isDraft?: boolean;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: DaemonSessionPrMergeStateStatus;
+  checks?: 'none' | 'passing' | 'failing' | 'pending';
+  failingChecks?: string[];
+  failingChecksTotal?: number;
+  pendingChecks?: string[];
+  pendingChecksTotal?: number;
+  reviewDecision?: DaemonSessionPrReviewDecision;
+  approvedBy?: string[];
+  approvedByTotal?: number;
+  latestComment?: DaemonSessionPrCommentActivity;
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
+}
+
+export type DaemonSessionPrRole = 'review' | 'verify' | 'fix';
+
+/** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */
+export interface DaemonSessionPrInfo {
+  number: number;
+  url: string;
+  /** Snapshot of the PR's state at last bind/refresh; optional. */
+  state?: 'open' | 'merged' | 'closed';
+  /** Daemon-derived activity; absent until a full GitHub view succeeds. */
+  activity?: DaemonSessionPrActivity;
+  /**
+   * Binding provenance: `create`/`worktree` are the session's own delivery
+   * units; `review` is a PR merely mentioned in a review/verify command and is
+   * not this session's work. Absent on bindings persisted before provenance.
+   */
+  source?: 'create' | 'worktree' | 'review';
+  /**
+   * Role this session performs for the PR; absent on untyped or legacy
+   * bindings.
+   */
+  role?: DaemonSessionPrRole;
+  /**
+   * Issues the PR closes (its GitHub closing references), derived by the
+   * daemon's refresh sweep; absent until the first sweep after binding.
+   */
+  issues?: DaemonSessionIssueInfo[];
+}
+
+export interface DaemonSessionIssueInfo {
+  number: number;
+  url: string;
+  /** Snapshot of the issue's state at last refresh; optional. */
+  state?: 'open' | 'completed' | 'not_planned';
+}

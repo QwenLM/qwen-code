@@ -89,6 +89,7 @@ public class ManagedAgentProperties
     private final Channels channels = new Channels();
     private final EventTransport eventTransport = new EventTransport();
     private final Telemetry telemetry = new Telemetry();
+    private final ActionParking actionParking = new ActionParking();
     private String agentRevision = "1";
     private boolean sideQueriesEnabled;
     // The tool profiles a stored AgentDefinition may select (D8c-1).
@@ -111,6 +112,23 @@ public class ManagedAgentProperties
     // Null on a plain `new`; the sweep then falls back to magnitude bands.
     @Getter(AccessLevel.NONE)
     private Environment environment;
+
+    @Getter
+    @Setter
+    public static class ActionParking {
+        private boolean enabled;
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration idleDelay = Duration.ofSeconds(60);
+
+        void validate() {
+            if (idleDelay == null || idleDelay.toMillis() < 1000
+                    || idleDelay.compareTo(Duration.ofMinutes(10)) > 0) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.action-parking.idle-delay must be between 1s and 10m;"
+                                + " a suffix-less number binds as seconds, so write 60s rather than 60000");
+            }
+        }
+    }
 
     @Getter
     @Setter
@@ -390,9 +408,14 @@ public class ManagedAgentProperties
         applySessionStoreDefaults();
         applyClientFilesDefaults();
         applyHarnessCredentialsFile();
-        if (environment != null
-                && environment.getProperty("qwen.managed-agent.action-parking.enabled", Boolean.class, false)
-                && !environment.getProperty("qwen.managed-agent.wake-dispatch.enabled", Boolean.class, false)) {
+        boolean actionParkingEnabled = actionParking.isEnabled()
+                || (environment != null
+                        && environment.getProperty(
+                                "qwen.managed-agent.action-parking.enabled", Boolean.class, false));
+        if (actionParkingEnabled
+                && (environment == null
+                        || !environment.getProperty(
+                                "qwen.managed-agent.wake-dispatch.enabled", Boolean.class, false))) {
             throw new IllegalStateException(
                     "qwen.managed-agent.action-parking.enabled requires qwen.managed-agent.wake-dispatch.enabled");
         }
@@ -401,6 +424,7 @@ public class ManagedAgentProperties
         // boot, and the refusal message itself names the convention.
         warnOnSecondScaleOverrides();
         warnOnRetiredRetentionToggle();
+        actionParking.validate();
         if (runtimeBroker.getSsh().isEnabled() && (!harness.isWorkspaceFilesEnabled()
                 || runtimeBroker.getSsh().getNodes().isEmpty())) {
             throw new IllegalStateException("SSH Runtime requires Workspace files and configured nodes");
@@ -409,6 +433,11 @@ public class ManagedAgentProperties
         runtimeBroker.getMcpParking().validate();
         extensions.validate();
         telemetry.validate();
+        Duration deltaDelay = events.getDeltaMaterializeDelay();
+        if (deltaDelay == null || deltaDelay.isNegative()) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.events.delta-materialize-delay must be zero or positive");
+        }
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
@@ -1048,6 +1077,13 @@ public class ManagedAgentProperties
         private Duration batchInterval = Duration.ofMillis(75);
         @DurationUnit(ChronoUnit.MILLIS)
         private Duration materializeInterval = Duration.ofMillis(100);
+        /**
+         * How long the background materializer waits before folding continuing
+         * text or reasoning deltas of an already-open assistant content part;
+         * 0s disables pacing.
+         */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration deltaMaterializeDelay = Duration.ofSeconds(2);
         private int batchMaxEvents = 64;
         private int batchMaxBytes = 65536;
         /**
@@ -1226,6 +1262,13 @@ public class ManagedAgentProperties
         // The parent topic the per-Session LiteTopics (journal and public
         // envelopes alike) and the wake bootstrap LiteTopic live under.
         private String topic = "";
+        // Optional RocketMQ 5.x namespace (for example, an Aliyun RocketMQ instance namespace).
+        private String namespace = "";
+        // Whether the RocketMQ gRPC client uses TLS (matches rocketmq-client-java default).
+        private boolean sslEnabled = true;
+        // Optional RocketMQ ACL credentials; both must be set together or left blank.
+        private String accessKey = "";
+        private String secretKey = "";
         // The group the startup capability probe subscribes in; pre-created
         // as a LITE group bound to the topic like the lane groups.
         private String capabilityProbeGroup =
@@ -1244,15 +1287,17 @@ public class ManagedAgentProperties
         private Duration ownerReconcileInterval = Duration.ofSeconds(1);
     }
 
-    /** Built-in optional OpenTelemetry tracing configuration (Phase 1: traces only). */
+    /** Built-in optional OpenTelemetry tracing and OTLP metrics configuration. */
     @Getter
     @Setter
     public static class Telemetry {
         private boolean enabled;
+        private boolean metricsExportEnabled;
         private String serviceName = "qwen-managed-agent-server";
         private String otlpEndpoint = "http://127.0.0.1:4318";
         private String otlpProtocol = "http/protobuf";
         private String otlpTracesEndpoint = "";
+        private String otlpMetricsEndpoint = "";
         private Map<String, String> otlpHeaders = new LinkedHashMap<>();
         private double samplingRatio = 1.0;
         private boolean inboundForceSampled = true;
@@ -1272,16 +1317,29 @@ public class ManagedAgentProperties
         }
 
         public void validate() {
-            if (!enabled) {
+            if (!enabled && !metricsExportEnabled) {
                 return;
             }
-            normalizedProtocol();
-            if (!Double.isFinite(samplingRatio) || samplingRatio < 0.0 || samplingRatio > 1.0) {
-                throw new IllegalStateException(
-                        "qwen.managed-agent.telemetry.sampling-ratio must be between 0.0 and 1.0");
+            String protocol = normalizedProtocol();
+            if (enabled) {
+                if (!Double.isFinite(samplingRatio) || samplingRatio < 0.0 || samplingRatio > 1.0) {
+                    throw new IllegalStateException(
+                            "qwen.managed-agent.telemetry.sampling-ratio must be between 0.0 and 1.0");
+                }
+                validateEndpoint("qwen.managed-agent.telemetry.otlp-traces-endpoint", otlpTracesEndpoint);
             }
             validateEndpoint("qwen.managed-agent.telemetry.otlp-endpoint", otlpEndpoint);
-            validateEndpoint("qwen.managed-agent.telemetry.otlp-traces-endpoint", otlpTracesEndpoint);
+            if (metricsExportEnabled) {
+                validateEndpoint("qwen.managed-agent.telemetry.otlp-metrics-endpoint", otlpMetricsEndpoint);
+                if (StringUtils.isBlank(otlpMetricsEndpoint)
+                        && StringUtils.isNotBlank(otlpEndpoint)
+                        && "grpc".equals(protocol)) {
+                    throw new IllegalStateException(
+                            "qwen.managed-agent.telemetry.otlp-metrics-endpoint is required when"
+                                    + " metrics-export-enabled is true and otlp-protocol is grpc"
+                                    + " (Micrometer OTLP metrics export uses HTTP/protobuf)");
+                }
+            }
         }
 
         private static void validateEndpoint(String name, String value) {

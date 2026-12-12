@@ -296,6 +296,90 @@ kubectl -n qwen-managed-agent port-forward service/managed-agent 4171:4171
 Workspace 和完成审批。使用外部 TLS ingress 时，在 `web.allowOrigins` 配置精确的
 浏览器 origin，例如 `[https://agent.example.com]`；chart 本身不创建 ingress。
 
+## 启用外部 RocketMQ EventTransport（可选）
+
+在多副本控制面部署（`server.replicas > 1`）中，可以按需将服务端 Pod 接入外部
+RocketMQ 5.5.0+（开启 `enableLmq=true`、`enableMultiDispatch=true` 且使用
+RocksDB 消息存储）以启用 LiteTopic
+EventTransport。EventTransport 用于加速跨副本的冷 Session 唤醒（`wake.requested`）
+与消息物化通知（`public_event`）；MySQL 仍是每次提交的持久化真相源，跨副本 SSE
+流式推送仍由共享 SQL 尾部轮询（`EventTailPoller`）提供。chart 仅连接外部 broker，
+不内置部署 RocketMQ。
+
+启用 `eventTransport.enabled: true` 之前，请先在 RocketMQ 集群上预先创建 LITE
+父主题与三个 LITE 消费组（若在 [values.yaml](chart/values.yaml) 中覆盖了默认名，
+请同步替换下列名称）：
+
+```bash
+mqadmin updateTopic -c <cluster> -t qwen-managed-events -a +message.type=LITE
+mqadmin updateSubGroup -c <cluster> -g qwen-managed-journal-capability-probe -o true --attributes +lite.bind.topic=qwen-managed-events
+mqadmin updateSubGroup -c <cluster> -g qwen-managed-wake-bootstrap -o true --attributes +lite.bind.topic=qwen-managed-events
+mqadmin updateSubGroup -c <cluster> -g qwen-managed-session-owner -o true --attributes +lite.bind.topic=qwen-managed-events
+```
+
+如果 RocketMQ proxy 启用了 ACL 认证（例如云上托管 RocketMQ 实例），请在 release
+所在 namespace 中创建独立 Secret 保存 `access-key` 和 `secret-key`，不要把凭据
+写入 `values.yaml`：
+
+```bash
+kubectl -n qwen-managed-agent create secret generic rocketmq-acl \
+  --from-literal=access-key=<rocketmq-access-key> \
+  --from-literal=secret-key=<rocketmq-secret-key>
+```
+
+轮换 `eventTransport.existingSecret` 中的 `access-key` 或 `secret-key` 后，需要
+重启服务端 Deployment（`kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`）
+才会生效，因为 Kubernetes 仅在容器启动时读取 `secretKeyRef` 环境变量。
+
+在部署 values 文件中启用 EventTransport（空库首次安装保持 `server.replicas: 1`
+以完成 Flyway V1 初始化，就绪后再扩为 `2` 及以上多副本）：
+
+```yaml
+server:
+  # 空库首次安装保持 1（完成 Flyway V1 初始化），就绪后扩至 2 及以上。
+  replicas: 1
+harness:
+  replicas: 2
+eventTransport:
+  enabled: true
+  endpoints: rocketmq-proxy.messaging.svc.cluster.local:8081
+  topic: qwen-managed-events
+  # 可选 RocketMQ 5.x namespace（例如阿里云 RocketMQ 实例 namespace）。
+  namespace: ''
+  # 默认启用 TLS；仅在受信内网连接明文 proxy 时设为 false。
+  sslEnabled: true
+  # 可选的已有 Secret，需包含 access-key 与 secret-key（仅在创建 Secret 后取消注释）。
+  # existingSecret: rocketmq-acl
+```
+
+仅在已创建该 Secret 后设置 `eventTransport.existingSecret`，代理无需 ACL 时请省略，
+后续若将 `eventTransport.enabled` 改回 `false` 时请同时移除。连接集群渲染时，Helm 会校验 `eventTransport.existingSecret` 中同时包含 `access-key`
+与 `secret-key`；离线 `helm template` 无法检查外部 Secret，Kubernetes 仍会在启动
+`server` 容器前要求这两个键均存在。
+
+- **容器与密钥隔离**：`QWEN_MANAGED_AGENT_EVENT_TRANSPORT_*` 环境变量与 ACL
+  `secretKeyRef` 仅注入 `server` 容器，绝不暴露给 `web` sidecar 或
+  `<release>-harness` Pod。
+- **软降级启动与就绪探针隔离**：`eventTransport` 刻意不加入
+  `MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE`
+  （保持为 `readinessState,db,harnessContract`）。当服务端 Pod 启动或滚动升级期间
+  RocketMQ proxy 不可达时，Pod 仍会以软降级模式干净启动（服务端日志记录
+  `event-transport broker unreachable at ...`，可选的 `eventTransport` Actuator
+  健康组件报告 `DEGRADED` 且 `/actuator/health` 保持 HTTP 200），继续通过 SQL 回退
+  路径正常服务 Turn，并在 broker 恢复后自动在后台重跑能力探针并重连。对于可达但拒绝
+  LiteTopic、非 LITE 主题或缺少必需 LITE 消费组的 broker，Pod 仍会在启动时快速失败。
+
+在真实集群中验证多副本 EventTransport 的推荐步骤：
+
+1. 使用 `server.replicas: 2`、`harness.replicas: 2` 且 `eventTransport.enabled: true`
+   部署，执行 `smoke.mjs` 验证跨副本正常完成 Turn，并确认服务端日志无 EventTransport
+   告警（开启健康详情时也可通过 `port-forward` 查看 `/actuator/health`）。
+2. 验证 broker 不可达韧性：使用临时 `NetworkPolicy` 阻断服务端 Pod 访问 RocketMQ
+   proxy，执行 `kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`，
+   确认新服务端 Pod 正常进入 `Ready`、日志出现 `event-transport broker unreachable` 且
+   `smoke.mjs` 仍可完成 Turn；随后解除阻断，确认无需重启 Pod 即可在日志中看到
+   `event-transport connected to broker`。
+
 ## 验证 Session
 
 在一个终端转发 API：
@@ -413,4 +497,10 @@ Harness 池设计见
 [简体中文](../../docs/design/2026-12-02-managed-harness-pull-remove-push.zh-CN.md)；
 多副本 Helm Chart 见
 [English](../../docs/design/2026-12-03-managed-agent-helm-multi-replica.md) |
-[简体中文](../../docs/design/2026-12-03-managed-agent-helm-multi-replica.zh-CN.md)。
+[简体中文](../../docs/design/2026-12-03-managed-agent-helm-multi-replica.zh-CN.md)；
+EventTransport 软降级启动见
+[English](../../docs/design/2026-12-12-managed-agent-event-transport-soft-degrade.md) |
+[简体中文](../../docs/design/2026-12-12-managed-agent-event-transport-soft-degrade.zh-CN.md)；
+Helm EventTransport 接入见
+[English](../../docs/design/2026-12-12-managed-agent-event-transport-helm.md) |
+[简体中文](../../docs/design/2026-12-12-managed-agent-event-transport-helm.zh-CN.md)。

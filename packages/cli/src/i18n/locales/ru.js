@@ -1225,7 +1225,11 @@ export default {
   'disabled (not approved)': 'отключен (не одобрен)',
   'disabled (rejected)': 'отключен (отклонён)',
   'disabled (folder not trusted)': 'отключен (папка не доверенная)',
+  'disabled (persistently disabled in settings)':
+    'отключен (постоянно отключен в настройках)',
   'disabled (turned off for this session)': 'отключен (выключен в этой сессии)',
+  'disabled (auto-muted after repeated failures)':
+    'отключен (автозаглушение после повторных сбоев)',
   'Server:': 'Сервер:',
   Reconnect: 'Переподключить',
   'View tools': 'Просмотреть инструменты',
@@ -1812,6 +1816,9 @@ export default {
   'Press Enter to confirm, Esc to cancel':
     'Enter для подтверждения, Esc для отмены',
   'Status:': 'Статус:',
+  'Key:': 'Ключ:',
+  'Mute:': 'Отключение:',
+  'Health:': 'Состояние:',
   'Command:': 'Команда:',
   'Working Directory:': 'Рабочий каталог:',
   'No server selected': 'Сервер не выбран',
@@ -2181,6 +2188,8 @@ export default {
     'Невозможно проверить обновления: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Обновление успешно! Новая версия будет использована при следующем запуске.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Обновление уже выполняется. После его завершения перезапустите Qwen Code.',
   'Update downloaded. It will be applied after you exit this session.':
     'Обновление загружено. Оно будет применено после выхода из этого сеанса.',
   'Update failed: {{error}}': 'Ошибка обновления: {{error}}',

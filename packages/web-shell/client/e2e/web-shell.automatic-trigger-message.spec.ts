@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -213,9 +213,11 @@ test('cron and loop prompts use compact expandable cards @smoke', async ({
 
   await page.setViewportSize({ width: 390, height: 844 });
   await cron.getByRole('button', { name: 'Show more', exact: true }).click();
-  await expect(
-    cron.locator('[data-web-shell-automatic-trigger-instructions]'),
-  ).toHaveText(cronPrompt);
+  const mobileCronInstructions = cron.locator(
+    '[data-web-shell-automatic-trigger-instructions]',
+  );
+  await expect(mobileCronInstructions).toBeVisible();
+  expect(await mobileCronInstructions.innerText()).toBe(cronPrompt);
   await cron.getByRole('button', { name: 'Collapse', exact: true }).click();
   await loop.scrollIntoViewIfNeeded();
   await expectNoHorizontalOverflow(page, cards);
@@ -227,9 +229,11 @@ test('cron and loop prompts use compact expandable cards @smoke', async ({
   });
 
   await loop.getByRole('button', { name: 'Show more', exact: true }).click();
-  await expect(
-    loop.locator('[data-web-shell-automatic-trigger-instructions]'),
-  ).toHaveText(loopPrompt);
+  const mobileLoopInstructions = loop.locator(
+    '[data-web-shell-automatic-trigger-instructions]',
+  );
+  await expect(mobileLoopInstructions).toBeVisible();
+  expect(await mobileLoopInstructions.innerText()).toBe(loopPrompt);
   await expectNoHorizontalOverflow(page, cards);
   const expandedPath = testInfo.outputPath('automatic-mobile-expanded.png');
   await page.screenshot({ path: expandedPath, animations: 'disabled' });
@@ -353,9 +357,11 @@ test('canceling automatic-input edit restores the compact card @smoke', async ({
     card.locator('[data-web-shell-automatic-trigger-instructions]'),
   ).toHaveCount(0);
   await card.getByRole('button', { name: 'Show more', exact: true }).click();
-  await expect(
-    card.locator('[data-web-shell-automatic-trigger-instructions]'),
-  ).toHaveText(loopPrompt);
+  const restoredInstructions = card.locator(
+    '[data-web-shell-automatic-trigger-instructions]',
+  );
+  await expect(restoredInstructions).toBeVisible();
+  expect(await restoredInstructions.innerText()).toBe(loopPrompt);
 });
 
 async function expectAutomaticHeaderOnOneRow(card: Locator): Promise<void> {

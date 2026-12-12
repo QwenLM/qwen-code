@@ -992,6 +992,7 @@ class HostedSessionRelayFaultGatesIT {
         } finally {
             relay.countDown();
         }
+        awaitMsgcMinted(lead, 1);
         releases.get("bob").countDown();
         awaitCommandConsumed(lead, "alice");
         assertSingleCommandChain(lead, "alice");

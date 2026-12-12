@@ -51,7 +51,21 @@ describe('SessionArtifactStore', () => {
     const persisted = {
       ...persistedWorkspaceFile(sessionId, 'report.md'),
       clientId: 'private-client',
+      turnId: 'turn-5',
+      revision: 5,
+      turnAttributions: [
+        {
+          turnId: 'turn-5',
+          action: 'updated' as const,
+          revision: 5,
+          updatedAt: '2026-04-12T00:05:00.000Z',
+          toolCallId: 'call-5',
+          toolName: 'record_artifact',
+          source: 'tool' as const,
+        },
+      ],
     };
+    const legacy = persistedWorkspaceFile(sessionId, 'legacy.md');
     const store = new SessionArtifactStore({
       sessionId,
       workspaceCwd: workspace,
@@ -61,12 +75,12 @@ describe('SessionArtifactStore', () => {
       v: 2,
       sessionId,
       sequence: 1,
-      artifacts: [persisted],
+      artifacts: [persisted, legacy],
       tombstonedIds: [],
       stickyEphemeralIds: [],
       warnings: [],
     });
-    expect(result.artifacts).toHaveLength(1);
+    expect(result.artifacts).toHaveLength(2);
     expect(result.artifacts[0]).toMatchObject({
       id: persisted.id,
       workspacePath: 'report.md',
@@ -75,9 +89,21 @@ describe('SessionArtifactStore', () => {
       createdAt: persisted.createdAt,
       updatedAt: persisted.updatedAt,
       persistedAt: persisted.persistedAt,
+      turnId: 'turn-5',
+      revision: 5,
+      turnAttributions: persisted.turnAttributions,
     });
     expect(result.artifacts[0]).not.toHaveProperty('persistenceWarning');
     expect(result.artifacts[0]).not.toHaveProperty('clientId');
+    expect(result.artifacts[1]).toMatchObject({
+      id: legacy.id,
+      workspacePath: 'legacy.md',
+      restoreState: 'restored',
+      retention: 'restorable',
+    });
+    expect(result.artifacts[1]?.turnId).toBeUndefined();
+    expect(result.artifacts[1]?.revision).toBeUndefined();
+    expect(result.artifacts[1]?.turnAttributions).toBeUndefined();
     expect(await fs.readdir(workspace)).toEqual(before);
     expect((await store.list()).artifacts).toEqual([]);
   });

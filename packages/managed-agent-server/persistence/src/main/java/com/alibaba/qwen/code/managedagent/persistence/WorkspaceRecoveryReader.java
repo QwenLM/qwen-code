@@ -111,7 +111,9 @@ final class WorkspaceRecoveryReader {
                                 "managed-tool-result-page").contains(text(ref, "kind"))
                         // Digest-addressed agent configuration resources never
                         // commit; they stay PUBLISHED for their whole life.
-                        || "managed-agent-instructions".equals(text(ref, "kind"))
+                        || ("managed-agent-instructions".equals(text(ref, "kind"))
+                                || "managed-workspace-instructions".equals(text(ref, "kind"))
+                                || "managed-user-instructions".equals(text(ref, "kind")))
                                 && number(row, "byte_length") >= 0
                                 && number(row, "byte_length") <= ManagedSessionStoreModels.MAX_AGENT_INSTRUCTIONS_BYTES
                         || "managed-agent-skills".equals(text(ref, "kind"))

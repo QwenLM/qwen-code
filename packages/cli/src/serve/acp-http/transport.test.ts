@@ -745,6 +745,9 @@ class FakeBridge {
   lastArtifactListContext:
     | Parameters<HttpAcpBridge['getSessionArtifacts']>[1]
     | undefined;
+  lastArtifactListFilter:
+    | Parameters<HttpAcpBridge['getSessionArtifacts']>[2]
+    | undefined;
   lastRemovedArtifact:
     | {
         sessionId: string;
@@ -755,9 +758,11 @@ class FakeBridge {
   async getSessionArtifacts(
     sessionId: string,
     context: Parameters<HttpAcpBridge['getSessionArtifacts']>[1],
+    filter?: Parameters<HttpAcpBridge['getSessionArtifacts']>[2],
   ) {
     this.lastArtifactListSessionId = sessionId;
     this.lastArtifactListContext = context;
+    this.lastArtifactListFilter = filter;
     return {
       v: 1,
       sessionId,
@@ -11101,7 +11106,11 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         jsonrpc: '2.0',
         id: 58,
         method: '_qwen/session/artifacts',
-        params: { sessionId: 'sess-1' },
+        params: {
+          sessionId: 'sess-1',
+          turnId: 'turn-1',
+          turnIds: ['turn,2', 'turn-3'],
+        },
       });
       const frames = await takeFrames(await streamRes, 2);
       expect(frames[1]).toMatchObject({
@@ -11116,6 +11125,10 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       expect(bridge.lastArtifactListContext).toEqual({
         clientId: 'client-1',
         fromLoopback: true,
+      });
+      expect(bridge.lastArtifactListFilter).toEqual({
+        turnId: 'turn-1',
+        turnIds: ['turn,2', 'turn-3'],
       });
     });
 
@@ -11143,6 +11156,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
           metadata: { table: 'fact_orders' },
           retention: 'ephemeral',
           clientRetained: false,
+          turnId: 'turn-rpc-1',
           source: 'tool',
           trustedPublisher: true,
           clientId: 'forged-client',
@@ -11163,6 +11177,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         metadata: { table: 'fact_orders' },
         retention: 'ephemeral',
         clientRetained: false,
+        turnId: 'turn-rpc-1',
       });
       const artifact = bridge.lastAddedArtifact?.artifact as
         | Record<string, unknown>

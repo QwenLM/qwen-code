@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.harness.HarnessPoolConnector;
 import com.alibaba.qwen.code.managedagent.harness.QwenHostedHarnessConnector;
@@ -14,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcHarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedActionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionInstructions;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
@@ -53,18 +55,22 @@ public class HarnessConfiguration {
             JdbcManagedActionStore actions, JdbcManagedAgentDefinitionStore definitions,
             JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
             HarnessRequestStore requests,
-            JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            JdbcManagedSessionSkills skills, JdbcManagedSessionInstructions instructions,
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             JdbcManagedExtensionRecordStore extensionRecords, ObjectProvider<ToolPublicationObjectStore> objects,
-            ObjectProvider<ManagedTracer> tracerProvider) {
+            ObjectProvider<ManagedTracer> tracerProvider,
+            ObjectProvider<ManagedMetrics> metricsProvider) {
         BrokerSecurity.checkHarnessTransport(properties);
         var pooled = new HarnessPoolConnector(properties, placements, requests,
                 () -> {
                     var connector = new QwenHostedHarnessConnector(properties, sessions, workspaceExecution,
                             actions, definitions, resources, ssh);
                     connector.configureExtensionResources(extensionRecords, json);
+                    connector.configureSessionInstructions(instructions);
                     return connector;
                 }, skills);
         pooled.configureTracer(tracerProvider.getIfAvailable(() -> ManagedTracer.NOOP));
+        pooled.configureMetrics(metricsProvider.getIfAvailable(() -> ManagedMetrics.NOOP));
         ToolPublicationObjectStore store = objects.getIfAvailable();
         if (store != null) {
             Duration claimDeadline = properties.getHarness().getClaimDeadline();
@@ -95,6 +101,17 @@ public class HarnessConfiguration {
         @Bean
         MeterBinder harnessClaimDemandGauges(HarnessPlacementStore placements) {
             return new HarnessClaimDemandGauges(placements);
+        }
+    }
+
+    /** Action parking lifecycle and Harness suspension metrics. Micrometer is optional, like the actuator. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.binder.MeterBinder")
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.harness", name = "enabled", havingValue = "true")
+    static class ActionParkingObservability {
+        @Bean
+        MicrometerActionParkingMetrics actionParkingMetrics() {
+            return new MicrometerActionParkingMetrics();
         }
     }
 

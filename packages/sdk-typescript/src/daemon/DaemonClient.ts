@@ -20,24 +20,38 @@ import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channe
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
+import { postDaemonJsonNoTimeout } from './restJson.js';
+import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
+import type {
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionResult,
+} from './titleSuggestionTypes.js';
 import {
   isDaemonSessionPrInfo,
   refreshWorkspaceSessionPr as refreshPr,
   updateWorkspaceSessionMetadata,
 } from './session-pr.js';
 import {
+  buildSessionArtifactsPath,
+  type DaemonSessionArtifactListFilter,
+} from './session-artifacts.js';
+import {
   channelEventsQuerySuffix,
+  daemonStatusQuerySuffix,
   sessionListPageSuffix,
+  sessionSortCapability,
   sessionTasksSuffix,
   transcriptPageSuffix,
   turnIndexPageSuffix,
   type DaemonSessionTasksOptions,
 } from './query-suffixes.js';
+import type { DaemonStatusRequestOptions } from './query-suffixes.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 import {
   addAttachmentProxyLimitHint,
   DaemonAttachmentUploadError,
+  waitForAttachmentRequest,
 } from './DaemonAttachmentUploadError.js';
 import type {
   DaemonSseConnectReason,
@@ -57,6 +71,7 @@ export type {
 import { RestSseTransport } from './RestSseTransport.js';
 import {
   applyCapabilitiesCacheUpdate,
+  bindTransportMultiplexCapability,
   createCapabilitiesCacheState,
   parseAttachmentChunkCapability,
   resetCapabilitiesCache,
@@ -312,8 +327,6 @@ import type {
   DaemonSessionArtifactInput,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactsEnvelope,
-  DaemonArtifactLibrarySessionEnvelope,
-  DaemonArtifactLibrarySessionMetadata,
   DaemonWorkspaceArtifactLibraryResult,
   DaemonWorkspaceArtifactLibraryStreamEvent,
   SessionSourceInput,
@@ -353,6 +366,7 @@ import type {
   DaemonPermissionRuleType,
   DaemonPermissionScope,
   DaemonWorkspaceSettingsStatus,
+  DaemonWorkspaceSettingWriteOptions,
   DaemonWorkspacePermissionsStatus,
   DaemonSettingUpdateResult,
   DaemonModelConfiguration,
@@ -379,6 +393,14 @@ import type {
   DaemonUnarchiveSessionsResult,
 } from './types.js';
 import { parseNamedSseStream, parseSseStream, SseFramingError } from './sse.js';
+import {
+  parseArtifactLibraryStreamEvent,
+  parseSessionSearchStreamEvent,
+} from './stream-event-parsers.js';
+import type {
+  DaemonSessionSearchStreamEvent,
+  DaemonSessionSearchStreamRequest,
+} from './stream-event-parsers.js';
 import {
   DaemonStandaloneCreationOutcomeUnknownError,
   STANDALONE_SESSION_OPTIONS_CAPABILITY,
@@ -415,182 +437,6 @@ import {
 const WORKSPACE_MEMORY_REMEMBER_PATH = '/workspace/memory/remember';
 const WORKSPACE_MEMORY_FORGET_PATH = '/workspace/memory/forget';
 const WORKSPACE_MEMORY_DREAM_PATH = '/workspace/memory/dream';
-
-function parseArtifactLibraryStreamEvent(
-  eventName: string | undefined,
-  data: Record<string, unknown>,
-): DaemonWorkspaceArtifactLibraryStreamEvent | undefined {
-  if (data['v'] !== 1) return undefined;
-  switch (eventName) {
-    case 'start':
-      if (
-        typeof data['total'] !== 'number' ||
-        !Number.isSafeInteger(data['total']) ||
-        data['total'] < 0
-      ) {
-        return undefined;
-      }
-      return { type: 'start', v: 1, total: data['total'] };
-    case 'session': {
-      const session = data['session'];
-      const limits = data['limits'];
-      if (
-        typeof data['sessionId'] !== 'string' ||
-        !Array.isArray(data['artifacts']) ||
-        typeof data['generatedAt'] !== 'string' ||
-        typeof session !== 'object' ||
-        session === null ||
-        Array.isArray(session) ||
-        typeof limits !== 'object' ||
-        limits === null
-      ) {
-        return undefined;
-      }
-      const meta = session as Record<string, unknown>;
-      if (
-        typeof meta['createdAt'] !== 'string' ||
-        (meta['archiveState'] !== 'active' &&
-          meta['archiveState'] !== 'archived') ||
-        typeof meta['sourceType'] !== 'string'
-      ) {
-        return undefined;
-      }
-      return {
-        type: 'session',
-        v: 1,
-        sessionId: data['sessionId'],
-        artifacts: data[
-          'artifacts'
-        ] as DaemonArtifactLibrarySessionEnvelope['artifacts'],
-        generatedAt: data['generatedAt'],
-        limits: limits as DaemonArtifactLibrarySessionEnvelope['limits'],
-        session: meta as unknown as DaemonArtifactLibrarySessionMetadata,
-        ...(Array.isArray(data['warnings'])
-          ? { warnings: data['warnings'] as string[] }
-          : {}),
-        ...(Array.isArray(data['warningDetails'])
-          ? {
-              warningDetails: data[
-                'warningDetails'
-              ] as DaemonArtifactLibrarySessionEnvelope['warningDetails'],
-            }
-          : {}),
-      };
-    }
-    case 'session_error':
-      if (
-        typeof data['sessionId'] !== 'string' ||
-        typeof data['status'] !== 'number' ||
-        typeof data['code'] !== 'string' ||
-        typeof data['message'] !== 'string'
-      ) {
-        return undefined;
-      }
-      return {
-        type: 'session_error',
-        v: 1,
-        sessionId: data['sessionId'],
-        status: data['status'],
-        code: data['code'],
-        message: data['message'],
-      };
-    case 'complete':
-      if (
-        typeof data['total'] !== 'number' ||
-        typeof data['succeeded'] !== 'number' ||
-        typeof data['failed'] !== 'number' ||
-        typeof data['skipped'] !== 'number'
-      ) {
-        return undefined;
-      }
-      return {
-        type: 'complete',
-        v: 1,
-        total: data['total'],
-        succeeded: data['succeeded'],
-        failed: data['failed'],
-        skipped: data['skipped'],
-      };
-    case 'error':
-      if (
-        typeof data['status'] !== 'number' ||
-        typeof data['code'] !== 'string' ||
-        typeof data['message'] !== 'string'
-      ) {
-        return undefined;
-      }
-      return {
-        type: 'error',
-        v: 1,
-        status: data['status'],
-        code: data['code'],
-        message: data['message'],
-      };
-    default:
-      return undefined;
-  }
-}
-
-function parseSessionGenerationEvent(
-  value: unknown,
-): DaemonSessionGenerationEvent | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return undefined;
-  }
-  const event = value as Record<string, unknown>;
-  if (event['v'] !== 1 || typeof event['type'] !== 'string') return undefined;
-
-  const requestId = event['requestId'];
-  const modelSource = event['modelSource'];
-  const validRequestId = typeof requestId === 'string' && requestId.length > 0;
-  const validModelSource = modelSource === 'fast' || modelSource === 'main';
-  const validTokenCount = (count: unknown) =>
-    count === undefined ||
-    (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0);
-
-  if (event['type'] === 'started') {
-    if (
-      !validRequestId ||
-      typeof event['model'] !== 'string' ||
-      !validModelSource
-    ) {
-      return undefined;
-    }
-  } else if (event['type'] === 'thinking') {
-    if (!validRequestId) return undefined;
-  } else if (event['type'] === 'delta') {
-    if (
-      !validRequestId ||
-      !Number.isSafeInteger(event['seq']) ||
-      (event['seq'] as number) < 0 ||
-      typeof event['text'] !== 'string' ||
-      event['text'].length === 0
-    ) {
-      return undefined;
-    }
-  } else if (event['type'] === 'done') {
-    if (
-      !validRequestId ||
-      typeof event['model'] !== 'string' ||
-      !validModelSource ||
-      !validTokenCount(event['inputTokens']) ||
-      !validTokenCount(event['outputTokens'])
-    ) {
-      return undefined;
-    }
-  } else if (event['type'] === 'error') {
-    if (
-      typeof event['code'] !== 'string' ||
-      typeof event['message'] !== 'string'
-    ) {
-      return undefined;
-    }
-  } else {
-    return undefined;
-  }
-
-  return event as unknown as DaemonSessionGenerationEvent;
-}
 
 /**
  * SDK-side HTTP client for the `qwen serve` daemon. Sibling to
@@ -902,6 +748,8 @@ export interface CreateSessionRequest {
    */
   sessionScope?: 'single' | 'thread';
   approvalMode?: string;
+  /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
+  planMode?: boolean;
   /** Immutable creator attribution stored with a newly created session. */
   sourceType?: string;
   /** Optional source-specific identifier. Requires `sourceType`. */
@@ -1039,6 +887,7 @@ export interface SubscribeOptions {
    * frames don't trip the warn / eviction path on the first publish.
    */
   maxQueued?: number;
+  workspaceCwd?: string;
   /** Client identity forwarded on REST/SSE subscriptions. */
   clientId?: string;
   /** Diagnostic-only reason for opening this REST/SSE connection. */
@@ -1131,9 +980,9 @@ export class DaemonClient {
     this.transport =
       opts.transport ??
       new RestSseTransport(this.baseUrl, this.token, this._fetch);
-    if (opts.initialCapabilities) {
+    bindTransportMultiplexCapability(this.capabilitiesCache, this.transport);
+    if (opts.initialCapabilities)
       this.seedCapabilities(opts.initialCapabilities);
-    }
   }
 
   get maxPendingPromptsPerSession(): number {
@@ -1697,6 +1546,7 @@ export class DaemonClient {
     if (
       capability === 'session_source_metadata' ||
       capability === 'session_last_user_prompt_sort' ||
+      capability === 'session_created_at_sort' ||
       capability === 'session_recency_sort'
     ) {
       const cache = this.capabilitiesCache;
@@ -1733,17 +1583,13 @@ export class DaemonClient {
     }
   }
 
-  /**
-   * Consolidated daemon status report (`GET /daemon/status`). The default
-   * `summary` detail reads cheap in-memory counters; `full` adds per-session,
-   * ACP-connection, auth, and workspace diagnostics sections.
-   */
+  /** Consolidated daemon status report (`GET /daemon/status`). */
   async daemonStatus(
     detail: DaemonStatusReportDetail = 'summary',
+    options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport> {
-    const query = detail === 'summary' ? '' : `?detail=${detail}`;
     return await this.jsonRequest<DaemonStatusReport>(
-      `/daemon/status${query}`,
+      `/daemon/status${daemonStatusQuerySuffix(detail, options)}`,
       'GET /daemon/status',
     );
   }
@@ -2203,9 +2049,12 @@ export class DaemonClient {
     return request;
   }
 
-  async workspaceHooks(): Promise<DaemonWorkspaceHooksStatus> {
+  async workspaceHooks(options?: {
+    includeHealth?: boolean;
+  }): Promise<DaemonWorkspaceHooksStatus> {
+    const query = options?.includeHealth ? '?includeHealth=true' : '';
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/hooks`,
+      `${this.baseUrl}/workspace/hooks${query}`,
       { headers: this.headers() },
       async (res) => {
         if (!res.ok) throw await this.failOnError(res, 'GET /workspace/hooks');
@@ -2239,9 +2088,13 @@ export class DaemonClient {
     );
   }
 
-  async sessionHooks(sessionId: string): Promise<DaemonSessionHooksStatus> {
+  async sessionHooks(
+    sessionId: string,
+    options?: { includeHealth?: boolean },
+  ): Promise<DaemonSessionHooksStatus> {
+    const query = options?.includeHealth ? '?includeHealth=true' : '';
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/hooks`,
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/hooks${query}`,
       { headers: this.headers() },
       async (res) => {
         if (!res.ok)
@@ -3551,13 +3404,10 @@ export class DaemonClient {
 
   async listStandaloneSessionsPage(
     options: DaemonStandaloneSessionListOptions = {},
+    opts: { signal?: AbortSignal } = {},
   ): Promise<DaemonStandaloneSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability(
-        options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
-      );
+      await this.requireCapability(sessionSortCapability(options.sortBy));
     const query = new URLSearchParams();
     if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
     if (options.cursor !== undefined) query.set('cursor', options.cursor);
@@ -3573,6 +3423,7 @@ export class DaemonClient {
       `/standalone/sessions${suffix}`,
       'GET /standalone/sessions',
       parseStandaloneListPage,
+      { ...(opts.signal ? { signal: opts.signal } : {}) },
     );
   }
 
@@ -3692,6 +3543,7 @@ export class DaemonClient {
       body?: unknown;
       clientId?: string;
       timeoutMs?: number;
+      signal?: AbortSignal;
     } = {},
   ): Promise<T> {
     await this.requireCapability(STANDALONE_SESSIONS_CAPABILITY);
@@ -3820,6 +3672,7 @@ export class DaemonClient {
           ...(req.approvalMode !== undefined
             ? { approvalMode: req.approvalMode }
             : {}),
+          ...(req.planMode !== undefined ? { planMode: req.planMode } : {}),
           ...(req.sourceType !== undefined
             ? { sourceType: req.sourceType }
             : {}),
@@ -3858,7 +3711,7 @@ export class DaemonClient {
   async listWorkspaceSessions(
     workspaceCwd: string,
     options?: {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+      sortBy?: DaemonSessionListPageOptions['sortBy'];
       pageSize?: number;
       archiveState?: DaemonSessionArchiveState;
       parentSessionId?: string;
@@ -3873,13 +3726,10 @@ export class DaemonClient {
   async listWorkspaceSessionsPage(
     workspaceCwd: string,
     options?: DaemonSessionListPageOptions,
+    opts: { signal?: AbortSignal } = {},
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability(
-        options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
-      );
+      await this.requireCapability(sessionSortCapability(options.sortBy));
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.requireCapability('session_source_metadata');
     }
@@ -3892,9 +3742,13 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionListPage>(
       `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
       'GET /workspace/sessions',
-      options?.liveOnly === true || options?.sortBy !== undefined
-        ? { mode: 'rest', conditionalGet: true }
-        : { conditionalGet: true },
+      {
+        ...(options?.liveOnly === true || options?.sortBy !== undefined
+          ? { mode: 'rest' as const }
+          : {}),
+        conditionalGet: true,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
     );
   }
 
@@ -3910,9 +3764,7 @@ export class DaemonClient {
   ): Promise<DaemonSessionCatalogResult> {
     if (request.options?.sortBy !== undefined)
       await this.requireCapability(
-        request.options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
+        sessionSortCapability(request.options.sortBy),
       );
     const { pageSize, ...options } = request.options ?? {};
     return await this.jsonRequest<DaemonSessionCatalogResult>(
@@ -3953,6 +3805,47 @@ export class DaemonClient {
       'GET /workspaces/:workspace/sessions/search',
       { ...(options.signal ? { signal: options.signal } : {}) },
     );
+  }
+
+  /**
+   * Cross-workspace session search over one streaming connection
+   * (`POST /sessions/search/stream`). The daemon matches session metadata
+   * server-side first, then scans transcript content with bounded concurrency,
+   * emitting hits and progress as they arrive. Callers pre-flight
+   * `session_search_stream` once and fall back to per-workspace pagination plus
+   * `searchWorkspaceSessions` on older daemons.
+   *
+   * Aborting `signal` closes the connection, which is what makes the daemon
+   * kill its in-flight native helpers.
+   */
+  async *searchSessionsStream(
+    request: DaemonSessionSearchStreamRequest,
+    opts: { signal?: AbortSignal; clientId?: string } = {},
+  ): AsyncGenerator<DaemonSessionSearchStreamEvent> {
+    const label = 'POST /sessions/search/stream';
+    const res = await this._fetch(`${this.baseUrl}/sessions/search/stream`, {
+      method: 'POST',
+      headers: this.headers(
+        { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        opts.clientId,
+      ),
+      body: JSON.stringify(request),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    if (!res.ok) throw await this.failOnError(res, label);
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (!contentType.includes('text/event-stream')) {
+      throw new SseFramingError(
+        `${label}: expected text/event-stream response, got ${res.headers.get('content-type') ?? '(missing)'}`,
+      );
+    }
+    if (!res.body) {
+      throw new SseFramingError(`${label}: response body is missing`);
+    }
+    for await (const frame of parseNamedSseStream(res.body, opts.signal)) {
+      const event = parseSessionSearchStreamEvent(frame.event, frame.data);
+      if (event) yield event;
+    }
   }
 
   /**
@@ -5261,6 +5154,41 @@ export class DaemonClient {
     return (await res.json()) as DaemonSessionRecapResult;
   }
 
+  suggestSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    return postDaemonJsonNoTimeout(
+      this.restPostContext(),
+      `/session/${urlEncode(sessionId)}/title/suggest`,
+      'POST /session/:id/title/suggest',
+      opts,
+    );
+  }
+
+  async suggestStandaloneSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    await this.requireCapability(STANDALONE_SESSIONS_CAPABILITY);
+    return postDaemonJsonNoTimeout(
+      this.restPostContext(),
+      `/standalone/sessions/${urlEncode(sessionId)}/title/suggest`,
+      'POST /standalone/sessions/:id/title/suggest',
+      opts,
+    );
+  }
+
+  /** @internal */
+  restPostContext() {
+    return {
+      baseUrl: this.baseUrl,
+      fetch: this._fetch,
+      headers: this.headers.bind(this),
+      failOnError: this.failOnError.bind(this),
+    };
+  }
+
   /**
    * Ask a live session's Mods for a transcript row over REST. Check for
    * `session_mod_rows` in `capabilities.features` before calling. The daemon
@@ -6432,56 +6360,40 @@ export class DaemonClient {
     );
   }
 
-  async workspaceSettings(opts?: {
+  workspaceSettings(opts?: {
     clientId?: string;
   }): Promise<DaemonWorkspaceSettingsStatus> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/settings`,
-      {
-        method: 'GET',
-        headers: this.headers({}, opts?.clientId),
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'GET /workspace/settings');
-        }
-        return (await res.json()) as DaemonWorkspaceSettingsStatus;
-      },
-    );
+    return this.jsonRequest('/workspace/settings', 'GET /workspace/settings', {
+      clientId: opts?.clientId,
+    });
   }
 
-  async setWorkspaceSetting(
+  setWorkspaceSetting(
     scope: 'workspace' | 'user',
     key: string,
     value: unknown,
-    opts?: {
-      clientId?: string;
-      mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
-    },
+    opts?: DaemonWorkspaceSettingWriteOptions,
   ): Promise<DaemonSettingUpdateResult> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/settings`,
-      {
-        method: 'POST',
-        headers: this.headers(
-          { 'Content-Type': 'application/json' },
-          opts?.clientId,
-        ),
-        body: JSON.stringify({
-          scope,
-          key,
-          value,
-          ...(opts?.mcpServerMutation
-            ? { mcpServerMutation: opts.mcpServerMutation }
-            : {}),
-        }),
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'POST /workspace/settings');
-        }
-        return (await res.json()) as DaemonSettingUpdateResult;
-      },
+    const body = opts?.mcpServerMutation
+      ? { scope, key, value, mcpServerMutation: opts.mcpServerMutation }
+      : { scope, key, value };
+    return this.jsonRequest('/workspace/settings', 'POST /workspace/settings', {
+      method: 'POST',
+      body,
+      clientId: opts?.clientId,
+    });
+  }
+
+  unsetWorkspaceSetting(
+    scope: 'workspace' | 'user',
+    key: string,
+    opts?: { clientId?: string },
+  ): Promise<DaemonSettingUpdateResult> {
+    const query = new URLSearchParams({ scope, key });
+    return this.jsonRequest(
+      `/workspace/settings?${query}`,
+      'DELETE /workspace/settings',
+      { method: 'DELETE', clientId: opts?.clientId },
     );
   }
 
@@ -7900,11 +7812,8 @@ export class DaemonClient {
     sessionId: string,
     opts: SubscribeOptions = {},
   ): AsyncGenerator<DaemonEvent> {
-    // Delegate entirely to the transport. The transport handles
-    // connect-phase timeout, Last-Event-ID, epoch pairing, maxQueued,
-    // content-type validation, and SSE parsing (for REST) or JSON-RPC
-    // notification filtering (for ACP transports).
     yield* this.transport.subscribeEvents(sessionId, {
+      workspaceCwd: opts.workspaceCwd,
       lastEventId: opts.lastEventId,
       epoch: opts.epoch,
       onEpoch: opts.onEpoch,
@@ -8710,9 +8619,10 @@ export class DaemonClient {
   async listSessionArtifacts(
     sessionId: string,
     clientId?: string,
+    filter?: DaemonSessionArtifactListFilter,
   ): Promise<DaemonSessionArtifactsEnvelope> {
     return await this.jsonRequest<DaemonSessionArtifactsEnvelope>(
-      `/session/${urlEncode(sessionId)}/artifacts`,
+      buildSessionArtifactsPath(sessionId, filter),
       'GET /session/:id/artifacts',
       { clientId },
     );
@@ -8726,11 +8636,7 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionArtifactMutationResult>(
       `/session/${urlEncode(sessionId)}/artifacts`,
       'POST /session/:id/artifacts',
-      {
-        method: 'POST',
-        body: artifact,
-        clientId,
-      },
+      { method: 'POST', body: artifact, clientId },
     );
   }
 
@@ -8742,10 +8648,7 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionArtifactMutationResult>(
       `/session/${urlEncode(sessionId)}/artifacts/${urlEncode(artifactId)}`,
       'DELETE /session/:id/artifacts/:artifactId',
-      {
-        method: 'DELETE',
-        clientId,
-      },
+      { method: 'DELETE', clientId },
     );
   }
 
@@ -9317,6 +9220,10 @@ export class WorkspaceDaemonClient {
     modelCatalogWarning?: string;
   }> {
     return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
+  }
+
+  modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
+    return this.get('/models', 'GET /workspaces/:workspace/models');
   }
 
   workspaceVoice(
@@ -9934,8 +9841,11 @@ export class WorkspaceDaemonClient {
     );
   }
 
-  workspaceHooks(): Promise<DaemonWorkspaceHooksStatus> {
-    return this.get('/hooks', 'GET /workspaces/:workspace/hooks');
+  workspaceHooks(options?: {
+    includeHealth?: boolean;
+  }): Promise<DaemonWorkspaceHooksStatus> {
+    const query = options?.includeHealth ? '?includeHealth=true' : '';
+    return this.get(`/hooks${query}`, 'GET /workspaces/:workspace/hooks');
   }
 
   approveWorkspaceHooks(
@@ -10147,12 +10057,11 @@ export class WorkspaceDaemonClient {
 
   async listWorkspaceSessionsPage(
     options?: DaemonSessionListPageOptions,
+    opts: { signal?: AbortSignal } = {},
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
       await this.client.requireCapability(
-        options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
+        sessionSortCapability(options.sortBy),
       );
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.client.requireCapability('session_source_metadata');
@@ -10167,9 +10076,13 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       `/sessions${suffix}`,
       'GET /workspaces/:workspace/sessions',
-      options?.liveOnly === true || options?.sortBy !== undefined
-        ? { mode: 'rest', conditionalGet: true }
-        : { conditionalGet: true },
+      {
+        ...(options?.liveOnly === true || options?.sortBy !== undefined
+          ? { mode: 'rest' as const }
+          : {}),
+        conditionalGet: true,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
     );
   }
 
@@ -10306,6 +10219,18 @@ export class WorkspaceDaemonClient {
       sessionId,
       metadata,
       clientId,
+    );
+  }
+
+  suggestSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    return postDaemonJsonNoTimeout(
+      this.client.restPostContext(),
+      `/workspaces/${this.workspaceSelector}/session/${urlEncode(sessionId)}/title/suggest`,
+      'POST /workspaces/:workspace/session/:id/title/suggest',
+      opts,
     );
   }
 
@@ -10586,23 +10511,30 @@ export class WorkspaceDaemonClient {
     scope: 'workspace',
     key: string,
     value: unknown,
-    opts?: {
-      clientId?: string;
-      mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
-    },
+    opts?: DaemonWorkspaceSettingWriteOptions,
   ): Promise<DaemonSettingUpdateResult> {
+    const body = opts?.mcpServerMutation
+      ? { scope, key, value, mcpServerMutation: opts.mcpServerMutation }
+      : { scope, key, value };
     return this.post(
       '/settings',
       'POST /workspaces/:workspace/settings',
-      {
-        scope,
-        key,
-        value,
-        ...(opts?.mcpServerMutation
-          ? { mcpServerMutation: opts.mcpServerMutation }
-          : {}),
-      },
+      body,
       opts?.clientId,
+    );
+  }
+
+  unsetWorkspaceSetting(
+    scope: 'workspace',
+    key: string,
+    opts?: { clientId?: string },
+  ): Promise<DaemonSettingUpdateResult> {
+    const query = new URLSearchParams({ scope, key });
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      `/settings?${query}`,
+      'DELETE /workspaces/:workspace/settings',
+      { method: 'DELETE', clientId: opts?.clientId },
     );
   }
 
@@ -11128,22 +11060,4 @@ export function isNonBlockingAccepted(
   result: NonBlockingPromptAccepted | PromptResult,
 ): result is NonBlockingPromptAccepted {
   return 'promptId' in result && 'lastEventId' in result;
-}
-
-function waitForAttachmentRequest<T>(
-  request: Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (!signal) return request;
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    request
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener('abort', onAbort));
-    if (signal.aborted) {
-      signal.removeEventListener('abort', onAbort);
-      onAbort();
-    }
-  });
 }

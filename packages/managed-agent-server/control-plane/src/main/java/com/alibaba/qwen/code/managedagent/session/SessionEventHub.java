@@ -115,6 +115,9 @@ public class SessionEventHub {
         // Counts store notices, so one arriving while a subscriber is not
         // waiting is still seen by its next await.
         private long notices;
+        // Highest sequence announced by notifyCommitted, so stale or
+        // already-buffered notices do not force a spurious store re-read.
+        private long notifiedThrough;
 
         // Called exclusively inside buffers.compute / computeIfPresent, which
         // already serializes per key without nesting lock inside the CHM bin monitor.
@@ -152,6 +155,10 @@ public class SessionEventHub {
                 if (!events.isEmpty() && events.lastKey() >= lastSequence) {
                     return;
                 }
+                if (lastSequence <= notifiedThrough) {
+                    return;
+                }
+                notifiedThrough = lastSequence;
                 notices++;
                 changed.signalAll();
             } finally {
@@ -170,20 +177,32 @@ public class SessionEventHub {
 
         Delivery await(Subscription subscription, long afterSequence,
                 Duration timeout) throws InterruptedException {
+            long remainingNanos = Math.max(1, timeout.toNanos());
             lock.lock();
             try {
-                if (!hasAfter(afterSequence)
-                        && subscription.noticesSeen == notices) {
-                    changed.awaitNanos(Math.max(1, timeout.toNanos()));
+                while (true) {
+                    if (subscription.noticesSeen != notices) {
+                        subscription.noticesSeen = notices;
+                        if (hasUnheldNotice(afterSequence)) {
+                            return new Delivery(List.of(), true);
+                        }
+                    }
+                    if (hasAfter(afterSequence)) {
+                        return deliver(afterSequence);
+                    }
+                    if (remainingNanos <= 0) {
+                        return deliver(afterSequence);
+                    }
+                    remainingNanos = changed.awaitNanos(remainingNanos);
                 }
-                if (subscription.noticesSeen != notices) {
-                    subscription.noticesSeen = notices;
-                    return new Delivery(List.of(), true);
-                }
-                return deliver(afterSequence);
             } finally {
                 lock.unlock();
             }
+        }
+
+        private boolean hasUnheldNotice(long afterSequence) {
+            return notifiedThrough > afterSequence
+                    && (events.isEmpty() || events.lastKey() < notifiedThrough);
         }
 
         private Delivery deliver(long afterSequence) {

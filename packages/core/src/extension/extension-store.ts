@@ -573,21 +573,33 @@ function setLegacyPathActivation(
   policy.legacyPathRules = rules;
 }
 
-function clearWorkspaceActivation(
+function hasLegacyPathMatch(
   policy: ExtensionPolicy,
   workspacePath: string,
-  canonicalWorkspace = canonicalizeWorkspacePath(workspacePath),
-): void {
+  canonicalWorkspace: string,
+): boolean {
   const legacyCandidates = [
     normalizeRulePath(workspacePath),
     normalizeRulePath(canonicalWorkspace),
   ];
-  const legacyMatches = (policy.legacyPathRules ?? []).some((rule) => {
+  return (policy.legacyPathRules ?? []).some((rule) => {
     const override = Override.fromFileRule(rule);
     return legacyCandidates.some((candidate) =>
       override.matchesPath(candidate),
     );
   });
+}
+
+function clearWorkspaceActivation(
+  policy: ExtensionPolicy,
+  workspacePath: string,
+  canonicalWorkspace = canonicalizeWorkspacePath(workspacePath),
+): void {
+  const legacyMatches = hasLegacyPathMatch(
+    policy,
+    workspacePath,
+    canonicalWorkspace,
+  );
   const hadWorkspaceBinding = Object.hasOwn(
     policy.workspaceOverrides,
     canonicalWorkspace,
@@ -1442,10 +1454,22 @@ export class ExtensionStore {
   async commitArtifact(
     input: CommitExtensionArtifactInput,
   ): Promise<ExtensionStoreSnapshot> {
-    return await this.withWritableLock(this.artifactCommitOperation(input));
+    const lockWorkspace =
+      input.operation === 'install' &&
+      input.versionSlot !== undefined &&
+      input.initialActivation?.scope === 'workspace'
+        ? canonicalizeWorkspacePath(input.initialActivation.workspacePath)
+        : undefined;
+    return await this.withWritableLock(
+      this.artifactCommitOperation(input, lockWorkspace),
+      lockWorkspace,
+    );
   }
 
-  private artifactCommitOperation(input: CommitExtensionArtifactInput) {
+  private artifactCommitOperation(
+    input: CommitExtensionArtifactInput,
+    lockWorkspace?: string,
+  ) {
     assertIdentity(input.identity);
     if (
       input.versionSlot !== undefined &&
@@ -1533,7 +1557,7 @@ export class ExtensionStore {
           policy.defaultActivation = 'enabled';
         }
         targetSnapshot.generation = snapshot.generation + 1;
-        await this.writeSnapshotUnlocked(targetSnapshot);
+        await this.writeSnapshotUnlocked(targetSnapshot, lockWorkspace);
         return targetSnapshot;
       }
       const sameNamePolicies = Object.entries(snapshot.extensions).filter(
@@ -1816,7 +1840,7 @@ export class ExtensionStore {
         journal.phase = 'artifact_swapped';
         await this.writeJournalUnlocked(journalPath, journal);
 
-        await this.writeSnapshotUnlocked(targetSnapshot);
+        await this.writeSnapshotUnlocked(targetSnapshot, lockWorkspace);
         stateCommitted = true;
         journal.phase = 'state_committed';
         try {
@@ -2000,17 +2024,35 @@ export class ExtensionStore {
    * Marks an installed slot as owned by a workspace `.qwen/extensions.json`
    * declaration so `pruneUnusedVersions` never reclaims it from reference
    * counting. Used when a declaration adopts an already-cached artifact.
+   *
+   * When `workspacePath` is provided for a versioned slot, turn-reader checks
+   * are scoped to that workspace because setting `declarationOwned` is additive
+   * and does not alter activation or artifacts for other workspaces.
    */
   async markDeclarationOwned(
     identity: ExtensionIdentity,
+    workspacePath?: string,
   ): Promise<ExtensionStoreSnapshot> {
     const existing = await this.readSnapshot();
-    if (existing.extensions[identity.id]?.declarationOwned) {
+    const policy = existing.extensions[identity.id];
+    if (workspacePath && !policy?.versionSlot) {
+      throw new Error(
+        `Cannot scope declaration ownership of non-versioned extension "${identity.name}" to a workspace.`,
+      );
+    }
+    if (policy?.declarationOwned) {
       return existing;
     }
-    return await this.mutate(identity, (policy) => {
-      policy.declarationOwned = true;
-    });
+    const workspace = workspacePath
+      ? canonicalizeWorkspacePath(workspacePath)
+      : undefined;
+    return await this.mutate(
+      identity,
+      (policy) => {
+        policy.declarationOwned = true;
+      },
+      workspace,
+    );
   }
 
   /**
@@ -2272,7 +2314,23 @@ export class ExtensionStore {
     identity: ExtensionIdentity,
     workspacePath: string,
   ): Promise<ExtensionStoreSnapshot> {
+    assertIdentity(identity);
     const workspace = canonicalizeWorkspacePath(workspacePath);
+    const existing = await this.readSnapshot();
+    const policy = existing.extensions[identity.id];
+    if (policy && !policy.declarationOnly && policy.name === identity.name) {
+      const legacyMatches = hasLegacyPathMatch(
+        policy,
+        workspacePath,
+        workspace,
+      );
+      const alreadyCleared = legacyMatches
+        ? policy.workspaceOverrides[workspace] === 'inherit'
+        : !Object.hasOwn(policy.workspaceOverrides, workspace);
+      if (alreadyCleared) {
+        return existing;
+      }
+    }
     return await this.mutate(
       identity,
       (policy) => {

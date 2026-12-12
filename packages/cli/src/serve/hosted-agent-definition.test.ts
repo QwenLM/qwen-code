@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import {
   parseHostedAgentDefinition,
+  parseHostedInstructionsRef,
   readHostedAgentInstructions,
   sameHostedAgentDefinition,
 } from './hosted-agent-definition.js';
@@ -89,6 +90,36 @@ it('checks instruction bytes and UTF-8 before returning the pinned section', asy
       instructionsRef: { ...ref, byteLength: 65537 },
     }),
   ).toThrow();
+});
+
+it('accepts each instruction layer only under its own kind and bounds', () => {
+  const ref = {
+    resourceId: 'layer',
+    kind: 'managed-workspace-instructions',
+    schemaVersion: 1,
+    byteLength: 1,
+    digest: 'c'.repeat(64),
+  };
+  expect(parseHostedInstructionsRef(undefined, 'workspace')).toBeUndefined();
+  expect(parseHostedInstructionsRef(ref, 'workspace')).toEqual(ref);
+  expect(
+    parseHostedInstructionsRef(
+      { ...ref, kind: 'managed-user-instructions', byteLength: 64 * 1024 },
+      'user',
+    ),
+  ).toMatchObject({ kind: 'managed-user-instructions' });
+  expect(() => parseHostedInstructionsRef(ref, 'user')).toThrow(
+    'Invalid user instructions reference.',
+  );
+  for (const invalid of [
+    { schemaVersion: 2 },
+    { byteLength: 0 },
+    { byteLength: 64 * 1024 + 1 },
+  ]) {
+    expect(() =>
+      parseHostedInstructionsRef({ ...ref, ...invalid }, 'workspace'),
+    ).toThrow('Invalid workspace instructions reference.');
+  }
 });
 
 it('accepts only bounded Skill resource references on create', () => {

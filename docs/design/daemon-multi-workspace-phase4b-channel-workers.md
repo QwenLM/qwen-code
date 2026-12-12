@@ -181,11 +181,14 @@ Before the group is created (pre-startup) it reports the disabled snapshot.
   their daemon session routes must already be available. This matches the
   existing single-workspace ordering on `main`; `runtimeReady` still settles
   only after every requested supervisor reaches ready.
-- A channel-worker startup failure remains fatal. Runtime publication is
-  withdrawn before the group, pidfile, bridges, and listener are torn down; a
-  runtime startup timeout during the worker phase follows the same path rather
-  than leaving a listening daemon behind. Group cancellation also prevents a
-  later workspace supervisor from launching after that teardown starts.
+- An explicit-selection channel-worker startup failure remains fatal. Runtime
+  publication is withdrawn before the group, pidfile, bridges, and listener are
+  torn down; a runtime startup timeout during that worker phase follows the same
+  path rather than leaving a listening daemon behind. Group cancellation also
+  prevents a later workspace supervisor from launching after that teardown
+  starts. A settings-driven restore was later decoupled from runtime readiness
+  and from this timeout — see
+  [daemon-startup-channel-decouple.md](daemon-startup-channel-decouple.md).
 - The pidfile reservation keeps the aggregate channel names; shutdown paths
   (`stopChannelWorkerAfterFailedStartup`, `killAllSync`, normal shutdown) fan
   out to the group.

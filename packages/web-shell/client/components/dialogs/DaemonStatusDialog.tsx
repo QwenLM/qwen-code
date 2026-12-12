@@ -4,10 +4,11 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
-  type ReactNode,
+  type PointerEvent,
 } from 'react';
 import { StandaloneContext } from '../../config/standalone';
 import {
@@ -45,7 +46,13 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { MachineText } from '../ui/machine-text';
-import { SvgLineChart, type ChartSeries } from './SvgLineChart';
+import {
+  SvgLineChart,
+  formatTimeSpan,
+  useOutsideTapDismiss,
+  type ChartInteractionMode,
+  type ChartSeries,
+} from './SvgLineChart';
 import { UsageDashboardTab } from './UsageDashboardTab';
 import {
   formatOverloadDiagnosticsText,
@@ -55,8 +62,14 @@ import {
 } from './daemon-overload-copy';
 import { formatDiskRuntimeValue, getDaemonDiskCopy } from './daemon-disk-copy';
 import { DiskSpaceDiagnosticsCard } from './DiskSpaceDiagnosticsCard';
+import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
+import {
+  DAEMON_HEALTH_POLL_INTERVAL_MS,
+  type DaemonHealthSyncUpdate,
+} from '../../daemon/workspace/hooks/useDaemonHealthSummary.js';
 import {
   channelWorkerState,
+  isFullReportFresher,
   formatBytes,
   formatCount,
   formatDurationMs,
@@ -85,7 +98,9 @@ import { TriangleAlertIcon, XIcon } from 'lucide-react';
 // on open and on an explicit refresh, so parking the dialog open never rehits
 // that path. Both surface as one dashboard: the summary/full split is a daemon
 // cost boundary, not something the operator should have to think about.
-const REFRESH_INTERVAL_MS = 5000;
+// The cadence comes from the App health poller because the suspension
+// handshake guarantees exactly one of the two pollers is live at a time;
+// letting them drift would regress that contract without a test failing.
 
 // Issue codes every report re-derives, including `detail=summary` (the daemon's
 // `pushRuntimeIssues` plus its daemon-level checks). A fresher summary therefore
@@ -105,6 +120,7 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'connection_capacity_high',
   'pending_permissions',
   'acp_channel_down',
+  'acp_channel_quarantined',
   'rate_limit_hits',
   'channel_worker_exited',
   'channel_worker_partial_connect',
@@ -140,8 +156,360 @@ const CONNECTION_STATUS_KEYS = {
 // charts share an x-axis. Lining up "N tasks running at once" (concurrency)
 // against event-loop lag, queue wait, memory, and API latency shows *where* a
 // busy daemon is actually stalling.
+interface MetricsChartSelection {
+  index: number;
+  sourceId: string;
+  mode: ChartInteractionMode;
+  timestamp?: number;
+}
+
 function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
   const { t } = useI18n();
+  const [selection, setSelection] = useState<MetricsChartSelection | null>(
+    null,
+  );
+  const syncBarRef = useRef<HTMLDivElement>(null);
+  const barHadFocusRef = useRef(false);
+  const focusTimerRef = useRef<number | null>(null);
+  const resolvedIndex = (() => {
+    if (!selection || series.length === 0) return null;
+    if (selection.mode === 'pin' && selection.timestamp !== undefined) {
+      if (
+        selection.index < series.length &&
+        series[selection.index]?.t === selection.timestamp
+      ) {
+        return selection.index;
+      }
+      const matched = series.findIndex((b) => b.t === selection.timestamp);
+      return matched >= 0 ? matched : null;
+    }
+    return Math.min(selection.index, series.length - 1);
+  })();
+  const isPinned = selection?.mode === 'pin' && resolvedIndex !== null;
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    const activeEl = document.activeElement;
+    // Track focus via `barHadFocusRef` as well as `document.activeElement` so
+    // rolling-poll eviction — which unmounts Clear during render before the
+    // cleanup effect runs — still hands keyboard focus to the surviving bar.
+    const restoreToBar =
+      barHadFocusRef.current ||
+      Boolean(
+        activeEl instanceof Node && syncBarRef.current?.contains(activeEl),
+      );
+    barHadFocusRef.current = false;
+    setSelection(null);
+    if (restoreToBar) {
+      // The Clear button unmounts with the pin, and Chromium resets focus to
+      // <body> only after the activating task finishes, so hand focus to the
+      // surviving bar on the next task whenever focus lived inside the bar
+      // (Clear click, Escape, or eviction) without stealing focus on an
+      // outside tap.
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+      focusTimerRef.current = window.setTimeout(() => {
+        focusTimerRef.current = null;
+        syncBarRef.current?.focus();
+      }, 0);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selection && resolvedIndex === null) {
+      clearSelection();
+    }
+  }, [selection, resolvedIndex, clearSelection]);
+
+  // Dismiss a touch-pinned crosshair on an outside tap/click or Escape, while
+  // letting the user scroll vertically through all 12 charts without losing the
+  // locked timestamp.
+  useOutsideTapDismiss(
+    isPinned,
+    (target) =>
+      target instanceof Element &&
+      // Keep the comparison bar and chart help triggers/popovers inside the
+      // interactive surface so tapping Clear or checking a chart's ⓘ info
+      // popover does not drop the pinned crosshair before its click runs.
+      Boolean(
+        target.closest(
+          '[data-chart-interactive],[data-metrics-sync-bar],[data-info-hint-trigger],[data-info-hint-popover]',
+        ),
+      ),
+    clearSelection,
+  );
+
+  // Memoize per-chart series arrays and bucket timestamps on `[series, t]` so
+  // bucket-crossing hover sweeps keep stable identities and hit SvgLineChart's
+  // path and timeRange memos across all 12 charts instead of rebuilding ~26
+  // SVG paths on every crossing.
+  const { times, firstTime, lastTime, windowSpan, charts } = useMemo(() => {
+    if (series.length === 0) {
+      return {
+        times: [] as number[],
+        firstTime: undefined as number | undefined,
+        lastTime: undefined as number | undefined,
+        windowSpan: '',
+        charts: [] as Array<{
+          titleKey: string;
+          helpKey: string;
+          format: (v: number) => string;
+          lines: ChartSeries[];
+        }>,
+      };
+    }
+    const col = (pick: (b: DaemonMetricsSeriesBucket) => number): number[] =>
+      series.map(pick);
+    // Bucket timestamps drive the hover tooltip, x-axis ticks, and sync bar.
+    const nextTimes = series.map((b) => b.t);
+    const nextFirst = nextTimes[0];
+    const nextLast = nextTimes[nextTimes.length - 1];
+    const nextSpan =
+      nextTimes.length > 1 && nextFirst !== undefined && nextLast !== undefined
+        ? formatTimeSpan(nextLast - nextFirst)
+        : '';
+    return {
+      times: nextTimes,
+      firstTime: nextFirst,
+      lastTime: nextLast,
+      windowSpan: nextSpan,
+      charts: [
+        {
+          titleKey: 'daemon.charts.concurrency',
+          helpKey: 'daemon.charts.concurrency.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.activePrompts'),
+              values: col((b) => b.activePrompts),
+              color: 'var(--primary)',
+            },
+            {
+              label: t('daemon.charts.queuedPrompts'),
+              values: col((b) => b.queuedPrompts),
+              color: 'var(--warning-color)',
+            },
+            {
+              label: t('daemon.charts.activeSessions'),
+              values: col((b) => b.activeSessions),
+              color: 'var(--muted-foreground)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.requests',
+          helpKey: 'daemon.charts.requests.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.reqTotal'),
+              values: col((b) => b.requests),
+              color: 'var(--success-color)',
+            },
+            {
+              label: t('daemon.charts.reqErrors'),
+              values: col((b) => b.errors),
+              color: 'var(--error-color)',
+            },
+            {
+              label: t('daemon.charts.reqRejected'),
+              values: col((b) => b.rateLimitRejected),
+              color: 'var(--warning-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.apiLatency',
+          helpKey: 'daemon.charts.apiLatency.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: 'p50',
+              values: col((b) => b.latencyP50Ms),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'p95',
+              values: col((b) => b.latencyP95Ms),
+              color: 'var(--warning-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.llmLatency',
+          helpKey: 'daemon.charts.llmLatency.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: 'p50',
+              values: col((b) => b.llmApiP50Ms),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'p95',
+              values: col((b) => b.llmApiP95Ms),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        // Model API health: provider-side errors vs. the automatic retries that
+        // absorb them. `?? 0` guards a report from a daemon predating these
+        // fields (older daemon, newer web shell) so the chart reads clean zero
+        // rather than gapping.
+        {
+          titleKey: 'daemon.charts.apiHealth',
+          helpKey: 'daemon.charts.apiHealth.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.apiErrors'),
+              values: col((b) => b.llmApiErrors ?? 0),
+              color: 'var(--error-color)',
+            },
+            {
+              label: t('daemon.charts.apiRetries'),
+              values: col((b) => b.llmApiRetries ?? 0),
+              color: 'var(--warning-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.promptLatency',
+          helpKey: 'daemon.charts.promptLatency.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: t('daemon.charts.queueWait'),
+              values: col((b) => b.promptQueueWaitP95Ms),
+              color: 'var(--warning-color)',
+            },
+            {
+              label: t('daemon.charts.promptDuration'),
+              values: col((b) => b.promptDurationP95Ms),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.eventLoop',
+          helpKey: 'daemon.charts.eventLoop.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: t('daemon.charts.eventLoopLag'),
+              values: col((b) => b.eventLoopLagP99Ms),
+              color: 'var(--error-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.cpu',
+          helpKey: 'daemon.charts.cpu.help',
+          format: formatPercent,
+          lines: [
+            {
+              label: t('daemon.charts.cpuDaemon'),
+              values: col((b) => b.cpuPercent),
+              color: 'var(--muted-foreground)',
+            },
+            {
+              label: t('daemon.charts.cpuChild'),
+              values: col((b) => b.childCpuPercent),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.memory',
+          helpKey: 'daemon.charts.memory.help',
+          format: formatBytes,
+          lines: [
+            {
+              label: t('daemon.charts.rssDaemon'),
+              values: col((b) => b.rssBytes),
+              color: 'var(--muted-foreground)',
+            },
+            {
+              label: t('daemon.charts.heap'),
+              values: col((b) => b.heapUsedBytes),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.rssChild'),
+              values: col((b) => b.childRssBytes),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.pipe',
+          helpKey: 'daemon.charts.pipe.help',
+          format: formatBytes,
+          lines: [
+            {
+              label: t('daemon.charts.pipeIn'),
+              values: col((b) => b.pipeInBytes),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.pipeOut'),
+              values: col((b) => b.pipeOutBytes),
+              color: 'var(--success-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.connections',
+          helpKey: 'daemon.charts.connections.help',
+          format: formatCount,
+          lines: [
+            {
+              label: 'SSE',
+              values: col((b) => b.sseConnections),
+              color: 'var(--primary)',
+            },
+            {
+              label: 'WS',
+              values: col((b) => b.wsConnections),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'ACP',
+              values: col((b) => b.acpConnections),
+              color: 'var(--muted-foreground)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.tokens',
+          helpKey: 'daemon.charts.tokens.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.tokensIn'),
+              values: col((b) => b.tokensIn),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.tokensOut'),
+              values: col((b) => b.tokensOut),
+              color: 'var(--success-color)',
+            },
+          ],
+        },
+      ],
+    };
+  }, [series, t]);
+
   if (series.length === 0) {
     return (
       <Card title={t('daemon.charts.title')}>
@@ -149,251 +517,149 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
       </Card>
     );
   }
-  const col = (pick: (b: DaemonMetricsSeriesBucket) => number): number[] =>
-    series.map(pick);
-  // Bucket timestamps drive the hover tooltip's time header.
-  const times = series.map((b) => b.t);
-  const chart = (
-    titleKey: string,
-    format: (v: number) => string,
-    lines: ChartSeries[],
-    helpKey: string,
-  ): ReactNode => (
-    <Card title={t(titleKey)} help={t(helpKey)}>
-      <SvgLineChart
-        series={lines}
-        timestamps={times}
-        format={format}
-        ariaLabel={t(titleKey)}
-        peakLabel={t('daemon.charts.peak')}
-      />
-    </Card>
-  );
+  const activeTimestamp =
+    resolvedIndex !== null ? series[resolvedIndex]?.t : undefined;
+
+  const handleChartActiveChange = (
+    chartId: string,
+    index: number | null,
+    mode: ChartInteractionMode = 'hover',
+  ) => {
+    if (index === null) {
+      if (mode === 'pin') {
+        clearSelection();
+        return;
+      }
+      setSelection((prev) => {
+        if (!prev) return null;
+        if (prev.mode === 'pin' || prev.sourceId !== chartId) {
+          return prev;
+        }
+        return null;
+      });
+      return;
+    }
+    const nextTimestamp = series[index]?.t;
+    setSelection((prev) => {
+      // Keep the previous object when nothing observable changed so a hover
+      // sweep does not re-render (and re-path) all 12 charts, while comparing
+      // bucket timestamps so a rolling poll shifting the pinned bucket never
+      // swallows a tap on the new bucket now occupying `prev.index`.
+      if (
+        prev &&
+        prev.index === index &&
+        prev.mode === mode &&
+        prev.sourceId === chartId &&
+        prev.timestamp === nextTimestamp
+      ) {
+        return prev;
+      }
+      return { index, sourceId: chartId, mode, timestamp: nextTimestamp };
+    });
+  };
+
+  // Leaving the whole grid ends a hover comparison; a touch pin survives so the
+  // user can keep scrolling the locked timestamp across charts.
+  const handleGridPointerLeave = (e: PointerEvent<HTMLDivElement>): void => {
+    // Moving between charts keeps the pointer inside the grid: the browser
+    // reports the next chart as `relatedTarget`, so only a real exit clears.
+    const next = e.relatedTarget;
+    if (next instanceof Node && e.currentTarget.contains(next)) return;
+    setSelection((prev) => (prev && prev.mode !== 'pin' ? null : prev));
+  };
+
   return (
-    <div className={`${styles.grid} ${styles.chartsGrid}`}>
-      {chart(
-        'daemon.charts.concurrency',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.activePrompts'),
-            values: col((b) => b.activePrompts),
-            color: 'var(--primary)',
-          },
-          {
-            label: t('daemon.charts.queuedPrompts'),
-            values: col((b) => b.queuedPrompts),
-            color: 'var(--warning-color)',
-          },
-          {
-            label: t('daemon.charts.activeSessions'),
-            values: col((b) => b.activeSessions),
-            color: 'var(--muted-foreground)',
-          },
-        ],
-        'daemon.charts.concurrency.help',
-      )}
-      {chart(
-        'daemon.charts.requests',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.reqTotal'),
-            values: col((b) => b.requests),
-            color: 'var(--success-color)',
-          },
-          {
-            label: t('daemon.charts.reqErrors'),
-            values: col((b) => b.errors),
-            color: 'var(--error-color)',
-          },
-          {
-            label: t('daemon.charts.reqRejected'),
-            values: col((b) => b.rateLimitRejected),
-            color: 'var(--warning-color)',
-          },
-        ],
-        'daemon.charts.requests.help',
-      )}
-      {chart(
-        'daemon.charts.apiLatency',
-        formatDurationMs,
-        [
-          {
-            label: 'p50',
-            values: col((b) => b.latencyP50Ms),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: 'p95',
-            values: col((b) => b.latencyP95Ms),
-            color: 'var(--warning-color)',
-          },
-        ],
-        'daemon.charts.apiLatency.help',
-      )}
-      {chart(
-        'daemon.charts.llmLatency',
-        formatDurationMs,
-        [
-          {
-            label: 'p50',
-            values: col((b) => b.llmApiP50Ms),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: 'p95',
-            values: col((b) => b.llmApiP95Ms),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.llmLatency.help',
-      )}
-      {/* Model API health: provider-side errors vs. the automatic retries that
-          absorb them. `?? 0` guards a report from a daemon predating these
-          fields (older daemon, newer web shell) so the chart reads clean zero
-          rather than gapping. */}
-      {chart(
-        'daemon.charts.apiHealth',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.apiErrors'),
-            values: col((b) => b.llmApiErrors ?? 0),
-            color: 'var(--error-color)',
-          },
-          {
-            label: t('daemon.charts.apiRetries'),
-            values: col((b) => b.llmApiRetries ?? 0),
-            color: 'var(--warning-color)',
-          },
-        ],
-        'daemon.charts.apiHealth.help',
-      )}
-      {chart(
-        'daemon.charts.promptLatency',
-        formatDurationMs,
-        [
-          {
-            label: t('daemon.charts.queueWait'),
-            values: col((b) => b.promptQueueWaitP95Ms),
-            color: 'var(--warning-color)',
-          },
-          {
-            label: t('daemon.charts.promptDuration'),
-            values: col((b) => b.promptDurationP95Ms),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.promptLatency.help',
-      )}
-      {chart(
-        'daemon.charts.eventLoop',
-        formatDurationMs,
-        [
-          {
-            label: t('daemon.charts.eventLoopLag'),
-            values: col((b) => b.eventLoopLagP99Ms),
-            color: 'var(--error-color)',
-          },
-        ],
-        'daemon.charts.eventLoop.help',
-      )}
-      {chart(
-        'daemon.charts.cpu',
-        formatPercent,
-        [
-          {
-            label: t('daemon.charts.cpuDaemon'),
-            values: col((b) => b.cpuPercent),
-            color: 'var(--muted-foreground)',
-          },
-          {
-            label: t('daemon.charts.cpuChild'),
-            values: col((b) => b.childCpuPercent),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.cpu.help',
-      )}
-      {chart(
-        'daemon.charts.memory',
-        formatBytes,
-        [
-          {
-            label: t('daemon.charts.rssDaemon'),
-            values: col((b) => b.rssBytes),
-            color: 'var(--muted-foreground)',
-          },
-          {
-            label: t('daemon.charts.heap'),
-            values: col((b) => b.heapUsedBytes),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: t('daemon.charts.rssChild'),
-            values: col((b) => b.childRssBytes),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.memory.help',
-      )}
-      {chart(
-        'daemon.charts.pipe',
-        formatBytes,
-        [
-          {
-            label: t('daemon.charts.pipeIn'),
-            values: col((b) => b.pipeInBytes),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: t('daemon.charts.pipeOut'),
-            values: col((b) => b.pipeOutBytes),
-            color: 'var(--success-color)',
-          },
-        ],
-        'daemon.charts.pipe.help',
-      )}
-      {chart(
-        'daemon.charts.connections',
-        formatCount,
-        [
-          {
-            label: 'SSE',
-            values: col((b) => b.sseConnections),
-            color: 'var(--primary)',
-          },
-          {
-            label: 'WS',
-            values: col((b) => b.wsConnections),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: 'ACP',
-            values: col((b) => b.acpConnections),
-            color: 'var(--muted-foreground)',
-          },
-        ],
-        'daemon.charts.connections.help',
-      )}
-      {chart(
-        'daemon.charts.tokens',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.tokensIn'),
-            values: col((b) => b.tokensIn),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: t('daemon.charts.tokensOut'),
-            values: col((b) => b.tokensOut),
-            color: 'var(--success-color)',
-          },
-        ],
-        'daemon.charts.tokens.help',
-      )}
+    <div
+      className={styles.metricsChartsWrap}
+      onPointerLeave={handleGridPointerLeave}
+    >
+      <div
+        ref={syncBarRef}
+        tabIndex={-1}
+        className={`${styles.metricsSyncBar} ${
+          resolvedIndex !== null ? styles.metricsSyncBarActive : ''
+        }`}
+        role="region"
+        aria-label={t('daemon.charts.syncBarLabel')}
+        data-metrics-sync-bar=""
+        data-chart-sticky-header=""
+        data-sync-mode={
+          isPinned ? 'pinned' : resolvedIndex !== null ? 'comparing' : 'live'
+        }
+        onFocusCapture={() => {
+          barHadFocusRef.current = true;
+        }}
+        onBlurCapture={(e) => {
+          if (
+            !(
+              e.relatedTarget instanceof Node &&
+              e.currentTarget.contains(e.relatedTarget)
+            )
+          ) {
+            barHadFocusRef.current = false;
+          }
+        }}
+      >
+        {resolvedIndex !== null && activeTimestamp !== undefined ? (
+          <>
+            <span className={styles.metricsSyncBadge}>
+              {isPinned
+                ? t('daemon.charts.syncPinned')
+                : t('daemon.charts.syncComparing')}
+            </span>
+            <span className={styles.metricsSyncTime}>
+              {new Date(activeTimestamp).toLocaleTimeString()}
+            </span>
+            {isPinned && (
+              <button
+                type="button"
+                className={styles.metricsSyncClear}
+                data-metrics-sync-clear=""
+                onClick={clearSelection}
+              >
+                {t('daemon.charts.syncClear')}
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            <span className={styles.metricsSyncLiveBadge}>
+              {t('daemon.charts.syncLive')}
+            </span>
+            {firstTime !== undefined && lastTime !== undefined && (
+              <span className={styles.metricsSyncRange}>
+                {times.length > 1
+                  ? `${new Date(firstTime).toLocaleTimeString()} – ${new Date(
+                      lastTime,
+                    ).toLocaleTimeString()}${windowSpan ? ` (${windowSpan})` : ''}`
+                  : new Date(firstTime).toLocaleTimeString()}
+              </span>
+            )}
+            <span className={styles.metricsSyncHint}>
+              {t('daemon.charts.syncHint')}
+            </span>
+          </>
+        )}
+      </div>
+      <div className={`${styles.grid} ${styles.chartsGrid}`}>
+        {charts.map((c) => (
+          <Card key={c.titleKey} title={t(c.titleKey)} help={t(c.helpKey)}>
+            <SvgLineChart
+              series={c.lines}
+              timestamps={times}
+              format={c.format}
+              ariaLabel={t(c.titleKey)}
+              peakLabel={t('daemon.charts.peak')}
+              syncedIndex={resolvedIndex}
+              syncedPinned={isPinned}
+              showTooltip={selection?.sourceId === c.titleKey}
+              onActiveIndexChange={(idx, mode) =>
+                handleChartActiveChange(c.titleKey, idx, mode)
+              }
+            />
+          </Card>
+        ))}
+      </div>
     </div>
   );
 }
@@ -636,6 +902,9 @@ function DaemonStatusDialogInner({
   tabRequestKey = 0,
   overloadHint,
   overloadHintSource,
+  onSummarySync,
+  onPollingActiveChange,
+  onOpenDaemonSettings,
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
@@ -644,6 +913,9 @@ function DaemonStatusDialogInner({
   tabRequestKey?: number;
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
+  onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
+  onPollingActiveChange?: (active: boolean) => void;
+  onOpenDaemonSettings?: () => void;
 }) {
   const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
@@ -695,6 +967,7 @@ function DaemonStatusDialogInner({
   // the tab order) + Arrow/Home/End moving focus and selection across the
   // tablist, so keyboard-only users can switch tabs without tabbing through all
   // the panel content in between.
+  const tabListRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const handleTabKeyDown = (
     e: KeyboardEvent<HTMLButtonElement>,
@@ -740,22 +1013,67 @@ function DaemonStatusDialogInner({
   const summaryReload = summary.reload;
   const fullReload = full.reload;
 
-  // Skip a tick when the tab is backgrounded (matching the sidebar poll) or
-  // when the previous poll is still outstanding: useDaemonResource discards
-  // stale completions but does not abort, and the client timeout is 30s, so a
-  // degraded daemon could otherwise accumulate overlapping calls.
+  const [autoRefreshPaused, setAutoRefreshPaused] = useState(false);
+  const [diagnosticsCopied, flashDiagnosticsCopied] = useCopiedFlash();
+
+  // Skip a tick when auto-refresh is paused, when the tab is backgrounded
+  // (matching the sidebar poll), or when the previous poll is still
+  // outstanding: useDaemonResource discards stale completions but does not
+  // abort, and the client timeout is 30s, so a degraded daemon could otherwise
+  // accumulate overlapping calls.
   const summaryPollInFlightRef = useRef(false);
   useEffect(() => {
-    if (connectionsOnly) return undefined;
+    if (connectionsOnly || autoRefreshPaused) return undefined;
     const timer = window.setInterval(() => {
       if (document.hidden || summaryPollInFlightRef.current) return;
       summaryPollInFlightRef.current = true;
       void summaryReload().finally(() => {
         summaryPollInFlightRef.current = false;
       });
-    }, REFRESH_INTERVAL_MS);
+    }, DAEMON_HEALTH_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [connectionsOnly, summaryReload]);
+  }, [connectionsOnly, autoRefreshPaused, summaryReload]);
+
+  const toggleAutoRefresh = useCallback(() => {
+    if (autoRefreshPaused) {
+      setAutoRefreshPaused(false);
+      if (!document.hidden && !summaryPollInFlightRef.current) {
+        summaryPollInFlightRef.current = true;
+        void summaryReload().finally(() => {
+          summaryPollInFlightRef.current = false;
+        });
+      }
+    } else {
+      setAutoRefreshPaused(true);
+    }
+  }, [autoRefreshPaused, summaryReload]);
+
+  const onSummarySyncRef = useRef(onSummarySync);
+  onSummarySyncRef.current = onSummarySync;
+  useEffect(() => {
+    if (connectionsOnly) return;
+    if (summary.report === undefined && summary.error === undefined) return;
+    onSummarySyncRef.current?.({
+      report: summary.report,
+      error: summary.error,
+    });
+  }, [connectionsOnly, summary.report, summary.error]);
+
+  // Report whether this dialog's own 5 s summary poller is actively running.
+  // Cleanup runs both on pause and when ErrorBoundary unmounts the inner tree,
+  // so App resumes its lightweight background poll instead of leaving zero
+  // pollers active while the status pane stays open.
+  const onPollingActiveChangeRef = useRef(onPollingActiveChange);
+  onPollingActiveChangeRef.current = onPollingActiveChange;
+  useEffect(() => {
+    if (connectionsOnly) return;
+    const active = !autoRefreshPaused;
+    onPollingActiveChangeRef.current?.(active);
+    if (!active) return;
+    return () => {
+      onPollingActiveChangeRef.current?.(false);
+    };
+  }, [connectionsOnly, autoRefreshPaused]);
 
   const refreshAll = useCallback(() => {
     void summaryReload();
@@ -770,17 +1088,84 @@ function DaemonStatusDialogInner({
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
 
-  // Warm the usage aggregate in the background as soon as the dialog opens so
-  // the first click on the Usage tab doesn't pay the cold transcript-replay
-  // latency. Fire-and-forget: the daemon route coalesces this with the tab's
-  // own load and caches the records, and a prefetch failure is harmless (the
-  // tab retries on mount). Range-independent on the server, so `today` is fine.
+  // Pick the fresher overload source between summary and full: compare
+  // timestamps first so a failed poll retaining a strictly newer summary
+  // payload never gets overridden by an older full report (R2-1 / R3-1).
+  const summaryReport = summary.report;
+  const summaryTs = summaryReport ? Date.parse(summaryReport.generatedAt) : NaN;
+  const fullTs = fullReport ? Date.parse(fullReport.generatedAt) : NaN;
+  const summaryStrictlyFresher =
+    Number.isFinite(fullTs) && Number.isFinite(summaryTs) && summaryTs > fullTs;
+  const fullFresherThanSummary =
+    fullReport !== undefined &&
+    (!summaryReport ||
+      isFullReportFresher(summaryTs, fullTs, Boolean(summary.error)));
+  const overloadReport = fullFresherThanSummary ? fullReport : report;
+  const liveLoadAdmission = overloadReport?.runtime.loadAdmission;
+
+  // The strip scrolls horizontally with its scrollbar hidden, so a selected tab
+  // outside the viewport is unreachable by mouse and invisible on a
+  // programmatic open (whose first commit renders the loading state before the
+  // tablist mounts) or after a narrow resize. Adjust only `strip.scrollLeft`
+  // (never `scrollIntoView`, which would jump the panel's vertical scroller
+  // back to the top when resizing down among the charts) and never call
+  // `focus()` (roving-tabindex focus belongs to `selectTabAndFocus`).
+  const hasTablist = !connectionsOnly && Boolean(report);
+  const scrollActiveTabIntoView = useCallback((tab: DaemonTab) => {
+    const strip = tabListRef.current;
+    const index = DAEMON_TABS.findIndex((item) => item.id === tab);
+    const button = tabRefs.current[index];
+    if (!strip || !button || strip.scrollWidth <= strip.clientWidth) return;
+    const sr = strip.getBoundingClientRect();
+    const br = button.getBoundingClientRect();
+    if (br.left < sr.left) {
+      strip.scrollLeft += br.left - sr.left;
+    } else if (br.right > sr.right) {
+      strip.scrollLeft += br.right - sr.right;
+    }
+  }, []);
+  useEffect(() => {
+    if (!hasTablist) return;
+    scrollActiveTabIntoView(activeTab);
+    const strip = tabListRef.current;
+    if (!strip || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => scrollActiveTabIntoView(activeTab));
+    ro.observe(strip);
+    return () => ro.disconnect();
+  }, [activeTab, hasTablist, scrollActiveTabIntoView]);
+
+  // Warm the usage aggregate in the background when opening onto Overview on a
+  // healthy/non-overloaded daemon so the first click on the Usage tab avoids
+  // cold transcript-replay latency. Skip when overloaded, opening directly to
+  // Metrics, or when the daemon summary is already in an error state so opening
+  // diagnostics never adds transcript scan load to a struggling daemon; the
+  // Usage tab still loads on demand when clicked.
+  const usagePrefetchDecidedTargetRef = useRef<string | null>(null);
   useEffect(() => {
     if (connectionsOnly || availability !== 'available') return;
+    if (usagePrefetchDecidedTargetRef.current === workspace.baseUrl) return;
+    if (overloadHint || initialTab === 'metrics') {
+      usagePrefetchDecidedTargetRef.current = workspace.baseUrl;
+      return;
+    }
+    if (!report) return;
+    usagePrefetchDecidedTargetRef.current = workspace.baseUrl;
+    if (liveLoadAdmission?.overloaded === true || report.status === 'error') {
+      return;
+    }
     void workspaceActions
       .loadUsageDashboard({ range: 'today' })
       .catch(() => {});
-  }, [connectionsOnly, availability, workspaceActions]);
+  }, [
+    connectionsOnly,
+    availability,
+    workspace.baseUrl,
+    workspaceActions,
+    overloadHint,
+    initialTab,
+    report,
+    liveLoadAdmission?.overloaded,
+  ]);
   const error = unavailable
     ? new Error(
         t(
@@ -1083,6 +1468,19 @@ function DaemonStatusDialogInner({
           </form>
         </div>
       )}
+      {onOpenDaemonSettings && (
+        <div className="mt-3 border-t border-border pt-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-full max-md:min-h-10"
+            onClick={onOpenDaemonSettings}
+          >
+            {t('settings.localControl.openInSettings')}
+          </Button>
+        </div>
+      )}
     </Card>
   );
 
@@ -1125,24 +1523,8 @@ function DaemonStatusDialogInner({
   };
 
   const { daemon, runtime, security, limits, capabilities } = report;
-  // Pick the fresher overload source between summary and full: compare
-  // timestamps first so a failed poll retaining a strictly newer summary
-  // payload never gets overridden by an older full report (R2-1 / R3-1).
-  const summaryReport = summary.report;
-  const summaryTs = summaryReport ? Date.parse(summaryReport.generatedAt) : NaN;
-  const fullTs = fullReport ? Date.parse(fullReport.generatedAt) : NaN;
-  const summaryStrictlyFresher =
-    Number.isFinite(fullTs) && Number.isFinite(summaryTs) && summaryTs > fullTs;
-  const fullStrictlyFresher =
-    Number.isFinite(fullTs) && Number.isFinite(summaryTs) && fullTs > summaryTs;
-  const fullFresherThanSummary =
-    fullReport !== undefined &&
-    (!summaryReport ||
-      fullStrictlyFresher ||
-      (!summaryStrictlyFresher && Boolean(summary.error)));
-  const overloadReport = fullFresherThanSummary ? fullReport : report;
-  const liveLoadAdmission = overloadReport.runtime.loadAdmission;
-  const liveDiskSpace = overloadReport.runtime.diskSpace;
+  const resolvedOverloadReport = overloadReport ?? report;
+  const liveDiskSpace = resolvedOverloadReport.runtime.diskSpace;
   const diskCopy = getDaemonDiskCopy(language);
   const showOverloadCard =
     liveLoadAdmission?.overloaded === true || Boolean(overloadHint);
@@ -1154,23 +1536,36 @@ function DaemonStatusDialogInner({
     code === 'daemon_disk_low' || code === 'daemon_disk_critical';
   const rollupTs = Date.parse(rollupReport.generatedAt);
   const overloadSourceAtLeastAsFreshAsRollup =
-    overloadReport === rollupReport ||
+    resolvedOverloadReport === rollupReport ||
     (Number.isFinite(summaryTs) &&
       Number.isFinite(rollupTs) &&
       (summaryStrictlyFresher || (!summary.error && summaryTs >= rollupTs)));
+  const liveDiskUnsampled =
+    liveDiskSpace?.enabled === true && liveDiskSpace.sampledAtMs === 0;
+  const liveLoadUnsampled =
+    liveLoadAdmission?.enabled === true && liveLoadAdmission.sampledAtMs === 0;
   const hadStaleOverloadIssue =
     liveLoadAdmission?.overloaded === false &&
+    // Same rule as disk below: a monitor that has not completed its first tick
+    // yet reports overloaded=false with sampledAtMs 0, which proves nothing
+    // about recovery after a daemon restart. Opted-out daemons still clear.
+    (liveLoadAdmission.enabled === false ||
+      liveLoadAdmission.sampledAtMs > 0) &&
     overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => issue.code === 'system_overloaded');
   const hadStaleDiskIssue =
     liveDiskSpace?.enabled === true &&
     liveDiskSpace.level === 'ok' &&
+    // Before its first completed tick the monitor reports enabled/level ok
+    // with sampledAtMs 0, which is not recovery evidence: retain the cached
+    // full-report disk rows until a real sample says healthy.
+    liveDiskSpace.sampledAtMs > 0 &&
     overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => isDiskIssueCode(issue.code));
   // Suppress the duplicate raw English `system_overloaded` and `daemon_disk_*`
   // rows whenever either recovery made them stale or their localized diagnostic
   // cards already account for them directly above (R2-13). When the fresher
-  // summary report (`overloadReport !== rollupReport`) reports live runtime
+  // summary report (`resolvedOverloadReport !== rollupReport`) reports live runtime
   // issues (e.g. `acp_channel_down`, `pending_permissions`), take its rows in
   // place of the rollup's re-derived ones while preserving full-only issues
   // from `rollupReport` so recovery never produces a false OK all-clear.
@@ -1193,18 +1588,64 @@ function DaemonStatusDialogInner({
     // An empty fresher summary means every runtime issue resolved, so the
     // replacement still has to run — returning the rollup rows here would
     // resurrect the stale counts (R9-1).
-    if (overloadReport === rollupReport) {
+    if (resolvedOverloadReport === rollupReport) {
       return baseDisplayedIssues;
     }
     return [
-      ...baseDisplayedIssues.filter(
-        (issue) => !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code),
-      ),
-      ...overloadReport.issues.filter(
+      ...baseDisplayedIssues.filter((issue) => {
+        if (!SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code)) return true;
+        // A fresh summary before the first disk sample is not evidence that
+        // recovery happened, so unlike other runtime rows these disk rows
+        // must stay visible alongside the stale full report.
+        return liveDiskUnsampled && isDiskIssueCode(issue.code);
+      }),
+      ...resolvedOverloadReport.issues.filter(
         (issue) =>
           issue.code !== 'system_overloaded' &&
           !(showDiskSpaceCard && isDiskIssueCode(issue.code)),
       ),
+    ];
+  })();
+  // Preserve active overload/disk issues in the clipboard export (which omits
+  // the interactive diagnostic cards) while stripping genuinely stale recovered
+  // issues and deduplicating summary-rederived rows (plus a forward-compat
+  // `code + section` guard for any future unknown summary issue code).
+  const exportIssues = (() => {
+    // No stale strip on the rollup path: the daemon pushes
+    // `system_overloaded` / `daemon_disk_*` into the SAME snapshot that carries
+    // their live `overloaded` / disk-level readings, so a single report cannot
+    // be simultaneously recovered and still flag those issues. Only the
+    // replaced-rollup path below has genuinely stale rows to drop.
+    if (resolvedOverloadReport === rollupReport) {
+      return rollupReport.issues;
+    }
+    const summaryIssueKeys = new Set(
+      resolvedOverloadReport.issues.map(
+        (issue) => `${issue.code}\0${issue.section ?? ''}`,
+      ),
+    );
+    return [
+      // `system_overloaded` is not summary-rederived, so it needs its own drop;
+      // the disk codes are already in SUMMARY_REDERIVED_ISSUE_CODES. Retain a
+      // cached full-report disk/overload issue while the fresher summary has
+      // not completed its first sample and is not already carrying a live alert.
+      ...rollupReport.issues.filter((issue) => {
+        if (summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`)) {
+          return false;
+        }
+        if (issue.code === 'system_overloaded') {
+          return liveLoadUnsampled;
+        }
+        if (SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code)) {
+          return (
+            liveDiskUnsampled &&
+            !showDiskSpaceCard &&
+            isDiskIssueCode(issue.code)
+          );
+        }
+        return true;
+      }),
+      ...resolvedOverloadReport.issues,
     ];
   })();
   const liveDiskCritical = Boolean(
@@ -1214,10 +1655,10 @@ function DaemonStatusDialogInner({
   // live issues reported by the fresher summary so the toolbar badge never
   // contradicts the diagnostics cards, issues list, or runtime rows.
   const effectiveStatus: DaemonStatusReportLevel =
-    overloadReport !== rollupReport
+    resolvedOverloadReport !== rollupReport
       ? liveDiskCritical ||
         displayedIssues.some((issue) => issue.severity === 'error') ||
-        overloadReport.status === 'error'
+        resolvedOverloadReport.status === 'error'
         ? 'error'
         : showOverloadCard ||
             showDiskSpaceCard ||
@@ -1260,6 +1701,14 @@ function DaemonStatusDialogInner({
             time: new Date(report.generatedAt).toLocaleTimeString(),
           })}
         </span>
+        {autoRefreshPaused && (
+          <span
+            className={styles.pausedNotice}
+            data-daemon-auto-refresh-paused="true"
+          >
+            {t('daemon.autoRefreshPaused')}
+          </span>
+        )}
         {/* While reachable, flag only when the summary owning the visible
             counters/timestamp is the failing, stale source: it errored AND
             still has (now-stale) data on screen. When the summary never loaded
@@ -1275,6 +1724,42 @@ function DaemonStatusDialogInner({
           <button
             type="button"
             className={styles.refreshButton}
+            data-daemon-copy-diagnostics="true"
+            onClick={() => {
+              const text = formatDaemonDiagnosticsSummary({
+                report,
+                fullReport,
+                effectiveStatus,
+                issues: exportIssues,
+                overloadHint,
+                summaryErrored: Boolean(summary.error),
+              });
+              void writeClipboardText(text).then(
+                flashDiagnosticsCopied,
+                warnClipboardWriteFailure,
+              );
+            }}
+          >
+            {diagnosticsCopied
+              ? t('daemon.diagnosticsCopied')
+              : t('daemon.copyDiagnostics')}
+          </button>
+          <button
+            type="button"
+            className={`${styles.refreshButton} ${
+              autoRefreshPaused ? styles.refreshButtonActive : ''
+            }`}
+            aria-pressed={autoRefreshPaused}
+            data-daemon-toggle-auto-refresh="true"
+            onClick={toggleAutoRefresh}
+          >
+            {autoRefreshPaused
+              ? t('daemon.resumeRefresh')
+              : t('daemon.pauseRefresh')}
+          </button>
+          <button
+            type="button"
+            className={styles.refreshButton}
             onClick={refreshAll}
             disabled={loading}
           >
@@ -1285,7 +1770,7 @@ function DaemonStatusDialogInner({
 
       {showOverloadCard && (
         <OverloadDiagnosticsCard
-          report={overloadReport}
+          report={resolvedOverloadReport}
           overloadHint={overloadHint}
           overloadHintSource={overloadHintSource}
           activeTab={activeTab}
@@ -1324,6 +1809,7 @@ function DaemonStatusDialogInner({
       )}
 
       <div
+        ref={tabListRef}
         className={styles.tabs}
         role="tablist"
         aria-label={t('daemon.title')}
@@ -1622,10 +2108,11 @@ function DaemonStatusDialogInner({
               errored without being strictly newer), and a cached full must
               not shadow a fresher summary poll (#19110 A1). */}
           {!showOverloadCard &&
-            (overloadReport.runtime.metrics?.slowRoutes?.length ?? 0) > 0 && (
+            (resolvedOverloadReport.runtime.metrics?.slowRoutes?.length ?? 0) >
+              0 && (
               <Card title={overloadCopy.slowRoutesTitle}>
                 <SlowRoutesTable
-                  routes={overloadReport.runtime.metrics!.slowRoutes!}
+                  routes={resolvedOverloadReport.runtime.metrics!.slowRoutes!}
                   copy={overloadCopy}
                 />
               </Card>
@@ -1693,12 +2180,18 @@ export function DaemonStatusDialog({
   tabRequestKey,
   overloadHint,
   overloadHintSource,
+  onSummarySync,
+  onPollingActiveChange,
+  onOpenDaemonSettings,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   initialTab?: DaemonTab;
   tabRequestKey?: number;
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
+  onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
+  onPollingActiveChange?: (active: boolean) => void;
+  onOpenDaemonSettings?: () => void;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -1718,6 +2211,9 @@ export function DaemonStatusDialog({
         tabRequestKey={tabRequestKey}
         overloadHint={overloadHint}
         overloadHintSource={overloadHintSource}
+        onSummarySync={onSummarySync}
+        onPollingActiveChange={onPollingActiveChange}
+        onOpenDaemonSettings={onOpenDaemonSettings}
       />
     </ErrorBoundary>
   );
@@ -1726,9 +2222,11 @@ export function DaemonStatusDialog({
 export function DaemonConnectionsSettings({
   onChangeTarget = navigateToDaemon,
   onAddConnection = startRemoteConnectionAdd,
+  onOpenDaemonSettings,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
+  onOpenDaemonSettings?: () => void;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -1744,6 +2242,7 @@ export function DaemonConnectionsSettings({
         connectionsOnly
         onChangeTarget={onChangeTarget}
         onAddConnection={onAddConnection}
+        onOpenDaemonSettings={onOpenDaemonSettings}
       />
     </ErrorBoundary>
   );

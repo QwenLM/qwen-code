@@ -270,19 +270,42 @@ jobs:
             # runs, and an approval run records the BASE repository as its
             # head_repository even when the PR head lives in a fork, so an
             # owner:branch head= filter derived from it can never find a
-            # fork's PR. The exact head SHA qualifies instead: a same-named
-            # branch on an unrelated fork carries a different one.
-            if ! pr="$(
-              gh api --method GET "repos/${REPO}/pulls" \
-                -f state=all -f per_page=100 --paginate \
-                | jq -sc --arg sha "${HEAD_SHA}" --arg repo "${REPO}" \
-                  'add // [] | map(select(.head.sha == $sha and .base.repo.full_name == $repo and .base.ref == "main" and (.state != "closed" or .merged_at != null))) | .[0] // {}'
-            )"; then
-              # Fail soft like the neighbouring reads: a transient listing
-              # error must cost this report, not the whole analyze job.
-              pr='{}'
+            # fork's PR. Resolve by exact head SHA without paginating the full
+            # PR history: GraphQL search covers open/merged fork and same-repo
+            # PRs in 1 query (0 REST), with bounded 1-page REST fallbacks if
+            # search lags or errors (commits/{sha}/pulls for same-repo/merged,
+            # then latest 100 updated open PRs for an unindexed open fork PR).
+            pr='{}'
+            if [[ -n "${HEAD_SHA}" ]]; then
+              # shellcheck disable=SC2016
+              if raw="$(
+                gh api graphql \
+                  -f q="repo:${REPO} is:pr base:main ${HEAD_SHA}" \
+                  -f query='query($q: String!) { search(query: $q, type: ISSUE, first: 50) { nodes { ... on PullRequest { number state mergedAt headRefOid baseRefName baseRepository { nameWithOwner } } } } }'
+              )" && matched="$(
+                jq -c --arg sha "${HEAD_SHA}" --arg repo "${REPO}" \
+                  '(.data?.search?.nodes // []) | if type == "array" then map(select(type == "object" and .headRefOid == $sha and .baseRepository?.nameWithOwner == $repo and .baseRefName == "main" and (.state != "CLOSED" or .mergedAt != null)) | {number, merged_at: .mergedAt}) | .[0] // {} else {} end' <<< "${raw}"
+              )" && [[ -n "${matched}" ]]; then
+                pr="${matched}"
+              fi
+              pr_number="$(jq -r '.number // empty' <<< "${pr}")"
+              if [[ -z "${pr_number}" ]]; then
+                for endpoint in \
+                  "repos/${REPO}/commits/${HEAD_SHA}/pulls?per_page=100" \
+                  "repos/${REPO}/pulls?state=open&sort=updated&direction=desc&per_page=100"; do
+                  if raw="$(gh api --method GET "${endpoint}")" && matched="$(
+                    jq -c --arg sha "${HEAD_SHA}" --arg repo "${REPO}" \
+                      'if type == "array" then map(select(type == "object" and .head?.sha == $sha and .base?.repo?.full_name == $repo and .base?.ref == "main" and (.state != "closed" or .merged_at != null)) | {number, merged_at}) | .[0] // {} else {} end' <<< "${raw}"
+                  )" && [[ -n "${matched}" ]]; then
+                    pr="${matched}"
+                    pr_number="$(jq -r '.number // empty' <<< "${pr}")"
+                    if [[ -n "${pr_number}" ]]; then
+                      break
+                    fi
+                  fi
+                done
+              fi
             fi
-            pr_number="$(jq -r '.number // empty' <<< "${pr}")"
             file_issue="$(jq -r '.merged_at != null' <<< "${pr}")"
             # A rerun re-executes the PR's pre-merge workflow against a head
             # main has already replaced; run 39768204855's attempt 2 filed

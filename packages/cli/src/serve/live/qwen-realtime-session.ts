@@ -6,9 +6,13 @@
 
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
-import type { SocketLike } from '../../ui/voice/voice-stream-session.js';
-import { deriveWebSocketBase } from '../../ui/voice/voice-stream-session.js';
+import type { SocketLike } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
+import { deriveWebSocketBase } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 import { escapeAnsiCtrlCodes } from '@qwen-code/serve/support/utils/escape-ansi-ctrl-codes.js';
+import {
+  parseProviderUsage,
+  type ProviderUsage,
+} from '@qwen-code/serve/support/services/provider-usage.js';
 
 export type RealtimeCallEpoch = string | number;
 
@@ -270,6 +274,8 @@ export interface QwenRealtimeCallbacks {
   onDelegateCall?: (event: RealtimeDelegateCall) => void;
   onResponseCreated?: (event: RealtimeResponseCreatedEvent) => void;
   onResponseDone?: (event: RealtimeResponseEvent) => void;
+  /** Billed usage of a response, whether it completed or was cancelled. */
+  onUsage?: (event: { usage: ProviderUsage; durationMs: number }) => void;
   onDirectTranscript?: (event: RealtimeDirectTranscriptEvent) => void;
   onBargeIn?: (event: RealtimeResponseEvent) => void;
   onIgnoredEvent?: (event: RealtimeIgnoredEvent) => void;
@@ -631,6 +637,7 @@ export function openQwenRealtimeSession(
     >();
     let newInputEntry = false;
     let newOutputEntry = false;
+    const responseStartedAt = new Map<string, number>();
     let resolveClosed: (info: RealtimeCloseInfo) => void = () => undefined;
     const closed = new Promise<RealtimeCloseInfo>((res) => {
       resolveClosed = res;
@@ -1807,6 +1814,7 @@ export function openQwenRealtimeSession(
             );
             break;
           }
+          responseStartedAt.set(responseId, Date.now());
           if (activeResponseId && activeResponseId !== responseId) {
             const supersededResponseId = activeResponseId;
             markResponseCancelled(supersededResponseId);
@@ -2153,6 +2161,18 @@ export function openQwenRealtimeSession(
             readResponseId(message, true) ??
             readResponseId(message) ??
             activeResponseId;
+          const startedAt = responseId
+            ? responseStartedAt.get(responseId)
+            : undefined;
+          if (responseId) responseStartedAt.delete(responseId);
+          const usage = isRecord(message['response'])
+            ? parseProviderUsage(message['response']['usage'])
+            : undefined;
+          if (usage) {
+            const durationMs =
+              startedAt === undefined ? 0 : Date.now() - startedAt;
+            callback(() => callbacks.onUsage?.({ usage, durationMs }));
+          }
           if (!responseId) {
             const response = isRecord(message['response'])
               ? message['response']

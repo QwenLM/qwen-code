@@ -133,6 +133,7 @@ function makeHarness(
     })),
     updateSessionMetadata: vi.fn(),
     setSessionLiveConversationActive: vi.fn(async () => undefined),
+    recordSessionModelUsage: vi.fn(async () => undefined),
     appendSessionLiveTranscript: vi.fn(async () => {
       if (options.transcriptPersistenceError) {
         throw options.transcriptPersistenceError;
@@ -808,6 +809,41 @@ describe('LiveSessionCoordinator', () => {
       callEpoch: 1,
       callId: 'handoff-1',
     });
+  });
+
+  it('records realtime usage on the coordinator session', async () => {
+    const harness = makeHarness();
+    await harness.coordinator.start({
+      epoch: 1,
+      callId: 'call-1',
+      mode: 'new',
+    });
+    vi.mocked(harness.bridge.recordSessionModelUsage).mockRejectedValueOnce(
+      new Error('session closed'),
+    );
+    const usage = {
+      inputTokens: 485,
+      outputTokens: 184,
+      cachedTokens: 0,
+      totalTokens: 669,
+    };
+
+    harness.callbacks.onUsage?.({ usage, durationMs: 2306 });
+    harness.callbacks.onUsage?.({ usage, durationMs: 10 });
+
+    await waitFor(() =>
+      expect(harness.bridge.recordSessionModelUsage).toHaveBeenCalledTimes(2),
+    );
+    expect(harness.bridge.recordSessionModelUsage).toHaveBeenNthCalledWith(
+      1,
+      'live-new',
+      {
+        model: 'qwen3.5-omni-plus-realtime',
+        source: 'live',
+        ...usage,
+        durationMs: 2306,
+      },
+    );
   });
 
   it('persists direct dialogue before admitting a following backend handoff', async () => {

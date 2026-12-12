@@ -40,6 +40,7 @@ import {
   type AutofixPrSavedWatchOptions,
   type AutofixPrState,
 } from './state.js';
+import { appendActivity } from './activity.js';
 import { assertNoFixInFlight } from './fix.js';
 import {
   branchHolder,
@@ -310,6 +311,9 @@ export function runCleanup(
         ...rest,
         ...(savedWatch ? { lastWatch: savedWatch } : {}),
         sessionId: currentSessionId(),
+        ...(!current.ended
+          ? { activity: appendActivity(current.activity, 'stopped') }
+          : {}),
         ended: { at: new Date().toISOString(), reason },
       });
       // Its gate answers `watch_ended` from now on and checks nothing,

@@ -37,6 +37,8 @@ import {
 } from './channel-transport.js';
 import {
   startChannelLivenessMonitor,
+  SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
+  SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
   type ChannelLivenessFailure,
 } from './channel-liveness.js';
 import {
@@ -87,6 +89,7 @@ export interface ChannelStartupOptions {
   ): void;
   killChannelWithLog(info: HarnessChannel, context: string): Promise<void>;
   sessionCount(info: HarnessChannel): number;
+  shardingEnabled?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -145,6 +148,7 @@ export function createChannelStartup({
   handleChannelExit,
   killChannelWithLog,
   sessionCount,
+  shardingEnabled,
 }: ChannelStartupOptions) {
   let runtimeEpoch = initialRuntimeEpoch;
 
@@ -260,15 +264,18 @@ export function createChannelStartup({
     // 2 per engine because that's the design ceiling; bumping it requires
     // updating both this guard and the comments around
     // `aliveChannels` declaration.
-    const engineChannelCount = [...channelLifecycle.values()].filter(
+    const engineChannels = [...channelLifecycle.values()].filter(
       (candidate) => candidate.executionEngine === engine,
-    ).length;
-    if (engineChannelCount > 2) {
+    );
+    const leakCount = shardingEnabled
+      ? engineChannels.filter((candidate) => candidate.isDying).length
+      : engineChannels.length;
+    if (leakCount > 2) {
       writeStderrLine(
-        `qwen serve: WARNING engine=${engine ?? 'single'} channelCount=${engineChannelCount} ` +
-          `(expected 1, max 2 per engine during killSession-then-spawnOrAttach ` +
-          `overlap) — possible channel leak; check that prior channels' ` +
-          `channel.exited fired and the handler ran cleanup.`,
+        `qwen serve: WARNING engine=${engine ?? 'single'} channelCount=${engineChannels.length}` +
+          `${shardingEnabled ? ` dyingCount=${leakCount}` : ''} ` +
+          `(expected at most 2 overlapping channels per engine) — possible channel leak; ` +
+          `check that prior channels' channel.exited fired and the handler ran cleanup.`,
       );
     }
 
@@ -525,9 +532,17 @@ export function createChannelStartup({
           );
         },
         onFailure: failChannelLiveness,
+        ...(shardingEnabled
+          ? {
+              intervalMs: SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
+              probeTimeoutMs: SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
+            }
+          : {}),
         isActive: () =>
-          channelLifecycle.currentFor(engine) === info &&
-          channelLifecycle.has(info) &&
+          (shardingEnabled
+            ? channelLifecycle.has(info)
+            : channelLifecycle.currentFor(engine) === info &&
+              channelLifecycle.has(info)) &&
           !info.isDying &&
           !isShuttingDown(),
       });

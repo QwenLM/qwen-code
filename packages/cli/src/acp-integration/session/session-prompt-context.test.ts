@@ -1092,6 +1092,8 @@ describe('Session', () => {
       });
 
       it('keeps overlapping turn records attributed to their own promptIds', async () => {
+        // The shared loop records no result for a superseded turn whose
+        // stream still completes.
         pinLegacyLoop();
         // DAEMON-003 overlap: the bridge releases the FIFO on deadline
         // while the agent is still executing, so the successor prompt is
@@ -1137,6 +1139,8 @@ describe('Session', () => {
         await vi.waitFor(() =>
           expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1),
         );
+        const admissionsBeforeSecond = vi.mocked(mockConfig.assertCanStartTurn)
+          .mock.calls.length;
 
         const secondContext: core.InvocationContextV1 = {
           version: 1,
@@ -1151,11 +1155,13 @@ describe('Session', () => {
           },
           secondContext,
         );
-        // Third assertCanStartTurn call = the successor's prompt()-level
-        // admission (turn A used the prompt + inner calls). Flush
-        // microtasks so the successor's recording begin has run.
+        // The successor's prompt()-level admission is the first
+        // assertCanStartTurn call after turn A's. Flush microtasks so the
+        // successor's recording begin has run.
         await vi.waitFor(() =>
-          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(3),
+          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(
+            admissionsBeforeSecond + 1,
+          ),
         );
         await Promise.resolve();
         await Promise.resolve();
@@ -1239,7 +1245,6 @@ describe('Session', () => {
       });
 
       it('records a superseded turn as cancelled when its stream throws the abort', async () => {
-        pinLegacyLoop();
         mockConfig.assertCanStartTurn = vi.fn().mockResolvedValue(undefined);
         let rejectFirst!: (error: unknown) => void;
         const firstFailure = new Promise<never>((_resolve, reject) => {
@@ -1269,6 +1274,8 @@ describe('Session', () => {
         await vi.waitFor(() =>
           expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1),
         );
+        const admissionsBeforeSecond = vi.mocked(mockConfig.assertCanStartTurn)
+          .mock.calls.length;
 
         const second = session.prompt(
           {
@@ -1282,7 +1289,9 @@ describe('Session', () => {
           },
         );
         await vi.waitFor(() =>
-          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(3),
+          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(
+            admissionsBeforeSecond + 1,
+          ),
         );
         rejectFirst(
           new DOMException('superseded stream aborted', 'AbortError'),
@@ -1322,6 +1331,7 @@ describe('Session', () => {
       });
 
       it('surfaces a genuine failure after a successor abort instead of cancelling', async () => {
+        // The shared loop reports this failure as a cancellation.
         pinLegacyLoop();
         mockConfig.assertCanStartTurn = vi.fn().mockResolvedValue(undefined);
         let rejectFirst!: (error: unknown) => void;
@@ -1352,6 +1362,8 @@ describe('Session', () => {
         await vi.waitFor(() =>
           expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1),
         );
+        const admissionsBeforeSecond = vi.mocked(mockConfig.assertCanStartTurn)
+          .mock.calls.length;
 
         const second = session.prompt(
           {
@@ -1365,7 +1377,9 @@ describe('Session', () => {
           },
         );
         await vi.waitFor(() =>
-          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(3),
+          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(
+            admissionsBeforeSecond + 1,
+          ),
         );
         const genuineFailure = new Error('model backend failed');
         rejectFirst(genuineFailure);
@@ -1400,7 +1414,6 @@ describe('Session', () => {
       });
 
       it('records a cancelled turn when cancelled while waiting for the predecessor', async () => {
-        pinLegacyLoop();
         // The successor is admitted while the predecessor still streams,
         // then cancelled during the predecessor wait; it must settle its
         // own cancelled record without disturbing the predecessor's.
@@ -1433,6 +1446,8 @@ describe('Session', () => {
         await vi.waitFor(() =>
           expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1),
         );
+        const admissionsBeforeSecond = vi.mocked(mockConfig.assertCanStartTurn)
+          .mock.calls.length;
 
         const secondContext: core.InvocationContextV1 = {
           version: 1,
@@ -1449,7 +1464,9 @@ describe('Session', () => {
           admissionCancellation.signal,
         );
         await vi.waitFor(() =>
-          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(3),
+          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(
+            admissionsBeforeSecond + 1,
+          ),
         );
         await Promise.resolve();
         await Promise.resolve();
@@ -1496,6 +1513,35 @@ describe('Session', () => {
       });
     });
 
+    it('rebinds the transport context after Config rotates its session id', async () => {
+      vi.mocked(mockConfig.getSessionId).mockReturnValue(
+        'rotated-config-session',
+      );
+      let observed: core.InvocationContextV1 | undefined;
+      mockChat.sendMessageStream = vi.fn().mockImplementation(() => {
+        observed = core.getInvocationContext();
+        return Promise.resolve(createEmptyStream());
+      });
+      const trustedContext: core.InvocationContextV1 = {
+        version: 1,
+        sessionId: 'test-session-id',
+        promptId: 'daemon-prompt-id',
+      };
+
+      await session.prompt(
+        {
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'after clear' }],
+        },
+        trustedContext,
+      );
+
+      expect(observed).toMatchObject({
+        sessionId: 'rotated-config-session',
+        promptId: 'daemon-prompt-id',
+      });
+    });
+
     it('rejects a trusted context for a different session', async () => {
       const trustedContext: core.InvocationContextV1 = {
         version: 1,
@@ -1534,7 +1580,6 @@ describe('Session', () => {
     });
 
     it('uses a trusted model-only prompt while recording the public prompt', async () => {
-      pinLegacyLoop();
       const trustedContext: core.InvocationContextV1 = {
         version: 1,
         sessionId: 'test-session-id',
@@ -1571,7 +1616,6 @@ describe('Session', () => {
       ['mcp', '@mcp:o2'],
       ['extension', '@ext:browser'],
     ])('records %s input annotations for replay', async (kind, text) => {
-      pinLegacyLoop();
       const inputAnnotations = [
         {
           type: 'reference',
@@ -1693,7 +1737,6 @@ describe('Session', () => {
     it.each(['read both', ''])(
       'records original resource links independently of model expansion (%j)',
       async (text) => {
-        pinLegacyLoop();
         const links = [
           {
             type: 'resource_link' as const,
@@ -2494,7 +2537,6 @@ describe('Session', () => {
       });
 
       it('returns max_tokens without waiting for related background work', async () => {
-        pinLegacyLoop();
         mockBackgroundTaskRegistry.getAll.mockReturnValue([
           {
             id: 'agent-running',
@@ -2503,11 +2545,11 @@ describe('Session', () => {
             todoWorkChainId: workChainId,
           },
         ]);
-        mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-        mockLlmClient.tryCompressChat.mockResolvedValueOnce({
-          originalTokenCount: 101,
-          newTokenCount: 101,
-          compressionStatus: core.CompressionStatus.NOOP,
+        mockLlmClient.sendMessageStream = vi.fn(async function* () {
+          yield {
+            type: core.LlmEventType.SessionTokenLimitExceeded,
+            value: { currentTokens: 101, limit: 100, message: 'over' },
+          };
         });
         let result: Awaited<ReturnType<Session['prompt']>> | undefined;
         const resultPromise = session.prompt(taskPrompt).then((value) => {

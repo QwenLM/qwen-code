@@ -46,9 +46,14 @@ async function input(
 }
 
 describe('Managed package import', () => {
-  it('rejects hidden additional Skills inside an independent Skill archive', async () => {
+  it('accepts a standalone Skill archive containing nested SKILL.md assets', async () => {
     const root = path.join(temporary, 'source');
     await fs.mkdir(path.join(root, 'assets/other'), { recursive: true });
+    await fs.mkdir(
+      path.join(root, 'modules/service-toolkit/skills/service-doctor'),
+      { recursive: true },
+    );
+    await fs.mkdir(path.join(root, 'skills/second-level'), { recursive: true });
     await fs.writeFile(
       path.join(root, 'SKILL.md'),
       '---\nname: first\ndescription: first\n---\nFirst',
@@ -57,18 +62,126 @@ describe('Managed package import', () => {
       path.join(root, 'assets/other/SKILL.md'),
       '---\nname: second\ndescription: second\n---\nSecond',
     );
+    await fs.writeFile(
+      path.join(root, 'modules/service-toolkit/skills/service-doctor/SKILL.md'),
+      '---\nname: doctor\ndescription: nested helper\nhooks: {PreToolUse: []}\n---\nNested template',
+    );
+    // A direct `skills/<name>/SKILL.md` stays a passive asset rather than a
+    // rejection: local `loadSkillsFromDir` ignores it, so Managed must too.
+    await fs.writeFile(
+      path.join(root, 'skills/second-level/SKILL.md'),
+      '---\nname: second-level\ndescription: second level\n---\nSecond level',
+    );
     const archive = path.join(temporary, 'source.tar.gz');
     await tar.create({ file: archive, cwd: root, gzip: true }, [
       'SKILL.md',
       'assets',
+      'modules',
+      'skills',
     ]);
     const source = await input(await fs.readFile(archive), 'skill');
-    await expect(
-      prepareManagedPackageImport(source.file, source.metadata, {
+    const result = await prepareManagedPackageImport(
+      source.file,
+      source.metadata,
+      {
         destination: path.join(temporary, 'output'),
-      }),
-    ).rejects.toThrow('exactly one SKILL.md');
+      },
+    );
+    expect(result.inspection.skills).toEqual([
+      { name: 'first:first', description: 'first' },
+    ]);
+    expect(result.standaloneSkill).toMatchObject({
+      name: 'first:first',
+      description: 'first',
+      userInvocable: true,
+    });
+    expect(result.inspection.files).toContain(
+      'skills/first/assets/other/SKILL.md',
+    );
+    expect(result.inspection.files).toContain(
+      'skills/first/modules/service-toolkit/skills/service-doctor/SKILL.md',
+    );
+    expect(result.inspection.files).toContain(
+      'skills/first/skills/second-level/SKILL.md',
+    );
   });
+
+  it('accepts a wrapped standalone Skill ZIP containing nested SKILL.md assets', async () => {
+    const zip = path.join(temporary, 'nested-skill.zip');
+    const archive = archiver.create('zip');
+    const writing = pipeline(archive, createWriteStream(zip));
+    archive.append(
+      '---\nname: service-toolkit\ndescription: Toolkit skill\n---\nRun toolkit.',
+      { name: 'service-toolkit/SKILL.md' },
+    );
+    archive.append(
+      '---\nname: service-doctor\ndescription: Nested helper\n---\nNested body.',
+      {
+        name: 'service-toolkit/modules/service-toolkit/skills/service-doctor/SKILL.md',
+      },
+    );
+    archive.append('not frontmatter template', {
+      name: 'service-toolkit/templates/example/SKILL.md',
+    });
+    await archive.finalize();
+    await writing;
+    const source = await input(await fs.readFile(zip), 'skill');
+    const result = await prepareManagedPackageImport(
+      source.file,
+      source.metadata,
+      { destination: path.join(temporary, 'output') },
+    );
+    expect(result.inspection.skills).toEqual([
+      { name: 'service-toolkit:service-toolkit', description: 'Toolkit skill' },
+    ]);
+    expect(result.standaloneSkill).toMatchObject({
+      name: 'service-toolkit:service-toolkit',
+      description: 'Toolkit skill',
+    });
+    expect(result.inspection.files).toContain(
+      'skills/service-toolkit/modules/service-toolkit/skills/service-doctor/SKILL.md',
+    );
+    expect(result.inspection.files).toContain(
+      'skills/service-toolkit/templates/example/SKILL.md',
+    );
+  });
+
+  it.each([
+    [
+      'nested SKILL.md without root SKILL.md in wrapper',
+      { 'wrapper/sub/SKILL.md': '---\nname: sub\ndescription: sub\n---\nSub' },
+    ],
+    [
+      'SKILL.md directory instead of file in wrapper',
+      { 'wrapper/SKILL.md/nested.txt': 'not a file' },
+    ],
+    [
+      'multiple top-level skill directories without root SKILL.md',
+      {
+        'first/SKILL.md': '---\nname: first\ndescription: first\n---\nFirst',
+        'second/SKILL.md':
+          '---\nname: second\ndescription: second\n---\nSecond',
+      },
+    ],
+  ])(
+    'rejects standalone Skill archives lacking a root SKILL.md (%s)',
+    async (_label, entries) => {
+      const zip = path.join(temporary, 'invalid-skill.zip');
+      const archive = archiver.create('zip');
+      const writing = pipeline(archive, createWriteStream(zip));
+      for (const [name, content] of Object.entries(entries)) {
+        archive.append(content, { name });
+      }
+      await archive.finalize();
+      await writing;
+      const source = await input(await fs.readFile(zip), 'skill');
+      await expect(
+        prepareManagedPackageImport(source.file, source.metadata, {
+          destination: path.join(temporary, 'output'),
+        }),
+      ).rejects.toThrow('one SKILL.md root');
+    },
+  );
   it('accepts a standalone Skill ZIP with a single enclosing directory', async () => {
     const zip = path.join(temporary, 'skill.zip');
     const archive = archiver.create('zip');

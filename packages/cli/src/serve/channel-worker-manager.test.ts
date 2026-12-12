@@ -103,7 +103,7 @@ function fakeGroup(
   };
 }
 
-function setup(group = fakeGroup()) {
+function setup(group = fakeGroup(), initialLeaseReserved = false) {
   const reserveLease = vi.fn();
   const releaseLease = vi.fn();
   const onCommittedSelection = vi.fn();
@@ -117,6 +117,7 @@ function setup(group = fakeGroup()) {
     createGroup,
     reserveLease,
     releaseLease,
+    initialLeaseReserved,
     onCommittedSelection,
     onStateChange,
   });

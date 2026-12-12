@@ -52,13 +52,16 @@ vi.mock('../workspace-runtime-storage.js', () => ({
   ) => fn(),
   createWorkspaceRuntimeSessionService: () => mocks.sessionService,
 }));
-vi.mock('../../runtime/live-session-source.js', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('../../runtime/live-session-source.js')
-  >()),
-  readLoadableLiveConversationMetadata:
-    mocks.readLoadableLiveConversationMetadata,
-}));
+vi.mock(
+  '@qwen-code/serve/support/runtime/live-session-source.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/runtime/live-session-source.js')
+    >()),
+    readLoadableLiveConversationMetadata:
+      mocks.readLoadableLiveConversationMetadata,
+  }),
+);
 vi.mock('../prompt-terminal-ledger.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../prompt-terminal-ledger.js')>()),
   reconcileDanglingPromptTerminals: mocks.reconcileDanglingPromptTerminals,

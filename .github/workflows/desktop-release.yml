@@ -788,9 +788,16 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           spctl --assess --type execute --verbose=2 "$app"
           entitlements="$(mktemp)"
-          trap 'rm -f "$entitlements"' EXIT
+          node_entitlements="$(mktemp)"
+          trap 'rm -f "$entitlements" "$node_entitlements"' EXIT
           codesign -d --entitlements - --xml "$app" > "$entitlements" 2>/dev/null
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$entitlements")" = true
+          bundled_node="$app/Contents/Resources/runtime/qwen-code/node/bin/node"
+          test -f "$bundled_node"
+          codesign --verify --strict --verbose=2 "$bundled_node"
+          codesign -d --entitlements - --xml "$bundled_node" > "$node_entitlements" 2>/dev/null
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.allow-jit' "$node_entitlements")" = true
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.allow-unsigned-executable-memory' "$node_entitlements")" = true
 
       - name: 'Verify Windows signature'
         if: "runner.os == 'Windows' && (github.event_name == 'release' || inputs.dry_run == false)"
@@ -923,6 +930,7 @@ jobs:
               esac
             elif [ "$RUNNER_OS" = 'Linux' ]; then
               case "$name" in
+                *.rpm.sig) name="${name%.rpm.sig}-${{ matrix.artifact_suffix }}.rpm.sig" ;;
                 *.rpm) name="${name%.rpm}-${{ matrix.artifact_suffix }}.rpm" ;;
                 *.AppImage|*.AppImage.sig|*.deb|*.deb.sig) ;;
                 *) continue ;;

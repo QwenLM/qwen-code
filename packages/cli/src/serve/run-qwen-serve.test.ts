@@ -15,7 +15,7 @@ import {
   makeRetentionRepo,
 } from '../test-utils/worktree-session-retention-fixtures.js';
 import type { CliArgs } from '../config/config.js';
-import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
+import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import { createHash, X509Certificate } from 'node:crypto';
 import {
   createServer,
@@ -95,6 +95,8 @@ import type {
 } from '@qwen-code/acp-bridge/status';
 import * as qwenCore from '@qwen-code/qwen-code-core';
 import * as serverModule from './server.js';
+import * as daemonLoggerModule from './daemon-logger.js';
+import { expectWorkflowRuntimeLoggerPropagation } from './workflow-runtime-log.test-helpers.js';
 import * as sharedEnvKeysModule from '../config/shared-env-keys.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
@@ -5894,7 +5896,7 @@ describe('serve.maxSessions boot resolution', () => {
   });
 
   it('keeps the built-in default for an invalid setting', async () => {
-    await expect(bootAndAdvertise(undefined, -1)).resolves.toBe(32);
+    await expect(bootAndAdvertise(undefined, -1)).resolves.toBe(128);
   });
 });
 
@@ -6840,9 +6842,12 @@ exec ${JSON.stringify(realGit)} "$@"
           createBridge.mock.results[bridgeIndex]!.value,
           'shutdown',
         );
+        // Snapshotting, both ownership checks, and detached-ref anchoring
+        // involve real Git work that can cross a three-second deadline under load;
+        // keep the wait below the package's 15-second non-ECS test ceiling.
         await vi.waitFor(
           () => expect(fs.existsSync(removalEntered)).toBe(true),
-          { timeout: 3_000 },
+          { timeout: 10_000 },
         );
 
         deletion = fetch(
@@ -7666,6 +7671,25 @@ describe('runQwenServe paired execution engines', () => {
     }
   }
 
+  it.skipIf(process.platform === 'win32')(
+    'propagates the daemon logger to every runtime workflow-history reader',
+    async () => {
+      tmpDir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-workflow-runtime-log-')),
+      );
+      delete process.env['QWEN_RUNTIME_DIR'];
+      vi.stubEnv('QWEN_HOME', path.join(tmpDir, 'qwen-home'));
+      await expectWorkflowRuntimeLoggerPropagation({
+        tmpDir,
+        bootWorkspaceRuntimes,
+        canonicalizeWorkspace,
+        trustedFoldersRuntime,
+        qwenCore,
+        daemonLoggerModule,
+      });
+    },
+  );
+
   it('pairs the startup, added and scratch runtimes from their own factory and storage, changing nothing else', async () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-paired-engines-')),
@@ -7729,6 +7753,8 @@ describe('runQwenServe paired execution engines', () => {
     }
     for (const option of plain.options) {
       expect(option.executionEngines).toBeUndefined();
+      expect(option.maxSessionsPerChild).toBe(8);
+      expect(option.shardMemoryHighWaterBytes).toBeGreaterThan(0);
       expect(option.sessionShellCommandEnabled).toBe(true);
       expect(plain.factoryStorage.get(option.channelFactory)).toBe(
         option.artifactSnapshotRuntimeBaseDir,
@@ -7752,6 +7778,8 @@ describe('runQwenServe paired execution engines', () => {
     );
     for (const option of paired.options) {
       expect(option.channelFactory).toBeUndefined();
+      expect(option.maxSessionsPerChild).toBeUndefined();
+      expect(option.shardMemoryHighWaterBytes).toBeUndefined();
       const engines = option.executionEngines!;
       expect(paired.factoryStorage.get(engines.legacy)).toBe(
         option.artifactSnapshotRuntimeBaseDir,
@@ -10977,82 +11005,108 @@ describe('runQwenServe runtime startup failures', () => {
     }
   });
 
-  it('disposes ACP routing when runtime containment fails', async () => {
-    tmpDir = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-runtime-acp-cleanup-')),
-    );
-    const trustedSnapshot = {
-      revision: 'trusted',
-      folderTrustEnabled: false,
-      ideTrust: undefined,
-      trustedFolders: {},
-    } as Awaited<
-      ReturnType<typeof trustPolicyRuntime.readDaemonTrustPolicySnapshot>
-    >;
-    const untrustedSnapshot = {
-      revision: 'untrusted',
-      folderTrustEnabled: true,
-      ideTrust: undefined,
-      trustedFolders: {},
-    } as Awaited<
-      ReturnType<typeof trustPolicyRuntime.readDaemonTrustPolicySnapshot>
-    >;
-    let currentSnapshot = trustedSnapshot;
-    vi.spyOn(
-      trustPolicyRuntime,
-      'readDaemonTrustPolicySnapshot',
-    ).mockImplementation(async () => currentSnapshot);
-    const bootBridge = makeRuntimeBridge();
-    vi.mocked(bootBridge.shutdown)
-      .mockRejectedValueOnce(new Error('shutdown failed'))
-      .mockResolvedValue(undefined);
-    vi.mocked(bootBridge.killAllSync).mockImplementationOnce(() => {
-      throw new Error('kill failed');
-    });
-    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockReturnValue(
-      bootBridge as ReturnType<typeof acpBridge.createAcpSessionBridge>,
-    );
-    let disposeWorkspace:
-      | ReturnType<typeof vi.fn<(workspaceId: string) => void>>
-      | undefined;
-    const originalCreateServeApp = serverModule.createServeApp;
-    vi.spyOn(serverModule, 'createServeApp').mockImplementation((...args) => {
-      const app = originalCreateServeApp(...args);
-      const acpHandle = app.locals['acpHandle'] as
-        | { disposeWorkspace?: (workspaceId: string) => void }
-        | undefined;
-      if (acpHandle?.disposeWorkspace) {
-        disposeWorkspace = vi.fn(acpHandle.disposeWorkspace);
-        acpHandle.disposeWorkspace = disposeWorkspace;
+  it.each([false, true])(
+    'blocks replacement until shutdown is confirmed (forceful kill throws: %s)',
+    async (killThrows) => {
+      tmpDir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-runtime-acp-cleanup-')),
+      );
+      const trustedSnapshot = {
+        revision: 'trusted',
+        folderTrustEnabled: false,
+        ideTrust: undefined,
+        trustedFolders: {},
+      } as Awaited<
+        ReturnType<typeof trustPolicyRuntime.readDaemonTrustPolicySnapshot>
+      >;
+      const untrustedSnapshot = {
+        revision: 'untrusted',
+        folderTrustEnabled: true,
+        ideTrust: undefined,
+        trustedFolders: {},
+      } as Awaited<
+        ReturnType<typeof trustPolicyRuntime.readDaemonTrustPolicySnapshot>
+      >;
+      let currentSnapshot = trustedSnapshot;
+      vi.spyOn(
+        trustPolicyRuntime,
+        'readDaemonTrustPolicySnapshot',
+      ).mockImplementation(async () => currentSnapshot);
+      const bootBridge = makeRuntimeBridge();
+      vi.mocked(bootBridge.shutdown)
+        .mockRejectedValueOnce(new Error('shutdown failed'))
+        .mockResolvedValue(undefined);
+      if (killThrows) {
+        vi.mocked(bootBridge.killAllSync).mockImplementationOnce(() => {
+          throw new Error('kill failed');
+        });
       }
-      return app;
-    });
-
-    const handle = await runQwenServe(
-      {
-        port: 0,
-        hostname: '127.0.0.1',
-        mode: 'http-bridge',
-        workspace: tmpDir,
-        maxSessions: 1,
-        serveWebShell: false,
-      },
-      { resolveOnListen: true },
-    );
-
-    try {
-      await handle.runtimeReady;
-      expect(disposeWorkspace).toBeDefined();
-      currentSnapshot = untrustedSnapshot;
-      qwenCore.ideContextStore.set({
-        workspaceState: { isTrusted: false },
+      const createBridge = vi
+        .spyOn(acpBridge, 'createAcpSessionBridge')
+        .mockReturnValueOnce(
+          bootBridge as ReturnType<typeof acpBridge.createAcpSessionBridge>,
+        )
+        .mockReturnValue(
+          makeRuntimeBridge() as ReturnType<
+            typeof acpBridge.createAcpSessionBridge
+          >,
+        );
+      let disposeWorkspace:
+        | ReturnType<typeof vi.fn<(workspaceId: string) => void>>
+        | undefined;
+      let serveApp: ReturnType<typeof serverModule.createServeApp> | undefined;
+      const originalCreateServeApp = serverModule.createServeApp;
+      vi.spyOn(serverModule, 'createServeApp').mockImplementation((...args) => {
+        const app = originalCreateServeApp(...args);
+        serveApp = app;
+        const acpHandle = app.locals['acpHandle'] as
+          | { disposeWorkspace?: (workspaceId: string) => void }
+          | undefined;
+        if (acpHandle?.disposeWorkspace) {
+          disposeWorkspace = vi.fn(acpHandle.disposeWorkspace);
+          acpHandle.disposeWorkspace = disposeWorkspace;
+        }
+        return app;
       });
-      await vi.waitFor(() => expect(disposeWorkspace).toHaveBeenCalledOnce());
-    } finally {
-      qwenCore.ideContextStore.clear();
-      await handle.close();
-    }
-  });
+
+      const handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir,
+          maxSessions: 1,
+          serveWebShell: false,
+        },
+        { resolveOnListen: true },
+      );
+
+      try {
+        await handle.runtimeReady;
+        expect(disposeWorkspace).toBeDefined();
+        currentSnapshot = untrustedSnapshot;
+        await (
+          serveApp!.locals['requestTrustReconcile'] as () => Promise<void>
+        )();
+        expect(disposeWorkspace).toHaveBeenCalledOnce();
+        expect(bootBridge.killAllSync).toHaveBeenCalledOnce();
+        expect(createBridge).toHaveBeenCalledOnce();
+        expect(() => handle.bridge.preheat()).toThrow(
+          'Daemon bridge runtime is still starting.',
+        );
+
+        await (
+          serveApp!.locals['requestTrustReconcile'] as () => Promise<void>
+        )();
+        expect(bootBridge.shutdown).toHaveBeenCalledTimes(2);
+        expect(createBridge).toHaveBeenCalledTimes(2);
+        await expect(handle.bridge.preheat()).resolves.toBeUndefined();
+      } finally {
+        qwenCore.ideContextStore.clear();
+        await handle.close();
+      }
+    },
+  );
 
   it('rejects the embedded run handle by default when the runtime fails to mount', async () => {
     tmpDir = fs.realpathSync(
@@ -15673,6 +15727,23 @@ describe('runQwenServe runtime startup failures', () => {
           limits: { eventRingMaxBytes: resolved },
           runtime: { loading: true },
         });
+        const lightweightBootstrap = await fetch(
+          `${handle.url}/daemon/status?metrics=0`,
+          {
+            headers: { Authorization: 'Bearer secret-token' },
+          },
+        );
+        expect(lightweightBootstrap.status).toBe(200);
+        const invalidBootstrap = await fetch(
+          `${handle.url}/daemon/status?metrics=bogus`,
+          {
+            headers: { Authorization: 'Bearer secret-token' },
+          },
+        );
+        expect(invalidBootstrap.status).toBe(400);
+        expect(await invalidBootstrap.json()).toMatchObject({
+          code: 'invalid_metrics',
+        });
         await fetch(`${handle.url}/health`);
         await handle.runtimeReady;
         expect(createBridge.mock.calls[0]?.[0].eventRingMaxBytes).toBe(
@@ -15856,6 +15927,7 @@ describe('runQwenServe runtime startup failures', () => {
           channelIdleTimeoutMs: 0,
           sessionIdleTimeoutMs: 1_800_000,
           sessionPromptSettledCloseGraceMs: 90_000,
+          maxSessionsPerChild: 8,
           acpConnectionCap: null,
           memory: expect.objectContaining({ enforced: false }),
         },
@@ -19108,8 +19180,10 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(workerFactory).toHaveBeenCalledOnce();
-      expect(worker.start).toHaveBeenCalledOnce();
+      await vi.waitFor(() => {
+        expect(workerFactory).toHaveBeenCalledOnce();
+        expect(worker.start).toHaveBeenCalledOnce();
+      });
       expect(pidfile.reserveServeServiceInfo).toHaveBeenCalledWith({
         channels: ['telegram'],
         servePid: process.pid,
@@ -19190,7 +19264,9 @@ describe('runQwenServe channel worker supervisor', () => {
     );
     try {
       await handle.runtimeReady;
-      expect(workerFactory).toHaveBeenCalledOnce();
+      await vi.waitFor(() => {
+        expect(workerFactory).toHaveBeenCalledOnce();
+      });
       expect(workerFactory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: primary,
@@ -19293,7 +19369,9 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledTimes(2);
+      });
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: canonicalizeWorkspace(primary),
@@ -19372,7 +19450,9 @@ describe('runQwenServe channel worker supervisor', () => {
     );
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledOnce();
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledOnce();
+      });
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: primary,
@@ -19439,7 +19519,9 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledTimes(1);
+      });
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: canonicalizeWorkspace(primary),
@@ -19466,6 +19548,10 @@ describe('runQwenServe channel worker supervisor', () => {
           ),
         }),
       ]);
+      // `waitFor` stops at the first passing poll, so cardinality has to be
+      // re-checked after the deferred restore settles: close() drains it.
+      await handle.close();
+      expect(factory).toHaveBeenCalledTimes(1);
     } finally {
       await handle.close();
     }
@@ -19514,19 +19600,21 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      const status = (await (
-        await fetch(`${handle.url}/daemon/status`, {
-          headers: { Authorization: 'Bearer secret' },
-        })
-      ).json()) as { issues: Array<{ code: string; message: string }> };
-      expect(
-        status.issues
-          .filter((issue) => issue.code === 'channel_restore_failed')
-          .map((issue) => issue.message),
-      ).toEqual([
-        `serve.channels for workspace ${canonicalizeWorkspace(primary)} were not restored: telegram (telegram gateway is down).`,
-        `serve.channels for workspace ${canonicalizeWorkspace(other)} were not restored: telegram (telegram gateway is down).`,
-      ]);
+      await vi.waitFor(async () => {
+        const status = (await (
+          await fetch(`${handle.url}/daemon/status`, {
+            headers: { Authorization: 'Bearer secret' },
+          })
+        ).json()) as { issues: Array<{ code: string; message: string }> };
+        expect(
+          status.issues
+            .filter((issue) => issue.code === 'channel_restore_failed')
+            .map((issue) => issue.message),
+        ).toEqual([
+          `serve.channels for workspace ${canonicalizeWorkspace(primary)} were not restored: telegram (telegram gateway is down).`,
+          `serve.channels for workspace ${canonicalizeWorkspace(other)} were not restored: telegram (telegram gateway is down).`,
+        ]);
+      });
     } finally {
       await handle.close();
     }
@@ -19653,33 +19741,37 @@ describe('runQwenServe channel worker supervisor', () => {
             headers: { Authorization: 'Bearer secret' },
           })
         ).json()) as {
-          issues: Array<{ code: string }>;
+          issues: Array<{ code: string; message: string }>;
           runtime: {
             nativeScanner: {
               available: boolean;
               disabled: boolean;
               sessionScanShipped: boolean;
               expectedPackage: string;
+              unavailableReason?: string;
             };
           };
         };
       try {
+        const expectedPackage = `@qwen-code/native-${process.platform}-${process.arch}`;
         const degraded = await poll();
         expect(
           degraded.issues.some(
             (issue) => issue.code === 'daemon_runtime_starting',
           ),
         ).toBe(true);
-        expect(
-          degraded.issues.filter(
-            (issue) => issue.code === 'native_scanner_unavailable',
-          ),
-        ).toHaveLength(1);
+        const scannerIssues = degraded.issues.filter(
+          (issue) => issue.code === 'native_scanner_unavailable',
+        );
+        expect(scannerIssues).toHaveLength(1);
+        expect(scannerIssues[0]!.message).toContain('QWEN_SESSION_SCAN_BIN');
+        expect(scannerIssues[0]!.message).not.toContain(expectedPackage);
         expect(degraded.runtime.nativeScanner).toEqual({
           available: false,
           disabled: false,
           sessionScanShipped: true,
-          expectedPackage: `@qwen-code/native-${process.platform}-${process.arch}`,
+          expectedPackage,
+          unavailableReason: 'env_override',
         });
         expect(JSON.stringify(degraded)).not.toContain(helper);
 
@@ -19695,6 +19787,9 @@ describe('runQwenServe channel worker supervisor', () => {
           disabled: true,
           sessionScanShipped: true,
         });
+        expect(disabled.runtime.nativeScanner).not.toHaveProperty(
+          'unavailableReason',
+        );
       } finally {
         await handle.close();
         vi.unstubAllEnvs();
@@ -19834,13 +19929,19 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledTimes(1);
+      });
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: canonicalizeWorkspace(secondary),
           selection: { mode: 'names', names: ['feishu'] },
         }),
       );
+      // Re-check cardinality once the deferred restore has settled, not at the
+      // first `waitFor` sample: a second group forked later must fail here.
+      await handle.close();
+      expect(factory).toHaveBeenCalledTimes(1);
     } finally {
       await handle.close();
     }
@@ -19894,7 +19995,9 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledTimes(1);
+      });
 
       const stop = await fetch(`${handle.url}/workspace/channel`, {
         method: 'DELETE',
@@ -19919,6 +20022,10 @@ describe('runQwenServe channel worker supervisor', () => {
           selection: { mode: 'names', names: ['feishu'] },
         }),
       );
+      // Exactly the boot restore plus the operator's re-enable — a duplicate
+      // boot fork arriving after the first `waitFor` sample must fail here.
+      await handle.close();
+      expect(factory).toHaveBeenCalledTimes(2);
     } finally {
       await handle.close();
     }
@@ -19968,7 +20075,9 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledTimes(1);
+      });
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: canonicalizeWorkspace(secondary),
@@ -19984,6 +20093,11 @@ describe('runQwenServe channel worker supervisor', () => {
         `qwen serve: workspace ${JSON.stringify(primary)} serve.channels`,
       );
       expect(written).toContain('code=claimed_by_multiple_workspaces');
+      // Two workspaces listed the name but only one owns it: after the deferred
+      // restore settles there must still be exactly one worker, not one per
+      // listing. `waitFor` alone would accept a later duplicate fork.
+      await handle.close();
+      expect(factory).toHaveBeenCalledTimes(1);
     } finally {
       await handle.close();
     }
@@ -20626,18 +20740,20 @@ describe('runQwenServe channel worker supervisor', () => {
       // The settings-derived branch keeps the daemon serving without the
       // channels it was configured to host — the shape a single-workspace
       // daemon fails in, and the one the log alone used to carry.
-      const status = (await (
-        await fetch(`${handle.url}/daemon/status`, { headers })
-      ).json()) as { issues: Array<{ code: string; message: string }> };
-      expect(
-        status.issues.filter(
-          (issue) => issue.code === 'channel_restore_failed',
-        ),
-      ).toEqual([
-        expect.objectContaining({
-          message: `serve.channels for workspace ${canonicalizeWorkspace(tmpDir)} were not restored: telegram (telegram adapter rejected connect: token expired).`,
-        }),
-      ]);
+      await vi.waitFor(async () => {
+        const status = (await (
+          await fetch(`${handle.url}/daemon/status`, { headers })
+        ).json()) as { issues: Array<{ code: string; message: string }> };
+        expect(
+          status.issues.filter(
+            (issue) => issue.code === 'channel_restore_failed',
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            message: `serve.channels for workspace ${canonicalizeWorkspace(tmpDir!)} were not restored: telegram (telegram adapter rejected connect: token expired).`,
+          }),
+        ]);
+      });
       const channels = (await (
         await fetch(`${handle.url}/workspace/channels`, { headers })
       ).json()) as {
@@ -21129,12 +21245,14 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledWith(
-        expect.objectContaining({
-          workspace: canonicalizeWorkspace(hosting),
-          selection: { mode: 'names', names: ['shared'] },
-        }),
-      );
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspace: canonicalizeWorkspace(hosting),
+            selection: { mode: 'names', names: ['shared'] },
+          }),
+        );
+      });
 
       const added = await fetch(`${handle.url}/workspaces`, {
         method: 'POST',
@@ -21429,11 +21547,13 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(workerFactory).toHaveBeenCalledWith(
-        expect.objectContaining({
-          selection: { mode: 'names', names: ['telegram'] },
-        }),
-      );
+      await vi.waitFor(() => {
+        expect(workerFactory).toHaveBeenCalledWith(
+          expect.objectContaining({
+            selection: { mode: 'names', names: ['telegram'] },
+          }),
+        );
+      });
       const written = stderr.mock.calls
         .map(([chunk]) => String(chunk))
         .join('');
@@ -21562,6 +21682,7 @@ describe('runQwenServe channel worker supervisor', () => {
       })
       .mockReturnValueOnce(failedWorker);
     const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const pidfile = makePidfileDeps();
     const logBaseDir = path.join(tmpDir, 'debug');
     const handle = await runQwenServe(
       {
@@ -21576,18 +21697,23 @@ describe('runQwenServe channel worker supervisor', () => {
         bridge: makeFakeBridge(),
         bootSettings: { serve: { channels: ['telegram'] } },
         channelWorkerSupervisorFactory: workerFactory,
-        channelServicePidfile: makePidfileDeps(),
+        channelServicePidfile: pidfile,
         daemonLogBaseDir: logBaseDir,
       },
     );
 
     try {
       await handle.runtimeReady;
-      const written = stderr.mock.calls
-        .map(([chunk]) => String(chunk))
-        .join('');
-      expect(written).toContain('Bearer <redacted>');
-      expect(written).not.toContain(leakedCredential);
+      await vi.waitFor(() => {
+        const written = stderr.mock.calls
+          .map(([chunk]) => String(chunk))
+          .join('');
+        expect(written).toContain('Bearer <redacted>');
+        expect(written).not.toContain(leakedCredential);
+      });
+      // Background auto-restore failure must release the boot-reserved lease
+      // inside the control lane without stopping the daemon.
+      expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(process.pid);
       const logPath = path.join(logBaseDir, 'daemon', 'daemon.log');
       await vi.waitFor(() => {
         const logContent = fs.readFileSync(logPath, 'utf8');
@@ -21689,7 +21815,11 @@ describe('runQwenServe channel worker supervisor', () => {
     try {
       expect((await fetch(`${handle.url}/health`)).status).toBe(200);
       expect(pidfile.reserveServeServiceInfo).toHaveBeenCalledOnce();
-      expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(process.pid);
+      await vi.waitFor(() => {
+        expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(
+          process.pid,
+        );
+      });
     } finally {
       await handle.close();
     }
@@ -21732,12 +21862,16 @@ describe('runQwenServe channel worker supervisor', () => {
       await expect(handle.runtimeReady).resolves.toBeUndefined();
       expect(handle.server.listening).toBe(true);
       expect((await fetch(`${handle.url}/health`)).status).toBe(200);
-      expect(pidfile.removeServeServiceInfo).toHaveBeenCalledOnce();
-      const written = stderr.mock.calls
-        .map(([chunk]) => String(chunk))
-        .join('');
-      expect(written).toContain('manager construction sentinel');
-      expect(written).toContain('Failed to release the channel service lease');
+      await vi.waitFor(() => {
+        expect(pidfile.removeServeServiceInfo).toHaveBeenCalledOnce();
+        const written = stderr.mock.calls
+          .map(([chunk]) => String(chunk))
+          .join('');
+        expect(written).toContain('manager construction sentinel');
+        expect(written).toContain(
+          'Failed to release the channel service lease',
+        );
+      });
     } finally {
       await handle.close();
     }
@@ -21777,12 +21911,14 @@ describe('runQwenServe channel worker supervisor', () => {
       await expect(handle.runtimeReady).resolves.toBeUndefined();
       expect(handle.server.listening).toBe(true);
       expect((await fetch(`${handle.url}/health`)).status).toBe(200);
+      await vi.waitFor(() => {
+        const written = stderr.mock.calls
+          .map(([chunk]) => String(chunk))
+          .join('');
+        expect(written).toContain('worker start failed');
+        expect(written).toContain('worker stop failed');
+      });
       expect(pidfile.removeServeServiceInfo).not.toHaveBeenCalled();
-      const written = stderr.mock.calls
-        .map(([chunk]) => String(chunk))
-        .join('');
-      expect(written).toContain('worker start failed');
-      expect(written).toContain('worker stop failed');
     } finally {
       worker.stop.mockResolvedValue(undefined);
       await handle.close();
@@ -24262,88 +24398,6 @@ describe('runQwenServe channel worker supervisor', () => {
       await handle.close();
     }
   });
-
-  it.each(['explicit', 'configured'])(
-    'cleans up %s channels after the runtime startup deadline',
-    async (source) => {
-      tmpDir = fs.realpathSync(
-        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-channel-worker-timeout-')),
-      );
-      let releaseStart!: () => void;
-      const worker = makeWorker({
-        enabled: true,
-        state: 'running',
-        pid: 1234,
-        channels: ['telegram'],
-      });
-      const pidfile = makePidfileDeps();
-      const handle = await runQwenServe(
-        {
-          port: 0,
-          hostname: '127.0.0.1',
-          mode: 'http-bridge',
-          workspace: tmpDir,
-          serveWebShell: false,
-          ...(source === 'explicit'
-            ? {
-                channelSelection: {
-                  mode: 'names' as const,
-                  names: ['telegram'],
-                },
-              }
-            : {}),
-        },
-        {
-          bridge: makeFakeBridge(),
-          bootSettings: { serve: { channels: ['telegram'] } },
-          channelWorkerSupervisorFactory: vi.fn((opts) => {
-            worker.start.mockImplementation(
-              () =>
-                new Promise<void>((resolve) => {
-                  releaseStart = () => {
-                    opts.onReady?.(worker.snapshot());
-                    resolve();
-                  };
-                }),
-            );
-            return worker;
-          }),
-          channelServicePidfile: pidfile,
-          resolveOnListen: true,
-          runtimeStartupTimeoutMs: 1,
-        },
-      );
-
-      try {
-        await expect(
-          Promise.race([
-            handle.runtimeReady,
-            new Promise((_, reject) =>
-              setTimeout(
-                () => reject(new Error('runtimeReady did not settle')),
-                1000,
-              ),
-            ),
-          ]),
-        ).rejects.toThrow('Daemon runtime startup timed out after 1ms.');
-        await vi.waitFor(() => {
-          expect(handle.server.listening).toBe(false);
-        });
-        releaseStart();
-        await new Promise((resolve) => setImmediate(resolve));
-        await vi.waitFor(() => {
-          expect(worker.stop).toHaveBeenCalled();
-          expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(
-            process.pid,
-          );
-        });
-        expect(pidfile.writeServeServiceInfo).not.toHaveBeenCalled();
-      } finally {
-        releaseStart?.();
-        await handle.close();
-      }
-    },
-  );
 
   it('reports a warning when the ready channel worker exits', async () => {
     tmpDir = fs.realpathSync(

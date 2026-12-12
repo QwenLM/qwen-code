@@ -844,6 +844,7 @@ describe('serve fast path argument parsing', () => {
         'session-prompt-settled-close-grace-ms',
         ['--session-prompt-settled-close-grace-ms', '60000'],
       ],
+      ['max-sessions-per-child', ['--max-sessions-per-child', '8']],
       [
         'permission-response-timeout-ms',
         ['--permission-response-timeout-ms', '1000'],

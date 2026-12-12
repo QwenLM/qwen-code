@@ -22,8 +22,10 @@ import {
   ChevronRightIcon,
   Clock3Icon,
   CopyIcon,
+  CornerUpLeftIcon,
   FolderClosedIcon,
   GitBranchIcon,
+  ListTreeIcon,
   RadioTowerIcon,
   RefreshCwIcon,
 } from 'lucide-react';
@@ -68,6 +70,13 @@ import {
   subscribeSessionDetailsHoverDismiss,
 } from './sidebar-hover-suppression';
 
+export interface SessionDetailsParentInfo {
+  label: string;
+  /** False when the label is the generic fallback rather than a resolved name. */
+  hasResolvedName?: boolean;
+  onOpen?: () => void;
+}
+
 export interface SessionDetailsContentProps {
   session: DaemonSessionSummary;
   label: string;
@@ -75,6 +84,8 @@ export interface SessionDetailsContentProps {
   completedUnread: boolean;
   statusLabel?: string;
   workspaceLabel?: string;
+  parentSession?: SessionDetailsParentInfo;
+  childSessionCount?: number;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: (
@@ -166,6 +177,8 @@ export function SessionDetailsContent({
   completedUnread,
   statusLabel,
   workspaceLabel,
+  parentSession,
+  childSessionCount,
   details,
   readOnly = false,
   onRefreshPr,
@@ -268,15 +281,17 @@ export function SessionDetailsContent({
     session.worktree?.branch || session.worktree?.slug || session.branch?.name;
   const newestFirstEntries = useMemo(
     () =>
-      openableSessionPrs([...(session.prs ?? [])].reverse()).map(
-        (catalogPr) => ({
+      // openableSessionPrs already collapses repeated binding URLs, so rows
+      // keyed by URL stay unique without a second dedupe here.
+      openableSessionPrs(session.prs ?? [])
+        .reverse()
+        .map((catalogPr) => ({
           catalogPr,
           pr: resolveDisplayedPr(
             catalogPr,
             refreshedPrOverrides[catalogPr.url],
           ),
-        }),
-      ),
+        })),
     [session.prs, refreshedPrOverrides],
   );
   const { activeEntries, terminalEntries } = useMemo(() => {
@@ -351,33 +366,56 @@ export function SessionDetailsContent({
     !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
   const backgroundDot = !waiting && backgroundOnly;
   const isSheet = variant === 'sheet';
-  const renderPrGroup = (
-    {
-      catalogPr,
-      pr,
-    }: { catalogPr: DaemonSessionPrInfo; pr: DaemonSessionPrInfo },
-    keyPrefix: 'active' | 'terminal',
-    index: number,
-  ) => {
+  const renderPrGroup = ({
+    catalogPr,
+    pr,
+  }: {
+    catalogPr: DaemonSessionPrInfo;
+    pr: DaemonSessionPrInfo;
+  }) => {
     const attention = derivePrAttention(session.sessionId, pr);
     const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
     const described = describePrAttention(attention, t);
     const primaryItem = isSheet
       ? selectPrimaryPrAttentionItem(described)
       : undefined;
+    const detailDescribed = primaryItem
+      ? {
+          ...described,
+          items: described.items.filter(
+            (item) => item.kind !== primaryItem.kind,
+          ),
+          // The promoted signal is already announced by the callout below, so
+          // the link's sr-only suffix must not repeat it. Most kinds push the
+          // same string into both lists, but `approved` pushes the bare title
+          // as the item label and `title: approvers` as the aria label, so the
+          // pair is reconstructed from the item's own detail rather than
+          // relying on the two strings coinciding.
+          ariaLabels: described.ariaLabels.filter(
+            (label) =>
+              label !== primaryItem.label &&
+              label !==
+                (primaryItem.detail
+                  ? `${primaryItem.label}: ${primaryItem.detail}`
+                  : primaryItem.label),
+          ),
+        }
+      : described;
     const refreshing = refreshingPrUrls.has(pr.url);
     const refreshable = Boolean(onRefreshPr && canRefreshPr(pr));
-    const srSuffix = [stateLabel, ...described.ariaLabels]
+    const srSuffix = [stateLabel, ...detailDescribed.ariaLabels]
       .filter(Boolean)
       .join(' · ');
     return (
-      // Index composite: a hand-edited sidecar can carry duplicate
-      // numbers (the reader validates shape, not uniqueness), and a
-      // duplicate key would reconcile rows against each other. The
-      // list is a stable per-snapshot order, so index keys are safe.
+      // Keyed by the catalog URL, not by group or position: a background
+      // refresh that flips a PR between the active and terminal groups must
+      // not change its identity, or React unmounts the row and drops the
+      // keyboard focus sitting on it. The URL is already this component's
+      // unique binding identity (refreshedPrOverrides is keyed by it), so a
+      // hand-edited sidecar carrying duplicate PR numbers stays distinct.
       <div
         className={styles.sessionDetailsPrGroup}
-        key={`${keyPrefix}-${index}-${pr.number}`}
+        key={catalogPr.url}
         data-web-shell-session-pr-group={pr.number}
       >
         <div className={styles.sessionDetailsRow}>
@@ -461,14 +499,14 @@ export function SessionDetailsContent({
         </div>
         {primaryItem && (
           <div
-            className="rounded-md border border-border/60 bg-background/70 px-2 py-1.5 text-sm text-foreground"
+            className="rounded-md border border-border/60 bg-background/70 px-2 py-1 text-sm text-foreground"
             data-web-shell-session-pr-primary={primaryItem.kind}
           >
             <PrAttentionSignalRow item={primaryItem} />
           </div>
         )}
         <PrAttentionDetailList
-          described={described}
+          described={detailDescribed}
           className={styles.sessionDetailsPrAttention}
         />
         {refreshError?.url === pr.url && (
@@ -489,7 +527,7 @@ export function SessionDetailsContent({
       data-web-shell-session-details-scroll={isSheet ? undefined : ''}
       className={
         isSheet
-          ? 'flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/40 p-3 text-xs text-muted-foreground'
+          ? 'flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground'
           : 'flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain [&>*]:shrink-0'
       }
     >
@@ -526,9 +564,76 @@ export function SessionDetailsContent({
           </span>
         </div>
       )}
-      {activeEntries.map((entry, index) =>
-        renderPrGroup(entry, 'active', index),
+      {parentSession &&
+        (() => {
+          const parentDisplayText =
+            parentSession.hasResolvedName === false
+              ? t('sidebar.parentSession')
+              : t('sidebar.parentSessionNamed', { name: parentSession.label });
+          return parentSession.onOpen ? (
+            <button
+              type="button"
+              tabIndex={actionTabIndex}
+              className={`${styles.sessionDetailsRow} ${styles.sessionDetailsRowButton}`}
+              data-web-shell-session-details-parent=""
+              title={parentDisplayText}
+              onClick={(event) => {
+                event.stopPropagation();
+                onActionTriggered?.();
+                parentSession.onOpen?.();
+              }}
+            >
+              <CornerUpLeftIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+              <span className="!whitespace-normal break-words">
+                {parentDisplayText}
+              </span>
+              {parentSession.hasResolvedName !== false ? (
+                <span className="sr-only">
+                  {' · '}
+                  {t('chatHeader.backToParentSession', {
+                    name: parentSession.label,
+                  })}
+                </span>
+              ) : null}
+            </button>
+          ) : (
+            <div
+              className={styles.sessionDetailsRow}
+              data-web-shell-session-details-parent=""
+            >
+              <CornerUpLeftIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+              <span
+                className="!whitespace-normal break-words"
+                title={parentDisplayText}
+              >
+                {parentDisplayText}
+              </span>
+            </div>
+          );
+        })()}
+      {childSessionCount != null && childSessionCount > 0 && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-details-children=""
+        >
+          <ListTreeIcon aria-hidden="true" />
+          <span>{t('sidebar.subSessions', { count: childSessionCount })}</span>
+        </div>
       )}
+      {shouldCollapseTerminalPrs
+        ? activeEntries.map((entry) => renderPrGroup(entry))
+        : // Only this non-collapse slot preserves a row and its keyboard focus
+          // across active/terminal flips. An expanded collapse list is a
+          // sibling slot, so a row entering it keeps the old remount behavior.
+          [...activeEntries, ...terminalEntries].map((entry) =>
+            renderPrGroup(entry),
+          )}
       {shouldCollapseTerminalPrs ? (
         <div
           className={styles.sessionDetailsTerminalPrSection}
@@ -568,17 +673,11 @@ export function SessionDetailsContent({
               className={styles.sessionDetailsTerminalPrList}
               data-web-shell-session-pr-terminal-list=""
             >
-              {terminalEntries.map((entry, index) =>
-                renderPrGroup(entry, 'terminal', index),
-              )}
+              {terminalEntries.map((entry) => renderPrGroup(entry))}
             </div>
           )}
         </div>
-      ) : (
-        terminalEntries.map((entry, index) =>
-          renderPrGroup(entry, 'terminal', index),
-        )
-      )}
+      ) : null}
       {issues.map((issue, index) => {
         const stateLabel = sessionIssueStateLabel(t, issue.state);
         return (
@@ -697,6 +796,8 @@ interface SessionDetailsTooltipProps {
   completedUnread: boolean;
   statusLabel?: string;
   workspaceLabel?: string;
+  parentSession?: SessionDetailsParentInfo;
+  childSessionCount?: number;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -715,6 +816,8 @@ export function SessionDetailsTooltip({
   completedUnread,
   statusLabel,
   workspaceLabel,
+  parentSession,
+  childSessionCount,
   details,
   readOnly = false,
   onRefreshPr,
@@ -848,7 +951,16 @@ export function SessionDetailsTooltip({
   const closeAfterDelay = () => {
     cancelOpenTimer();
     cancelClose();
-    closeTimerRef.current = window.setTimeout(close, 100);
+    closeTimerRef.current = window.setTimeout(() => {
+      // Moving into the portaled watch details leaves the parent hover box.
+      if (
+        contentRef.current?.querySelector(
+          '[data-autofix-pr-state][aria-expanded="true"]',
+        )
+      )
+        return;
+      close();
+    }, 100);
   };
   const isInsidePrBadgeOrTooltip = (target: EventTarget | null) =>
     target instanceof Element &&
@@ -951,6 +1063,8 @@ export function SessionDetailsTooltip({
           completedUnread={completedUnread}
           statusLabel={statusLabel}
           workspaceLabel={workspaceLabel}
+          parentSession={parentSession}
+          childSessionCount={childSessionCount}
           details={details}
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}

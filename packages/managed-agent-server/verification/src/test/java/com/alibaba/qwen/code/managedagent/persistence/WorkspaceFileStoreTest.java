@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.SshRuntimeSettings;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -251,6 +252,27 @@ class WorkspaceFileStoreTest {
             var read = files.read("tenant", "actor", workspace, ".", "a.txt", page.scopeRevision());
             assertThat(read.text()).isEqualTo(text);
             assertThat(read.scopeRevision()).isEqualTo(page.scopeRevision());
+        }
+    }
+
+    @Test
+    void readsRootInstructionFilesWithoutAnActorOrTheFileBrowserFlag() {
+        properties.getHarness().setWorkspaceFilesEnabled(false);
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                Map<?, ?> request = call.getArgument(2);
+                assertThat(request.get("cwdRelative")).isEqualTo(".");
+                assertThat(request.get("files")).isEqualTo(Map.of("protocolVersion", 1, "operation", "instructions"));
+                return Map.of("files", Map.of("protocolVersion", 1, "files",
+                        java.util.List.of(Map.of("name", "QWEN.md", "text", "q"))));
+            });
+            assertThat(files.instructionFiles("tenant", workspace))
+                    .containsExactly(new InstructionTexts.InstructionFile("QWEN.md", "q"));
+            process.clearInvocations();
+            jdbc.update("UPDATE ma_storage SET storage_kind = 'CSI'");
+            assertThat(files.instructionFiles("tenant", workspace)).isNull();
+            process.verifyNoInteractions();
         }
     }
 

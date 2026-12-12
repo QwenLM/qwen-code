@@ -5,9 +5,12 @@
  */
 
 import {
+  finalizeSessionRecencyFallback,
   initializeSessionRecency,
   readSessionRecency,
+  readSessionRecencyOutcomeAsync,
   sessionRecencyPath,
+  type SessionRecencyReadOptions,
 } from './session-recency.js';
 
 import {
@@ -16,12 +19,23 @@ import {
 } from './session-transcript-prefix-hash.js';
 import {
   CATALOG_HEAD_WINDOW_BUF_SIZE,
+  catalogPromptText,
   getRustSessionScanMinFiles,
   readCatalogHeadWindow,
   scanCatalogWithRust,
   scanProjectIdsWithRust,
 } from './session-scanner.js';
-import { searchSessionContentInDir } from './session-search-scanner.js';
+import {
+  searchSessionContentInDir,
+  type SessionContentSearchOptions,
+  type SessionContentSearchResult,
+} from './session-search-scanner.js';
+export type {
+  SessionContentSearchHit,
+  SessionContentSearchOptions,
+  SessionContentSearchProgress,
+  SessionContentSearchResult,
+} from './session-search-scanner.js';
 import {
   ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
   getArtifactLibraryRetainedRecordsHookForTest,
@@ -307,6 +321,7 @@ export interface SessionListItem {
   gitBranch?: string;
   /** Full path to the session file */
   filePath: string;
+  recencyAt?: string;
   /**
    * Number of unique-UUID user/assistant messages, when known. Listing
    * does NOT compute this — counting requires a full readline pass over
@@ -581,20 +596,6 @@ const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
 const PROMPT_LEDGER_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.ledger\.jsonl$/;
 /** Maximum number of lines to scan when looking for the first prompt text. */
 const MAX_PROMPT_SCAN_LINES = 10;
-
-export interface SessionContentSearchOptions {
-  /** Most recent session files to scan, default 200. */
-  maxFiles?: number;
-  /** Maximum matching sessions to return, default 20. */
-  maxResults?: number;
-  signal?: AbortSignal;
-}
-
-export interface SessionContentSearchHit {
-  sessionId: string;
-  /** Short excerpt of the first matching message, ellipsized around the match. */
-  snippet: string;
-}
 
 /**
  * Maximum bytes to read from head/tail of a session file.
@@ -2921,13 +2922,14 @@ export class SessionService {
   async searchSessionContent(
     query: string,
     options: SessionContentSearchOptions = {},
-  ): Promise<SessionContentSearchHit[]> {
+  ): Promise<SessionContentSearchResult> {
     return searchSessionContentInDir({
       chatsDir: this.getChatsDirForState('active'),
       query,
       searchOptions: options,
       belongsToProject: (sessionId, cwd, signal) =>
         this.sessionBelongsToCurrentProject(sessionId, cwd, signal),
+      runtimeBaseDir: this.storage.getRuntimeBaseDir(),
     });
   }
 
@@ -3599,9 +3601,7 @@ export class SessionService {
         ) {
           continue;
         }
-        const prompt = entry.promptText
-          ? this.truncatePromptForDisplay(entry.promptText)
-          : '';
+        const prompt = this.truncatePromptForDisplay(catalogPromptText(entry));
         const sidecar =
           prompt && entry.customTitle ? undefined : entry.titleSidecar;
         const fallbackPrompt =
@@ -3622,6 +3622,9 @@ export class SessionService {
           prompt: fallbackPrompt,
           gitBranch: entry.gitBranch,
           filePath,
+          ...(entry.recencyAt !== undefined
+            ? { recencyAt: entry.recencyAt }
+            : {}),
           customTitle: fallbackTitle,
           goalObjective: undefined,
           titleSource: fallbackTitleSource,
@@ -3741,34 +3744,30 @@ export class SessionService {
 
   async getSessionRecencyAt(
     sessionId: string,
-    archiveState: SessionArchiveState = 'active',
-    options: { signal?: AbortSignal; allowSidecarWrite?: boolean } = {},
+    state: SessionArchiveState = 'active',
+    options: SessionRecencyReadOptions = {},
   ): Promise<string | undefined> {
-    options.signal?.throwIfAborted();
+    const { signal, allowSidecarWrite } = options;
+    signal?.throwIfAborted();
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
-    const existing = this.readSessionRecencyAt(sessionId, archiveState);
-    if (existing !== undefined) return existing;
-    const item = await this.getSessionListItem(sessionId, archiveState);
-    options.signal?.throwIfAborted();
+    const file = sessionRecencyPath(this.getChatsDirForState(state), sessionId);
+    const lookup = await readSessionRecencyOutcomeAsync(file, options);
+    if (lookup.kind === 'valid') {
+      options.onSidecarRead?.();
+      return lookup.value;
+    }
+    const item = await this.getSessionListItem(sessionId, state);
+    signal?.throwIfAborted();
     if (!item) return undefined;
-    const prompt = await this.getLastUserPromptAt(
-      sessionId,
-      archiveState,
+    const opts = { signal, allowSidecarWrite };
+    const prompt = await this.getLastUserPromptAt(sessionId, state, opts);
+    signal?.throwIfAborted();
+    return finalizeSessionRecencyFallback(
+      lookup,
+      item.startTime,
+      prompt,
       options,
-    );
-    options.signal?.throwIfAborted();
-    const created = Date.parse(item.startTime);
-    const lastPrompt = Date.parse(prompt ?? '');
-    const time = Math.max(
-      Number.isFinite(created) ? created : 0,
-      Number.isFinite(lastPrompt) ? lastPrompt : 0,
-    );
-    if (time <= 0) return undefined;
-    const fallback = new Date(time).toISOString();
-    if (options.allowSidecarWrite === false) return fallback;
-    return (
-      this.initializeSessionRecencyAt(sessionId, fallback, archiveState) ??
-      fallback
+      (fallback) => this.initializeSessionRecencyAt(sessionId, fallback, state),
     );
   }
 
@@ -4745,7 +4744,7 @@ export class SessionService {
   private async loadSessionFromState(
     sessionId: string,
     state: SessionArchiveState,
-    { throwOnNonEnoentError }: SessionLoadOptions,
+    { throwOnNonEnoentError, maxBytes }: SessionLoadOptions,
     stats?: fs.Stats,
   ): Promise<ResumedSessionData | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
@@ -4757,7 +4756,7 @@ export class SessionService {
 
     const { records, sourceReadComplete } = await readSessionRestoreTranscript(
       filePath,
-      { throwOnNonEnoentError },
+      { throwOnNonEnoentError, maxBytes },
     );
     if (records.length === 0) {
       return;

@@ -32,3 +32,35 @@ true
 {{- $scheme := ternary "https" "http" (not (empty (include "managed-agent.internalTlsEnabled" .))) -}}
 {{- printf "%s://%s-internal:8081" $scheme .Release.Name -}}
 {{- end -}}
+
+{{- define "managed-agent.eventTransportEnabled" -}}
+{{- $eventTransport := default (dict) .Values.eventTransport -}}
+{{- if not (kindIs "bool" $eventTransport.enabled) -}}
+{{- fail "Set eventTransport.enabled to a boolean (true or false)." -}}
+{{- end -}}
+{{- $secretName := default "" $eventTransport.existingSecret | toString | trim -}}
+{{- if not $eventTransport.enabled -}}
+{{- if $secretName -}}
+{{- fail "eventTransport.existingSecret cannot be set when eventTransport.enabled is false." -}}
+{{- end -}}
+{{- else -}}
+{{- if not (kindIs "bool" $eventTransport.sslEnabled) -}}
+{{- fail "Set eventTransport.sslEnabled to a boolean (true or false)." -}}
+{{- end -}}
+{{- range $field := list "endpoints" "topic" "capabilityProbeGroup" "wakeBootstrapLiteTopic" "wakeBootstrapGroup" "ownerGroup" "ownerReconcileInterval" -}}
+{{- if empty (default "" (get $eventTransport $field) | toString | trim) -}}
+{{- fail (printf "Set eventTransport.%s when eventTransport.enabled is true." $field) -}}
+{{- end -}}
+{{- end -}}
+{{- if $secretName -}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $secretName -}}
+{{- if $existing -}}
+{{- $existingData := default (dict) $existing.data -}}
+{{- range $key := list "access-key" "secret-key" -}}
+{{- $_ := required (printf "Existing EventTransport Secret %s is missing %s" $secretName $key) (get $existingData $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}

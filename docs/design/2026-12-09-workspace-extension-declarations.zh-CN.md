@@ -93,6 +93,14 @@ Schema 规则：
 - **热刷新与 Turn 内锁定（PR 2）**：`ExtensionFileWatcher` 监听 `<workspace>/.qwen/extensions.json`（`followSymlinks: false`），文件变更时标记 `ExtensionRefreshState` 过期，直接复用现有 Turn 边界刷新锁定机制。
 - **Serve 回读与就绪状态（PR 2）**：Serve 回读的生效状态和 Core 一致，并独立于 store generation 跟踪工作区声明版本。刷新期间发生的声明编辑不能被误报为已生效。
 
+### Serve 版本化安装后续工作
+
+`POST /extensions/install` 的工作区请求可以显式选择版本槽。安装只作用于指定的受信工作区并返回解析后的产物身份；未显式选择的已有请求保持原行为。
+
+安装操作只直接协调目标 runtime。Serve 后台仍会定期检查共享 store 的 generation，其他 runtime 仍可能在正常的 Turn 边界刷新。
+
+共享 store 租约变更需要分别验证复用已缓存槽和新增未缓存槽。工作区 A 正在执行 Turn 时，工作区 B 的这两种操作都不能改变 A 已选择的资源。声明持有的安装成功后不能留下本机工作区覆盖，除非 Turn 租约阻塞了采用（此时保留临时覆盖，由下一次刷新清除）；安装被拒绝时应保留 B 原有声明。
+
 ## 垂直分 PR 交付计划
 
 1. **PR 1 — 双语设计文档 + 声明解析模块 + 只读选版优先级（`packages/core`）**：

@@ -49,6 +49,7 @@ import {
   type PendingPost,
 } from './state.js';
 import { assertNoFixInFlight, roundSnapshotPath } from './fix.js';
+import { appendActivity } from './activity.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 /** GitHub refuses a comment body longer than this. */
@@ -793,7 +794,11 @@ function replyLocked(
     ...(state.needsHuman ?? []),
     ...freshNeedsHuman.map((text) => ({ sha: head, at: now, text })),
   ].slice(-MAX_NEEDS_HUMAN);
-  if (needsHuman.length > 0) record({ needsHuman });
+  if (freshNeedsHuman.length > 0)
+    record({
+      needsHuman,
+      activity: appendActivity(state.activity, 'needsHuman'),
+    });
 
   // What this plan asks to report, against what a summary that reached the PR
   // already reported on this head. Deliberately not `freshNeedsHuman`: the

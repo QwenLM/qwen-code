@@ -97,6 +97,18 @@ public class HarnessRequestStoreTest {
     }
 
     @Test
+    void workPollTickReadsRunWithoutATransaction() {
+        var trace = new StoreLockTrace(source);
+        var proxied = AgentLockContractTest.transactional(
+                new JdbcHarnessRequestStore(new ManagedSchemaJdbcTemplate(trace)), trace);
+        assertThat(proxied.findPendingBoots(List.of("boot-a"), List.of())).isEmpty();
+        assertThat(proxied.hasPendingUnaddressed()).isFalse();
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN)
+                .filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED).hasSize(2)
+                .allMatch(StoreLockTrace.Event::autoCommit);
+    }
+
+    @Test
     void anotherReplicaDeliversTheItemOnceAndAcceptsOnlyTheHolderBootsFirstReply() {
         var owner = assign(SESSION, "pod-a", "boot-a");
         var queued = tx.execute(status -> requests.enqueue(owner, "request-1", exchange("/session/session/decision"), 60_000));

@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { isWorktreeSnapshotFileForSessionSync } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import {
   readCronTasks,
   SessionIdCaseConflictError,
@@ -16,6 +19,7 @@ import {
   type SessionLocation,
 } from '@qwen-code/qwen-code-core';
 import { unanchorDetachedSnapshotCommit } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   SessionArchivedError,
@@ -662,7 +666,10 @@ export async function deleteDaemonSessions(params: {
         [sessionId],
         mutateSession,
       );
-      const repoDir = runtimeWorkspaceCwd ?? service.getProjectRoot?.();
+      const projectRoot = runtimeWorkspaceCwd
+        ? undefined
+        : await service.getProjectRoot?.();
+      const repoDir = runtimeWorkspaceCwd ?? projectRoot;
       if (result.kind === 'removed' && repoDir) {
         await unanchorDetachedSnapshotCommit(repoDir, sessionId);
       }
@@ -682,24 +689,101 @@ export async function deleteDaemonSessions(params: {
         mutateSession,
       );
       if (result.kind === 'removed') {
-        let keepAnchor = false;
         if (ownership.ok) {
           try {
             assertCanMutate?.();
-            const outcome = await executeWorktreeCleanup(cleanupPlan);
-            keepAnchor = outcome.snapshot !== undefined;
+            await executeWorktreeCleanup(cleanupPlan);
           } catch (error) {
+            // The capture and its anchor may already be committed: a cleanup
+            // failure must never delete the only restorable copy of work.
             logWorktreeCleanupPreserve(
               sessionId,
               `cleanup execution failed: ${errorMessage(error)}`,
             );
           }
         }
+        // removeSession has already run. An anchor is useful only while a
+        // snapshot artifact still references it; an unreadable directory
+        // cannot prove that all such artifacts are gone, so conservatively keep it.
+        const snapshotDirs = new Set(
+          (['active', 'archived'] as const)
+            .map((state) =>
+              service.getWorktreeSessionPathForArchiveState(sessionId, state),
+            )
+            .map((sidecarPath) => path.dirname(sidecarPath)),
+        );
+        const keepAnchor = (
+          await Promise.all(
+            [...snapshotDirs].map(async (directory) => {
+              try {
+                const entries = await fs.readdir(directory);
+                const candidates = entries.filter((entry) =>
+                  entry.startsWith(`${sessionId}.`),
+                );
+                if (
+                  candidates.some((entry) =>
+                    isWorktreeSnapshotFileForSessionSync(
+                      path.join(directory, entry),
+                      sessionId,
+                    ),
+                  )
+                ) {
+                  return true;
+                }
+                // Restoration accepts older, nonnumeric stems that the
+                // pruner's membership parser deliberately does not delete.
+                // An actual archive can still need the base ref. A lone
+                // misleading metadata file or a non-file entry cannot pin it.
+                for (const entry of candidates) {
+                  if (!entry.endsWith('.worktree-snapshot.tar.gz')) continue;
+                  try {
+                    if (
+                      (await fs.lstat(path.join(directory, entry))).isFile()
+                    ) {
+                      return true;
+                    }
+                  } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                      throw error;
+                    }
+                  }
+                }
+                return false;
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                  return false;
+                }
+                const code = (error as NodeJS.ErrnoException).code;
+                logWorktreeCleanupPreserve(
+                  sessionId,
+                  'snapshot state is unknown',
+                  'snapshot anchor',
+                  {
+                    directory,
+                    error: `${code ? `${code}: ` : ''}${errorMessage(error)}`,
+                  },
+                );
+                return true;
+              }
+            }),
+          )
+        ).some(Boolean);
+        // The explicit runtime has already constrained originalCwd during
+        // preclassification. An omitted runtime cannot authorize deleting
+        // refs from the repository reported by a persisted sidecar.
         if (!keepAnchor) {
-          await unanchorDetachedSnapshotCommit(
-            cleanupPlan.sidecar.originalCwd,
-            sessionId,
-          );
+          if (runtimeWorkspaceCwd) {
+            await unanchorDetachedSnapshotCommit(
+              cleanupPlan.sidecar.originalCwd,
+              sessionId,
+            );
+          } else {
+            logWorktreeCleanupPreserve(
+              sessionId,
+              'runtime workspace cwd is unavailable',
+              'snapshot anchor',
+            );
+          }
         }
       }
       return result;

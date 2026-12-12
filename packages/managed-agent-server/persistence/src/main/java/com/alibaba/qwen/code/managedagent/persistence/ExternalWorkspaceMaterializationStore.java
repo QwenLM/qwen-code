@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -16,6 +17,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.List;
 
 @Component
 public final class ExternalWorkspaceMaterializationStore {
@@ -36,7 +39,7 @@ public final class ExternalWorkspaceMaterializationStore {
     }
 
     public Receipt materialize(String tenant, String registeredAliasId, String displayName,
-            String ownerActorId, String idempotencyKey) {
+            String ownerActorId, String idempotencyKey, List<InstructionTexts.InstructionFile> instructionFiles) {
         try {
             if (tenant == null || !tenant.matches("[A-Za-z0-9._:-]{1,128}")
                     || registeredAliasId == null || !registeredAliasId.matches("[A-Za-z0-9._-]{1,128}")
@@ -53,8 +56,12 @@ public final class ExternalWorkspaceMaterializationStore {
             throw new RuntimeBrokerException(400, "invalid_external_workspace_materialization",
                     "Invalid external Workspace materialization.", false);
         }
+        // The operator's copy of the repository's files: this storage is
+        // unreadable from here, so the import happens now or never.
+        String instructions = instructionFiles == null ? null : InstructionTexts.assemble(instructionFiles);
         WorkspaceStorageKindGuard.requireFreshTransaction();
-        String digest = ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId);
+        String digest = instructions == null ? ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId)
+                : ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId, instructions);
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, tenant, 10);
             var prior = ManagedReceipts.find(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT,
@@ -116,10 +123,12 @@ public final class ExternalWorkspaceMaterializationStore {
             Receipt receipt = new Receipt(receiptKey, registeredAliasId, registeredAliasId, 1,
                     displayName, ownerActorId, "ACTIVE", now);
             jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
-                    + " display_name, config_ref, policy_ref, state, workspace_kind, is_default, gmt_create, gmt_modified)"
-                    + " VALUES (?, ?, 1, ?, ?, ?, ?, 'ACTIVE', 'ROOT', FALSE, ?, ?)", tenant,
+                    + " display_name, config_ref, policy_ref, state, workspace_kind, is_default, gmt_create, gmt_modified,"
+                    + " instructions_revision, instructions_source, instructions_text)"
+                    + " VALUES (?, ?, 1, ?, ?, ?, ?, 'ACTIVE', 'ROOT', FALSE, ?, ?, ?, ?, ?)", tenant,
                     registeredAliasId, registeredAliasId, displayName, WorkspaceExecutionProfile.CONFIG_REF,
-                    WorkspaceExecutionProfile.POLICY_REF, now, now);
+                    WorkspaceExecutionProfile.POLICY_REF, now, now, instructions == null ? null : 1L,
+                    instructions == null ? null : ManagedInstructionStore.SOURCE_IMPORTED, instructions);
             jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                     + " VALUES (?, ?, ?, 'OWNER')", tenant, registeredAliasId, ownerActorId);
             ManagedReceipts.insert(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey,

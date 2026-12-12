@@ -2838,6 +2838,9 @@ describe('qwen-autofix workflow', () => {
     const coreRebuild = reviewVerificationRunner.indexOf(
       "run_check 'core rebuild failed on the agent-committed fix'",
     );
+    const settingsBuild = reviewVerificationRunner.indexOf(
+      "run_check 'settings build failed on the agent-committed fix'",
+    );
     const noOpCheck = reviewVerificationRunner.indexOf(
       'if git diff --quiet "origin/${BRANCH}...${BRANCH}"; then',
     );
@@ -2868,6 +2871,17 @@ describe('qwen-autofix workflow', () => {
     );
     expect(reviewVerificationRunner).toContain(
       "grep -Eq '^packages/core/(src/|index\\.ts$)'",
+    );
+    // The restored bundle carries no settings package dist, which the
+    // generator also imports, so it is built from branch sources, after core
+    // and before the schema check — unless the branch predates the package.
+    expect(settingsBuild).toBeGreaterThan(coreRebuild);
+    expect(schemaCheck).toBeGreaterThan(settingsBuild);
+    expect(reviewVerificationRunner).toContain(
+      'npm run build --workspace packages/settings',
+    );
+    expect(reviewVerificationRunner).toContain(
+      'if [[ -f packages/settings/package.json ]]; then',
     );
     expect(assertions).toHaveLength(2);
     expect(assertions[0]).toBeGreaterThan(contractCheck);
@@ -5948,6 +5962,7 @@ describe('qwen-autofix workflow', () => {
     // is captured for the retry.
     for (const check of [
       "run_check 'core rebuild failed on the agent-committed fix'",
+      "run_check 'settings build failed on the agent-committed fix'",
       "run_check_no_ab 'settings schema is stale on the agent-committed fix'",
       "run_check_no_ab 'cross-package contract verification failed'",
       "run_check 'build failed on the agent-committed fix' npm run build",

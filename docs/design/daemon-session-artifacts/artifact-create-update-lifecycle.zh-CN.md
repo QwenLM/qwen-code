@@ -214,7 +214,8 @@ interface ToolArtifact {
 
 ## 6. 拆分出去的范围（单独开 issue）
 
-- 每个 artifact 的有界 revision 轨迹（工具调用、hash、大小）及 revision 内容快照。
+- 每个修订版本的内容快照及历史哈希、大小不在范围内。Serve 的修订计数与有界轮次历史见
+  [轮次归属](artifact-turn-attribution.zh-CN.md)。
 - 前台 shell 命令创建/修改文件的检测与归因。
 - MCP 工具结果 `_meta` 的 artifacts 映射。
 

@@ -32,6 +32,9 @@ management:
     tracing:
       export:
         enabled: false
+    metrics:
+      export:
+        enabled: false
   endpoints:
     web:
       exposure:
@@ -41,10 +44,12 @@ qwen:
   managed-agent:
     telemetry:
       enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_ENABLED:false}'
+      metrics-export-enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED:false}'
       service-name: '${QWEN_MANAGED_AGENT_TELEMETRY_SERVICE_NAME:${OTEL_SERVICE_NAME:qwen-managed-agent-server}}'
       otlp-endpoint: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT:${OTEL_EXPORTER_OTLP_ENDPOINT:http://127.0.0.1:4318}}'
       otlp-protocol: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_PROTOCOL:${OTEL_EXPORTER_OTLP_PROTOCOL:http/protobuf}}'
       otlp-traces-endpoint: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_TRACES_ENDPOINT:${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:}}'
+      otlp-metrics-endpoint: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_METRICS_ENDPOINT:${OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:}}'
       sampling-ratio: '${QWEN_MANAGED_AGENT_TELEMETRY_SAMPLING_RATIO:1.0}'
       inbound-force-sampled: '${QWEN_MANAGED_AGENT_TELEMETRY_INBOUND_FORCE_SAMPLED:true}'
     extensions:
@@ -60,6 +65,9 @@ qwen:
     side-queries-enabled: '${QWEN_MANAGED_AGENT_SIDE_QUERIES_ENABLED:false}'
     wake-dispatch:
       enabled: '${QWEN_MANAGED_AGENT_WAKE_DISPATCH_ENABLED:false}'
+    action-parking:
+      enabled: '${QWEN_MANAGED_AGENT_ACTION_PARKING_ENABLED:false}'
+      idle-delay: '${QWEN_MANAGED_AGENT_ACTION_PARKING_IDLE_DELAY:60s}'
     definition-models: '${QWEN_MANAGED_AGENT_DEFINITION_MODELS:}'
     definition-tool-profiles: '${QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES:hosted-workspace-files/1}'
     trusted-actor-header: '${QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER:}'
@@ -98,6 +106,19 @@ qwen:
       endpoints: '${QWEN_MANAGED_AGENT_SESSION_RESOURCE_GC_ENDPOINTS:}'
       topic: '${QWEN_MANAGED_AGENT_SESSION_RESOURCE_GC_TOPIC:}'
       consumer-group: '${QWEN_MANAGED_AGENT_SESSION_RESOURCE_GC_CONSUMER_GROUP:}'
+    event-transport:
+      enabled: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_ENABLED:false}'
+      endpoints: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_ENDPOINTS:}'
+      topic: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_TOPIC:}'
+      namespace: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_NAMESPACE:}'
+      ssl-enabled: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_SSL_ENABLED:true}'
+      access-key: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_ACCESS_KEY:}'
+      secret-key: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_SECRET_KEY:}'
+      capability-probe-group: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_CAPABILITY_PROBE_GROUP:qwen-managed-journal-capability-probe}'
+      wake-bootstrap-lite-topic: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_LITE_TOPIC:qwen-wake-bootstrap}'
+      wake-bootstrap-group: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_GROUP:qwen-managed-wake-bootstrap}'
+      owner-group: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_OWNER_GROUP:qwen-managed-session-owner}'
+      owner-reconcile-interval: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_OWNER_RECONCILE_INTERVAL:1s}'
     harness:
       enabled: '${QWEN_MANAGED_AGENT_HARNESS_ENABLED:false}'
       workspace-files-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED:false}'
@@ -148,6 +169,7 @@ qwen:
       read-grant-recheck-interval: '5s'
       batch-interval: '75ms'
       materialize-interval: '100ms'
+      delta-materialize-delay: '2s'
       replay-floor-enabled: '${QWEN_MANAGED_AGENT_REPLAY_FLOOR_ENABLED:false}'
       replay-floor-interval: '${QWEN_MANAGED_AGENT_REPLAY_FLOOR_INTERVAL:60s}'
       batch-max-events: 64

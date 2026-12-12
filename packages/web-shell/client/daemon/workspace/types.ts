@@ -5,7 +5,7 @@
  */
 
 import type { ReactNode } from 'react';
-import type { InputHistoryItem } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import type { InputHistoryItem } from '../../utils/inputHistoryTypes.js';
 import type {
   DaemonAgentMutationResult,
   DaemonAuthProviderId,
@@ -114,6 +114,7 @@ import type {
   DaemonSessionExportResult,
   DaemonStatusReport,
   DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
   DaemonUsageDashboard,
   DaemonUsageRange,
   DaemonWriteMemoryRequest,
@@ -527,6 +528,10 @@ export interface DaemonGoalList {
  * lists it (`GET /autofix-pr/watches`, advertised as `autofix_pr_watches`).
  */
 export interface DaemonAutofixPrWatch {
+  activity?: {
+    events: Array<{ kind: string; at: string }>;
+    lastFix?: { kind: string; at: string };
+  };
   pr: number;
   /** `<owner>/<repo>`. */
   repo: string;
@@ -766,6 +771,7 @@ export interface DaemonWorkspaceActions
   // Daemon status (read-only)
   loadDaemonStatus(
     detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport>;
 
   // Token-usage dashboard (read-only)
@@ -807,6 +813,10 @@ export interface DaemonWorkspaceActions
     options?: {
       mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
     },
+  ): Promise<DaemonSettingUpdateResult>;
+  unsetWorkspaceSetting(
+    scope: 'workspace' | 'user',
+    key: string,
   ): Promise<DaemonSettingUpdateResult>;
 
   // Memory

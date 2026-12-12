@@ -5,68 +5,39 @@
  */
 
 import type { Options, PositionalOptions } from 'yargs';
-import type {
-  ApprovalMode,
-  AuthType as CoreAuthType,
-} from '@qwen-code/qwen-code-core';
+import {
+  APPROVAL_MODE_INFO,
+  APPROVAL_MODES,
+} from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 
 /**
  * Top-level (global) option definitions shared between the bootstrap
- * `qwen --help` fast-path and the real argument parser in config.ts.
+ * `qwen --help` fast-path and the real argument parser in parse-arguments.ts.
  *
  * These options are valid at the top level, before any subcommand.
  */
 
 // The bootstrap entry evaluates this module in-process on every fast path
-// (`qwen --help`, `qwen mcp`, ...), so it must not import
-// @qwen-code/qwen-code-core at runtime: the core barrel pulls the entire
-// agent runtime into the entry's static import closure (measured +10 MB /
-// ~6x slower fast paths). The literals below mirror core's ApprovalMode
-// and AuthType enums; the `satisfies` checks reject any value core does
-// not declare, and the Record witnesses below reject a member core adds
-// that is missing here, so the copies cannot silently diverge.
-const APPROVAL_MODES = [
-  'plan',
-  'default',
-  'auto-edit',
-  'auto',
-  'yolo',
-] as const satisfies ReadonlyArray<`${ApprovalMode}`>;
-
-// Doubles as the ApprovalMode drift witness: the Record annotation is a
-// compile error if core adds a member missing here or if a key here is
-// not a member core declares.
-const APPROVAL_MODE_DESCRIPTIONS: Record<`${ApprovalMode}`, string> = {
-  plan: 'Analyze only, do not modify files or execute commands',
-  default: 'Require approval for file edits or shell commands',
-  'auto-edit': 'Automatically approve file edits',
-  auto: 'LLM classifier auto-approves safe actions, blocks risky ones',
-  yolo: 'Automatically approve all tools',
+// (`qwen --help`, `qwen mcp`, ...), so it imports only leaf core modules and
+// never the `@qwen-code/qwen-code-core` package barrel (which drags the full
+// agent runtime into the entry's static closure). Help output preserves the
+// pre-existing display order (anthropic before qwen-oauth), which differs from
+// AuthType's enum declaration order; Record<AuthType, number> makes adding a
+// new AuthType member without ordering it here a compile error.
+const AUTH_TYPE_ORDER: Record<AuthType, number> = {
+  [AuthType.USE_OPENAI]: 0,
+  [AuthType.USE_OPENAI_RESPONSES]: 1,
+  [AuthType.USE_ANTHROPIC]: 2,
+  [AuthType.QWEN_OAUTH]: 3,
+  [AuthType.QWEN_SUBSCRIPTION]: 4,
+  [AuthType.USE_GEMINI]: 5,
+  [AuthType.USE_VERTEX_AI]: 6,
 };
 
-const AUTH_TYPE_CHOICES = [
-  'openai',
-  'openai-responses',
-  'anthropic',
-  'qwen-oauth',
-  'qwen-subscription',
-  'gemini',
-  'vertex-ai',
-] as const satisfies ReadonlyArray<`${CoreAuthType}`>;
-
-// AuthType drift witness (the choices array's `satisfies` check only
-// rejects values core does not declare, not missing ones): adding a member
-// to core's enum without adding it here is a compile error. Never read at
-// runtime; exported only so noUnusedLocals preserves the witness.
-export const AUTH_TYPE_PARITY_WITNESS: Record<`${CoreAuthType}`, true> = {
-  openai: true,
-  'openai-responses': true,
-  anthropic: true,
-  'qwen-oauth': true,
-  'qwen-subscription': true,
-  gemini: true,
-  'vertex-ai': true,
-};
+const AUTH_TYPE_CHOICES: readonly AuthType[] = Object.values(AuthType).sort(
+  (a, b) => AUTH_TYPE_ORDER[a] - AUTH_TYPE_ORDER[b],
+);
 
 /** Usage banner shared by both help builders, kept here with the options. */
 export const TOP_LEVEL_USAGE =
@@ -258,7 +229,7 @@ export const DEFAULT_COMMAND_OPTIONS = {
     type: 'string' as const,
     choices: APPROVAL_MODES,
     description: `Set the approval mode: ${APPROVAL_MODES.map(
-      (mode) => `${mode} (${APPROVAL_MODE_DESCRIPTIONS[mode]})`,
+      (mode) => `${mode} (${APPROVAL_MODE_INFO[mode].description})`,
     ).join(', ')}`,
   },
   acp: {

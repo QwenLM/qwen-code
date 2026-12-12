@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/web-shell",
-  "version": "0.29.9",
+  "version": "0.29.10",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/QwenLM/qwen-code.git",
@@ -45,7 +45,7 @@
     "lint": "cd ../.. && oxlint packages/web-shell && eslint packages/web-shell --ext .ts,.tsx",
     "lint:fix": "cd ../.. && oxlint --fix packages/web-shell && eslint packages/web-shell --ext .ts,.tsx --fix",
     "format:check": "cd ../.. && prettier --experimental-cli --check packages/web-shell",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.e2e.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.e2e.json --noEmit && tsc -p tsconfig.type-tests.json --noEmit",
     "generate:managed-agent-api": "node scripts/generate-managed-agent-api.mjs",
     "generate:notices": "node ../vscode-ide-companion/scripts/generate-notices.js --bundled .",
     "test": "vitest run --config vitest.config.ts",

@@ -68,13 +68,21 @@ export function isActivityEligible(
   includeChildren = false,
 ): boolean {
   const { session } = entry;
+  // Unpinned child sessions stay out of routine Activity noise, except when
+  // blocked on user intervention or a turn error — otherwise a collapsed
+  // parent can hide an approval/question prompt indefinitely.
+  const childNeedsIntervention =
+    session.isWaitingForPermission === true ||
+    session.isWaitingForUserQuestion === true ||
+    session.hasTurnError === true;
   return (
     !session.isArchived &&
     session.sourceType !== 'qwen-live' &&
     !session.sourceId?.startsWith('realtime_voice:') &&
     (includeChildren ||
       !session.parentSessionId ||
-      session.isPinned === true) &&
+      session.isPinned === true ||
+      childNeedsIntervention) &&
     (preferences.scheduled ||
       (session.sourceType !== 'scheduled_task' &&
         !getScheduledTaskSessionGroup(session)))

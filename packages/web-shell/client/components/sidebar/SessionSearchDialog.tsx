@@ -12,18 +12,27 @@ import { useI18n } from '../../i18n';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '../ui/dialog';
 import { Input } from '../ui/input';
-import { useSessionSearch } from './use-session-search';
+import {
+  useSessionSearch,
+  type SessionSearchScope,
+} from './use-session-search';
 
 type SearchOptions = Parameters<typeof useSessionSearch>[0];
 type SearchEntry = ReturnType<typeof useSessionSearch>['entries'][number];
 
-interface SessionSearchDialogProps extends Omit<SearchOptions, 'query'> {
+interface SessionSearchDialogProps
+  extends Omit<SearchOptions, 'query' | 'scope'> {
   onClose: () => void;
   onSelect: (entry: SearchEntry) => void;
   restoreFocus: HTMLElement | null;
   customContent?: ReactNode;
   additionalContent?: ReactNode;
   onQueryChange: (query: string) => void;
+  /**
+   * Daemon capability tags. Resolving `session_search_stream` here keeps the
+   * sidebar's JSX to a single pass-through line under its size-ratchet ceiling.
+   */
+  capabilityFeatures?: readonly string[];
 }
 
 function Match({ text, query }: { text: string; query: string }) {
@@ -51,20 +60,27 @@ export function SessionSearchDialog({
   customContent,
   additionalContent,
   onQueryChange,
+  capabilityFeatures,
   ...options
 }: SessionSearchDialogProps) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
+  const [scope, setScope] = useState<SessionSearchScope>('all');
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const id = useId();
-  const { entries, loading, failed, retry } = useSessionSearch({
-    ...options,
-    client: customContent === undefined ? options.client : undefined,
-    query,
-  });
+  const { entries, loading, failed, retry, progress, stopped, stop } =
+    useSessionSearch({
+      ...options,
+      client: customContent === undefined ? options.client : undefined,
+      streamingSupported:
+        options.streamingSupported ??
+        capabilityFeatures?.includes('session_search_stream') === true,
+      scope,
+      query,
+    });
   const activeIndex = Math.min(selected, entries.length - 1);
   const activeId = activeIndex >= 0 ? `${id}-${activeIndex}` : undefined;
   const trimmed = query.trim();
@@ -186,6 +202,108 @@ export function SessionSearchDialog({
             <XIcon className="size-4" />
           </DialogClose>
         </div>
+        {customContent === undefined && progress && (loading || stopped) && (
+          <div
+            role="region"
+            aria-label={
+              loading
+                ? progress.stage === 'metadata'
+                  ? t('sidebar.searchStageMetadata')
+                  : t('sidebar.searchStageContent')
+                : t('sidebar.searchWorkspaceProgress', {
+                    completed: progress.completedWorkspaces,
+                    total: progress.totalWorkspaces,
+                  })
+            }
+            className="shrink-0 border-b border-border/60 px-5 py-2 text-[11px] text-muted-foreground"
+          >
+            {/* Stage changes are announced once while loading; frame-by-frame
+                counters stay out of the live region so assistive tech is not
+                flooded, and a stopped search stops announcing active stages. */}
+            {loading && (
+              <span className="sr-only" role="status" aria-live="polite">
+                {progress.stage === 'metadata'
+                  ? t('sidebar.searchStageMetadata')
+                  : t('sidebar.searchStageContent')}
+              </span>
+            )}
+            <div className="flex items-center gap-2">
+              {loading && (
+                <span className="truncate">
+                  {progress.stage === 'metadata'
+                    ? t('sidebar.searchStageMetadata')
+                    : t('sidebar.searchStageContent')}
+                </span>
+              )}
+              <span className="ms-auto shrink-0 tabular-nums">
+                {t('sidebar.searchWorkspaceProgress', {
+                  completed: progress.completedWorkspaces,
+                  total: progress.totalWorkspaces,
+                })}
+              </span>
+              {loading && (
+                <button
+                  type="button"
+                  onClick={stop}
+                  className="shrink-0 rounded px-2 py-0.5 text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {t('sidebar.searchStop')}
+                </button>
+              )}
+            </div>
+            {progress.activeWorkspace && (
+              <div className="mt-0.5 flex items-center gap-2">
+                <span className="truncate">
+                  {options.workspaces.find(
+                    (workspace) => workspace.cwd === progress.activeWorkspace,
+                  )?.displayName ||
+                    progress.activeWorkspace
+                      .split(/[\\/]/)
+                      .filter(Boolean)
+                      .pop() ||
+                    progress.activeWorkspace}
+                </span>
+                {progress.totalFiles !== undefined && (
+                  <span className="ms-auto shrink-0 tabular-nums">
+                    {t('sidebar.searchFileProgress', {
+                      scanned: progress.scannedFiles ?? 0,
+                      total: progress.totalFiles,
+                    })}
+                  </span>
+                )}
+              </div>
+            )}
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={progress.totalWorkspaces}
+              aria-valuenow={progress.completedWorkspaces}
+              aria-label={t('sidebar.searchWorkspaceProgress', {
+                completed: progress.completedWorkspaces,
+                total: progress.totalWorkspaces,
+              })}
+              className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted"
+            >
+              <div
+                className="h-full rounded-full bg-primary transition-[width]"
+                style={{
+                  width: `${
+                    progress.totalWorkspaces > 0
+                      ? Math.min(
+                          100,
+                          Math.round(
+                            (progress.completedWorkspaces /
+                              progress.totalWorkspaces) *
+                              100,
+                          ),
+                        )
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
         <div
           ref={listRef}
           className="h-[min(440px,60dvh)] overflow-y-auto overscroll-contain p-2"
@@ -195,11 +313,62 @@ export function SessionSearchDialog({
             customContent
           ) : (
             <>
-              <div className="px-3 pt-2 pb-3 text-xs font-medium text-muted-foreground">
-                {trimmed
-                  ? t('sidebar.searchResults')
-                  : t('sidebar.recentSessions')}
+              <div className="flex items-center gap-2 px-3 pt-2 pb-3 text-xs font-medium text-muted-foreground">
+                <span className="truncate">
+                  {trimmed
+                    ? t('sidebar.searchResults')
+                    : t('sidebar.recentSessions')}
+                </span>
+                <div
+                  role="group"
+                  aria-label={t('sidebar.workspaceFilter')}
+                  className="ms-auto flex shrink-0 overflow-hidden rounded-md border border-border/60"
+                >
+                  {(['all', 'current'] as const).map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={scope === value}
+                      onClick={() => setScope(value)}
+                      className={`px-2 py-1 text-[11px] font-normal focus-visible:outline-2 focus-visible:outline-ring ${
+                        scope === value
+                          ? 'bg-accent text-foreground'
+                          : 'text-muted-foreground hover:bg-accent/60'
+                      }`}
+                    >
+                      {value === 'all'
+                        ? t('sidebar.searchScopeAll')
+                        : t('sidebar.searchScopeCurrent')}
+                    </button>
+                  ))}
+                </div>
               </div>
+              {Boolean(progress?.timedOutWorkspaces.length || stopped) && (
+                <div
+                  role="status"
+                  className="flex items-center justify-between gap-3 px-3 pb-3 text-xs text-muted-foreground"
+                >
+                  <span>
+                    {progress?.timedOutWorkspaces.length && stopped
+                      ? `${t('sidebar.searchTimedOut')} ${t('sidebar.searchStopped')}`
+                      : progress?.timedOutWorkspaces.length
+                        ? t('sidebar.searchTimedOut')
+                        : t('sidebar.searchStopped')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={retry}
+                    className="shrink-0 rounded px-2 py-1 text-foreground hover:bg-accent"
+                  >
+                    {t('common.retry')}
+                  </button>
+                </div>
+              )}
+              {Boolean(progress?.truncatedWorkspaces.length) && (
+                <div className="px-3 pb-2 text-[11px] text-muted-foreground">
+                  {t('sidebar.searchTruncated')}
+                </div>
+              )}
               {failed && (
                 <div
                   role="status"

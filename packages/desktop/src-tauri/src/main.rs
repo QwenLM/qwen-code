@@ -7,6 +7,7 @@ use command_group::GroupChild;
 use desktop_state::{default_window_size, restore_window, zoom_after, SettingsStore, DEFAULT_ZOOM};
 use runtime::{resolve_workspace, stop_runtime_handle, DesktopRuntime};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::future::Future;
@@ -1094,6 +1095,25 @@ fn configured_updater_endpoints(app: &AppHandle) -> Option<Vec<String>> {
     )
 }
 
+fn configured_updater_target_from_plugins(
+    plugins: &HashMap<String, serde_json::Value>,
+) -> Option<String> {
+    let target = plugins
+        .get("qwenDesktop")?
+        .get("updaterTarget")?
+        .as_str()?
+        .trim();
+    if target.is_empty() {
+        None
+    } else {
+        Some(target.to_string())
+    }
+}
+
+fn configured_updater_target(app: &AppHandle) -> Option<String> {
+    configured_updater_target_from_plugins(&app.config().plugins.0)
+}
+
 fn resolve_update_endpoints(configured: Option<Vec<String>>) -> Vec<String> {
     match configured {
         Some(endpoints) => endpoints,
@@ -1111,15 +1131,21 @@ async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
         // A branded build that ships no updater feed must not check updates.
         return Ok(None);
     }
+    let target = configured_updater_target(&app);
     let endpoint_refs: Vec<&str> = endpoints.iter().map(String::as_str).collect();
     check_update_feeds(&endpoint_refs, |endpoint| {
         let app = app.clone();
         let endpoint = endpoint.to_string();
+        let target = target.clone();
         async move {
             let endpoint = Url::parse(&endpoint)
                 .map_err(|error| format!("Invalid updater endpoint {endpoint}: {error}"))?;
-            app.updater_builder()
-                .timeout(UPDATE_CHECK_TIMEOUT)
+            let builder = app.updater_builder().timeout(UPDATE_CHECK_TIMEOUT);
+            let builder = match target {
+                Some(target) => builder.target(target),
+                None => builder,
+            };
+            builder
                 .endpoints(vec![endpoint])
                 .map_err(|error| format!("Failed to configure updater: {error}"))?
                 .build()
@@ -1195,7 +1221,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        bootstrap_workspace, check_update_feeds, classify_failure, default_workspace_override_dir,
+        bootstrap_workspace, check_update_feeds, classify_failure,
+        configured_updater_target_from_plugins, default_workspace_override_dir,
         default_workspace_path, ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url,
         is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
         resolve_update_endpoints, updates_disabled_value, BootstrapState, ErrorKind,
@@ -1206,6 +1233,8 @@ mod tests {
         cancel_pending_fullscreen_hide, should_restore_main_window, take_pending_fullscreen_hide,
         FULLSCREEN_HIDE_GENERATION, FULLSCREEN_HIDE_PENDING,
     };
+    use serde_json::json;
+    use std::collections::HashMap;
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::path::PathBuf;
@@ -1295,6 +1324,32 @@ mod tests {
                 .map(|feed| (*feed).to_string())
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn updater_reads_configured_target_from_plugin_config() {
+        let mut plugins = HashMap::new();
+        plugins.insert(
+            "qwenDesktop".to_string(),
+            json!({ "updaterTarget": " linux-x86_64-rpm-fedora44 " }),
+        );
+        assert_eq!(
+            configured_updater_target_from_plugins(&plugins),
+            Some("linux-x86_64-rpm-fedora44".to_string())
+        );
+    }
+
+    #[test]
+    fn updater_ignores_absent_or_blank_configured_target() {
+        assert_eq!(configured_updater_target_from_plugins(&HashMap::new()), None);
+
+        let mut blank = HashMap::new();
+        blank.insert("qwenDesktop".to_string(), json!({ "updaterTarget": "   " }));
+        assert_eq!(configured_updater_target_from_plugins(&blank), None);
+
+        let mut non_string = HashMap::new();
+        non_string.insert("qwenDesktop".to_string(), json!({ "updaterTarget": 42 }));
+        assert_eq!(configured_updater_target_from_plugins(&non_string), None);
     }
 
     #[test]

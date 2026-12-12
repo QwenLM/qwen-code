@@ -31,6 +31,8 @@ export const HOSTED_HARNESS_PROTOCOL_VERSION = 1 as const;
 export const HOSTED_HARNESS_PROTOCOL_HEADER = 'X-Qwen-Harness-Protocol-Version';
 export const HOSTED_HARNESS_BOOT_ID_HEADER = 'X-Qwen-Harness-Boot-Id';
 export const HOSTED_HARNESS_UPGRADE = 'qwen-hosted-harness/1';
+/** When the work poll received the prompt, in epoch milliseconds. */
+export const HOSTED_TURN_RECEIVED_HEADER = 'x-qwen-turn-received-at';
 
 const CAPABILITY_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/u;
 const UUID_PATTERN =
@@ -129,6 +131,8 @@ export function createHostedHarnessContract(
       'input-attachments/1',
       'session-skills/1',
       'session-skills/2',
+      // createSession pins workspaceInstructionsRef/userInstructionsRef.
+      'managed-instructions/1',
       'workspace-shell-mcp/1',
       'session-mcp-management/1',
       'client-files/1',

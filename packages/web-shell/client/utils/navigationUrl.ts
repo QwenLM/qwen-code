@@ -16,13 +16,20 @@ export const WEB_SHELL_PAGES = [
   'settings',
 ] as const;
 export type WebShellPage = (typeof WEB_SHELL_PAGES)[number];
+export type SettingsScope = 'workspace' | 'user';
+export function parseSettingsScope(
+  raw: string | null | undefined,
+): SettingsScope | undefined {
+  return raw === 'workspace' || raw === 'user' ? raw : undefined;
+}
 export interface SessionUrlTarget {
   sessionId?: string;
   workspaceId?: string;
   context?: 'standalone' | 'live';
 }
 export type WebShellRoute =
-  | { page: WebShellPage }
+  | { page: Exclude<WebShellPage, 'settings'> }
+  | { page: 'settings'; category?: string; scope?: SettingsScope }
   | ({ page: 'chat' } & SessionUrlTarget);
 
 export function normalizeNavigationBasePath(basePath = ''): string {
@@ -56,7 +63,17 @@ export function readNavigationUrl(
         : {};
   if (!path) return { page: 'chat', ...scope };
   if (isWebShellPage(path.slice(1))) {
-    return { page: path.slice(1) as WebShellPage };
+    const page = path.slice(1) as WebShellPage;
+    if (page === 'settings') {
+      const category = url.searchParams.get('category')?.trim() || undefined;
+      const settingsScope = parseSettingsScope(url.searchParams.get('scope'));
+      return {
+        page: 'settings',
+        ...(category ? { category } : {}),
+        ...(settingsScope ? { scope: settingsScope } : {}),
+      };
+    }
+    return { page };
   }
   const match = path.match(/^\/session\/([^/]+)$/);
   if (!match) return undefined;
@@ -84,11 +101,18 @@ export function buildNavigationUrl(
         : base || '/';
   url.searchParams.delete('workspace');
   url.searchParams.delete('context');
+  url.searchParams.delete('category');
+  url.searchParams.delete('scope');
   if (route.page === 'chat' && route.sessionId) {
     if (route.context) url.searchParams.set('context', route.context);
     else if (route.workspaceId) {
       url.searchParams.set('workspace', route.workspaceId);
     }
+  } else if (route.page === 'settings') {
+    const category = route.category?.trim();
+    if (category) url.searchParams.set('category', category);
+    const settingsScope = parseSettingsScope(route.scope);
+    if (settingsScope) url.searchParams.set('scope', settingsScope);
   }
   return url;
 }

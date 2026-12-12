@@ -280,6 +280,7 @@ interface WalkDeltaResult {
   emptyDirs: Set<string>;
   caseVariantProtected: Set<string>;
   observedKnownDirs: Set<string>;
+  suppressedDisposableDirs: ReadonlySet<string>;
 }
 
 async function walkWorktreeTree(options: {
@@ -307,6 +308,7 @@ async function walkWorktreeTree(options: {
   const emptyDirs = new Set<string>();
   const caseVariantProtected = new Set<string>();
   const observedKnownDirs = new Set<string>();
+  const suppressedDisposableDirs = new Set<string>();
   let visited = 0;
 
   const walk = async (
@@ -400,6 +402,7 @@ async function walkWorktreeTree(options: {
             matcher.worktreeRoot,
           ).length > 0)
       ) {
+        suppressedDisposableDirs.add(relativeDir);
         return false;
       }
       emptyDirs.add(relativeDir);
@@ -414,6 +417,7 @@ async function walkWorktreeTree(options: {
     emptyDirs,
     caseVariantProtected,
     observedKnownDirs,
+    suppressedDisposableDirs,
   };
 }
 
@@ -781,14 +785,27 @@ export async function verifyDeltaCheckoutMatchesCapture(options: {
     }
   }
 
-  // Empty directories must match exactly.
-  if (walked.emptyDirs.size !== capturedEmptyDirs.size) {
-    return false;
-  }
+  // V3 snapshots captured before empty-ancestor suppression may retain
+  // disposable shells. Tolerate exactly those shells when they still hold
+  // disposable content; fresh empty directories and other drift still fail.
+  let toleratedLegacyShells = 0;
   for (const dir of capturedEmptyDirs) {
+    if (
+      walked.suppressedDisposableDirs.has(dir) &&
+      !walked.emptyDirs.has(dir)
+    ) {
+      toleratedLegacyShells += 1;
+      continue;
+    }
     if (!walked.emptyDirs.has(dir)) {
       return false;
     }
+  }
+  if (
+    walked.emptyDirs.size + toleratedLegacyShells !==
+    capturedEmptyDirs.size
+  ) {
+    return false;
   }
 
   // Build content map for current regular files and symlinks.

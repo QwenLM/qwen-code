@@ -1165,7 +1165,7 @@ describe('verifyRecoverySession', () => {
     const f = fixture(definition);
     f.resources.set(instructionsRef.resourceId, bytes);
     await expect(verifyRecoverySession(f.source, f.io)).rejects.toThrow(
-      'agent instructions exceed 64 KiB',
+      'instructions exceed 64 KiB',
     );
   });
 

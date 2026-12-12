@@ -9,5 +9,10 @@
         ]
       }
     }
+  },
+  "plugins": {
+    "qwenDesktop": {
+      "updaterTarget": "linux-x86_64-rpm-fedora44"
+    }
   }
 }

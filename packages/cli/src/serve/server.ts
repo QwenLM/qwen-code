@@ -12,7 +12,6 @@ import type { Application } from 'express';
 import * as path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { setTimeout as delay } from 'node:timers/promises';
 import { TLSSocket } from 'node:tls';
 import type { DaemonStatusProvider } from '@qwen-code/acp-bridge';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
@@ -26,7 +25,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { DaemonLogger } from './daemon-logger.js';
 import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js';
-import { resolveDaemonExportChannel } from '../config/acp-channel-fallback.js';
+import { resolveDaemonExportChannel } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import type {
   DaemonMetricsBucket,
   DaemonSlowRouteSummary,
@@ -71,7 +70,7 @@ import type {
   DeviceFlowProvider,
   DeviceFlowRegistry,
 } from './auth/device-flow.js';
-import { createSameHostBridgeOptions } from './same-host-bridge-options.js';
+import { createServerSameHostBridgeOptions } from './same-host-bridge-options.js';
 import { createDaemonStatusProvider } from './daemon-status-provider.js';
 import { createWorkspaceProvidersStatusProvider } from './workspace-providers-status.js';
 import { createWorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
@@ -85,6 +84,7 @@ import {
   type ExtraWsRoute,
 } from './acp-http/index.js';
 import { createVoiceWsConnectionHandler } from './voice/voice-ws.js';
+import { createLiveWorkspaceDelegate } from './live-workspace-delegate.js';
 import { createTerminalWsHandler } from './routes/terminal.js';
 import { registerSshWorkspaceBoundary } from './routes/ssh-workspace.js';
 import {
@@ -246,11 +246,6 @@ import {
   installHostedHarnessContractMiddleware,
 } from './hosted-harness-contract.js';
 import {
-  HostedHarnessHealthReporter,
-  resolveHostedHarnessHealthFile,
-} from './hosted-harness-health.js';
-import { createHostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
-import {
   hostedHarnessDrainTimeoutMs,
   hostedHarnessMaxSessions,
   hostedHarnessMaxTurns,
@@ -258,8 +253,8 @@ import {
 } from './hosted-harness-profile.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
 import {
+  attachHostedHarnessWorkPull,
   resolveHostedHarnessWorkUrl,
-  startHostedHarnessWorkPoll,
 } from './hosted-harness-work-poll.js';
 import { registerHostedSideQueryRoutes } from './hosted-side-query.js';
 import {
@@ -941,35 +936,6 @@ export function computeKeepaliveIntervalMs(idleTimeoutMs: number): number {
   return Math.max(1, Math.min(target, Math.floor(idleTimeoutMs / 2)));
 }
 
-function createLiveWorkspaceDelegate<T extends object>(getTarget: () => T): T {
-  return new Proxy({} as T, {
-    get(_target, property) {
-      const target = getTarget();
-      const value = Reflect.get(target, property, target) as unknown;
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-    set(_target, property, value) {
-      return Reflect.set(getTarget(), property, value);
-    },
-    has(_target, property) {
-      return Reflect.has(getTarget(), property);
-    },
-    ownKeys() {
-      return Reflect.ownKeys(getTarget());
-    },
-    getOwnPropertyDescriptor(_target, property) {
-      const descriptor = Reflect.getOwnPropertyDescriptor(
-        getTarget(),
-        property,
-      );
-      return descriptor ? { ...descriptor, configurable: true } : undefined;
-    },
-    getPrototypeOf() {
-      return Reflect.getPrototypeOf(getTarget());
-    },
-  });
-}
-
 export function createServeApp(
   opts: ServeOptions,
   getPort: () => number = () => opts.port,
@@ -1077,7 +1043,7 @@ export function createServeApp(
   // Forward `maxSessions` into the default-constructed bridge so
   // direct callers of `createServeApp` (tests, embeds) get the same
   // cap they configured via `ServeOptions`. Previously the default
-  // bridge silently fell back to `DEFAULT_MAX_SESSIONS` (32) and
+  // bridge silently fell back to `DEFAULT_MAX_SESSIONS` (128) and
   // only the `runQwenServe` path piped the option through.
   //
   // The primary workspace value advertised on `/capabilities`, used for the
@@ -1663,12 +1629,12 @@ export function createServeApp(
         // Wire the production status provider so direct embeds / tests
         // that don't inject `deps.bridge` get daemon env + preflight cells.
         statusProvider,
-        ...createSameHostBridgeOptions({
+        ...createServerSameHostBridgeOptions({
           workspaceCwd: boundWorkspace,
           fsFactory,
           allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
           isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
-          sessionRuntimeBaseDir: Storage.getRuntimeBaseDir(),
+          daemonLog: deps.daemonLog,
         }),
         // Reverse tool channel: answer the child's `client_mcp/message`
         // ext-method by reaching the WS connection that hosts the named server.
@@ -1793,8 +1759,8 @@ export function createServeApp(
             'setWorkspaceSkillsEnabled requires persistDisabledSkillsBatch in ServeAppDeps',
           );
         }),
-      queryWorkspaceStatus: (method, idle) =>
-        bridge.queryWorkspaceStatus(method, idle),
+      queryWorkspaceStatus: (method, idle, params) =>
+        bridge.queryWorkspaceStatus(method, idle, params),
       invokeWorkspaceCommand: (method, params, invokeOpts) =>
         bridge.invokeWorkspaceCommand(method, params, invokeOpts),
       preheatAcpChild: () => bridge.preheat(),
@@ -2873,61 +2839,20 @@ export function createServeApp(
     stopHostedPackagePreparation = preparation.close;
     registerHostedSideQueryRoutes(app, hostedHarness, ordinary);
     if (workUrl !== undefined && instanceId !== undefined) {
-      const host = formatHostForAuthority(opts.hostname);
-      const health = new HostedHarnessHealthReporter(
-        resolveHostedHarnessHealthFile(),
-        instanceId,
-        hostedHarness.bootId,
-        ordinary.instanceState,
-      );
-      const dispatch = createHostedHarnessLocalDispatch(app, {
-        token: opts.token!,
-        host: () => `${host}:${getPort()}`,
-      });
-      const stop = startHostedHarnessWorkPoll({
-        workUrl,
-        dispatch,
-        token: opts.token!,
-        contract: { ...hostedHarness, instanceId },
-        freeSlots: ordinary.freeClaimSlots,
-        preparationSlots: preparation.freeSlots,
-        turnSlots: ordinary.freeTurnSlots,
-        owns: ordinary.owns,
-        stopWriterRenewal: ordinary.stopWriterRenewal,
-        health,
-      });
-      stopHostedWorkPoll = stop;
-      let hostedHarnessDrain: Promise<void> | undefined;
-      drainHostedHarness = () => {
-        hostedHarnessDrain ??= (async () => {
-          ordinary.beginDrain();
-          health.record();
-          const deadline = Date.now() + hostedHarnessDrainTimeoutMs();
-          while (
-            (!ordinary.isDrained() ||
-              preparation.activeCount() > 0 ||
-              stop.inFlightCount() > 0) &&
-            Date.now() < deadline
-          ) {
-            await delay(Math.min(100, Math.max(1, deadline - Date.now())));
-          }
-          await preparation.close();
-          await stop();
-          (
-            app.locals as { stopHostedMountHandbacks?: () => void }
-          ).stopHostedMountHandbacks?.();
-        })();
-        return hostedHarnessDrain;
-      };
-      (
-        app.locals as {
-          drainHostedHarness?: () => Promise<void>;
-          stopHostedWorkPoll?: () => void;
-        }
-      ).drainHostedHarness = drainHostedHarness;
-      // A runtime app disposed without its app drain stops here.
-      (app.locals as { stopHostedWorkPoll?: () => void }).stopHostedWorkPoll =
-        () => void stop();
+      ({ stopHostedWorkPoll, drainHostedHarness } = attachHostedHarnessWorkPull(
+        {
+          app,
+          workUrl,
+          instanceId,
+          token: opts.token!,
+          host: formatHostForAuthority(opts.hostname),
+          getPort,
+          contract: hostedHarness,
+          drainTimeoutMs: hostedHarnessDrainTimeoutMs,
+          ordinary,
+          preparation,
+        },
+      ));
     }
     app.use((req, res, next) => {
       if (req.path === '/capabilities' || req.path === '/health') next();
@@ -3663,16 +3588,18 @@ export function createServeApp(
   };
 
   if (deps.persistSetting) {
-    const persistSetting = deps.persistSetting;
+    const persist = deps.persistSetting;
+    const persistSetting = async (...args: Parameters<typeof persist>) => {
+      await persist(...args);
+    };
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: primaryBoundWorkspace,
+      env: primaryRuntimeEffectiveEnv,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
       captureGenerationAssertion: capturePrimaryGenerationAssertion,
       mutate,
       safeBody,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       syncImageModel: (scope) =>
         syncModelProvidersRuntime('POST /workspace/settings imageModel', scope),
       updateSessionWorkflow: (enabled) =>
@@ -3729,9 +3656,7 @@ export function createServeApp(
       workspaceRegistry,
       mutate,
       safeBody,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       persistSettings: deps.persistSettings,
       invalidateServeFeaturesCache,
     });
@@ -3754,9 +3679,7 @@ export function createServeApp(
       mutate,
       safeBody,
       languageCodes,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       workspaceRegistry,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, [
@@ -3768,9 +3691,7 @@ export function createServeApp(
       workspaceRegistry,
       mutate,
       safeBody,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       sendBridgeError,
       invalidateServeFeaturesCache,
       broadcastSettingsChanged,
@@ -4002,7 +3923,6 @@ export function createServeApp(
         sessionId,
       );
   }
-
   if (standaloneSessionService) {
     registerStandaloneSessionRoutes(app, {
       service: standaloneSessionService,
@@ -4720,6 +4640,7 @@ export function createServeApp(
           env: primaryRuntimeEffectiveEnv,
           isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
           acquireVoiceLease: acquirePrimaryVoiceLease,
+          recordUsage: (id, u) => primaryBridge.recordSessionModelUsage(id, u),
         }),
       },
       createTerminalWsHandler(webTerminalRegistry, (selector) => {
@@ -4753,6 +4674,7 @@ export function createServeApp(
         env: getRuntimeEffectiveEnv(runtime.env),
         isWorkspaceTrusted: () => runtime.trusted,
         acquireVoiceLease: () => voiceCoordinator.acquire(runtime),
+        recordUsage: (id, u) => runtime.bridge.recordSessionModelUsage(id, u),
       })(ws, req),
   });
   if (acpHandleRef.current) {

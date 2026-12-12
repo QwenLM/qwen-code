@@ -8,6 +8,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import type { HostedSuspensionStats } from './hosted-harness-session/session-state.js';
 
 export const HOSTED_HARNESS_HEALTH_FILE_ENV = 'QWEN_HOSTED_HARNESS_HEALTH_FILE';
 export const HOSTED_HARNESS_HEALTH_FILENAME = 'hosted-harness-health.json';
@@ -31,6 +32,7 @@ export interface HostedHarnessHealthRecord {
   readonly startedAt: number;
   readonly lastPollAt: number | null;
   readonly updatedAt: number;
+  readonly suspension?: HostedSuspensionStats;
 }
 
 export function resolveHostedHarnessHealthFile(
@@ -60,6 +62,7 @@ export class HostedHarnessHealthReporter {
     private readonly bootId: string,
     private readonly readState: () => HostedHarnessHealthState,
     private readonly now: () => number = () => Date.now(),
+    private readonly readSuspension?: () => HostedSuspensionStats,
   ) {
     this.startedAt = this.now();
   }
@@ -85,6 +88,7 @@ export class HostedHarnessHealthReporter {
       startedAt: this.startedAt,
       lastPollAt: this.lastPollAt,
       updatedAt: timestamp,
+      ...(this.readSuspension ? { suspension: this.readSuspension() } : {}),
     };
     if (this.removed) return record;
     this.writeAtomic(record);

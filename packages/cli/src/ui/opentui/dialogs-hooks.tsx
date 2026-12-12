@@ -29,6 +29,7 @@ import {
   type HooksListingDisabledReason,
   type HooksListingRow,
 } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
+import { inspectHookHealth } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
 import { isLegacyMillisecondHookTimeout } from '@qwen-code/qwen-code-core/hooks/hook-timeout.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { t } from '../../i18n/index.js';
@@ -246,8 +247,12 @@ function disabledReasonText(reason: HooksListingDisabledReason): string {
       return t('disabled (not approved)');
     case 'rejected':
       return t('disabled (rejected)');
+    case 'settingsDisabled':
+      return t('disabled (persistently disabled in settings)');
     case 'registryDisabled':
       return t('disabled (turned off for this session)');
+    case 'autoMuted':
+      return t('disabled (auto-muted after repeated failures)');
     default: {
       const exhaustive: never = reason;
       void exhaustive;
@@ -266,6 +271,11 @@ export function hookDetailFields(
   fields.push([t('Type:'), row.hookType]);
   fields.push([t('Source:'), formatSourceLabel(row.source)]);
   fields.push([t('Status:'), hookStatusText(row)]);
+  fields.push([t('Key:'), row.hookKey]);
+  if (row.muteMessage) fields.push([t('Mute:'), row.muteMessage]);
+  if (row.health && row.health.status !== 'ok' && row.health.message) {
+    fields.push([t('Health:'), row.health.message]);
+  }
   if (row.name) fields.push([t('Name:'), row.name]);
   if (row.description) fields.push([t('Desc:'), row.description]);
   if (row.commandText !== undefined) {
@@ -730,7 +740,21 @@ export function OpenTuiHooksDialog({
     </box>
   );
 
+  const activeDetailRow =
+    view.step === 'detail' ? handlerRows[view.index] : undefined;
+  const activeDetailHealth = useMemo(
+    () =>
+      activeDetailRow
+        ? (activeDetailRow.health ?? inspectHookHealth(activeDetailRow.config))
+        : undefined,
+    [activeDetailRow],
+  );
+
   const renderDetail = (row: HooksListingRow) => {
+    const detailedRow =
+      row === activeDetailRow && activeDetailHealth
+        ? { ...row, health: activeDetailHealth }
+        : row;
     // The native scrollbox reserves one column for its vertical scrollbar.
     const scrollContentWidth = Math.max(1, contentWidth - 1);
     const stacked = scrollContentWidth < DETAIL_LABEL_WIDTH + 2;
@@ -752,7 +776,7 @@ export function OpenTuiHooksDialog({
             bold
           />
         ) : null}
-        {hookDetailFields(row).map(([label, value]) => (
+        {hookDetailFields(detailedRow).map(([label, value]) => (
           <box
             key={label}
             flexDirection={stacked ? 'column' : 'row'}

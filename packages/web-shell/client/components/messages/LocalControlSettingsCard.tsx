@@ -327,7 +327,7 @@ export function LocalControlSettingsCard() {
     >
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 font-medium">
+          <div className="flex flex-wrap items-center gap-2 font-medium">
             <WifiIcon className="size-4" aria-hidden="true" />
             {t('settings.localControl.title')}
             <Badge variant={status?.active ? 'default' : 'secondary'}>
@@ -335,6 +335,7 @@ export function LocalControlSettingsCard() {
                 ? t('settings.localControl.on')
                 : t('settings.localControl.off')}
             </Badge>
+            <Badge variant="outline">{t('settings.scope.daemon')}</Badge>
           </div>
           <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
             {t('settings.localControl.description')}

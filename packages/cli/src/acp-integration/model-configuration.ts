@@ -928,3 +928,67 @@ export function getReasoningForDisplay(
   if (config.getReasoningEffortOverride?.()) return generation.reasoning;
   return getEffectiveReasoning(generation, resolved);
 }
+
+export interface HotReloadModelSwitch {
+  authType: AuthType;
+  modelId: string;
+  baseUrl?: string;
+}
+
+export function resolveHotReloadModelSwitch(
+  changed: ReadonlySet<string>,
+  newMerged: {
+    model?: { name?: string; baseUrl?: string };
+    security?: { auth?: { selectedType?: AuthType } };
+  },
+  config: Pick<Config, 'getAuthType' | 'getModel'> & {
+    getCurrentModelRegistryBaseUrl?: () => string | null | undefined;
+    getContentGeneratorConfig?: () =>
+      | Pick<ContentGeneratorConfig, 'baseUrl'>
+      | undefined;
+  },
+): HotReloadModelSwitch | undefined {
+  if (!changed.has('model')) {
+    return undefined;
+  }
+  const newModelName = newMerged.model?.name;
+  const currentAuthType = config.getAuthType();
+  const targetAuthType =
+    newMerged.security?.auth?.selectedType ?? currentAuthType;
+  if (!newModelName || !targetAuthType) {
+    return undefined;
+  }
+  const newModelBaseUrl = newMerged.model?.baseUrl || undefined;
+  const registryBaseUrl = config.getCurrentModelRegistryBaseUrl?.();
+  const currentBaseUrl =
+    registryBaseUrl === null
+      ? undefined
+      : (registryBaseUrl ??
+        config.getContentGeneratorConfig?.()?.baseUrl ??
+        undefined);
+  const routeChanged =
+    newModelName !== config.getModel() ||
+    targetAuthType !== currentAuthType ||
+    (newModelBaseUrl !== undefined && newModelBaseUrl !== currentBaseUrl);
+  if (!routeChanged) {
+    return undefined;
+  }
+  return {
+    authType: targetAuthType,
+    modelId: newModelName,
+    ...(newModelBaseUrl !== undefined ? { baseUrl: newModelBaseUrl } : {}),
+  };
+}
+
+export async function applyHotReloadModelSwitch(
+  config: Pick<Config, 'switchModel'>,
+  target: HotReloadModelSwitch,
+): Promise<void> {
+  if (target.baseUrl !== undefined) {
+    await config.switchModel(target.authType, target.modelId, {
+      baseUrl: target.baseUrl,
+    });
+  } else {
+    await config.switchModel(target.authType, target.modelId);
+  }
+}

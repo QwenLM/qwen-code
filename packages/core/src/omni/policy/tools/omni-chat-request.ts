@@ -20,7 +20,10 @@
  * bodies must not reach model-visible content.
  */
 
-import { parseSseCompletion } from './transcribe-audio.js';
+import {
+  TRUNCATED_OUTPUT_ERROR,
+  parseSseCompletion,
+} from './transcribe-audio.js';
 import { appendOmniUsageLog } from './usage-log.js';
 
 /** One media content part of the request. `url`/`data` are base64 data
@@ -106,7 +109,12 @@ export async function requestOmniChatCompletion(
   if (!response.ok) {
     return { ok: false, error: `HTTP ${response.status}` };
   }
-  const { text, usage } = parseSseCompletion(await response.text());
+  const { text, usage, finishReason } = parseSseCompletion(
+    await response.text(),
+  );
   appendOmniUsageLog(options.model, usage, options.tool);
+  if (finishReason === 'length') {
+    return { ok: false, error: TRUNCATED_OUTPUT_ERROR };
+  }
   return { ok: true, text: text.trim() };
 }

@@ -24,7 +24,9 @@ import {
   getActiveRetentionSchedulerCountForTesting,
   startWorktreeRetention,
   sweepWorktreeRetentionOnce,
+  triggerWorktreeRetentionSweep,
 } from './worktree-retention.js';
+import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
 import {
   configureRetention,
   makeRetainedSession,
@@ -377,8 +379,8 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       ),
     ).toBe('dirty-overlay\n');
 
-    // Verify anchor ref exists prior to deletion and is unanchored when the
-    // retained session is deleted without an explicit runtimeWorkspaceCwd.
+    // Verify the old anchor before the second eviction, then distinguish
+    // durable restore evidence from a consumerless ref at final deletion.
     const anchorRef = `refs/qwen-worktree-snapshots/${old.id}`;
     expect(
       git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
@@ -388,6 +390,11 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       () => sweepWorktreeRetentionOnce(target.runtime, registry, coordinator),
     );
     expect(secondEviction.removed).toEqual([old.id]);
+    const rescueDir = path.dirname(old.sidecarPath);
+    expect(listSnapshots(rescueDir, old.id)).not.toEqual([]);
+    expect(
+      git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
+    ).toMatch(/^[0-9a-f]{40,64}$/);
     const service = createWorkspaceRuntimeSessionService(target.runtime);
     const deleted = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
       deleteDaemonSessions({
@@ -398,12 +405,164 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
           deleteSessionAttachments: async () => {},
         },
         coordinator,
+        runtimeWorkspaceCwd: target.repo,
       }),
     );
     expect(deleted.removed).toEqual([old.id]);
-    expect(() =>
-      git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
-    ).toThrow();
+    // The same explicit record deletion removes the newly captured rescue
+    // pair. Once no artifact needs the base, release its now-consumerless ref.
+    expect(listSnapshots(rescueDir, old.id)).toEqual([]);
+    expect(
+      git(
+        target.repo,
+        target.home,
+        'for-each-ref',
+        '--format=%(refname)',
+        anchorRef,
+      ),
+    ).toBe('');
+  });
+
+  it('discovers a workspace registered mid-discovery in a fresh follow-up scope pass', async () => {
+    const first = makeRetentionRepo(root, 'primary');
+    const second = makeRetentionRepo(root, 'second');
+    configureRetention(first, 1);
+    configureRetention(second, 1);
+    await makeRetainedSession(first, {
+      slug: 'first-oldest',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(first, {
+      slug: 'first-newest',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const secondOld = await makeRetainedSession(second, {
+      slug: 'second-oldest',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(second, {
+      slug: 'second-newest',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    const registry = createWorkspaceRegistry([first.runtime]);
+    const actualGetRepoTop = GitWorktreeService.prototype.getRepoTopLevel;
+    let releaseDiscovery!: () => void;
+    const discoveryBarrier = new Promise<void>((resolve) => {
+      releaseDiscovery = resolve;
+    });
+    const repoTopSpy = vi
+      .spyOn(GitWorktreeService.prototype, 'getRepoTopLevel')
+      .mockImplementationOnce(async function (this: GitWorktreeService) {
+        await discoveryBarrier;
+        return actualGetRepoTop.call(this);
+      });
+    const scopeLines: string[] = [];
+    const staleScopeAttempts: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      const text = String(chunk);
+      if (text.includes('retention scopes=')) scopeLines.push(text);
+      if (text.includes('management root cannot be uniquely attested')) {
+        staleScopeAttempts.push(text);
+      }
+      return true;
+    });
+    const firstController = startWorktreeRetention(
+      first.runtime,
+      registry,
+      coordinator,
+      25,
+    );
+    let secondController: ReturnType<typeof startWorktreeRetention> | undefined;
+    try {
+      await Promise.resolve();
+      expect(repoTopSpy).toHaveBeenCalledTimes(1);
+      registry.add(second.runtime);
+      secondController = startWorktreeRetention(
+        second.runtime,
+        registry,
+        coordinator,
+        25,
+      );
+      const callsBeforeRelease = repoTopSpy.mock.calls.length;
+      releaseDiscovery();
+      await vi.waitFor(
+        () => {
+          expect(repoTopSpy.mock.calls.length).toBeGreaterThan(
+            callsBeforeRelease,
+          );
+          expect(fs.existsSync(secondOld.worktreePath)).toBe(false);
+          expect(
+            scopeLines.some((line) =>
+              line.includes(`"id":"${second.runtime.workspaceId}"`),
+            ),
+          ).toBe(true);
+        },
+        { timeout: 10_000, interval: 25 },
+      );
+      expect(staleScopeAttempts).toEqual([]);
+    } finally {
+      releaseDiscovery();
+      await Promise.all([
+        firstController.stop(),
+        secondController?.stop() ?? Promise.resolve(),
+      ]);
+    }
+  });
+
+  it('logs a fresh scopes signature when retention returns from 1 to 0 to 1', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    const registry = createWorkspaceRegistry([target.runtime]);
+    let enabled = true;
+    const scopeLines: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      const text = String(chunk);
+      if (text.includes('retention scopes=')) scopeLines.push(text);
+      return true;
+    });
+    const controller = registerWorkspaceRetention(
+      registry,
+      {
+        runtime: target.runtime,
+        coordinator,
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => enabled,
+        runSweep: async () => ({
+          skipped: [],
+          issues: [],
+          prunedSnapshots: false,
+        }),
+      },
+      {
+        discoverScopes: async () => ({
+          scopes: [],
+          logSignature: 'same-root-signature',
+        }),
+        snapshotPruneIntervalMs: 60 * 60 * 1000,
+      },
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(scopeLines).toHaveLength(1);
+      });
+      enabled = false;
+      expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
+      await vi.waitFor(() => {
+        expect(controller.activeWork).toBe(false);
+      });
+      expect(scopeLines).toHaveLength(1);
+      enabled = true;
+      expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
+      await vi.waitFor(() => {
+        expect(scopeLines).toHaveLength(2);
+      });
+    } finally {
+      await controller.stop();
+    }
   });
 
   it('uses the O(S) sidecar index in collectEligible even when chats/archive/ does not exist yet', async () => {

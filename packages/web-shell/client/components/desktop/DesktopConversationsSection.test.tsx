@@ -166,6 +166,7 @@ describe('DesktopConversationsSection', () => {
       return null;
     });
     await render();
+    expect(container.textContent).toContain('Desktop');
     expect(container.textContent).toContain('Default');
     await act(async () => button('Choose folder').click());
     expect(container.textContent).toContain('/Users/dev/LocalConversations');

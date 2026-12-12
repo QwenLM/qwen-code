@@ -33,7 +33,7 @@ public enum ManagedSchemaProjection {
             "tenant_id, session_id, stream_kind, stream_id, last_sequence, "
                     + "replay_floor_sequence, covered_sequence, wake_covered_sequence, projection_version, "
                     + "artifact_refs_resource_ref, "
-                    + "output_ranges_json, is_projection_pending, is_replay_floor_pending, gmt_modified"),
+                    + "output_ranges_json, is_projection_pending, is_replay_floor_pending, projection_due_at, gmt_modified"),
     JOURNAL_PACK(
             "pack_id, tenant_id, workspace_id, session_id, from_revision, "
                     + "through_revision, manifest_resource_ref, object_key, state, is_put_closed, "
@@ -191,7 +191,8 @@ public enum ManagedSchemaProjection {
                     + "authorized_binding_version, traceparent, tracestate, shared_dispatch_class"),
     TURN(
             "tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, "
-                    + "is_submission_attempted, harness_event_epoch, harness_last_event_id, dispatch_owner, "
+                    + "is_submission_attempted, harness_event_epoch, harness_last_event_id, "
+                    + "harness_last_delta_id, dispatch_owner, "
                     + "dispatch_lease_until, error_code, error_message, gmt_create, gmt_modified, "
                     + "completed_at, version, retry_count, consecutive_failures, "
                     + "budget_exempt_failures, retry_after, model_id, model_revision, "

@@ -12,6 +12,7 @@ import {
   SHELL_TOOL_NAMES,
   toolMatchesRuleToolName,
 } from '../permissions/rule-parser.js';
+import { isHookIfRule } from './hook-if-rule.js';
 import { HookEventName, type HookConfig } from './types.js';
 
 const IF_EVENTS: ReadonlySet<string> = new Set([
@@ -37,31 +38,8 @@ export function hookIfProblem(
   eventName: string,
 ): 'invalid' | 'event' | undefined {
   if (condition === undefined || condition === '') return undefined;
-  if (
-    typeof condition !== 'string' ||
-    !condition.trim() ||
-    !isRule(condition)
-  ) {
-    return 'invalid';
-  }
+  if (!isHookIfRule(condition)) return 'invalid';
   return IF_EVENTS.has(eventName) ? undefined : 'event';
-}
-
-// The permission parser reads `Bash)` as a custom tool name and
-// `Bash(git *))` as a command ending in `)`. As a deny rule that only fails
-// to match; as a hook condition it would silently stop the hook, so treat
-// those typos as malformed.
-function isRule(condition: string): boolean {
-  const rule = parseRule(condition);
-  if (!rule.toolName || rule.invalid || /[\s()]/.test(rule.toolName)) {
-    return false;
-  }
-  let depth = 0;
-  for (const char of rule.specifier ?? '') {
-    if (char === '(') depth++;
-    if (char === ')' && --depth < 0) return false;
-  }
-  return true;
 }
 
 /**

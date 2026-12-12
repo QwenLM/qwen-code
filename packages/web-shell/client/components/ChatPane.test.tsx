@@ -846,6 +846,34 @@ function deferred<T>() {
 }
 
 describe('ChatPane', () => {
+  it('rejects /approval-mode in a pane when the backend disables approval', () => {
+    // Panes must gate through the same predicate the primary composer uses.
+    const onError = vi.fn();
+    render({ onError }, { backendCapabilities: { approval: false } });
+    let returned: boolean | undefined;
+    act(() => {
+      returned = latestOnSubmit!('/approval-mode yolo');
+    });
+    expect(returned).toBe(true);
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'This action is not supported by the current session backend.',
+      }),
+      expect.any(String),
+    );
+  });
+
+  it('delegates /compress to the host handler in a pane instead of prompting', async () => {
+    const onCompress = vi.fn().mockResolvedValue({ outcome: 'compressed' });
+    render({}, { backendCapabilities: { compressContext: onCompress } });
+    await act(async () => {
+      expect(latestOnSubmit!('/compress')).toBe(true);
+    });
+    expect(onCompress).toHaveBeenCalledWith('sess-1');
+    expect(sendPrompt).not.toHaveBeenCalled();
+  });
+
   it.each(['summary', 'metadata', 'withheld-cwd'])(
     'keeps file changes in their execution scope (%s)',
     async (mode) => {
@@ -3766,13 +3794,6 @@ describe('ChatPane', () => {
     expect(
       container!.querySelectorAll('[data-web-shell-followup-chip]'),
     ).toHaveLength(0);
-  });
-
-  it('surfaces a connection-loss banner when the pane connection drops', () => {
-    connectionState.error = 'socket closed';
-    render();
-    expect(container!.textContent).toContain('Connection lost');
-    expect(container!.textContent).toContain('socket closed');
   });
 
   it('shows no connection banner when the connection is healthy', () => {

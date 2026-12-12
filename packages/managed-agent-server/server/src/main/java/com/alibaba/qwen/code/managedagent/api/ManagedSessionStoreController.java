@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
@@ -60,6 +61,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -91,8 +93,12 @@ public class ManagedSessionStoreController {
     }
     @Value("${qwen.managed-agent.wake-dispatch.enabled:false}")
     private boolean wakeDispatch;
-    @Value("${qwen.managed-agent.action-parking.enabled:false}")
-    private boolean actionParking;
+    private volatile ManagedAgentProperties properties = new ManagedAgentProperties();
+
+    @Autowired(required = false)
+    public void configureProperties(ManagedAgentProperties value) {
+        this.properties = value == null ? new ManagedAgentProperties() : value;
+    }
 
     @Value(
             "${qwen.managed-agent.runtime-observation.enabled:false}")
@@ -157,14 +163,18 @@ public class ManagedSessionStoreController {
     }
 
     @PostMapping("/user-messages:claim")
-    // The claim joins this transaction, so it sets the queue's isolation level.
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Object claimUserMessages(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @RequestBody QueueClaim request) {
-        String status = store.authorizeOrdinaryStatus(tenant.tenantId(), sessionId, writerToken,
-                new ManagedSessionStoreModels.AuthorizeLifecycleRequest(request.workspaceId(), request.writerId(), request.writerGeneration(), null));
-        return userMessages.claimWithLockedSession(tenant.tenantId(), sessionId, status, request.promptId(), request.initialOnly());
+        var owner = new ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                request.workspaceId(), request.writerId(), request.writerGeneration(), null);
+        // Most claims find nothing; one lock-free read answers them without a transaction.
+        if (store.ordinaryClaimFindsNothing(tenant.tenantId(), sessionId, writerToken, owner)) {
+            return List.of();
+        }
+        return userMessages.claimAuthorized(tenant.tenantId(), sessionId,
+                () -> store.authorizeOrdinaryStatus(tenant.tenantId(), sessionId, writerToken, owner),
+                request.promptId(), request.initialOnly());
     }
 
     @PostMapping("/approval:query")
@@ -251,11 +261,17 @@ public class ManagedSessionStoreController {
         if (grant == null) {
             return null;
         }
-        WriterGrant advertised = wakeDispatch
-                ? grant.withWakeDispatch().withSuspensionPlacementRelease()
-                : grant;
+        WriterGrant advertised = grant.withEphemeralTextDeltas();
+        advertised = wakeDispatch
+                ? advertised.withWakeDispatch().withSuspensionPlacementRelease()
+                : advertised;
         advertised = runtimeObservation ? advertised.withRuntimeObservation() : advertised;
-        return actionParking ? advertised.withActionParking() : advertised;
+        ManagedAgentProperties.ActionParking parking = properties.getActionParking();
+        Duration idleDelay = parking.getIdleDelay();
+        return parking.isEnabled()
+                ? advertised.withActionParking(
+                        idleDelay != null && idleDelay.toMillis() > 0 ? idleDelay.toMillis() : null)
+                : advertised;
     }
 
     @PostMapping("/writers:seal")

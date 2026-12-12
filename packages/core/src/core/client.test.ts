@@ -1020,6 +1020,9 @@ describe('Gemini Client (client.ts)', () => {
       assertCanStartTurn: vi.fn().mockResolvedValue(undefined),
       getChatRecordingService: vi.fn().mockReturnValue(undefined),
       getFileHistoryService: vi.fn().mockReturnValue(mockFileHistoryService),
+      getCommitAttributionService: vi
+        .fn()
+        .mockReturnValue(new CommitAttributionService()),
       getResumedSessionData: vi.fn().mockReturnValue(undefined),
       getSessionRestoreRuntime: vi.fn().mockReturnValue(undefined),
       getArenaAgentClient: vi.fn().mockReturnValue(null),
@@ -14556,7 +14559,7 @@ Other open files:
           recordAttributionSnapshot: vi.fn(),
         } as unknown as ReturnType<Config['getChatRecordingService']>);
         mockTurnRunFn.mockReturnValue(textTurn('ok'));
-        const attribution = CommitAttributionService.getInstance();
+        const attribution = mockConfig.getCommitAttributionService();
         const before = attribution.getPromptCount();
 
         await run([{ text: 'framed prompt' }], 'prompt-from-mod', {
@@ -15096,6 +15099,23 @@ Other open files:
         expect(getSteerInput.mock.invocationCallOrder[0]).toBeLessThan(
           mockMessageBus.request.mock.invocationCallOrder[0],
         );
+      });
+
+      it('re-reads config.getModel() before turn.run if the session model switches during pre-turn awaits', async () => {
+        let activeModel = 'gemini-4-neon-xhigh';
+        vi.mocked(mockConfig.getModel).mockImplementation(() => activeModel);
+        installArenaClient({
+          checkControlSignal: vi.fn().mockImplementation(async () => {
+            activeModel = 'qwen4-max';
+            return null;
+          }),
+        });
+        mockTurnRunFn.mockImplementation(() => textTurn('switched-ok'));
+
+        await run([{ text: 'hello' }], 'prompt-preturn-model-switch');
+
+        expect(mockTurnRunFn).toHaveBeenCalledTimes(1);
+        expect(mockTurnRunFn.mock.calls[0]?.[0]).toBe('qwen4-max');
       });
 
       /** getSteerInput that yields nothing, then one steer, then nothing. */
@@ -16329,9 +16349,11 @@ Other open files:
         expect.any(String),
         'fast-model',
       );
+      // Falling back to the main generator must send the main model id instead
+      // of sending a foreign-endpoint model id to the main generator's baseUrl.
       expect(mockContentGenerator.generateContent).toHaveBeenCalledWith(
         expect.objectContaining({
-          model: 'fast-model',
+          model: 'test-model',
         }),
         expect.any(String),
       );

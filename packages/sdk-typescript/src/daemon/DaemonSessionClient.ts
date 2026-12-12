@@ -61,6 +61,7 @@ import type {
   DaemonSessionSummary,
   DaemonShellCommandResult,
   DaemonSessionArtifactInput,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactsEnvelope,
   SessionSourceInput,
@@ -179,7 +180,7 @@ export type DaemonSessionRestoreStrategy =
 export interface DaemonSessionSubscribeOptions
   extends Omit<
     SubscribeOptions,
-    'clientId' | 'previousSseStreamId' | 'onSseStreamAccepted'
+    'clientId' | 'workspaceCwd' | 'previousSseStreamId' | 'onSseStreamAccepted'
   > {
   /**
    * Reuse this client's last seen SSE event id when `lastEventId` is not
@@ -701,6 +702,10 @@ export class DaemonSessionClient {
     return this.session.modelApplied;
   }
 
+  get planModeApplied(): DaemonSession['planModeApplied'] {
+    return this.session.planModeApplied;
+  }
+
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
     return this.session.startupConfigApplied;
   }
@@ -1135,8 +1140,14 @@ export class DaemonSessionClient {
     );
   }
 
-  artifacts(): Promise<DaemonSessionArtifactsEnvelope> {
-    return this.client.listSessionArtifacts(this.sessionId, this.clientId);
+  artifacts(
+    filter?: DaemonSessionArtifactListFilter,
+  ): Promise<DaemonSessionArtifactsEnvelope> {
+    return this.client.listSessionArtifacts(
+      this.sessionId,
+      this.clientId,
+      filter,
+    );
   }
 
   addArtifact(
@@ -1741,6 +1752,7 @@ export class DaemonSessionClient {
       // untyped JavaScript cannot override session-owned REST stream identity.
       const subscribeOpts: SubscribeOptions = { ...sessionSubscribeOpts };
       delete subscribeOpts.clientId;
+      delete subscribeOpts.workspaceCwd;
       delete subscribeOpts.previousSseStreamId;
       delete subscribeOpts.onSseStreamAccepted;
       const lastEventId =
@@ -1768,6 +1780,9 @@ export class DaemonSessionClient {
 
       for await (const event of this.client.subscribeEvents(this.sessionId, {
         ...subscribeOpts,
+        ...(this.restoreStrategy.kind === 'workspace' && this.workspaceCwd
+          ? { workspaceCwd: this.workspaceCwd }
+          : {}),
         lastEventId,
         ...(this.clientId ? { clientId: this.clientId } : {}),
         sseConnectReason,

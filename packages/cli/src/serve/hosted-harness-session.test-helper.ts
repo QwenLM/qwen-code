@@ -162,10 +162,12 @@ const state = vi.hoisted(() => ({
   root: '',
   wakeDispatch: false,
   actionParking: false,
+  actionParkIdleMs: undefined as number | undefined,
   runtimeObservation: false,
   backgroundActionParking: false,
   wakeActionParking: false,
   suspensionPlacementRelease: false,
+  ephemeralTextDeltas: false,
   wakeStamps: [] as unknown[],
   assertWritable: vi.fn(async () => undefined),
   toolResults: null as DurableToolResultResourceStore | null,
@@ -380,11 +382,13 @@ vi.mock(
       return {
         supportsWakeDispatch: () => state.wakeDispatch,
         supportsActionParking: () => state.actionParking,
+        actionParkIdleMs: () => state.actionParkIdleMs,
         supportsRuntimeObservation: () => state.runtimeObservation,
         supportsBackgroundActionParking: () => state.backgroundActionParking,
         supportsWakeActionParking: () => state.wakeActionParking,
         supportsSuspensionPlacementRelease: () =>
           state.suspensionPlacementRelease,
+        supportsEphemeralTextDeltas: () => state.ephemeralTextDeltas,
         journalStore,
         resourceStore,
         toolResultResources: state.toolResults ?? resourceStore,
@@ -602,6 +606,7 @@ beforeEach(({ task }) => {
     'resolveCapabilities',
   ).mockResolvedValue();
   state.approvalSelections.clear();
+  state.actionParkIdleMs = undefined;
   state.approvalQueries.length = 0;
   state.skillGrantAuthorizations.clear();
   state.skillGrantQueries.length = 0;
@@ -1098,10 +1103,6 @@ function runnerApiHistory(input: {
 }
 
 async function setupHostedTextSession() {
-  vi.spyOn(
-    HostedWorkspaceBroker.prototype,
-    'workspaceContext',
-  ).mockResolvedValue([]);
   resetManagedRuntimeDispatchGatesForTest();
   vi.spyOn(HostedWorkspaceBroker.prototype, 'fileHistory').mockResolvedValue({
     ownerSessionId: SESSION_ID,
@@ -1111,6 +1112,7 @@ async function setupHostedTextSession() {
   state.root = await mkdtemp(path.join(tmpdir(), 'hosted-harness-test-'));
   state.toolResults = null;
   state.suspensionPlacementRelease = false;
+  state.ephemeralTextDeltas = false;
   state.ownershipQuiesces.length = 0;
   state.ownershipReleases.length = 0;
   state.ownershipTransitions.length = 0;

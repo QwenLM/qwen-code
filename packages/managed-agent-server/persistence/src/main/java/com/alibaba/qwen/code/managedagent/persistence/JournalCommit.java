@@ -119,10 +119,9 @@ final class JournalCommit {
                 throw JournalStoreRows.conflict("managed_activity_rebuilding", "Session diagnostics are being restored before writer admission.");
             }
         }
-        if (authority == null) {
-            fencing.requireNoLifecycleClaim(tenantId, sessionId);
-        }
-        Timestamp now = storeRows.databaseNow();
+        Timestamp now = authority == null
+                ? fencing.requireNoLifecycleClaimAndNow(tenantId, sessionId)
+                : storeRows.databaseNow();
         fencing.requireWriter(head, request.writerId(), request.writerGeneration(),
                 writerToken, now, true);
         validateHead(head, request);

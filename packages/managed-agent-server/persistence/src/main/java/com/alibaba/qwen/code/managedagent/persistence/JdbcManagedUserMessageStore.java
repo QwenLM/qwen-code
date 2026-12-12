@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 @Service
 @Qualifier("managedAgentTransactionManager")
@@ -38,6 +39,8 @@ public class JdbcManagedUserMessageStore
     public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
 
     private static final TypeReference<List<Map<String, Object>>> INPUT = new TypeReference<>() { };
+    // Shared by the claim's early-out and the lock-free empty-claim check, so they agree on which messages count.
+    static final String CLAIMABLE_STATES = "state IN ('queued', 'claimed')";
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final RequestDigests digests;
@@ -176,6 +179,13 @@ public class JdbcManagedUserMessageStore
         return claimLocked(tenant, session, lockSession(tenant, session), promptId, initialOnly);
     }
 
+    /** Runs the writer authorization in the claim's transaction, so its Session lock covers the claim. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public List<Message> claimAuthorized(String tenant, String session, Supplier<String> authorizedStatus,
+            String promptId, boolean initialOnly) {
+        return claimWithLockedSession(tenant, session, authorizedStatus.get(), promptId, initialOnly);
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public List<Message> claimWithLockedSession(String tenant, String session, String lockedSessionStatus,
             String promptId, boolean initialOnly) {
@@ -192,7 +202,7 @@ public class JdbcManagedUserMessageStore
         // reconcile would set here is set by the next queue command, read or
         // dispatch before it acts on the flag.
         if ("ACTIVE".equals(status) && jdbc.queryForList("SELECT 1 FROM ma_user_message WHERE tenant_id = ?"
-                + " AND session_id = ? AND state IN ('queued', 'claimed') LIMIT 1", tenant, session).isEmpty()) {
+                + " AND session_id = ? AND " + CLAIMABLE_STATES + " LIMIT 1", tenant, session).isEmpty()) {
             return List.of();
         }
         requireActiveAndEnsureQueue(tenant, session, status);

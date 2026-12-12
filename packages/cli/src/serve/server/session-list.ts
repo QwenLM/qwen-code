@@ -65,12 +65,17 @@ import {
   type PersistedSessionListScope,
   type PersistedSessionListSnapshot,
   type PersistedSessionPromptTimeEntry,
+  type PersistedSessionRecencyEntry,
+  type PersistedSessionRecencyInFlight,
   type PersistedSessionStorageMeta,
   type SessionListLoad,
 } from './persisted-session-list-cache.js';
 import { runWithConcurrency } from '../concurrency.js';
-import { laterActivityTimestamp } from './activity-timestamp.js';
-import { classifyTopLevelConversationSource } from '../../runtime/live-session-source.js';
+import {
+  earlierCreationTimestamp,
+  laterActivityTimestamp,
+} from './activity-timestamp.js';
+import { classifyTopLevelConversationSource } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
@@ -91,7 +96,6 @@ const RECENCY_ENRICH_CONCURRENCY = 16;
 const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
 const PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000;
 const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 30_000;
-const PERSISTED_SIDECAR_TTL_MS = PERSISTED_SESSION_LIST_CACHE_TTL_MS;
 const WATCHED_PERSISTED_SIDECAR_TTL_MS = 15_000;
 const snapshotLowerSummaryIndex = new WeakMap<
   PersistedSessionListSnapshot,
@@ -141,9 +145,9 @@ const persistedSessionListCache = new PersistedSessionListCache(
     },
   },
 );
-// Row sidecars (PR, artifact, goal, worktree, continuation) expire on the 2s
-// TTL when unwatched; while a healthy directory watcher is active, individual
-// rows invalidate on write events with a 15s watchdog bound against silent drops.
+// Row sidecars (PR, artifact, goal, worktree, continuation) invalidate on
+// write events while a healthy directory watcher is active, with a 15s
+// watchdog against silent drops. Unwatched or degraded snapshots read through.
 interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
   completedAt?: number;
   worktreeLoad?: SessionListLoad<BridgeSessionSummary>;
@@ -159,8 +163,14 @@ const persistedSidecarLoads = new WeakMap<
   PersistedSidecarLoad
 >();
 
+type SessionListSortBy =
+  | 'updatedAt'
+  | 'lastUserPromptAt'
+  | 'recencyAt'
+  | 'createdAt';
+
 export interface ListWorkspaceSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionListSortBy;
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -401,7 +411,7 @@ function parseSessionCursor(cursor: string): number | string | undefined {
 }
 
 interface OrganizedCursor {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionListSortBy;
   catalogKind?: 'organized';
   paginateMerged?: boolean;
   group: string;
@@ -445,7 +455,7 @@ function parseOrganizedCursor(
     group: string;
     archiveState: SessionArchiveState;
     paginateMerged: boolean;
-    sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+    sortBy?: SessionListSortBy;
     sourceType?: string;
     sourceId?: string;
     conversationKind?: 'standalone-top-level';
@@ -502,7 +512,7 @@ function encodeOrganizedCursor(
   sourceId?: string,
   conversationKind?: 'standalone-top-level',
   emitted: readonly string[] = [],
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionListSortBy,
 ): string {
   return Buffer.from(
     JSON.stringify({
@@ -523,6 +533,7 @@ function encodeOrganizedCursor(
 
 function parseLiveSessionCursor(
   cursor: string,
+  sortBy: SessionListSortBy = 'updatedAt',
 ): LiveSessionCursorKey | undefined {
   if (cursor === '') return undefined;
   try {
@@ -533,6 +544,7 @@ function parseLiveSessionCursor(
       typeof parsed !== 'object' ||
       parsed === null ||
       Array.isArray(parsed) ||
+      ((parsed as { sortBy?: unknown }).sortBy ?? 'updatedAt') !== sortBy ||
       typeof (parsed as LiveSessionCursorKey).activityTime !== 'number' ||
       !Number.isFinite((parsed as LiveSessionCursorKey).activityTime) ||
       typeof (parsed as LiveSessionCursorKey).sessionId !== 'string' ||
@@ -546,13 +558,18 @@ function parseLiveSessionCursor(
   }
 }
 
-function encodeLiveSessionCursor(last: LiveSessionCursorKey): string {
-  return Buffer.from(JSON.stringify(last), 'utf8').toString('base64url');
+function encodeLiveSessionCursor(
+  last: LiveSessionCursorKey,
+  sortBy?: SessionListSortBy,
+): string {
+  return Buffer.from(JSON.stringify({ ...last, sortBy }), 'utf8').toString(
+    'base64url',
+  );
 }
 
 /** Binds an opaque cursor to the metadata filter that produced it. */
 interface SessionMetadataFilter {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionListSortBy;
   parentSessionId?: string;
   sourceType?: string;
   sourceId?: string;
@@ -938,22 +955,27 @@ async function enrichPrSidecars(
   }
 }
 
-function toSummary(item: {
-  sessionId: string;
-  cwd: string;
-  startTime: string;
-  mtime: number;
-  prompt: string;
-  customTitle?: string;
-  titleSource?: 'manual' | 'auto';
-  parentSessionId?: string;
-  sourceType?: string;
-  sourceId?: string;
-  isArchived?: boolean;
-}): BridgeSessionSummary {
+function toSummary(
+  item: {
+    sessionId: string;
+    startTime: string;
+    mtime: number;
+    prompt: string;
+    customTitle?: string;
+    titleSource?: 'manual' | 'auto';
+    parentSessionId?: string;
+    sourceType?: string;
+    sourceId?: string;
+    isArchived?: boolean;
+  },
+  workspaceCwd: string,
+): BridgeSessionSummary {
   return {
     sessionId: item.sessionId,
-    workspaceCwd: item.cwd,
+    // Report the owning registered workspace rather than the transcript's
+    // recorded `cwd`: worktree sessions record their checkout path, which is
+    // not a registered workspace and is rejected by session load/restore.
+    workspaceCwd,
     createdAt: item.startTime,
     updatedAt: new Date(item.mtime).toISOString(),
     displayName: item.customTitle || item.prompt,
@@ -981,9 +1003,12 @@ function hasActiveSessionWork(session: BridgeSessionSummary): boolean {
 /**
  * Merges a live session's summary onto its persisted counterpart for a session
  * that exists in both. The persisted record owns identity/immutable facts
- * (`createdAt`, `parentSessionId` lineage) while the live entry owns volatile
- * state (`clientCount`, `hasActivePrompt`, a fresher `displayName`). `updatedAt`
+ * (`parentSessionId` lineage) while the live entry owns volatile state
+ * (`clientCount`, `hasActivePrompt`, a fresher `displayName`). `updatedAt`
  * is the one field neither side owns outright: the later valid value wins.
+ * `createdAt` takes the earlier valid value, because the persisted anchor is
+ * the first transcript record and a session's first turn writes it after the
+ * bridge registered the session.
  * Shared by all three list paths (default, organized, metadata-filtered) so the merge
  * rule lives in one place.
  */
@@ -994,7 +1019,7 @@ function mergeLiveSessionSummary(
   const merged: BridgeSessionSummary = {
     ...existing,
     ...live,
-    createdAt: existing.createdAt,
+    createdAt: earlierCreationTimestamp(live.createdAt, existing.createdAt),
     displayName: live.displayName ?? existing.displayName,
     // Immutable lineage; the persisted transcript is authoritative, and a live
     // entry only carries it when spawned this run.
@@ -1252,10 +1277,12 @@ async function enrichPersistedSummariesSidecars(
   archiveState: SessionArchiveState,
   signal?: AbortSignal,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
+  sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
 ): Promise<void> {
   const entries = [...bySessionId.entries()];
   if (entries.length === 0) return;
-  const getRuntimeRoots = createRuntimeRootsLoader(service);
+  const getRuntimeRoots =
+    sharedGetRuntimeRoots ?? createRuntimeRootsLoader(service);
   await runWithConcurrency(
     entries,
     PAGE_SIDECAR_CONCURRENCY,
@@ -1286,17 +1313,15 @@ function readPersistedSidecars(
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const cachedLoad = persistedSidecarLoads.get(session);
-  // Check live watcher health at read time: while healthy, onSidecarDirty
-  // evicts changed rows immediately and a 15s watchdog bounds silent misses;
-  // when unwatched or degraded, fall back immediately to the 2s TTL.
-  const sidecarTtlMs = isWatcherHealthy()
-    ? WATCHED_PERSISTED_SIDECAR_TTL_MS
-    : PERSISTED_SIDECAR_TTL_MS;
+  // Healthy watchers evict exact dirty rows; without one, only an in-flight
+  // load may be shared and every settled sidecar projection is read through.
+  const watcherHealthy = isWatcherHealthy();
   const sidecarExpired =
     cachedLoad !== undefined &&
     cachedLoad.settled &&
-    cachedLoad.completedAt !== undefined &&
-    Date.now() - cachedLoad.completedAt >= sidecarTtlMs;
+    (!watcherHealthy ||
+      cachedLoad.completedAt === undefined ||
+      Date.now() - cachedLoad.completedAt >= WATCHED_PERSISTED_SIDECAR_TTL_MS);
   let load = sidecarExpired ? undefined : cachedLoad;
   // A load created or still pending for this call already read the sidecar
   // in this request; revalidating it again would double every page read.
@@ -1480,6 +1505,11 @@ async function enrichCatalogPage(
 }
 
 const INCREMENTAL_REFRESH_CONCURRENCY = 8;
+const INCREMENTAL_BINARY_INSERT_MAX = 16;
+const snapshotNonCanonicalFileNameToId = new WeakMap<
+  PersistedSessionListSnapshot,
+  Map<string, string>
+>();
 
 function compareStorageMeta(
   a: PersistedSessionStorageMeta,
@@ -1491,8 +1521,200 @@ function compareStorageMeta(
   );
 }
 
+function getNonCanonicalFileNameToId(
+  snapshot: PersistedSessionListSnapshot,
+): Map<string, string> {
+  const existing = snapshotNonCanonicalFileNameToId.get(snapshot);
+  if (existing !== undefined) return existing;
+  const built = new Map<string, string>();
+  if (snapshot.storageMetaById !== undefined) {
+    for (const [id, meta] of snapshot.storageMetaById) {
+      if (meta.fileName !== `${id}.jsonl`) {
+        built.set(meta.fileName, id);
+      }
+    }
+  }
+  snapshotNonCanonicalFileNameToId.set(snapshot, built);
+  return built;
+}
+
+function findExistingIdByFileName(
+  storageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+  nonCanonicalByFileName: ReadonlyMap<string, string>,
+  fileId: string,
+): string | undefined {
+  const targetFileName = `${fileId}.jsonl`;
+  const direct = storageMetaById.get(fileId);
+  if (direct !== undefined && direct.fileName === targetFileName) {
+    return fileId;
+  }
+  return nonCanonicalByFileName.get(targetFileName);
+}
+
+function sortSessionsByStorageMeta<T extends Readonly<BridgeSessionSummary>>(
+  sessions: T[],
+  storageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+): T[] {
+  return sessions.sort((a, b) => {
+    const metaA = storageMetaById.get(a.sessionId);
+    const metaB = storageMetaById.get(b.sessionId);
+    if (metaA && metaB) return compareStorageMeta(metaA, metaB);
+    return 0;
+  });
+}
+
+function ensureSessionsSortedByStorageMeta<
+  T extends Readonly<BridgeSessionSummary>,
+>(
+  sessions: T[],
+  storageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+): T[] {
+  for (let i = 1; i < sessions.length; i += 1) {
+    const prevMeta = storageMetaById.get(sessions[i - 1]!.sessionId);
+    const currMeta = storageMetaById.get(sessions[i]!.sessionId);
+    if (prevMeta && currMeta && compareStorageMeta(prevMeta, currMeta) > 0) {
+      return sortSessionsByStorageMeta(sessions, storageMetaById);
+    }
+  }
+  return sessions;
+}
+
+function findStorageInsertIndex(
+  sessions: ReadonlyArray<Readonly<BridgeSessionSummary>>,
+  storageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+  targetMeta: PersistedSessionStorageMeta,
+): number {
+  let lo = 0;
+  let hi = sessions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const midMeta = storageMetaById.get(sessions[mid]!.sessionId);
+    if (midMeta && compareStorageMeta(midMeta, targetMeta) < 0) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+function findSessionIndexByStorageMeta(
+  sessions: ReadonlyArray<Readonly<BridgeSessionSummary>>,
+  storageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+  sessionId: string,
+  meta: PersistedSessionStorageMeta | undefined,
+): number {
+  if (meta !== undefined) {
+    let idx = findStorageInsertIndex(sessions, storageMetaById, meta);
+    while (idx < sessions.length) {
+      const candidate = sessions[idx]!;
+      if (candidate.sessionId === sessionId) return idx;
+      const candidateMeta = storageMetaById.get(candidate.sessionId);
+      if (!candidateMeta || compareStorageMeta(candidateMeta, meta) !== 0) {
+        break;
+      }
+      idx += 1;
+    }
+  }
+  return sessions.findIndex((session) => session.sessionId === sessionId);
+}
+
+function buildIncrementallyUpdatedSessions(
+  currentSessions: ReadonlyArray<Readonly<BridgeSessionSummary>>,
+  currentStorageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+  nextSummaryById: ReadonlyMap<string, Readonly<BridgeSessionSummary>>,
+  nextStorageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+  removedIds: ReadonlySet<string>,
+  inserted: ReadonlyArray<{
+    summary: Readonly<BridgeSessionSummary>;
+    meta: PersistedSessionStorageMeta;
+  }>,
+): ReadonlyArray<Readonly<BridgeSessionSummary>> {
+  if (inserted.length > INCREMENTAL_BINARY_INSERT_MAX) {
+    return sortSessionsByStorageMeta(
+      [...nextSummaryById.values()],
+      nextStorageMetaById,
+    );
+  }
+
+  // Hot path: a single existing session updated in place (e.g. an active
+  // session appending a line to its transcript).
+  if (removedIds.size === 1 && inserted.length === 1) {
+    const [removedId] = removedIds;
+    const item = inserted[0]!;
+    const oldIdx = findSessionIndexByStorageMeta(
+      currentSessions,
+      currentStorageMetaById,
+      removedId!,
+      currentStorageMetaById.get(removedId!),
+    );
+    if (oldIdx !== -1) {
+      const prevMeta =
+        oldIdx > 0
+          ? nextStorageMetaById.get(currentSessions[oldIdx - 1]!.sessionId)
+          : undefined;
+      const nextMeta =
+        oldIdx + 1 < currentSessions.length
+          ? nextStorageMetaById.get(currentSessions[oldIdx + 1]!.sessionId)
+          : undefined;
+      const afterPrev =
+        prevMeta === undefined || compareStorageMeta(prevMeta, item.meta) <= 0;
+      const beforeNext =
+        nextMeta === undefined || compareStorageMeta(item.meta, nextMeta) <= 0;
+      const nextSessions = currentSessions.slice();
+      if (afterPrev && beforeNext) {
+        nextSessions[oldIdx] = item.summary;
+        return nextSessions;
+      }
+      nextSessions.splice(oldIdx, 1);
+      const insertIdx = findStorageInsertIndex(
+        nextSessions,
+        nextStorageMetaById,
+        item.meta,
+      );
+      nextSessions.splice(insertIdx, 0, item.summary);
+      return nextSessions;
+    }
+  }
+
+  let nextSessions: Array<Readonly<BridgeSessionSummary>>;
+  if (removedIds.size === 0) {
+    nextSessions = currentSessions.slice();
+  } else if (removedIds.size === 1) {
+    const [removedId] = removedIds;
+    const oldIdx = findSessionIndexByStorageMeta(
+      currentSessions,
+      currentStorageMetaById,
+      removedId!,
+      currentStorageMetaById.get(removedId!),
+    );
+    nextSessions = currentSessions.slice();
+    if (oldIdx !== -1) {
+      nextSessions.splice(oldIdx, 1);
+    }
+  } else {
+    nextSessions = [];
+    for (const session of currentSessions) {
+      if (!removedIds.has(session.sessionId)) {
+        nextSessions.push(session);
+      }
+    }
+  }
+
+  for (const item of inserted) {
+    const insertIdx = findStorageInsertIndex(
+      nextSessions,
+      nextStorageMetaById,
+      item.meta,
+    );
+    nextSessions.splice(insertIdx, 0, item.summary);
+  }
+  return nextSessions;
+}
+
 async function refreshPersistedCatalogFiles(
   sessionService: SessionService,
+  workspaceCwd: string,
   archiveState: SessionArchiveState,
   filenames: ReadonlySet<string>,
   current: PersistedSessionListSnapshot,
@@ -1502,13 +1724,7 @@ async function refreshPersistedCatalogFiles(
     return undefined;
   }
 
-  // Key replacements by exact physical transcript filename (`meta.fileName`) so
-  // case-only twin files (abc....jsonl and ABC....jsonl) are always distinct
-  // identities whether created before or after the cold scan.
-  const existingKeyByFileName = new Map<string, string>();
-  for (const [existingId, meta] of current.storageMetaById) {
-    existingKeyByFileName.set(meta.fileName, existingId);
-  }
+  const currentNonCanonical = getNonCanonicalFileNameToId(current);
 
   const filenamesByFileId = new Map<string, string[]>();
   for (const name of filenames) {
@@ -1534,7 +1750,11 @@ async function refreshPersistedCatalogFiles(
   const fileIds = [...filenamesByFileId.keys()];
   const updates = new Map<
     string,
-    { summary: BridgeSessionSummary; meta: PersistedSessionStorageMeta } | null
+    {
+      summary: BridgeSessionSummary;
+      meta: PersistedSessionStorageMeta;
+      recencyAt?: string;
+    } | null
   >();
   const retryFilenames = new Set<string>();
   let nextIdx = 0;
@@ -1566,11 +1786,14 @@ async function refreshPersistedCatalogFiles(
           updates.set(fileId, null);
         } else {
           updates.set(fileId, {
-            summary: toSummary(item),
+            summary: toSummary(item, workspaceCwd),
             meta: {
               mtimeMs: item.mtime,
               fileName: path.basename(item.filePath),
             },
+            ...(item.recencyAt !== undefined
+              ? { recencyAt: item.recencyAt }
+              : {}),
           });
         }
       }
@@ -1597,7 +1820,14 @@ async function refreshPersistedCatalogFiles(
 
   let anyVisibleChange = false;
   for (const [fileId, update] of updates) {
-    if (update !== null || existingKeyByFileName.has(`${fileId}.jsonl`)) {
+    if (
+      update !== null ||
+      findExistingIdByFileName(
+        current.storageMetaById,
+        currentNonCanonical,
+        fileId,
+      ) !== undefined
+    ) {
       anyVisibleChange = true;
       break;
     }
@@ -1614,32 +1844,109 @@ async function refreshPersistedCatalogFiles(
   const nextStorageMetaById = new Map<string, PersistedSessionStorageMeta>(
     current.storageMetaById,
   );
-  const nextPromptTimes = new Map<string, PersistedSessionPromptTimeEntry>(
-    current.promptTimesBySessionId,
-  );
+  const nextPromptTimes =
+    current.promptTimesBySessionId && current.promptTimesBySessionId.size > 0
+      ? new Map<string, PersistedSessionPromptTimeEntry>(
+          current.promptTimesBySessionId,
+        )
+      : new Map<string, PersistedSessionPromptTimeEntry>();
+  let hasRefreshedRecency = false;
+  for (const update of updates.values()) {
+    if (update !== null && update.recencyAt !== undefined) {
+      hasRefreshedRecency = true;
+      break;
+    }
+  }
+  // When no refreshed item writes a new recencyAt (the hot .jsonl-append path),
+  // reuse the mutable recency cache and its in-flight epoch tracker in place so
+  // we avoid cloning all N prefilled recency entries while only performing safe
+  // dirty evictions. When a refreshed item supplies recencyAt, clone into a
+  // private map so `runIncrementalRefresh` can evict any mid-refresh dirty IDs
+  // before publishing the new snapshot.
+  const nextRecency = hasRefreshedRecency
+    ? new Map<string, PersistedSessionRecencyEntry>(current.recencyBySessionId)
+    : (current.recencyBySessionId ??
+      new Map<string, PersistedSessionRecencyEntry>());
+  const nextRecencyInFlight = hasRefreshedRecency
+    ? new Map<string, PersistedSessionRecencyInFlight>()
+    : (current.recencyInFlight ??
+      new Map<string, PersistedSessionRecencyInFlight>());
+  const nextNonCanonical = new Map<string, string>(currentNonCanonical);
+  const removedIds = new Set<string>();
+  const dirtyRecencyLowers = new Set<string>();
+  const inserted: Array<{
+    summary: Readonly<BridgeSessionSummary>;
+    meta: PersistedSessionStorageMeta;
+    recencyAt?: string;
+  }> = [];
   for (const [fileId, update] of updates) {
-    const prevKey = existingKeyByFileName.get(`${fileId}.jsonl`);
+    const prevKey = findExistingIdByFileName(
+      current.storageMetaById,
+      currentNonCanonical,
+      fileId,
+    );
     if (prevKey !== undefined) {
+      removedIds.add(prevKey);
+      dirtyRecencyLowers.add(prevKey.toLowerCase());
+      const prevMeta = current.storageMetaById.get(prevKey);
+      if (prevMeta !== undefined && prevMeta.fileName !== `${prevKey}.jsonl`) {
+        nextNonCanonical.delete(prevMeta.fileName);
+      }
       nextSummaryById.delete(prevKey);
       nextStorageMetaById.delete(prevKey);
       nextPromptTimes.delete(prevKey);
       sessionService.invalidateLastUserPromptAt(prevKey);
     }
+    dirtyRecencyLowers.add(fileId.toLowerCase());
     nextPromptTimes.delete(fileId);
     sessionService.invalidateLastUserPromptAt(fileId);
     if (update !== null) {
+      dirtyRecencyLowers.add(update.summary.sessionId.toLowerCase());
       nextSummaryById.set(update.summary.sessionId, update.summary);
       nextStorageMetaById.set(update.summary.sessionId, update.meta);
+      if (update.meta.fileName !== `${update.summary.sessionId}.jsonl`) {
+        nextNonCanonical.set(update.meta.fileName, update.summary.sessionId);
+      }
       nextPromptTimes.delete(update.summary.sessionId);
       sessionService.invalidateLastUserPromptAt(update.summary.sessionId);
+      inserted.push({
+        summary: update.summary,
+        meta: update.meta,
+        ...(update.recencyAt !== undefined
+          ? { recencyAt: update.recencyAt }
+          : {}),
+      });
     }
   }
-  const nextSessions = [...nextSummaryById.values()].sort((a, b) => {
-    const metaA = nextStorageMetaById.get(a.sessionId);
-    const metaB = nextStorageMetaById.get(b.sessionId);
-    if (metaA && metaB) return compareStorageMeta(metaA, metaB);
-    return 0;
-  });
+  for (const lower of dirtyRecencyLowers) {
+    const inFlight = nextRecencyInFlight.get(lower);
+    if (inFlight !== undefined) {
+      inFlight.epoch += 1;
+    }
+  }
+  if (nextRecency.size > 0 && dirtyRecencyLowers.size > 0) {
+    for (const key of nextRecency.keys()) {
+      if (dirtyRecencyLowers.has(key.toLowerCase())) {
+        nextRecency.delete(key);
+      }
+    }
+  }
+  for (const item of inserted) {
+    if (item.recencyAt !== undefined) {
+      nextRecency.set(item.summary.sessionId, {
+        value: item.recencyAt,
+        persisted: true,
+      });
+    }
+  }
+  const nextSessions = buildIncrementallyUpdatedSessions(
+    current.sessions,
+    current.storageMetaById,
+    nextSummaryById,
+    nextStorageMetaById,
+    removedIds,
+    inserted,
+  );
   const nextSnapshot: PersistedSessionListSnapshot = {
     sessions: nextSessions,
     truncated: false,
@@ -1649,7 +1956,10 @@ async function refreshPersistedCatalogFiles(
     storageMetaById: nextStorageMetaById,
     summaryById: nextSummaryById,
     promptTimesBySessionId: nextPromptTimes,
+    recencyBySessionId: nextRecency,
+    recencyInFlight: nextRecencyInFlight,
   };
+  snapshotNonCanonicalFileNameToId.set(nextSnapshot, nextNonCanonical);
   return retryFilenames.size > 0
     ? { snapshot: nextSnapshot, retryFilenames }
     : nextSnapshot;
@@ -1657,6 +1967,7 @@ async function refreshPersistedCatalogFiles(
 
 async function loadAllPersistedSummaries(
   sessionService: SessionService,
+  workspaceCwd: string,
   archiveState: SessionArchiveState,
   signal: AbortSignal,
 ): Promise<PersistedSessionListSnapshot> {
@@ -1666,6 +1977,8 @@ async function loadAllPersistedSummaries(
   // the storage API unchanged and performs that merge in memory.
   const sessions: BridgeSessionSummary[] = [];
   const storageMetaById = new Map<string, PersistedSessionStorageMeta>();
+  const recencyBySessionId = new Map<string, PersistedSessionRecencyEntry>();
+  const nonCanonicalByFileName = new Map<string, string>();
   const retryFilenames = new Set<string>();
   let truncated = false;
   let scanPages = 0;
@@ -1690,12 +2003,34 @@ async function loadAllPersistedSummaries(
     }
     const remaining = MAX_ORGANIZED_SESSIONS - sessions.length;
     for (const item of page.items.slice(0, remaining)) {
-      const summary = toSummary(item);
+      const summary = toSummary(item, workspaceCwd);
+      const fileName = path.basename(item.filePath);
+      const prevMeta = storageMetaById.get(summary.sessionId);
+      if (
+        prevMeta !== undefined &&
+        prevMeta.fileName !== `${summary.sessionId}.jsonl`
+      ) {
+        nonCanonicalByFileName.delete(prevMeta.fileName);
+      }
       sessions.push(summary);
       storageMetaById.set(summary.sessionId, {
         mtimeMs: item.mtime,
-        fileName: path.basename(item.filePath),
+        fileName,
       });
+      if (fileName !== `${summary.sessionId}.jsonl`) {
+        nonCanonicalByFileName.set(fileName, summary.sessionId);
+      }
+      // Keep recency in the invalidatable cache map (never on the immutable
+      // BridgeSessionSummary) so watcher evictions and downward timestamp
+      // updates are never pinned by `laterActivityTimestamp`.
+      if (item.recencyAt !== undefined) {
+        recencyBySessionId.set(summary.sessionId, {
+          value: item.recencyAt,
+          persisted: true,
+        });
+      } else {
+        recencyBySessionId.delete(summary.sessionId);
+      }
     }
     cursor = page.nextCursor;
     if (page.items.length === 0 && (page.retryFilenames?.length ?? 0) === 0) {
@@ -1715,9 +2050,13 @@ async function loadAllPersistedSummaries(
   const bySessionId = new Map(
     sessions.map((session) => [session.sessionId, session]),
   );
+  const orderedSessions = ensureSessionsSortedByStorageMeta(
+    [...bySessionId.values()],
+    storageMetaById,
+  );
   signal.throwIfAborted();
-  return {
-    sessions: [...bySessionId.values()],
+  const snapshot: PersistedSessionListSnapshot = {
+    sessions: orderedSessions,
     truncated,
     scanPages,
     catalogReadFallbacks,
@@ -1725,8 +2064,12 @@ async function loadAllPersistedSummaries(
     storageMetaById,
     summaryById: bySessionId,
     promptTimesBySessionId: new Map<string, PersistedSessionPromptTimeEntry>(),
+    recencyBySessionId,
+    recencyInFlight: new Map<string, PersistedSessionRecencyInFlight>(),
     ...(retryFilenames.size > 0 ? { retryFilenames } : {}),
   };
+  snapshotNonCanonicalFileNameToId.set(snapshot, nonCanonicalByFileName);
+  return snapshot;
 }
 
 async function listAllPersistedSummaries(
@@ -1748,7 +2091,12 @@ async function listAllPersistedSummaries(
   const lookup = await persistedSessionListCache.lookup(
     scope,
     (loadSignal) =>
-      loadAllPersistedSummaries(sessionService, archiveState, loadSignal),
+      loadAllPersistedSummaries(
+        sessionService,
+        workspaceCwd,
+        archiveState,
+        loadSignal,
+      ),
     {
       signal,
       watchDir: sessionService.getChatsDirForArchiveState(archiveState),
@@ -1756,6 +2104,7 @@ async function listAllPersistedSummaries(
       refreshFiles: (filenames, current, refreshSignal) =>
         refreshPersistedCatalogFiles(
           sessionService,
+          workspaceCwd,
           archiveState,
           filenames,
           current,
@@ -1847,22 +2196,19 @@ async function listAllPersistedSummaries(
 
 function getSummaryActivityTime(
   session: BridgeSessionSummary,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionListSortBy,
 ): number {
   if (sortBy === 'lastUserPromptAt') {
     const time = Date.parse(session.lastUserPromptAt ?? '');
     return Number.isFinite(time) ? time : Number.MIN_SAFE_INTEGER;
   }
-  const time = Date.parse(
-    (sortBy === 'recencyAt' ? session.recencyAt : session.updatedAt) ??
-      session.createdAt,
-  );
+  const time = Date.parse(session[sortBy ?? 'updatedAt'] ?? session.createdAt);
   return Number.isFinite(time) ? time : 0;
 }
 
 function getLiveSessionCursorKey(
   session: BridgeSessionSummary,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionListSortBy,
 ): LiveSessionCursorKey {
   return {
     activityTime: getSummaryActivityTime(session, sortBy),
@@ -1999,6 +2345,8 @@ function applyOrganization(
 interface InternalListWorkspaceSessionsResult {
   result: ListWorkspaceSessionsResult;
   promptTimesBySessionId?: Map<string, PersistedSessionPromptTimeEntry>;
+  recencyBySessionId?: Map<string, PersistedSessionRecencyEntry>;
+  recencyInFlight?: Map<string, PersistedSessionRecencyInFlight>;
   liveSessionIds?: ReadonlySet<string>;
 }
 
@@ -2076,7 +2424,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
   const persistedTimeById = new Map(
     persisted.sessions.map((session) => [
       session.sessionId,
-      getSummaryActivityTime(session),
+      getSummaryActivityTime(session, options.sortBy),
     ]),
   );
   const liveSessionIds = new Set<string>();
@@ -2104,13 +2452,11 @@ async function listOrganizedWorkspaceSessionsForResponse(
           );
         } else if (
           // Preserve legacy first-page-only insertion unless the caller
-          // requests pagination across the complete merged catalog. Question
-          // sorting also needs later pages: a live-only row has no question
-          // time yet, so it sorts last and would otherwise be unreachable.
+          // requests the complete merged catalog or a non-default sort,
+          // which can place a live-only row on any page.
           (isFirstPage ||
             readOptions.paginateMerged ||
-            options.sortBy === 'lastUserPromptAt' ||
-            options.sortBy === 'recencyAt') &&
+            (options.sortBy ?? 'updatedAt') !== 'updatedAt') &&
           // `listAllPersistedSummaries` already scanned every persisted
           // session when the scan wasn't truncated, so a `sessionId` missing
           // from `bySessionId` is definitively new — no disk re-check
@@ -2182,6 +2528,9 @@ async function listOrganizedWorkspaceSessionsForResponse(
       sessionService,
       archiveState,
       readOptions,
+      persisted.recencyBySessionId,
+      liveSessionIds,
+      persisted.recencyInFlight,
     );
     for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
@@ -2275,6 +2624,8 @@ async function listOrganizedWorkspaceSessionsForResponse(
       ...(persisted.truncated ? { truncated: true } : {}),
     },
     promptTimesBySessionId: persisted.promptTimesBySessionId,
+    recencyBySessionId: persisted.recencyBySessionId,
+    recencyInFlight: persisted.recencyInFlight,
     liveSessionIds,
   };
 }
@@ -2333,7 +2684,10 @@ async function listWorkspaceSessionsByMetadataForResponse(
       ...session,
       sessionId,
     });
-    persistedTimeById.set(sessionId, getSummaryActivityTime(session));
+    persistedTimeById.set(
+      sessionId,
+      getSummaryActivityTime(session, options.sortBy),
+    );
   }
   // Activity floors: the key a row falls back to once its live entry is gone.
   const liveSessionIds = new Set<string>();
@@ -2433,6 +2787,9 @@ async function listWorkspaceSessionsByMetadataForResponse(
       sessionService,
       archiveState,
       readOptions,
+      persisted.recencyBySessionId,
+      liveSessionIds,
+      persisted.recencyInFlight,
     );
     for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
@@ -2505,6 +2862,8 @@ async function listWorkspaceSessionsByMetadataForResponse(
       ...(persisted.truncated ? { truncated: true } : {}),
     },
     promptTimesBySessionId: persisted.promptTimesBySessionId,
+    recencyBySessionId: persisted.recencyBySessionId,
+    recencyInFlight: persisted.recencyInFlight,
     liveSessionIds,
   };
 }
@@ -2579,7 +2938,13 @@ export async function listWorkspaceSessionsForResponse(
         runtimeBaseDir,
       }),
   );
-  const { result, promptTimesBySessionId, liveSessionIds } = listed;
+  const {
+    result,
+    promptTimesBySessionId,
+    recencyBySessionId,
+    recencyInFlight,
+    liveSessionIds,
+  } = listed;
   readOptions.signal?.throwIfAborted();
   if (options?.sortBy !== 'lastUserPromptAt') {
     await enrichPromptTimes(
@@ -2600,14 +2965,18 @@ export async function listWorkspaceSessionsForResponse(
   if (options?.sortBy !== 'recencyAt') {
     await enrichRecencyTimes(
       result.sessions,
-      new SessionService(workspaceCwd, {
-        runtimeBaseDir,
-        ...(readOptions.worktreeRoot !== undefined
-          ? { worktreeRoot: readOptions.worktreeRoot }
-          : {}),
-      }),
+      () =>
+        new SessionService(workspaceCwd, {
+          runtimeBaseDir,
+          ...(readOptions.worktreeRoot !== undefined
+            ? { worktreeRoot: readOptions.worktreeRoot }
+            : {}),
+        }),
       archiveState,
       readOptions,
+      recencyBySessionId,
+      liveSessionIds,
+      recencyInFlight,
     );
   }
   if (
@@ -2622,6 +2991,9 @@ export async function listWorkspaceSessionsForResponse(
         const live = bridge.getSessionSummary(session.sessionId);
         if (live.workspaceCwd === workspaceCwd && hasActiveSessionWork(live)) {
           delete session.needsContinuation;
+          // This late read changed the body after the live snapshot. Even a
+          // second fingerprint could miss work that has already finished.
+          readOptions.onCatalogVersionsObserved?.(undefined);
         }
       } catch (error) {
         if (!(error instanceof SessionNotFoundError)) throw error;
@@ -2633,36 +3005,130 @@ export async function listWorkspaceSessionsForResponse(
 
 async function enrichRecencyTimes(
   sessions: BridgeSessionSummary[],
-  service: SessionService,
+  service: SessionService | (() => SessionService),
   archiveState: SessionArchiveState,
   readOptions: Pick<
     ListWorkspaceSessionsReadOptions,
     'signal' | 'mergeLive' | 'allowSidecarWrite'
   >,
+  recencyCache?: Map<string, PersistedSessionRecencyEntry>,
+  liveSessionIds?: ReadonlySet<string>,
+  recencyInFlight?: Map<string, PersistedSessionRecencyInFlight>,
 ): Promise<Map<string, number>> {
+  readOptions.signal?.throwIfAborted();
   const persistedTimes = new Map<string, number>();
   const allowSidecarWrite =
     readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false;
+  const applyPersisted = (
+    session: BridgeSessionSummary,
+    persisted: string | undefined,
+  ) => {
+    persisted ??= session.createdAt;
+    persistedTimes.set(session.sessionId, Date.parse(persisted) || 0);
+    session.recencyAt = laterActivityTimestamp(session.recencyAt, persisted);
+  };
+  const toResolve: BridgeSessionSummary[] = [];
+  for (const session of sessions) {
+    if (recencyCache !== undefined && !liveSessionIds?.has(session.sessionId)) {
+      const cached = recencyCache.get(session.sessionId);
+      if (cached !== undefined && (!allowSidecarWrite || cached.persisted)) {
+        applyPersisted(session, cached.value);
+        continue;
+      }
+    }
+    toResolve.push(session);
+  }
+  if (toResolve.length === 0) return persistedTimes;
+  const resolvedService = typeof service === 'function' ? service() : service;
   await runWithConcurrency(
-    sessions,
+    toResolve,
     RECENCY_ENRICH_CONCURRENCY,
     async (session) => {
       let persisted: string | undefined;
+      let sidecarWriteObserved = false;
+      let sidecarReadObserved = false;
+      let sidecarUnreadableObserved = false;
+      let transientReadErrorObserved = false;
+      const cacheable =
+        recencyCache !== undefined && !liveSessionIds?.has(session.sessionId);
+      const inFlightKey =
+        cacheable && recencyInFlight !== undefined
+          ? session.sessionId.toLowerCase()
+          : undefined;
+      let inFlightState: PersistedSessionRecencyInFlight | undefined;
+      let epochBefore = 0;
+      if (inFlightKey !== undefined && recencyInFlight !== undefined) {
+        inFlightState = recencyInFlight.get(inFlightKey);
+        if (inFlightState === undefined) {
+          inFlightState = { count: 0, epoch: 0 };
+          recencyInFlight.set(inFlightKey, inFlightState);
+        }
+        inFlightState.count += 1;
+        epochBefore = inFlightState.epoch;
+      }
       try {
-        persisted = await service.getSessionRecencyAt(
-          session.sessionId,
-          archiveState,
-          {
+        persisted = await waitForQuestionTime(
+          resolvedService.getSessionRecencyAt(session.sessionId, archiveState, {
             allowSidecarWrite,
             ...(readOptions.signal ? { signal: readOptions.signal } : {}),
-          },
+            ...(cacheable
+              ? {
+                  onSidecarRead: () => {
+                    sidecarReadObserved = true;
+                  },
+                  onSidecarUnreadable: () => {
+                    sidecarUnreadableObserved = true;
+                  },
+                  onTransientReadError: () => {
+                    transientReadErrorObserved = true;
+                  },
+                }
+              : {}),
+            ...(cacheable && allowSidecarWrite
+              ? {
+                  onSidecarWrite: () => {
+                    sidecarWriteObserved = true;
+                  },
+                }
+              : {}),
+          }),
+          readOptions.signal,
         );
+        readOptions.signal?.throwIfAborted();
+        const authoritative =
+          sidecarWriteObserved ||
+          sidecarReadObserved ||
+          sidecarUnreadableObserved;
+        if (
+          cacheable &&
+          persisted !== undefined &&
+          (authoritative ||
+            (!allowSidecarWrite && !transientReadErrorObserved)) &&
+          (inFlightState === undefined || inFlightState.epoch === epochBefore)
+        ) {
+          recencyCache.set(session.sessionId, {
+            value: persisted,
+            persisted: authoritative,
+            ...(sidecarWriteObserved
+              ? { ignoreSidecarEchoUntil: Date.now() + 500 }
+              : {}),
+          });
+        }
       } catch {
         readOptions.signal?.throwIfAborted();
+      } finally {
+        if (
+          inFlightKey !== undefined &&
+          inFlightState !== undefined &&
+          recencyInFlight !== undefined
+        ) {
+          inFlightState.count -= 1;
+          if (inFlightState.count === 0) {
+            recencyInFlight.delete(inFlightKey);
+          }
+        }
       }
-      persisted ??= session.createdAt;
-      persistedTimes.set(session.sessionId, Date.parse(persisted) || 0);
-      session.recencyAt = laterActivityTimestamp(session.recencyAt, persisted);
+      applyPersisted(session, persisted);
     },
     { signal: readOptions.signal },
   );
@@ -2803,8 +3269,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
 
   if (
     readOptions.paginateMerged ||
-    options?.sortBy === 'lastUserPromptAt' ||
-    options?.sortBy === 'recencyAt' ||
+    (options?.sortBy ?? 'updatedAt') !== 'updatedAt' ||
     options?.parentSessionId !== undefined ||
     options?.sourceType !== undefined ||
     options?.conversationKind !== undefined
@@ -2865,12 +3330,9 @@ async function listWorkspaceSessionsForResponseInRuntime(
       persistedCursor !== undefined
         ? parseStorageCursorBound(persistedCursor)
         : undefined;
-    const ordered = [...cachedCatalog.sessions].sort((a, b) => {
-      const metaA = storageMetaById.get(a.sessionId);
-      const metaB = storageMetaById.get(b.sessionId);
-      if (metaA && metaB) return compareStorageMeta(metaA, metaB);
-      return 0;
-    });
+    // Both `loadAllPersistedSummaries` and `refreshPersistedCatalogFiles` keep
+    // `sessions` strictly ordered by `compareStorageMeta`.
+    const ordered = cachedCatalog.sessions;
     const afterCursor =
       bound === undefined
         ? ordered
@@ -2911,6 +3373,8 @@ async function listWorkspaceSessionsForResponseInRuntime(
       return {
         result: { sessions: pageRows, nextCursor },
         promptTimesBySessionId: cachedCatalog.promptTimesBySessionId,
+        recencyBySessionId: cachedCatalog.recencyBySessionId,
+        recencyInFlight: cachedCatalog.recencyInFlight,
       };
     }
 
@@ -2955,6 +3419,8 @@ async function listWorkspaceSessionsForResponseInRuntime(
     return {
       result: { sessions: mergedPage, nextCursor },
       promptTimesBySessionId: cachedCatalog.promptTimesBySessionId,
+      recencyBySessionId: cachedCatalog.recencyBySessionId,
+      recencyInFlight: cachedCatalog.recencyInFlight,
       liveSessionIds,
     };
   }
@@ -2970,9 +3436,18 @@ async function listWorkspaceSessionsForResponseInRuntime(
   });
   readOptions.signal?.throwIfAborted();
   const bySessionId = new Map<string, BridgeSessionSummary>();
+  const recencyBySessionId = new Map<string, PersistedSessionRecencyEntry>();
 
   for (const item of persisted.items) {
-    bySessionId.set(item.sessionId, toSummary(item));
+    bySessionId.set(item.sessionId, toSummary(item, workspaceCwd));
+    if (item.recencyAt !== undefined) {
+      recencyBySessionId.set(item.sessionId, {
+        value: item.recencyAt,
+        persisted: true,
+      });
+    } else {
+      recencyBySessionId.delete(item.sessionId);
+    }
   }
 
   await enrichPersistedSummariesSidecars(
@@ -2988,7 +3463,10 @@ async function listWorkspaceSessionsForResponseInRuntime(
     const sessions = [...bySessionId.values()];
     const nextCursor =
       persisted.nextCursor != null ? String(persisted.nextCursor) : undefined;
-    return { result: { sessions, nextCursor } };
+    return {
+      result: { sessions, nextCursor },
+      ...(recencyBySessionId.size > 0 ? { recencyBySessionId } : {}),
+    };
   }
 
   const rawFallbackLiveSessions = bridge.listWorkspaceSessions(workspaceCwd);
@@ -3027,13 +3505,17 @@ async function listWorkspaceSessionsForResponseInRuntime(
   const nextCursor =
     persisted.nextCursor != null ? String(persisted.nextCursor) : undefined;
 
-  return { result: { sessions, nextCursor }, liveSessionIds };
+  return {
+    result: { sessions, nextCursor },
+    ...(recencyBySessionId.size > 0 ? { recencyBySessionId } : {}),
+    liveSessionIds,
+  };
 }
 
 export async function listLiveWorkspaceSessionsForResponse(
   bridge: AcpSessionBridge,
   workspaceCwd: string,
-  options?: Pick<ListWorkspaceSessionsOptions, 'cursor' | 'size'>,
+  options?: Pick<ListWorkspaceSessionsOptions, 'cursor' | 'size' | 'sortBy'>,
   readOptions: {
     runtimeBaseDir?: string;
     signal?: AbortSignal;
@@ -3056,9 +3538,10 @@ export async function listLiveWorkspaceSessionsForResponse(
       Math.max(requestedSize, 1),
       MAX_SESSION_PAGE_SIZE,
     );
+    const sortBy = options?.sortBy;
     const cursorKey =
       options?.cursor !== undefined
-        ? parseLiveSessionCursor(options.cursor)
+        ? parseLiveSessionCursor(options.cursor, sortBy)
         : undefined;
     const rawLive = bridge.listWorkspaceSessions(workspaceCwd);
     readOptions.onLiveSessionsObserved?.(rawLive);
@@ -3066,8 +3549,8 @@ export async function listLiveWorkspaceSessionsForResponse(
       .filter((session) => !isHiddenCatalogSource(session.sourceType))
       .sort((a, b) =>
         compareLiveSessionCursorKeys(
-          getLiveSessionCursorKey(a),
-          getLiveSessionCursorKey(b),
+          getLiveSessionCursorKey(a, sortBy),
+          getLiveSessionCursorKey(b, sortBy),
         ),
       );
     const afterCursor =
@@ -3077,7 +3560,7 @@ export async function listLiveWorkspaceSessionsForResponse(
             (session) =>
               compareLiveSessionCursorKeys(
                 cursorKey,
-                getLiveSessionCursorKey(session),
+                getLiveSessionCursorKey(session, sortBy),
               ) < 0,
           );
     const page = afterCursor.slice(0, pageSize);
@@ -3094,7 +3577,8 @@ export async function listLiveWorkspaceSessionsForResponse(
     const nextCursor =
       page.length < afterCursor.length
         ? encodeLiveSessionCursor(
-            getLiveSessionCursorKey(page[page.length - 1]!),
+            getLiveSessionCursorKey(page[page.length - 1]!, sortBy),
+            sortBy,
           )
         : undefined;
     return {
@@ -3106,6 +3590,30 @@ export async function listLiveWorkspaceSessionsForResponse(
 
 export interface SearchWorkspaceSessionsResult {
   results: Array<{ session: BridgeSessionSummary; snippet: string }>;
+  /**
+   * The native helper hit its deadline and `results` is partial. Omitted when
+   * the scan completed, so existing clients see the previous shape.
+   */
+  timedOut?: boolean;
+  /**
+   * More persisted session files existed than the scan cap allowed, leaving
+   * older sessions unsearched. Omitted when every session file was inspected.
+   */
+  truncated?: boolean;
+}
+
+export interface SearchWorkspaceSessionsOptions {
+  maxResults?: number;
+  /** Native helper worker threads, bounded by the caller. */
+  threads?: number;
+  onProgress?: (progress: { scannedFiles: number; totalFiles: number }) => void;
+  /**
+   * Each enriched hit, as the scanner confirms it rather than after the whole
+   * workspace scan resolves. Omitting it keeps the batch-at-end behaviour.
+   */
+  onHit?: (
+    entry: SearchWorkspaceSessionsResult['results'][number],
+  ) => void | Promise<void>;
 }
 
 /**
@@ -3118,7 +3626,7 @@ export interface SearchWorkspaceSessionsResult {
 export async function searchWorkspaceSessionsForResponse(
   workspaceCwd: string,
   query: string,
-  options: { maxResults?: number } = {},
+  options: SearchWorkspaceSessionsOptions = {},
   readOptions: ListWorkspaceSessionsReadOptions = {},
 ): Promise<SearchWorkspaceSessionsResult> {
   readOptions.signal?.throwIfAborted();
@@ -3132,51 +3640,118 @@ export async function searchWorkspaceSessionsForResponse(
         ? { worktreeRoot: readOptions.worktreeRoot }
         : {}),
     });
-    const hits = await sessionService.searchSessionContent(query, {
-      ...(options.maxResults !== undefined
-        ? { maxResults: options.maxResults }
-        : {}),
-      ...(readOptions.signal ? { signal: readOptions.signal } : {}),
-    });
     const bySessionId = new Map<string, BridgeSessionSummary>();
+    const results: SearchWorkspaceSessionsResult['results'] = [];
     // Ghost hits (sessions the client's loaded catalog page doesn't carry)
     // must render with the same organization state as catalog entries —
     // pin/group/color — or they break the pin/group invariants downstream.
     const organizationSnapshot =
       await createSessionOrganizationService(workspaceCwd).readSnapshot();
     readOptions.signal?.throwIfAborted();
-    for (const hit of hits) {
+    // Shared across batches: streaming a workspace's hits incrementally must
+    // not turn into one `git rev-parse` per hit.
+    const getRuntimeRoots = createRuntimeRootsLoader(sessionService);
+    let pending: Array<
+      Awaited<
+        ReturnType<SessionService['searchSessionContent']>
+      >['hits'][number]
+    > = [];
+    let chain: Promise<void> = Promise.resolve();
+    let flushError: unknown;
+    // Session ids the scanner has already streamed. The tail flush covers only
+    // hits never streamed, so nothing is emitted twice.
+    const streamed = new Set<string>();
+    const flush = async () => {
+      const batch = pending;
+      pending = [];
+      if (batch.length === 0) return;
+      const added = new Map<string, BridgeSessionSummary>();
+      // Each lookup is an independent disk read; serialising twenty of them
+      // dominated the route's latency once the native scan itself got fast.
+      await runWithConcurrency(
+        batch,
+        PAGE_SIDECAR_CONCURRENCY,
+        async (hit) => {
+          const item = await sessionService.getSessionListItem(hit.sessionId);
+          if (item && !isHiddenCatalogSource(item.sourceType)) {
+            const summary = applyOrganization(
+              toSummary(item, workspaceCwd),
+              organizationSnapshot.sessions.get(hit.sessionId),
+            );
+            bySessionId.set(hit.sessionId, summary);
+            added.set(hit.sessionId, summary);
+          }
+        },
+        { signal: readOptions.signal },
+      );
+      await enrichPersistedSummariesSidecars(
+        added,
+        sessionService,
+        'active',
+        readOptions.signal,
+        readOptions.isSessionRetirementFenced,
+        getRuntimeRoots,
+      );
       readOptions.signal?.throwIfAborted();
-      const item = await sessionService.getSessionListItem(hit.sessionId);
-      if (item && !isHiddenCatalogSource(item.sourceType))
-        bySessionId.set(
-          hit.sessionId,
-          applyOrganization(
-            toSummary(item),
-            organizationSnapshot.sessions.get(hit.sessionId),
-          ),
-        );
+      await enrichRecencyTimes(
+        [...added.values()],
+        sessionService,
+        'active',
+        readOptions,
+      );
+      // Enrichment may replace or merge entries, so publish the enriched
+      // objects back before emitting: artifact counts, PR badges and recency
+      // timestamps must be the ones the results carry.
+      for (const [sessionId, summary] of added)
+        bySessionId.set(sessionId, summary);
+      for (const hit of batch) {
+        const session = bySessionId.get(hit.sessionId);
+        if (!session) continue;
+        const row = { session, snippet: hit.snippet };
+        results.push(row);
+        await options.onHit?.(row);
+      }
+    };
+    const schedule = () => {
+      chain = chain.then(flush).catch((error: unknown) => {
+        flushError ??= error;
+      });
+    };
+    const search = await sessionService.searchSessionContent(query, {
+      ...(options.maxResults !== undefined
+        ? { maxResults: options.maxResults }
+        : {}),
+      ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+      ...(options.threads !== undefined ? { threads: options.threads } : {}),
+      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      ...(options.onHit
+        ? {
+            onHit: (hit) => {
+              if (streamed.has(hit.sessionId)) return;
+              streamed.add(hit.sessionId);
+              pending.push(hit);
+              schedule();
+            },
+          }
+        : {}),
+      allowSidecarWrite:
+        readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false,
+    });
+    // Tail: hits the scanner confirmed before it stopped are flushed even when
+    // it timed out, so Stop no longer discards confirmed results.
+    for (const hit of search.hits) {
+      if (streamed.has(hit.sessionId)) continue;
+      streamed.add(hit.sessionId);
+      pending.push(hit);
     }
-    await enrichPersistedSummariesSidecars(
-      bySessionId,
-      sessionService,
-      'active',
-      readOptions.signal,
-      readOptions.isSessionRetirementFenced,
-    );
-    readOptions.signal?.throwIfAborted();
-    await enrichRecencyTimes(
-      [...bySessionId.values()],
-      sessionService,
-      'active',
-      readOptions,
-    );
-    const results: SearchWorkspaceSessionsResult['results'] = [];
-    for (const hit of hits) {
-      const session = bySessionId.get(hit.sessionId);
-      if (session) results.push({ session, snippet: hit.snippet });
-    }
-    return { results };
+    schedule();
+    await chain;
+    if (flushError !== undefined) throw flushError;
+    return {
+      results,
+      ...(search.timedOut ? { timedOut: true } : {}),
+      ...(search.truncated ? { truncated: true } : {}),
+    };
   });
 }
 

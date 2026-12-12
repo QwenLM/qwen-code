@@ -324,6 +324,75 @@ describe('qwen-realtime-session', () => {
     expect(session.takeTranscriptTail()).toEqual([]);
   });
 
+  it('reports the billed usage of every response.done that carries it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const socket = new FakeSocket();
+      const callbacks = {
+        onUsage: vi.fn(),
+      } satisfies QwenRealtimeCallbacks;
+      await connect(socket, callbacks);
+
+      commitFinalInput(socket, 'input-a', '你好');
+      vi.setSystemTime(1_000);
+      responseCreated(socket, 'response-a');
+      vi.setSystemTime(1_600);
+      socket.message({
+        type: 'response.done',
+        event_id: 'response-a-done',
+        response: {
+          id: 'response-a',
+          status: 'completed',
+          usage: {
+            total_tokens: 669,
+            input_tokens: 485,
+            output_tokens: 184,
+            input_tokens_details: { text_tokens: 471, audio_tokens: 14 },
+            output_tokens_details: { text_tokens: 45, audio_tokens: 139 },
+          },
+        },
+      });
+      responseCreated(socket, 'response-b');
+      responseDone(socket, 'response-b');
+      socket.message({
+        type: 'response.done',
+        event_id: 'vad-cancel-done',
+        response: {
+          status: 'cancelled',
+          status_details: { type: 'cancelled', reason: 'turn_detected' },
+          usage: { input_tokens: 20, output_tokens: 0 },
+        },
+      });
+
+      expect(callbacks.onUsage.mock.calls).toEqual([
+        [
+          {
+            usage: {
+              inputTokens: 485,
+              outputTokens: 184,
+              cachedTokens: 0,
+              totalTokens: 669,
+            },
+            durationMs: 600,
+          },
+        ],
+        [
+          {
+            usage: {
+              inputTokens: 20,
+              outputTokens: 0,
+              cachedTokens: 0,
+              totalTokens: 20,
+            },
+            durationMs: 0,
+          },
+        ],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('uses the active response when response.done omits its identifier', async () => {
     const socket = new FakeSocket();
     const callbacks = {

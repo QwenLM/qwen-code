@@ -67,6 +67,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.description.voiceModel':
     'Model used for voice transcription. Add a custom model with Voice transcription purpose, then select it here.',
 
+  'settings.category.Review': 'Review',
   'settings.category.Archived': 'Archived conversations',
   'settings.category.Desktop': 'Desktop',
   'desktopConversations.title': 'Conversations folder',
@@ -93,16 +94,57 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.footer.theme': '↑↓ Navigate  Enter Select  ESC Back',
   'settings.scope.user': 'User',
   'settings.scope.workspace': 'Workspace',
+  'settings.scope.browser': 'This browser',
+  'settings.scope.daemon': 'Daemon',
+  'settings.scope.desktop': 'Desktop',
+  'settings.scope.workspaceFileHint':
+    'Saved to this workspace (.qwen/settings.json).',
+  'settings.scope.userFileHint':
+    'Saved globally for all workspaces (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'Settings in this category are only configurable in User scope.',
+  'settings.scope.noSettingsInCategory':
+    'No configurable settings in this category.',
+  'settings.scope.switchToUser': 'Switch to User settings',
+  'settings.search.placeholder': 'Search settings…',
+  'settings.search.ariaLabel': 'Search settings',
+  'settings.search.clear': 'Clear search',
+  'settings.search.clearFilters': 'Clear filters',
+  'settings.search.resultsCount': (v) => {
+    const count = Number(v?.count ?? 0);
+    return count === 1 ? '1 matching setting' : `${count} matching settings`;
+  },
+  'settings.search.noResults':
+    'No settings match your current search or filter.',
+  'settings.filter.modifiedOnly': 'Modified only',
+  'settings.filter.noModified': (v) =>
+    `No settings have overrides in ${v?.scope ?? ''}.`,
   'settings.value.on': 'ON',
   'settings.value.off': 'OFF',
   'settings.value.unset': 'Not set',
   'settings.action.edit': 'Edit',
   'settings.action.select': 'Select',
   'settings.action.save': 'Save',
+  'settings.action.reset': 'Reset',
+  'settings.reset.ariaLabel': (v) => `Reset ${v?.label ?? ''} override`,
+  'settings.reset.unsupported': 'Resetting overrides requires a newer daemon.',
+  'settings.source.default': 'Default',
+  'settings.source.inherited': (v) => `Inherited from ${v?.scope ?? ''}`,
+  'settings.source.overriddenIn': (v) => `Overridden in ${v?.scope ?? ''}`,
+  'settings.defaultValue': (v) => `Default: ${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `(Modified in ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Also modified in ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Invalid number',
+  'settings.invalidInteger': 'Value must be a whole number.',
+  'settings.numberOutOfRange': (v) =>
+    `Value must be between ${v?.min ?? ''} and ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) => `Value must be at least ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) => `Value must be at most ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'Workspace can only tighten the user setting, not loosen it.',
   'settings.requiresRestart': 'This change requires a restart to take effect.',
+  'settings.requiresRestartHint': 'Restart required',
+  'settings.requiresRestartItems': (v) => `Pending: ${v?.items ?? ''}`,
   'settings.localControl.title': 'Local Control',
   'settings.localControl.description':
     'Continue this Qwen Code session from a phone on the same trusted network.',
@@ -121,6 +163,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'This Mac may sleep',
   'settings.localControl.urlRedacted':
     'The pairing URL is not shown here because this daemon has no bearer token. It was printed to the terminal where the daemon is running — pair from there.',
+  'settings.localControl.openDaemonStatus': 'Daemon status',
+  'settings.localControl.openConnections': 'Remote access & connections',
+  'settings.localControl.openInSettings': 'Open Local Control in Settings',
   'settings.models.title': 'Models',
   'settings.models.context': (v) => `Context: ${v?.tokens ?? ''} tokens`,
   'settings.models.credentialEnv': 'Key environment variable',
@@ -233,13 +278,48 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.value.on': '开',
   'settings.value.off': '关',
   'settings.value.unset': '未设置',
+  'settings.scope.browser': '仅本浏览器',
+  'settings.scope.daemon': '守护进程',
+  'settings.scope.desktop': '桌面应用',
+  'settings.scope.workspaceFileHint':
+    '修改将写入当前工作区的 .qwen/settings.json。',
+  'settings.scope.userFileHint':
+    '修改将写入全局配置 ~/.qwen/settings.json，对所有工作区生效。',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    '此分类中的设置仅可在“用户”作用域中配置。',
+  'settings.scope.noSettingsInCategory': '此分类下暂无可配置项。',
+  'settings.scope.switchToUser': '切换到用户设置',
+  'settings.search.placeholder': '搜索设置…',
+  'settings.search.ariaLabel': '搜索设置',
+  'settings.search.clear': '清空搜索',
+  'settings.search.clearFilters': '清除筛选',
+  'settings.search.resultsCount': (v) => `共找到 ${v?.count ?? 0} 项设置`,
+  'settings.search.noResults': '没有匹配当前搜索或筛选条件的设置项。',
+  'settings.filter.modifiedOnly': '仅看已修改',
+  'settings.filter.noModified': (v) =>
+    `当前${v?.scope ?? ''}作用域下暂无已覆盖的设置项。`,
   'settings.action.edit': '编辑',
   'settings.action.select': '选择',
   'settings.action.save': '保存',
+  'settings.action.reset': '重置',
+  'settings.reset.ariaLabel': (v) => `清除 ${v?.label ?? ''} 覆盖`,
+  'settings.reset.unsupported': '清除覆盖需要更新版本的守护进程。',
+  'settings.source.default': '默认',
+  'settings.source.inherited': (v) => `继承自${v?.scope ?? ''}`,
+  'settings.source.overriddenIn': (v) => `由${v?.scope ?? ''}覆盖`,
+  'settings.defaultValue': (v) => `默认：${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同时在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '无效数字',
+  'settings.invalidInteger': '请输入整数。',
+  'settings.numberOutOfRange': (v) =>
+    `请输入 ${v?.min ?? ''} 至 ${v?.max ?? ''} 之间的数值。`,
+  'settings.numberTooSmall': (v) => `数值不能小于 ${v?.min ?? ''}。`,
+  'settings.numberTooLarge': (v) => `数值不能大于 ${v?.max ?? ''}。`,
+  'settings.tightenOnlyHint': '工作区仅可收紧用户级设置，不能放宽。',
   'settings.requiresRestart': '此更改需要重启后才能生效。',
+  'settings.requiresRestartHint': '需重启',
+  'settings.requiresRestartItems': (v) => `待生效项：${v?.items ?? ''}`,
   'settings.localControl.title': '本地控制',
   'settings.localControl.description':
     '通过同一受信任网络中的手机继续当前 Qwen Code 会话。',
@@ -258,6 +338,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': '这台 Mac 可能进入睡眠',
   'settings.localControl.urlRedacted':
     '由于该守护进程未配置 bearer token，配对 URL 不在此显示。它已打印到运行守护进程的终端，请到该终端获取配对 URL 完成配对。',
+  'settings.localControl.openDaemonStatus': '守护进程状态',
+  'settings.localControl.openConnections': '远程访问与连接',
+  'settings.localControl.openInSettings': '在设置中打开本地控制',
   'settings.models.title': '模型',
   'settings.models.context': (v) => `上下文：${v?.tokens ?? ''} Token`,
   'settings.models.credentialEnv': '密钥环境变量',
@@ -297,6 +380,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.option.ui.chatWidth.1000': '常规',
   'settings.option.ui.chatWidth.wide': '超宽',
   'settings.category.General': '通用',
+  'settings.category.Review': '代码评审',
   'settings.category.UI': '界面',
   'settings.category.Privacy': '隐私',
   'settings.category.Model': '模型',
@@ -701,10 +785,53 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.action.edit': 'Изменить',
   'settings.action.select': 'Выбрать',
   'settings.action.save': 'Сохранить',
+  'settings.scope.browser': 'Этот браузер',
+  'settings.scope.daemon': 'Демон',
+  'settings.scope.desktop': 'Приложение',
+  'settings.scope.workspaceFileHint':
+    'Сохраняется в эту рабочую область (.qwen/settings.json).',
+  'settings.scope.userFileHint':
+    'Сохраняется глобально для всех рабочих областей (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'Настройки в этой категории доступны только в пользовательской области.',
+  'settings.scope.noSettingsInCategory':
+    'В этой категории нет доступных настроек.',
+  'settings.scope.switchToUser': 'Перейти к пользовательским настройкам',
+  'settings.search.placeholder': 'Поиск настроек…',
+  'settings.search.ariaLabel': 'Поиск настроек',
+  'settings.search.clear': 'Очистить поиск',
+  'settings.search.clearFilters': 'Сбросить фильтры',
+  'settings.search.resultsCount': (v) => `Найдено настроек: ${v?.count ?? 0}`,
+  'settings.search.noResults':
+    'Нет настроек, соответствующих текущему поиску или фильтру.',
+  'settings.filter.modifiedOnly': 'Только изменённые',
+  'settings.filter.noModified': (v) =>
+    `В области «${v?.scope ?? ''}» нет переопределённых настроек.`,
+  'settings.action.reset': 'Сбросить',
+  'settings.reset.ariaLabel': (v) =>
+    `Сбросить переопределение «${v?.label ?? ''}»`,
+  'settings.reset.unsupported':
+    'Для сброса переопределений требуется более новая версия демона.',
+  'settings.source.default': 'По умолчанию',
+  'settings.source.inherited': (v) => `Унаследовано из «${v?.scope ?? ''}»`,
+  'settings.source.overriddenIn': (v) => `Переопределено в «${v?.scope ?? ''}»`,
+  'settings.defaultValue': (v) => `По умолчанию: ${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `(Изменено в ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Также изменено в ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Некорректное число',
+  'settings.invalidInteger': 'Введите целое число.',
+  'settings.numberOutOfRange': (v) =>
+    `Значение должно быть от ${v?.min ?? ''} до ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) =>
+    `Значение должно быть не меньше ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) =>
+    `Значение должно быть не больше ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'Рабочая область может только ужесточить пользовательскую настройку.',
   'settings.requiresRestart': 'Это изменение вступит в силу после перезапуска.',
+  'settings.requiresRestartHint': 'Нужен перезапуск',
+  'settings.requiresRestartItems': (v) =>
+    `Ожидают перезапуска: ${v?.items ?? ''}`,
   'settings.localControl.title': 'Local Control',
   'settings.localControl.description':
     'Продолжите эту сессию Qwen Code с телефона в той же доверенной сети.',
@@ -723,6 +850,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'Этот Mac может уснуть',
   'settings.localControl.urlRedacted':
     'URL сопряжения здесь не показан, потому что у этого демона нет bearer token. Он напечатан в терминале, где запущен демон — сопрягите оттуда.',
+  'settings.localControl.openDaemonStatus': 'Состояние демона',
+  'settings.localControl.openConnections': 'Удалённый доступ и подключения',
+  'settings.localControl.openInSettings': 'Открыть Local Control в настройках',
   'settings.models.title': 'Модели',
   'settings.models.context': (v) => `Контекст: ${v?.tokens ?? ''} токенов`,
   'settings.models.credentialEnv': 'Переменная окружения ключа',
@@ -775,6 +905,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.description.visionModel':
     'Модель с поддержкой изображений, используемая как мост зрения. Оставьте пустым для автовыбора.',
   'settings.category.General': 'Общие',
+  'settings.category.Review': 'Ревью',
   'settings.category.UI': 'Интерфейс',
   'settings.category.Privacy': 'Конфиденциальность',
   'settings.category.Model': 'Модель',
@@ -1104,15 +1235,55 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.footer.theme': '↑↓ للتنقل  Enter للاختيار  ESC للرجوع',
   'settings.scope.user': 'المستخدم',
   'settings.scope.workspace': 'مساحة العمل',
+  'settings.scope.browser': 'هذا المتصفح',
+  'settings.scope.daemon': 'الخادم الخفي',
+  'settings.scope.desktop': 'تطبيق سطح المكتب',
+  'settings.scope.workspaceFileHint':
+    'يُحفظ في مساحة العمل هذه (.qwen/settings.json).',
+  'settings.scope.userFileHint':
+    'يُحفظ بشكل عام لجميع مساحات العمل (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'لا تتوفر إعدادات هذه الفئة إلا في نطاق المستخدم.',
+  'settings.scope.noSettingsInCategory':
+    'لا توجد إعدادات قابلة للتعديل في هذه الفئة.',
+  'settings.scope.switchToUser': 'التبديل إلى إعدادات المستخدم',
+  'settings.search.placeholder': 'ابحث في الإعدادات…',
+  'settings.search.ariaLabel': 'البحث في الإعدادات',
+  'settings.search.clear': 'مسح البحث',
+  'settings.search.clearFilters': 'مسح الفلاتر',
+  'settings.search.resultsCount': (v) =>
+    `تم العثور على ${v?.count ?? 0} إعدادات مطابقة`,
+  'settings.search.noResults': 'لا توجد إعدادات تطابق البحث أو الفلتر الحالي.',
+  'settings.filter.modifiedOnly': 'المعدّلة فقط',
+  'settings.filter.noModified': (v) =>
+    `لا توجد إعدادات مخصّصة في نطاق ${v?.scope ?? ''}.`,
   'settings.value.on': 'مفعّل',
   'settings.value.off': 'معطّل',
   'settings.action.edit': 'تعديل',
   'settings.action.select': 'اختيار',
   'settings.action.save': 'حفظ',
+  'settings.action.reset': 'إعادة تعيين',
+  'settings.reset.ariaLabel': (v) => `إعادة تعيين تخصيص ${v?.label ?? ''}`,
+  'settings.reset.unsupported':
+    'تتطلب إعادة تعيين التخصيصات إصداراً أحدث من الخادم الخفي.',
+  'settings.source.default': 'افتراضي',
+  'settings.source.inherited': (v) => `موروث من ${v?.scope ?? ''}`,
+  'settings.source.overriddenIn': (v) => `مخصّص في ${v?.scope ?? ''}`,
+  'settings.defaultValue': (v) => `الافتراضي: ${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `(معدّل في ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(معدّل أيضاً في ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'رقم غير صالح',
+  'settings.invalidInteger': 'يجب أن تكون القيمة عدداً صحيحاً.',
+  'settings.numberOutOfRange': (v) =>
+    `يجب أن تكون القيمة بين ${v?.min ?? ''} و ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) => `يجب ألا تقل القيمة عن ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) => `يجب ألا تزيد القيمة عن ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'يمكن لمساحة العمل تشديد إعداد المستخدم فقط، لا تخفيفه.',
   'settings.requiresRestart': 'يتطلب هذا التغيير إعادة التشغيل لتفعيله.',
+  'settings.requiresRestartHint': 'يتطلب إعادة تشغيل',
+  'settings.requiresRestartItems': (v) =>
+    `بانتظار إعادة التشغيل: ${v?.items ?? ''}`,
   'settings.localControl.title': 'التحكم المحلي',
   'settings.localControl.description':
     'تابع جلسة Qwen Code هذه من هاتف على نفس الشبكة الموثوقة.',
@@ -1131,6 +1302,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'قد يدخل جهاز Mac هذا في وضع السكون',
   'settings.localControl.urlRedacted':
     'لا يُعرض رابط الاقتران هنا لأن هذا الخادم الخفي لا يملك bearer token. تم طباعته في الطرفية التي يعمل بها الخادم الخفي — أتمّ الاقتران من هناك.',
+  'settings.localControl.openDaemonStatus': 'حالة الخادم الخفي',
+  'settings.localControl.openConnections': 'الوصول عن بُعد والاتصالات',
+  'settings.localControl.openInSettings': 'فتح التحكم المحلي في الإعدادات',
   'settings.models.title': 'النماذج',
   'settings.models.context': (v) => `السياق: ${v?.tokens ?? ''} رمز`,
   'settings.models.credentialEnv': 'متغير بيئة المفتاح',
@@ -1166,6 +1340,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.option.ui.chatWidth.1000': 'عادي',
   'settings.option.ui.chatWidth.wide': 'عريض جداً',
   'settings.category.General': 'عام',
+  'settings.category.Review': 'المراجعة',
   'settings.category.UI': 'الواجهة',
   'settings.category.Privacy': 'الخصوصية',
   'settings.category.Model': 'النموذج',

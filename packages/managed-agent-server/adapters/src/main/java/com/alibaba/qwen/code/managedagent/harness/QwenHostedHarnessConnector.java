@@ -22,7 +22,9 @@ import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.ManagedSessionInstructions;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.AgentDefinitionCompiler;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -82,6 +84,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     private final ManagedAgentDefinitionStore definitions;
     @Autowired
     private ManagedSessionSkills sessionSkills;
+    @Autowired(required = false)
+    private ManagedSessionInstructions sessionInstructions;
     private final ManagedSessionStore resources;
     @Autowired
     private ObjectMapper extensionJson;
@@ -120,6 +124,10 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     public void configureSessionSkills(ManagedSessionSkills skills) {
         this.sessionSkills = skills;
+    }
+
+    public void configureSessionInstructions(ManagedSessionInstructions instructions) {
+        this.sessionInstructions = instructions;
     }
 
     <T> T withPlacement(PoolCall call, Supplier<T> action) {
@@ -2024,6 +2032,12 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 builder.agentDefinition(definition);
             }
             builder.sessionSkillsRef(sessionSkillsRef(session, true)).initialSelection(initialSelection(session));
+            if (sessionInstructions != null && sessionStore.isEnabled() && feature(HarnessFeature.MANAGED_INSTRUCTIONS)) {
+                var pinned = sessionInstructions.pin(session.tenantId(), session.sessionId(),
+                        session.workspace() == null ? workspaceId : session.workspace().getWorkspaceId());
+                builder.workspaceInstructionsRef(resourceRef(pinned.workspace()))
+                        .userInstructionsRef(resourceRef(pinned.user()));
+            }
             StoreModels.SessionLineage lineage = sessions.findChildLineage(
                     session.tenantId(), session.sessionId());
             if (lineage != null) {
@@ -2671,6 +2685,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private Map<String, Object> initialSelection(SessionRecord session) {
         return sessionSkills == null ? null : sessionSkills.initialSelection(session.tenantId(), session.sessionId());
+    }
+
+    private static Map<String, Object> resourceRef(ToolResultResourceRef ref) {
+        return ref == null ? null : Map.of("resourceId", ref.resourceId(), "kind", ref.kind(),
+                "schemaVersion", ref.schemaVersion(), "byteLength", ref.byteLength(), "digest", ref.digest());
     }
 
     private Map<String, Object> sessionSkillsRef(SessionRecord session, boolean create) {

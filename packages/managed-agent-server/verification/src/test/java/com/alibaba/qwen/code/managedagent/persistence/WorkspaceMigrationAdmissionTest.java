@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -123,6 +124,42 @@ class WorkspaceMigrationAdmissionTest {
         jdbc.update("DELETE FROM ma_storage_owner WHERE physical_id = ?", PHYSICAL);
         transaction.executeWithoutResult(status ->
                 WorkspaceMigrationAdmission.requirePhysicalOpenForAdmission(jdbc, TENANT, STORAGE));
+    }
+
+    @Test
+    void externalPhysicalOpenReadsMaStorageOnceAndRefusesUnregisteredRows() {
+        var traced = new StoreLockTrace(new DriverManagerDataSource("jdbc:h2:mem:storage-ext-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", ""));
+        ManagedSchema.initialize(traced);
+        var tracedJdbc = new ManagedSchemaJdbcTemplate(traced);
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(traced));
+        var reg = new ExternalStorageRegistry.RegisteredExternalStorage("provider", "key", 1L,
+                STORAGE, "/work/alias", "/work");
+        String json = "{\"identity\":{\"providerId\":\"provider\",\"physicalKey\":\"key\","
+                + "\"registrationRevision\":1},\"alias\":{\"tenantWorkspaceId\":\"" + STORAGE
+                + "\",\"aliasPath\":\"/work/alias\",\"mountRoot\":\"/work\"}}";
+        tracedJdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id, storage_kind,"
+                        + " registration_state, registration_revision, registration_json)"
+                        + " VALUES (?, ?, ?, 'EXTERNAL', 'REGISTERED', 1, ?)",
+                TENANT, STORAGE, reg.ownerKey(), json);
+        tracedJdbc.update("INSERT INTO ma_storage_owner (physical_id, tenant_id, storage_id,"
+                        + " storage_kind, mount_root, mount_revision, mount_state)"
+                        + " VALUES (?, ?, ?, 'EXTERNAL', '/work', 1, 'UNVERIFIED')",
+                reg.ownerKey(), TENANT, STORAGE);
+        traced.clear();
+        tx.executeWithoutResult(status -> WorkspaceMigrationAdmission.requirePhysicalOpenForRead(tracedJdbc, TENANT, STORAGE));
+        var storageReads = traced.events().stream()
+                .filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql)
+                .filter(sql -> sql.contains(" from ma_storage ")).toList();
+        assertThat(storageReads).hasSize(1);
+
+        tracedJdbc.update("UPDATE ma_storage SET registration_state = 'RETIRING' WHERE tenant_id = ? AND storage_id = ?",
+                TENANT, STORAGE);
+        assertThatThrownBy(() -> tx.executeWithoutResult(status ->
+                WorkspaceMigrationAdmission.requirePhysicalOpenForRead(tracedJdbc, TENANT, STORAGE)))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .satisfies(error -> assertThat(((RuntimeBrokerException) error).getCode()).isEqualTo("workspace_unavailable"));
     }
 
     private void assertPhysicalBlocked() {

@@ -641,10 +641,19 @@ describe('runReply', () => {
       { sha: HEAD, text: `${'😀'.repeat(299)}…` },
     ]);
     expect(Date.parse(first[0].at)).not.toBeNaN();
+    expect(
+      state().activity?.events.filter((e) => e.kind === 'needsHuman'),
+    ).toHaveLength(1);
     // The same plan run again lists nothing twice.
     reply(plan);
     expect(state().needsHuman).toEqual(first);
+    expect(
+      state().activity?.events.filter((e) => e.kind === 'needsHuman'),
+    ).toHaveLength(1);
     reply({ needsHuman: ['IC_9: a design call'] }, false);
+    expect(
+      state().activity?.events.filter((e) => e.kind === 'needsHuman'),
+    ).toHaveLength(2);
     expect(state().needsHuman!.map(({ text }) => text)).toEqual([
       'Test: fails again after [2J its re-run',
       `${'😀'.repeat(299)}…`,

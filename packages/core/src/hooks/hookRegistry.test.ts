@@ -582,6 +582,14 @@ describe('HookRegistry', () => {
         ).toEqual(['Bash(rm *)', 'Bash(git *)']);
       });
 
+      it('merges a copy whose if is malformed with the copy without one', async () => {
+        const registry = await register([
+          { type: HookType.Command, command: 'guard.sh' },
+          { type: HookType.Command, command: 'guard.sh', if: 'Bash(rm *' },
+        ]);
+        expect(registry.getAllHooks()).toHaveLength(1);
+      });
+
       it('warns about an onFailure that is not continue or block', async () => {
         const registry = await register([
           { type: HookType.Command, command: 'guard.sh', onFailure: 'Block' },

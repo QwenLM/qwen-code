@@ -11,8 +11,7 @@ import { managedSessionStoreFetch } from '@qwen-code/qwen-code-core/managed-runt
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import { isServeDebugMode } from './debug-mode.js';
 
-/** When the work poll received the prompt, in epoch milliseconds. */
-export const HOSTED_TURN_RECEIVED_HEADER = 'x-qwen-turn-received-at';
+export { HOSTED_TURN_RECEIVED_HEADER } from './hosted-harness-contract.js';
 const LOOP_DELAY_INTERVAL_MS = 5_000;
 
 interface HostedTiming {

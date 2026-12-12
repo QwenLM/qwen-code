@@ -54,6 +54,41 @@ public class ManagedAgentPropertiesTest {
     }
 
     @Test
+    void actionParkingIdleDelayBindsInSecondsAndEnforcesRange() {
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .withPropertyValues(
+                        "qwen.managed-agent.wake-dispatch.enabled=true",
+                        "qwen.managed-agent.action-parking.enabled=true",
+                        "qwen.managed-agent.action-parking.idle-delay=45")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    var properties = started.getBean(ManagedAgentProperties.class);
+                    assertThat(properties.getActionParking().isEnabled()).isTrue();
+                    assertThat(properties.getActionParking().getIdleDelay())
+                            .isEqualTo(Duration.ofSeconds(45));
+                });
+
+        var tooShort = new ManagedAgentProperties();
+        tooShort.getActionParking().setIdleDelay(Duration.ofMillis(999));
+        assertThatThrownBy(tooShort::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("action-parking.idle-delay");
+
+        var tooLong = new ManagedAgentProperties();
+        tooLong.getActionParking().setIdleDelay(Duration.ofMinutes(10).plusSeconds(1));
+        assertThatThrownBy(tooLong::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("action-parking.idle-delay");
+
+        var atBounds = new ManagedAgentProperties();
+        atBounds.getActionParking().setIdleDelay(Duration.ofSeconds(1));
+        assertThatCode(atBounds::validateWorkspaceFiles).doesNotThrowAnyException();
+        atBounds.getActionParking().setIdleDelay(Duration.ofMinutes(10));
+        assertThatCode(atBounds::validateWorkspaceFiles).doesNotThrowAnyException();
+    }
+
+    @Test
     void generatedAccessorsKeepNestedBindingAndInternalStatePrivate() {
         new ApplicationContextRunner()
                 .withUserConfiguration(PropertiesConfiguration.class)
@@ -370,10 +405,10 @@ public class ManagedAgentPropertiesTest {
         }
         // The walk must not pass vacuously: extracting a group out of
         // the properties class empties it and the millisecond
-        // exceptions would go unchecked. 42 is the current field
+        // exceptions would go unchecked. 44 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(42);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(44);
     }
 
     @Test
@@ -615,10 +650,28 @@ public class ManagedAgentPropertiesTest {
         // cadence.
         assertThat(applicationYmlValues()).containsEntry(
                 "qwen.managed-agent.events.materialize-interval", "100ms");
+        assertThat(new ManagedAgentProperties().getEvents()
+                .getDeltaMaterializeDelay())
+                .isEqualTo(java.time.Duration.ofSeconds(2));
+        assertThat(applicationYmlValues()).containsEntry(
+                "qwen.managed-agent.events.delta-materialize-delay", "2s");
         // An empty fragment matches every schedule attribute on every
         // declared method, so any reintroduced @Scheduled — package-private
         // or repeated — fails here.
         assertThat(schedulesOn(MessageMaterializer.class, "")).isEmpty();
+    }
+
+    @Test
+    public void deltaMaterializeDelayAcceptsZeroAndRejectsNegative() {
+        ManagedAgentProperties zero = new ManagedAgentProperties();
+        zero.getEvents().setDeltaMaterializeDelay(java.time.Duration.ZERO);
+        assertThatCode(zero::validateWorkspaceFiles).doesNotThrowAnyException();
+
+        ManagedAgentProperties negative = new ManagedAgentProperties();
+        negative.getEvents().setDeltaMaterializeDelay(java.time.Duration.ofMillis(-1));
+        assertThatThrownBy(negative::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("delta-materialize-delay");
     }
 
     @Test

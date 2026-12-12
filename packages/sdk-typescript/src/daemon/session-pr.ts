@@ -22,6 +22,9 @@ export const MAX_SESSION_PR_ISSUES = 10;
 /** Failing check names kept per PR activity snapshot. */
 export const MAX_SESSION_PR_FAILING_CHECKS = 5;
 
+/** Approving reviewer logins kept per PR activity snapshot. */
+export const MAX_SESSION_PR_APPROVED_BY = 5;
+
 export interface SessionMetadataInput {
   displayName?: string;
   /** Best-effort initial title for a session without a custom title. */
@@ -176,6 +179,21 @@ function isDaemonSessionPrActivity(
       v['reviewDecision'] === 'approved' ||
       v['reviewDecision'] === 'changes_requested' ||
       v['reviewDecision'] === 'review_required') &&
+    (v['approvedBy'] === undefined ||
+      (Array.isArray(v['approvedBy']) &&
+        v['approvedBy'].length <= MAX_SESSION_PR_APPROVED_BY &&
+        v['approvedBy'].every(
+          (login) =>
+            typeof login === 'string' &&
+            login.length > 0 &&
+            login.length <= 100 &&
+            !hasControlCharacter(login),
+        ))) &&
+    (v['approvedByTotal'] === undefined ||
+      (typeof v['approvedByTotal'] === 'number' &&
+        Number.isInteger(v['approvedByTotal']) &&
+        v['approvedByTotal'] > 0 &&
+        v['approvedByTotal'] <= 10_000)) &&
     (v['failingChecks'] === undefined ||
       (Array.isArray(v['failingChecks']) &&
         v['failingChecks'].length <= MAX_SESSION_PR_FAILING_CHECKS &&

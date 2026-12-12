@@ -203,6 +203,11 @@ export function WorkspaceDetailsTooltip({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const hoverSuppressedRef = useRef(hoverSuppressed);
   hoverSuppressedRef.current = hoverSuppressed;
+  // Suppression targets hover only. This popover carries actions with no
+  // action-sheet equivalent (open folder, terminal, sessions breakdown), and an
+  // open drawer is a layout state a desktop keyboard user also reaches, so a
+  // click/keyboard open must stay available there.
+  const openedByHoverRef = useRef(false);
   // The picker's state is mirrored in a ref because Radix focuses the picker
   // as it opens: the focus/blur handlers that follow must already see it as
   // open, or they close the details out from under the picker.
@@ -267,12 +272,14 @@ export function WorkspaceDetailsTooltip({
     () => window.clearTimeout(closeTimerRef.current),
     [],
   );
-  const openAfterDelay = () => {
+  const openAfterDelay = (byHover = true) => {
     cancelClose();
-    if (hoverSuppressedRef.current || open) return;
+    if ((byHover && hoverSuppressedRef.current) || open) return;
     window.clearTimeout(openTimerRef.current);
     openTimerRef.current = window.setTimeout(() => {
-      if (!hoverSuppressedRef.current) setOpen(true);
+      if (byHover && hoverSuppressedRef.current) return;
+      openedByHoverRef.current = byHover;
+      setOpen(true);
     }, 300);
   };
   const close = useCallback(
@@ -307,7 +314,7 @@ export function WorkspaceDetailsTooltip({
       cancelClose();
     }
     if (!hoverSuppressed || !open || pickerOpenRef.current) return;
-    close(false);
+    if (openedByHoverRef.current) close(false);
   }, [cancelClose, close, hoverSuppressed, open]);
   const closeAfterDelay = () => {
     window.clearTimeout(openTimerRef.current);
@@ -370,9 +377,14 @@ export function WorkspaceDetailsTooltip({
   return (
     <Popover
       open={open}
-      onOpenChange={(nextOpen) =>
-        nextOpen ? !hoverSuppressed && setOpen(true) : close(!hoverSuppressed)
-      }
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          close(!hoverSuppressed);
+          return;
+        }
+        openedByHoverRef.current = false;
+        setOpen(true);
+      }}
     >
       <PopoverAnchor
         ref={anchorRef}
@@ -395,7 +407,7 @@ export function WorkspaceDetailsTooltip({
           lastPointerDownTypeRef.current = null;
           if (pointerType === 'touch') return;
           if (event.currentTarget.contains(event.target as Node)) {
-            openAfterDelay();
+            openAfterDelay(false);
           }
         }}
         onBlur={(event) => {
@@ -494,10 +506,10 @@ export function WorkspaceDetailsTooltip({
         )}
         {branch &&
           (gitActions ? (
-            // Nested layer: both contents carry the same popover z-index, and
-            // the picker's portal mounts after this popover's, so it paints on
-            // top by document order alone. Portal something between the two
-            // and that order no longer holds.
+            // Nested layer: on desktop both popovers share --web-shell-popover-z-index
+            // and rely on portal mount order; on narrow/touch viewports the branch
+            // picker opens as a Drawer whose z-index explicitly exceeds
+            // --web-shell-popover-z-index so it still paints above this card.
             <BranchPickerPopover
               open={pickerOpen}
               onOpenChange={handlePickerOpenChange}

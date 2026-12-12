@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.140.0",
+    "version": "1.141.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -1736,6 +1736,181 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/agents/workspaces/{workspaceId}/instructions": {
+      "parameters": [
+        {
+          "name": "workspaceId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "getWorkspaceInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Requires an authenticated actor with a read grant on the root Workspace. Returns the instructions new Sessions bound to the Workspace pin at admission; all fields are null until the record is first set or imported.",
+        "responses": {
+          "200": {
+            "description": "Workspace instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedWorkspaceInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      },
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "setWorkspaceInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Requires an authenticated actor with an operator grant on the root Workspace. Replaces the Workspace instructions with optimistic concurrency on expectedRevision (null for a record never set), either with the given text or, with importFromWorkspace, with the QWEN.md and AGENTS.md files read from the Workspace root now. Only Sessions admitted afterwards use the new text; the repository files are not changed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedWorkspaceInstructionsCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored Workspace instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedWorkspaceInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/agents/me/instructions": {
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "getUserInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Returns the authenticated actor's own user instructions; both fields are null when the actor has never set them.",
+        "responses": {
+          "200": {
+            "description": "The actor's user instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedUserInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      },
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "setUserInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Replaces the authenticated actor's own user instructions with optimistic concurrency on expectedRevision (null for a record never set). Sessions the actor owns that start afterwards pin the text, before the Workspace instructions; an empty text also turns off the tenant default for them. Anyone who can read such a Session can see the effect of the text, so it should hold preferences, not secrets.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedInstructionsCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored user instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedUserInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       }
@@ -19762,6 +19937,84 @@
           }
         },
         "required": ["settingsRevision", "configuredKeys"]
+      },
+      "ManagedWorkspaceInstructionsCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "Complete instruction text, at most 64 KiB of UTF-8, injected as-is. An empty text means no instructions."
+          },
+          "importFromWorkspace": {
+            "const": true,
+            "description": "Read QWEN.md and AGENTS.md from the Workspace root now and store them with source IMPORTED. Storage this server cannot read is refused with 409 workspace_files_unsupported."
+          }
+        },
+        "oneOf": [
+          {
+            "required": ["text"]
+          },
+          {
+            "required": ["importFromWorkspace"]
+          }
+        ]
+      },
+      "ManagedInstructionsCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "expectedRevision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "Complete instruction text, at most 64 KiB of UTF-8, injected as-is. An empty text means no instructions."
+          }
+        }
+      },
+      "ManagedWorkspaceInstructions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "source", "text"],
+        "properties": {
+          "revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "source": {
+            "type": ["string", "null"],
+            "enum": ["API", "IMPORTED", null],
+            "description": "API when set through the API, IMPORTED when read from the Workspace files."
+          },
+          "text": {
+            "type": ["string", "null"]
+          }
+        }
+      },
+      "ManagedUserInstructions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "text"],
+        "properties": {
+          "revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "text": {
+            "type": ["string", "null"]
+          }
+        }
       },
       "ManagedExtensionPackageSettingsCommand": {
         "type": "object",

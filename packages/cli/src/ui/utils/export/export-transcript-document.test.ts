@@ -59,12 +59,17 @@ describe('ExportTranscriptDocumentV1', () => {
   it('keeps the persisted trigger source without surrounding metadata', () => {
     const automaticText =
       '/loop 5m retain the trigger presentation in an export';
+    const automaticModelText =
+      '<cron-trigger>internal model-only cron instruction</cron-trigger>';
     const ordinaryText = 'An ordinary human input remains ordinary.';
+    const goalText = 'Continue the goal without a cron label';
+    const goalModelText =
+      '<goal-runtime>internal model-only goal instruction</goal-runtime>';
     const document = createExportTranscriptDocumentV2(
       [
         record('automatic', null, {
           subtype: 'cron',
-          message: { role: 'user', parts: [{ text: automaticText }] },
+          message: { role: 'user', parts: [{ text: automaticModelText }] },
           systemPayload: { displayText: automaticText, note: CANARY },
         }),
         record('ordinary', 'automatic', {
@@ -74,10 +79,10 @@ describe('ExportTranscriptDocumentV1', () => {
           subtype: 'goal_runtime',
           message: {
             role: 'user',
-            parts: [{ text: 'Continue the goal without a cron label' }],
+            parts: [{ text: goalModelText }],
           },
           systemPayload: {
-            displayText: 'Continue the goal without a cron label',
+            displayText: goalText,
           },
         }),
       ],
@@ -91,9 +96,7 @@ describe('ExportTranscriptDocumentV1', () => {
       (block) => block.kind === 'user' && block.text === ordinaryText,
     );
     const goal = document.blocks.find(
-      (block) =>
-        block.kind === 'user' &&
-        block.text === 'Continue the goal without a cron label',
+      (block) => block.kind === 'user' && block.text === goalText,
     );
     if (!automatic || !ordinary || !goal) {
       throw new Error('User projection is missing');
@@ -104,7 +107,10 @@ describe('ExportTranscriptDocumentV1', () => {
     expect(metadata).toEqual({ source: 'cron' });
     expect(goal).not.toHaveProperty('meta');
     expect(ordinary).not.toHaveProperty('meta');
-    expect(JSON.stringify(document)).not.toContain(CANARY);
+    const serialized = JSON.stringify(document);
+    expect(serialized).not.toContain(CANARY);
+    expect(serialized).not.toContain(automaticModelText);
+    expect(serialized).not.toContain(goalModelText);
     expect(() =>
       assertExportTranscriptDocumentV2({
         ...document,
@@ -115,11 +121,13 @@ describe('ExportTranscriptDocumentV1', () => {
 
   it('preserves the V1 envelope and rejects newly injected metadata', () => {
     const automaticText = '/loop keep the legacy export presentation';
+    const automaticModelText =
+      '<cron-trigger>internal model-only legacy cron instruction</cron-trigger>';
     const document = createExportTranscriptDocumentV1(
       [
         record('legacy-cron', null, {
           subtype: 'cron',
-          message: { role: 'user', parts: [{ text: automaticText }] },
+          message: { role: 'user', parts: [{ text: automaticModelText }] },
           systemPayload: { displayText: automaticText },
         }),
       ],
@@ -132,6 +140,7 @@ describe('ExportTranscriptDocumentV1', () => {
     if (!automatic) throw new Error('User projection is missing');
     expect(document.schemaVersion).toBe(1);
     expect(automatic).not.toHaveProperty('meta');
+    expect(JSON.stringify(document)).not.toContain(automaticModelText);
     assertExportTranscriptDocumentV1(document);
     expect(() =>
       assertExportTranscriptDocumentV1({

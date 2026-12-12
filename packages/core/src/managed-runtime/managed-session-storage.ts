@@ -146,6 +146,16 @@ export interface ManagedSessionWakeStamp {
 }
 
 /**
+ * The bodies the authority parsed for a transaction it appends: the records
+ * carry these same objects, so a store need not parse them again.
+ */
+export interface ManagedSessionParsedTransaction {
+  readonly events: readonly ManagedSessionEvent[];
+  readonly marker: ManagedSessionCommitMarker;
+  readonly commitDigest: string;
+}
+
+/**
  * Physical writer for one Managed Session journal.
  *
  * A semantic transaction is handed to the store as one batch. The local JSONL
@@ -154,7 +164,10 @@ export interface ManagedSessionWakeStamp {
  */
 export interface ManagedSessionJournalHandle
   extends ManagedSessionJournalReader {
-  appendTransaction(records: readonly unknown[]): Promise<void>;
+  appendTransaction(
+    records: readonly unknown[],
+    parsed?: ManagedSessionParsedTransaction,
+  ): Promise<void>;
   /**
    * Reads committed events after `afterSequence` (up to `limit`) directly from
    * the durable store. Present when the store can serve evicted events (such as

@@ -113,6 +113,7 @@ let baseUrl = 'http://127.0.0.1:1234';
 let token: string | undefined;
 let ownerKey = 'workspace-a:session-a';
 let streamPath = 'voice/stream';
+let sessionId: string | undefined;
 
 /** Decode a `qwen-bearer.<base64url>` subprotocol back to the raw token. */
 function decodeBearerSubprotocol(proto: string): string {
@@ -130,6 +131,7 @@ function TestHost() {
     baseUrl,
     token,
     target: { ownerKey, streamPath },
+    sessionId,
     onFinal,
     onError,
     onUnexpectedClose,
@@ -167,6 +169,7 @@ beforeEach(() => {
   token = undefined;
   ownerKey = 'workspace-a:session-a';
   streamPath = 'voice/stream';
+  sessionId = undefined;
   MockWebSocket.latest = undefined;
   MockAudioContext.latest = undefined;
   MockAudioContext.latestProcessor = undefined;
@@ -602,6 +605,30 @@ describe('useVoiceCapture', () => {
 
     expect(ws.sent).toEqual([]);
     expect(capture?.status).toBe('idle');
+  });
+
+  it('names the session in stop so the daemon can record dictation usage', async () => {
+    sessionId = 'session-a';
+    const result = await renderHookHost();
+
+    await act(async () => {
+      result.start();
+    });
+    const ws = MockWebSocket.latest;
+    if (!ws) throw new Error('WebSocket was not created');
+    ws.readyState = 0;
+    await act(async () => {
+      result.stop();
+    });
+    ws.readyState = MockWebSocket.OPEN;
+    await act(async () => {
+      ws.onopen?.();
+    });
+
+    expect(ws.sent).toEqual([
+      JSON.stringify({ type: 'start' }),
+      JSON.stringify({ type: 'stop', sessionId: 'session-a' }),
+    ]);
   });
 
   it('clears the start timeout when stop is deferred until connect', async () => {

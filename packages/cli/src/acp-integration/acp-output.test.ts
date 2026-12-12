@@ -6,7 +6,7 @@
 
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createAcpOutput } from './acp-output.js';
+import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
 
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -160,5 +160,24 @@ describe('ACP EOF output', () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(native.destroyed).toBe(false);
     native.destroy();
+  });
+});
+
+describe('emitAcpConfigWarnings', () => {
+  it('seeds bootstrap warnings and deduplicates across per-session configs', () => {
+    const written: string[] = [];
+    const write = (line: string) => written.push(line);
+    const bootstrap = { getWarnings: () => ['bootstrap-warning'] };
+    const session1 = {
+      getWarnings: () => ['bootstrap-warning', 'legacy-import-notice'],
+    };
+    const session2 = {
+      getWarnings: () => ['legacy-import-notice', 'divergence-warning'],
+    };
+
+    const seen = emitAcpConfigWarnings(session1, undefined, bootstrap, write);
+    emitAcpConfigWarnings(session2, seen, bootstrap, write);
+
+    expect(written).toEqual(['legacy-import-notice\n', 'divergence-warning\n']);
   });
 });

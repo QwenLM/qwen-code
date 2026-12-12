@@ -33,15 +33,18 @@ final class AgentEventJournal {
     private final JdbcTemplate jdbc;
     private final Clock clock;
     private final CommittedEventPublisher eventPublisher;
+    private final long deltaMaterializeDelayMs;
 
     AgentEventJournal(AgentStoreRows storeRows,
             JdbcTemplate jdbc,
             Clock clock,
-            CommittedEventPublisher eventPublisher) {
+            CommittedEventPublisher eventPublisher,
+            long deltaMaterializeDelayMs) {
         this.storeRows = storeRows;
         this.jdbc = jdbc;
         this.clock = clock;
         this.eventPublisher = eventPublisher;
+        this.deltaMaterializeDelayMs = Math.max(0L, deltaMaterializeDelayMs);
         this.eventMapper = (result, row) ->
                 new EventRecord(result.getString("tenant_id"),
                         result.getString("session_id"),
@@ -205,9 +208,10 @@ final class AgentEventJournal {
             long now) {
         List<EventRecord> records = new ArrayList<>();
         long next = sequence;
-        Identity previous = events.isEmpty() ? null
+        Identity initialPrevious = events.isEmpty() ? null
                 : findIdentity(tenantId, sessionId, next,
                         events.getFirst().projection().type());
+        Identity previous = initialPrevious;
         for (HarnessEvent event : events) {
             ProjectedEvent projection = event.projection();
             previous = EventIdentity.of(projection.type(), turnId, ++next,
@@ -225,13 +229,34 @@ final class AgentEventJournal {
                         + " tenant_id = ? AND session_id = ?",
                 eventEpoch, lastSourceId, now, tenantId, sessionId);
         if (!records.isEmpty()) {
-            jdbc.update(
-                    "UPDATE ma_event_stream SET last_sequence = ?, gmt_modified = ? WHERE tenant_id = ?"
-                        + " AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
-                    next,
-                    now,
-                    tenantId,
-                    sessionId);
+            if (isContinuingDeltaBatch(records, initialPrevious)) {
+                long dueAt = deltaMaterializeDelayMs > Long.MAX_VALUE - now
+                        ? Long.MAX_VALUE : now + deltaMaterializeDelayMs;
+                // projection_due_at is assigned before last_sequence so MySQL's
+                // left-to-right SET evaluation checks the pre-update pending
+                // state, preserving an existing due time (or 0 for an already
+                // pending immediate event) instead of sliding the deadline.
+                jdbc.update(
+                        "UPDATE ma_event_stream SET projection_due_at = CASE WHEN"
+                            + " last_sequence > covered_sequence THEN projection_due_at"
+                            + " ELSE ? END, last_sequence = ?, gmt_modified = ? WHERE"
+                            + " tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION'"
+                            + " AND stream_id = ''",
+                        dueAt,
+                        next,
+                        now,
+                        tenantId,
+                        sessionId);
+            } else {
+                jdbc.update(
+                        "UPDATE ma_event_stream SET projection_due_at = 0, last_sequence = ?,"
+                            + " gmt_modified = ? WHERE tenant_id = ? AND session_id = ?"
+                            + " AND stream_kind = 'SESSION' AND stream_id = ''",
+                        next,
+                        now,
+                        tenantId,
+                        sessionId);
+            }
             jdbc.batchUpdate(INSERT_EVENT, records, records.size(),
                     (statement, event) -> {
                         statement.setString(1, event.tenantId());
@@ -316,7 +341,7 @@ final class AgentEventJournal {
                 now, EventIdentity.SCHEMA_VERSION,
                 EventIdentity.PROJECTION_VERSION, identity.itemId(),
                 identity.contentPartId());
-        jdbc.update("UPDATE ma_event_stream SET last_sequence = ?,"
+        jdbc.update("UPDATE ma_event_stream SET projection_due_at = 0, last_sequence = ?,"
                         + " gmt_modified = ? WHERE tenant_id = ? AND session_id = ?"
                         + " AND stream_kind = 'SESSION' AND stream_id = ''",
                 next, now, tenantId, sessionId);
@@ -368,6 +393,24 @@ final class AgentEventJournal {
             }
             previous = identity;
         }
+    }
+
+    private boolean isContinuingDeltaBatch(List<EventRecord> records,
+            Identity initialPrevious) {
+        if (deltaMaterializeDelayMs <= 0 || records.isEmpty()
+                || initialPrevious == null
+                || initialPrevious.contentPartId() == null) {
+            return false;
+        }
+        String partId = initialPrevious.contentPartId();
+        for (EventRecord record : records) {
+            if (!EventIdentity.continuesPrevious(record.type())
+                    || record.terminal()
+                    || !partId.equals(record.contentPartId())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // Only a text delta continues the event before it, so other events skip

@@ -28,12 +28,14 @@ import {
 export async function eventEnvelope(
   session: HostedSession,
   event: ManagedSessionEvent,
+  forIngest = false,
 ): Promise<{
   v: 1;
   id: number;
   type: string;
   data: Record<string, unknown>;
   promptId?: string;
+  _meta?: Record<string, unknown>;
 }> {
   const sessionId =
     session.managed.authority.sessionHeader.sessionKey.sessionId;
@@ -139,20 +141,54 @@ export async function eventEnvelope(
           )
         ).toString('utf8'),
       ) as ChatRecord;
+      const promptId = message.daemonPromptId;
+      const streamedInMemory =
+        forIngest &&
+        typeof promptId === 'string' &&
+        (session.ephemeralDeltas
+          ?.get(promptId)
+          ?.hasStreamedMessage(message.uuid) ??
+          false);
+      const hasJournalDelta = session.managed.authority.hasMessageDeltaBefore(
+        message.uuid,
+        event.sequence,
+      );
+      const ephemeralIngest =
+        forIngest && session.stores?.supportsEphemeralTextDeltas?.() === true;
+      const text =
+        message.type === 'assistant'
+          ? (message.message?.parts
+              ?.filter((part) => !part.thought)
+              .map((part) => part.text ?? '')
+              .join('') ?? '')
+          : '';
       if (
         message.type === 'tool_result' ||
         message.message?.parts?.some((part) => part.functionCall) ||
-        session.managed.authority.hasMessageDeltaBefore(
-          message.uuid,
-          event.sequence,
-        )
+        streamedInMemory ||
+        hasJournalDelta ||
+        ephemeralIngest
       ) {
+        const needsReconcile =
+          ephemeralIngest &&
+          message.type === 'assistant' &&
+          text.length > 0 &&
+          !streamedInMemory &&
+          !hasJournalDelta;
         return {
           v: 1,
           id: event.sequence,
           type: 'managed_journal_event',
-          ...(message.daemonPromptId
-            ? { promptId: message.daemonPromptId }
+          ...(promptId ? { promptId } : {}),
+          ...(needsReconcile
+            ? {
+                _meta: {
+                  reconcileAssistantText: {
+                    messageId: message.uuid,
+                    text,
+                  },
+                },
+              }
             : {}),
           data: {
             sessionId,
@@ -161,16 +197,11 @@ export async function eventEnvelope(
           },
         };
       }
-      const text =
-        message.message?.parts
-          ?.filter((part) => !part.thought)
-          .map((part) => part.text ?? '')
-          .join('') ?? '';
       return {
         v: 1,
         id: event.sequence,
         type: 'session_update',
-        ...(message.daemonPromptId ? { promptId: message.daemonPromptId } : {}),
+        ...(promptId ? { promptId } : {}),
         data: {
           sessionId,
           update: {

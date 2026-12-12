@@ -15,7 +15,6 @@ import {
   MAX_PROVIDER_MEDIA_RESULT_BYTES,
   ManagedRuntimeProviderProtocolError,
   MANAGED_RUNTIME_PROVIDER_ROUTE,
-  MANAGED_WORKSPACE_CONTEXT_FILE_CHARS,
   fitManagedRuntimeProviderResult,
   managedRuntimeProviderLimit,
   parseManagedRuntimeProviderOperation,
@@ -304,39 +303,11 @@ describe('managed-runtime-provider/1', () => {
     ).toThrow('digest changed');
   });
 
-  it('admits only the known context files, in order and within the cap', () => {
-    const operation = { kind: 'workspace-context' } as const;
-    const parse = (files: unknown) =>
-      parseManagedRuntimeProviderResult(operation, { files }, session);
-    const files = [
-      { name: 'QWEN.md', text: 'rules' },
-      { name: 'AGENTS.md', text: '' },
-    ];
-    expect(parse(files)).toEqual(files);
-    expect(parse([])).toEqual([]);
-    expect(
-      parseManagedRuntimeProviderOperation(
-        { kind: 'workspace-context' },
-        session,
-      ),
-    ).toEqual(operation);
-    for (const invalid of [
-      [{ name: '../etc/passwd', text: 'x' }],
-      [files[1], files[0]],
-      [files[0], files[0]],
-      [{ name: 'QWEN.md', text: 1 }],
-      [{ name: 'QWEN.md', text: 'x', path: '/etc' }],
-      [
-        {
-          name: 'QWEN.md',
-          text: 'x'.repeat(MANAGED_WORKSPACE_CONTEXT_FILE_CHARS + 1),
-        },
-      ],
-    ])
-      expect(() => parse(invalid)).toThrow();
+  it('refuses the retired workspace-context control', () => {
+    // Instructions are pinned in the Managed store; no turn reads them here.
     expect(() =>
       parseManagedRuntimeProviderOperation(
-        { kind: 'workspace-context', path: '/' },
+        { kind: 'workspace-context' },
         session,
       ),
     ).toThrow();

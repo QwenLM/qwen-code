@@ -9,6 +9,10 @@ import {
   validateWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { AGENT_LOOP_EXPERIMENTAL_SETTINGS } from './settings-schema-agent-loop.js';
+import {
+  DISABLE_ALL_HOOKS_SETTING,
+  DISABLED_HOOKS_SETTING,
+} from './hook-settings.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -272,6 +276,7 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             type: 'string',
             description: 'An optional description of what the hook does.',
           },
+          enabled: { type: 'boolean' },
           timeout: {
             type: 'number',
             description:
@@ -309,7 +314,7 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             enum: ['continue', 'block'],
           },
           if: hookStringProperty(
-            'A permission rule such as "Bash(git *)" or "Edit(src/**)". The hook runs only for tool calls that a deny rule with the same text would deny. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with "if" never runs.',
+            'A permission rule such as "Bash(git *)" or "Edit(src/**)", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with "if" never runs.',
           ),
         },
       },
@@ -390,7 +395,7 @@ const SETTINGS_SCHEMA = {
         label: 'Max Sessions',
         category: 'Advanced',
         requiresRestart: true,
-        default: 32,
+        default: 128,
         minimum: 0,
         description:
           'Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.',
@@ -4251,16 +4256,7 @@ const SETTINGS_SCHEMA = {
     },
   },
 
-  disableAllHooks: {
-    type: 'boolean',
-    label: 'Disable All Hooks',
-    category: 'Advanced',
-    requiresRestart: true, // Future enhancement: consider supporting mid-session toggle for better UX
-    default: false,
-    description:
-      'Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled).',
-    showInDialog: false,
-  },
+  disableAllHooks: DISABLE_ALL_HOOKS_SETTING,
 
   enableDelegatedPromptHooks: {
     type: 'boolean',
@@ -4301,6 +4297,7 @@ const SETTINGS_SCHEMA = {
       'Hook event configurations for extending CLI behavior at various lifecycle points.',
     showInDialog: false,
     properties: {
+      disabled: DISABLED_HOOKS_SETTING,
       UserPromptSubmit: {
         type: 'array',
         label: 'Before Agent Hooks',

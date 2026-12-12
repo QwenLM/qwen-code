@@ -42,6 +42,7 @@ import { applyVerifyPrCoordinateEnv } from './verify-pr-coordinates.js';
 import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
 import {
   deleteNestedPropertySafe,
+  getNestedProperty,
   setNestedPropertySafe,
   WORKSPACE_NON_OVERRIDING_SETTINGS,
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
@@ -647,6 +648,27 @@ function tightenOnlyVerdict(
 }
 
 /**
+ * The merge's verdict for a candidate workspace write of a tighten-only key,
+ * or `undefined` when the key is not tighten-only. Shares `tightenOnlyVerdict`
+ * with the merge so a write guard and the strip cannot disagree about a value.
+ */
+export function workspaceTightenOnlyVerdict(
+  key: string,
+  value: unknown,
+  scopes: { system: Settings; systemDefaults: Settings; user: Settings },
+): TightenOnlyVerdict | undefined {
+  const entry = WORKSPACE_TIGHTEN_ONLY_SETTINGS.find(
+    (candidate) => `${candidate.section}.${candidate.key}` === key,
+  );
+  if (!entry) return undefined;
+  return tightenOnlyVerdict(
+    entry,
+    { [entry.section]: { [entry.key]: value } } as Settings,
+    scopes,
+  );
+}
+
+/**
  * Drop the workspace's tighten-only values that would not make the
  * setting stricter than the operator scopes already have it.
  */
@@ -902,8 +924,12 @@ export class LoadedSettings {
       );
     }
     if (value === undefined) {
-      deleteNestedPropertySafe(settingsFile.settings, key);
-      deleteNestedPropertySafe(settingsFile.originalSettings, key);
+      deleteNestedPropertySafe(settingsFile.settings, key, {
+        pruneEmptyParents: true,
+      });
+      deleteNestedPropertySafe(settingsFile.originalSettings, key, {
+        pruneEmptyParents: true,
+      });
     } else {
       setNestedPropertySafe(settingsFile.settings, key, value);
       setNestedPropertySafe(settingsFile.originalSettings, key, value);
@@ -933,7 +959,8 @@ export class LoadedSettings {
     onScopeCommitted?: (scope: SettingScope) => void,
     assertCanCommit?: () => void,
   ): void {
-    const scopes = new Set<SettingScope>();
+    const dirtyScopes = new Set<SettingScope>();
+    const prunedWrites = new Set<string>();
     for (const write of writes) {
       const value =
         write.key === 'model.name' && typeof write.value === 'string'
@@ -941,16 +968,36 @@ export class LoadedSettings {
           : write.value;
       const settingsFile = this.forScope(write.scope);
       if (value === undefined) {
-        deleteNestedPropertySafe(settingsFile.settings, write.key);
+        deleteNestedPropertySafe(settingsFile.settings, write.key, {
+          pruneEmptyParents: true,
+        });
+        if (
+          getNestedProperty(
+            settingsFile.originalSettings as Record<string, unknown>,
+            write.key,
+          ) !== undefined
+        ) {
+          // The batched disk update needs the explicit undefined to remove the key.
+          setNestedPropertySafe(
+            settingsFile.originalSettings,
+            write.key,
+            undefined,
+          );
+          prunedWrites.add(`${write.scope}\0${write.key}`);
+          dirtyScopes.add(write.scope);
+        }
       } else {
         setNestedPropertySafe(settingsFile.settings, write.key, value);
+        setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
+        dirtyScopes.add(write.scope);
       }
-      // The batched disk update needs the explicit undefined to remove the key.
-      setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
-      scopes.add(write.scope);
     }
     this._merged = this.computeMergedSettings();
-    const scopeList = Array.from(scopes);
+    const scopeList = Array.from(dirtyScopes);
+    if (scopeList.length === 0) {
+      assertCanCommit?.();
+      return;
+    }
     for (let i = 0; i < scopeList.length; i++) {
       const scope = scopeList[i]!;
       try {
@@ -968,6 +1015,18 @@ export class LoadedSettings {
           this.reloadScopeFromDisk(uncommittedScope);
         }
         throw err;
+      }
+      const committedFile = this.forScope(scope);
+      for (const write of writes) {
+        if (
+          write.scope === scope &&
+          write.value === undefined &&
+          prunedWrites.has(`${scope}\0${write.key}`)
+        ) {
+          deleteNestedPropertySafe(committedFile.originalSettings, write.key, {
+            pruneEmptyParents: true,
+          });
+        }
       }
       onScopeCommitted?.(scope);
     }
@@ -1220,9 +1279,10 @@ export function readSettingsSnapshot(
   options: {
     environment: Readonly<NodeJS.ProcessEnv>;
     workspaceTrusted: boolean;
+    tolerateUnsupportedVersion?: boolean;
   },
 ): LoadedSettings {
-  const { environment } = options;
+  const { environment, tolerateUnsupportedVersion } = options;
   if (typeof environment !== 'object' || environment === null) {
     throw new TypeError('A settings snapshot needs an environment.');
   }
@@ -1234,7 +1294,7 @@ export function readSettingsSnapshot(
       skipWorkspaceSettings: !options.workspaceTrusted,
       workspaceTrusted: options.workspaceTrusted,
     },
-    { environment },
+    { environment, tolerateUnsupportedVersion },
   );
 }
 
@@ -1250,7 +1310,10 @@ export function resolveHomeDirectory(home: string = homedir()): string {
 function readSettingsLayers(
   workspaceDir: string,
   opts: LoadSettingsOptions,
-  snapshotOf?: { readonly environment: Readonly<NodeJS.ProcessEnv> },
+  snapshotOf?: {
+    readonly environment: Readonly<NodeJS.ProcessEnv>;
+    readonly tolerateUnsupportedVersion?: boolean;
+  },
 ): LoadedSettings {
   // A snapshot reads through the given environment and writes nothing. Every
   // step below that writes a file or `process.env` must be skipped when
@@ -1492,6 +1555,7 @@ function readSettingsLayers(
           typeof versionValue === 'number' && versionValue < SETTINGS_VERSION;
         if (
           snapshot &&
+          !snapshotOf.tolerateUnsupportedVersion &&
           hasVersionKey &&
           !(Number.isInteger(versionValue) && (versionValue as number) >= 1)
         ) {
@@ -1565,9 +1629,13 @@ function readSettingsLayers(
           snapshot &&
           settingsObject[SETTINGS_VERSION_KEY] !== SETTINGS_VERSION
         ) {
-          throw new Error(
-            `Settings file has an unsupported ${SETTINGS_VERSION_KEY}.`,
-          );
+          if (snapshotOf.tolerateUnsupportedVersion) {
+            settingsObject[SETTINGS_VERSION_KEY] = SETTINGS_VERSION;
+          } else {
+            throw new Error(
+              `Settings file has an unsupported ${SETTINGS_VERSION_KEY}.`,
+            );
+          }
         }
 
         // Attach corruption state propagated from the parent via env vars.
