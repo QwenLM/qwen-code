@@ -95,6 +95,40 @@ test('a failed read surfaces a retryable error and recovers', async ({
   await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();
 });
 
+test('the shared right panel offers usage without tool results and opens it', async ({
+  page,
+}) => {
+  await page.goto(`${FIXTURE}?view=panel`);
+  const actions = page.locator('[data-testid="right-panel-empty-actions"]');
+  await expect(actions).toBeVisible();
+  await expect(actions.getByRole('button')).toHaveCount(1);
+  await expect(actions).toContainText('Usage & Time');
+  await expect(actions).not.toContainText('Outputs');
+  await actions.getByRole('button').click();
+  await expect(page.locator('[role="tab"]')).toHaveCount(1);
+  await expect(page.locator('[role="tab"]')).toContainText('Usage & Time');
+  await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();
+  await openBoard(page, 'time');
+  await expect(
+    page.locator('[data-testid="token-usage-tool-time-unavailable"]'),
+  ).toBeVisible();
+});
+
+test('the add menu lists both contributions when both capabilities exist', async ({
+  page,
+}) => {
+  await page.goto(`${FIXTURE}?view=panel-both`);
+  await expect(page.locator('[role="tab"]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Add panel' }).click();
+  const items = page.locator('[role="menuitem"]');
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText('Outputs');
+  await expect(items.nth(1)).toContainText('Usage & Time');
+  await items.nth(1).click();
+  await expect(page.locator('[role="tab"]')).toHaveCount(2);
+  await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();
+});
+
 test('reads carry the tenant client id and poll at the Managed cadence', async ({
   page,
 }) => {

@@ -29,7 +29,7 @@ Initiative constraints: one UI with two data adapters, capability-gated display,
 - No context usage (S5), tool results (S6), trajectory (S2/S3), tasks (S7), or terminal (S8).
 - No change to `ComposerUsageStats`, `managedDiagnosticStatsToUsageSnapshot`, `ManagedDiagnosticsPanel`, or any daemon route.
 - No new Managed backend routes; the adapter consumes the existing `session-stats/query` surface through `ManagedDiagnosticsProvider.getStatistics`.
-- Mounting wiring (one contribution entry in S1's `ManagedRightPanel.tsx`, capability gate, and the optional composer-bar retarget) lands with/after S1; this PR does not edit S1-owned files.
+- Mounting wiring is limited to the one contribution entry plus the three user-authorized contract extensions in section 6; no other S1-owned code changes, and no composer-bar retarget in this slice.
 
 ## Proposed changes
 
@@ -67,9 +67,15 @@ The tab content S1's composition will mount. Props: `diagnostics: ManagedDiagnos
 
 Six new keys in all five catalogs (EN/ZH/RU/AR in `token-usage-messages.ts`, plus `i18n-zh-tw.ts`): `tokenUsage.unknown`, `tokenUsage.apiTimeOnly`, `tokenUsage.toolTimeUnavailable`, `tokenUsage.allModels`, `tokenUsage.otherModels`, `tokenUsage.tokenCompositionNoCache`.
 
-### 6. S1 integration (follow-up wiring, not in this PR's S1-owned files)
+### 6. Composition integration (user-authorized minimal cross-slice wiring)
 
-Once S1's `ManagedRightPanel` lands, S4 adds exactly one import plus one contribution entry (`kind: 'usage'`, title `tokenUsage.title`, available gated by `capabilities.diagnostics && provider.diagnostics`), rendering `ManagedUsageTab` with the host's diagnostics provider, session id, and client id. Whether the composer bar's `onOpen` retargets from the diagnostics statistics tab to the usage tab is S1's wiring decision; the diagnostics dialog entry stays either way.
+This PR stacks on S1's `ManagedRightPanel` (PR #20197), whose neutral host is `{ reader?, provider, sessionId, clientId }`. S4 adds exactly one contribution entry — `kind: 'usage'`, title `tokenUsage.title`, hint `tokenUsage.open`, a GaugeIcon, `tabId: () => 'usage'` — rendering `ManagedUsageTab` from `host.provider.diagnostics`. The entry needs three minimal contract extensions, explicitly authorized by the user because they live in S1-owned files:
+
+- `available?: boolean` on `ManagedRightPanelContribution`; the add menu, empty actions, and `openTab` honor it. `tool_results` gates on `reader !== undefined`, `usage` on `provider.diagnostics !== undefined`, so an unavailable contribution renders no tab, menu entry, or empty action.
+- `reader` becomes optional on the panel props/host, so a diagnostics-only session can mount the panel without a tool-results reader.
+- `ManagedSessionsPage` derives `rightPanelAvailable` = (artifacts capability && toolResults reader) OR (diagnostics capability && diagnostics provider), and uses it for the header toggle, the panel mount gate, and the capability-loss reset effect. The Outputs button keeps its artifacts-only gate.
+
+The composer bar keeps opening the diagnostics statistics dialog; retargeting it to the usage tab remains a follow-up decision. The diagnostics dialog and all its tabs are untouched.
 
 ## Design decisions and rationale
 
@@ -90,7 +96,9 @@ Once S1's `ManagedRightPanel` lands, S4 adds exactly one import plus one contrib
 | `packages/web-shell/client/i18n-zh-tw.ts`                                | New keys (zh-TW)                                                       |
 | `packages/web-shell/client/components/managed/managed-usage-stats.ts`    | Panel projection adapter                                               |
 | `packages/web-shell/client/components/managed/ManagedUsageTab.tsx`       | New tab content                                                        |
-| Collocated tests                                                         | Adapter, tab, and panel missing-data cases                             |
+| `packages/web-shell/client/components/managed/ManagedRightPanel.tsx`     | One usage contribution + authorized `available` gate / optional reader |
+| `packages/web-shell/client/components/managed/ManagedSessionsPage.tsx`   | Authorized `rightPanelAvailable` derivation and gates                  |
+| Collocated tests                                                         | Adapter, tab, panel missing-data, composition gating cases             |
 | `docs/design/managed-usage-time-panel-reuse{,.zh-CN}.md`                 | This design                                                            |
 
 ## Validation plan

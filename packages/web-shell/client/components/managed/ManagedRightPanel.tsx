@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { PackageIcon } from 'lucide-react';
+import { GaugeIcon, PackageIcon } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -24,6 +24,7 @@ import {
 import shellStyles from '../artifacts/ArtifactPanel.module.css';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
+import { ManagedUsageTab } from './ManagedUsageTab';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
 
@@ -40,7 +41,7 @@ import type { ManagedToolResultReader } from './managed-tool-result-types';
  */
 
 export interface ManagedRightPanelHost {
-  reader: ManagedToolResultReader;
+  reader?: ManagedToolResultReader;
   provider: ManagedAgentProvider;
   sessionId: string;
   clientId: string;
@@ -57,12 +58,14 @@ export interface ManagedRightPanelContribution {
   title: string;
   hint: string;
   icon: ReactNode;
+  /** Capability gate; an unavailable contribution renders no tab/menu/empty. */
+  available?: boolean;
   tabId: (itemId?: string) => string;
   render: (tab: ManagedRightPanelTab, host: ManagedRightPanelHost) => ReactNode;
 }
 
 export interface ManagedRightPanelProps {
-  reader: ManagedToolResultReader;
+  reader?: ManagedToolResultReader;
   provider: ManagedAgentProvider;
   sessionId: string;
   clientId: string;
@@ -105,6 +108,7 @@ export function ManagedRightPanel({
     clientId,
   };
 
+  const diagnostics = provider.diagnostics;
   const contributions = useMemo<ManagedRightPanelContribution[]>(
     () => [
       {
@@ -114,25 +118,48 @@ export function ManagedRightPanel({
         icon: (
           <PackageIcon className={shellStyles.tabIconSvg} strokeWidth={1.6} />
         ),
+        available: reader !== undefined,
         tabId: (itemId) => `tool_results:${itemId ?? 'all'}`,
-        render: (tab, panelHost) => (
-          <ManagedToolResultsTab
-            reader={panelHost.reader}
-            sessionId={panelHost.sessionId}
-            clientId={panelHost.clientId}
-            itemId={tab.itemId}
-          />
+        render: (tab, panelHost) =>
+          panelHost.reader ? (
+            <ManagedToolResultsTab
+              reader={panelHost.reader}
+              sessionId={panelHost.sessionId}
+              clientId={panelHost.clientId}
+              itemId={tab.itemId}
+            />
+          ) : null,
+      },
+      {
+        kind: 'usage',
+        title: t('tokenUsage.title'),
+        hint: t('tokenUsage.open'),
+        icon: (
+          <GaugeIcon className={shellStyles.tabIconSvg} strokeWidth={1.6} />
         ),
+        available: diagnostics !== undefined,
+        tabId: () => 'usage',
+        render: (_tab, panelHost) =>
+          panelHost.provider.diagnostics ? (
+            <ManagedUsageTab
+              diagnostics={panelHost.provider.diagnostics}
+              sessionId={panelHost.sessionId}
+              clientId={panelHost.clientId}
+            />
+          ) : null,
       },
       // S3–S8: add one contribution per slice here, from its own module.
     ],
-    [t],
+    [t, reader, diagnostics],
+  );
+  const availableContributions = contributions.filter(
+    (entry) => entry.available !== false,
   );
 
   const openTab = useCallback(
     (kind: string, itemId?: string) => {
       const contribution = contributions.find((entry) => entry.kind === kind);
-      if (!contribution) return;
+      if (!contribution || contribution.available === false) return;
       const id = contribution.tabId(itemId);
       setTabs((current) =>
         current.some((tab) => tab.id === id)
@@ -168,7 +195,14 @@ export function ManagedRightPanel({
     }
   };
 
-  const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => {
+  // A capability can drop while its tab is open (summary reload); an
+  // unavailable contribution must render no tab, so derive the visible set.
+  const visibleTabs = tabs.filter(
+    (tab) =>
+      contributions.find((entry) => entry.kind === tab.kind)?.available !==
+      false,
+  );
+  const tabDescriptors: RightPanelTabDescriptor[] = visibleTabs.map((tab) => {
     const contribution = contributions.find((entry) => entry.kind === tab.kind);
     return {
       id: tab.id,
@@ -179,7 +213,7 @@ export function ManagedRightPanel({
   // Unlike the daemon add menu (which opens fresh tabs and hides open kinds),
   // managed entries focus-or-open idempotently, so every available
   // contribution stays listed.
-  const menuEntries: RightPanelMenuEntry[] = contributions.map(
+  const menuEntries: RightPanelMenuEntry[] = availableContributions.map(
     (contribution) => ({
       key: contribution.kind,
       icon: contribution.icon,
@@ -187,7 +221,7 @@ export function ManagedRightPanel({
       onSelect: () => openTab(contribution.kind),
     }),
   );
-  const emptyActions: RightPanelEmptyAction[] = contributions.map(
+  const emptyActions: RightPanelEmptyAction[] = availableContributions.map(
     (contribution) => ({
       key: contribution.kind,
       icon: contribution.icon,
@@ -196,7 +230,8 @@ export function ManagedRightPanel({
       onSelect: () => openTab(contribution.kind),
     }),
   );
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const activeTab =
+    visibleTabs.find((tab) => tab.id === activeTabId) ?? visibleTabs[0];
   const activeContribution = contributions.find(
     (entry) => entry.kind === activeTab?.kind,
   );
@@ -204,7 +239,7 @@ export function ManagedRightPanel({
   const shell = (
     <RightPanelShell
       tabs={tabDescriptors}
-      activeTabId={activeTabId}
+      activeTabId={activeTab?.id ?? null}
       onSelectTab={setActiveTabId}
       onCloseTab={closeTab}
       menuEntries={menuEntries}

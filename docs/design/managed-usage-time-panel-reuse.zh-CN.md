@@ -29,7 +29,7 @@ Daemon Web Shell 有一个停靠的「用量与耗时」面板（`TokenUsagePane
 - 不做上下文用量（S5）、工具结果（S6）、轨迹（S2/S3）、任务（S7）、终端（S8）。
 - 不改 `ComposerUsageStats`、`managedDiagnosticStatsToUsageSnapshot`、`ManagedDiagnosticsPanel` 或任何 daemon 路由。
 - 不新增 Managed 后端路由；适配器通过 `ManagedDiagnosticsProvider.getStatistics` 消费现有 `session-stats/query` 面。
-- 挂载接线（S1 `ManagedRightPanel.tsx` 里的一条 contribution、能力门控、以及可选的用量条点击改向）随 S1 落地或在其后；本 PR 不编辑 S1 独占文件。
+- 挂载接线仅限一条 contribution 加第 6 节三项用户授权的契约扩展；不改其他 S1 独占代码，本切片不做用量条点击改向。
 
 ## 提议的改动
 
@@ -67,9 +67,15 @@ S1 组合模块将挂载的页签内容。Props：`diagnostics: ManagedDiagnosti
 
 五个目录各加六个新键（`token-usage-messages.ts` 的 EN/ZH/RU/AR，以及 `i18n-zh-tw.ts`）：`tokenUsage.unknown`、`tokenUsage.apiTimeOnly`、`tokenUsage.toolTimeUnavailable`、`tokenUsage.allModels`、`tokenUsage.otherModels`、`tokenUsage.tokenCompositionNoCache`。
 
-### 6. S1 集成（后续接线，不在本 PR 的 S1 独占文件里）
+### 6. 组合集成（用户授权的最小跨切片接线）
 
-S1 的 `ManagedRightPanel` 落地后，S4 只加一条 import 加一个 contribution 条目（`kind: 'usage'`，标题 `tokenUsage.title`，available 由 `capabilities.diagnostics && provider.diagnostics` 门控），用 host 的 diagnostics provider、会话 id、client id 渲染 `ManagedUsageTab`。用量条 `onOpen` 是否从诊断 statistics 页改向用量页签由 S1 接线决定；无论哪种，诊断弹窗入口都保留。
+本 PR 叠在 S1 的 `ManagedRightPanel`（PR #20197）之上，其中立 host 为 `{ reader?, provider, sessionId, clientId }`。S4 只加一个 contribution 条目——`kind: 'usage'`、标题 `tokenUsage.title`、提示 `tokenUsage.open`、GaugeIcon、`tabId: () => 'usage'`——用 `host.provider.diagnostics` 渲染 `ManagedUsageTab`。该条目需要三项最小契约扩展，因落在 S1 独占文件内而经用户明确授权：
+
+- `ManagedRightPanelContribution` 增加 `available?: boolean`；添加菜单、空态动作与 `openTab` 都遵守它。`tool_results` 以 `reader !== undefined` 门控，`usage` 以 `provider.diagnostics !== undefined` 门控，不可用的贡献不渲染 tab、菜单项或空态动作。
+- 面板 props/host 的 `reader` 变为可选，使仅有 diagnostics 能力的会话也能挂载面板。
+- `ManagedSessionsPage` 派生 `rightPanelAvailable` =（artifacts 能力 && toolResults reader）OR（diagnostics 能力 && diagnostics provider），用于头部开关、面板挂载门控与能力丢失的重置 effect。Outputs 按钮保留仅 artifacts 的门控。
+
+用量条继续打开诊断 statistics 页；改向用量页签仍是后续决策。诊断弹窗及其全部页签原样保留。
 
 ## 设计决策与理由
 
@@ -82,16 +88,18 @@ S1 的 `ManagedRightPanel` 落地后，S4 只加一条 import 加一个 contribu
 
 ## 受影响文件
 
-| 文件                                                                     | 改动                                              |
-| ------------------------------------------------------------------------ | ------------------------------------------------- |
-| `packages/web-shell/client/components/artifacts/tokenUsageTotals.ts`     | 中立面板快照、reader 接口、可选指标字段           |
-| `packages/web-shell/client/components/artifacts/TokenUsagePanel.tsx`     | 中立类型、缺失工具/未知缓存渲染、`pollIntervalMs` |
-| `packages/web-shell/client/components/artifacts/token-usage-messages.ts` | 新键（EN/ZH/RU/AR）                               |
-| `packages/web-shell/client/i18n-zh-tw.ts`                                | 新键（zh-TW）                                     |
-| `packages/web-shell/client/components/managed/managed-usage-stats.ts`    | 面板投影适配器                                    |
-| `packages/web-shell/client/components/managed/ManagedUsageTab.tsx`       | 新页签内容                                        |
-| 同目录测试                                                               | 适配器、页签、面板缺失数据用例                    |
-| `docs/design/managed-usage-time-panel-reuse{,.zh-CN}.md`                 | 本设计                                            |
+| 文件                                                                     | 改动                                                        |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| `packages/web-shell/client/components/artifacts/tokenUsageTotals.ts`     | 中立面板快照、reader 接口、可选指标字段                     |
+| `packages/web-shell/client/components/artifacts/TokenUsagePanel.tsx`     | 中立类型、缺失工具/未知缓存渲染、`pollIntervalMs`           |
+| `packages/web-shell/client/components/artifacts/token-usage-messages.ts` | 新键（EN/ZH/RU/AR）                                         |
+| `packages/web-shell/client/i18n-zh-tw.ts`                                | 新键（zh-TW）                                               |
+| `packages/web-shell/client/components/managed/managed-usage-stats.ts`    | 面板投影适配器                                              |
+| `packages/web-shell/client/components/managed/ManagedUsageTab.tsx`       | 新页签内容                                                  |
+| `packages/web-shell/client/components/managed/ManagedRightPanel.tsx`     | 一条 usage contribution + 授权的 available 门控/可选 reader |
+| `packages/web-shell/client/components/managed/ManagedSessionsPage.tsx`   | 授权的 rightPanelAvailable 派生与门控                       |
+| 同目录测试                                                               | 适配器、页签、面板缺失数据、组合门控用例                    |
+| `docs/design/managed-usage-time-panel-reuse{,.zh-CN}.md`                 | 本设计                                                      |
 
 ## 验证计划
 

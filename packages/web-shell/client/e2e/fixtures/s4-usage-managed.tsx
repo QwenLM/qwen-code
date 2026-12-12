@@ -4,7 +4,9 @@ import { I18nProvider } from '../../i18n';
 import { ThemeProvider, WebShellThemeId } from '../../themeContext';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { ManagedUsageTab } from '../../components/managed/ManagedUsageTab';
+import { ManagedRightPanel } from '../../components/managed/ManagedRightPanel';
 import type {
+  ManagedAgentProvider,
   ManagedDiagnosticStats,
   ManagedDiagnosticsProvider,
 } from '../../components/managed/managed-agent-provider';
@@ -307,6 +309,48 @@ const diagnostics: ManagedDiagnosticsProvider = {
 };
 
 const rootEl = document.getElementById('root')!;
+
+const panelReader = {
+  canDownload: false,
+  async getResult() {
+    throw new Error('not used in this fixture');
+  },
+  async listArtifacts() {
+    return { data: [], hasMore: false, nextCursor: null };
+  },
+  async getArtifact() {
+    throw new Error('not used in this fixture');
+  },
+  async readRange() {
+    return new Uint8Array();
+  },
+  async downloadArtifact() {
+    throw new Error('not used in this fixture');
+  },
+};
+
+const content =
+  view === 'panel' || view === 'panel-both' ? (
+    <ManagedRightPanel
+      reader={view === 'panel-both' ? panelReader : undefined}
+      provider={
+        {
+          diagnostics,
+          toolResults: view === 'panel-both' ? panelReader : undefined,
+        } as ManagedAgentProvider
+      }
+      sessionId="s-managed"
+      clientId="client-a"
+      onClose={() => undefined}
+    />
+  ) : (
+    <ManagedUsageTab
+      diagnostics={diagnostics}
+      sessionId="s-managed"
+      clientId="client-a"
+    />
+  );
+
 createRoot(rootEl).render(
   <ThemeProvider value={WebShellThemeId.Dark}>
     <I18nProvider language={language}>
@@ -317,11 +361,7 @@ createRoot(rootEl).render(
           className="dark"
           style={{ height: '100%', overflow: 'auto', padding: 16 }}
         >
-          <ManagedUsageTab
-            diagnostics={diagnostics}
-            sessionId="s-managed"
-            clientId="client-a"
-          />
+          {content}
         </div>
       </WebShellPortalRootContext.Provider>
     </I18nProvider>
