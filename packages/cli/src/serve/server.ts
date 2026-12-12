@@ -3259,21 +3259,25 @@ export function createServeApp(
   });
 
   // Workspace memory + agents CRUD routes.
-  void mountLazyRoutes(app, {
+  const memoryImportMount = mountLazyRoutes(app, {
     match: (req) =>
       /^\/workspaces\/[^/]+\/memory\/import(?:\/|$)/i.test(req.path),
-    register: async (r) =>
-      (await import('./memory-import.js')).mountMemoryImportRoutes(r, {
+    register: async (r, isStopped) => {
+      const { mountMemoryImportRoutes } = await import('./memory-import.js');
+      if (isStopped()) return;
+      return mountMemoryImportRoutes(r, {
         workspaceRegistry,
         mutate,
-      }),
-  })
-    .ensureLoaded()
-    .catch((err: unknown) => {
-      writeStderrLine(
-        `qwen serve: memory-import recovery failed: ${String(err)}`,
-      );
-    });
+        isStopped,
+      });
+    },
+  });
+  serveAppLifecycle.addAppDrain(memoryImportMount.stop);
+  void memoryImportMount.ensureLoaded().catch((err: unknown) => {
+    writeStderrLine(
+      `qwen serve: memory-import recovery failed: ${String(err)}`,
+    );
+  });
   mountWorkspaceMemoryRoutes(app, {
     bridge: primaryBridge,
     boundWorkspace: primaryBoundWorkspace,

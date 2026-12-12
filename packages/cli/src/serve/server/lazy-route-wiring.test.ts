@@ -206,6 +206,7 @@ describe('createServeApp lazy-route wiring regressions', () => {
           '/workspaces/:workspace/memory/import/batches',
           (_req, res) => res.json({ batches: [], retried: true }),
         );
+        return async () => {};
       });
     const app = createServeApp(baseOpts, undefined, {
       boundWorkspace: tmpDir,
@@ -230,6 +231,44 @@ describe('createServeApp lazy-route wiring regressions', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ batches: [], retried: true });
     expect(loadSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('drains memory-import mount on serve app lifecycle close', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-mi-drain-'));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+    const stopSpy = vi.fn(async () => {});
+    const mountSpy = vi
+      .spyOn(memoryImportModule, 'mountMemoryImportRoutes')
+      .mockReturnValue(stopSpy);
+
+    const app = createServeApp(baseOpts, undefined, {
+      boundWorkspace: tmpDir,
+      bridge: makeBridge(),
+      primaryWorkspaceTrusted: true,
+    } as never);
+
+    await vi.waitFor(() => expect(mountSpy).toHaveBeenCalledTimes(1));
+    expect(typeof mountSpy.mock.calls[0]?.[1].isStopped).toBe('function');
+    expect(mountSpy.mock.calls[0]?.[1].isStopped?.()).toBe(false);
+
+    await getServeAppLifecycle(app).close();
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    expect(mountSpy.mock.calls[0]?.[1].isStopped?.()).toBe(true);
+  });
+
+  it('skips mounting memory-import routes when lifecycle closes before the dynamic import settles', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-mi-early-'));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+    const mountSpy = vi.spyOn(memoryImportModule, 'mountMemoryImportRoutes');
+
+    const app = createServeApp(baseOpts, undefined, {
+      boundWorkspace: tmpDir,
+      bridge: makeBridge(),
+      primaryWorkspaceTrusted: true,
+    } as never);
+    await getServeAppLifecycle(app).close();
+
+    expect(mountSpy).not.toHaveBeenCalled();
   });
 
   it('does not run initial extension generation reconciliation if onReconcilerStop already stopped it', async () => {

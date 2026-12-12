@@ -35,15 +35,32 @@ export function mountMemoryImportRoutes(
   deps: {
     workspaceRegistry: WorkspaceRegistry;
     mutate: (opts?: { strict?: boolean }) => RequestHandler;
+    isStopped?: () => boolean;
   },
-): void {
+): () => Promise<void> {
   const services = new WeakMap<WorkspaceRuntime, MemoryImportService>();
   const recoveries = new WeakMap<WorkspaceRuntime, Promise<void>>();
+  const shutdown = new AbortController();
+  const inFlightWork = new Set<Promise<void>>();
+  const isStopped = () =>
+    shutdown.signal.aborted || deps.isStopped?.() === true;
+  const track = (work: Promise<unknown>): void => {
+    const settled = work
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .then(() => {
+        inFlightWork.delete(settled);
+      });
+    inFlightWork.add(settled);
+  };
   function active(runtime: WorkspaceRuntime): void {
     const entry = deps.workspaceRegistry.getEntryByWorkspaceId(
       runtime.workspaceId,
     );
     if (
+      isStopped() ||
       !entry ||
       entry.state !== 'active' ||
       entry.current?.runtime !== runtime ||
@@ -75,6 +92,8 @@ export function mountMemoryImportRoutes(
       value = new MemoryImportService({
         projectRoot: runtime.workspaceCwd,
         assertActive: () => active(runtime),
+        shutdownSignal: shutdown.signal,
+        onWorkerStart: track,
         propose: async (input, signal) => {
           signal.throwIfAborted();
           active(runtime);
@@ -102,6 +121,7 @@ export function mountMemoryImportRoutes(
         );
       });
       recoveries.set(runtime, recovery);
+      track(recovery);
     }
     await recovery;
     return value;
@@ -191,12 +211,21 @@ export function mountMemoryImportRoutes(
   );
   // Recover registered trusted runtimes at daemon startup; later runtimes recover
   // on their first import request. No source/model work occurs for previews.
-  for (const runtime of deps.workspaceRegistry.list()) {
-    void withRuntime(runtime, () => service(runtime)).catch(() => {
-      // Recovery failures are logged and retried by the next import request.
-      // Unsupported runtimes stay unavailable.
-    });
+  if (!isStopped()) {
+    for (const runtime of deps.workspaceRegistry.list()) {
+      void withRuntime(runtime, () => service(runtime)).catch(() => {
+        // Recovery failures are logged and retried by the next import request.
+        // Unsupported runtimes stay unavailable.
+      });
+    }
   }
+
+  return async () => {
+    shutdown.abort(new Error('Workspace memory import stopped.'));
+    while (inFlightWork.size > 0) {
+      await Promise.allSettled([...inFlightWork]);
+    }
+  };
 }
 function sendError(res: Response, error: unknown): void {
   if (error instanceof MemoryImportRecoveryError) {

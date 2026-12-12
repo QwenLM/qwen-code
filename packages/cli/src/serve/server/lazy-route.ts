@@ -52,7 +52,10 @@ export interface LazyRouteMountOptions {
    * Loads the route module and registers its handlers onto the provided router.
    * May return a synchronous or asynchronous cleanup callback invoked on shutdown.
    */
-  register: (app: Application) => Promise<void | (() => void | Promise<void>)>;
+  register: (
+    app: Application,
+    isStopped: () => boolean,
+  ) => Promise<void | (() => void | Promise<void>)>;
 }
 
 export interface LazyRouteHandle {
@@ -103,6 +106,7 @@ export function mountLazyRoutes(
         });
         const cleanup = await options.register(
           router as unknown as Application,
+          () => stopped,
         );
         if (typeof cleanup === 'function') {
           stopFn = cleanup;
