@@ -236,9 +236,9 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       // through normalization, via its value comparison (the option's label is
       // 中文 (Chinese), which no casing of this draft equals). Kept for
       // input-shape coverage, not as a witness — the unique-prefix fallback
-      // resolves it too, so deleting this arm loses no mutant kill; the
-      // normalization mutants are red by the IME case above and the prefix
-      // drafts below.
+      // resolves it too, so deleting this arm loses no mutant kill; the pinned
+      // prefix-normalization mutants are red by the IME case above and `engl`
+      // below.
       typeDraft(input, 'chinese');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('Chinese');
