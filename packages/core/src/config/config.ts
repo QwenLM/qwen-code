@@ -4,11 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  assertHookExecutionOwner,
-  captureHookExecutionOwner,
-  runWithHookExecutionOwner,
-} from '../hooks/hook-execution-context.js';
+import { captureHookExecutionOwner } from '../hooks/hook-execution-context.js';
 import type { SessionSourceService } from '../services/session-sources.js';
 import type { GeneratedUiStateService } from '../services/generated-ui-state.js';
 import type { RequestLifecycleEvent } from '../telemetry/request-lifecycle.js';
@@ -230,7 +226,6 @@ import {
 } from '../agents/runtime/workflow-size.js';
 import { FileReadCache } from '../services/fileReadCache.js';
 import { resolveStopHookBlockingCap } from '../hooks/stopHookCap.js';
-import { buildContextUsage } from '../hooks/context-usage.js';
 import {
   DEFAULT_OTLP_ENDPOINT,
   DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
@@ -257,35 +252,15 @@ import {
 } from '../extension/extensionManager.js';
 import {
   HookSystem,
-  createHookOutput,
   createInstructionsLoadedCallback,
 } from '../hooks/index.js';
 import { MessageBus } from '../confirmation-bus/message-bus.js';
+import { subscribeHookExecutionRequests } from './hook-execution-bus.js';
 import type { ManagedHookDispatcher } from '../hooks/hookEventHandler.js';
 import {
-  MessageBusType,
-  type HookExecutionRequest,
-  type HookExecutionResponse,
-} from '../confirmation-bus/types.js';
-import {
-  PermissionMode,
   NotificationType,
-  type PermissionDeniedReason,
-  type PermissionSuggestion,
   type HookEventName,
   type HookDefinition,
-  type PostToolBatchToolCall,
-  type AgentType,
-  type HookPhase,
-  type InstructionMemoryType,
-  type PostCompactTrigger,
-  type PreCompactTrigger,
-  type SessionEndReason,
-  type SessionStartSource,
-  type StopFailureErrorType,
-  type TodoItem,
-  type TodoStatus,
-  type UserPromptSource,
 } from '../hooks/types.js';
 import { fireNotificationHook } from '../core/toolHookTriggers.js';
 import {
@@ -1574,7 +1549,9 @@ export interface ConfigParameters {
    * core) instead of trusting a block re-read later.
    */
   projectHooksApprovalSubject?: {
+    root: string;
     hooks: Record<string, unknown>;
+    resolved: Record<string, unknown>;
     env: { files: Record<string, unknown>; settings: unknown };
   };
   /** Started with `--yolo`: the gate is off only while the mode stays YOLO. */
@@ -1776,6 +1753,13 @@ export interface ConfigParameters {
    * to use disableAllHooks instead (note: inverted logic - enabled:true → disableAllHooks:false).
    */
   disableAllHooks?: boolean;
+  /**
+   * Policy lock for `disableAllHooks`: when true, the hot toggle can never
+   * enable hooks (read-only agent hosts, remote workspaces). The session was
+   * built without ambient executable inputs, and a settings edit must not
+   * smuggle them back in.
+   */
+  disableAllHooksLocked?: boolean;
   /**
    * Maximum consecutive blocking Stop/SubagentStop hook decisions before the
    * runtime overrides the hook loop and allows the turn to end.
@@ -3015,7 +2999,7 @@ export class Config {
   private projectHooksRejected: boolean;
   private projectHooksApproved: boolean;
   private readonly projectHooksDisplayOnly?: Record<string, unknown>;
-  private readonly projectHooksApprovalSubject?: ConfigParameters['projectHooksApprovalSubject'];
+  private projectHooksApprovalSubject?: ConfigParameters['projectHooksApprovalSubject'];
   private readonly projectHooksYoloExempt: boolean;
   private readonly mcpToolIdleTimeoutMs: number;
   /**
@@ -3363,7 +3347,17 @@ export class Config {
   private imageModel?: string;
   private visionBridgeTimeoutMs: number | undefined;
   private readonly modelFallbacks: string[];
-  private readonly disableAllHooks: boolean;
+  private disableAllHooks: boolean;
+  private pendingDisableAllHooks: boolean | undefined;
+  private hookSystemInitializing = false;
+  private hookSystemInitializationPromise: Promise<void> | undefined;
+  private readonly disableAllHooksLocked: boolean;
+  /** Replay helpers that skipped hook loading must not gain hooks later. */
+  private hooksInitializationSkipped = false;
+  /** Startup `skipFileWatching` option preserved for lazy hook-system builds. */
+  private hooksSkipFileWatching = false;
+  /** Serializes concurrent hot `disableAllHooks` toggles. */
+  private disableAllHooksToggleChain: Promise<void> = Promise.resolve();
   private readonly stopHookBlockingCap: number;
   /** System-level hooks (always loaded regardless of trust) */
   private systemHooks?: Record<string, unknown>;
@@ -4043,6 +4037,7 @@ export class Config {
     );
     this.modelFallbacks = normalizeModelFallbacks(params.modelFallbacks);
     this.disableAllHooks = params.disableAllHooks ?? false;
+    this.disableAllHooksLocked = params.disableAllHooksLocked ?? false;
     this.stopHookBlockingCap = resolveStopHookBlockingCap(
       params.stopHookBlockingCap,
     );
@@ -4108,11 +4103,23 @@ export class Config {
     }
     options?.signal?.throwIfAborted();
     this.initialized = true;
-    const initialization = this.initializeOnce(options);
+    const initialization = (async () => {
+      await this.initializeOnce(options);
+      this.initializationSucceeded = true;
+      const pendingDisableAllHooks = this.pendingDisableAllHooks;
+      this.pendingDisableAllHooks = undefined;
+      if (pendingDisableAllHooks !== undefined) {
+        await this.setDisableAllHooks(pendingDisableAllHooks);
+        let toggleChain: Promise<void>;
+        do {
+          toggleChain = this.disableAllHooksToggleChain;
+          await toggleChain;
+        } while (toggleChain !== this.disableAllHooksToggleChain);
+      }
+    })();
     this.initializationPromise = initialization;
     try {
       await initialization;
-      this.initializationSucceeded = true;
     } finally {
       this.initializationSettled = true;
     }
@@ -4363,365 +4370,17 @@ export class Config {
 
     // Bare mode and read-only replay helpers skip all hook loading and execution.
     recordStartupEvent('config_initialize_hooks_start');
+    this.hooksInitializationSkipped = options?.skipHooks === true;
+    this.hooksSkipFileWatching = options?.skipFileWatching === true;
     if (
       !this.shellExecutionSandbox &&
       (options?.managedHookDispatcher ||
         (!options?.skipHooks && !this.getDisableAllHooks()))
     ) {
-      this.hookSystem = new HookSystem(this, options?.managedHookDispatcher);
-      await this.hookSystem.initialize({
-        skipFileWatching: options?.skipFileWatching,
-      });
-      this.debugLogger.debug('Hook system initialized');
-
-      // Initialize MessageBus for hook execution
-      this.messageBus = new MessageBus();
-
-      // Subscribe to HOOK_EXECUTION_REQUEST to execute hooks
-      this.messageBus.subscribe<HookExecutionRequest>(
-        MessageBusType.HOOK_EXECUTION_REQUEST,
-        async (request: HookExecutionRequest) => {
-          try {
-            const hookSystem = this.hookSystem;
-            if (!hookSystem) {
-              this.messageBus?.publish({
-                type: MessageBusType.HOOK_EXECUTION_RESPONSE,
-                correlationId: request.correlationId,
-                success: false,
-                error: new Error('Hook system not initialized'),
-              } as HookExecutionResponse);
-              return;
-            }
-
-            // Check if request was aborted
-            if (request.signal?.aborted) {
-              this.messageBus?.publish({
-                type: MessageBusType.HOOK_EXECUTION_RESPONSE,
-                correlationId: request.correlationId,
-                success: false,
-                error: new Error('Hook execution cancelled (aborted)'),
-              } as HookExecutionResponse);
-              return;
-            }
-
-            assertHookExecutionOwner(
-              request.owner,
-              hookSystem.runtimeId,
-              this.getSessionId(),
-            );
-            await runWithHookExecutionOwner(request.owner, async () => {
-              // Execute the appropriate hook based on eventName
-              let result;
-              let stopHookCount: number | undefined;
-              const input = request.input || {};
-              const signal = request.signal;
-              switch (request.eventName) {
-                case 'UserPromptSubmit':
-                  result = await hookSystem.fireUserPromptSubmitEvent(
-                    (input['prompt'] as string) || '',
-                    signal,
-                    typeof input['submitted_prompt'] === 'string' &&
-                      input['submitted_prompt'].trim().length > 0
-                      ? input['submitted_prompt']
-                      : undefined,
-                    input['source'] as UserPromptSource | undefined,
-                  );
-                  break;
-                case 'UserPromptExpansion':
-                  result = await hookSystem.fireUserPromptExpansionEvent(
-                    (input['command_name'] as string) || '',
-                    (input['command_args'] as string) || '',
-                    (input['prompt'] as string) || '',
-                    signal,
-                  );
-                  break;
-                case 'FileChanged': {
-                  const filePath = input['file_path'];
-                  const event = input['event'];
-                  if (
-                    typeof filePath !== 'string' ||
-                    !path.isAbsolute(filePath) ||
-                    (event !== 'add' &&
-                      event !== 'change' &&
-                      event !== 'unlink')
-                  ) {
-                    throw new Error('Invalid FileChanged hook input');
-                  }
-                  const changed = await hookSystem.fireFileChangedEvent(
-                    filePath,
-                    event,
-                    signal,
-                  );
-                  result = changed.finalOutput
-                    ? createHookOutput('FileChanged', changed.finalOutput)
-                    : undefined;
-                  break;
-                }
-                case 'Stop': {
-                  // Extract context usage data from input with runtime validation
-                  const contextUsageData = buildContextUsage(
-                    input['context_limit'] as number | undefined,
-                    (input['input_tokens'] as number | undefined) ?? 0,
-                  );
-
-                  const stopResult = await hookSystem.fireStopEvent(
-                    (input['stop_hook_active'] as boolean) || false,
-                    (input['last_assistant_message'] as string) || '',
-                    contextUsageData,
-                    signal,
-                  );
-                  result = stopResult.finalOutput
-                    ? createHookOutput('Stop', stopResult.finalOutput)
-                    : undefined;
-                  stopHookCount = stopResult.allOutputs.length;
-                  break;
-                }
-                case 'MessageDisplay': {
-                  const messageDisplayResult =
-                    await hookSystem.fireMessageDisplayEvent(
-                      (input['message_id'] as string) || '',
-                      (input['displayed_text'] as string) || '',
-                      (input['is_final'] as boolean) || false,
-                      signal,
-                    );
-                  result = messageDisplayResult.finalOutput
-                    ? createHookOutput(
-                        'MessageDisplay',
-                        messageDisplayResult.finalOutput,
-                      )
-                    : undefined;
-                  break;
-                }
-                case 'PreToolUse': {
-                  result = await hookSystem.firePreToolUseEvent(
-                    (input['tool_name'] as string) || '',
-                    (input['tool_input'] as Record<string, unknown>) || {},
-                    (input['tool_use_id'] as string) || '',
-                    (input['permission_mode'] as PermissionMode | undefined) ??
-                      PermissionMode.Default,
-                    signal,
-                    (input['tool_call_id'] as string) || undefined,
-                    request.registerTimeoutOutput,
-                  );
-                  break;
-                }
-                case 'PostToolUse':
-                  result = await hookSystem.firePostToolUseEvent(
-                    (input['tool_name'] as string) || '',
-                    (input['tool_input'] as Record<string, unknown>) || {},
-                    (input['tool_response'] as Record<string, unknown>) || {},
-                    (input['tool_use_id'] as string) || '',
-                    (input['permission_mode'] as PermissionMode) || 'default',
-                    signal,
-                    (input['tool_call_id'] as string) || undefined,
-                    typeof input['duration_ms'] === 'number'
-                      ? input['duration_ms']
-                      : undefined,
-                  );
-                  break;
-                case 'PostToolUseFailure':
-                  result = await hookSystem.firePostToolUseFailureEvent(
-                    (input['tool_use_id'] as string) || '',
-                    (input['tool_name'] as string) || '',
-                    (input['tool_input'] as Record<string, unknown>) || {},
-                    (input['error'] as string) || '',
-                    input['is_interrupt'] as boolean | undefined,
-                    (input['permission_mode'] as PermissionMode) || 'default',
-                    signal,
-                    (input['tool_call_id'] as string) || undefined,
-                    typeof input['duration_ms'] === 'number'
-                      ? input['duration_ms']
-                      : undefined,
-                  );
-                  break;
-                case 'PostToolBatch':
-                  result = await hookSystem.firePostToolBatchEvent(
-                    (input['tool_calls'] as PostToolBatchToolCall[]) || [],
-                    (input['permission_mode'] as PermissionMode) || 'default',
-                    signal,
-                  );
-                  break;
-                case 'Notification':
-                  result = await hookSystem.fireNotificationEvent(
-                    (input['message'] as string) || '',
-                    (input['notification_type'] as NotificationType) ||
-                      'permission_prompt',
-                    (input['title'] as string) || undefined,
-                    signal,
-                  );
-                  break;
-                case 'PermissionRequest':
-                  result = await hookSystem.firePermissionRequestEvent(
-                    (input['tool_name'] as string) || '',
-                    (input['tool_input'] as Record<string, unknown>) || {},
-                    (input['permission_mode'] as PermissionMode) ||
-                      PermissionMode.Default,
-                    (input['permission_suggestions'] as
-                      | PermissionSuggestion[]
-                      | undefined) || undefined,
-                    signal,
-                    request.registerTimeoutOutput,
-                  );
-                  break;
-                case 'PermissionDenied':
-                  result = await hookSystem.firePermissionDeniedEvent(
-                    (input['tool_name'] as string) || '',
-                    (input['tool_input'] as Record<string, unknown>) || {},
-                    (input['tool_use_id'] as string) || '',
-                    (input['reason'] as PermissionDeniedReason) ||
-                      'classifier_blocked',
-                    signal,
-                    (input['tool_call_id'] as string) || undefined,
-                  );
-                  break;
-                case 'SubagentStart':
-                  result = await hookSystem.fireSubagentStartEvent(
-                    (input['agent_id'] as string) || '',
-                    (input['agent_type'] as string) || '',
-                    (input['permission_mode'] as PermissionMode) ||
-                      PermissionMode.Default,
-                    signal,
-                  );
-                  break;
-                case 'SubagentStop':
-                  result = await hookSystem.fireSubagentStopEvent(
-                    (input['agent_id'] as string) || '',
-                    (input['agent_type'] as string) || '',
-                    (input['agent_transcript_path'] as string) || '',
-                    (input['last_assistant_message'] as string) || '',
-                    (input['stop_hook_active'] as boolean) || false,
-                    (input['permission_mode'] as PermissionMode) ||
-                      PermissionMode.Default,
-                    signal,
-                  );
-                  break;
-                case 'SessionStart':
-                  result = await hookSystem.fireSessionStartEvent(
-                    input['source'] as SessionStartSource,
-                    (input['model'] as string) || '',
-                    (input['permission_mode'] as PermissionMode) || undefined,
-                    input['agent_type'] as AgentType | undefined,
-                    signal,
-                  );
-                  break;
-                case 'SessionEnd':
-                  result = await hookSystem.fireSessionEndEvent(
-                    input['reason'] as SessionEndReason,
-                    signal,
-                  );
-                  break;
-                case 'SessionDelete':
-                  result = await hookSystem.fireSessionDeleteEvent(
-                    (input['deleted_session_id'] as string) || '',
-                    signal,
-                  );
-                  break;
-                case 'PreCompact':
-                  result = await hookSystem.firePreCompactEvent(
-                    input['trigger'] as PreCompactTrigger,
-                    (input['custom_instructions'] as string) || '',
-                    signal,
-                  );
-                  break;
-                case 'PostCompact':
-                  result = await hookSystem.firePostCompactEvent(
-                    input['trigger'] as PostCompactTrigger,
-                    (input['compact_summary'] as string) || '',
-                    signal,
-                  );
-                  break;
-                case 'InstructionsLoaded':
-                  result = await hookSystem.fireInstructionsLoadedEvent(
-                    (input['file_path'] as string) || '',
-                    input['memory_type'] as InstructionMemoryType,
-                    input['load_reason'] as InstructionLoadReason,
-                    {
-                      triggerFilePath: input['trigger_file_path'] as
-                        | string
-                        | undefined,
-                      parentFilePath: input['parent_file_path'] as
-                        | string
-                        | undefined,
-                    },
-                    signal,
-                  );
-                  break;
-                // These three return the aggregated result, and the bus replies
-                // with its final output as is. For TodoCreated and TodoCompleted
-                // that is what direct callers read (todoWrite checks
-                // `finalOutput.decision`). StopFailure is fire-and-forget: the
-                // aggregator hard-codes its `finalOutput` to undefined and every
-                // direct caller detaches without reading the result, so its arm
-                // always replies with no output and awaits only so the hooks run.
-                // Stop and MessageDisplay instead wrap theirs with
-                // createHookOutput.
-                case 'StopFailure':
-                  result = (
-                    await hookSystem.fireStopFailureEvent(
-                      input['error'] as StopFailureErrorType,
-                      input['error_details'] as string | undefined,
-                      input['last_assistant_message'] as string | undefined,
-                      signal,
-                    )
-                  ).finalOutput;
-                  break;
-                case 'TodoCreated':
-                  result = (
-                    await hookSystem.fireTodoCreatedEvent(
-                      (input['todo_id'] as string) || '',
-                      (input['todo_content'] as string) || '',
-                      input['todo_status'] as TodoStatus,
-                      (input['all_todos'] as TodoItem[]) || [],
-                      input['phase'] as HookPhase,
-                      signal,
-                    )
-                  ).finalOutput;
-                  break;
-                case 'TodoCompleted':
-                  result = (
-                    await hookSystem.fireTodoCompletedEvent(
-                      (input['todo_id'] as string) || '',
-                      (input['todo_content'] as string) || '',
-                      input['previous_status'] as 'pending' | 'in_progress',
-                      (input['all_todos'] as TodoItem[]) || [],
-                      input['phase'] as HookPhase,
-                      signal,
-                    )
-                  ).finalOutput;
-                  break;
-                default:
-                  this.debugLogger.warn(
-                    `Unknown hook event: ${request.eventName}`,
-                  );
-                  result = undefined;
-              }
-
-              // Send response
-              this.messageBus?.publish({
-                type: MessageBusType.HOOK_EXECUTION_RESPONSE,
-                correlationId: request.correlationId,
-                success: true,
-                output: result,
-                // Include stop hook count for Stop events
-                stopHookCount,
-              } as HookExecutionResponse);
-            });
-          } catch (error) {
-            this.debugLogger.warn(`Hook execution failed: ${error}`);
-            this.messageBus?.publish({
-              type: MessageBusType.HOOK_EXECUTION_RESPONSE,
-              correlationId: request.correlationId,
-              success: false,
-              error: error instanceof Error ? error : new Error(String(error)),
-            } as HookExecutionResponse);
-          }
-        },
+      await this.initializeHookSystem(
+        options?.managedHookDispatcher,
+        options?.skipFileWatching,
       );
-
-      // Announce only now that the HOOK_EXECUTION_REQUEST subscription is in
-      // place: an observer that receives a bus must be able to run hooks on it.
-      this.announceMessageBus(this.messageBus);
-      this.debugLogger.debug('MessageBus initialized with hook subscription');
     } else {
       this.debugLogger.debug('Hook system disabled, skipping initialization');
     }
@@ -6778,6 +6437,13 @@ export class Config {
       this.codeModeSession = new CodeModeSession();
     }
     if (isSessionTransition) {
+      // /clear (and /new) must also restart async-hook resilience, not only
+      // registration. A broken callback's session-scoped deferral/consecutive
+      // failures do not belong to the fresh session; an explicit /hooks
+      // reload has this same clearing semantics only when the user asks.
+      this.hookSystem?.getHookCircuitBreaker?.().reset();
+      this.hookSystem?.clearAsyncFailureNotices?.();
+      this.hookSystem?.resetHttpOnceHooks?.();
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
@@ -9692,14 +9358,32 @@ export class Config {
   }
 
   /**
-   * The hooks block this session's approval gate covers, as loaded at
-   * startup. An approval decision carrying a hash must match this exact
-   * subject; a different hash names a block nobody here reviewed.
+   * The hooks block this session's approval gate currently covers. An approval
+   * decision carrying a hash must match this exact subject; a different hash
+   * names a block nobody here reviewed.
    */
   getProjectHooksApprovalSubject():
     | ConfigParameters['projectHooksApprovalSubject']
     | undefined {
     return this.projectHooksApprovalSubject;
+  }
+
+  /**
+   * Re-apply a saved gate decision to this exact block, as startup would.
+   * Enabling hooks via a settings toggle must not manufacture approval: it
+   * restores the current subject and its hash-bound pending/rejected state.
+   */
+  setProjectHooksApproval(
+    subject: ConfigParameters['projectHooksApprovalSubject'],
+    state: 'approved' | 'pending' | 'rejected' | undefined,
+  ): void {
+    this.projectHooksApprovalSubject = subject;
+    this.projectHooksPendingApproval =
+      state !== undefined &&
+      state !== 'approved' &&
+      !(this.isExplicitlyTrustedFolder() && state !== 'rejected');
+    this.projectHooksRejected = state === 'rejected';
+    this.projectHooksApproved = state === 'approved';
   }
 
   isProjectHooksApprovalGated(): boolean {
@@ -12411,6 +12095,10 @@ export class Config {
     return this.hookSystem;
   }
 
+  isHookSystemInitializing(): boolean {
+    return this.hookSystemInitializing;
+  }
+
   /**
    * Fast-path check: returns true only when hooks are enabled AND there are
    * registered hooks for the given event name. Callers can use this to skip
@@ -12431,7 +12119,123 @@ export class Config {
   getDisableAllHooks(): boolean {
     if (this.shellExecutionSandbox) return true;
     if (this.hookSystem?.isManaged()) return false;
-    return this.disableAllHooks || this.getBareMode() || this.isSafeMode();
+    return (
+      (this.pendingDisableAllHooks ?? this.disableAllHooks) ||
+      this.getBareMode() ||
+      this.isSafeMode()
+    );
+  }
+
+  /**
+   * Build the hook system and its message bus. Shared by startup and the hot
+   * `disableAllHooks` toggle so a session that started with hooks off can turn
+   * them on later with exactly the startup wiring.
+   */
+  private async initializeHookSystem(
+    managedHookDispatcher?: ManagedHookDispatcher,
+    skipFileWatching?: boolean,
+  ): Promise<void> {
+    const initialization = (async () => {
+      this.hookSystemInitializing = true;
+      try {
+        const hookSystem = new HookSystem(this, managedHookDispatcher);
+        await hookSystem.initialize({ skipFileWatching });
+        if (this.shutdownRequested) {
+          await hookSystem.close();
+          return;
+        }
+        this.hookSystem = hookSystem;
+        this.debugLogger.debug('Hook system initialized');
+
+        this.messageBus = new MessageBus();
+        subscribeHookExecutionRequests(
+          this,
+          this.messageBus,
+          () => this.hookSystem,
+          this.debugLogger,
+        );
+
+        // Announce only after the HOOK_EXECUTION_REQUEST subscription exists.
+        this.announceMessageBus(this.messageBus);
+        this.debugLogger.debug('MessageBus initialized with hook subscription');
+      } finally {
+        this.hookSystemInitializing = false;
+      }
+    })();
+    this.hookSystemInitializationPromise = initialization;
+    try {
+      await initialization;
+    } finally {
+      if (this.hookSystemInitializationPromise === initialization) {
+        this.hookSystemInitializationPromise = undefined;
+      }
+    }
+  }
+
+  async waitForHookSystemInitialization(): Promise<void> {
+    await this.hookSystemInitializationPromise;
+  }
+
+  /**
+   * Hot-toggle `disableAllHooks` without a process restart. Fail-closed:
+   * sandbox, bare and safe mode, policy-locked sessions (read-only agent
+   * hosts, remote workspaces), managed dispatchers, hook-skipping replay
+   * helpers ignore it. Before initialization finishes the latest requested
+   * value gates execution immediately and is reconciled once startup completes.
+   * Concurrent calls serialize in order.
+   */
+  setDisableAllHooks(disabled: boolean): Promise<void> {
+    if (!this.initializationSucceeded) {
+      if (this.canToggleDisableAllHooks()) {
+        this.pendingDisableAllHooks = disabled;
+      }
+      return Promise.resolve();
+    }
+    const run = this.disableAllHooksToggleChain.then(() =>
+      this.applyDisableAllHooks(disabled),
+    );
+    this.disableAllHooksToggleChain = run.catch(() => {});
+    return run;
+  }
+
+  private canToggleDisableAllHooks(): boolean {
+    return !(
+      this.shellExecutionSandbox ||
+      this.getBareMode() ||
+      this.isSafeMode() ||
+      this.disableAllHooksLocked ||
+      this.hooksInitializationSkipped ||
+      this.shutdownRequested ||
+      this.hookSystem?.isManaged()
+    );
+  }
+
+  private async applyDisableAllHooks(disabled: boolean): Promise<void> {
+    if (!this.canToggleDisableAllHooks()) {
+      return;
+    }
+    if (this.disableAllHooks === disabled) return;
+    const previous = this.disableAllHooks;
+    this.disableAllHooks = disabled;
+    if (!this.hookSystem) {
+      if (!disabled) {
+        try {
+          await this.initializeHookSystem(
+            undefined,
+            this.hooksSkipFileWatching,
+          );
+          if (this.shutdownRequested) {
+            this.disableAllHooks = previous;
+          }
+        } catch (err) {
+          this.disableAllHooks = previous;
+          throw err;
+        }
+      }
+      return;
+    }
+    // Re-arm or clear the FileChanged watch paths for the new state.
+    await this.hookSystem.refreshFileWatchingForWorkingDirectory();
   }
 
   getStopHookBlockingCap(): number {
