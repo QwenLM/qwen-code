@@ -44,7 +44,7 @@ Web Shell currently alerts the user in the top-left sidebar when the daemon is C
 
 ### Thresholds & Hysteresis
 
-Each mount independently tracks byte state and inode state (`ok` | `warning` | `critical`) using per-mount hysteresis stored by `deviceKey`. After each tick, only devices that left the current target set are pruned; a device whose path resolution fails, whose probe throws, or whose reading is rejected keeps its prior state, so transient IO failures cannot silently clear or downgrade established alerts (the failing tick still omits that mount — see the round-2 limitation note):
+Each mount independently tracks byte state and inode state (`ok` | `warning` | `critical`) using per-mount hysteresis stored by `deviceKey`. After each tick, only devices that left the current target set are pruned; a device whose path resolution fails, whose probe throws, or whose reading is rejected keeps its prior state, and its last mount reading is carried into that failed tick at its retained level. Never-seen devices do not fabricate a reading, and a failed read cannot itself clear an established inode alert. `sampledAtMs` advances only when every monitored device yields a real reading; a healthy sibling does not complete the sample:
 
 - **Bytes** (`freeBytes = bavail * bsize`, `totalBytes = blocks * bsize`; skipped if `totalBytes <= 0` or non-finite):
   - `warnEnterBytes = Math.min(5 GiB, totalBytes * 0.10)`
@@ -190,6 +190,24 @@ The third review round (on `98941cc11d`) raised one Critical and six Suggestions
 - `server-default-bridge-wiring.test.ts`: 21 tests, now asserting the critical premise on status before session creation with an enabled, non-overloaded load snapshot.
 - `DaemonStatusDialog.freshness.test.tsx`: 6 tests (renamed sibling; three disk arms plus three load-admission arms).
 - Production mutation witnesses: removing the carry-forward fold turns the failing-tick arms red (`ok` vs `warning`, `ok` vs `critical`); removing the overload unsampled conjunct fails exactly the unsampled arm; removing the hygiene prune is behavior-inert (documented above).
+
+## Fourth Review Hardening (2026-12-12)
+
+The fourth review round (on `e0282236580`) found one Critical and six Suggestions. This round closes them across the producer, SDK, diagnostics and test fixtures:
+
+- **The timestamp sentinel now means a complete sample.** `sampledAtMs` advances only when every monitored device yielded a real reading; a tick whose only successful probe is a healthy sibling or whose entire probe fails cannot advance time and certify recovery. Never-seen devices keep sentinel `0` with no mount entry, including across a daemon restart. A new partial-sample arm and a nothing-read arm pin both directions, plus a previously-critical device whose `stat()` fails before a group exists: even when its sibling reads healthy, the sentinel cannot advance.
+- **Carried mounts now identify their actual reading correctly and their current targets.** Each mount has an optional `sampledAtMs`, so carried entries preserve their original reading time. Their `probePath` still names the device while `paths` and `roles` are rebuilt from this tick's targeted paths; a departed workspace path no longer appears in the attribution. Copied diagnostics annotate `last real reading: <ISO timestamp>` when a mount's reading is older than the snapshot's complete-sample time. The optional field is additive in the TypeScript SDK public-surface fence.
+- **A lack of usable inode data does not lower an established inode alert.** Unreadable `files`/`ffree` retains the prior inode level rather than writing `ok`, while a valid healthy inode reading can still recover normally.
+- **Normative docs and the PR body's risk note no longer claim that a failed tick omits the last reading.** The actual rules are: retain and republish the level and last known reading, rebuild target attribution, advance time only for a complete sample. They also retain the distinction between that semantic behavior and the remembered-device map's memory-hygiene pruning.
+- **Dialog freshness tests now share typed base fixtures and badge helpers.** `daemon-status-test-fixtures.ts` provides the `DaemonStatusReport` runtime/report shape and an overrides factory, migrated into the large dialog suite, the metrics-sync suite, and the freshness suite; the `unknown`-shaped hook payload is used only at the existing compatibility boundary. This replaces the third copy instead of adding another one.
+
+### Round-4 validation counts
+
+- `disk-space-monitor.test.ts`: 25 tests (adds complete-sample sentinel, nothing-read sentinel, carried attribution and carried reading time, inode preservation, and the adversarial pre-group `stat()`-failure case found during this audit).
+- `daemon-disk-copy.test.ts`: 5 tests (adds the carried reading's original timestamp marker).
+- `DaemonStatusDialog.freshness.test.tsx`: 6 tests (three disk arms and three load-admission arms), using the shared typed fixtures.
+- Bootstrap disk status: 3 tests. Producer-side session creation wiring: 21 tests. Two fixture-migrated dialog suites: 138 tests. SDK public-surface fences: 35 tests, including the carried-mount optional timestamp type assertion.
+- Production mutation checks: always advancing tick time fails both unsampled-sentinel arms; carrying the old path/role while re-stamping reading time fails the departed-path arm; resetting inode state on unusable data returns `critical -> ok` and fails its dedicated arm. All three were restored immediately and re-verified.
 
 ## Open Questions
 

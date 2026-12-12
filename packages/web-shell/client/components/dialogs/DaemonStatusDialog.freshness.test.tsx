@@ -18,8 +18,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
+import {
+  makeDaemonStatusReport,
+  topBadgeText,
+} from './daemon-status-test-fixtures';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const baseReport = makeDaemonStatusReport();
 
 const GIB = 1024 ** 3;
 const DISK_ISSUE_MESSAGE =
@@ -30,74 +35,6 @@ const overloadIssue = {
   code: 'system_overloaded',
   severity: 'warning',
   message: OVERLOAD_ISSUE_MESSAGE,
-};
-
-const baseRuntime = {
-  sessions: { active: 0 },
-  permissions: { pending: 0, policy: 'vote' },
-  channel: { live: true },
-  channelWorker: { enabled: false, state: 'disabled', channels: [] },
-  transport: {
-    restSseActive: 0,
-    acp: {
-      enabled: true,
-      connections: 0,
-      connectionStreams: 0,
-      sessionStreams: 0,
-      sseStreams: 0,
-      wsStreams: 0,
-      pendingClientRequests: 0,
-    },
-  },
-  rateLimit: {
-    enabled: true,
-    rejectedSinceStart: { prompt: 0, mutation: 0, read: 0 },
-  },
-  process: {
-    rss: 100 * 1024 * 1024,
-    heapTotal: 60 * 1024 * 1024,
-    heapUsed: 30 * 1024 * 1024,
-  },
-};
-
-const baseReport = {
-  v: 1,
-  detail: 'summary',
-  generatedAt: '2026-12-11T08:00:00.000Z',
-  status: 'ok',
-  issues: [],
-  daemon: {
-    pid: 4242,
-    uptimeMs: 60_000,
-    mode: 'http-bridge',
-    workspaceCwd: '/work/demo',
-    qwenCodeVersion: '0.9.0',
-  },
-  security: {
-    tokenConfigured: true,
-    requireAuth: false,
-    loopbackBind: true,
-    allowOriginConfigured: false,
-    allowOriginMode: 'default',
-    sessionShellCommandEnabled: false,
-  },
-  limits: {
-    maxSessions: 8,
-    maxPendingPromptsPerSession: 5,
-    listenerMaxConnections: null,
-    eventRingSize: 1024,
-    eventRingMaxBytes: 8 * 1024 * 1024,
-    promptDeadlineMs: 120_000,
-    writerIdleTimeoutMs: null,
-    channelIdleTimeoutMs: 60_000,
-    sessionIdleTimeoutMs: 300_000,
-    acpConnectionCap: null,
-  },
-  capabilities: {
-    protocolVersions: { serve: 1 },
-    features: ['daemon_status', 'session_events'],
-  },
-  runtime: baseRuntime,
 };
 
 // The only error in these fixtures is the disk reading itself, so the toolbar
@@ -193,12 +130,8 @@ function mountDialog(): void {
   });
 }
 
-function topBadgeText(): string | undefined {
-  return Array.from(container!.querySelectorAll('span'))
-    .map((s) => s.textContent?.trim() ?? '')
-    .find(
-      (label) => label === 'OK' || label === 'Warning' || label === 'Error',
-    );
+function badge(): string | undefined {
+  return topBadgeText(container!);
 }
 
 function fullWithCriticalDisk(generatedAt: string) {
@@ -209,7 +142,7 @@ function fullWithCriticalDisk(generatedAt: string) {
     status: 'error',
     issues: [criticalDiskIssue],
     runtime: {
-      ...baseRuntime,
+      ...baseReport.runtime,
       diskSpace: {
         enabled: true,
         level: 'critical',
@@ -227,7 +160,7 @@ function summaryWithDisk(
   return {
     ...baseReport,
     generatedAt,
-    runtime: { ...baseRuntime, diskSpace },
+    runtime: { ...baseReport.runtime, diskSpace },
   };
 }
 
@@ -267,7 +200,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
 
     // An initial ok/0 snapshot is absence of evidence, not evidence of recovery.
     expect(container!.textContent).toContain(DISK_ISSUE_MESSAGE);
-    expect(topBadgeText()).toBe('Error');
+    expect(badge()).toBe('Error');
   });
 
   it('clears the row once a strictly fresher summary carries a completed sample', () => {
@@ -290,7 +223,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     mountDialog();
 
     expect(container!.textContent).not.toContain(DISK_ISSUE_MESSAGE);
-    expect(topBadgeText()).toBe('OK');
+    expect(badge()).toBe('OK');
   });
 
   it('clears only the disk row when the full report keeps an unrelated error', () => {
@@ -325,7 +258,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
 
     expect(container!.textContent).not.toContain(DISK_ISSUE_MESSAGE);
     expect(container!.textContent).toContain(unrelatedError.message);
-    expect(topBadgeText()).toBe('Error');
+    expect(badge()).toBe('Error');
   });
 
   it('keeps a stale overload row while the load monitor has not sampled yet', () => {
@@ -340,7 +273,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
         status: 'warning',
         issues: [overloadIssue],
         runtime: {
-          ...baseRuntime,
+          ...baseReport.runtime,
           loadAdmission: {
             enabled: true,
             overloaded: true,
@@ -359,7 +292,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
         ...baseReport,
         generatedAt: '2026-12-11T08:01:00.000Z',
         runtime: {
-          ...baseRuntime,
+          ...baseReport.runtime,
           loadAdmission: {
             enabled: true,
             overloaded: false,
@@ -377,7 +310,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     mountDialog();
 
     expect(container!.textContent).toContain(OVERLOAD_ISSUE_MESSAGE);
-    expect(topBadgeText()).toBe('Warning');
+    expect(badge()).toBe('Warning');
   });
 
   it('clears a stale overload row once the load monitor has sampled', () => {
@@ -389,7 +322,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
         status: 'warning',
         issues: [overloadIssue],
         runtime: {
-          ...baseRuntime,
+          ...baseReport.runtime,
           loadAdmission: {
             enabled: true,
             overloaded: true,
@@ -408,7 +341,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
         ...baseReport,
         generatedAt: '2026-12-11T08:02:00.000Z',
         runtime: {
-          ...baseRuntime,
+          ...baseReport.runtime,
           loadAdmission: {
             enabled: true,
             overloaded: false,
@@ -426,7 +359,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     mountDialog();
 
     expect(container!.textContent).not.toContain(OVERLOAD_ISSUE_MESSAGE);
-    expect(topBadgeText()).toBe('OK');
+    expect(badge()).toBe('OK');
   });
 
   it('still clears a stale overload row when load admission is disabled', () => {
@@ -438,7 +371,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
         status: 'warning',
         issues: [overloadIssue],
         runtime: {
-          ...baseRuntime,
+          ...baseReport.runtime,
           loadAdmission: {
             enabled: true,
             overloaded: true,
@@ -457,7 +390,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
         ...baseReport,
         generatedAt: '2026-12-11T08:03:00.000Z',
         runtime: {
-          ...baseRuntime,
+          ...baseReport.runtime,
           // DISABLED_LOAD_ADMISSION_SNAPSHOT also has sampledAtMs 0; the guard
           // must not require a sample to let this daemon clear its stale row.
           loadAdmission: {
@@ -477,6 +410,6 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     mountDialog();
 
     expect(container!.textContent).not.toContain(OVERLOAD_ISSUE_MESSAGE);
-    expect(topBadgeText()).toBe('OK');
+    expect(badge()).toBe('OK');
   });
 });

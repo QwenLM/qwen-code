@@ -514,8 +514,13 @@ export function formatDiskDiagnosticsText(
         ? `, inodes ${mount.freeInodes} / ${mount.totalInodes} (${formatPercent(mount.freeInodeRatio)})`
         : '';
     const roles = mount.roles.join(', ');
+    const readingAge =
+      mount.sampledAtMs !== undefined &&
+      mount.sampledAtMs < snapshot.sampledAtMs
+        ? ` [last real reading: ${new Date(mount.sampledAtMs).toISOString()}]`
+        : '';
     lines.push(
-      `- [${mount.level}${mount.reason ? `:${mount.reason}` : ''}] ${mount.probePath} (${roles}): ${bytesLine}${inodeLine}`,
+      `- [${mount.level}${mount.reason ? `:${mount.reason}` : ''}] ${mount.probePath}${readingAge} (${roles}): ${bytesLine}${inodeLine}`,
     );
     if (mount.paths.length > 0) {
       lines.push(`  paths: ${mount.paths.join(', ')}`);

@@ -1150,6 +1150,9 @@ it('mirrors runtime.diskSpace as an additive optional member', () => {
   expectTypeOf<DaemonDiskSpaceSnapshot['mounts']>().toEqualTypeOf<
     readonly DaemonDiskSpaceMountSnapshot[]
   >();
+  expectTypeOf<DaemonDiskSpaceMountSnapshot['sampledAtMs']>().toEqualTypeOf<
+    number | undefined
+  >();
 });
 
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {

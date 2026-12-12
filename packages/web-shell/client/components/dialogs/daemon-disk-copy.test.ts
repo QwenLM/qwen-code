@@ -187,4 +187,25 @@ describe('daemon-disk-copy', () => {
     // decimal place (420.3 MB), keeping strip and copied text identical.
     expect(formatDiskBytes(mbBytes)).toBe('420 MB');
   });
+
+  it('marks a carried reading with its original timestamp, not the carrying tick', () => {
+    const snapshot = sampleSnapshot();
+    const oldReading = snapshot.mounts[0]!;
+    const carried = {
+      ...snapshot,
+      sampledAtMs: 1_700_000_030_000,
+      mounts: [
+        {
+          ...oldReading,
+          sampledAtMs: 1_700_000_000_000,
+        },
+      ],
+    };
+    expect(formatDiskDiagnosticsText(carried)).toContain(
+      'last real reading: 2023-11-14T22:13:20.000Z',
+    );
+    expect(formatDiskDiagnosticsText(snapshot)).not.toContain(
+      'last real reading:',
+    );
+  });
 });

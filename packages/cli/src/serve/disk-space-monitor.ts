@@ -48,6 +48,8 @@ export interface DiskSpaceMountSnapshot {
   readonly probePath: string;
   readonly paths: readonly string[];
   readonly roles: readonly DiskSpaceTargetRole[];
+  /** Epoch ms when this mount was genuinely read (not carried forward). */
+  readonly sampledAtMs?: number;
   readonly level: DiskSpaceLevel;
   readonly reason: DiskSpaceReason | null;
   readonly freeBytes: number;
@@ -69,7 +71,7 @@ export interface DiskSpaceMountSnapshot {
 export interface DiskSpaceSnapshot {
   readonly enabled: boolean;
   readonly level: DiskSpaceLevel;
-  /** 0 until the first sample completes. */
+  /** Epoch ms of the last fully completed sample; 0 until then. */
   readonly sampledAtMs: number;
   readonly mounts: readonly DiskSpaceMountSnapshot[];
 }
@@ -290,6 +292,7 @@ export function createDiskSpaceMonitor(
   let inFlight: Promise<DiskSpaceSnapshot> | null = null;
 
   const runSample = async (): Promise<DiskSpaceSnapshot> => {
+    const tickSampledAtMs = now();
     const rawTargets = options.getTargets();
     const groups = new Map<
       string,
@@ -303,6 +306,8 @@ export function createDiskSpaceMonitor(
 
     const attemptedDevices = new Set<string>();
     const targetedPaths = new Set<string>();
+    let unresolvedTargets = 0;
+    const rolesByPath = new Map<string, DiskSpaceTargetRole>();
 
     for (const target of rawTargets) {
       if (disposed) return latest;
@@ -310,8 +315,10 @@ export function createDiskSpaceMonitor(
       if (!trimmed) continue;
       const normalized = path.resolve(trimmed);
       targetedPaths.add(normalized);
+      rolesByPath.set(normalized, target.role);
       const resolved = await resolveStatTarget(normalized, statFn);
       if (!resolved) {
+        unresolvedTargets += 1;
         const remembered = lastDeviceByPath.get(normalized);
         if (remembered !== undefined) attemptedDevices.add(remembered);
         continue;
@@ -399,7 +406,8 @@ export function createDiskSpaceMonitor(
           inodeThresholds,
         );
       } else {
-        state.inodes = 'ok';
+        // An otherwise valid reading with no usable inode data is not evidence
+        // that inode pressure recovered; retain the established level.
       }
 
       deviceStates.set(deviceKey, state);
@@ -417,6 +425,7 @@ export function createDiskSpaceMonitor(
         roles,
         level,
         reason,
+        sampledAtMs: tickSampledAtMs,
         freeBytes,
         totalBytes,
         freeRatio,
@@ -437,6 +446,14 @@ export function createDiskSpaceMonitor(
     }
 
     if (disposed) return latest;
+
+    // A complete sample needs a real reading for every device, not merely one
+    // healthy sibling. Otherwise the sentinel must not advance and certify a
+    // still-unseen device as recovered to downstream consumers.
+    const completeSample =
+      mounts.length > 0 &&
+      mounts.length === groups.size &&
+      unresolvedTargets === 0;
 
     for (const key of deviceStates.keys()) {
       if (!attemptedDevices.has(key)) {
@@ -465,7 +482,25 @@ export function createDiskSpaceMonitor(
     for (const key of attemptedDevices) {
       if (mounts.some((mount) => mount.deviceKey === key)) continue;
       const carried = lastMounts.get(key);
-      if (carried) mounts.push(carried);
+      if (!carried) continue;
+      const paths: string[] = [];
+      const roles = new Set<DiskSpaceTargetRole>();
+      for (const normalized of targetedPaths) {
+        if (lastDeviceByPath.get(normalized) !== key) continue;
+        paths.push(normalized);
+        const role = rolesByPath.get(normalized);
+        if (role) roles.add(role);
+      }
+      // Retain the level, byte/inode figures AND the actual reading time, but
+      // rebuild target attribution so a departed path is not still advertised.
+      mounts.push({
+        ...carried,
+        paths: paths.length > 0 ? paths : carried.paths,
+        roles:
+          roles.size > 0
+            ? [...roles].sort((a, b) => ROLE_ORDER[a] - ROLE_ORDER[b])
+            : carried.roles,
+      });
     }
 
     mounts.sort(compareMounts);
@@ -477,7 +512,7 @@ export function createDiskSpaceMonitor(
     latest = {
       enabled: true,
       level: aggregateLevel,
-      sampledAtMs: now(),
+      sampledAtMs: completeSample ? tickSampledAtMs : latest.sampledAtMs,
       mounts,
     };
     return latest;

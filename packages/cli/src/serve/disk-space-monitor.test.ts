@@ -625,6 +625,150 @@ describe('createDiskSpaceMonitor', () => {
   });
 });
 
+it('keeps the unsampled sentinel when only a healthy sibling was read', async () => {
+  const GIB = 1024 ** 3;
+  let failingHome = true;
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    now: () => 1_700_000_000_000,
+    getTargets: () => [
+      { path: '/home', role: 'qwen_home' },
+      { path: '/tmp', role: 'tmpdir' },
+    ],
+    stat: async (p) => ({ dev: p === '/home' ? 1 : 2 }),
+    statfs: async (p) => {
+      if (p === '/home' && failingHome) {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      }
+      return statFsBytes(100 * GIB, 200 * GIB);
+    },
+  });
+
+  const partialTick = await monitor.refresh();
+  expect(partialTick.level).toBe('ok');
+  // /tmp is genuinely healthy, but the previously critical /home was never
+  // read at all: that cannot move sampledAtMs past the sentinel.
+  expect(partialTick.sampledAtMs).toBe(0);
+  failingHome = false;
+  const completeTick = await monitor.refresh();
+  expect(completeTick.sampledAtMs).toBe(1_700_000_000_000);
+  expect(completeTick.mounts.every((m) => m.sampledAtMs)).toBe(true);
+  monitor.dispose();
+});
+
+it('does not complete sampling when a previously critical path fails stat() even if a sibling reads healthy', async () => {
+  const GIB = 1024 ** 3;
+  let tick = 1;
+  let failingHome = false;
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    now: () => tick,
+    getTargets: () => [
+      { path: '/home', role: 'qwen_home' },
+      { path: '/tmp', role: 'tmpdir' },
+    ],
+    stat: async (p) => {
+      if (p === '/home' && failingHome) {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      }
+      return { dev: p === '/home' ? 1 : 2 };
+    },
+    statfs: async (p) =>
+      p === '/home'
+        ? statFsBytes(420 * 1024 ** 2, 200 * GIB)
+        : statFsBytes(100 * GIB, 200 * GIB),
+  });
+
+  expect((await monitor.refresh()).sampledAtMs).toBe(1);
+  failingHome = true;
+  tick = 2;
+  const partialTick = await monitor.refresh();
+  // /home disappeared from groups before statfs: merely counting mounts vs
+  // groups would incorrectly certify the healthy /tmp read as complete.
+  expect(partialTick.sampledAtMs).toBe(1);
+  expect(partialTick.level).toBe('critical');
+  monitor.dispose();
+});
+
+it('keeps an empty sentinel too when no filesystem reading was obtained', async () => {
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    getTargets: () => [{ path: '/never-readable', role: 'workspace' }],
+    stat: async () => ({ dev: 1 }),
+    statfs: async () => {
+      throw Object.assign(new Error('EIO'), { code: 'EIO' });
+    },
+  });
+
+  const snapshot = await monitor.refresh();
+  expect(snapshot.mounts).toEqual([]);
+  expect(snapshot.sampledAtMs).toBe(0);
+  expect(snapshot.level).toBe('ok');
+  monitor.dispose();
+});
+
+it('refreshes carried mount attribution to exclude a departed path and keeps its reading time', async () => {
+  const GIB = 1024 ** 3;
+  let includeSecond = true;
+  let failHome = false;
+  let clock = 1_700_000_000_000;
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    now: () => clock,
+    getTargets: () =>
+      includeSecond
+        ? [
+            { path: '/home/.qwen', role: 'qwen_home' },
+            { path: '/home/departed', role: 'workspace' },
+          ]
+        : [{ path: '/home/.qwen', role: 'qwen_home' }],
+    stat: async () => ({ dev: 1 }),
+    statfs: async () => {
+      if (failHome) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      return statFsBytes(420 * 1024 ** 2, 200 * GIB);
+    },
+  });
+
+  expect((await monitor.refresh()).level).toBe('critical');
+  includeSecond = false;
+  failHome = true;
+  clock = 1_700_000_030_000;
+  const carriedTick = await monitor.refresh();
+  const carried = carriedTick.mounts[0]!;
+  expect(carriedTick.level).toBe('critical');
+  expect(carried.paths).toEqual(['/home/.qwen']);
+  expect(carried.roles).toEqual(['qwen_home']);
+  // The old reading stays attached to its own sample time, not to this EIO
+  // tick; complete-tick time likewise cannot advance merely because it ran.
+  expect(carried.sampledAtMs).toBe(carriedTick.sampledAtMs);
+  expect(clock).toBeGreaterThan(carried.sampledAtMs!);
+  monitor.dispose();
+});
+
+it('retains a prior critical inode level when the next read has no usable inode data', async () => {
+  const GIB = 1024 ** 3;
+  let withInodeData = true;
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    getTargets: () => [{ path: '/work', role: 'workspace' }],
+    stat: async () => ({ dev: 1 }),
+    statfs: async () =>
+      withInodeData
+        ? statFsBytes(100 * GIB, 200 * GIB, {
+            free: 8_000,
+            total: 2_000_000,
+          })
+        : statFsBytes(100 * GIB, 200 * GIB),
+  });
+
+  expect((await monitor.refresh()).level).toBe('critical');
+  withInodeData = false;
+  const noInodeData = await monitor.refresh();
+  expect(noInodeData.level).toBe('critical');
+  expect(noInodeData.mounts[0]?.reason).toBe('inodes');
+  monitor.dispose();
+});
+
 describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
   it('excludes internal workspaces and falls back when no user workspace is registered', () => {
     const withWorkspaces = collectDaemonDiskSpaceTargets({
