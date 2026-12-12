@@ -25,6 +25,7 @@ import { Storage } from '../config/storage.js';
 import { renameWithRetry } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { MAX_DIFF_SIZE_BYTES } from '../utils/gitDiff.js';
+import { canonicalWorkingDirectory } from '../utils/file-history-snapshots.js';
 import {
   digestFileReadSource,
   readFileHandleBytes,
@@ -81,6 +82,13 @@ export interface FileHistorySnapshot {
   /** Original turn endpoint when the following turn has been deleted. */
   diffAfterBackups?: Record<string, FileHistoryBackup>;
   timestamp: Date;
+  /**
+   * Working directory the snapshot was captured under. Relative tracked
+   * paths expand against the service cwd, so a snapshot from another
+   * directory must not have its files applied here — `rewind` refuses it.
+   * Older payloads lack it; those keep restoring as before.
+   */
+  cwd?: string;
 }
 
 export interface FileHistoryState {
@@ -150,6 +158,7 @@ export interface SerializedFileHistorySnapshot {
   trackedFileBackups: Record<string, SerializedFileHistoryBackup>;
   diffAfterBackups?: Record<string, SerializedFileHistoryBackup>;
   timestamp: string;
+  cwd?: string;
 }
 
 export interface SerializedFileHistoryBackup {
@@ -183,6 +192,7 @@ export function serializeSnapshot(
     ...(s.diffAfterBackups
       ? { diffAfterBackups: serializeBackups(s.diffAfterBackups) }
       : {}),
+    ...(s.cwd ? { cwd: s.cwd } : {}),
   };
 }
 
@@ -217,6 +227,7 @@ export function deserializeSnapshots(
     ...(s.diffAfterBackups
       ? { diffAfterBackups: deserializeBackups(s.diffAfterBackups) }
       : {}),
+    ...(s.cwd ? { cwd: s.cwd } : {}),
   }));
 }
 /** Per-turn read-fanout cap. Each candidate file may read up to two backups,
@@ -695,6 +706,13 @@ export class FileHistoryService {
   private readonly sessionId: string;
   private readonly enabled: boolean;
   private readonly cwd: string;
+  /**
+   * The directory `cwd` actually names: resolved here, again whenever a
+   * snapshot is captured, before an edit is tracked and whenever the timeline
+   * is checked for foreign checkpoints, because `cwd` may be a link that was
+   * retargeted. Snapshot labels are compared against it by exact string.
+   */
+  private canonicalCwd: string;
   private readonly onSnapshotUpdated?: FileHistorySnapshotRecorder;
 
   constructor(
@@ -707,6 +725,7 @@ export class FileHistoryService {
     this.sessionId = sessionId;
     this.enabled = enabled;
     this.cwd = cwd;
+    this.canonicalCwd = canonicalWorkingDirectory(cwd);
     this.onSnapshotUpdated = onSnapshotUpdated;
   }
 
@@ -716,6 +735,27 @@ export class FileHistoryService {
 
   getSnapshots(): FileHistorySnapshot[] {
     return this.state.snapshots;
+  }
+
+  /**
+   * Working directories recorded on timeline snapshots that were captured
+   * under a root other than this service's. File rewind expands tracked
+   * paths and first-version backups from every snapshot against this cwd,
+   * so any foreign entry makes file restoration unsafe (see `rewind`).
+   * Legacy snapshots without a recorded cwd never count as foreign.
+   */
+  getForeignSnapshotCwds(): string[] {
+    // Called from the rewind surfaces, outside tool execution: resolve the
+    // current directory now, so a link retargeted since the last capture is
+    // noticed before any file is applied.
+    this.canonicalCwd = canonicalWorkingDirectory(this.cwd);
+    const foreign = new Set<string>();
+    for (const snapshot of this.state.snapshots) {
+      if (snapshot.cwd && snapshot.cwd !== this.canonicalCwd) {
+        foreign.add(snapshot.cwd);
+      }
+    }
+    return [...foreign];
   }
 
   private recordSnapshotUpdate(snapshot: FileHistorySnapshot): void {
@@ -732,6 +772,10 @@ export class FileHistoryService {
       throw new Error('Retained history exceeds its snapshot limit.');
     const trackedFiles = new Set<string>();
     const migrated: FileHistorySnapshot[] = [];
+    // Foreign-cwd snapshots are deliberately kept: every rewind surface
+    // resolves turns through this array's positions (conversation-only rewind
+    // included), so filtering here would corrupt turn-index mapping. The
+    // cross-directory guard lives in `rewind`, at file-application time.
     for (const snapshot of snapshots) {
       const trackedFileBackups: Record<string, FileHistoryBackup> =
         Object.create(null);
@@ -743,6 +787,12 @@ export class FileHistoryService {
       migrated.push({
         ...snapshot,
         trackedFileBackups,
+        // Labels are canonical by construction: stored as the real path when
+        // captured, and resolved again when a timeline is loaded, so that
+        // every later comparison is an exact string comparison.
+        ...(snapshot.cwd
+          ? { cwd: canonicalWorkingDirectory(snapshot.cwd) }
+          : {}),
         ...(snapshot.diffAfterBackups
           ? {
               diffAfterBackups: Object.fromEntries(
@@ -869,6 +919,20 @@ export class FileHistoryService {
           existing.backupFileName,
           async () => {},
         );
+      return;
+    }
+    // `cwd` may be a link that was retargeted since the last capture.
+    this.canonicalCwd = canonicalWorkingDirectory(this.cwd);
+    if (mostRecent.cwd && mostRecent.cwd !== this.canonicalCwd) {
+      // Folding a backup captured under this cwd into a snapshot labeled
+      // with another directory would give that snapshot mixed provenance:
+      // reloading it in the labeled directory would then pass the
+      // cross-directory guard and restore this capture into an unrelated
+      // file. Skip the write; the next makeSnapshot opens a snapshot
+      // labeled with the current cwd.
+      debugLogger.warn(
+        `FileHistory: Skipping trackEdit for ${trackingPath}: snapshot ${mostRecent.promptId} was captured in ${mostRecent.cwd}`,
+      );
       return;
     }
 
@@ -1026,6 +1090,7 @@ export class FileHistoryService {
       promptId,
       trackedFileBackups,
       timestamp: new Date(),
+      cwd: (this.canonicalCwd = canonicalWorkingDirectory(this.cwd)),
     };
 
     this.state.snapshots.push(newSnapshot);
@@ -1048,6 +1113,18 @@ export class FileHistoryService {
     if (this.retainedStorage)
       throw new Error('Retained history cannot rewind.');
     if (!this.enabled) return { filesChanged: [], filesFailed: [] };
+
+    // File application consumes tracked paths and first-version backups from
+    // every snapshot in the timeline, so a single foreign-cwd checkpoint
+    // makes the whole applied set unsafe — not just the selected one.
+    // Refuse before any file is touched or history truncated; conversation
+    // rewind does not go through here, so refusing only blocks file restore.
+    const foreignCwds = this.getForeignSnapshotCwds();
+    if (foreignCwds.length > 0) {
+      throw new Error(
+        `The session timeline contains checkpoints captured in a different working directory (${foreignCwds.join(', ')}) and cannot restore files from ${this.cwd}. Nothing was changed; conversation-only rewind is still available`,
+      );
+    }
 
     // Refuse a shared key before truncation can prune the wrong backups.
     let matches = 0;
