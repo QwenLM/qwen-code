@@ -48,13 +48,13 @@
 
 ### 列表前的条件校验
 
-服务提供仅供 standalone 路由使用的条件列表操作。通常它委托给和 `list()` 相同的完整列表，对准确响应体计算弱 ETag，并记录产生该响应的输入。后续匹配请求先检查该记录，通过之后才调用完整列表。
+服务提供仅供 standalone 路由使用的条件列表操作。通常它委托给和 `list()` 相同的完整列表，对准确响应体计算弱 ETag，并记录产生该响应的输入。后续匹配请求先检查该记录，仅在未通过时才调用完整列表。
 
 每个查询 key 包含 runtime 身份、解析后的 runtime base directory、worktree root、受信任状态影响的 sidecar 策略、全局 persisted-cache clear epoch，以及规范化后的列表查询参数。每个 runtime 最多保留 32 条响应 memo。Abort 信号和条件 header 属于单次请求输入，不是缓存键。
 
-只有请求携带 `If-None-Match` 验证器、完整列表捕获了自己的 live summaries 和所选 persisted 快照、最终页没有合并失败、截断或被抑制的大小写冲突、没有任何原始页行在被 standalone 过滤丢弃后缺少 durable 校验（带 worktree/branch/子会话/source 的行因此拒绝建立记录）、完整 deletion journal ID 集合有界且构建期间不变、且每个 durable 候选均与请求归档状态一致并产生被接受的指纹，记录才可启用。若反向归档视图存在但尚无 fresh 版本（缺失、in-flight、脏，或无健康 watcher 且超过 persisted TTL），memo 构造阶段通过现有只读列表 API 读取它，并禁止 sidecar 写入。只要后续条件 miss 重建时反向快照仍不 fresh，该预热就可能重复；它不会出现在后续快路径 304 中。每次快路径验证：
+只有请求携带 `If-None-Match` 验证器、完整列表捕获了自己的 live summaries 和所选 persisted 快照、最终页没有合并失败、截断或被抑制的大小写冲突、没有任何原始页行在被 standalone 过滤丢弃后缺少 durable 校验（非法 id/worktree/branch/子会话/source 的行因此拒绝建立记录）、构建期间 retirement-fence 状态未发生漂移、完整 deletion journal ID 集合有界且构建期间不变、且每个 durable 候选均与请求归档状态一致并产生被接受的指纹，记录才可启用。若反向归档视图存在但尚无 fresh 版本（缺失、in-flight、脏，或无健康 watcher 且超过 persisted TTL），memo 构造阶段通过现有只读列表 API 读取它，并禁止 sidecar 写入。只要后续条件 miss 重建时反向快照仍不 fresh，该预热就可能重复；它不会出现在后续快路径 304 中。每次快路径验证：
 
-1. 规范化后的可见 live summaries（用 `isHiddenCatalogSource` 过滤隐藏 `agent`/`agent-host` 行，与工作区快路径一致），以及原始页全部 session id（含被 standalone 过滤排除的行）的 bridge retirement-fence 状态（`isBridgeSessionRetirementFenced`）均未变化。Archived 页对 live summaries 使用显式 `no-live` 标记，同时仍校验 retirement-fence 状态；active 页仍必须取得真实的 live 观察值。
+1. 规范化后的可见 live summaries（用 `isHiddenCatalogSource` 过滤隐藏 `agent`/`agent-host` 行，与工作区快路径一致），以及原始页全部 session id 的 bridge retirement-fence 状态（`isBridgeSessionRetirementFenced`）均未变化。Archived 页对 live summaries 使用显式 `no-live` 标记，同时仍校验 retirement-fence 状态；active 页仍必须取得真实的 live 观察值。
 2. 每个现存的归档视图，其 persisted 列表快照必须 fresh 且内容/sidecar 版本与记录相同。若对侧目录原先缺失，`missingArchiveState` 替代版本推断，并且必须重新确认目录仍缺失；出现新建、替换或其它错误均强制 miss。此负向状态既不伪造版本号，也不要求原本不存在的目录必须存在。
 3. 双归档视图的完整大小写折叠目录文件名集指纹未变化。即使目录时间戳与 persisted 版本尚未漂移，外部新建、改名或删除转录也会被抓出。
 4. 已实际建立的 persisted 视图没有健康 watcher 时，记录年龄小于 2 秒，与现有工作区列表策略一致。

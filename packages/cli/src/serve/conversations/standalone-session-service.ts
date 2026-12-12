@@ -437,6 +437,7 @@ interface StandaloneListObservation {
   persistedVersions?: PersistedListVersions;
   directoryFingerprint?: string;
   pageSessionIds: readonly string[];
+  fencedSessionIds?: readonly string[];
   hasConflictedIds: boolean;
   hasUnvalidatedRawRows: boolean;
   validations: ReadonlyArray<DurableValidation | undefined>;
@@ -955,6 +956,11 @@ export class StandaloneSessionService {
     observation.pageSessionIds = result.sessions.map(
       (session) => session.sessionId,
     );
+    if (armRecord) {
+      observation.fencedSessionIds = observation.pageSessionIds
+        .filter((id) => isBridgeSessionRetirementFenced(runtime.bridge, id))
+        .sort();
+    }
     const byCanonicalId = new Map<string, StandaloneSessionSummary>();
     const conflictedIds = new Set<string>();
     for (const raw of result.sessions) {
@@ -1256,11 +1262,23 @@ export class StandaloneSessionService {
           sessionId: validation.sessionId,
           validation,
         }));
+      const observedFenced = observation.fencedSessionIds;
+      if (observedFenced === undefined) return;
+      const currentFenced = observation.pageSessionIds
+        .filter((id) => isBridgeSessionRetirementFenced(runtime.bridge, id))
+        .sort();
+      if (
+        currentFenced.length !== observedFenced.length ||
+        currentFenced.some((id, index) => id !== observedFenced[index])
+      ) {
+        return;
+      }
       const liveFingerprint = this.computeConditionalLiveFingerprint(
         runtime.bridge,
         archiveState,
         observation.liveSessions,
         observation.pageSessionIds,
+        observedFenced,
       );
       if (liveFingerprint === undefined) return;
       const record: ConditionalListRecord = {
@@ -1293,6 +1311,7 @@ export class StandaloneSessionService {
         const oldest = cache.conditional.keys().next().value;
         if (oldest !== undefined) cache.conditional.delete(oldest);
       }
+      cache.conditional.delete(cacheKey);
       cache.conditional.set(cacheKey, record);
     } catch {
       signal?.throwIfAborted();
@@ -1305,10 +1324,13 @@ export class StandaloneSessionService {
     archiveState: SessionArchiveState,
     liveSessions: readonly BridgeSessionSummary[] | undefined,
     pageSessionIds: readonly string[],
+    precomputedFenced?: readonly string[],
   ): string | undefined {
-    const fenced = pageSessionIds
-      .filter((id) => isBridgeSessionRetirementFenced(bridge, id))
-      .sort();
+    const fenced =
+      precomputedFenced ??
+      pageSessionIds
+        .filter((id) => isBridgeSessionRetirementFenced(bridge, id))
+        .sort();
     if (archiveState === 'archived') {
       return fenced.length === 0 ? 'no-live' : `fenced:${fenced.join(',')}`;
     }

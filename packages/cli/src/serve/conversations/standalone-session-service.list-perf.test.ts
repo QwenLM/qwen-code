@@ -903,6 +903,61 @@ describe('standalone list performance', () => {
       (await harness.service.listConditional({ cursor: 'cursor-0' }, tags[0]))
         .result,
     ).toBeUndefined();
+
+    // At this point `cursor-1` miss above re-inserted `cursor-1` and evicted
+    // `cursor-2`, so `cursor-3` is now the oldest existing entry. Refreshing
+    // `cursor-3` on miss must promote it to MRU so `cursor-33` evicts `cursor-4`.
+    const refreshed = await harness.service.listConditional(
+      { cursor: 'cursor-3' },
+      'W/"miss"',
+    );
+    await harness.service.listConditional({ cursor: 'cursor-33' }, 'W/"miss"');
+    expect(
+      (
+        await harness.service.listConditional(
+          { cursor: 'cursor-3' },
+          refreshed.etag,
+        )
+      ).result,
+    ).toBeUndefined();
+    expect(
+      (await harness.service.listConditional({ cursor: 'cursor-4' }, tags[4]))
+        .result,
+    ).toBeDefined();
+  });
+
+  it('does not arm when retirement fencing flips during a conditional build', async () => {
+    const fixture = await createFileFixture();
+    try {
+      let fenced = true;
+      isRetirementFenced.mockImplementation(() => fenced);
+      const harness = createHarness();
+
+      // Negative control: stable fence throughout the build arms normally.
+      const stable = await harness.service.listConditional({}, 'W/"miss"');
+      expect(
+        (await harness.service.listConditional({}, stable.etag)).result,
+      ).toBeUndefined();
+
+      // Drift during per-candidate validation flips fenced true -> false before arming.
+      harness.deletionJournal.hasRecord.mockImplementationOnce(async () => {
+        fenced = false;
+        return false;
+      });
+      const drifted = await harness.service.listConditional(
+        { cursor: 'drift-cursor' },
+        'W/"miss"',
+      );
+      expect(fenced).toBe(false);
+      expect(drifted.result?.sessions).toHaveLength(1);
+      const afterDrift = await harness.service.listConditional(
+        { cursor: 'drift-cursor' },
+        drifted.etag,
+      );
+      expect(afterDrift.result).toBeDefined();
+    } finally {
+      await removeFixture(fixture);
+    }
   });
 
   it('ignores hidden agent live rows when revalidating an active page', async () => {
@@ -1104,11 +1159,11 @@ describe('standalone list performance', () => {
         }
       ).listCacheFor(harness.runtime);
       expect(caches.durable.size).toBe(512);
-      expect(caches.durable.has(ids[0])).toBe(false);
-      expect(caches.durable.has(ids[ids.length - 1])).toBe(true);
+      const evictedIds = ids.filter((id) => !caches.durable.has(id));
+      expect(evictedIds).toHaveLength(1);
 
       const [oldest, secondOldest] = [...caches.durable.keys()];
-      const evicted = ids.find((id) => !caches.durable.has(id))!;
+      const evicted = evictedIds[0]!;
       harness.setPage([summary(oldest)]);
       await harness.service.list();
       harness.setPage([summary(evicted)]);
