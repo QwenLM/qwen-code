@@ -2121,6 +2121,45 @@ fn scan_usage_file_mt_unix(
     stop: &AtomicBool,
     readline_unicode_separators: bool,
 ) -> Option<UsageFileResult> {
+    scan_usage_file_mt_unix_with(
+        idx,
+        file,
+        expected_size,
+        threads,
+        after_ms,
+        omit_exec_ids_default,
+        force_keep_exec_ids,
+        keep_exec_id_sessions,
+        stop,
+        readline_unicode_separators,
+        |scope, worker| thread::Builder::new().spawn_scoped(scope, worker),
+    )
+}
+
+// Each partition builds its own closure here, so no caller can name the worker
+// type; the seam takes them boxed to stay injectable for refusal tests.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn scan_usage_file_mt_unix_with<S>(
+    idx: usize,
+    file: &File,
+    expected_size: u64,
+    threads: usize,
+    after_ms: Option<i64>,
+    omit_exec_ids_default: bool,
+    force_keep_exec_ids: bool,
+    keep_exec_id_sessions: Option<&HashSet<String>>,
+    stop: &AtomicBool,
+    readline_unicode_separators: bool,
+    mut spawn: S,
+) -> Option<UsageFileResult>
+where
+    S: for<'scope, 'env> FnMut(
+        &'scope thread::Scope<'scope, 'env>,
+        Box<dyn FnOnce() -> UsageFileResult + Send + 'scope>,
+    )
+        -> io::Result<thread::ScopedJoinHandle<'scope, UsageFileResult>>,
+{
     let num_parts = threads.clamp(2, 8);
     let mut boundaries = Vec::with_capacity(num_parts + 1);
     boundaries.push(0);
@@ -2162,47 +2201,50 @@ fn scan_usage_file_mt_unix(
                 end: boundaries[part + 1],
                 is_first: part == 0,
             };
-            let spawned = thread::Builder::new().spawn_scoped(scope, move || {
-                let mut scratch = UsageWorkerScratch::new();
-                let result = scan_usage_file_source(
-                    idx,
-                    file,
-                    Some(range),
-                    after_ms,
-                    omit_exec_ids_default,
-                    force_keep_exec_ids,
-                    keep_exec_id_sessions,
-                    stop,
-                    Some(cancel_ref),
-                    &mut scratch,
-                    readline_unicode_separators,
-                );
-                match &result {
-                    UsageFileResult::Ok {
-                        accum,
-                        omit_exec_ids,
-                        ..
-                    } => {
-                        if !accum.merge_is_exact()
-                            || (part == 0 && *omit_exec_ids != expected_omit_exec_ids)
-                        {
+            let spawned = spawn(
+                scope,
+                Box::new(move || {
+                    let mut scratch = UsageWorkerScratch::new();
+                    let result = scan_usage_file_source(
+                        idx,
+                        file,
+                        Some(range),
+                        after_ms,
+                        omit_exec_ids_default,
+                        force_keep_exec_ids,
+                        keep_exec_id_sessions,
+                        stop,
+                        Some(cancel_ref),
+                        &mut scratch,
+                        readline_unicode_separators,
+                    );
+                    match &result {
+                        UsageFileResult::Ok {
+                            accum,
+                            omit_exec_ids,
+                            ..
+                        } => {
+                            if !accum.merge_is_exact()
+                                || (part == 0 && *omit_exec_ids != expected_omit_exec_ids)
+                            {
+                                need_rescan_ref.store(true, Ordering::Relaxed);
+                                cancel_ref.store(true, Ordering::Release);
+                            }
+                        }
+                        UsageFileResult::Fallback { .. } => {
+                            if !cancel_ref.load(Ordering::Acquire) {
+                                saw_real_fallback_ref.store(true, Ordering::Relaxed);
+                                cancel_ref.store(true, Ordering::Release);
+                            }
+                        }
+                        UsageFileResult::Empty { .. } | UsageFileResult::Skip { .. } => {
                             need_rescan_ref.store(true, Ordering::Relaxed);
                             cancel_ref.store(true, Ordering::Release);
                         }
                     }
-                    UsageFileResult::Fallback { .. } => {
-                        if !cancel_ref.load(Ordering::Acquire) {
-                            saw_real_fallback_ref.store(true, Ordering::Relaxed);
-                            cancel_ref.store(true, Ordering::Release);
-                        }
-                    }
-                    UsageFileResult::Empty { .. } | UsageFileResult::Skip { .. } => {
-                        need_rescan_ref.store(true, Ordering::Relaxed);
-                        cancel_ref.store(true, Ordering::Release);
-                    }
-                }
-                result
-            });
+                    result
+                }),
+            );
             match spawned {
                 Ok(worker) => workers.push(worker),
                 Err(_) => {
@@ -4476,6 +4518,72 @@ mod tests {
                 "a partition that never ran must fall back, not merge partial counts"
             );
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn partially_refused_partition_pool_requests_sequential_rescan() {
+        let path = std::env::temp_dir().join(format!(
+            "qwen-usage-part-refuse-{}.jsonl",
+            std::process::id()
+        ));
+        let mut text = String::from(
+            "{\"sessionId\":\"s-part\",\"cwd\":\"/p\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"user\"}\n",
+        );
+        for i in 0..40 {
+            let ts = format!("2026-12-01T10:00:{i:02}.000Z");
+            text.push_str(&format!(
+                "{{\"sessionId\":\"s-part\",\"cwd\":\"/p\",\"timestamp\":\"{ts}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"{ts}\",\"model\":\"m-part\",\"duration_ms\":10,\"input_token_count\":10,\"output_token_count\":5,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":15}}}}}}\n"
+            ));
+        }
+        let pad = format!(
+            "{{\"timestamp\":\"2026-12-01T10:01:00.000Z\",\"text\":\"{}\"}}\n",
+            "x".repeat(4000)
+        );
+        while (text.len() as u64) < USAGE_SINGLE_FILE_MT_MIN_BYTES + 8192 {
+            text.push_str(&pad);
+        }
+        fs::write(&path, text).unwrap();
+        let file = File::open(&path).unwrap();
+        let len = file.metadata().unwrap().len();
+        assert!(len >= USAGE_SINGLE_FILE_MT_MIN_BYTES);
+        let stop = AtomicBool::new(false);
+
+        let control =
+            scan_usage_file_mt_unix(0, &file, len, 4, None, false, false, None, &stop, false);
+        let Some(UsageFileResult::Ok { accum, .. }) = control else {
+            panic!("unrefused partitions must merge into one ok result");
+        };
+        assert_eq!(accum.models.values().map(|m| m.requests).sum::<f64>(), 40.0);
+
+        // Refuse the third spawn: partitions 0 and 1 really run, 2 and 3 never do.
+        let attempts = std::cell::Cell::new(0usize);
+        let refused = scan_usage_file_mt_unix_with(
+            0,
+            &file,
+            len,
+            4,
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            false,
+            |scope, worker| {
+                let n = attempts.get();
+                attempts.set(n + 1);
+                if n >= 2 {
+                    return Err(io::Error::from_raw_os_error(11));
+                }
+                thread::Builder::new().spawn_scoped(scope, worker)
+            },
+        );
+        assert_eq!(attempts.get(), 3);
+        assert!(
+            refused.is_none(),
+            "a partially refused partition pool must request a sequential rescan"
+        );
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

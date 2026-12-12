@@ -5,7 +5,7 @@
 - **日期：** 2026-12-11
 - **状态：** [#20006](https://github.com/QwenLM/qwen-code/pull/20006) 已于 2026-12-12 合入。下文实测数据来自该改动。
 - **跟进（2026-12-12）：** 如果系统拒绝创建外层线程，调用线程接手同一队列，本阶段不再启动外层工作线程。此规则覆盖目录发现、发现后的文件扫描和显式文件列表。已启动线程保留已领取的任务。在线程创建全部或部分被拒绝时，验证每个输入只有一个结果且包含末尾 `done`，按索引排序后与无限制时一致。并行度降低可能增加延迟。
-- **跟进覆盖（2026-12-12，[#20131](https://github.com/QwenLM/qwen-code/pull/20131)）：** 已提交的拒绝用例现包含一个 `> 16 MiB` 会话，使单文件分块线程池同样被拒绝；另有一条 Rust 单测钉住「从未运行的分块槽只能产出 `fallback`，绝不产出部分 `ok`」。见 §8.10。
+- **跟进覆盖（2026-12-12，[#20131](https://github.com/QwenLM/qwen-code/pull/20131)）：** 已提交的拒绝用例现包含一个 `> 16 MiB` 会话，使单文件分块线程池同样被拒绝；另有两条 Rust 单测钉住嵌套不变量：从未运行的分块槽只能产出 `fallback`、绝不产出部分 `ok`；部分被拒绝的分块池必须请求顺序重扫。见 §8.10。
 - **关联 Issue：** [#19402](https://github.com/QwenLM/qwen-code/issues/19402)
 - **范围：** 仅 Rust 性能切片 S8（`usage.rs`、其 CLI 标志及 usage-scanner 对拍面）
 
@@ -255,18 +255,18 @@ triage 询问“行尾原始 U+2028 切分后的空余段（或空行）是否�
 - **畸形尾行 64 KiB 阈值按未 trim 原始行计量**：JS 在未 trim 的 `lastLine` 上判定 `lastLine.length <= MAX_TRAILING_PARSE_CHARS`。`parse_malformed_usage_line` 现改为对未 trim 的 `raw_line` 调用 `utf16_len_lossy_exceeds(raw_line, 64 * 1024)`，修复因首尾空白使原始长度超 64 KiB 而 trim 后 `<= 64 KiB` 导致的尾时间戳分歧。
 - **RFC 8259 空白包裹的合法非对象 JSON 数组**：JS `parseLineTolerantWithIntegrity` 先 `JSON.parse` 并在成功解析为非对象数组（`[…]`）时直接返回 `[]` 而不做对象恢复，而遇到 BOM `\uFEFF`、NBSP `\u00A0`、`\x0c` 等非 JSON 空白时会抛错再进入对象恢复。`last_recoverable_json_object` 现仅剥除 RFC 8259 空白（`trim_json_ws`）后识别合法 JSON 数组并返回 `Ok(None)`（命中 `hit_depth_limit` 则 `Err(())` fail-closed），在两类空白下均与 JS 严格一致。
 
-### 8.10 嵌套分块拒绝的覆盖（#20131 评审 R1-1）
+### 8.10 嵌套分块拒绝的覆盖（#20131 评审 R1-1 与跟进）
 
-外层线程池拒绝用例原先使用 425–1275 B 的会话，永远到不了 `scan_usage_file_mt_unix`，因此没有任何已提交测试驱动嵌套拒绝层。现新增第四个会话，填充至超过 `USAGE_SINGLE_FILE_MT_MIN_BYTES`（16 MiB），并保留两种入口（`--files-stdin` 与 `--projects-dir`）下与无限制 `--threads 4` 对照的规范化全帧深相等、逐会话请求/token 明细以及索引排列校验。由于发现阶段按目录序输出，帧按清单顺序对齐后再断言。
+外层线程池拒绝用例原先使用 425–1275 B 的会话，永远到不了 `scan_usage_file_mt_unix`，因此没有任何已提交测试驱动嵌套拒绝层。现新增第四个会话，填充至超过 `USAGE_SINGLE_FILE_MT_MIN_BYTES`（16 MiB），并保留两种入口（`--files-stdin` 与 `--projects-dir`）下与无限制 `--threads 4` 对照的规范化全帧深相等、逐会话请求/token 明细以及索引排列校验。由于发现阶段按目录序输出，帧按清单顺序对齐后再断言。夹具改为复用 `transcript(sessionId, lines, projectId)`，不再手写落盘形状；每个会话一个项目目录，发现阶段仍看到四个目录。
 
-在 x64-linux helper 上实测的变异见证（结束后源码与二进制均按字节还原）：
+实测变异见证（结束后源码与二进制均按字节还原）：
 
-| 变异                                                                  | 已提交的 `prlimit --nproc=1` 用例                                                    | 证明了什么                                               |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------- |
-| 分块池返回 `None` 后丢失顺序重扫                                      | **KILLED** —— 新夹具红，同一变异下旧 tiny 夹具绿                                     | 承重的是放大后的夹具，嵌套路径确实被驱动                 |
-| 去掉嵌套 `Err(_)` 分支里的 `cancel_file` + `spawn_failed`（评审验收） | **SURVIVED**                                                                         | 全拒绝下所有槽为空，`results.first()` 守卫已强制顺序重扫 |
-| `merge_usage_partitions` 跳过缺失槽而非返回 `Fallback`                | **KILLED**（`missing_partition_slot_falls_back_rather_than_merging_partial_counts`） | 绝不可能产出部分 `ok`                                    |
+| 变异                                                                    | 常驻见证                                                               | 结果                                                                                             |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 分块池返回 `None` 后丢失顺序重扫                                        | 带 >16 MiB 会话的 TS `prlimit --nproc=1` 用例                          | **KILLED** —— 同一变异下旧 tiny 夹具仍绿                                                         |
+| `merge_usage_partitions` 跳过缺失槽而非返回 `Fallback`                  | `missing_partition_slot_falls_back_rather_than_merging_partial_counts` | **KILLED** —— 绝不可能产出部分 `ok`                                                              |
+| 去掉嵌套 `Err(_)` 分支的 `cancel_file` + `spawn_failed`（评审验收变异） | `partially_refused_partition_pool_requests_sequential_rescan`          | **KILLED** —— 仅靠 TS `prlimit` 用例看不到：全拒绝时所有槽为空，`results.first()` 守卫已强制重扫 |
 
-评审给出的验收变异只在**部分**嵌套拒绝下才可观测，而 `prlimit` 无法确定性造出该形态：`RLIMIT_NPROC` 按 UID 计数，因此每次创建都会被拒。用 `LD_PRELOAD` shim 在第 N 次 `pthread_create` 注入 `EAGAIN` 即可观测——`FAIL_AT=2/3/4` 时变异体输出 `status:"fallback"`，而修复后的 helper 输出 `status:"ok"` 且 3 条请求齐全；`FAIL_AT=0/1/5/6` 两臂完全一致。该注入需要 C shim 与编译器，故保留为本地对抗证据而非已提交测试；同一不变量的确定性常驻见证是缺失槽 merge 用例。
+`prlimit` 无法确定性造出部分嵌套拒绝：`RLIMIT_NPROC` 按 UID 计数，因此每次创建都被拒。按评审给出的首选方案，可注入 spawn 接缝现已扩展到分块循环：`scan_usage_file_mt_unix` 成为 `scan_usage_file_mt_unix_with` 的薄包装，后者接受与 `run_usage_worker_pool_with` 同形的 spawn 闭包；每个分块的闭包在函数内部构造、类型无法由调用方命名，故以 Box 传入。除每分块这一次小分配外，正常路径行为不变。新用例构造 >16 MiB 会话，在第三次 spawn 处拒绝（分块 0 与 1 真实运行），断言返回 `None`（顺序重扫）且恰好尝试三次，并配一条无拒绝对照断言归并为单个 `ok` 且 40 条请求齐全。`LD_PRELOAD` 的 `EAGAIN` 矩阵保留为二进制层旁证：`FAIL_AT=2/3/4` 时变异体输出 `status:"fallback"`，修复版输出 `status:"ok"`；`FAIL_AT=0/1/5/6` 两臂一致。
 
-本轮 Rust release 套件：**102/102**（`-D warnings`），含两条拒绝用例以及从 `main` 合入的上游用例。§8.8–§8.9 的计数属于此前那次改动。
+本轮 Rust release 套件：**103/103**（`-D warnings`）。§8.8–§8.9 的计数属于此前那次改动。
