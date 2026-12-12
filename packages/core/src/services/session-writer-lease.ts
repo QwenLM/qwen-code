@@ -2417,6 +2417,11 @@ export class SessionWriterLease {
       getSessionWriterLockPath(runtimeBaseDir, sessionId),
       sessionId,
     );
+    if (state.kind === 'malformed') {
+      throw new SessionWriterUnavailableError({
+        cause: new Error('Existing session writer lock is malformed'),
+      });
+    }
     return state.kind === 'live';
   }
 

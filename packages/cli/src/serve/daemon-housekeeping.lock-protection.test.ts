@@ -8,7 +8,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import {
+  SessionWriterLease,
+  SessionWriterUnavailableError,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
   readPidNamespaceId,
   readProcStartToken,
@@ -196,6 +199,53 @@ describe('daemon housekeeping session-writer lock protection', () => {
     expect(sealed.categories[0]).toMatchObject({ removed: 1, errors: 0 });
     expect(fs.existsSync(debugLog)).toBe(false);
   });
+
+  it.each(['schema-invalid', 'unparsable JSON'])(
+    'fails closed and preserves artifacts for a %s lock',
+    async (flavor) => {
+      const artifacts = seedOldSession(UUID_ACTIVE);
+      const lockPath = writeActiveSessionWriterLock(
+        qwenHome,
+        UUID_ACTIVE,
+        process.pid,
+        flavor === 'schema-invalid'
+          ? { owner_id: undefined, process_kind: undefined }
+          : {},
+      );
+      if (flavor === 'unparsable JSON') {
+        fs.writeFileSync(lockPath, '{"schema_version": 2, "state": "active"');
+      }
+
+      const report = await controller.runCleanup({
+        categories: ['file-history', 'debug-logs', 'subagents'],
+        reason: 'scheduled',
+        force: false,
+      });
+      for (const category of ['file-history', 'debug-logs', 'subagents']) {
+        expect(
+          report.categories.find((entry) => entry.category === category),
+        ).toMatchObject({
+          skipped: true,
+          skipReason: 'session_enumeration_unavailable',
+        });
+      }
+      expect(fs.existsSync(artifacts.fh)).toBe(true);
+      expect(fs.existsSync(artifacts.log)).toBe(true);
+      expect(
+        fs.existsSync(daemonHousekeepingMarkerPath(rootDir + '/workspace')),
+      ).toBe(false);
+      await expect(
+        SessionWriterLease.isLockLive(qwenHome, UUID_ACTIVE),
+      ).rejects.toBeInstanceOf(SessionWriterUnavailableError);
+
+      fs.unlinkSync(lockPath);
+      await controller.runCleanup({
+        categories: ['file-history', 'debug-logs'],
+      });
+      expect(fs.existsSync(artifacts.fh)).toBe(false);
+      expect(fs.existsSync(artifacts.log)).toBe(false);
+    },
+  );
 
   it('fails closed when an active lock filename and session_id mismatch', async () => {
     const active = seedOldSession(UUID_ACTIVE);
