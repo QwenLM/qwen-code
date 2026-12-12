@@ -927,7 +927,16 @@ export function SessionDetailsTooltip({
   const closeAfterDelay = () => {
     cancelOpenTimer();
     cancelClose();
-    closeTimerRef.current = window.setTimeout(close, 100);
+    closeTimerRef.current = window.setTimeout(() => {
+      // Moving into the portaled watch details leaves the parent hover box.
+      if (
+        contentRef.current?.querySelector(
+          '[data-autofix-pr-state][aria-expanded="true"]',
+        )
+      )
+        return;
+      close();
+    }, 100);
   };
   const isInsidePrBadgeOrTooltip = (target: EventTarget | null) =>
     target instanceof Element &&
