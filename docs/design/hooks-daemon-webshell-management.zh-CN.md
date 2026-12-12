@@ -385,7 +385,7 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
 - **session 只读的 E2E 层真正落地**（发现 2）：第 3 轮 harness/spec 改动在
   提交前被配对测量的 checkout 还原丢失；本轮重新应用、跑通并提交。门禁杀
   数纠正：开关门杀 1 条、批量门杀 2 条。
-- **7dac9082f01 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池 1688/1688 且此前红的 hooks 列表用例转绿；Web Shell 六套件 803/803；SDK hooks 4/4；棘轮 9/9；diff-scoped 测试体积门禁 15 文件；全 diff lint 0、Prettier 干净；managed-host 0/8 标记且正例齐全；transcript 无 daemon 标记；对 merge-base a9a529b4a5c 的配对导出测量 base 2,194,876 / head 2,194,757（main 已把自己的 pin 重track 到 base；head 低 119 字节、不告警）；Chromium E2E 3/3、容器 WebKit 1/1；第 4 轮 6 个变异全杀且还原逐字节一致；真实 daemon 探针 16/16（dummy 凭据会话起双活 ACP 子进程、无模型调用：user 作用域扇出 reloaded true、各 runtime 按 shadow 重推导、双 runtime 持久键覆盖、双会话流 settings_changed、冷 daemon reloaded false 且持久化、精确删除保留兄弟/无关配置/secret、空事件与空容器 prune、字面键 env hook 删除、exec 形态 wire 脱敏与子进程键奇偶及删除、未知键 404、qualified user 作用域 400、重注入覆盖）。78 条 managed-parent acpAgent 失败在纯 main 对照臂复现（缺 getProjectMemoryOwner mock），属继承、本 PR 不夹带修复。第 4 轮「env 值可原样过 wire」的说法由下面第 5 轮修订取代（env 与 headers 现在完全不过 wire）。继承失败披露在本 head 仍成立：managed-parent mock 缺口单用例复现；另有 4 条 acp-bridge shutdown 用例因 #16771 重试语义红（单文件对照臂）。
+- **7dac9082f01 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池 1688/1688 且此前红的 hooks 列表用例转绿；Web Shell 六套件 803/803；SDK hooks 4/4；棘轮 9/9；diff-scoped 测试体积门禁 15 文件；全 diff lint 0、Prettier 干净；managed-host 0/8 标记且正例齐全；transcript 无 daemon 标记；对 merge-base a9a529b4a5c 的配对导出测量 base 2,194,876 / head 2,194,757（main 已把自己的 pin 重track 到 base；head 低 119 字节、不告警）；Chromium E2E 3/3、容器 WebKit 1/1；第 4 轮 6 个变异全杀且还原逐字节一致；真实 daemon 探针 16/16（dummy 凭据会话起双活 ACP 子进程、无模型调用：user 作用域扇出 reloaded true、各 runtime 按 shadow 重推导、双 runtime 持久键覆盖、双会话流 settings_changed、冷 daemon reloaded false 且持久化、精确删除保留兄弟/无关配置/secret、空事件与空容器 prune、字面键 env hook 删除、exec 形态 wire 脱敏与子进程键奇偶及删除、未知键 404、qualified user 作用域 400、重注入覆盖）。78 条 managed-parent acpAgent 失败在纯 main 对照臂复现（缺 getProjectMemoryOwner mock），属继承、本 PR 不夹带修复。第 4 轮「env 值可原样过 wire」的说法由下面第 5 轮修订取代（env 与 headers 现在完全不过 wire）。第 4/5 轮「78 条继承 managed-parent 失败」的归因撤回：它们只在 serve 会话的 QWEN_CODE_SERVE=1 泄漏进测试进程时出现（managed-parent 路径调用测试 mock 缺少的方法）；清除该变量后套件全绿，与第 5 轮容器 1030/1030 一致。4 条 acp-bridge shutdown 失败仍为 #16771 的真继承（与 env 无关；单文件对照臂）。
 
 ## 修订（评审第 5 轮）
 
@@ -451,11 +451,12 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   与 `Integration Tests (no-AK)` 为聚合门、日志 `SHARDS_RESULT: skipped`——
   级联、无测试信号。同 workflow 稍后跨 PR run 的 Lint 均 success → runner
   缓存瞬时问题。已发起全量重跑且不伴随 push。
-- **继承红只归因不夹带修复。** 78 条 managed-parent `acpAgent` 失败（main mock
-  缺 `getProjectMemoryOwner`；纯 main 对照臂同红）与 4 条 `acp-bridge` shutdown
-  失败（#16771 重试语义 vs 旧稳定结果契约；仅把 `session-control-plane.ts`
-  还原到 `6ea8e197c3d^` 即在本 head 转绿 1173/1173）。
-- **f880933557c 上的验证。** 全量 build 与 typecheck exit 0；cli 七文件电池 1691/1691（含新 wire 边界用例）；Web Shell 六套件 805/805；SDK hooks 4/4（round-4 head 机械承接）；棘轮 9/9；lint 0、Prettier 干净；两个 wire 变异（env 加回、headers 加回）全杀且还原逐字节一致；真实 daemon 探针 16/16 且整 body 无 secret 断言（exec secret 与 http auth secret 均不在列表）；Chromium E2E 3/3、容器 WebKit 1/1 承接 round 4（本轮未动 web-shell）。
+- **继承红归因纠正。** 第 4-5 轮报告的 78 条 managed-parent `acpAgent` 失败是
+  本地假红：serve 会话泄漏的 `QWEN_CODE_SERVE=1` 激活 managed-parent 路径，
+  其 mock 缺 `getProjectMemoryOwner`；清除该变量后套件全绿（1030/1030，与
+  第 5 轮容器一致）。4 条 `acp-bridge` shutdown 失败为 #16771 真继承（与 env
+  无关；仅还原 `session-control-plane.ts` 到 `6ea8e197c3d^` 即转绿 1173/1173）。
+- **228fc93f3ca 上的验证。** 全量 build 与 typecheck exit 0；cli 八文件电池 1694/1694（含 wire 边界与 process-env-guard）；Web Shell 七套件电池 811/811（含 chat-core 源图边界）；serve-boundary + acp-boundary + 棘轮门 45 过 / 1 跳过；SDK hooks 4/4；lint 0、Prettier 干净；managed-host 0/8 daemon 标记且正例齐全；transcript 无 daemon 标记；配对导出 base 2,194,876 / head 2,194,757（merge-base a9a529b4a5c）；Chromium E2E 3/3、容器 WebKit 1/1 于本 head 刷新；真实 daemon 探针 16/16 且整 body 无 secret 断言。第 5 轮增量：command env 与 http headers 完全不过 hook wire（wire 边界用例；加回任一即杀）；hooks 管理弹窗移入 daemon-free 能力注册表、仅 daemon app entry 注册（build-time stub 撤回；chat-core 边界用例钉住源图）；hook 键契约按 serve import 边界门置于 packages/serve/src/support/runtime。归因纠正：78 条 managed-parent 失败为本地 QWEN_CODE_SERVE=1 环境泄漏假红（清除后 1030/1030）；4 条 acp-bridge shutdown 失败仍为 #16771 真继承（单文件对照臂）。d78260ffb9a 的 CI：Lint ENOLOCK 隔离 HOME 缓存瞬时问题加两条聚合门级联；已发起全量重跑。
 
 ## 后续
 
