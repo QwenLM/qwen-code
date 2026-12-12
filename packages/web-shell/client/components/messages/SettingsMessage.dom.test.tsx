@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, useState, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act, useState } from 'react';
+import { createRoot } from 'react-dom/client';
 import type {
   DaemonSettingDescriptor,
   DaemonSettingUpdateResult,
-  DaemonWorkspaceSettingsStatus,
-  DaemonWorkspaceProviderStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   WEB_SHELL_SETTING_ITEM_IDS,
@@ -14,12 +12,29 @@ import {
   type WebShellSettingsOptions,
 } from '../../settings';
 import { I18nProvider } from '../../i18n';
+import { SettingsMessage } from './SettingsMessage';
+import type { SettingsMessageSettingsState } from './SettingsMessage';
 import {
-  SettingsMessage,
-  type SettingsMessageSettingsState,
-} from './SettingsMessage';
-import type { ModelManagementProps } from './ModelManagementSection';
-import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
+  cleanupMounted,
+  mounted,
+  render,
+  boolSetting,
+  unsetBoolSetting,
+  integerSetting,
+  themeSetting,
+  languageSetting,
+  subDialogSetting,
+  outputLanguageSetting,
+  liveEnabledSetting,
+  liveSetup,
+  makeState,
+  makeModelManagement,
+  noop,
+  renderPanel,
+  clickUserTab,
+  switchButton,
+  chooseLightTheme,
+} from '../../test/settingsMessageHarness';
 
 // The Daemon category renders LocalControlSettingsCard, which reads the
 // workspace connection from context; stub it so the category can be
@@ -55,269 +70,10 @@ vi.mock('../../browser-turn-notifications', () => ({
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-const mounted: Array<{ root: Root; container: HTMLElement }> = [];
-
 afterEach(() => {
   browserNotificationsStub.current = undefined;
-  for (const { root, container } of mounted.splice(0)) {
-    act(() => root.unmount());
-    container.remove();
-  }
+  cleanupMounted();
 });
-
-function render(node: ReactNode): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  act(() => root.render(node));
-  mounted.push({ root, container });
-  return container;
-}
-
-function boolSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'general.testFlag',
-    type: 'boolean',
-    label: 'Test Flag',
-    category: 'General',
-    requiresRestart: false,
-    default: false,
-    values: { effective: false },
-  };
-}
-
-function integerSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'tools.webSearch.maxPerSession',
-    type: 'integer',
-    label: 'Max Searches per Session',
-    category: 'Tools',
-    requiresRestart: true,
-    default: undefined,
-    values: { effective: 200 },
-  };
-}
-
-function themeSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'ui.theme',
-    type: 'string',
-    label: 'Theme',
-    category: 'UI',
-    requiresRestart: false,
-    default: 'Qwen Dark',
-    values: { effective: 'Qwen Dark' },
-  };
-}
-
-function languageSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'general.language',
-    type: 'enum',
-    label: 'Language: UI',
-    category: 'General',
-    requiresRestart: true,
-    default: 'auto',
-    values: { effective: 'en' },
-  };
-}
-
-function subDialogSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'fastModel',
-    type: 'string',
-    label: 'Fast Model',
-    category: 'Model',
-    requiresRestart: false,
-    default: '',
-    values: { effective: '' },
-  };
-}
-
-function outputLanguageSetting(effective: string): DaemonSettingDescriptor {
-  return {
-    key: 'general.outputLanguage',
-    type: 'string',
-    label: 'Language: Model',
-    category: 'General',
-    requiresRestart: true,
-    default: 'auto',
-    options: [
-      { value: 'English', label: 'English' },
-      { value: 'Traditional Chinese', label: '繁體中文 (Traditional Chinese)' },
-      { value: 'Chinese', label: '中文 (Chinese)' },
-      { value: 'Japanese', label: '日本語 (Japanese)' },
-    ],
-    values: { effective },
-  };
-}
-
-function liveEnabledSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'experimental.liveVoice.enabled',
-    type: 'boolean',
-    label: 'Qwen Live',
-    category: 'Experimental',
-    requiresRestart: false,
-    default: false,
-    values: { effective: false },
-  };
-}
-
-function liveSetup(keyConfigured: boolean): UseLiveVoiceSetupResult {
-  return {
-    supported: true,
-    status: {
-      v: 1,
-      enabled: false,
-      keyConfigured,
-      model: 'qwen3.5-omni-plus-realtime',
-      shortcut: 'Command+E',
-      install: { state: 'missing' },
-      live: {
-        v: 1,
-        available: false,
-        state: 'unavailable',
-        shortcut: 'Command+E',
-      },
-    },
-    loading: false,
-    mutating: false,
-    error: undefined,
-    refresh: vi.fn(async () => {}),
-    update: vi.fn(async () => {}),
-    retryInstall: vi.fn(async () => {}),
-    launchHost: vi.fn(async () => {}),
-  };
-}
-
-function makeState(
-  settings: DaemonSettingDescriptor[],
-  setValue: SettingsMessageSettingsState['setValue'],
-  setup?: UseLiveVoiceSetupResult,
-): SettingsMessageSettingsState {
-  const status: DaemonWorkspaceSettingsStatus = { v: 1, settings };
-  return {
-    status,
-    settings,
-    loading: false,
-    error: undefined,
-    reload: vi.fn(async () => status),
-    setValue,
-    ...(setup ? { liveSetup: setup } : {}),
-  };
-}
-
-function makeModelManagement(): ModelManagementProps {
-  const providers: DaemonWorkspaceProviderStatus[] = [
-    {
-      kind: 'model_provider',
-      status: 'ok',
-      authType: 'openai',
-      current: true,
-      models: [
-        {
-          modelId: 'gpt-4o(openai)',
-          baseModelId: 'gpt-4o',
-          name: 'GPT-4o',
-          isCurrent: true,
-          isRuntime: false,
-        },
-      ],
-    },
-  ];
-  return {
-    providers,
-    currentModelId: 'gpt-4o(openai)',
-    loading: false,
-    error: undefined,
-    busy: false,
-    onSelectModel: vi.fn(),
-    onDeleteModel: vi.fn(),
-    onAddModel: vi.fn(),
-  };
-}
-
-const noop = () => {};
-
-function renderPanel(
-  state: SettingsMessageSettingsState,
-  overrides: Partial<{
-    onSubDialog: (key: string, scope: 'workspace' | 'user') => void;
-    onLanguageChange: (
-      language: 'en' | 'zh-CN',
-      scope: 'workspace' | 'user',
-    ) => void;
-    onThemeChange: (theme: 'dark' | 'light') => void;
-    onOutputLanguageChange: (language: string) => void;
-    modelManagementSectionProps: ModelManagementProps;
-    initialCategory: string;
-    presentation: WebShellSettingsOptions;
-    connections: ReactNode;
-    archivedSessions: ReactNode;
-    workspaceDirectoriesSection: ReactNode;
-    workspaceSettingsWritable: boolean;
-  }> = {},
-): HTMLElement {
-  return render(
-    <I18nProvider language="en">
-      <SettingsMessage
-        settingsState={state}
-        embedded
-        initialCategory={overrides.initialCategory}
-        presentation={overrides.presentation}
-        onLanguageChange={overrides.onLanguageChange ?? noop}
-        onOutputLanguageChange={overrides.onOutputLanguageChange ?? noop}
-        onThemeChange={overrides.onThemeChange ?? noop}
-        onSubDialog={overrides.onSubDialog ?? noop}
-        chatWidthMode="1000"
-        onChatWidthModeChange={noop}
-        modelManagementSectionProps={overrides.modelManagementSectionProps}
-        connections={overrides.connections}
-        archivedSessions={overrides.archivedSessions}
-        workspaceDirectoriesSection={overrides.workspaceDirectoriesSection}
-        workspaceSettingsWritable={overrides.workspaceSettingsWritable}
-      />
-    </I18nProvider>,
-  );
-}
-
-/**
- * The second scope tab (radix TabsTrigger) is "User". Radix Tabs default to
- * automatic activation (on focus), so focus it then click to flip to user.
- */
-function clickUserTab(container: HTMLElement): void {
-  const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-  const userTab = tabs[1];
-  if (!userTab) throw new Error('User scope tab not found');
-  act(() => {
-    userTab.focus();
-    userTab.click();
-  });
-  expect(userTab.getAttribute('aria-selected')).toBe('true');
-}
-
-/** The boolean control is a radix Switch (button[role="switch"]). */
-function switchButton(container: HTMLElement): HTMLButtonElement {
-  const el = container.querySelector<HTMLButtonElement>(
-    'button[role="switch"]',
-  );
-  if (!el) throw new Error('boolean switch not found');
-  return el;
-}
-
-async function chooseLightTheme(container: HTMLElement): Promise<void> {
-  const trigger = container.querySelector<HTMLButtonElement>(
-    'button[aria-label="Theme"]',
-  );
-  if (!trigger) throw new Error('Theme selector not found');
-  await act(async () => trigger.click());
-  const option = Array.from(
-    document.querySelectorAll<HTMLElement>('[role="option"]'),
-  ).find((item) => item.textContent?.trim() === 'Light');
-  if (!option) throw new Error('Light theme option not found');
-  await act(async () => option.click());
-}
 
 describe('SettingsMessage initialCategory', () => {
   function daemonSetting(): DaemonSettingDescriptor {
@@ -448,6 +204,43 @@ describe('SettingsMessage initialCategory', () => {
       container.querySelector('[data-testid="workspace-directories"]'),
     ).toBeNull();
     expect(container.querySelectorAll('[role="tab"]')).toHaveLength(0);
+  });
+
+  it('shows the desktop Conversations section in its own category under both scopes', () => {
+    const container = renderPanel(makeState([boolSetting()], vi.fn()), {
+      desktopConversationsSection: <div data-testid="desktop-conversations" />,
+    });
+    const desktopCategory = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((button) => button.textContent?.startsWith('Desktop'))!;
+    expect(desktopCategory()).toBeDefined();
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).toBeNull();
+    act(() => desktopCategory().click());
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).not.toBeNull();
+    clickUserTab(container);
+    act(() => desktopCategory().click());
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).not.toBeNull();
+  });
+
+  it('honors the desktop-conversations presentation exclusion', () => {
+    const container = renderPanel(makeState([boolSetting()], vi.fn()), {
+      desktopConversationsSection: <div data-testid="desktop-conversations" />,
+      presentation: { excludeItems: ['builtin:desktop-conversations'] },
+    });
+    const desktopCategory = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((button) => button.textContent?.startsWith('Desktop'));
+    expect(desktopCategory).toBeUndefined();
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).toBeNull();
   });
 
   it('keeps a pending restart visible when archive management hides the scope tabs', async () => {
@@ -620,7 +413,174 @@ describe('SettingsMessage UI language scope', () => {
   });
 });
 
+describe('SettingsMessage Generated UI restart notice', () => {
+  it.each([
+    ['only Generated UI is pending', undefined],
+    ['another setting is pending', 'another setting'],
+    ['User scope still requires restart', 'user scope'],
+    ['a sole Workspace overrides the pending User value', 'sole workspace'],
+  ] as const)(
+    'updates the notice after reverting workspace Generated UI when %s',
+    async (_name, otherPending) => {
+      const generatedUiKey = 'experimental.generatedUi';
+      const restartNotice = 'This change requires a restart to take effect.';
+      const save = vi.fn(
+        (
+          scope: 'workspace' | 'user',
+          key: string,
+          value: unknown,
+        ): DaemonSettingUpdateResult => ({
+          key,
+          scope,
+          value,
+          requiresRestart: key !== generatedUiKey || value === true,
+          ...(otherPending === 'sole workspace' &&
+          scope === 'workspace' &&
+          key === generatedUiKey &&
+          value === false
+            ? { restartCheckCoversAllWorkspaces: true }
+            : {}),
+        }),
+      );
+      function UpdatingPanel() {
+        const [enabled, setEnabled] = useState<{
+          workspace?: boolean;
+          user: boolean;
+        }>({
+          ...(otherPending === 'sole workspace' ? {} : { workspace: false }),
+          user: false,
+        });
+        const settings: DaemonSettingDescriptor[] = [
+          {
+            key: generatedUiKey,
+            type: 'boolean',
+            label: 'Generated UI',
+            category: 'Experimental',
+            requiresRestart: true,
+            default: true,
+            values: {
+              effective: enabled.workspace ?? enabled.user,
+              ...enabled,
+            },
+          },
+          {
+            ...unsetBoolSetting(),
+            values: { effective: false, workspace: false },
+          },
+        ];
+        return (
+          <I18nProvider language="en">
+            <SettingsMessage
+              settingsState={makeState(settings, async (scope, key, value) => {
+                const result = save(scope, key, value);
+                if (key === generatedUiKey) {
+                  setEnabled((current) => ({
+                    ...current,
+                    [scope]: value === true,
+                  }));
+                }
+                return result;
+              })}
+              embedded
+              onLanguageChange={noop}
+              onOutputLanguageChange={noop}
+              onThemeChange={noop}
+              onSubDialog={noop}
+              chatWidthMode="1000"
+              onChatWidthModeChange={noop}
+            />
+          </I18nProvider>
+        );
+      }
+
+      const container = render(<UpdatingPanel />);
+      const getSwitch = (label: string) =>
+        container.querySelector<HTMLButtonElement>(
+          `button[role="switch"][aria-label="${label}"]`,
+        )!;
+      if (otherPending === 'user scope' || otherPending === 'sole workspace') {
+        clickUserTab(container);
+        await act(async () => getSwitch('Generated UI').click());
+        expect(save).toHaveBeenLastCalledWith('user', generatedUiKey, true);
+        const workspaceTab =
+          container.querySelector<HTMLButtonElement>('[role="tab"]')!;
+        act(() => {
+          workspaceTab.focus();
+          workspaceTab.click();
+        });
+        expect(workspaceTab.getAttribute('aria-selected')).toBe('true');
+      }
+
+      if (otherPending === 'sole workspace') {
+        expect(getSwitch('Generated UI').getAttribute('aria-checked')).toBe(
+          'true',
+        );
+      } else {
+        await act(async () => getSwitch('Generated UI').click());
+        expect(save).toHaveBeenLastCalledWith(
+          'workspace',
+          generatedUiKey,
+          true,
+        );
+      }
+      expect(container.textContent).toContain(restartNotice);
+
+      await act(async () => {
+        if (otherPending === 'another setting') {
+          getSwitch('Unified Agent Loop').click();
+        }
+        getSwitch('Generated UI').click();
+      });
+      expect(save).toHaveBeenLastCalledWith('workspace', generatedUiKey, false);
+      if (otherPending === 'another setting') {
+        expect(save).toHaveBeenCalledWith(
+          'workspace',
+          'experimental.unifiedAgentLoop',
+          true,
+        );
+      }
+      expect(container.textContent?.includes(restartNotice)).toBe(
+        otherPending === 'another setting' || otherPending === 'user scope',
+      );
+    },
+  );
+});
+
 describe('SettingsMessage user-scope editing', () => {
+  it('offers display translation only on the User tab', () => {
+    const displayLanguage: DaemonSettingDescriptor = {
+      key: 'general.displayLanguage',
+      type: 'enum',
+      label: 'Language: Display Translation',
+      category: 'General',
+      requiresRestart: true,
+      default: 'off',
+      options: [
+        { value: 'off', label: 'Off' },
+        { value: 'zh-CN', label: 'Simplified Chinese' },
+      ],
+      values: { effective: 'off', user: 'off', workspace: 'zh-CN' },
+    };
+    const container = renderPanel(
+      makeState([boolSetting(), displayLanguage], vi.fn()),
+    );
+    const trigger = () =>
+      container.querySelector(
+        'button[aria-label="Language: Display Translation"]',
+      );
+    expect(trigger()).toBeNull();
+
+    const userTab =
+      container.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1];
+    act(() => {
+      userTab?.focus();
+      userTab?.click();
+    });
+
+    expect(trigger()?.textContent).toContain('Off');
+    expect(container.textContent).not.toContain('Also modified in Workspace');
+  });
+
   it('shows the timeout only on the User tab for a standalone session', () => {
     const container = renderPanel(
       makeState(
@@ -717,6 +677,64 @@ describe('SettingsMessage user-scope editing', () => {
 
     expect(setValue).toHaveBeenCalledWith('user', 'general.testFlag', true);
   });
+
+  it('describes an unset boolean switch with its visible badge', () => {
+    const container = renderPanel(makeState([unsetBoolSetting()], vi.fn()));
+    const control = switchButton(container);
+    const badge = container.querySelector('[data-slot="badge"]');
+
+    expect(badge?.textContent).toBe('Not set');
+    expect(badge?.id).toBeTruthy();
+    expect(control.getAttribute('aria-describedby')).toBe(badge?.id);
+    expect(control.getAttribute('data-state')).toBe('unchecked');
+  });
+
+  it('omits the unset description for an explicitly disabled boolean', () => {
+    const container = renderPanel(
+      makeState(
+        [
+          {
+            ...unsetBoolSetting(),
+            values: { effective: false, workspace: false },
+          },
+        ],
+        vi.fn(),
+      ),
+    );
+
+    expect(switchButton(container).hasAttribute('aria-describedby')).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    ['experimental.unifiedAgentLoop', true, true],
+    ['experimental.unifiedAgentLoop', false, false],
+    ['tools.webSearch.enabled', undefined, true],
+    ['tools.shell.enableInteractiveShell', undefined, true],
+  ] as const)(
+    'toggles unset %s with schema value %s to %s',
+    async (key, unsetToggleValue, expected) => {
+      const setValue = vi.fn(
+        (scope: 'workspace' | 'user', key: string, value: unknown) =>
+          Promise.resolve({
+            key,
+            scope,
+            value,
+            requiresRestart: true,
+          } as DaemonSettingUpdateResult),
+      );
+      const container = renderPanel(
+        makeState([{ ...unsetBoolSetting(), key, unsetToggleValue }], setValue),
+      );
+
+      await act(async () => {
+        switchButton(container).click();
+      });
+
+      expect(setValue).toHaveBeenCalledWith('workspace', key, expected);
+    },
+  );
 
   it('edits an integer setting in a number input and commits a number', async () => {
     // A text input would commit the string "5", which the daemon's integer
@@ -1333,12 +1351,12 @@ describe('SettingsMessage user-scope editing', () => {
 
     clickUserTab(container);
 
-    // The fastModel sub-dialog Button is the only control button outside the
-    // scope tabs and the category nav.
-    const nav = container.querySelector('nav');
+    // The fastModel sub-dialog Button is the control button inside the
+    // settings content section.
+    const section = container.querySelector('section');
     const modelButton = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((b) => b.getAttribute('role') !== 'tab' && !nav?.contains(b));
+      section?.querySelectorAll<HTMLButtonElement>('button') ?? [],
+    ).find((b) => !b.hasAttribute('data-reset-setting'));
     if (!modelButton) throw new Error('sub-dialog button not found');
     act(() => modelButton.click());
 

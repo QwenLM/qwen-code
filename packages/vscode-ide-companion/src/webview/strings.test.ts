@@ -15,8 +15,10 @@ import { createChromeStrings, readLanguage } from './strings.js';
 // Same oracle as web-shell's client/test/zh-tw-glyphs.ts, which this package
 // cannot import: the CLI's hand-corrected packs translate one key set, so a Han
 // glyph the Simplified pack uses and the Traditional pack never uses is
-// Simplified-only. 餐 is valid Traditional (套餐) the CLI pack renders 方案.
+// Simplified-only. Valid Traditional glyphs the CLI zh-TW pack renders with a
+// different word (套餐→方案, 光標→游標, 抓取→擷取, 身份驗證→驗證) are excluded.
 const HAN = /[㐀-鿿]/;
+const TRADITIONAL_GLYPHS_THE_CLI_PACK_OMITS = new Set(['餐', '光', '抓', '身']);
 
 async function packCharacters(locale: 'zh' | 'zh-TW'): Promise<Set<string>> {
   const file = resolve(
@@ -99,7 +101,11 @@ describe('Traditional chrome table', () => {
     const traditional = await packCharacters('zh-TW');
     const glyphs = new RegExp(
       `[${[...simplified]
-        .filter((char) => !traditional.has(char) && char !== '餐')
+        .filter(
+          (char) =>
+            !traditional.has(char) &&
+            !TRADITIONAL_GLYPHS_THE_CLI_PACK_OMITS.has(char),
+        )
         .join('')}]`,
     );
     const source = readFileSync(

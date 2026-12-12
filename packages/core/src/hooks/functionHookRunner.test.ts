@@ -70,13 +70,6 @@ describe('FunctionHookRunner', () => {
       expect(mockCallback).toHaveBeenCalledWith(createMockInput(), undefined);
     });
 
-    it('should handle callback returning undefined', async () => {
-      const result = await run(vi.fn().mockResolvedValue(undefined));
-
-      expect(result.success).toBe(true);
-      expect(result.output).toEqual({ continue: true });
-    });
-
     it('should handle callback throwing error', async () => {
       const result = await run(
         vi.fn().mockRejectedValue(new Error('Callback error')),

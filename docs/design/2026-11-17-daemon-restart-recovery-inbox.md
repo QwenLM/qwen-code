@@ -2,10 +2,30 @@
 
 [English](2026-11-17-daemon-restart-recovery-inbox.md) | [简体中文](2026-11-17-daemon-restart-recovery-inbox.zh-CN.md)
 
-Status: implemented in this change. The read-only scan, both recovery routes, the
-daemon SDK client methods, the Web Shell panel, and the REST reference/protocol
-entries are included here. Code references below use symbol names rather than
-line numbers.
+Status: implemented and merged in
+[`b22dccd36d`](https://github.com/QwenLM/qwen-code/commit/b22dccd36d523b8699f4418ddda0208bbcf1b900).
+The read-only scan, both recovery routes, the daemon SDK client methods, the
+Web Shell panel, and the REST reference/protocol entries are included here.
+Code references below use symbol names rather than line numbers.
+
+## Merge and verification record
+
+The pre-merge and integration verification included a full build and type
+check, 103 focused recovery tests, 1,608 CLI server and telemetry tests, a real
+daemon probe with a loopback fake model, and three Chromium DOM workflows
+against a mock daemon. The [published verification
+report](https://github.com/QwenLM/qwen-code/pull/17677#issuecomment-7030887477)
+binds production head
+[`988dbcd182`](https://github.com/QwenLM/qwen-code/commit/988dbcd182073b0659203edeaaaeddb173e63b9f).
+These are evidence about the tested trees, not a claim that every main CI run
+or platform profile is green.
+
+The remaining scope and ownership decisions are tracked in
+[#17939](https://github.com/QwenLM/qwen-code/issues/17939). The intermittent
+macOS SIGKILL E2E failure is separately tracked in
+[#17934](https://github.com/QwenLM/qwen-code/issues/17934). That failure remains
+an independent investigation; the earlier passing tests do not establish that
+it is fixed.
 
 ## Problem and scope
 
@@ -98,18 +118,20 @@ this slice and are tracked in Open questions.
 
 ### Scan source
 
-For each selected workspace runtime, enumerate the active chats directory and
-read the bounded 64 KiB tail of every `<sessionId>.ledger.jsonl`. Session
-enumeration uses the existing project-scoped listing, whose bounded
-transcript reads establish project membership, followed by bounded creation
-metadata reads for source attribution. The scan never replays transcripts or
-loads sessions. Machine-owned `agent` and `agent-host` source types are omitted,
-matching the ordinary session catalog's hidden-session rule. The ledger is
-small (roughly two records per prompt) and is already written at admission and
-at shutdown, so each enumerated session costs a bounded ledger read in
-addition to the metadata scan. The scan can only classify prompts whose latest
-record is inside that bounded tail; an `in_flight` record older than the tail
-is not recovered by this scan (fail closed).
+For each selected workspace runtime, list `<sessionId>.ledger.jsonl` sidecars
+directly from the active chats directory (one directory read, no file-count cap,
+no transcript reads), drop ledgers whose file modification time is older than
+the requested window, and read the bounded 64 KiB tail of each in-window ledger.
+Only for the surviving interrupted candidates does the route read bounded
+transcript and creation metadata to verify active regular-file presence,
+opening-record session identity, project membership, and source attribution.
+The scan never replays transcripts or loads sessions. Machine-owned `agent` and
+`agent-host` source types are omitted, matching the ordinary session catalog's
+hidden-session rule. The ledger is small (roughly two records per prompt) and
+is already written at admission and at shutdown, so historical sessions without
+a recent ledger incur no transcript reads. The scan can only classify prompts
+whose latest record is inside that bounded tail; an `in_flight` record older
+than the tail is not recovered by this scan (fail closed).
 
 When creation metadata has no source, the fallback also requires every
 non-empty physical line in the bounded transcript tail to be fully recoverable
@@ -155,11 +177,11 @@ An unreadable ledger is skipped (fail closed). A torn tail loses only the
 partial line: earlier valid records still decide the result, so a crash that
 left an `in_flight` record before the torn write is still listed. Skipped
 sessions are never replaced with a guess. Skip the archive directory and drop
-entries older than the requested window. Keep at most 200 entries per
-workspace, newest first, and report `truncated: true` when more were present.
-Enumeration also inherits the project listing's 10,000-session-file cap: when
-that cap stops the walk, `truncated` does not prove every interrupted session
-was enumerated.
+entries older than the requested window. Keep at most 200 visible entries per
+workspace, newest first, and report `truncated: true` when more than 200
+visible interrupted entries survive filtering. Ledger enumeration scans the
+active chats directory without a file-count cap, so `truncated` reflects only
+the 200-item visible-response cap.
 
 The scan reports what the ledger proves: a prompt either never reached a
 terminal, reached an `interrupted` one, or ended with a daemon-lifecycle error
