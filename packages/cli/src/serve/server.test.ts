@@ -1044,6 +1044,7 @@ const EXPECTED_STAGE1_FEATURES = [
   // #4175 follow-up. Daemon hosts `POST /session/:id/recap` (wraps
   // core's `generateSessionRecap` for one-sentence session summaries).
   'session_recap',
+  'session_title_suggestion',
   // `POST /session/:id/mod-row` asks the session's Mods for a row.
   'session_mod_rows',
   // Side question (/btw) against the session's conversation context.
@@ -1187,6 +1188,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_trust' &&
       f !== 'workspace_mcp_restart' &&
       f !== 'session_recap' &&
+      f !== 'session_title_suggestion' &&
       f !== 'session_mod_rows' &&
       f !== 'session_generation' &&
       f !== 'workspace_generation' &&
@@ -1253,6 +1255,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_input_history_metadata',
   'workspace_mcp_restart',
   'session_recap',
+  'session_title_suggestion',
   'session_mod_rows',
   'session_generation',
   'workspace_generation',

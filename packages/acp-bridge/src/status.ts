@@ -218,6 +218,8 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionRewind: 'qwen/control/session/rewind',
   sessionContinue: 'qwen/control/session/continue',
   sessionTitle: 'qwen/control/session/title',
+  sessionTitleSuggest: 'qwen/control/session/title/suggest',
+  sessionTitleSuggestCancel: 'qwen/control/session/title/suggest/cancel',
   sessionParent: 'qwen/control/session/parent',
   sessionSource: 'qwen/control/session/source',
   sessionLiveConversation: 'qwen/control/session/live-conversation',
