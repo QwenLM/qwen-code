@@ -77,15 +77,35 @@ describe('appendToolHookContextToParts', () => {
     const withMedia = [...parts, media];
     const result = appendToolHookContextToParts(withMedia, 'c1', 'ctx');
     expect(result).not.toBe(withMedia);
-    expect(result[0]).toBe(parts[0]);
+    expect(result[0]).toEqual(parts[0]);
+    expect(result[0]).not.toBe(parts[0]);
     expect(result[1].functionResponse).toEqual({
       id: 'c1',
       name: 'tool',
       response: { output: 'ok\n\nctx' },
     });
-    expect(result[2]).toBe(media);
+    expect(result[2]).toEqual(media);
+    expect(result[2]).not.toBe(media);
     expect(parts[1].functionResponse!.response).toEqual({ output: 'ok' });
     expect(getToolOutputRecovery(result[1])).toBeUndefined();
+  });
+
+  it('copies a sibling with its recovery handle, so stamping one leaves the other alone', () => {
+    const sibling: Part = { text: 'sibling' };
+    setToolOutputRecovery(sibling, { persistedOutputFiles: ['/tmp/tool.txt'] });
+    const [copy] = appendToolHookContextToParts(
+      [sibling, fr('c1', { output: 'ok' })],
+      'c1',
+      'ctx',
+    );
+
+    expect(getToolOutputRecovery(copy)).toEqual({
+      persistedOutputFiles: ['/tmp/tool.txt'],
+    });
+    setToolOutputRecovery(copy, { persistedOutputFiles: ['/tmp/ctx.txt'] });
+    expect(getToolOutputRecovery(sibling)).toEqual({
+      persistedOutputFiles: ['/tmp/tool.txt'],
+    });
   });
 
   it.each(['output', 'error'])(

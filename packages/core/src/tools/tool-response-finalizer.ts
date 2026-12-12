@@ -745,9 +745,12 @@ export async function finalizeToolResponses(
  * itself brought; `withContext` holds, per entry, the files the earlier pass
  * left persisted. The earlier pass may have written the context into one, so
  * every file the call does not own is released first, and the new pass writes a
- * context-free one only if the text still needs it. A file the call owns rides
- * on its entry or on a part's recovery handle and is reused. The earlier pass
- * already reported the call's truncation, so this one reports nothing.
+ * context-free one only if the text still needs it. A released file is deleted
+ * once the new pass is done, unless that pass needed a file and could not write
+ * one: then the released file comes back rather than the output being lost. A
+ * file the call owns rides on its entry or on a part's recovery handle and is
+ * reused. The earlier pass already reported the call's truncation, so this one
+ * reports nothing.
  */
 export async function refinalizeWithoutHookContext(
   config: Config,
@@ -755,32 +758,33 @@ export async function refinalizeWithoutHookContext(
   withContext: ReadonlyArray<readonly string[] | undefined>,
   promptIds?: ReadonlyMap<string, string>,
 ): Promise<ToolResponseBudgetEntry[]> {
-  const recovered = entries.map(
-    ({ responseParts }) =>
-      responseParts
+  const inputs = entries.map((entry) => ({
+    ...entry,
+    persistedOutputFiles:
+      entry.persistedOutputFiles ??
+      entry.responseParts
         .map(getToolOutputRecovery)
         .find((recovery) => recovery?.persistedOutputFiles !== undefined)
         ?.persistedOutputFiles,
-  );
-  await Promise.all(
-    entries.flatMap((entry, index) => {
+  }));
+  const released = await Promise.all(
+    entries.map((entry, index) => {
       const owned = new Set([
         ...(entry.persistedOutputFiles ?? []),
         ...entry.responseParts.flatMap(
           (part) => getToolOutputRecovery(part)?.persistedOutputFiles ?? [],
         ),
       ]);
-      return (withContext[index] ?? [])
-        .filter((file) => !owned.has(file))
-        .map((file) => releasePersistedToolResult(file, config));
+      return Promise.all(
+        (withContext[index] ?? [])
+          .filter((file) => !owned.has(file))
+          .map((file) => releasePersistedToolResult(file, config)),
+      );
     }),
   );
-  return finalizeToolResponses(
+  const finalized = await finalizeToolResponses(
     config,
-    entries.map((entry, index) => ({
-      ...entry,
-      persistedOutputFiles: entry.persistedOutputFiles ?? recovered[index],
-    })),
+    inputs,
     promptIds,
     false,
     false,
@@ -789,4 +793,16 @@ export async function refinalizeWithoutHookContext(
     'batch',
     false,
   );
+  await Promise.all(
+    finalized.flatMap((entry, index) => {
+      // A write that produced no file leaves an empty list where there was none.
+      const failed =
+        inputs[index].persistedOutputFiles === undefined &&
+        entry.persistedOutputFiles?.length === 0;
+      return released[index].map((release) =>
+        failed ? release?.restore() : release?.discard(),
+      );
+    }),
+  );
+  return finalized;
 }

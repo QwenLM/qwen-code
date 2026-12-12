@@ -45,10 +45,19 @@ export function boundToolHookContext(
   return safePrefix(joined, maxChars - notice.length) + notice;
 }
 
+function copyPart(part: Part): Part {
+  const copy = { ...part };
+  const recovery = getToolOutputRecovery(part);
+  if (recovery) setToolOutputRecovery(copy, recovery);
+  return copy;
+}
+
 /**
  * Appends hook context to the text of the functionResponse that belongs to
  * `callId`, without mutating the input. Other parts (media, nested parts,
- * sibling text) and the functionResponse id/name are preserved. Prefers the
+ * sibling text) and the functionResponse id/name are preserved as copies: the
+ * finalizer stamps the file it persists on every part it is given, and the
+ * input must not inherit the file that holds the context. Prefers the
  * part whose id matches; falls back to the only functionResponse when none
  * carries a matching id. Returns the input unchanged when no unambiguous
  * target exists.
@@ -68,7 +77,7 @@ export function appendToolHookContextToParts(
     index = candidates[0];
   }
 
-  const updated = [...parts];
+  const updated = parts.map(copyPart);
   updated[index] = appendTextToFunctionResponse(parts[index], context);
   return updated;
 }

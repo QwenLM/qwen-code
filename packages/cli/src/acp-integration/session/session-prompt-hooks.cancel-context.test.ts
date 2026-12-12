@@ -80,6 +80,7 @@ describe('Session: turn cancelled after the tool scheduler finished', () => {
       legacy?: boolean;
     },
   ) {
+    let executed = false;
     if (legacy) pinLegacyLoop();
     mockConfig.getToolOutputBatchBudget = vi.fn().mockReturnValue(budget);
     mockConfig.getTruncateToolOutputThreshold = vi.fn().mockReturnValue(25_000);
@@ -113,12 +114,15 @@ describe('Session: turn cancelled after the tool scheduler finished', () => {
       build: vi.fn().mockImplementation((params: { path: string }) => ({
         params,
         getDefaultPermission: vi.fn().mockResolvedValue('allow'),
-        execute: vi.fn().mockResolvedValue({
-          llmContent: outputs[params.path],
-          returnDisplay: 'done',
-          ...(toolFiles[params.path] && {
-            persistedOutputFiles: [toolFiles[params.path]],
-          }),
+        execute: vi.fn().mockImplementation(async () => {
+          executed = true;
+          return {
+            llmContent: outputs[params.path],
+            returnDisplay: 'done',
+            ...(toolFiles[params.path] && {
+              persistedOutputFiles: [toolFiles[params.path]],
+            }),
+          };
         }),
       })),
     });
@@ -138,6 +142,15 @@ describe('Session: turn cancelled after the tool scheduler finished', () => {
     );
     let cancel: Promise<void> | undefined;
     if (legacy) {
+      // A tool's own file is reused without a write to react to, so the
+      // finalizer's result-size telemetry, which reads this, is the signal.
+      if (Object.keys(toolFiles).length > 0)
+        mockConfig.getUsageStatisticsEnabled = vi
+          .fn()
+          .mockImplementation(() => {
+            if (executed) cancel ??= session.cancelPendingPrompt();
+            return false;
+          });
       const track = mockConfig.trackToolResultBytes;
       mockConfig.trackToolResultBytes = vi
         .fn()
@@ -188,45 +201,121 @@ describe('Session: turn cancelled after the tool scheduler finished', () => {
     };
   }
 
-  it('replaces the persisted file that held the context, charging the byte budget once', async () => {
-    const { recorded, files } = await runCancelled(
-      { '/tmp/a.txt': 'x'.repeat(5_000) },
-      ['/tmp/a.txt'],
-      1_000,
-    );
+  describe.each([
+    ['the ACP shared loop', false],
+    ['the legacy loop', true],
+  ])('on %s', (_loop, legacy) => {
+    it('replaces the persisted file that held the context, charging the byte budget once', async () => {
+      const { recorded, files } = await runCancelled(
+        { '/tmp/a.txt': 'x'.repeat(5_000) },
+        ['/tmp/a.txt'],
+        1_000,
+        { legacy },
+      );
 
-    const { text, result } = recorded('call-0');
-    expect(result.persistedOutputFiles).toEqual([path.join(dir, 'call-0.txt')]);
-    expect(text).toContain(result.persistedOutputFiles![0]);
-    expect(await files()).toEqual(['call-0.txt']);
-    expect(await fs.readFile(result.persistedOutputFiles![0], 'utf8')).toBe(
-      'x'.repeat(5_000),
-    );
-    // The scheduler's file with the context is charged, released, and replaced.
-    expect(byteChanges).toEqual([
-      expect.toSatisfy((bytes: number) => bytes > 5_000),
-      -byteChanges[0],
-      5_000,
-    ]);
-    expect(bytesWritten).toBe(5_000);
-  });
+      const { text, result } = recorded('call-0');
+      expect(result.persistedOutputFiles).toEqual([
+        path.join(dir, 'call-0.txt'),
+      ]);
+      expect(text).toContain(result.persistedOutputFiles![0]);
+      expect(await files()).toEqual(['call-0.txt']);
+      expect(await fs.readFile(result.persistedOutputFiles![0], 'utf8')).toBe(
+        'x'.repeat(5_000),
+      );
+      // The file with the context is charged, released, and replaced.
+      expect(byteChanges).toEqual([
+        expect.toSatisfy((bytes: number) => bytes > 5_000),
+        -byteChanges[0],
+        5_000,
+      ]);
+      expect(bytesWritten).toBe(5_000);
+    });
 
-  it('leaves no file behind when the result fits the budget without the context', async () => {
-    const { recorded, files } = await runCancelled(
-      { '/tmp/a.txt': 'x'.repeat(900) },
-      ['/tmp/a.txt'],
-      1_000,
-    );
+    it('leaves no file behind when the result fits the budget without the context', async () => {
+      const { recorded, files } = await runCancelled(
+        { '/tmp/a.txt': 'x'.repeat(900) },
+        ['/tmp/a.txt'],
+        1_000,
+        { legacy },
+      );
 
-    const { text, result } = recorded('call-0');
-    expect(text).toContain('x'.repeat(900));
-    expect(result.persistedOutputFiles ?? []).toEqual([]);
-    expect(await files()).toEqual([]);
-    expect(byteChanges).toEqual([
-      expect.toSatisfy((bytes: number) => bytes > 900),
-      -byteChanges[0],
-    ]);
-    expect(bytesWritten).toBe(0);
+      const { text, result } = recorded('call-0');
+      expect(text).toContain('x'.repeat(900));
+      expect(result.persistedOutputFiles ?? []).toEqual([]);
+      expect(await files()).toEqual([]);
+      expect(byteChanges).toEqual([
+        expect.toSatisfy((bytes: number) => bytes > 900),
+        -byteChanges[0],
+      ]);
+      expect(bytesWritten).toBe(0);
+    });
+
+    it('gives a sibling its full text back when only the context made the budget cut it', async () => {
+      const { recorded, files } = await runCancelled(
+        { '/tmp/a.txt': 'a'.repeat(900), '/tmp/b.txt': 'b'.repeat(100) },
+        ['/tmp/b.txt'],
+        1_000,
+        { legacy },
+      );
+
+      // The first finalization cut both calls to make room for the second
+      // call's context.
+      expect(byteChanges.some((bytes) => bytes > 0)).toBe(true);
+      expect(recorded('call-0').text).toContain('a'.repeat(900));
+      expect(recorded('call-0').result.persistedOutputFiles ?? []).toEqual([]);
+      expect(recorded('call-1').text).toContain('b'.repeat(100));
+      expect(await files()).toEqual([]);
+      expect(bytesWritten).toBe(0);
+      // Every call's result is kept, in order, for the cancelled turn's history.
+      const history = JSON.stringify(vi.mocked(mockChat.addHistory).mock.calls);
+      expect(history.indexOf('"id":"call-0"')).toBeGreaterThan(-1);
+      expect(history.indexOf('"id":"call-1"')).toBeGreaterThan(
+        history.indexOf('"id":"call-0"'),
+      );
+      expect(history).toContain('a'.repeat(900));
+      expect(history).toContain('b'.repeat(100));
+    });
+
+    describe('a file the tool persisted itself', () => {
+      let toolFile: string;
+
+      beforeEach(async () => {
+        toolFile = path.join(dir, 'tool-output.txt');
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(toolFile, 'x'.repeat(5_000));
+      });
+
+      it('survives while the output is still over the budget without the context', async () => {
+        const { recorded, files } = await runCancelled(
+          { '/tmp/a.txt': 'x'.repeat(5_000) },
+          ['/tmp/a.txt'],
+          1_000,
+          { toolFiles: { '/tmp/a.txt': toolFile }, legacy },
+        );
+
+        const { text, result } = recorded('call-0');
+        expect(result.persistedOutputFiles).toEqual([toolFile]);
+        expect(text).toContain(toolFile);
+        expect(await files()).toEqual(['tool-output.txt']);
+        expect(await fs.readFile(toolFile, 'utf8')).toBe('x'.repeat(5_000));
+        expect(byteChanges).toEqual([]);
+      });
+
+      it('is still recorded once the output fits without the context', async () => {
+        const { recorded, files } = await runCancelled(
+          { '/tmp/a.txt': 'x'.repeat(900) },
+          ['/tmp/a.txt'],
+          1_000,
+          { toolFiles: { '/tmp/a.txt': toolFile }, legacy },
+        );
+
+        const { text, result } = recorded('call-0');
+        expect(text).toContain('x'.repeat(900));
+        expect(result.persistedOutputFiles).toEqual([toolFile]);
+        expect(await files()).toEqual(['tool-output.txt']);
+        expect(byteChanges).toEqual([]);
+      });
+    });
   });
 
   it('replaces the file in an execution environment output directory without a fallback copy', async () => {
@@ -252,71 +341,6 @@ describe('Session: turn cancelled after the tool scheduler finished', () => {
     expect(bytesWritten).toBe(5_000);
   });
 
-  it('gives a sibling its full text back when only the context made the budget cut it', async () => {
-    const { recorded, files } = await runCancelled(
-      { '/tmp/a.txt': 'a'.repeat(900), '/tmp/b.txt': 'b'.repeat(100) },
-      ['/tmp/b.txt'],
-      1_000,
-    );
-
-    // The scheduler cut both calls to make room for the second call's context.
-    expect(byteChanges.some((bytes) => bytes > 0)).toBe(true);
-    expect(recorded('call-0').text).toContain('a'.repeat(900));
-    expect(recorded('call-0').result.persistedOutputFiles ?? []).toEqual([]);
-    expect(recorded('call-1').text).toContain('b'.repeat(100));
-    expect(await files()).toEqual([]);
-    expect(bytesWritten).toBe(0);
-    // Every call's result is kept, in order, for the cancelled turn's history.
-    const history = JSON.stringify(vi.mocked(mockChat.addHistory).mock.calls);
-    expect(history.indexOf('"id":"call-0"')).toBeGreaterThan(-1);
-    expect(history.indexOf('"id":"call-1"')).toBeGreaterThan(
-      history.indexOf('"id":"call-0"'),
-    );
-    expect(history).toContain('a'.repeat(900));
-    expect(history).toContain('b'.repeat(100));
-  });
-
-  describe('a file the tool persisted itself', () => {
-    let toolFile: string;
-
-    beforeEach(async () => {
-      toolFile = path.join(dir, 'tool-output.txt');
-      await fs.mkdir(dir, { recursive: true });
-      await fs.writeFile(toolFile, 'x'.repeat(5_000));
-    });
-
-    it('survives while the output is still over the budget without the context', async () => {
-      const { recorded, files } = await runCancelled(
-        { '/tmp/a.txt': 'x'.repeat(5_000) },
-        ['/tmp/a.txt'],
-        1_000,
-        { toolFiles: { '/tmp/a.txt': toolFile } },
-      );
-
-      const { text, result } = recorded('call-0');
-      expect(result.persistedOutputFiles).toEqual([toolFile]);
-      expect(text).toContain(toolFile);
-      expect(await files()).toEqual(['tool-output.txt']);
-      expect(await fs.readFile(toolFile, 'utf8')).toBe('x'.repeat(5_000));
-      expect(byteChanges).toEqual([]);
-    });
-
-    it('is still recorded once the output fits without the context', async () => {
-      const { recorded, files } = await runCancelled(
-        { '/tmp/a.txt': 'x'.repeat(900) },
-        ['/tmp/a.txt'],
-        1_000,
-        { toolFiles: { '/tmp/a.txt': toolFile } },
-      );
-
-      const { text, result } = recorded('call-0');
-      expect(text).toContain('x'.repeat(900));
-      expect(result.persistedOutputFiles).toEqual([toolFile]);
-      expect(await files()).toEqual(['tool-output.txt']);
-      expect(byteChanges).toEqual([]);
-    });
-  });
-
   it('never names a file it removed in a result the client was sent', async () => {
     const { files, emitted } = await runCancelled(
       { '/tmp/a.txt': 'x'.repeat(900) },
@@ -333,45 +357,5 @@ describe('Session: turn cancelled after the tool scheduler finished', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain('x'.repeat(900));
     expect(sent[0]).not.toContain('call-0.txt');
-  });
-
-  describe('on the legacy loop', () => {
-    it('replaces the persisted file that held the context, charging the byte budget once', async () => {
-      const { recorded, files } = await runCancelled(
-        { '/tmp/a.txt': 'x'.repeat(5_000) },
-        ['/tmp/a.txt'],
-        1_000,
-        { legacy: true },
-      );
-
-      const { text, result } = recorded('call-0');
-      expect(result.persistedOutputFiles).toEqual([
-        path.join(dir, 'call-0.txt'),
-      ]);
-      expect(text).toContain(result.persistedOutputFiles![0]);
-      expect(await files()).toEqual(['call-0.txt']);
-      expect(await fs.readFile(result.persistedOutputFiles![0], 'utf8')).toBe(
-        'x'.repeat(5_000),
-      );
-      expect(byteChanges).toEqual([
-        expect.toSatisfy((bytes: number) => bytes > 5_000),
-        -byteChanges[0],
-        5_000,
-      ]);
-      expect(bytesWritten).toBe(5_000);
-    });
-
-    it('leaves no file behind when the result fits the budget without the context', async () => {
-      const { recorded, files } = await runCancelled(
-        { '/tmp/a.txt': 'x'.repeat(900) },
-        ['/tmp/a.txt'],
-        1_000,
-        { legacy: true },
-      );
-
-      expect(recorded('call-0').text).toContain('x'.repeat(900));
-      expect(await files()).toEqual([]);
-      expect(bytesWritten).toBe(0);
-    });
   });
 });

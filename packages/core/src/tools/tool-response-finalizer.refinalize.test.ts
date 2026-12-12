@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import type { Part } from '@google/genai';
 import type { Config } from '../config/config.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
+import { appendToolHookContextToParts } from '../core/tool-hook-context.js';
 import { fnResponse } from '../test-utils/model-fixtures.js';
 import { setToolOutputRecovery } from './tool-output-recovery.js';
 import { observeToolResultBoundary } from './tool-result-boundary-diagnostics.js';
@@ -19,6 +20,15 @@ import {
   refinalizeWithoutHookContext,
   type ToolResponseBudgetEntry,
 } from './tool-response-finalizer.js';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    mkdir: vi.fn(actual.mkdir),
+    unlink: vi.fn(actual.unlink),
+  };
+});
 
 vi.mock('../telemetry/loggers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../telemetry/loggers.js')>()),
@@ -130,5 +140,75 @@ describe('refinalizeWithoutHookContext', () => {
       again.map(({ persistedOutputFiles }) => persistedOutputFiles),
     ).toEqual([[fromEntry], [fromHandle]]);
     expect((await fs.readdir(dir)).sort()).toEqual(['entry.txt', 'handle.txt']);
+  });
+
+  it('does not mistake the file that holds the context for one a sibling part owns', async () => {
+    const CONTEXT = 'PRE_TOOL_USE_CONTEXT';
+    const parts = [
+      fnResponse('shell', { output: 'x'.repeat(5_000) }, 'call-1'),
+      { text: 'sibling' },
+    ];
+    const withContext = await finalizeToolResponses(config, [
+      {
+        callId: 'call-1',
+        toolName: 'shell',
+        responseParts: appendToolHookContextToParts(parts, 'call-1', CONTEXT),
+      },
+    ]);
+    const [contextFile] = withContext[0].persistedOutputFiles!;
+    expect(await fs.readFile(contextFile, 'utf8')).toContain(CONTEXT);
+
+    const again = await refinalizeWithoutHookContext(
+      config,
+      [{ callId: 'call-1', toolName: 'shell', responseParts: parts }],
+      [[contextFile]],
+    );
+
+    const [file] = again[0].persistedOutputFiles!;
+    expect(await fs.readFile(file, 'utf8')).not.toContain(CONTEXT);
+    expect(JSON.stringify(again[0].responseParts)).not.toContain(CONTEXT);
+    expect(await fs.readdir(path.dirname(file))).toEqual([path.basename(file)]);
+    expect(config.getToolResultBytesWritten()).toBe(
+      Buffer.byteLength(`${'x'.repeat(5_000)}\n\nsibling`),
+    );
+  });
+
+  it('keeps the earlier file when the rewrite cannot be written', async () => {
+    const withContext = await finalizeToolResponses(config, [
+      entry('call-1', 'x'.repeat(5_411)),
+    ]);
+    const [file] = withContext[0].persistedOutputFiles!;
+    vi.mocked(fs.mkdir).mockRejectedValueOnce(new Error('ENOSPC'));
+
+    const again = await refinalizeWithoutHookContext(
+      config,
+      [entry('call-1', 'x'.repeat(5_000))],
+      [[file]],
+    );
+
+    expect(again[0].persistedOutputFiles).toEqual([]);
+    expect(await fs.readFile(file, 'utf8')).toBe('x'.repeat(5_411));
+    expect(await fs.readdir(path.dirname(file))).toEqual([path.basename(file)]);
+    expect(config.getToolResultBytesWritten()).toBe(5_411);
+  });
+
+  it('charges the rewrite once when the earlier file cannot be deleted', async () => {
+    const withContext = await finalizeToolResponses(config, [
+      entry('call-1', 'x'.repeat(5_411)),
+    ]);
+    vi.mocked(fs.unlink).mockRejectedValueOnce(
+      Object.assign(new Error('busy'), { code: 'EBUSY' }),
+    );
+
+    const again = await refinalizeWithoutHookContext(
+      config,
+      [entry('call-1', 'x'.repeat(5_000))],
+      withContext.map(({ persistedOutputFiles }) => persistedOutputFiles),
+    );
+
+    expect(await fs.readFile(again[0].persistedOutputFiles![0], 'utf8')).toBe(
+      'x'.repeat(5_000),
+    );
+    expect(config.getToolResultBytesWritten()).toBe(5_000);
   });
 });

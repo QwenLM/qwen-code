@@ -699,6 +699,10 @@ function structuredPreview(
   }
 }
 
+// The fallback writes into a directory shared with the logger and checkpoints,
+// so its files are known by path rather than by where they sit.
+const fallbackFiles = new WeakMap<Config, Set<string>>();
+
 export interface PersistResult {
   content: string;
   outputFile?: string;
@@ -819,6 +823,12 @@ async function persistToolResult(
         outputDirectory !== undefined,
       );
       if (fallback.outputFile) {
+        fallbackFiles.set(
+          config,
+          (fallbackFiles.get(config) ?? new Set()).add(
+            path.resolve(fallback.outputFile),
+          ),
+        );
         return {
           content: fallback.content,
           outputFile: fallback.outputFile,
@@ -839,33 +849,70 @@ async function persistToolResult(
 }
 
 /**
- * Deletes a result file `persistToolResult` wrote and gives back the session
- * budget its write reserved, so a rewrite of the same call is charged once.
- * Only a file in the directory it writes to is touched, and one that cannot be
- * removed is left, in which case the rewrite falls back to a new name.
+ * What a result file's release can still undo or finish. The file is parked
+ * under another name until the rewrite that replaces it is known to be durable.
+ */
+export interface PersistedToolResultRelease {
+  /** The rewrite produced no file: the file comes back and is charged again. */
+  restore(): Promise<void>;
+  /** The rewrite replaced the file: it is deleted for good. */
+  discard(): Promise<void>;
+}
+
+/**
+ * Gives back the session budget a result file `persistToolResult` wrote and
+ * moves the file aside, so a rewrite of the same call is charged once and can
+ * take its name. Only a file in the directory it writes to, or one its failure
+ * fallback wrote into the shared temp directory, is touched. A file that cannot
+ * be moved stays in place: the rewrite then replaces it or falls back to a new
+ * name.
  */
 export async function releasePersistedToolResult(
   file: string,
   config: Config,
-): Promise<void> {
+): Promise<PersistedToolResultRelease | undefined> {
   const directory =
     config.getExecutionEnvironment?.()?.outputDirectory ??
     config.storage.getToolResultsDir();
-  if (path.resolve(path.dirname(file)) !== path.resolve(directory)) return;
+  if (
+    path.resolve(path.dirname(file)) !== path.resolve(directory) &&
+    !fallbackFiles.get(config)?.has(path.resolve(file))
+  )
+    return undefined;
+  let bytes = 0;
+  let parked: string | undefined;
   try {
     const stat = await fs.lstat(file);
-    await fs.unlink(file);
     // A shared directory's file may have been swapped for a larger one.
     if (stat.isFile())
-      config.trackToolResultBytes(
-        -Math.min(stat.size, config.getToolResultBytesWritten()),
-      );
+      bytes = Math.min(stat.size, config.getToolResultBytesWritten());
+    parked = `${file}.${crypto.randomBytes(4).toString('hex')}.released`;
+    await fs.rename(file, parked);
   } catch (error) {
-    debugLogger.debug(
-      `Could not release persisted tool result ${file}:`,
-      error,
-    );
+    debugLogger.warn(`Could not move aside tool result ${file}:`, error);
+    parked = undefined;
   }
+  config.trackToolResultBytes(-bytes);
+  return {
+    restore: async () => {
+      if (parked) {
+        await fs
+          .rename(parked, file)
+          .catch((error) =>
+            debugLogger.warn(`Could not restore tool result ${file}:`, error),
+          );
+      }
+      config.trackToolResultBytes(bytes);
+    },
+    discard: async () => {
+      if (!parked) return;
+      await fs
+        .unlink(parked)
+        .catch((error) =>
+          debugLogger.warn(`Could not delete tool result ${file}:`, error),
+        );
+    },
+  };
 }
 
 /**

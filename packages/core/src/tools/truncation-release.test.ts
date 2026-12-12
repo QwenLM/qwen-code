@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -13,6 +13,11 @@ import {
   persistAndTruncateToolResult,
   releasePersistedToolResult,
 } from './truncation.js';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, unlink: vi.fn(actual.unlink) };
+});
 
 describe('releasePersistedToolResult', () => {
   let root: string;
@@ -27,7 +32,12 @@ describe('releasePersistedToolResult', () => {
     outputDirectory = undefined;
     bytesWritten = 0;
     config = {
-      storage: { getToolResultsDir: () => resultsDir },
+      storage: {
+        getToolResultsDir: () => resultsDir,
+        getProjectTempDir: () => root,
+      },
+      getTruncateToolOutputThreshold: () => 100,
+      getTruncateToolOutputLines: () => 10,
       getExecutionEnvironment: () => ({ outputDirectory }),
       getToolResultBytesWritten: () => bytesWritten,
       trackToolResultBytes: (bytes: number) => {
@@ -36,7 +46,9 @@ describe('releasePersistedToolResult', () => {
     } as unknown as Config;
   });
 
-  afterEach(() => fs.rm(root, { recursive: true, force: true }));
+  afterEach(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+  });
 
   it.each([
     ['the session tool results directory', false],
@@ -49,10 +61,14 @@ describe('releasePersistedToolResult', () => {
         persistAndTruncateToolResult('call-1', 'read_file', content, config);
 
       const first = await persist('a'.repeat(5_000));
-      await releasePersistedToolResult(first.outputFile!, config);
+      const release = await releasePersistedToolResult(
+        first.outputFile!,
+        config,
+      );
       const second = await persist('b'.repeat(3_000));
 
       expect(second.outputFile).toBe(first.outputFile);
+      await release!.discard();
       expect(await fs.readFile(second.outputFile!, 'utf8')).toBe(
         'b'.repeat(3_000),
       );
@@ -68,7 +84,7 @@ describe('releasePersistedToolResult', () => {
     await fs.writeFile(foreign, 'keep');
     bytesWritten = 100;
 
-    await releasePersistedToolResult(foreign, config);
+    expect(await releasePersistedToolResult(foreign, config)).toBeUndefined();
 
     expect(await fs.readFile(foreign, 'utf8')).toBe('keep');
     expect(bytesWritten).toBe(100);
@@ -83,6 +99,65 @@ describe('releasePersistedToolResult', () => {
     await releasePersistedToolResult(file, config);
 
     expect(bytesWritten).toBe(0);
+  });
+
+  it('keeps the file, and its charge, when the rewrite is restored', async () => {
+    const first = await persistAndTruncateToolResult(
+      'call-1',
+      'read_file',
+      'a'.repeat(5_000),
+      config,
+    );
+
+    const release = await releasePersistedToolResult(first.outputFile!, config);
+    expect(bytesWritten).toBe(0);
+    await release!.restore();
+
+    expect(await fs.readFile(first.outputFile!, 'utf8')).toBe(
+      'a'.repeat(5_000),
+    );
+    expect(await fs.readdir(resultsDir)).toEqual(['call-1.txt']);
+    expect(bytesWritten).toBe(5_000);
+  });
+
+  it('gives the budget back even when the file cannot be deleted', async () => {
+    const first = await persistAndTruncateToolResult(
+      'call-1',
+      'read_file',
+      'a'.repeat(5_000),
+      config,
+    );
+    vi.mocked(fs.unlink).mockRejectedValueOnce(
+      Object.assign(new Error('busy'), { code: 'EBUSY' }),
+    );
+
+    const release = await releasePersistedToolResult(first.outputFile!, config);
+    await release!.discard();
+
+    expect(bytesWritten).toBe(0);
+  });
+
+  it('releases the file the failure fallback wrote into the project temp directory', async () => {
+    // A file where the results directory belongs fails the primary write.
+    await fs.writeFile(resultsDir, 'not a directory');
+    const bystander = path.join(root, 'checkpoint.json');
+    await fs.writeFile(bystander, 'keep');
+    const first = await persistAndTruncateToolResult(
+      'call-1',
+      'read_file',
+      'a'.repeat(5_000),
+      config,
+    );
+    expect(path.dirname(first.outputFile!)).toBe(root);
+    expect(bytesWritten).toBe(5_000);
+
+    const release = await releasePersistedToolResult(first.outputFile!, config);
+    await release!.discard();
+
+    expect(await fs.readdir(root)).toEqual(['checkpoint.json', 'tool-results']);
+    expect(bytesWritten).toBe(0);
+    expect(await releasePersistedToolResult(bystander, config)).toBeUndefined();
+    expect(await fs.readFile(bystander, 'utf8')).toBe('keep');
   });
 
   it('ignores a file that is already gone', async () => {
