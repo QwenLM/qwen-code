@@ -570,6 +570,55 @@ describe('session-scan split audit lexing', () => {
     expect(findings(lines, lines)).toEqual([]);
   });
 
+  it('keeps the next function after closing a function and impl together', () => {
+    const baseline = [
+      'struct S;',
+      'impl S {',
+      '    fn f() {',
+      '    } }',
+      'fn g() -> usize {',
+      '    #[cfg(unix)]',
+      '    let v = 1;',
+      '    #[cfg(windows)]',
+      '    let v = 2;',
+      '    v',
+      '}',
+    ];
+    const swapped = baseline
+      .join('\n')
+      .replace('#[cfg(unix)]', '#[cfg(__T__)]')
+      .replace('#[cfg(windows)]', '#[cfg(unix)]')
+      .replace('#[cfg(__T__)]', '#[cfg(windows)]')
+      .split('\n');
+    expect(findings(baseline, baseline)).toEqual([]);
+    expect(findings(baseline, swapped)).toEqual([
+      'fn-body: g @ s.rs:5 differs',
+    ]);
+  });
+
+  it('recognises a function name split from its parameter list', () => {
+    const baseline = [
+      'fn f',
+      '() -> usize {',
+      '    #[cfg(unix)]',
+      '    let v = 1;',
+      '    #[cfg(windows)]',
+      '    let v = 2;',
+      '    v',
+      '}',
+    ];
+    const swapped = baseline
+      .join('\n')
+      .replace('#[cfg(unix)]', '#[cfg(__T__)]')
+      .replace('#[cfg(windows)]', '#[cfg(unix)]')
+      .replace('#[cfg(__T__)]', '#[cfg(windows)]')
+      .split('\n');
+    expect(findings(baseline, baseline)).toEqual([]);
+    expect(findings(baseline, swapped)).toEqual([
+      'fn-body: f @ s.rs:1 differs',
+    ]);
+  });
+
   it('fails closed on a container left open at end of file', () => {
     expect(() => keys(['struct S {', '    a: u32,'], [])).toThrow(
       /declaration struct S is still open at end of file/,

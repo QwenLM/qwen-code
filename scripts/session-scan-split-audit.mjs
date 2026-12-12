@@ -110,6 +110,7 @@ const ITEM_RE = new RegExp(
 const FN_RE = new RegExp(
   `^(\\s*)${VIS_RE}${MOD_RE}fn\\s+((?:r#)?[A-Za-z0-9_]+)\\s*(<[^>]*>)?\\(`,
 );
+const FN_START_RE = new RegExp(`^\\s*${VIS_RE}${MOD_RE}fn\\b`);
 const FIELD_RE = new RegExp(`^\\s*${VIS_RE}((?:r#)?[A-Za-z0-9_]+)\\s*:(?!:)`);
 const VARIANT_RE = /^\s*((?:r#)?[A-Za-z0-9_]+)\s*(?:[,({=]|$)/;
 const TUPLE_FIELD_RE = new RegExp(`^\\s*${VIS_RE}[A-Za-z0-9_:<>, &\\[\\]()]`);
@@ -609,7 +610,11 @@ function fnBodies(lines) {
   const decl = code.map(maskGenerics);
   const out = new Map();
   for (let i = 0; i < lines.length; i++) {
-    const m = decl[i].match(FN_RE);
+    const m =
+      decl[i].match(FN_RE) ??
+      (FN_START_RE.test(decl[i])
+        ? `${decl[i]} ${decl[i + 1] ?? ''}`.match(FN_RE)
+        : null);
     if (!m) continue;
     // Body-vs-declaration is a lexical property, not a textual one: a trailing
     // comment must not turn a one-liner into a multi-line body, and a wrapped
@@ -619,8 +624,8 @@ function fnBodies(lines) {
     // balanced const-generic group on the signature line, and counting it left
     // the real body unindexed for every comparator.
     const sig = scanCodeLine(code[i]);
-    let bal = sig.braces;
-    const opensHere = sig.top.brace !== null;
+    let open = sig.top.brace;
+    const opensHere = open !== null;
     if (!opensHere) {
       let k = i;
       let sawSemi = sig.top.semi !== null;
@@ -629,7 +634,10 @@ function fnBodies(lines) {
         k++;
         if (k >= lines.length) break;
         const s = scanCodeLine(code[k], base);
-        if (s.top.brace !== null) break;
+        if (s.top.brace !== null) {
+          open = s.top.brace;
+          break;
+        }
         if (s.top.semi !== null) sawSemi = true;
         base = {
           braces: base.braces + s.braces,
@@ -645,24 +653,22 @@ function fnBodies(lines) {
       if (k >= lines.length)
         throw new Error(`function ${m[2]} is still open at end of file`);
       j = k;
-      bal = scanCodeLine(code[j]).braces;
     }
-    if (bal > 0) {
-      let depth = bal;
-      j = (opensHere ? i : j) + 1;
-      while (j < lines.length) {
+    if (open !== null) {
+      let depth = 1 + scanCodeLine(code[j].slice(open + 1)).braces;
+      j++;
+      while (j < lines.length && depth > 0) {
         depth += scanCodeLine(code[j]).braces;
-        if (depth === 0) break;
         j++;
       }
-      if (j >= lines.length)
+      if (depth > 0)
         throw new Error(`function ${m[2]} is still open at end of file`);
+      const body = lines.slice(i, j).map(norm);
+      const arr = out.get(m[2]) ?? [];
+      arr.push({ body, line: i + 1 });
+      out.set(m[2], arr);
+      i = j - 1;
     }
-    const body = lines.slice(i, j + 1).map(norm);
-    const arr = out.get(m[2]) ?? [];
-    arr.push({ body, line: i + 1 });
-    out.set(m[2], arr);
-    i = j;
   }
   return out;
 }
