@@ -19,7 +19,6 @@ import type {
   TelemetrySettings,
   OutboundCorrelationSettings,
   AuthType,
-  ChatCompressionSettings,
   ModelProvidersConfig,
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core';
@@ -28,6 +27,7 @@ import {
   DEFAULT_MAX_SUBAGENT_DEPTH,
   GOAL_MAX_ACTIVE_MINUTES_CAP,
   GOAL_MAX_TURNS_CAP,
+  GOAL_TOKEN_BUDGET_CAP,
   DEFAULT_WEB_SEARCH_MAX_PER_SESSION,
   DEFAULT_WEB_SEARCH_TIMEOUT_MS,
   MAX_WEB_SEARCH_MAX_PER_SESSION,
@@ -47,6 +47,7 @@ import type { CustomTheme } from './custom-theme.js';
 import type { ModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { getLanguageSettingsOptions } from '../i18n/languages.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
+import { CHAT_COMPRESSION_SETTING } from './chat-compression-settings.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
 import type { ModPluginConfigs } from '@qwen-code/qwen-code-core/mods/types.js';
@@ -2078,6 +2079,9 @@ const SETTINGS_SCHEMA = {
         description:
           'Autonomous spend window armed on each new Goal, in tokens as counted by the Goal meter (totalTokenCount summed over Goal-turn model calls, direct foreground subagents, and Goal verifier/checkpoint checks; nested/background agents, other side queries, cron and notification turns are excluded). When a Goal spends its window it gets one wind-down turn to hand off, then stops until you resume it, which arms another window. Unset uses the built-in default of 30,000,000; -1 means unlimited. Zero, values above 300,000,000 (10x the default, a typo guard), other negative, fractional, or non-number values are rejected at startup.',
         showInDialog: false,
+        minimum: -1,
+        maximum: GOAL_TOKEN_BUDGET_CAP,
+        excludedValues: [0],
       },
       goalMaxTurns: {
         type: 'integer',
@@ -2137,15 +2141,7 @@ const SETTINGS_SCHEMA = {
           'Maximum sub-agent nesting depth (1-based levels: a top-level sub-agent is level 1). 1 keeps sub-agents available but disables nesting; the default 5 allows nesting up to five levels deep. Values clamp to the range 1-100; non-finite values fall back to the default. Teammates, forks, and workflow-spawned agents never nest regardless of this setting. Overridable via --max-subagent-depth.',
         showInDialog: false,
       },
-      chatCompression: {
-        type: 'object',
-        label: 'Chat Compression',
-        category: 'Model',
-        requiresRestart: false,
-        default: undefined as ChatCompressionSettings | undefined,
-        description: 'Chat compression settings.',
-        showInDialog: false,
-      },
+      chatCompression: CHAT_COMPRESSION_SETTING,
       sessionTokenLimit: {
         type: 'number',
         label: 'Session Token Limit',
@@ -5804,9 +5800,11 @@ type InferSettings<T extends SettingsSchema> = {
         : T[K]['options'] extends readonly SettingEnumOption[]
           ? T[K]['options'][number]['value']
           : T[K]['default']
-      : T[K]['default'] extends boolean
-        ? boolean
-        : T[K]['default'];
+      : T[K]['default'] extends number
+        ? number
+        : T[K]['default'] extends boolean
+          ? boolean
+          : T[K]['default'];
 };
 
 export type Settings = InferSettings<SettingsSchemaType> & {
