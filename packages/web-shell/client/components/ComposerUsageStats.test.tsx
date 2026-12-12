@@ -176,25 +176,6 @@ describe('ComposerUsageStats', () => {
     );
   });
 
-  it('keeps a known cache rate without inventing an output count', async () => {
-    const model = Object.values(stats().models)[0];
-    const { container } = render({
-      loadStats: async () => ({
-        ...stats(),
-        models: {
-          partial: {
-            ...model,
-            tokens: { ...model.tokens, splitUnknown: true },
-          },
-        },
-      }),
-    });
-    await flush();
-    const button = container.querySelector('button')!;
-    expect(button.textContent).toContain('cache hit');
-    expect(button.hasAttribute('title')).toBe(false);
-  });
-
   it('localizes the reading', async () => {
     const { container } = render({}, 'zh-CN');
     await flush();

@@ -214,14 +214,7 @@ export function ComposerUsageStats({
         onClick={onOpen}
         disabled={!onOpen}
         aria-label={`${reading}. ${t('tokenUsage.open')}`}
-        title={
-          status.cacheHitUnknown ||
-          Object.values(status.models).some(
-            (model) => model.tokens.splitUnknown,
-          )
-            ? undefined
-            : detail
-        }
+        title={status.cacheHitUnknown ? undefined : detail}
       >
         {activity.length > 0 && (
           <span className={styles.group} data-stat="activity">

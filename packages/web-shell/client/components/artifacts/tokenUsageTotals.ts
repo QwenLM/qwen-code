@@ -10,13 +10,10 @@ export interface SessionUsageTokens {
   readonly total: number;
   readonly cached: number;
   readonly thoughts: number;
-  readonly thoughtsUnknown?: boolean;
-  readonly splitUnknown?: boolean;
 }
 
 export interface SessionUsageGeneration {
   readonly timedRequests: number;
-  readonly generationCount?: number;
   readonly totalTtftMs: number;
   readonly totalGenerationDurationMs: number;
   readonly totalThroughputOutputTokens: number;

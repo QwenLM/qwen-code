@@ -11,18 +11,6 @@ type TokenUsageMessage =
   | ((vars?: Record<string, string | number>) => string);
 
 export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
-  'tokenUsage.executionOnly':
-    'Tool execution time excludes approval and queue waits.',
-  'tokenUsage.otherModels': 'Other models',
-  'tokenUsage.otherTools': 'Other tools',
-  'tokenUsage.partial':
-    'Some usage data is unavailable. Totals may be incomplete.',
-  'tokenUsage.selfOnly':
-    'Some statistics cover only this session, not its child sessions.',
-  'tokenUsage.omittedChildren': 'Some child sessions were omitted.',
-  'tokenUsage.recentOnly': 'The trend shows recent samples only.',
-  'tokenUsage.incompleteTiming':
-    'Tool timing is incomplete. Averages use measured calls only.',
   'tokenUsage.total': 'Total tokens',
   'tokenUsage.avgLatency': 'Avg latency',
   'tokenUsage.firstToken': 'First token',
@@ -125,15 +113,6 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
-  'tokenUsage.executionOnly': '工具执行耗时不含审批和排队等待。',
-  'tokenUsage.otherModels': '其他模型',
-  'tokenUsage.otherTools': '其他工具',
-  'tokenUsage.partial': '部分用量数据不可用，合计可能不完整。',
-  'tokenUsage.selfOnly': '部分统计仅涵盖当前会话，不含子会话。',
-  'tokenUsage.omittedChildren': '部分子会话未计入。',
-  'tokenUsage.recentOnly': '趋势图仅展示最近的样本。',
-  'tokenUsage.incompleteTiming':
-    '工具耗时记录不完整，平均值仅按有记录的调用计算。',
   'tokenUsage.total': '总 Token',
   'tokenUsage.avgLatency': '平均延迟',
   'tokenUsage.firstToken': '首 token',
@@ -230,16 +209,6 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
-  'tokenUsage.executionOnly':
-    'Время выполнения инструментов не включает ожидание одобрения и очереди.',
-  'tokenUsage.otherModels': 'Другие модели',
-  'tokenUsage.otherTools': 'Другие инструменты',
-  'tokenUsage.partial': 'Часть данных недоступна. Итоги могут быть неполными.',
-  'tokenUsage.selfOnly': 'Часть статистики не включает дочерние сеансы.',
-  'tokenUsage.omittedChildren': 'Некоторые дочерние сеансы не учтены.',
-  'tokenUsage.recentOnly': 'График показывает только последние измерения.',
-  'tokenUsage.incompleteTiming':
-    'Данные о времени неполные. Среднее рассчитано только по измеренным вызовам.',
   'tokenUsage.total': 'Всего токенов',
   'tokenUsage.avgLatency': 'Средняя задержка',
   'tokenUsage.firstToken': 'Первый токен',
@@ -342,18 +311,6 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
-  'tokenUsage.executionOnly':
-    'لا يشمل وقت تنفيذ الأدوات انتظار الموافقة أو الانتظار في الطابور.',
-  'tokenUsage.otherModels': 'نماذج أخرى',
-  'tokenUsage.otherTools': 'أدوات أخرى',
-  'tokenUsage.partial':
-    'بعض بيانات الاستخدام غير متاحة. قد تكون الإجماليات غير مكتملة.',
-  'tokenUsage.selfOnly':
-    'بعض الإحصاءات تخص هذه الجلسة فقط دون الجلسات الفرعية.',
-  'tokenUsage.omittedChildren': 'لم تُحتسب بعض الجلسات الفرعية.',
-  'tokenUsage.recentOnly': 'يعرض المخطط العينات الأخيرة فقط.',
-  'tokenUsage.incompleteTiming':
-    'توقيت الأدوات غير مكتمل. يعتمد المتوسط على الاستدعاءات المقاسة فقط.',
   'tokenUsage.total': 'إجمالي الرموز',
   'tokenUsage.avgLatency': 'متوسط الكمون',
   'tokenUsage.firstToken': 'أول رمز',

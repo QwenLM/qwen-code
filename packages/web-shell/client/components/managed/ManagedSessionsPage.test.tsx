@@ -1124,12 +1124,6 @@ describe('ManagedSessionsPage', () => {
       expect(width).toHaveBeenCalled();
       provider = {
         ...provider,
-        diagnostics: {
-          getStatistics: vi.fn().mockResolvedValue(diagnosticStats),
-          getContextUsage: vi.fn(),
-          getResources: vi.fn(),
-          listAgentTrace: vi.fn(),
-        },
         tasks: {
           ...provider.tasks!,
           list: vi.fn().mockResolvedValue({ data: [task], hasMore: false }),
@@ -1137,12 +1131,7 @@ describe('ManagedSessionsPage', () => {
       };
       mocks.client.getSession.mockResolvedValue(
         summary('s1', {
-          capabilities: {
-            canSend: true,
-            canCancel: false,
-            tasks: true,
-            diagnostics: true,
-          },
+          capabilities: { canSend: true, canCancel: false, tasks: true },
         }),
       );
       await render('s1', 'en', provider, undefined, true, host);
@@ -1157,17 +1146,6 @@ describe('ManagedSessionsPage', () => {
       expect(
         container.querySelector('[data-managed-task-panel="side"]'),
       ).not.toBeNull();
-      const usage = container.querySelector<HTMLButtonElement>(
-        '[aria-label="Session usage and time"]',
-      )!;
-      await act(async () => usage.click());
-      const panel = container.querySelector(
-        '[data-managed-usage-panel="aside"]',
-      );
-      expect(panel?.parentElement?.style.gridTemplateColumns).toContain(
-        '420px',
-      );
-      expect(container.querySelector('[data-managed-task-panel]')).toBeNull();
     } finally {
       width.mockRestore();
     }
@@ -8840,7 +8818,7 @@ describe('ManagedSessionsPage', () => {
     expect(getStatistics).not.toHaveBeenCalled();
 
     // 2) With capabilities.diagnostics=true: ComposerUsageStats renders real
-    // usage and opens Usage & Time; onOpenContextUsage opens Context tab.
+    // usage and opens Statistics tab; onOpenContextUsage opens Context tab.
     mocks.client.getSession.mockResolvedValue(
       summary('s1', {
         capabilities: { canSend: true, canCancel: false, diagnostics: true },
@@ -8858,22 +8836,16 @@ describe('ManagedSessionsPage', () => {
     expect(usageBar?.textContent).not.toContain('turn');
     expect(mocks.editorProps?.onOpenContextUsage).toBeTypeOf('function');
 
-    expect(
-      container.querySelector('[aria-label="Session usage and time"]'),
-    ).not.toBeNull();
     await act(async () => {
       usageBar!.querySelector('button')!.click();
       await flush();
     });
-    const dialog = document.querySelector(
-      '[data-managed-usage-panel="dialog"]',
-    );
-    expect(dialog?.textContent).toContain('Usage & Time');
-    expect(dialog?.textContent).toContain('model-a');
-    expect(getStatistics).toHaveBeenLastCalledWith(
-      's1',
-      expect.objectContaining({ includeChildren: true }),
-    );
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const statsTab = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ].find((tab) => tab.textContent === 'Statistics');
+    expect(statsTab?.getAttribute('aria-selected')).toBe('true');
     expect(getContextUsage).not.toHaveBeenCalled();
 
     // Close dialog via Escape, then open via onOpenContextUsage -> Context tab.
@@ -8881,7 +8853,6 @@ describe('ManagedSessionsPage', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       await flush();
     });
-    expect(dialog?.isConnected).toBe(false);
     await act(async () => {
       mocks.editorProps?.onOpenContextUsage?.();
       await flush();

@@ -134,7 +134,7 @@ export type ManagedDiagnosticAgentTrace =
 export interface ManagedDiagnosticsProvider {
   getActivityStatistics?(
     sessionId: string,
-    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
+    options: ManagedAgentRequestOptions,
   ): Promise<components['schemas']['ManagedDiagnosticActivityStats']>;
   listActivity?(
     sessionId: string,
@@ -150,7 +150,7 @@ export interface ManagedDiagnosticsProvider {
   ): Promise<ManagedDiagnosticContextUsage>;
   getStatistics(
     sessionId: string,
-    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
+    options: ManagedAgentRequestOptions,
   ): Promise<ManagedDiagnosticStats>;
   getResources(
     sessionId: string,

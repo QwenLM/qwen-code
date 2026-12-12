@@ -92,8 +92,6 @@ import { isManagedSessionRunning } from './managed-agent-provider';
 import { ManagedToolResultPanel } from './ManagedToolResultPanel';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
-import { GaugeIcon } from 'lucide-react';
-import { ManagedUsageTimePanel } from './ManagedUsageTimePanel';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
 import { useManagedTasks } from './use-managed-tasks';
 import { ManagedChildSessionView } from './ManagedChildSessionView';
@@ -555,33 +553,8 @@ function ManagedSessionsContent({
     if (detail.signals?.session) setDiagnosticsOwner(undefined);
   }, [detail.signals?.session]);
   const [wideTasks, setWideTasks] = useState(false);
-  const [sidePanel, setSidePanel] = useState<{
-    kind: 'tasks' | 'usage';
-    provider: ManagedAgentProvider;
-    clientId: string;
-    sessionId: string;
-    trigger: Element | null;
-  }>();
-  const activePanel =
-    sidePanel?.provider === provider &&
-    sidePanel.clientId === clientId &&
-    sidePanel.sessionId === sessionId
-      ? sidePanel
-      : undefined;
-  const taskPanelOpen = activePanel?.kind === 'tasks';
-  const togglePanel = (kind: 'tasks' | 'usage') => {
-    setSidePanel(
-      sessionId && activePanel?.kind !== kind
-        ? {
-            kind,
-            provider,
-            clientId,
-            sessionId,
-            trigger: getShadowAwareActiveElement(pageRef.current),
-          }
-        : undefined,
-    );
-  };
+  const [taskPanelSession, setTaskPanelSession] = useState<string>();
+  const taskPanelOpen = !!sessionId && taskPanelSession === sessionId;
   const terminalTriggerRef = useRef<HTMLButtonElement>(null);
   const [terminalSession, setTerminalSession] = useState<string>();
   const terminalIds = useRef(new Map<string, string>());
@@ -637,7 +610,7 @@ function ManagedSessionsContent({
     // section, so the measured pane appears on a later commit of the same
     // instance; without re-running here the observer never attaches.
   }, [sessionId, hostSessionOnly]);
-  useEffect(() => setSidePanel(undefined), [provider, clientId, sessionId]);
+  useEffect(() => setTaskPanelSession(undefined), [provider, sessionId]);
   useEffect(() => {
     setTerminalSession(undefined);
   }, [provider, sessionId]);
@@ -2063,14 +2036,6 @@ function ManagedSessionsContent({
       />
     ) : null;
   const modelContext = currentSummary?.modelContext;
-  const usagePanelOpen = diagnosticsAvailable && activePanel?.kind === 'usage';
-  const panelWidth = usagePanelOpen
-    ? '420px'
-    : taskPanelOpen
-      ? '360px'
-      : undefined;
-  const toggleUsage = () => togglePanel('usage');
-  const usageRefreshSignal = `${currentSummary?.compactionRevision}:${modelContext?.observedAt ?? ''}:${currentSummary?.activeTurnId ?? ''}:${currentSummary?.phase}`;
   const selectedModel = modelChange.selection?.modelId;
   const displayedModel =
     hostSessionOnly && !modelChange.supported
@@ -2658,11 +2623,11 @@ function ManagedSessionsContent({
       <div
         className={`grid min-h-0 flex-1 gap-4 ${home ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
         style={
-          interactive && panelWidth && wideTasks
+          taskPanelOpen && wideTasks
             ? {
                 gridTemplateColumns: home
-                  ? `minmax(0,1fr) ${panelWidth}`
-                  : `minmax(180px,240px) minmax(0,1fr) ${panelWidth}`,
+                  ? 'minmax(0,1fr) 360px'
+                  : 'minmax(180px,240px) minmax(0,1fr) 360px',
               }
             : undefined
         }
@@ -2733,9 +2698,8 @@ function ManagedSessionsContent({
                     (summary.capabilities.tasks ||
                       taskCancel.pendingTaskIds.length),
                 )}
-                onToggleEnvironment={() => togglePanel('tasks')}
-                onOpenTokenUsage={
-                  diagnosticsAvailable ? toggleUsage : undefined
+                onToggleEnvironment={() =>
+                  setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
                 }
                 rightPanelOpen={Boolean(outputTarget)}
                 rightPanelAvailable={Boolean(
@@ -2766,18 +2730,6 @@ function ManagedSessionsContent({
                   {t('sidebar.rename')}
                 </Button>
               )}
-              {diagnosticsAvailable && (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('tokenUsage.open')}
-                  title={t('tokenUsage.open')}
-                  aria-expanded={usagePanelOpen}
-                  onClick={toggleUsage}
-                >
-                  <GaugeIcon />
-                </Button>
-              )}
               {diagnosticsButton}
               {terminalButton}
               {sideQueryButtons}
@@ -2790,7 +2742,9 @@ function ManagedSessionsContent({
                     variant="outline"
                     size="sm"
                     aria-expanded={taskPanelOpen}
-                    onClick={() => togglePanel('tasks')}
+                    onClick={() =>
+                      setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
+                    }
                   >
                     {t(
                       summary.capabilities.tasks === true
@@ -3744,9 +3698,9 @@ function ManagedSessionsContent({
                       key={`${provider.storageKey}:${clientId}`}
                       sessionId={currentSummary.sessionId}
                       loadStats={loadManagedUsageStats}
-                      refreshSignal={usageRefreshSignal}
+                      refreshSignal={`${currentSummary.compactionRevision}:${modelContext?.observedAt ?? ''}:${currentSummary.activeTurnId ?? ''}:${currentSummary.phase}`}
                       running={isManagedSessionRunning(currentSummary.phase)}
-                      onOpen={toggleUsage}
+                      onOpen={() => openDiagnostics('statistics')}
                     />
                   ) : undefined
                 }
@@ -3787,26 +3741,6 @@ function ManagedSessionsContent({
               />
             )}
         </section>
-        {interactive &&
-          usagePanelOpen &&
-          currentSummary &&
-          provider.diagnostics && (
-            <ManagedUsageTimePanel
-              diagnostics={provider.diagnostics}
-              sessionId={currentSummary.sessionId}
-              clientId={clientId}
-              running={isManagedSessionRunning(currentSummary.phase)}
-              refreshSignal={usageRefreshSignal}
-              wide={wideTasks}
-              onClose={() => setSidePanel(undefined)}
-              restoreFocus={() => {
-                const trigger = activePanel.trigger;
-                if (trigger instanceof HTMLElement && trigger.isConnected)
-                  trigger.focus();
-                else diagnosticsTriggerRef.current?.focus();
-              }}
-            />
-          )}
         {interactive && taskPanelOpen && sessionId && provider.tasks && (
           <ManagedTaskPanel
             key={`${provider.storageKey}:${sessionId}`}
@@ -3833,7 +3767,7 @@ function ManagedSessionsContent({
             }
             clientId={clientId}
             sessionId={sessionId}
-            onClose={() => setSidePanel(undefined)}
+            onClose={() => setTaskPanelSession(undefined)}
             restoreFocus={() => {
               if (taskTriggerRef.current?.isConnected)
                 taskTriggerRef.current.focus();
