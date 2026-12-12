@@ -289,6 +289,7 @@ describe('selectRejectedMediaParts', () => {
     for (const msg of [
       '400 image/png dimensions 3000x100 exceed maximum width 2048 pixels',
       '400 Invalid image/png dimensions 3000x100 exceed maximum width 2048 pixels',
+      '400 Invalid image/png, exceeds maximum width 2048 pixels',
       '400 image/png invalid dimensions 3000x100 exceed maximum width 2048 pixels',
       '400 invalid image/png 3000x100',
       '400 invalid image/png, failed to decode wide.png',
@@ -298,10 +299,20 @@ describe('selectRejectedMediaParts', () => {
         { image: true },
         new Error(msg),
       );
-      expect(selected?.size, msg).toBe(1);
-      expect(selected?.has(wide), msg).toBe(true);
-      expect(selected?.has(small), msg).toBe(false);
+      expect(selected?.size).toBe(1);
+      expect(selected?.has(wide)).toBe(true);
+      expect(selected?.has(small)).toBe(false);
     }
+
+    expect(
+      selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error(
+          '400 Unsupported image/png, exceeds maximum width 2048 pixels',
+        ),
+      ),
+    ).toBeUndefined();
   });
 
   it('still refuses a whole format when the same clause states a policy limit', async () => {
@@ -317,14 +328,15 @@ describe('selectRejectedMediaParts', () => {
       ['400 unsupported image/gif, max width 40000', gif],
       ['400 image/gif is not supported, use image/jpeg, max 40000 pixels', gif],
       ['400 invalid image/png, exceeds 40000 pixels', png],
+      ['400 invalid image/png, exceeds maximum width 2048 pixels', png],
     ] as const) {
       const selected = selectRejectedMediaParts(
         contents,
         { image: true },
         new Error(msg),
       );
-      expect(selected?.size, msg).toBe(1);
-      expect(selected?.has(expected), msg).toBe(true);
+      expect(selected?.size).toBe(1);
+      expect(selected?.has(expected)).toBe(true);
     }
   });
 

@@ -394,6 +394,7 @@ export function selectRejectedMediaParts(
   }
 
   const rejectedMimes = new Set<string>();
+  const invalidWidthMimes = new Set<string>();
   const rejectedTopTypes = new Set<string>();
   const allowedMimesByType = new Map<string, Set<string>>();
   for (const clause of errorText.split(/[.;()\n]+/)) {
@@ -446,10 +447,17 @@ export function selectRejectedMediaParts(
           allowed.add(normalized);
         }
       } else if (!isPerFileError && (isNegativeAfter || lastNegIdx >= 0)) {
-        // Only an explicit rejection cue condemns a whole format; a MIME named
-        // just to describe the offending image ("image/jpeg image is
-        // 4618x3268") must not also reject every valid attachment of it.
-        rejectedMimes.add(normalized);
+        // "Invalid image/png" can describe an oversized file. Defer the
+        // format match until we know whether an image of that type is too wide.
+        if (
+          !isNegativeAfter &&
+          /\binvalid\s*$/i.test(before) &&
+          /\bwidth\b/i.test(after)
+        ) {
+          invalidWidthMimes.add(normalized);
+        } else {
+          rejectedMimes.add(normalized);
+        }
         rejectedTopTypes.add(topType);
       }
     }
@@ -514,7 +522,7 @@ export function selectRejectedMediaParts(
       mentionsFilename(errorText, candidate.displayName)
     ) {
       matched.add(candidate.part);
-      continue;
+      if (!invalidWidthMimes.has(candidate.mimeType)) continue;
     }
     if (needsImageDims && candidate.inlineImageData) {
       const dims = parseBase64ImageDimensions(candidate.inlineImageData);
@@ -538,6 +546,14 @@ export function selectRejectedMediaParts(
         const exceedsAreaLimit = areaPixelLimits.some(
           (limit) => dims.width * dims.height > limit,
         );
+        if (
+          invalidWidthMimes.has(candidate.mimeType) &&
+          edgePixelLimits.some(
+            ({ axis, limit }) => axis === 'width' && dims.width > limit,
+          )
+        ) {
+          invalidWidthMimes.delete(candidate.mimeType);
+        }
         if (dims.width * dims.height > fallbackAreaLimit) {
           areaFallback.add(candidate.part);
         }
@@ -550,6 +566,12 @@ export function selectRejectedMediaParts(
           matched.add(candidate.part);
         }
       }
+    }
+  }
+
+  if (invalidWidthMimes.size) {
+    for (const { mimeType, part } of candidates) {
+      if (invalidWidthMimes.has(mimeType)) matched.add(part);
     }
   }
 
