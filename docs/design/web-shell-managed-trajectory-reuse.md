@@ -78,10 +78,10 @@ data). Props:
   clamps pages to the server's 100-item cap; the window hook's default 250
   request is clamped there, so no panel change is needed for paging.
 - One `TrajectoryLiveStore` per mount, provided through
-  `TrajectoryLiveContext`. `begin` uses epoch
-  `managed:<storageKey>:<sessionId>`, scope `storageKey`, and
+  `TrajectoryLiveContext`. `begin` replays the bootstrap page events with
+  epoch `managed:<storageKey>:<sessionId>`, scope `storageKey`, and
   `lastEventId = bootstrap.lastEventId` so the store's sequence dedupe floor
-  matches the transcript coverage.
+  matches the transcript coverage (S2 contract).
 - On mount and session change it reads
   `readManagedTrajectoryBootstrap(provider, sessionId, { clientId, signal })`
   for the coverage sequence, then consumes

@@ -123,7 +123,7 @@ export function ManagedTrajectoryView({
           scope,
           epoch,
           lastEventId: bootstrap.lastEventId,
-          events: [],
+          events: bootstrap.page.events,
           incomplete: false,
         });
         let resync = false;

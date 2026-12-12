@@ -68,9 +68,10 @@ reader/sessionId/clientId 并自取数据）。Props：
   页钳到服务端 100 条上限；窗口钩子默认 250 的请求在那里被钳，因此分页无需
   改面板。
 - 每次挂载一个 `TrajectoryLiveStore`，经 `TrajectoryLiveContext` 提供。
-  `begin` 使用 epoch `managed:<storageKey>:<sessionId>`、scope `storageKey`、
+  `begin` 回放 bootstrap 页事件，使用 epoch
+  `managed:<storageKey>:<sessionId>`、scope `storageKey`、
   `lastEventId = bootstrap.lastEventId`，使 store 的序列去重下限与转录覆盖
-  一致。
+  一致（S2 契约）。
 - 挂载与会话切换时读 `readManagedTrajectoryBootstrap(provider, sessionId,
 { clientId, signal })` 取覆盖序列，然后消费
   `createManagedTrajectoryLiveFeed(provider, sessionId, { request, lastEventId,
