@@ -593,4 +593,33 @@ describe('hook management with real settings files', () => {
       (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
     ).toEqual([userKey]);
   });
+
+  it('matches an empty-string matcher definition when the runtime row omits matcher', () => {
+    vi.stubEnv('MATCHER_EMPTY_VAR', 'expanded-value');
+    fixture.writeUser({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: '',
+            hooks: [commandHook('echo ${MATCHER_EMPTY_VAR}')],
+          },
+        ],
+      },
+    });
+    const settings = loadSettings(fixture.workspace, {
+      workspaceTrusted: true,
+    });
+    const expectedRawKey = computeHookKey(
+      commandHook('echo ${MATCHER_EMPTY_VAR}') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    expect(
+      hookKeyForRuntimeRow(collectManagedHooks(settings).hooks, {
+        source: HooksConfigSource.User,
+        eventName: HookEventName.PreToolUse,
+        config: commandHook('echo expanded-value') as unknown as HookConfig,
+      }),
+    ).toBe(expectedRawKey);
+  });
 });

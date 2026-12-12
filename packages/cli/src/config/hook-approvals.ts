@@ -521,23 +521,41 @@ export function getProjectHooksApprovalState(
   return approval ? loadHookApprovals().getState(approval) : undefined;
 }
 
+function hashProjectHooksWithoutDisabled(
+  approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
+): string {
+  const { disabled: _ignoredDisabled, ...hooksWithoutDisabled } =
+    approval.hooks;
+  return hashHookBlock(
+    { hooks: hooksWithoutDisabled, env: approval.env },
+    hasExecFormHook(hooksWithoutDisabled),
+  );
+}
+
 /**
  * Re-binds an already-approved record when this tool itself edits only
  * `hooks.disabled` in `.qwen/settings.json`. Never approves a pending or
- * rejected block, never overwrites a corrupt approval file, and skips if
- * another process changed the record since `previous` was read.
+ * rejected block, never approves concurrent external changes to any hook
+ * definition or env source, never overwrites a corrupt approval file, and
+ * skips if another process changed the record since `previous` was read.
  */
 export function preserveProjectHooksApprovalSync(
-  previousRoot: string,
-  previousHash: string,
-  next: ProjectHooksApproval,
+  previous: Pick<ProjectHooksApproval, 'root' | 'hooks' | 'env'>,
+  next: Pick<ProjectHooksApproval, 'root' | 'hooks' | 'env'>,
 ): void {
+  if (
+    hashProjectHooksWithoutDisabled(previous) !==
+    hashProjectHooksWithoutDisabled(next)
+  ) {
+    return;
+  }
+  const previousHash = hashProjectHooks(previous);
   const nextHash = hashProjectHooks(next);
   if (previousHash === nextHash) return;
   const filePath = getHookApprovalsPath();
   const { config, errors } = readHookApprovals(filePath);
   if (errors.length > 0) return;
-  const key = normalizeProjectRoot(previousRoot);
+  const key = normalizeProjectRoot(previous.root);
   const record: unknown = config[key];
   if (
     !isRecord(record) ||

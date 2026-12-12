@@ -5,6 +5,7 @@
  */
 
 import type { Argv, CommandModule } from 'yargs';
+import { SettingScope } from '../../config/settings.js';
 import {
   addDisabledEntry,
   collectManagedHooks,
@@ -54,7 +55,11 @@ export function handleDisable(argv: DisableArgs): void {
   if (argv.all) {
     runWrite(() => writeDisableAllHooks(settings, scope, true));
     writeStdoutLine(`disableAllHooks set to true in ${label} settings.`);
-    if (settings.merged.disableAllHooks !== true) {
+    if (scope === SettingScope.Workspace && !settings.isTrusted) {
+      writeStdoutLine(
+        'Workspace is untrusted: workspace settings are saved, but they do not take effect until this folder is trusted.',
+      );
+    } else if (settings.merged.disableAllHooks !== true) {
       writeStdoutLine('Another scope overrides disableAllHooks with false.');
     }
     return;
@@ -114,7 +119,11 @@ export function handleEnable(argv: EnableArgs): void {
   if (argv.all) {
     runWrite(() => writeDisableAllHooks(settings, scope, false));
     writeStdoutLine(`disableAllHooks set to false in ${label} settings.`);
-    if (settings.merged.disableAllHooks === true) {
+    if (scope === SettingScope.Workspace && !settings.isTrusted) {
+      writeStdoutLine(
+        'Workspace is untrusted: workspace settings are saved, but they do not take effect until this folder is trusted.',
+      );
+    } else if (settings.merged.disableAllHooks === true) {
       writeStdoutLine('Another scope still sets disableAllHooks: true.');
     }
     return;

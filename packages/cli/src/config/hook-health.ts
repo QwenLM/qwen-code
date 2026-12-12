@@ -74,7 +74,7 @@ const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
  * (`C:/Users/alice/...`).
  */
 const MACOS_USERS_PATH_RE = /(?:^|[\s"'(;|&])\/Users\//;
-const MACOS_APP_CONTENTS_PATH_RE = /(?:^|[\s"'(;|&])\/[^\s]*\.app\/Contents\//;
+const MACOS_APP_CONTENTS_PATH_RE = /^\/.+\.app\/Contents\//;
 
 const OK: HookHealthStatus = { status: 'ok' };
 
@@ -115,13 +115,10 @@ function inspectCommandPaths(
     : undefined;
   const text = args ? [command, ...args].join(' ') : command;
 
-  // Globs and heredocs require runtime expansion, and $(...) executes a
-  // command to obtain the path. We cannot probe those safely and read-only,
-  // so report no diagnosis instead of claiming a healthy hook is broken.
-  if (hasUncertainShellSyntax(text)) return undefined;
-
   if (args) {
-    // Exec form: the command itself is the executable.
+    // Exec form: arguments are passed directly to execFile without shell
+    // expansion, so glob/brace characters in args do not make the executable
+    // or script path uncertain.
     const platformProblem = platformPathProblem(command, text);
     if (platformProblem) return platformProblem;
     if (isProbeableAbsolutePath(command) && !existsSync(command)) {
@@ -170,9 +167,13 @@ function inspectCommandPaths(
     return undefined;
   }
 
-  // Shell form: split into unquoted command segments (stripping shell
-  // operators like `;`, `&&`, `||`, `|`, and redirection targets) so a
-  // healthy `bash /tmp/real.sh; echo ok` is never misread as `/tmp/real.sh;`.
+  // Shell form: globs, heredocs and command substitutions require runtime
+  // expansion we cannot evaluate safely and read-only.
+  if (hasUncertainShellSyntax(command)) return undefined;
+
+  // Split into unquoted command segments (stripping shell operators like `;`,
+  // `&&`, `||`, `|`, and redirection targets) so a healthy
+  // `bash /tmp/real.sh; echo ok` is never misread as `/tmp/real.sh;`.
   const segments = shellCommandSegments(command);
   for (const segment of segments) {
     let idx = 0;

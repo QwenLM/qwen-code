@@ -443,6 +443,9 @@ export async function runHooksManagementSubcommand(
         if (settings.merged.disableAllHooks === true) {
           summary += `\n${t('All hooks are still disabled by disableAllHooks: true.')}`;
         }
+        if (!matched) {
+          return message(summary);
+        }
       }
     }
   } catch (error) {

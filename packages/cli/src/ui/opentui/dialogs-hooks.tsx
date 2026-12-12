@@ -70,7 +70,7 @@ import {
   collectManagedHooks,
   computeHookKey,
   disabledEntryUnion,
-  hookKeyForRuntimeRow,
+  findManagedHookForRuntimeRow,
   toDisplayableHookConfig,
 } from '../../config/hook-management.js';
 import type { ManagedHook } from '../../config/hook-management.js';
@@ -251,11 +251,13 @@ function isRowDisabledByList(
   disabled: ReadonlySet<string>,
   managedHooks: readonly ManagedHook[],
 ): boolean {
+  const matched = findManagedHookForRuntimeRow(managedHooks, row);
   const key =
-    hookKeyForRuntimeRow(managedHooks, row) ??
-    computeHookKey(row.config, row.eventName, row.matcher);
+    matched?.key ?? computeHookKey(row.config, row.eventName, row.matcher);
+  const effectiveName = matched !== undefined ? matched.name : row.name;
   return (
-    disabled.has(key) || (row.name !== undefined && disabled.has(row.name))
+    disabled.has(key) ||
+    (effectiveName !== undefined && disabled.has(effectiveName))
   );
 }
 
@@ -371,6 +373,16 @@ export function OpenTuiHooksDialog({
   onToggleHook,
   refreshToken,
 }: OpenTuiHooksDialogProps) {
+  const managedHooks = useMemo(
+    () =>
+      typeof settings.forScope === 'function' &&
+      typeof settings.getSystemHooks === 'function' &&
+      typeof settings.getUserHooks === 'function'
+        ? collectManagedHooks(settings).hooks
+        : [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshToken invalidates an in-place LoadedSettings update
+    [settings, refreshToken],
+  );
   // A snapshot for the life of the dialog, refreshed in place after a toggle.
   // Probe health on the raw row config before display normalization strips
   // numeric-string timeouts, so legacy millisecond warnings match the CLI.
@@ -381,13 +393,23 @@ export function OpenTuiHooksDialog({
         : emptyListing(settings);
       const health = new Map<HooksListingRow, HookHealthStatus>();
       const rows = result.rows.map((row) => {
-        const normalized = toDisplayableHookConfig(row.config);
+        const matched = findManagedHookForRuntimeRow(managedHooks, row);
+        let normalized = toDisplayableHookConfig(row.config);
+        const authoritativeName =
+          matched !== undefined
+            ? matched.name
+            : typeof row.name === 'string'
+              ? row.name
+              : undefined;
+        if (authoritativeName === undefined && normalized.name !== undefined) {
+          const copy = { ...normalized };
+          delete copy.name;
+          normalized = copy;
+        }
         const displayRow: HooksListingRow = {
           ...row,
           config: normalized,
-          ...(typeof row.name === 'string'
-            ? { name: row.name }
-            : { name: undefined }),
+          name: authoritativeName,
           displayText: describeHookConfig(normalized),
         };
         health.set(displayRow, inspectHookHealth(row.config));
@@ -399,17 +421,7 @@ export function OpenTuiHooksDialog({
       };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshToken invalidates the snapshot after a toggle wrote the settings in place
-    [config, settings, refreshToken],
-  );
-  const managedHooks = useMemo(
-    () =>
-      typeof settings.forScope === 'function' &&
-      typeof settings.getSystemHooks === 'function' &&
-      typeof settings.getUserHooks === 'function'
-        ? collectManagedHooks(settings).hooks
-        : [],
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- these invalidate an in-place LoadedSettings/registry update, whose object identities can stay stable
-    [settings, refreshToken, listing.rows],
+    [config, settings, refreshToken, managedHooks],
   );
   const disabledEntries = useMemo(
     () => disabledEntryUnion(settings),

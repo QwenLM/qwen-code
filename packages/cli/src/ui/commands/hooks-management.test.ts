@@ -533,11 +533,15 @@ describe('/hooks management subcommands', () => {
     expect(repeat.content).toContain('Already present');
 
     await run(`enable ${keyOf('/Deps/dev/no-tool')}`);
+    reload.mockClear();
+    reload.mockRejectedValueOnce(new Error('no active hook system'));
     const unmatched = (await run(`enable ${keyOf('/Deps/dev/no-tool')}`)) as {
       content: string;
     };
     expect(unmatched.content).toContain('No matching entry');
     expect(unmatched.content).toContain('disableAllHooks: true');
+    expect(unmatched.content).not.toContain('Hooks were saved');
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it('surfaces a settings write failure', async () => {

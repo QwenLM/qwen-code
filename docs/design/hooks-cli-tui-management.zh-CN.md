@@ -231,9 +231,10 @@ SystemDefaults 绝不编辑；如果有相同的可写副本，可以选中那�
 - 未受信任工作区的 `hooks.disabled` 不参与有效禁用并集，也不会在自动切换或孤儿
   别名清理时被修改。
 - 当本工具自身编辑已受信任工作区的 `hooks.disabled`、且该项目 hook 此前已处于
-  `approved`（写入前哈希精确匹配）时，会同步原子更新其审批哈希以保持 `approved`，
-  避免用户自己的开关操作把已批准块重锁为 `pending`；`pending` 与 `rejected` 绝不
-  被自动批准。
+  `approved`（写入前哈希精确匹配，且验证除 `hooks.disabled` 之外的所有 hook 定义
+  与 env 来源均未改变）时，会同步原子更新其审批哈希以保持 `approved`，避免用户
+  自己的开关操作把已批准块重锁为 `pending`；磁盘上的外部 hook / `env` 变更以及
+  `pending` 与 `rejected` 绝不被自动批准。
 - 删除建议仅在 `name` 非空、不以 `-` 开头、且经 `resolveHookTarget` 确实命中当前
   定义（不被精确 key 或前缀遮蔽）时才回退使用 `name`。
 

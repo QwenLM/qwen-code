@@ -154,6 +154,20 @@ describe('inspectHookHealth', () => {
         ).code,
       ).toBe('platform_path_mismatch');
       expect(
+        inspectHookHealth(
+          command(
+            'open "/Applications/Visual Studio Code.app/Contents/MacOS/Electron"',
+          ),
+        ).code,
+      ).toBe('platform_path_mismatch');
+      expect(
+        inspectHookHealth(
+          command('/Users/alice/bin/my-hook', {
+            args: ['--glob', '*.ts', '{"a":1}'],
+          }),
+        ).code,
+      ).toBe('platform_path_mismatch');
+      expect(
         inspectHookHealth(command('echo', { args: ['/Users/dev/notify.js'] }))
           .code,
       ).toBe('platform_path_mismatch');
@@ -174,11 +188,13 @@ describe('inspectHookHealth', () => {
     },
   );
 
-  it('probes the executable of an exec-form hook', () => {
+  it('probes the executable of an exec-form hook even when literal args contain glob or brace characters', () => {
     const absent = path.join(directory, 'absent-tool');
-    expect(inspectHookHealth(command(absent, { args: ['--flag'] })).code).toBe(
-      'missing_executable',
-    );
+    expect(
+      inspectHookHealth(
+        command(absent, { args: ['--flag', '*.ts', '{"a":1}'] }),
+      ).code,
+    ).toBe('missing_executable');
   });
 
   it('probes an absolute script argument of an exec-form interpreter', () => {

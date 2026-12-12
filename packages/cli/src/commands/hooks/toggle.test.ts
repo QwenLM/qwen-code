@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   out: [] as string[],
   err: [] as string[],
   inactiveWorkspace: false,
+  trusted: true,
 }));
 
 vi.mock(
@@ -46,7 +47,7 @@ vi.mock('../../config/settings.js', async (importOriginal) => {
     loadSettings: () => {
       const loaded = actual.loadSettings(state.workspace, {
         skipLoadEnvironment: true,
-        workspaceTrusted: true,
+        workspaceTrusted: state.trusted,
       });
       if (state.inactiveWorkspace) {
         Object.defineProperty(loaded, 'workspaceSettingsActive', {
@@ -87,6 +88,7 @@ describe('qwen hooks disable/enable', () => {
     fixture = createHookSettingsFixture('hooks-toggle-');
     state.workspace = fixture.workspace;
     state.inactiveWorkspace = false;
+    state.trusted = true;
     fixture.writeUser({
       hooks: hookBlock('PreToolUse', [
         commandHook('/Users/dev/.local/bin/notify'),
@@ -406,5 +408,18 @@ describe('qwen hooks disable/enable', () => {
     expect(disabledOf(fixture.readUser())).toEqual([key]);
     expect(state.out.join('\n')).toContain('Disabled 1 broken hook(s)');
     expect(state.out.filter((line) => line.includes(key))).toHaveLength(1);
+  });
+
+  it('reports untrusted workspace rather than scope override on disable --all --scope workspace', () => {
+    state.trusted = false;
+    handleDisable({ all: true, scope: 'workspace' });
+    const output = state.out.join('\n');
+    expect(output).toContain(
+      'disableAllHooks set to true in workspace settings.',
+    );
+    expect(output).toContain('Workspace is untrusted');
+    expect(output).not.toContain(
+      'Another scope overrides disableAllHooks with false.',
+    );
   });
 });

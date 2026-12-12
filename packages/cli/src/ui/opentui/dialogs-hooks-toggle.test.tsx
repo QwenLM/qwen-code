@@ -564,4 +564,57 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     expect(screen.queryByText('PreToolUse - Matchers')).toBeNull();
     expect(screen.getByText(/disabled \(hooks\.disabled\)/)).toBeTruthy();
   });
+
+  it('does not treat a core-coerced non-string name on a withheld hook as a real hooks.disabled alias', async () => {
+    const numericNamed = commandHook('echo repo-hook', {
+      name: 123 as unknown as string,
+    });
+    fixture.writeUser({ hooks: { disabled: ['123'] } });
+    fixture.writeWorkspace({
+      hooks: hookBlock('PreToolUse', [numericNamed]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const withheldConfig = {
+      getDisableAllHooks: () => false,
+      getBareMode: () => false,
+      isSafeMode: () => false,
+      isTrustedFolder: () => true,
+      getHookSystem: () => ({
+        getAllHooks: () => [],
+        getSessionHooksManager: () => ({
+          getAllSessionHooks: () => [],
+        }),
+      }),
+      getSystemHooks: () => undefined,
+      getUserHooks: () => undefined,
+      getProjectHooks: () => undefined,
+      getWithheldProjectHooks: () => hookBlock('PreToolUse', [numericNamed]),
+      getTrustWithheldProjectHooks: () => undefined,
+      isProjectHooksPendingApproval: () => true,
+      isProjectHooksRejected: () => false,
+      getExtensions: () => [],
+      getSessionId: () => undefined,
+    } as unknown as Config;
+    const onToggleHook = vi.fn();
+    render(
+      <OpenTuiHooksDialog
+        config={withheldConfig}
+        settings={settings}
+        onClose={vi.fn()}
+        onToggleHook={onToggleHook}
+      />,
+    );
+    await press('return');
+    await press('return');
+    expect(screen.getByText(/echo repo-hook/)).toBeTruthy();
+    expect(screen.queryByText(/disabled \(hooks\.disabled\)/)).toBeNull();
+    await press('d');
+    expect(onToggleHook).toHaveBeenCalledTimes(1);
+    const toggledRow = onToggleHook.mock.calls[0]![0] as HooksListingRow;
+    expect(toggledRow.name).toBeUndefined();
+    expect(toggledRow.displayText).toBe('echo repo-hook');
+  });
 });

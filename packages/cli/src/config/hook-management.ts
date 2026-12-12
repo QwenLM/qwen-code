@@ -17,7 +17,6 @@ import { SettingScope } from './settings.js';
 import type { LoadedSettings } from './settings.js';
 import {
   getProjectHooksForApproval,
-  hashProjectHooks,
   preserveProjectHooksApprovalSync,
 } from './hook-approvals.js';
 import { inspectHookHealth } from './hook-health.js';
@@ -266,11 +265,15 @@ function hookRegistryKeyFor(
   matcher: unknown,
   sequential: unknown,
 ): string | undefined {
+  const normalizedMatcher =
+    typeof matcher === 'string' && matcher.length > 0 ? matcher : undefined;
+  const normalizedSequential =
+    typeof sequential === 'boolean' ? sequential : undefined;
   const parts = [
     eventName,
     primitivePart(hookRegistryIdentity(config, eventName)),
-    primitivePart(matcher),
-    primitivePart(sequential),
+    primitivePart(normalizedMatcher),
+    primitivePart(normalizedSequential),
   ];
   return parts.every((part) => part !== undefined)
     ? JSON.stringify(parts)
@@ -426,8 +429,8 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
   };
 }
 
-/** Match a settings-backed runtime row to the first source entry its registry keeps. */
-export function hookKeyForRuntimeRow(
+/** Match a settings-backed runtime row to its authoritative managed entry. */
+export function findManagedHookForRuntimeRow(
   hooks: readonly ManagedHook[],
   row: {
     source: HooksConfigSource;
@@ -436,7 +439,7 @@ export function hookKeyForRuntimeRow(
     matcher?: string;
     sequential?: boolean;
   },
-): string | undefined {
+): ManagedHook | undefined {
   if (
     row.source === HooksConfigSource.Extensions ||
     row.source === HooksConfigSource.Session
@@ -478,8 +481,22 @@ export function hookKeyForRuntimeRow(
           );
   if (matches.length === 0) return undefined;
   return new Set(matches.map((candidate) => candidate.key)).size === 1
-    ? matches[0]?.key
+    ? matches[0]
     : undefined;
+}
+
+/** Match a settings-backed runtime row to the first source entry its registry keeps. */
+export function hookKeyForRuntimeRow(
+  hooks: readonly ManagedHook[],
+  row: {
+    source: HooksConfigSource;
+    eventName: HookEventName;
+    config: HookConfig;
+    matcher?: string;
+    sequential?: boolean;
+  },
+): string | undefined {
+  return findManagedHookForRuntimeRow(hooks, row)?.key;
 }
 
 /** Why an exact key cannot identify one physical definition for deletion. */
@@ -619,12 +636,15 @@ export function writeDisabledEntries(
     settings.workspace?.path
       ? getProjectHooksForApproval(settings)
       : undefined;
-  // Snapshot hash before setValue mutates originalSettings.hooks in place.
+  // Deep-clone before setValue mutates originalSettings.hooks in place so
+  // preserveProjectHooksApprovalSync can verify nothing outside hooks.disabled
+  // changed on disk.
   const previousApprovalSnapshot = previousApproval
-    ? {
+    ? structuredClone({
         root: previousApproval.root,
-        hash: hashProjectHooks(previousApproval),
-      }
+        hooks: previousApproval.hooks,
+        env: previousApproval.env,
+      })
     : undefined;
   const deduped = dedupeEntries(entries);
   settings.setValue(
@@ -642,11 +662,7 @@ export function writeDisabledEntries(
   if (previousApprovalSnapshot) {
     const nextApproval = getProjectHooksForApproval(settings);
     if (nextApproval) {
-      preserveProjectHooksApprovalSync(
-        previousApprovalSnapshot.root,
-        previousApprovalSnapshot.hash,
-        nextApproval,
-      );
+      preserveProjectHooksApprovalSync(previousApprovalSnapshot, nextApproval);
     }
   }
 }

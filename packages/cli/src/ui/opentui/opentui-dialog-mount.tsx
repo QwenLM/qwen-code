@@ -133,7 +133,7 @@ import { HooksConfigSource } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
   collectManagedHooks,
   computeHookKey,
-  hookKeyForRuntimeRow,
+  findManagedHookForRuntimeRow,
 } from '../../config/hook-management.js';
 import { toggleHookFromDialog } from '../components/hooks/hook-toggle.js';
 
@@ -380,11 +380,12 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
       typeof settings.getUserHooks === 'function'
         ? collectManagedHooks(settings).hooks
         : [];
+    const matched = findManagedHookForRuntimeRow(managedHooks, row);
+    const effectiveName = matched !== undefined ? matched.name : row.name;
     const notice = await toggleHookFromDialog(config, settings, {
       key:
-        hookKeyForRuntimeRow(managedHooks, row) ??
-        computeHookKey(row.config, row.eventName, row.matcher),
-      ...(row.name !== undefined ? { name: row.name } : {}),
+        matched?.key ?? computeHookKey(row.config, row.eventName, row.matcher),
+      ...(effectiveName !== undefined ? { name: effectiveName } : {}),
       session: row.source === HooksConfigSource.Session,
     });
     if (generation !== hooksToggleGenerationRef.current) return;
