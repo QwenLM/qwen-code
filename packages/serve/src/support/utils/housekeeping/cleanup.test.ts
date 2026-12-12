@@ -17,6 +17,8 @@ import {
   cleanupOldSubagentTranscripts,
   getCutoffDate,
 } from './cleanup.js';
+import { getEmptyProjectsCutoffDate } from './shared.js';
+import { DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS } from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
 import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
 
 vi.mock('node:fs/promises', { spy: true });
@@ -81,6 +83,27 @@ describe('getCutoffDate', () => {
     expect(cutoff.getTime()).toBeLessThanOrEqual(after); // NOT in future
   });
 
+  it('holds the 1-hour floor for a schema-legal positive fraction', () => {
+    // `type: 'number'` + `minimum: 0` with no integer constraint makes 0.0001
+    // legal; without a floor on the positive branch it would mean 8.64 seconds
+    // of retention and sweep a session that wrote a snapshot moments ago.
+    for (const fraction of [0.0001, 0.01, 0.04]) {
+      const before = Date.now();
+      const cutoff = getCutoffDate(fraction);
+      const after = Date.now();
+      expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - MS_PER_HOUR);
+      expect(cutoff.getTime()).toBeLessThanOrEqual(after - MS_PER_HOUR);
+    }
+  });
+
+  it('keeps a positive fraction above the floor unchanged', () => {
+    const before = Date.now();
+    const cutoff = getCutoffDate(0.5);
+    const after = Date.now();
+    expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - 0.5 * MS_PER_DAY);
+    expect(cutoff.getTime()).toBeLessThanOrEqual(after - 0.5 * MS_PER_DAY);
+  });
+
   it('falls a NaN retention back to the schema default, not the 1-hour floor', () => {
     // A NaN retention is malformed input, not a request for minimum retention.
     // The 1-hour floor would delete MORE than the configured default, so a
@@ -108,6 +131,55 @@ describe('getCutoffDate', () => {
     const cutoff = getCutoffDate(Number.MAX_VALUE);
     expect(cutoff.getTime()).toBe(-8_640_000_000_000_000);
     expect(() => cutoff.toISOString()).not.toThrow();
+  });
+
+  it('treats +Infinity as delete-nothing and -Infinity as the 1-hour floor', () => {
+    expect(getCutoffDate(Number.POSITIVE_INFINITY).getTime()).toBe(
+      -8_640_000_000_000_000,
+    );
+    const before = Date.now();
+    const cutoff = getCutoffDate(Number.NEGATIVE_INFINITY);
+    const after = Date.now();
+    expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - MS_PER_HOUR);
+    expect(cutoff.getTime()).toBeLessThanOrEqual(after - MS_PER_HOUR);
+  });
+});
+
+describe('getEmptyProjectsCutoffDate', () => {
+  it('caps a long retention at the empty-project max age', () => {
+    const before = Date.now();
+    const cutoff = getEmptyProjectsCutoffDate(30);
+    const after = Date.now();
+    expect(cutoff.getTime()).toBeGreaterThanOrEqual(
+      before - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+    );
+    expect(cutoff.getTime()).toBeLessThanOrEqual(
+      after - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+    );
+  });
+
+  it('inherits the malformed-retention fallback rather than the 1-hour floor', () => {
+    // getCutoffDate's fallback feeds this Math.max: a NaN retention must land on
+    // the same 24-hour cap as a well-formed long retention, not on 1 hour.
+    for (const malformed of [Number.NaN, 'abc' as unknown as number]) {
+      const before = Date.now();
+      const cutoff = getEmptyProjectsCutoffDate(malformed);
+      const after = Date.now();
+      expect(cutoff.getTime()).toBeGreaterThanOrEqual(
+        before - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+      );
+      expect(cutoff.getTime()).toBeLessThanOrEqual(
+        after - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+      );
+    }
+  });
+
+  it('lets a short retention win over the max age', () => {
+    const before = Date.now();
+    const cutoff = getEmptyProjectsCutoffDate(0);
+    const after = Date.now();
+    expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - MS_PER_HOUR);
+    expect(cutoff.getTime()).toBeLessThanOrEqual(after - MS_PER_HOUR);
   });
 });
 

@@ -2309,4 +2309,34 @@ describe('maxSessions LRU idle session eviction', () => {
       await bridge.shutdown();
     }
   });
+
+  it('folds case in the lookup helper while enumerating ids exactly as registered', async () => {
+    const handle = makeChannel({
+      newSessionImpl: async () => ({ sessionId: 'ABC-Case-Fold' }),
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 4,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const spawned = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionId: 'ABC-Case-Fold',
+      });
+      const registered = spawned.sessionId;
+      // The case axis must be real, otherwise this witness is vacuous.
+      expect(registered).not.toBe(registered.toLowerCase());
+      const enumerated = bridge.getLiveAndPendingSessionIds();
+      expect(enumerated).toContain(registered);
+      expect(enumerated).not.toContain(registered.toLowerCase());
+      // The lookup helper folds case; disk-name exclusion uses the raw ids.
+      expect(
+        bridge.hasSessionOrPendingRegistration(registered.toLowerCase()),
+      ).toBe(true);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
 });

@@ -363,8 +363,7 @@ export async function runDaemonHousekeepingPass(
       } catch {
         // Degrade like the sibling resolver instead of aborting every later
         // workspace's sweep. Keep the resolved path so the shared-target skip
-        // keys below are still registered; the candidate loop's own try/catch
-        // handles an unresolvable log dir.
+        // keys below are still registered.
       }
       const rawCustomOpenAIDir =
         ws.openAILoggingDir || globalSettings.merged.model?.openAILoggingDir;
@@ -392,7 +391,15 @@ export async function runDaemonHousekeepingPass(
         } catch {
           // Use the same parent-walk canonicalization as the sibling resolver
           // so skip keys match structurally even when an ancestor is a symlink.
-          knownOpenAILogDir = canonicalizePath(nominalOpenAILogDir);
+          // This fallback is itself guarded: the log dir is deeper than the
+          // workspace cwd, so whatever made the cwd canonicalization fail can
+          // fail here too, and an escaping throw would abort every later
+          // workspace's sweep.
+          try {
+            knownOpenAILogDir = canonicalizePath(nominalOpenAILogDir);
+          } catch {
+            knownOpenAILogDir = nominalOpenAILogDir;
+          }
         }
         skippedOpenAILogDirs.add(knownOpenAILogDir);
         openAILogTargets.delete(knownOpenAILogDir);

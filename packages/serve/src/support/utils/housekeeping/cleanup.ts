@@ -82,12 +82,15 @@ export interface OpenAILogCleanupResult extends CleanupResult {
 }
 
 // cleanupPeriodDays = 0 means "minimum retention", not "delete everything
-// including the currently-active session". Clamp to 1 hour so an active
-// session that wrote a snapshot in the last few minutes is always safe.
+// including the currently-active session". The 1-hour floor is what keeps an
+// active session that wrote a snapshot in the last few minutes safe, so it
+// applies to EVERY input, not just non-positive ones: the schema declares
+// `type: 'number'` with `minimum: 0` and no integer constraint, so a legal
+// `0.0001` would otherwise yield an 8.64-second retention.
 //
 // Negative values would yield a future cutoff (Date.now() - negative =
-// future) and sweep ALL dirs, including the currently-active session, so
-// they fall back to the same 1-hour minimum-retention as the documented `0`.
+// future) and sweep ALL dirs, including the currently-active session; the
+// same floor covers them.
 // A value that is not a number at all (hand-edited settings JSON that never
 // went through the schema) must not shorten retention either: it falls back
 // to the schema default rather than to the 1-hour minimum.
@@ -96,7 +99,7 @@ export function getCutoffDate(cleanupPeriodDays: number): Date {
     typeof cleanupPeriodDays === 'number' && !Number.isNaN(cleanupPeriodDays)
       ? cleanupPeriodDays
       : DEFAULT_CLEANUP_PERIOD_DAYS;
-  const periodMs = days > 0 ? days * MS_PER_DAY : MS_PER_HOUR;
+  const periodMs = Math.max(days * MS_PER_DAY, MS_PER_HOUR);
   return new Date(Math.max(Date.now() - periodMs, MIN_DATE_MS));
 }
 
