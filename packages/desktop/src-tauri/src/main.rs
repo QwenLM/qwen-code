@@ -995,7 +995,57 @@ fn is_allowed_navigation(url: &Url, origin: &Mutex<Option<Url>>) -> bool {
         || url.as_str() == "about:srcdoc"
         || lock(origin)
             .as_ref()
-            .is_some_and(|allowed| is_same_origin(url, allowed))
+            .is_some_and(|allowed| is_same_origin(url, allowed) || is_mcp_app_sandbox(url, allowed))
+}
+
+/// Frames of the MCP App sandbox (packages/web-shell generated UI). The Web
+/// Shell rewrites 127.0.0.1 to localhost for its same-origin sandbox iframe,
+/// the daemon's 302 target is an ephemeral `<uuid>.localhost:<port>` sandbox
+/// listener, and data-mode guest documents load over the proxy page's
+/// `data:text/html;charset=utf-8;base64,` URL — the exact shapes the daemon
+/// mints (packages/cli/src/serve/mcp-app-sandbox.ts), which resolve to
+/// loopback or perform no network fetch, matching the browser Web Shell
+/// where the same frames load (QwenLM/qwen-code#16766).
+fn is_mcp_app_sandbox(url: &Url, origin: &Url) -> bool {
+    if url.scheme() == "data" {
+        // Only the guest shape the sandbox proxy page sets; any other data:
+        // document stays denied, top frame included.
+        return url.as_str().starts_with("data:text/html;charset=utf-8;base64,");
+    }
+    if url.port_or_known_default() != origin.port_or_known_default() {
+        return is_ephemeral_sandbox_host(url);
+    }
+    url.scheme() == origin.scheme() && url.host_str() == Some("localhost")
+}
+
+/// The ephemeral sandbox listener the daemon 302-redirects to. The daemon
+/// mints `${randomUUID()}.localhost:<port>` over plain http
+/// (packages/cli/src/serve/mcp-app-sandbox.ts). A UUID-shaped label alone is
+/// not a boundary — any `*.localhost` name resolves to loopback and the
+/// guest can mint its own UUID label — so the gate also requires the only
+/// path the listener serves: `/mcp-app-sandbox` (every other path 404s).
+/// Binding the arm to the exact origin the daemon minted is the remaining
+/// narrowing; it needs the 302 target reported to the Rust side, which the
+/// current handshake does not carry.
+fn is_ephemeral_sandbox_host(url: &Url) -> bool {
+    url.scheme() == "http"
+        && url.path() == "/mcp-app-sandbox"
+        && url
+            .host_str()
+            .is_some_and(|host| host.strip_suffix(".localhost").is_some_and(is_uuid_label))
+}
+
+/// The single label `randomUUID()` mints: 8-4-4-4-12 hex digits. URL
+/// serialization lowercases domain hosts, so lowercase digits only.
+fn is_uuid_label(label: &str) -> bool {
+    let b = label.as_bytes();
+    b.len() == 36
+        && matches!((b[8], b[13], b[18], b[23]), (b'-', b'-', b'-', b'-'))
+        && (0..8).all(|i| b[i].is_ascii_hexdigit())
+        && (9..13).all(|i| b[i].is_ascii_hexdigit())
+        && (14..18).all(|i| b[i].is_ascii_hexdigit())
+        && (19..23).all(|i| b[i].is_ascii_hexdigit())
+        && (24..36).all(|i| b[i].is_ascii_hexdigit())
 }
 
 fn is_bootstrap_url(url: &Url) -> bool {
@@ -1617,7 +1667,6 @@ mod tests {
             "about:blank",
             "about:config",
             "about:srcdoc/other",
-            "data:text/html,<p>preview</p>",
             "blob:http://127.0.0.1:49152/preview",
             "file:///etc/passwd",
             "javascript:alert(1)",
@@ -1627,6 +1676,74 @@ mod tests {
                 "unexpectedly allowed {url}",
             );
         }
+    }
+
+    #[test]
+    fn allows_mcp_app_sandbox_frames() {
+        let origin = Mutex::new(Some(Url::parse("http://127.0.0.1:49152/").expect("origin")));
+        for url in [
+            // Same-origin sandbox iframe; the Web Shell rewrites the host to
+            // the loopback alias.
+            "http://localhost:49152/mcp-app-sandbox?hostOrigin=http%3A%2F%2F127.0.0.1%3A49152",
+            // Ephemeral sandbox listener the daemon 302-redirects to.
+            "http://a1b2c3d4-0000-0000-0000-000000000000.localhost:53211/mcp-app-sandbox",
+            // Data-mode guest document, the exact shape the sandbox proxy
+            // page sets.
+            "data:text/html;charset=utf-8;base64,PHNjcmlwdD5jb25zb2xlLmxvZygnb2snKTwvc2NyaXB0Pg==",
+        ] {
+            assert!(
+                is_allowed_navigation(&Url::parse(url).expect("url"), &origin),
+                "unexpectedly denied {url}",
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_app_sandbox_allowances_do_not_leak() {
+        let origin = Mutex::new(Some(Url::parse("http://127.0.0.1:49152/").expect("origin")));
+        for url in [
+            // Loopback alias on a foreign port is not the daemon.
+            "http://localhost:53211/other-service",
+            // A *.localhost subdomain on the daemon's own port is not the
+            // ephemeral listener.
+            "http://other.localhost:49152/",
+            // https is not the daemon's scheme.
+            "https://localhost:49152/mcp-app-sandbox",
+            // A non-UUID label on a foreign port is another local service,
+            // not the minted ephemeral listener.
+            "http://other.localhost:53211/other-service",
+            // The UUID shape over https is not the minted listener.
+            "https://a1b2c3d4-0000-0000-0000-000000000000.localhost:53211/mcp-app-sandbox",
+            // A UUID label is mintable by the guest: on any other path the
+            // host is a different local service even when the label is
+            // shaped like the minted one.
+            "http://a1b2c3d4-0000-0000-0000-000000000000.localhost:53211/other-service",
+            // The Web Shell rewrites [::1] to localhost before navigating.
+            "http://[::1]:49152/mcp-app-sandbox",
+            // A data: document that is not the proxy page's base64 guest
+            // shape, top frame included.
+            "data:text/html,<script>alert(1)</script>",
+            "data:text/html;base64,PHNjcmlwdD5jb25zb2xlLmxvZygnb2snKTwvc2NyaXB0Pg==",
+        ] {
+            assert!(
+                !is_allowed_navigation(&Url::parse(url).expect("url"), &origin),
+                "unexpectedly allowed {url}",
+            );
+        }
+    }
+
+    #[test]
+    fn data_guests_require_the_origin_to_be_recorded() {
+        // The exact shape the data: arm accepts, so the absent recorded
+        // origin — not the prefix check — is the only reason left to deny.
+        let origin = Mutex::new(None);
+        assert!(!is_allowed_navigation(
+            &Url::parse(
+                "data:text/html;charset=utf-8;base64,PHNjcmlwdD5jb25zb2xlLmxvZygnb2snKTwvc2NyaXB0Pg=="
+            )
+            .expect("data"),
+            &origin,
+        ));
     }
 
     #[test]
