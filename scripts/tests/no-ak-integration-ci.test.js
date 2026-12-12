@@ -553,7 +553,12 @@ describe('no-AK integration CI wiring', () => {
       "path: 'trusted-ci-classifier'",
     );
     expect(trustedClassifierCheckout).toContain(
-      "sparse-checkout: '.github/scripts/ci'",
+      'sparse-checkout-cone-mode: false',
+    );
+    expect(trustedClassifierCheckout).toContain('/.github/scripts/ci/');
+    expect(trustedClassifierCheckout).toContain('/packages/**/package.json');
+    expect(trustedClassifierCheckout).toContain(
+      '/integrations/**/package.json',
     );
     expect(trustedClassifierCheckout).toContain('persist-credentials: false');
     expect(trustedClassifierCheckout).not.toContain('head.sha');

@@ -351,6 +351,13 @@ rpc_only_failure_text() {
 
 suite_args=("$@")
 
+# The trusted base selected one standalone package. Both shards still run,
+# including the existing workspace-specific failure and RPC retry handling.
+if [ -n "${QWEN_CI_WORKSPACE:-}" ]; then
+  NODE_OPTIONS="$workspace_node_options" run_lane_suites "--workspace=$QWEN_CI_WORKSPACE"
+  exit $?
+fi
+
 (
   NODE_OPTIONS="$workspace_node_options" VITEST_MAX_FORKS="$side_forks" \
     VITEST_MAX_THREADS="$side_threads" \

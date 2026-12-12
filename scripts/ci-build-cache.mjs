@@ -9,6 +9,7 @@
 //   key [--at <commit>]  print a hash of every workspace's build inputs, in
 //                 the worktree or, with --at, in a commit's tree (the cache key
 //                 a pull request's base saved under)
+//   family        compatible restore prefix for this scope and global inputs
 //   build <dir>   build the tree, reusing what <dir> holds from an earlier
 //                 run: only workspaces whose inputs changed rebuild
 //   pack <dir>    store the built tree and its input hashes in <dir>
@@ -39,8 +40,11 @@ const HASHES = 'hashes.json';
 const UNBUILT = new Set(['@qwen-code/mobile-mcp']);
 
 export const isTestFile = (file) =>
-  /\.(test|spec)\.[cm]?[jt]sx?$/.test(file) ||
-  /(^|\/)(__tests__|__snapshots__)\//.test(file);
+  // These channels compile spec files and helpers under __tests__ too.
+  /^packages\/channels\/(aone|msteams|base)\/src\//.test(file)
+    ? file.endsWith('.test.ts')
+    : /\.(test|spec)\.[cm]?[jt]sx?$/.test(file) ||
+      /(^|\/)(__tests__|__snapshots__)\//.test(file);
 
 // Shared root-level files and build scripts every workspace build or the CI
 // bundle/cache pipeline reads. Keep this an explicit allowlist so edits to
@@ -76,13 +80,23 @@ export const isGlobalInput = (file) =>
   file.startsWith('patches/') ||
   GLOBAL_BUILD_SCRIPTS.has(file);
 
+// The same digest must partition fallback downloads and invalidate builds.
+function globalInputHash(files) {
+  const hash = createHash('sha256');
+  for (const { path, blob } of files) {
+    if (!isTestFile(path) && isGlobalInput(path))
+      hash.update(`${path}\0${blob}\n`);
+  }
+  return hash.digest('hex');
+}
+
 /**
  * @param {{name: string, dir: string, deps: string[]}[]} workspaces
  * @param {{path: string, blob: string}[]} files tracked files and blob ids
  * @returns {Record<string, string>} workspace name -> input hash
  */
 export function hashWorkspaces(workspaces, files) {
-  const global = createHash('sha256');
+  const globalHash = globalInputHash(files);
   const own = new Map(workspaces.map((w) => [w.name, createHash('sha256')]));
   // Longest directory first, so a nested workspace claims its own files.
   const byDir = [...workspaces].sort((a, b) => b.dir.length - a.dir.length);
@@ -90,9 +104,7 @@ export function hashWorkspaces(workspaces, files) {
     if (isTestFile(path)) continue;
     const owner = byDir.find((w) => path.startsWith(`${w.dir}/`));
     if (owner) own.get(owner.name).update(`${path}\0${blob}\n`);
-    else if (isGlobalInput(path)) global.update(`${path}\0${blob}\n`);
   }
-  const globalHash = global.digest('hex');
   const byName = new Map(workspaces.map((w) => [w.name, w]));
   const hashes = {};
   const visit = (name) => {
@@ -199,16 +211,48 @@ export function combinedKey(hashes) {
   return combined.digest('hex');
 }
 
+function workspaceName(workspaces, scope) {
+  const workspace = workspaces.find((w) => w.dir === scope);
+  if (!workspace) throw new Error(`Unknown CI workspace: ${scope}`);
+  return workspace.name;
+}
+
+function selectedWorkspaces(scope) {
+  const workspaces = listWorkspaces();
+  if (!scope) return workspaces;
+  const byName = new Map(workspaces.map((w) => [w.name, w]));
+  const selected = new Set();
+  function visit(name) {
+    const workspace = byName.get(name);
+    if (!workspace || selected.has(workspace)) return;
+    selected.add(workspace);
+    for (const dep of workspace.deps) visit(dep);
+  }
+  visit(workspaceName(workspaces, scope));
+  return [...selected];
+}
+
 export async function main(argv) {
   const [mode, dir] = argv;
+  const scope = process.env.QWEN_CI_WORKSPACE;
+  if (mode === 'family') {
+    const family = globalInputHash(trackedFiles());
+    console.log(
+      scope ? `leaf-${scope.replaceAll('/', '-')}-${family}` : `full-${family}`,
+    );
+    return;
+  }
   if (mode === 'key') {
     if (argv[1] !== undefined && (argv[1] !== '--at' || !argv[2])) {
       throw new Error('usage: ci-build-cache.mjs key [--at <commit>]');
     }
     // The workspace graph comes from the worktree either way; a commit whose
     // graph differed changed a package.json, which its own hash covers.
+    const workspaces = selectedWorkspaces(scope);
+    const hashes = hashWorkspaces(workspaces, trackedFiles(argv[2]));
+    // A leaf's digest already includes the hashes of its transitive dependencies.
     console.log(
-      combinedKey(hashWorkspaces(listWorkspaces(), trackedFiles(argv[2]))),
+      scope ? hashes[workspaceName(workspaces, scope)] : combinedKey(hashes),
     );
     return;
   }
@@ -223,7 +267,7 @@ export async function main(argv) {
   }
   if (mode === 'paths') {
     process.stdout.write(
-      builtPaths()
+      builtPaths(scope ? selectedWorkspaces(scope).map((w) => w.dir) : [])
         .map((path) => `${path}\0`)
         .join(''),
     );
@@ -231,16 +275,16 @@ export async function main(argv) {
   }
   if (!dir || (mode !== 'build' && mode !== 'pack')) {
     throw new Error(
-      'usage: ci-build-cache.mjs key [--at <commit>] | build <dir> | pack <dir> | paths | host-assets',
+      'usage: ci-build-cache.mjs key [--at <commit>] | family | build <dir> | pack <dir> | paths | host-assets',
     );
   }
   const cacheDir = resolve(dir);
-  const workspaces = listWorkspaces();
+  const workspaces = selectedWorkspaces(scope);
   const hashes = hashWorkspaces(workspaces, trackedFiles());
 
   if (mode === 'pack') {
     mkdirSync(cacheDir, { recursive: true });
-    const paths = builtPaths();
+    const paths = builtPaths(scope ? workspaces.map((w) => w.dir) : []);
     execFileSync('tar', ['-czf', join(cacheDir, TREE), '--null', '-T', '-'], {
       cwd: root,
       input: paths.join('\0'),
@@ -259,7 +303,38 @@ export async function main(argv) {
 
   const testTreeEnv = { ...process.env, QWEN_CI_TEST_TREE: '1' };
   const hashFile = join(cacheDir, HASHES);
-  if (!existsSync(hashFile) || !existsSync(join(cacheDir, TREE))) {
+  const hasCache = existsSync(hashFile) && existsSync(join(cacheDir, TREE));
+  if (scope) {
+    const name = workspaceName(workspaces, scope);
+    if (
+      hasCache &&
+      JSON.parse(readFileSync(hashFile, 'utf8'))[name] === hashes[name]
+    ) {
+      console.log(`Restoring exact workspace build: ${scope}`);
+      execFileSync('tar', ['-xzf', join(cacheDir, TREE)], { cwd: root });
+    } else {
+      console.log(`Building ${scope} and its dependencies`);
+      execFileSync(
+        'corepack',
+        [
+          'pnpm',
+          '-r',
+          '--filter',
+          `{./${scope}}...`,
+          '--fail-if-no-match',
+          'run',
+          'build',
+        ],
+        {
+          cwd: root,
+          stdio: 'inherit',
+          env: testTreeEnv,
+        },
+      );
+    }
+    return;
+  }
+  if (!hasCache) {
     console.log('No cached build; building every workspace.');
     run('npm run build', testTreeEnv);
     run('npm run bundle');

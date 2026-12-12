@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { isolatedWorkspace } from '../../.github/scripts/ci/isolated-workspace.mjs';
 import {
   GLOBAL_BUILD_SCRIPTS,
   GLOBAL_ROOT_FILES,
@@ -114,6 +115,71 @@ function reachableBuildScripts(roots, readSource) {
   for (const root of roots) visit(root);
   return reachable;
 }
+
+describe('standalone workspace CI', () => {
+  const aone = 'packages/channels/aone';
+  const changed = (filename) => ({ status: 'modified', filename });
+  const file = changed(aone + '/src/index.ts');
+  const select = (files) => isolatedWorkspace(files, process.cwd());
+
+  it('restricts both sides of a change to one audited leaf', () => {
+    expect(select([file])).toBe(aone);
+    expect(select([changed('packages/channels/msteams/src/t.ts')])).toBe(
+      'packages/channels/msteams',
+    );
+    for (const other of [
+      'packages/core/src/a.ts',
+      'packages/channels/msteams/src/t.ts',
+      aone + '/package.json',
+      'pnpm-lock.yaml',
+    ]) {
+      expect(select([file, changed(other)])).toBe('');
+      expect(
+        select([{ ...file, status: 'renamed', previous_filename: other }]),
+      ).toBe('');
+    }
+    expect(
+      select([changed('integrations/external-context/src/bundled-mem0.ts')]),
+    ).toBe('');
+    expect(
+      select([changed('packages/node-repl/src/desktop-relay/index.ts')]),
+    ).toBe('');
+    expect(select(Array(300).fill(file))).toBe('');
+    expect(select([])).toBe('');
+    expect(isTestFile(aone + '/src/index.test.ts')).toBe(true);
+    expect(isTestFile(aone + '/src/index.spec.ts')).toBe(false);
+    expect(isTestFile(aone + '/src/__tests__/helper.ts')).toBe(false);
+  });
+
+  it('stops targeting a package once another workspace consumes it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-graph-'));
+    try {
+      mkdirSync(join(dir, aone), { recursive: true });
+      mkdirSync(join(dir, 'consumer'));
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ workspaces: [aone, 'consumer'] }),
+      );
+      writeFileSync(
+        join(dir, aone, 'package.json'),
+        JSON.stringify({
+          name: 'leaf',
+          scripts: { build: 'tsc', 'test:ci': 'vitest run' },
+        }),
+      );
+      const consumer = join(dir, 'consumer/package.json');
+      writeFileSync(consumer, '{}');
+      expect(isolatedWorkspace([file], dir)).toBe(aone);
+      writeFileSync(
+        consumer,
+        JSON.stringify({ devDependencies: { leaf: 'workspace:*' } }),
+      );
+      expect(isolatedWorkspace([file], dir)).toBe('');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('ci-build-cache', () => {
   it('rebuilds a changed workspace and every workspace depending on it', () => {
@@ -404,6 +470,48 @@ ${body}
 }
 
 describe('ci-build-cache CLI', () => {
+  it('keys and restores a standalone tree independently of its sibling', () => {
+    const fixture = makeFixture();
+    const { run, repo, env } = fixture;
+    try {
+      env.QWEN_CI_WORKSPACE = 'packages/a';
+      const cache = join(repo, '.cache');
+      const stage = (file) => {
+        writeFileSync(join(repo, file), '// changed');
+        execFileSync('git', ['add', file], { cwd: repo });
+      };
+      const key = run('key').stdout;
+      const family = run('family').stdout;
+      expect(family).toMatch(/^leaf-packages-a-/);
+      const cold = run('build', cache).calls;
+      expect(cold).toContain(
+        'test-tree corepack pnpm -r --filter {./packages/a}... --fail-if-no-match run build',
+      );
+      expect(cold).not.toContain('npm run bundle');
+      run('pack', cache);
+      const outputs = execFileSync('tar', ['-tzf', join(cache, 'tree.tgz')], {
+        encoding: 'utf8',
+      });
+      expect(outputs).toContain('packages/a/dist/out.js');
+      expect(outputs).not.toContain('packages/a-live');
+      stage('packages/a-live/src/index.ts');
+      expect(run('key').stdout).toBe(key);
+      rmSync(join(repo, 'packages/a/dist'), { recursive: true });
+      expect(run('build', cache).calls).not.toContain('run build');
+      expect(readFileSync(join(repo, 'packages/a/dist/out.js'), 'utf8')).toBe(
+        'a built\n',
+      );
+      stage('packages/a/src/index.ts');
+      expect(run('key').stdout).not.toBe(key);
+      expect(run('build', cache).calls).toContain('run build');
+      expect(run('family').stdout).toBe(family);
+      stage('tsconfig.json');
+      expect(run('family').stdout).not.toBe(family);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   it('reuses only a freshly packed tree for the shard artifact', () => {
     const fixture = makeFixture();
     try {
