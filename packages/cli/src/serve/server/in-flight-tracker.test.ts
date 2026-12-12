@@ -127,6 +127,26 @@ describe('DaemonInFlightTracker', () => {
     expect(
       normalizeInFlightRoute(fakeReq('GET', '/workspaces/%2Ftmp%2Frepo/acp')),
     ).toBeUndefined();
+    expect(
+      normalizeInFlightRoute(
+        fakeReq('GET', '/events/multiplex'),
+        (req) => resolveDaemonTelemetryRoute(req)?.route,
+      ),
+    ).toBeUndefined();
+    expect(
+      normalizeInFlightRoute(
+        fakeReq('GET', '/workspaces/%2Ftmp%2Frepo/events/multiplex'),
+      ),
+    ).toBeUndefined();
+    expect(
+      normalizeInFlightRoute(
+        fakeReq(
+          'POST',
+          '/events/multiplex/11111111-1111-4111-8111-111111111111/subscriptions',
+        ),
+        (req) => resolveDaemonTelemetryRoute(req)?.route,
+      ),
+    ).toBe('POST /events/multiplex/:streamId/subscriptions');
     // Bounded work on adversarial deep paths.
     const deep = `/a/b/c/d/e${'/x'.repeat(2000)}`;
     expect(normalizeInFlightRoute(fakeReq('GET', deep))).toBe('GET /a/b/c/d/e');
