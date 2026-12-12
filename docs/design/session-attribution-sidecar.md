@@ -57,10 +57,11 @@ Store the latest snapshot beside the transcript at `<chatsDir>/<sessionId>.attri
   - Serializes concurrent writes per resolved path via an in-process queue so an older snapshot cannot rename over a newer one.
   - Invokes `assertCanCommit()` before creating directories and again inside `atomicWriteFile(..., { mode: 0o600, noFollow: true, assertCanCommit })` immediately before rename.
   - Uses `noFollow: true` so pre-placed symlinks are replaced rather than written through.
+  - Applies the same `MAX_ATTRIBUTION_SIDECAR_BYTES` bound on the serialized payload: an oversized snapshot is skipped with a warning so it cannot replace a sidecar the reader would still accept.
 - **Read path (`readSessionAttributionSidecar` / `readSessionAttributionSidecarAsync`)**:
   - Opens with `openSyncNoFollow` / `openNoFollow({ nonBlocking: true })`, verifies `stat.isFile()` on the opened descriptor (rejecting symlinks, directories, and writer-fed FIFOs), enforces `MAX_ATTRIBUTION_SIDECAR_BYTES = 16 MiB` on both `stat.size` and bounded chunked reads, validates `version === 1` and `snapshot.type === 'attribution-snapshot'`, and closes descriptors best-effort in `finally`.
   - Honors `AbortSignal` on async reads; returns `undefined` on missing/corrupt/unreadable files so callers fall back cleanly.
-- **Fenced writer (`writeFencedSessionAttributionSidecar`)**:
+- **Fenced writer (`writeFencedSessionAttributionSidecar`)**: takes `snapshot: AttributionSnapshot | undefined`; `undefined` removes the sidecar under the identical fence, which is how a rewind invalidates it.
   - In leased mode, calls `lease.assertOwnedAndUnchanged()` before writing and re-checks `!lease.isReleased` in `assertCanCommit`.
   - In legacy non-leased mode, acquires `acquireSessionArchiveWriteLock`, checks `assertSessionArchiveGeneration`, and re-checks `lock.assertHeld()` in `assertCanCommit`.
 - **Lifecycle helpers**: `removeSessionAttributionSidecar`, `moveSessionAttributionSidecar` (atomic rename with fd-bound no-follow EXDEV fallback), `extractLastLegacyAttributionSnapshot`, `resolveRestoredAttributionSnapshot`, and `copyForkAttributionSidecar`.
@@ -70,8 +71,10 @@ Store the latest snapshot beside the transcript at `<chatsDir>/<sessionId>.attri
 - `recordAttributionSnapshot(snapshot)` always clears `cachedGitBranch` so turn-boundary git branch refreshes are preserved.
 - Managed sessions (`this.managedSink`) keep appending `attribution_snapshot` through `appendRecord`.
 - Local JSONL sessions deduplicate by `JSON.stringify(snapshot)` and chain `writeFencedSessionAttributionSidecar` onto `this.operationTail`, so `flush()` and `close()` drain pending sidecar writes before lease release or `/cd` migration, and archive/lease fences stop stale recorders from recreating active sidecars.
+- The dedup key is set only after the write is queued, so a synchronous setup failure leaves the next identical snapshot free to retry.
 - Sidecar write errors are logged and roll back `lastAttributionSnapshotJson` (only if still equal to the failed snapshot) so the next turn retries without calling `enterWriteFailure` or degrading JSONL recording.
 - `restoreToolBranch` only re-appends `attribution_snapshot` when `this.managedSink` is active.
+- **Rewind invalidation**: `rewindRecording` and `restoreToolBranch` both queue a fenced removal, so a resume before the next turn cannot restore the pre-rewind snapshot. A legacy session then falls back to the last retained transcript record (matching the pre-sidecar behavior); a session written by this build restores no attribution until its next turn writes a fresh sidecar.
 
 ### 3. Restore Precedence (`SessionTranscriptReader`, `SessionService`, `LlmClient`)
 
@@ -92,7 +95,9 @@ Store the latest snapshot beside the transcript at `<chatsDir>/<sessionId>.attri
 
 - **Overwrite-in-place sidecar vs. JSONL delta encoding**: Only the latest attribution state is ever read on resume. A sidecar matches the established pattern of `.title.json`, `.branch.json`, `.artifacts.json`, and `.goal.json`, eliminates `O(turns)` transcript growth completely, avoids pushing tail metadata anchors past 64 KiB, and needs no Rust scanner schema changes.
 - **Best-effort sidecar error handling**: Commit attribution is auxiliary metadata; a failed sidecar write must never fail `flush()` or degrade conversation transcript durability.
-- **Historical fork isolation**: Copying the live HEAD sidecar when `atRecordId` is set would attribute edits made _after_ the checkpoint to the branched history, so historical forks ignore the HEAD sidecar.
+- **Historical fork isolation**: Copying the live HEAD sidecar when `atRecordId` is set would attribute edits made _after_ the checkpoint to the branched history, so historical forks ignore the HEAD sidecar. A legacy-format source still yields its checkpoint-era record; a source written by this build keeps no per-turn history, so such a fork inherits no attribution until its own first turn. Carrying the HEAD sidecar under an "at or before the checkpoint" test was rejected: counting transcript user records is not a faithful proxy for `promptCount`, because mod, cron, and retry re-entries also write user records without bumping it, so the test could over-estimate the checkpoint and leak post-checkpoint state.
+- **Rewind removes rather than rewrites**: exact checkpoint-era attribution is unrecoverable once only the latest value is stored, so the sidecar is dropped instead of being rewritten from live in-memory state (which still contains the rewound edits). Empty attribution is preferable to an inflated prompt count and stale entries.
+- **Symmetric byte cap**: a write the reader would reject must not destroy the last readable sidecar, so the payload bound mirrors the read bound.
 
 ## Constraints and Risks
 
@@ -102,15 +107,17 @@ Store the latest snapshot beside the transcript at `<chatsDir>/<sessionId>.attri
 
 ## Validation Plan
 
-1. Unit and real-filesystem integration tests in `packages/core/src/services/session-attribution-sidecar.test.ts` covering sidecar round-trip, symlink/FIFO/size/abort hardening, best-effort close, serialization, `assertCanCommit` fencing, 20-turn `ChatRecordingService` 0-JSONL-bloat verification, Managed sink preservation, archive/lease fencing, `SessionTranscriptReader` restore precedence/fallback, `SessionService` archive/unarchive/conflict/delete/fork (HEAD and `atRecordId`), and legacy fallback parsing.
-2. Updated unit tests in `packages/core/src/services/chatRecordingService.test.ts` and `packages/core/src/config/config.test.ts`.
-3. Regression suites: `sessionService.test.ts`, `session-transcript-reader.test.ts`, `client.test.ts`, `managed-session-record-sink.test.ts`, `persisted-session-list-cache.test.ts`.
-4. Full gates: `npm run build`, `npm run typecheck`, `node scripts/ts-file-size-ratchet.mjs`, `node .github/scripts/check-test-file-size.mjs`, ESLint, and Prettier check.
+1. `packages/core/src/services/session-attribution-sidecar.test.ts` covers sidecar round-trip, symlink/directory/FIFO hardening (including a FIFO holding a valid payload, which is what makes the regular-file check load-bearing), the byte cap on both read and write, abort handling, best-effort close, write serialization, `assertCanCommit` fencing, EXDEV move fallback, `SessionTranscriptReader` restore precedence/fallback, `SessionService` archive/unarchive/conflict/delete, HEAD and checkpoint forks (legacy and sidecar-only sources), and legacy fallback parsing.
+2. `packages/core/src/services/session-attribution-sidecar.recording.test.ts` drives the real `ChatRecordingService` on a real temporary filesystem: 20-turn 0-JSONL-bloat verification, Managed sink preservation, rewind invalidation for both new-format and upgraded legacy sessions, a leased write refused after the transcript changed underneath, archive/lease fencing, and `restoreToolBranch` leaving no attribution line or stale sidecar.
+3. Updated unit tests in `packages/core/src/services/chatRecordingService.test.ts` and `packages/core/src/config/config.test.ts`.
+4. Regression suites: `sessionService.test.ts`, `session-transcript-reader.test.ts`, `client.test.ts`, `managed-session-record-sink.test.ts`, `persisted-session-list-cache.test.ts`.
+5. Full gates: `npm run build`, `npm run typecheck`, `node scripts/ts-file-size-ratchet.mjs`, `node .github/scripts/check-test-file-size.mjs`, ESLint, and Prettier check.
 
 ## Acceptance Criteria
 
 - Recording N distinct attribution snapshots on a local JSONL session writes 0 `attribution_snapshot` lines to `<sessionId>.jsonl` and maintains a single bounded `<sessionId>.attribution.json` sidecar holding the latest snapshot.
 - Existing sessions with only legacy JSONL `attribution_snapshot` records restore identically via both selective restore and full `/resume`.
 - Archive, unarchive, conflict reconciliation, delete, fork (HEAD and checkpoint), and `/cd` migration keep `.attribution.json` consistent without orphaned or leaked files.
+- A rewind (turn rewind or tool-branch restore) leaves no sidecar holding pre-rewind state; the next turn writes a fresh one.
 - Managed sessions continue routing `attribution_snapshot` through `ManagedSessionRecordSink` without creating local `.attribution.json` files.
 - All build, typecheck, ratchet, lint, format, and unit/integration checks pass.

@@ -57,10 +57,11 @@
   - 按规范化文件路径在进程内串行排队，防止较早快照的原子 rename 覆盖较新快照。
   - 在创建目录前以及 `atomicWriteFile(..., { mode: 0o600, noFollow: true, assertCanCommit })` 最终 rename 前调用 `assertCanCommit()`。
   - 使用 `noFollow: true`，若目标位置存在预置软链则原子替换软链本身而非穿透写入目标文件。
+  - 对序列化后的载荷施加同一个 `MAX_ATTRIBUTION_SIDECAR_BYTES` 上限：超限快照跳过写入并告警，避免用读取端会拒绝的内容覆盖掉仍可读取的 sidecar。
 - **读路径（`readSessionAttributionSidecar` / `readSessionAttributionSidecarAsync`）**：
   - 通过 `openSyncNoFollow` / `openNoFollow({ nonBlocking: true })` 打开，基于已打开的描述符校验 `stat.isFile()`（拒绝软链、目录以及带写者的 FIFO），同时在 `stat.size` 与分块读取阶段双层执行 `MAX_ATTRIBUTION_SIDECAR_BYTES = 16 MiB` 上限，校验 `version === 1` 且 `snapshot.type === 'attribution-snapshot'`，并在 `finally` 中 best-effort 关闭描述符。
   - 异步读取遵循 `AbortSignal`；文件缺失、损坏或不可读时返回 `undefined` 以平滑回退。
-- **带围栏写入（`writeFencedSessionAttributionSidecar`）**：
+- **带围栏写入（`writeFencedSessionAttributionSidecar`）**：接受 `snapshot: AttributionSnapshot | undefined`；传 `undefined` 表示在同一道围栏下移除 sidecar，rewind 正是以此使其失效。
   - 有 writer lease 时，写前调用 `lease.assertOwnedAndUnchanged()`，并在 `assertCanCommit` 中复验 `!lease.isReleased`。
   - 无 lease 的旧模式通过 `acquireSessionArchiveWriteLock` 与 `assertSessionArchiveGeneration` 加锁校验，并在 `assertCanCommit` 中复验 `lock.assertHeld()`。
 - **生命周期辅助函数**：`removeSessionAttributionSidecar`、`moveSessionAttributionSidecar`（原子 rename + 跨设备 EXDEV 走基于 fd 的 no-follow 读与原子写回退）、`extractLastLegacyAttributionSnapshot`、`resolveRestoredAttributionSnapshot` 与 `copyForkAttributionSidecar`。
@@ -70,8 +71,10 @@
 - `recordAttributionSnapshot(snapshot)` 始终先清除 `cachedGitBranch`，保留回合边界刷新 git 分支缓存的既有行为。
 - Managed 会话（`this.managedSink`）保持原有通过 `appendRecord` 写入 `attribution_snapshot` 的路径不变。
 - 本地 JSONL 会话先按 `JSON.stringify(snapshot)` 去重，再将 `writeFencedSessionAttributionSidecar` 串联进 `this.operationTail`，确保 `flush()` 与 `close()` 在释放 lease 或 `/cd` 迁移前排空待写 sidecar，同时由 lease / archive 围栏阻止陈旧记录器在归档/删除后重建活跃 sidecar。
+- 去重键只在写入入队成功之后才设置，因此同步装配失败不会挡住下一次相同快照的重试。
 - Sidecar 写失败仅记录日志并回滚 `lastAttributionSnapshotJson`（仅当仍等于本次失败快照时），便于下一回合重试，且绝不触发 `enterWriteFailure` 降级主转录写入。
 - `restoreToolBranch` 仅在 `this.managedSink` 存在时才保留重放 `attribution_snapshot`。
+- **Rewind 失效**：`rewindRecording` 与 `restoreToolBranch` 都会入队一次带围栏的移除，使得下一回合之前的 resume 不可能恢复到 rewind 前的快照。旧格式会话随后回退到最后一条保留的转录记录（与引入 sidecar 之前一致）；由本版本写入的会话则在下一次回合写入新 sidecar 之前不恢复任何归因。
 
 ### 3. 恢复优先级（`SessionTranscriptReader`、`SessionService`、`LlmClient`）
 
@@ -92,7 +95,9 @@
 
 - **原地覆盖写 sidecar vs. JSONL 增量编码**：恢复始终只需要最新一份状态。独立 sidecar 与既有 `.title.json`、`.branch.json`、`.artifacts.json`、`.goal.json` 保持架构一致，彻底消除 `O(turns)` 转录增长，避免把尾部元数据锚点推出 64 KiB 窗口，且无需改动 Rust 扫描器格式。
 - **Best-effort 写容错**：提交归因属于辅助元数据，sidecar 写入失败不得打断 `flush()` 或降级主对话持久化。
-- **历史检查点 fork 隔离**：当指定 `atRecordId` 时，若复制当前 HEAD sidecar 会把检查点之后的文件编辑错归入历史分支，因此历史 fork 不继承 HEAD sidecar。
+- **历史检查点 fork 隔离**：当指定 `atRecordId` 时，若复制当前 HEAD sidecar 会把检查点之后的文件编辑错归入历史分支，因此历史 fork 不继承 HEAD sidecar。旧格式源仍能提供检查点时期的记录；由本版本写入的源不保留逐回合历史，因此这类 fork 在自己首次回合之前不继承归因。曾考虑用「不晚于检查点」的判据携带 HEAD sidecar，但已否决：转录中的 user 记录数不是 `promptCount` 的可靠代理——mod、cron 与 retry 重入同样写 user 记录却不递增该计数，判据可能高估检查点位置并泄漏检查点之后的状态。
+- **Rewind 选择移除而非重写**：只存最新值之后，检查点时期的精确归因已不可恢复，因此直接丢弃 sidecar，而不是用仍含被回退编辑的内存实时状态重写。空归因优于虚高的提问计数与陈旧条目。
+- **读写对称的字节上限**：读取端会拒绝的写入不得摧毁上一份仍可读的 sidecar，因此载荷上限与读取上限一致。
 
 ## 约束与风险
 
@@ -102,15 +107,17 @@
 
 ## 验证计划
 
-1. 在 `packages/core/src/services/session-attribution-sidecar.test.ts` 中执行单元与真实文件系统集成测试：覆盖 sidecar 读写往返、软链/FIFO/字节上限/AbortSignal 加固、best-effort close、并发串行化、`assertCanCommit` 围栏、`ChatRecordingService` 20 回合零 JSONL 膨胀验证、Managed sink 保持不变、archive/lease 围栏、`SessionTranscriptReader` 恢复优先级与回退、`SessionService` 归档/取消归档/冲突/删除/fork（HEAD 与 `atRecordId`），以及畸形尾部旧记录跳过。
-2. 更新 `packages/core/src/services/chatRecordingService.test.ts` 与 `packages/core/src/config/config.test.ts`。
-3. 回归套件：`sessionService.test.ts`、`session-transcript-reader.test.ts`、`client.test.ts`、`managed-session-record-sink.test.ts`、`persisted-session-list-cache.test.ts`。
-4. 全量门禁：`npm run build`、`npm run typecheck`、`node scripts/ts-file-size-ratchet.mjs`、`node .github/scripts/check-test-file-size.mjs`、ESLint 与 Prettier 检查。
+1. `packages/core/src/services/session-attribution-sidecar.test.ts`：覆盖 sidecar 读写往返、软链/目录/FIFO 加固（含「FIFO 内已缓冲合法载荷」这一臂——正是它让「必须是常规文件」这步承重）、读写两侧的字节上限、AbortSignal、best-effort close、写入串行化、`assertCanCommit` 围栏、EXDEV 搬运回退、`SessionTranscriptReader` 恢复优先级与回退、`SessionService` 归档/取消归档/冲突/删除、HEAD 与检查点 fork（旧格式源与仅 sidecar 源），以及畸形尾部旧记录跳过。
+2. `packages/core/src/services/session-attribution-sidecar.recording.test.ts`：在真实临时文件系统上驱动真实 `ChatRecordingService`——20 回合零 JSONL 膨胀验证、Managed sink 保持不变、新格式与已升级旧会话的 rewind 失效、转录被外部改动后 leased 写入被拒、archive/lease 围栏，以及 `restoreToolBranch` 不留下归因行或陈旧 sidecar。
+3. 更新 `packages/core/src/services/chatRecordingService.test.ts` 与 `packages/core/src/config/config.test.ts`。
+4. 回归套件：`sessionService.test.ts`、`session-transcript-reader.test.ts`、`client.test.ts`、`managed-session-record-sink.test.ts`、`persisted-session-list-cache.test.ts`。
+5. 全量门禁：`npm run build`、`npm run typecheck`、`node scripts/ts-file-size-ratchet.mjs`、`node .github/scripts/check-test-file-size.mjs`、ESLint 与 Prettier 检查。
 
 ## 验收标准
 
 - 本地 JSONL 会话连续记录 N 次不同归因快照后，`<sessionId>.jsonl` 中 `attribution_snapshot` 行数为 0，仅在 `<sessionId>.attribution.json` 保留单份最新快照。
 - 仅含旧版 JSONL `attribution_snapshot` 的既有会话，在选择性恢复与全量 `/resume` 两条路径下恢复结果与改动前完全一致。
 - 归档、取消归档、冲突消解、删除、fork（HEAD 与检查点）及 `/cd` 迁移后，`.attribution.json` 状态一致，无残留或泄漏。
+- rewind（回合回退或工具分支恢复）之后不残留保存 rewind 前状态的 sidecar；下一回合写入新的一份。
 - Managed 会话继续经由 `ManagedSessionRecordSink` 记录 `attribution_snapshot`，不生成本地 `.attribution.json`。
 - 构建、类型检查、行数棘轮、测试体积门禁、lint、格式化及单元/集成测试全部通过。

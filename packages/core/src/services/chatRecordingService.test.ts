@@ -3839,13 +3839,19 @@ describe('ChatRecordingService', () => {
       await svc.flush();
       const beforeRewind = vi.mocked(jsonl.writeLine).mock.calls.length;
 
+      const fenced = vi.mocked(writeFencedSessionAttributionSidecar);
       svc.rewindRecording(0, { truncatedCount: 0 });
+      await svc.flush();
+      // The rewind itself drops the sidecar (undefined snapshot) so a resume
+      // before the next turn cannot restore the pre-rewind state.
+      expect(fenced.mock.calls.at(-1)?.[1]).toBeUndefined();
       svc.recordAttributionSnapshot(baseSnapshot);
       await svc.flush();
       expect(vi.mocked(jsonl.writeLine).mock.calls.length).toBe(
         beforeRewind + 1,
       );
-      expect(writeFencedSessionAttributionSidecar).toHaveBeenCalledTimes(2);
+      expect(fenced).toHaveBeenCalledTimes(3);
+      expect(fenced.mock.calls.at(-1)?.[1]).toBe(baseSnapshot);
     });
 
     it('retries an identical snapshot after a sidecar error without degrading JSONL', async () => {

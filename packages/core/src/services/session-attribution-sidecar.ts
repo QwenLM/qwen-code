@@ -14,6 +14,7 @@ import {
   type AtomicWriteFileOptions,
 } from '../utils/atomicFileWrite.js';
 import { openNoFollow, openSyncNoFollow } from '../utils/no-follow-open.js';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import {
   acquireSessionArchiveWriteLock,
@@ -28,13 +29,16 @@ import {
 export const SESSION_ATTRIBUTION_SIDECAR_SUFFIX = '.attribution.json';
 
 /**
- * Upper bound on a single attribution sidecar file read into memory.
- * Legitimate snapshots stay well below a few hundred KiB; capping reads at
- * 16 MiB rejects corrupted or adversarial files before JSON.parse.
+ * Upper bound on a single attribution sidecar file, enforced on both read and
+ * write. Legitimate snapshots stay well below a few hundred KiB; the cap
+ * rejects corrupted or adversarial files before JSON.parse, and keeps a write
+ * from replacing a readable sidecar with one the reader would refuse.
  */
 export const MAX_ATTRIBUTION_SIDECAR_BYTES = 16 * 1024 * 1024;
 
 const READ_CHUNK_BYTES = 64 * 1024;
+
+const debugLogger = createDebugLogger('SESSION_ATTRIBUTION_SIDECAR');
 
 export interface SessionAttributionSidecar {
   version: 1;
@@ -234,6 +238,12 @@ export async function writeSessionAttributionSidecarAsync(
     updatedAt: new Date().toISOString(),
     snapshot,
   } satisfies SessionAttributionSidecar)}\n`;
+  if (Buffer.byteLength(payload, 'utf8') > MAX_ATTRIBUTION_SIDECAR_BYTES) {
+    debugLogger.warn(
+      `Attribution snapshot for ${filePath} exceeds ${MAX_ATTRIBUTION_SIDECAR_BYTES} bytes; keeping the previous sidecar`,
+    );
+    return;
+  }
   return enqueueAttributionMutation(filePath, async () => {
     options?.assertCanCommit?.();
     await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
@@ -245,20 +255,32 @@ export async function writeSessionAttributionSidecarAsync(
   });
 }
 
+/**
+ * Writes the latest snapshot, or removes the sidecar when `snapshot` is
+ * undefined (rewind), under the same lease/archive fence either way.
+ */
 export async function writeFencedSessionAttributionSidecar(
   sidecarPath: string,
-  snapshot: AttributionSnapshot,
+  snapshot: AttributionSnapshot | undefined,
   lease?: SessionWriterLease,
   generation?: AttributionSidecarLegacyGeneration,
 ): Promise<void> {
+  const commit = async (assertCanCommit: () => void): Promise<void> => {
+    if (snapshot === undefined) {
+      assertCanCommit();
+      removeSessionAttributionSidecar(sidecarPath);
+      return;
+    }
+    await writeSessionAttributionSidecarAsync(sidecarPath, snapshot, {
+      assertCanCommit,
+    });
+  };
   if (lease) {
     await lease.assertOwnedAndUnchanged();
-    await writeSessionAttributionSidecarAsync(sidecarPath, snapshot, {
-      assertCanCommit: () => {
-        if (lease.isReleased) {
-          throw new SessionWriterUnavailableError();
-        }
-      },
+    await commit(() => {
+      if (lease.isReleased) {
+        throw new SessionWriterUnavailableError();
+      }
     });
     return;
   }
@@ -275,9 +297,7 @@ export async function writeFencedSessionAttributionSidecar(
       generation.value,
       generation.readIdentity,
     );
-    await writeSessionAttributionSidecarAsync(sidecarPath, snapshot, {
-      assertCanCommit: () => lock.assertHeld(),
-    });
+    await commit(() => lock.assertHeld());
   } finally {
     await lock.release();
   }
@@ -286,8 +306,12 @@ export async function writeFencedSessionAttributionSidecar(
 export function removeSessionAttributionSidecar(filePath: string): void {
   try {
     fs.rmSync(filePath, { force: true });
-  } catch {
-    // Best-effort cleanup; the transcript is already gone.
+  } catch (error) {
+    // Best-effort: a rewind that cannot drop the sidecar keeps a stale one, so
+    // leave a trace rather than failing the caller's transcript work.
+    debugLogger.warn(
+      `Failed to remove attribution sidecar ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
 
@@ -387,7 +411,11 @@ export async function copyForkAttributionSidecar(params: {
     warn,
   } = params;
   // A historical checkpoint fork must not inherit post-checkpoint edits from
-  // the live HEAD sidecar; only HEAD forks copy the sidecar directly.
+  // the live HEAD sidecar; only HEAD forks copy the sidecar directly. A source
+  // written by this build keeps no per-turn history, so such a fork inherits no
+  // attribution until its own first turn writes one. Counting transcript user
+  // records is not a safe "at or before" proxy for the snapshot's promptCount:
+  // mod, cron and retry re-entries also write user records without bumping it.
   const sourceSidecar =
     atRecordId === undefined
       ? await readSessionAttributionSidecarAsync(

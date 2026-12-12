@@ -4745,6 +4745,7 @@ export class ChatRecordingService {
       projectTurns(retained);
       this.resetExternalRecordIndex();
       this.lastAttributionSnapshotJson = undefined;
+      this.queueAttributionSidecar(undefined);
       await rewindWrite;
       resultRecord.parentUuid = this.lastRecordUuid;
       if (
@@ -5063,8 +5064,6 @@ export class ChatRecordingService {
         0,
         targetTurnIndex,
       );
-      // Clear attribution dedup so managed sessions (or legacy sessions without
-      // a sidecar yet) write the post-rewind snapshot on the next turn.
       this.lastAttributionSnapshotJson = undefined;
       // A rewind can leave a deletion anchor off the active branch. A later
       // resume must still allocate new prompt IDs above the deleted turns.
@@ -5084,6 +5083,8 @@ export class ChatRecordingService {
       };
 
       this.appendRecord(record);
+      // Drop the sidecar so resume cannot restore the pre-rewind state.
+      this.queueAttributionSidecar(undefined);
 
       // Last-wins session_model may now sit on the abandoned branch. Re-append
       // the live binding so cold restore still sees the model Config is on.
@@ -5672,16 +5673,11 @@ export class ChatRecordingService {
 
   /** Persists the latest attribution snapshot to its sidecar (or managed sink). */
   recordAttributionSnapshot(snapshot: AttributionSnapshot): void {
-    let json: string | undefined;
-    const clearDedup = (): void => {
-      if (json !== undefined && this.lastAttributionSnapshotJson === json)
-        this.lastAttributionSnapshotJson = undefined;
-    };
     try {
       this.cachedGitBranch = undefined;
       if (this.writeFailure || !this.acceptingWrites || this.state !== 'active')
         return;
-      json = JSON.stringify(snapshot);
+      const json = JSON.stringify(snapshot);
       if (json === this.lastAttributionSnapshotJson) return;
       if (this.managedSink) {
         this.lastAttributionSnapshotJson = json;
@@ -5693,32 +5689,36 @@ export class ChatRecordingService {
         });
         return;
       }
-      const lease = this.binding?.lease;
-      if (this.writerLeaseRequired && !lease) return;
-      const dir = lease?.transcriptPath
-        ? path.dirname(lease.transcriptPath)
-        : this.ensureChatsDir();
-      const sidecar = sessionAttributionSidecarPath(dir, this.getSessionId());
-      const gen = lease ? undefined : this.captureLegacyArchiveGeneration();
+      // Dedup after queueing: a sync setup failure must allow a retry.
+      this.queueAttributionSidecar(snapshot, json);
       this.lastAttributionSnapshotJson = json;
-      this.operationTail = this.operationTail.then(async () => {
-        if (this.writeFailure) return clearDedup();
-        try {
-          await writeFencedSessionAttributionSidecar(
-            sidecar,
-            snapshot,
-            lease,
-            gen,
-          );
-        } catch (error) {
-          clearDedup();
-          debugLogger.error('Error saving attribution snapshot:', error);
-        }
-      });
     } catch (error) {
-      clearDedup();
       debugLogger.error('Error saving attribution snapshot:', error);
     }
+  }
+
+  private queueAttributionSidecar(
+    snapshot: AttributionSnapshot | undefined,
+    dedupJson?: string,
+  ): void {
+    if (this.managedSink || !this.acceptingWrites || this.state !== 'active')
+      return;
+    const lease = this.binding?.lease;
+    if (this.writerLeaseRequired && !lease) return;
+    const base = lease?.transcriptPath;
+    const dir = base ? path.dirname(base) : this.ensureChatsDir();
+    const file = sessionAttributionSidecarPath(dir, this.getSessionId());
+    const gen = lease ? undefined : this.captureLegacyArchiveGeneration();
+    this.operationTail = this.operationTail.then(async () => {
+      if (this.writeFailure) return;
+      try {
+        await writeFencedSessionAttributionSidecar(file, snapshot, lease, gen);
+      } catch (error) {
+        if (this.lastAttributionSnapshotJson === dedupJson)
+          this.lastAttributionSnapshotJson = undefined;
+        debugLogger.error('Error saving attribution snapshot:', error);
+      }
+    });
   }
 
   recordFileHistorySnapshot(snapshot: FileHistorySnapshot): void {

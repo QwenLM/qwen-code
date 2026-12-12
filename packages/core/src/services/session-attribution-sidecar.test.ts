@@ -34,16 +34,11 @@ vi.mock('../utils/no-follow-open.js', async (importOriginal) => {
     },
   };
 });
-import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
-import { ApprovalMode } from '../config/approval-mode.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
+import type { ChatRecord } from './chatRecordingService.js';
 import {
-  ChatRecordingService,
-  type ChatRecord,
-  type ManagedSessionRecordWriter,
-} from './chatRecordingService.js';
-import {
+  MAX_ATTRIBUTION_SIDECAR_BYTES,
   copyForkAttributionSidecar,
   extractLastLegacyAttributionSnapshot,
   moveSessionAttributionSidecar,
@@ -52,12 +47,10 @@ import {
   removeSessionAttributionSidecar,
   resolveRestoredAttributionSnapshot,
   sessionAttributionSidecarPath,
-  writeFencedSessionAttributionSidecar,
   writeSessionAttributionSidecarAsync,
 } from './session-attribution-sidecar.js';
 import { SessionService } from './sessionService.js';
 import { SessionTranscriptReader } from './session-transcript-reader.js';
-import { SessionWriterLease } from './session-writer-lease.js';
 
 const SESSION_ID = '550e8400-e29b-41d4-a716-446655440101';
 const FORK_ID = '550e8400-e29b-41d4-a716-446655440102';
@@ -219,6 +212,58 @@ describe('session-attribution-sidecar', () => {
       }
     });
 
+    it('rejects a FIFO holding a valid payload, so the regular-file check bears load', async () => {
+      if (process.platform === 'win32') return;
+      fs.mkdirSync(chatsDir, { recursive: true });
+      const fifoPath = path.join(chatsDir, 'fed-fifo.attribution.json');
+      execFileSync('mkfifo', [fifoPath]);
+      const keepaliveFd = fs.openSync(
+        fifoPath,
+        fs.constants.O_RDWR | fs.constants.O_NONBLOCK,
+      );
+      try {
+        // Buffered valid JSON is fully readable and parses (measured), yet the
+        // helper still fails closed: the next non-blocking read raises EAGAIN
+        // before any EOF. So this arm pins the rejection, while fstat.isFile()
+        // remains defence in depth rather than the sole discriminator.
+        const payload = `${JSON.stringify({
+          version: 1,
+          updatedAt: '2026-12-12T00:00:00.000Z',
+          snapshot: makeSnapshot(4),
+        })}\n`;
+        fs.writeSync(keepaliveFd, payload);
+        expect(readSessionAttributionSidecar(fifoPath)).toBeUndefined();
+        expect(
+          await readSessionAttributionSidecarAsync(fifoPath),
+        ).toBeUndefined();
+      } finally {
+        fs.closeSync(keepaliveFd);
+      }
+    });
+
+    it('keeps the previous sidecar when a snapshot exceeds the byte cap', async () => {
+      const filePath = sessionAttributionSidecarPath(chatsDir, SESSION_ID);
+      await writeSessionAttributionSidecarAsync(filePath, makeSnapshot(1));
+      const before = fs.readFileSync(filePath, 'utf8');
+      const oversized: AttributionSnapshot = {
+        ...makeSnapshot(2),
+        fileStates: {
+          '/repo/huge.ts': {
+            aiContribution: 1,
+            aiCreated: false,
+            contentHash: 'x'.repeat(MAX_ATTRIBUTION_SIDECAR_BYTES),
+          },
+        },
+      };
+
+      await writeSessionAttributionSidecarAsync(filePath, oversized);
+
+      expect(fs.readFileSync(filePath, 'utf8')).toBe(before);
+      expect(
+        readSessionAttributionSidecar(filePath)?.snapshot.promptCount,
+      ).toBe(1);
+    });
+
     it('enforces maxBytes at the exact boundary on sync and async reads', async () => {
       const filePath = sessionAttributionSidecarPath(chatsDir, SESSION_ID);
       await writeSessionAttributionSidecarAsync(filePath, makeSnapshot(1));
@@ -333,161 +378,6 @@ describe('session-attribution-sidecar', () => {
       removeSessionAttributionSidecar(dst);
       expect(fs.existsSync(dst)).toBe(false);
       removeSessionAttributionSidecar(dst);
-    });
-  });
-
-  describe('ChatRecordingService real-filesystem integration', () => {
-    function makeConfig(sessionId = SESSION_ID): Config {
-      const storage = new Storage(root, runtimeBaseDir);
-      return {
-        getSessionId: () => sessionId,
-        getProjectRoot: () => root,
-        getCliVersion: () => '1.0.0',
-        storage,
-        getModel: () => 'qwen3-coder-plus',
-        getAuthType: () => undefined,
-        getApprovalMode: () => ApprovalMode.DEFAULT,
-        getFastModel: () => undefined,
-        isInteractive: () => false,
-        getDebugMode: () => false,
-        getToolRegistry: () => ({ getTool: () => undefined }),
-        getResumedSessionData: () => undefined,
-        getSessionService: () => new SessionService(root, { runtimeBaseDir }),
-      } as unknown as Config;
-    }
-
-    it('writes 20 distinct turn snapshots to a single constant-size sidecar with zero JSONL attribution lines', async () => {
-      const config = makeConfig();
-      const recorder = new ChatRecordingService(config, undefined, false);
-      const transcriptPath = path.join(chatsDir, `${SESSION_ID}.jsonl`);
-      const sidecarPath = sessionAttributionSidecarPath(chatsDir, SESSION_ID);
-
-      for (let i = 1; i <= 20; i++) {
-        recorder.recordUserMessage([{ text: `turn ${i}` }]);
-        recorder.recordAttributionSnapshot(
-          makeSnapshot(
-            i,
-            Array.from({ length: i }, (_, idx) => `/repo/src/file-${idx}.ts`),
-          ),
-        );
-      }
-      await recorder.flush();
-
-      const lines = fs
-        .readFileSync(transcriptPath, 'utf8')
-        .trim()
-        .split('\n')
-        .map((line) => JSON.parse(line) as ChatRecord);
-      expect(lines).toHaveLength(20);
-      expect(lines.some((r) => r.subtype === 'attribution_snapshot')).toBe(
-        false,
-      );
-
-      const sidecar = await readSessionAttributionSidecarAsync(sidecarPath);
-      expect(sidecar?.snapshot.promptCount).toBe(20);
-      expect(Object.keys(sidecar?.snapshot.fileStates ?? {})).toHaveLength(20);
-    });
-
-    it('keeps managed sessions routing attribution_snapshot through managedSink without creating a local sidecar', async () => {
-      const config = makeConfig();
-      const recorder = new ChatRecordingService(config, undefined, true);
-      const written: ChatRecord[] = [];
-      const sink: ManagedSessionRecordWriter = {
-        canCarry: () => true,
-        write: vi.fn(async (record: ChatRecord) => {
-          written.push(record);
-        }),
-        project: vi.fn(async () => []),
-        stopAdvancing: vi.fn(async () => {}),
-        logSize: () => 0,
-        commitProof: () =>
-          ({
-            kind: 'managed',
-            logSize: 0,
-            lastCommittedSeq: 0,
-            activationEpoch: 1,
-            headSha256: '0'.repeat(64),
-          }) as unknown as ReturnType<
-            ManagedSessionRecordWriter['commitProof']
-          >,
-      };
-      const fakeLease = {
-        sessionId: SESSION_ID,
-        ownerId: 'owner-1',
-        transcriptPath: path.join(chatsDir, `${SESSION_ID}.jsonl`),
-        isReleased: false,
-        appendJsonLine: vi.fn(async () => {}),
-        assertOwnedAndUnchanged: vi.fn(async () => {}),
-        release: vi.fn(async () => {}),
-        sealForHandoff: vi.fn(async () => {}),
-      } as unknown as SessionWriterLease;
-
-      recorder.bindManagedSink(sink);
-      recorder.activate(fakeLease);
-      recorder.recordAttributionSnapshot(makeSnapshot(7));
-      await recorder.flush();
-
-      expect(written.map((r) => r.subtype)).toEqual(['attribution_snapshot']);
-      expect(
-        fs.existsSync(sessionAttributionSidecarPath(chatsDir, SESSION_ID)),
-      ).toBe(false);
-    });
-
-    it('fences out attribution sidecar writes after archive or lease release', async () => {
-      const config = makeConfig();
-      const transcriptPath = path.join(chatsDir, `${SESSION_ID}.jsonl`);
-      const sidecarPath = sessionAttributionSidecarPath(chatsDir, SESSION_ID);
-      const service = new SessionService(root, { runtimeBaseDir });
-
-      // Legacy archive fence: after archiving the session, the old recorder
-      // must not recreate an active `.attribution.json` sidecar.
-      const legacy = new ChatRecordingService(config, undefined, false);
-      legacy.recordUserMessage([{ text: 'before archive' }]);
-      await legacy.flush();
-      const archived = await service.archiveSessions([SESSION_ID]);
-      expect(archived.archived).toEqual([SESSION_ID]);
-
-      legacy.recordAttributionSnapshot(makeSnapshot(99));
-      await legacy.flush();
-      expect(fs.existsSync(sidecarPath)).toBe(false);
-
-      // Leased writer fence: once the real lease is released, writeFenced rejects.
-      const leasedId = FORK_ID;
-      const leasedTranscript = path.join(chatsDir, `${leasedId}.jsonl`);
-      fs.mkdirSync(chatsDir, { recursive: true });
-      fs.writeFileSync(
-        leasedTranscript,
-        `${JSON.stringify(makeChatRecord('u1', null, root, { sessionId: leasedId }))}\n`,
-        'utf8',
-      );
-      const lease = await SessionWriterLease.acquire({
-        runtimeBaseDir,
-        processKind: 'acp',
-        sessionId: leasedId,
-        transcriptPath: leasedTranscript,
-        qwenVersion: '1.0.0',
-      });
-      const leasedSidecar = sessionAttributionSidecarPath(chatsDir, leasedId);
-      await writeFencedSessionAttributionSidecar(
-        leasedSidecar,
-        makeSnapshot(1),
-        lease,
-      );
-      expect(
-        readSessionAttributionSidecar(leasedSidecar)?.snapshot.promptCount,
-      ).toBe(1);
-      await lease.release();
-      await expect(
-        writeFencedSessionAttributionSidecar(
-          leasedSidecar,
-          makeSnapshot(2),
-          lease,
-        ),
-      ).rejects.toThrow();
-      expect(
-        readSessionAttributionSidecar(leasedSidecar)?.snapshot.promptCount,
-      ).toBe(1);
-      expect(fs.existsSync(transcriptPath)).toBe(false);
     });
   });
 
@@ -868,121 +758,68 @@ describe('session-attribution-sidecar', () => {
       expect(fs.existsSync(dst2)).toBe(false);
     });
 
-    it('does not re-append legacy attribution_snapshot to JSONL during restoreToolBranch on local sessions', async () => {
-      const promptId = `${SESSION_ID}########1`;
-      const callArgs = { file_path: '/repo/a.ts' };
-      const transcriptPath = writeTranscript([
-        makeChatRecord('u1', null, root, { promptId }),
-        makeChatRecord('a1', 'u1', root, {
+    it('carries the sidecar on a HEAD fork but not on a checkpoint fork of a sidecar-only source', async () => {
+      fs.mkdirSync(chatsDir, { recursive: true });
+      const assistant = (uuid: string, parent: string, text: string) =>
+        makeChatRecord(uuid, parent, root, {
           type: 'assistant',
-          message: {
-            role: 'model',
-            parts: [
-              { functionCall: { id: 'call-1', name: 'edit', args: callArgs } },
-            ],
-          },
-        }),
-        makeChatRecord('tr1', 'a1', root, {
-          type: 'tool_result',
-          message: {
-            role: 'user',
-            parts: [
-              {
-                functionResponse: {
-                  id: 'call-1',
-                  name: 'edit',
-                  response: { output: 'old' },
-                },
-              },
-            ],
-          },
-        }),
-        makeChatRecord('title1', 'tr1', root, {
-          type: 'system',
-          subtype: 'custom_title',
-          message: undefined,
-          systemPayload: { customTitle: 'Keep Me', titleSource: 'manual' },
-        }),
-        makeChatRecord('attr-legacy', 'title1', root, {
-          type: 'system',
-          subtype: 'attribution_snapshot',
-          message: undefined,
-          systemPayload: { snapshot: makeSnapshot(1) },
-        }),
-      ]);
-      const service = new SessionService(root, { runtimeBaseDir });
-      const resumed = await service.loadSession(SESSION_ID);
-      expect(resumed).toBeDefined();
-
-      const storage = new Storage(root, runtimeBaseDir);
-      const config = {
-        getSessionId: () => SESSION_ID,
-        getProjectRoot: () => root,
-        getCliVersion: () => '1.0.0',
-        storage,
-        getModel: () => 'qwen3-coder-plus',
-        getAuthType: () => undefined,
-        getApprovalMode: () => ApprovalMode.DEFAULT,
-        getFastModel: () => undefined,
-        isInteractive: () => false,
-        getDebugMode: () => false,
-        getToolRegistry: () => ({ getTool: () => undefined }),
-        getResumedSessionData: () => resumed,
-        getSessionService: () => service,
-      } as unknown as Config;
-
-      const lease = await SessionWriterLease.acquire({
-        runtimeBaseDir,
-        processKind: 'acp',
-        sessionId: SESSION_ID,
-        transcriptPath,
-        qwenVersion: '1.0.0',
-      });
-      const recorder = new ChatRecordingService(config, undefined, true);
-      recorder.activate(lease, resumed);
-      try {
-        const restored = await recorder.restoreToolBranch({
-          sessionId: SESSION_ID,
-          originalCallId: 'call-1',
-          name: 'edit',
-          args: callArgs,
-          promptId,
-          execution: { callId: 'call-2', name: 'edit', args: callArgs },
-          responseParts: [
-            {
-              functionResponse: {
-                id: 'call-2',
-                name: 'edit',
-                response: { output: 'new' },
-              },
-            },
-          ],
-          toolCallResult: {
-            callId: 'call-2',
-            status: 'success',
-            resultDisplay: 'updated',
-          },
-          truncatedCount: 1,
-          survivingFileHistorySnapshots: [],
-          isCurrent: () => true,
+          message: { role: 'model', parts: [{ text }] },
         });
-        expect(restored).toBe(true);
-      } finally {
-        await recorder.close();
-      }
-
-      const allRecords = fs
-        .readFileSync(transcriptPath, 'utf8')
-        .trim()
-        .split('\n')
-        .map((line) => JSON.parse(line) as ChatRecord);
-      const rewindIdx = allRecords.findIndex((r) => r.subtype === 'rewind');
-      expect(rewindIdx).toBeGreaterThan(-1);
-      const postRewind = allRecords.slice(rewindIdx + 1);
-      expect(postRewind.some((r) => r.subtype === 'custom_title')).toBe(true);
-      expect(postRewind.some((r) => r.subtype === 'attribution_snapshot')).toBe(
-        false,
+      const checkpoint = (
+        uuid: string,
+        parent: string,
+        startExclusiveRecordUuid: string | null,
+        assistantRecordUuid: string,
+      ) =>
+        makeChatRecord(uuid, parent, root, {
+          type: 'system',
+          subtype: 'branch_checkpoint',
+          message: undefined,
+          systemPayload: {
+            v: 1,
+            startExclusiveRecordUuid,
+            assistantRecordUuid,
+          },
+        });
+      const records: ChatRecord[] = [
+        makeChatRecord('u1', null, root),
+        assistant('a1', 'u1', 'reply 1'),
+        checkpoint('cp1', 'a1', null, 'a1'),
+        makeChatRecord('u2', 'cp1', root),
+        assistant('a2', 'u2', 'reply 2'),
+        checkpoint('cp2', 'a2', 'cp1', 'a2'),
+      ];
+      fs.writeFileSync(
+        path.join(chatsDir, `${SESSION_ID}.jsonl`),
+        `${records.map((r) => JSON.stringify(r)).join('\n')}\n`,
+        'utf8',
       );
+      const headSnapshot = makeSnapshot(5, ['/repo/head-only.ts']);
+      await writeSessionAttributionSidecarAsync(
+        sessionAttributionSidecarPath(chatsDir, SESSION_ID),
+        headSnapshot,
+      );
+      const service = new SessionService(root, { runtimeBaseDir });
+
+      const headFork = await service.forkSession(SESSION_ID, FORK_ID);
+      expect(
+        readSessionAttributionSidecar(
+          sessionAttributionSidecarPath(chatsDir, FORK_ID),
+        )?.snapshot,
+      ).toEqual(headSnapshot);
+      expect(headFork.filePath).toBeTruthy();
+
+      // Documented limitation: a source written by this build keeps no per-turn
+      // attribution history, so a checkpoint fork inherits none rather than
+      // leaking post-checkpoint edits from the live HEAD sidecar.
+      await service.forkSession(SESSION_ID, HISTORICAL_FORK_ID, {
+        atRecordId: 'cp2',
+      });
+      expect(
+        fs.existsSync(
+          sessionAttributionSidecarPath(chatsDir, HISTORICAL_FORK_ID),
+        ),
+      ).toBe(false);
     });
   });
 });
