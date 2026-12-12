@@ -84,6 +84,18 @@ describe('buildEnvStatusFromProcess', () => {
     expect(process.env['DASHSCOPE_API_KEY']).toBeUndefined();
   });
 
+  it('reports built-in provider keys by presence only', () => {
+    const status = buildEnvStatusFromEnv('/ws', false, {
+      AMD_TOKENLAB_API_KEY: 'sk-tokenlab',
+    });
+
+    const key = status.cells.find(
+      (c) => c.kind === 'env_var' && c.name === 'AMD_TOKENLAB_API_KEY',
+    );
+    expect(key).toMatchObject({ present: true, status: 'ok' });
+    expect('value' in key!).toBe(false);
+  });
+
   it('emits a runtime cell whose value matches the actual runtime version', () => {
     const status = buildEnvStatusFromProcess('/ws', false);
     const runtime = status.cells.find((c) => c.kind === 'runtime');

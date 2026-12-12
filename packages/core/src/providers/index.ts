@@ -42,6 +42,7 @@ export {
   ALL_PROVIDERS,
   ALIBABA_PROVIDERS,
   alibabaStandardProvider,
+  amdTokenLabProvider,
   codingPlanProvider,
   CUSTOM_API_KEY_ENV_PREFIX,
   customProvider,
@@ -92,6 +93,10 @@ export {
   QWENCLOUD_TOKEN_PLAN_GLOBAL_BASE_URL,
   QWENCLOUD_TOKEN_PLAN_GLOBAL_DOC_URL,
 } from './presets/qwencloud-token-plan.js';
+export {
+  AMD_TOKENLAB_BASE_URL,
+  AMD_TOKENLAB_ENV_KEY,
+} from './presets/amd-tokenlab.js';
 export { GROK_BASE_URL, GROK_ENV_KEY } from './presets/grok.js';
 export {
   OPENROUTER_BASE_URL,
