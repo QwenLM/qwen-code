@@ -96,9 +96,11 @@ onTurnSettled })` 并把每帧 ingest 进 store。feed 自身在建连时发合�
 
 ### `TrajectoryPanel` additive prop（与 S1 共有）
 
-`refreshRevision?: number` —— 递增且窗口非 loading 时，面板调用其既有
-`refreshWindow()`。daemon 入口不传，行为逐字节不变；该 prop 只增加 Managed
-落定流程所需的就地刷新。无其他面板改动。
+`refreshRevision?: number` —— 递增时，面板在窗口空闲后调用其既有
+`refreshWindow()`。读取在途时到达的递增保持「未见过」，直到该次读取落定：
+先于落定开始的读取未必携带它，因此刷新在其后以一次额外读取落地，而不是被
+吞掉。daemon 入口不传，行为不变；该 prop 只增加 Managed 落定流程所需的就地
+刷新。无其他面板改动。
 
 ### S1 组合模块中的入口（只增自己一项）
 
@@ -184,8 +186,14 @@ sessionId 键控面板，跨会话 id 不冲突）。菜单项与空态动作由
 - 单测（同目录，vitest，jsdom）：视图经 S2 client 渲染面板；建连后实时工具
   执行；回合落定刷新窗口；跨会话帧丢弃；`stream_gap` 重载 + 重新 bootstrap；
   卸载 abort；diagnostics 关闭跳过 activity 读；无 summary 宿主回退 provider
-  diagnostics 面；流结束按退避重订阅。贡献项测试挂载 S1 `ManagedRightPanel`：
-  provider 供转录时 Trajectory 入口出现并打开面板，不供时保持缺席。
+  diagnostics 面；流结束按退避重订阅；bootstrap 页回放进 live store；窗口首次
+  读取在途时到达的落定在空闲后补一次读取；会话切换后才落定的 settlement 被
+  忽略；无转录面不渲染任何内容，无 live 面只读一次历史且不订阅。store 边界
+  被 instrument，因此隔离与回放两条见证在删掉视图自身守卫/回放时即红——只看
+  渲染面区分不了（executions 投影同样丢外会话帧，回放的历史帧不带生命周期
+  元数据）。贡献项测试挂载 S1 `ManagedRightPanel`：provider 供转录时
+  Trajectory 入口出现并打开面板，不供时保持缺席，并透传会话能力声明
+  （diagnostics 关闭的会话即使 provider 暴露 activity 也不读）。
 - 回归：完整 `client/trajectory/` 套件、S2 `managed-trajectory.test.ts`、
   S1 `ManagedRightPanel.test.tsx` 与 `RightPanelShell` 套件、
   `TrajectoryPanel.test.tsx` 在 additive prop 与新增贡献项下通过。
@@ -194,8 +202,31 @@ sessionId 键控面板，跨会话 id 不冲突）。菜单项与空态动作由
   `session-activity/query`、`events/stream` SSE。桌面 1280px 与 390px 加触摸
   模拟（Pixel 7）：行、测量时长、瀑布边界提示、详情检查器、搜索/类型筛选、
   实时执行条。S1 `managed-right-panel` spec 同轮跑，证明新增贡献项不回退共享
-  容器。截图附 PR。`mobile-webkit`（iPhone 13）在 CI 跑；宿主跑不了 WebKit。
+  容器。截图附 PR。两个 fixture 页都声明
+  `<meta name="viewport" content="width=device-width, initial-scale=1.0" />`，
+  使设备模拟项目按设备宽度布局，而不是缩放的 980px 页；`mobile-webkit`
+  （iPhone 13）在 Debian 12 容器内实跑（宿主缺 WebKit 系统库），CI 亦跑。
 - `npm run build`、`npm run typecheck`、bundle、所改文件 prettier/eslint。
+
+### 第 4 轮 —— 沙箱验证发现的闭合
+
+以合入 S2 `cdb21027fea6` 后的本分支实测：
+
+- F1（阻塞）：缺 viewport meta 在 Linux WebKit 复现——980px 布局、scale
+  0.398、`locator.tap` 被 `<html>` 拦截、3 次尝试全红。加 meta 后：390px /
+  scale 1 / dpr 3，`mobile-webkit` 2 passed（21.3s）。
+- F2/F3/F5/N1：七条提交见证与变异体一一对杀（能力透传、history 门、live 门、
+  store 级隔离、bootstrap 回放、加载期落定、切换后落定）。F4 落地后迟到的
+  settlement 守卫变得可观测：递增被推迟后，来自已离开会话的 bump 会重读新
+  会话已空闲的窗口。
+- F4：loading 期间到达的递增保持未见过，落定在被持有的读取 resolving 后以
+  一次额外读取落地（探针 2 → 2 → 3）。
+- F6/N2（本堆叠 PR 承载的 S2 契约）：移除无生产读者的 `usageSummary` 能力与
+  `readManagedTrajectoryUsage`——用量面板自行读 `diagnostics.getStatistics`；
+  终态判定每个分支都有隔离见证（四个子句变异体被杀）。
+- 套件：31 文件 / 639 单测、路由 E2E 10/10（Chromium + Pixel 7）、真实环境
+  rig 3/3、根 build + typecheck 绿、eslint 覆盖 27 个可 lint 改动文件、
+  prettier 覆盖全部 36 个改动文件均干净。
 
 ## 验收标准
 

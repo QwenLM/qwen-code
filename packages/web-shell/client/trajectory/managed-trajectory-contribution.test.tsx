@@ -215,7 +215,7 @@ describe('managedTrajectoryContribution in the shared right panel', () => {
     for (let i = 0; i < 60; i += 1) await Promise.resolve();
   };
 
-  async function render(provider: ManagedAgentProvider) {
+  async function render(provider: ManagedAgentProvider, diagnostics = true) {
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -225,7 +225,7 @@ describe('managedTrajectoryContribution in the shared right panel', () => {
             capabilities={{
               canSend: false,
               canCancel: false,
-              diagnostics: true,
+              diagnostics,
             }}
             running={false}
             sessionId="s1"
@@ -292,5 +292,40 @@ describe('managedTrajectoryContribution in the shared right panel', () => {
     await render(provider);
     await openAddMenu();
     expect(menuItems()).toEqual(['Outputs']);
+  });
+
+  it('forwards the session capability declaration to the view', async () => {
+    const listActivity = vi.fn(async () => ACTIVITY);
+    const provider = {
+      toolResults: reader,
+      storageKey: 'tenant-a',
+      getTranscript: vi.fn(async () => ({
+        events: HISTORY,
+        lastEventId: 3,
+        history: 'items' as const,
+      })),
+      subscribeEvents: vi.fn(async function* () {}),
+      diagnostics: { listActivity },
+    } as unknown as ManagedAgentProvider;
+    await render(provider, false);
+    await openAddMenu();
+    const entry = [...document.body.querySelectorAll('[role="menuitem"]')].find(
+      (node) => node.textContent === 'Trajectory',
+    )!;
+    await act(async () => {
+      entry.click();
+    });
+    await flush();
+    await flush();
+    const panel = document.body.querySelector(
+      '[data-testid="trajectory-panel"]',
+    );
+    expect(panel).not.toBeNull();
+    expect(panel!.textContent).toContain('read note.txt');
+    // The provider does expose activity; only the session declaration denies
+    // diagnostics. A contribution that drops the declaration lets the view
+    // fall back to the provider surface and read timing anyway.
+    expect(listActivity).not.toHaveBeenCalled();
+    expect(panel!.textContent).not.toContain('3.0s');
   });
 });

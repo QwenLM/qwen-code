@@ -111,11 +111,13 @@ stream is bounded to the view's lifetime.
 
 ### `TrajectoryPanel` additive prop (co-owned with S1)
 
-`refreshRevision?: number` — when it increments and the window is not already
-loading, the panel calls its existing `refreshWindow()`. The daemon entry
-passes nothing, so its behavior is byte-for-byte unchanged; the prop only
-adds the in-place refresh the Managed settlement flow needs. No other panel
-change.
+`refreshRevision?: number` — when it increments, the panel calls its existing
+`refreshWindow()` once the window is idle. A revision that arrives while a
+read is in flight stays unseen until that read settles: a read started before
+the settlement need not carry it, so the refresh lands afterwards as one
+extra read instead of being consumed. The daemon entry passes nothing, so its
+behavior is unchanged; the prop only adds the in-place refresh the Managed
+settlement flow needs. No other panel change.
 
 ### Entry in S1's composition module (one item, owned here)
 
@@ -222,9 +224,19 @@ the contribution list automatically.
   the window; cross-session frames dropped; `stream_gap` reload +
   re-bootstrap; unmount aborts; diagnostics-off skips activity reads; the
   summary-less host falls back to the provider diagnostics surface; stream
-  end re-subscribes with backoff. Contribution tests mount S1's
-  `ManagedRightPanel`: the Trajectory entry appears and opens the panel when
-  the provider serves transcripts, and stays absent when it does not.
+  end re-subscribes with backoff; the bootstrap page is replayed into the live
+  store; a settle arriving during the window's first read is re-read once
+  idle; a settlement resolving after a session switch is ignored; no
+  transcript surface renders nothing, and no live surface reads history once
+  without subscribing. The store boundary is instrumented, so the isolation
+  and replay pins fail when the view's own guard or replay is removed — the
+  rendered panel alone cannot distinguish them (the executions projection
+  also drops foreign frames, and replayed history frames carry no lifecycle
+  metadata). Contribution tests mount S1's `ManagedRightPanel`: the Trajectory
+  entry appears and opens the panel when the provider serves transcripts,
+  stays absent when it does not, and forwards the session capability
+  declaration (a diagnostics-off session reads no activity even though the
+  provider exposes it).
 - Regression: the full `client/trajectory/` suite, S2's
   `managed-trajectory.test.ts`, S1's `ManagedRightPanel.test.tsx` and
   `RightPanelShell` suites, and `TrajectoryPanel.test.tsx` pass with the
@@ -236,10 +248,36 @@ the contribution list automatically.
   duration, waterfall boundary notice, detail inspector, search/type filters,
   live executions strip. S1's `managed-right-panel` specs run in the same
   round to prove the added contribution does not regress the shared container.
-  Screenshots attached to the PR. `mobile-webkit` (iPhone 13) runs in CI; the
-  host cannot run WebKit.
+  Screenshots attached to the PR. Both fixture pages declare
+  `<meta name="viewport" content="width=device-width, initial-scale=1.0" />`
+  so device-emulated projects lay out at the device width instead of a scaled
+  980px page; `mobile-webkit` (iPhone 13) is exercised in a Debian 12
+  container (the host lacks the WebKit system libraries) as well as in CI.
 - `npm run build`, `npm run typecheck`, bundle, prettier/eslint on changed
   files.
+
+### Round 4 — closure of the sandbox verify findings
+
+Measured with S2 `cdb21027fea6` merged into this branch:
+
+- F1 (blocking): the missing viewport meta reproduced in Linux WebKit — a
+  980px layout at scale 0.398, `locator.tap` intercepted by `<html>`, red on
+  all 3 attempts. With the meta: 390px / scale 1 / dpr 3, `mobile-webkit`
+  2 passed (21.3s).
+- F2/F3/F5/N1: seven committed pins kill their mutants one-for-one (capability
+  forwarding, history gate, live gate, store-level isolation, bootstrap
+  replay, settle-during-load, post-switch settlement). The late-settlement
+  guard became observable once F4 landed: with the revision deferred, a bump
+  from the departed session would re-read the new session's idle window.
+- F4: a revision arriving while loading stays unseen, so the settle lands as
+  one extra read after the held read resolves (2 → 2 → 3 in the probe).
+- F6/N2 (S2 contract carried by this stacked PR): the unconsumed
+  `usageSummary` capability and `readManagedTrajectoryUsage` are dropped — the
+  usage panel reads `diagnostics.getStatistics` itself — and every
+  terminal-status branch has an isolating pin (four clause mutants killed).
+- Suites: 31 files / 639 unit tests, routed E2E 10/10 (Chromium + Pixel 7),
+  real-environment rig 3/3, root build + typecheck green, eslint over 27
+  changed lintable files and prettier over all 36 changed files clean.
 
 ## Acceptance criteria
 

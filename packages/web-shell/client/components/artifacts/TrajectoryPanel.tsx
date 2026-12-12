@@ -434,11 +434,13 @@ export function TrajectoryPanel({
   }, [historyGapRevision, trajectory, refreshWindow]);
   const lastRefreshRevision = useRef(refreshRevision);
   useEffect(() => {
+    if (refreshRevision === undefined) return;
+    // A read that started before the settlement need not carry it, so the
+    // revision stays unseen while loading and the refresh lands once idle.
+    if (status === 'loading') return;
     const previous = lastRefreshRevision.current;
     lastRefreshRevision.current = refreshRevision;
-    if (refreshRevision === undefined || refreshRevision === previous) return;
-    // An in-flight read already settles the window; only re-read when idle.
-    if (status !== 'loading') refreshWindow();
+    if (refreshRevision !== previous) refreshWindow();
   }, [refreshRevision, status, refreshWindow]);
   const returnToLatest = useCallback(() => {
     if (!canRefresh) return;

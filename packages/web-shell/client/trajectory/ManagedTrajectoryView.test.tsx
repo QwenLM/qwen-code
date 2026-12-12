@@ -30,6 +30,44 @@ type Schemas = components['schemas'];
 type ToolsPage = Schemas['ManagedActivityToolsPage'];
 type Invocation = Schemas['ManagedActivityInvocation'];
 
+// The store boundary is the oracle for two mechanisms the rendered panel
+// cannot isolate: the downstream projection also drops foreign frames, and
+// the replayed history frames carry no lifecycle metadata, so neither the
+// per-frame guard nor the bootstrap replay changes what is rendered.
+const { liveStores } = vi.hoisted(() => ({
+  liveStores: [] as Array<{
+    begins: Array<{ events: readonly unknown[]; lastEventId?: number }>;
+    ingested: unknown[];
+  }>,
+}));
+
+vi.mock('./trajectory-live-store', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./trajectory-live-store')>();
+  return {
+    ...actual,
+    createTrajectoryLiveStore: () => {
+      const store = actual.createTrajectoryLiveStore();
+      const record: (typeof liveStores)[number] = { begins: [], ingested: [] };
+      liveStores.push(record);
+      return {
+        ...store,
+        begin: (owner, input) => {
+          record.begins.push({
+            events: input.events,
+            lastEventId: input.lastEventId,
+          });
+          store.begin(owner, input);
+        },
+        ingest: (owner, event, epoch) => {
+          record.ingested.push(event);
+          store.ingest(owner, event, epoch);
+        },
+      } satisfies typeof store;
+    },
+  };
+});
+
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -257,6 +295,7 @@ afterEach(() => {
     container.remove();
   }
   mounted.length = 0;
+  liveStores.length = 0;
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -417,6 +456,16 @@ describe('ManagedTrajectoryView', () => {
       '[data-testid="trajectory-executions"]',
     );
     expect(executions?.textContent ?? '').not.toContain('glob');
+    // The executions projection filters foreign sessions too, so the rendered
+    // assertion alone survives deleting the view's guard. Pin the guard where
+    // it acts: the frame must never reach the store.
+    expect(
+      liveStores
+        .at(-1)!
+        .ingested.some((frame) =>
+          JSON.stringify(frame).includes('other-session'),
+        ),
+    ).toBe(false);
   });
 
   it('reloads history and re-bootstraps after stream_gap', async () => {
@@ -628,5 +677,214 @@ describe('ManagedTrajectoryView', () => {
     const container = await render(provider);
     await flush();
     expect(container.textContent).toContain('No records in this session yet.');
+  });
+
+  it('replays the bootstrap page into the live store', async () => {
+    const { provider } = stubProvider(HISTORY_EVENTS);
+    await render(provider);
+    await flush();
+    const begin = liveStores.at(-1)!.begins[0]!;
+    expect(begin.lastEventId).toBe(3);
+    // Replayed history frames carry no lifecycle metadata, so an empty replay
+    // renders identically; assert on what the store was actually handed.
+    const replay = JSON.stringify(begin.events);
+    expect(replay).toContain('read note.txt');
+    expect(replay).toContain('call-1');
+  });
+
+  it('renders nothing without a transcript surface', async () => {
+    const subscribeEvents = vi.fn(() => makeStream({}).iterable);
+    const provider = {
+      storageKey: 'tenant-a',
+      subscribeEvents,
+      diagnostics: { listActivity: vi.fn(async () => ACTIVITY_PAGE) },
+    } as unknown as ManagedAgentProvider;
+    const container = await render(provider);
+    await flush();
+    expect(
+      container.querySelector('[data-testid="trajectory-panel"]'),
+    ).toBeNull();
+    expect(subscribeEvents).not.toHaveBeenCalled();
+  });
+
+  it('reads history once and never subscribes without a live surface', async () => {
+    const getTranscript = vi.fn(async () => ({
+      events: HISTORY_EVENTS,
+      lastEventId: 3,
+      history: 'items' as const,
+    }));
+    const provider = {
+      storageKey: 'tenant-a',
+      getTranscript,
+      diagnostics: { listActivity: vi.fn(async () => ACTIVITY_PAGE) },
+    } as unknown as ManagedAgentProvider;
+    const container = await render(provider);
+    await flush();
+    // Only the window hook reads; the bootstrap read belongs to the live path.
+    expect(getTranscript).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-testid="trajectory-panel"]')?.textContent,
+    ).toContain('read note.txt');
+  });
+
+  it('lands a settle that arrives while the window is still loading', async () => {
+    const transcript = {
+      events: HISTORY_EVENTS,
+      lastEventId: 3,
+      history: 'items' as const,
+    };
+    let releaseFirst: (() => void) | undefined;
+    const getTranscript = vi.fn(() => {
+      if (getTranscript.mock.calls.length === 1) {
+        return new Promise<typeof transcript>((resolve) => {
+          releaseFirst = () => resolve(transcript);
+        });
+      }
+      return Promise.resolve(transcript);
+    });
+    const streams: StreamControl[] = [];
+    const subscribeEvents = vi.fn(
+      (_sessionId: string, options: StreamControl['options']) => {
+        const control = makeStream(options);
+        streams.push(control);
+        return control.iterable;
+      },
+    );
+    const provider = {
+      storageKey: 'tenant-a',
+      getTranscript,
+      subscribeEvents,
+      diagnostics: { listActivity: vi.fn(async () => ACTIVITY_PAGE) },
+    } as unknown as ManagedAgentProvider;
+    const container = await render(provider);
+    await flush();
+    // The window's first read is held in flight; the bootstrap read resolved,
+    // so the feed is up while the panel still reports loading.
+    expect(streams).toHaveLength(1);
+    const before = getTranscript.mock.calls.length;
+    await act(async () => {
+      streams[0]!.established();
+      streams[0]!.push(
+        event(
+          4,
+          'tool_started',
+          { toolCallId: 'call-2', toolName: 'glob' },
+          6000,
+        ),
+      );
+      streams[0]!.push(
+        event(
+          5,
+          'tool_completed',
+          { toolCallId: 'call-2', toolName: 'glob' },
+          9000,
+        ),
+      );
+      streams[0]!.push(event(6, 'completed', undefined, 9500));
+    });
+    await flush();
+    expect(getTranscript.mock.calls.length).toBe(before);
+    await act(async () => {
+      releaseFirst!();
+    });
+    await flush();
+    await flush();
+    // The held read started before the settlement, so it need not carry it.
+    expect(getTranscript.mock.calls.length).toBeGreaterThan(before);
+    expect(
+      container.querySelector('[data-testid="trajectory-panel"]'),
+    ).not.toBeNull();
+  });
+
+  it('ignores a settlement that resolves after the session switched', async () => {
+    const streamsBySession = new Map<string, StreamControl[]>();
+    const getTranscript = vi.fn(async (sessionId: string) => ({
+      events: sessionId === 's1' ? HISTORY_EVENTS : [],
+      lastEventId: sessionId === 's1' ? 3 : 0,
+      history: 'items' as const,
+    }));
+    let holdActivity = false;
+    let releaseActivity: (() => void) | undefined;
+    const listActivity = vi.fn(async () => {
+      if (holdActivity) {
+        holdActivity = false;
+        return new Promise<ToolsPage>((resolve) => {
+          releaseActivity = () => resolve(ACTIVITY_PAGE);
+        });
+      }
+      return ACTIVITY_PAGE;
+    });
+    const subscribeEvents = vi.fn(
+      (sessionId: string, options: StreamControl['options']) => {
+        const control = makeStream(options);
+        const list = streamsBySession.get(sessionId) ?? [];
+        list.push(control);
+        streamsBySession.set(sessionId, list);
+        return control.iterable;
+      },
+    );
+    const provider = {
+      storageKey: 'tenant-a',
+      getTranscript,
+      subscribeEvents,
+      diagnostics: { listActivity },
+    } as unknown as ManagedAgentProvider;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const view = (sessionId: string) => (
+      <I18nProvider language="en">
+        <ManagedTrajectoryView
+          provider={provider}
+          sessionId={sessionId}
+          clientId="client-1"
+          session={{ capabilities: SESSION_CAPABILITIES }}
+        />
+      </I18nProvider>
+    );
+    await act(async () => {
+      root.render(view('s1'));
+    });
+    await flush();
+    const s1Stream = streamsBySession.get('s1')![0]!;
+    await act(async () => {
+      s1Stream.established();
+      s1Stream.push(
+        event(
+          4,
+          'tool_started',
+          { toolCallId: 'call-2', toolName: 'glob' },
+          6000,
+        ),
+      );
+      s1Stream.push(
+        event(
+          5,
+          'tool_completed',
+          { toolCallId: 'call-2', toolName: 'glob' },
+          9000,
+        ),
+      );
+    });
+    await flush();
+    holdActivity = true;
+    await act(async () => {
+      s1Stream.push(event(6, 'completed', undefined, 9500));
+    });
+    await flush();
+    await act(async () => {
+      root.render(view('s2'));
+    });
+    await flush();
+    await flush();
+    const before = getTranscript.mock.calls.length;
+    await act(async () => {
+      releaseActivity!();
+    });
+    await flush();
+    await flush();
+    // s2 is idle by now, so a late bump from s1 would re-read its window.
+    expect(getTranscript.mock.calls.length).toBe(before);
   });
 });
