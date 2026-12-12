@@ -226,6 +226,10 @@ import {
 } from './stream-transport-retry.js';
 import { StreamInactivityTimeoutError } from './stream-guards.js';
 import {
+  createRecoveryChunkBuffer,
+  recoveryTerminalChunk,
+} from './recovery-chunks.js';
+import {
   collectToolCallIdsFromHistory,
   getFunctionCallFingerprint,
   normalizeModelToolCallIds,
@@ -5758,9 +5762,14 @@ export class LlmChat {
                 retryEvent.isContinuation === true,
                 onModelRequestDispatched,
               );
+              // Both escalation and continuation can roll back this attempt.
+              const deferred = createRecoveryChunkBuffer();
               for await (const chunk of stream) {
-                yield { type: StreamEventType.CHUNK, value: chunk };
+                if (!deferred.defer(chunk))
+                  yield { type: StreamEventType.CHUNK, value: chunk };
               }
+              for (const value of deferred.values)
+                yield { type: StreamEventType.CHUNK, value };
               return;
             } catch (error) {
               if (attemptState.params.config?.abortSignal?.aborted) throw error;
@@ -5863,6 +5872,7 @@ export class LlmChat {
               rollback: () => self.popPendingPartialAssistantTurn(),
             }))) {
               if (event.type === StreamEventType.RETRY) {
+                recoveryFinishReason = undefined;
                 yield event;
                 continue;
               }
@@ -6009,6 +6019,7 @@ export class LlmChat {
                 { type: StreamEventType.RETRY, isContinuation: true },
               )) {
                 if (event.type === StreamEventType.RETRY) {
+                  recoveryFinishReason = undefined;
                   yield event;
                   continue;
                 }
@@ -6029,21 +6040,14 @@ export class LlmChat {
               debugLogger.warn(
                 `Recovery attempt ${recoveryCount} failed: ${recoveryError}`,
               );
-              // Emit a synthetic finish-reason chunk so the UI gets a
-              // terminal signal (Finished event) instead of a partial
-              // response with no end marker. Uses STOP because partial
-              // chunks from prior successful iterations are already in
-              // the transcript and represent the user-visible response.
               yield {
                 type: StreamEventType.CHUNK,
-                value: {
-                  candidates: [
-                    {
-                      content: { role: 'model', parts: [] },
-                      finishReason: FinishReason.STOP,
-                    },
-                  ],
-                } as unknown as GenerateContentResponse,
+                value: recoveryTerminalChunk(
+                  recoveryFinishReason &&
+                    CLOSED_FINISH_REASONS.has(recoveryFinishReason)
+                    ? recoveryFinishReason
+                    : FinishReason.MAX_TOKENS,
+                ),
               };
               break;
             }

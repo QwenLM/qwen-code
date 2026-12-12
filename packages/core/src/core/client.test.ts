@@ -9436,6 +9436,34 @@ Other open files:
       });
     });
 
+    it.each([false, true])(
+      'leaves the truncated interaction open for the headless terminal result (skip next speaker=%s)',
+      async (skipNextSpeaker) => {
+        ownerFor('headless-truncated');
+        vi.mocked(mockConfig.getSkipNextSpeakerCheck).mockReturnValue(
+          skipNextSpeaker,
+        );
+        requireSchema();
+        mockTurnRunFn.mockImplementationOnce(function (this: {
+          finishReason?: string;
+        }) {
+          this.finishReason = 'MAX_TOKENS';
+          return textTurn('partial answer');
+        });
+
+        await run(
+          [{ text: 'return structured output' }],
+          'headless-truncated',
+          {
+            type: SendMessageType.UserQuery,
+            deferTruncatedInteractionEnd: true,
+          },
+        );
+
+        expect(tel.endInteractionSpan).not.toHaveBeenCalled();
+      },
+    );
+
     it('marks a JSON Schema invocation as failed when no structured output is produced', async () => {
       requireSchema();
       mockTurnRunFn.mockReturnValue(textTurn('plain text'));
@@ -13814,11 +13842,13 @@ Other open files:
         await run([{ text: 'Hi' }], 'prompt-stop-hook-host-options', {
           type: SendMessageType.UserQuery,
           interactionSpan,
+          deferTruncatedInteractionEnd: true,
         });
 
         expect(send.mock.calls[1][3]).toMatchObject({
           type: SendMessageType.Hook,
           interactionSpan,
+          deferTruncatedInteractionEnd: true,
         });
         expect(tel.startInteractionSpan).not.toHaveBeenCalled();
       });
@@ -14328,6 +14358,29 @@ Other open files:
             'prompt-admitted',
           );
           expect(getLastTurnRequestText().split(taggedContext)).toHaveLength(2);
+        });
+
+        it('records a blocked headless interaction as an error', async () => {
+          promptSubmitBus({
+            output: { decision: 'block', reason: 'not this one' },
+          });
+          const admission = await client.admitUserPrompt(
+            '/deploy prod',
+            'prompt-headless-blocked',
+          );
+          await run([{ text: 'expanded body' }], 'prompt-headless-blocked', {
+            type: SendMessageType.UserQuery,
+            submittedPrompt: '/deploy prod',
+            promptAdmission: admission,
+            deferTruncatedInteractionEnd: true,
+          });
+          expect(
+            mockInteractionTelemetry.endInteractionSpan,
+          ).toHaveBeenCalledWith('error', {
+            promptId: 'prompt-headless-blocked',
+            errorMessage: 'not this one',
+          });
+          expect(mockTurnRunFn).not.toHaveBeenCalled();
         });
 
         it('blocks the send with the admission verdict before any model call', async () => {

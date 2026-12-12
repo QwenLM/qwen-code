@@ -89,7 +89,10 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { Content, Part, PartListUnion } from '@google/genai';
 import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
-import type { JsonOutputAdapterInterface } from './nonInteractive/io/BaseJsonOutputAdapter.js';
+import {
+  extractTextFromBlocks,
+  type JsonOutputAdapterInterface,
+} from './nonInteractive/io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
 import type { ControlService } from './nonInteractive/control/ControlService.js';
@@ -548,6 +551,8 @@ export async function runNonInteractive(
     const ownsModSession = options.modSession === undefined;
     // The prompt's turn, from its admission to its answer or its exit.
     let modTurn: ModTurn | undefined;
+    const completeForegroundModTurn = (failure?: string) =>
+      failure === undefined ? modTurn?.complete() : modTurn?.complete('error');
     const unsubscribeRecordingFailure = ownsAdapter
       ? subscribeToHeadlessChatRecordingFailures(config, adapter)
       : undefined;
@@ -599,11 +604,38 @@ export async function runNonInteractive(
         oneShotMemoryWindow.signal,
       ).finally(() => clearTimeout(oneShotMemoryWindowTimer));
     };
+    const truncationMessage = 'Response truncated due to token limits.';
+    const deferredTeammateSpans = new Map<
+      string,
+      NonNullable<ReturnType<typeof getActiveInteractionSpan>>
+    >();
+    const endDeferredTeammateSpans = (
+      status: 'ok' | 'error' | 'cancelled',
+      errorMessage?: string,
+    ) => {
+      for (const [promptId, owner] of deferredTeammateSpans) {
+        if (getActiveInteractionSpan(promptId) === owner) {
+          endInteractionSpan(status, {
+            promptId,
+            ...(errorMessage && { errorMessage }),
+            ...(errorMessage === truncationMessage && {
+              errorType: 'max_tokens',
+            }),
+          });
+        }
+      }
+      deferredTeammateSpans.clear();
+    };
     let resultEmitted = false;
     const emitResult = async (
       result: Parameters<JsonOutputAdapterInterface['emitResult']>[0],
     ): Promise<void> => {
       try {
+        if (!abortController.signal.aborted || budgetEnforcer.getExceeded())
+          endDeferredTeammateSpans(
+            result.isError ? 'error' : 'ok',
+            result.errorMessage,
+          );
         await settleBeforeTerminalOutput();
         // Fire the callback only after a successful emit. The continue caller
         // (session.ts) uses it to mark the result as delivered and swallow any
@@ -677,6 +709,14 @@ export async function runNonInteractive(
         promptId: activeInteractionPromptId,
         ...metadata,
       });
+    };
+    const endTruncatedInteraction = (errorMessage: string | undefined) => {
+      if (errorMessage !== undefined) {
+        endActiveInteraction('error', {
+          errorMessage,
+          errorType: 'max_tokens',
+        });
+      }
     };
 
     const llmClient = config.getLlmClient();
@@ -893,6 +933,10 @@ export async function runNonInteractive(
     const cancelWorkflowRuns = () =>
       cancelAndSettleWorkflowRuns(config.getWorkflowRunRegistry());
     const exitForSessionTurnLimit = async (): Promise<never> => {
+      endActiveInteraction('error', {
+        errorMessage: 'max turns exhausted',
+        errorType: 'max_turns',
+      });
       await failClosedActiveGoalTurn(
         'Headless Goal stopped after the session turn limit',
       );
@@ -1714,6 +1758,9 @@ export async function runNonInteractive(
         continueSendType ??
         options.sendMessageType ??
         SendMessageType.UserQuery;
+      const tracksForegroundTruncation =
+        initialSendType === SendMessageType.UserQuery ||
+        options.continueInterrupted === true;
       if (
         !activeGoalTurn &&
         !commandReplied &&
@@ -1886,24 +1933,31 @@ export async function runNonInteractive(
       // text" error: the user/operator gets a hint of what the model
       // actually said instead of a static, context-free message.
       let plainTextPreview = '';
+      let foregroundRoundText = '';
+      let foregroundStopMessage: string | undefined;
       const PLAIN_TEXT_PREVIEW_LIMIT = 200;
       let loopDetected = false;
       let loopDetectedMessage = formatLoopDetectedMessage(undefined);
 
-      // Shared terminal block for the structured-output success
-      // contract. Both the main-turn loop and the drain-turn post-loop
+      // Shared terminal block when a structured submission ends the run.
+      // Both the main-turn loop and the drain-turn post-loop
       // previously reproduced this block verbatim
       // (`registry.abortAll()` → bounded holdback for in-flight
       // background-task `task_notification` events → flush localQueue →
-      // finalize one-shot monitors → `adapter.emitResult` → return 0).
+      // finalize one-shot monitors → `adapter.emitResult`).
       // `finalizeOneShotMonitors` is idempotent (the
       // `oneShotMonitorsFinalized` guard makes the second call a
       // no-op), so unconditional invocation is safe even when the drain
       // path already finalized monitors before reaching here.
-      const emitStructuredSuccess = async (): Promise<0> => {
-        await modTurn?.complete();
+      const emitStructuredResult = async (
+        errorMessage: string | undefined,
+        { fromDrain = false }: { fromDrain?: boolean } = {},
+      ): Promise<0 | 1> => {
+        const isError = errorMessage !== undefined;
+        if (!fromDrain) await completeForegroundModTurn(errorMessage);
         const owner = captureActiveInteractionOwner();
         if (
+          (!isError || fromDrain) &&
           owner &&
           getActiveInteractionSpan(activeInteractionPromptId) === owner
         ) {
@@ -1921,11 +1975,13 @@ export async function runNonInteractive(
               'tool_call',
             );
           }
-          endActiveInteraction('ok');
         }
+        // A valid drain reply completed its own interaction even if the
+        // foreground truncation makes the overall command fail.
+        if (!isError || fromDrain) endActiveInteraction('ok');
         await failClosedActiveGoalTurn(
-          'Headless Goal ended with structured output',
-          GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
+          errorMessage ?? 'Headless Goal ended with structured output',
+          isError ? undefined : GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
         );
         registry.abortAll();
         await cancelWorkflowRuns();
@@ -1952,15 +2008,16 @@ export async function runNonInteractive(
             ? uiTelemetryService.getMetrics()
             : undefined;
         await emitResult({
-          isError: false,
+          isError,
           durationMs: Date.now() - startTime,
           apiDurationMs: totalApiDurationMs,
           numTurns: turnCount,
           usage,
           stats,
-          structuredResult: structuredSubmission,
+          errorMessage,
+          structuredResult: isError ? undefined : structuredSubmission,
         });
-        return 0;
+        return isError ? 1 : 0;
       };
 
       const emitLoopDetectedResult = async (): Promise<1> => {
@@ -2094,8 +2151,8 @@ export async function runNonInteractive(
        * directly (it's session-scoped on purpose: whichever turn
        * captures it terminates the run). The caller is responsible for
        * acting on a non-undefined `structuredSubmission` after the
-       * helper returns (main-turn → emitStructuredSuccess(); drain-turn
-       * → return so the post-drain code emits success).
+       * helper returns (the foreground and drain paths both use
+       * emitStructuredResult, including any foreground truncation).
        */
       // Fresh map per call today; copy so a future cached accessor cannot
       // turn this run's cross-turn recording into shared-state mutation.
@@ -2254,6 +2311,7 @@ export async function runNonInteractive(
             onRoundStart: (round) => {
               roundStartedAt = Date.now();
               attemptPreviewLength = plainTextPreview.length;
+              if (scope.tracksPreview) foregroundStopMessage = undefined;
               scope.onRoundStart(round);
               adapter.startAssistantMessage();
             },
@@ -2302,6 +2360,16 @@ export async function runNonInteractive(
                 }
                 loopDetected = true;
               }
+              if (scope.tracksPreview) {
+                if (event.type === LlmEventType.SessionTokenLimitExceeded) {
+                  foregroundStopMessage = event.value.message;
+                } else if (
+                  event.type === LlmEventType.UserPromptSubmitBlocked
+                ) {
+                  foregroundStopMessage =
+                    event.value.reason || 'User prompt blocked.';
+                }
+              }
               if (event.type === LlmEventType.Error) {
                 const errorText = parseAndFormatApiError(
                   event.value.error,
@@ -2316,7 +2384,12 @@ export async function runNonInteractive(
             },
             onRoundEnd: () => {
               captureActiveInteractionOwner();
-              adapter.finalizeAssistantMessage();
+              const message = adapter.finalizeAssistantMessage();
+              if (scope.tracksPreview) {
+                foregroundRoundText = extractTextFromBlocks(
+                  message.message.content,
+                );
+              }
               totalApiDurationMs += Date.now() - roundStartedAt;
             },
             nextRound: scope.nextRound,
@@ -2425,6 +2498,8 @@ export async function runNonInteractive(
       // teammate id would drop every later foreground send from the ledger for
       // the rest of the run (R8-F2).
       let teammateTurnActive = false;
+      let truncationError: string | undefined;
+      let truncatedForegroundText: string | undefined;
       while (true) {
         // Drain pending teammate messages into the conversation.
         // sendMessageStream only reads currentMessages[0].parts,
@@ -2487,7 +2562,12 @@ export async function runNonInteractive(
         }
         if (isTeammateTurn && sendType === SendMessageType.Teammate) {
           selectActiveInteraction(currentPromptId);
-          endActiveInteraction('ok');
+          if (truncationError === undefined) {
+            endActiveInteraction('ok');
+          } else {
+            const owner = captureActiveInteractionOwner();
+            if (owner) deferredTeammateSpans.set(currentPromptId, owner);
+          }
           currentPromptId = `${prompt_id}/teammate/${turnCount}`;
           teammateTurnActive = true;
         } else if (!teammateTurnActive) {
@@ -2507,6 +2587,9 @@ export async function runNonInteractive(
         const roundOptions: SendMessageOptions = {
           type: sendType,
           modelOverride,
+          ...(tracksForegroundTruncation && {
+            deferTruncatedInteractionEnd: true,
+          }),
           ...(options.fromTool && { skipUserPromptSubmit: true }),
           workflowModeEligible:
             isFirstTurn &&
@@ -2635,10 +2718,34 @@ export async function runNonInteractive(
               tracksPreview: true,
             },
           );
+          // A Goal continuation or teammate-triggered leader reply can
+          // replace the final answer. Tool rounds and the notification drain
+          // do not decide the exit status.
+          if (foregroundStopMessage !== undefined) {
+            truncationError = undefined;
+            truncatedForegroundText = undefined;
+            endActiveInteraction('error', {
+              errorMessage: foregroundStopMessage,
+            });
+          } else if (
+            (result.reason === 'completed' ||
+              result.reason === 'surface_ended' ||
+              result.reason === 'hook_stopped' ||
+              result.reason === 'tool_ended_turn') &&
+            tracksForegroundTruncation
+          ) {
+            truncationError =
+              result.turn?.finishReason === 'MAX_TOKENS'
+                ? truncationMessage
+                : undefined;
+            truncatedForegroundText =
+              truncationError === undefined ? undefined : foregroundRoundText;
+          }
           switch (result.reason) {
             case 'surface_ended':
+              endTruncatedInteraction(truncationError);
               // Awaited, so the run's finally closes the Mods after it.
-              return await emitStructuredSuccess();
+              return await emitStructuredResult(truncationError);
             case 'duplicate_provider_call':
               loopDetectedMessage = emitLoopDetectedMessage(
                 config,
@@ -2662,14 +2769,21 @@ export async function runNonInteractive(
             case 'tool_ended_turn': {
               shouldFinalizeTurn = true;
               if (!activeGoalTurn) break;
-              await modTurn?.complete();
+              await completeForegroundModTurn(
+                foregroundStopMessage ?? truncationError,
+              );
               llmClient.addHistory({ role: 'user', parts: result.parts ?? [] });
               await config.getChatRecordingService?.()?.flush();
               await finishGoalTurn(activeGoalTurn);
               activeGoalTurn = undefined;
               selectActiveInteraction(currentPromptId);
-              endActiveInteraction('ok');
               const nextGoalTurn = queuedGoalTurns.shift();
+              if (
+                foregroundStopMessage === undefined &&
+                (nextGoalTurn || truncationError === undefined)
+              ) {
+                endActiveInteraction('ok');
+              }
               if (nextGoalTurn) {
                 teammateTurnActive = false;
                 activeGoalTurn = nextGoalTurn;
@@ -2697,8 +2811,10 @@ export async function runNonInteractive(
           // The turn ended; a subsequent foreground turn must not inherit a
           // teammate turn's registered prompt id (R8-F2).
           teammateTurnActive = false;
-          await modTurn?.complete();
           if (activeGoalTurn) {
+            await completeForegroundModTurn(
+              foregroundStopMessage ?? truncationError,
+            );
             const completedGoalTurn = activeGoalTurn;
             await config.getChatRecordingService?.()?.flush();
             await finishGoalTurn(completedGoalTurn);
@@ -2706,8 +2822,13 @@ export async function runNonInteractive(
               activeGoalTurn = undefined;
             }
             selectActiveInteraction(currentPromptId);
-            endActiveInteraction('ok');
             const nextGoalTurn = queuedGoalTurns.shift();
+            if (
+              foregroundStopMessage === undefined &&
+              (nextGoalTurn || truncationError === undefined)
+            ) {
+              endActiveInteraction('ok');
+            }
             if (nextGoalTurn) {
               activeGoalTurn = nextGoalTurn;
               markGoalTurnDelivered(nextGoalTurn);
@@ -2802,6 +2923,14 @@ export async function runNonInteractive(
             continue;
           }
 
+          // No foreground continuation can replace this answer now. Close
+          // the foreground span before drain rounds select their own spans.
+          await completeForegroundModTurn(
+            foregroundStopMessage ?? truncationError,
+          );
+          endTruncatedInteraction(truncationError);
+
+          let lastDrainReplyTruncated = false;
           // Drain-turns count toward getMaxSessionTurns() for symmetry with the main
           // loop — otherwise a looping cron or a model that keeps replying to
           // notifications could exceed the cap silently in headless runs.
@@ -2923,6 +3052,9 @@ export async function runNonInteractive(
                 tracksPreview: false,
               },
             );
+            lastDrainReplyTruncated =
+              firstOptions.type === SendMessageType.Notification &&
+              result.turn?.finishReason === 'MAX_TOKENS';
             if (result.reason === 'duplicate_provider_call') {
               loopDetectedMessage = emitLoopDetectedMessage(
                 config,
@@ -3109,7 +3241,7 @@ export async function runNonInteractive(
             if (loopDetected) return await emitLoopDetectedResult();
             // A drain-turn structured_output captured the terminal
             // contract — bail out of the holdback loop early and let the
-            // post-loop code emit the success result.
+            // post-loop code emit the terminal result.
             if (structuredSubmission !== undefined) break;
             // Wait for every background task's terminal notification, not
             // just the running ones: cancel() marks status 'cancelled'
@@ -3146,15 +3278,14 @@ export async function runNonInteractive(
               ? uiTelemetryService.getMetrics()
               : undefined;
 
-          // A drain-turn structured_output captured the terminal contract
-          // — emit the structured success envelope rather than falling
-          // through to the "Model produced plain text..." failure path.
-          // Same helper as the main-turn path; recomputes its own
-          // metrics snapshot after the holdback so any task notifications
-          // that landed during shutdown contribute to the totals.
+          // Drain submissions use the same shutdown and terminal result as
+          // foreground submissions, including any existing truncation error.
           if (structuredSubmission !== undefined) {
             // Awaited, so the run's finally closes the Mods after it.
-            return await emitStructuredSuccess();
+            return await emitStructuredResult(
+              foregroundStopMessage ?? truncationError,
+              { fromDrain: true },
+            );
           }
 
           // --json-schema contract: the model MUST terminate via the
@@ -3163,7 +3294,8 @@ export async function runNonInteractive(
           // returning whatever free-form summary the adapter collected.
           // Returning a non-zero exit code (rather than throwing) avoids
           // the outer catch re-emitting the result a second time.
-          if (config.getJsonSchema()) {
+          let errorMessage = foregroundStopMessage ?? truncationError;
+          if (errorMessage === undefined && config.getJsonSchema()) {
             // Enrich the static contract message with diagnostic context:
             // turn count (how many tries the model got) + a preview of
             // what it actually said (truncated). Operators debugging a
@@ -3175,34 +3307,31 @@ export async function runNonInteractive(
                   plainTextPreview.length >= PLAIN_TEXT_PREVIEW_LIMIT ? '+' : ''
                 } chars): ${JSON.stringify(previewSnippet)}.`
               : '';
-            const errorMessage =
+            errorMessage =
               `Model produced plain text instead of calling the structured_output tool as required by --json-schema after ${turnCount} turn(s).` +
               previewSuffix;
             endActiveInteraction('error', {
               errorMessage: 'model did not produce structured output',
               errorType: 'structured_output_missing',
             });
-            await emitResult({
-              isError: true,
-              durationMs: Date.now() - startTime,
-              apiDurationMs: totalApiDurationMs,
-              numTurns: turnCount,
-              errorMessage,
-              usage,
-              stats,
-            });
-            return 1;
           }
 
           await emitResult({
-            isError: false,
+            isError: errorMessage !== undefined,
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
+            errorMessage,
+            ...(lastDrainReplyTruncated
+              ? { summary: foregroundRoundText }
+              : {}),
+            ...(!config.getJsonSchema() && truncatedForegroundText
+              ? { partialText: truncatedForegroundText }
+              : {}),
             usage,
             stats,
           });
-          return 0;
+          return errorMessage === undefined ? 0 : 1;
         }
       }
     } catch (error) {
@@ -3347,6 +3476,7 @@ export async function runNonInteractive(
         outputFormat === OutputFormat.TEXT ? t : undefined,
       );
     } finally {
+      endDeferredTeammateSpans('cancelled');
       // A prompt a Mod submitted that this run did not start does not wait
       // for the next one, which a stream-json session runs on the same Mods.
       modSession?.discardSubmittedPrompts();

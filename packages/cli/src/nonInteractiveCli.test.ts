@@ -4,30 +4,38 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+// Keep this import first so its mocks are registered before importing core.
+import {
+  addAgentOutputMessageAttributesSpy,
+  createNonInteractiveCliTestFixture,
+  createStreamFromEvents,
+  endInteractionSpanSpy,
+  getActiveInteractionSpanSpy,
+  interactionSpan,
+  mockCommandServiceCreate,
+  mockGetCommands,
+  runVisionBridgeSpy,
+  setupMetricsMock,
+  useSharedLoopWithModToolHooks,
+} from './non-interactive-cli.test-support.js';
+
 import type {
-  ChatRecord,
   Config,
   CronJob,
-  GoalJournal,
   GoalRuntime,
   GoalSnapshotV2,
-  GoalStateRecordPayloadV2,
   GoalTurnPermit,
   ToolCallRequestInfo,
   ToolCallResponseInfo,
   ToolRegistry,
   ServerLlmStreamEvent,
-  SessionMetrics,
   WorkflowApprovalRequestCallback,
   WorkflowRunCompletionCallback,
 } from '@qwen-code/qwen-code-core';
 import type { CLIMessage, CLIUserMessage } from './nonInteractive/types.js';
 import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
 import {
-  executeToolCall,
-  isTelemetrySdkInitialized,
   ToolErrorType,
-  shutdownTelemetry,
   LlmEventType,
   Kind,
   OutputFormat,
@@ -52,7 +60,6 @@ import {
   ToolConfirmationOutcome,
   ToolNames,
   PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE,
-  createGoalRuntime,
   GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
   GOAL_PAUSE_REASON_USER_INTERRUPT,
   goalPauseReasonForHeadlessFailure,
@@ -61,8 +68,9 @@ import {
   LlmClient,
 } from '@qwen-code/qwen-code-core';
 import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
-import type { Content, Part } from '@google/genai';
+import { FinishReason, type Content, type Part } from '@google/genai';
 import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
+import { Turn } from '@qwen-code/qwen-code-core/core/turn.js';
 import { LoopEventBus } from '@qwen-code/qwen-code-core/event-bus/bus.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { EventEmitter, getEventListeners } from 'node:events';
@@ -100,86 +108,10 @@ import { SkillCommandLoader } from './services/SkillCommandLoader.js';
 import type { ICommandLoader } from './services/types.js';
 import { frameModPrompt } from './services/mod-prompt-frame.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
-import {
-  _resetCleanupFunctionsForTest,
-  runExitCleanup,
-} from './utils/cleanup.js';
+import { runExitCleanup } from './utils/cleanup.js';
 import { cleanupReviewWorktreeLeases } from './services/review-worktree-lease.js';
-import {
-  AlreadyReportedError,
-  _resetExitLatchForTest,
-} from './utils/errors.js';
+import { AlreadyReportedError } from './utils/errors.js';
 import { expectWithinLatencyBudget } from './test-utils/latency-budget.js';
-
-// Mock core modules
-const runVisionBridgeSpy = vi.hoisted(() => vi.fn());
-const endInteractionSpanSpy = vi.hoisted(() => vi.fn());
-const getActiveInteractionSpanSpy = vi.hoisted(() => vi.fn());
-const addAgentOutputMessageAttributesSpy = vi.hoisted(() => vi.fn());
-const interactionSpan = vi.hoisted(() => ({}));
-vi.mock('./ui/hooks/atCommandProcessor.js');
-vi.mock('./services/review-worktree-lease.js', () => ({
-  cleanupReviewWorktreeLeases: vi.fn(),
-}));
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-
-  class MockChatRecordingService {
-    initialize = vi.fn();
-    recordMessage = vi.fn();
-    recordMessageTokens = vi.fn();
-    recordToolCalls = vi.fn();
-  }
-
-  return {
-    ...original,
-    executeToolCall: vi.fn(),
-    runVisionBridge: runVisionBridgeSpy,
-    addAgentOutputMessageAttributes: addAgentOutputMessageAttributesSpy,
-    endInteractionSpan: endInteractionSpanSpy,
-    getActiveInteractionSpan: getActiveInteractionSpanSpy,
-    shutdownTelemetry: vi.fn(),
-    isTelemetrySdkInitialized: vi.fn().mockReturnValue(true),
-    ChatRecordingService: MockChatRecordingService,
-    uiTelemetryService: {
-      getMetrics: vi.fn(),
-      getMetricsForSession: vi.fn(),
-    },
-  };
-});
-
-const mockGetCommands = vi.hoisted(() => vi.fn());
-const mockGetCommandsForMode = vi.hoisted(() => vi.fn());
-const mockCommandServiceCreate = vi.hoisted(() => vi.fn());
-vi.mock('./services/CommandService.js', () => ({
-  CommandService: {
-    create: mockCommandServiceCreate,
-  },
-}));
-
-function createGoalJournal(): GoalJournal {
-  return {
-    getTranscriptCursor: () => ({ recordId: null }),
-    async recordGoalState(
-      recordUuid: string,
-      payload: GoalStateRecordPayloadV2,
-    ): Promise<ChatRecord> {
-      return {
-        uuid: recordUuid,
-        parentUuid: null,
-        sessionId: 'test-session-id',
-        timestamp: new Date(0).toISOString(),
-        type: 'system',
-        subtype: 'goal_state',
-        provenance: 'goal_control',
-        cwd: '/test/project',
-        version: 'test',
-        systemPayload: structuredClone(payload),
-      };
-    },
-  };
-}
 
 describe('skipHeadlessLoopSentinel', () => {
   it('deletes a recurring session loop.md sentinel job so sessionSize reaches 0', () => {
@@ -316,267 +248,26 @@ describe('runNonInteractive', () => {
   let goalRuntime: GoalRuntime;
 
   beforeEach(async () => {
-    // Reset module-level state from any prior test in this file. Without
-    // these resets the once-set exit latch parks subsequent JSON-mode
-    // handleError tests in the never-resolving promise (5s vitest timeout).
-    _resetCleanupFunctionsForTest();
-    _resetExitLatchForTest();
-
-    mockCoreExecuteToolCall = vi.mocked(executeToolCall);
-    runVisionBridgeSpy.mockReset();
-    endInteractionSpanSpy.mockReset();
-    addAgentOutputMessageAttributesSpy.mockReset();
-    getActiveInteractionSpanSpy.mockReset();
-    getActiveInteractionSpanSpy.mockReturnValue(interactionSpan);
-    mockShutdownTelemetry = vi.mocked(shutdownTelemetry);
-    vi.mocked(isTelemetrySdkInitialized).mockReturnValue(true);
-    mockGetDebugResponses = vi.fn().mockReturnValue([]);
-    goalRuntime = createGoalRuntime({ journal: createGoalJournal() });
-    mockGetCommandsForMode.mockImplementation((mode: ExecutionMode) =>
-      filterCommandsForMode(mockGetCommands(), mode),
-    );
-    mockCommandServiceCreate.mockResolvedValue({
-      getCommands: mockGetCommands,
-      getCommandsForMode: mockGetCommandsForMode,
-    });
-
-    processStdoutSpy = vi
-      .spyOn(process.stdout, 'write')
-      .mockImplementation(() => true);
-    processStderrSpy = vi
-      .spyOn(process.stderr, 'write')
-      .mockImplementation(() => true);
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`process.exit(${code}) called`);
-    });
-
-    mockToolRegistry = {
-      getTool: vi.fn(),
-      getFunctionDeclarations: vi.fn().mockReturnValue([]),
-      getAllToolNames: vi.fn().mockReturnValue([]),
-      isDeferredAndHidden: vi.fn().mockReturnValue(false),
-    } as unknown as ToolRegistry;
-
-    mockBackgroundTaskRegistry = {
-      setNotificationCallback: vi.fn(),
-      setRegisterCallback: vi.fn(),
-      getAll: vi.fn().mockReturnValue([]),
-      hasUnfinalizedTasks: vi.fn().mockReturnValue(false),
-      abortAll: vi.fn(),
-    };
-
-    mockWorkflowRunRegistry = {
-      setCompletionCallback: vi.fn(),
-      setApprovalRequestCallback: vi.fn(),
-      hasRunningEntries: vi.fn().mockReturnValue(false),
-      list: vi.fn().mockReturnValue([]),
-      getHandle: vi.fn(),
-      abortAll: vi.fn(),
-    };
-
-    mockMonitorRegistry = {
-      setNotificationCallback: vi.fn(),
-      setRegisterCallback: vi.fn(),
-      getRunning: vi.fn().mockReturnValue([]),
-      get: vi.fn().mockReturnValue({ status: 'running' }),
-      abortAll: vi.fn(),
-    };
-
-    mockLlmClient = {
-      sendMessageStream: vi.fn(),
-      admitUserPrompt: vi.fn(),
-      consumePendingMemoryTaskPromises: vi.fn().mockReturnValue([]),
-      getPendingMemoryTaskPromises: vi.fn().mockReturnValue([]),
-      removePendingMemoryTaskPromises: vi.fn(),
-      recordCompletedToolCall: vi.fn(),
-      addHistory: vi.fn(),
-      stripOrphanedUserEntriesFromHistory: vi.fn(),
-      getChatRecordingService: vi.fn(() => ({
-        initialize: vi.fn(),
-        recordMessage: vi.fn(),
-        recordMessageTokens: vi.fn(),
-        recordToolCalls: vi.fn(),
-      })),
-      getChat: vi.fn(() => ({})),
-      getHistoryToolCallFingerprints: vi.fn(() => new Map<string, string>()),
-    };
-
-    let currentModel = 'test-model';
-
-    mockConfig = {
-      initialize: vi.fn().mockResolvedValue(undefined),
-      getApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
-      getLlmClient: vi.fn().mockReturnValue(mockLlmClient),
-      getChatRecordingService: vi.fn().mockReturnValue({
-        readActiveTranscriptChain: vi.fn().mockResolvedValue([]),
-        flush: vi.fn().mockResolvedValue(undefined),
-        finalize: vi.fn().mockResolvedValue(undefined),
-      }),
-      getToolRegistry: vi.fn().mockReturnValue(mockToolRegistry),
-      getMaxSessionTurns: vi.fn().mockReturnValue(10),
-      getMaxWallTimeSeconds: vi.fn().mockReturnValue(-1),
-      getMaxToolCalls: vi.fn().mockReturnValue(-1),
-      getProjectRoot: vi.fn().mockReturnValue('/test/project'),
-      getTargetDir: vi.fn().mockReturnValue('/test/project'),
-      getMcpServers: vi.fn().mockReturnValue(undefined),
-      getCliVersion: vi.fn().mockReturnValue('test-version'),
-      storage: {
-        getProjectTempDir: vi.fn().mockReturnValue('/test/project/.gemini/tmp'),
-      },
-      getIdeMode: vi.fn().mockReturnValue(false),
-      getFullContext: vi.fn().mockReturnValue(false),
-      getContentGeneratorConfig: vi.fn().mockReturnValue({}),
-      getDebugMode: vi.fn().mockReturnValue(false),
-      getOutputFormat: vi.fn().mockReturnValue('text'),
-      getJsonSchema: vi.fn().mockReturnValue(undefined),
-      getFolderTrustFeature: vi.fn().mockReturnValue(false),
-      getFolderTrust: vi.fn().mockReturnValue(false),
-      isTrustedFolder: vi.fn().mockReturnValue(true),
-      getIncludePartialMessages: vi.fn().mockReturnValue(false),
-      getSessionId: vi.fn().mockReturnValue('test-session-id'),
-      getModel: vi.fn(() => currentModel),
-      setModel: vi.fn(async (model: string) => {
-        currentModel = model;
-      }),
-      getExperimentalZedIntegration: vi.fn().mockReturnValue(false),
-      isInteractive: vi.fn().mockReturnValue(false),
-      getHookSystem: vi.fn().mockReturnValue(undefined),
-      isCronEnabled: vi.fn().mockReturnValue(false),
-      getCronScheduler: vi.fn().mockReturnValue(null),
-      getTeamManager: vi.fn().mockReturnValue(null),
-      onTeamManagerChange: vi.fn(),
-      setModelInvocableCommandsProvider: vi.fn(),
-      setModelInvocableCommandsExecutor: vi.fn(),
-      getAutoSkillEnabled: vi.fn().mockReturnValue(false),
-      getDisabledSlashCommands: vi.fn().mockReturnValue([]),
-      getGoalRuntime: vi.fn(() => goalRuntime),
-      getGoalRuntimeReady: vi.fn(async () => goalRuntime),
-      bindGoalTurnHost: vi.fn((host) => goalRuntime.bindHost(host)),
-      getBackgroundTaskRegistry: vi
-        .fn()
-        .mockReturnValue(mockBackgroundTaskRegistry),
-      getMonitorRegistry: vi.fn().mockReturnValue(mockMonitorRegistry),
-      getWorkflowRunRegistry: vi.fn().mockReturnValue(mockWorkflowRunRegistry),
-      // Phase C: headless --resume reads the resumed session + sidecar to
-      // restore worktree context. These tests don't exercise resume, so
-      // return undefined to short-circuit the helper.
-      getResumedSessionData: vi.fn().mockReturnValue(undefined),
-      // Phase D-1: nonInteractiveCli calls this on every prompt to pick
-      // up the one-shot startup-worktree notice (set by llm.tsx
-      // when --worktree was passed). These tests don't exercise the
-      // --worktree flag, so return null to short-circuit injection
-      // and let the resume-restore branch run.
-      consumePendingStartupWorktreeNotice: vi.fn().mockReturnValue(null),
-      loadPausedBackgroundAgents: vi.fn().mockResolvedValue([]),
-      consumePendingRecoveredAgentsNotice: vi.fn().mockReturnValue(null),
-    } as unknown as Config;
-
-    mockSettings = {
-      system: { path: '', settings: {} },
-      systemDefaults: { path: '', settings: {} },
-      user: { path: '', settings: {} },
-      workspace: { path: '', settings: {} },
-      errors: [],
-      setValue: vi.fn(),
-      merged: {
-        security: {
-          auth: {
-            enforcedType: undefined,
-          },
-        },
-      },
-      isTrusted: true,
-      migratedInMemoryScopes: new Set(),
-      forScope: vi.fn(),
-      computeMergedSettings: vi.fn(),
-    } as unknown as LoadedSettings;
-
-    const { handleAtCommand } = await import(
-      './ui/hooks/atCommandProcessor.js'
-    );
-    vi.mocked(handleAtCommand).mockImplementation(async ({ query }) => ({
-      processedQuery: [{ text: query }],
-      shouldProceed: true,
-    }));
+    ({
+      mockConfig,
+      mockSettings,
+      mockToolRegistry,
+      mockBackgroundTaskRegistry,
+      mockWorkflowRunRegistry,
+      mockMonitorRegistry,
+      mockCoreExecuteToolCall,
+      mockShutdownTelemetry,
+      processStdoutSpy,
+      processStderrSpy,
+      mockLlmClient,
+      mockGetDebugResponses,
+      goalRuntime,
+    } = await createNonInteractiveCliTestFixture());
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
-
-  // With Mod tool hooks the shared loop runs each call through
-  // `executeToolCall`, which these tests mock.
-  function useSharedLoopWithModToolHooks(): void {
-    vi.spyOn(ModSession, 'create').mockReturnValue({
-      initialize: vi.fn().mockResolvedValue(undefined),
-      close: vi.fn().mockResolvedValue(undefined),
-      flushOutput: vi.fn().mockResolvedValue(undefined),
-      flushLogs: vi.fn(),
-      syncSession: vi.fn().mockResolvedValue(undefined),
-      hasToolHooks: true,
-      toolCall: () => undefined,
-      submitPrompt: vi.fn(async (text: string) => ({ text })),
-      takeSubmittedPrompt: () => undefined,
-      discardSubmittedPrompts: () => {},
-      notePersonPrompt: vi.fn(),
-    } as unknown as ModSession);
-  }
-
-  /**
-   * Creates a default mock SessionMetrics object.
-   * Can be overridden in individual tests if needed.
-   */
-  function createMockMetrics(
-    overrides?: Partial<SessionMetrics>,
-  ): SessionMetrics {
-    return {
-      models: {},
-      tools: {
-        totalCalls: 0,
-        totalSuccess: 0,
-        totalFail: 0,
-        totalDurationMs: 0,
-        totalDecisions: {
-          accept: 0,
-          reject: 0,
-          modify: 0,
-          auto_accept: 0,
-        },
-        byName: {},
-      },
-      files: {
-        totalLinesAdded: 0,
-        totalLinesRemoved: 0,
-      },
-      skills: {
-        totalCalls: 0,
-        totalSuccess: 0,
-        totalFail: 0,
-        byName: {},
-      },
-      ...overrides,
-    };
-  }
-
-  /**
-   * Sets up the default mock for uiTelemetryService.getMetrics().
-   * Should be called in beforeEach or at the start of tests that need metrics.
-   */
-  function setupMetricsMock(overrides?: Partial<SessionMetrics>): void {
-    const mockMetrics = createMockMetrics(overrides);
-    vi.mocked(uiTelemetryService.getMetrics).mockReturnValue(mockMetrics);
-    vi.mocked(uiTelemetryService.getMetricsForSession).mockReturnValue(
-      mockMetrics,
-    );
-  }
-
-  async function* createStreamFromEvents(
-    events: ServerLlmStreamEvent[],
-  ): AsyncGenerator<ServerLlmStreamEvent> {
-    for (const event of events) {
-      yield event;
-    }
-  }
 
   it.each([
     { reason: 'SIGINT', stderr: 'once' },
@@ -3432,50 +3123,68 @@ describe('runNonInteractive', () => {
     });
   });
 
-  it('records the headless register when a Goal run ends with structured output', async () => {
-    useSharedLoopWithModToolHooks();
-    setupMetricsMock();
-    mockGetCommands.mockReturnValue([goalCommand]);
-    await prepareGoalState('paused');
-    (mockConfig.getJsonSchema as Mock).mockReturnValue({
-      type: 'object',
-      properties: { summary: { type: 'string' } },
-    });
-    (mockConfig.getOutputFormat as Mock).mockReturnValue(OutputFormat.JSON);
-    mockCoreExecuteToolCall.mockResolvedValue({
-      responseParts: [{ text: 'ok' }],
-    });
-    mockLlmClient.sendMessageStream.mockImplementation(() =>
-      createStreamFromEvents([
-        {
-          type: LlmEventType.ToolCallRequest,
-          value: {
-            callId: 'tool-structured-goal',
-            name: 'structured_output',
-            args: { summary: 'done' },
-            isClientInitiated: false,
-            prompt_id: 'goal-structured-output',
-          },
-        },
-      ]),
-    );
+  it.each([FinishReason.STOP, FinishReason.MAX_TOKENS])(
+    'records the Goal pause reason for structured output ending in %s',
+    async (reason) => {
+      const turn = new Turn({} as LlmChat, 'goal-structured-output');
+      turn.finishReason = reason;
+      useSharedLoopWithModToolHooks();
+      setupMetricsMock();
+      mockGetCommands.mockReturnValue([goalCommand]);
+      await prepareGoalState('paused');
+      (mockConfig.getJsonSchema as Mock).mockReturnValue({
+        type: 'object',
+        properties: { summary: { type: 'string' } },
+      });
+      (mockConfig.getOutputFormat as Mock).mockReturnValue(OutputFormat.JSON);
+      mockCoreExecuteToolCall.mockResolvedValue({
+        responseParts: [{ text: 'ok' }],
+      });
+      mockLlmClient.sendMessageStream.mockImplementation(() =>
+        createStreamFromEvents(
+          [
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'tool-structured-goal',
+                name: 'structured_output',
+                args: { summary: 'done' },
+                isClientInitiated: false,
+                prompt_id: 'goal-structured-output',
+                wasOutputTruncated: reason === FinishReason.MAX_TOKENS,
+              },
+            },
+          ],
+          turn,
+        ),
+      );
 
-    await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      '/goal resume',
-      'goal-structured-output',
-    );
+      await runNonInteractive(
+        mockConfig,
+        mockSettings,
+        '/goal resume',
+        'goal-structured-output',
+      );
 
-    const { goal } = goalRuntime.getSnapshot();
-    expect(goal).toMatchObject({
-      status: 'paused',
-      lastReason: GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
-    });
-    // The run succeeded; nothing here failed, and the process is exiting.
-    expect(goal?.lastReason).not.toContain('could not finish');
-    expect(goal?.lastReason).not.toContain('/goal resume');
-  });
+      const { goal } = goalRuntime.getSnapshot();
+      if (reason === FinishReason.MAX_TOKENS) {
+        expect(goal).toMatchObject({
+          status: 'paused',
+          lastReason: goalPauseReasonForHeadlessFailure(
+            'Response truncated due to token limits.',
+          ),
+        });
+        return;
+      }
+      expect(goal).toMatchObject({
+        status: 'paused',
+        lastReason: GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
+      });
+      // The run succeeded; nothing here failed, and the process is exiting.
+      expect(goal?.lastReason).not.toContain('could not finish');
+      expect(goal?.lastReason).not.toContain('/goal resume');
+    },
+  );
 
   it('claims an active Goal for real user input before binding the host', async () => {
     setupMetricsMock();
@@ -3646,6 +3355,7 @@ describe('runNonInteractive', () => {
       'prompt-id-1',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Test input',
@@ -4918,6 +4628,7 @@ describe('runNonInteractive', () => {
       'prompt-id-2',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Use a tool',
@@ -4932,7 +4643,11 @@ describe('runNonInteractive', () => {
       [{ text: 'Tool response' }],
       expect.any(AbortSignal),
       'prompt-id-2',
-      { type: SendMessageType.ToolResult, workflowModeEligible: false },
+      {
+        type: SendMessageType.ToolResult,
+        deferTruncatedInteractionEnd: true,
+        workflowModeEligible: false,
+      },
     );
     expect(processStdoutSpy).toHaveBeenCalledWith('Final answer\n');
     // Verify recordCompletedToolCall is called with the tool name and args.
@@ -6428,6 +6143,7 @@ describe('runNonInteractive', () => {
       'prompt-tool-image',
       {
         type: SendMessageType.ToolResult,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: false,
         modelOverride: model,
       },
@@ -6516,6 +6232,7 @@ describe('runNonInteractive', () => {
       'prompt-tool-image',
       {
         type: SendMessageType.ToolResult,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: false,
         modelOverride: first,
       },
@@ -7716,7 +7433,11 @@ describe('runNonInteractive', () => {
       ],
       expect.any(AbortSignal),
       'prompt-id-3',
-      { type: SendMessageType.ToolResult, workflowModeEligible: false },
+      {
+        type: SendMessageType.ToolResult,
+        deferTruncatedInteractionEnd: true,
+        workflowModeEligible: false,
+      },
     );
     expect(processStdoutSpy).toHaveBeenCalledWith('Sorry, let me try again.\n');
   });
@@ -7927,6 +7648,7 @@ describe('runNonInteractive', () => {
       'prompt-id-7',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Summarize @file.txt',
@@ -8001,6 +7723,7 @@ describe('runNonInteractive', () => {
       'prompt-vision-route',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: selector,
         submittedPrompt: 'inspect @image.png',
@@ -8014,6 +7737,7 @@ describe('runNonInteractive', () => {
       'prompt-vision-route',
       {
         type: SendMessageType.ToolResult,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: false,
         modelOverride: selector,
       },
@@ -8132,6 +7856,7 @@ describe('runNonInteractive', () => {
       'prompt-vision-bridge',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'inspect @image.png',
@@ -8214,6 +7939,7 @@ describe('runNonInteractive', () => {
       'prompt-vision-bridge-failed',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'inspect @image.png',
@@ -8253,6 +7979,7 @@ describe('runNonInteractive', () => {
       'prompt-vision-bridge-skipped',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'inspect @image.png',
@@ -8301,6 +8028,7 @@ describe('runNonInteractive', () => {
       'prompt-oversized-image',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'inspect @image.png',
@@ -8359,6 +8087,7 @@ describe('runNonInteractive', () => {
       'prompt-id-1',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Test input',
@@ -8520,6 +8249,7 @@ describe('runNonInteractive', () => {
       'prompt-id-empty',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Empty response test',
@@ -9625,6 +9355,157 @@ describe('runNonInteractive', () => {
       });
     });
 
+    it.each([
+      [FinishReason.STOP, FinishReason.MAX_TOKENS, 1],
+      [FinishReason.MAX_TOKENS, FinishReason.STOP, 0],
+      [FinishReason.MAX_TOKENS, FinishReason.MAX_TOKENS, 1],
+      [LlmEventType.SessionTokenLimitExceeded, FinishReason.STOP, 0],
+      [FinishReason.MAX_TOKENS, LlmEventType.SessionTokenLimitExceeded, 1],
+      [FinishReason.MAX_TOKENS, LlmEventType.UserPromptSubmitBlocked, 1],
+    ] as const)(
+      'uses the final Goal segment for truncation (first=%s, final=%s, exit=%s)',
+      async (initial, final, expected) => {
+        setupMetricsMock();
+        await prepareGoalState('active');
+        let host: Parameters<typeof goalRuntime.bindHost>[0] | undefined;
+        vi.mocked(mockConfig.bindGoalTurnHost).mockImplementation((bound) => {
+          host = bound;
+          return goalRuntime.bindHost(bound);
+        });
+        vi.spyOn(goalRuntime, 'finishTurn')
+          .mockImplementationOnce(async () => {
+            const goal = goalRuntime.getSnapshot().goal!;
+            await host!.startGoalTurn({
+              permit: {
+                goalId: goal.goalId,
+                revision: goal.revision,
+                turnId: 'goal-next',
+              },
+              continuationContext: 'existing goal',
+            });
+          })
+          .mockResolvedValue(undefined);
+        const stream = (reason: FinishReason, text: string) => {
+          const turn = new Turn({} as LlmChat, 'goal-review-19785');
+          turn.finishReason = reason;
+          return createStreamFromEvents(
+            [
+              { type: LlmEventType.Content, value: text },
+              {
+                type: LlmEventType.Finished,
+                value: { reason, usageMetadata: undefined },
+              },
+            ],
+            turn,
+          );
+        };
+        const stopMessage =
+          final === LlmEventType.SessionTokenLimitExceeded
+            ? 'Session token limit exceeded.'
+            : 'Prompt blocked by policy.';
+        const finalStream =
+          final === LlmEventType.SessionTokenLimitExceeded
+            ? createStreamFromEvents([
+                {
+                  type: final,
+                  value: {
+                    currentTokens: 101,
+                    limit: 100,
+                    message: stopMessage,
+                  },
+                },
+              ])
+            : final === LlmEventType.UserPromptSubmitBlocked
+              ? createStreamFromEvents([
+                  {
+                    type: final,
+                    value: {
+                      reason: stopMessage,
+                      originalPrompt: 'A real user update',
+                    },
+                  },
+                ])
+              : stream(final, 'Final segment');
+        mockLlmClient.sendMessageStream
+          .mockReturnValueOnce(
+            initial === LlmEventType.SessionTokenLimitExceeded
+              ? createStreamFromEvents([
+                  {
+                    type: initial,
+                    value: {
+                      currentTokens: 101,
+                      limit: 100,
+                      message: 'Previous segment stopped.',
+                    },
+                  },
+                ])
+              : stream(initial, 'First segment'),
+          )
+          .mockImplementationOnce(() => {
+            expect(endInteractionSpanSpy.mock.calls).toEqual([
+              initial === LlmEventType.SessionTokenLimitExceeded
+                ? [
+                    'error',
+                    {
+                      promptId: 'goal-review-19785',
+                      errorMessage: 'Previous segment stopped.',
+                    },
+                  ]
+                : ['ok', { promptId: 'goal-review-19785' }],
+            ]);
+            // A new Goal segment registers a fresh owner under the same id.
+            expect(
+              getActiveInteractionSpanSpy('goal-review-19785'),
+            ).toBeUndefined();
+            const nextOwner = {};
+            getActiveInteractionSpanSpy.mockImplementation((id: string) =>
+              id === 'goal-review-19785' ? nextOwner : undefined,
+            );
+            return finalStream;
+          });
+        const actual = await runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'A real user update',
+          'goal-review-19785',
+        );
+        expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+        expect(actual).toBe(expected);
+        expect(
+          endInteractionSpanSpy.mock.calls.map(([status]) => status),
+        ).not.toContain('cancelled');
+        const truncationSpanEnds = endInteractionSpanSpy.mock.calls.filter(
+          ([status, metadata]) =>
+            status === 'error' && metadata?.errorType === 'max_tokens',
+        );
+        expect(truncationSpanEnds).toHaveLength(
+          final === FinishReason.MAX_TOKENS ? 1 : 0,
+        );
+        if (
+          final === LlmEventType.SessionTokenLimitExceeded ||
+          final === LlmEventType.UserPromptSubmitBlocked
+        ) {
+          expect(processStderrSpy).toHaveBeenCalledWith(`${stopMessage}\n`);
+          expect(endInteractionSpanSpy).toHaveBeenLastCalledWith('error', {
+            promptId: 'goal-review-19785',
+            errorMessage: stopMessage,
+          });
+          expect(processStdoutSpy).not.toHaveBeenCalled();
+        } else {
+          expect(processStdoutSpy.mock.calls).toEqual([['Final segment\n']]);
+          const successfulSpanEnds = endInteractionSpanSpy.mock.calls.filter(
+            ([status]) => status === 'ok',
+          );
+          expect(successfulSpanEnds).toHaveLength(
+            final === FinishReason.MAX_TOKENS ||
+              initial === LlmEventType.SessionTokenLimitExceeded
+              ? 1
+              : 2,
+          );
+        }
+      },
+    );
+
     it('ends the person’s Goal turn before a Goal continuation runs', async () => {
       setupMetricsMock();
       await prepareGoalState('active');
@@ -10012,6 +9893,7 @@ describe('runNonInteractive', () => {
       'prompt-id-slash',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: false,
         modelOverride: undefined,
         submittedPrompt: '/testcommand',
@@ -10109,6 +9991,7 @@ describe('runNonInteractive', () => {
         'prompt-id-admit',
         {
           type: SendMessageType.UserQuery,
+          deferTruncatedInteractionEnd: true,
           workflowModeEligible: false,
           modelOverride: undefined,
           submittedPrompt: '/deploy prod',
@@ -10284,6 +10167,7 @@ describe('runNonInteractive', () => {
       'prompt-id-unknown',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: false,
         modelOverride: undefined,
         submittedPrompt: '/unknowncommand',
@@ -10551,152 +10435,6 @@ describe('runNonInteractive', () => {
     );
   });
 
-  it('flushes terminal monitor notifications before the final headless result', async () => {
-    (mockConfig.getOutputFormat as Mock).mockReturnValue(
-      OutputFormat.STREAM_JSON,
-    );
-    (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
-    setupMetricsMock();
-
-    const writes: string[] = [];
-    processStdoutSpy.mockImplementation((chunk: string | Uint8Array) => {
-      if (typeof chunk === 'string') {
-        writes.push(chunk);
-      } else {
-        writes.push(Buffer.from(chunk).toString('utf8'));
-      }
-      return true;
-    });
-
-    const notificationXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>running</status>\n' +
-      '<summary>Monitor emitted event #1.</summary>\n' +
-      '<result>ready</result>\n' +
-      '</task-notification>';
-    const cancelledXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>cancelled</status>\n' +
-      '<summary>Monitor was cancelled.</summary>\n' +
-      '</task-notification>';
-    let monitorNotificationCallback:
-      | ((
-          displayText: string,
-          modelText: string,
-          meta: {
-            monitorId: string;
-            toolUseId?: string;
-            status: 'running' | 'completed' | 'failed' | 'cancelled';
-            eventCount: number;
-          },
-        ) => void)
-      | undefined;
-
-    mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-      monitorNotificationCallback = cb ?? undefined;
-      if (!cb) {
-        return;
-      }
-      cb('Monitor "logs" event #1: ready', notificationXml, {
-        monitorId: 'mon_1',
-        toolUseId: 'tool_mon_1',
-        status: 'running',
-        eventCount: 1,
-      });
-    });
-    mockMonitorRegistry.abortAll.mockImplementation(() => {
-      monitorNotificationCallback?.(
-        'Monitor "logs" was cancelled.',
-        cancelledXml,
-        {
-          monitorId: 'mon_1',
-          toolUseId: 'tool_mon_1',
-          status: 'cancelled',
-          eventCount: 1,
-        },
-      );
-    });
-
-    mockLlmClient.sendMessageStream
-      .mockReturnValueOnce(
-        createStreamFromEvents([
-          { type: LlmEventType.Content, value: 'Monitor launched.' },
-          {
-            type: LlmEventType.Finished,
-            value: {
-              reason: undefined,
-              usageMetadata: { totalTokenCount: 2 },
-            },
-          },
-        ]),
-      )
-      .mockReturnValueOnce(
-        createStreamFromEvents([
-          { type: LlmEventType.Content, value: 'Observed.' },
-          {
-            type: LlmEventType.Finished,
-            value: {
-              reason: undefined,
-              usageMetadata: { totalTokenCount: 1 },
-            },
-          },
-        ]),
-      );
-
-    await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Watch the logs',
-      'prompt-monitor',
-    );
-
-    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
-    expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
-      2,
-      [{ text: notificationXml }],
-      expect.any(AbortSignal),
-      'prompt-monitor/automatic/2',
-      {
-        type: SendMessageType.Notification,
-        modelOverride: undefined,
-        notificationDisplayText: 'Monitor "logs" event #1: ready',
-      },
-    );
-
-    const envelopes = writes
-      .join('')
-      .split('\n')
-      .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line));
-    expect(
-      envelopes.some(
-        (env) =>
-          env.type === 'system' &&
-          env.subtype === 'task_notification' &&
-          env.data?.task_id === 'mon_1',
-      ),
-    ).toBe(true);
-    const cancelledNotificationIndex = envelopes.findIndex(
-      (env) =>
-        env.type === 'system' &&
-        env.subtype === 'task_notification' &&
-        env.data?.task_id === 'mon_1' &&
-        env.data?.status === 'cancelled',
-    );
-    const resultIndex = envelopes.findIndex((env) => env.type === 'result');
-    expect(cancelledNotificationIndex).toBeGreaterThanOrEqual(0);
-    expect(resultIndex).toBeGreaterThan(cancelledNotificationIndex);
-    expect(mockMonitorRegistry.abortAll).toHaveBeenCalledTimes(1);
-    expect(envelopes.at(-1)).toMatchObject({
-      type: 'result',
-      is_error: false,
-    });
-  });
-
   it('keeps notifications from different Todo work chains in separate batches', async () => {
     setupMetricsMock();
 
@@ -10869,6 +10607,11 @@ describe('runNonInteractive', () => {
     expect(processStderrSpy).toHaveBeenCalledWith(
       expect.stringContaining('Reached max session turns'),
     );
+    expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
+      promptId: 'prompt-client-turn-cap',
+      errorMessage: 'max turns exhausted',
+      errorType: 'max_turns',
+    });
   });
 
   // Intended difference: headless charges a drain item one turn, while the
@@ -11550,6 +11293,7 @@ describe('runNonInteractive', () => {
       'prompt-envelope',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Message from stream-json input',
@@ -12232,6 +11976,7 @@ describe('runNonInteractive', () => {
       'prompt-string-content',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Simple string content',
@@ -12270,6 +12015,7 @@ describe('runNonInteractive', () => {
       'prompt-blocks-content',
       {
         type: SendMessageType.UserQuery,
+        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'First part Second part',
@@ -12684,7 +12430,7 @@ describe('runNonInteractive', () => {
       });
       expect(addAgentOutputMessageAttributesSpy).toHaveBeenCalledWith(
         mockConfig,
-        interactionSpan,
+        { promptId: 'prompt-id-structured' },
         JSON.stringify(structuredArgs),
         'tool_call',
       );
@@ -13498,132 +13244,6 @@ describe('runNonInteractive', () => {
       expect(
         JSON.stringify(failedStructured?.functionResponse?.response),
       ).toContain('args invalid');
-    });
-
-    it('captures structured_output emitted from a drain-turn (queued notification)', async () => {
-      useSharedLoopWithModToolHooks();
-      // Main turn ends with plain text → control falls into the drain
-      // block. A monitor notification then arrives and the model's reply
-      // to it calls structured_output. The synthetic tool is registered
-      // for the whole session, so the drain turn must apply the same
-      // terminal handling as the main loop — capture the args, abort
-      // background work, and emit the structured success envelope.
-      // Without this fix the drain treated structured_output as a regular
-      // tool, sent its response back to the model, and the run exited
-      // with the "Model produced plain text..." failure even though a
-      // valid structured payload had already been accepted.
-      (mockConfig.getJsonSchema as Mock).mockReturnValue({
-        type: 'object',
-        properties: { summary: { type: 'string' } },
-        required: ['summary'],
-      });
-      (mockConfig.getOutputFormat as Mock).mockReturnValue(
-        OutputFormat.STREAM_JSON,
-      );
-      (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
-      setupMetricsMock();
-
-      const writes: string[] = [];
-      processStdoutSpy.mockImplementation((chunk: string | Uint8Array) => {
-        writes.push(
-          typeof chunk === 'string'
-            ? chunk
-            : Buffer.from(chunk).toString('utf8'),
-        );
-        return true;
-      });
-
-      // Inject a monitor notification synchronously when the registry
-      // wires up — same trick the existing notification tests use to
-      // enqueue a drain item before the first turn runs.
-      const notificationXml =
-        '<task-notification>\n' +
-        '<task-id>mon_1</task-id>\n' +
-        '<kind>monitor</kind>\n' +
-        '<status>running</status>\n' +
-        '<summary>Monitor emitted event #1.</summary>\n' +
-        '<result>ready</result>\n' +
-        '</task-notification>';
-      mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-        if (!cb) return;
-        cb('Monitor "logs" event #1: ready', notificationXml, {
-          monitorId: 'mon_1',
-          toolUseId: 'tool_mon_1',
-          status: 'running',
-          eventCount: 1,
-        });
-      });
-
-      const drainStructuredArgs = { summary: 'drain-captured' };
-      const drainStructuredCall: ServerLlmStreamEvent = {
-        type: LlmEventType.ToolCallRequest,
-        value: {
-          callId: 'tool-drain-structured',
-          name: 'structured_output',
-          args: drainStructuredArgs,
-          isClientInitiated: false,
-          prompt_id: 'prompt-drain-struct',
-        },
-      };
-
-      // First turn: plain text, no tool calls — drains into the queue.
-      // Drain turn: model invokes structured_output as the reply to the
-      // notification.
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            { type: LlmEventType.Content, value: 'Monitor launched.' },
-            {
-              type: LlmEventType.Finished,
-              value: {
-                reason: undefined,
-                usageMetadata: { totalTokenCount: 2 },
-              },
-            },
-          ]),
-        )
-        .mockReturnValueOnce(createStreamFromEvents([drainStructuredCall]));
-
-      mockCoreExecuteToolCall.mockResolvedValue({
-        responseParts: [{ text: 'ok' }],
-      });
-
-      const exitCode = await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'Watch the logs',
-        'prompt-drain-struct',
-      );
-
-      // The drain turn captured structured_output → success exit, not the
-      // "Model produced plain text..." failure path.
-      expect(exitCode).toBe(0);
-
-      // Two stream calls: main + drain reply. structured_output executed
-      // exactly once (during drain).
-      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
-      expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(1);
-      const drainCallArg = mockCoreExecuteToolCall.mock.calls[0][1] as {
-        name: string;
-      };
-      expect(drainCallArg.name).toBe('structured_output');
-
-      // The terminating result event must carry the drain-captured args
-      // under structured_result, not be flagged as an error.
-      const events = writes
-        .join('')
-        .split('\n')
-        .filter((line) => line.trim().length > 0)
-        .map((line) => JSON.parse(line));
-      const result = events.find(
-        (m: unknown) =>
-          typeof m === 'object' &&
-          m !== null &&
-          (m as { type?: string }).type === 'result',
-      );
-      expect(result).toBeDefined();
-      expect(result.is_error).toBe(false);
-      expect(result.structured_result).toEqual(drainStructuredArgs);
     });
 
     it('holds back for in-flight background tasks before emitting structured success', async () => {

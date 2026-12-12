@@ -108,6 +108,13 @@ import {
   DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
   type Config,
 } from '../config/config.js';
+import {
+  chunkTexts,
+  eventsOfType,
+  hasChunkText,
+  hasRetry,
+  someChunk,
+} from './llm-chat-stream-events.test-support.js';
 import { setSimulate429 } from '../utils/testUtils.js';
 import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import {
@@ -526,44 +533,6 @@ describe('LlmChat', async () => {
   const expectStreamCalls = (times: number) =>
     expect(mockContentGenerator.generateContentStream).toHaveBeenCalledTimes(
       times,
-    );
-
-  /** The events of `type` among `events`. */
-  const eventsOfType = (events: StreamEvent[], type: StreamEventType) =>
-    events.filter((event) => event.type === type);
-
-  /** Whether some CHUNK event's first-candidate parts satisfy `match`. */
-  const someChunk = (
-    events: StreamEvent[],
-    match: (parts: Part[]) => boolean | undefined,
-  ) =>
-    events.some(
-      (event) =>
-        event.type === StreamEventType.CHUNK &&
-        match(event.value.candidates?.[0]?.content?.parts ?? []),
-    );
-
-  /** The text of every part of every CHUNK event, in order. */
-  const chunkTexts = (events: StreamEvent[]) =>
-    events
-      .filter((event) => event.type === StreamEventType.CHUNK)
-      .flatMap(
-        (event) =>
-          event.value.candidates?.[0]?.content?.parts?.map(
-            (part) => part.text,
-          ) ?? [],
-      );
-
-  /** Whether any event is a RETRY. */
-  const hasRetry = (events: StreamEvent[]) =>
-    events.some((event) => event.type === StreamEventType.RETRY);
-
-  /** Whether a CHUNK event's first part carries `text`. */
-  const hasChunkText = (events: StreamEvent[], text: string) =>
-    events.some(
-      (event) =>
-        event.type === StreamEventType.CHUNK &&
-        event.value.candidates?.[0]?.content?.parts?.[0]?.text === text,
     );
 
   /** Collect `stream`, advancing fake timers 5 s before each event. */
@@ -16463,12 +16432,91 @@ describe('LlmChat', async () => {
     it('should cap recovery attempts at MAX_OUTPUT_RECOVERY_ATTEMPTS (3)', async () => {
       // Every stream is text + MAX_TOKENS (no functionCall).
       streamMock().mockImplementation(async () => truncated('x'));
-      await drain(await sendPro('infinite loop test', 'prompt-recovery-cap'));
+      const events = await collect(
+        await sendPro('infinite loop test', 'prompt-recovery-cap'),
+      );
       // 1 initial + 1 escalation + 3 recovery.
       expectStreamCalls(5);
+      expect(events.at(-1)).toMatchObject({
+        type: StreamEventType.CHUNK,
+        value: { candidates: [{ finishReason: FinishReason.MAX_TOKENS }] },
+      });
     });
 
-    it('should pop dangling recovery message and emit STOP chunk when recovery throws', async () => {
+    it('discards deferred tool calls before retrying a recovery stream', async () => {
+      vi.useFakeTimers();
+      serveStreams(
+        truncated('initial'),
+        truncated('escalated'),
+        streamThenThrow(
+          [
+            modelChunk([
+              fnCall('read_file', { path: '/tmp/r.txt' }, 'abandoned-read'),
+            ]),
+          ],
+          new InvalidStreamError(
+            'Invalid continuation stream.',
+            'NO_FINISH_REASON',
+          ),
+        ),
+        textStream(' recovered'),
+      );
+
+      const events = await collectStreamWithFakeTimers(
+        await sendPro('essay', 'prompt-recovery-discard-tool'),
+        15_000,
+      );
+
+      expectStreamCalls(4);
+      expect(eventsOfType(events, StreamEventType.RETRY)).toHaveLength(3);
+      expect(
+        someChunk(events, (parts) => parts.some((part) => part.functionCall)),
+      ).toBe(false);
+      expect(hasChunkText(events, ' recovered')).toBe(true);
+    });
+
+    it('discards escalated tool calls when retrying an invalid stream', async () => {
+      vi.useFakeTimers();
+      serveStreams(
+        truncated('initial'),
+        streamThenThrow(
+          [modelChunk([fnCall('read_file', { path: '/tmp/a' }, 'abandoned')])],
+          new InvalidStreamError('invalid escalation', 'NO_FINISH_REASON'),
+        ),
+        textStream('done'),
+      );
+      const events = await collectStreamWithFakeTimers(
+        await sendPro('essay', 'prompt-escalation-retry'),
+        15000,
+      );
+      expectStreamCalls(3);
+      expect(
+        someChunk(events, (parts) => parts.some((part) => part.functionCall)),
+      ).toBe(false);
+      expect(hasChunkText(events, 'done')).toBe(true);
+    });
+    it.each([FinishReason.STOP, FinishReason.SAFETY])(
+      'keeps %s when transport fails after recovery closes',
+      async (reason) => {
+        serveStreams(
+          truncated('initial'),
+          truncated('escalated'),
+          streamThenThrow(
+            [textChunk('done', reason)],
+            new Error('transport failed after close'),
+          ),
+        );
+        const events = await collect(
+          await sendPro('essay', 'prompt-closed-recovery'),
+        );
+        expect(events.at(-1)).toMatchObject({
+          type: StreamEventType.CHUNK,
+          value: { candidates: [{ finishReason: reason }] },
+        });
+      },
+    );
+
+    it('should pop dangling recovery message and preserve truncation when recovery throws', async () => {
       serveStreams(
         truncated('partial'),
         truncated('still partial'),
@@ -16479,12 +16527,12 @@ describe('LlmChat', async () => {
         await sendPro('recovery fails', 'prompt-recovery-fail'),
       );
 
-      // The last chunk is the catch's synthetic STOP chunk.
+      // The failed continuation must preserve the previous response's truncation.
       const lastChunk = eventsOfType(events, StreamEventType.CHUNK).at(-1)!;
       expect(
         (lastChunk as { value: GenerateContentResponse }).value.candidates?.[0]
           ?.finishReason,
-      ).toBe('STOP');
+      ).toBe(FinishReason.MAX_TOKENS);
       // No dangling recovery user message: roles alternate, so providers don't
       // reject the next turn as consecutive same-role content.
       const history = chat.getHistory();
@@ -16510,12 +16558,21 @@ describe('LlmChat', async () => {
           'synthetic recovery mid-tool_use cut',
         ),
       );
-      // The catch swallows the error and emits a synthetic STOP chunk.
-      await drain(
+      const events = await collect(
         await sendPro(
           'recovery throws after functionCall',
           'prompt-recovery-fc-throw',
         ),
+      );
+
+      expect(
+        someChunk(events, (parts) => parts.some((part) => part.functionCall)),
+      ).toBe(false);
+      const chunks = events.filter(
+        (event) => event.type === StreamEventType.CHUNK,
+      );
+      expect(chunks.at(-1)?.value.candidates?.[0]?.finishReason).toBe(
+        FinishReason.MAX_TOKENS,
       );
 
       const history = chat.getHistory();
@@ -16546,11 +16603,18 @@ describe('LlmChat', async () => {
         truncated('recovery 1 text'),
         truncatedWriteCall(),
       );
-      await drain(await sendPro('mixed recovery', 'prompt-recovery-mixed'));
+      const events = await collect(
+        await sendPro('mixed recovery', 'prompt-recovery-mixed'),
+      );
 
       // 1 initial + 1 escalation + 2 recovery; iteration 3 never calls.
       expectStreamCalls(4);
       expectEndsOnFunctionCall();
+      expect(
+        someChunk(events, (parts) =>
+          parts.some((part) => part.functionCall?.name === 'write_file'),
+        ),
+      ).toBe(true);
     });
 
     it('should coalesce successful recovery iterations into the preceding model turn', async () => {
@@ -17895,9 +17959,14 @@ describe('LlmChat', async () => {
       expect(clear).not.toHaveBeenCalled();
     });
 
-    it('disarms the tools’ normalised file path, not the raw @-completion argument', async () => {
-      // The recorders key the cache by `unescapePath(file_path.trim())`, so the
-      // escaped form history keeps cannot name the entry this cut armed.
+    it('disarms the tools’ normalized native file path', async () => {
+      // Windows backslashes are separators. POSIX @-completion can escape
+      // shell metacharacters in the same directory name.
+      const absolutePath = path.resolve('/repo', '(My Project)', 'cut.txt');
+      const historyPath =
+        os.platform() === 'win32'
+          ? absolutePath
+          : '/repo/\\(My\\ Project\\)/cut.txt';
       const stat = { dev: 1, ino: 100 } as Stats;
       vi.mocked(fsPromises.stat).mockResolvedValue(stat);
       const markReadEvictedFromHistory = vi.fn().mockReturnValue(true);
@@ -17916,7 +17985,7 @@ describe('LlmChat', async () => {
                 'tool_call',
                 {
                   name: 'read_file',
-                  arguments: { file_path: '/repo/My\\ Project/cut.txt' },
+                  arguments: { file_path: `  ${historyPath}  ` },
                 },
                 'escaped-cut',
               ),
@@ -17939,9 +18008,7 @@ describe('LlmChat', async () => {
         'second',
       );
 
-      expect(vi.mocked(fsPromises.stat)).toHaveBeenCalledWith(
-        '/repo/My Project/cut.txt',
-      );
+      expect(vi.mocked(fsPromises.stat)).toHaveBeenCalledWith(absolutePath);
       expect(markReadEvictedFromHistory).toHaveBeenCalledWith(stat);
       expect(markAllReadsEvictedFromHistory).not.toHaveBeenCalled();
       expect(clear).not.toHaveBeenCalled();

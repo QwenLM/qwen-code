@@ -245,6 +245,22 @@ session, JSONL event, tool input, or partial message.
 qwen -p "Write a Python script" --output-format stream-json --include-partial-messages
 ```
 
+### Truncated responses
+
+A one-shot headless run exits with code `1` if its final answer is cut off
+by the model’s output token limit and automatic recovery does not complete
+the answer. In text mode, the CLI reports
+`Response truncated due to token limits.` on stderr. Any partial answer
+from the final foreground turn goes to stdout. With `--json-schema`,
+stdout stays empty in text mode. JSON and stream-JSON report the same
+message in a terminal `result` with `is_error: true` and
+`subtype: error_during_execution`. A successfully recovered answer exits
+with code `0`.
+
+In a reusable stream-JSON session, truncation emits one error result for the
+affected user request or resumed turn. The session can still process the next
+input message.
+
 ### Managed Memory Completion
 
 Pending managed memory work does not delay the terminal `result` message in JSON or stream-JSON output. After writing its terminal output (a result message in JSON formats, or the final response or error in text output), the CLI normally waits for tracked extraction, dreaming, and scheduled skill-review tasks before finishing the invocation. A one-shot process may therefore remain running after its output is written. In a reusable stream-JSON session, the next serialized turn can also wait for those tasks while stdin remains open.
