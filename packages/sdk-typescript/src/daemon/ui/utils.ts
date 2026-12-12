@@ -134,13 +134,20 @@ export function detachString(value: string): string {
   return new TextDecoder('utf-8').decode(new TextEncoder().encode(value));
 }
 
+/** Keep the UTF-16 budget without cutting between a surrogate pair. */
+export function sliceTextPrefix(text: string, limit: number): string {
+  const end = Math.trunc(limit);
+  const last = text.codePointAt(end - 1);
+  return text.slice(0, last !== undefined && last > 0xffff ? end - 1 : end);
+}
+
 /**
  * Caps a rendered details string so a single unbounded payload cannot grow a
  * transcript block without limit.
  */
 export function capDetails(details: string): string {
   if (details.length <= MAX_DETAILS_LENGTH) return details;
-  return `${detachString(details.slice(0, MAX_DETAILS_LENGTH))}... [truncated]`;
+  return `${detachString(sliceTextPrefix(details, MAX_DETAILS_LENGTH))}... [truncated]`;
 }
 
 export function redactSensitiveFields(value: unknown, depth = 0): unknown {
