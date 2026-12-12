@@ -1643,7 +1643,7 @@ export interface ServeCommandHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
-  env?: Record<string, string>;
+  hasCustomPath?: boolean;
   async?: boolean;
   shell?: 'bash' | 'powershell';
   statusMessage?: string;
@@ -1655,7 +1655,6 @@ export interface ServeHttpHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
-  headers?: Record<string, string>;
   allowedEnvVars?: string[];
   if?: string;
   statusMessage?: string;
@@ -1733,6 +1732,8 @@ export interface ServeHookEntry {
   skillRoot?: string;
   /** Stable management key (v1 contract shared with the hooks-core PR). */
   hookKey?: string;
+  disabledScopes?: Array<'user' | 'workspace' | 'system' | 'systemDefaults'>;
+  ambiguous?: boolean;
   /** Static health; absent when the serve layer could not compute it. */
   health?: ServeHookHealthStatus;
 }
@@ -1762,8 +1763,8 @@ export interface ServeWorkspaceHooksStatus {
   errors?: ServeStatusCell[];
   /** Effective top-level `disableAllHooks` across settings scopes. */
   allHooksDisabled?: boolean;
-  /** Scope supplying the effective `disableAllHooks: true`, when any. */
-  allHooksDisabledScope?: 'user' | 'workspace' | 'system';
+  /** Scope supplying the effective boolean, including an explicit false. */
+  allHooksDisabledScope?: 'user' | 'workspace' | 'system' | 'systemDefaults';
   /** Union of `hooks.disabled` keys across settings scopes (dedup, ordered). */
   disabledHookKeys?: string[];
   /** Entries whose static health is `broken`. */

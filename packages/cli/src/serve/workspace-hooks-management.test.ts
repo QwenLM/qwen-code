@@ -84,7 +84,7 @@ describe('buildHooksStateWrites', () => {
   });
 
   it('adds disable keys deduplicated and order-preserving', () => {
-    writeWorkspaceSettings({ hooks: { disabled: ['k1', 'k2'] } });
+    writeWorkspaceSettings({ hooks: { disabled: ['k1', 'k2', 'k1'] } });
     const writes = buildHooksStateWrites(load(), {
       scope: SettingScope.Workspace,
       disable: ['k2', 'k3', 'k3', 'k4'],
@@ -111,6 +111,25 @@ describe('buildHooksStateWrites', () => {
         value: undefined,
       },
     ]);
+  });
+
+  it('clears a user-owned key without clearing its workspace copy', () => {
+    const seed = { hooks: { disabled: ['k1'] } };
+    writeUserSettings(seed);
+    writeWorkspaceSettings(seed);
+    const fresh = load();
+    const writes = buildHooksStateWrites(fresh, {
+      scope: SettingScope.User,
+      enable: ['k1'],
+    });
+    expect(writes).toEqual([
+      { scope: SettingScope.User, key: 'hooks.disabled', value: undefined },
+    ]);
+    fresh.setValues(writes);
+    expect(
+      load().forScope(SettingScope.User).originalSettings.hooks,
+    ).toBeUndefined();
+    expect(readWorkspaceSettings()['hooks']).toEqual(seed.hooks);
   });
 
   it('a no-op change produces no write', () => {
@@ -208,6 +227,34 @@ describe('buildHookDeleteWrites', () => {
     ]);
   });
 
+  it('removes hook index 1 in definition index 1 without disturbing either sibling', () => {
+    const first = { matcher: 'Write', hooks: [target] };
+    writeWorkspaceSettings({
+      hooks: {
+        PreToolUse: [first, { matcher: 'Bash', hooks: [sibling, target] }],
+      },
+    });
+    const fresh = load();
+    fresh.setValues(
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
+    );
+    expect(readWorkspaceSettings()['hooks']).toEqual({
+      PreToolUse: [first, { matcher: 'Bash', hooks: [sibling] }],
+    });
+  });
+
+  it('drops only the emptied second definition', () => {
+    const first = { matcher: 'Write', hooks: [sibling] };
+    writeWorkspaceSettings({
+      hooks: { PreToolUse: [first, { matcher: 'Bash', hooks: [target] }] },
+    });
+    const fresh = load();
+    fresh.setValues(
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
+    );
+    expect(readWorkspaceSettings()['hooks']).toEqual({ PreToolUse: [first] });
+  });
+
   it('drops an emptied definition and an emptied event key', () => {
     writeWorkspaceSettings({
       hooks: {
@@ -286,17 +333,48 @@ describe('buildHookDeleteWrites', () => {
     ]);
   });
 
-  it('matches a resolved-form key and splices the raw placeholder entry', () => {
+  it('uses the same key after rotating a token and deletes only the literal exec entry', () => {
+    const raw = {
+      type: 'command',
+      command: '${HOOK_BIN}/run',
+      args: ['--token', '${HOOK_TOKEN}'],
+    };
+    writeWorkspaceSettings({
+      hooks: { PreToolUse: [{ hooks: [sibling, raw] }] },
+    });
+    try {
+      vi.stubEnv('HOOK_BIN', '/opt/tools');
+      vi.stubEnv('HOOK_TOKEN', 'first');
+      const definitions = load().workspace.settings.hooks
+        ?.PreToolUse as unknown as Array<{ hooks: Array<typeof raw> }>;
+      const first = definitions[0].hooks[1];
+      expect(first).toMatchObject({
+        command: '/opt/tools/run',
+        args: ['--token', 'first'],
+      });
+      const key = computeHookKey('PreToolUse', undefined, first!);
+      expect(key).toBe(computeHookKey('PreToolUse', undefined, raw));
+      vi.stubEnv('HOOK_TOKEN', 'second');
+      const fresh = load();
+      fresh.setValues(
+        buildHookDeleteWrites(fresh, SettingScope.Workspace, key),
+      );
+      expect(readWorkspaceSettings()['hooks']).toEqual({
+        PreToolUse: [{ hooks: [sibling] }],
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('matches the literal command key and splices the raw placeholder entry', () => {
     process.env['HOOK_BIN'] = '/opt/tools';
     try {
       const raw = { type: 'command', command: '${HOOK_BIN}/run.sh' };
       writeWorkspaceSettings({
         hooks: { PreToolUse: [{ hooks: [raw, sibling] }] },
       });
-      const resolvedKey = computeHookKey('PreToolUse', undefined, {
-        type: 'command',
-        command: '/opt/tools/run.sh',
-      });
+      const resolvedKey = computeHookKey('PreToolUse', undefined, raw);
       const fresh = load();
       fresh.setValues(
         buildHookDeleteWrites(fresh, SettingScope.Workspace, resolvedKey),

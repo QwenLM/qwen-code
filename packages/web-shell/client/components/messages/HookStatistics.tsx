@@ -17,7 +17,10 @@ import type {
 import { useI18n } from '../../i18n';
 import { useTrajectoryLiveSnapshot } from '../../trajectory/trajectory-live-context';
 import { DialogShell } from '../dialogs/DialogShell';
-import { getHooksManageDialog } from './hook-manage-dialog';
+import {
+  getHooksManageDialog,
+  type HookManageDialogProps,
+} from './hook-manage-dialog';
 import { Button } from '../ui/button';
 import {
   Collapsible,
@@ -312,9 +315,8 @@ function HookStatisticsDialog({
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
-  const [manageFocus, setManageFocus] = useState<
-    { name?: string; eventName?: string } | undefined
-  >(undefined);
+  const [manageFocus, setManageFocus] =
+    useState<HookManageDialogProps['focusHook']>();
   const ManageDialog = getHooksManageDialog();
   const manage =
     ManageDialog && source.workspaceCwd
@@ -456,7 +458,7 @@ function HookExecutionRow({
   onManage,
 }: {
   entry: HookExecutionEntry;
-  onManage?: (focus: { name?: string; eventName?: string }) => void;
+  onManage?: (focus: HookManageDialogProps['focusHook']) => void;
 }) {
   const { t, language } = useI18n();
   const { event } = entry;
@@ -514,13 +516,19 @@ function HookExecutionRow({
           <p className="sm:col-span-2">{t('hooks.partial')}</p>
         )}
         {onManage &&
+          event.source !== 'session' &&
           (entry.status === 'error' || entry.status === 'timeout') && (
             <div className="sm:col-span-2">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() =>
-                  onManage({ name: event.name, eventName: event.eventName })
+                  onManage({
+                    name: event.name,
+                    eventName: event.eventName,
+                    source: event.source,
+                    hookType: event.hookType,
+                  })
                 }
               >
                 {t('hooks.disableThis')}

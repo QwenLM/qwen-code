@@ -59,7 +59,7 @@ import {
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
-import { loadSettings } from '../../config/settings.js';
+import { loadSettings, readSettingsSnapshot } from '../../config/settings.js';
 import {
   getProjectHooksApprovalState,
   getProjectHooksForApprovalFromRawWorkspace,
@@ -835,7 +835,7 @@ export function createDaemonWorkspaceService(
       } as ServeWorkspacePreflightStatus;
     },
 
-    async getWorkspaceHooksStatus(_ctx: WorkspaceRequestContext) {
+    async getWorkspaceHooksStatus(_ctx, environment) {
       let status = await queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceHooks,
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
@@ -843,7 +843,13 @@ export function createDaemonWorkspaceService(
       // Management enrichment (hookKey, health, persisted disable state) is
       // best-effort: a settings read failure still answers the base status.
       try {
-        status = enrichWorkspaceHooksStatus(status, loadBoundSettings(true));
+        const settings = environment
+          ? readSettingsSnapshot(boundWorkspace, {
+              environment,
+              workspaceTrusted: isWorkspaceTrusted(),
+            })
+          : loadBoundSettings(true);
+        status = enrichWorkspaceHooksStatus(status, settings);
       } catch {
         // keep the unenriched status
       }

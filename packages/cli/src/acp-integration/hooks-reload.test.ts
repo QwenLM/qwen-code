@@ -10,7 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { LoadedSettings } from '../config/settings.js';
-import { reloadHooks } from './hooks-reload.js';
+import { loadedProjectHooksHash, reloadHooks } from './hooks-reload.js';
 import {
   applyProjectHooksApproval,
   getProjectHooksForApproval,
@@ -19,6 +19,7 @@ import {
 vi.mock('../config/hook-approvals.js', () => ({
   applyProjectHooksApproval: vi.fn(() => undefined),
   getProjectHooksForApproval: vi.fn(() => undefined),
+  hashProjectHooks: () => 'startup',
 }));
 
 let root: string;
@@ -29,6 +30,7 @@ function makeConfig(projectRoot: string, gated = false) {
   const config = {
     storage: { getProjectRoot: () => projectRoot },
     setHooksFromSettings: vi.fn(),
+    getProjectHooksApprovalSubject: () => ({ hooks: {} }),
     isProjectHooksApprovalGated: () => gated,
     getBareMode: () => false,
     isSafeMode: () => false,
@@ -95,16 +97,54 @@ describe('reloadHooks', () => {
     expect(moved.config.setHooksFromSettings).toHaveBeenCalledTimes(1);
   });
 
+  it('supersedes the startup hash only after an empty replacement succeeds', async () => {
+    const { config } = makeConfig(root, true);
+    vi.mocked(config.setHooksFromSettings).mockImplementationOnce(() => {
+      throw new Error('swap failed');
+    });
+    await expect(
+      reloadHooks(makeSettings(), config, new Map(), root),
+    ).rejects.toThrow('swap failed');
+    expect(loadedProjectHooksHash(config)).toBe('startup');
+    await reloadHooks(makeSettings(), config, new Map(), root);
+    expect(loadedProjectHooksHash(config)).toBeUndefined();
+  });
+
   it('re-derives the project-hooks approval gate for gated configs', async () => {
     const gated = makeConfig(root, true);
     const settings = makeSettings();
+    const hooks = { Stop: [{ hooks: [{ type: 'command', command: 'new' }] }] };
+    const fresh = {
+      root,
+      hooks,
+      resolved: hooks,
+      env: { files: {}, settings: null },
+    };
+    vi.mocked(getProjectHooksForApproval).mockReturnValueOnce(fresh);
     await reloadHooks(settings, gated.config, new Map(), root);
     expect(getProjectHooksForApproval).toHaveBeenCalledWith(settings);
-    expect(applyProjectHooksApproval).toHaveBeenCalledWith(
-      gated.config,
-      undefined,
-    );
+    expect(applyProjectHooksApproval).toHaveBeenCalledWith(gated.config, fresh);
     expect(gated.reload).toHaveBeenCalled();
+  });
+
+  it('applies user edits but reports incomplete reload when system refresh fails', async () => {
+    const bootstrap = makeConfig(root);
+    const settings = makeSettings();
+    vi.mocked(settings.reloadScopesFromDiskAtomically)
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(false);
+    await expect(
+      reloadHooks(settings, bootstrap.config, new Map(), root),
+    ).resolves.toEqual({ reloaded: false });
+    expect(bootstrap.reload).toHaveBeenCalledOnce();
+  });
+
+  it('does not certify a reload with no matching configs', async () => {
+    const bootstrap = makeConfig(otherRoot);
+    await expect(
+      reloadHooks(makeSettings(), bootstrap.config, new Map(), root),
+    ).resolves.toEqual({ reloaded: false });
+    expect(bootstrap.reload).not.toHaveBeenCalled();
   });
 
   it('throws when the user/workspace settings cannot be re-read', async () => {

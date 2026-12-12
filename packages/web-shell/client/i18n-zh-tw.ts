@@ -6982,5 +6982,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  'hooks.source.user': '使用者',
+  'hooks.source.project': '專案',
+  'hooks.source.system': '系統',
+  'hooks.source.extensions': '擴充功能',
+  'hooks.source.session': '工作階段',
+  'hooks.source.unknown': '未知來源',
   ...WORKSPACE_HOOKS_MESSAGES_ZH_TW,
 };

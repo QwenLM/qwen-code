@@ -14,6 +14,7 @@
 
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import * as path from 'node:path';
+import { EXEC_FORM_PROJECT_DIR_PLACEHOLDER } from '@qwen-code/qwen-code-core/utils/exec-hook-config.js';
 import { isLegacyMillisecondHookTimeout } from '@qwen-code/qwen-code-core/hooks/hook-timeout.js';
 import type { ServeHookHealthStatus } from '@qwen-code/acp-bridge/status';
 import {
@@ -43,15 +44,39 @@ function isExecutableFile(candidate: string): boolean {
   }
 }
 
-/** A bare executable name resolves through PATH; a path resolves directly. */
-function executableExists(command: string, workspaceCwd: string): boolean {
-  if (command.includes('/') || command.includes('\\')) {
-    return isExecutableFile(path.resolve(workspaceCwd, command));
+function executableExists(
+  command: string,
+  workspaceCwd: string,
+  hasCustomPath = false,
+): boolean {
+  const direct = /[\\/]/.test(command);
+  // Hook env is redacted. A bare name on a custom PATH cannot be ruled out.
+  if (!direct && hasCustomPath) return true;
+  const searchPath = process.env['PATH'] ?? '';
+  if (process.platform === 'win32') {
+    // Match resolveWindowsHookExecutable: exec form does not use cmd's
+    // PATHEXT (.cmd/.bat) or implicitly search the untrusted workspace.
+    const base = command.endsWith('.') ? command : command + '.';
+    const names = [base + 'com', base + 'exe'];
+    if (direct || /\..+/.test(command)) names.unshift(command);
+    if (direct)
+      return names.some((name) => isFile(path.resolve(workspaceCwd, name)));
+    for (const [, entry] of searchPath.matchAll(
+      /(?:^|;)((?:"[^"]*"|'[^']*')[^;]*|[^;]+)/g,
+    )) {
+      const dir = entry.replace(/^(['"])(.*)\1$/, '$2');
+      if (
+        dir &&
+        names.some((name) => isFile(path.resolve(workspaceCwd, dir, name)))
+      )
+        return true;
+    }
+    return false;
   }
-  const dirs = (process.env['PATH'] ?? '').split(path.delimiter);
-  return dirs.some(
-    (dir) => dir !== '' && isExecutableFile(path.join(dir, command)),
-  );
+  if (direct) return isExecutableFile(path.resolve(workspaceCwd, command));
+  return searchPath
+    .split(path.delimiter)
+    .some((dir) => isExecutableFile(path.resolve(workspaceCwd, dir, command)));
 }
 
 /**
@@ -68,8 +93,8 @@ const SCRIPT_EXTENSIONS = /\.(?:sh|bash|zsh|js|mjs|cjs|py|rb|ps1)$/i;
 // Anchored at the command start: an interpreter name mid-command (e.g.
 // `echo node x.js`) is an argument, not a script invocation, and probing it
 // would flag healthy hooks as broken.
-const INTERPRETER_PREFIX_RE =
-  /^\s*(?:bash|sh|zsh|dash|node|python3?|ruby|perl|pwsh|powershell)\s+/;
+const INTERPRETER_RE =
+  /^(?:bash|sh|zsh|dash|node|python3?|ruby|perl|pwsh|powershell)(?:\.exe)?$/;
 // Short flags that take no value across the interpreters above. Any other
 // flag (inline code like -c/-e, stdin like -s, long flags, value-taking
 // flags like bash -O / ruby -E / python -W) stops the probe: guessing which
@@ -78,34 +103,47 @@ const INTERPRETER_PREFIX_RE =
 // for node/perl/ruby; `-s` reads stdin for shells; `-O`/`-E` take a shopt
 // name / encoding, so a following token is not a script path.
 const BOOLEAN_FLAG_RE = /^-[uxnvB]+$/;
-const COMMAND_TOKEN_RE = /"[^"]*"|'[^']+'|[^\s;|&]+/g;
 
-/** Script paths a shell-form command references, best-effort and read-only. */
-function referencedScripts(command: string): string[] {
-  const scripts: string[] = [];
-  const prefix = INTERPRETER_PREFIX_RE.exec(command);
-  if (prefix) {
-    COMMAND_TOKEN_RE.lastIndex = prefix[0].length;
-    let token: RegExpExecArray | null;
-    while ((token = COMMAND_TOKEN_RE.exec(command))) {
-      const unquoted = token[0].replace(/^["']|["']$/g, '');
-      if (unquoted.startsWith('-')) {
-        if (BOOLEAN_FLAG_RE.test(unquoted)) continue;
-        break;
-      }
-      if (unquoted) scripts.push(unquoted);
-      break;
-    }
+function interpreterScript(args: Iterable<unknown>): string | undefined {
+  for (const arg of args) {
+    if (typeof arg !== 'string') break;
+    if (!arg.startsWith('-')) return arg;
+    if (arg !== '--inspect' && !BOOLEAN_FLAG_RE.test(arg)) break;
   }
-  const firstToken = command.trim().split(/\s+/)[0] ?? '';
-  const unquoted = firstToken.replace(/^["']|["']$/g, '');
-  if (
-    SCRIPT_EXTENSIONS.test(unquoted) &&
-    (unquoted.includes('/') || unquoted.includes('\\'))
-  ) {
-    scripts.push(unquoted);
+  return undefined;
+}
+
+const SHELL_PROJECT_DIR =
+  /\$(?:\{(?:QWEN|CLAUDE|GEMINI)_PROJECT_DIR\}|(?:QWEN|CLAUDE|GEMINI)_PROJECT_DIR\b)/g;
+
+/** Stop at shell syntax we cannot statically interpret, never skip past it. */
+function* shellWords(command: string): Generator<string, void> {
+  const words = /[ \t]*("[^"]*"|'[^']*'|[^\s"';|&<>]+)(?=\s|$|[;|&<>])/gy;
+  for (const [, word] of command.matchAll(words)) {
+    const value = word.replace(/^["']|["']$/g, '');
+    if (
+      !value ||
+      /^[~#]/.test(value) ||
+      /[`*?[%()]/.test(value) ||
+      (process.platform !== 'win32' && value.includes('\\'))
+    )
+      return;
+    const literal = value.replace(SHELL_PROJECT_DIR, '');
+    if (/[${}]/.test(literal) || (word.startsWith("'") && value.includes('$')))
+      return;
+    yield value;
   }
-  return scripts;
+}
+
+function shellScript(command: string): string | undefined {
+  const words = shellWords(command.trimStart());
+  const first = words.next().value;
+  if (!first) return undefined;
+  if (INTERPRETER_RE.test(path.basename(first)))
+    return interpreterScript(words);
+  return SCRIPT_EXTENSIONS.test(first) && /[\\/]/.test(first)
+    ? first
+    : undefined;
 }
 
 /**
@@ -139,19 +177,39 @@ export function checkHookHealth(
 
   // The serve wire redacts exec-form args, so commandText (emitted only for
   // exec form) marks it there; settings-side callers still pass args.
-  if (Array.isArray(config.args) || config.commandText !== undefined) {
-    if (!command || !executableExists(command, workspaceCwd)) {
+  const exec = Array.isArray(config.args) || config.commandText !== undefined;
+  let script: string | undefined;
+  if (exec) {
+    const executable = command.replace(
+      EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+      () => workspaceCwd,
+    );
+    if (
+      !executable ||
+      !executableExists(executable, workspaceCwd, config.hasCustomPath)
+    ) {
       return {
         status: 'broken',
         code: 'missing_executable',
         message: `executable not found: ${command || '(empty)'}`,
       };
     }
-    return legacyWarning ?? { status: 'ok' };
+    if (
+      Array.isArray(config.args) &&
+      INTERPRETER_RE.test(path.basename(executable))
+    ) {
+      script = interpreterScript(config.args);
+    }
+  } else {
+    script = shellScript(command);
   }
 
-  for (const script of referencedScripts(command)) {
-    if (!isFile(path.resolve(workspaceCwd, script))) {
+  if (script) {
+    const expanded = script.replace(
+      exec ? EXEC_FORM_PROJECT_DIR_PLACEHOLDER : SHELL_PROJECT_DIR,
+      () => workspaceCwd,
+    );
+    if (!isFile(path.resolve(workspaceCwd, expanded))) {
       return {
         status: 'broken',
         code: 'missing_script',

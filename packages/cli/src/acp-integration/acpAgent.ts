@@ -315,7 +315,7 @@ import {
   sessionWorkspaceRoot,
   workspaceCwd as liveWorkspaceCwd,
 } from './workspace-settings.js';
-import { reloadHooks } from './hooks-reload.js';
+import { loadedProjectHooksHash, reloadHooks } from './hooks-reload.js';
 import { serializeHookConfig } from './hooks-wire.js';
 import { computeHookKey } from '@qwen-code/serve/support/runtime/hooks-key.js';
 import {
@@ -11847,17 +11847,11 @@ class QwenAgent implements Agent {
         // the one this child holds: the decision was made for hooks that are
         // no longer current, so the card stays up for the new block.
         for (const config of configs) {
-          const subject = config.getProjectHooksApprovalSubject();
-          if (decisionHash !== undefined) {
-            // A hash-bound decision applies only to a config holding the
-            // exact block it names; anything else stays pending for the
-            // block it actually has.
-            if (
-              subject === undefined ||
-              hashProjectHooks(subject) !== decisionHash
-            ) {
-              continue;
-            }
+          if (
+            decisionHash !== undefined &&
+            loadedProjectHooksHash(config) !== decisionHash
+          ) {
+            continue;
           }
           config.setProjectHooksPendingApproval(
             decision !== 'approve',

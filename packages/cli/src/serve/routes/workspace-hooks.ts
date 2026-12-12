@@ -24,17 +24,23 @@ import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
   sendGenerationClosedError,
+  sendUntrustedWorkspaceResponse,
 } from '../workspace-route-runtime.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
-import type { WorkspaceSettingsWrites } from '../workspace-service/types.js';
+import {
+  WorkspaceSettingsPartialPersistError,
+  type WorkspaceSettingsWrites,
+} from '../workspace-service/types.js';
 import {
   buildHookDeleteWrites,
   buildHooksStateWrites,
+  WorkspaceHookConflictError,
   WorkspaceHookNotFoundError,
 } from '../workspace-hooks-management.js';
 
 export interface WorkspaceHooksManagementRouteDeps {
   boundWorkspace: string;
+  isWorkspaceTrusted: () => boolean;
   primaryBridge: AcpSessionBridge;
   workspaceRegistry: WorkspaceRegistry;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
@@ -43,6 +49,7 @@ export interface WorkspaceHooksManagementRouteDeps {
     workspace: string,
     writes: WorkspaceSettingsWrites,
     assertGenerationOpen?: () => void,
+    snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
   ) => Promise<void>;
   captureGenerationAssertion: () => (() => void) | undefined;
 }
@@ -50,18 +57,20 @@ export interface WorkspaceHooksManagementRouteDeps {
 const PRIMARY_SCOPES = new Set(['user', 'workspace']);
 const QUALIFIED_SCOPES = new Set(['workspace']);
 const MAX_HOOK_KEYS = 1000;
-const MAX_HOOK_KEY_CHARS = 512;
 
 interface HooksWriteTarget {
   workspace: string;
+  snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>;
   bridge: AcpSessionBridge;
   assertGenerationOpen: () => void;
   routeLabel: string;
+  trusted: boolean;
 }
 
 function parseScope(
   body: Record<string, unknown>,
   allowed: ReadonlySet<string>,
+  trusted: boolean,
   res: Response,
 ): SettingScope | null {
   const scope = body['scope'];
@@ -70,6 +79,10 @@ function parseScope(
       error: `scope must be one of: ${[...allowed].join(', ')}`,
       code: 'invalid_scope',
     });
+    return null;
+  }
+  if (scope === 'workspace' && !trusted) {
+    sendUntrustedWorkspaceResponse(res);
     return null;
   }
   return scope === 'user' ? SettingScope.User : SettingScope.Workspace;
@@ -84,12 +97,7 @@ function parseKeyList(
   if (
     !Array.isArray(value) ||
     value.length > MAX_HOOK_KEYS ||
-    value.some(
-      (key) =>
-        typeof key !== 'string' ||
-        key.length === 0 ||
-        key.length > MAX_HOOK_KEY_CHARS,
-    )
+    value.some((key) => typeof key !== 'string' || key.length === 0)
   ) {
     res.status(400).json({
       error: `${field} must be an array of at most ${MAX_HOOK_KEYS} non-empty hook key strings`,
@@ -106,11 +114,11 @@ async function reloadLiveHooks(
   workspace: string,
 ): Promise<boolean> {
   try {
-    await bridge.invokeWorkspaceCommand(
+    const result = await bridge.invokeWorkspaceCommand<{ reloaded: boolean }>(
       SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
       { cwd: workspace },
     );
-    return true;
+    return result?.reloaded === true;
   } catch {
     return false;
   }
@@ -152,12 +160,14 @@ async function reloadAndPublish(
   registry: WorkspaceRegistry,
 ): Promise<boolean> {
   const scopeLabel = scope === SettingScope.User ? 'user' : 'workspace';
-  const reloaded = await reloadLiveHooks(target.bridge, target.workspace);
+  let reloaded = await reloadLiveHooks(target.bridge, target.workspace);
   publishHooksChanged(target.bridge, scopeLabel, clientId);
   if (scope !== SettingScope.User) return reloaded;
   for (const runtime of registry.listAll()) {
     if (runtime.primary) continue;
-    await reloadLiveHooks(runtime.bridge, runtime.workspaceCwd);
+    if (!(await reloadLiveHooks(runtime.bridge, runtime.workspaceCwd))) {
+      reloaded = false;
+    }
     publishHooksChanged(runtime.bridge, scopeLabel, undefined);
   }
   return reloaded;
@@ -176,9 +186,15 @@ async function persistOrRespond(
     target.assertGenerationOpen();
     return true;
   } catch (err) {
-    if (sendGenerationClosedError(res, err)) return false;
-    if (err instanceof WorkspaceHookNotFoundError) {
-      res.status(404).json({ error: err.message, code: err.code });
+    const cause =
+      err instanceof WorkspaceSettingsPartialPersistError ? err.cause : err;
+    if (sendGenerationClosedError(res, cause)) return false;
+    if (cause instanceof WorkspaceHookConflictError) {
+      res.status(409).json({ error: cause.message, code: cause.code });
+      return false;
+    }
+    if (cause instanceof WorkspaceHookNotFoundError) {
+      res.status(404).json({ error: cause.message, code: cause.code });
       return false;
     }
     writeStderrLine(
@@ -215,7 +231,7 @@ export function registerWorkspaceHooksRoutes(
     allowedScopes: ReadonlySet<string>,
   ): Promise<void> => {
     const body = safeBody(req);
-    const scope = parseScope(body, allowedScopes, res);
+    const scope = parseScope(body, allowedScopes, target.trusted, res);
     if (!scope) return;
     const disableAllHooks = body['disableAllHooks'];
     if (disableAllHooks !== undefined && typeof disableAllHooks !== 'boolean') {
@@ -249,6 +265,7 @@ export function registerWorkspaceHooksRoutes(
             ...(enable ? { enable } : {}),
           }),
         target.assertGenerationOpen,
+        target.snapshotEnvironment,
       ),
     );
     if (!ok) return;
@@ -260,7 +277,10 @@ export function registerWorkspaceHooksRoutes(
     );
     res.status(200).json({
       scope: scope === SettingScope.User ? 'user' : 'workspace',
-      reloaded,
+      // Registry reload cannot change the constructor-only master switch.
+      ...(disableAllHooks === undefined
+        ? { reloaded }
+        : { reloaded: false, requiresRestart: true }),
     });
   };
 
@@ -271,14 +291,10 @@ export function registerWorkspaceHooksRoutes(
     allowedScopes: ReadonlySet<string>,
   ): Promise<void> => {
     const body = safeBody(req);
-    const scope = parseScope(body, allowedScopes, res);
+    const scope = parseScope(body, allowedScopes, target.trusted, res);
     if (!scope) return;
     const hookKey = body['hookKey'];
-    if (
-      typeof hookKey !== 'string' ||
-      hookKey.length === 0 ||
-      hookKey.length > MAX_HOOK_KEY_CHARS
-    ) {
+    if (typeof hookKey !== 'string' || hookKey.length === 0) {
       res.status(400).json({
         error: 'hookKey is required and must be a non-empty string',
         code: 'invalid_hook_key',
@@ -300,6 +316,7 @@ export function registerWorkspaceHooksRoutes(
         target.workspace,
         (fresh) => buildHookDeleteWrites(fresh, scope, hookKey, eventName),
         target.assertGenerationOpen,
+        target.snapshotEnvironment,
       ),
     );
     if (!ok) return;
@@ -318,6 +335,8 @@ export function registerWorkspaceHooksRoutes(
 
   const primaryTarget = (routeLabel: string): HooksWriteTarget => ({
     workspace: boundWorkspace,
+    snapshotEnvironment: workspaceRegistry.primary.env.effectiveEnv,
+    trusted: deps.isWorkspaceTrusted(),
     bridge: primaryBridge,
     assertGenerationOpen: captureGenerationAssertion() ?? (() => {}),
     routeLabel,
@@ -362,6 +381,8 @@ export function registerWorkspaceHooksRoutes(
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return null;
     return {
       workspace: runtime.workspaceCwd,
+      snapshotEnvironment: runtime.env.effectiveEnv,
+      trusted: runtime.trusted,
       bridge: runtime.bridge,
       assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
       routeLabel,

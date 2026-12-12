@@ -5,11 +5,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, type ComponentType } from 'react';
+import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import type { HookManageDialogProps } from '../messages/hook-manage-dialog';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -171,6 +170,8 @@ type HookFixture = {
   matcher?: string;
   enabled: boolean;
   disabledReason?: string;
+  disabledScopes?: string[];
+  ambiguous?: boolean;
   hookKey?: string;
   health?: { status: string; code?: string; message?: string };
   config: Record<string, unknown>;
@@ -308,6 +309,89 @@ describe('WorkspaceHooksDialog management', () => {
     expect(updateWorkspaceHooksState).not.toHaveBeenCalled();
   });
 
+  it.each(['bulk', 'enable'])(
+    'reports partial success when only the second %s write fails',
+    async (action) => {
+      await renderDialog(
+        statusWith(
+          action === 'bulk'
+            ? [brokenUserHook, brokenProjectHook]
+            : [
+                {
+                  ...projectHook,
+                  enabled: false,
+                  disabledReason: 'disabled_by_key',
+                  disabledScopes: ['user', 'workspace'],
+                },
+              ],
+        ),
+      );
+      updateWorkspaceHooksStateQualified.mockRejectedValueOnce(
+        new Error('workspace failed'),
+      );
+      await act(async () =>
+        (action === 'bulk'
+          ? findButton('Disable all broken hooks')
+          : findSwitch('Enable hook')
+        ).click(),
+      );
+      expect(updateWorkspaceHooksState).toHaveBeenCalledBefore(
+        updateWorkspaceHooksStateQualified,
+      );
+      expect(workspaceHooks).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain('Some hook changes were saved');
+    },
+  );
+
+  it('reports a first-write failure without claiming partial success', async () => {
+    await renderDialog(statusWith([brokenUserHook, brokenProjectHook]));
+    updateWorkspaceHooksState.mockRejectedValueOnce(new Error('user failed'));
+    await act(async () => findButton('Disable all broken hooks').click());
+    expect(updateWorkspaceHooksStateQualified).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(
+      'The hooks change could not be saved',
+    );
+  });
+
+  it('keeps a legacy exec row without a management key read-only', async () => {
+    await renderDialog(
+      statusWith([
+        {
+          ...brokenProjectHook,
+          hookKey: undefined,
+          config: {
+            type: 'command',
+            command: 'node',
+            commandText: 'node missing.js',
+          },
+        },
+      ]),
+    );
+    expect(container.textContent).toContain('node missing.js');
+    expect(findSwitch('Disable hook').hasAttribute('disabled')).toBe(true);
+    expect(container.querySelector('[aria-label="Delete"]')).toBeNull();
+    expect(container.textContent).not.toContain('Disable all broken hooks');
+    expect(container.textContent).not.toContain('legacy millisecond timeout');
+  });
+
+  it('scrolls the focused card inside its own shadow root', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    host.attachShadow({ mode: 'open' }).appendChild(container);
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
+    try {
+      await renderDialog(statusWith([projectHook, brokenProjectHook]), {
+        focusHook: { name: 'broken-name', eventName: 'PreToolUse' },
+      });
+      const card = container.querySelector('[data-hook-focus="true"]');
+      expect(card).not.toBeNull();
+      expect(scroll.mock.contexts).toContain(card);
+    } finally {
+      scroll.mockRestore();
+      host.remove();
+    }
+  });
+
   it('bulk-disables broken hooks grouped by settings scope', async () => {
     await renderDialog(
       statusWith([brokenProjectHook, brokenUserHook, projectHook]),
@@ -357,6 +441,7 @@ describe('WorkspaceHooksDialog management', () => {
           ...userHook,
           enabled: false,
           disabledReason: 'disabled_by_key',
+          disabledScopes: ['user'],
         },
       ]),
     );
@@ -371,6 +456,151 @@ describe('WorkspaceHooksDialog management', () => {
       });
     });
     expect(updateWorkspaceHooksStateQualified).not.toHaveBeenCalled();
+  });
+
+  it('locks a system master value, including false', async () => {
+    await renderDialog(
+      statusWith([projectHook], {
+        allHooksDisabledScope: 'system',
+        allHooksDisabled: false,
+      }),
+    );
+    const master = findSwitch('Disable all hooks');
+    expect(master.hasAttribute('disabled')).toBe(true);
+    expect(container.textContent).toContain('Managed by system settings');
+    master.click();
+    expect(updateWorkspaceHooksState).not.toHaveBeenCalled();
+    expect(updateWorkspaceHooksStateQualified).not.toHaveBeenCalled();
+  });
+
+  it('overrides system defaults in the workspace and explains restart for live sessions', async () => {
+    await renderDialog(
+      statusWith([projectHook], {
+        allHooksDisabledScope: 'systemDefaults',
+        allHooksDisabled: true,
+        disabled: false,
+      }),
+    );
+    expect(container.textContent).toContain('Restart the daemon');
+    await act(async () => findSwitch('Disable all hooks').click());
+    expect(updateWorkspaceHooksStateQualified).toHaveBeenCalledWith({
+      scope: 'workspace',
+      disableAllHooks: false,
+    });
+    expect(updateWorkspaceHooksState).not.toHaveBeenCalled();
+  });
+
+  it.each(
+    [['workspace'], ['user', 'workspace']].map((disabledScopes) => ({
+      disabledScopes,
+    })),
+  )(
+    'clears exactly the owners $disabledScopes for a user card',
+    async ({ disabledScopes }) => {
+      await renderDialog(
+        statusWith([
+          {
+            ...userHook,
+            enabled: false,
+            disabledReason: 'disabled_by_key',
+            disabledScopes,
+          },
+        ]),
+      );
+      await act(async () => findSwitch('Enable hook').click());
+      expect(
+        updateWorkspaceHooksStateQualified,
+      ).toHaveBeenCalledExactlyOnceWith({
+        scope: 'workspace',
+        enable: [userHook.hookKey],
+      });
+      if (disabledScopes.includes('user')) {
+        expect(updateWorkspaceHooksState).toHaveBeenCalledExactlyOnceWith({
+          scope: 'user',
+          enable: [userHook.hookKey],
+        });
+      } else expect(updateWorkspaceHooksState).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['system', 'systemDefaults'])(
+    'refuses partial enables with a %s owner',
+    async (owner) => {
+      await renderDialog(
+        statusWith([
+          {
+            ...projectHook,
+            enabled: false,
+            disabledReason: 'disabled_by_key',
+            disabledScopes: ['workspace', owner],
+          },
+        ]),
+      );
+      expect(findSwitch('Enable hook').hasAttribute('disabled')).toBe(true);
+      expect(container.textContent).toContain('Managed by system settings');
+      findSwitch('Enable hook').click();
+      expect(updateWorkspaceHooksStateQualified).not.toHaveBeenCalled();
+    },
+  );
+
+  it('excludes ambiguous entries from toggles, deletion and bulk writes', async () => {
+    await renderDialog(
+      statusWith([{ ...brokenProjectHook, ambiguous: true }, brokenUserHook]),
+    );
+    expect(findSwitch('Disable hook').hasAttribute('disabled')).toBe(true);
+    expect(container.querySelectorAll('[aria-label="Delete"]')).toHaveLength(1);
+    expect(container.textContent).toContain('Multiple entries share this key');
+    expect(
+      container.querySelector('[title="Script not found"]'),
+    ).not.toBeNull();
+    await act(async () => findButton('Disable all broken hooks').click());
+    expect(updateWorkspaceHooksStateQualified).not.toHaveBeenCalled();
+    expect(updateWorkspaceHooksState).toHaveBeenCalledWith({
+      scope: 'user',
+      disable: [brokenUserHook.hookKey],
+    });
+  });
+
+  it.each([
+    ['bareMode', 'Bare mode'],
+    ['safeMode', 'Safe mode'],
+    ['legacy_timeout', 'Legacy timeout'],
+    ['broken', 'Broken hook'],
+    ['allHooksDisabled', 'All hooks disabled'],
+    ['untrusted', 'Untrusted workspace'],
+    ['pendingApproval', 'Awaiting approval'],
+    ['rejected', 'Approval denied'],
+    ['registryDisabled', 'Disabled in registry'],
+    ['otherReason', 'Disabled'],
+  ])(
+    'translates %s without offering an ineffective enable',
+    async (disabledReason, label) => {
+      await renderDialog(
+        statusWith([{ ...projectHook, enabled: false, disabledReason }]),
+      );
+      expect(container.textContent).not.toContain(disabledReason);
+      expect(
+        container.querySelector('div.rounded-md.gap-1')?.textContent,
+      ).toContain(label);
+      expect(container.querySelector('[aria-label="Enable hook"]')).toBeNull();
+    },
+  );
+
+  it('confirms user scope and deletes only on the primary surface', async () => {
+    await renderDialog(statusWith([userHook]));
+    await act(async () => findButton('Delete').click());
+    const confirmation = document.querySelector('[role="alertdialog"]')!;
+    expect(confirmation.textContent).toContain('Scope: User');
+    expect(confirmation.textContent).not.toMatch(/~\/\.qwen|disable switch/);
+    await act(async () =>
+      findButton('Delete from settings', confirmation).click(),
+    );
+    expect(deleteWorkspaceHook).toHaveBeenCalledExactlyOnceWith({
+      scope: 'user',
+      hookKey: userHook.hookKey,
+      eventName: userHook.eventName,
+    });
+    expect(deleteWorkspaceHookQualified).not.toHaveBeenCalled();
   });
 
   it('deletes a project hook only after confirmation', async () => {
@@ -414,6 +644,19 @@ describe('WorkspaceHooksDialog management', () => {
     ).toBe(false);
   });
 
+  it('uses localized source labels for Chinese filter chips', async () => {
+    workspaceHooks.mockResolvedValue(statusWith([projectHook, userHook]));
+    await act(async () =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <WorkspaceHooksDialog workspaceCwd="/work/w" />
+        </I18nProvider>,
+      ),
+    );
+    expect(findButton('用户')).toBeDefined();
+    expect(findButton('项目')).toBeDefined();
+  });
+
   it('filters to broken hooks via the chip', async () => {
     await renderDialog(statusWith([projectHook, brokenProjectHook]));
     await act(async () => {
@@ -431,6 +674,52 @@ describe('WorkspaceHooksDialog management', () => {
     expect(focused).not.toBeNull();
     expect(focused?.textContent).toContain('bash broken-cmd.sh');
   });
+
+  it('routes a user-owned disable on a project card to the primary surface', async () => {
+    await renderDialog(
+      statusWith([
+        {
+          ...projectHook,
+          enabled: false,
+          disabledReason: 'disabled_by_key',
+          disabledScopes: ['user'],
+        },
+      ]),
+    );
+    await act(async () => findSwitch('Enable hook').click());
+    expect(updateWorkspaceHooksState).toHaveBeenCalledExactlyOnceWith({
+      scope: 'user',
+      enable: [projectHook.hookKey],
+    });
+    expect(updateWorkspaceHooksStateQualified).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['command #3', ''],
+    ['my hook', ' my\n hook '],
+  ])(
+    'matches lifecycle label %s by event, source and type',
+    async (name, raw) => {
+      const config = { type: 'command', name: raw, command: 'target' };
+      await renderDialog(
+        statusWith([
+          { ...projectHook, config: { ...config, command: 'wrong' } },
+          { ...userHook, config },
+        ]),
+        {
+          focusHook: {
+            name,
+            eventName: 'PreToolUse',
+            source: 'user',
+            hookType: 'command',
+          },
+        },
+      );
+      expect(
+        container.querySelector('[data-hook-focus="true"]')?.textContent,
+      ).toContain('target');
+    },
+  );
 
   it('offers no disable switch for ephemeral session hooks', async () => {
     await renderDialog(
@@ -478,16 +767,11 @@ describe('WorkspaceHooksDialog management', () => {
 });
 
 describe('hooks manage registry contract', () => {
-  // The registry mirrors these props instead of deriving them: a type-only
-  // import of this dialog from the shared renderer would pull the dialog into
-  // the integration typecheck program. Pin the mirror here, where the dialog
-  // is already imported.
-  it('is assignable to the registered manage-dialog component type', async () => {
+  it('registers and removes the interactive dialog', async () => {
     const { registerHooksManageDialog, getHooksManageDialog } = await import(
       '../messages/hook-manage-dialog'
     );
-    const dialog: ComponentType<HookManageDialogProps> = WorkspaceHooksDialog;
-    registerHooksManageDialog(dialog);
+    registerHooksManageDialog(WorkspaceHooksDialog);
     expect(getHooksManageDialog()).toBe(WorkspaceHooksDialog);
     registerHooksManageDialog(undefined);
     expect(getHooksManageDialog()).toBeUndefined();

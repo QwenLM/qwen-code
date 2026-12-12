@@ -2284,6 +2284,7 @@ describe('hooks management catalog parity', () => {
       ['ZH', workspaceHooksReal.WORKSPACE_HOOKS_MESSAGES_ZH],
       ['ZH_TW', workspaceHooksReal.WORKSPACE_HOOKS_MESSAGES_ZH_TW],
       ['RU', workspaceHooksReal.WORKSPACE_HOOKS_MESSAGES_RU],
+      ['AR', workspaceHooksReal.WORKSPACE_HOOKS_MESSAGES_AR],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -2301,18 +2302,38 @@ describe('hooks management catalog parity', () => {
   });
 
   it('resolves every key through the shipped catalogs and keeps zh-TW traditional', () => {
-    const vars = { count: 3, broken: 2, scope: 'User', file: 'settings.json' };
-    for (const key of Object.keys(WORKSPACE_HOOKS_MESSAGES_EN)) {
+    const vars = { count: 3, broken: 2, scope: 'User' };
+    for (const key of [
+      ...Object.keys(WORKSPACE_HOOKS_MESSAGES_EN),
+      'sidebar.overview.hooksBroken',
+      'hooks.source.project',
+      'hooks.source.user',
+    ]) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
+        if (language === 'ar') expect(translated).toMatch(/\p{Script=Arabic}/u);
+        if (key.startsWith('hooks.source.')) expect(translated).not.toBe(en);
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
     }
+  });
+
+  it('agrees the Russian predicate with the hook count', () => {
+    const t = getTranslator('ru');
+    expect(t('workspaceHooks.brokenBanner', { count: 1 })).toContain(
+      '1 хук сломан ',
+    );
+    expect(t('workspaceHooks.brokenBanner', { count: 2 })).toContain(
+      '2 хука сломаны ',
+    );
+    expect(t('workspaceHooks.brokenBanner', { count: 5 })).toContain(
+      '5 хуков сломано ',
+    );
   });
 
   // The persisted disable list is not consumed by the running registry until

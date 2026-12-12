@@ -9,9 +9,6 @@
  * manage entry. Kept out of the transcript-reachable catalogs: the document
  * export renderer inlines those tables, and this surface can never render
  * there. The transcript stub empties every record.
- *
- * Arabic has no hooks-management copy (it falls back to English), matching
- * the catalog state before this surface was split out.
  */
 
 import { ruPlural } from '../../utils/plural.js';
@@ -29,9 +26,25 @@ export const WORKSPACE_HOOKS_MESSAGES_EN: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': 'Enabled',
   'workspaceHooks.disabled': 'Disabled',
   'workspaceHooks.allDisabled': 'Disable all hooks',
+  'workspaceHooks.restartNote':
+    'Restart the daemon for changes to this setting to take effect in existing sessions.',
+  'workspaceHooks.systemLocked': 'Managed by system settings. Read-only.',
+  'workspaceHooks.ambiguous':
+    'Multiple entries share this key. Edit the settings file instead.',
+  'workspaceHooks.reason.bareMode': 'Bare mode',
+  'workspaceHooks.reason.safeMode': 'Safe mode',
+  'workspaceHooks.reason.allHooksDisabled': 'All hooks disabled',
+  'workspaceHooks.reason.untrusted': 'Untrusted workspace',
+  'workspaceHooks.reason.pendingApproval': 'Awaiting approval',
+  'workspaceHooks.reason.rejected': 'Approval denied',
+  'workspaceHooks.reason.registryDisabled': 'Disabled in registry',
+  'workspaceHooks.reason.legacy_timeout': 'Legacy timeout',
+  'workspaceHooks.reason.broken': 'Broken hook',
   'workspaceHooks.masterScope': (v) => `Scope: ${v?.scope ?? ''}`,
   'workspaceHooks.brokenBanner': (v) =>
-    `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'} statically broken (missing executable or script, cross-platform path, or legacy millisecond timeout).`,
+    `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'} statically broken (missing executable or script, or cross-platform path).`,
+  'workspaceHooks.partialSave':
+    'Some hook changes were saved, but another scope failed. Check the updated list before retrying.',
   'workspaceHooks.disableAllBroken': 'Disable all broken hooks',
   'workspaceHooks.bulkScopeNote':
     'Session hooks are not settings entries; the bulk action leaves them untouched.',
@@ -39,8 +52,6 @@ export const WORKSPACE_HOOKS_MESSAGES_EN: Record<string, MessageEntry> = {
   'workspaceHooks.filter.all': 'All',
   'workspaceHooks.filter.broken': 'Broken',
   'workspaceHooks.filter.disabled': 'Disabled',
-  'workspaceHooks.filter.user': 'User',
-  'workspaceHooks.filter.project': 'Project',
   'workspaceHooks.healthOk': 'OK',
   'workspaceHooks.healthWarning': 'Warning',
   'workspaceHooks.healthBroken': 'Broken',
@@ -58,7 +69,7 @@ export const WORKSPACE_HOOKS_MESSAGES_EN: Record<string, MessageEntry> = {
   'workspaceHooks.delete': 'Delete',
   'workspaceHooks.deleteTitle': 'Delete this hook?',
   'workspaceHooks.deleteDescription': (v) =>
-    `This removes the hook entry from ${v?.file ?? 'settings.json'}. To stop it running but keep the entry, use the disable switch instead.`,
+    `This permanently removes the hook from settings. Scope: ${v?.scope ?? ''}.`,
   'workspaceHooks.deleteCancel': 'Cancel',
   'workspaceHooks.deleteConfirm': 'Delete from settings',
   'workspaceHooks.emptyFiltered': 'No hooks match this filter.',
@@ -73,9 +84,24 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': '已启用',
   'workspaceHooks.disabled': '已禁用',
   'workspaceHooks.allDisabled': '禁用全部 Hooks',
+  'workspaceHooks.restartNote':
+    '更改此设置后，需重启守护进程才会对现有会话生效。',
+  'workspaceHooks.systemLocked': '由系统设置控制，仅供查看。',
+  'workspaceHooks.ambiguous': '多个条目共用此键，请直接编辑设置文件。',
+  'workspaceHooks.reason.bareMode': '精简模式',
+  'workspaceHooks.reason.safeMode': '安全模式',
+  'workspaceHooks.reason.allHooksDisabled': '已禁用全部 Hooks',
+  'workspaceHooks.reason.untrusted': '工作区未受信任',
+  'workspaceHooks.reason.pendingApproval': '等待批准',
+  'workspaceHooks.reason.rejected': '已拒绝批准',
+  'workspaceHooks.reason.registryDisabled': '已在注册表中禁用',
+  'workspaceHooks.reason.legacy_timeout': '旧版超时设置',
+  'workspaceHooks.reason.broken': 'Hook 已失效',
   'workspaceHooks.masterScope': (v) => `作用域：${v?.scope ?? ''}`,
   'workspaceHooks.brokenBanner': (v) =>
-    `${v?.count ?? 0} 个 hook 静态失效（可执行文件或脚本缺失、跨平台路径、遗留毫秒超时）。`,
+    `${v?.count ?? 0} 个 hook 静态失效（可执行文件或脚本缺失、跨平台路径）。`,
+  'workspaceHooks.partialSave':
+    '部分 Hook 更改已保存，但另一作用域保存失败。请核对更新后的列表再重试。',
   'workspaceHooks.disableAllBroken': '一键禁用全部失效 Hooks',
   'workspaceHooks.bulkScopeNote':
     'session hook 不是 settings 条目，批量动作不会处置它们。',
@@ -83,8 +109,6 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'workspaceHooks.filter.all': '全部',
   'workspaceHooks.filter.broken': '异常',
   'workspaceHooks.filter.disabled': '已禁用',
-  'workspaceHooks.filter.user': 'User',
-  'workspaceHooks.filter.project': 'Project',
   'workspaceHooks.healthOk': '正常',
   'workspaceHooks.healthWarning': '警告',
   'workspaceHooks.healthBroken': '失效',
@@ -100,7 +124,7 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'workspaceHooks.delete': '删除',
   'workspaceHooks.deleteTitle': '删除此 hook？',
   'workspaceHooks.deleteDescription': (v) =>
-    `此操作将从 ${v?.file ?? 'settings.json'} 中移除该 hook 条目。若只想停止运行但保留条目，请改用禁用开关。`,
+    `此操作将从${v?.scope ?? ''}设置中永久删除该 hook 条目。`,
   'workspaceHooks.deleteCancel': '取消',
   'workspaceHooks.deleteConfirm': '从 settings 删除',
   'workspaceHooks.emptyFiltered': '没有符合此筛选条件的 hook。',
@@ -115,9 +139,24 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': '已啟用',
   'workspaceHooks.disabled': '已禁用',
   'workspaceHooks.allDisabled': '停用全部 Hooks',
+  'workspaceHooks.restartNote':
+    '變更此設定後，需重新啟動守護行程才會對現有工作階段生效。',
+  'workspaceHooks.systemLocked': '由系統設定控制，僅供檢視。',
+  'workspaceHooks.ambiguous': '多個項目共用此鍵，請直接編輯設定檔。',
+  'workspaceHooks.reason.bareMode': '精簡模式',
+  'workspaceHooks.reason.safeMode': '安全模式',
+  'workspaceHooks.reason.allHooksDisabled': '已停用全部 Hooks',
+  'workspaceHooks.reason.untrusted': '工作區未受信任',
+  'workspaceHooks.reason.pendingApproval': '等待核准',
+  'workspaceHooks.reason.rejected': '已拒絕核准',
+  'workspaceHooks.reason.registryDisabled': '已在登錄表中停用',
+  'workspaceHooks.reason.legacy_timeout': '舊版逾時設定',
+  'workspaceHooks.reason.broken': 'Hook 已失效',
   'workspaceHooks.masterScope': (v) => `作用域：${v?.scope ?? ''}`,
   'workspaceHooks.brokenBanner': (v) =>
-    `${v?.count ?? 0} 個 hook 靜態失效（可執行檔或腳本缺失、跨平台路徑、遺留毫秒超時）。`,
+    `${v?.count ?? 0} 個 hook 靜態失效（可執行檔或腳本缺失、跨平台路徑）。`,
+  'workspaceHooks.partialSave':
+    '部分 Hook 變更已儲存，但另一作用域儲存失敗。請先核對更新後的清單再重試。',
   'workspaceHooks.disableAllBroken': '一鍵停用全部失效 Hooks',
   'workspaceHooks.bulkScopeNote':
     'session hook 不是 settings 條目，批量動作不會處置它們。',
@@ -125,8 +164,6 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'workspaceHooks.filter.all': '全部',
   'workspaceHooks.filter.broken': '異常',
   'workspaceHooks.filter.disabled': '已停用',
-  'workspaceHooks.filter.user': 'User',
-  'workspaceHooks.filter.project': 'Project',
   'workspaceHooks.healthOk': '正常',
   'workspaceHooks.healthWarning': '警告',
   'workspaceHooks.healthBroken': '失效',
@@ -142,7 +179,7 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'workspaceHooks.delete': '刪除',
   'workspaceHooks.deleteTitle': '刪除此 hook？',
   'workspaceHooks.deleteDescription': (v) =>
-    `此操作將從 ${v?.file ?? 'settings.json'} 中移除該 hook 條目。若只想停止執行但保留條目，請改用停用開關。`,
+    `此操作將從${v?.scope ?? ''}設定中永久刪除該 hook 項目。`,
   'workspaceHooks.deleteCancel': '取消',
   'workspaceHooks.deleteConfirm': '從 settings 刪除',
   'workspaceHooks.emptyFiltered': '沒有符合此篩選條件的 hook。',
@@ -157,9 +194,26 @@ export const WORKSPACE_HOOKS_MESSAGES_RU: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': 'Включено',
   'workspaceHooks.disabled': 'Отключено',
   'workspaceHooks.allDisabled': 'Отключить все хуки',
+  'workspaceHooks.restartNote':
+    'Чтобы изменения вступили в силу в текущих сеансах, перезапустите демон.',
+  'workspaceHooks.systemLocked':
+    'Задано в системных настройках. Только для чтения.',
+  'workspaceHooks.ambiguous':
+    'Несколько записей с одним ключом. Измените файл настроек вручную.',
+  'workspaceHooks.reason.bareMode': 'Минимальный режим',
+  'workspaceHooks.reason.safeMode': 'Безопасный режим',
+  'workspaceHooks.reason.allHooksDisabled': 'Все хуки отключены',
+  'workspaceHooks.reason.untrusted': 'Недоверенная рабочая область',
+  'workspaceHooks.reason.pendingApproval': 'Ожидает одобрения',
+  'workspaceHooks.reason.rejected': 'Отклонено',
+  'workspaceHooks.reason.registryDisabled': 'Отключено в реестре',
+  'workspaceHooks.reason.legacy_timeout': 'Устаревший таймаут',
+  'workspaceHooks.reason.broken': 'Хук неисправен',
   'workspaceHooks.masterScope': (v) => `Область: ${v?.scope ?? ''}`,
   'workspaceHooks.brokenBanner': (v) =>
-    `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')} статически сломано (нет исполняемого файла или скрипта, путь другой платформы, устаревший таймаут в миллисекундах).`,
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'хук сломан', 'хука сломаны', 'хуков сломано')} (нет исполняемого файла или скрипта, путь другой платформы).`,
+  'workspaceHooks.partialSave':
+    'Часть изменений сохранена, но запись в другую область не удалась. Проверьте обновлённый список перед повтором.',
   'workspaceHooks.disableAllBroken': 'Отключить все сломанные хуки',
   'workspaceHooks.bulkScopeNote':
     'Сессионные хуки не являются записями settings; массовое действие их не затрагивает.',
@@ -167,8 +221,6 @@ export const WORKSPACE_HOOKS_MESSAGES_RU: Record<string, MessageEntry> = {
   'workspaceHooks.filter.all': 'Все',
   'workspaceHooks.filter.broken': 'Сломанные',
   'workspaceHooks.filter.disabled': 'Отключённые',
-  'workspaceHooks.filter.user': 'User',
-  'workspaceHooks.filter.project': 'Project',
   'workspaceHooks.healthOk': 'ОК',
   'workspaceHooks.healthWarning': 'Предупреждение',
   'workspaceHooks.healthBroken': 'Сломан',
@@ -186,8 +238,66 @@ export const WORKSPACE_HOOKS_MESSAGES_RU: Record<string, MessageEntry> = {
   'workspaceHooks.delete': 'Удалить',
   'workspaceHooks.deleteTitle': 'Удалить этот хук?',
   'workspaceHooks.deleteDescription': (v) =>
-    `Запись хука будет удалена из ${v?.file ?? 'settings.json'}. Чтобы остановить выполнение, но сохранить запись, используйте переключатель отключения.`,
+    `Хук будет безвозвратно удалён из настроек. Область: ${v?.scope ?? ''}.`,
   'workspaceHooks.deleteCancel': 'Отмена',
   'workspaceHooks.deleteConfirm': 'Удалить из settings',
   'workspaceHooks.emptyFiltered': 'Нет хуков, подходящих под этот фильтр.',
+};
+
+export const WORKSPACE_HOOKS_MESSAGES_AR: Record<string, MessageEntry> = {
+  'hooks.manage': 'إدارة الخطافات',
+  'hooks.disableThis': 'تعطيل هذا الخطاف',
+  'workspaceHooks.title': 'الخطافات',
+  'workspaceHooks.loading': 'جارٍ تحميل الخطافات…',
+  'workspaceHooks.empty': 'لم يتم إعداد أي خطافات لمساحة العمل هذه.',
+  'workspaceHooks.enabled': 'مفعّل',
+  'workspaceHooks.disabled': 'معطّل',
+  'workspaceHooks.allDisabled': 'تعطيل جميع الخطافات',
+  'workspaceHooks.restartNote':
+    'أعد تشغيل الخدمة لتطبيق هذا التغيير على الجلسات الحالية.',
+  'workspaceHooks.systemLocked':
+    'تتحكم إعدادات النظام بهذا الخيار. للقراءة فقط.',
+  'workspaceHooks.ambiguous':
+    'تشترك عدة إدخالات في هذا المفتاح. عدّل ملف الإعدادات مباشرةً.',
+  'workspaceHooks.reason.bareMode': 'الوضع الأساسي',
+  'workspaceHooks.reason.safeMode': 'الوضع الآمن',
+  'workspaceHooks.reason.allHooksDisabled': 'جميع الخطافات معطّلة',
+  'workspaceHooks.reason.untrusted': 'مساحة عمل غير موثوقة',
+  'workspaceHooks.reason.pendingApproval': 'بانتظار الموافقة',
+  'workspaceHooks.reason.rejected': 'رُفض الطلب',
+  'workspaceHooks.reason.registryDisabled': 'معطّل في السجل',
+  'workspaceHooks.reason.legacy_timeout': 'مهلة قديمة',
+  'workspaceHooks.reason.broken': 'خطاف معطوب',
+  'workspaceHooks.masterScope': (v) => `النطاق: ${v?.scope ?? ''}`,
+  'workspaceHooks.brokenBanner': (v) =>
+    `عدد الخطافات المعطوبة حسب الفحص الثابت: ${v?.count ?? 0} (ملف تنفيذي أو نص برمجي مفقود، أو مسار لمنصة أخرى).`,
+  'workspaceHooks.partialSave':
+    'حُفظ بعض التغييرات لكن تعذّر الحفظ في النطاق الآخر. راجع القائمة المحدّثة قبل إعادة المحاولة.',
+  'workspaceHooks.disableAllBroken': 'تعطيل جميع الخطافات المعطوبة',
+  'workspaceHooks.bulkScopeNote':
+    'خطافات الجلسة ليست ضمن الإعدادات ولن تتأثر بالإجراء الجماعي.',
+  'workspaceHooks.actionFailed': 'تعذّر حفظ التغييرات على الخطافات.',
+  'workspaceHooks.filter.all': 'الكل',
+  'workspaceHooks.filter.broken': 'المعطوبة',
+  'workspaceHooks.filter.disabled': 'المعطّلة',
+  'workspaceHooks.healthOk': 'سليم',
+  'workspaceHooks.healthWarning': 'تحذير',
+  'workspaceHooks.healthBroken': 'معطوب',
+  'workspaceHooks.health.missing_executable': 'الملف التنفيذي غير موجود',
+  'workspaceHooks.health.missing_script': 'النص البرمجي غير موجود',
+  'workspaceHooks.health.platform_path_mismatch': 'المسار مخصص لمنصة أخرى',
+  'workspaceHooks.health.legacy_ms_timeout':
+    'يبدو أن المهلة بالمللي ثانية كما في الإصدارات القديمة',
+  'workspaceHooks.disabledByKey': 'معطّل (لم يُطبّق بعد)',
+  'workspaceHooks.enable': 'تفعيل الخطاف',
+  'workspaceHooks.disable': 'تعطيل الخطاف',
+  'workspaceHooks.reinjectNote':
+    'يُحفظ التعطيل في hooks.disabled. لا يطبّق هذا الإصدار القائمة بعد، وسيستمر تشغيل الخطاف حتى تحديث hooks-core.',
+  'workspaceHooks.delete': 'حذف',
+  'workspaceHooks.deleteTitle': 'هل تريد حذف هذا الخطاف؟',
+  'workspaceHooks.deleteDescription': (v) =>
+    `سيُحذف الخطاف نهائيًا من الإعدادات. النطاق: ${v?.scope ?? ''}.`,
+  'workspaceHooks.deleteCancel': 'إلغاء',
+  'workspaceHooks.deleteConfirm': 'حذف من الإعدادات',
+  'workspaceHooks.emptyFiltered': 'لا توجد خطافات تطابق هذا المرشح.',
 };

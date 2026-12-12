@@ -21,7 +21,7 @@ describe('serializeHookConfig wire boundary', () => {
       name: 'guard',
       description: 'runs the guard',
       timeout: 10,
-      env: { TOKEN: 'resolved-env-secret' },
+      env: { TOKEN: 'resolved-env-secret', Path: 'resolved-env-secret' },
       async: true,
       shell: 'bash',
       statusMessage: 'guarding',
@@ -31,6 +31,7 @@ describe('serializeHookConfig wire boundary', () => {
       type: 'command',
       command: './guard.sh',
       commandText: './guard.sh ${HOOK_TOKEN} "check this"',
+      hasCustomPath: true,
       name: 'guard',
       description: 'runs the guard',
       timeout: 10,
@@ -39,6 +40,20 @@ describe('serializeHookConfig wire boundary', () => {
       statusMessage: 'guarding',
     });
     expect(JSON.stringify(wire)).not.toContain('resolved-env-secret');
+  });
+
+  it('uses the unexpanded executable for both display fields', () => {
+    const config = {
+      type: HookType.Command as const,
+      command: '/resolved-secret/run',
+      commandForDisplay: '${BIN}/run',
+      args: ['check'],
+    };
+    expect(serializeHookConfig(config)).toEqual({
+      type: 'command',
+      command: '${BIN}/run',
+      commandText: '${BIN}/run check',
+    });
   });
 
   it('keeps resolved http headers off the wire', () => {

@@ -11,8 +11,8 @@
  * Secret-bearing fields never cross this wire: exec-form `args` are replaced
  * by the placeholder-preserving display text, and command `env` / http
  * `headers` are omitted entirely. The settings loader resolves `${VAR}`
- * inside both, the management UI reads neither (they take no part in
- * `hookKey`, health or delete), and the settings-facing hook listing in
+ * inside both. Only the presence of a PATH override informs health checks.
+ * The settings-facing hook listing in
  * acpAgent already masks the same two fields via `redactHookSecrets`
  * (restored on write), so omitting them here loses no consumer.
  */
@@ -25,14 +25,23 @@ import {
 
 export function serializeHookConfig(config: HookConfig): ServeHookConfig {
   switch (config.type) {
-    case 'command':
+    case 'command': {
+      const command =
+        'commandForDisplay' in config &&
+        typeof config.commandForDisplay === 'string'
+          ? config.commandForDisplay
+          : config.command;
       return {
         type: 'command',
-        command: config.command,
+        command,
+        ...(config.env &&
+        Object.keys(config.env).some((key) => /^path$/i.test(key))
+          ? { hasCustomPath: true }
+          : {}),
         // Raw exec-form args can carry resolved secrets; the wire carries
         // only the redacted display text (argsForDisplay preferred).
         ...(config.args !== undefined
-          ? { commandText: formatCommandHook(config) }
+          ? { commandText: formatCommandHook({ ...config, command }) }
           : {}),
         ...(config.name !== undefined ? { name: config.name } : {}),
         ...(config.description !== undefined
@@ -45,6 +54,7 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
           ? { statusMessage: config.statusMessage }
           : {}),
       };
+    }
     case 'http':
       return {
         type: 'http',

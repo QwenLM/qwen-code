@@ -437,8 +437,36 @@ it('opens the hooks management dialog from the statistics footer', async () => {
   });
 });
 
+it('omits guided disable for session hooks even with management available', async () => {
+  const failed = failedPage();
+  failed.executions[0].event.source = 'session';
+  await render(source(vi.fn(async () => failed)));
+  await click('Hook statistics');
+  const outer = portal.querySelector('[role="dialog"]')!;
+  expect(outer.textContent).toContain('Manage hooks');
+  await act(async () =>
+    outer
+      .querySelector<HTMLElement>('[data-slot="collapsible-trigger"]')!
+      .click(),
+  );
+  expect(outer.textContent).toContain('command');
+  expect(outer.textContent).not.toContain('Disable this hook');
+});
+
 it('offers a guided disable entry on a failed execution row', async () => {
-  manageMocks.workspaceHooks.mockResolvedValue(managedStatus);
+  const hook = managedStatus.hooks[0];
+  manageMocks.workspaceHooks.mockResolvedValue({
+    ...managedStatus,
+    hooks: [
+      {
+        ...hook,
+        source: 'project',
+        config: { ...hook.config, command: 'wrong' },
+      },
+      { ...hook, config: { ...hook.config, type: 'http', command: 'wrong' } },
+      hook,
+    ],
+  });
   const read = vi.fn<HookStatisticsSource['readPage']>(async () =>
     failedPage(),
   );

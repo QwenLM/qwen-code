@@ -3448,6 +3448,7 @@ export function createServeApp(
   });
 
   registerWorkspaceDiagnosticStatusRoutes(app, {
+    workspaceRegistry,
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
     workspace: primaryWorkspace,
@@ -3678,9 +3679,10 @@ export function createServeApp(
       persistSettings: deps.persistSettings,
       invalidateServeFeaturesCache,
     });
-    if (deps.persistSettings) {
+    if (deps.persistSettings && !opts.experimentalPairedEngines) {
       registerWorkspaceHooksRoutes(app, {
         boundWorkspace: primaryBoundWorkspace,
+        isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
         primaryBridge,
         workspaceRegistry,
         mutate,

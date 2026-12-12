@@ -65,9 +65,9 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 - `prompt`：`JSON.stringify({ type: 'prompt', prompt: config.prompt })`
 - `function`：`JSON.stringify({ type: 'function', id: config.id ?? config.name ?? 'unknown' })`
 
-键基于 settings 解析后的 config（与 registry 持有的值一致）计算，因此命令中
-含环境占位符的 hook 以解析后的形态取键。删除时把解析态的键按位置映射回原始
-settings 条目（见下）。
+命令键优先使用 `commandForDisplay` 和 `argsForDisplay`，避免环境变量轮换后
+改变身份。执行和健康检查仍使用解析值。删除时按位置映射回原始条目。
+重载时记录已装载的项目块及其环境的审批哈希，只接受针对该版本的审批。
 
 ### 持久化
 
@@ -89,16 +89,17 @@ settings 条目（见下）。
 
 ### Serve 层契约模块
 
-`packages/cli/src/serve/hooks-management-contract.ts` 实现 `hookKey`
-（对上述 canonical JSON 取 sha256）与静态健康检查：
+`packages/serve/src/support/runtime/hooks-key.ts` 实现 `hookKey`。
+`packages/cli/src/serve/hooks-management-contract.ts` 重导出它并负责静态健康检查：
 
 - command exec 形态（有 `args`）：可执行文件路径必须存在且可执行，否则
   `broken / missing_executable`；
 - command shell 形态：POSIX 上出现 Windows 风格路径（或 Windows 上出现 POSIX
   路径）→ `broken / platform_path_mismatch`；引用的脚本路径不存在 →
   `broken / missing_script`。脚本探针跳过布尔解释器旗标（`python3 -u x.py`），
-  遇到内联代码、stdin、长旗标或带值旗标（`bash -c '…'`、`sh -s x`、
-  `bash -O extglob x`、`node --inspect x.js`）即停止探测，这些形态报健康而非失效；
+  也会检查 `node --inspect x.js`，遇到内联代码、stdin、未知或带值旗标
+  （`bash -c '…'`、`sh -s x`、`bash -O extglob x`）即停止探测。展开项目
+  目录占位符，但不猜测动态 shell 路径，也不在已脱敏的 PATH 上查找裸名；
 - command 超时达到遗留毫秒阈值（按子路径导入 core 的
   `isLegacyMillisecondHookTimeout`）→ `warning / legacy_ms_timeout`；
 - 其他类型：`ok`（无静态检查）。
@@ -111,14 +112,22 @@ settings 条目（见下）。
 `packages/cli/src/serve/workspace-hooks-status.ts` 对 facade 既有返回（活
 ACP 子进程列表或 idle 占位）做增强：
 
-- 每条 entry 附带 `hookKey` 与 `health`；
-- `disabledHookKeys` 为 system、user、workspace 各作用域 `hooks.disabled` 的
+- 每条 entry 附带 `health`。ACP 子进程在隐去 exec 参数前计算 `hookKey`。
+  旧子进程未提供键的 hook 只读：`commandText` 仅供展示，不足以还原键；
+- primary 和 qualified 的 GET、DELETE 都用所选工作区的 `runtime.env.effectiveEnv` 解析
+  settings 占位符，确保即使 primary 工作区的环境变量值不同，读和删也能识别
+  同一条 hook；
+- `disabledHookKeys` 为 system defaults、system、user、可信 workspace 各层 `hooks.disabled` 的
   去重并集（按作用域读原始值，不依赖 merge）；
 - 键在列表中而 runtime 仍报 enabled 的 entry 被覆盖为
   `enabled: false`、`disabledReason: 'disabled_by_key'`，使 UI 在 PR 1 的 core
   消费落地前就能反映持久禁用；
 - `allHooksDisabled` / `allHooksDisabledScope` 报告生效的顶层开关及其来源
-  作用域（workspace 优先于 user 优先于 system）；
+  作用域（system > 已信任 workspace > user > system defaults）。`disabled`
+  仍表示运行时观测值，不预测重启后的状态；
+- `disabledScopes` 指出每个禁用键的持有者。启用时分别写实际持有该键的可写
+  作用域，不碰无关文件。系统持有的键只读。session hook 不参与此覆盖。同源
+  键冲突标记为 `ambiguous`；DELETE 匹配多条时以 409 拒绝；
 - `brokenCount` 统计健康为 `broken` 的 entry。
 
 facade 的 `getWorkspaceHooksStatus` 对 primary 与 qualified 两个 GET 都调用
@@ -144,7 +153,10 @@ runtime。未信任或 generation 已关闭的 runtime 遵循兄弟 qualified se
 
 `PATCH …/hooks/state` 接受：
 
-- `disableAllHooks: boolean` + `scope` —— 写顶层键；
+- `disableAllHooks: boolean` + `scope` —— 写顶层键。活配置在启动时读取它，
+  即使 hook 映射重载成功也返回 `reloaded: false` 和 `requiresRestart: true`；
+- primary 的 workspace 写入要求信任，否则返回 403。审批哈希只排除管理列表，
+  不排除任何可执行定义；
 - `disable: string[]` / `enable: string[]` + `scope` —— 在 `hooks.disabled`
   中增删 `hookKey`（去重保序；启用即移除键）。一键禁用全部失效项就是带全部
   失效键的同一次调用。
@@ -181,12 +193,15 @@ case 委托）对绑定到该工作区根的每个活 config（bootstrap + 活�
 
 路由随后发布 `settings_changed` 工作区事件；Web Shell 会话 provider 递增
 `settingsVersion`，触发 hooks 弹窗与总览重新拉取。user 作用域写入还会重载并
-通知每个非 primary runtime，各自重新推导生效的 hook 映射；排空或已死的兄弟
-只记日志、不让写入失败。
+通知每个非 primary runtime，各自重新推导生效的 hook 映射。任一 runtime 未能
+重载，写盘结果仍保留，响应返回 `reloaded: false`，daemon 仍尝试所有剩余的
+runtime。bridge 会把重载转发给存活的兄弟 ACP 分片，并要求每个分片明确确认。
+事件发布异常会记日志。
 
 ### SDK 与 bridge 类型
 
-- `@qwen-code/acp-bridge`：`ServeHookConfig` command 变体增加 `args`；
+- `@qwen-code/acp-bridge`：exec 形式仅用 `commandText` 展示，不传原始
+  `args`、`env` 或 `headers`；`hasCustomPath` 只表明 PATH 是否被覆盖。
   `ServeWorkspaceHooksStatus` 增加增强字段；新增 `ServeHookHealthStatus`
   类型与 reload 扩展方法常量。
 - `@qwen-code/sdk/daemon`：对应 `Daemon*` 类型、两个写接口的请求/结果类型，
@@ -195,16 +210,18 @@ case 委托）对绑定到该工作区根的每个活 config（bootstrap + 活�
 - 棘轮卫生：SDK 客户端文件与 daemon 类型 barrel 已处体积上限，本 PR 把两块
   内聚内容抽到兄弟模块（客户端尾部的 abort/turn/prompt 自由函数；hooks 诊断
   类型组）并重新导出，把 pin 降到新尺寸；新的请求/结果类型独立成模块并从包面
-  重新导出。搬移代码无行为变化。
+  重新导出。抽取的辅助函数行为不变。
+- SDK 兼容性：为避免列表重新泄露解析后的密钥，公开类型明确移除
+  `DaemonCommandHookConfig.env` 和 `DaemonHttpHookConfig.headers`。读取这两个
+  可选字段的 TypeScript 调用方需在升级前移除相关访问。
 
 ### Web Shell
 
 `WorkspaceHooksDialog` 升级为管理面：
 
-- 顶部控制区：标明生效作用域的 `disableAllHooks` 总开关；存在失效 hook 时
-  显示警告横幅与「一键禁用全部失效 Hooks」按钮（按设置作用域各一次批量
-  `disable` 调用；session 源失效 hook 不在批量范围内——持久列表不作用于临时
-  条目；没有可处置的 settings 来源失效 hook 时按钮隐藏）；
+- 顶部控制区：`disableAllHooks` 总开关标明写入目标或系统锁定；存在失效 hook
+  且总开关未禁用全部 hook 时显示警告横幅。批量禁用按钮按设置作用域各发一次
+  `disable` 请求，仅针对已启用且可写的失效 hook，无符合条件的条目时隐藏；
 - 筛选芯片：全部 / 异常 / 已禁用 / User / Project；
 - 单 hook 卡片：健康徽章（`ok` / `warning` / `broken` 与原因文案）、写
   `hooks.disabled` 的启用/禁用 Switch（附注说明该列表当前只被记录，待
@@ -225,36 +242,34 @@ case 委托）对绑定到该工作区根的每个活 config（bootstrap + 活�
 `workspaceOverviewModel` 汇总 `brokenCount`，为正时抬高 hooks 芯片的告警
 色调，并配本地化 tooltip。
 
-全部新文案落入 EN、zh-CN、zh-TW 与已携带 hooks 键的 ru 目录分片；其他语言
-保持既有 EN 回退。
+新增交互文案覆盖 EN、zh-CN、zh-TW、ru 和 ar。
 
 ## 约束
 
 - 不改 core hooks；不改 TUI；serve 契约模块是 PR 1 落地前唯一的镜像点。
 - qualified 路由绝不写 user 作用域，绝不回退 primary runtime。
-- 写入保留无关配置与原始 secrets；删除在原始块上按位置进行，以解析态键
+- 写入保留无关配置与原始 secrets；删除在原始块上按位置进行，以管理键
   匹配。
 - 文件体积棘轮：新逻辑放新模块；到顶的 SDK 客户端文件与类型 barrel 靠抽取
   缩量；`App.tsx`、`acpAgent.ts`、`workspace-status.ts`、
   `workspace-service/index.ts` 至多增加几行委托。合并 main 收紧了
   `acpAgent.ts` 与 `server.ts` 的上限后，hook wire 序列化器与 settings
   广播助手分别移入 `acp-integration/hooks-wire.ts` 与
-  `serve/settings-broadcast.ts`（逐字节等价搬运），使两文件回到 pin 之内。
+  `serve/settings-broadcast.ts`，使两文件回到 pin 之内。
   文档导出渲染器预算与 main 一致：管理文案移入交互-only 文案包后，此前
   迫使重track 的增长已消失（对当时 merge-base `335559b6fc3` 的配对测量：base
   2,193,907 字节，head 2,193,788 字节）。
 
 ## 风险
 
-- 解析态键与原始块删除映射假设 env 解析保持条目结构（它按位置映射值）。
+- 管理键与原始块删除映射假设 env 解析保持条目结构（它按位置映射值）。
   registry 跳过的畸形条目不会匹配任何键，无法经此 API 删除（404），这是安全
   结果。
 - 静态健康探针在 daemon 进程环境里解析可执行文件与 PATH，可能与 ACP 子进程
   环境不同；结论是 advisory 诊断，不构成对执行的保证。
 - PR 1 落地前，持久化的 `hooks.disabled` 由 serve 覆盖反映到 UI，但 core hook
   系统尚未消费；活会话执行跟随 PR 1。reload 调用向前兼容。
-- 基线提交 `origin/main` 上已存在的 App.tsx 棘轮违规是继承的，非本 PR 引入；
-  本 PR 不向 App.tsx 增加任何行。
+- 应用启动时注册管理弹窗。抽取 Tab 焦点助手后，`App.tsx` 低于收紧后的体积上限。
 
 ## 验证计划
 
@@ -271,8 +286,9 @@ case 委托）对绑定到该工作区根的每个活 config（bootstrap + 活�
 
 ## 验收标准
 
-1. 两个 GET 面返回 `hookKey`、`health`、`disabledHookKeys`、
-   `allHooksDisabled(Scope)`、`brokenCount`。
+1. 两个 GET 面返回 `health`、`disabledHookKeys`、`allHooksDisabled`、
+   开关已设置时的来源作用域和 `brokenCount`。可管理条目有 `hookKey`；旧
+   子进程未提供键的 hook 保持只读。
 2. primary 面的 PATCH/DELETE 写 user 或 workspace 作用域；qualified 面以 400
    拒绝 user 作用域，绝不触碰全局文件。
 3. 外部写入器把原条目加回事件数组后，持久化的禁用列表依然保留（列表与事件

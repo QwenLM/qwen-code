@@ -47,6 +47,7 @@ function baseStatus(): ServeWorkspaceHooksStatus {
         source: 'project',
         enabled: true,
         config: command,
+        hookKey: key,
       },
       {
         kind: 'hook',
@@ -55,6 +56,7 @@ function baseStatus(): ServeWorkspaceHooksStatus {
         source: 'project',
         enabled: true,
         config: brokenCommand,
+        hookKey: brokenKey,
       },
     ],
     events: {},
@@ -94,6 +96,59 @@ describe('enrichWorkspaceHooksStatus', () => {
     expect(enriched.brokenCount).toBe(1);
     expect(enriched.allHooksDisabled).toBe(false);
     expect(enriched.disabledHookKeys).toEqual([]);
+  });
+
+  it.each([{}, { commandText: 'node task.js' }])(
+    'keeps legacy rows %j read-only beside a literal shell sibling',
+    (display) => {
+      const status = baseStatus();
+      const shell = { type: 'command' as const, command: 'node' };
+      status.hooks[0].config = { ...shell, ...display };
+      delete status.hooks[0].hookKey;
+      status.hooks.push({
+        ...status.hooks[0],
+        config: shell,
+        hookKey: computeHookKey('PreToolUse', 'Bash', shell),
+      });
+      const result = enrichWorkspaceHooksStatus(status, load());
+      expect(result.hooks[0].hookKey).toBeUndefined();
+      expect(result.hooks[2].hookKey).toBe(
+        computeHookKey('PreToolUse', 'Bash', shell),
+      );
+      expect(result.hooks[2].ambiguous).toBeUndefined();
+    },
+  );
+
+  it('checks exec scripts from the matched settings row without exposing resolved arguments', () => {
+    const status = baseStatus();
+    const config = {
+      type: 'command' as const,
+      command: 'node',
+      args: ['secret-script.js'],
+    };
+    fs.writeFileSync(
+      path.join(home, 'settings.json'),
+      JSON.stringify({
+        hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [config] }] },
+      }),
+    );
+    status.hooks[0] = {
+      ...status.hooks[0],
+      source: 'user',
+      hookKey: computeHookKey('PreToolUse', 'Bash', config),
+      config: {
+        type: 'command',
+        command: 'node',
+        commandText: 'node ${SCRIPT}',
+      },
+    };
+    const result = enrichWorkspaceHooksStatus(status, load());
+    expect(result.hooks[0].health?.code).toBe('missing_script');
+    expect(JSON.stringify(result)).not.toContain('secret-script.js');
+    fs.writeFileSync(path.join(workspace, 'secret-script.js'), '');
+    expect(
+      enrichWorkspaceHooksStatus(status, load()).hooks[0].health?.status,
+    ).toBe('ok');
   });
 
   it('prefers the child-supplied hookKey over a wire-only computation', () => {
@@ -166,6 +221,88 @@ describe('enrichWorkspaceHooksStatus', () => {
       allHooksDisabled: false,
       allHooksDisabledScope: 'workspace',
     });
+  });
+
+  it.each([true, false])(
+    'honors system=%s over workspace and user',
+    (value) => {
+      const settings = load();
+      settings.system.settings.disableAllHooks = value;
+      settings.workspace.settings.disableAllHooks = !value;
+      settings.user.settings.disableAllHooks = !value;
+      const status = baseStatus();
+      status.disabled = !value;
+      expect(enrichWorkspaceHooksStatus(status, settings)).toMatchObject({
+        disabled: !value,
+        allHooksDisabled: value,
+        allHooksDisabledScope: 'system',
+      });
+    },
+  );
+
+  it('distinguishes an overridable system default from a system policy', () => {
+    const settings = load();
+    settings.systemDefaults.settings.disableAllHooks = true;
+    expect(enrichWorkspaceHooksStatus(baseStatus(), settings)).toMatchObject({
+      allHooksDisabled: true,
+      allHooksDisabledScope: 'systemDefaults',
+    });
+  });
+
+  it('reports the actual key owners even on a different source, excluding session hooks', () => {
+    fs.writeFileSync(
+      path.join(home, 'settings.json'),
+      JSON.stringify({ hooks: { disabled: [key, key] } }),
+    );
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ hooks: { disabled: [key] } }),
+    );
+    const status = baseStatus();
+    status.hooks.push(
+      { ...status.hooks[0], source: 'user' },
+      { ...status.hooks[0], source: 'session' },
+    );
+    const result = enrichWorkspaceHooksStatus(status, load());
+    expect(result.disabledHookKeys).toEqual([key]);
+    for (const i of [0, 2]) {
+      expect(result.hooks[i].disabledScopes).toEqual(['user', 'workspace']);
+      expect(result.hooks[i].ambiguous).toBeUndefined();
+      expect(result.hooks[i].enabled).toBe(false);
+    }
+    expect(result.hooks[3].enabled).toBe(true);
+    expect(result.hooks[3].disabledScopes).toBeUndefined();
+  });
+
+  it('flags every same-source key collision, not unrelated entries', () => {
+    const status = baseStatus();
+    status.hooks.push({
+      ...status.hooks[0],
+      config: { ...command, timeout: 10 },
+    });
+    expect(
+      enrichWorkspaceHooksStatus(status, load()).hooks.map(
+        (row) => row.ambiguous,
+      ),
+    ).toEqual([true, undefined, true]);
+  });
+
+  it('keeps a collision read-only even when the registry folds it into one row', () => {
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            { matcher: 'Bash', hooks: [command, { ...command, timeout: 10 }] },
+          ],
+        },
+      }),
+    );
+    const result = enrichWorkspaceHooksStatus(baseStatus(), load());
+    expect(result.hooks[0].ambiguous).toBe(true);
+    expect(result.hooks[1].ambiguous).toBeUndefined();
   });
 
   it('keeps the approval fields and idle placeholder shape intact', () => {

@@ -15,6 +15,7 @@ import {
   useWorkspaceEventSignals,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
+import type { HookManageDialogProps } from '../messages/hook-manage-dialog';
 import { Alert, AlertDescription } from '../ui/alert';
 import {
   AlertDialog,
@@ -85,10 +86,51 @@ function healthLabelKey(hook: DaemonHookEntry): string {
       : 'workspaceHooks.healthOk';
 }
 
-export interface WorkspaceHooksDialogProps {
-  workspaceCwd: string;
-  /** Highlight the card matching this hook when opened from statistics. */
-  focusHook?: { name?: string; eventName?: string };
+export type WorkspaceHooksDialogProps = HookManageDialogProps;
+
+function writable(scope: string): scope is 'user' | 'workspace' {
+  return scope === 'user' || scope === 'workspace';
+}
+
+function canToggle(hook: DaemonHookEntry) {
+  if (hook.source === 'session' || hook.ambiguous || !hook.hookKey)
+    return false;
+  if (hook.enabled) return !hook.disabledScopes?.length;
+  return (
+    hook.disabledReason === 'disabled_by_key' &&
+    !!hook.disabledScopes?.length &&
+    hook.disabledScopes.every(writable)
+  );
+}
+
+function focusedHook(
+  hooks: DaemonHookEntry[],
+  focus: HookManageDialogProps['focusHook'],
+) {
+  if (!focus) return undefined;
+  // Lifecycle ordinals refer to the execution plan, not the settings list.
+  // Only highlight a unique match, never guess among unnamed siblings.
+  const matches = hooks.filter((hook) => {
+    if (focus.eventName && focus.eventName !== hook.eventName) return false;
+    if (
+      focus.source &&
+      focus.source !== 'unknown' &&
+      focus.source !== hook.source
+    )
+      return false;
+    if (focus.hookType && focus.hookType !== hook.config.type) return false;
+    const name = hook.config.name
+      ?.replace(/\p{Cc}/gu, '')
+      .trim()
+      .slice(0, 80);
+    return (
+      !focus.name ||
+      (name
+        ? name === focus.name
+        : focus.name.match(/^(.+) #\d+$/)?.[1] === hook.config.type)
+    );
+  });
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function WorkspaceHooksDialog({
@@ -104,7 +146,8 @@ export function WorkspaceHooksDialog({
   const [decisionBusy, setDecisionBusy] = useState(false);
   const [decisionError, setDecisionError] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState(false);
+  const [actionError, setActionError] = useState<string>();
+  const focusedCard = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState<HooksFilter>('all');
   const [deleteTarget, setDeleteTarget] = useState<DaemonHookEntry | null>(
     null,
@@ -181,20 +224,26 @@ export function WorkspaceHooksDialog({
   );
 
   const runAction = useCallback(
-    async (action: () => Promise<void>) => {
+    async (action: (write: typeof writeState) => Promise<void>) => {
       if (busy) return;
       setBusy(true);
-      setActionError(false);
+      setActionError(undefined);
+      let saved = false;
       try {
-        await action();
+        await action(async (req) => {
+          await writeState(req);
+          saved = true;
+        });
       } catch {
-        setActionError(true);
+        setActionError(
+          saved ? 'workspaceHooks.partialSave' : 'workspaceHooks.actionFailed',
+        );
       } finally {
         await load();
         setBusy(false);
       }
     },
-    [busy, load],
+    [busy, load, writeState],
   );
 
   const hooks = useMemo(() => status?.hooks ?? [], [status]);
@@ -206,7 +255,7 @@ export function WorkspaceHooksDialog({
   // session entries honor their own switch, so a settings write could never
   // disable them (hooks-core registry exempts agent-scope entries).
   const brokenSettingsHooks = useMemo(
-    () => brokenHooks.filter((hook) => hook.source !== 'session'),
+    () => brokenHooks.filter((hook) => hook.enabled && canToggle(hook)),
     [brokenHooks],
   );
   const visibleHooks = useMemo(
@@ -214,35 +263,17 @@ export function WorkspaceHooksDialog({
     [hooks, filter],
   );
 
-  // The master switch writes the scope that supplies the effective value;
-  // with no value set it defaults to user (global). A system-scope value is
-  // overridden from the workspace scope, the highest-priority writable one.
-  const masterScope: 'user' | 'workspace' =
-    status?.allHooksDisabledScope === 'user'
-      ? 'user'
-      : status?.allHooksDisabledScope === 'workspace' ||
-          status?.allHooksDisabledScope === 'system'
-        ? 'workspace'
-        : 'user';
+  const effectiveScope = status?.allHooksDisabledScope ?? 'user';
+  const masterScope =
+    effectiveScope === 'systemDefaults' ? 'workspace' : effectiveScope;
 
   const focusIndex = useMemo(() => {
-    if (!focusHook) return -1;
-    return visibleHooks.findIndex((hook) => {
-      const config = hook.config as { name?: string };
-      const nameMatches =
-        focusHook.name === undefined || config.name === focusHook.name;
-      const eventMatches =
-        focusHook.eventName === undefined ||
-        hook.eventName === focusHook.eventName;
-      return nameMatches && eventMatches;
-    });
-  }, [focusHook, visibleHooks]);
+    const target = focusedHook(hooks, focusHook);
+    return target ? visibleHooks.indexOf(target) : -1;
+  }, [focusHook, hooks, visibleHooks]);
 
   useEffect(() => {
-    if (focusIndex < 0) return;
-    document
-      .querySelector('[data-hook-focus="true"]')
-      ?.scrollIntoView({ block: 'nearest' });
+    focusedCard.current?.scrollIntoView({ block: 'nearest' });
   }, [focusIndex]);
 
   if (loading && !status) {
@@ -266,7 +297,7 @@ export function WorkspaceHooksDialog({
   const allDisabled = status?.allHooksDisabled === true;
 
   const disableAllBroken = () =>
-    runAction(async () => {
+    runAction(async (write) => {
       const userKeys = brokenSettingsHooks
         .filter((hook) => hook.source === 'user' && hook.hookKey)
         .map((hook) => hook.hookKey!);
@@ -274,10 +305,10 @@ export function WorkspaceHooksDialog({
         .filter((hook) => hook.source !== 'user' && hook.hookKey)
         .map((hook) => hook.hookKey!);
       if (userKeys.length > 0) {
-        await writeState({ scope: 'user', disable: userKeys });
+        await write({ scope: 'user', disable: userKeys });
       }
       if (workspaceKeys.length > 0) {
-        await writeState({ scope: 'workspace', disable: workspaceKeys });
+        await write({ scope: 'workspace', disable: workspaceKeys });
       }
     });
 
@@ -320,23 +351,29 @@ export function WorkspaceHooksDialog({
             {t('workspaceHooks.allDisabled')}
           </label>
           <span className="text-xs text-muted-foreground">
-            {t('workspaceHooks.masterScope', {
-              scope: t(
-                masterScope === 'user'
-                  ? 'hooks.source.user'
-                  : 'hooks.source.project',
-              ),
-            })}
+            {masterScope === 'system'
+              ? t('workspaceHooks.systemLocked')
+              : t('workspaceHooks.masterScope', {
+                  scope: t(
+                    masterScope === 'user'
+                      ? 'hooks.source.user'
+                      : 'hooks.source.project',
+                  ),
+                })}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {t('workspaceHooks.restartNote')}
           </span>
         </div>
         <Switch
           id="workspace-hooks-master-switch"
           checked={allDisabled}
-          disabled={busy || !status}
+          disabled={busy || !status || masterScope === 'system'}
           aria-label={t('workspaceHooks.allDisabled')}
           onCheckedChange={(next) =>
-            void runAction(() =>
-              writeState({ scope: masterScope, disableAllHooks: next }),
+            masterScope !== 'system' &&
+            void runAction((write) =>
+              write({ scope: masterScope, disableAllHooks: next }),
             )
           }
         />
@@ -374,9 +411,7 @@ export function WorkspaceHooksDialog({
 
       {actionError ? (
         <Alert variant="destructive">
-          <AlertDescription>
-            {t('workspaceHooks.actionFailed')}
-          </AlertDescription>
+          <AlertDescription>{t(actionError)}</AlertDescription>
         </Alert>
       ) : null}
 
@@ -433,7 +468,11 @@ export function WorkspaceHooksDialog({
             aria-pressed={filter === value}
             onClick={() => setFilter(value)}
           >
-            {t(`workspaceHooks.filter.${value}`)}
+            {t(
+              value === 'user' || value === 'project'
+                ? `hooks.source.${value}`
+                : `workspaceHooks.filter.${value}`,
+            )}
           </Button>
         ))}
       </div>
@@ -450,14 +489,19 @@ export function WorkspaceHooksDialog({
         <div className="flex flex-col gap-2">
           {visibleHooks.map((hook, index) => {
             const deletable =
+              !hook.ambiguous &&
               (hook.source === 'user' || hook.source === 'project') &&
               !!hook.hookKey;
+            const reason = `workspaceHooks.reason.${hook.disabledReason}`;
+            const reasonLabel = t(reason);
+            const locked = hook.disabledScopes?.some(
+              (scope) => !writable(scope),
+            );
             const focused = index === focusIndex;
             return (
               <div
-                key={
-                  hook.hookKey ?? `${hook.eventName}-${hook.hookId ?? index}`
-                }
+                key={`${hook.source}:${hook.hookKey ?? hook.hookId ?? hook.eventName}:${index}`}
+                ref={focused ? focusedCard : undefined}
                 data-hook-focus={focused ? 'true' : undefined}
                 className={`flex flex-col gap-1 rounded-md border border-border p-3${
                   focused ? ' ring-2 ring-ring' : ''
@@ -484,7 +528,7 @@ export function WorkspaceHooksDialog({
                             : 'outline'
                         }
                         className="text-xs"
-                        title={hook.health.message}
+                        title={t(healthLabelKey(hook))}
                       >
                         {t(healthLabelKey(hook))}
                       </Badge>
@@ -497,16 +541,24 @@ export function WorkspaceHooksDialog({
                         ? t('workspaceHooks.enabled')
                         : hook.disabledReason === 'disabled_by_key'
                           ? t('workspaceHooks.disabledByKey')
-                          : (hook.disabledReason ??
-                            t('workspaceHooks.disabled'))}
+                          : reasonLabel === reason
+                            ? t('workspaceHooks.disabled')
+                            : reasonLabel}
                     </Badge>
+                    {hook.ambiguous
+                      ? t('workspaceHooks.ambiguous')
+                      : locked
+                        ? t('workspaceHooks.systemLocked')
+                        : null}
                   </div>
                   <div className="flex items-center gap-2">
-                    {hook.source !== 'session' ? (
+                    {hook.source !== 'session' &&
+                    (hook.enabled ||
+                      hook.disabledReason === 'disabled_by_key') ? (
                       <Switch
                         size="sm"
                         checked={hook.enabled}
-                        disabled={busy || !hook.hookKey}
+                        disabled={busy || !canToggle(hook)}
                         aria-label={t(
                           hook.enabled
                             ? 'workspaceHooks.disable'
@@ -514,14 +566,20 @@ export function WorkspaceHooksDialog({
                         )}
                         title={t('workspaceHooks.reinjectNote')}
                         onCheckedChange={(next) =>
-                          void runAction(() =>
-                            writeState({
-                              scope: hookWriteScope(hook),
-                              ...(next
-                                ? { enable: [hook.hookKey!] }
-                                : { disable: [hook.hookKey!] }),
-                            }),
-                          )
+                          void runAction(async (write) => {
+                            if (!next)
+                              return write({
+                                scope: hookWriteScope(hook),
+                                disable: [hook.hookKey!],
+                              });
+                            for (const scope of hook.disabledScopes ?? []) {
+                              if (writable(scope))
+                                await write({
+                                  scope,
+                                  enable: [hook.hookKey!],
+                                });
+                            }
+                          })
                         }
                       />
                     ) : null}
@@ -561,10 +619,11 @@ export function WorkspaceHooksDialog({
             </AlertDialogTitle>
             <AlertDialogDescription>
               {t('workspaceHooks.deleteDescription', {
-                file:
+                scope: t(
                   deleteTarget?.source === 'user'
-                    ? '~/.qwen/settings.json'
-                    : '.qwen/settings.json',
+                    ? 'hooks.source.user'
+                    : 'hooks.source.project',
+                ),
               })}
             </AlertDialogDescription>
           </AlertDialogHeader>

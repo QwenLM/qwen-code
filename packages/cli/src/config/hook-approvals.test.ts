@@ -71,6 +71,51 @@ describe('hook-approvals (hash-bound approval store)', () => {
     },
   );
 
+  it.each(['approved', 'rejected'] as const)(
+    'keeps the %s decision when only hooks.disabled changes on disk',
+    async (status) => {
+      const file = path.join(dir, '.qwen', 'settings.json');
+      fs.mkdirSync(path.dirname(file));
+      const persist = (block: Record<string, unknown>) => {
+        fs.writeFileSync(file, JSON.stringify({ hooks: block }));
+        const originalSettings = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const settings = {
+          merged: {},
+          workspace: { path: file, originalSettings },
+          getProjectHooks: () => originalSettings.hooks,
+        };
+        const approval = getProjectHooksForApproval(settings)!;
+        expect(hashProjectHooks(approval)).toBe(
+          hashProjectHooks(
+            getProjectHooksForApprovalFromRawWorkspace(settings)!,
+          ),
+        );
+        return approval;
+      };
+      const initial = persist(hooks);
+      await loadHookApprovals().setState(initial, status);
+      const toggled = persist({ ...hooks, disabled: ['project:setup'] });
+      expect(hashProjectHooks(toggled)).toBe(hashProjectHooks(initial));
+      expect(loadHookApprovals().getState(toggled)).toBe(status);
+      expect(toggled.hooks['disabled']).toEqual(['project:setup']);
+      expect(loadHookApprovals().getState(persist(hooks))).toBe(status);
+    },
+  );
+
+  it('still hashes nested disabled keys, other hook settings and env.disabled', () => {
+    const hash = hashProjectHooks(subject());
+    const hook = hooks.SessionStart[0].hooks[0];
+    const nested = { SessionStart: [{ hooks: [{ ...hook, disabled: true }] }] };
+    expect(hashProjectHooks(subject(nested))).not.toBe(hash);
+    expect(hashProjectHooks(subject({ ...hooks, enabled: false }))).not.toBe(
+      hash,
+    );
+    const env = { files: {}, settings: { disabled: '1' } };
+    expect(hashProjectHooks(subject(hooks, env))).not.toBe(
+      hashProjectHooks(subject(hooks, { files: {}, settings: {} })),
+    );
+  });
+
   it('returns to pending once the hooks change', async () => {
     await loadHookApprovals().setState(subject(), 'approved');
     const edited = {

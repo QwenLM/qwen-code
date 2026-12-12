@@ -11,8 +11,16 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
-import { loadSettings } from '../../config/settings.js';
-import type { WorkspaceSettingsWrites } from '../workspace-service/types.js';
+import {
+  loadSettings,
+  readSettingsSnapshot,
+  SETTINGS_VERSION,
+} from '../../config/settings.js';
+import { createMutationGate } from '../auth.js';
+import {
+  WorkspaceSettingsPartialPersistError,
+  type WorkspaceSettingsWrites,
+} from '../workspace-service/types.js';
 import {
   WorkspaceGenerationClosedError,
   createWorkspaceRegistry,
@@ -41,7 +49,7 @@ const targetKey = computeHookKey('PreToolUse', 'Bash', target);
 function writeUserSettings(settings: Record<string, unknown>): void {
   fs.writeFileSync(
     path.join(home, 'settings.json'),
-    JSON.stringify(settings, null, 2),
+    JSON.stringify({ $version: SETTINGS_VERSION, ...settings }, null, 2),
   );
 }
 
@@ -53,7 +61,7 @@ function writeSettings(dir: string, settings: Record<string, unknown>): void {
   fs.mkdirSync(path.join(dir, '.qwen'), { recursive: true });
   fs.writeFileSync(
     path.join(dir, '.qwen', 'settings.json'),
-    JSON.stringify(settings, null, 2),
+    JSON.stringify({ $version: SETTINGS_VERSION, ...settings }, null, 2),
   );
 }
 
@@ -89,7 +97,13 @@ function makeRuntime(
     primary,
     bridge,
     generationGuard: guard,
-    env: { mode: 'parent-process', overlayKeys: [] },
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: primary
+        ? { ...process.env, HOOK_A: 'primary' }
+        : { ...process.env, HOOK_A: 'one', HOOK_B: 'two' },
+    },
   } as unknown as WorkspaceRuntime;
 }
 
@@ -100,6 +114,8 @@ function makeApp(
     primaryGuardClosed?: boolean;
     secondaryGuardClosed?: boolean;
     secondaryTrusted?: boolean;
+    primaryTrusted?: boolean;
+    tokenConfigured?: boolean;
   } = {},
 ) {
   const app = express();
@@ -125,11 +141,10 @@ function makeApp(
       secondaryGuard,
     ),
   ]);
-  const mutate = vi.fn(
-    (_opts?: { strict?: boolean }) =>
-      (_req: express.Request, _res: express.Response, next: () => void) =>
-        next(),
-  );
+  const mutate = createMutationGate({
+    tokenConfigured: overrides.tokenConfigured ?? true,
+    requireAuth: false,
+  });
   // Real persistence under a fresh load, mirroring the daemon's locked
   // read-modify-write (function form included).
   const persistSettings = vi.fn(
@@ -137,18 +152,22 @@ function makeApp(
       ws: string,
       writes: WorkspaceSettingsWrites,
       assertOpen?: () => void,
+      environment?: Readonly<NodeJS.ProcessEnv>,
     ) => {
       assertOpen?.();
-      const fresh = loadSettings(ws, {
-        skipLoadEnvironment: true,
-        workspaceTrusted: true,
-      });
+      const fresh = environment
+        ? readSettingsSnapshot(ws, { environment, workspaceTrusted: true })
+        : loadSettings(ws, {
+            skipLoadEnvironment: true,
+            workspaceTrusted: true,
+          });
       const resolved = typeof writes === 'function' ? writes(fresh) : writes;
       fresh.setValues(resolved, undefined, assertOpen);
     },
   );
   registerWorkspaceHooksRoutes(app, {
     boundWorkspace: workspace,
+    isWorkspaceTrusted: () => overrides.primaryTrusted ?? true,
     primaryBridge: primaryBridge as never,
     workspaceRegistry: registry,
     mutate,
@@ -159,7 +178,6 @@ function makeApp(
   });
   return {
     app,
-    mutate,
     persistSettings,
     primaryBridge,
     primaryGuard,
@@ -198,13 +216,19 @@ afterEach(() => {
 });
 
 describe('PATCH /workspace/hooks/state (primary)', () => {
-  it('writes disableAllHooks to user scope, reloads and broadcasts', async () => {
-    const { app, primaryBridge, persistSettings } = makeApp();
+  it('requires restart for the user master switch but still broadcasts on an untrusted primary', async () => {
+    const { app, primaryBridge, persistSettings } = makeApp({
+      primaryTrusted: false,
+    });
     const res = await request(app)
       .patch('/workspace/hooks/state')
       .send({ scope: 'user', disableAllHooks: true });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ scope: 'user', reloaded: true });
+    expect(res.body).toEqual({
+      scope: 'user',
+      reloaded: false,
+      requiresRestart: true,
+    });
     expect(readUserSettings()['disableAllHooks']).toBe(true);
     expect(readSettings(workspace)['disableAllHooks']).toBeUndefined();
     expect(primaryBridge.invokeWorkspaceCommand).toHaveBeenCalledWith(
@@ -226,6 +250,7 @@ describe('PATCH /workspace/hooks/state (primary)', () => {
       .patch('/workspace/hooks/state')
       .send({ scope: 'workspace', disable: ['k1', 'k2', 'k1'] });
     expect(disabled.status).toBe(200);
+    expect(disabled.body).toEqual({ scope: 'workspace', reloaded: true });
     expect(
       (readSettings(workspace)['hooks'] as Record<string, unknown>)['disabled'],
     ).toEqual(['k1', 'k2']);
@@ -235,6 +260,37 @@ describe('PATCH /workspace/hooks/state (primary)', () => {
     expect(
       (readSettings(workspace)['hooks'] as Record<string, unknown>)['disabled'],
     ).toEqual(['k2']);
+  });
+
+  it('accepts long matcher keys for disable, enable and delete but bounds the key count', async () => {
+    const matcher = 'X'.repeat(735);
+    const hookKey = computeHookKey('PreToolUse', matcher, target);
+    expect(hookKey.length).toBeGreaterThan(512);
+    writeSettings(workspace, {
+      hooks: { PreToolUse: [{ matcher, hooks: [target] }] },
+    });
+    const { app } = makeApp();
+    const scope = 'workspace';
+    await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope, disable: Array(1001).fill('k') })
+      .expect(400);
+    await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope, disable: [hookKey] })
+      .expect(200);
+    expect(readSettings(workspace)['hooks']).toMatchObject({
+      disabled: [hookKey],
+    });
+    await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope, enable: [hookKey] })
+      .expect(200);
+    await request(app)
+      .delete('/workspace/hooks')
+      .send({ scope, hookKey })
+      .expect(200);
+    expect(readSettings(workspace)['hooks']).toBeUndefined();
   });
 
   it('rejects an empty change and malformed key lists', async () => {
@@ -276,6 +332,19 @@ describe('PATCH /workspace/hooks/state (primary)', () => {
     expect(primaryBridge.publishWorkspaceEvent).toHaveBeenCalled();
   });
 
+  it('honors a negative child reload result and still notifies', async () => {
+    const { app, primaryBridge } = makeApp();
+    primaryBridge.invokeWorkspaceCommand.mockResolvedValueOnce({
+      reloaded: false,
+    });
+    const res = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'workspace', disable: ['k1'] });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ scope: 'workspace', reloaded: false });
+    expect(primaryBridge.publishWorkspaceEvent).toHaveBeenCalled();
+  });
+
   it('fails closed when the primary generation is closed', async () => {
     const { app, persistSettings } = makeApp({ primaryGuardClosed: true });
     const res = await request(app)
@@ -286,13 +355,62 @@ describe('PATCH /workspace/hooks/state (primary)', () => {
     expect(persistSettings).not.toHaveBeenCalled();
   });
 
-  it('requests strict mutation gating', async () => {
-    const { app, mutate } = makeApp();
-    await request(app)
-      .patch('/workspace/hooks/state')
-      .send({ scope: 'workspace', disable: ['k1'] });
-    expect(mutate).toHaveBeenCalledWith({ strict: true });
-  });
+  it.each(['user', 'workspace'])(
+    'rejects enable in %s when only the other scope holds the key',
+    async (scope) => {
+      const seed = { hooks: { disabled: [targetKey] } };
+      if (scope === 'user') writeSettings(workspace, seed);
+      else writeUserSettings(seed);
+      const before = [readUserSettings(), readSettings(workspace)];
+      const { app, primaryBridge } = makeApp();
+      const res = await request(app)
+        .patch('/workspace/hooks/state')
+        .send({ scope, enable: [targetKey], disableAllHooks: true });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('hook_disabled_in_other_scope');
+      expect([readUserSettings(), readSettings(workspace)]).toEqual(before);
+      expect(primaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('hooks write boundaries', () => {
+  it.each(['patch', 'delete'] as const)(
+    'rejects %s on an untrusted primary workspace before persistence',
+    async (method) => {
+      const { app, persistSettings } = makeApp({ primaryTrusted: false });
+      const res = await request(app)
+        [method](
+          method === 'patch' ? '/workspace/hooks/state' : '/workspace/hooks',
+        )
+        .send({ scope: 'workspace', disable: ['k1'], hookKey: targetKey });
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('untrusted_workspace');
+      expect(persistSettings).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['patch', 'primary'],
+    ['delete', 'primary'],
+    ['patch', 'qualified'],
+    ['delete', 'qualified'],
+  ] as const)(
+    'strictly gates %s on the %s surface',
+    async (method, surface) => {
+      const { app, persistSettings } = makeApp({ tokenConfigured: false });
+      const base =
+        surface === 'primary'
+          ? '/workspace'
+          : `/workspaces/${encodeURIComponent(secondary)}`;
+      const res = await request(app)
+        [method](`${base}/hooks${method === 'patch' ? '/state' : ''}`)
+        .send({ scope: 'workspace', disable: ['k1'], hookKey: targetKey });
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe('token_required');
+      expect(persistSettings).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('DELETE /workspace/hooks (primary)', () => {
@@ -310,6 +428,28 @@ describe('DELETE /workspace/hooks (primary)', () => {
         'PreToolUse'
       ],
     ).toEqual([{ matcher: 'Bash', hooks: [sibling] }]);
+  });
+
+  it('refuses a v1 key shared by hooks differing only in if', async () => {
+    const hooks = [
+      { ...target, if: 'Bash(git *)' },
+      { ...target, if: 'Bash(npm *)' },
+    ];
+    const seed = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks }] } };
+    writeSettings(workspace, seed);
+    const { app, primaryBridge } = makeApp();
+    const res = await request(app).delete('/workspace/hooks').send({
+      scope: 'workspace',
+      hookKey: targetKey,
+      eventName: 'PreToolUse',
+    });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('ambiguous_hook_key');
+    expect(readSettings(workspace)).toEqual({
+      $version: SETTINGS_VERSION,
+      ...seed,
+    });
+    expect(primaryBridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
   });
 
   it('answers 404 for an unknown key without writing', async () => {
@@ -344,8 +484,73 @@ describe('DELETE /workspace/hooks (primary)', () => {
 });
 
 describe('workspace-qualified hooks writes', () => {
+  it('requires restart even when clearing the master switch alongside key changes', async () => {
+    writeSettings(secondary, { disableAllHooks: true });
+    const { app, secondaryBridge } = makeApp();
+    const res = await request(app)
+      .patch(`/workspaces/${encodeURIComponent(secondary)}/hooks/state`)
+      .send({ scope: 'workspace', disableAllHooks: false, disable: ['k9'] });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      scope: 'workspace',
+      reloaded: false,
+      requiresRestart: true,
+    });
+    expect(readSettings(secondary)).toMatchObject({
+      disableAllHooks: false,
+      hooks: { disabled: ['k9'] },
+    });
+    expect(secondaryBridge.publishWorkspaceEvent).toHaveBeenCalled();
+  });
+
+  it('uses the primary runtime overlay rather than the daemon environment on primary deletes', async () => {
+    writeSettings(workspace, {
+      hooks: {
+        PreToolUse: [{ hooks: [{ type: 'prompt', prompt: 'echo ${HOOK_A}' }] }],
+      },
+    });
+    const { app } = makeApp();
+    const hookKey = computeHookKey('PreToolUse', undefined, {
+      type: 'prompt',
+      prompt: 'echo primary',
+    });
+    await request(app)
+      .delete('/workspace/hooks')
+      .send({ scope: 'workspace', hookKey })
+      .expect(200);
+    expect(readSettings(workspace)['hooks']).toBeUndefined();
+  });
+
+  it('deletes by the selected environment when the primary resolves the same key to the opposite position', async () => {
+    vi.stubEnv('HOOK_A', 'two');
+    vi.stubEnv('HOOK_B', 'one');
+    try {
+      const first = { type: 'prompt', prompt: 'echo ${HOOK_A}' };
+      const second = { type: 'prompt', prompt: 'echo ${HOOK_B}' };
+      writeSettings(secondary, {
+        hooks: { PreToolUse: [{ hooks: [first, second] }] },
+      });
+      const { app } = makeApp();
+      const res = await request(app)
+        .delete(`/workspaces/${encodeURIComponent(secondary)}/hooks`)
+        .send({
+          scope: 'workspace',
+          hookKey: computeHookKey('PreToolUse', undefined, {
+            type: 'prompt',
+            prompt: 'echo two',
+          }),
+        });
+      expect(res.status).toBe(200);
+      expect(readSettings(secondary)['hooks']).toEqual({
+        PreToolUse: [{ hooks: [first] }],
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('writes workspace scope on the resolved runtime only', async () => {
-    const { app, secondaryBridge, primaryBridge } = makeApp();
+    const { app, secondaryBridge, primaryBridge, persistSettings } = makeApp();
     const res = await request(app)
       .patch(`/workspaces/${encodeURIComponent(secondary)}/hooks/state`)
       .send({ scope: 'workspace', disable: ['k9'] });
@@ -353,6 +558,10 @@ describe('workspace-qualified hooks writes', () => {
     expect(
       (readSettings(secondary)['hooks'] as Record<string, unknown>)['disabled'],
     ).toEqual(['k9']);
+    expect(persistSettings.mock.calls[0][3]).toMatchObject({
+      HOOK_A: 'one',
+      HOOK_B: 'two',
+    });
     expect(readSettings(workspace)['hooks']).not.toHaveProperty('disabled');
     expect(secondaryBridge.invokeWorkspaceCommand).toHaveBeenCalledWith(
       SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
@@ -425,16 +634,11 @@ describe('workspace-qualified hooks writes', () => {
 
   it('surfaces a generation closed mid-persist as 503 without writing', async () => {
     const { app, persistSettings, secondaryGuard } = makeApp();
-    persistSettings.mockImplementationOnce(
-      async (
-        _ws: string,
-        _writes: WorkspaceSettingsWrites,
-        assertOpen?: () => void,
-      ) => {
-        secondaryGuard.close();
-        assertOpen?.();
-      },
-    );
+    const persist = persistSettings.getMockImplementation()!;
+    persistSettings.mockImplementationOnce(async (...args) => {
+      secondaryGuard.close();
+      await persist(...args);
+    });
     const res = await request(app)
       .patch(`/workspaces/${encodeURIComponent(secondary)}/hooks/state`)
       .send({ scope: 'workspace', disable: ['k9'] });
@@ -445,6 +649,23 @@ describe('workspace-qualified hooks writes', () => {
 });
 
 describe('generation-closed error mapping', () => {
+  it('unwraps a generation closure from the settings persistence error', async () => {
+    const { app, persistSettings, primaryBridge } = makeApp();
+    persistSettings.mockRejectedValueOnce(
+      new WorkspaceSettingsPartialPersistError(
+        'persist failed',
+        [],
+        new WorkspaceGenerationClosedError(),
+      ),
+    );
+    const res = await request(app)
+      .delete('/workspace/hooks')
+      .send({ scope: 'workspace', hookKey: targetKey });
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
+    expect(primaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+  });
+
   it('maps WorkspaceGenerationClosedError to the unavailable response', async () => {
     const { app } = makeApp({ primaryGuardClosed: true });
     const res = await request(app)
@@ -488,6 +709,7 @@ describe('user-scope fan-out across runtimes', () => {
         hookKey: computeHookKey('PreToolUse', undefined, userHook),
       });
     expect(res.status).toBe(200);
+    expect(res.body.reloaded).toBe(true);
     expect(secondaryBridge.invokeWorkspaceCommand).toHaveBeenCalledWith(
       SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
       { cwd: secondary },
@@ -505,32 +727,35 @@ describe('user-scope fan-out across runtimes', () => {
     expect(secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
   });
 
-  it('a dead sibling does not fail the write or stop the broadcast', async () => {
-    const { app, secondaryBridge } = makeApp({ secondaryReloadFails: true });
-    const res = await request(app)
-      .patch('/workspace/hooks/state')
-      .send({ scope: 'user', disableAllHooks: true });
-    expect(res.status).toBe(200);
-    expect(res.body.reloaded).toBe(true);
-    expect(readUserSettings()['disableAllHooks']).toBe(true);
-    expect(secondaryBridge.publishWorkspaceEvent).toHaveBeenCalled();
-  });
+  it.each(['primary', 'secondary'])(
+    'reports incomplete reload after %s failure but still tries and notifies both',
+    async (failed) => {
+      const { app, primaryBridge, secondaryBridge } = makeApp({
+        primaryReloadFails: failed === 'primary',
+        secondaryReloadFails: failed === 'secondary',
+      });
+      const res = await request(app)
+        .patch('/workspace/hooks/state')
+        .send({ scope: 'user', disable: ['k1'] });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ scope: 'user', reloaded: false });
+      expect(readUserSettings()['hooks']).toMatchObject({ disabled: ['k1'] });
+      for (const bridge of [primaryBridge, secondaryBridge]) {
+        expect(bridge.invokeWorkspaceCommand).toHaveBeenCalledTimes(1);
+        expect(bridge.publishWorkspaceEvent).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
 });
 
 describe('generation closed after the write landed', () => {
   it('primary surface answers 503 and skips the reload', async () => {
     const { app, persistSettings, primaryGuard, primaryBridge } = makeApp();
     const original = persistSettings.getMockImplementation()!;
-    persistSettings.mockImplementation(
-      async (
-        ws: string,
-        writes: WorkspaceSettingsWrites,
-        assertOpen?: () => void,
-      ) => {
-        await original(ws, writes, assertOpen);
-        primaryGuard.close();
-      },
-    );
+    persistSettings.mockImplementation(async (...args) => {
+      await original(...args);
+      primaryGuard.close();
+    });
     const res = await request(app)
       .patch('/workspace/hooks/state')
       .send({ scope: 'workspace', disable: ['k1'] });
@@ -543,16 +768,10 @@ describe('generation closed after the write landed', () => {
   it('qualified surface answers 503 and skips the reload', async () => {
     const { app, persistSettings, secondaryGuard, secondaryBridge } = makeApp();
     const original = persistSettings.getMockImplementation()!;
-    persistSettings.mockImplementation(
-      async (
-        ws: string,
-        writes: WorkspaceSettingsWrites,
-        assertOpen?: () => void,
-      ) => {
-        await original(ws, writes, assertOpen);
-        secondaryGuard.close();
-      },
-    );
+    persistSettings.mockImplementation(async (...args) => {
+      await original(...args);
+      secondaryGuard.close();
+    });
     const res = await request(app)
       .patch(`/workspaces/${encodeURIComponent(secondary)}/hooks/state`)
       .send({ scope: 'workspace', disable: ['k9'] });

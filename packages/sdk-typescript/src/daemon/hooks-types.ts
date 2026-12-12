@@ -69,7 +69,7 @@ export interface DaemonCommandHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
-  env?: Record<string, string>;
+  hasCustomPath?: boolean;
   async?: boolean;
   shell?: 'bash' | 'powershell';
   statusMessage?: string;
@@ -81,7 +81,6 @@ export interface DaemonHttpHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
-  headers?: Record<string, string>;
   allowedEnvVars?: string[];
   if?: string;
   statusMessage?: string;
@@ -144,6 +143,8 @@ export interface DaemonHookEntry {
   skillRoot?: string;
   /** Stable management key (v1 contract shared with the hooks-core PR). */
   hookKey?: string;
+  disabledScopes?: Array<'user' | 'workspace' | 'system' | 'systemDefaults'>;
+  ambiguous?: boolean;
   health?: DaemonHookHealthStatus;
 }
 
@@ -166,7 +167,7 @@ export interface DaemonWorkspaceHooksStatus {
   pendingApprovalHash?: string;
   errors?: DaemonStatusCell[];
   allHooksDisabled?: boolean;
-  allHooksDisabledScope?: 'user' | 'workspace' | 'system';
+  allHooksDisabledScope?: 'user' | 'workspace' | 'system' | 'systemDefaults';
   disabledHookKeys?: string[];
   brokenCount?: number;
 }

@@ -17,68 +17,47 @@ import type {
   ServeHookEntry,
   ServeWorkspaceHooksStatus,
 } from '@qwen-code/acp-bridge/status';
-import { SettingScope, type LoadedSettings } from '../config/settings.js';
-import {
-  checkHookHealth,
-  computeHookKey,
-} from './hooks-management-contract.js';
+import type { LoadedSettings } from '../config/settings.js';
+import { indexHookPositions } from './workspace-hooks-management.js';
+import { checkHookHealth } from './hooks-management-contract.js';
 
-const DISABLED_KEY_SCOPES = [
-  SettingScope.SystemDefaults,
-  SettingScope.System,
-  SettingScope.User,
-  SettingScope.Workspace,
-] as const;
+type Scope = NonNullable<ServeWorkspaceHooksStatus['allHooksDisabledScope']>;
 
-const ALL_DISABLED_SCOPES = [
-  SettingScope.Workspace,
-  SettingScope.User,
-  SettingScope.System,
-  SettingScope.SystemDefaults,
-] as const;
-
-const SCOPE_LABEL: Record<
-  (typeof ALL_DISABLED_SCOPES)[number],
-  'user' | 'workspace' | 'system'
-> = {
-  [SettingScope.Workspace]: 'workspace',
-  [SettingScope.User]: 'user',
-  [SettingScope.System]: 'system',
-  [SettingScope.SystemDefaults]: 'system',
-};
-
-function readDisabledKeys(settings: LoadedSettings): string[] {
-  const keys: string[] = [];
-  const seen = new Set<string>();
-  for (const scope of DISABLED_KEY_SCOPES) {
-    const hooks = settings.forScope(scope).originalSettings.hooks as
+function readDisabledKeys(settings: LoadedSettings) {
+  const owners = new Map<string, Scope[]>();
+  for (const scope of [
+    'systemDefaults',
+    'system',
+    'user',
+    'workspace',
+  ] as const) {
+    if (scope === 'workspace' && !settings.isTrusted) continue;
+    const hooks = settings[scope].originalSettings.hooks as
       | Record<string, unknown>
       | undefined;
     const disabled = hooks?.['disabled'];
     if (!Array.isArray(disabled)) continue;
     for (const key of disabled) {
-      if (typeof key === 'string' && key && !seen.has(key)) {
-        seen.add(key);
-        keys.push(key);
-      }
+      if (typeof key !== 'string' || !key) continue;
+      const scopes = owners.get(key);
+      if (!scopes) owners.set(key, [scope]);
+      else if (!scopes.includes(scope)) scopes.push(scope);
     }
   }
-  return keys;
+  return owners;
 }
 
-function readAllDisabled(settings: LoadedSettings): {
-  allHooksDisabled: boolean;
-  allHooksDisabledScope?: 'user' | 'workspace' | 'system';
-} {
-  for (const scope of ALL_DISABLED_SCOPES) {
-    const value = settings.forScope(scope).settings.disableAllHooks;
+function readAllDisabled(settings: LoadedSettings) {
+  for (const scope of [
+    'system',
+    'workspace',
+    'user',
+    'systemDefaults',
+  ] as const) {
+    if (scope === 'workspace' && !settings.isTrusted) continue;
+    const value = settings[scope].settings.disableAllHooks;
     if (typeof value === 'boolean') {
-      return value
-        ? { allHooksDisabled: true, allHooksDisabledScope: SCOPE_LABEL[scope] }
-        : {
-            allHooksDisabled: false,
-            allHooksDisabledScope: SCOPE_LABEL[scope],
-          };
+      return { allHooksDisabled: value, allHooksDisabledScope: scope };
     }
   }
   return { allHooksDisabled: false };
@@ -88,34 +67,71 @@ export function enrichWorkspaceHooksStatus(
   status: ServeWorkspaceHooksStatus,
   settings: LoadedSettings,
 ): ServeWorkspaceHooksStatus {
-  const disabledKeys = readDisabledKeys(settings);
-  const disabledSet = new Set(disabledKeys);
+  const owners = readDisabledKeys(settings);
+  const positions = {
+    user: indexHookPositions(settings.user.settings.hooks ?? {}),
+    project: indexHookPositions(
+      settings.isTrusted ? (settings.workspace.settings.hooks ?? {}) : {},
+    ),
+  };
+  const first = new Map<string, ServeHookEntry>();
   let brokenCount = 0;
-  const hooks: ServeHookEntry[] = status.hooks.map((entry) => {
-    // Prefer the key the child computed from its registry config: the wire
-    // redacts exec-form args, so a wire-only key would miss them.
-    const hookKey =
-      entry.hookKey ??
-      computeHookKey(entry.eventName, entry.matcher, entry.config);
-    const health = checkHookHealth(entry.config, status.workspaceCwd);
+  const hooks = status.hooks.map((entry) => {
+    // An older child's resolved display can name a different literal hook.
+    // Never reconstruct a destructive identity from the wire.
+    const exec = 'commandText' in entry.config;
+    const { hookKey } = entry;
+    const position =
+      hookKey && (entry.source === 'user' || entry.source === 'project')
+        ? positions[entry.source].get(hookKey)
+        : undefined;
+    // Never expose a resolved argument, even in a missing-script message.
+    const health = checkHookHealth(
+      position?.config.type === 'command'
+        ? {
+            ...entry.config,
+            command: position.config.command,
+            args: position.config.args,
+          }
+        : entry.config,
+      status.workspaceCwd,
+    );
     if (health.status === 'broken') brokenCount += 1;
-    const disabledByKey = entry.enabled && disabledSet.has(hookKey);
-    return {
-      ...entry,
-      hookKey,
-      health,
-      ...(disabledByKey
-        ? { enabled: false, disabledReason: 'disabled_by_key' }
-        : {}),
-    };
+    if (
+      exec ||
+      (position &&
+        'command' in entry.config &&
+        position.config.command !== entry.config.command)
+    )
+      delete health.message;
+    const row: ServeHookEntry = { ...entry, hookKey, health };
+    if (!hookKey || entry.source === 'session') return row;
+    const scopes = owners.get(hookKey);
+    if (scopes) {
+      row.disabledScopes = scopes;
+      if (row.enabled) {
+        row.enabled = false;
+        row.disabledReason = 'disabled_by_key';
+      }
+    }
+    if (position === null) {
+      row.ambiguous = true;
+    }
+    const identity = `${row.source}:${hookKey}`;
+    const previous = first.get(identity);
+    if (previous) {
+      previous.ambiguous = true;
+      row.ambiguous = true;
+    } else {
+      first.set(identity, row);
+    }
+    return row;
   });
-  const { allHooksDisabled, allHooksDisabledScope } = readAllDisabled(settings);
   return {
     ...status,
     hooks,
-    allHooksDisabled,
-    ...(allHooksDisabledScope ? { allHooksDisabledScope } : {}),
-    disabledHookKeys: disabledKeys,
+    ...readAllDisabled(settings),
+    disabledHookKeys: [...owners.keys()],
     brokenCount,
   };
 }

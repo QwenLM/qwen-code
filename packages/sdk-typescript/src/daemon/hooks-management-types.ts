@@ -34,8 +34,9 @@ export interface DaemonHooksStateUpdateRequest {
 
 export interface DaemonHooksStateUpdateResult {
   scope: 'user' | 'workspace';
-  /** False on a cold daemon or a child predating the reload control. */
+  /** False on a cold daemon, an older child, or a master switch write. */
   reloaded: boolean;
+  requiresRestart?: boolean;
 }
 
 /** DELETE /workspace/hooks (and the workspace-qualified sibling). */

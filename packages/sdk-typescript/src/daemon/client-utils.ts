@@ -22,8 +22,8 @@ import type { NonBlockingPromptAccepted } from './DaemonClient.js';
  * stripped-down V8 hosts that may consume the SDK and ship an
  * incomplete `AbortSignal` shape.
  */
-// Exported solely for direct unit testing — production callers go
-// through `fetchWithTimeout` above. The polyfill branch only fires on
+// Production callers go through DaemonClient's fetchWithTimeout.
+// The polyfill branch only fires on
 // runtimes where `AbortSignal.timeout` isn't natively available
 // (non-Node hosts), which can't easily be exercised from the public
 // API surface in unit tests.

@@ -76,10 +76,11 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 - `prompt`: `JSON.stringify({ type: 'prompt', prompt: config.prompt })`
 - `function`: `JSON.stringify({ type: 'function', id: config.id ?? config.name ?? 'unknown' })`
 
-The key is computed over the settings-resolved config (the same values the
-registry holds), so a hook whose command contains environment placeholders
-keys on its resolved form. Deletion maps a resolved-form key back to the raw
-settings entry positionally (see below).
+Command keys use `commandForDisplay` and `argsForDisplay` when present, so
+rotating an environment variable does not change the identity. Execution and
+health still use the resolved values. Deletion maps the key to the raw entry
+positionally. Reload snapshots the approval hash for the loaded project block
+and its environment, so only a decision for that exact replacement applies.
 
 ### Persistence
 
@@ -102,17 +103,19 @@ settings entry positionally (see below).
 
 ### Serve-layer contract module
 
-`packages/cli/src/serve/hooks-management-contract.ts` implements `hookKey`
-(sha256 over the canonical JSON above) and the static health check:
+`packages/serve/src/support/runtime/hooks-key.ts` implements `hookKey`.
+`packages/cli/src/serve/hooks-management-contract.ts` re-exports it and
+checks health without executing hooks:
 
 - command, exec form (`args` present): the executable path must exist and be
   executable → otherwise `broken / missing_executable`;
 - command, shell form: a Windows-style path on POSIX (or a POSIX path on
   Windows) → `broken / platform_path_mismatch`; a referenced script path that
   does not exist → `broken / missing_script`. The script probe skips boolean
-  interpreter flags (`python3 -u x.py`) and stops at inline-code, stdin,
-  long, or value-taking flags (`bash -c '…'`, `sh -s x`, `bash -O extglob x`,
-  `node --inspect x.js`), so those shapes report healthy instead of broken;
+  interpreter flags (`python3 -u x.py`, `node --inspect x.js`) and stops at
+  inline-code, stdin, unknown or value-taking flags (`bash -c '…'`, `sh -s x`,
+  `bash -O extglob x`). It expands project-directory placeholders, but does
+  not guess dynamic shell paths or look up bare names on a redacted PATH;
 - command timeout at or above the legacy millisecond threshold (core's
   `isLegacyMillisecondHookTimeout`, imported by subpath) →
   `warning / legacy_ms_timeout`;
@@ -126,14 +129,24 @@ against the workspace cwd, and never execute anything.
 `packages/cli/src/serve/workspace-hooks-status.ts` enriches the status the
 facade already returns (live ACP child listing, or the idle placeholder):
 
-- every entry gains `hookKey` and `health`;
+- every entry gains `health`. The ACP child computes `hookKey` before redacting
+  exec arguments. A hook from an older child without a key is read-only:
+  `commandText` is for display, not enough to reconstruct the key;
+- primary and qualified GET and DELETE resolve placeholders with the selected
+  `runtime.env.effectiveEnv` so both identify the same hook even when the
+  primary workspace has different environment values;
 - `disabledHookKeys` is the deduplicated union of `hooks.disabled` across the
-  system, user, and workspace scopes (raw per-scope reads, no merge dependence);
+  system defaults, system, user and trusted workspace layers (raw reads);
 - an entry whose key is listed and that the runtime still reports enabled is
   overlaid to `enabled: false` with `disabledReason: 'disabled_by_key'`, so the
   UI reflects the persisted disable even before PR 1's core consumption lands;
 - `allHooksDisabled` / `allHooksDisabledScope` report the effective top-level
-  toggle and the scope that supplies it (workspace over user over system);
+  toggle and its source (system > trusted workspace > user > system defaults).
+  `disabled` remains the runtime observation, not a prediction of a restart;
+- `disabledScopes` identifies the owners of each disabled key. Enable targets
+  the writable owners separately, never an unrelated file. System-owned keys
+  are read-only. Session hooks are outside this overlay. Same-source key
+  collisions are marked `ambiguous`; DELETE refuses multiple matches with 409;
 - `brokenCount` counts entries whose health is `broken`.
 
 The facade's `getWorkspaceHooksStatus` calls the enrichment for both the
@@ -159,7 +172,11 @@ follow the same failure semantics as the sibling qualified settings routes.
 
 `PATCH …/hooks/state` accepts:
 
-- `disableAllHooks: boolean` + `scope` — writes the top-level key;
+- `disableAllHooks: boolean` + `scope` — writes the top-level key. Live configs
+  capture it at startup, so the response is `reloaded: false` with
+  `requiresRestart: true`, even if the hook maps reload successfully;
+- primary workspace writes require trust (403 otherwise). The approval hash
+  excludes only the management list, not any executable definitions;
 - `disable: string[]` / `enable: string[]` + `scope` — adds/removes `hookKey`s
   in `hooks.disabled` (dedup, order-preserving; enabling removes the key).
   A batch disable of every broken hook is the same call with the broken keys.
@@ -204,12 +221,16 @@ sessions, scoped by the admission workspace root like `projectHooksApprove`):
 The route then publishes a `settings_changed` workspace event; the Web Shell
 session provider bumps `settingsVersion`, which re-fetches the hooks dialog
 and the overview. A user-scope write additionally reloads and notifies every
-non-primary runtime, each re-deriving its own effective hook maps; a draining
-or dead sibling is logged and does not fail the write.
+non-primary runtime, each re-deriving its own effective hook maps. If any
+runtime fails to reload, the write remains persisted and returns `reloaded: false`.
+The daemon still attempts every remaining runtime. The bridge forwards the
+reload to live sibling ACP shards and requires affirmative acknowledgements
+from each. Event publication failures are logged.
 
 ### SDK and bridge types
 
-- `@qwen-code/acp-bridge`: `ServeHookConfig` command variant gains `args`;
+- `@qwen-code/acp-bridge`: exec display uses `commandText` only. Raw `args`,
+  `env` and `headers` are absent; `hasCustomPath` conveys only a PATH override.
   `ServeWorkspaceHooksStatus` gains the enrichment fields; a
   `ServeHookHealthStatus` type and the reload ext-method constant are added.
 - `@qwen-code/sdk/daemon`: the matching `Daemon*` types, request/result types
@@ -220,17 +241,20 @@ or dead sibling is logged and does not fail the write.
   modules (the client's trailing abort/turn/prompt free functions; the hooks
   diagnostic type group) and re-exports them, lowering the pins to the new
   sizes. The new request/result types live in their own module re-exported
-  from the package surface. No behavior changes in the moved code.
+  from the package surface. The extracted helper functions behave as before.
+- SDK compatibility: the public types intentionally remove
+  `DaemonCommandHookConfig.env` and `DaemonHttpHookConfig.headers` to avoid
+  reintroducing resolved secrets into listings. TypeScript consumers reading
+  those optional fields must stop doing so before upgrading.
 
 ### Web Shell
 
 `WorkspaceHooksDialog` becomes a management surface:
 
-- top control row: `disableAllHooks` master switch labeled with its effective
-  scope; when broken hooks exist, a warning banner with a "disable all broken
-  hooks" button (one batched `disable` call per settings scope; session-source
-  broken hooks are excluded because the persistent list cannot address them,
-  and the button hides when no settings-backed broken hook remains);
+- top control row: `disableAllHooks` shows its write target or a system lock;
+  when broken hooks exist and the master switch has not disabled all hooks,
+  a warning banner offers one batched `disable` call per settings scope. The
+  button targets only enabled, writable broken hooks and hides if none qualify;
 - filter chips: all / broken / disabled / user / project;
 - per-hook card: health badge (`ok` / `warning` / `broken` with the reason
   copy), an enable/disable Switch writing `hooks.disabled` (with a note that
@@ -255,8 +279,7 @@ guided entry is the honest affordance.
 `workspaceOverviewModel` summarizes `brokenCount` and raises the hooks chip's
 warning tone when it is positive, with a localized tooltip.
 
-All new copy lands in EN, zh-CN, zh-TW, and the ru catalog part that already
-carries the hooks keys; other locales keep the existing EN fallback.
+New interactive copy is available in EN, zh-CN, zh-TW, ru and ar.
 
 ## Constraints
 
@@ -265,14 +288,14 @@ carries the hooks keys; other locales keep the existing EN fallback.
 - Qualified routes never write user scope and never fall back to the primary
   runtime.
 - Writes preserve unrelated settings and raw secrets; deletion is positional
-  on the raw block, matched by resolved-form key.
+  on the raw block, matched by management key.
 - File-size ratchets: new logic lives in new modules; the at-ceiling SDK
   client file and types barrel shrink via extraction; `App.tsx`, `acpAgent.ts`,
   `workspace-status.ts`, and `workspace-service/index.ts` grow by at most a
   few delegation lines. After the main merge tightened the `acpAgent.ts` and
   `server.ts` ceilings, the hook wire serializer and the settings broadcaster
   move to `acp-integration/hooks-wire.ts` and `serve/settings-broadcast.ts`
-  (byte-identical moves) so both files stay under their pins. The
+  so both files stay under their pins. The
   document-export renderer budget is unchanged from main: moving the
   management copy into an interactive-only pack removed the growth that
   previously forced a re-track (paired measurement against the then
@@ -280,7 +303,7 @@ carries the hooks keys; other locales keep the existing EN fallback.
 
 ## Risks
 
-- The resolved-form key vs raw-block deletion mapping assumes env resolution
+- The management key vs raw-block deletion mapping assumes env resolution
   preserves entry structure (it maps values in place). A malformed entry the
   registry skips simply never matches a key and cannot be deleted through
   this API (404), which is the safe outcome.
@@ -290,8 +313,8 @@ carries the hooks keys; other locales keep the existing EN fallback.
 - Before PR 1 lands, the persisted `hooks.disabled` is reflected in the UI by
   the serve overlay but is not yet consumed by the core hook system; live
   execution follows PR 1. The reload call is forward-compatible.
-- The App.tsx ratchet violation present on `origin/main` at the base commit is
-  inherited, not introduced here; this PR adds no lines to App.tsx.
+- The app registers the management dialog at startup. Extracting the tab-stop
+  helper keeps `App.tsx` below its tightened size ceiling.
 
 ## Validation plan
 
@@ -309,8 +332,9 @@ carries the hooks keys; other locales keep the existing EN fallback.
 
 ## Acceptance criteria
 
-1. Both GET surfaces return `hookKey`, `health`, `disabledHookKeys`,
-   `allHooksDisabled(Scope)`, and `brokenCount`.
+1. Both GET surfaces return `health`, `disabledHookKeys`, `allHooksDisabled`,
+   its source scope when set, and `brokenCount`. Manageable entries have a
+   `hookKey`; hooks without a key from an older child stay read-only.
 2. PATCH/DELETE on the primary surface write user or workspace scope; the
    qualified surface refuses user scope with 400 and never touches the global
    file.

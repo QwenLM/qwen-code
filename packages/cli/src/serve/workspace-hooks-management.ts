@@ -13,7 +13,7 @@
  */
 
 import { HOOKS_CONFIG_FIELDS } from '@qwen-code/qwen-code-core/hooks/types.js';
-import type { SettingScope, LoadedSettings } from '../config/settings.js';
+import { SettingScope, type LoadedSettings } from '../config/settings.js';
 import type { WorkspaceSettingsWrite } from './workspace-service/types.js';
 import { computeHookKey } from './hooks-management-contract.js';
 import type { HookContractConfig } from './hooks-management-contract.js';
@@ -31,6 +31,18 @@ export class WorkspaceHookNotFoundError extends Error {
   constructor(hookKey: string) {
     super(`No hook matches key ${hookKey} in the requested scope.`);
     this.name = 'WorkspaceHookNotFoundError';
+  }
+}
+
+export class WorkspaceHookConflictError extends Error {
+  constructor(
+    readonly code: 'ambiguous_hook_key' | 'hook_disabled_in_other_scope',
+  ) {
+    super(
+      code === 'ambiguous_hook_key'
+        ? 'Multiple hooks match this key in the requested scope.'
+        : 'This hook is disabled in a different scope.',
+    );
   }
 }
 
@@ -70,12 +82,26 @@ export function buildHooksStateWrites(
   const enable = change.enable ?? [];
   if (disable.length > 0 || enable.length > 0) {
     const current = readDisabledList(settings, change.scope);
-    const next = [...current];
-    for (const key of disable) {
-      if (!next.includes(key)) next.push(key);
+    const next = new Set(current);
+    const missing = new Set(enable.filter((key) => !next.has(key)));
+    if (missing.size) {
+      for (const scope of [
+        SettingScope.User,
+        SettingScope.Workspace,
+        SettingScope.System,
+        SettingScope.SystemDefaults,
+      ]) {
+        if (
+          scope !== change.scope &&
+          readDisabledList(settings, scope).some((key) => missing.has(key))
+        ) {
+          throw new WorkspaceHookConflictError('hook_disabled_in_other_scope');
+        }
+      }
     }
-    const enabled = new Set(enable);
-    const filtered = next.filter((key) => !enabled.has(key));
+    for (const key of disable) next.add(key);
+    for (const key of enable) next.delete(key);
+    const filtered = [...next];
     if (JSON.stringify(filtered) !== JSON.stringify(current)) {
       writes.push({
         scope: change.scope,
@@ -88,6 +114,7 @@ export function buildHooksStateWrites(
 }
 
 interface HookPosition {
+  config: HookContractConfig;
   eventName: string;
   definitionIndex: number;
   hookIndex: number;
@@ -111,15 +138,15 @@ function isKeyableHook(
 }
 
 /**
- * Locate one hook by its resolved-form key. Env resolution maps values in
- * place, so the resolved block and the raw block share entry positions; the
- * deletion splices the raw clone at the position found here.
+ * Index one resolved settings layer before the registry folds duplicates.
+ * A null position marks a v1 key shared by multiple entries (e.g. different
+ * `if` conditions), which cannot safely identify a single hook.
  */
-function findHookPosition(
+export function indexHookPositions(
   resolvedHooks: Record<string, unknown>,
-  hookKey: string,
   eventName?: string,
-): HookPosition | undefined {
+): Map<string, HookPosition | null> {
+  const positions = new Map<string, HookPosition | null>();
   for (const [event, definitions] of Object.entries(resolvedHooks)) {
     if (HOOKS_CONFIG_FIELDS.includes(event)) continue;
     if (eventName !== undefined && event !== eventName) continue;
@@ -135,13 +162,17 @@ function findHookPosition(
         if (!hook || typeof hook !== 'object') continue;
         const config = hook as Record<string, unknown>;
         if (!isKeyableHook(config)) continue;
-        if (computeHookKey(event, matcher, config) === hookKey) {
-          return { eventName: event, definitionIndex, hookIndex };
-        }
+        const key = computeHookKey(event, matcher, config);
+        positions.set(
+          key,
+          positions.has(key)
+            ? null
+            : { eventName: event, definitionIndex, hookIndex, config },
+        );
       }
     }
   }
-  return undefined;
+  return positions;
 }
 
 /**
@@ -166,8 +197,11 @@ export function buildHookDeleteWrites(
     | undefined;
   const position =
     resolvedHooks && rawHooks
-      ? findHookPosition(resolvedHooks, hookKey, eventName)
+      ? indexHookPositions(resolvedHooks, eventName).get(hookKey)
       : undefined;
+  if (position === null) {
+    throw new WorkspaceHookConflictError('ambiguous_hook_key');
+  }
   if (!position || !rawHooks) {
     throw new WorkspaceHookNotFoundError(hookKey);
   }

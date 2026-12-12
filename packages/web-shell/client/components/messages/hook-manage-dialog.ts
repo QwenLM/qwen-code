@@ -8,7 +8,12 @@ import type { ComponentType } from 'react';
 
 export interface HookManageDialogProps {
   workspaceCwd: string;
-  focusHook?: { name?: string; eventName?: string };
+  focusHook?: {
+    name?: string;
+    eventName?: string;
+    source?: string;
+    hookType?: string;
+  };
 }
 
 /**

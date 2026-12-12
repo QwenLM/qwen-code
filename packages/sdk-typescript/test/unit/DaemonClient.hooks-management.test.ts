@@ -18,7 +18,7 @@ function ok(body: Record<string, unknown>) {
 
 describe('hooks management client methods', () => {
   it('PATCHes the primary state route with scope and keys', async () => {
-    const fetch = ok({ scope: 'user', reloaded: true });
+    const fetch = ok({ scope: 'user', reloaded: false, requiresRestart: true });
     const client = new DaemonClient({
       baseUrl: 'http://daemon',
       token: 'secret',
@@ -28,7 +28,11 @@ describe('hooks management client methods', () => {
       { scope: 'user', disable: ['k1', 'k2'], disableAllHooks: false },
       'viewer',
     );
-    expect(result).toEqual({ scope: 'user', reloaded: true });
+    expect(result).toEqual({
+      scope: 'user',
+      reloaded: false,
+      requiresRestart: true,
+    });
     const [url, options] = fetch.mock.calls[0] as unknown as [
       string,
       RequestInit,

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -34,6 +34,26 @@ describe('computeHookKey (v1 shared contract)', () => {
         args: ['hi'],
       }),
     ).toBe('v1:PreToolUse:Bash:56cb12f590d090b9');
+  });
+
+  it('keeps literal command and argument identity across environments', () => {
+    const literal = {
+      type: 'command',
+      command: '${BIN}/node',
+      args: ['${TOKEN}'],
+    };
+    const key = computeHookKey('Stop', undefined, literal);
+    for (const value of ['a', 'b']) {
+      expect(
+        computeHookKey('Stop', undefined, {
+          type: 'command',
+          command: `${value}/node`,
+          commandForDisplay: literal.command,
+          args: [value],
+          argsForDisplay: literal.args,
+        }),
+      ).toBe(key);
+    }
   });
 
   it('ignores non-contract fields (name, timeout, env)', () => {
@@ -89,6 +109,8 @@ describe('checkHookHealth (read-only static)', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-health-'));
   });
   afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -121,6 +143,97 @@ describe('checkHookHealth (read-only static)', () => {
     expect(
       checkHookHealth({ type: 'command', command: bin, args: [] }, dir),
     ).toEqual({ status: 'ok' });
+  });
+
+  it.each(['exe', 'com'])(
+    'resolves bare Windows exec names via .%s on PATH only',
+    (suffix) => {
+      const bin = path.join(dir, 'tools;bin');
+      fs.mkdirSync(bin);
+      fs.writeFileSync(path.join(dir, 'eslint.exe'), '');
+      fs.writeFileSync(path.join(bin, 'eslint.cmd'), '');
+      vi.stubEnv('PATH', 'missing;"tools;bin"');
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const config = { type: 'command', command: 'eslint', args: [] };
+      expect(checkHookHealth(config, dir)).toMatchObject({
+        status: 'broken',
+        code: 'missing_executable',
+      });
+      fs.writeFileSync(path.join(bin, `eslint.${suffix}`), '');
+      expect(checkHookHealth(config, dir)).toEqual({ status: 'ok' });
+    },
+  );
+
+  it('does not infer a missing bare executable from a redacted custom PATH', () => {
+    vi.stubEnv('PATH', dir);
+    const config = {
+      type: 'command',
+      command: 'absent',
+      commandText: 'absent',
+      hasCustomPath: true,
+    };
+    expect(checkHookHealth(config, dir)).toEqual({ status: 'ok' });
+    expect(
+      checkHookHealth({ ...config, command: './absent' }, dir),
+    ).toMatchObject({ code: 'missing_executable' });
+  });
+
+  it('checks a script argv with a real interpreter, without shell tokenization', () => {
+    const script = 'missing file.js';
+    const config = {
+      type: 'command',
+      command: process.execPath,
+      args: ['${QWEN_PROJECT_DIR}/' + script],
+    };
+    expect(checkHookHealth(config, dir)).toMatchObject({
+      status: 'broken',
+      code: 'missing_script',
+    });
+    fs.writeFileSync(path.join(dir, script), '');
+    expect(checkHookHealth(config, dir)).toEqual({ status: 'ok' });
+    expect(
+      checkHookHealth({ ...config, args: ['-e', 'console.log(1)'] }, dir),
+    ).toEqual({ status: 'ok' });
+  });
+
+  it('substitutes braced exec command placeholders', () => {
+    fs.writeFileSync(path.join(dir, 'tool'), '', { mode: 0o755 });
+    expect(
+      checkHookHealth(
+        { type: 'command', command: '${CLAUDE_PROJECT_DIR}/tool', args: [] },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
+  it.each([
+    '"$QWEN_PROJECT_DIR/.qwen/hooks/security-check.sh"',
+    'bash "${CLAUDE_PROJECT_DIR}/.qwen/hooks/security-check.sh"',
+    'sh $GEMINI_PROJECT_DIR/.qwen/hooks/security-check.sh',
+  ])('checks expanded project scripts: %s', (command) => {
+    const config = { type: 'command', command };
+    expect(checkHookHealth(config, dir)).toMatchObject({
+      status: 'broken',
+      code: 'missing_script',
+    });
+    fs.mkdirSync(path.join(dir, '.qwen/hooks'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.qwen/hooks/security-check.sh'), '');
+    expect(checkHookHealth(config, dir)).toEqual({ status: 'ok' });
+  });
+
+  it.each([
+    'bash ~/hook.sh',
+    '"$HOME/hooks/run.sh"',
+    'sh "${X}/hook.sh"',
+    'node "$QWEN_PROJECT_DIR/$NAME.js"',
+    'bash $(pwd)/hook.sh',
+    'sh hooks/*.sh',
+    'sh && echo hi',
+    'bash "$ROOT"/hook.sh',
+  ])('does not diagnose dynamic shell paths: %s', (command) => {
+    expect(checkHookHealth({ type: 'command', command }, dir)).toEqual({
+      status: 'ok',
+    });
   });
 
   it('flags a missing script referenced by a shell-form command', () => {
@@ -246,9 +359,27 @@ describe('checkHookHealth (read-only static)', () => {
     ).toEqual({ status: 'ok' });
   });
 
-  it('stops probing at long or value-taking interpreter flags', () => {
+  it('checks the Node inspector script but not inline inspector code', () => {
+    const command = 'node --inspect "$QWEN_PROJECT_DIR/gone.js"';
+    expect(checkHookHealth({ type: 'command', command }, dir)).toMatchObject({
+      status: 'broken',
+      code: 'missing_script',
+    });
+    fs.writeFileSync(path.join(dir, 'gone.js'), '');
+    expect(checkHookHealth({ type: 'command', command }, dir)).toEqual({
+      status: 'ok',
+    });
+    expect(
+      checkHookHealth(
+        { type: 'command', command: 'node --inspect -e "process.exit(0)"' },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
+  it('stops probing at unknown or value-taking interpreter flags', () => {
     for (const command of [
-      `node --inspect ${path.join(dir, 'gone.js')}`,
+      `node --require helper.js ${path.join(dir, 'gone.js')}`,
       `powershell -File ${path.join(dir, 'gone.ps1')}`,
       `python3 -W ignore ${path.join(dir, 'gone.py')}`,
     ]) {

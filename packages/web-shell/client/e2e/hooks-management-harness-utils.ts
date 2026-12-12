@@ -77,6 +77,7 @@ export const hooksManagementStatus = {
       source: 'project',
       enabled: false,
       disabledReason: 'disabled_by_key',
+      disabledScopes: ['workspace'],
       hookKey: 'v1:Stop:*:off1',
       health: {
         status: 'warning',
@@ -115,7 +116,7 @@ export const hooksManagementStatus = {
 export async function openHooksManagementHarness(
   page: Page,
   baseURL: string,
-  opts: { management?: boolean; lang?: string } = {},
+  opts: { lang?: string } = {},
 ): Promise<void> {
   const scenario = createWebShellDaemonScenario({
     capabilities: {
@@ -138,11 +139,5 @@ export async function openHooksManagementHarness(
   const dialog = page.locator('[role="dialog"]');
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('PreToolUse');
-  if (opts.management !== false) {
-    if (opts.lang) {
-      await expect(dialog.locator('[role="switch"]').first()).toBeVisible();
-    } else {
-      await expect(dialog).toContainText('Disable all hooks');
-    }
-  }
+  await expect(dialog.locator('#workspace-hooks-master-switch')).toBeVisible();
 }

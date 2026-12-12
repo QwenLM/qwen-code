@@ -11,7 +11,10 @@ export interface HookContractConfig {
   type: string;
   command?: unknown;
   args?: unknown;
+  argsForDisplay?: unknown;
+  commandForDisplay?: unknown;
   commandText?: unknown;
+  hasCustomPath?: boolean;
   url?: unknown;
   prompt?: unknown;
   id?: unknown;
@@ -33,15 +36,16 @@ export function computeHookKey(
 ): string {
   let canonical: string;
   switch (config.type) {
-    case 'command':
-      canonical = Array.isArray(config.args)
-        ? JSON.stringify({
-            type: 'command',
-            command: config.command,
-            args: config.args,
-          })
-        : JSON.stringify({ type: 'command', command: config.command });
+    case 'command': {
+      const command = config.commandForDisplay ?? config.command;
+      const args = config.argsForDisplay ?? config.args;
+      canonical = JSON.stringify(
+        Array.isArray(config.args)
+          ? { type: 'command', command, args }
+          : { type: 'command', command },
+      );
       break;
+    }
     case 'http':
       canonical = JSON.stringify({ type: 'http', url: config.url });
       break;

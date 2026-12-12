@@ -19,9 +19,20 @@ import { resolveHookSettingsForConfig } from '../config/hook-settings.js';
 import {
   applyProjectHooksApproval,
   getProjectHooksForApproval,
+  hashProjectHooks,
 } from '../config/hook-approvals.js';
 import { normalizeProjectRoot } from '../config/approval-project-root.js';
 import { sessionWorkspaceRoot } from './workspace-settings.js';
+
+// Config retains its startup subject. Snapshot the replacement's hash (including
+// project env) at swap time; an empty replacement also supersedes startup.
+const reloadedHashes = new WeakMap<Config, string | undefined>();
+
+export function loadedProjectHooksHash(config: Config): string | undefined {
+  if (reloadedHashes.has(config)) return reloadedHashes.get(config);
+  const subject = config.getProjectHooksApprovalSubject();
+  return subject && hashProjectHooks(subject);
+}
 
 export async function reloadHooks(
   settings: LoadedSettings,
@@ -51,11 +62,13 @@ export async function reloadHooks(
       'Settings could not be read; the previous hooks are still active.',
     );
   }
-  settings.reloadScopesFromDiskAtomically([
+  const systemReloaded = settings.reloadScopesFromDiskAtomically([
     SettingScope.System,
     SettingScope.SystemDefaults,
   ]);
   for (const config of configs) {
+    const approval = getProjectHooksForApproval(settings);
+    const hash = approval && hashProjectHooks(approval);
     config.setHooksFromSettings(
       resolveHookSettingsForConfig(
         settings.merged.hooks,
@@ -68,13 +81,14 @@ export async function reloadHooks(
         config.getTopTierMcpServers()?.['external-context'],
       ),
     );
+    reloadedHashes.set(config, hash);
     // An edited project block has a new hash and no approval: re-derive the
     // gate so it stays pending until re-approved instead of running under
     // the previous block's decision.
     if (config.isProjectHooksApprovalGated()) {
-      applyProjectHooksApproval(config, getProjectHooksForApproval(settings));
+      applyProjectHooksApproval(config, approval);
     }
     await config.getHookSystem()?.reload();
   }
-  return { reloaded: true };
+  return { reloaded: configs.size > 0 && systemReloaded };
 }
