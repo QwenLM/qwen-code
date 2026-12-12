@@ -86,7 +86,11 @@ export class SubAgentTracker {
     private readonly parentAgent: AgentIdentity = ROOT_AGENT_IDENTITY,
   ) {
     this.toolCallEmitter = new ToolCallEmitter(ctx);
-    this.messageEmitter = new MessageEmitter(ctx);
+    // Tool updates go straight through `ctx.sendUpdate` without an ordering
+    // barrier to this standalone emitter, so keep subagent stream text direct.
+    this.messageEmitter = new MessageEmitter(ctx, undefined, {
+      coalesce: false,
+    });
     this.subagentMeta = {
       parentToolCallId,
       subagentType,

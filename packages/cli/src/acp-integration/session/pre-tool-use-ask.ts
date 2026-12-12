@@ -42,12 +42,12 @@ export class PreToolUseAsk {
 
 /** Tell the UI that a `PreToolUse` hook blocked this call outright. */
 export async function emitHookBlock(
-  emitter: { emitAgentMessage(message: string): Promise<unknown> },
+  emitter: { emitNotice(message: string): Promise<unknown> },
   toolName: string,
   blockReason: string,
 ): Promise<void> {
   try {
-    await emitter.emitAgentMessage(
+    await emitter.emitNotice(
       `✗ **PreToolUse blocked**: ${toolName} - ${blockReason}`,
     );
   } catch (emitError) {
