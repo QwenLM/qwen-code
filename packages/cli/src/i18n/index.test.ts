@@ -9,7 +9,7 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Storage } from '@qwen-code/qwen-code-core';
+import { ToolDisplayNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 
 describe('bundled locale fallback', () => {
   beforeEach(() => {
@@ -19,6 +19,7 @@ describe('bundled locale fallback', () => {
   afterEach(() => {
     vi.doUnmock('node:fs');
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it('loads bundled builtin translations when locale files are absent on disk', async () => {
@@ -63,7 +64,7 @@ describe('bundled locale fallback', () => {
       'utf-8',
     );
 
-    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(tempDir);
+    vi.stubEnv('QWEN_HOME', tempDir);
 
     const { setLanguageAsync, t } = await import('./index.js');
     await setLanguageAsync('zh');
@@ -85,7 +86,7 @@ describe('bundled locale fallback', () => {
       'utf-8',
     );
 
-    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(tempDir);
+    vi.stubEnv('QWEN_HOME', tempDir);
 
     const { setLanguageAsync, t } = await import('./index.js');
     await setLanguageAsync('zh');
@@ -249,16 +250,13 @@ describe('localizeToolDisplayName', () => {
     expect(localizeToolDisplayName('TaskList')).toBe('Список задач команды');
   });
 
-  // Both translating locales, not just zh: `t()` has no cross-locale
-  // fallback, so a tool added to zh.js alone renders its raw English badge
-  // in a zh-TW session, next to fully-translated siblings.
+  // Dynamic tool keys escape check-i18n, and locales have no fallback.
   it.each(['zh', 'zh-TW', 'ar'] as const)(
     'has a %s translation for every core tool display name',
     async (locale) => {
       const { setLanguageAsync, localizeToolDisplayName } = await import(
         './index.js'
       );
-      const { ToolDisplayNames } = await import('@qwen-code/qwen-code-core');
       await setLanguageAsync(locale);
 
       const KEEP_ENGLISH = new Set(['Agent', 'Grep', 'Glob']);
@@ -274,26 +272,6 @@ describe('localizeToolDisplayName', () => {
       expect(new Set(badges).size).toBe(badges.length);
     },
   );
-
-  it('has a zh translation for every core tool display name', async () => {
-    const { setLanguageAsync, localizeToolDisplayName } = await import(
-      './index.js'
-    );
-    const { ToolDisplayNames } = await import('@qwen-code/qwen-code-core');
-    await setLanguageAsync('zh');
-
-    // Guards against a new tool landing without a `toolDisplayName.*` entry:
-    // every English display name (except the intentionally-English ones below)
-    // must resolve to a different (translated) zh string. check-i18n can't catch
-    // this because the keys are built dynamically, never as
-    // `t('toolDisplayName.X')` string literals.
-    const KEEP_ENGLISH = new Set(['Agent', 'Grep', 'Glob']);
-    const untranslated = Object.values(ToolDisplayNames).filter(
-      (name) =>
-        !KEEP_ENGLISH.has(name) && localizeToolDisplayName(name) === name,
-    );
-    expect(untranslated).toEqual([]);
-  });
 });
 
 describe('setLanguageAsync', () => {

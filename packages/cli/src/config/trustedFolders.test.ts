@@ -5,11 +5,9 @@
  */
 
 import * as osActual from 'node:os';
-import {
-  atomicWriteFileSync,
-  FatalConfigError,
-  ideContextStore,
-} from '@qwen-code/qwen-code-core';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   describe,
   it,
@@ -69,14 +67,9 @@ vi.mock('@qwen-code/settings/utils/jsonc-editor.js', async (importOriginal) => {
   };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    atomicWriteFileSync: vi.fn(),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/atomicFileWrite.js', () => ({
+  atomicWriteFileSync: vi.fn(),
+}));
 vi.mock('../utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
 }));

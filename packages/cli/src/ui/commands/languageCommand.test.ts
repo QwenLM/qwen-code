@@ -57,21 +57,6 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-// Mock Storage from core
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    Storage: {
-      getGlobalQwenDir: vi.fn().mockReturnValue('/mock/.qwen'),
-      getGlobalSettingsPath: vi
-        .fn()
-        .mockReturnValue('/mock/.qwen/settings.json'),
-    },
-  };
-});
-
 // Import modules after mocking
 import * as i18n from '../../i18n/index.js';
 import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';

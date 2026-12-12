@@ -167,6 +167,27 @@ run_suite() {
   return "$rc"
 }
 
+# The side lane replays its log late. Use Vitest's wall time, not log timestamps
+# or JUnit's sum across parallel workers. Only copy names and numeric durations.
+report_workspace_times() {
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+  awk '
+    /^> [@a-zA-Z0-9._\/-]+@[0-9][^ ]* test:ci$/ {
+      name = $2
+      sub(/@[^@]+$/, "", name)
+      next
+    }
+    name && $1 == "Duration" && $2 ~ /^[0-9]+([.][0-9]+)?m?s$/ {
+      if (!rows++) {
+        print "\n| Workspace | Vitest duration (first attempt) |"
+        print "| --- | ---: |"
+      }
+      printf "| `%s` | %s |\n", name, $2
+      name = ""
+    }
+  ' "$1" >> "$GITHUB_STEP_SUMMARY" || true
+}
+
 # Run a lane's workspace suites in ONE npm call, exactly as before, then re-run
 # only the workspaces npm names as failed when each of their reports shows no
 # failed test and only the RPC error. The first attempt keeps npm's own
@@ -186,6 +207,7 @@ run_lane_suites() {
   }
   npm run test:ci "$@" -- "${suite_args[@]}" 2>&1 | tee "$log"
   rc="${PIPESTATUS[0]}"
+  report_workspace_times "$log"
   if [ "$rc" -eq 0 ] || [ "$RPC_RETRY" = '0' ]; then
     rm -f "$log"
     return "$rc"
