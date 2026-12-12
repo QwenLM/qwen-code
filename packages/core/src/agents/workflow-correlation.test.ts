@@ -140,7 +140,10 @@ describe('native workflow correlation', () => {
         sourceRef: { id: 'daily-report', revision: 'r2' },
         dispatch,
       }),
-    ).rejects.toThrow('must match the original journal');
+    ).rejects.toMatchObject({
+      name: 'WorkflowResumeSourceError',
+      message: expect.stringContaining('must match the original journal'),
+    });
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 

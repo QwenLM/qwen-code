@@ -339,6 +339,7 @@ describe('workflow parameter errors', () => {
 
   it.each([
     'workflow_journal_unavailable',
+    'workflow_resume_source_conflict',
     'workflow_args_unavailable',
     'workflow_run_live_elsewhere',
   ])('answers %s with 409 and its message', (errorKind) => {

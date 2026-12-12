@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { Config } from '../../config/config.js';
+import { WorkflowResumeSourceError } from './workflow-resume-source-error.js';
 import {
   logWorkflowRun,
   logWorkflowSizeWarning,
@@ -481,7 +482,9 @@ export class WorkflowRunner {
         resumeReplay = loaded?.replay;
       }
       sourceRef = readWorkflowSourceRef(options.sourceRef);
-      if (resumeReplay?.sourceError) throw new Error(resumeReplay.sourceError);
+      if (resumeReplay?.sourceError) {
+        throw new WorkflowResumeSourceError(resumeReplay.sourceError);
+      }
       if (options.resumeFromRunId) {
         const original = resumeReplay?.sourceRef;
         if (
@@ -490,7 +493,7 @@ export class WorkflowRunner {
             sourceRef.id !== original.id ||
             sourceRef.revision !== original.revision)
         ) {
-          throw new Error(
+          throw new WorkflowResumeSourceError(
             'Workflow sourceRef must match the original journal. Start a new run to use a different source.',
           );
         }
@@ -502,7 +505,7 @@ export class WorkflowRunner {
           previousRun = await readWorkflowSnapshot(config, runId);
         }
         if (previousRun?.sourceRef && !original) {
-          throw new Error(
+          throw new WorkflowResumeSourceError(
             'Workflow source metadata is missing from its journal.',
           );
         }

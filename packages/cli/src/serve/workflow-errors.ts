@@ -13,6 +13,8 @@
  * - `workflow_args_unavailable`: a run from history was launched with `args`
  *   too large for its snapshot to keep, so it cannot be started again as the
  *   same run.
+ * - `workflow_resume_source_conflict`: a retry cannot establish or match the
+ *   original workflow source recorded in its journal.
  * - `workflow_journal_unavailable`: a retry has no journal to resume; a rerun
  *   starts the run from the beginning.
  * - `workflow_run_live_elsewhere`: the run's checkpoint records a process that
@@ -25,6 +27,7 @@
 const WORKFLOW_REQUEST_ERROR_STATUS: Readonly<Record<string, number>> = {
   workflow_invalid_params: 400,
   workflow_args_unavailable: 409,
+  workflow_resume_source_conflict: 409,
   workflow_journal_unavailable: 409,
   workflow_run_live_elsewhere: 409,
   workflow_not_recorded: 503,
