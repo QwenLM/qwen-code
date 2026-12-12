@@ -327,55 +327,90 @@ describe('desktop isolation guard — nativePrefixes coverage', () => {
 });
 
 describe('desktop rpm clean-container installation', () => {
+  const verify = release.jobs.verify_rpm_install;
+  const script = read('.github', 'scripts', 'verify-desktop-rpm.sh');
+  const install = verify.steps.find((step) =>
+    step.name?.startsWith('Install the published RPM in a clean'),
+  );
+
+  it('checks the release key and requires a package signature before installing a signed RPM', () => {
+    expect(install.env.RPM_PUBLIC_KEY).toBe(
+      '${{ needs.prepare.outputs.rpm_public_key }}',
+    );
+    expect(install.run).toContain(
+      'base64 --decode | cmp - rpm/RPM-GPG-KEY-Qwen-Code',
+    );
+    const checks = [
+      'set -euo pipefail',
+      'cd "$1"',
+      'rpms=(./*.rpm)',
+      '[ "${#rpms[@]}" -ne 1 ]',
+      'if [ "$3" = true ] && [ ! -f RPM-GPG-KEY-Qwen-Code ]; then',
+      'rpmkeys --dbpath "$keydb" --import RPM-GPG-KEY-Qwen-Code',
+      'rpmkeys --dbpath "$keydb" --define "_pkgverify_level all" --checksig ./*.rpm',
+      'rpmkeys --import RPM-GPG-KEY-Qwen-Code',
+      '--setopt=localpkg_gpgcheck=1 ./*.rpm',
+    ];
+    let previous = -1;
+    for (const check of checks) {
+      const index = script.indexOf(check);
+      expect(index, check).toBeGreaterThan(previous);
+      previous = index;
+    }
+  });
+
+  it('runs the same clean images locally in signed verification without downloading installers', () => {
+    const verifyStep = release.jobs.build.steps.find(
+      (step) => step.uses === './.github/actions/verify-desktop-rpm',
+    );
+    expect(verifyStep?.if).toBe("inputs.verify_only && matrix.rpm == 'true'");
+    expect(verifyStep.with.target).toBe('${{ matrix.artifact_suffix }}');
+    const action = parseYaml(
+      read('.github', 'actions', 'verify-desktop-rpm', 'action.yml'),
+    );
+    expect(action.runs.using).toBe('composite');
+    for (const { root, image, artifact } of verify.strategy.matrix.include) {
+      const step = action.runs.steps.find(
+        (candidate) => candidate.uses === `docker://${image}`,
+      );
+      expect(step?.if).toBe(
+        `inputs.target == '${artifact.slice('desktop-'.length)}'`,
+      );
+      expect(step.with).toEqual({
+        entrypoint: '/bin/bash',
+        args: `.github/scripts/verify-desktop-rpm.sh rpm ${root} true`,
+      });
+    }
+  });
+
   it('installs each delivered RPM in a clean target-distro container before publishing', () => {
-    const verify = release.jobs.verify_rpm_install;
     expect(verify.needs).toEqual(['prepare', 'build']);
     expect(verify.if).toBe(
-      "${{ github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}",
+      "${{ !inputs.verify_only && github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}",
     );
     expect(verify['runs-on']).toBe('ubuntu-latest');
     expect(release.jobs.publish.needs).toContain('verify_rpm_install');
 
-    const legs = verify.strategy.matrix.include.map(
-      ({
-        target,
-        artifact,
-        image,
-        enable_crb: enableCrb,
-        enable_epel: enableEpel,
-      }) => ({
-        target,
-        artifact,
-        image,
-        enableCrb,
-        enableEpel,
-      }),
-    );
-    expect(legs).toEqual([
+    expect(verify.strategy.matrix.include).toEqual([
       {
         target: 'Fedora 45',
         artifact: 'desktop-linux-x64-rpm-fedora44',
         image:
           'docker.io/library/fedora@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88',
-        enableCrb: 'false',
-        enableEpel: 'false',
+        root: 'fedora44',
       },
       {
         target: 'CentOS Stream 10',
         artifact: 'desktop-linux-x64-rpm-rhel10',
         image:
           'quay.io/centos/centos@sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe',
-        enableCrb: 'true',
-        enableEpel: 'true',
+        root: 'rhel10',
       },
     ]);
-    expect(verify.env).toEqual({
-      EPEL_RPM_URL:
-        'https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/Packages/e/epel-release-10-9.el10_3.noarch.rpm',
-      EPEL_RPM_SHA256:
-        'f567aa5c3cde55f579ba5c41c79df97da692a391efddd14b123a4eec0824fbc0',
-    });
-
+    const checkout = verify.steps.find((step) =>
+      step.uses?.startsWith('actions/checkout@'),
+    );
+    expect(checkout.with.ref).toBe('${{ github.workflow_sha }}');
     const download = verify.steps.find((step) =>
       step.uses?.startsWith('actions/download-artifact@'),
     );
@@ -384,28 +419,33 @@ describe('desktop rpm clean-container installation', () => {
       path: 'rpm',
     });
 
-    const install = verify.steps.find((step) =>
-      step.name?.startsWith('Install the published RPM in a clean'),
-    );
-    expect(install).toBeDefined();
+    expect(install.run).toContain('docker run --rm -i');
+    expect(install.run).toContain('--volume "$PWD/rpm:/rpms:ro"');
+    expect(install.run).toContain("'${{ matrix.image }}'");
     expect(install.run).toContain(
-      "mapfile -t rpms < <(find rpm -maxdepth 1 -type f -name '*.rpm' -print)",
+      "bash -s -- /rpms '${{ matrix.root }}' false",
     );
-    expect(install.run).toContain('docker run --rm');
-    expect(install.run).toContain('--env ENABLE_EPEL=');
-    expect(install.run).toContain(
-      'echo "$EPEL_RPM_SHA256  /tmp/epel-release.rpm" | sha256sum -c -',
+    expect(install.run).toContain('< .github/scripts/verify-desktop-rpm.sh');
+    expect(script).toContain('if [ "$2" = rhel10 ]; then');
+    expect(script).toContain(
+      'https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/Packages/e/epel-release-10-9.el10_3.noarch.rpm',
     );
-    expect(install.run).toContain('dnf config-manager --set-enabled crb');
-    expect(install.run).toContain(
-      'dnf install -y --setopt=install_weak_deps=False /rpms/*.rpm',
+    expect(script).toContain(
+      'f567aa5c3cde55f579ba5c41c79df97da692a391efddd14b123a4eec0824fbc0',
     );
-    expect(install.run).toContain('rpm -q qwen-code-desktop');
-    expect(install.run).toContain('test -x /usr/bin/qwen-code-desktop');
-    expect(install.run).toContain(
+    expect(script).toContain(
+      'echo "$epel_sha256  /tmp/epel-release.rpm" | sha256sum -c -',
+    );
+    expect(script).toContain('dnf config-manager --set-enabled crb');
+    expect(script).toContain(
+      'dnf install -y --setopt=install_weak_deps=False ./*.rpm',
+    );
+    expect(script).toContain('rpm -q qwen-code-desktop');
+    expect(script).toContain('test -x /usr/bin/qwen-code-desktop');
+    expect(script).toContain(
       'ldd_output="$(ldd /usr/bin/qwen-code-desktop 2>&1)" || { echo "::error::$ldd_output"; exit 1; }',
     );
-    expect(install.run).toContain('echo "$ldd_output" | grep -q "not found"');
+    expect(script).toContain(`grep -q 'not found' <<< "$ldd_output"`);
   });
 });
 

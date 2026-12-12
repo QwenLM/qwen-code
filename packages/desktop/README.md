@@ -68,6 +68,45 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 The `Desktop Release` workflow builds signed updater artifacts when `dry_run` is disabled. Published releases require the Tauri updater private key. macOS releases also require Apple signing and notarization credentials.
 
+### Test signing without publishing
+
+In [Desktop Release](https://github.com/QwenLM/qwen-code/actions/workflows/desktop-release.yml), choose **Run workflow** on `main` in the official repository. Set `qwen_code_ref=main` to build the commit captured at dispatch (`github.sha`). Choose a separate prerelease version for each run.
+
+| Input             | Example            |
+| ----------------- | ------------------ |
+| `version`         | `0.29.10-verify.1` |
+| `qwen_code_ref`   | `main`             |
+| `verify_only`     | `true`             |
+| `dry_run`         | `false`            |
+| `draft`           | `true`             |
+| `prerelease`      | `true`             |
+| `clobber`         | `false`            |
+| `electron_bridge` | `false`            |
+
+This mode uses real signing credentials and Apple notarization. Configure both `TAURI_SIGNING_RPM_KEY` and `TAURI_SIGNING_RPM_KEY_PASSPHRASE` in `production-release` first. Verification fails if either is missing. Windows still warns when no signing certificate is configured.
+
+Check the run for valid Tauri updater signatures on each build runner, successful RPM signature checks and installations in clean Fedora and CentOS Stream containers, and a complete manifest covering all nine updater targets. Only empty filename placeholders and SHA-256 digests of verified signatures are retained for one day. The resulting manifest checks the layout and cannot install an update.
+
+Verification runs in its own queue. It uploads no installers, creates no GitHub release or tag, and leaves npm, OSS and the stable update feed untouched. This does not test live uploads or OSS delivery. A normal `dry_run` skips signing. Drafts without `clobber` use a separate queue but still upload installers to GitHub Releases and Actions. Avoid drafts for confidential tests.
+
+### Verify an RPM
+
+Download the RPM and [RPM-GPG-KEY-Qwen-Code](./RPM-GPG-KEY-Qwen-Code). Check the full fingerprint against the project fingerprint below before importing the key. The separate `.rpm.sig` file is used by the in-app updater.
+
+```console
+gpg --show-keys --fingerprint RPM-GPG-KEY-Qwen-Code
+E6FF A067 9085 33EC B9D7  6294 2CB6 A929 E393 444D
+```
+
+```bash
+sudo rpmkeys --import RPM-GPG-KEY-Qwen-Code
+rpmkeys --define '_pkgverify_level all' --checksig --verbose ./Qwen-Code-Desktop-*.rpm
+```
+
+Look for an **OK** signature from this key. A successful digest check alone does not verify the publisher. Older, unsigned packages cannot be verified with this key.
+
+### Electron bridge
+
 The first stable Tauri release may set `electron_bridge=true` to publish the macOS ZIPs and DMGs, Windows NSIS installer, x64 Linux AppImage, and their Electron `0.0.5` manifests. Leave the input disabled for later releases; the fixed `desktop-latest` release retains the bridge assets while `desktop-latest.json` advances independently.
 
 ### Linux AppImage dependencies

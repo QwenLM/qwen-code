@@ -1,0 +1,33 @@
+name: 'Verify a signed Desktop RPM'
+description: 'Install the local RPM in a clean sibling container on the build runner.'
+inputs:
+  target:
+    description: 'RPM build target'
+    required: true
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Stage the signed RPM for the clean container'
+      shell: 'bash'
+      env:
+        TARGET: '${{ inputs.target }}'
+      run: |
+        set -euo pipefail
+        case "$TARGET" in
+          linux-x64-rpm-fedora44|linux-x64-rpm-rhel10) ;;
+          *) echo '::error::Unknown RPM build target.'; exit 1 ;;
+        esac
+        mkdir rpm
+        cp "$RUNNER_TEMP"/desktop-artifacts/*.rpm "$RUNNER_TEMP/desktop-artifacts/RPM-GPG-KEY-Qwen-Code" rpm/
+    - name: 'Install on Fedora 45'
+      if: "inputs.target == 'linux-x64-rpm-fedora44'"
+      uses: 'docker://docker.io/library/fedora@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88'
+      with:
+        entrypoint: '/bin/bash'
+        args: '.github/scripts/verify-desktop-rpm.sh rpm fedora44 true'
+    - name: 'Install on CentOS Stream 10'
+      if: "inputs.target == 'linux-x64-rpm-rhel10'"
+      uses: 'docker://quay.io/centos/centos@sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe'
+      with:
+        entrypoint: '/bin/bash'
+        args: '.github/scripts/verify-desktop-rpm.sh rpm rhel10 true'
