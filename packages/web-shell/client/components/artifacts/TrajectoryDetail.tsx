@@ -855,9 +855,12 @@ export function TrajectoryDetail({
                 <button
                   type="button"
                   onClick={() => {
-                    void Promise.resolve(onLocateChat(row)).then((found) => {
-                      if (alive.current) setMissing(found ? undefined : row);
-                    });
+                    void Promise.resolve()
+                      .then(() => onLocateChat(row))
+                      .catch(() => false)
+                      .then((found) => {
+                        if (alive.current) setMissing(found ? undefined : row);
+                      });
                   }}
                 >
                   {t('trajectory.link.chat')}
