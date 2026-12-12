@@ -728,17 +728,29 @@ function ManagedSessionsContent({
   }>();
   useEffect(() => setOutputTarget(undefined), [provider, sessionId]);
   useEffect(() => {
-    if (detail.summary && !detail.summary.capabilities.artifacts)
+    if (
+      detail.summary &&
+      !detail.summary.capabilities.artifacts &&
+      !detail.summary.capabilities.diagnostics
+    )
       setOutputTarget(undefined);
   }, [detail.summary]);
   const canDockRightPanel = useIsLargeScreen('(min-width: 1001px)');
+  // The right panel hosts capability-gated contributions (tool results,
+  // usage & time); either capability keeps it reachable.
+  const rightPanelAvailable = Boolean(
+    (summary?.capabilities.artifacts && provider.toolResults) ||
+      (summary?.capabilities.diagnostics &&
+        !detail.signals?.session &&
+        provider.diagnostics),
+  );
   const outputPanelVisible = Boolean(
     interactive &&
       outputTarget &&
       outputTarget.sessionId === sessionId &&
       sessionId &&
-      (!summary || summary.capabilities.artifacts) &&
-      provider.toolResults,
+      (!summary || rightPanelAvailable) &&
+      (provider.toolResults || provider.diagnostics),
   );
   // The wide task panel owns the dock; the right panel floats over it rather
   // than squeezing the chat column, mirroring the daemon split-view choice.
@@ -2723,9 +2735,7 @@ function ManagedSessionsContent({
                   setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
                 }
                 rightPanelOpen={Boolean(outputTarget)}
-                rightPanelAvailable={Boolean(
-                  summary.capabilities.artifacts && provider.toolResults,
-                )}
+                rightPanelAvailable={rightPanelAvailable}
                 onToggleRightPanel={() =>
                   setOutputTarget(
                     outputTarget ? undefined : { sessionId: summary.sessionId },
@@ -3785,11 +3795,17 @@ function ManagedSessionsContent({
           outputTarget &&
           outputTarget.sessionId === sessionId &&
           sessionId &&
-          (!summary || summary.capabilities.artifacts) &&
-          provider.toolResults && (
+          (!summary || rightPanelAvailable) &&
+          (provider.toolResults || provider.diagnostics) && (
             <ManagedRightPanel
               key={sessionId}
-              reader={provider.toolResults}
+              reader={
+                summary
+                  ? summary.capabilities.artifacts
+                    ? provider.toolResults
+                    : undefined
+                  : provider.toolResults
+              }
               provider={provider}
               capabilities={summary?.capabilities}
               running={Boolean(active)}

@@ -1,0 +1,235 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { ManagedRightPanel } from './ManagedRightPanel';
+import { diagnosticStats } from './managed-diagnostics.test-fixtures';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentSessionSummary,
+  ManagedDiagnosticsProvider,
+} from './managed-agent-provider';
+import type { ManagedToolResultReader } from './managed-tool-result-types';
+
+function stubMatchMedia(docked: boolean) {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn().mockImplementation((query: string) => ({
+      matches: docked && query.includes('1001'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  );
+}
+
+const SESSION = 'session-usage';
+
+function diagnosticsProvider(): ManagedDiagnosticsProvider {
+  return {
+    getStatistics: vi
+      .fn()
+      .mockResolvedValue({ ...diagnosticStats, sessionId: SESSION }),
+  } as unknown as ManagedDiagnosticsProvider;
+}
+
+function buttons(scope: ParentNode): HTMLButtonElement[] {
+  return [...scope.querySelectorAll('button')];
+}
+
+describe('ManagedRightPanel usage contribution', () => {
+  let root: Root;
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    stubMatchMedia(true);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  const flush = async () => {
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+  };
+
+  function caps(
+    overrides: Partial<ManagedAgentSessionSummary['capabilities']> = {},
+  ): ManagedAgentSessionSummary['capabilities'] {
+    return { canSend: true, canCancel: false, ...overrides };
+  }
+
+  async function render(
+    provider: ManagedAgentProvider,
+    capabilities = caps({ diagnostics: true }),
+  ) {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedRightPanel
+            reader={provider.toolResults}
+            provider={provider}
+            capabilities={capabilities}
+            running={false}
+            sessionId={SESSION}
+            clientId="client-a"
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {});
+    await flush();
+  }
+
+  function emptyActions(): HTMLElement | null {
+    return document.body.querySelector(
+      '[data-testid="right-panel-empty-actions"]',
+    );
+  }
+
+  async function openAddMenu(): Promise<string[]> {
+    const add = buttons(document.body).find((node) =>
+      node.getAttribute('aria-label')?.includes('Add'),
+    );
+    expect(add).toBeTruthy();
+    await act(async () => {
+      add!.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      await flush();
+    });
+    return [...document.body.querySelectorAll('[role="menuitem"]')].map(
+      (node) => node.textContent ?? '',
+    );
+  }
+
+  it('offers usage as the only action without tool results and opens the shared panel', async () => {
+    const diagnostics = diagnosticsProvider();
+    await render({ diagnostics } as ManagedAgentProvider);
+    const actions = emptyActions();
+    expect(actions).toBeTruthy();
+    expect(buttons(actions!).map((node) => node.textContent)).toEqual([
+      expect.stringContaining('Usage & Time'),
+    ]);
+    expect(document.body.querySelectorAll('[role="tab"]').length).toBe(0);
+    await act(async () => buttons(actions!)[0]!.click());
+    await act(async () => {});
+    await flush();
+    const tabs = [...document.body.querySelectorAll('[role="tab"]')];
+    expect(tabs.length).toBe(1);
+    expect(tabs[0]!.textContent).toContain('Usage & Time');
+    expect(
+      document.body.querySelector('[data-testid="token-usage-hero"]'),
+    ).toBeTruthy();
+    expect(
+      document.body.querySelector(
+        '[data-testid="token-usage-tool-time-unavailable"]',
+      ),
+    ).toBeTruthy();
+    expect(diagnostics.getStatistics).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({ clientId: 'client-a' }),
+    );
+  });
+
+  it('lists both contributions when both capabilities exist', async () => {
+    const reader = {
+      canDownload: false,
+      getResult: vi.fn(),
+      listArtifacts: vi.fn().mockResolvedValue({
+        data: [],
+        hasMore: false,
+        nextCursor: null,
+      }),
+      getArtifact: vi.fn(),
+      readRange: vi.fn(),
+      downloadArtifact: vi.fn(),
+    } as unknown as ManagedToolResultReader;
+    await render(
+      {
+        toolResults: reader,
+        diagnostics: diagnosticsProvider(),
+      } as ManagedAgentProvider,
+      caps({ artifacts: true, diagnostics: true }),
+    );
+    // The initial tool-results tab is open; the add menu lists both kinds.
+    const tabs = [...document.body.querySelectorAll('[role="tab"]')];
+    expect(tabs.length).toBe(1);
+    expect(tabs[0]!.textContent).toContain('Outputs');
+    const items = await openAddMenu();
+    expect(items).toEqual([
+      expect.stringContaining('Outputs'),
+      expect.stringContaining('Usage & Time'),
+    ]);
+  });
+
+  it('renders no usage entry without the diagnostics capability', async () => {
+    const reader = {
+      canDownload: false,
+      getResult: vi.fn(),
+      listArtifacts: vi.fn().mockResolvedValue({
+        data: [],
+        hasMore: false,
+        nextCursor: null,
+      }),
+      getArtifact: vi.fn(),
+      readRange: vi.fn(),
+      downloadArtifact: vi.fn(),
+    } as unknown as ManagedToolResultReader;
+    await render(
+      { toolResults: reader } as ManagedAgentProvider,
+      caps({ artifacts: true }),
+    );
+    const items = await openAddMenu();
+    expect(items).toEqual([expect.stringContaining('Outputs')]);
+  });
+
+  it('shows an empty panel without actions when no capability exists', async () => {
+    await render({} as ManagedAgentProvider, caps());
+    const actions = emptyActions();
+    expect(actions).toBeTruthy();
+    expect(buttons(actions!).length).toBe(0);
+    expect(document.body.querySelectorAll('[role="tab"]').length).toBe(0);
+  });
+
+  it('drops an open usage tab when the diagnostics capability disappears', async () => {
+    const provider = {
+      diagnostics: diagnosticsProvider(),
+    } as ManagedAgentProvider;
+    await render(provider);
+    await act(async () => buttons(emptyActions()!)[0]!.click());
+    await flush();
+    expect(document.body.querySelectorAll('[role="tab"]').length).toBe(1);
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedRightPanel
+            provider={{} as ManagedAgentProvider}
+            capabilities={caps()}
+            running={false}
+            sessionId={SESSION}
+            clientId="client-a"
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(document.body.querySelectorAll('[role="tab"]').length).toBe(0);
+    expect(
+      document.body.querySelector('[data-testid="token-usage-hero"]'),
+    ).toBeNull();
+    expect(buttons(emptyActions()!).length).toBe(0);
+  });
+});
