@@ -12,7 +12,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getLanguageNameFromLocale } from './index.js';
 import { SUPPORTED_LANGUAGES } from './languages.js';
 
