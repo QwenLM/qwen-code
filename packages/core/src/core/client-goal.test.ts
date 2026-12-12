@@ -28,6 +28,7 @@ import {
   type GoalTurnPermit,
 } from '../goals/goal-protocol.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
+import { CommitAttributionService } from '../services/commitAttribution.js';
 import { ApprovalMode } from '../config/config.js';
 import type { PendingGoalProposal } from '../goals/goal-tools.js';
 
@@ -259,6 +260,7 @@ function setupGoalClient() {
       },
     ),
   } as unknown as GoalRuntime;
+  const commitAttributionService = new CommitAttributionService();
   const config = {
     assertCanStartTurn: vi.fn(async () => undefined),
     getGoalRuntimeReady: vi.fn(async () => runtime),
@@ -312,6 +314,7 @@ function setupGoalClient() {
       makeSnapshot: vi.fn(async () => undefined),
       getSnapshots: vi.fn(() => []),
     })),
+    getCommitAttributionService: vi.fn(() => commitAttributionService),
   } as unknown as Config;
   const client = new LlmClient(config);
   client['chat'] = {

@@ -3116,6 +3116,7 @@ export class Config {
   // lookup so every agent contributes to the same session budget.
   private readonly toolResultBudget = { bytesWritten: 0 };
   private fileHistoryService: FileHistoryService | undefined;
+  private commitAttributionService = new CommitAttributionService();
   private readonly proxy: string | undefined;
   private cwd: string;
   private readonly explicitIncludeDirectories: string[];
@@ -6217,10 +6218,9 @@ export class Config {
     const runtime = this.sessionRestoreRuntime;
     if (!runtime) return;
     this.sessionRestoreRuntime = undefined;
-
     if (runtime.attributionSnapshot) {
       try {
-        CommitAttributionService.getInstance().restoreFromSnapshot(
+        this.getCommitAttributionService().restoreFromSnapshot(
           runtime.attributionSnapshot,
         );
       } catch (error) {
@@ -6543,12 +6543,7 @@ export class Config {
     this.modelAvailabilityService = undefined;
     this.llmClient?.clearBackgroundInteractionPromptIds?.();
     refreshSessionContext(this.sessionId);
-    // The commit-attribution singleton accumulates per-file AI edits
-    // and a session-scoped prompt counter — both stop being meaningful
-    // when the session resets. Without this, pending attributions
-    // from the previous session could attach to a commit in the new
-    // one, and the "N-shotted" PR label would span sessions.
-    CommitAttributionService.resetInstance();
+    this.commitAttributionService = new CommitAttributionService();
     if (this.initialized) {
       logStartSession(
         this,
@@ -12003,6 +11998,10 @@ export class Config {
       }
     }
     return this.fileHistoryService;
+  }
+
+  getCommitAttributionService(): CommitAttributionService {
+    return this.commitAttributionService;
   }
 
   getProxy(): string | undefined {
