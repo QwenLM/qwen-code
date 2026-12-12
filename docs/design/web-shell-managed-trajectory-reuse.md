@@ -170,16 +170,21 @@ The daemon wiring (`main.tsx` right-panel items, `openTrajectoryPanel`,
 
 ## Risks and limitations
 
-- Row identity: S2 frames do not stamp `_meta['qwen.session.recordId']` /
-  `qwenTranscript.segmentId`, so block keys fall back to reducer-allocated
-  ids. Prepending an older page can lapse selection/collapse state. Proposed
-  to S2: stamp item-derived record identity in the projection (the daemon
-  contract does this for exactly this reason). The view benefits automatically
-  once the contract adds it.
+- Row identity: resolved by S2 (`cd95b7728e2`). Text frames stamp
+  `_meta['qwen.session.recordId']` = materialized itemId and
+  `qwenTranscript.segmentId` = contentPartId (itemId fallback); same-part
+  deltas merge into one block, different parts stay separate, and a
+  multi-block prompt merges into a single user row. Row keys stay stable
+  across older-page prepends (S2 unit + real-link witnesses); the view
+  benefits without changes.
+- Historical waterfall bars stay absent until the server records execution
+  starts: S2 maintains the boundary because a live-observed `tool_started.at`
+  is a client-transient observation, not a persisted record, and writing it
+  into history frames would mix observation into replay. The panel's
+  `trajectory.noStart` notice is the correct rendering.
 - The bootstrap read and the window hook's initial latest read fetch the same
   first page twice per mount. Bounded (one 100-item page); accepted to keep
   the S2 contract and the panel's window ownership unchanged.
-- Historical waterfall bars await a recorded execution start (S2 boundary).
 - A live hosted Managed backend is not available locally; E2E rides the real
   `JavaManagedAgentProvider` over routed contract-faithful HTTP responses.
 
@@ -225,6 +230,6 @@ The daemon wiring (`main.tsx` right-panel items, `openTrajectoryPanel`,
 
 ## Open questions
 
-- S2: item-derived record identity stamping (row-key stability across page
-  prepends); whether a future contract exposes historical execution starts
-  for waterfall bars.
+None outstanding. Row identity landed in S2 (`cd95b7728e2`); the historical
+execution-start boundary is maintained by S2 until the server records starts
+(see Risks and limitations).

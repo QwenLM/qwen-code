@@ -143,13 +143,16 @@ provider 字段门控；stub provider 无转录面的宿主自然不出现该入
 
 ## 风险与限制
 
-- 行身份：S2 帧未打 `_meta['qwen.session.recordId']` /
-  `qwenTranscript.segmentId`，块键回退到 reducer 分配的 id。前插更旧页可能
-  使选择/折叠状态失效。已向 S2 提议：在投影中打 item 派生的记录身份（daemon
-  契约正是为此这样做）。契约加上后视图自动受益。
+- 行身份：已由 S2 解决（`cd95b7728e2`）。文本帧打
+  `_meta['qwen.session.recordId']` = 物化 itemId、
+  `qwenTranscript.segmentId` = contentPartId（缺省回退 itemId）；同 part
+  delta 合并单块、异 part 分离、多块 prompt 合并单 user 行。跨旧页前插行键
+  稳定（S2 单测 + 真实链路见证）；视图无需改动即受益。
+- 历史瀑布条在服务端记录执行起点前保持缺失：S2 维持该边界——live 观测的
+  `tool_started.at` 是客户端瞬时观测而非持久记录，写入历史帧会把观测混入
+  重放。面板 `trajectory.noStart` 提示是正确渲染。
 - bootstrap 读与窗口钩子的首次最新读会取同一首页两次（每次挂载）。有界
   （一个 100 条页）；为保持 S2 契约与面板窗口所有权不变而接受。
-- 历史瀑布条等待记录的执行起点（S2 边界）。
 - 本机无真实托管 Managed 后端；E2E 以真实 `JavaManagedAgentProvider` 走路由
   的契约忠实 HTTP 响应。
 
@@ -184,5 +187,5 @@ provider 字段门控；stub provider 无转录面的宿主自然不出现该入
 
 ## 开放问题
 
-- S2：item 派生的记录身份打标（跨页前插的行键稳定性）；未来契约是否暴露历史
-  执行起点以画瀑布条。
+无待决项。行身份已由 S2 落地（`cd95b7728e2`）；历史执行起点边界由 S2 维持
+至服务端记录起点（见风险与限制）。
