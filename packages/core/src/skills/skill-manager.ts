@@ -59,7 +59,11 @@ import {
   type HookOnFailure,
 } from '../hooks/types.js';
 import { hasInvalidCommandHookArgs } from '../hooks/hookRegistry.js';
-import { hasConfirmedWatch } from '../tools/autofix-pr-grants.js';
+import {
+  hasConfirmedWatch,
+  isAutofixPrWatchGate,
+  isBundledAutofixPr,
+} from '../tools/autofix-pr-grants.js';
 
 const debugLogger = createDebugLogger('SKILL_MANAGER');
 const SKILLS_CONFIG_DIR = 'skills';
@@ -602,7 +606,7 @@ export class SkillManager {
    * while this session holds a watch.
    */
   isSkillActive(skill: SkillConfig, liveOnly?: boolean): boolean {
-    if (skill.level === 'bundled' && skill.name === 'autofix-pr') {
+    if (isBundledAutofixPr(skill)) {
       return this.hasAutofixPrWatch();
     }
     if (!skill.paths || skill.paths.length === 0) return true;
@@ -615,19 +619,27 @@ export class SkillManager {
 
   /**
    * Whether this session holds an `/autofix-pr` watch: one its own `prepare`
-   * confirmed, or a scheduled task whose gate probes one. The task outlives a
-   * restart, so a rehydrated round still finds the skill; the confirmed watch
-   * covers a start before its task exists, and one rooted outside this
-   * session's directory (a terminal session in a linked worktree watches from
-   * the clone's main worktree).
+   * confirmed, or a scheduled task of this session whose gate probes one. The
+   * task outlives a restart, so a rehydrated round still finds the skill; the
+   * confirmed watch covers a start before its task exists, and one rooted
+   * outside this session's directory (a terminal session in a linked worktree
+   * watches from the clone's main worktree). Tasks bound to another session
+   * are excluded even though the shared project task file loads them into
+   * every session's scheduler.
    */
   private hasAutofixPrWatch(): boolean {
-    if (hasConfirmedWatch(this.config.getSessionId())) return true;
+    const sessionId = this.config.getSessionId();
+    if (hasConfirmedWatch(sessionId)) return true;
     if (!this.config.isCronEnabled()) return false;
     return this.config
       .getCronScheduler()
       .list()
-      .some((job) => job.gate?.includes('autofix-pr snapshot') === true);
+      .some(
+        (job) =>
+          isAutofixPrWatchGate(job.gate) &&
+          (job.boundSessionId === undefined ||
+            job.boundSessionId === sessionId),
+      );
   }
 
   /**

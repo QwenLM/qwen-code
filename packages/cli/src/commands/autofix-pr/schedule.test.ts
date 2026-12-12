@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isAutofixPrWatchGate } from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
 import { runSchedule } from './schedule.js';
 import {
   autofixPrPaths,
@@ -397,5 +398,10 @@ describe('runSchedule', () => {
     process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
     expect(() => runSchedule({ pr: 7 })).toThrow(/watched by another session/);
     expect(state().watch).toBeUndefined();
+  });
+
+  it('prints a gate that core recognizes as an autofix-pr watch gate', () => {
+    const scheduled = runSchedule({ pr: 7 });
+    expect(isAutofixPrWatchGate(scheduled.gate)).toBe(true);
   });
 });

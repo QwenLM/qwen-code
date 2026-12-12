@@ -63,30 +63,50 @@ entry** is the part that still costs context unconditionally.
 
 ## Proposed solution
 
-Gate the bundled skill in `SkillManager.isSkillActive()`:
+Gate the bundled skill in `SkillManager.isSkillActive()` through the shared
+predicate `isBundledAutofixPr(skill)` exported from `autofix-pr-grants.ts`:
 
 ```ts
-if (skill.level === 'bundled' && skill.name === 'autofix-pr') {
+if (isBundledAutofixPr(skill)) {
   return this.hasAutofixPrWatch();
 }
 ```
 
 `hasAutofixPrWatch()` is true when either signal holds:
 
-1. `hasConfirmedWatch(config.getSessionId())` — this session confirmed a watch
-   through its own `prepare`, whatever directory the watch is rooted in.
-2. `config.isCronEnabled()` and a scheduled task whose `gate` contains
-   `autofix-pr snapshot` — the same test the skill itself uses against
-   `cron_list`. A durable task survives a restart, so a rehydrated round finds
-   the skill even though no in-memory watch exists.
+1. `hasConfirmedWatch(sessionId)` — this session confirmed a watch through its
+   own `prepare`, whatever directory the watch is rooted in. Stale entries are
+   cleared not only on `cleanup` / `prepare`, but also whenever `status` or a
+   helper refusal (`not_prepared`, `watch_stopped`, `watched_elsewhere`) proves
+   this session no longer owns the watch.
+2. `config.isCronEnabled()` and a scheduled task belonging to this session
+   (`job.boundSessionId === undefined || job.boundSessionId === sessionId`)
+   whose `gate` matches `isAutofixPrWatchGate(job.gate)` — anchored to the
+   exact probe command `packages/cli/src/commands/autofix-pr/schedule.ts`
+   prints, with a CLI contract test pinning producer and matcher together.
+   Filtering `boundSessionId` prevents another session's durable task in the
+   shared project task file from unlocking the skill in unrelated sessions;
+   a durable task bound to this session survives a restart, so a rehydrated
+   round still finds the skill even though no in-memory watch exists.
 
-`SkillTool.validateToolParams()` gets one branch for this skill, after the
-existing disabled and `paths:` branches. It reads the gate **live** through
-`skillModelInvocationBlock(..., liveOnly = true)` and returns `null` when the
-skill is offered; otherwise it returns a hint naming `/autofix-pr <pr>` and
-`/autofix-pr resume <pr>`. The pinned-turn snapshot path at the top of the same
-method returns that same hint instead of the `paths:` wording, which would be
-wrong for a watch-gated skill. Both paths share one constant.
+In `SkillTool.validateToolParams()`:
+
+- On the live path, the bundled `autofix-pr` check runs **before** the cached
+  `availableSkills` and `commandExists` short-circuits (and only when the skill
+  is not disabled by user config). Reading `skillModelInvocationBlock(...,
+liveOnly = true)` here handles both transitions without needing a
+  `SkillManager` event — accepting a newly confirmed watch and refusing a
+  recently stopped watch — and prevents the bundled `/autofix-pr` slash command
+  registered by `BundledSkillLoader` from bypassing the gate.
+- `getModelInvocableCommands()` on the live path also adds enabled
+  model-invocable `knownSkills` to its shadow set, matching the pinned-turn
+  snapshot path and `skill-utils.ts`, so the gated bundled slash command never
+  leaks into error listings.
+- On both the pinned-turn snapshot path and the live path, a refused call
+  returns a shared helper's message: naming `/autofix-pr <pr>` and
+  `/autofix-pr resume <pr>` when cron is enabled, or stating that cron is
+  disabled when `!config.isCronEnabled()` (since `BundledSkillLoader` does not
+  register `/autofix-pr` while cron is off).
 
 ## Design decisions and rationale
 
@@ -94,21 +114,35 @@ wrong for a watch-gated skill. Both paths share one constant.
   the session, not of the skill file, and core already holds both signals. A
   flag would add surface for a single consumer.
 - **Bundled level only.** A project or personal skill named `autofix-pr` shadows
-  the bundled one and must keep its own behavior; the gate checks
+  the bundled one and must keep its own behavior; `isBundledAutofixPr()` checks
   `skill.level === 'bundled'`.
 - **In-memory signals rather than a scan of `.qwen/tmp`.** A watch is rooted at
   the clone's main worktree outside the daemon and at the session's own
   toplevel inside it, so a scan keyed on `getProjectRoot()` would miss a watch
   owned by a terminal session running in a linked worktree. The confirmed-watch
   map is keyed by session and is root-independent.
-- **Live read in validation.** `availableSkills` refreshes on SkillManager
-  events, and neither a confirmed watch nor a rehydrated durable task fires
-  one. Reading the gate live prevents a stale snapshot from refusing a
-  legitimate round. This mirrors the existing live consultation of the
-  model-invocable command provider in the same method.
-- **Both validation paths answer alike.** A turn may run under a pinned skill
-  snapshot or against the live listing; the hint is a shared constant so the
-  model is told the same thing either way.
+- **Session-scoped durable task filtering and anchored gate matching.**
+  `CronScheduler.list()` exposes every durable task from the shared project
+  file across sessions, so matching `boundSessionId` is required to keep
+  sibling sessions clean. Anchoring `isAutofixPrWatchGate()` to the exact
+  `schedule.ts` format prevents an arbitrary scheduled command mentioning
+  `autofix-pr snapshot` from unlocking the skill.
+- **Live read before cached short-circuits in validation.** `availableSkills`
+  refreshes only on `SkillManager` events, and neither confirming nor
+  forgetting a watch fires one. Evaluating the gate live before `skillExists`
+  and `commandExists` ensures both accept and release transitions take effect
+  immediately and that the bundled slash command cannot bypass the gate.
+- **Both validation paths answer alike, and split the cron-off hint.** A turn
+  may run under a pinned skill snapshot or against the live listing; both call
+  the same helper, which points at `/autofix-pr` when cron is enabled and names
+  cron as the blocker when cron is disabled.
+- **Clearing stale confirmed watches on `status` and loss refusals.** If
+  another session stops or takes over a watch, `status` or a helper refusal
+  (`not_prepared`, `watch_stopped`, `watched_elsewhere`) clears the in-memory
+  entry so the listing does not stay stuck open for the rest of the session.
+  `pr_closed` intentionally keeps the entry so the round's `cleanup` still runs
+  confirmed; `status` skips missing-PR eviction when `unreadable` is non-empty
+  to avoid clearing on transient I/O errors.
 - **`getCronScheduler()` is only called when cron is enabled**, so the listing
   predicate never constructs a scheduler for a session that has cron off. The
   constructor is side-effect-free and `list()` is a pure read.
@@ -118,8 +152,8 @@ wrong for a watch-gated skill. Both paths share one constant.
 - The gate must not make the skill unreachable for a session that holds a
   watch, including after a daemon restart and after `/clear` or `/resume`.
 - The slash command path is untouched: `disableModelInvocation` stays unset, so
-  `/autofix-pr` loads the skill and applies its `allowedTools` and hooks as
-  before.
+  in cron-enabled sessions `/autofix-pr` loads the skill and applies its
+  `allowedTools` and hooks as before.
 - The predicate is synchronous and cheap: one map lookup, and at most one
   in-memory list scan. It runs once per listing collection, which is memoized
   for two seconds per manager.
@@ -128,8 +162,12 @@ wrong for a watch-gated skill. Both paths share one constant.
 
 - **Discoverability.** In a session with no watch, asking the model in plain
   words to watch a PR no longer reaches the skill; the refusal names the slash
-  command. This is the intended trade for the context saving and is documented
-  in `docs/users/features/autofix-pr.md`.
+  command (or cron when cron is disabled). This is the intended trade for the
+  context saving and is documented in `docs/users/features/autofix-pr.md`.
+- **Cron-disabled sessions.** Because `BundledSkillLoader` already hides
+  cron-dependent bundled slash commands when cron is disabled, one-shot model
+  invocations in cron-disabled sessions are refused with a message naming cron
+  rather than advertising the skill unconditionally.
 - **A watch whose task expired and whose state file remains** is not offered on
   resume, so a restored transcript does not re-arm the skill's side effects.
   There is no live watch to serve in that state; `/autofix-pr resume <n>`
@@ -141,54 +179,57 @@ wrong for a watch-gated skill. Both paths share one constant.
 
 ## Validation plan
 
-- `packages/core/src/skills/autofix-pr-listing.test.ts` (new, 8 tests) against a
-  real `Config` in a temporary directory:
+- `packages/core/src/skills/autofix-pr-listing.test.ts` (new, 12 tests) against
+  real `Config` instances in temporary directories:
   - no watch → absent from the listing and `isSkillActive()` false;
-  - a confirmed watch → present;
-  - a scheduled watch the session never confirmed → present;
-  - an unrelated scheduled task → absent;
-  - a project-level skill of the same name → ungated and present;
-  - validation with no watch → the hint, on both the live and the pinned-turn
-    path;
-  - validation with a watch the cached listing predates → accepted.
-- Mutation witnesses, each run and restored:
-  - removing the gate in `isSkillActive()` turns 4 of the 8 red;
-  - removing the live read in `validateToolParams()` turns exactly the
-    stale-snapshot test red;
-  - restoring the `paths:` wording on the pinned-turn path turns exactly the
-    pinned-turn test red.
-- Existing suites re-run green: `skill-manager`, `skill`, `skill-utils`,
-  `bundled-skills.integration`, `bundled/autofix-pr/SKILL`,
-  `config/autofix-pr-tool-activation`, `turn-skill-snapshot`,
-  `core/environmentContext` — 495 tests, 503 with the new file.
-- `npm run typecheck --workspace=@qwen-code/qwen-code-core` passes.
+  - confirm → present and allowed, then `forgetConfirmedWatch` without a
+    `SkillManager` event → absent and refused (covering release-side cache
+    bypass);
+  - two sessions → in-memory confirmed watch isolated to its session;
+  - real durable task rehydration via `addCronTask` + `enableDurable` → offered
+    to the bound session, absent in a sibling session sharing the task file;
+  - session-only scheduled watch → present;
+  - unrelated and spoofed gates (`echo autofix-pr snapshot …`, `; echo pwn`) →
+    rejected;
+  - same-name project skill → ungated and present;
+  - live validation with a registered bundled `autofix-pr` slash command
+    provider → refused with the hint when no watch, absent from error listing,
+    accepted once confirmed;
+  - cron disabled (`QWEN_CODE_DISABLE_CRON=1`) → absent from listing and
+    refused with the cron-disabled message on both live and pinned-turn paths;
+  - pinned-turn snapshot → refused with no watch and accepted with a watch;
+  - stale cached listing predating a watch → accepted.
+- `packages/core/src/tools/autofix-pr.test.ts`: verifies `status` (`thisSession:
+false`, empty list with no `unreadable`, preserved when `unreadable` is
+  non-empty) and helper refusals (`watched_elsewhere` forgets, `pr_closed`
+  preserves).
+- `packages/cli/src/commands/autofix-pr/schedule.test.ts`: contract test
+  feeding real `runSchedule` output to core's `isAutofixPrWatchGate()`.
+- Related suites green: 10 core test files (656 tests) and 2 CLI test files
+  (49 tests); `npm run typecheck --workspace=@qwen-code/qwen-code-core` passes.
 - TUI evidence, both arms from the same scratch project, the same 110-column
   terminal and the same theme, driven through
   `integration-tests/terminal-capture`: `/context detail` reports `Skills`
   2.0k tokens with an `autofix-pr` row of 144 tokens on the base tree, and
-  1.9k tokens with that row at 0 on this branch. The base arm was produced by
-  checking the three changed source files out of `origin/main`, running the
-  same scenario, and restoring them; the working tree was verified clean
-  afterwards.
-- The full `npm run build` fails in `packages/web-templates` on the document
-  export renderer budget (2198319 bytes against a 2197802 limit). A local A/B
-  on the same head — changes stashed, core rebuilt, web-templates rebuilt —
-  reproduces the identical byte count and failure, so that red is inherited
-  from the base and not caused by this change. Producing the TUI evidence
-  needed that package's `dist`, so its build-time ceiling was raised locally
-  for one build and the file restored immediately; neither the raise nor any
-  generated asset is part of this change.
+  1.9k tokens with that row at 0 on this branch.
+- Real-environment verification against local CLI/daemon processes in an
+  isolated `HOME` and scratch git repository covering no-watch listing, live
+  `commandExists` refusal, watch start/confirm, durable rehydration across
+  sessions, and stop/release.
 
 ## Acceptance criteria
 
-- An ordinary session's `<available_skills>` carries no `autofix-pr` entry.
+- An ordinary session's `<available_skills>` carries no `autofix-pr` entry,
+  even when a sibling session in the same project holds a durable watch.
 - A watch-holding session's listing carries it, and a scheduled round can
   invoke the skill after a restart.
-- `/autofix-pr` works in every session.
-- A model invocation with no watch is refused with a message naming the slash
-  command, on both validation paths.
-- The suites above and core typecheck pass; the web-templates budget red is
-  attributed to the base by A/B.
+- In cron-enabled sessions, `/autofix-pr` works in every session.
+- A model invocation with no watch is refused on both validation paths — even
+  when `BundledSkillLoader` registered the `/autofix-pr` command and even after
+  a prior watch stopped — with the slash-command hint (or the cron-disabled
+  message when cron is off).
+- All targeted core/CLI unit tests, mutation witnesses, typecheck, lint, and
+  local real-environment checks pass.
 
 ## Open questions
 

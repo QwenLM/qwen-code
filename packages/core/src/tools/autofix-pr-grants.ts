@@ -103,9 +103,40 @@ export function confirmedWatch(
   return confirmed.get(sessionId)?.get(pr);
 }
 
+/** Whether `skill` is the bundled `/autofix-pr` skill. */
+export function isBundledAutofixPr(
+  skill: { level?: string; name: string } | undefined,
+): boolean {
+  return skill?.level === 'bundled' && skill.name === 'autofix-pr';
+}
+
+// Anchored to the exact gate `packages/cli/src/commands/autofix-pr/schedule.ts`
+// prints, so an arbitrary command whose argument mentions the words cannot pass.
+const AUTOFIX_PR_WATCH_GATE_RE =
+  /^"\$\{QWEN_CODE_CLI:-qwen\}" autofix-pr snapshot [1-9]\d* --gate --repo [A-Za-z0-9._-]+\/[A-Za-z0-9._-]+ --host [A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)? --session [A-Za-z0-9][A-Za-z0-9._-]*(?: --task [A-Za-z0-9][A-Za-z0-9._-]*)?$/;
+
+/** Whether `gate` is a watch probe printed by `qwen autofix-pr schedule`. */
+export function isAutofixPrWatchGate(gate: string | undefined): boolean {
+  return typeof gate === 'string' && AUTOFIX_PR_WATCH_GATE_RE.test(gate);
+}
+
 /** Whether this session confirmed any watch, whatever its root. */
 export function hasConfirmedWatch(sessionId: string): boolean {
   return (confirmed.get(sessionId)?.size ?? 0) > 0;
+}
+
+/** PR numbers of watches this session confirmed from `targetDir`. */
+export function confirmedPrsForTargetDir(
+  sessionId: string,
+  targetDir: string,
+): number[] {
+  const bySession = confirmed.get(sessionId);
+  if (!bySession) return [];
+  const prs: number[] = [];
+  for (const [pr, watch] of bySession) {
+    if (watch.targetDir === targetDir) prs.push(pr);
+  }
+  return prs;
 }
 
 /** Forgets the PR's confirmed watch and ends its grant. */

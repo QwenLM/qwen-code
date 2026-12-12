@@ -34,68 +34,76 @@
 
 ## 方案
 
-在 `SkillManager.isSkillActive()` 中为内置技能加闸：
+通过从 `autofix-pr-grants.ts` 导出的共享判定 `isBundledAutofixPr(skill)`，在 `SkillManager.isSkillActive()` 中为内置技能加闸：
 
 ```ts
-if (skill.level === 'bundled' && skill.name === 'autofix-pr') {
+if (isBundledAutofixPr(skill)) {
   return this.hasAutofixPrWatch();
 }
 ```
 
 `hasAutofixPrWatch()` 在任一信号成立时为真：
 
-1. `hasConfirmedWatch(config.getSessionId())` —— 本会话通过自己的 `prepare` 确认过 watch，无论该 watch 根植于哪个目录。
-2. `config.isCronEnabled()` 且存在 `gate` 含 `autofix-pr snapshot` 的定时任务 —— 与技能自身对 `cron_list` 使用的判据相同。durable 任务在重启后存续，因此即使没有内存中的 watch，重新水合的轮次仍能找到技能。
+1. `hasConfirmedWatch(sessionId)` —— 本会话通过自己的 `prepare` 确认过 watch，无论该 watch 根植于哪个目录。过期条目不仅在 `cleanup` / `prepare` 时清理，在 `status` 或 helper 拒绝（`not_prepared`、`watch_stopped`、`watched_elsewhere`）证明本会话不再拥有该 watch 时也会立即清除。
+2. `config.isCronEnabled()` 且存在归属本会话的定时任务（`job.boundSessionId === undefined || job.boundSessionId === sessionId`），并且其 `gate` 匹配 `isAutofixPrWatchGate(job.gate)` —— 整行锚定到 `packages/cli/src/commands/autofix-pr/schedule.ts` 打印的精确探测命令，并通过 CLI 契约测试把生产端与匹配端钉在一起。过滤 `boundSessionId` 可防止共享项目任务文件中其他会话的 durable 任务在无关会话里解锁该技能；绑定到本会话的 durable 任务在重启后存续，因此即使没有内存中的 watch，重新水合的轮次仍能找到技能。
 
-`SkillTool.validateToolParams()` 在既有的 disabled 与 `paths:` 分支之后，为该技能增加一个分支。它通过 `skillModelInvocationBlock(..., liveOnly = true)` **实时**读取闸门，技能可用时返回 `null`；否则返回一条点名 `/autofix-pr <pr>` 与 `/autofix-pr resume <pr>` 的提示。同一方法顶部的 pinned-turn 快照路径也返回这条提示，而不是 `paths:` 的措辞——后者对按 watch 加闸的技能是错的。两条路径共用一个常量。
+在 `SkillTool.validateToolParams()` 中：
+
+- 在实时路径上，内置 `autofix-pr` 的检查位于缓存的 `availableSkills` 与 `commandExists` 短路**之前**（仅在未被用户配置禁用时执行）。这里实时调用 `skillModelInvocationBlock(..., liveOnly = true)`，无需依赖 `SkillManager` 事件即可同时处理正向与反向切换（接受新确认的 watch、拒绝刚停止的 watch），并防止 `BundledSkillLoader` 注册的 `/autofix-pr` 内置斜杠命令绕过闸门。
+- `getModelInvocableCommands()` 的实时路径也把已启用的可模型调用 `knownSkills` 加入 shadow 集合，与 pinned-turn 快照路径及 `skill-utils.ts` 保持一致，避免被加闸的内置斜杠命令泄漏到报错提示列表里。
+- 在 pinned-turn 快照路径与实时路径上，被拒绝的调用共用同一辅助函数返回消息：启用 cron 时点名 `/autofix-pr <pr>` 与 `/autofix-pr resume <pr>`；当 `!config.isCronEnabled()` 时明确指出 cron 已禁用（因为 `BundledSkillLoader` 在 cron 关闭时不会注册 `/autofix-pr`）。
 
 ## 设计决策与理由
 
 - **用 watch 状态，而不是新的 frontmatter 标志。** 该条件是会话的属性，而非技能文件的属性，且 core 已持有两个信号。新增标志只会为单一消费者增加接口面。
-- **仅限 bundled 层级。** 名为 `autofix-pr` 的项目级或个人级技能会遮蔽内置技能，必须保持其自身行为；闸门检查 `skill.level === 'bundled'`。
+- **仅限 bundled 层级。** 名为 `autofix-pr` 的项目级或个人级技能会遮蔽内置技能，必须保持其自身行为；`isBundledAutofixPr()` 检查 `skill.level === 'bundled'`。
 - **用内存信号，而不是扫描 `.qwen/tmp`。** 在 daemon 之外 watch 根植于克隆的主工作树，在 daemon 之内根植于会话自身的 toplevel，因此以 `getProjectRoot()` 为键的扫描会漏掉「在链接工作树中运行的终端会话所拥有的 watch」。confirmed-watch 映射以会话为键，与根目录无关。
-- **校验时实时读取。** `availableSkills` 只在 SkillManager 事件时刷新，而确认 watch 与重新水合 durable 任务都不会触发该事件。实时读取闸门可避免过期快照拒绝合法轮次。这与同一方法中既有的「实时查询可被模型调用的命令提供者」做法一致。
-- **两条校验路径给出相同答复。** 一轮可能运行在 pinned 技能快照下，也可能针对实时列表；提示为共享常量，因此模型无论走哪条路径都被告知同样的内容。
+- **按会话过滤 durable 任务并锚定 gate 语法。** `CronScheduler.list()` 会把共享项目文件里所有会话的 durable 任务暴露出来，因此必须校验 `boundSessionId` 才能保证同项目其他会话干净。把 `isAutofixPrWatchGate()` 锚定到 `schedule.ts` 的精确格式，可防止任意提到 `autofix-pr snapshot` 的调度命令解锁技能。
+- **在缓存短路前实时读取校验。** `availableSkills` 只在 `SkillManager` 事件时刷新，确认和忘掉 watch 都不会触发事件。把实时闸门放在 `skillExists` 和 `commandExists` 之前，确保开启与关闭两个方向都立即生效，且内置斜杠命令不会绕过闸门。
+- **两条校验路径给出相同答复，并拆分 cron 关闭提示。** 一轮可能运行在 pinned 技能快照下，也可能针对实时列表；两条路径共用同一辅助函数，在 cron 开启时指向 `/autofix-pr`，在 cron 关闭时说明 cron 是阻塞因素。
+- **在 `status` 与失去所有权的拒绝码时清理过期 confirmed watch。** 如果另一个会话停止或接管了 watch，`status` 或 helper 拒绝（`not_prepared`、`watch_stopped`、`watched_elsewhere`）会清理内存条目，防止列表在本会话余下生命周期里一直锁在打开状态。`pr_closed` 刻意保留条目以便本轮的 `cleanup` 仍可免确认运行；`status` 在 `unreadable` 非空时跳过缺失 PR 清理，避免瞬时 I/O 故障导致误删。
 - **仅在 cron 启用时调用 `getCronScheduler()`**，因此列表判定绝不会为关闭 cron 的会话构造调度器。其构造函数无副作用，`list()` 是纯读取。
 
 ## 约束
 
 - 闸门不得让持有 watch 的会话无法触达技能，包括 daemon 重启后以及 `/clear` 或 `/resume` 之后。
-- 斜杠命令路径不受影响：`disableModelInvocation` 保持未设置，因此 `/autofix-pr` 照常加载技能并应用其 `allowedTools` 与 hooks。
+- 斜杠命令路径不受影响：`disableModelInvocation` 保持未设置，因此在启用 cron 的会话中，`/autofix-pr` 照常加载技能并应用其 `allowedTools` 与 hooks。
 - 判定是同步且廉价的：一次映射查找，至多一次内存列表扫描。它在每次列表收集时运行一次，而列表收集按 manager 记忆化两秒。
 
 ## 风险
 
-- **可发现性。** 在没有 watch 的会话中，用自然语言要求模型去 watch 某个 PR 不再能触达技能；拒绝消息会点名斜杠命令。这是为节省上下文而有意接受的取舍，已记录在 `docs/users/features/autofix-pr.md`。
+- **可发现性。** 在没有 watch 的会话中，用自然语言要求模型去 watch 某个 PR 不再能触达技能；拒绝消息会点名斜杠命令（cron 关闭时点名 cron）。这是为节省上下文而有意接受的取舍，已记录在 `docs/users/features/autofix-pr.md`。
+- **禁用 cron 的会话。** 由于 `BundledSkillLoader` 在 cron 禁用时本就隐藏依赖 cron 的内置斜杠命令，禁用 cron 会话里的自然语言模型调用会收到提示 cron 被禁用的拒绝消息，而不再无条件广告该技能。
 - **任务已过期但状态文件仍在的 watch** 在 resume 时不被提供，因此恢复的转录不会重新武装该技能的副作用。该状态下没有存活的 watch 需要服务；`/autofix-pr resume <n>` 会启动一个并重新应用它们。
 - 拒绝 resume 重新武装时的调试原因，对本技能仍写作 "its `paths:` activation has not fired"。这是一条本地调试日志，且既有措辞被一条针对 `paths:` 技能的测试断言；保持不变。
 
 ## 验证计划
 
-- `packages/core/src/skills/autofix-pr-listing.test.ts`（新增，8 条用例），在临时目录中针对真实 `Config`：
+- `packages/core/src/skills/autofix-pr-listing.test.ts`（新增，12 条用例），在临时目录中针对真实 `Config` 实例：
   - 无 watch → 不在列表中且 `isSkillActive()` 为 false；
-  - 已确认的 watch → 在列表中；
-  - 本会话从未确认的定时 watch → 在列表中；
-  - 无关的定时任务 → 不在列表中；
-  - 同名的项目级技能 → 不加闸且在列表中；
-  - 无 watch 时的校验 → 在实时路径与 pinned-turn 路径上都给出该提示；
-  - 缓存列表早于 watch 时的校验 → 被接受。
-- 变异见证，每条都已运行并恢复：
-  - 去掉 `isSkillActive()` 中的闸门，8 条中有 4 条转红；
-  - 去掉 `validateToolParams()` 中的实时读取，恰好「过期快照」那条转红；
-  - 在 pinned-turn 路径上恢复 `paths:` 措辞，恰好 pinned-turn 那条转红。
-- 既有套件重跑全绿：`skill-manager`、`skill`、`skill-utils`、`bundled-skills.integration`、`bundled/autofix-pr/SKILL`、`config/autofix-pr-tool-activation`、`turn-skill-snapshot`、`core/environmentContext` —— 共 495 条，加上新文件为 503 条。
-- `npm run typecheck --workspace=@qwen-code/qwen-code-core` 通过。
-- TUI 证据：两臂取自同一个临时项目、同一 110 列终端与同一主题，经 `integration-tests/terminal-capture` 驱动。`/context detail` 在基线树上报告 `Skills` 为 2.0k tokens、`autofix-pr` 行为 144 tokens；在本分支上为 1.9k tokens、该行 0。基线臂的做法是把三个被改的源文件从 `origin/main` 检出、跑同一场景、再还原；事后已核验工作树干净。
-- 完整 `npm run build` 在 `packages/web-templates` 的文档导出渲染器体积闸上失败（2198319 字节，上限 2197802）。在同一 head 上做本地 A/B —— 暂存改动、重建 core、重建 web-templates —— 复现出完全相同的字节数与失败，因此该红灯继承自基点，并非本次改动造成。取 TUI 证据需要该包的 `dist`，故在本地为一次构建临时抬高其构建期上限并立即还原该文件；抬高的上限与任何生成产物都不属于本次改动。
+  - 确认后在列表且允许调用，随后不发 `SkillManager` 事件直接 `forgetConfirmedWatch` → 不在列表且被拒绝（覆盖 release 侧缓存穿透）；
+  - 双会话隔离 → 内存 confirmed watch 仅对确认会话生效；
+  - 经 `addCronTask` + `enableDurable` 的真实持久化水合 → 仅对绑定会话提供，同项目共享任务文件的兄弟会话不可见；
+  - 会话内定时 watch → 在列表中；
+  - 无关或伪造的 gate（`echo autofix-pr snapshot …`、`; echo pwn`）→ 拒绝；
+  - 同名项目级技能 → 不加闸且在列表中；
+  - 注册了内置 `autofix-pr` 斜杠命令 provider 时的实时校验 → 无 watch 时返回提示且不泄漏进错误列表，确认后放行；
+  - 禁用 cron（`QWEN_CODE_DISABLE_CRON=1`）→ 不在列表中，且实时路径与 pinned-turn 路径均返回 cron 禁用提示；
+  - pinned-turn 快照 → 无 watch 时拒绝、有 watch 时放行；
+  - 缓存列表早于 watch → 被接受。
+- `packages/core/src/tools/autofix-pr.test.ts`：验证 `status`（`thisSession: false`、无 `unreadable` 的空列表、`unreadable` 非空时保留）与 helper 拒绝（`watched_elsewhere` 清除、`pr_closed` 保留）。
+- `packages/cli/src/commands/autofix-pr/schedule.test.ts`：契约测试，把真实 `runSchedule` 的输出喂给 core 的 `isAutofixPrWatchGate()`。
+- 相关套件全绿：10 个 core 测试文件（656 条）与 2 个 CLI 测试文件（49 条）；`npm run typecheck --workspace=@qwen-code/qwen-code-core` 通过。
+- TUI 证据：两臂取自同一个临时项目、同一 110 列终端与同一主题，经 `integration-tests/terminal-capture` 驱动。`/context detail` 在基线树上报告 `Skills` 为 2.0k tokens、`autofix-pr` 行为 144 tokens；在本分支上为 1.9k tokens、该行 0。
+- 本地真实环境验证：在隔离 `HOME` 与临时 git 仓库中针对本地 CLI/daemon 进程验证无 watch 列表、真实 `commandExists` 拒绝、watch 启动确认、跨会话持久化水合与停止释放。
 
 ## 验收标准
 
-- 普通会话的 `<available_skills>` 不携带 `autofix-pr` 条目。
+- 普通会话的 `<available_skills>` 不携带 `autofix-pr` 条目，即使同项目另一会话持有 durable watch 也不泄漏。
 - 持有 watch 的会话列表携带它，且重启后定时轮次仍能调用该技能。
-- `/autofix-pr` 在每个会话中可用。
-- 无 watch 时的模型调用被拒绝，且两条校验路径都给出点名斜杠命令的消息。
-- 上述套件与 core 类型检查通过；web-templates 体积红灯经 A/B 归因于基点。
+- 在启用 cron 的会话中，`/autofix-pr` 在每个会话中可用。
+- 无 watch 时的模型调用在两条校验路径上均被拒绝——即使 `BundledSkillLoader` 已注册 `/autofix-pr` 命令且即使之前的 watch 刚刚停止——给出斜杠命令提示（cron 关闭时给出 cron 禁用消息）。
+- 上述全部 core/CLI 单测、变异见证、类型检查、lint 与本地真实环境检查均通过。
 
 ## 待决问题
 
