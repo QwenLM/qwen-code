@@ -191,9 +191,15 @@ class ContextInstallationFaultGateTest {
         // Unlike boot v1, a managed startup that cannot be proven is not
         // retried: the binding is blocked and the unproven worker stopped.
         BrokerProcess.Reply failed = broker.warm(HARNESS);
-        assertFalse(failed.ok(), "an unattested managed worker became READY");
+        assertFalse(failed.ok(),
+                () -> "an unattested managed worker became READY (" + attester
+                        + "): " + failed.value() + rig.diagnostics() + rig.logs());
         assertFalse(failed.retryable());
-        assertEquals(attester == Attester.PROVISIONER ? 2 : 3, proxy.count("attest"));
+        assertEquals(attester == Attester.PROVISIONER ? 2 : 3, proxy.count("attest"),
+                () -> "unexpected attest request count for %s (status %d, code %s): %s"
+                        .formatted(attester, failed.status(), failed.code(),
+                                failed.message())
+                        + rig.diagnostics() + rig.logs());
         if (attester == Attester.PROVISIONER) {
             assertEquals("runtime_provision_failed", failed.code());
         } else {
