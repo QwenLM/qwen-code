@@ -432,6 +432,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_mid_turn_send_now',
       'session_cancel',
       'session_events',
+      'session_events_multiplex',
       'session_artifacts',
       'session_artifacts_persistence',
       'session_artifact_library',
@@ -600,6 +601,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_move_v1',
       'voice_transcribe',
       'web_terminal',
+      'session_search_stream',
     ]);
   });
 
