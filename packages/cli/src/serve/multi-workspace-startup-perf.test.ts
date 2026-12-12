@@ -49,6 +49,7 @@ vi.mock('@qwen-code/acp-bridge/sharedSessionReaper', async (importOriginal) => {
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
 // Pre-warm lazy modules dynamically imported by runQwenServe so Vitest
 // transforms them during collect rather than inside the first test's timeout.
 import './server.js';
@@ -56,8 +57,10 @@ import './core-runtime.js';
 import './workspace-service/index.js';
 import '../config/settings.js';
 import * as branchPreparation from './branch-worktree-preparation.js';
+import * as recoveryTracker from './branch-worktree-recovery-tracker.js';
 import * as workspaceSkillsStatus from './workspace-skills-status.js';
 import * as workspaceProvidersStatus from './workspace-providers-status.js';
+import * as daemonStatusProvider from './daemon-status-provider.js';
 import * as worktreeRetention from './server/worktree-retention.js';
 import { resetHomeEnvBootstrapForTesting } from '../config/environment.js';
 import { runQwenServe } from './run-qwen-serve.js';
@@ -166,9 +169,15 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
       workspaceProvidersStatus,
       'createWorkspaceProvidersStatusProvider',
     );
+    const statusFactorySpy = vi.spyOn(
+      daemonStatusProvider,
+      'createDaemonStatusProvider',
+    );
 
     const countUserSettingsReads = () =>
       readFilePaths.filter((p) => p === userSettingsPath).length;
+    const countReadsOf = (file: string) =>
+      readFilePaths.filter((p) => p === file).length;
 
     // Arm A: 1 workspace baseline
     readFilePaths.length = 0;
@@ -185,9 +194,13 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
         daemonLogBaseDir: path.join(tmpRoot, 'logs-1'),
       },
     );
-    await h1.runtimeReady;
-    const readsFor1Ws = countUserSettingsReads();
-    await h1.close();
+    let readsFor1Ws = 0;
+    try {
+      await h1.runtimeReady;
+      readsFor1Ws = countUserSettingsReads();
+    } finally {
+      await h1.close();
+    }
 
     // Arm B: 6 workspaces
     stderrLines.length = 0;
@@ -195,6 +208,7 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     reaperCtor.instances.length = 0;
     skillsFactorySpy.mockClear();
     providersFactorySpy.mockClear();
+    statusFactorySpy.mockClear();
     readFilePaths.length = 0;
     const h6 = await runQwenServe(
       {
@@ -209,12 +223,35 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
         daemonLogBaseDir: path.join(tmpRoot, 'logs-6'),
       },
     );
-    await h6.runtimeReady;
-    const readsFor6Ws = countUserSettingsReads();
-    const joinedStderr = stderrLines.join('');
-    await h6.close();
+    let readsFor6Ws = 0;
+    let joinedStderr = '';
+    let idleActiveCount = -1;
+    let workspaceReadCounts: number[] = [];
+    try {
+      await h6.runtimeReady;
+      readsFor6Ws = countUserSettingsReads();
+      joinedStderr = stderrLines.join('');
+      // Sample BEFORE close(): disposal empties the reaper, so a post-close
+      // read of activeCount is unconditionally 0 and pins nothing.
+      idleActiveCount = (reaperCtor.instances[0] as { activeCount: number })
+        .activeCount;
+      workspaceReadCounts = workspaces.map((ws) =>
+        countReadsOf(path.join(ws, '.qwen', 'settings.json')),
+      );
+    } finally {
+      await h6.close();
+    }
 
     stderrSpy.mockRestore();
+
+    // Instrument liveness: every bound below is an upper bound, so a counter
+    // that stopped seeing reads would pass all of them. The boot must read the
+    // global user file, and each workspace's own file must still be read.
+    expect(readsFor1Ws).toBeGreaterThan(0);
+    expect(readsFor6Ws).toBeGreaterThan(0);
+    for (const count of workspaceReadCounts) {
+      expect(count).toBeGreaterThan(0);
+    }
 
     // Global user settings read count stays O(1) — does not scale linearly with 5 extra workspaces.
     expect(readsFor6Ws - readsFor1Ws).toBeLessThanOrEqual(2);
@@ -231,16 +268,17 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     // it holds no active bridge while every workspace is idle.
     expect(reaperCtor.calls).toBe(1);
     expect(reaperCtor.instances).toHaveLength(1);
-    expect(
-      (reaperCtor.instances[0] as { activeCount: number }).activeCount,
-    ).toBe(0);
+    expect(idleActiveCount).toBe(0);
     // Secondary workspaces lazily construct skills/providers status providers:
-    // only primary (and server.ts's shared config status helpers) construct eagerly,
-    // NOT 5 additional times for the 5 secondary workspaces.
-    expect(providersFactorySpy.mock.calls.length).toBeLessThan(
-      workspaces.length,
-    );
-    expect(skillsFactorySpy.mock.calls.length).toBeLessThan(workspaces.length);
+    // only primary (and server.ts's shared config status helpers) construct
+    // eagerly. Exact counts, not "< 6": a partial regression that activated 5
+    // of the 6 workspaces eagerly would stay under a length bound.
+    expect(providersFactorySpy.mock.calls.length).toBe(1);
+    expect(skillsFactorySpy.mock.calls.length).toBe(3);
+    // Same for the daemon-status provider: the secondary call site wraps the
+    // factory in createLazyDaemonStatusProvider, so boot must not construct one
+    // per secondary workspace.
+    expect(statusFactorySpy.mock.calls.length).toBe(2);
   });
 
   it('does not block runtimeReady on recoverBranchWorktreePreparations and aborts/drains cleanly on close', async () => {
@@ -308,6 +346,93 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     }
   });
 
+  it('wires the recovery barrier into the runtime so a mutating route waits for it', async () => {
+    const ws = path.join(tmpRoot, 'ws-recovery-barrier');
+    fs.mkdirSync(ws, { recursive: true });
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    vi.spyOn(
+      branchPreparation,
+      'recoverBranchWorktreePreparations',
+    ).mockImplementation(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+
+    // Count barrier entries so the negative assertion below is keyed on the
+    // route actually reaching the barrier. A wall-clock window is not a
+    // witness here: on a loaded host an unbarriered request can also outlast
+    // the window, which makes the assertion pass vacuously.
+    const realTrackerFactory =
+      recoveryTracker.createBranchWorktreeRecoveryTracker;
+    let barrierCalls = 0;
+    vi.spyOn(
+      recoveryTracker,
+      'createBranchWorktreeRecoveryTracker',
+    ).mockImplementation(
+      (options: Parameters<typeof realTrackerFactory>[0]) => {
+        const tracker = realTrackerFactory(options);
+        const realSchedule = tracker.schedule;
+        tracker.schedule = (args) => {
+          const barrier = realSchedule(args);
+          return async () => {
+            barrierCalls += 1;
+            return barrier();
+          };
+        };
+        return tracker;
+      },
+    );
+
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: ws,
+        serveWebShell: false,
+      },
+      {
+        preheatBridge: false,
+        trustedWorkspace: true,
+        resolveOnListen: true,
+        daemonLogBaseDir: path.join(tmpRoot, 'logs-recovery-barrier'),
+      },
+    );
+    try {
+      await handle.runtimeReady;
+      await entered.promise;
+
+      // The consumer tests fabricate the barrier callback, so only this arm
+      // pins that runQwenServe assigns it to the runtime. Dropping the
+      // assignment leaves barrierCalls at 0 and the wait below times out.
+      let settled = false;
+      const pending = fetch(
+        `${handle.url}/session/${randomUUID()}/worktree-reset`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        },
+      ).then((res) => {
+        settled = true;
+        return res;
+      });
+      await vi.waitFor(() => expect(barrierCalls).toBe(1));
+      expect(settled).toBe(false);
+
+      release.resolve();
+      const res = await pending;
+      expect(settled).toBe(true);
+      // Past the barrier the route reports its own outcome for an unknown
+      // session, not a barrier or generation abort.
+      expect(res.status).toBe(404);
+    } finally {
+      release.resolve();
+      await handle.close();
+    }
+  });
+
   it('threads DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS into startup retention registration and honors deps override', async () => {
     const ws = path.join(tmpRoot, 'ws-retention-delay');
     fs.mkdirSync(ws, { recursive: true });
@@ -346,12 +471,29 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     }
 
     startRetentionSpy.mockClear();
+    // Boot three workspaces: the startup delay must reach every secondary
+    // registration, not just the primary one the single-workspace arm pins.
+    const secondaryWorkspaces = [
+      'ws-retention-delay-b',
+      'ws-retention-delay-c',
+    ].map((name) => {
+      const dir = path.join(tmpRoot, name);
+      fs.mkdirSync(dir, { recursive: true });
+      return dir;
+    });
+    const bootWorkspaces = [ws, ...secondaryWorkspaces];
+    const trusted: Record<string, string> = {};
+    for (const dir of bootWorkspaces) trusted[dir] = 'TRUST_FOLDER';
+    fs.writeFileSync(
+      path.join(qwenHome, 'trustedFolders.json'),
+      JSON.stringify(trusted),
+    );
     const hCustom = await runQwenServe(
       {
         port: 0,
         hostname: '127.0.0.1',
         mode: 'http-bridge',
-        workspace: ws,
+        workspace: bootWorkspaces,
         serveWebShell: false,
       },
       {
@@ -363,12 +505,14 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     );
     try {
       await hCustom.runtimeReady;
-      expect(startRetentionSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ workspaceCwd: ws }),
-        expect.anything(),
-        expect.anything(),
-        { initialDelayMs: 250 },
-      );
+      for (const dir of bootWorkspaces) {
+        expect(startRetentionSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ workspaceCwd: dir }),
+          expect.anything(),
+          expect.anything(),
+          { initialDelayMs: 250 },
+        );
+      }
 
       // A workspace added AFTER boot must sweep immediately: the dynamic call
       // site omits the delay argument, so the wrapper's `= 0` default is what
@@ -432,6 +576,8 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
       mkWs('chan-ws-1', false),
       mkWs('chan-ws-2', false),
       mkWs('chan-ws-3', false),
+      mkWs('chan-ws-4', false),
+      mkWs('chan-ws-5', false),
     ];
     const trusted: Record<string, string> = {};
     for (const ws of many) trusted[ws] = 'TRUST_FOLDER';
@@ -493,9 +639,13 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
         daemonLogBaseDir: path.join(tmpRoot, 'chan-logs-1'),
       },
     );
-    await h1.runtimeReady;
-    const readsOne = countReads();
-    await h1.close();
+    let readsOne = 0;
+    try {
+      await h1.runtimeReady;
+      readsOne = countReads();
+    } finally {
+      await h1.close();
+    }
 
     readFilePaths.length = 0;
     const h4 = await runQwenServe(
@@ -512,17 +662,25 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
         daemonLogBaseDir: path.join(tmpRoot, 'chan-logs-4'),
       },
     );
-    await h4.runtimeReady;
-    const readsMany = countReads();
-    await h4.close();
+    let readsMany = 0;
+    try {
+      await h4.runtimeReady;
+      readsMany = countReads();
+    } finally {
+      await h4.close();
+    }
+
+    // Instrument liveness, so a dead counter cannot satisfy the bound below.
+    expect(readsOne).toBeGreaterThan(0);
+    expect(readsMany).toBeGreaterThan(0);
 
     // With channels present both the pre-listen grouping and the runtime
     // channel-grouping loop must reuse one snapshot instead of re-reading per
     // workspace. The bound is a CONSTANT, not `many.length`: a regression in
-    // either loop alone adds one read per extra workspace (3 here), which a
-    // scaling bound of `< many.length` would absorb. Measured overhead is 3
-    // and stays 3 when the fixture grows to 6 workspaces, so it is boot-path
-    // constant; a single-loop regression would make it 6 at this size.
+    // either loop alone adds one read per extra workspace (5 at this fixture
+    // size), which a scaling bound of `< many.length` would absorb. Measured
+    // overhead is 3 at both 4 and 6 workspaces, so it is boot-path constant;
+    // dropping one loop's snapshot reports 15 here, not 6.
     expect(readsMany - readsOne).toBeLessThanOrEqual(3);
   });
 });

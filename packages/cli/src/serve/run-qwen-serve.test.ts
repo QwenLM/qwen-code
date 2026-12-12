@@ -62,6 +62,7 @@ import { isBrowserAutomationMcpAvailable } from './cdp-mcp-command.js';
 import * as nativeDirectoryPicker from './native-directory-picker.js';
 import * as localPathOpen from './local-path-open.js';
 import * as gitAvailability from './git-availability.js';
+import * as branchPreparation from './branch-worktree-preparation.js';
 import {
   loadServeFastPathEnvironment,
   resetServeFastPathHomeEnvBootstrapForTesting,
@@ -8067,6 +8068,10 @@ describe('runQwenServe deployment profiles', () => {
         qwenCore.SessionService.prototype,
         'getWorktreeSessionPath',
       );
+      const recovery = vi.spyOn(
+        branchPreparation,
+        'recoverBranchWorktreePreparations',
+      );
       let handle: RunHandle | undefined;
       let restoreBridge: (() => void) | undefined;
       try {
@@ -8106,10 +8111,13 @@ describe('runQwenServe deployment profiles', () => {
           });
         }
         if (hosted) {
-          // Recovery is deferred past markRuntimeReady and reaches the spy only
-          // after two dynamic imports plus createSessionService, so the negative
-          // arm needs the same settle window the positive arm gets.
-          await new Promise((resolve) => setTimeout(resolve, 150));
+          // Drain instead of sleeping: close() awaits every scheduled recovery
+          // pass, so a hosted profile that scheduled one would have reached the
+          // spy by then. A fixed settle window can be outrun by the very
+          // regression this arm exists to catch.
+          await handle.close();
+          handle = undefined;
+          expect(recovery).not.toHaveBeenCalled();
           expect(chats).not.toHaveBeenCalled();
         } else {
           await vi.waitFor(() => expect(chats).toHaveBeenCalled());
@@ -8118,6 +8126,7 @@ describe('runQwenServe deployment profiles', () => {
         await handle?.close();
         restoreBridge?.();
         chats.mockRestore();
+        recovery.mockRestore();
         fs.rmSync(workspace, { recursive: true, force: true });
       }
     },

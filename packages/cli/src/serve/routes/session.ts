@@ -5115,6 +5115,12 @@ export function registerSessionRoutes(
         captureRuntimeGenerationAssertion(runtime);
       const fields = parseSessionRestoreFields(req, res, body, 'load');
       if (fields === null) return;
+      // Drain recovery before reading busy state, like the reset route does.
+      // This route arms no reset-pending fence, so a prompt posted while the
+      // barrier is held is admitted; deciding on a pre-barrier busy=false
+      // would archive the live turn's checkout out from under it.
+      await runtime.waitForBranchWorktreeRecovery?.();
+      assertRuntimeGenerationOpen?.();
       const service = createWorkspaceRuntimeSessionService(runtime);
       const storedSessionId = await resolveSessionIdForRestore(
         service,

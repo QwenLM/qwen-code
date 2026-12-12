@@ -903,4 +903,140 @@ describe('worktree retention startup initialDelayMs backoff', () => {
     expect(discoverScopes).not.toHaveBeenCalled();
     expect(runSweep).not.toHaveBeenCalled();
   });
+
+  it('drops a stopped registration backoff timer while a sibling keeps its own interval', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-stop-sibling-a', true);
+    const runtimeB = makeFakeRuntime('/tmp/backoff-stop-sibling-b', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [],
+      logSignature: 'empty',
+    }));
+    const sweepA = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const sweepB = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const registration = (
+      runtime: ReturnType<typeof makeFakeRuntime>,
+      runSweep: typeof sweepA,
+    ) => ({
+      runtime,
+      coordinator,
+      intervalMs: 60_000,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled: () => true,
+      runSweep,
+    });
+
+    const regA = registerWorkspaceRetention(
+      registry,
+      registration(runtimeA, sweepA),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 30_000 },
+    );
+    const regB = registerWorkspaceRetention(
+      registry,
+      registration(runtimeB, sweepB),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 0 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sweepB).toHaveBeenCalledTimes(1);
+      expect(sweepA).not.toHaveBeenCalled();
+      // B's recurring interval plus A's pending startup backoff.
+      expect(vi.getTimerCount()).toBe(2);
+
+      await regA.stop();
+      // With a sibling still registered the size-zero teardown branch cannot
+      // run, so only the backoff resync can drop A's 30s timer.
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(sweepA).not.toHaveBeenCalled();
+      expect(sweepB).toHaveBeenCalledTimes(1);
+    } finally {
+      await regA.stop();
+      await regB.stop();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('re-arms the backoff timer for a later registration after the earliest one fires', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-rearm-a', true);
+    const runtimeB = makeFakeRuntime('/tmp/backoff-rearm-b', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [],
+      logSignature: 'empty',
+    }));
+    const sweepA = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const sweepB = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const registration = (
+      runtime: ReturnType<typeof makeFakeRuntime>,
+      runSweep: typeof sweepA,
+    ) => ({
+      runtime,
+      coordinator,
+      intervalMs: 60_000,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled: () => true,
+      runSweep,
+    });
+
+    const regA = registerWorkspaceRetention(
+      registry,
+      registration(runtimeA, sweepA),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 200 },
+    );
+    const regB = registerWorkspaceRetention(
+      registry,
+      registration(runtimeB, sweepB),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 600 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepB).not.toHaveBeenCalled();
+      // A is now eligible, so its recurring interval is armed alongside the
+      // backoff timer the callback's trailing resync arms for B's later
+      // deadline. Without that resync only the 60s interval remains and B
+      // would not sweep until then.
+      expect(vi.getTimerCount()).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(400);
+      expect(sweepB).toHaveBeenCalledTimes(1);
+      // B's deadline fires a shared cycle and A is eligible by then, so A is
+      // swept a second time in the same pass.
+      expect(sweepA).toHaveBeenCalledTimes(2);
+    } finally {
+      await regA.stop();
+      await regB.stop();
+    }
+  });
 });

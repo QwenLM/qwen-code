@@ -1,4 +1,4 @@
-# Daemon Startup Multi-Workspace Scalability & Background Staggering (P1-5)
+# Daemon Startup Multi-Workspace Scalability & Background Deferral (P1-5)
 
 [English](daemon-startup-multi-workspace-scalability.md) | [简体中文](daemon-startup-multi-workspace-scalability.zh-CN.md)
 
@@ -54,10 +54,15 @@ with `N`:
   heavy per-workspace components (status/providers/skills providers and
   workspace filesystem `.gitignore`/`.qwenignore` rule loading) without
   breaking synchronous `WorkspaceRegistry` contracts.
-- Stagger initial worktree retention sweeps after boot via a configurable
+- Defer initial worktree retention sweeps until after boot via a configurable
   startup backoff (30s default in production `runQwenServe`, 0ms default in
   direct scheduler / `startWorktreeRetention` calls and manual triggers) while
-  keeping worktree retention sweep logic untouched.
+  keeping worktree retention sweep logic untouched. This is a **backoff, not a
+  per-workspace stagger**: every startup registration is given the same delay
+  at boot, so they become eligible together and one shared timer sweeps them in
+  a single cycle at t+30s. The per-registration deadline exists to isolate
+  _dynamic_ additions (delay 0) from the boot window, not to spread the boot
+  workspaces apart.
 - Move `recoverBranchWorktreePreparations` off the synchronous `buildRuntime()`
   critical path to background execution after `markRuntimeReady()`, guarded by
   a per-workspace in-flight settlement barrier and clean generation/shutdown
@@ -249,6 +254,15 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
     `session-worktree-restore.ts`, and `sweepWorktreeRetentionOnce` await
     `runtime.waitForBranchWorktreeRecovery?.()` before touching branch worktree
     journals or worktree checkouts, then re-check `runtime.generationGuard?.assertOpen()`.
+  - For `POST /session/:id/worktree-restore` the drain sits in the route handler
+    **above the busy/live decision**, not only inside the restore helper. That
+    route arms no reset-pending fence, so a prompt posted while recovery is held
+    is admitted; deciding on a pre-barrier `busy=false` would archive the live
+    turn's checkout out from under it. Request-body validation still runs first,
+    so a malformed request fails fast instead of waiting on recovery. The
+    remaining window between the busy read and the archive move pre-dates this
+    change (cleanup preclassification and the ownership locks already awaited)
+    and is not widened by it.
 
 ## Risks & Mitigations
 
@@ -310,29 +324,45 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
 ## Measured A/B Results
 
 Re-measured on Linux x86_64 against the current merge-base of `origin/main`
-(`a9a529b4a5c`, after merging `#19895`, `#19921`, `#19932`, `#19939`,
-`#19969` / `#19970` (settings layer moved into its own package), `#19978`
-and the rest of the current main line) using compiled bundles
+(`37598c3380f`, after merging `#19969` / `#19970` (settings layer moved into
+its own package), `#19978`, `#19995`, `#20052`, `#20056` (the broker gate
+fixture that had been the inherited red), `#20061`, `#20065` and the rest of
+the current main line) using compiled bundles
 (`npm run build && npm run bundle`) in an isolated temporary `HOME` with
 default `qwen serve` CLI startup, comparing 1 vs 23 persisted git workspaces
 (each with `.qwen/settings.json`, `.gitignore`, `worktree.maxRetained: 15`,
 and folder trust enabled). Timing rows report the median of 5 interleaved
 rounds (alternating base/after order after 1 discarded warmup per arm).
 
-**What reuse actually skips.** Only the settings _files_ are hoisted: the
-reuse branch still calls `getHomeEnvFallbackVars()` live, so both home `.env`
-files are re-read and parsed once per workspace, and the captured global
-`errors` array is copied per call. The live `.env` read is deliberate — the
-resolver consults `customEnv` before `process.env`, so freezing it would let a
-stale value win for the rest of the boot pass. The O(1) claim is therefore
-about the three global _settings files_, not about every global input.
+**What reuse actually skips.** This paragraph is about the `loadSettings()`
+reuse path (`LoadSettingsOptions.globalLayersSnapshot`). Only the settings
+_files_ are hoisted: the reuse branch still calls `getHomeEnvFallbackVars()`
+live, so both home `.env` files are re-read and parsed once per workspace, and
+the captured global `errors` array is copied per call. The live `.env` read is
+deliberate — the resolver consults `customEnv` before `process.env`, so freezing
+it would let a stale value win for the rest of the boot pass. The O(1) claim is
+therefore about the three global _settings files_, not about every global input.
+
+The serve **fast-path** scan is a separate reuse path with a different lifetime:
+`readServeFastPathGlobalScopesSnapshot()` captures the home `.env` fallback once
+and `loadServeFastPathSettings()` reuses it for every workspace in that boot
+pass, with no stat validation. That freeze is bounded to boot — the snapshot is
+a local of one `runQwenServe` call, used only for the boot settings summary and
+the startup channel scan. Activating a workspace _after_ boot deliberately
+calls `loadServeFastPathSettings(cwd)` without the snapshot, so a file edited
+since boot is read fresh. The measured `.env` counts below are whole-process
+totals and include both paths.
 
 **Counter definition.** `qwen serve` re-execs itself with the same argv, so the
-daemon's work spans a process tree. An `--import` hook wraps
+daemon's work spans a process tree. The measurement harness is a **local rig,
+not a committed script**: its `--import` hook wraps
 `readFileSync` / `openSync` / `createReadStream` / `promises.readFile` /
 `promises.open` (and `syncBuiltinESMExports()` so the bundled ESM namespace
 bindings see the wrappers) and writes one counter file per pid; the rig sums
-them across the tree. CPU is the summed `utime+stime` of the same tree.
+them across the tree. CPU is the summed `utime+stime` of the same tree. The
+permanent in-repo guard is the in-process read-count budget in
+`multi-workspace-startup-perf.test.ts`, which counts `readFileSync` calls inside
+one `runQwenServe` process rather than across a re-exec tree.
 
 The fixture materializes **all three global scopes** — the fixture points
 `QWEN_CODE_SYSTEM_SETTINGS_PATH` and `QWEN_CODE_SYSTEM_DEFAULTS_PATH` at real
@@ -356,12 +386,12 @@ scopes. Every deterministic counter below was **identical in all 5 rounds**.
 | Startup `session reaper started` log lines | 1 → 0                      | 23 → 0                       | **-100%**                                          |
 | Worktree retention scope sweeps (first 5s) | 1 → 0                      | 1 (all 23 repos) → 0         | **-100%**                                          |
 | `git` subprocess spawns (first 5s)         | 2 → 1                      | 24 → 1                       | **-95.8%** (-23)                                   |
-| Post-ready 5s process-tree CPU             | 310 ms → 240 ms            | 410 ms → 400 ms              | -10 ms (no saving claimed)                         |
-| `processToListenMs` (5-round median)       | 403 ms → 411 ms            | 422 ms → 451 ms              | +29 ms (within host variance)                      |
-| `runQwenServeToListenMs` (5-round median)  | 62 ms → 74 ms              | 91 ms → 106 ms               | +15 ms (within host variance)                      |
-| `listenToReadyMs` (5-round median)         | 1350 ms → 1149 ms          | 1528 ms → 1410 ms            | -118 ms (within host variance)                     |
-| Total start → ready (5-round median)       | 1810 ms → 1568 ms          | 1943 ms → 1872 ms            | -71 ms (within host variance)                      |
-| Process-tree CPU at ready (5-round median) | 4390 ms → 4430 ms          | 5160 ms → 4460 ms            | -700 ms (within host variance)                     |
+| Post-ready 5s process-tree CPU             | 80 ms → 80 ms              | 80 ms → 220 ms               | +140 ms (no saving claimed)                        |
+| `processToListenMs` (5-round median)       | 463 ms → 446 ms            | 413 ms → 480 ms              | +67 ms (within host variance)                      |
+| `runQwenServeToListenMs` (5-round median)  | 76 ms → 80 ms              | 84 ms → 125 ms               | +41 ms (within host variance)                      |
+| `listenToReadyMs` (5-round median)         | 1388 ms → 1426 ms          | 1416 ms → 1506 ms            | +90 ms (within host variance)                      |
+| Total start → ready (5-round median)       | 1842 ms → 1925 ms          | 1836 ms → 1965 ms            | +129 ms (within host variance)                     |
+| Process-tree CPU at ready (5-round median) | 4830 ms → 5010 ms          | 5260 ms → 5050 ms            | -210 ms (within host variance)                     |
 
 **Measurement caveats.** On a shared host with warm OS page cache and small
 local JSON files, cold Node/V8 startup wall-clock variance dominates the timing
@@ -369,7 +399,7 @@ rows (base `processToListenMs` alone ranged 362–1429 ms across rounds), so the
 timing rows are **not a speed claim** and this branch is not claimed to boot
 faster. The load-bearing result is the deterministic counters: reads of **all three
 global settings files** stop scaling with the workspace count (`257 → 34`, and 34 at N=23 is the
-same constant as 33 at N=1), total settings reads `524 → 143`, idle session
+same constant as 33 at N=1), total settings reads `939 → 200`, idle session
 reapers `23 → 0`, `.gitignore` reads before the first FS request `24 → 0`, and
 retention sweeps `1 → 0` and `git` spawns `24 → 1` **in the measured 5s
 window**. The 30s figure is the configured backoff
@@ -379,7 +409,8 @@ by these 5s counters. These hold
 across deployments and grow linearly with `N`.
 
 **What is NOT O(1).** The home `.env` fallback is re-read live on every reused
-load, so its reads still scale: 42 at N=1 versus 176 at N=23 (base 40 and 260).
+`loadSettings()` load, so its reads still scale: 42 at N=1 versus 176 at N=23
+(base 40 and 260).
 The change removes roughly a third of those reads, not all of them. Freezing
 the fallback into the snapshot would make it O(1) but is deliberately not
 done — see the reuse-scope note above.
@@ -387,10 +418,12 @@ done — see the reuse-scope note above.
 **Withdrawn claim.** An earlier revision of this document reported a -75.0%
 post-boot 5s CPU reduction (`320 ms → 80 ms`). That number is **not reproduced**
 by the measurement above and has been withdrawn. With the tree-wide counter and
-a 3s stabilization window after readiness, post-ready CPU is at parity at N=23
-(`410 ms → 400 ms`) and slightly lower at N=1 (`310 ms → 240 ms`) on the current
-run; earlier runs on a more loaded host showed parity at both sizes and, in one
-case, _higher_ at N=1 (`80 ms → 360 ms`). This is the expected
+a 3s stabilization window after readiness, post-ready CPU on the current run is
+at parity at N=1 (`80 ms → 80 ms`) and _higher_ at N=23 (`80 ms → 220 ms`);
+runs at the previous merge-base showed parity at both sizes, and on a more
+loaded host one case was _higher_ at N=1 (`80 ms → 360 ms`). The sign of these
+rows has now flipped in both directions across merge-bases while every
+deterministic counter stayed identical. This is the expected
 consequence of the design, not a regression to hide: background branch-worktree
 recovery and lazy provider activation move work to _after_ readiness instead of
 eliminating it, so a post-ready window can legitimately show more CPU than the
@@ -447,6 +480,34 @@ before the matrix was re-run:
 - The shared reaper's tick-side eviction was masked by `notifyIdle`, which
   already removes the participant on every path the tests exercised. A
   participant that goes idle **without** any notify call now pins the tick.
+
+**Follow-up round (restore decision ordering + the two review deferral lists).**
+The matrix was re-run on the merged tree and extended to **22 mutants: 21
+killed, 1 documented survivor**. The seven anchors carried from the previous
+round still kill. The fifteen added cover: the restore busy read hoisted above
+the recovery barrier, lazy wrappers returning the inner result, the reaper tick
+continuing past a throwing participant, unregister keeping the shared timer
+alive for a survivor, `stop()` resyncing the backoff timer, the backoff
+callback's trailing re-arm, occupancy querying the runtime's own workspace,
+reuse re-reading the home `.env` fallback, reuse cloning `originalSettings`, the
+collaboration reader reusing its cached global capture, the secondary
+daemon-status call site staying lazy, the hosted profile skipping local
+recovery, the primary barrier assignment, and reuse re-applying theme
+normalization.
+
+The survivor is the per-generation drain on the runtime-disposal path. It is
+reachable only through primary trust reconfiguration or shutdown; shutdown
+draining is already pinned by the close arm, and a trust-reconfiguration fixture
+holding a recovery gate is a substantial new harness. The tracker's
+generation-scoped drain is unit-witnessed, so the gap is recorded rather than
+closed silently.
+
+One added mutant initially survived for an instrument reason rather than a
+coverage reason: the barrier-wiring arm asserted "not settled after 50 ms", and
+on a loaded host an _unbarriered_ request also outlasted that window, so the
+assertion passed vacuously. The arm now counts barrier entries through a wrapped
+tracker and waits for the route to actually reach the barrier; dropping the
+assignment leaves the count at zero and times out the wait.
 
 ## Acceptance Criteria
 

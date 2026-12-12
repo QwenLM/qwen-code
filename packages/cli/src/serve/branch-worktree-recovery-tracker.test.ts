@@ -254,11 +254,13 @@ describe('runBranchWorktreeRecoveryPass', () => {
 
   it('wires isWorktreeOccupied against bridge session effectiveCwds and fails closed on snapshot errors', async () => {
     let observedOccupied: ((worktreePath: string) => boolean) | undefined;
+    let observedWorkspaceCwd: string | undefined;
     vi.spyOn(
       branchPreparation,
       'recoverBranchWorktreePreparations',
     ).mockImplementation(async (args) => {
       observedOccupied = args.isWorktreeOccupied;
+      observedWorkspaceCwd = args.workspaceCwd;
     });
 
     const sessions = [
@@ -270,7 +272,12 @@ describe('runBranchWorktreeRecoveryPass', () => {
       'sess-outside': '/tmp/worktrees/wt-other',
     };
     const bridge = {
-      listWorkspaceSessions: vi.fn(() => sessions),
+      // Only this runtime's own workspace has sessions: a pass that queried
+      // any other workspace would see an empty list and report every
+      // candidate worktree free.
+      listWorkspaceSessions: vi.fn((workspaceCwd: string) =>
+        workspaceCwd === '/tmp/repo-main' ? sessions : [],
+      ),
       getSessionExecutionSnapshot: vi.fn((sessionId: string) => {
         if (sessionId === 'sess-throws') {
           throw new Error('snapshot unavailable');
@@ -297,8 +304,10 @@ describe('runBranchWorktreeRecoveryPass', () => {
     });
 
     expect(observedOccupied).toBeDefined();
+    expect(observedWorkspaceCwd).toBe('/tmp/repo-main');
     expect(observedOccupied!('/tmp/worktrees/wt-busy')).toBe(true);
     expect(observedOccupied!('/tmp/worktrees/wt-free')).toBe(false);
+    expect(bridge.listWorkspaceSessions).toHaveBeenCalledWith('/tmp/repo-main');
 
     // Fail-closed: if getSessionExecutionSnapshot throws for a live session,
     // treat the candidate worktree as occupied so it is never deleted.

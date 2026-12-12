@@ -1318,6 +1318,16 @@ export function resolveHomeDirectory(home: string = homedir()): string {
   return fs.realpathSync(path.resolve(home));
 }
 
+// Shared by the capture, reuse and workspace paths so the alias mapping cannot
+// drift between the resolved copy a snapshot carries and the one reuse rebuilds.
+function normalizeThemeAlias(settings: Settings): void {
+  if (settings.ui?.theme === 'VS') {
+    settings.ui.theme = DEFAULT_LIGHT_THEME_NAME;
+  } else if (settings.ui?.theme === 'VS2015') {
+    settings.ui.theme = DEFAULT_DARK_THEME_NAME;
+  }
+}
+
 interface LoadedScopeFileResult {
   settings: Settings;
   rawJson?: string;
@@ -1703,11 +1713,7 @@ function readAndResolveGlobalLayers(snapshotOf?: {
     resolveOptions,
   );
 
-  if (userSettings.ui?.theme === 'VS') {
-    userSettings.ui.theme = DEFAULT_LIGHT_THEME_NAME;
-  } else if (userSettings.ui?.theme === 'VS2015') {
-    userSettings.ui.theme = DEFAULT_DARK_THEME_NAME;
-  }
+  normalizeThemeAlias(userSettings);
 
   // For the initial trust check we can only use the scopes that do not need
   // the decision being computed. `system-defaults` participates so an operator
@@ -1859,11 +1865,7 @@ function readSettingsLayers(
   if (reusedGlobalSnapshot) {
     // The capture-time theme normalization lives on the resolved copy, so
     // re-apply it after re-resolving from the originals.
-    if (userSettings.ui?.theme === 'VS') {
-      userSettings.ui.theme = DEFAULT_LIGHT_THEME_NAME;
-    } else if (userSettings.ui?.theme === 'VS2015') {
-      userSettings.ui.theme = DEFAULT_DARK_THEME_NAME;
-    }
+    normalizeThemeAlias(userSettings);
   }
   const initialTrustCheckSettings = reusedGlobalSnapshot
     ? mergeTrustCheckSettings(
@@ -1880,11 +1882,7 @@ function readSettingsLayers(
     homeEnvFallback,
     resolveOptions,
   );
-  if (workspaceSettings.ui?.theme === 'VS') {
-    workspaceSettings.ui.theme = DEFAULT_LIGHT_THEME_NAME;
-  } else if (workspaceSettings.ui?.theme === 'VS2015') {
-    workspaceSettings.ui.theme = DEFAULT_DARK_THEME_NAME;
-  }
+  normalizeThemeAlias(workspaceSettings);
 
   const isTrusted =
     opts.workspaceTrusted ??

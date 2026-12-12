@@ -1,4 +1,4 @@
-# Daemon 多工作区启动扩展性与后台任务错峰设计（P1-5）
+# Daemon 多工作区启动扩展性与后台任务延后设计（P1-5）
 
 [English](daemon-startup-multi-workspace-scalability.md) | [简体中文](daemon-startup-multi-workspace-scalability.zh-CN.md)
 
@@ -26,7 +26,7 @@
 - 在不改变 `loadSettings()` 与 `loadServeFastPathSettings()` 默认实时热读语义的前提下，将启动各阶段针对 `N` 个工作区的全局配置读盘次数从 `O(3N)` 降至 `O(1)`。
 - 彻底消除空载工作区的 session reaper 定时器与启动日志刷屏（空载时 0 个定时器、0 条 reaper 启动日志；任意数量工作区存在活跃会话时，整个 Daemon 最多维护 1 个共享定时器）。
 - 实现副工作区零副作用轻量化构造，并将重组件（status/providers/skills providers 及 `.gitignore`/`.qwenignore` 规则加载）延迟至首次实际访问时按需初始化，同时完全保留 `WorkspaceRegistry` 的既有同步只读契约。
-- 为 `worktree-retention-scheduler.ts` 增加可配置的首次 sweep 启动退避（生产 `runQwenServe` 默认 30s；直接调用 `startWorktreeRetention` 的测试、手动触发与运行期动态注册保持 0ms 立即触发），且不改动既有 sweep 清理逻辑。
+- 为 `worktree-retention-scheduler.ts` 增加可配置的首次 sweep 启动退避（生产 `runQwenServe` 默认 30s；直接调用 `startWorktreeRetention` 的测试、手动触发与运行期动态注册保持 0ms 立即触发），且不改动既有 sweep 清理逻辑。这是**退避，不是按工作区错峰**：启动期每个注册拿到的都是同一个延迟，因此它们同时到期，由一个共享定时器在 t+30s 的单个周期里一起扫完。per-registration 期限的作用是把**动态**新增（延迟 0）与启动窗口隔离开，而不是把启动工作区彼此错开。
 - 将 `recoverBranchWorktreePreparations` 移出 `buildRuntime()` 同步阻塞路径，改为在 `markRuntimeReady()` 后后台异步执行，并由 per-workspace in-flight promise 守卫保证并发请求一致性及 generation/`close()` 干净取消收敛。
 - 保证 `run-qwen-serve.ts`、`server.ts` 与 `session-control-plane.ts` 均满足 `ts-file-size-ratchet` 行数上限。
 
@@ -103,6 +103,7 @@
   - 在 `WorkspaceRuntime` 上增加可选 `waitForBranchWorktreeRecovery?: () => Promise<void>`。
   - `buildRuntime()` 改为调度恢复任务而不阻塞 `runtimeReady`，并在 `markRuntimeReady()` 之后立即调用 `branchWorktreeRecoveryTracker.startPending()`。
   - `POST /session/:id/branch`（带 `worktree`）、`POST /session/:id/worktree-reset`、`session-worktree-restore.ts` 及 `sweepWorktreeRetentionOnce` 在操作分支 worktree journal 或 checkout 前等待 `runtime.waitForBranchWorktreeRecovery?.()`，并随后再次校验 `runtime.generationGuard?.assertOpen()`。
+  - 对 `POST /session/:id/worktree-restore`，排空位于路由处理器中**忙碌/live 判定之上**，而不只在 restore helper 内部。该路由不设置 reset-pending 围栏，因此恢复期间投递的 prompt 会被放行；若用屏障之前的 `busy=false` 做判定，就会把活跃回合的 checkout 归档移走。请求体校验仍排在最前，畸形请求立即失败而不必等待恢复。忙碌读取到归档移动之间残余的窗口早于本改动（清理预分类与归属锁本来就有 await），本改动不加宽它。
 
 ## 风险与缓解
 
@@ -134,11 +135,13 @@
 
 ## A/B 实测性能数据
 
-在 Linux x86_64 环境下，于隔离临时 `HOME` 中以默认 `qwen serve` CLI 参数启动，对比当前精确 merge-base `origin/main`（`a9a529b4a5c`，已合入 `#19895`、`#19921`、`#19932`、`#19939`、`#19969` / `#19970`（settings 层独立成包）、`#19978` 及当前 main 线其余提交）与本分支的打包产物（`npm run build && npm run bundle`）重测，测试 1 个 vs 23 个持久化注册 git 工作区（均含 `.qwen/settings.json`、`.gitignore`、`worktree.maxRetained: 15` 且已信任）。耗时取 5 轮交替顺序（每臂先跑 1 轮丢弃预热）的中位数。
+在 Linux x86_64 环境下，于隔离临时 `HOME` 中以默认 `qwen serve` CLI 参数启动，对比当前精确 merge-base `origin/main`（`37598c3380f`，已合入 `#19969` / `#19970`（settings 层独立成包）、`#19978`、`#19995`、`#20052`、`#20056`（此前继承红对应的 broker 门禁夹具修复）、`#20061`、`#20065` 及当前 main 线其余提交）与本分支的打包产物（`npm run build && npm run bundle`）重测，测试 1 个 vs 23 个持久化注册 git 工作区（均含 `.qwen/settings.json`、`.gitignore`、`worktree.maxRetained: 15` 且已信任）。耗时取 5 轮交替顺序（每臂先跑 1 轮丢弃预热）的中位数。
 
-**复用到底省掉了什么。** 只有设置**文件**被提升为 O(1)：复用分支仍会实时调用 `getHomeEnvFallbackVars()`，因此两个 home `.env` 仍按工作区各重读并解析一次，捕获的全局 `errors` 数组也按调用拷贝。实时读 `.env` 是刻意为之——解析器先看 `customEnv` 再看 `process.env`，冻结它会让旧值在本次启动剩余阶段压过更新的环境值。因此 O(1) 声称的范围是三个全局**设置文件**，而不是全部全局输入。
+**复用到底省掉了什么。** 本段说的是 `loadSettings()` 的复用路径（`LoadSettingsOptions.globalLayersSnapshot`）。只有设置**文件**被提升为 O(1)：复用分支仍会实时调用 `getHomeEnvFallbackVars()`，因此两个 home `.env` 仍按工作区各重读并解析一次，捕获的全局 `errors` 数组也按调用拷贝。实时读 `.env` 是刻意为之——解析器先看 `customEnv` 再看 `process.env`，冻结它会让旧值在本次启动剩余阶段压过更新的环境值。因此 O(1) 声称的范围是三个全局**设置文件**，而不是全部全局输入。
 
-**计数口径。** `qwen serve` 会带同样 argv 重新 exec 自身，因此 daemon 的工作分布在一棵进程树上。rig 用 `--import` 钩子包装 `readFileSync` / `openSync` / `createReadStream` / `promises.readFile` / `promises.open`（并调用 `syncBuiltinESMExports()`，否则打包产物的 ESM 命名空间绑定看不到包装），每个 pid 各写一份计数，rig 按进程树求和；CPU 取同一进程树的 `utime+stime` 之和。
+serve 的 **fast-path** 扫描是另一条复用路径，生命周期也不同：`readServeFastPathGlobalScopesSnapshot()` 只捕获一次 home `.env` 兜底，`loadServeFastPathSettings()` 在该次启动扫描中对每个工作区复用它，且不做 stat 校验。这个冻结只限于启动期——快照是单次 `runQwenServe` 调用内的局部变量，只用于启动设置摘要与启动 channel 扫描。启动**之后**再激活工作区时刻意不传快照（`loadServeFastPathSettings(cwd)`），因此启动后被编辑过的文件会重新读盘。下表的 `.env` 计数是整进程合计，包含这两条路径。
+
+**计数口径。** `qwen serve` 会带同样 argv 重新 exec 自身，因此 daemon 的工作分布在一棵进程树上。测量夹具是**本地 rig，不是仓库内提交的脚本**：它用 `--import` 钩子包装 `readFileSync` / `openSync` / `createReadStream` / `promises.readFile` / `promises.open`（并调用 `syncBuiltinESMExports()`，否则打包产物的 ESM 命名空间绑定看不到包装），每个 pid 各写一份计数，rig 按进程树求和；CPU 取同一进程树的 `utime+stime` 之和。仓库内的常驻守卫是 `multi-workspace-startup-perf.test.ts` 的进程内读盘预算，它统计单个 `runQwenServe` 进程内的 `readFileSync` 调用，而不是跨 re-exec 进程树。
 
 夹具会**实体化全部三个全局作用域**——把 `QWEN_CODE_SYSTEM_SETTINGS_PATH` 与 `QWEN_CODE_SYSTEM_DEFAULTS_PATH` 指向真实文件——以及两个 home `.env` 路径，因此计数器按**精确路径**分类每次读盘，而不是按 `settings.json` 这个 basename 再以「是否在 `HOME/.qwen` 下」分桶。此前那个更窄的口径根本没有统计 `system-defaults.json`，还会把位于 `HOME/.qwen` 之外的 system 设置文件误算成工作区，因此只认证了三个全局作用域中的一个。下表所有确定性计数在 **5 轮中完全一致**。
 
@@ -155,18 +158,18 @@
 | 启动期 `session reaper started` 日志行数 | 1 → 0                     | 23 → 0                     | **-100%**                                           |
 | 启动后 5s 内 worktree retention 全仓扫描 | 1 → 0                     | 1（扫全部 23 仓）→ 0       | **-100%**                                           |
 | 启动后 5s 内 `git` 子进程派生            | 2 → 1                     | 24 → 1                     | **-95.8%**（-23）                                   |
-| 就绪后 5s 进程树 CPU 增量                | 310 ms → 240 ms           | 410 ms → 400 ms            | -10 ms（不作为收益声称）                            |
-| `processToListenMs`（5 轮中位数）        | 403 ms → 411 ms           | 422 ms → 451 ms            | +29 ms（宿主机噪声范围内）                          |
-| `runQwenServeToListenMs`（5 轮中位数）   | 62 ms → 74 ms             | 91 ms → 106 ms             | +15 ms（宿主机噪声范围内）                          |
-| `listenToReadyMs`（5 轮中位数）          | 1350 ms → 1149 ms         | 1528 ms → 1410 ms          | -118 ms（宿主机噪声范围内）                         |
-| 进程启动 → 就绪总耗时（5 轮中位数）      | 1810 ms → 1568 ms         | 1943 ms → 1872 ms          | -71 ms（宿主机噪声范围内）                          |
-| 就绪时刻进程树累计 CPU（5 轮中位数）     | 4390 ms → 4430 ms         | 5160 ms → 4460 ms          | -700 ms（宿主机噪声范围内）                         |
+| 就绪后 5s 进程树 CPU 增量                | 80 ms → 80 ms             | 80 ms → 220 ms             | +140 ms（不作为收益声称）                           |
+| `processToListenMs`（5 轮中位数）        | 463 ms → 446 ms           | 413 ms → 480 ms            | +67 ms（宿主机噪声范围内）                          |
+| `runQwenServeToListenMs`（5 轮中位数）   | 76 ms → 80 ms             | 84 ms → 125 ms             | +41 ms（宿主机噪声范围内）                          |
+| `listenToReadyMs`（5 轮中位数）          | 1388 ms → 1426 ms         | 1416 ms → 1506 ms          | +90 ms（宿主机噪声范围内）                          |
+| 进程启动 → 就绪总耗时（5 轮中位数）      | 1842 ms → 1925 ms         | 1836 ms → 1965 ms          | +129 ms（宿主机噪声范围内）                         |
+| 就绪时刻进程树累计 CPU（5 轮中位数）     | 4830 ms → 5010 ms         | 5260 ms → 5050 ms          | -210 ms（宿主机噪声范围内）                         |
 
 **口径说明：** 在共享宿主机暖页缓存且本地 JSON 文件较小的条件下，冷启动 Node/V8 的墙钟波动主导耗时行（仅基线 `processToListenMs` 在早前各轮间就在 362–1429 ms 之间摆动），故耗时行**不作为提速声称**，本分支也不声称启动更快。相邻两个 merge-base 之间耗时中位数的正负号发生翻转，而全部确定性计数逐字节不变——这本身就说明耗时行反映的是宿主机负载而非本改动。承重结论是确定性计数：**三个全局设置文件**的读盘都不再随工作区数增长（各 `257 → 34`，合计 `771 → 102`，且 N=23 的 102 与 N=1 的 99 是同一常量级）、全部设置文件合计 `939 → 200`、空载 session reaper `23 → 0`、首个 FS 请求前 `.gitignore` 读盘 `24 → 0`、**实测 5 秒窗口内** retention 扫描 `1 → 0`、`git` 派生 `24 → 1`。30 秒是配置的退避常量（`DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS`），由下方打包探针单独见证（两个启动仓库在整个退避期内 worktree 完好），而非由这两行 5 秒计数见证。这些结论在所有部署中恒成立且随 `N` 线性放大。
 
-**不是 O(1) 的部分。** home `.env` 兜底在每次复用加载时都会实时重读，因此其读盘仍随规模增长：N=1 为 42、N=23 为 176（基线分别为 40 与 260）。本改动去掉的是其中约三分之一，而不是全部。把该兜底冻进快照确实能做到 O(1)，但刻意不这么做——原因见上文「复用到底省掉了什么」。
+**不是 O(1) 的部分。** home `.env` 兜底在每次复用的 `loadSettings()` 加载时都会实时重读，因此其读盘仍随规模增长：N=1 为 42、N=23 为 176（基线分别为 40 与 260）。本改动去掉的是其中约三分之一，而不是全部。把该兜底冻进快照确实能做到 O(1)，但刻意不这么做——原因见上文「复用到底省掉了什么」。
 
-**撤回的声称。** 本文档早前版本写有启动后 5 秒 CPU 下降 75.0%（`320 ms → 80 ms`）。该数字在上述口径下**未能复现**，现予撤回。改用进程树计数并在就绪后加 3 秒稳定窗口后，本轮 N=23 的就绪后 CPU 持平（`410 ms → 400 ms`）、N=1 略低（`310 ms → 240 ms`）；早前负载更重的运行曾显示两种规模均持平，其中一次 N=1 反而更高（`80 ms → 360 ms`）。这是设计的预期结果而非需要掩盖的回归：后台 branch-worktree 恢复与懒 provider 激活是把工作挪到就绪**之后**，而不是消除工作，因此就绪后窗口比「同样工作发生在就绪之前」的基线更忙是合理的。
+**撤回的声称。** 本文档早前版本写有启动后 5 秒 CPU 下降 75.0%（`320 ms → 80 ms`）。该数字在上述口径下**未能复现**，现予撤回。改用进程树计数并在就绪后加 3 秒稳定窗口后，本轮 N=1 的就绪后 CPU 持平（`80 ms → 80 ms`）、N=23 反而更高（`80 ms → 220 ms`）；上一 merge-base 的运行曾显示两种规模均持平，负载更重的一次其中 N=1 更高（`80 ms → 360 ms`）。这些行的正负号已在相邻 merge-base 之间双向翻转过，而全部确定性计数逐项不变。这是设计的预期结果而非需要掩盖的回归：后台 branch-worktree 恢复与懒 provider 激活是把工作挪到就绪**之后**，而不是消除工作，因此就绪后窗口比「同样工作发生在就绪之前」的基线更忙是合理的。
 
 ### 真实打包产物端到端环境验证（零 mock）
 
@@ -185,6 +188,12 @@
 - trust-check seed 的重算此前没有见证——既有 trust 用例只用字面量，捕获值与重算值恒等。现在用「捕获之后再改 home `.env`」让两者分叉。
 - 启动读盘断言取的是 1 工作区与 6 工作区两臂的**差值**。在单个 boot 期调用点丢弃快照会给两臂各加一次读盘、差值不变，变异因此溜过。现改用绝对启动预算钉住。
 - 共享 reaper 的 tick 侧淘汰被 `notifyIdle` 掩盖——用例走过的每条路径都已由它移除 participant。现在用「不调用任何 notify 就转为空载」的 participant 钉住 tick 本身。
+
+**跟进轮（restore 决策顺序 + 两份评审延后清单）。** 矩阵在合并后的树上重跑并扩展到 **22 条变异：21 杀、1 条如实记录的存活**。上一轮承接的 7 个锚点仍然击杀。新增 15 条覆盖：restore 的忙碌读取上移到恢复屏障之前、懒 wrapper 返回内层结果、reaper tick 越过抛异常的 participant 继续、注销后为幸存 participant 保留共享定时器、`stop()` 重新同步退避定时器、退避回调尾部的重新武装、占用判定查询 runtime 自己的工作区、复用时实时重读 home `.env` 兜底、复用时克隆 `originalSettings`、collaboration reader 复用其缓存的全局捕获、副工作区 daemon-status 调用点保持懒构造、hosted profile 跳过本地恢复、primary 屏障赋值、以及复用时重新施加主题别名归一化。
+
+存活的那条是运行时处置路径上的 per-generation 排空。它只能经 primary 信任重配或关闭触达；关闭排空已由 close 臂钉住，而「挂住恢复 gate 的信任重配」夹具是一套体量不小的新装置。tracker 的 generation 过滤已有单元见证，因此该缺口被记录下来而不是悄悄补掉。
+
+另有一条新增变异最初存活，原因是量具而非覆盖：屏障接线臂断言「50ms 后仍未结清」，而在高负载主机上**未挂屏障**的请求同样会超过该窗口，断言因此空转通过。该臂现在通过包装 tracker 统计屏障进入次数，并等待请求真正到达屏障；删掉赋值会让计数停在 0 并使等待超时。
 
 ## 验收标准
 

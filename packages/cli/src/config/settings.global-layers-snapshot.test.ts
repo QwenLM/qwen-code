@@ -341,6 +341,11 @@ describe('Settings global layers snapshot', () => {
         // Mutation isolation: mutating workspace A's user settings does not leak to B.
         reused[0]!.user.settings.general = { vimMode: false };
         expect(reused[1]!.user.settings.general?.vimMode).toBe(true);
+        // The reuse path clones originalSettings separately from the resolved
+        // copy, so mutating the unresolved original must not leak either.
+        reused[0]!.user.originalSettings.general = { vimMode: false };
+        expect(reused[1]!.user.originalSettings.general?.vimMode).toBe(true);
+        expect(reused[2]!.user.settings.general?.vimMode).toBe(true);
       } finally {
         if (savedSnapVar === undefined) {
           delete process.env['SETTINGS_SNAP_ENV_VAR'];
@@ -425,6 +430,190 @@ describe('Settings global layers snapshot', () => {
           globalLayersSnapshot: erroredSnapshot,
         }),
       ).toThrow(FatalConfigError);
+    });
+
+    it('carries capture-time migration and rawJson through reuse without re-migrating', () => {
+      const userPath = getUserSettingsPath();
+      const systemPath = getSystemSettingsPath();
+      const systemDefaultsPath = getSystemDefaultsPath();
+      const wsPath = path.join(
+        MOCK_WORKSPACE_DIR,
+        SETTINGS_DIRECTORY_NAME,
+        'settings.json',
+      );
+      // A v2 file whose deprecated key holds an invalid value: the migration
+      // executes at capture time and emits a warning, so the snapshot carries
+      // migrated settings, the untouched rawJson and the warning together.
+      const legacyUserJson = JSON.stringify({
+        $version: 2,
+        general: { disableAutoUpdate: 42, preferredEditor: 'vim' },
+      });
+      const files = new Map<string, string>([
+        [userPath, legacyUserJson],
+        [
+          systemPath,
+          JSON.stringify({ [SETTINGS_VERSION_KEY]: SETTINGS_VERSION }),
+        ],
+        [
+          systemDefaultsPath,
+          JSON.stringify({ [SETTINGS_VERSION_KEY]: SETTINGS_VERSION }),
+        ],
+        [
+          wsPath,
+          JSON.stringify({
+            [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+            context: { fileName: 'WS.md' },
+          }),
+        ],
+      ]);
+      (mockFsExistsSync as Mock).mockImplementation((p: fs.PathLike) =>
+        files.has(String(p)),
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) => {
+          const hit = files.get(String(p));
+          if (hit === undefined) {
+            throw Object.assign(new Error(`ENOENT: ${String(p)}`), {
+              code: 'ENOENT',
+            });
+          }
+          return hit;
+        },
+      );
+
+      const options = {
+        skipLoadEnvironment: true,
+        workspaceTrusted: true,
+      } as const;
+      const baseline = loadSettings(MOCK_WORKSPACE_DIR, options);
+      const snapshot = readGlobalSettingsLayersSnapshot();
+      (fs.writeFileSync as Mock).mockClear();
+      (fs.renameSync as Mock).mockClear();
+
+      const reused = loadSettings(MOCK_WORKSPACE_DIR, {
+        ...options,
+        globalLayersSnapshot: snapshot,
+      });
+
+      expect(reused.merged).toEqual(baseline.merged);
+      expect(reused.user.settings).toEqual(baseline.user.settings);
+      expect(reused.user.originalSettings).toEqual(
+        baseline.user.originalSettings,
+      );
+      expect(reused.user.rawJson).toBe(legacyUserJson);
+      expect(reused.migrationWarnings).toEqual(baseline.migrationWarnings);
+      expect(
+        reused.migrationWarnings.some((warning) =>
+          warning.includes('general.disableAutoUpdate'),
+        ),
+      ).toBe(true);
+      // Reuse re-resolves from the captured originals instead of re-reading and
+      // re-migrating the global files, so it must not write them again.
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+      expect(fs.renameSync).not.toHaveBeenCalled();
+    });
+
+    it('carries the QWEN_HOME redirect warning from capture into reuse', () => {
+      const customHome = '/mock/custom-qwen-home';
+      const legacyUserPath = path.join(
+        '/mock/home/user',
+        SETTINGS_DIRECTORY_NAME,
+        'settings.json',
+      );
+      const savedQwenHome = process.env['QWEN_HOME'];
+      process.env['QWEN_HOME'] = customHome;
+      resetHomeEnvBootstrapForTesting();
+      try {
+        // QWEN_HOME has no settings.json while the legacy location does: the
+        // redirect warning is produced once, at capture.
+        (mockFsExistsSync as Mock).mockImplementation(
+          (p: fs.PathLike) => String(p) === legacyUserPath,
+        );
+        (fs.readFileSync as Mock).mockImplementation(
+          (p: fs.PathOrFileDescriptor) => {
+            if (String(p) === legacyUserPath) {
+              return JSON.stringify({
+                [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+              });
+            }
+            throw Object.assign(new Error(`ENOENT: ${String(p)}`), {
+              code: 'ENOENT',
+            });
+          },
+        );
+
+        const options = {
+          skipLoadEnvironment: true,
+          workspaceTrusted: true,
+        } as const;
+        const baseline = loadSettings(MOCK_WORKSPACE_DIR, options);
+        const snapshot = readGlobalSettingsLayersSnapshot();
+        expect(snapshot.qwenHomeRedirectWarning).not.toBeNull();
+        const reused = loadSettings(MOCK_WORKSPACE_DIR, {
+          ...options,
+          globalLayersSnapshot: snapshot,
+        });
+        expect(reused.migrationWarnings).toEqual(baseline.migrationWarnings);
+        expect(reused.migrationWarnings).toContain(
+          snapshot.qwenHomeRedirectWarning,
+        );
+      } finally {
+        if (savedQwenHome === undefined) delete process.env['QWEN_HOME'];
+        else process.env['QWEN_HOME'] = savedQwenHome;
+        resetHomeEnvBootstrapForTesting();
+      }
+    });
+
+    it('enforces operator executionSandbox captured from system and system-defaults scopes', () => {
+      const systemPath = getSystemSettingsPath();
+      const systemDefaultsPath = getSystemDefaultsPath();
+      const wsPath = path.join(
+        MOCK_WORKSPACE_DIR,
+        SETTINGS_DIRECTORY_NAME,
+        'settings.json',
+      );
+      const operatorJson = JSON.stringify({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        tools: {
+          executionSandbox: {
+            filesystem: 'workspace-write',
+            network: 'closed',
+          },
+        },
+      });
+
+      for (const operatorPath of [systemPath, systemDefaultsPath]) {
+        (mockFsExistsSync as Mock).mockImplementation((p: fs.PathLike) => {
+          const key = String(p);
+          return key === operatorPath || key === wsPath;
+        });
+        (fs.readFileSync as Mock).mockImplementation(
+          (p: fs.PathOrFileDescriptor) => {
+            const key = String(p);
+            if (key === operatorPath) return operatorJson;
+            if (key === wsPath) return '{ broken workspace json';
+            throw Object.assign(new Error(`ENOENT: ${key}`), {
+              code: 'ENOENT',
+            });
+          },
+        );
+        (fs.openSync as Mock).mockClear();
+
+        const snapshot = readGlobalSettingsLayersSnapshot();
+        expect(
+          snapshot.operatorSandboxSettings.tools?.executionSandbox,
+        ).toBeDefined();
+        expect(() =>
+          loadSettings(MOCK_WORKSPACE_DIR, {
+            skipLoadEnvironment: true,
+            workspaceTrusted: true,
+            globalLayersSnapshot: snapshot,
+          }),
+        ).toThrow(FatalConfigError);
+        // The operator policy must survive reuse: no silent reset of the
+        // malformed workspace file to '{}'.
+        expect(fs.openSync).not.toHaveBeenCalled();
+      }
     });
 
     it('preserves malformed-JSON errors and hot reads when globalLayersSnapshot is omitted', () => {

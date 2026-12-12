@@ -144,10 +144,14 @@ describe('createSharedSessionReaper', () => {
       reap: slowReap,
     };
 
-    reaper.register(slow);
+    // Activate the throwing participant FIRST: the tick walks participants in
+    // activation order, so a slow one activated first would already have run
+    // before the throw and could not tell catch-and-continue from
+    // catch-and-abort.
     reaper.register(fast);
-    reaper.notifyActive(slow);
+    reaper.register(slow);
     reaper.notifyActive(fast);
+    reaper.notifyActive(slow);
     expect(vi.getTimerCount()).toBe(1);
 
     await vi.advanceTimersByTimeAsync(100);
@@ -318,6 +322,48 @@ describe('createSharedSessionReaper', () => {
     expect(reaper.timerActive).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
 
+    reaper.dispose();
+  });
+
+  it('keeps reaping the survivor when one of two active participants unregisters', async () => {
+    vi.useFakeTimers();
+    const logs: string[] = [];
+    const reaper = createSharedSessionReaper({
+      writeLine: (line) => logs.push(line),
+    });
+    const reapA = vi.fn();
+    const reapB = vi.fn();
+    const makeParticipant = (reap: () => void): SessionReaperParticipant => ({
+      intervalMs: 1_000,
+      idleTimeoutMs: 5_000,
+      hasSessions: () => true,
+      reap,
+    });
+    const a = makeParticipant(reapA);
+    const b = makeParticipant(reapB);
+    const unregisterA = reaper.register(a);
+    const unregisterB = reaper.register(b);
+    reaper.notifyActive(a);
+    reaper.notifyActive(b);
+    expect(reaper.activeCount).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    unregisterA();
+    expect(reaper.activeCount).toBe(1);
+    expect(reaper.timerActive).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    // Same interval, so the survivor keeps the running timer: no second
+    // "started" line for a teardown that did not empty the reaper.
+    expect(logs).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reapA).not.toHaveBeenCalled();
+    expect(reapB).toHaveBeenCalledTimes(1);
+
+    unregisterB();
+    expect(reaper.activeCount).toBe(0);
+    expect(reaper.timerActive).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
     reaper.dispose();
   });
 

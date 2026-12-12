@@ -427,6 +427,34 @@ describe('POST /session/:id/worktree-restore', () => {
     expect(fixture.loadSession).not.toHaveBeenCalled();
   });
 
+  it('refuses a session that turns busy while the recovery barrier is held', async () => {
+    const fixture = makeFixture();
+    const id = randomUUID();
+    await fixture.seed(id);
+    fixture.idleLive();
+    const gate = deferred();
+    const barrier = vi.fn(() => gate.promise);
+    fixture.runtime.waitForBranchWorktreeRecovery = barrier;
+
+    const pending = request(fixture.app)
+      .post(`/session/${id}/worktree-restore`)
+      .send({})
+      .then((res) => res);
+    await vi.waitFor(() => expect(barrier).toHaveBeenCalledTimes(1));
+    // This route arms no reset-pending fence, so a prompt posted while
+    // recovery drains is admitted. The busy decision must be made after the
+    // barrier, or the restore moves the live turn's checkout aside.
+    fixture.busy();
+    gate.resolve();
+
+    const response = await pending;
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('worktree_restore_active');
+    expect(restoreMocks.restore).not.toHaveBeenCalled();
+    expect(fixture.loadSession).not.toHaveBeenCalled();
+    expect(existsSync(fixture.worktreeDir)).toBe(false);
+  });
+
   it('maps an unavailable selected snapshot pair to a typed 409', async () => {
     const fixture = makeFixture({ primary: false });
     const id = randomUUID();

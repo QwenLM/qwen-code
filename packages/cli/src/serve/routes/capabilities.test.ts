@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { gzipJsonResponses } from '../gzip-response.js';
 import { resetHomeEnvBootstrapForTesting } from '../../config/environment.js';
@@ -21,6 +22,23 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { registerCapabilitiesRoutes } from './capabilities.js';
+
+const globalLayersCapture = vi.hoisted(() => ({ calls: 0 }));
+
+// Count captures without replacing them: the reader only takes the snapshot
+// path when its loader is the real `loadSettings`, so the wrapper must keep
+// every other export (including that identity) intact.
+vi.mock('../../config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../config/settings.js')>();
+  return {
+    ...actual,
+    readGlobalSettingsLayersSnapshot: () => {
+      globalLayersCapture.calls += 1;
+      return actual.readGlobalSettingsLayersSnapshot();
+    },
+  };
+});
 
 function makeRuntime(
   workspaceId: string,
@@ -479,8 +497,10 @@ describe('GET /capabilities caching and ETag / 304', () => {
       expect(readCollab(ws)).toBe(true);
       expect(loaderSpy).toHaveBeenCalledTimes(1);
 
-      // The reusable snapshot freezes operatorSandboxSettings, so every file
-      // the operator reader consults must invalidate the global cache — even
+      // This arm pins INVALIDATION only: the injected loader is not the real
+      // `loadSettings`, so the reader skips its snapshot path here. The reuse
+      // half is pinned by the default-loader test below. Every file the
+      // operator reader consults must invalidate the global fingerprint — even
       // when the edit touches only sandbox policy and no collaboration flag.
       const operatorPaths = getOperatorSettingsPaths();
       expect(operatorPaths.length).toBe(3);
@@ -509,6 +529,56 @@ describe('GET /capabilities caching and ETag / 304', () => {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+      resetHomeEnvBootstrapForTesting();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses one global layers capture across workspaces until a global file changes', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qws-collab-reuse-'));
+    const home = path.join(tmp, 'home');
+    const wsA = path.join(tmp, 'ws-a');
+    const wsB = path.join(tmp, 'ws-b');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(wsA, { recursive: true });
+    fs.mkdirSync(wsB, { recursive: true });
+    const userSettings = path.join(home, 'settings.json');
+    const writeCollab = (enabled: boolean) => {
+      fs.writeFileSync(
+        userSettings,
+        JSON.stringify({
+          $version: SETTINGS_VERSION,
+          experimental: { agentCollaboration: enabled },
+        }),
+      );
+      const future = new Date(Date.now() + 2_000);
+      fs.utimesSync(userSettings, future, future);
+    };
+    writeCollab(false);
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    resetHomeEnvBootstrapForTesting();
+    try {
+      // Default loader: this is the only arm that exercises the snapshot path.
+      const readCollab = createAgentCollaborationSettingsReader();
+      globalLayersCapture.calls = 0;
+      expect(readCollab(wsA)).toBe(false);
+      expect(globalLayersCapture.calls).toBe(1);
+
+      // A second workspace reuses the capture instead of re-reading the global
+      // files; re-capturing per workspace is the regression this pins.
+      expect(readCollab(wsB)).toBe(false);
+      expect(globalLayersCapture.calls).toBe(1);
+
+      writeCollab(true);
+      expect(readCollab(wsA)).toBe(true);
+      expect(globalLayersCapture.calls).toBe(2);
+      expect(readCollab(wsB)).toBe(true);
+      expect(globalLayersCapture.calls).toBe(2);
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
       resetHomeEnvBootstrapForTesting();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
