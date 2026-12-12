@@ -9849,6 +9849,7 @@ export function WebShellSidebar({
       {searchOpen && searchEnabled && (
         <SessionSearchDialog
           recencySortSupported={recencySortSupported}
+          capabilityFeatures={connection.capabilities?.features}
           client={workspace.client}
           workspaces={projectWorkspaces}
           initialSessions={sessions}
