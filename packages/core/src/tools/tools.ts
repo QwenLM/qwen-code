@@ -128,7 +128,7 @@ export interface ToolInvocation<
   /** Measured duration of work that is not recorded elsewhere. */
   getAttributedDurationMs?(): number | undefined;
 
-  /** Release prepared resources when the scheduler finalizes the call. */
+  /** Release prepared resources; may run before execution and more than once, so be idempotent. */
   release?(): Promise<void>;
 
   /** Original model input for a wrapped shell result, never execution input. */
