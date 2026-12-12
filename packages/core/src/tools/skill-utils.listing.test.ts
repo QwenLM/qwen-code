@@ -97,8 +97,26 @@ describe('searchSkillEntries', () => {
   });
 
   it('keywords rank name matches before description matches', () => {
-    const result = searchSkillEntries(entries, 'pdf');
-    expect(result[0].name).toBe('pdf');
+    // doc-tools matches only via description and sorts alphabetically BEFORE
+    // pdf, so deleting the rank-0/rank-1 ordering would put it first and fail.
+    const fixture: AvailableSkillEntry[] = [
+      ...entries,
+      {
+        name: 'doc-tools',
+        description: 'Convert pdf and office files.',
+        level: 'user',
+      },
+    ];
+    const result = searchSkillEntries(fixture, 'pdf');
+    expect(result.map((e) => e.name)).toEqual(['pdf', 'doc-tools']);
+  });
+
+  it('select: is case-insensitive and strips surrounding quotes per name', () => {
+    expect(searchSkillEntries(entries, 'Select:PDF')).toEqual([entries[2]]);
+    expect(searchSkillEntries(entries, 'select:"pdf",\'review\'')).toEqual([
+      entries[2],
+      entries[0],
+    ]);
   });
 
   it('keywords match description and whenToUse', () => {

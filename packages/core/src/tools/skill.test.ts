@@ -514,6 +514,38 @@ describe('SkillTool', () => {
       const none = await execText({ query: 'zzz-no-such-skill' });
       expect(none).toContain('No skills matched');
     });
+
+    it('query only returns the available membership (disabled/hidden/path-gated excluded)', async () => {
+      lists([
+        ...mockSkills,
+        hiddenPromptSkill('Hidden desc', 'body'),
+        tsxHelper,
+      ]);
+      vi.mocked(config.getDisabledSkillNames).mockReturnValue(
+        new Set(['testing']),
+      );
+      vi.mocked(mockSkillManager.isSkillActive).mockImplementation(
+        (skill: SkillConfig) => skill.name !== 'tsx-helper',
+      );
+      // beforeEach's refreshSkills cached a scan under the empty disabled set;
+      // fake timers keep it within TTL, so evict before querying.
+      clearCollectedSkillEntriesCache();
+      const text = await execText({ query: 'select:*' });
+      const names = [...text.matchAll(/<name>\n([\s\S]*?)\n<\/name>/g)].map(
+        (m) => m[1],
+      );
+      expect(names).toEqual(['code-review']);
+    });
+
+    it('truncates and escapes the model-supplied query in display strings', async () => {
+      const long = 'x'.repeat(200) + '`*bold*`';
+      const desc = inv({ query: long }).getDescription();
+      expect(desc.length).toBeLessThan(200);
+      expect(desc).not.toContain('`*bold*`');
+      const none = await execText({ query: long });
+      expect(none).not.toContain('`*bold*`');
+      expect(none.length).toBeLessThan(300);
+    });
   });
 
   describe('validateToolParams', () => {

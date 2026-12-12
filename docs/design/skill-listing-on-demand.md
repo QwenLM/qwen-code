@@ -166,7 +166,8 @@ bridge-routing problem). A subagent without the Skill tool gets no listing
 
 Names mode bypasses `trimSkillEntriesTowardsBudget` (already under budget).
 Full mode is unchanged. `BUNDLED_LISTING_BUDGET` CI test is unchanged (it renders
-full mode); add a names-mode size test.
+full mode). The names-mode size is verified by measurement (see Acceptance), not
+a new CI size pin.
 
 ## Key design decisions
 
@@ -191,17 +192,21 @@ full mode); add a names-mode size test.
 
 ## Files affected
 
-- `packages/cli/src/config/settingsSchema.ts` — `skills.listing`.
+- `packages/cli/src/config/settingsSchema.ts` — `skills.listing` / `disabledLevels`
+  spread from the extracted module (size ratchet).
+- `packages/cli/src/config/skill-settings-schema.ts` — extracted `listing` +
+  `disabledLevels` definitions (new).
 - `packages/cli/src/config/config.ts` — `loadCliConfig` mapping.
 - `packages/core/src/config/config.ts` — `ConfigParameters` + `getSkillListingMode`.
-- `packages/core/src/tools/skill-utils.ts` — renderer `namesOnly` mode.
-- `packages/core/src/core/environmentContext.ts` — `buildAvailableSkillsReminder` mode + guidance.
-- `packages/core/src/tools/skill.ts` — `query` param, validation, execute branch, description sentence.
-- `settings.schema.json` — regenerated.
-- Tests: `skill.test.ts`, `environmentContext.test.ts`, `contextCommand.test.ts`,
-  `bundled-skills.integration.test.ts` (names size), settings schema test.
-- Docs: `docs/users/features/context-cost.md`, `getting-started-extensions.md`
-  (the ~55 token/entry figure).
+- `packages/core/src/tools/skill-utils.ts` — renderer `namesOnly` mode +
+  `searchSkillEntries` (case-insensitive `select:`, quote-stripping).
+- `packages/core/src/core/environmentContext.ts` — `buildAvailableSkillsReminder`
+  mode + guidance; shape-agnostic bundled generated-UI entry pattern.
+- `packages/core/src/tools/skill.ts` — `query` param, validation, execute branch,
+  description sentence, sanitized query echo.
+- `settings.schema.json` — regenerated (byte-identical across the extraction).
+- Tests: `skill-utils.listing.test.ts` (new), `skill.test.ts`,
+  `environmentContext.test.ts`, core `config.test.ts`, cli `config.test.ts`.
 
 ## Constraints
 
@@ -225,9 +230,13 @@ full mode); add a names-mode size test.
 ## Validation plan
 
 - **Unit:** renderer modes (skeleton, escaping, sort); query grammar
-  (`select:` / keywords / `select:*` / cap / membership filter / escaping);
-  validation (skill vs query); settings plumbing; dedup with a names snapshot;
-  `/context` regex on a names block; opener predicate with appended guidance.
+  (case-insensitive `select:` + quote-strip / keywords / `select:*` / cap /
+  rank-ordering fixture); query membership invariant (disabled / hidden /
+  path-gated excluded) and sanitized query echo; validation (skill vs query);
+  core Config tier + derived inheritance; cli `loadCliConfig` mapping (default
+  names, full opt-out, bare/safe full); names-mode generated-UI enable/disable
+  projection; dedup with a names snapshot; `/context` regex on a names block;
+  opener predicate with appended guidance.
 - **E2E** (plan in `.qwen/e2e-tests/skill-listing-on-demand.md`): baseline global
   `qwen` (full listing bytes) vs local build (names bytes, query round trip,
   invocation, `/context` rows, resume/compaction no re-announcement, `full` mode
@@ -235,8 +244,9 @@ full mode); add a names-mode size test.
 
 ## Acceptance criteria
 
-- Names-mode startup listing **≤ 2,000 chars** for the 35-skill reference set
-  (measured on the implementation base).
+- Names-mode startup listing measured on the implementation base: 33-skill
+  workspace → 1,816 rendered chars; `/context` Skills category 4.5k → 1.1k tokens
+  (before/after TUI evidence in the PR). Target ≤ 2,000 chars met.
 - `query` `select:` / keywords / `select:*` return correct full entries;
   invocation unaffected.
 - `/context` bills the names listing under `skills` with per-entry rows.

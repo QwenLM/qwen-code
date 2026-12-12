@@ -831,7 +831,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   }
 
   getDescription(): string {
-    return `Query skills: "${this.params.query}"`;
+    return `Query skills: "${formatArgsForDescription(this.params.query ?? '')}"`;
   }
 
   // Scheduler-only hook (duck-typed by CoreToolScheduler.buildInvocation). A
@@ -852,7 +852,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     );
     const matched = searchSkillEntries(entries, this.params.query ?? '');
     if (matched.length === 0) {
-      const msg = `No skills matched the query "${this.params.query}".`;
+      const msg = `No skills matched the query "${formatArgsForDescription(this.params.query ?? '')}".`;
       return { llmContent: msg, returnDisplay: msg };
     }
     const block = renderAvailableSkillsBlock(matched);

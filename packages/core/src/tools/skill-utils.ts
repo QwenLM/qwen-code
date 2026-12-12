@@ -371,10 +371,23 @@ ${escapeXml(entry.description)}
 /** Cap on keyword / select-list query results (select:* returns the full set). */
 const MAX_SKILL_QUERY_RESULTS = 20;
 
+// Mirrors tool-search's stripMatchingQuotes: models paste names back as JSON
+// string literals, so strip one layer of matching quotes before lookup.
+function stripMatchingQuotes(s: string): string {
+  if (s.length < 2) return s;
+  const first = s[0];
+  const last = s[s.length - 1];
+  if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+    return s.slice(1, -1);
+  }
+  return s;
+}
+
 /**
  * On-demand description discovery for the names-only listing tier. Mirrors the
- * tool_search query grammar: `select:name1,name2` for exact entries, `select:*`
- * for the full catalog, or keywords for a case-insensitive substring search over
+ * tool_search query grammar: a case-insensitive `select:name1,name2` (surrounding
+ * quotes stripped per name) for exact entries, `select:*` for the full catalog,
+ * or keywords for a case-insensitive substring search over
  * name/description/whenToUse (name matches rank first). Pure: callers pass the
  * same membership-filtered entries the listing renders, so disabled, hidden, or
  * path-gated skills never leak through a query.
@@ -384,7 +397,7 @@ export function searchSkillEntries(
   query: string,
 ): AvailableSkillEntry[] {
   const trimmed = query.trim();
-  if (trimmed.startsWith('select:')) {
+  if (trimmed.toLowerCase().startsWith('select:')) {
     const selector = trimmed.slice('select:'.length).trim();
     if (selector === '*') {
       return [...entries].sort(compareSkillEntries);
@@ -394,7 +407,7 @@ export function searchSkillEntries(
     );
     const matched: AvailableSkillEntry[] = [];
     for (const raw of selector.split(',')) {
-      const entry = byName.get(raw.trim().toLowerCase());
+      const entry = byName.get(stripMatchingQuotes(raw.trim()).toLowerCase());
       if (entry && !matched.includes(entry)) {
         matched.push(entry);
         if (matched.length >= MAX_SKILL_QUERY_RESULTS) break;

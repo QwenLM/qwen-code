@@ -1671,6 +1671,27 @@ describe('loadCliConfig', () => {
     );
   });
 
+  it('derives skillListingMode: default names, full opt-out, bare/safe forced full', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+    await loadCliConfig({}, argv);
+    expect(
+      mockConfigConstructorParams.mock.lastCall?.[0].skillListingMode,
+    ).toBe('names');
+    await loadCliConfig({ skills: { listing: 'full' } }, argv);
+    expect(
+      mockConfigConstructorParams.mock.lastCall?.[0].skillListingMode,
+    ).toBe('full');
+    for (const flag of ['--bare', '--safe-mode']) {
+      process.argv = ['node', 'script.js', flag];
+      const modeArgv = await parseArguments();
+      await loadCliConfig({ skills: { listing: 'names' } }, modeArgv);
+      expect(
+        mockConfigConstructorParams.mock.lastCall?.[0].skillListingMode,
+      ).toBe('full');
+    }
+  });
+
   it('resolves the launcher-marker channel for synthesized ACP argv', async () => {
     // The Hosted Harness per-turn configs never pass through parseArguments.
     const argv = {

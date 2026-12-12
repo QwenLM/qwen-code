@@ -149,7 +149,8 @@ args}`；`validateToolParams` **只查名字成员资格**——没有复审闸�
 ### 6. 预算 / 裁剪
 
 names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full 模式不变。
-`BUNDLED_LISTING_BUDGET` CI 测试不变（它渲染 full 模式）；新增 names 模式体积测试。
+`BUNDLED_LISTING_BUDGET` CI 测试不变（它渲染 full 模式）。names 模式体积以实测
+验证（见验收），不新增 CI 体积钉。
 
 ## 关键设计决策
 
@@ -169,17 +170,21 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
 
 ## 涉及文件
 
-- `packages/cli/src/config/settingsSchema.ts` —— `skills.listing`。
+- `packages/cli/src/config/settingsSchema.ts` —— `skills.listing` / `disabledLevels`
+  改为从提取模块 spread（体积棘轮）。
+- `packages/cli/src/config/skill-settings-schema.ts` —— 提取的 `listing` +
+  `disabledLevels` 定义（新增）。
 - `packages/cli/src/config/config.ts` —— `loadCliConfig` 映射。
 - `packages/core/src/config/config.ts` —— `ConfigParameters` + `getSkillListingMode`。
-- `packages/core/src/tools/skill-utils.ts` —— 渲染器 `namesOnly` 模式。
-- `packages/core/src/core/environmentContext.ts` —— `buildAvailableSkillsReminder` 模式 + 指引。
-- `packages/core/src/tools/skill.ts` —— `query` 参数、校验、execute 分支、描述句。
-- `settings.schema.json` —— 重新生成。
-- 测试：`skill.test.ts`、`environmentContext.test.ts`、`contextCommand.test.ts`、
-  `bundled-skills.integration.test.ts`（names 体积）、settings schema 测试。
-- 文档：`docs/users/features/context-cost.md`、`getting-started-extensions.md`
-  （~55 token/条 的口径）。
+- `packages/core/src/tools/skill-utils.ts` —— 渲染器 `namesOnly` 模式 +
+  `searchSkillEntries`（大小写不敏感 `select:`、去引号）。
+- `packages/core/src/core/environmentContext.ts` —— `buildAvailableSkillsReminder`
+  模式 + 指引；bundled generated-UI entry 正则改为形状无关。
+- `packages/core/src/tools/skill.ts` —— `query` 参数、校验、execute 分支、描述句、
+  query 回显 sanitization。
+- `settings.schema.json` —— 重新生成（提取前后逐字节一致）。
+- 测试：`skill-utils.listing.test.ts`（新增）、`skill.test.ts`、
+  `environmentContext.test.ts`、core `config.test.ts`、cli `config.test.ts`。
 
 ## 约束
 
@@ -200,16 +205,21 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
 
 ## 验证计划
 
-- **单元：** 渲染器模式（骨架、转义、排序）；query 语法（`select:` / 关键词 /
-  `select:*` / 上限 / 成员资格过滤 / 转义）；校验（skill vs query）；设置管线；
-  names 快照下的去重；names 块上的 `/context` 正则；追加指引后的 opener 谓词。
+- **单元：** 渲染器模式（骨架、转义、排序）；query 语法（大小写不敏感 `select:` +
+  去引号 / 关键词 / `select:*` / 上限 / 排序夹具）；query 成员资格不变量
+  （disabled / hidden / path-gated 不泄漏）与 query 回显 sanitization；校验
+  （skill vs query）；core Config 档位 + 派生继承；cli `loadCliConfig` 映射
+  （默认 names、full opt-out、bare/safe full）；names 模式 generated-UI
+  enable/disable 投影；names 快照下的去重；names 块上的 `/context` 正则；追加
+  指引后的 opener 谓词。
 - **E2E**（计划在 `.qwen/e2e-tests/skill-listing-on-demand.md`）：基线全局 `qwen`
   （full 列表字节）vs 本地构建（names 字节、query 往返、调用、`/context` 行、
   resume/compaction 不重复宣告、`full` 模式逐字节一致）。
 
 ## 验收标准
 
-- 35 个 skill 参考集，names 模式启动列表 **≤ 2,000 字符**（在实现基点上实测）。
+- 实现基点实测：33-skill 工作区 names 模式启动列表 1,816 渲染字符；`/context`
+  Skills 类目 4.5k → 1.1k tokens（PR 内改前/改后 TUI 证据）。达成 ≤ 2,000 字符目标。
 - `query` `select:` / 关键词 / `select:*` 返回正确的全量条目；调用不受影响。
 - `/context` 把 names 列表计入 `skills` 并带逐条行。
 - resume/compaction：不重复宣告启动 skill。

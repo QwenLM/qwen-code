@@ -1779,6 +1779,60 @@ describe('projectBundledGeneratedUiSkill', () => {
       expect(getSkillManager).not.toHaveBeenCalled();
     },
   );
+
+  it('projects names-only startup history according to the generated-UI setting', async () => {
+    const bundled: AvailableSkillEntry = {
+      name: 'generated-ui',
+      description: 'Render cards <with controls>',
+      level: 'bundled',
+    };
+    const remaining: AvailableSkillEntry[] = [
+      { name: 'generated-ui', description: 'Project skill', level: 'project' },
+      { name: 'reports', description: 'Build reports', level: 'bundled' },
+    ];
+    const getSkillManager = vi.fn().mockReturnValue({});
+    const getBundledGeneratedUiStatus = vi.fn().mockReturnValue({
+      enabled: false,
+    });
+    const config = {
+      getSkillManager,
+      getBundledGeneratedUiStatus,
+      getBundledGeneratedUiSkillsDir: () => '/bundled',
+      getSkillListingMode: () => 'names',
+    } as unknown as Config;
+    const renderStartup = async (entries: AvailableSkillEntry[]) => {
+      vi.mocked(collectAvailableSkillEntries).mockResolvedValueOnce({
+        availableSkills: [],
+        pendingConditionalSkillNames: new Set(),
+        modelInvocableCommands: [],
+        entries,
+      });
+      return (await buildAvailableSkillsReminder(config))!.reminder;
+    };
+    const stored = await renderStartup([bundled, ...remaining]);
+    const filtered = await renderStartup(remaining);
+    const history = [userText(stored), userText('Resume work')];
+
+    // Names-only skeleton: no description/location to anchor on.
+    expect(stored).toContain(
+      '<skill>\n<name>\ngenerated-ui\n</name>\n</skill>',
+    );
+    expect(stored).not.toContain('Render cards');
+    expect(isSkillListingReminder(stored)).toBe(true);
+
+    // Disabled: the names-only bundled entry is scrubbed, not left advertising.
+    expect(projectBundledGeneratedUiSkill(history, config)).toEqual([
+      userText(filtered),
+      userText('Resume work'),
+    ]);
+
+    // Enabled: the names-only listing is recognized, so no spurious per-request
+    // "became available" delta is appended.
+    getSkillManager.mockClear();
+    getBundledGeneratedUiStatus.mockReturnValue({ enabled: true });
+    expect(projectBundledGeneratedUiSkill(history, config)).toBe(history);
+    expect(getSkillManager).not.toHaveBeenCalled();
+  });
 });
 
 describe('isSkillListingReminder (#12235)', () => {

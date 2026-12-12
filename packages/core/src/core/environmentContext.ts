@@ -332,9 +332,11 @@ export function isSkillListingReminder(text: string): boolean {
 }
 
 // Match the name and location so the same pattern handles histories whose
-// descriptions still end in " (bundled)".
+// descriptions still end in " (bundled)". The description/location group is
+// optional so the names-only listing tier (no description/location) is matched
+// by the same pattern in both the enable-probe and the disable-scrub.
 const BUNDLED_GENERATED_UI_SKILL_ENTRY = new RegExp(
-  `<skill>\n<name>\n${BUNDLED_GENERATED_UI_SKILL}\n</name>\n<description>\n[^<]*</description>\n<location>\nbundled\n</location>\n</skill>\n`,
+  `<skill>\n<name>\n${BUNDLED_GENERATED_UI_SKILL}\n</name>\n(?:<description>\n[^<]*</description>\n<location>\nbundled\n</location>\n)?</skill>\n`,
 );
 
 export function omitBundledGeneratedUiSkill(part: Part): Part {
