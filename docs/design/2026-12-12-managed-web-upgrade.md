@@ -6,6 +6,8 @@
 
 Proposed for a single Linux systemd deployment. The daemon updater targets the wrong process. A Managed Web Shell control instead checks the highest operator-approved staged release and confirms downtime for all tenants. No remote downloads, Kubernetes, automatic downgrade or tenant privileges.
 
+Only a trusted host setting `enableDeploymentUpgrade={true}` on `ManagedAgentWebShell` or `WebShell`, or literal `true` in the same-origin `/managed/boot` response, opts in. Otherwise neither layout mounts the control or probes upgrade status. Disabling it stops polling, not an accepted job. This is not authorization.
+
 ## Boundary and recovery
 
 The reverse proxy authorizes deployment administrators independently of session identity. It forwards only status and apply to a dedicated systemd Unix socket outside the control plane. The distribution runner runs fixed hooks and the existing upgrade command. Preflight must reject incompatible schema, configuration or Harness before drain. Keep the management path reachable during maintenance. Persist progress outside the release directory; interruption requires operator recovery, never automatic replay.

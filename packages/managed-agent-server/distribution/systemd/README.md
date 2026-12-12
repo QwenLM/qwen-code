@@ -9,6 +9,8 @@ path and user before enabling them.
 
 ## Optional: upgrade the host from Managed Web Shell
 
+Pass `enableDeploymentUpgrade={true}` to `ManagedAgentWebShell` or `WebShell` only on the administrator site. For standalone deployments a trusted gateway can add `"enableDeploymentUpgrade": true` to the same-origin `/managed/boot` response. Omission or `false` hides the control and makes no upgrade requests. This does not replace proxy authentication.
+
 Trusted single-host administration sites only. Downtime affects all tenants. This grants the proxy authority to trigger root operations, never ordinary sessions, workspace processes or client-supplied identity headers. Isolate untrusted same-origin content. Disabled by default.
 
 1. Use `/opt/qwen-managed-agent` for the live installation. As root, verify the release and matching Harness offline and publish the extracted directory atomically at `/opt/qwen-managed-agent-candidates/<version>/` with `manifest.json` at its root. Publication authorizes execution. No in-place changes, non-root writers or references to untrusted files. Use SemVer such as `0.1.0-alpha.1` or `x.y.z` without build metadata.

@@ -6,6 +6,8 @@
 
 ## 可选：从 Managed Web Shell 升级整机
 
+仅在管理员站点为 `ManagedAgentWebShell` 或 `WebShell` 传入 `enableDeploymentUpgrade={true}`。独立部署可由可信网关在同源 `/managed/boot` 响应中添加 `"enableDeploymentUpgrade": true`。省略或设为 `false` 时不显示入口，也不请求升级接口。该开关不替代代理鉴权。
+
 仅用于可信的单机管理站点。升级会影响所有租户。以下配置让反向代理有权触发 root 操作；不能把权限授予普通会话、工作区进程或客户端传入的身份头。必须隔离不可信的同源内容。默认不启用。
 
 1. 锁定 `/opt/qwen-managed-agent` 为实际安装路径。由 root 离线校验新版及配套 Harness，在 `/opt/qwen-managed-agent-candidates/<version>/` 原子发布解压后的发行目录，根部含 `manifest.json`。发布即授权执行；禁止就地修改、非 root 写入或指向非可信文件。使用不带构建元数据的语义版本，如 `0.1.0-alpha.1` 或 `x.y.z`。
