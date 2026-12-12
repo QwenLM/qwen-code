@@ -218,20 +218,23 @@ export function sanitizeProviderBaseUrl(baseUrl: string): string {
   const authorityAtIndex =
     authorityAt === -1 ? -1 : authorityStart + authorityAt;
 
+  // A numeric prefix can be a port or part of an unescaped password.
+  // Decide before parsing: an out-of-range port throws, but is just as
+  // ambiguous when deciding whether a URL is safe to copy into settings.
+  if (
+    authorityAt === -1 &&
+    /:\d+$/.test(baseUrl.slice(authorityStart, authorityEnd)) &&
+    /^[/?#][^/?#@\s]+@/.test(baseUrl.slice(authorityEnd))
+  ) {
+    return scheme[0] + '<redacted>';
+  }
+
   try {
     const parsed = new URL(baseUrl);
     if (parsed.username || parsed.password) {
       return authorityAtIndex >= authorityStart
         ? stripAt(authorityAtIndex)
         : scheme[0] + '<redacted>';
-    }
-    // A numeric prefix can be a port or part of an unescaped password.
-    // Do not publish an ambiguous path or query as a known endpoint.
-    if (
-      /:\d+$/.test(baseUrl.slice(authorityStart, authorityEnd)) &&
-      /^[/?#][^/?#@\s]+@/.test(baseUrl.slice(authorityEnd))
-    ) {
-      return scheme[0] + '<redacted>';
     }
     return baseUrl;
   } catch {

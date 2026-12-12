@@ -1717,6 +1717,22 @@ describe('createWorkspaceProvidersStatusProvider', () => {
       'https://api.example:8443/v1 admin@example.com',
     ],
     ['https://user:1234 5678@host.example/v1', 'https://<redacted>'],
+    ['https://user:1234 5678 90@host.example/v1', 'https://<redacted>'],
+    ['https://user:1 2 3@host.io/v1', 'https://<redacted>'],
+    ['https://user:123 a b@host.io/v1', 'https://<redacted>'],
+    ['https://user:99999/sample@host.io/v1', 'https://<redacted>'],
+    [
+      'https://user:Zm9v/YmFy@api.host.com/v1 — contact support@corp.com',
+      'https://api.host.com/v1 — contact support@corp.com',
+    ],
+    [
+      'https://user:pass#frag@api.host.com/v1 (mail admin@corp.com)',
+      'https://api.host.com/v1 (mail admin@corp.com)',
+    ],
+    [
+      'https://user:pass?frag@api.host.com/v1 admin@corp.com',
+      'https://api.host.com/v1 admin@corp.com',
+    ],
     ['https://vault:8200 placeholder@host.example/v1', 'https://<redacted>'],
     ['https://user:2024/sample@host.example/v1', 'https://<redacted>'],
     ['https://user:123?sample@host.example', 'https://<redacted>'],

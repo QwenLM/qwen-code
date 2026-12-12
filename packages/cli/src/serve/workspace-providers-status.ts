@@ -610,7 +610,12 @@ function readWarningUrl(
   const prefix = text.slice(0, space);
   const wordEnd = textStart + space;
   const complete = URL.canParse(marker + prefix);
-  if (complete && /[/?#]/.test(prefix)) return render(wordEnd);
+  // A raw /, ? or # in a password can make this token unparseable.
+  // Once it already contains the closing @, sanitize the token alone:
+  // a later address in the warning must never replace the endpoint.
+  if (/[/?#]/.test(prefix) && (complete || prefix.includes('@'))) {
+    return render(wordEnd);
+  }
 
   // A pasted credential may contain spaces on either side of its colon.
   // A later colon in a separate sentence is outside the URL.
@@ -621,11 +626,19 @@ function readWarningUrl(
   const colonAfterSpace =
     /^[^\s/?#@:'"`<>]+$/.test(prefix) && /^:\s*[^\s/?#@]+$/.test(beforeAt);
   const startsCredential = /^[^\s/?#@:'"`<>]+:/.test(prefix) || colonAfterSpace;
-  if (
-    !startsCredential ||
-    (complete && !colonAfterSpace && /[\s/?#]/.test(beforeAt))
-  ) {
-    return render(wordEnd);
+  if (!startsCredential) return render(wordEnd);
+
+  // A bare numeric port can also be the start of a pasted password.
+  // Whitespace alone cannot bound it, even across several words. Keep
+  // explicitly separated prose outside the URL.
+  if (complete && !colonAfterSpace) {
+    const numericPrefix = /:\d+$/.test(prefix) && !prefix.includes('@');
+    if (
+      /^[—–-]\s/.test(beforeAt) ||
+      (!numericPrefix && /[\s/?#]/.test(beforeAt))
+    ) {
+      return render(wordEnd);
+    }
   }
 
   const hostEnd = rest.slice(at + 1).search(/\s/);
