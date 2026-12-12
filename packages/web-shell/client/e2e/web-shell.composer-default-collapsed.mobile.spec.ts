@@ -1,0 +1,411 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { expect, test, type Page, type TestInfo } from './utils/test';
+import {
+  assistantTextEvent,
+  createWebShellDaemonScenario,
+  installMockDaemon,
+  replayCompleteEvent,
+  turnCompleteEvent,
+  userTextEvent,
+  type MockDaemonController,
+  type WebShellDaemonScenario,
+} from './utils/mockDaemon';
+
+const COMPOSER_TEXTAREA = 'textarea[data-web-shell-composer-editor]';
+
+async function installScenario(
+  page: Page,
+  scenario: WebShellDaemonScenario,
+  testInfo: TestInfo,
+): Promise<MockDaemonController> {
+  return installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+}
+
+async function completeReplay(
+  page: Page,
+  daemon: MockDaemonController,
+  sessionId?: string,
+  replayedCount = 0,
+): Promise<void> {
+  const connection = await daemon.sse.waitForConnection(sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: connection.sessionId,
+      replayedCount,
+    }),
+  );
+  await expect(page.getByText('Loading...')).toHaveCount(0);
+}
+
+function boxesOverlap(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+): boolean {
+  return (
+    a.x < b.x + b.width - 1 &&
+    a.x + a.width > b.x + 1 &&
+    a.y < b.y + b.height - 1 &&
+    a.y + a.height > b.y + 1
+  );
+}
+
+test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, keeps empty and simple views expanded, and reapplies across session switches @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const populatedEvents = [
+    userTextEvent(
+      'Can you summarize how defaultMobileComposerCollapsed works on mobile touch sessions?',
+      { id: 1 },
+    ),
+    assistantTextEvent(
+      [
+        'Here is how `defaultMobileComposerCollapsed` behaves on mobile touch browsers:',
+        '',
+        '1. **Populated sessions**: Opens directly in the collapsed reading state (bottom-right expand button) on first paint without flashing the 3-row touch composer.',
+        '2. **Empty / new chats**: Keeps the composer expanded so you can immediately type your first prompt.',
+        '3. **Session navigation**: Re-applies the collapsed default when switching into another populated session via the sidebar, and expands when opening a new chat or running `/clear`.',
+        '4. **Safety guards**: Preserves auto-expand for blocking alerts, approval overlays, queued prompt edits, and desktop / `simple` views.',
+        '',
+        '```tsx',
+        '<WebShellWithProviders',
+        '  baseUrl={daemonUrl}',
+        '  defaultMobileComposerCollapsed',
+        '/>',
+        '```',
+      ].join('\n'),
+      { id: 2 },
+    ),
+    turnCompleteEvent('prompt-default-collapsed-1', { id: 3 }),
+  ];
+
+  // Baseline (defaultMobileComposerCollapsed omitted) starts expanded.
+  const expandedScenario = createWebShellDaemonScenario({
+    sessionId: 'sess-default-expanded',
+    events: populatedEvents,
+  });
+  const expandedDaemon = await installScenario(
+    page,
+    expandedScenario,
+    testInfo,
+  );
+  await page.goto(
+    `/e2e/composer-layout-harness.html?sidebar=true&tags=false&sessionId=${expandedScenario.sessionId}`,
+  );
+  await completeReplay(page, expandedDaemon, expandedScenario.sessionId);
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+  const expandedMessageListHeight = (await page
+    .locator('[data-web-shell-message-list]')
+    .boundingBox())!.height;
+  await page.screenshot({
+    path: testInfo.outputPath('default-expanded-populated.png'),
+  });
+
+  // Opt-in defaultMobileComposerCollapsed=true starts directly collapsed on a
+  // populated touch session, reclaiming reading height, and reapplies when
+  // navigating to another populated session via sidebar.
+  const collapsedScenario = createWebShellDaemonScenario({
+    sessionId: 'sess-default-collapsed-1',
+    events: populatedEvents,
+    sessions: [
+      {
+        sessionId: 'sess-default-collapsed-1',
+        workspaceCwd: '/tmp/qwen-web-shell-e2e',
+        displayName: 'First populated session',
+        updatedAt: '2026-12-10T10:00:00Z',
+        clientCount: 1,
+      },
+      {
+        sessionId: 'sess-default-collapsed-2',
+        workspaceCwd: '/tmp/qwen-web-shell-e2e',
+        displayName: 'Second populated session',
+        updatedAt: '2026-12-10T09:00:00Z',
+        clientCount: 0,
+      },
+    ],
+  });
+  const collapsedDaemon = await installScenario(
+    page,
+    collapsedScenario,
+    testInfo,
+  );
+  // Gate the initial /load response so we prove first-paint collapsed
+  // rendering *during* async transcript load (zero expand->collapse flicker).
+  let markInitialLoadSeen!: () => void;
+  const initialLoadSeen = new Promise<void>((resolve) => {
+    markInitialLoadSeen = resolve;
+  });
+  let releaseInitialLoad!: () => void;
+  const initialLoadGate = new Promise<void>((resolve) => {
+    releaseInitialLoad = resolve;
+  });
+  await page.route(
+    `**/session/${collapsedScenario.sessionId}/load`,
+    async (route) => {
+      markInitialLoadSeen();
+      await initialLoadGate;
+      await route.fallback();
+    },
+    { times: 1 },
+  );
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await page.goto(
+    `/e2e/composer-layout-harness.html?defaultMobileComposerCollapsed=true&sidebar=true&tags=false&sessionId=${collapsedScenario.sessionId}`,
+  );
+  await initialLoadSeen;
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  releaseInitialLoad();
+  await completeReplay(page, collapsedDaemon, collapsedScenario.sessionId);
+
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  const collapsedMessageListHeight = (await page
+    .locator('[data-web-shell-message-list]')
+    .boundingBox())!.height;
+  expect(
+    collapsedMessageListHeight - expandedMessageListHeight,
+  ).toBeGreaterThan(120);
+  await page.screenshot({
+    path: testInfo.outputPath('default-collapsed-populated.png'),
+  });
+
+  // Tapping Expand restores the full composer without pulling focus.
+  await expandButton.tap();
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(textarea).not.toBeFocused();
+  await page.screenshot({
+    path: testInfo.outputPath('default-collapsed-expanded-on-tap.png'),
+  });
+
+  // Switching to another populated session via sidebar reapplies collapsed default.
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  await expect(sidebar).toBeVisible();
+  await sidebar.getByText('Second populated session').first().tap();
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+
+  // Switching to a fresh empty session expands the composer.
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  await expect(sidebar).toBeVisible();
+  await sidebar.getByRole('button', { name: 'New session' }).first().tap();
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page
+        .getByText('Welcome to')
+        .evaluate((el) => Number(getComputedStyle(el).opacity)),
+    )
+    .toBe(1);
+  await page.screenshot({
+    path: testInfo.outputPath('default-collapsed-empty-session.png'),
+  });
+
+  // Empty welcome view with defaultMobileComposerCollapsed=true starts expanded.
+  const emptyScenario = createWebShellDaemonScenario({ events: [] });
+  const emptyDaemon = await installScenario(page, emptyScenario, testInfo);
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&defaultMobileComposerCollapsed=true&tags=false',
+  );
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+
+  // Existing session whose transcript loads empty settles into expanded once
+  // replay completes.
+  await page.goto(
+    `/e2e/composer-layout-harness.html?defaultMobileComposerCollapsed=true&tags=false&sessionId=${emptyScenario.sessionId}`,
+  );
+  await completeReplay(page, emptyDaemon, emptyScenario.sessionId);
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+
+  // composerVariant=simple ignores defaultMobileComposerCollapsed=true.
+  const simpleScenario = createWebShellDaemonScenario({
+    sessionId: 'sess-default-collapsed-simple',
+    events: populatedEvents,
+  });
+  const simpleDaemon = await installScenario(page, simpleScenario, testInfo);
+  await page.goto(
+    `/e2e/composer-layout-harness.html?composerVariant=simple&defaultMobileComposerCollapsed=true&tags=false&sessionId=${simpleScenario.sessionId}`,
+  );
+  await completeReplay(page, simpleDaemon, simpleScenario.sessionId);
+  await expect(
+    page.locator('[data-web-shell-composer-variant="simple"]'),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+});
+
+test('defaultMobileComposerCollapsed="always" starts empty/welcome views collapsed with bottom-right FAB anchored cleanly in standalone and custom-footer layouts @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const emptyScenario = createWebShellDaemonScenario({ events: [] });
+  await installScenario(page, emptyScenario, testInfo);
+
+  // 1) Standalone empty welcome view opens collapsed with FAB anchored to the
+  //    bottom-right corner (not floating over the centered welcome heading).
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyChat=true&sidebar=true&defaultMobileComposerCollapsed=always&tags=false',
+  );
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  await expect
+    .poll(() =>
+      page
+        .getByText('Welcome to')
+        .evaluate((el) => Number(getComputedStyle(el).opacity)),
+    )
+    .toBe(1);
+  const standaloneExpandBox = (await expandButton.boundingBox())!;
+  const headingBox = (await page.getByText('Welcome to').boundingBox())!;
+  expect(standaloneExpandBox.y).toBeGreaterThan(700);
+  expect(
+    standaloneExpandBox.y + standaloneExpandBox.height,
+  ).toBeLessThanOrEqual(844);
+  expect(boxesOverlap(standaloneExpandBox, headingBox)).toBe(false);
+  await page.screenshot({
+    path: testInfo.outputPath(
+      'default-always-welcome-standalone-collapsed.png',
+    ),
+  });
+
+  // Tapping Expand restores the composer on welcome without focusing textarea,
+  // and slot-6 Hide input re-collapses cleanly.
+  await expandButton.tap();
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(textarea).not.toBeFocused();
+  const collapseButton = page.locator(
+    '[data-web-shell-mobile-collapse-composer]',
+  );
+  await expect(collapseButton).toBeVisible();
+  await collapseButton.tap();
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+
+  // 2) Embedded mobile welcome layout (mobileWelcomeFooterMiddle + customFooter
+  //    + bottomStatusItems): FAB stays inside viewport right above customFooter
+  //    and below bottomStatusItems, with zero overlap.
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&customFooter=true&defaultMobileComposerCollapsed=always&tags=false',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  const welcomeHeader = page.locator('[data-e2e-mobile-welcome-header]');
+  const welcomeFooter = page.locator(
+    '[data-e2e-mobile-welcome-footer]:visible',
+  );
+  const customFooter = page.locator('[data-e2e-custom-footer]');
+  const bottomStatus = page.getByText('Bottom status item');
+  await expect(welcomeHeader).toBeVisible();
+  await expect(welcomeFooter).toBeVisible();
+  await expect(customFooter).toBeVisible();
+  await expect(bottomStatus).toBeVisible();
+  await expect
+    .poll(() =>
+      expandButton.evaluate((el) => Number(getComputedStyle(el).opacity)),
+    )
+    .toBe(1);
+  const rectOf = (locator: ReturnType<typeof page.locator>) =>
+    locator.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height };
+    });
+  const welcomeHeaderBox = await rectOf(welcomeHeader);
+  const welcomeFooterBox = await rectOf(welcomeFooter);
+  const customFooterBox = await rectOf(customFooter);
+  const bottomStatusBox = await rectOf(bottomStatus);
+  const embeddedExpandBox = await rectOf(expandButton);
+  for (const box of [
+    welcomeHeaderBox,
+    welcomeFooterBox,
+    customFooterBox,
+    bottomStatusBox,
+    embeddedExpandBox,
+  ]) {
+    expect(box.width).toBeGreaterThan(0);
+    expect(box.height).toBeGreaterThan(0);
+  }
+  expect(embeddedExpandBox.y).toBeGreaterThan(600);
+  expect(embeddedExpandBox.y + embeddedExpandBox.height).toBeLessThanOrEqual(
+    customFooterBox.y + 1,
+  );
+  expect(bottomStatusBox.y + bottomStatusBox.height).toBeLessThanOrEqual(
+    embeddedExpandBox.y + 1,
+  );
+  expect(boxesOverlap(embeddedExpandBox, welcomeHeaderBox)).toBe(false);
+  expect(boxesOverlap(embeddedExpandBox, welcomeFooterBox)).toBe(false);
+  expect(boxesOverlap(embeddedExpandBox, customFooterBox)).toBe(false);
+  expect(boxesOverlap(embeddedExpandBox, bottomStatusBox)).toBe(false);
+  await page.screenshot({
+    path: testInfo.outputPath('default-always-welcome-collapsed.png'),
+  });
+
+  // 3) Card-rich welcome showcase (modeled after embedded host scenario cards):
+  //    compare expanded welcome (`true`) vs collapsed welcome (`'always'`) and
+  //    verify zero overlap between the card deck and the bottom-right FAB.
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&welcomeShowcase=true&defaultMobileComposerCollapsed=true&sidebar=true&tags=false',
+  );
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(welcomeFooter).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath('default-always-welcome-cards-expanded.png'),
+  });
+
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&welcomeShowcase=true&defaultMobileComposerCollapsed=always&sidebar=true&tags=false',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  await expect(welcomeHeader).toBeVisible();
+  await expect(welcomeFooter).toBeVisible();
+  await expect
+    .poll(() =>
+      expandButton.evaluate((el) => Number(getComputedStyle(el).opacity)),
+    )
+    .toBe(1);
+  const showcaseHeaderBox = await rectOf(welcomeHeader);
+  const showcaseFooterBox = await rectOf(welcomeFooter);
+  const showcaseExpandBox = await rectOf(expandButton);
+  const floatingMenuBox = await rectOf(
+    page.locator('button[class*="hamburgerButtonFloating"]'),
+  );
+  expect(boxesOverlap(showcaseExpandBox, showcaseHeaderBox)).toBe(false);
+  expect(boxesOverlap(showcaseExpandBox, showcaseFooterBox)).toBe(false);
+  expect(boxesOverlap(floatingMenuBox, showcaseHeaderBox)).toBe(false);
+  expect(
+    showcaseFooterBox.y - (showcaseHeaderBox.y + showcaseHeaderBox.height),
+  ).toBeLessThan(36);
+  await page.screenshot({
+    path: testInfo.outputPath('default-always-welcome-cards-collapsed.png'),
+  });
+});

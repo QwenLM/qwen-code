@@ -111,7 +111,7 @@
 - `packages/web-shell/client/App.module.css` — 新增悬浮展开入口样式、草稿圆点角标、运行态旋转环（含减少动态效果回退）、`.btwPanel` 收起态底部留白、空态 `.footerCollapsedEmpty` / `.mobileWelcomeGroupCollapsed` 锚定样式，以及 `.bottomPanels` / `.scrollToBottomLayer` 的收起态偏移规则。
 - `packages/web-shell/client/hooks/useComposerCore.ts` — 在不支持 CSS `field-sizing: content` 的浏览器上通过按元素复用的 `ResizeObserver` 在从 `display: none` 展开时重同步多行触控文本框高度。
 - `packages/web-shell/client/i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、`i18n-ru-part2.ts`、`i18n/ar-interactive.ts`、`i18n.test.ts` — 补齐 `composerMobile.*` 收起/展开文案键的五语言翻译与一致性测试。
-- `packages/web-shell/client/components/ChatEditor.test.tsx`、`packages/web-shell/client/hooks/useMobileComposerCollapse.test.tsx`、`packages/web-shell/client/AppPresentation.test.tsx`、`packages/web-shell/client/App.css.test.ts`、`packages/web-shell/client/hooks/useComposerCore.mobile.dom.test.tsx`、`packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts` — 单元测试、样式契约守卫与移动端 Playwright E2E 覆盖。
+- `packages/web-shell/client/components/ChatEditor.test.tsx`、`packages/web-shell/client/hooks/useMobileComposerCollapse.test.tsx`、`packages/web-shell/client/AppPresentation.test.tsx`、`packages/web-shell/client/AppPresentation.mobile-composer-collapse.test.tsx`、`packages/web-shell/client/App.css.test.ts`、`packages/web-shell/client/hooks/useComposerCore.mobile.dom.test.tsx`、`packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts`、`packages/web-shell/client/e2e/web-shell.composer-default-collapsed.mobile.spec.ts` — 单元测试、样式契约守卫与移动端 Playwright E2E 覆盖。
 - `packages/web-shell/README.md`、`docs/design/web-shell-mobile-composer-collapse.md` 与 `docs/design/web-shell-mobile-composer-collapse.zh-CN.md` — 宿主接入文档与中英双语设计文档。
 
 ## 约束与风险
@@ -122,8 +122,8 @@
 ## 验证计划与验收标准
 
 1. **第 6 槽状态切换（`ChatEditor.test.tsx`）**：失焦且传入 `onCollapseComposer` 时渲染可用的 `Hide input` 按钮（即使 `disabled=true` 也可用），点击时关闭已打开的 slash/`@`/历史搜索面板且不重新聚焦，并调用 `onCollapseComposer`；聚焦时显示 `Hide keyboard`；失焦且未传回调时保持不可见占位符。
-2. **状态生命周期与数据保留（`useMobileComposerCollapse.test.tsx`、`AppPresentation.test.tsx`、`App.css.test.ts`）**：收起后隐藏输入框与 `ComposerUsageStats`，仅显示右下角展开按钮（绝不渲染收起态停止按钮）；保留草稿文本与附件并展示草稿圆点角标；运行态在展开按钮上展示不可交互的运行环并更新 `aria-label`；审批卡片激活时临时隐藏悬浮入口并在审批结束后恢复；按 `defaultMobileComposerCollapsed` 驱动切换与初始默认态（`false` 自动展开，`true` 在打开已有会话时含异步加载窗口在内从首帧即收起并在空白会话或 `/clear` 展开，`'always'` 连欢迎/空白页也默认并保持收起），支持运行期 prop 对称切换，并在阻断告警及显式写入输入框的动作时自动展开。
-3. **移动端浏览器 E2E（`web-shell.composer.mobile.spec.ts`）**：
+2. **状态生命周期与数据保留（`useMobileComposerCollapse.test.tsx`、`AppPresentation.test.tsx`、`AppPresentation.mobile-composer-collapse.test.tsx`、`App.css.test.ts`）**：收起后隐藏输入框与 `ComposerUsageStats`，仅显示右下角展开按钮（绝不渲染收起态停止按钮）；保留草稿文本与附件并展示草稿圆点角标；运行态在展开按钮上展示不可交互的运行环并更新 `aria-label`；审批卡片激活时临时隐藏悬浮入口并在审批结束后恢复；按 `defaultMobileComposerCollapsed` 驱动切换与初始默认态（`false` 自动展开，`true` 在打开已有会话时含异步加载窗口在内从首帧即收起并在空白会话或 `/clear` 展开，`'always'` 连欢迎/空白页也默认并保持收起），支持运行期 prop 对称切换，并在阻断告警及显式写入输入框的动作时自动展开。
+3. **移动端浏览器 E2E（`web-shell.composer.mobile.spec.ts`、`web-shell.composer-default-collapsed.mobile.spec.ts`）**：
    - 有消息的移动端会话收起输入框后，消息列表可视高度至少增加 150px。
    - 320px 视口下编辑栏 7 键仍严格单行且无水平溢出。
    - 回合运行期间，收起态仅展示带运行环的展开按钮（无停止按钮），与 `scrollToBottomButton`、`TodoPanel`、`/btw` 以及最末一条消息均无几何重叠，点展开（不聚焦文本框）后可通过输入框内停止按钮正常中止回合。
