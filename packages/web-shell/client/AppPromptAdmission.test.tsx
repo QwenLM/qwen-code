@@ -4706,7 +4706,7 @@ describe('App session callbacks', () => {
     consoleError.mockRestore();
   });
 
-  it('refreshes side-task archive eligibility when the menu opens', async () => {
+  it('refreshes active side-task archive eligibility without reloading the archive on menu open', async () => {
     mockConnection.capabilities.features = [
       'session_side_task',
       'session_archive',
@@ -4773,10 +4773,8 @@ describe('App session callbacks', () => {
     });
     await flush();
     expect(activeRequests.length).toBeGreaterThan(activeRequestCount);
-    expect(archivedRequests.length).toBeGreaterThan(archivedRequestCount);
+    expect(archivedRequests.length).toBe(archivedRequestCount);
     const refreshedActiveRequests = activeRequests.slice(activeRequestCount);
-    const refreshedArchivedRequests =
-      archivedRequests.slice(archivedRequestCount);
     await act(async () => {
       for (const request of refreshedActiveRequests) {
         request.resolve([
@@ -4789,11 +4787,9 @@ describe('App session callbacks', () => {
           },
         ]);
       }
-      for (const request of refreshedArchivedRequests) request.resolve([]);
-      await Promise.all([
-        ...refreshedActiveRequests.map((request) => request.promise),
-        ...refreshedArchivedRequests.map((request) => request.promise),
-      ]);
+      await Promise.all(
+        refreshedActiveRequests.map((request) => request.promise),
+      );
     });
     await flush();
     expect(testState.latestArtifactPanelProps?.sideTasks).toEqual([
