@@ -3354,6 +3354,7 @@ export function createSessionControlPlane(
       return;
     }
     entry.activeWorkCloseInFlight = true;
+    const graceStampAtStart = entry.promptSettledAt;
     try {
       if (!(await confirmChildUnheld(entry, opts.allowCondemnedOwnerClose))) {
         return;
@@ -3389,6 +3390,17 @@ export function createSessionControlPlane(
       });
     } finally {
       entry.activeWorkCloseInFlight = false;
+      // The grace deadline can expire inside the probe window. That expiry
+      // no-ops against the in-flight flag yet consumes the stamp, so without
+      // this re-evaluation a refused probe strands the session until the
+      // idle-TTL reaper. Fires at most once per probe: the stamp is null after.
+      if (
+        graceStampAtStart !== null &&
+        entry.promptSettledAt === null &&
+        byId.get(entry.sessionId) === entry
+      ) {
+        void maybeCloseIdleSession(entry, 'prompt_settled_after_probe');
+      }
     }
   }
 

@@ -95,7 +95,7 @@
 - 合格候选按 `lastActiveAt` 升序排列（最久未活跃优先），相同时按 `createdAt`、`sessionId` 确定性决胜。
 - 选中最旧候选后调用 `closeIfChildUnheld(candidate, { trigger: 'max_sessions_eviction', closeReason: 'max_sessions_eviction', allowCondemnedOwnerClose: true })`：
   - 完全复用 idle reaper 的子进程关闭门控契约（`qwen/control/session/close` 携带 `onlyIfUnheld: true`），若子进程存在运行中的后台 shell、subagent、cron 或 goal 任务，子进程原子拒绝关闭，绝不误杀运行中任务。
-  - 探测被拒绝后会话仍然存活且可订阅：`subscribeEvents` 只在 `entry.closing` 置位（真正开始拆除）时拒绝，绝不在 `activeWorkCloseInFlight` 仅标记一次尚未答复的探测期间拒绝。`session_closing` 会渲染为 404，而 `EventSource` 与 web-shell provider 把 404 当作终态，因此在探测期间拒绝会让一个被子进程保留下来的会话被永久放弃。探测期间到达的订阅同样不取消 prompt-settled 延迟关闭定时器：`activeWorkCloseInFlight` 置位期间对应的断连无法重挂它（`onLastSubscriberRemoved` 提前返回），此时取消会让探测被拒后存活的会话一直拖到 30 分钟空闲 TTL 回收器，而不是按配置的宽限窗关闭。探测被批准时由拆除流程自己清除该定时器。
+  - 探测被拒绝后会话仍然存活且可订阅：`subscribeEvents` 只在 `entry.closing` 置位（真正开始拆除）时拒绝，绝不在 `activeWorkCloseInFlight` 仅标记一次尚未答复的探测期间拒绝。`session_closing` 会渲染为 404，而 `EventSource` 与 web-shell provider 把 404 当作终态，因此在探测期间拒绝会让一个被子进程保留下来的会话被永久放弃。探测期间到达的订阅同样不取消 prompt-settled 延迟关闭定时器：`activeWorkCloseInFlight` 置位期间对应的断连无法重挂它（`onLastSubscriberRemoved` 提前返回），此时取消会让探测被拒后存活的会话一直拖到 30 分钟空闲 TTL 回收器，而不是按配置的宽限窗关闭。探测被批准时由拆除流程自己清除该定时器。宽限截止恰好落在探测窗*之内*时，到期回调会因在飞标志而空转、却仍消费掉 stamp，因此探测的拒绝路径会补做一次空闲判定重估——每次探测至多一次（此后 stamp 已为 null）——而不是把会话搁浅到空闲 TTL 回收器。
   - 仅关闭内存活跃会话，**保留磁盘 `.jsonl` 转录**，后续可随时通过 `loadSession` / `resumeSession` 恢复。
   - 若首条候选因存在子进程后台任务拒绝关闭或关闭失败，将其加入 `attemptedIds` 并顺延尝试下一条最旧合格候选。
   - 一旦有 1 条会话关闭且占用槽位降到 `maxSessions` 以下即立即停止（每次准入至多关闭 1 条）；若无合格候选可释放槽位，仍按原契约抛出 `SessionLimitExceededError(maxSessions)`（HTTP 503）。
@@ -136,7 +136,7 @@
    - 保护守卫：活跃 SSE 订阅、活跃/排队 prompt、goal/后台 turn、挂起权限/交互、子进程上报后台 hold（`confirmChildUnheld` 顺延下一候选或返回 503）以及全忙仍抛 `SessionLimitExceededError`。
    - 保留磁盘转录（被逐会话可重新加载）及高并发创建/同 ID 恢复合并/关闭竞态/总会话上限回滚压测，断言在线 + in-flight 计数始终不突破 `maxSessions`。
    - 「先准入后破坏」见证：总量准入拒绝时 detached-retained 幸存会话保持存活且无关闭 RPC；存在无关的暂停分支预留时 `persistOnly` 分支不回收该 detached 幸存会话；无容量压力时空闲 TTL 回收器能回收挂起延迟恢复问题的会话，而容量驱逐仍拒绝动它；回收器跳过无法解析的 `createdAt`，并在心跳过期但 turn 刚结束时以 turn 为准；注册后暂停的 spawn 在触顶时不被重复计数（与 restore 尾部用例对称）；子进程拒绝关闭时使用 bridge 会采纳的 hold 类别，因此心跳新鲜窗内不会重复探测该会话。
-   - 订阅守卫见证（`packages/acp-bridge/src/idle-session-eviction.subscribe-guard.test.ts`，拆为兄弟文件以使主套件保持在 diff 范围测试文件体积门禁之下）：尚未答复的探测期间订阅成功；拆除在 `closing` 置位之后、条目离开 `byId` 之前被挂起时，订阅以 `session_closing` 被拒绝；子进程拒绝关闭后会话仍注册且可订阅；探测期间重连、随后探测超时的会话仍在原 prompt-settled 宽限截止时刻关闭。
+   - 订阅守卫见证（`packages/acp-bridge/src/idle-session-eviction.subscribe-guard.test.ts`，拆为兄弟文件以使主套件保持在 diff 范围测试文件体积门禁之下）：尚未答复的探测期间订阅成功；拆除在 `closing` 置位之后、条目离开 `byId` 之前被挂起时，订阅以 `session_closing` 被拒绝；子进程拒绝关闭后会话仍注册且可订阅；探测期间重连、随后探测超时的会话仍在原 prompt-settled 宽限截止时刻关闭；探测窗跨过宽限截止且被拒绝的会话仍会关闭，而不是干等空闲 TTL 回收器。
 3. **回归与静态门禁：**
    - 运行既有 housekeeping（`cleanup.test.ts`、`scheduler.test.ts`、`non-interactive-scheduler.test.ts`）、serve（`fast-path.test.ts`、`process-env-guard.test.ts`、`run-qwen-serve.test.ts`）与 acp-bridge（`bridge.test.ts`、`execution-engines.test.ts`）套件。
    - 运行 `npm run build`、`npm run typecheck`、ESLint、Prettier 及 `node scripts/ts-file-size-ratchet.mjs`。

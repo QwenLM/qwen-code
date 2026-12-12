@@ -263,4 +263,59 @@ describe('subscribe guard across a conditional close', () => {
       await bridge.shutdown();
     }
   });
+
+  it('closes after a refused probe that spanned the grace deadline', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const firstProbe = deferred<void>();
+    let closeCalls = 0;
+    const handle = makeChannel({
+      sessionIdPrefix: 'probe-spanning-deadline',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls++;
+          if (closeCalls === 1) {
+            await firstProbe.promise;
+            return { closed: false };
+          }
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 30_000,
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.sendPrompt(session.sessionId, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'hi' }],
+      });
+      await bridge.detachClient(session.sessionId, session.clientId);
+      // Start the probe 5s before the grace deadline so the deadline expires
+      // INSIDE the probe window: the expiry no-ops against the in-flight flag
+      // and consumes the stamp, leaving no timer to re-arm after a refusal.
+      await vi.advanceTimersByTimeAsync(25_000);
+      const probing = bridge.closeSession(session.sessionId, undefined, {
+        closeIfUnheld: true,
+      });
+      await vi.advanceTimersByTimeAsync(ACTIVE_WORK_CLOSE_TIMEOUT_MS);
+      await probing;
+      expect(closeCalls).toBe(1);
+
+      // The refused probe must re-evaluate the expired grace once instead of
+      // stranding the session until the idle-TTL reaper.
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => {
+        expect(bridge.sessionCount).toBe(0);
+      });
+    } finally {
+      firstProbe.resolve();
+      await bridge.shutdown();
+    }
+  });
 });
