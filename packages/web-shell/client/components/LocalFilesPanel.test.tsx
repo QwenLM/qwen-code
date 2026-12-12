@@ -608,7 +608,7 @@ describe('LocalFilesPanel mobile platform copy', () => {
   it('replaces the unsupported-browser guidance on a phone', () => {
     vi.stubGlobal('navigator', IPHONE);
     mountWith({ phase: 'unavailable', blocker: 'unsupported-browser' });
-    expect(text()).toContain('Mobile browsers cannot mount');
+    expect(text()).toContain('This mobile browser cannot mount');
     expect(text()).not.toContain('File System Access API');
     expect(text()).not.toContain('Use Chrome or Edge to connect');
   });
@@ -620,7 +620,7 @@ describe('LocalFilesPanel mobile platform copy', () => {
       {},
       'zh-CN',
     );
-    expect(text()).toContain('移动浏览器无法挂载本地目录');
+    expect(text()).toContain('当前移动浏览器无法挂载本地目录');
   });
 
   it.each(WEB_SHELL_LANGUAGES)(
@@ -659,7 +659,7 @@ describe('LocalFilesPanel mobile platform copy', () => {
     const rerender = mountWith(status);
     vi.stubGlobal('navigator', LINUX);
     rerender(status);
-    expect(text()).toContain('Mobile browsers cannot mount');
+    expect(text()).toContain('This mobile browser cannot mount');
     expect(text()).not.toContain('File System Access API');
   });
 
@@ -671,7 +671,7 @@ describe('LocalFilesPanel mobile platform copy', () => {
     );
     expect(text()).toContain('File System Access API');
     expect(text()).toContain('Use Chrome or Edge');
-    expect(text()).not.toContain('Mobile browsers cannot mount');
+    expect(text()).not.toContain('This mobile browser cannot mount');
   });
 
   it('updates the supplied mobile value on rerender', () => {
@@ -683,25 +683,81 @@ describe('LocalFilesPanel mobile platform copy', () => {
     const renderPanel = mountWith(status, { mobile: false });
     expect(text()).toContain('File System Access API');
     renderPanel(status, true);
-    expect(text()).toContain('Mobile browsers cannot mount');
+    expect(text()).toContain('This mobile browser cannot mount');
     renderPanel(status, false);
     expect(text()).toContain('File System Access API');
   });
 
-  it('drops the SSH tunnel affordance and desktop insecure-context copy on a phone', () => {
-    vi.stubGlobal('navigator', IPHONE);
-    mountWith(
-      { phase: 'unavailable', blocker: 'insecure-context' },
-      {
+  it.each([
+    { name: 'iPhone Safari', nav: IPHONE },
+    {
+      name: 'Android Chrome 132+',
+      nav: {
+        userAgent:
+          'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Mobile Safari/537.36',
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+        userAgentData: { platform: 'Android', mobile: true },
+      },
+    },
+  ])(
+    'explains HTTPS without an SSH tunnel button for insecure-context on $name',
+    ({ nav }) => {
+      vi.stubGlobal('navigator', nav);
+      const status: LocalFilesStatus = {
+        phase: 'unavailable',
+        blocker: 'insecure-context',
+      };
+      mountWith(status, {
         onCopyCommand: vi.fn(),
         tunnelCommand: 'ssh -L 12170:localhost:4170 devbox',
         tunnelLocalPort: 12170,
-      },
-    );
-    expect(text()).toContain('Mobile browsers cannot mount');
-    expect(text()).not.toContain('not a secure context');
-    expect(buttonByLabel('Copy SSH tunnel command')).toBeUndefined();
-  });
+      });
+      expect(text()).toContain('not a secure context');
+      expect(text()).toContain('https');
+      expect(text()).toContain('Unavailable here');
+      expect(text()).not.toContain('SSH');
+      expect(text()).not.toContain('localhost');
+      expect(text()).not.toContain('cannot mount a local directory');
+      expect(buttonByLabel('Copy SSH tunnel command')).toBeUndefined();
+      expect(getLocalFilesTooltip(status, getTranslator('en'), true)).toBe(
+        'Local files — Unavailable here',
+      );
+    },
+  );
+
+  it.each(WEB_SHELL_LANGUAGES)(
+    'localizes mobile insecure-context guidance without SSH tunnel in %s',
+    (language) => {
+      vi.stubGlobal('navigator', IPHONE);
+      const status: LocalFilesStatus = {
+        phase: 'unavailable',
+        blocker: 'insecure-context',
+      };
+      const guidance = getTranslator(language)(
+        'localFiles.blocker.mobileInsecureContext',
+      );
+      if (language !== 'en') {
+        expect(guidance).not.toBe(
+          getTranslator('en')('localFiles.blocker.mobileInsecureContext'),
+        );
+      }
+      mountWith(
+        status,
+        {
+          onCopyCommand: vi.fn(),
+          tunnelCommand: 'ssh -L 12170:localhost:4170 devbox',
+          tunnelLocalPort: 12170,
+        },
+        language,
+      );
+      expect(text()).toContain(guidance);
+      expect(text()).not.toContain('SSH');
+      expect(
+        buttonByLabel(getTranslator(language)('localFiles.copyTunnelCommand')),
+      ).toBeUndefined();
+    },
+  );
 
   it('keeps the tunnel when ARM input does not distinguish phone from desktop', () => {
     vi.stubGlobal('navigator', {
@@ -717,7 +773,8 @@ describe('LocalFilesPanel mobile platform copy', () => {
       { onCopyCommand, tunnelCommand: tunnel, tunnelLocalPort: 12170 },
     );
     expect(text()).toContain('not a secure context');
-    expect(text()).not.toContain('Mobile browsers cannot mount');
+    expect(text()).toContain('SSH');
+    expect(text()).not.toContain('cannot mount a local directory');
     buttonByLabel('Copy SSH tunnel command')!.click();
     expect(onCopyCommand).toHaveBeenCalledWith(tunnel);
   });
@@ -733,6 +790,7 @@ describe('LocalFilesPanel mobile platform copy', () => {
       },
     );
     expect(text()).toContain('not a secure context');
+    expect(text()).toContain('SSH');
     expect(buttonByLabel('Copy SSH tunnel command')).toBeDefined();
   });
 
@@ -770,7 +828,7 @@ describe('LocalFilesPanel mobile platform copy', () => {
       mountWith(status, { mobile: true, onCopyCommand });
       expect(text()).toContain(expectedStatus);
       expect(text()).toContain(expectedCopy);
-      expect(text()).not.toContain('Mobile browsers cannot mount');
+      expect(text()).not.toContain('cannot mount a local directory');
       if (expectedButton) {
         expect(buttonByLabel(expectedButton)).toBeDefined();
       }

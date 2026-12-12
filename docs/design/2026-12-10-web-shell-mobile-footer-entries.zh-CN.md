@@ -143,17 +143,25 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
 
 ### 4.5 本地文件移动端文案（`LocalFilesPanel.tsx` + 目录）
 
-当 `isMobilePlatform()` 且阻断为 `unsupported-browser` 或 `insecure-context` 时，
-渲染一个新键 `localFiles.blocker.mobileUnsupported`（「移动浏览器无法挂载本地目录；
-请在桌面电脑上使用 Chrome 或 Edge」）取代桌面指引，并隐藏 SSH 隧道复制按钮
-（手机上不可办）。其他阻断（`unsupported-daemon`、`workspace-ineligible`、
-`workspace-resolving` 与 `cross-origin-frame`）保持既有文案与恢复动作——
-`cross-origin-frame` 只在安全上下文且存在 `window.showDirectoryPicker` 时才由
-`detectLocalFilesCapability()` 产生，因此「在新标签页中打开」正是有效的恢复路径。
-移动端状态复用现有的「未连接」
-标签，不再在建议改用桌面的正文上方显示永久的「当前环境不可用」；不新增
-会话阶段或平行标签。该键加入 EN 与全部四个非 EN 语言。平台结果与其他新增
-渲染期读取一样使用 memo。
+在移动端（`isMobilePlatform()`），两个能力/上下文阻断分别采用准确文案，取代不可办的
+桌面指引：
+
+- `unsupported-browser`：渲染 `localFiles.blocker.mobileUnsupported`（「当前移动
+  浏览器无法挂载本地目录。请在桌面电脑上使用 Chrome 或 Edge 打开 Web Shell。」），
+  并复用现有的「未连接」状态标签，不再在建议改用桌面的正文上方显示永久的
+  「当前环境不可用」。
+- `insecure-context`：渲染 `localFiles.blocker.mobileInsecureContext`（「当前页面
+  不是安全上下文，浏览器不会授予本地文件访问权。请在支持的浏览器中通过 https 打开
+  Web Shell，或在桌面电脑上使用 Chrome 或 Edge。」），保持「当前环境不可用」状态与
+  tooltip，并隐藏 SSH 隧道复制按钮（手机上不可办）。这既为 Chrome for Android 132+
+  等支持 picker 的浏览器指明 HTTPS 恢复路径，又不承诺已隐藏的 SSH 按钮或误称所有
+  移动浏览器都无法挂载目录。
+
+其他阻断（`unsupported-daemon`、`workspace-ineligible`、`workspace-resolving` 与
+`cross-origin-frame`）保持既有文案与恢复动作——`cross-origin-frame` 只在安全上下文且
+存在 `window.showDirectoryPicker` 时才由 `detectLocalFilesCapability()` 产生，因此
+「在新标签页中打开」正是有效的恢复路径。两个新键均加入 EN 与全部四个非 EN 语言，
+不新增会话阶段或平行状态标签。平台结果与其他新增渲染期读取一样使用 memo。
 
 ## 5. 受影响文件
 
@@ -174,10 +182,11 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
   `DesktopRelayPanel.test.tsx`、`LocalFilesControl.test.tsx`、
   `LocalFilesPanel.test.tsx`、`ManagedLocalFilesControl.test.tsx`
 
-另有两套未改动但受影响的套件计入 §11/§12：`i18n.test.ts` 语言平价套件（新增的
-`localFiles.blocker.mobileUnsupported` 键必须在全部五种已发布语言中存在）与独立的
-`local-files/capabilities.test.ts` 目录选择器能力套件。它们与上面列出的八个改动
-测试文件共同构成十个受影响套件。
+另有两套未改动但受影响的套件计入 §11/§12/§14/§15：`i18n.test.ts` 语言平价套件
+（新增的 `localFiles.blocker.mobileUnsupported` 与
+`localFiles.blocker.mobileInsecureContext` 键必须在全部五种已发布语言中存在）与
+独立的 `local-files/capabilities.test.ts` 目录选择器能力套件。它们与上面列出的
+八个改动测试文件共同构成十个受影响套件。
 
 ## 6. 验证
 
@@ -377,3 +386,36 @@ Android Chrome 132+ 格保留本地文件并打开 `Connect a directory…`、�
 （注明 Linux Playwright WebKit 与真机 iOS Safari 在原生 `maxTouchPoints` 与
 `-webkit-touch-callout` 上的差异；真机 iOS/macOS/Windows 核验保持手工）。
 R1-1 / R6-1 已披露的匿名 ARM 保守边界保持不变，继续开放待维护者签字。
+
+## 15. 跟进：移动端 insecure-context 的 HTTPS 指引（verify Finding 2）
+
+在 `96b32dba9b0`（run 48952012922）与 `ee9c5b0d83e` 上的沙箱验证提出 Finding 2
+（Suggestion）：R7-1 放行 HTTPS 下支持 `window.showDirectoryPicker` 的移动浏览器
+（如 Chrome for Android 132+）之后，当宿主显式配置 `footer.items: ['localFiles']`
+且页面处于明文 HTTP（`insecure-context`）时，继续复用
+`localFiles.blocker.mobileUnsupported` 会误称「移动浏览器无法挂载本地目录」，而没有
+指明安全上下文 / HTTPS 要求。
+
+现在 `LocalFilesPanel.tsx` 通过 `localFilesBlockerKey()` 与
+`isMobileUnsupportedBlocker()` 区分两个移动端阻断：
+
+- 移动端 `unsupported-browser` 渲染修订后的 `localFiles.blocker.mobileUnsupported`
+  （「当前移动浏览器无法挂载本地目录…」），保持「未连接」状态与 tooltip。
+- 移动端 `insecure-context` 在全部五种已发布语言（EN、zh-CN、zh-TW、ru、ar）中
+  渲染新增键 `localFiles.blocker.mobileInsecureContext`，说明当前页面不是安全上下文、
+  提示在支持的浏览器中通过 https 打开或在桌面使用 Chrome/Edge，保持「当前环境不可用」
+  状态与 tooltip，同时继续隐藏手机不可办的 SSH 隧道按钮（避免直接复用提及已隐藏
+  SSH 按钮的桌面文案导致自相矛盾）。
+
+本 head 验证结果：8 项新增面板守卫变异全杀（**8/8 KILLED，0 SURVIVED**）；九个
+PR 套件通过 **422 条**测试，十个受影响套件合计 **428 条**（platform 45、i18n 135、
+main 31、App.custom-sidebar 18、DesktopRelayPanel 27、LocalFilesControl 61、
+LocalFilesPanel 77、ManagedLocalFilesControl 9、WebShellSidebar.local-files-footer 19、
+capabilities 6）；`web-shell` + `web-templates` 构建通过，导出渲染器实测 2,196,294
+字节（低于 2,196,589 硬上限）；棘轮 9/9、typecheck、ESLint、Oxlint 与 Prettier 全净。
+基于 `70e88c1acd5`（在 `packages/web-shell` 下与当前 merge-base `606a27023cc`
+逐字节一致）的真实浏览器 A/B 零失败通过：真实 Chromium **44 observations / 378 checks**
+（含新增 `pixel-insecure` A/B 格：base 展示 SSH 文案+按钮并探测 relay，head 展示无 SSH
+按钮的 HTTPS 指引且 0 次探测）与容器 `hooks19964-wk:r6` 真实 Playwright WebKit
+**30 observations / 266 checks**（含新增 `iphone-insecure` A/B 格）。R1-1 / R6-1
+已披露的匿名 ARM 保守边界保持不变，继续开放待维护者签字。

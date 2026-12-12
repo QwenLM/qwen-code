@@ -88,15 +88,24 @@ export function getLocalFilesDotClass(status: LocalFilesStatus): string | null {
   }
 }
 
-function isMobileLocalFilesBlocker(
+function isMobileUnsupportedBlocker(
   status: LocalFilesStatus,
   mobile: boolean,
 ): boolean {
-  return (
-    mobile &&
-    (status.blocker === 'unsupported-browser' ||
-      status.blocker === 'insecure-context')
-  );
+  return mobile && status.blocker === 'unsupported-browser';
+}
+
+function localFilesBlockerKey(
+  blocker: NonNullable<LocalFilesBlocker>,
+  mobile: boolean,
+): string {
+  if (mobile && blocker === 'unsupported-browser') {
+    return 'localFiles.blocker.mobileUnsupported';
+  }
+  if (mobile && blocker === 'insecure-context') {
+    return 'localFiles.blocker.mobileInsecureContext';
+  }
+  return BLOCKER_KEY[blocker];
 }
 
 function localFilesStatusKey(
@@ -106,7 +115,7 @@ function localFilesStatusKey(
   if (status.blocker === 'workspace-resolving') {
     return 'localFiles.status.resolving';
   }
-  return isMobileLocalFilesBlocker(status, mobile)
+  return isMobileUnsupportedBlocker(status, mobile)
     ? STATUS_KEY.idle
     : STATUS_KEY[status.phase];
 }
@@ -176,10 +185,6 @@ export function LocalFilesPanel({
     () => providedMobile ?? isMobilePlatform(),
     [providedMobile],
   );
-  // On a phone that hits these blockers neither desktop remedy is actionable:
-  // the browser cannot expose a directory picker here, and an SSH tunnel cannot
-  // be run from the phone. Replace the desktop guidance and drop the tunnel.
-  const mobileBlocked = isMobileLocalFilesBlocker(status, mobile);
   const connectLabel =
     status.phase === 'needs-gesture'
       ? t('localFiles.reconnect')
@@ -227,10 +232,8 @@ export function LocalFilesPanel({
         <div className="flex flex-col gap-2">
           <p className="text-xs text-muted-foreground">
             {t(
-              mobileBlocked
-                ? 'localFiles.blocker.mobileUnsupported'
-                : BLOCKER_KEY[status.blocker],
-              !mobileBlocked &&
+              localFilesBlockerKey(status.blocker, mobile),
+              !mobile &&
                 status.blocker === 'insecure-context' &&
                 tunnelLocalPort !== undefined
                 ? { localPort: tunnelLocalPort }
@@ -260,7 +263,7 @@ export function LocalFilesPanel({
             </Button>
           ) : null}
           {status.blocker === 'insecure-context' &&
-          !mobileBlocked &&
+          !mobile &&
           onCopyCommand &&
           tunnelCommand ? (
             <Button

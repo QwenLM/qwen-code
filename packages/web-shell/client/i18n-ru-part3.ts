@@ -647,7 +647,9 @@ export const RU_PART3: Record<
   'localFiles.blocker.unsupportedBrowser':
     'В этом браузере нет File System Access API. Чтобы подключить локальный каталог, используйте Chrome или Edge.',
   'localFiles.blocker.mobileUnsupported':
-    'Мобильные браузеры не могут подключить локальный каталог. Откройте Web Shell на настольном компьютере в Chrome или Edge.',
+    'Этот мобильный браузер не может подключить локальный каталог. Откройте Web Shell на настольном компьютере в Chrome или Edge.',
+  'localFiles.blocker.mobileInsecureContext':
+    'Эта страница не в безопасном контексте, браузер не даст доступ к локальным файлам. Откройте Web Shell по https в поддерживаемом браузере или используйте Chrome или Edge на компьютере.',
   'localFiles.blocker.workspaceIneligible':
     'Рабочая область этого диалога не может принять локальный каталог (нет доверия или live-область). Используйте сессию в доверенной обычной рабочей области.',
   'localFiles.blocker.workspaceResolving':

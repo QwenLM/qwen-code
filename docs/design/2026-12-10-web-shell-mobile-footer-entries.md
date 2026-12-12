@@ -168,21 +168,30 @@ transport-availability guard remain unchanged.
 
 ### 4.5 Local files mobile copy (`LocalFilesPanel.tsx` + catalogs)
 
-When `isMobilePlatform()` and the blocker is `unsupported-browser` or
-`insecure-context`, render one new key `localFiles.blocker.mobileUnsupported`
-("mobile browsers cannot mount a local directory; use a desktop computer with
-Chrome or Edge") instead of the desktop guidance, and suppress the SSH-tunnel copy
-button (not actionable on a phone). Other blockers (`unsupported-daemon`,
-`workspace-ineligible`, `workspace-resolving`, and `cross-origin-frame`) keep
-their existing copy and actions — `cross-origin-frame` is only emitted by
-`detectLocalFilesCapability()` when both `isSecureContext` and
-`window.showDirectoryPicker` are available, so opening in a new tab is the
-working recovery path there. The
-mobile state reuses the existing **Not connected** label rather than presenting
-the permanent **Unavailable here** state above advice to continue on desktop; no
-new session phase or parallel label is introduced. The key is added to EN and
-all four non-EN locales. The platform result is memoized with the other new
-render-time reads.
+On mobile (`isMobilePlatform()`), the two capability/context blockers get
+tailored copy rather than unactionable desktop advice:
+
+- `unsupported-browser`: render `localFiles.blocker.mobileUnsupported` ("This
+  mobile browser cannot mount a local directory. Use the Web Shell on a desktop
+  computer with Chrome or Edge.") and reuse the existing **Not connected**
+  status label rather than presenting the permanent **Unavailable here** label
+  above advice to continue on desktop.
+- `insecure-context`: render `localFiles.blocker.mobileInsecureContext` ("This
+  page is not a secure context, so the browser will not grant local file access.
+  Open Web Shell over https in a supported browser, or use Chrome or Edge on
+  desktop."), keep the **Unavailable here** status/tooltip, and suppress the
+  SSH-tunnel copy button (not actionable on a phone). This accurately names
+  HTTPS for browsers such as Chrome for Android 132+ without promising an
+  absent SSH button or claiming no mobile browser can mount directories.
+
+Other blockers (`unsupported-daemon`, `workspace-ineligible`,
+`workspace-resolving`, and `cross-origin-frame`) keep their existing copy and
+actions — `cross-origin-frame` is only emitted by `detectLocalFilesCapability()`
+when both `isSecureContext` and `window.showDirectoryPicker` are available, so
+opening in a new tab is the working recovery path there. Both new keys are
+added to EN and all four non-EN locales, with no new session phase or parallel
+status label. The platform result is memoized with the other new render-time
+reads.
 
 ## 5. Files affected
 
@@ -203,11 +212,12 @@ render-time reads.
   `DesktopRelayPanel.test.tsx`, `LocalFilesControl.test.tsx`,
   `LocalFilesPanel.test.tsx`, `ManagedLocalFilesControl.test.tsx`
 
-Two unchanged suites are also affected and are counted in §11/§12: the
+Two unchanged suites are also affected and are counted in §11/§12/§14/§15: the
 `i18n.test.ts` locale-parity suite (the new `localFiles.blocker.mobileUnsupported`
-key must exist in all five shipped languages) and the independent
-`local-files/capabilities.test.ts` picker-capability suite. Together with the
-eight changed test files listed above they form the ten affected suites.
+and `localFiles.blocker.mobileInsecureContext` keys must exist in all five
+shipped languages) and the independent `local-files/capabilities.test.ts`
+picker-capability suite. Together with the eight changed test files listed above
+they form the ten affected suites.
 
 ## 6. Verification
 
@@ -470,3 +480,45 @@ from physical iOS Safari such as native `maxTouchPoints` and
 `-webkit-touch-callout`; real-device iOS/macOS/Windows checks remain manual).
 R1-1 / R6-1's disclosed anonymous-ARM conservative boundary is unchanged and
 stays open for maintainer sign-off.
+
+## 15. Follow-up: mobile insecure-context HTTPS copy (verify Finding 2)
+
+Sandbox verification at `96b32dba9b0` (run 48952012922) and `ee9c5b0d83e`
+flagged Finding 2 (Suggestion): after R7-1 preserved `localFiles` on mobile
+browsers that expose `window.showDirectoryPicker` over HTTPS (such as Chrome
+for Android 132+), substituting `localFiles.blocker.mobileUnsupported` for
+mobile `insecure-context` (reachable when a host explicitly supplies
+`footer.items: ['localFiles']`) told users on plain HTTP that mobile browsers
+cannot mount a local directory instead of explaining the secure-context/HTTPS
+requirement.
+
+`LocalFilesPanel.tsx` now splits the two mobile blockers via
+`localFilesBlockerKey()` and `isMobileUnsupportedBlocker()`:
+
+- Mobile `unsupported-browser` renders the refined
+  `localFiles.blocker.mobileUnsupported` ("This mobile browser cannot mount a
+  local directory…") and keeps the `Not connected` label/tooltip.
+- Mobile `insecure-context` renders a new `localFiles.blocker.mobileInsecureContext`
+  key across all five shipped locales (EN, zh-CN, zh-TW, ru, ar) that explains
+  the page is not a secure context and directs users to open Web Shell over
+  HTTPS in a supported browser or use Chrome/Edge on desktop, keeps the
+  `Unavailable here` status/tooltip, and still suppresses the unactionable
+  mobile SSH tunnel button (avoiding the self-contradiction of reusing desktop
+  copy that refers to a hidden SSH command button).
+
+Verification at this head: 8/8 new panel guard mutations killed (`0 SURVIVED`);
+the nine PR suites pass **422 tests** and the ten affected suites total **428**
+(platform 45, i18n 135, main 31, App.custom-sidebar 18, DesktopRelayPanel 27,
+LocalFilesControl 61, LocalFilesPanel 77, ManagedLocalFilesControl 9,
+WebShellSidebar.local-files-footer 19, capabilities 6); `web-shell` +
+`web-templates` build passes with `Document export renderer JS` at 2,196,294
+bytes (within the 2,196,589 hard ceiling); ratchet 9/9, typecheck, ESLint,
+Oxlint, and Prettier are clean. Real-browser A/B against `70e88c1acd5`
+(byte-identical to merge-base `606a27023cc` under `packages/web-shell`) passes
+zero failures: real Chromium **44 observations / 378 checks** (including the
+new `pixel-insecure` A/B cell: base shows SSH copy + button and probes relay;
+head shows HTTPS copy without SSH button and zero relay probes) and container
+`hooks19964-wk:r6` real Playwright WebKit **30 observations / 266 checks**
+(including the new `iphone-insecure` A/B cell). R1-1 / R6-1's disclosed
+anonymous-ARM conservative boundary remains unchanged and open for maintainer
+sign-off.

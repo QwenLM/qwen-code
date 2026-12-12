@@ -2380,7 +2380,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localFiles.blocker.unsupportedBrowser':
     '當前瀏覽器沒有 File System Access API。請使用 Chrome 或 Edge 連線本地目錄。',
   'localFiles.blocker.mobileUnsupported':
-    '行動瀏覽器無法掛載本地目錄。請在桌面電腦上使用 Chrome 或 Edge 開啟 Web Shell。',
+    '當前行動瀏覽器無法掛載本地目錄。請在桌面電腦上使用 Chrome 或 Edge 開啟 Web Shell。',
+  'localFiles.blocker.mobileInsecureContext':
+    '當前頁面不是安全上下文，瀏覽器不會授予本地檔案訪問權。請在支援的瀏覽器中透過 https 開啟 Web Shell，或在桌面電腦上使用 Chrome 或 Edge。',
   'localFiles.blocker.workspaceIneligible':
     '該會話的工作區不能託管本地目錄（不受信任或 live 工作區）。請改用受信任的普通工作區中的會話。',
   'localFiles.blocker.workspaceResolving': '尚不能確定該會話所屬的工作區。',

@@ -2599,7 +2599,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localFiles.blocker.unsupportedBrowser':
     'This browser has no File System Access API. Use Chrome or Edge to connect a local directory.',
   'localFiles.blocker.mobileUnsupported':
-    'Mobile browsers cannot mount a local directory. Use the Web Shell on a desktop computer with Chrome or Edge.',
+    'This mobile browser cannot mount a local directory. Use the Web Shell on a desktop computer with Chrome or Edge.',
+  'localFiles.blocker.mobileInsecureContext':
+    'This page is not a secure context, so the browser will not grant local file access. Open Web Shell over https in a supported browser, or use Chrome or Edge on desktop.',
   'localFiles.blocker.workspaceIneligible':
     "This conversation's workspace cannot host a local directory (untrusted or live workspace). Use a session in a trusted, regular workspace instead.",
   'localFiles.blocker.workspaceResolving':
