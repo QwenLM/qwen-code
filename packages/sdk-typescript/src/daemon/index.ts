@@ -9,6 +9,11 @@ export type {
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
 } from './managed-extension-package-types.js';
+export type {
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionReason,
+  DaemonSessionTitleSuggestionResult,
+} from './titleSuggestionTypes.js';
 export { DaemonAttachmentUploadError } from './DaemonAttachmentUploadError.js';
 export { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 export {

@@ -1,4 +1,4 @@
-import { devices, expect, test, type Locator } from '@playwright/test';
+import { devices, expect, test, type Locator } from './utils/test';
 import {
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
