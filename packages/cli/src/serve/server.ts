@@ -1879,16 +1879,17 @@ export function createServeApp(
   // opts in (plan decision 5: being a runtime is independent of the flag).
   const readAgentCollaborationSetting =
     createAgentCollaborationSettingsReader();
+  // Process scope is fixed per server instance; workspace settings stay live.
+  const agentCollaborationEnabledByEnv =
+    process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1';
   const isAgentCollaborationEnabledFor = Object.assign(
     (workspaceCwd: string): boolean => {
-      if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
-        return true;
+      if (agentCollaborationEnabledByEnv) return true;
       return readAgentCollaborationSetting(workspaceCwd);
     },
     {
       forPass: (): ((workspaceCwd: string) => boolean) => {
-        if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
-          return () => true;
+        if (agentCollaborationEnabledByEnv) return () => true;
         return readAgentCollaborationSetting.forPass();
       },
     },

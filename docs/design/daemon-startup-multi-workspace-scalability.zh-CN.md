@@ -94,9 +94,9 @@
 
 - **新增 `packages/cli/src/serve/branch-worktree-recovery-tracker.ts`：**
   - 按工作区与 generation guard 统一追踪延迟和进行中的分支 worktree 恢复任务。
-  - `schedule({ workspaceCwd, generationGuard, run })` 注册恢复任务但不立即启动，并返回 `waitForSettled(): Promise<void>`。
+  - `schedule({ workspaceCwd, generationGuard, run })` 注册恢复任务但不立即启动，并返回屏障回调 `() => Promise<void>`。
   - `startPending()` 在 `markRuntimeReady()` 之后将全部待执行恢复任务提交到后台异步运行。
-  - 若在 `startPending()` 执行前已有请求抵达并调用 `waitForSettled()`，追踪器会在 generation 未关闭时立即惰性启动该工作区的恢复任务并等待其结清，避免死锁与竞态。
+  - 若在 `startPending()` 执行前已有请求抵达并调用该屏障回调，追踪器会在 generation 未关闭时立即惰性启动该工作区的恢复任务并等待其结清，避免死锁与竞态。
   - generation 关闭（`WorkspaceGenerationClosedError`）会取消尚未启动的任务，并通过 `assertGenerationOpen` 静默中止进行中的扫描。
   - `drainWorkspace(workspaceCwd, generationGuard)` 与 `drainAll()` 保证工作区移除、trust 协调切换及 Daemon `close()` 等待进行中的恢复任务收敛；`generationGuard` 为必填，用于把取消与结清限定在该 generation，使同一工作区上的替换 generation 已排定的恢复不被误取消。
 - **消费者接入：**

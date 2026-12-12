@@ -322,6 +322,14 @@ describe('createSharedSessionReaper', () => {
     expect(reaper.timerActive).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
 
+    active = true;
+    reaper.notifyActive(participant);
+    expect(reaper.activeCount).toBe(1);
+    expect(reaper.timerActive).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reap).toHaveBeenCalledTimes(1);
+
     reaper.dispose();
   });
 
@@ -365,6 +373,76 @@ describe('createSharedSessionReaper', () => {
     expect(reaper.timerActive).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
     reaper.dispose();
+  });
+
+  it('rescales the shared timer when the minimum active interval changes', () => {
+    vi.useFakeTimers();
+    const intervals: number[] = [];
+    const realSetInterval = globalThis.setInterval;
+    const intervalsSpy = vi
+      .spyOn(globalThis, 'setInterval')
+      .mockImplementation(((fn: () => void, ms?: number) => {
+        intervals.push(ms!);
+        return realSetInterval(fn, ms);
+      }) as typeof setInterval);
+    const reaper = createSharedSessionReaper({ writeLine: () => {} });
+    const makeParticipant = (intervalMs: number): SessionReaperParticipant => ({
+      intervalMs,
+      idleTimeoutMs: 5_000,
+      hasSessions: () => true,
+      reap: vi.fn(),
+    });
+    const slow = makeParticipant(1_000);
+    const fast = makeParticipant(300);
+    let unregisterFast = () => {};
+    try {
+      reaper.register(slow);
+      reaper.notifyActive(slow);
+      expect(intervals).toEqual([1_000]);
+
+      unregisterFast = reaper.register(fast);
+      reaper.notifyActive(fast);
+      expect(intervals).toEqual([1_000, 300]);
+      expect(vi.getTimerCount()).toBe(1);
+
+      unregisterFast();
+      expect(intervals).toEqual([1_000, 300, 1_000]);
+      expect(reaper.activeCount).toBe(1);
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      unregisterFast();
+      reaper.dispose();
+      intervalsSpy.mockRestore();
+    }
+  });
+
+  it('stops the local interval both before reaping and after the last session is reaped', async () => {
+    vi.useFakeTimers();
+    let count = 0;
+    const reap = vi.fn(() => {
+      count = 0;
+    });
+    const controller = createBridgeSessionReaperController({
+      intervalMs: 500,
+      idleTimeoutMs: 1_000,
+      hasSessions: () => count > 0,
+      reap,
+      writeLine: () => {},
+    });
+
+    count = 1;
+    controller.sync();
+    count = 0;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(reap).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    count = 1;
+    controller.sync();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(reap).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    controller.stop();
   });
 
   it('unrefs every armed interval so an idle daemon can still exit', () => {

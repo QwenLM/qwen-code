@@ -236,13 +236,14 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
   - Tracks deferred and in-flight branch worktree recovery tasks per workspace
     and generation guard.
   - `schedule({ workspaceCwd, generationGuard, run })` registers a recovery task
-    without starting it immediately and returns `waitForSettled(): Promise<void>`.
+    without starting it immediately and returns a barrier callback
+    `() => Promise<void>`.
   - `startPending()` kicks off all unstarted tasks in the background after
     `markRuntimeReady()`.
-  - If a request arrives before `startPending()` runs and calls
-    `waitForSettled()`, the tracker lazily starts that workspace's recovery
-    immediately (unless its generation guard is already closed) and awaits its
-    settlement — preventing both deadlocks and races.
+  - If a request arrives before `startPending()` runs and invokes that barrier
+    callback, the tracker lazily starts that workspace's recovery immediately
+    (unless its generation guard is already closed) and awaits its settlement —
+    preventing both deadlocks and races.
   - Generation close (`WorkspaceGenerationClosedError`) cancels unstarted tasks
     and aborts in-flight sweeps silently via `assertGenerationOpen`.
   - `drainWorkspace(workspaceCwd, generationGuard)` and `drainAll()` ensure

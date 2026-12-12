@@ -10,6 +10,7 @@ import {
   WorkspaceGenerationClosedError,
 } from './workspace-registry.js';
 import * as branchPreparation from './branch-worktree-preparation.js';
+import * as worktreeRoot from './server/worktree-root.js';
 import {
   createBranchWorktreeRecoveryTracker,
   runBranchWorktreeRecoveryPass,
@@ -245,6 +246,35 @@ describe('createBranchWorktreeRecoveryTracker', () => {
     expect(runA).not.toHaveBeenCalled();
     expect(runB).toHaveBeenCalledTimes(1);
   });
+
+  it('passes the generation assertion into the deferred recovery body', async () => {
+    const onError = vi.fn();
+    const tracker = createBranchWorktreeRecoveryTracker({ onError });
+    const guard = createWorkspaceGenerationGuard();
+    const generationGuard = {
+      get closed() {
+        return guard.closed;
+      },
+      assertOpen: vi.fn(() => guard.assertOpen()),
+    };
+    let reachedAfterAssertion = false;
+
+    const waitForRecovery = tracker.schedule({
+      workspaceCwd: '/ws/old-generation',
+      generationGuard,
+      run: async (assertGenerationOpen) => {
+        guard.close();
+        assertGenerationOpen();
+        reachedAfterAssertion = true;
+      },
+    });
+    tracker.startPending();
+    await waitForRecovery();
+
+    expect(generationGuard.assertOpen).toHaveBeenCalledTimes(1);
+    expect(reachedAfterAssertion).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
 });
 
 describe('runBranchWorktreeRecoveryPass', () => {
@@ -342,6 +372,39 @@ describe('runBranchWorktreeRecoveryPass', () => {
       }),
     ).rejects.toThrow(WorkspaceGenerationClosedError);
     expect(recoverSpy).not.toHaveBeenCalled();
+  });
+
+  it('forwards the resolved worktree root to service construction and recovery', async () => {
+    const expectedRoot = '/tmp/forged-recovery-root';
+    const resolver = vi
+      .spyOn(worktreeRoot, 'resolveRuntimeWorktreeRootSetting')
+      .mockReturnValue(expectedRoot);
+    const recover = vi
+      .spyOn(branchPreparation, 'recoverBranchWorktreePreparations')
+      .mockResolvedValue(undefined);
+    const runtime = {
+      workspaceId: 'ws-primary',
+      workspaceCwd: '/tmp/repo-main',
+      sessionRuntimeBaseDir: '/tmp/runtime',
+      primary: true,
+      trusted: true,
+      env: {},
+    };
+    const createSessionService = vi.fn(async () => ({}) as never);
+
+    await runBranchWorktreeRecoveryPass({
+      runtime: runtime as never,
+      bridge: {} as never,
+      assertOpen: () => {},
+      createSessionService,
+      warn: vi.fn(),
+    });
+
+    expect(resolver).toHaveBeenCalledWith(runtime);
+    expect(createSessionService).toHaveBeenCalledWith(runtime, expectedRoot);
+    expect(recover).toHaveBeenCalledWith(
+      expect.objectContaining({ worktreeRoot: expectedRoot }),
+    );
   });
 
   it('binds isWorktreeOccupied to the bridge passed on each call', async () => {
