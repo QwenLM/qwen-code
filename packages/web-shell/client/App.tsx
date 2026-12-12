@@ -63,6 +63,7 @@ import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
 import {
   isSessionWriterBlockedCode,
+  resolveDraftSessionContext,
   sessionContextKey,
 } from './daemon/session/session-context';
 import { TurnNotificationNavigationContext } from './daemon/session/turn-notification-context';
@@ -4992,8 +4993,25 @@ export function App({
         (entry) => entry.cwd === preferredCwd && entry.trusted !== false,
       )?.cwd;
     }
-    return trustedPrimaryWorkspaceCwd;
-  }, [lockedWorkspaceCwd, ordinaryWorkspaces, trustedPrimaryWorkspaceCwd]);
+    // A legacy single-project daemon exposes only capabilities.workspaceCwd
+    // (no workspaces catalog): that cwd is the daemon's own workspace, and a
+    // session-less prompt would land there anyway via the connection
+    // fallback, so the draft resolves to it instead of degrading (R3-1).
+    // With a workspaces catalog the answer stays undefined — an untrusted
+    // primary must never be auto-targeted.
+    return (
+      trustedPrimaryWorkspaceCwd ??
+      (workspace.capabilities?.workspaces === undefined
+        ? workspace.capabilities?.workspaceCwd
+        : undefined)
+    );
+  }, [
+    lockedWorkspaceCwd,
+    ordinaryWorkspaces,
+    trustedPrimaryWorkspaceCwd,
+    workspace.capabilities?.workspaceCwd,
+    workspace.capabilities?.workspaces,
+  ]);
   const projectFeaturesAvailable =
     ordinaryWorkspaces.length > 0 ||
     (workspace.capabilities?.workspaces === undefined &&
@@ -5074,8 +5092,14 @@ export function App({
     },
     [],
   );
+  // A session-less draft does not start in the leftover connection workspace
+  // of a terminated session (#16992): the connection's cwd seeds the answer
+  // only while a session is connected or the context is not a leftover
+  // workspace one.
   const legacyWorkspaceContextCwd =
-    connection.workspaceCwd ||
+    (connection.sessionId || connection.sessionContext?.kind !== 'workspace'
+      ? connection.workspaceCwd
+      : undefined) ||
     lockedWorkspaceCwd ||
     selectedWorkspaceCwd ||
     trustedPrimaryWorkspaceCwd ||
@@ -5318,15 +5342,44 @@ export function App({
     setWorktreeResolvedSessionId,
     workspace.client,
   ]);
+  // The workspace a session-less draft's surfaces start in (#16992, R1-1):
+  // the pending pick, else the maintenance target (trusted primary, legacy
+  // daemon home). A leftover connection workspace is never the draft target,
+  // and an untrusted primary is never auto-targeted by the surfaces — the
+  // create path is the only place that names it for an unset selection (the
+  // picker displays it there, so the created session registers under it).
+  // Attached sessions keep following connection.workspaceCwd and get
+  // undefined here.
+  const draftStartWorkspaceCwd = useMemo(() => {
+    if (connection.sessionId !== undefined) return undefined;
+    const draftContext = resolveDraftSessionContext(
+      pendingSessionContext,
+      connection.sessionContext,
+      connection.sessionId,
+    );
+    if (draftContext)
+      return draftContext.kind === 'workspace' ? draftContext.cwd : undefined;
+    return resolveWorkspaceMaintenanceTargetCwd();
+  }, [
+    connection.sessionContext,
+    connection.sessionId,
+    pendingSessionContext,
+    resolveWorkspaceMaintenanceTargetCwd,
+  ]);
   // Active workspace: the connected workspace session's workspace, else the
   // workspace picked for the next workspace session. Maintenance views resolve
   // their target separately and standalone sessions never borrow that repo.
+  // The pending pick wins while the previous session is still attached, so a
+  // switch (e.g. into a just-created scratch) shows its target instead of
+  // holding the outgoing session's workspace.
   const activeWorkspaceCwd = useMemo(() => {
     if (!workspaceContextActive) return undefined;
-    const explicitContext = pendingSessionContext ?? connection.sessionContext;
-    if (explicitContext?.kind === 'workspace') {
-      return explicitContext.cwd;
-    }
+    const explicitContext = resolveDraftSessionContext(
+      pendingSessionContext,
+      connection.sessionContext,
+      connection.sessionId,
+    );
+    if (explicitContext?.kind === 'workspace') return explicitContext.cwd;
     return connection.sessionId
       ? connection.workspaceCwd
       : resolveWorkspaceMaintenanceTargetCwd();
@@ -5338,6 +5391,7 @@ export function App({
     resolveWorkspaceMaintenanceTargetCwd,
     workspaceContextActive,
   ]);
+  const draftWorkspaceCwd = draftStartWorkspaceCwd;
   const composerWorkspaceCwd = workspaceContextActive
     ? (ordinaryWorkspaces.find((entry) => entry.cwd === lockedWorkspaceCwd)
         ?.cwd ??
@@ -7427,7 +7481,12 @@ export function App({
   const openAttachmentPanel = useCallback(
     (
       file: AttachmentPreviewRequest,
-      workspaceCwd = connection.workspaceCwd,
+      // A session-less draft previews files in the workspace it starts in,
+      // not the leftover connection workspace; attached sessions keep the
+      // connection.
+      workspaceCwd = connection.sessionId === undefined
+        ? draftWorkspaceCwd
+        : connection.workspaceCwd,
       sourceSessionId = connection.sessionId,
       sourcePreview = false,
       silentUnavailable = false,
@@ -7553,6 +7612,7 @@ export function App({
     [
       connection.workspaceCwd,
       connection.sessionId,
+      draftWorkspaceCwd,
       getDefaultReviewPanelWidth,
       onWorkspaceFileOpen,
       pushToast,
@@ -10911,7 +10971,12 @@ export function App({
   >(undefined);
   const skillsCatalogKey = useMemo(
     () => ({
-      cwd: connection.workspaceCwd,
+      // The workspace-fetched catalog only serves the session-less draft: it
+      // must follow the workspace the draft starts in, not the leftover
+      // connection workspace; attached sessions keep the connection.
+      cwd: skillsCatalogForNewSession
+        ? draftWorkspaceCwd
+        : connection.workspaceCwd,
       sessionId: skillsCatalogSessionId,
       forNewSession: skillsCatalogForNewSession,
       client: workspace.client,
@@ -10922,6 +10987,7 @@ export function App({
     [
       connection.workspaceCwd,
       skillsCatalogSessionId,
+      draftWorkspaceCwd,
       skillsCatalogForNewSession,
       workspace.client,
       workspaceEventSignals?.settingsVersion,
@@ -11149,6 +11215,7 @@ export function App({
   }, [
     skillsCatalogSessionId,
     connection.workspaceCwd,
+    draftWorkspaceCwd,
     workspaceContextActive,
     reloadLoadedSkills,
   ]);
@@ -11163,7 +11230,9 @@ export function App({
       return;
     if (skillsCatalogCacheRef.current?.key === skillsCatalogKey) return;
     const promise = reloadLoadedSkills(
-      connection.workspaceCwd,
+      // The session-less draft's catalog follows its start workspace;
+      // attached sessions follow the connection.
+      skillsCatalogForNewSession ? draftWorkspaceCwd : connection.workspaceCwd,
       false,
       skillsCatalogForNewSession,
     );
@@ -11179,6 +11248,7 @@ export function App({
   }, [
     connected,
     connection.workspaceCwd,
+    draftWorkspaceCwd,
     reloadLoadedSkills,
     skillsCatalogActive,
     skillsCatalogForNewSession,
@@ -11248,49 +11318,55 @@ export function App({
     }
     pendingSkillTogglesByContextRef.current.set(contextKey, pendingToggles);
     const owner = sessionOwnerGuard.capture();
-    void reloadLoadedSkills(workspaceCwd, true, sessionId === undefined).then(
-      (status) => {
-        if (!owner.isCurrent() || !status) return;
-        markHandled();
-        if (!sessionId) {
-          pendingSkillTogglesByContextRef.current.delete(contextKey);
-          return;
-        }
-        const availableWorkspaceSkillNames = new Set(
-          status.skills
-            .filter((skill) => skill.status === 'ok')
-            .map((skill) => skill.name.toLowerCase()),
-        );
-        const pendingForSession = pendingToggles.filter(
-          (toggle) =>
-            !toggle.enabled ||
-            availableWorkspaceSkillNames.has(toggle.name.toLowerCase()),
-        );
-        if (pendingForSession.length === 0) {
-          pendingSkillTogglesByContextRef.current.delete(contextKey);
-          setLoadedSkillsFallback(undefined);
-          return;
-        }
-        pendingSkillTogglesByContextRef.current.set(
-          contextKey,
-          pendingForSession,
-        );
-        const currentSnapshot = connectionSkillSnapshotRef.current;
-        if (
-          currentSnapshot.sessionId === sessionId &&
-          sessionSkillsReflectToggle(currentSnapshot.skills, pendingForSession)
-        ) {
-          pendingSkillTogglesByContextRef.current.delete(contextKey);
-          setLoadedSkillsFallback(undefined);
-          return;
-        }
-        setLoadedSkillsFallback({ sessionId, workspaceCwd });
-      },
-    );
+    // The session-less draft's mutation refresh must request the same
+    // workspace as the catalog load effect (its resolved start workspace)
+    // or the in-flight dedup misses and two reads race (R3-6).
+    void reloadLoadedSkills(
+      sessionId === undefined ? draftWorkspaceCwd : workspaceCwd,
+      true,
+      sessionId === undefined,
+    ).then((status) => {
+      if (!owner.isCurrent() || !status) return;
+      markHandled();
+      if (!sessionId) {
+        pendingSkillTogglesByContextRef.current.delete(contextKey);
+        return;
+      }
+      const availableWorkspaceSkillNames = new Set(
+        status.skills
+          .filter((skill) => skill.status === 'ok')
+          .map((skill) => skill.name.toLowerCase()),
+      );
+      const pendingForSession = pendingToggles.filter(
+        (toggle) =>
+          !toggle.enabled ||
+          availableWorkspaceSkillNames.has(toggle.name.toLowerCase()),
+      );
+      if (pendingForSession.length === 0) {
+        pendingSkillTogglesByContextRef.current.delete(contextKey);
+        setLoadedSkillsFallback(undefined);
+        return;
+      }
+      pendingSkillTogglesByContextRef.current.set(
+        contextKey,
+        pendingForSession,
+      );
+      const currentSnapshot = connectionSkillSnapshotRef.current;
+      if (
+        currentSnapshot.sessionId === sessionId &&
+        sessionSkillsReflectToggle(currentSnapshot.skills, pendingForSession)
+      ) {
+        pendingSkillTogglesByContextRef.current.delete(contextKey);
+        setLoadedSkillsFallback(undefined);
+        return;
+      }
+      setLoadedSkillsFallback({ sessionId, workspaceCwd });
+    });
   }, [
     connected,
     connection.sessionId,
     connection.workspaceCwd,
+    draftWorkspaceCwd,
     reloadLoadedSkills,
     workspaceEventSignals?.lastSkillMutation,
     workspaceEventSignals?.skillMutationsByCwd,
@@ -13907,9 +13983,15 @@ export function App({
             : undefined;
         const modeId = executionModeRef.current;
         const planMode = currentModeRef.current === 'plan';
-        const requestedSessionContext =
-          pendingSessionContextRef.current ??
-          connectionRef.current.sessionContext;
+        // A leftover workspace sessionContext of a terminated session is
+        // not inherited into a session-less draft (#16992): the draft
+        // starts in the workspace the picker displays, so the displayed
+        // and the created workspace can never disagree.
+        const requestedSessionContext = resolveDraftSessionContext(
+          pendingSessionContextRef.current,
+          connectionRef.current.sessionContext,
+          connectionRef.current.sessionId,
+        );
         const availableWorkspaces = workspacesRef.current;
         const primaryWorkspaceCwd = availableWorkspaces.find(
           (entry) => entry.primary && entry.trusted !== false,
@@ -13941,7 +14023,19 @@ export function App({
                   (entry) => entry.cwd === lockedWorkspaceCwd,
                 )?.cwd ??
                 acceptedWorkspaceCwd ??
-                primaryWorkspaceCwd);
+                primaryWorkspaceCwd ??
+                // A legacy single-project daemon exposes no workspaces
+                // catalog: name its own cwd explicitly so the session
+                // registers in the catalog instead of inheriting the
+                // connection (R3-1). With a catalog the primary entry is
+                // the draft target even while its trust is still settling:
+                // the picker displays it for an unset selection, so the
+                // created session and its catalog entry agree with it
+                // (R1-1) instead of the leftover connection workspace
+                // taking the first prompt inside the SDK fallback.
+                (workspaceCapabilitiesRef.current?.workspaces === undefined
+                  ? workspaceCapabilitiesRef.current?.workspaceCwd
+                  : availableWorkspaces.find((entry) => entry.primary)?.cwd));
         if (
           requestedSessionContext?.kind === 'workspace' &&
           !targetWorkspaceCwd
@@ -18559,10 +18653,17 @@ export function App({
       } else if (lockedWorkspaceCwd) {
         nextContext = { kind: 'workspace', cwd: lockedWorkspaceCwd };
       } else if (intent.kind === 'inherit') {
+        // A cwd-less New task inherits like any other draft (#16992): the
+        // leftover connection workspace of a terminated session is not
+        // part of the answer, so a cold draft stays on the primary it
+        // displays instead of moving onto it.
         nextContext =
-          pendingSessionContextRef.current ??
-          connectionRef.current.sessionContext ??
-          (connectionRef.current.workspaceCwd
+          resolveDraftSessionContext(
+            pendingSessionContextRef.current,
+            connectionRef.current.sessionContext,
+            connectionRef.current.sessionId,
+          ) ??
+          (connectionRef.current.sessionId && connectionRef.current.workspaceCwd
             ? {
                 kind: 'workspace',
                 cwd: connectionRef.current.workspaceCwd,
@@ -25797,16 +25898,25 @@ export function App({
   const welcomeHeaderProps = useMemo(
     () => ({
       version: connection.capabilities?.qwenCodeVersion || '',
-      cwd: workspaceContextActive ? connection.workspaceCwd || '' : '',
+      // The welcome header greets the draft: a session-less draft names the
+      // workspace it starts in, not the leftover connection workspace;
+      // attached sessions keep the connection.
+      cwd: workspaceContextActive
+        ? connection.sessionId
+          ? connection.workspaceCwd || ''
+          : draftWorkspaceCwd || ''
+        : '',
       currentModel,
       currentMode,
       hideTips: hideTipsSetting?.values.effective === true,
     }),
     [
       connection.capabilities?.qwenCodeVersion,
+      connection.sessionId,
       connection.workspaceCwd,
       currentModel,
       currentMode,
+      draftWorkspaceCwd,
       hideTipsSetting?.values.effective,
       workspaceContextActive,
     ],
@@ -27927,6 +28037,7 @@ export function App({
                   mobileOpen={mobileDrawerOpen}
                   onMobileClose={closeMobileDrawer}
                   selectedWorkspaceCwd={selectedWorkspaceCwd}
+                  draftWorkspaceCwd={draftWorkspaceCwd}
                   onSelectWorkspace={(workspaceCwd) => {
                     splitClassificationGenerationRef.current += 1;
                     const targetWorkspaceCwd =
