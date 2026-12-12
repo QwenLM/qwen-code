@@ -878,4 +878,169 @@ describe('WebShellSidebar session menu P0', () => {
       `${window.location.origin}/app/session/live-chat?context=live`,
     );
   });
+
+  it('offers Split View for scheduled task rows on desktop and touch while keeping ID-collision guards', async () => {
+    // A bound task row is only reachable with source metadata off: the sidebar's
+    // own catalog read is the `default` source, which excludes scheduled_task.
+    const taskCapabilities = {
+      qwenCodeVersion: '1.2.3',
+      workspaceCwd: '/tmp/project',
+      features: FULL_FEATURES.filter(
+        (feature) => feature !== 'session_source_metadata',
+      ),
+      workspaces: WORKSPACES,
+    };
+    connection.capabilities =
+      taskCapabilities as typeof connection.capabilities;
+    workspace.capabilities = connection.capabilities;
+    active.sessions = [
+      makeSession('task-primary', {
+        displayName: 'Task primary',
+        workspaceCwd: '/tmp/project',
+        sourceType: 'scheduled_task',
+      }),
+      makeSession('shared-task', {
+        displayName: 'Task shared primary',
+        workspaceCwd: '/tmp/project',
+        sourceType: 'scheduled_task',
+      }),
+      makeSession('side-1', {
+        displayName: 'Side task row',
+        workspaceCwd: '/tmp/project',
+        sourceType: 'side_task',
+      }),
+    ];
+    active.data = active.sessions;
+    workspace.client = {
+      ...workspace.client,
+      workspaceByCwd: (cwd: string) => ({
+        listWorkspaceSessions: vi.fn().mockResolvedValue(
+          cwd === '/tmp/other'
+            ? [
+                makeSession('shared-task', {
+                  displayName: 'Task shared secondary',
+                  workspaceCwd: '/tmp/other',
+                  sourceType: 'scheduled_task',
+                }),
+                makeSession('task-sec', {
+                  displayName: 'Task secondary unique',
+                  workspaceCwd: '/tmp/other',
+                  sourceType: 'scheduled_task',
+                }),
+              ]
+            : [],
+        ),
+        listSessionGroups: vi
+          .fn()
+          .mockResolvedValue({ groups: [], colorOptions: [] }),
+        updateSessionMetadata: workspaceUpdateMeta,
+        updateSessionOrganization: vi.fn().mockResolvedValue({}),
+        archiveSessions: vi.fn().mockResolvedValue({
+          archived: [],
+          alreadyArchived: [],
+          notFound: [],
+          errors: [],
+        }),
+        deleteSessions: vi.fn().mockResolvedValue({
+          deleted: [],
+          notFound: [],
+          errors: [],
+        }),
+        gitStatus: vi.fn().mockResolvedValue({ branch: 'main' }),
+      }),
+    } as unknown as typeof workspace.client;
+
+    const onAddSessionToSplitView = vi.fn();
+    renderSidebar(
+      { canOpenSplitView: true, onAddSessionToSplitView },
+      { navBasePath: '/app', enableNav: true },
+    );
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Task primary');
+      expect(container.textContent).toContain('Side task row');
+      expect(container.textContent).toContain('Task shared secondary');
+      expect(container.textContent).toContain('Task secondary unique');
+    });
+
+    const taskMenu = await openDesktopMenu('Task primary');
+    expect(readGroupOrder(taskMenu, '[role="menuitem"]').flat()).toContain(
+      'Add to Split View',
+    );
+    await act(async () => {
+      click(
+        Array.from(
+          taskMenu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent?.includes('Add to Split View'))!,
+      );
+      await flushSidebar();
+    });
+    expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith(
+      'task-primary',
+    );
+
+    // Widening the predicate must not admit other non-default sources.
+    const sideMenu = await openDesktopMenu('Side task row');
+    expect(readGroupOrder(sideMenu, '[role="menuitem"]').flat()).not.toContain(
+      'Add to Split View',
+    );
+
+    const collidingTaskMenu = await openDesktopMenu('Task shared secondary');
+    expect(
+      readGroupOrder(collidingTaskMenu, '[role="menuitem"]').flat(),
+    ).not.toContain('Add to Split View');
+
+    const uniqueTaskMenu = await openDesktopMenu('Task secondary unique');
+    expect(
+      readGroupOrder(uniqueTaskMenu, '[role="menuitem"]').flat(),
+    ).toContain('Add to Split View');
+
+    // The touch hook samples matchMedia once on mount, so a touch device is a
+    // fresh mount — the same split the WebKit probe uses per pointer mode.
+    act(() => {
+      root?.unmount();
+    });
+    root = createRoot(container);
+    setTouchMedia(true);
+    renderSidebar(
+      { canOpenSplitView: true, onAddSessionToSplitView },
+      { navBasePath: '/app', enableNav: true },
+    );
+    await act(async () => flushSidebar());
+    const touchTrigger = findRow(
+      'Task primary',
+    ).querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!;
+    await act(async () => {
+      click(touchTrigger);
+      await flushSidebar();
+    });
+    const sheet = portalRoot.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    expect(readGroupOrder(sheet, 'button').flat()).toContain(
+      'Add to Split View',
+    );
+    await act(async () => {
+      click(
+        Array.from(sheet.querySelectorAll<HTMLButtonElement>('button')).find(
+          (el) => el.textContent?.includes('Add to Split View'),
+        )!,
+      );
+      await flushSidebar();
+    });
+    expect(onAddSessionToSplitView).toHaveBeenLastCalledWith('task-primary');
+
+    const touchSideTrigger = findRow(
+      'Side task row',
+    ).querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!;
+    await act(async () => {
+      click(touchSideTrigger);
+      await flushSidebar();
+    });
+    const sideSheet = portalRoot.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    expect(readGroupOrder(sideSheet, 'button').flat()).not.toContain(
+      'Add to Split View',
+    );
+  });
 });

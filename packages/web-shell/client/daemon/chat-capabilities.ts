@@ -48,6 +48,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_mid_turn_send_now: [],
   session_cancel: [],
   session_events: [],
+  session_events_multiplex: [],
   session_artifacts: ['artifacts'],
   session_artifacts_persistence: ['artifacts'],
   session_artifact_library: ['artifacts'],
@@ -239,4 +240,5 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   realtime_voice: [],
   realtime_voice_web: [],
   web_terminal: ['terminal'],
+  session_search_stream: [],
 };
