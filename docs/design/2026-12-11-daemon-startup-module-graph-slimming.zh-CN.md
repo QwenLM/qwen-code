@@ -284,3 +284,27 @@ Web Shell 的 generated-UI owner 改为比较 SDK 公共字段 `version`、`enab
 | Docker spawn → 真实 ACP ready | 5,118.5 ms（3,901–6,201） | 4,596 ms（3,649–4,708） | **−522.5 ms（−10.21%）** |
 
 listen→ACP-ready 的区间重叠明显，因此保留实测 +1.01%，但不据此宣称该阶段普遍改善或普遍回退；它与上一轮高负载下的方向不同，不能抹掉这种差异。完整样本落在 `.qwen/tmp/pr19907/ab-d5f4526-4aceb0d-startup.json`，包括首个 base 冷启动的 spawn/ACP 尖峰。
+
+### 合入最新 main 后（`0e0ee5f3e497`，基线 `da271a25091a`）
+
+新的基线是实际 merge parent，包含 settings、CLI 与 test collection 的同期变化，不承接旧臂数字。最终 allowlist 冲突合并了双方迁移，未恢复冗余例外。合并后生产 head 通过整仓 build/typecheck；两臂 bundle 均通过启动闭包检查，当前 head 另经完整真实环境验证。两臂 bundle 哈希分别为 `cfaec212b089970e9bc714c519e60cd98e45941ec9ddf15bdd4729683b0f5bd1` 和 `0854d1f0787b00b9a76c4028be46cbd14e21048d4b9705008e016ca7fadec2c0`。本次基线及合并树的 WebShellSidebar 行数问题仍红，是 base 侧已有问题；其独立上游修复不冒称为已合入。
+
+| 静态面           |                       Base `da271...` |            合并后 `0e0...` |                                            差值 |
+| ---------------- | ------------------------------------: | -------------------------: | ----------------------------------------------: |
+| 监听前           | 4,270,134 B / 130 chunks / 649 inputs |    1,961,568 B / 108 / 358 |                         −2,308,566 B（−54.06%） |
+| `run-qwen-serve` |               4,252,305 B / 128 / 647 |    1,943,739 B / 106 / 356 |                         −2,308,566 B（−54.29%） |
+| `core-runtime`   |            11,305,139 B / 210 / 1,586 |        382,768 B / 28 / 99 |                        −10,922,371 B（−96.61%） |
+| `server`         |            23,178,714 B / 426 / 3,053 | 11,481,749 B / 381 / 1,544 |                        −11,696,965 B（−50.46%） |
+| 批量 ACP agent   |            14,952,990 B / 338 / 2,154 | 14,971,741 B / 422 / 2,158 | **+18,751 B（+0.13%；+84 chunks、+4 sources）** |
+
+计时口径不变：真实 production/base 构建产物，均用 Node `22.23.5` 执行 `serve --port 0`，AB/BA 交错，独立 home/workspace，仅在实际状态载荷含 `channelLive: true` 后判 ready。12 次 `SIGTERM` 退出码均为 0。原始完整样本在 `.qwen/tmp/pr19907/ab-da271-0e0ee5-startup.json`，其 `arms[].source` 与上述提交一一对应。
+
+| 中位数                        |                       Base |                  `0e0...` |                     差值 |
+| ----------------------------- | -------------------------: | ------------------------: | -----------------------: |
+| `processToListenMs`           |      730.5 ms（469–1,267） |       481.5 ms（371–716） |   **−249 ms（−34.09%）** |
+| `runQwenServeToListenMs`      |         107.5 ms（68–310） |         158 ms（109–182） |  **+50.5 ms（+46.98%）** |
+| Docker spawn → listen         |    1,420 ms（1,178–5,713） |       883 ms（753–1,269） |       −537 ms（−37.82%） |
+| listen → 真实 ACP ready       |    4,826 ms（3,660–5,271） |   3,586 ms（3,230–5,631） | **−1,240 ms（−25.69%）** |
+| Docker spawn → 真实 ACP ready | 6,219.5 ms（5,120–10,984） | 4,461.5 ms（3,983–6,900） | **−1,758 ms（−28.27%）** |
+
+两臂完整范围均保留，因为极端 spawn/readiness 唤醒点并不相等。内层 serve 入口仍单列成本，ACP 底层 chunks 也再次增加，不能宣称 uniform win。本轮真实 ACP-ready 区间在重叠范围下缩短，而上一轮小幅增加；两个方向都没有被改写。精确 head 的真实 harness 再次返回 `REAL_BUNDLE_VERIFICATION_OK`，包括 25 条低频路由、冷 Voice 1009+RSV1 后健康、Hosted 400→409→200、编译后的 agents loader、Realtime `[11,20,40]` 与新增取消后 `[40]`，以及 8/8 SIGTERM code 0。

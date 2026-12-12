@@ -485,3 +485,27 @@ The final production guard was remeasured against the same `d5f...` base in 6 ne
 | Docker spawn → actual ACP ready | 5,118.5 ms (3,901–6,201) | 4,596 ms (3,649–4,708) | **−522.5 ms (−10.21%)** |
 
 The listen→ACP-ready range overlaps strongly. The measured +1.01% is retained, but is not used to claim either a general improvement or a general regression of that stage; it differs in direction from the prior highly loaded round and is explicitly not normalized away. This section preserves the complete sample at `.qwen/tmp/pr19907/ab-d5f4526-4aceb0d-startup.json`, including the first-base cold spawn/ACP outlier.
+
+### After merging the latest main (`0e0ee5f3e497`, base `da271a25091a`)
+
+This new snapshot uses the actual merged parent, including its settings/CLI/test collection changes, rather than carrying over any previous-arm totals. The final allowlist conflict was resolved by retaining both sides' migrations without re-adding redundant exceptions. The merged production head passes full-tree build/typecheck. Both arms' bundles pass the startup-bundle closure check, and an independent real-environment harness also passes on the current head. Their bundle hashes are respectively `cfaec212b089970e9bc714c519e60cd98e45941ec9ddf15bdd4729683b0f5bd1` and `0854d1f0787b00b9a76c4028be46cbd14e21048d4b9705008e016ca7fadec2c0`. A separate base-side WebShellSidebar file-size violation remains red on this measurement's base and merge trees; its independent upstream repair is not claimed as merged.
+
+| Static surface    |                       Base `da271...` |       Merged head `0e0...` |                                          Delta |
+| ----------------- | ------------------------------------: | -------------------------: | ---------------------------------------------: |
+| Pre-listen        | 4,270,134 B / 130 chunks / 649 inputs |    1,961,568 B / 108 / 358 |                         −2,308,566 B (−54.06%) |
+| `run-qwen-serve`  |               4,252,305 B / 128 / 647 |    1,943,739 B / 106 / 356 |                         −2,308,566 B (−54.29%) |
+| `core-runtime`    |            11,305,139 B / 210 / 1,586 |        382,768 B / 28 / 99 |                        −10,922,371 B (−96.61%) |
+| `server`          |            23,178,714 B / 426 / 3,053 | 11,481,749 B / 381 / 1,544 |                        −11,696,965 B (−50.46%) |
+| Batched ACP agent |            14,952,990 B / 338 / 2,154 | 14,971,741 B / 422 / 2,158 | **+18,751 B (+0.13%; +84 chunks, +4 sources)** |
+
+The timing methodology is unchanged: the actual production and base builds, Node `22.23.5` for `serve --port 0` process execution, alternating AB/BA sequence, isolated home and workspace, and readiness only after `channelLive: true`. All 12 rounds ended via `SIGTERM` with code 0. The complete raw sample is at `.qwen/tmp/pr19907/ab-da271-0e0ee5-startup.json` and its `arms[].source` values match these commits.
+
+| Median                          |                      Base |                 `0e0...` |                   Delta |
+| ------------------------------- | ------------------------: | -----------------------: | ----------------------: |
+| `processToListenMs`             |      730.5 ms (469–1,267) |       481.5 ms (371–716) |   **−249 ms (−34.09%)** |
+| `runQwenServeToListenMs`        |         107.5 ms (68–310) |         158 ms (109–182) |  **+50.5 ms (+46.98%)** |
+| Docker spawn → listen           |    1,420 ms (1,178–5,713) |       883 ms (753–1,269) |       −537 ms (−37.82%) |
+| Listen → actual ACP ready       |    4,826 ms (3,660–5,271) |   3,586 ms (3,230–5,631) | **−1,240 ms (−25.69%)** |
+| Docker spawn → actual ACP ready | 6,219.5 ms (5,120–10,984) | 4,461.5 ms (3,983–6,900) | **−1,758 ms (−28.27%)** |
+
+Both arms' full ranges remain visible because the extreme spawn/readiness samples do not have equal wakes. The inner serve entry remains an individually disclosed cost, and the ACP lower-layer chunks increased again. There is no assertion of a uniform improvement. The true ACP-ready interval in this round decreased with overlapping ranges, unlike the previous round's small increase; neither direction is erased. The exact-head real harness independently returned `REAL_BUNDLE_VERIFICATION_OK`, including 25 low-frequency handlers, cold Voice 1009+RSV1 survival, Hosted 400→409→200, the compiled agents loader, usages `[11,20,40]` plus the committed-turn cancellation `[40]`, and 8/8 clean SIGTERM exits.
