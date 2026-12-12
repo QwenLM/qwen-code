@@ -2654,6 +2654,10 @@ describe('App session callbacks', () => {
     async (settingKey, scope, openAction, saveAction) => {
       mockConnection.sessionContext = { kind: 'standalone' };
       mockConnection.workspaceCwd = '';
+      // The unscoped vision picker selects from the session's ACP models;
+      // fast/fallbacks keep the fixture's fixed id.
+      const expectedValue =
+        settingKey === 'visionModel' ? 'qwen' : 'fast-model-x';
       const { container } = renderApp();
       await flush();
 
@@ -2673,7 +2677,7 @@ describe('App session callbacks', () => {
       expect(settingsSetValue).toHaveBeenCalledWith(
         scope,
         settingKey,
-        'fast-model-x',
+        expectedValue,
       );
       expect(settingsReload).toHaveBeenCalledOnce();
       expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();

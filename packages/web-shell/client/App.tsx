@@ -90,7 +90,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type ReactNode,
   type RefObject,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -232,7 +231,6 @@ import {
   loadVoiceStatus,
   qualifiedWorkspaceClient,
   resolveVoiceWorkspaceTarget,
-  setVoiceModelSetting,
   supportsVoiceModelSettings,
   type VoiceStatusRevision,
 } from './voice/voice-workspace-target';
@@ -516,7 +514,18 @@ import {
   isSettingVisible,
   type WebShellSettingsOptions,
 } from './settings';
-import { SettingsMessage } from './components/messages/SettingsMessage';
+import {
+  SettingsMessage,
+  type SettingsMessageSettingsState,
+} from './components/messages/SettingsMessage';
+import { SecondaryWorkspaceSettingsBridge } from './settings/SecondaryWorkspaceSettingsBridge';
+import {
+  readCurrentModelSettings,
+  reloadModelSettingsAfterWrite,
+  writeModelSettingForTarget,
+  type SecondarySettingsSnapshot,
+} from './settings/model-setting-target';
+import { useVoiceModelPicker } from './settings/use-voice-model-picker';
 import { WorkspaceDirectoriesSection } from './components/workspaces/WorkspaceDirectoriesSection';
 import { DesktopConversationsSection } from './components/desktop/DesktopConversationsSection';
 import {
@@ -686,10 +695,8 @@ import { decideEscapeIntent } from './utils/escapeIntent';
 import type { SkillInfo } from './completions/slashCompletion';
 import { collectSystemInfo } from './utils/systemInfo';
 import {
-  decodeVisionModelForPicker,
   encodeVisionModelForSetting,
   extractBareModelId,
-  resolveFastModelForPicker,
 } from './utils/modelEncoding';
 import { appendOrDeferLocalUserMessage } from './utils/localCommandQueue';
 import { useQueuedPrompts } from './hooks/useQueuedPrompts';
@@ -718,6 +725,12 @@ import {
   createAndAttachSessionForPrompt,
   isDaemonApprovalMode,
 } from './utils/sessionPreparation';
+import {
+  createPendingWelcomePrompt,
+  resolveActivePendingWelcomePrompt,
+  shouldShowPendingWelcomePrompt,
+  type PendingWelcomePrompt,
+} from './utils/pending-welcome-prompt';
 import { titleFromPrompt } from './utils/sessionTitleFromPrompt';
 import {
   getComposerPlaceholderKey,
@@ -1395,6 +1408,7 @@ type LiveMessageListProps = Omit<
   baselineBlocks: readonly DaemonTranscriptBlock[];
   baselineSummary?: DaemonTranscriptBlockChangeSummary;
   baselineMessages: Message[];
+  pendingWelcomeMessage?: Message | null;
   recapMessage: LocalAnchoredMessage | null;
   messagesRef: { current: Message[] };
   onTranscriptChange?: (blocks: readonly DaemonTranscriptBlock[]) => void;
@@ -1407,6 +1421,7 @@ const LiveMessageList = memo(
       baselineBlocks,
       baselineSummary,
       baselineMessages,
+      pendingWelcomeMessage,
       recapMessage,
       messagesRef,
       onTranscriptChange,
@@ -1439,8 +1454,14 @@ const LiveMessageList = memo(
       ],
     );
     const displayMessages = useMemo(
-      () => buildDisplayMessages(messages, recapMessage),
-      [messages, recapMessage],
+      () =>
+        buildDisplayMessages(
+          messages.length === 0 && pendingWelcomeMessage
+            ? [pendingWelcomeMessage]
+            : messages,
+          recapMessage,
+        ),
+      [messages, pendingWelcomeMessage, recapMessage],
     );
     useLayoutEffect(() => {
       messagesRef.current = messages;
@@ -3878,48 +3899,10 @@ function isSameGitStatus(
   );
 }
 
-/**
- * Read a model setting's value for the scope currently being edited. Model
- * pickers persist to `modelSettingScope`, so their "current" value reflects
- * only that scope's own value (not the merged/effective one) — otherwise the
- * User tab would show, and appear to clear, an inherited workspace value.
- */
-function readScopedModelSetting(
-  settings: ReadonlyArray<{
-    key: string;
-    values: { effective: unknown; user?: unknown; workspace?: unknown };
-  }>,
-  scope: 'workspace' | 'user',
-  key: string,
-): unknown {
-  const setting = settings.find((s) => s.key === key);
-  if (!setting) return undefined;
-  return scope === 'user' ? setting.values.user : setting.values.workspace;
-}
-
 function isVisionBridgeSetting(
   key: string,
 ): key is 'visionModel' | 'visionBridgeTimeoutMs' {
   return key === 'visionModel' || key === 'visionBridgeTimeoutMs';
-}
-
-function SecondaryWorkspaceSettingsBridge({
-  workspaceCwd,
-  reloadRef,
-  render,
-}: {
-  workspaceCwd: string;
-  reloadRef: { current: (() => Promise<unknown>) | undefined };
-  render: (state: ReturnType<typeof useSettings>) => ReactNode;
-}) {
-  const state = useSettings({ workspaceCwd, autoLoad: true, enabled: true });
-  useEffect(() => {
-    reloadRef.current = state.reload;
-    return () => {
-      reloadRef.current = undefined;
-    };
-  }, [reloadRef, state.reload]);
-  return <>{render(state)}</>;
 }
 
 function CustomSidebarPanelContent({
@@ -5546,9 +5529,25 @@ export function App({
   const lastNotifiedNonWorkspaceContextRef = useRef<
     'standalone' | 'live' | undefined
   >(undefined);
+  const [pendingWelcomePrompt, setPendingWelcomePrompt] =
+    useState<PendingWelcomePrompt | null>(null);
+  const activePendingWelcomePrompt = resolveActivePendingWelcomePrompt({
+    pending: pendingWelcomePrompt,
+    managedMode,
+    currentSourceVersion: composerSourceVersionRef.current,
+    currentWorkspaceCwd: composerWorkspaceCwd,
+    currentSessionId: connection.sessionId,
+    projectedMessageCount: messages.length,
+  });
   const displayMessages = useMemo(
-    () => buildDisplayMessages(messages, recapMessage),
-    [messages, recapMessage],
+    () =>
+      buildDisplayMessages(
+        messages.length === 0 && activePendingWelcomePrompt
+          ? [activePendingWelcomePrompt.message]
+          : messages,
+        recapMessage,
+      ),
+    [messages, activePendingWelcomePrompt, recapMessage],
   );
   useEffect(() => {
     const failed = failedPromptRef.current;
@@ -11356,6 +11355,12 @@ export function App({
   const [modelSettingScope, setModelSettingScope] = useState<
     'workspace' | 'user'
   >('workspace');
+  const [modelSettingWorkspaceCwd, setModelSettingWorkspaceCwd] = useState<
+    string | undefined
+  >(undefined);
+  const [secondarySettingsSnapshot, setSecondarySettingsSnapshot] = useState<
+    SecondarySettingsSnapshot | undefined
+  >(undefined);
   const settingsDialogKeyRef = useRef<string | undefined>(undefined);
   const settingsPresentationRef = useRef(settingsPresentation);
   settingsPresentationRef.current = settingsPresentation;
@@ -14741,13 +14746,58 @@ export function App({
       if (!hasAsyncPreflight && shouldShowPreparing) {
         startPreparing();
       }
+      let pendingWelcomeToken: symbol | undefined;
+      const clearPendingWelcome = () => {
+        if (!pendingWelcomeToken) return;
+        const token = pendingWelcomeToken;
+        pendingWelcomeToken = undefined;
+        setPendingWelcomePrompt((current) =>
+          current?.token === token ? null : current,
+        );
+      };
+      if (
+        shouldShowPendingWelcomePrompt({
+          startedWithoutSession: !connectionRef.current.sessionId,
+          preserveComposer,
+          retry: opts?.retry,
+          optimisticUserMessage: opts?.optimisticUserMessage,
+          hasInFlightCreate: createSessionPromiseRef.current !== null,
+          overloadPaused: overloadPausedRef.current && !managedModeRef.current,
+          text: preparedPrompt,
+          images,
+          files,
+        })
+      ) {
+        pendingWelcomeToken = Symbol('pending-welcome-prompt');
+        setPendingWelcomePrompt(
+          createPendingWelcomePrompt({
+            token: pendingWelcomeToken,
+            sourceVersion: admissionSource.sourceVersion,
+            workspaceCwd: admissionSource.workspaceCwd,
+            text: preparedPrompt,
+            images,
+            files,
+            inputAnnotations: preparedInputAnnotations,
+          }),
+        );
+      }
       const existingSessionWorkspaceCwd = getComposerWorkspaceCwd();
       let allocatedSessionId: string | undefined;
       let detachedSession: DaemonSessionClient | undefined;
       let allocation: PromptSessionAllocation | undefined;
       try {
         allocation = await ensureSessionForPrompt(
-          opts?.onSessionAllocated,
+          (sessionId) => {
+            if (pendingWelcomeToken) {
+              const token = pendingWelcomeToken;
+              setPendingWelcomePrompt((current) =>
+                current?.token === token
+                  ? { ...current, allocatedSessionId: sessionId }
+                  : current,
+              );
+            }
+            opts?.onSessionAllocated?.(sessionId);
+          },
           opts?.suppressSessionTitle
             ? undefined
             : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
@@ -14758,6 +14808,7 @@ export function App({
         // A detached allocation is dispatched to its own session below; the
         // current-connection guards only apply to the attached path.
         if (!detachedSession && !admissionSourceIsCurrent(allocatedSessionId)) {
+          clearPendingWelcome();
           restoreCancelledSubmitState();
           return;
         }
@@ -14766,6 +14817,7 @@ export function App({
           detachedSession = allocation?.detachedSession;
         }
       } catch (error) {
+        clearPendingWelcome();
         await allocation?.detachedSession?.detach().catch(() => {});
         throw error;
       } finally {
@@ -14778,6 +14830,7 @@ export function App({
         }
       }
       if (detachedSession && allocatedSessionId) {
+        clearPendingWelcome();
         // Preparation outlived the current view. Dispatch admission-only
         // through the created client. The transcript store, prompt status,
         // and composer belong to the session the user opened — never touch
@@ -14881,18 +14934,24 @@ export function App({
         }
         return;
       }
-      if (!appMountedRef.current) return;
+      if (!appMountedRef.current) {
+        clearPendingWelcome();
+        return;
+      }
       if (!admissionSourceIsCurrent(allocatedSessionId)) {
+        clearPendingWelcome();
         restoreCancelledSubmitState();
         return;
       }
       if (refuseModelSetup(preparedPrompt)) {
+        clearPendingWelcome();
         restoreCancelledSubmitState();
         return;
       }
       const sessionIdAfterEnsure =
         connectionRef.current.sessionId ?? allocatedSessionId;
       if (!sessionIdAfterEnsure) {
+        clearPendingWelcome();
         restoreCancelledSubmitState();
         return false;
       }
@@ -15105,6 +15164,11 @@ export function App({
         }
       };
       reportOptimisticUserMessage();
+      if (
+        getLatestUserBlock(store.getSnapshot().blocks) !== previousUserMessage
+      ) {
+        clearPendingWelcome();
+      }
       try {
         return await resultPromise;
       } catch (error) {
@@ -15122,6 +15186,7 @@ export function App({
         }
         throw error;
       } finally {
+        clearPendingWelcome();
         if (inFlightPrompt && inFlightPromptRef.current === inFlightPrompt) {
           inFlightPromptRef.current = null;
         }
@@ -16513,6 +16578,20 @@ export function App({
   const secondarySettingsReloadRef = useRef<
     (() => Promise<unknown>) | undefined
   >(undefined);
+  const secondarySettingsWorkspaceCwdRef = useRef(
+    secondarySettingsWorkspaceCwd,
+  );
+  secondarySettingsWorkspaceCwdRef.current = secondarySettingsWorkspaceCwd;
+  useEffect(() => {
+    if (
+      modelSettingWorkspaceCwd &&
+      modelSettingWorkspaceCwd !== secondarySettingsWorkspaceCwd
+    ) {
+      setModelDialogMode(null);
+      setShowFallbacksDialog(false);
+      setModelSettingWorkspaceCwd(undefined);
+    }
+  }, [modelSettingWorkspaceCwd, secondarySettingsWorkspaceCwd]);
   useEffect(() => {
     const isKnownTrustedWorkspace = (cwd: string) =>
       ordinaryWorkspaces.length > 0
@@ -16553,11 +16632,26 @@ export function App({
     autoLoad: providersEnabled,
     enabled: providersEnabled,
   });
+  // Model management adds/deletes in the session workspace, so it keeps the
+  // session catalog above. Only a workspace-scope pick may follow the Settings
+  // selection: a user-scope write is global, so its catalog must stay the
+  // session's or it would offer a model the session can never resolve.
+  const scopedCatalogActive =
+    modelSettingWorkspaceCwd !== undefined && modelSettingScope === 'workspace';
+  const settingsCatalogEnabled = providersEnabled && scopedCatalogActive;
+  const settingsCatalogProviders = useProviders({
+    autoLoad: settingsCatalogEnabled,
+    enabled: settingsCatalogEnabled,
+    workspaceCwd: modelSettingWorkspaceCwd,
+  });
+  const pickerProvidersState = scopedCatalogActive
+    ? settingsCatalogProviders
+    : providersState;
   const modelConfigurations = useModelConfigurations(projectFeaturesAvailable);
   const reloadModelConfigurations = modelConfigurations.reload;
   const imageModelConfigurations = useImageModelConfigurations(
     projectFeaturesAvailable && modelDialogMode === 'image',
-    activeWorkspaceCwd,
+    scopedCatalogActive ? modelSettingWorkspaceCwd : activeWorkspaceCwd,
   );
   // useProviders returns a fresh object each render, but its `reload` identity is
   // stable — pull it out so callbacks can depend on the function alone without
@@ -16842,58 +16936,95 @@ export function App({
   const languageSetting = workspaceSettings.find(
     (setting) => setting.key === LANGUAGE_SETTING_KEY,
   );
-  const currentVoiceModel = (() => {
-    const value = readScopedModelSetting(
+  const {
+    currentVoiceModel,
+    currentVisionModel,
+    currentFastModel,
+    currentAdvisorModel,
+    currentImageModel,
+    currentModelFallbacks,
+  } = useMemo(
+    () =>
+      readCurrentModelSettings({
+        scope: modelSettingScope,
+        modelSettingWorkspaceCwd,
+        secondarySnapshot: secondarySettingsSnapshot,
+        workspaceSettings,
+        targetedWorkspaceSettings,
+        providers: pickerProvidersState.providers,
+        connectionModels: scopedCatalogActive ? [] : (connection.models ?? []),
+      }),
+    [
+      connection.models,
+      modelSettingScope,
+      modelSettingWorkspaceCwd,
+      pickerProvidersState.providers,
+      scopedCatalogActive,
+      secondarySettingsSnapshot,
       targetedWorkspaceSettings,
-      modelSettingScope,
-      'voiceModel',
-    );
-    return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-  })();
-  const currentVisionModel = (() => {
-    const value = readScopedModelSetting(
-      modelSettingScope === 'user'
-        ? workspaceSettings
-        : targetedWorkspaceSettings,
-      modelSettingScope,
-      'visionModel',
-    );
-    if (typeof value !== 'string' || !value.trim()) return undefined;
-    return decodeVisionModelForPicker(value.trim());
-  })();
-  const currentFastModel = (() => {
-    const value = readScopedModelSetting(
       workspaceSettings,
-      modelSettingScope,
-      'fastModel',
-    );
-    if (typeof value !== 'string' || !value.trim()) return undefined;
-    const models = providersState.providers.flatMap((provider) =>
-      provider.models.map((model) => ({
-        id: model.modelId,
-        baseModelId: model.baseModelId,
-        authType: provider.authType,
-        baseUrl: model.baseUrl,
-      })),
-    );
-    return resolveFastModelForPicker(
-      value.trim(),
-      models.length ? models : (connection.models ?? []),
-    );
-  })();
-  const currentAdvisorModel = readScopedModelSetting(
-    workspaceSettings,
-    modelSettingScope,
-    'advisorModel',
+    ],
   );
-  const currentImageModel =
-    readScopedModelSetting(
-      targetedWorkspaceSettings,
-      modelSettingScope,
-      'imageModel',
-    ) ??
-    targetedWorkspaceSettings.find((setting) => setting.key === 'imageModel')
-      ?.values.effective;
+  // The scoped catalog for the Settings-selected workspace. Fast and Vision get
+  // their own arrays: a shared one would show each role the other's stored value
+  // as a locked phantom row that arrow keys can land on.
+  const scopedCatalogReady =
+    scopedCatalogActive &&
+    !pickerProvidersState.loading &&
+    !pickerProvidersState.error &&
+    pickerProvidersState.data !== undefined;
+  const scopedWorkspaceCatalog = useMemo<ModelDialogModel[]>(() => {
+    if (!scopedCatalogReady) return [];
+    return pickerProvidersState.providers.flatMap((provider) =>
+      provider.models
+        .filter(
+          (model) =>
+            !model.isRuntime && isVisibleComposerModel({ id: model.modelId }),
+        )
+        .map((model) => ({
+          id: model.modelId,
+          baseModelId: model.baseModelId,
+          label: model.name,
+          authType: provider.authType,
+          baseUrl: model.baseUrl,
+          envKey: model.envKey,
+          contextWindow: model.contextLimit,
+          modalities: model.modalities,
+        })),
+    );
+  }, [scopedCatalogReady, pickerProvidersState.providers]);
+  const withStoredValue = useCallback(
+    (current: string | undefined): ModelDialogModel[] => {
+      if (!scopedCatalogReady) return [];
+      if (
+        typeof current !== 'string' ||
+        !current ||
+        scopedWorkspaceCatalog.some((model) => model.id === current)
+      ) {
+        return scopedWorkspaceCatalog;
+      }
+      // Pin a stored value the catalog no longer offers so the dialog can show
+      // it as the current selection instead of auto-highlighting row 0.
+      return [
+        ...scopedWorkspaceCatalog,
+        {
+          id: current,
+          baseModelId: extractBareModelId(current),
+          label: current.split('\0')[0],
+          disabled: true,
+        },
+      ];
+    },
+    [scopedCatalogReady, scopedWorkspaceCatalog],
+  );
+  const fastPickerModels = useMemo(
+    () => withStoredValue(currentFastModel),
+    [withStoredValue, currentFastModel],
+  );
+  const visionPickerModels = useMemo(
+    () => withStoredValue(currentVisionModel),
+    [withStoredValue, currentVisionModel],
+  );
   const roleModelsReady =
     !modelConfigurations.loading &&
     !modelConfigurations.error &&
@@ -16965,226 +17096,66 @@ export function App({
         ]
       : [],
   );
-  const currentModelFallbacks = useMemo(() => {
-    const value = readScopedModelSetting(
-      workspaceSettings,
-      modelSettingScope,
-      'modelFallbacks',
-    );
-    return typeof value === 'string'
-      ? value
-          .split(',')
-          .map((entry) => entry.trim())
-          .filter(Boolean)
-      : [];
-  }, [workspaceSettings, modelSettingScope]);
-  const writeVoiceModelForTarget = useCallback(
-    async (
-      value: string,
-      scope: 'workspace' | 'user',
-      target = mainVoiceTarget,
-    ) => {
-      if (
-        !target ||
-        !supportsVoiceModelSettings(
-          target,
-          workspace.capabilities?.features ?? [],
-        )
-      ) {
-        throw new Error(
-          'Voice model settings are unavailable for this workspace.',
-        );
-      }
-      try {
-        if (target.route === 'legacy-primary' || scope === 'user') {
-          await setWorkspaceSetting(scope, 'voiceModel', value);
-        } else {
-          await setVoiceModelSetting(workspace.client, target, scope, value);
-        }
-      } catch (error) {
-        bumpVoiceRevision(target, scope);
-        if (target.route === 'legacy-primary') {
-          await reloadWorkspaceSettings().catch(() => undefined);
-        } else {
-          await reloadQualifiedWorkspaceSettings().catch(() => undefined);
-        }
-        throw error;
-      }
-      bumpVoiceRevision(target, scope);
-      if (target.route === 'legacy-primary') {
-        await reloadWorkspaceSettings().catch(() => undefined);
-      } else {
-        await reloadQualifiedWorkspaceSettings().catch(() => undefined);
-      }
-    },
-    [
-      bumpVoiceRevision,
-      mainVoiceTarget,
-      reloadQualifiedWorkspaceSettings,
-      reloadWorkspaceSettings,
-      setWorkspaceSetting,
-      workspace.capabilities?.features,
-      workspace.client,
-    ],
-  );
-  const mainVoiceTargetRef = useRef(mainVoiceTarget);
-  const voiceFeaturesRef = useRef(workspace.capabilities?.features ?? []);
   useLayoutEffect(() => {
     modelDialogModeRef.current = modelDialogMode;
     showFallbacksDialogRef.current = showFallbacksDialog;
     mainViewRef.current = mainView;
     activePanelRef.current = activePanel;
     showAuthDialogRef.current = showAuthDialog;
-    mainVoiceTargetRef.current = mainVoiceTarget;
-    voiceFeaturesRef.current = workspace.capabilities?.features ?? [];
   }, [
     activePanel,
     mainView,
-    mainVoiceTarget,
     modelDialogMode,
     showAuthDialog,
     showFallbacksDialog,
-    workspace.capabilities?.features,
   ]);
-  const voicePickerRequestRef = useRef(0);
-  const pendingVoicePickerSourceRef = useRef<
-    'command' | 'settings' | undefined
-  >(undefined);
-  const pendingVoicePickerOwnerRef = useRef<string | undefined>(undefined);
-  const voicePickerTargetRef = useRef(mainVoiceTarget);
-  useEffect(
-    () => () => {
-      voicePickerRequestRef.current++;
-      pendingVoicePickerSourceRef.current = undefined;
-    },
-    [],
-  );
-  const openVoiceModelPicker = useCallback(
-    async (scope: 'workspace' | 'user', source: 'command' | 'settings') => {
-      const target = mainVoiceTargetRef.current;
-      if (
-        !target ||
-        !supportsVoiceModelSettings(
-          target,
-          workspace.capabilities?.features ?? [],
-        )
-      ) {
-        reportError(
-          new Error('Voice model settings are unavailable for this workspace.'),
-          t('model.setVoice'),
-        );
-        return;
-      }
-      const request = ++voicePickerRequestRef.current;
-      pendingVoicePickerSourceRef.current = source;
-      pendingVoicePickerOwnerRef.current = target.ownerKey;
-      const intentIsCurrent = () =>
-        request === voicePickerRequestRef.current &&
-        mainVoiceTargetRef.current?.ownerKey === target.ownerKey &&
-        supportsVoiceModelSettings(
-          mainVoiceTargetRef.current,
-          voiceFeaturesRef.current,
-        ) &&
-        (source === 'settings'
-          ? activePanelRef.current === 'settings' &&
-            isSettingVisible('voiceModel', settingsPresentationRef.current)
-          : activePanelRef.current === null) &&
-        mainViewRef.current === 'chat' &&
-        modelDialogModeRef.current === null &&
-        !showFallbacksDialogRef.current &&
-        !showAuthDialogRef.current;
-      try {
-        const status = await loadVoiceStatus(workspace.client, target, {
-          refreshModels: true,
-        });
-        if (!intentIsCurrent()) {
-          if (request === voicePickerRequestRef.current) {
-            pendingVoicePickerSourceRef.current = undefined;
-          }
-          return;
-        }
-        pendingVoicePickerSourceRef.current = undefined;
-        voicePickerTargetRef.current = target;
-        if (status.modelCatalogWarning)
-          pushToast('warning', status.modelCatalogWarning);
-        setVoiceModels(
-          status.availableVoiceModels.map((model) => ({
-            id: model.id,
-            label: model.name,
-            baseUrl: model.baseUrl,
-            contextWindow: model.contextWindow,
-            authType: model.authType ?? 'openai',
-            modalities: { audio: true },
-          })),
-        );
-        setModelSettingScope(scope);
-        setModelDialogMode('voice');
-      } catch (error) {
-        if (!intentIsCurrent()) {
-          if (request === voicePickerRequestRef.current) {
-            pendingVoicePickerSourceRef.current = undefined;
-          }
-          return;
-        }
-        pendingVoicePickerSourceRef.current = undefined;
-        reportError(error, t('model.setVoice'));
-      }
-    },
-    [
-      pushToast,
-      reportError,
-      t,
-      workspace.capabilities?.features,
-      workspace.client,
-    ],
-  );
-  useEffect(() => {
-    if (
-      pendingVoicePickerSourceRef.current &&
-      (pendingVoicePickerOwnerRef.current !== mainVoiceTarget?.ownerKey ||
-        !voiceModelSettingsSupported)
-    ) {
-      voicePickerRequestRef.current++;
-      pendingVoicePickerSourceRef.current = undefined;
-    }
-  }, [mainVoiceTarget?.ownerKey, voiceModelSettingsSupported]);
-  useEffect(() => {
-    const source = pendingVoicePickerSourceRef.current;
-    const sourceSurfaceIsCurrent =
-      source === 'settings' ? activePanel === 'settings' : activePanel === null;
-    if (source && !sourceSurfaceIsCurrent) {
-      voicePickerRequestRef.current++;
-      pendingVoicePickerSourceRef.current = undefined;
-    }
-  }, [activePanel]);
-  useEffect(() => {
-    if (
-      pendingVoicePickerSourceRef.current &&
-      (mainView !== 'chat' ||
-        modelDialogMode !== null ||
-        showFallbacksDialog ||
-        showAuthDialog)
-    ) {
-      voicePickerRequestRef.current++;
-      pendingVoicePickerSourceRef.current = undefined;
-    }
-  }, [mainView, modelDialogMode, showAuthDialog, showFallbacksDialog]);
-  useEffect(() => {
-    const pickerTarget = voicePickerTargetRef.current;
-    if (
-      modelDialogMode === 'voice' &&
-      (pickerTarget?.ownerKey !== mainVoiceTarget?.ownerKey ||
-        !voiceModelSettingsSupported ||
-        mainView !== 'chat')
-    ) {
-      setModelDialogMode(null);
-    }
-  }, [
-    mainView,
-    mainVoiceTarget?.ownerKey,
-    modelDialogMode,
+  const openVoiceDialog = useCallback(() => setModelDialogMode('voice'), []);
+  const closeVoiceDialog = useCallback(() => setModelDialogMode(null), []);
+  const {
+    mainVoiceTargetRef,
+    voiceFeaturesRef,
+    writeVoiceModelForTarget,
+    openVoiceModelPicker,
+    handleVoiceModelSelect,
+    cancelPendingSettingsVoicePicker,
+    isPendingSettingsVoicePicker,
+  } = useVoiceModelPicker({
+    client: workspace.client,
+    capabilities: workspace.capabilities,
+    ordinaryWorkspaces,
+    hasWorkspaceCatalog: Boolean(
+      workspace.capabilities?.workspaces || lockedWorkspaceCapability,
+    ),
+    mainVoiceTarget,
     voiceModelSettingsSupported,
-  ]);
+    secondarySettingsWorkspaceCwd,
+    secondarySettingsWorkspaceCwdRef,
+    secondarySettingsReloadRef,
+    modelSettingScope,
+    activePanel,
+    mainView,
+    modelDialogMode,
+    showFallbacksDialog,
+    showAuthDialog,
+    activePanelRef,
+    mainViewRef,
+    modelDialogModeRef,
+    showFallbacksDialogRef,
+    showAuthDialogRef,
+    settingsPresentationRef,
+    setWorkspaceSetting,
+    reloadWorkspaceSettings,
+    reloadQualifiedWorkspaceSettings,
+    bumpVoiceRevision,
+    setVoiceModels,
+    setModelSettingScope,
+    setModelSettingWorkspaceCwd,
+    openVoiceDialog,
+    closeVoiceDialog,
+    pushToast,
+    reportError,
+    t,
+  });
   // Fallback candidates are the selectable (non-runtime) models, keyed by their
   // base id — the same value shape the modelFallbacks setting stores.
   const fallbackModelOptions = useMemo(() => {
@@ -17192,9 +17163,15 @@ export function App({
     // dedupe here — multiple endpoints can expose the same base model id.
     const seen = new Set<string>();
     const options: Array<{ baseId: string; label: string }> = [];
-    for (const m of (connection.models ?? [])
-      .filter(isVisibleComposerModel)
-      .filter((m) => !m.isRuntime)) {
+    // Pinned rows are placeholders for a value the catalog no longer offers;
+    // they are not selectable candidates and their id may carry an aux
+    // selector's `\0<baseUrl>` suffix, which modelFallbacks must never store.
+    const source = scopedCatalogActive
+      ? scopedWorkspaceCatalog
+      : (connection.models ?? [])
+          .filter(isVisibleComposerModel)
+          .filter((m) => !m.isRuntime);
+    for (const m of source) {
       const baseId = m.baseModelId ?? extractBareModelId(m.id);
       if (seen.has(baseId)) continue;
       seen.add(baseId);
@@ -17204,7 +17181,7 @@ export function App({
       });
     }
     return options;
-  }, [connection.models]);
+  }, [connection.models, scopedCatalogActive, scopedWorkspaceCatalog]);
 
   // Settings-resolved values are reported to the host through refs, keyed on
   // the setting value itself — an inline host handler must not re-fire the
@@ -24082,6 +24059,8 @@ export function App({
       writeVoiceModelForTarget,
       writeModelSetting,
       mainVoiceTarget,
+      mainVoiceTargetRef,
+      voiceFeaturesRef,
       reloadQualifiedWorkspaceSettings,
       showContextUsage,
       resolvedBackendCaps,
@@ -24116,7 +24095,7 @@ export function App({
         metadata,
       );
       if (accepted !== false) {
-        resumeChatBottomFollow('smooth');
+        resumeChatBottomFollow('auto');
       }
       return accepted;
     },
@@ -25346,15 +25325,50 @@ export function App({
     });
   }, [reloadProviders, reloadModelConfigurations, projectFeaturesAvailable]);
 
+  const writeScopedModelSetting = useCallback(
+    (
+      key: string,
+      value: unknown,
+      fallbackWrite: typeof setWorkspaceSetting = setWorkspaceSetting,
+    ) =>
+      writeModelSettingForTarget({
+        client: workspace.client,
+        scope: modelSettingScope,
+        key,
+        value,
+        targetWorkspaceCwd: modelSettingWorkspaceCwd,
+        fallbackWrite,
+      }),
+    [
+      modelSettingScope,
+      modelSettingWorkspaceCwd,
+      setWorkspaceSetting,
+      workspace.client,
+    ],
+  );
+  const reloadAfterModelWrite = useCallback(
+    (reloadCurrent?: () => Promise<unknown>) =>
+      reloadModelSettingsAfterWrite({
+        scope: modelSettingScope,
+        targetWorkspaceCwd: modelSettingWorkspaceCwd,
+        primaryWorkspaceCwd: workspace.workspaceCwd,
+        reloadSecondary: secondarySettingsReloadRef.current,
+        reloadPrimary: reloadWorkspaceSettings,
+        reloadCurrent,
+      }),
+    [
+      modelSettingScope,
+      modelSettingWorkspaceCwd,
+      reloadWorkspaceSettings,
+      workspace.workspaceCwd,
+    ],
+  );
+
   const handleFallbacksConfirm = useCallback(
     (baseIds: string[]) => {
       setShowFallbacksDialog(false);
       if (!projectFeaturesAvailable) return;
-      setWorkspaceSetting(
-        modelSettingScope,
-        'modelFallbacks',
-        baseIds.join(','),
-      )
+      writeScopedModelSetting('modelFallbacks', baseIds.join(','))
         .then((result) => {
           // modelFallbacks requiresRestart — tell the user, like the settings
           // panel does for restart-required edits.
@@ -25369,7 +25383,7 @@ export function App({
           }
           // A reload failure shouldn't surface as "save failed" — the value
           // was already persisted. Just log it.
-          reloadWorkspaceSettings().catch((err: unknown) => {
+          void reloadAfterModelWrite().catch((err: unknown) => {
             console.warn(
               '[web-shell] failed to reload settings after fallbacks save',
               err,
@@ -25381,9 +25395,8 @@ export function App({
         );
     },
     [
-      modelSettingScope,
-      setWorkspaceSetting,
-      reloadWorkspaceSettings,
+      writeScopedModelSetting,
+      reloadAfterModelWrite,
       reportError,
       store,
       t,
@@ -25393,11 +25406,19 @@ export function App({
 
   const handleFastModelSelect = useCallback(
     (modelId: string) => {
-      if (!projectFeaturesAvailable) return;
-      if (!workspaceContextActive) {
-        void setWorkspaceSetting(modelSettingScope, 'fastModel', modelId)
+      if (
+        !projectFeaturesAvailable ||
+        (scopedCatalogActive &&
+          fastPickerModels.some((m) => m.id === modelId && m.disabled))
+      )
+        return;
+      if (
+        !workspaceContextActive ||
+        (modelSettingWorkspaceCwd && modelSettingScope === 'workspace')
+      ) {
+        void writeScopedModelSetting('fastModel', modelId)
           .then(() => {
-            void reloadWorkspaceSettings().catch((error: unknown) => {
+            void reloadAfterModelWrite().catch((error: unknown) => {
               console.warn(
                 '[web-shell] failed to reload settings after fast-model save',
                 error,
@@ -25419,15 +25440,9 @@ export function App({
       }
       // Close the panel before sending: unlike the vision/voice pickers (silent
       // setWorkspaceSetting), `/model --fast` runs a real turn whose response
-      // lands in the message list. With the panel open the chat is hidden, so
-      // that response would pile up behind it and surprise the user on close.
-      // Closing first returns them to the chat to see it in context (matching
-      // the pre-panel modal behavior).
+      // lands in the message list.
       closePanel();
-      // Persist to the scope the picker was opened for (matching the silent
-      // vision/voice pickers). `/model` parses --global/--project as the persist
-      // scope; without a flag the command would default to its own scope logic
-      // and ignore the user's User-vs-Workspace choice.
+      // Persist to the scope the picker was opened for via --global/--project.
       const scopeFlag =
         modelSettingScope === 'user' ? ' --global' : ' --project';
       const owner = { current: sessionOwnerGuard.capture() };
@@ -25438,20 +25453,18 @@ export function App({
       })
         .then(() => {
           if (!owner.current.isCurrent()) return;
-          // sendPrompt resolves only after the `/model --fast` turn *completes*
-          // (actions.ts → waitForAcceptedPromptCompletion), so the change is
-          // already applied here — this reload reads the new value, not a stale
-          // one. It keeps the workspace-settings state fresh for the next time
-          // Settings is opened (the command path, unlike setWorkspaceSetting,
-          // doesn't bump the settingsVersion signal). Guard its own rejection —
-          // the .catch below only covers sendPrompt — and log it so a failed
-          // reload (leaving stale settings on next open) leaves a trace.
+          // sendPrompt resolves after the `/model --fast` turn completes; guard
+          // reload failures separately from sendPrompt.
           reloadWorkspaceSettings().catch((err: unknown) => {
             console.warn(
               '[web-shell] failed to reload workspace settings after fast-model switch',
               err,
             );
           });
+          // No secondary-snapshot reload here: closePanel() unmounts the bridge
+          // that owns it, so calling the captured reload would only setState on
+          // an unmounted resource and spend a GET. Reopening Settings remounts
+          // the bridge, whose autoLoad refetches the selected workspace.
         })
         .catch((error: unknown) => {
           if (!owner.current.isCurrent()) return;
@@ -25461,63 +25474,55 @@ export function App({
     [
       blockCommand,
       closePanel,
+      fastPickerModels,
       sendPrompt,
       streamingState,
       reportError,
       reloadWorkspaceSettings,
+      reloadAfterModelWrite,
       modelSettingScope,
+      modelSettingWorkspaceCwd,
+      scopedCatalogActive,
       sessionOwnerGuard,
       isGoalGateBlocked,
       projectFeaturesAvailable,
-      setWorkspaceSetting,
+      writeScopedModelSetting,
       workspaceContextActive,
     ],
   );
 
-  const handleVoiceModelSelect = useCallback(
-    (modelId: string) => {
-      // Model IDs from the voice picker arrive as bare model IDs (baseModelId),
-      // not ACP format. The voice status API supplies the raw model id.
-      const bareModelId = extractBareModelId(modelId);
-      const target = voicePickerTargetRef.current;
-      if (!target || target.ownerKey !== mainVoiceTargetRef.current?.ownerKey) {
-        reportError(
-          new Error(
-            'The Voice workspace changed before the selection applied.',
-          ),
-          t('model.setVoice'),
-        );
-        return;
-      }
-      void writeVoiceModelForTarget(
-        bareModelId,
-        modelSettingScope,
-        target,
-      ).catch((error: unknown) => reportError(error, t('model.setVoice')));
-    },
-    [modelSettingScope, reportError, t, writeVoiceModelForTarget],
-  );
-
   const handleVisionModelSelect = useCallback(
     (modelId: string) => {
-      if (!projectFeaturesAvailable) return;
+      if (
+        !projectFeaturesAvailable ||
+        (scopedCatalogActive &&
+          visionPickerModels.some((m) => m.id === modelId && m.disabled))
+      )
+        return;
       // Model IDs from the picker arrive in ACP format: `modelId(authType)`.
       // Core's resolveVisionModelSelection() expects `authType:modelId`.
       const encoded = encodeVisionModelForSetting(modelId);
-      writeModelSetting(modelSettingScope, 'visionModel', encoded)
+      writeScopedModelSetting('visionModel', encoded, (scope, _key, value) =>
+        writeModelSetting(scope, 'visionModel', value),
+      )
         .then(() => {
-          void reloadTargetedWorkspaceSettings().catch((error: unknown) => {
-            console.warn(
-              '[web-shell] failed to reload settings after vision-model save',
-              error,
-            );
-          });
+          void reloadAfterModelWrite(reloadTargetedWorkspaceSettings).catch(
+            (error: unknown) => {
+              console.warn(
+                '[web-shell] failed to reload settings after vision-model save',
+                error,
+              );
+            },
+          );
         })
         .catch((error: unknown) => reportError(error, t('model.setVision')));
     },
     [
-      modelSettingScope,
+      writeScopedModelSetting,
+      reloadAfterModelWrite,
       reportError,
+      scopedCatalogActive,
+      visionPickerModels,
       writeModelSetting,
       reloadTargetedWorkspaceSettings,
       t,
@@ -25525,6 +25530,10 @@ export function App({
     ],
   );
 
+  const imageModelsReady =
+    !imageModelConfigurations.loading &&
+    !imageModelConfigurations.error &&
+    imageModelConfigurations.data !== undefined;
   const handleRoleModelSelect = (
     key: 'advisorModel' | 'imageModel',
     value: string,
@@ -25532,6 +25541,7 @@ export function App({
     if (
       !projectFeaturesAvailable ||
       (key === 'advisorModel' && !roleModelsReady) ||
+      (key === 'imageModel' && !imageModelsReady) ||
       !(
         key === 'advisorModel'
           ? advisorModels
@@ -25540,14 +25550,26 @@ export function App({
     )
       return;
     const owner = sessionOwnerGuard.capture();
-    const save =
+    const save = writeScopedModelSetting(key, value, (scope, k, v) =>
       key === 'imageModel'
-        ? writeModelSetting(modelSettingScope, key, value)
-        : setWorkspaceSetting(modelSettingScope, key, value);
+        ? writeModelSetting(scope, 'imageModel', v)
+        : setWorkspaceSetting(scope, k, v),
+    );
     void save
       .then(async (result) => {
-        if (key === 'imageModel' && owner.isCurrent())
-          await reloadTargetedWorkspaceSettings();
+        if (
+          owner.isCurrent() &&
+          (key === 'imageModel' || modelSettingWorkspaceCwd)
+        ) {
+          await reloadAfterModelWrite(
+            key === 'imageModel' ? reloadTargetedWorkspaceSettings : undefined,
+          ).catch((err: unknown) => {
+            console.warn(
+              `[web-shell] failed to reload settings after ${key} save`,
+              err,
+            );
+          });
+        }
         if (owner.isCurrent() && result?.requiresRestart) {
           store.dispatch([
             {
@@ -25589,23 +25611,26 @@ export function App({
   > = {
     voice: voiceModels,
     advisor: advisorModels,
-    image: [
-      { id: '', label: t('model.disabled') },
-      ...(!imageModelConfigurations.loading &&
-      (imageModelConfigurations.data || imageModelConfigurations.error) &&
-      typeof currentImageModel === 'string' &&
-      currentImageModel &&
-      !imageModels.some((model) => model.id === currentImageModel)
-        ? [
-            {
-              id: currentImageModel,
-              label: currentImageModel.split('\0')[0],
-              disabled: true,
-            },
-          ]
-        : []),
-      ...imageModels,
-    ],
+    ...(scopedCatalogActive
+      ? { fast: fastPickerModels, vision: visionPickerModels }
+      : {}),
+    image: imageModelsReady
+      ? [
+          { id: '', label: t('model.disabled') },
+          ...(typeof currentImageModel === 'string' &&
+          currentImageModel &&
+          !imageModels.some((model) => model.id === currentImageModel)
+            ? [
+                {
+                  id: currentImageModel,
+                  label: currentImageModel.split('\0')[0],
+                  disabled: true,
+                },
+              ]
+            : []),
+          ...imageModels,
+        ]
+      : [],
   };
   const modelDialogCurrent: Partial<Record<ModelDialogMode, string>> = {
     voice: currentVoiceModel,
@@ -25636,6 +25661,7 @@ export function App({
   useEffect(() => {
     if (!modelDialogMode && !showFallbacksDialog && !showAuthDialog) {
       setModelSettingScope('workspace');
+      setModelSettingWorkspaceCwd(undefined);
     }
   }, [modelDialogMode, showFallbacksDialog, showAuthDialog]);
 
@@ -25647,10 +25673,7 @@ export function App({
         ? isItemVisible(key, settingsPresentation)
         : isSettingVisible(key, settingsPresentation);
     if (!visible) {
-      if (pendingVoicePickerSourceRef.current === 'settings') {
-        voicePickerRequestRef.current++;
-        pendingVoicePickerSourceRef.current = undefined;
-      }
+      cancelPendingSettingsVoicePicker();
       // Close only the dialog the held key owns: a stale key left over from a
       // settings launch must not close a surface a command or the status bar
       // opened afterwards.
@@ -25681,7 +25704,7 @@ export function App({
       !showFallbacksDialog &&
       !showApprovalModeDialog &&
       !showAuthDialog &&
-      pendingVoicePickerSourceRef.current !== 'settings'
+      !isPendingSettingsVoicePicker()
     ) {
       settingsDialogKeyRef.current = undefined;
     }
@@ -25692,6 +25715,8 @@ export function App({
     modelDialogMode,
     showFallbacksDialog,
     showApprovalModeDialog,
+    cancelPendingSettingsVoicePicker,
+    isPendingSettingsVoicePicker,
   ]);
 
   const useWorkspaceSkillSnapshot =
@@ -27278,12 +27303,25 @@ export function App({
                 }
                 models={modelDialogModels[modelDialogMode]}
                 loading={
-                  modelDialogMode === 'advisor' && (providersState.loading || modelConfigurations.loading)
+                  modelDialogMode === 'advisor'
+                    ? providersState.loading || modelConfigurations.loading
+                    : modelDialogMode === 'image'
+                      ? imageModelConfigurations.loading
+                      : scopedCatalogActive &&
+                        (modelDialogMode === 'fast' ||
+                          modelDialogMode === 'vision') &&
+                        pickerProvidersState.loading
                 }
                 error={
                   modelDialogMode === 'advisor'
-                    ? providersState.error ?? modelConfigurations.error
-                    : undefined
+                    ? (providersState.error ?? modelConfigurations.error)
+                    : modelDialogMode === 'image'
+                      ? imageModelConfigurations.error
+                      : scopedCatalogActive &&
+                          (modelDialogMode === 'fast' ||
+                            modelDialogMode === 'vision')
+                        ? pickerProvidersState.error
+                        : undefined
                 }
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined
@@ -27498,6 +27536,10 @@ export function App({
                 models={fallbackModelOptions}
                 current={currentModelFallbacks}
                 max={3}
+                loading={scopedCatalogActive && pickerProvidersState.loading}
+                error={
+                  scopedCatalogActive ? pickerProvidersState.error : undefined
+                }
                 onConfirm={handleFallbacksConfirm}
                 onClose={() => setShowFallbacksDialog(false)}
               />
@@ -28711,7 +28753,7 @@ export function App({
                       {activePanel === 'settings' ? (
                       (() => {
                         const renderSettingsPanel = (
-                          panelSettingsState: ReturnType<typeof useSettings>,
+                          panelSettingsState: SettingsMessageSettingsState,
                         ) => (
                           <SettingsMessage
                             settingsState={panelSettingsState}
@@ -28820,6 +28862,9 @@ export function App({
                                 setModelDialogMode,
                                 openVoiceModelPicker,
                                 setShowFallbacksDialog,
+                                setModelSettingWorkspaceCwd,
+                                settingsWorkspaceCwd:
+                                  secondarySettingsWorkspaceCwd,
                               })
                             }
                           />
@@ -28830,6 +28875,8 @@ export function App({
                             key={secondarySettingsWorkspaceCwd}
                             workspaceCwd={secondarySettingsWorkspaceCwd}
                             reloadRef={secondarySettingsReloadRef}
+                            liveSetup={liveSidebarEnabled ? undefined : liveSetup}
+                            onSettingsChange={setSecondarySettingsSnapshot}
                             render={renderSettingsPanel}
                           />
                         ) : (
@@ -29878,6 +29925,9 @@ export function App({
                                 baselineBlocks={blocks}
                                 baselineSummary={blockChangeSummary}
                                 baselineMessages={messages}
+                                pendingWelcomeMessage={
+                                  activePendingWelcomePrompt?.message ?? null
+                                }
                                 recapMessage={recapMessage}
                                 messagesRef={messagesRef}
                                 onTranscriptChange={onTranscriptChange}
@@ -29914,17 +29964,20 @@ export function App({
                                     : undefined
                                 }
                                 isResponding={
-                                  streamingState !== 'idle' &&
-                                  !suppressFailedPromptRetryStreaming
+                                  Boolean(activePendingWelcomePrompt) ||
+                                  (streamingState !== 'idle' &&
+                                    !suppressFailedPromptRetryStreaming)
                                 }
                                 transcriptReloadPaused={
                                   streamingState !== 'idle'
                                 }
                                 activeTurnStartedAt={
-                                  suppressFailedPromptRetryStreaming
-                                    ? undefined
-                                    : (failedPromptRetry?.startedAt ??
-                                      activeTurnStartedAt)
+                                  activePendingWelcomePrompt
+                                    ? activePendingWelcomePrompt.startedAt
+                                    : suppressFailedPromptRetryStreaming
+                                      ? undefined
+                                      : (failedPromptRetry?.startedAt ??
+                                        activeTurnStartedAt)
                                 }
                                 workspaceCwd={connection.workspaceCwd || ''}
                                 timelineAction={connection.sessionId ? searchTrigger : undefined}

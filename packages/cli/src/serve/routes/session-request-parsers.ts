@@ -93,6 +93,43 @@ export function parseOptionalApprovalMode(
   return rawApprovalMode as ApprovalMode;
 }
 
+export function parseOptionalPlanMode(
+  body: Record<string, unknown>,
+  approvalMode: ApprovalMode | undefined,
+  sessionScope: 'single' | 'thread' | undefined,
+  res: Response,
+): boolean | undefined | null {
+  const rawPlanMode = body['planMode'];
+  if (rawPlanMode === undefined) {
+    return undefined;
+  }
+  if (typeof rawPlanMode !== 'boolean') {
+    res.status(400).json({
+      error: '`planMode` must be a boolean with a non-plan execution mode',
+      code: 'invalid_plan_mode',
+    });
+    return null;
+  }
+  if (!rawPlanMode) {
+    return false;
+  }
+  if (!approvalMode || approvalMode === 'plan') {
+    res.status(400).json({
+      error: '`planMode` must be a boolean with a non-plan execution mode',
+      code: 'invalid_plan_mode',
+    });
+    return null;
+  }
+  if (sessionScope === 'single') {
+    res.status(400).json({
+      error: '`planMode` cannot be combined with sessionScope "single"',
+      code: 'invalid_plan_mode',
+    });
+    return null;
+  }
+  return true;
+}
+
 export function parseRequestedSessionSource(
   body: Record<string, unknown>,
   res: Response,

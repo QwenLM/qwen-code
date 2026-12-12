@@ -287,6 +287,17 @@ export function clickUserTab(container: HTMLElement): void {
   expect(userTab.getAttribute('aria-selected')).toBe('true');
 }
 
+export function clickWorkspaceTab(container: HTMLElement): void {
+  const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  const workspaceTab = tabs[0];
+  if (!workspaceTab) throw new Error('Workspace scope tab not found');
+  act(() => {
+    workspaceTab.focus();
+    workspaceTab.click();
+  });
+  expect(workspaceTab.getAttribute('aria-selected')).toBe('true');
+}
+
 /** The boolean control is a radix Switch (button[role="switch"]). */
 export function switchButton(container: HTMLElement): HTMLButtonElement {
   const el = container.querySelector<HTMLButtonElement>(

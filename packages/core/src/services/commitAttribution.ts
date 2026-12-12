@@ -304,8 +304,6 @@ export function getClientSurface(): string {
 // ---------------------------------------------------------------------------
 
 export class CommitAttributionService {
-  private static instance: CommitAttributionService | null = null;
-
   /** Per-file AI contribution tracking (keyed by absolute path) */
   private fileAttributions: Map<string, FileAttribution> = new Map();
   /** Client surface (cli, ide, api, sdk, etc.) */
@@ -314,20 +312,6 @@ export class CommitAttributionService {
   // -- Prompt counting --
   private promptCount: number = 0;
   private promptCountAtLastCommit: number = 0;
-
-  private constructor() {}
-
-  static getInstance(): CommitAttributionService {
-    if (!CommitAttributionService.instance) {
-      CommitAttributionService.instance = new CommitAttributionService();
-    }
-    return CommitAttributionService.instance;
-  }
-
-  /** Reset singleton for testing. */
-  static resetInstance(): void {
-    CommitAttributionService.instance = null;
-  }
 
   // -----------------------------------------------------------------------
   // Recording

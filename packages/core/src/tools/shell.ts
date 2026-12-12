@@ -42,10 +42,7 @@ import {
   getCurrentToolCallSource,
   shellReceipt,
 } from '../code-mode/tool-call-runtime.js';
-import {
-  CommitAttributionService,
-  type StagedFileInfo,
-} from '../services/commitAttribution.js';
+import type { StagedFileInfo } from '../services/commitAttribution.js';
 import { buildGitNotesCommand } from '../services/attributionTrailer.js';
 import { SshExecutionEnvironment } from '../services/ssh-execution-environment.js';
 import {
@@ -3223,11 +3220,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
       if (!userModifiedSedContent) {
         try {
-          CommitAttributionService.getInstance().recordEdit(
-            edit.filePath,
-            edit.originalContent,
-            edit.newContent,
-          );
+          this.config
+            .getCommitAttributionService?.()
+            .recordEdit(edit.filePath, edit.originalContent, edit.newContent);
         } catch (err) {
           debugLogger.warn(
             `commit attribution recordEdit failed for sed edit ${edit.filePath}: ${getErrorMessage(err)}`,
@@ -6068,9 +6063,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     const postHead = await this.getGitHead(cwd);
     const commitCreated = postHead !== null && postHead !== preHead;
-    const attributionService = CommitAttributionService.getInstance();
+    const attributionService = this.config.getCommitAttributionService?.();
 
-    if (!commitCreated) {
+    if (!commitCreated || !attributionService) {
       // HEAD didn't move in this cwd. Possible causes:
       //   1. Commit failed (hook rejected, nothing staged, etc.)
       //   2. User did `git commit && git reset HEAD~1` — HEAD reverted
@@ -6087,7 +6082,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     // Refuse to attribute when a single shell command produced more
     // than one commit (e.g. `git commit -m a && git commit -m b`).
-    // Our singleton has no way to partition the per-file AI
+    // The attribution tracker has no way to partition the per-file AI
     // contribution across the individual commits, so attaching the
     // combined note to HEAD would mis-attribute earlier commits'
     // changes to the last one. Snapshot prompt counters and bail.
@@ -6880,8 +6875,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       return command;
     }
 
-    const attributionService = CommitAttributionService.getInstance();
-    const shots = attributionService.getPromptsSinceLastCommit();
+    const attributionService = this.config.getCommitAttributionService?.();
+    const shots = attributionService?.getPromptsSinceLastCommit() ?? 0;
     const generator = gitCoAuthorSettings.name ?? 'Qwen-Coder';
 
     const attribution =

@@ -341,3 +341,71 @@ it('retains an unavailable image selection without offering it for selection', (
   expect(onSelect).not.toHaveBeenCalled();
   expect(container!.textContent).not.toContain('API Key');
 });
+
+describe('ModelDialog vision highlight', () => {
+  it('does not auto-highlight row 0 when the stored vision model is absent', () => {
+    const onSelect = vi.fn();
+    mount(
+      <ModelDialog
+        mode="vision"
+        onSelect={onSelect}
+        currentModelId="old-vision(openai)"
+        models={[{ id: 'new-vision(openai)', authType: 'openai' }]}
+      />,
+    );
+    // A stored value the catalog no longer offers must not silently select the
+    // first row: one Enter would overwrite a value the user never chose.
+    // `aria-selected` marks the *current model*; the keyboard highlight is
+    // `aria-activedescendant`, which is what this change controls.
+    expect(container!.querySelector('[aria-activedescendant]')).toBeNull();
+    act(() => {
+      container!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('still highlights the stored vision model when the catalog offers it', () => {
+    mount(
+      <ModelDialog
+        mode="vision"
+        onSelect={vi.fn()}
+        currentModelId="kept-vision(openai)"
+        models={[
+          { id: 'other(openai)', authType: 'openai' },
+          { id: 'kept-vision(openai)', authType: 'openai' },
+        ]}
+      />,
+    );
+    const list = container!.querySelector<HTMLElement>(
+      '[aria-activedescendant]',
+    );
+    expect(list?.getAttribute('aria-activedescendant')).toBe('model-opt-1');
+  });
+
+  it('does not describe a pinned disabled row as text-only with an unknown context', () => {
+    // The stored vision model is no longer in the catalogue, so it is pinned as
+    // a disabled row and highlighted on open. It carries no modality facts;
+    // claiming "text only / unknown" would contradict what is configured.
+    const onSelect = vi.fn();
+    mount(
+      <ModelDialog
+        mode="vision"
+        onSelect={onSelect}
+        currentModelId="openai:old-vision"
+        models={[
+          { id: 'other(openai)', authType: 'openai' },
+          { id: 'openai:old-vision', label: 'old-vision', disabled: true },
+        ]}
+      />,
+    );
+    const list = container!.querySelector<HTMLElement>(
+      '[aria-activedescendant]',
+    );
+    expect(list?.getAttribute('aria-activedescendant')).toBe('model-opt-1');
+    expect(container!.textContent).not.toContain('Modality');
+    expect(container!.textContent).not.toContain('Context Window');
+    expect(container!.textContent).not.toContain('text-only');
+  });
+});
