@@ -4523,6 +4523,8 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn partially_refused_partition_pool_requests_sequential_rescan() {
+        use std::time::{Duration, Instant};
+
         let path = std::env::temp_dir().join(format!(
             "qwen-usage-part-refuse-{}.jsonl",
             std::process::id()
@@ -4575,7 +4577,19 @@ mod tests {
                 if n >= 2 {
                     return Err(io::Error::from_raw_os_error(11));
                 }
-                thread::Builder::new().spawn_scoped(scope, worker)
+                let handle = thread::Builder::new().spawn_scoped(scope, worker)?;
+                // Let the surviving partitions finish before the refusal lands, so the
+                // pool sees [Ok, Ok, None, None] instead of cancelled Fallbacks. Without
+                // this the cancel wins the race and `results.first()` masks the refusal.
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !handle.is_finished() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "partition worker did not finish in time"
+                    );
+                    thread::yield_now();
+                }
+                Ok(handle)
             },
         );
         assert_eq!(attempts.get(), 3);

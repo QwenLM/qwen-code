@@ -269,4 +269,6 @@ triage 询问“行尾原始 U+2028 切分后的空余段（或空行）是否�
 
 `prlimit` 无法确定性造出部分嵌套拒绝：`RLIMIT_NPROC` 按 UID 计数，因此每次创建都被拒。按评审给出的首选方案，可注入 spawn 接缝现已扩展到分块循环：`scan_usage_file_mt_unix` 成为 `scan_usage_file_mt_unix_with` 的薄包装，后者接受与 `run_usage_worker_pool_with` 同形的 spawn 闭包；每个分块的闭包在函数内部构造、类型无法由调用方命名，故以 Box 传入。除每分块这一次小分配外，正常路径行为不变。新用例构造 >16 MiB 会话，在第三次 spawn 处拒绝（分块 0 与 1 真实运行），断言返回 `None`（顺序重扫）且恰好尝试三次，并配一条无拒绝对照断言归并为单个 `ok` 且 40 条请求齐全。`LD_PRELOAD` 的 `EAGAIN` 矩阵保留为二进制层旁证：`FAIL_AT=2/3/4` 时变异体输出 `status:"fallback"`，修复版输出 `status:"ok"`；`FAIL_AT=0/1/5/6` 两臂一致。
 
+**单行验收（#20224 评审 R1-1）。** 只删除嵌套 `Err(_)` 分支里的 `spawn_failed = true;` 曾使该见证保持绿：拒绝分支仍设置 `cancel_file`，两个存活分块观察到后返回 `Fallback`，`results.first()` 的 let-else 已经返回 `None`。而生产上存活分块可能在取消落地前跑完各自区间，得到 `[Ok, Ok, None, None]` 且 `need_rescan` 为 false，于是 `merge_usage_partitions` 返回 `Fallback`，`scan_one_usage_file` 直接透传为 `status:"fallback"` 而非顺序重扫。现见证消除该竞态：可注入 spawn 在返回前等待每个存活分块的 `ScopedJoinHandle::is_finished()`（30 s 上限），使拒绝确定性地落在它们完成之后。实测：只删除 `spawn_failed = true;`（并把 `let mut` 放宽为 `let` 以便变异体在 `-D warnings` 下仍可编译）现在使用例变红，文档里的成对变异也仍为红。此项无需任何生产改动，修复完全在测试的 spawn 接缝内。
+
 本轮 Rust release 套件：**103/103**（`-D warnings`）。§8.8–§8.9 的计数属于此前那次改动。
