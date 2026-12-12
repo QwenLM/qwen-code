@@ -46,7 +46,7 @@ import {
   ShieldQuestionIcon,
   DownloadIcon,
   FunnelIcon,
-  PenLineIcon,
+  PencilIcon,
   RefreshCwIcon,
   SearchIcon,
   Trash2Icon,
@@ -2062,7 +2062,7 @@ function SessionOverviewPanelInner({
                       : t('sessionsOverview.actionUnavailable')
                   }
                 >
-                  <PenLineIcon className="size-4" />
+                  <PencilIcon className="size-4" />
                 </Button>
               )}
               {(isCurrentCard(card) || sessionMetadataEnabled) &&

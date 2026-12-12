@@ -7,6 +7,7 @@ import {
   CollapsedComposerBar,
   useCollapsedComposerVoice,
 } from './CollapsedComposerBar';
+import appStyles from '../../App.module.css';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -165,6 +166,9 @@ describe('useCollapsedComposerVoice & CollapsedComposerBar', () => {
     const icon = expandButton?.querySelector('svg');
     expect(icon).not.toBeNull();
     expect(icon?.classList.contains('lucide-pen-line')).toBe(true);
+    expect(icon?.classList.contains(appStyles.collapsedComposerIcon)).toBe(
+      true,
+    );
     expect(icon?.getAttribute('aria-hidden')).toBe('true');
 
     act(() => {
