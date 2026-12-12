@@ -196,9 +196,12 @@ Three cases need explicit care:
   30-second mark even if an HTTP request loaded the routes earlier. `server.ts`
   keeps a lightweight 30-second bootstrap timer that either triggers the first
   load with `runInitialReconcile: true` or invokes the loaded reconciler's
-  `reconcileNow()` callback; if the bootstrap load fails transiently it logs to
-  stderr and re-arms the 30-second timer so the reconciler recovers instead of
-  silently disabling itself. `registerWorkspaceExtensionRoutes` suppresses
+  `reconcileNow()` callback; if the bootstrap load fails it logs to stderr and
+  retries with a 30-second backoff, stopping that automatic bootstrap after
+  three failed loads rather than monitoring a permanent module failure forever.
+  Later matching HTTP requests can still retry the load and recover the
+  reconciler, and `stop()` clears the bootstrap timer and waits for an in-flight
+  load. `registerWorkspaceExtensionRoutes` suppresses
   reconciliation once stopped, and
   `app.locals.stopExtensionGenerationReconciler` clears both the bootstrap timer
   and the loaded poller.
@@ -379,3 +382,46 @@ Validation at this stage includes the complete repository typecheck, full lint, 
 - The remaining `server` closure is dominated by session transcript reading,
   the ACP session control plane, and `zod`. Whether those can be deferred
   without changing session semantics is left to a later slice.
+
+## Current merge-base A/B and hardening (2026-12-12)
+
+This is a new measurement point, not a restatement of the historical `f6db90d2ba0` or `95cc58ece57` data above. The compared source trees are merge base `f197feea1c4` and the merged PR tree `3637d53e4ef`; the earlier baselines remain unchanged. Both bundles used `DEV=true npm run bundle` under Node 22.23.5 in `node:22-bookworm`. The base was exported from that exact Git object into this worktree's ignored scratch directory, with private detached-HEAD metadata validated against the shared object store. Root and 32 package-level dependency directories were bound read-only, so normal workspace package links resolve into the appropriate source tree without modifying either checkout or installing different dependencies.
+
+### Static closure comparison
+
+The traversal follows emitted chunks and their static imports, excluding dynamic and external imports. Each cell is emitted bytes / followed chunks / unique source inputs. These are graph and emitted-size measurements, not an RSS measurement.
+
+| Closure          |            `f197feea1c4` |            `3637d53e4ef` | Change in emitted bytes |
+| ---------------- | -----------------------: | -----------------------: | ----------------------: |
+| pre-listen       |    4,225,467 / 130 / 639 |    1,941,204 / 107 / 354 |     −2,284,263 (−54.1%) |
+| `run-qwen-serve` |    4,207,687 / 128 / 637 |    1,923,424 / 105 / 352 |     −2,284,263 (−54.3%) |
+| `core-runtime`   | 11,203,682 / 209 / 1,577 |        370,763 / 28 / 99 |    −10,832,919 (−96.7%) |
+| `server`         | 22,907,648 / 426 / 3,020 | 11,273,444 / 380 / 1,519 |    −11,634,204 (−50.8%) |
+| ACP agent        | 14,815,311 / 337 / 2,134 | 14,832,685 / 418 / 2,138 |         +17,374 (+0.1%) |
+
+Both arms passed their corresponding fast-path bundle checker at build time. The current tree additionally passes the SDK daemon-root boundary tests for both `packages/sdk-typescript/src/daemon/index.ts` and `packages/sdk-typescript/dist/daemon/index.js`. Type-only consumers of a public barrel do not imply a runtime edge. The ACP agent's small byte increase and 81 additional followed chunks are also measured, not hidden as a win: that post-listen splitting is part of preserving on-demand behavior and is not claimed to reduce every emitted chunk closure.
+
+### Startup comparison
+
+Each arm was driven six times, alternating which arm starts first (AB, BA, ...), with a fresh daemon container, isolated `HOME`/`QWEN_HOME`/`QWEN_RUNTIME_DIR`, and a newly created workspace each round. Inherited `QWEN_*` variables were removed other than these explicit fixtures, and proxies pointed at unused loopback ports. The process had to listen, respond to `/health`, and report `channelLive: true` on the real `/workspace/acp/status` endpoint. All twelve daemon containers exited with code 0 after graceful `docker stop` signaling. The following values are medians with the observed range in parentheses, in milliseconds.
+
+| Metric                            |                Base |               Current |
+| --------------------------------- | ------------------: | --------------------: |
+| CLI `processToListenMs`           |     519.5 (480–609) |       388.5 (359–500) |
+| CLI `runQwenServeToListenMs`      |       75.5 (65–133) |        108.5 (99–116) |
+| listening → actual ACP ready      | 3,735 (3,173–3,926) |   2,958 (2,770–3,629) |
+| external spawn → actual ACP ready | 4,558 (3,996–6,710) | 3,599.5 (3,349–4,313) |
+
+The process-listen median falls by 131 ms (25.2%), listen-to-ACP-ready falls by 777 ms (20.8%), and total spawn-to-ACP-ready falls by 958.5 ms (21.0%). The inner entry-to-listen measurement is 33 ms slower (43.7%); that cost is included rather than hidden behind a favorable outer boundary. At this base, neither listen-to-ready nor total ready regresses, so this measurement does not repeat the older historical trade uniformly. The external timings include container startup; the inner timings come from the actual CLI output. Alternating the order avoids giving one arm every first-cold and every warmed-page-cache slot, but this is still a six-round local observation, not a cross-platform benchmark or a claim of confidence bounds.
+
+### Lifecycle and validation follow-up
+
+The extension adapter's returned `stop()` now synchronously invokes the shared reconciler stopper before waiting for the generic lazy mount to drain. This closes both the early bootstrap timer and a poller registered during late loading, while retaining the existing app.locals stop hook and idempotence. The real production registration probe changed from one poller created after stop to zero. Its timeout and retry bound remain unchanged: only the bootstrap backoff gives up after three failed attempts; a later HTTP request can still reload and recover.
+
+Realtime terminal handling now rejects an anonymous duplicate completed frame before deleting the next response's timing or consuming its lifecycle. An anonymous VAD `cancelled/turn_detected` is recognized before any active-response fallback, so its usage and cancellation notification stay separate and cannot finish or occupy the billing slot of a different active response. For the inherently ambiguous case after a prior completed response, the selected contract intentionally rejects an anonymous `completed` as stale until a new committed input resets ownership; before the first completion and after that reset, the existing active-response fallback is retained. A stale retry cannot prematurely finish the next response or discard its real output, and the next response retains its own terminal event, usage, and duration. This deliberate ambiguity policy is a hardening choice, not a claim that every anonymous provider payload can be perfectly attributed.
+
+The Web Shell generated-UI owner compares the SDK's public `version`, `enabled`, and `reason` fields rather than object identity, so an equivalent newly reconstructed status does not revoke ownership while a real policy/session/epoch change still does. Selection-driven `scrollIntoView({block:'nearest'})` no longer clears detail whose hover anchor is still visible; scrolling the anchor outside the list still closes it. These are focused behavior corrections, not changes to the visual design.
+
+Verification includes full typecheck, full OXLint/ESLint, the file-size ratchet, 61 Live/lazy-route tests, seven real hosted wiring tests, 58 bundle-checker tests, three SDK boundary tests, and three complete Web Shell suites totaling 944 tests with isolated Node 26 localStorage and a single fork. The merged core hook delta adds 140 passing tests; the ACP bridge delta adds 1,174 passing and one skipped. The real bundle rig additionally proved five cold daemon/ACP starts, 24 low-frequency routes, early Voice WebSocket failure, Web Shell and sandbox CSP, and hosted negative-400/live-positive-200 protocol handling, followed by code-0 SIGTERM for all eight daemons. Browser skill-detail E2E passed 2/2 with the original timeout and no retries. Audits following the last product fix produced no supported finding in both undirected and adversarial passes, followed by another independent undirected pass.
+
+A broad serve sweep is deliberately not described as all-green: the first Node 26 default-concurrency run covered 580 files and 22,785 tests, producing 33 failures in 14 files, with 22,685 passes and 67 skips. Re-running those 14 files under Node 22 with at most four forks yielded 1,085 passes and seven failures in three files; those three files then passed all 122 tests in an isolated host run with the original per-test timeouts. The initial failures, including actual runtime and worker process-group differences in Docker, are recorded rather than hidden behind a retry or a widened timeout. The container entry process was observed with `pid=1, pgid=1`; its Managed process-group limitation is not used as a waiver for the successful host coverage. No real remote model, audio upstream, hosted work-poll, or subscription control plane was exercised. macOS and Windows remain unverified locally.

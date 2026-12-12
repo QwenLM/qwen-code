@@ -84,7 +84,7 @@
 
 有三处需要显式照顾：
 
-- **扩展代际对账器。** 30 秒的外部代际轮询必须在没有任何 HTTP 流量时照常运行，且即使在 30 秒前已有 HTTP 请求提前加载了扩展路由，也仍需在 30 秒时刻执行首次对账。`server.ts` 保留一个轻量的 30 秒引导定时器：若尚未加载则以 `runInitialReconcile: true` 触发首次加载，若已加载则调用其 `reconcileNow()` 回调；若引导加载瞬态失败，会输出 stderr 诊断并重新武装 30 秒定时器，避免对账器永久失效。`registerWorkspaceExtensionRoutes` 在已停止后抑制对账，且 `app.locals.stopExtensionGenerationReconciler` 同时清理引导定时器与已加载的轮询器。
+- **扩展代际对账器。** 30 秒的外部代际轮询必须在没有任何 HTTP 流量时照常运行，且即使在 30 秒前已有 HTTP 请求提前加载了扩展路由，也仍需在 30 秒时刻执行首次对账。`server.ts` 保留一个轻量的 30 秒引导定时器：若尚未加载则以 `runInitialReconcile: true` 触发首次加载，若已加载则调用其 `reconcileNow()` 回调；若引导加载失败，会输出 stderr 诊断并以 30 秒退避重试，但最多尝试三次，不再对永久性模块故障无限监视。后续匹配的 HTTP 请求仍可重试加载并恢复对账器；`stop()` 会清除引导定时器并等待进行中的加载结束。`registerWorkspaceExtensionRoutes` 在已停止后抑制对账，且 `app.locals.stopExtensionGenerationReconciler` 同时清理引导定时器与已加载的轮询器。
 - **记忆导入启动恢复。** `createServeApp()` 在启动时异步触发 `memoryImportHandle.ensureLoaded()`，使排队或运行中的记忆导入批次在 Daemon 重启后仍能恢复，同时保持 `memory-import.ts` 不进入 `server.ts` 的静态闭包。
 - **能力广告。** `workspaceGenerationAvailable` 与 `workspaceGenerationOptionsAvailable` 直接读取活跃 runtime，而不再导入 `workspace-generation.ts`，使 `/capabilities` 在任何生成请求到达之前都保持同步且准确。
 
@@ -179,3 +179,46 @@ worktree 恢复与语音协调器这两处预监听推迟，对本 PR 所测的�
 ## 待决问题
 
 - `server` 剩余闭包主要由会话转录读取、ACP 会话控制面与 `zod` 构成。它们能否在不改变会话语义的前提下继续推迟，留给后续切片。
+
+## 当前 merge-base A/B 与加固（2026-12-12）
+
+本节是新的测量点，不重新表述上方 `f6db90d2ba0` 或 `95cc58ece57` 的历史数据，也不改写它们。比较对象是 merge base `f197feea1c4` 与本 PR 合并树 `3637d53e4ef`。两臂均在 `node:22-bookworm` 的 Node 22.23.5 下执行 `DEV=true npm run bundle`。基线从该精确 Git 对象导出到本 worktree 的忽略临时目录；私有 detached HEAD 元数据已通过共享对象库验证。根目录与 32 个包级依赖目录均只读挂载，使工作区包链接解析到对应源码树，无需修改其他检出或安装不同依赖。
+
+### 静态闭包比较
+
+遍历生成 chunk 及其静态 import，排除动态 import 和 external import。表格各格为：生成字节数 / 跟随的 chunk 数 / 去重后的源输入数。这些数字衡量模块图与生成体积，不是 RSS。
+
+| 闭包             |            `f197feea1c4` |            `3637d53e4ef` |            生成字节差 |
+| ---------------- | -----------------------: | -----------------------: | --------------------: |
+| pre-listen       |    4,225,467 / 130 / 639 |    1,941,204 / 107 / 354 |  −2,284,263（−54.1%） |
+| `run-qwen-serve` |    4,207,687 / 128 / 637 |    1,923,424 / 105 / 352 |  −2,284,263（−54.3%） |
+| `core-runtime`   | 11,203,682 / 209 / 1,577 |        370,763 / 28 / 99 | −10,832,919（−96.7%） |
+| `server`         | 22,907,648 / 426 / 3,020 | 11,273,444 / 380 / 1,519 | −11,634,204（−50.8%） |
+| ACP agent        | 14,815,311 / 337 / 2,134 | 14,832,685 / 418 / 2,138 |      +17,374（+0.1%） |
+
+两臂都在构建时通过各自的 fast-path bundle 检查。当前树还通过 SDK daemon 根边界的两组测试，分别覆盖 `packages/sdk-typescript/src/daemon/index.ts` 与 `packages/sdk-typescript/dist/daemon/index.js`。公共 barrel 的 type-only 消费方不产生运行时依赖边。ACP agent 的轻微字节增加和额外 81 个跟随 chunk 也如实列出：这是保持按需行为带来的监听后拆分成本，不宣称所有生成闭包都变小。
+
+### 启动比较
+
+每臂运行六次，按 AB、BA……交替决定哪臂先启动；每次使用全新 daemon 容器、隔离的 `HOME`/`QWEN_HOME`/`QWEN_RUNTIME_DIR` 和新创建的 workspace。除这些显式夹具外移除继承的 `QWEN_*`，代理指向未使用的回环端口。进程必须实际监听并应答 `/health`，随后真实 `/workspace/acp/status` 必须报告 `channelLive: true`。全部 12 个 daemon 容器在优雅 `docker stop` 信号后以 code 0 退出。下表列出中位数与实测范围（括号内），单位毫秒。
+
+| 指标                         |                 基线 |                   当前 |
+| ---------------------------- | -------------------: | ---------------------: |
+| CLI `processToListenMs`      |     519.5（480–609） |       388.5（359–500） |
+| CLI `runQwenServeToListenMs` |       75.5（65–133） |        108.5（99–116） |
+| 监听到真实 ACP 就绪          | 3,735（3,173–3,926） |   2,958（2,770–3,629） |
+| 外部启动到真实 ACP 就绪      | 4,558（3,996–6,710） | 3,599.5（3,349–4,313） |
+
+到监听的中位数下降 131 ms（25.2%），监听到 ACP 就绪下降 777 ms（20.8%），外部启动到 ACP 就绪下降 958.5 ms（21.0%）。内部「serve 入口到监听」反而增加 33 ms（43.7%），这一代价没有被选取更有利的外部计时边界掩盖。此基线上监听后到就绪与总就绪耗时均未回退，因此不能机械套用更早点那段“就绪后移”的历史测量。外部计时含容器启动成本，内部计时取真实 CLI 输出。交错顺序避免某一臂始终占据首次冷启动或后续的页缓存有利位置；但这只是本地六轮观测，不是跨平台基准，也不声称统计置信区间。
+
+### 生命周期与验证跟进
+
+扩展适配器公开的 `stop()` 现在先同步调用共享 reconciler 停止函数，再等待通用懒挂载排空，同时覆盖提前停止时的 bootstrap 定时器和加载期间迟到的 poller 注册。既有 app.locals 停止钩子及幂等性保持不变。真实生产注册探针在停止后创建的 poller 已从 1 个变为 0 个。超时与重试界保持不变：只有 bootstrap 退避在三次失败后停止，后续 HTTP 请求仍可重新加载并恢复。
+
+Realtime 终帧处理现在先拒绝匿名的重复 completed，再删除后续响应的计时起点或消费其生命周期。完全匿名的 VAD `cancelled/turn_detected` 在采用活动响应 fallback 之前就被识别，因而其用量和取消通知保持独立，不能终止另一个活动响应，也不能占用它的计费槽。对于前一个响应已完成后的固有歧义场景，所选契约会优先把匿名 completed 判为 stale，直到新输入提交重置归属；首次完成之前及该重置之后，既有活动响应 fallback 仍然保留。旧重试不得提前完成后一响应或丢弃真实输出，后一响应保留自己的终帧、用量与持续时间。这是明确的歧义归属取舍，不声称能从每一条匿名 provider 载荷中完美推断归属。
+
+Web Shell 的 generated-UI owner 改为比较 SDK 公共字段 `version`、`enabled`、`reason`，而不是对象身份，因此等价的重新构造状态不会误撤销所有权，而真实策略、会话或 epoch 变化仍会使其失效。选择驱动的 `scrollIntoView({block:'nearest'})` 不再清除锚点仍可见的详情；锚点滚出列表可视范围后则正常关闭。这些是聚焦行为修正，不改变界面视觉设计。
+
+验证包括全仓 typecheck、完整 OXLint/ESLint、文件行数棘轮、61 项 Live/懒路由测试、7 项真实 hosted wiring 测试、58 项 bundle checker 测试、3 项 SDK 边界测试，以及三份 Web Shell 完整套件共 944 项（使用 Node 26 隔离 localStorage 与单 fork）。合并上游后的 core hook 增量另有 140 项通过，ACP bridge 增量有 1,174 项通过、1 项跳过。真实 bundle 验证另覆盖 5 次冷 daemon/ACP 启动、24 条低频路由、冷 Voice WebSocket 早期错误、Web Shell 与 sandbox CSP、hosted 缺 boot-ID 的 400 与有效 boot-ID 的 200，且这 8 个 daemon 都在 SIGTERM 后以 code 0 退出。浏览器技能详情 E2E 在原超时与无重试下 2/2 通过。最后一次生产修复之后，无方向审计与对抗审计均没有支持 findings，随后又通过了一轮独立无方向审计。
+
+广范围 serve 扫描不冒充全绿：Node 26 默认并发下，第一次运行覆盖 580 个文件、22,785 条测试，其中 14 个文件的 33 条失败、22,685 条通过、67 条跳过。随后在 Node 22、最多 4 个 fork 下重跑这 14 个文件，得到 1,085 条通过、3 个文件中 7 条失败；这 3 个文件又在宿主机隔离环境中以原单测超时完整通过 122 项。所有失败原文均留档，未通过放宽超时或重试掩盖。容器入口实测 `pid=1, pgid=1`；其 Managed 进程组限制与宿主机通过的覆盖结果清晰区分。未验证真实远端模型、音频上游、hosted work-poll 或订阅控制面；macOS 与 Windows 仍未做本地验证。
