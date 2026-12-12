@@ -171,6 +171,11 @@ function sessionRetryCounts(ctx: SessionContext): Map<string, number> {
   return counts;
 }
 
+/** A rewind keeps the session id but discards the timeline the counts saw. */
+export function resetAcpToolRetryCounts(ctx: SessionContext): void {
+  retryCountsBySession.delete(ctx);
+}
+
 /**
  * Runs one tool batch of an ACP prompt turn on the shared loop's batch, in
  * the `runAgentLoop` call of the round that requested it: one

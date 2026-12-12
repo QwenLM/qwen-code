@@ -1134,6 +1134,50 @@ describe('createSchedulerExecutor', () => {
     expect(flagged).toEqual([false, false, true]);
   });
 
+  it('starts the count again after a batch without the failing tool', async () => {
+    const config = makeFakeConfig({
+      approvalMode: ApprovalMode.YOLO,
+      chatRecording: false,
+      targetDir: '/tmp',
+      cwd: '/tmp',
+    });
+    const registry = new ToolRegistry(config);
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    registry.registerTool(fetchProbe());
+    registry.registerTool(
+      new MockTool({
+        name: 'read_probe',
+        kind: Kind.Read,
+        params: { type: 'object', additionalProperties: false },
+        execute: async () => ({ llmContent: 'read', returnDisplay: 'read' }),
+      }),
+    );
+    const executor = createSchedulerExecutor(config);
+    const flagged: boolean[] = [];
+
+    for (const name of [
+      'fetch_probe',
+      'read_probe',
+      'fetch_probe',
+      'fetch_probe',
+      'fetch_probe',
+    ]) {
+      const [completed] = await executor.run(
+        [toolRequest(`${name}-${flagged.length}`, name)],
+        new AbortController().signal,
+        { beforeLaunch: () => true, output: () => {} },
+      );
+      flagged.push(
+        completed.response.error?.message.includes('RETRY LOOP DETECTED') ??
+          false,
+      );
+    }
+
+    // A batch drops the counts of the tools it leaves out, so the failure
+    // before the read-only batch is not counted.
+    expect(flagged).toEqual([false, false, false, false, true]);
+  });
+
   it("keeps a batch's retry counts through the calls its exec script makes", async () => {
     const config = makeFakeConfig({
       approvalMode: ApprovalMode.YOLO,
