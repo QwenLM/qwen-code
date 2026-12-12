@@ -670,25 +670,32 @@ describe('HookRunner missing command warnings and async failure details', () => 
       source: HooksConfigSource.User,
       async: true,
     });
+    // Launch concurrently so secretProc2 completes through the duplicate
+    // missing-command suppression path before the circuit breaker mutes later
+    // invocations of the missing binary.
     await hookRunner.executeHook(unnamedAsync, HookEventName.PreToolUse, input);
-    secretProc1.emit('close', 127);
-    await vi.waitFor(() => {
-      expect(hookRunner.getAsyncRegistry().hasRunningHooks()).toBe(false);
-    });
-    hookRunner.getAsyncRegistry().getPendingOutput();
+    await hookRunner.executeHook(unnamedAsync, HookEventName.PreToolUse, input);
     mockDebugLogger.debug.mockClear();
-
-    await hookRunner.executeHook(unnamedAsync, HookEventName.PreToolUse, input);
+    secretProc1.emit('close', 127);
     secretProc2.emit('close', 127);
     await vi.waitFor(() => {
       expect(hookRunner.getAsyncRegistry().hasRunningHooks()).toBe(false);
     });
+    hookRunner.getAsyncRegistry().getPendingOutput();
     const suppressedLog = mockDebugLogger.debug.mock.calls
       .map((call) => String(call[0]))
       .find((msg) => msg.includes('Suppressed repeated missing-command'));
     expect(suppressedLog).toBeDefined();
     expect(suppressedLog).toContain('(Command hook)');
     expect(suppressedLog).not.toContain('secret-inline-val');
+
+    // A subsequent call is auto-muted by the circuit breaker and must not leak
+    // inline secrets into debug logs either.
+    mockDebugLogger.debug.mockClear();
+    await hookRunner.executeHook(unnamedAsync, HookEventName.PreToolUse, input);
+    for (const call of mockDebugLogger.debug.mock.calls) {
+      expect(String(call[0])).not.toContain('secret-inline-val');
+    }
   });
 
   it('reports sanitized, single-line, bounded failure details across all async non-zero exit branches without TypeError', async () => {
