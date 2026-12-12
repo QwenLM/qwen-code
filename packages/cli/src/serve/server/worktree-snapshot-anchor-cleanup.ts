@@ -88,43 +88,54 @@ export async function releaseDetachedSnapshotAnchorIfUnused(params: {
     return;
   }
   const authorizedRepo = repoDir ?? runtimeWorkspaceCwd;
-  try {
-    await withWorktreeSnapshotAnchorOp(authorizedRepo, async () => {
-      await withSnapshotConsumers(
-        authorizedRepo,
-        async (sharedDirs, canUnanchor) => {
-          if (sharedDirs === undefined) {
-            logPreserve(
-              sessionId,
-              'shared snapshot directories cannot be enumerated',
-              'snapshot anchor',
-            );
-            return;
-          }
-          if (!(await inspectSnapshotDirs(sharedDirs))) {
-            if (!canUnanchor()) {
+  for (;;) {
+    let resolveUnassignedIntents: (() => Promise<boolean>) | undefined;
+    let retryForUnassignedIntent = false;
+    try {
+      await withWorktreeSnapshotAnchorOp(authorizedRepo, async () => {
+        await withSnapshotConsumers(
+          authorizedRepo,
+          async (sharedDirs, canUnanchor, repositoryState, resolve) => {
+            resolveUnassignedIntents = resolve;
+            if (repositoryState === 'non-git') return;
+            if (sharedDirs === undefined) {
               logPreserve(
                 sessionId,
-                'workspace registration or removal is pending',
+                'shared snapshot directories cannot be enumerated',
                 'snapshot anchor',
               );
               return;
             }
-            await unanchorDetachedSnapshotCommitWithRestore(
-              authorizedRepo,
-              sessionId,
-              canUnanchor,
-            );
-          }
-        },
-      );
-    });
-  } catch (error) {
-    if (isNonGitSnapshotAnchorError(error)) return;
-    logPreserve(sessionId, 'snapshot state is unknown', 'snapshot anchor', {
-      directory: authorizedRepo,
-      error: errorMessage(error),
-    });
+            if (!(await inspectSnapshotDirs(sharedDirs))) {
+              if (!canUnanchor()) {
+                retryForUnassignedIntent = true;
+                return;
+              }
+              await unanchorDetachedSnapshotCommitWithRestore(
+                authorizedRepo,
+                sessionId,
+                canUnanchor,
+              );
+            }
+          },
+        );
+      });
+      if (retryForUnassignedIntent) {
+        if (await resolveUnassignedIntents?.()) continue;
+        logPreserve(
+          sessionId,
+          'workspace registration or removal is pending',
+          'snapshot anchor',
+        );
+      }
+    } catch (error) {
+      if (isNonGitSnapshotAnchorError(error)) return;
+      logPreserve(sessionId, 'snapshot state is unknown', 'snapshot anchor', {
+        directory: authorizedRepo,
+        error: errorMessage(error),
+      });
+    }
+    return;
   }
 }
 

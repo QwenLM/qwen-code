@@ -29,6 +29,22 @@ export function isNonGitSnapshotAnchorError(error: unknown): boolean {
   );
 }
 
+export function isMissingSnapshotGitBackend(error: unknown): boolean {
+  const candidate = error as {
+    code?: unknown;
+    syscall?: unknown;
+    path?: unknown;
+  };
+  const executable =
+    typeof candidate.path === 'string' ? path.basename(candidate.path) : 'git';
+  return (
+    candidate.code === 'ENOENT' &&
+    typeof candidate.syscall === 'string' &&
+    candidate.syscall.startsWith('spawn') &&
+    (executable === 'git' || executable === 'git.exe')
+  );
+}
+
 export async function withWorktreeSnapshotAnchorOp<T>(
   repoDir: string,
   operation: () => Promise<T>,
@@ -37,7 +53,12 @@ export async function withWorktreeSnapshotAnchorOp<T>(
   try {
     key = await worktreeSnapshotAnchorKey(repoDir);
   } catch (error) {
-    if (!isNonGitSnapshotAnchorError(error)) throw error;
+    if (
+      !isNonGitSnapshotAnchorError(error) &&
+      !isMissingSnapshotGitBackend(error)
+    ) {
+      throw error;
+    }
     // A non-Git workspace cannot hold a snapshot ref. Archive moves and
     // ordinary session deletion must still work without creating a warning.
     return operation();

@@ -11,9 +11,14 @@ import {
   type SessionServiceOptions,
 } from '@qwen-code/qwen-code-core';
 import {
+  isMissingSnapshotGitBackend,
   isNonGitSnapshotAnchorError,
   worktreeSnapshotAnchorKey,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
+import {
+  restoreDetachedSnapshotAnchorCommit,
+  SnapshotAnchorRestoreError,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import { resolveConfigPathLite } from '../config/storage-paths-lite.js';
 import {
   WorkspaceRegistrationStore,
@@ -70,13 +75,109 @@ export function workspaceChatsDirs(
 export type SnapshotConsumerOperation<T> = (
   directories: readonly string[] | undefined,
   canUnanchor: () => boolean,
+  repositoryState?: 'git' | 'non-git' | 'unknown',
+  resolveUnassignedIntents?: () => Promise<boolean>,
 ) => Promise<T>;
 
-const snapshotMembershipIntents = new WeakMap<WorkspaceRegistry, number>();
+const unassignedMembershipIntents = new WeakMap<WorkspaceRegistry, number>();
+const repoMembershipIntents = new WeakMap<
+  WorkspaceRegistry,
+  Map<string, number>
+>();
+const unassignedIntentWaiters = new WeakMap<
+  WorkspaceRegistry,
+  Set<() => void>
+>();
+
+function beginSnapshotMembershipIntent(registry: WorkspaceRegistry): {
+  bindCommonDir(commonDir: string): void;
+  release(): void;
+} {
+  unassignedMembershipIntents.set(
+    registry,
+    (unassignedMembershipIntents.get(registry) ?? 0) + 1,
+  );
+  let unknownReleased = false;
+  const notifyIfUnknownIdle = () => {
+    if (unknownReleased) return;
+    unknownReleased = true;
+    if ((unassignedMembershipIntents.get(registry) ?? 0) > 1) {
+      unassignedMembershipIntents.set(
+        registry,
+        unassignedMembershipIntents.get(registry)! - 1,
+      );
+      return;
+    }
+    unassignedMembershipIntents.delete(registry);
+    const waiters = unassignedIntentWaiters.get(registry);
+    if (!waiters) return;
+    unassignedIntentWaiters.delete(registry);
+    for (const wake of waiters) wake();
+  };
+  let releaseKnown: (() => void) | undefined;
+  let released = false;
+  return {
+    bindCommonDir(commonDir) {
+      if (released) return;
+      releaseKnown?.();
+      const counts = repoMembershipIntents.get(registry) ?? new Map();
+      repoMembershipIntents.set(registry, counts);
+      counts.set(commonDir, (counts.get(commonDir) ?? 0) + 1);
+      let knownReleased = false;
+      releaseKnown = () => {
+        if (knownReleased) return;
+        knownReleased = true;
+        if ((counts.get(commonDir) ?? 0) > 1) {
+          counts.set(commonDir, counts.get(commonDir)! - 1);
+        } else {
+          counts.delete(commonDir);
+        }
+      };
+      notifyIfUnknownIdle();
+    },
+    release() {
+      if (released) return;
+      released = true;
+      releaseKnown?.();
+      notifyIfUnknownIdle();
+    },
+  };
+}
+
+export async function acquireWorkspaceSnapshotConsumerIntent(
+  registry: WorkspaceRegistry,
+  workspaceCwd: string,
+): Promise<() => void> {
+  const intent = beginSnapshotMembershipIntent(registry);
+  try {
+    intent.bindCommonDir(await worktreeSnapshotAnchorKey(workspaceCwd));
+  } catch (error) {
+    if (isNonGitSnapshotAnchorError(error)) intent.release();
+  }
+  return intent.release;
+}
+
+function waitForUnassignedSnapshotIntents(
+  registry: WorkspaceRegistry,
+): Promise<boolean> {
+  if ((unassignedMembershipIntents.get(registry) ?? 0) === 0) {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    const waiters = unassignedIntentWaiters.get(registry) ?? new Set();
+    unassignedIntentWaiters.set(registry, waiters);
+    waiters.add(() => resolve(true));
+  });
+}
 
 const snapshotMembershipTails = new WeakMap<
   WorkspaceRegistry,
   Map<string, Promise<void>>
+>();
+
+const pendingAnchorRestores = new WeakMap<
+  WorkspaceRegistry,
+  Map<string, Map<string, SnapshotAnchorRestoreError>>
 >();
 
 const snapshotHistoryUnavailable = new WeakSet<WorkspaceRegistry>();
@@ -87,22 +188,6 @@ export function markWorkspaceSnapshotConsumerHistoryUnavailable(
   snapshotHistoryUnavailable.add(registry);
 }
 
-function isMissingSnapshotGitBackend(error: unknown): boolean {
-  const candidate = error as {
-    code?: unknown;
-    syscall?: unknown;
-    path?: unknown;
-  };
-  const executable =
-    typeof candidate.path === 'string' ? path.basename(candidate.path) : 'git';
-  return (
-    candidate.code === 'ENOENT' &&
-    typeof candidate.syscall === 'string' &&
-    candidate.syscall.startsWith('spawn') &&
-    (executable === 'git' || executable === 'git.exe')
-  );
-}
-
 async function withSnapshotMembership<T>(
   registry: WorkspaceRegistry,
   repoDir: string,
@@ -110,21 +195,60 @@ async function withSnapshotMembership<T>(
     repoCommonDir: string | undefined,
     backendUnavailable: boolean,
   ) => Promise<T>,
+  registrationMutation = false,
 ): Promise<T> {
+  const intent = registrationMutation
+    ? beginSnapshotMembershipIntent(registry)
+    : undefined;
   let repoCommonDir: string | undefined;
   try {
     repoCommonDir = await worktreeSnapshotAnchorKey(repoDir);
   } catch (error) {
     if (isMissingSnapshotGitBackend(error)) {
-      return operation(undefined, true);
+      try {
+        return await operation(undefined, true);
+      } finally {
+        intent?.release();
+      }
     }
-    if (!isNonGitSnapshotAnchorError(error)) throw error;
-    return operation(undefined, false);
+    if (!isNonGitSnapshotAnchorError(error)) {
+      intent?.release();
+      throw error;
+    }
+    try {
+      return await operation(undefined, false);
+    } finally {
+      intent?.release();
+    }
   }
+  intent?.bindCommonDir(repoCommonDir);
   const queues = snapshotMembershipTails.get(registry) ?? new Map();
   snapshotMembershipTails.set(registry, queues);
   const previous = queues.get(repoCommonDir) ?? Promise.resolve();
-  const task = previous.then(() => operation(repoCommonDir, false));
+  const task = previous
+    .then(async () => {
+      const pending = pendingAnchorRestores.get(registry)?.get(repoCommonDir);
+      for (const [ref, error] of pending ?? []) {
+        await restoreDetachedSnapshotAnchorCommit(
+          error.repoDir,
+          error.sessionId,
+          error.previousObject,
+        );
+        pending?.delete(ref);
+      }
+      return operation(repoCommonDir, false);
+    })
+    .catch((error: unknown) => {
+      if (error instanceof SnapshotAnchorRestoreError) {
+        const byRepo = pendingAnchorRestores.get(registry) ?? new Map();
+        pendingAnchorRestores.set(registry, byRepo);
+        const byRef = byRepo.get(repoCommonDir) ?? new Map();
+        byRepo.set(repoCommonDir, byRef);
+        byRef.set(error.ref, error);
+      }
+      throw error;
+    })
+    .finally(() => intent?.release());
   const tail = task.then(
     () => undefined,
     () => undefined,
@@ -134,6 +258,7 @@ async function withSnapshotMembership<T>(
     return await task;
   } finally {
     if (queues.get(repoCommonDir) === tail) queues.delete(repoCommonDir);
+    intent?.release();
   }
 }
 
@@ -155,7 +280,9 @@ export function prepareWorkspaceSnapshotRegistrationStore(
   }
   const runtime = registry.primaryEntry.current?.runtime;
   if (!runtime) return undefined;
-  const env = runtime.env?.effectiveEnv;
+  const env =
+    runtime.env?.effectiveEnv ??
+    (runtime.env?.mode === 'parent-process' ? process.env : undefined);
   if (!env) return undefined;
   const configuredHome = env['QWEN_HOME'];
   const home = env['HOME'] ?? env['USERPROFILE'];
@@ -181,51 +308,86 @@ export function withWorkspaceSnapshotConsumers<T>(
   operation: SnapshotConsumerOperation<T>,
 ): Promise<T> {
   if (snapshotHistoryUnavailable.has(registry)) {
-    return operation(undefined, () => false);
+    return operation(undefined, () => false, 'unknown');
   }
-  return withSnapshotMembership(registry, repoDir, async (repoCommonDir) => {
-    if (repoCommonDir === undefined) return operation(undefined, () => false);
-    const store = prepareWorkspaceSnapshotRegistrationStore(registry);
-    if (!store) return operation(undefined, () => false);
-    const history = await store.readSnapshotConsumerHistory();
-    if (!history.complete) return operation(undefined, () => false);
-    const revision = registry.revision;
-    const entries = registry.listAllEntries();
-    const directories = new Set<string>();
-    for (const entry of entries) {
-      if (entry.internal) continue;
-      const runtime = entry.current?.runtime;
-      if (
-        runtime === undefined ||
-        (entry.state !== 'active' && entry.state !== 'draining')
-      ) {
-        return operation(undefined, () => false);
+  return withSnapshotMembership(
+    registry,
+    repoDir,
+    async (repoCommonDir, backendUnavailable) => {
+      if (repoCommonDir === undefined) {
+        return operation(
+          undefined,
+          () => false,
+          backendUnavailable ? 'unknown' : 'non-git',
+        );
       }
-      let runtimeRepoKey: string;
-      try {
-        runtimeRepoKey = await worktreeSnapshotAnchorKey(runtime.workspaceCwd);
-      } catch (error) {
-        if (isNonGitSnapshotAnchorError(error)) continue;
-        throw error;
+      const store = prepareWorkspaceSnapshotRegistrationStore(registry);
+      if (!store) return operation(undefined, () => false, 'unknown');
+      const history = await store.readSnapshotConsumerHistory();
+      if (!history.complete) {
+        return operation(undefined, () => false, 'unknown');
       }
-      if (runtimeRepoKey !== repoCommonDir) continue;
-      for (const directory of workspaceChatsDirs(runtime)) {
-        directories.add(directory);
+      const revision = registry.revision;
+      const entries = registry.listAllEntries();
+      const directories = new Set<string>();
+      for (const entry of entries) {
+        if (entry.internal) continue;
+        const runtime = entry.current?.runtime;
+        if (
+          runtime === undefined ||
+          (entry.state !== 'active' && entry.state !== 'draining')
+        ) {
+          return operation(undefined, () => false, 'unknown');
+        }
+        let runtimeRepoKey: string;
+        try {
+          runtimeRepoKey = await worktreeSnapshotAnchorKey(
+            runtime.workspaceCwd,
+          );
+        } catch (error) {
+          if (isNonGitSnapshotAnchorError(error)) continue;
+          throw error;
+        }
+        if (runtimeRepoKey !== repoCommonDir) continue;
+        for (const directory of workspaceChatsDirs(runtime)) {
+          directories.add(directory);
+        }
       }
-    }
-    for (const directory of history.directories) {
-      if (directory.repoCommonDir === repoCommonDir) {
-        directories.add(directory.activeDir);
-        directories.add(directory.archivedDir);
+      for (const directory of history.directories) {
+        if (directory.repoCommonDir === repoCommonDir) {
+          directories.add(directory.activeDir);
+          directories.add(directory.archivedDir);
+        }
       }
-    }
-    return operation(
-      registry.revision === revision ? [...directories] : undefined,
-      () =>
-        !snapshotHistoryUnavailable.has(registry) &&
-        (snapshotMembershipIntents.get(registry) ?? 0) === 0,
-    );
-  });
+      return operation(
+        registry.revision === revision ? [...directories] : undefined,
+        () =>
+          !snapshotHistoryUnavailable.has(registry) &&
+          (unassignedMembershipIntents.get(registry) ?? 0) === 0 &&
+          (repoMembershipIntents.get(registry)?.get(repoCommonDir) ?? 0) === 0,
+        'git',
+        () => waitForUnassignedSnapshotIntents(registry),
+      );
+    },
+  );
+}
+
+export async function readWorkspaceSnapshotConsumerHistoryCompleteness(
+  registry: WorkspaceRegistry,
+  workspaceCwd: string,
+): Promise<boolean | undefined> {
+  if (snapshotHistoryUnavailable.has(registry)) return false;
+  try {
+    await worktreeSnapshotAnchorKey(workspaceCwd);
+  } catch (error) {
+    if (isNonGitSnapshotAnchorError(error)) return undefined;
+    throw error;
+  }
+  return (
+    await prepareWorkspaceSnapshotRegistrationStore(
+      registry,
+    )?.readSnapshotConsumerHistory()
+  )?.complete;
 }
 
 export async function withWorkspaceSnapshotConsumerMutation<T>(
@@ -240,51 +402,39 @@ export async function withWorkspaceSnapshotConsumerMutation<T>(
   ) {
     throw new Error('Snapshot consumer mutation requires one repository');
   }
-  snapshotMembershipIntents.set(
+  return withSnapshotMembership(
     registry,
-    (snapshotMembershipIntents.get(registry) ?? 0) + 1,
-  );
-  try {
-    return await withSnapshotMembership(
-      registry,
-      runtime.workspaceCwd,
-      async (repoCommonDir, backendUnavailable) => {
-        if (repoCommonDir === undefined) {
-          if (backendUnavailable) {
-            snapshotHistoryUnavailable.add(registry);
-            const store = prepareWorkspaceSnapshotRegistrationStore(registry);
-            if (store) {
-              await store.recordSnapshotConsumerHistoryUnavailable();
-            }
+    runtime.workspaceCwd,
+    async (repoCommonDir, backendUnavailable) => {
+      if (repoCommonDir === undefined) {
+        if (backendUnavailable) {
+          snapshotHistoryUnavailable.add(registry);
+          const store = prepareWorkspaceSnapshotRegistrationStore(registry);
+          if (store) {
+            await store.recordSnapshotConsumerHistoryUnavailable();
           }
-          return mutation();
-        }
-        const store = prepareWorkspaceSnapshotRegistrationStore(registry);
-        if (!store) {
-          if (registry.primaryEntry === undefined) {
-            return mutation();
-          }
-          throw new WorkspaceRegistrationStoreError(
-            'Snapshot consumer history storage is unavailable',
-          );
-        }
-        for (const candidate of previousRuntime
-          ? [previousRuntime, runtime]
-          : [runtime]) {
-          await store.recordSnapshotConsumerDirectories(
-            repoCommonDir,
-            workspaceChatsDirs(candidate),
-          );
         }
         return mutation();
-      },
-    );
-  } finally {
-    const remaining = snapshotMembershipIntents.get(registry) ?? 0;
-    if (remaining > 1) {
-      snapshotMembershipIntents.set(registry, remaining - 1);
-    } else {
-      snapshotMembershipIntents.delete(registry);
-    }
-  }
+      }
+      const store = prepareWorkspaceSnapshotRegistrationStore(registry);
+      if (!store) {
+        if (registry.primaryEntry === undefined) {
+          return mutation();
+        }
+        throw new WorkspaceRegistrationStoreError(
+          'Snapshot consumer history storage is unavailable',
+        );
+      }
+      for (const candidate of previousRuntime
+        ? [previousRuntime, runtime]
+        : [runtime]) {
+        await store.recordSnapshotConsumerDirectories(
+          repoCommonDir,
+          workspaceChatsDirs(candidate),
+        );
+      }
+      return mutation();
+    },
+    true,
+  );
 }

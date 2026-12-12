@@ -49,7 +49,10 @@ import {
   type ManagedScratchRoot,
   type WorkspaceRuntimeProvenance,
 } from '../managed-scratch-workspace.js';
-import { withWorkspaceSnapshotConsumerMutation } from '../workspace-runtime-storage.js';
+import {
+  acquireWorkspaceSnapshotConsumerIntent,
+  withWorkspaceSnapshotConsumerMutation,
+} from '../workspace-runtime-storage.js';
 import {
   NativeDirectoryPickerUnavailableError,
   pickNativeDirectory,
@@ -629,6 +632,8 @@ export function registerWorkspaceManagementRoutes(
     }
   };
 
+  const disposedQuarantines = new WeakSet<WorkspaceRuntime>();
+
   const quarantineOwnedRuntime = async (
     runtime: WorkspaceRuntime,
   ): Promise<void> => {
@@ -651,27 +656,38 @@ export function registerWorkspaceManagementRoutes(
     }
     inFlight.set(runtime.workspaceCwd, 'removal');
     operationStarted();
-    let disposed = false;
+    let disposed = disposedQuarantines.has(runtime);
+    const resumeFinalization = disposed;
     const failures: unknown[] = [];
     try {
       if (!workspaceRegistry.beginDrain(runtime)) {
-        throw new Error('Workspace runtime is no longer active');
+        if (
+          !resumeFinalization ||
+          workspaceRegistry.getManagedByWorkspaceId(runtime.workspaceId) !==
+            runtime
+        ) {
+          throw new Error('Workspace runtime is no longer active');
+        }
+      } else {
+        try {
+          runtimeRemoval.beginDrain(runtime);
+        } catch (error) {
+          failures.push(error);
+        }
+        try {
+          workspaceRegistry.commitDrain(runtime);
+        } catch (error) {
+          failures.push(error);
+        }
       }
-      try {
-        runtimeRemoval.beginDrain(runtime);
-      } catch (error) {
-        failures.push(error);
-      }
-      try {
-        workspaceRegistry.commitDrain(runtime);
-      } catch (error) {
-        failures.push(error);
-      }
-      try {
-        await runtimeRemoval.disposeRuntime(runtime, 'workspace_removed');
-        disposed = true;
-      } catch (error) {
-        failures.push(error);
+      if (!disposed) {
+        try {
+          await runtimeRemoval.disposeRuntime(runtime, 'workspace_removed');
+          disposed = true;
+          disposedQuarantines.add(runtime);
+        } catch (error) {
+          failures.push(error);
+        }
       }
       if (disposed) {
         try {
@@ -686,6 +702,7 @@ export function registerWorkspaceManagementRoutes(
                 failures.push(error);
               }
               workspaceRegistry.completeDrain(runtime);
+              disposedQuarantines.delete(runtime);
               deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
             },
           );
@@ -1718,6 +1735,11 @@ export function registerWorkspaceManagementRoutes(
 
       inFlight.set(canonical, 'addition');
       operationStarted();
+      const releaseConsumerIntent =
+        await acquireWorkspaceSnapshotConsumerIntent(
+          workspaceRegistry,
+          canonical,
+        );
       let persistenceFailed = false;
       try {
         let runtime = await createWorkspaceRuntime(canonical, {
@@ -1872,6 +1894,7 @@ export function registerWorkspaceManagementRoutes(
       } finally {
         inFlight.delete(canonical);
         operationFinished();
+        releaseConsumerIntent();
       }
     },
   );
@@ -2199,6 +2222,7 @@ export function registerWorkspaceManagementRoutes(
               err instanceof Error ? err.message : String(err)
             }`,
           );
+          throw err;
         }
         registryDraining = false;
         controllerDraining = false;

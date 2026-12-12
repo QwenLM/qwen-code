@@ -33,6 +33,7 @@ import {
   deleteDaemonSessions,
   SessionArchiveCoordinator,
 } from './session-archive.js';
+import { releaseDetachedSnapshotAnchorIfUnused } from './worktree-snapshot-anchor-cleanup.js';
 import { safeLogValue } from './request-helpers.js';
 
 const cleanupControl = vi.hoisted(() => ({
@@ -1387,5 +1388,29 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
     expect(() =>
       git(target.repo, target.home, 'rev-parse', '--verify', ref),
     ).toThrow();
+  });
+
+  it('keeps ordinary non-Git anchor cleanup silent', async () => {
+    root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-session-delete-anchor-'),
+    );
+    const target = makeRetentionRepo(root, 'non-git-anchor-cleanup');
+    const registry = createWorkspaceRegistry([
+      { ...target.runtime, primary: true },
+    ]);
+    const plainWorkspace = path.join(root, 'plain-workspace');
+    fs.mkdirSync(plainWorkspace);
+    const logPreserve = vi.fn();
+
+    await releaseDetachedSnapshotAnchorIfUnused({
+      service: target.service,
+      sessionId: 'a-non-git-session',
+      runtimeWorkspaceCwd: plainWorkspace,
+      withSnapshotConsumers: (repoDir, operation) =>
+        withWorkspaceSnapshotConsumers(registry, repoDir, operation),
+      logPreserve,
+    });
+
+    expect(logPreserve).not.toHaveBeenCalled();
   });
 });

@@ -474,3 +474,47 @@ snapshot formats:
     artifacts behind to trigger a misleading post-delete preservation check.
     These tests are deterministic filesystem adapters, not claims of a real
     cross-process race, cross-daemon synchronization, or OS permission denial.
+
+13. **Follow-up lifecycle hardening:** A registration acquires its pending
+    consumer intent after canonicalizing its repository and before creating the
+    runtime, writing registration state, or awaiting publication validation.
+    The intent is unresolved until Git identifies its common directory; a
+    resolved intent protects only that common directory. Anchor cleanup may
+    conservatively defer for an unresolved intent, but releases its current lock
+    and anchor operation before waiting. Once the intent resolves, it reevaluates
+    unanchoring against the resolved repository instead of retaining a ref solely
+    because an unrelated repository was busy. This is in-process coordination,
+    not a multi-daemon or filesystem lock.
+
+    Successful initialization writes do not by themselves prove complete
+    history. The trust reconciler reads its persisted completeness afterward:
+    unavailable or incomplete history prevents a trust increase while a known
+    safe decrease still drains and disposes its old runtime. A `parent-process`
+    runtime without an optional `effectiveEnv` uses the actual process
+    environment; an overlay without one does not inherit host paths. A non-Git
+    workspace has no snapshot ref and produces no spurious preservation warning.
+    File-only archive and unarchive moves also continue when the Git executable
+    itself is missing, while genuine ref or storage errors still preserve
+    anchors or return a typed partial-prune error.
+
+    A failed restore of an existing ref is retained by registry, common
+    directory, and ref. The next membership operation retries that restore
+    before recording consumers or publishing a runtime. A different, stale, or
+    failing registration cannot publish with the old ref missing. If consumer
+    recording fails after runtime disposal, quarantine retains a process-local
+    disposed marker and retries finalization only for the same registered
+    runtime; workspace deletion propagates the error rather than reporting a
+    false success, and preserves the committed-removal retry context. This
+    in-memory retry marker is not a promise of quarantine recovery after a
+    daemon restart.
+
+    The registration tests cover a held publication validation, an unrelated
+    known repository intent, and an unresolved intent becoming known. They
+    observe real refs and detached objects before and after aggressive Git GC,
+    not just callback counts. The restore-failure control also runs through a
+    real temporary Git executable. Removing the queued restore makes the same
+    witness observe a missing ref before publication. These route and filesystem
+    witnesses supplement, rather than replace, full built-daemon HTTP, restart,
+    and restore checks on the eventual submitted commit. Multi-process anchor
+    exclusion, native non-Linux behavior, and recovery from unknown archive or
+    incomplete history remain outside the claimed guarantees.

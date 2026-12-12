@@ -9,7 +9,10 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { runGit } from '../utils/git-branches.js';
-import { withWorktreeSnapshotAnchorOp } from './worktree-snapshot-anchor-lock.js';
+import {
+  isNonGitSnapshotAnchorError,
+  withWorktreeSnapshotAnchorOp,
+} from './worktree-snapshot-anchor-lock.js';
 
 export const WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX = '.worktree-snapshot.tar.gz';
 export const WORKTREE_SNAPSHOT_META_SUFFIX = '.worktree-snapshot.json';
@@ -204,6 +207,43 @@ export async function unanchorDetachedSnapshotCommit(
 }
 
 /** Restore the captured object when a membership intent races the deletion. */
+export class SnapshotAnchorRestoreError extends Error {
+  constructor(
+    readonly repoDir: string,
+    readonly ref: string,
+    readonly sessionId: string,
+    readonly previousObject: string,
+    cause: unknown,
+  ) {
+    super(`Failed to restore snapshot ref ${ref} in ${repoDir}`, { cause });
+    this.name = 'SnapshotAnchorRestoreError';
+  }
+}
+
+export async function restoreDetachedSnapshotAnchorCommit(
+  repoDir: string,
+  sessionId: string,
+  previousObject: string,
+): Promise<void> {
+  const ref = `${SNAPSHOT_REF_PREFIX}${sessionId}`;
+  try {
+    await runGit(repoDir, [
+      ...NO_EXEC_CONFIG,
+      'update-ref',
+      ref,
+      previousObject,
+    ]);
+  } catch (error) {
+    throw new SnapshotAnchorRestoreError(
+      repoDir,
+      ref,
+      sessionId,
+      previousObject,
+      error,
+    );
+  }
+}
+
 export async function unanchorDetachedSnapshotCommitWithRestore(
   repoDir: string,
   sessionId: string,
@@ -212,14 +252,20 @@ export async function unanchorDetachedSnapshotCommitWithRestore(
   if (!canUnanchor()) return;
   const ref = snapshotRefName(sessionId);
   if (!ref) return;
-  const previousObject = (
-    await runGit(repoDir, [
-      ...NO_EXEC_CONFIG,
-      'for-each-ref',
-      '--format=%(objectname)',
-      ref,
-    ])
-  ).trim();
+  let previousObject: string;
+  try {
+    previousObject = (
+      await runGit(repoDir, [
+        ...NO_EXEC_CONFIG,
+        'for-each-ref',
+        '--format=%(objectname)',
+        ref,
+      ])
+    ).trim();
+  } catch (error) {
+    if (isNonGitSnapshotAnchorError(error)) return;
+    throw error;
+  }
   if (!previousObject) return;
   if (!/^[0-9a-f]{40,64}$/i.test(previousObject)) {
     throw new Error(`Snapshot anchor ${ref} has no commit object`);
@@ -227,7 +273,7 @@ export async function unanchorDetachedSnapshotCommitWithRestore(
   if (!canUnanchor()) return;
   await unanchorDetachedSnapshotCommit(repoDir, sessionId);
   if (canUnanchor()) return;
-  await runGit(repoDir, [...NO_EXEC_CONFIG, 'update-ref', ref, previousObject]);
+  await restoreDetachedSnapshotAnchorCommit(repoDir, sessionId, previousObject);
 }
 
 export interface PruneWorktreeSnapshotsOptions {

@@ -995,6 +995,31 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     }
   });
 
+  it('does not turn non-Git anchor cleanup into a prune failure', async () => {
+    const chatsDir = path.join(root, 'plain-chats');
+    const nonGitDir = path.join(root, 'plain-workspace');
+    await fs.mkdir(chatsDir, { recursive: true });
+    await fs.mkdir(nonGitDir);
+    for (const suffix of ['.tar.gz', '.json']) {
+      const filePath = path.join(
+        chatsDir,
+        `non-git-session.1.1.worktree-snapshot${suffix}`,
+      );
+      await fs.writeFile(filePath, '{}');
+      await fs.utimes(filePath, 0, 0);
+    }
+
+    await expect(
+      pruneWorktreeSnapshots({
+        directories: [{ dir: chatsDir, archiveState: 'archived' }],
+        maxAgeMs: 1,
+        graceWindowMs: 0,
+        repoDir: nonGitDir,
+      }),
+    ).resolves.toEqual({ removedGroups: 1, removedFiles: 2, freedBytes: 4 });
+    await expect(fs.readdir(chatsDir)).resolves.toEqual([]);
+  });
+
   it('counts mixed unlink/ENOENT outcomes against the quota and preserves anchors on partial failures', async () => {
     const chatsDir = path.join(root, 'chats');
     await fs.mkdir(chatsDir, { recursive: true });
@@ -1179,7 +1204,7 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
           { dir: snapshotDir, archiveState: 'active' },
           { dir: activeDir, archiveState: 'active' },
         ],
-        referencedArchiveKeys: new Set(['sess-active-cap.1.1']),
+        referencedArchiveKeys: new Set([path.basename(active.expiredTar)]),
         maxAgeMs: 2 * 60 * 60 * 1000,
         maxTotalBytes,
         graceWindowMs: 10 * 60 * 1000,

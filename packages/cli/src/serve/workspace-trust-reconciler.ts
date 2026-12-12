@@ -19,6 +19,7 @@ import {
 import {
   markWorkspaceSnapshotConsumerHistoryUnavailable,
   prepareWorkspaceSnapshotRegistrationStore,
+  readWorkspaceSnapshotConsumerHistoryCompleteness,
   withWorkspaceSnapshotConsumerMutation,
 } from './workspace-runtime-storage.js';
 import { WorkspaceRegistrationStoreError } from './workspace-registration-store.js';
@@ -349,6 +350,16 @@ export function createWorkspaceTrustReconciler(
           undefined,
           () => undefined,
         );
+        if (
+          (await readWorkspaceSnapshotConsumerHistoryCompleteness(
+            options.registry,
+            runtime.workspaceCwd,
+          )) === false
+        ) {
+          throw new WorkspaceRegistrationStoreError(
+            'Snapshot consumer history is incomplete',
+          );
+        }
       } catch (error) {
         markWorkspaceSnapshotConsumerHistoryUnavailable(options.registry);
         try {

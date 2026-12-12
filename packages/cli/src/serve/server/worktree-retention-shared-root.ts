@@ -60,8 +60,6 @@ function normalizeChatsDirKey(dir: string): string {
     : resolved;
 }
 
-export { workspaceChatsDirs } from '../workspace-runtime-storage.js';
-
 export function hasDistinctWorkspaceChatsDirs(
   scopes: readonly RetentionScopeDescriptor[],
 ): boolean {

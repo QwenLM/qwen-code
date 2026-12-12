@@ -508,6 +508,32 @@ describe('WorkspaceRegistrationStore', () => {
     });
   });
 
+  it('persists incomplete consumer history across store instances', async () => {
+    const home = await tempHome();
+    const store = new WorkspaceRegistrationStore('/work/primary', home);
+    const directory = {
+      repoCommonDir: '/work/repo/.git',
+      activeDir: '/work/runtime/chats',
+      archivedDir: '/work/runtime/chats/archive',
+    };
+    await store.recordSnapshotConsumerDirectories(directory.repoCommonDir, [
+      directory.activeDir,
+      directory.archivedDir,
+    ]);
+
+    await store.recordSnapshotConsumerHistoryUnavailable();
+    await store.recordSnapshotConsumerHistoryUnavailable();
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(
+        new WorkspaceRegistrationStore(
+          '/work/primary',
+          home,
+        ).readSnapshotConsumerHistory(),
+      ).resolves.toEqual({ complete: false, directories: [directory] });
+    }
+  });
+
   it('rejects malformed snapshot consumer directories', async () => {
     const home = await tempHome();
     const store = new WorkspaceRegistrationStore('/work/primary', home);

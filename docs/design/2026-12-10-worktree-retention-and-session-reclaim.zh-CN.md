@@ -259,8 +259,9 @@
 9. **删除与剪枝的完整锚生命周期：** 后续对抗审查确认，只保护已经形成
    cleanup-plan 的分支并不充分。每条成功删除会话记录的路径现在都统一检查
    active/archive 的快照后再释放锚点，包括无 sidecar 的快路径和无法形成
-   cleanup plan 的回退路径；此前披露的快路径无消费者 ref 遗留也一并闭合。已形成
-   无 sidecar 与无 plan 路径也必须给出显式 runtime 才能删除 ref，不能回退到
+   cleanup plan 的回退路径；此前披露的快路径无消费者 ref 遗留也一并闭合。
+   无 sidecar 快路径与无 cleanup plan 回退路径同样必须给出显式 runtime
+   才能删除 ref，不能回退到
    service 推导的仓库根来取得授权。形成 plan 的既有 containment 规则不变。
 
    共享谓词由 core 负责，识别既有数字成员和普通 legacy archive；prune 的
@@ -337,7 +338,7 @@
     激进 Git GC 后逐字恢复 tracked 修改、tracked 删除和 untracked 二进制内容。
     core 的 legacy-prune/GC 用例同样只通过 `withSnapshotConsumers` 才能定位幸存
     快照对。注册在真实 Git 删除进行中到来时，先保存旧 object name，并在
-    注册开始前恢复它，再核查后续 GC 恢复。失败删除回归分别验证没有幸存者时释放 ref，以及 legacy 幸存者仍在
+    该注册向消费者发布之前恢复它，再核查后续 GC 恢复。失败删除回归分别验证没有幸存者时释放 ref，以及 legacy 幸存者仍在
     时保留 ref。本增量下两个完整 core 快照套件通过 **114/114**。单测故障注入
     不冒充真实操作系统权限拒绝或跨 daemon 同步；绑定最终 head 的 daemon 验证
     仍是独立的执行要求。
@@ -364,3 +365,30 @@
     并直接查询确认 detached ref 已释放。测试适配器先真实删除文件，再返回 ENOENT，
     不会让仍留在盘上的文件在删除后扫描中伪造保锚理由。这些是确定性的文件系统
     故障适配，不冒充真实跨进程竞态、跨 daemon 同步或操作系统权限拒绝。
+
+13. **后续生命周期加固：** 注册在 canonicalize 各自仓库之后、创建 runtime、
+    写入注册状态或等待发布校验之前，即建立 pending consumer intent。此 intent 在
+    Git 确定 common directory 前属于未解析状态；解析后只保护同一个 common directory。
+    对未解析 intent，撤锚流程可以先谨慎保锚，但会先释放当前锁和 anchor 操作再等待。
+    归属解析后，会按已确定的仓库重新评估撤锚，不再仅因无关仓库忙碌就永久保留 ref。
+    这是进程内协调，不冒充多 daemon 或跨文件系统互斥锁。
+
+    初始化写入成功本身不证明消费者历史完整。信任协调器随后读取持久化完整性：
+    历史不可用或不完整时禁止提升权限，但已确定的安全降权仍会 drain/dispose 旧 runtime。
+    缺少可选 `effectiveEnv` 的 `parent-process` runtime 使用实际进程环境；缺少该字段的
+    overlay 不继承宿主路径。非 Git workspace 不可能持有快照 ref，不产生虚假的保锚告警。
+    没有 worktree 快照副作用的 archive/unarchive 移动，在 Git 可执行文件缺失时也照常
+    完成；真正的 ref 或存储错误仍保锚或返回类型化部分剪枝错误。
+
+    既有 ref 恢复失败按 registry、common directory 和 ref 留存。下一次 membership
+    操作在记录消费者或发布 runtime 之前，先重试恢复。不同、过期或失败的注册不能在旧
+    ref 缺失时发布。runtime 已处置而消费者记录失败时，quarantine 在进程内保留已处置
+    标记，并只针对 registry 中同一 runtime 实例重试收尾；workspace 删除则向外报告错误，
+    不报告虚假成功，并保留 committed-removal 的重试上下文。此内存重试标记不承诺 daemon
+    重启后的 quarantine 恢复。
+
+    注册回归分别覆盖等待发布校验、无关仓库的已知 intent，以及未解析 intent 变成已知。
+    观察的是激进 Git GC 前后的真实 ref 和 detached 对象，而非只数回调。恢复失败对照还
+    通过真实临时 Git 可执行文件验证。去掉排队恢复后，相同见证在发布前观察到 ref 缺失。
+    这些路由与文件系统见证是补充，不替代最终提交上真实构建 daemon 的 HTTP、重启与恢复
+    验证。多进程互斥、非 Linux 原生行为以及未知归档或不完整历史的可恢复性不在承诺内。

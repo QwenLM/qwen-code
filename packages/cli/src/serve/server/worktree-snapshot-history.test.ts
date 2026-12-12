@@ -31,7 +31,11 @@ import {
   withWorkspaceSnapshotConsumerMutation,
   withWorkspaceSnapshotConsumers,
 } from '../workspace-runtime-storage.js';
-import { worktreeSnapshotAnchorKey } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
+import {
+  withWorktreeSnapshotAnchorOp,
+  worktreeSnapshotAnchorKey,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
+import { unanchorDetachedSnapshotCommitWithRestore } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import { createWorkspaceTrustReconciler } from '../workspace-trust-reconciler.js';
 import type { DaemonTrustPolicySnapshot } from '../../config/daemon-trust-policy.js';
 import { TrustLevel } from '../../config/trustedFolders.js';
@@ -336,6 +340,49 @@ describe('snapshot anchors over workspace registration history', () => {
     await expectRestorableSnapshot(fixture);
   });
 
+  it('uses the parent-process environment when effectiveEnv is omitted', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-parent-env-'));
+    const fixture = await setupConsumer(root, 'parent-process-env');
+    const { target, otherRuntime } = fixture;
+    const previousQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = path.join(target.home, '.qwen');
+    const registry = createWorkspaceRegistry([
+      {
+        ...target.runtime,
+        workspaceId: 'parent-process-env-primary',
+        primary: true,
+        env: { mode: 'parent-process', overlayKeys: [] },
+      },
+    ]);
+    try {
+      await withWorkspaceSnapshotConsumerMutation(
+        registry,
+        otherRuntime,
+        undefined,
+        () => registry.add(otherRuntime),
+      );
+      expect(registry.getByWorkspaceCwd(otherRuntime.workspaceCwd)).toBe(
+        otherRuntime,
+      );
+      const history = await new WorkspaceRegistrationStore(
+        target.repo,
+        path.join(target.home, '.qwen'),
+      ).readSnapshotConsumerHistory();
+      expect(history.complete).toBe(true);
+      expect(history.directories).toContainEqual({
+        repoCommonDir: await worktreeSnapshotAnchorKey(target.repo),
+        activeDir: workspaceChatsDirs(otherRuntime)[0],
+        archivedDir: workspaceChatsDirs(otherRuntime)[1],
+      });
+    } finally {
+      if (previousQwenHome === undefined) {
+        delete process.env['QWEN_HOME'];
+      } else {
+        process.env['QWEN_HOME'] = previousQwenHome;
+      }
+    }
+  });
+
   it('does not discard an anchor while another runtime is registering', async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-register-'));
     const fixture = await setupConsumer(root, 'registering-runtime');
@@ -399,6 +446,187 @@ describe('snapshot anchors over workspace registration history', () => {
     ).toBe('active');
     await expectRestorableSnapshot(fixture);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'restores the saved ref before publishing after a restore failure',
+    async () => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-retry-'));
+      const shimDir = path.join(root, 'git-shim');
+      const controlDir = path.join(root, 'control');
+      fs.mkdirSync(shimDir);
+      fs.mkdirSync(controlDir);
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const originalPath = process.env['PATH'];
+      fs.writeFileSync(
+        path.join(shimDir, 'git'),
+        `#!/bin/bash
+REAL_GIT=${JSON.stringify(realGit)}
+PROBE_CONTROL=${JSON.stringify(controlDir)}
+has_update_ref=false
+is_delete=false
+for arg in "$@"; do
+  [[ "$arg" == "update-ref" ]] && has_update_ref=true
+  [[ "$arg" == "-d" ]] && is_delete=true
+done
+for arg in "$@"; do
+  if [[ "$arg" == "rev-parse" && "\${PWD##*/}" == "other-linked-workspace" && -f "$PROBE_CONTROL/hold-probe" && ! -f "$PROBE_CONTROL/release-probe" ]]; then
+    : > "$PROBE_CONTROL/probe-reached"
+    for ((n=0; n<500; n++)); do
+      [[ -f "$PROBE_CONTROL/release-probe" ]] && break
+      sleep 0.02
+    done
+  fi
+done
+if [[ "$has_update_ref" == true && "$is_delete" == false && -f "$PROBE_CONTROL/fail-restore" ]]; then
+  rm -f "$PROBE_CONTROL/fail-restore"
+  echo "injected ref restore failure" >&2
+  exit 73
+fi
+"$REAL_GIT" "$@"
+result=$?
+if [[ "$has_update_ref" == true && "$is_delete" == true && "$result" == "0" ]]; then
+  : > "$PROBE_CONTROL/deleted-ref"
+  for ((n=0; n<500; n++)); do
+    [[ -f "$PROBE_CONTROL/release-delete" ]] && break
+    sleep 0.02
+  done
+fi
+exit "$result"
+`,
+        { mode: 0o755 },
+      );
+      process.env['PATH'] = `${shimDir}${path.delimiter}${originalPath ?? ''}`;
+      const waitForFile = async (name: string) => {
+        for (let attempt = 0; attempt < 500; attempt++) {
+          if (fs.existsSync(path.join(controlDir, name))) return;
+          await new Promise<void>((resolve) => setTimeout(resolve, 10));
+        }
+        throw new Error(`Timed out waiting for ${name}`);
+      };
+      let deletion: Promise<unknown> | undefined;
+      let registration: Promise<unknown> | undefined;
+      try {
+        const target = makeRetentionRepo(root, 'retry-primary');
+        const otherWorkspace = path.join(root, 'other-linked-workspace');
+        git(
+          target.repo,
+          target.home,
+          'worktree',
+          'add',
+          '--detach',
+          otherWorkspace,
+        );
+        fs.writeFileSync(path.join(target.repo, 'retry-base.txt'), 'base\n');
+        git(target.repo, target.home, 'add', 'retry-base.txt');
+        git(
+          target.repo,
+          target.home,
+          'commit',
+          '-qm',
+          'retry base',
+          '--no-verify',
+        );
+        const base = git(target.repo, target.home, 'rev-parse', 'HEAD');
+        const sessionId = 'restore-retry';
+        const ref = `refs/qwen-worktree-snapshots/${sessionId}`;
+        git(target.repo, target.home, 'update-ref', ref, base);
+        git(target.repo, target.home, 'reset', '--hard', 'HEAD~1');
+        expect(
+          git(
+            target.repo,
+            target.home,
+            'for-each-ref',
+            '--format=%(objectname)',
+            ref,
+          ),
+        ).toBe(base);
+        fs.writeFileSync(path.join(controlDir, 'fail-restore'), 'fail');
+        fs.writeFileSync(path.join(controlDir, 'hold-probe'), 'hold');
+        const registry = createWorkspaceRegistry([
+          { ...target.runtime, primary: true },
+        ]);
+        const otherRuntime = {
+          ...target.runtime,
+          primary: false,
+          workspaceId: 'other-restore-retry',
+          workspaceCwd: otherWorkspace,
+        };
+        deletion = withWorktreeSnapshotAnchorOp(target.repo, async () => {
+          await withWorkspaceSnapshotConsumers(
+            registry,
+            target.repo,
+            async (_directories, canUnanchor) => {
+              await unanchorDetachedSnapshotCommitWithRestore(
+                target.repo,
+                sessionId,
+                canUnanchor,
+              );
+            },
+          );
+        });
+        deletion.catch(() => {});
+        await waitForFile('deleted-ref');
+        registration = withWorkspaceSnapshotConsumerMutation(
+          registry,
+          otherRuntime,
+          undefined,
+          () => registry.add(otherRuntime),
+        );
+        registration.catch(() => {});
+        await waitForFile('probe-reached');
+        fs.writeFileSync(path.join(controlDir, 'release-delete'), 'release');
+        await expect(deletion).rejects.toThrow(
+          'Failed to restore snapshot ref',
+        );
+        expect(
+          git(
+            target.repo,
+            target.home,
+            'for-each-ref',
+            '--format=%(objectname)',
+            ref,
+          ),
+        ).toBe('');
+        fs.writeFileSync(path.join(controlDir, 'release-probe'), 'release');
+        await registration;
+        expect(
+          registry.getEntryByWorkspaceCwd(otherRuntime.workspaceCwd)?.state,
+        ).toBe('active');
+        expect(
+          git(
+            target.repo,
+            target.home,
+            'for-each-ref',
+            '--format=%(objectname)',
+            ref,
+          ),
+        ).toBe(base);
+        git(
+          target.repo,
+          target.home,
+          'reflog',
+          'expire',
+          '--expire=now',
+          '--all',
+        );
+        git(target.repo, target.home, 'gc', '--aggressive', '--prune=now');
+        expect(() =>
+          git(target.repo, target.home, 'cat-file', '-e', base),
+        ).not.toThrow();
+      } finally {
+        fs.writeFileSync(path.join(controlDir, 'release-delete'), 'release');
+        fs.writeFileSync(path.join(controlDir, 'release-probe'), 'release');
+        await Promise.allSettled([deletion, registration]);
+        if (originalPath === undefined) {
+          delete process.env['PATH'];
+        } else {
+          process.env['PATH'] = originalPath;
+        }
+      }
+    },
+  );
 
   it('retains initial consumer directories when the first replacement build fails', async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-primary-first-fail-'));

@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { makeRetentionRepo } from '../test-utils/worktree-session-retention-fixtures.js';
 import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js';
 import { TrustLevel } from '../config/trustedFolders.js';
@@ -21,13 +21,32 @@ import {
   type WorkspaceTrustReconcilerOptions,
 } from './workspace-trust-reconciler.js';
 
+// Repository probes now require real directories even for non-Git runtimes.
+const fixtureRoot = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'qwen-trust-reconciler-'),
+);
+const fixtureCwds = new Map([
+  ['/primary', path.join(fixtureRoot, 'primary')],
+  ['/secondary', path.join(fixtureRoot, 'secondary')],
+]);
+for (const directory of fixtureCwds.values()) {
+  fs.mkdirSync(directory, { recursive: true });
+}
+afterAll(() => {
+  fs.rmSync(fixtureRoot, { recursive: true, force: true });
+});
+
+function fixtureWorkspaceCwd(workspaceCwd: string): string {
+  return fixtureCwds.get(workspaceCwd) ?? workspaceCwd;
+}
+
 function makeRuntime(
   workspaceCwd: string,
   overrides: Partial<WorkspaceRuntime> = {},
 ): WorkspaceRuntime {
   return {
     workspaceId: `id:${workspaceCwd}`,
-    workspaceCwd,
+    workspaceCwd: fixtureWorkspaceCwd(workspaceCwd),
     primary: false,
     trusted: true,
     trustMaterialization: 'true',
@@ -48,7 +67,12 @@ function policy(
     revision,
     folderTrustEnabled: true,
     ideTrust: undefined,
-    trustedFolders: rules,
+    trustedFolders: Object.fromEntries(
+      Object.entries(rules).map(([cwd, level]) => [
+        fixtureWorkspaceCwd(cwd),
+        level,
+      ]),
+    ),
   };
 }
 
@@ -114,7 +138,10 @@ describe('workspace trust reconciler', () => {
       drained.push(runtime.workspaceCwd);
     });
     const disposeRuntime = vi.fn(async () => {
-      expect(drained.sort()).toEqual(['/primary', '/secondary']);
+      expect(drained.sort()).toEqual([
+        fixtureWorkspaceCwd('/primary'),
+        fixtureWorkspaceCwd('/secondary'),
+      ]);
     });
     const reconciler = createWorkspaceTrustReconciler({
       registry,
@@ -363,14 +390,18 @@ describe('workspace trust reconciler', () => {
       },
       drainRuntime: async () => undefined,
       disposeRuntime: async (runtime) => {
-        if (runtime.workspaceCwd === '/secondary') throw new Error('stuck');
+        if (runtime.workspaceCwd === fixtureWorkspaceCwd('/secondary')) {
+          throw new Error('stuck');
+        }
       },
     });
 
     await reconciler.reconcile(nextPolicy);
 
     expect(registry.primary).toBe(primary);
-    expect(registry.getEntryByWorkspaceCwd('/secondary')).toMatchObject({
+    expect(
+      registry.getEntryByWorkspaceCwd(fixtureWorkspaceCwd('/secondary')),
+    ).toMatchObject({
       state: 'blocked',
       applyError: expect.stringContaining('containment failed'),
     });
