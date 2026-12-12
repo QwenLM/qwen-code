@@ -44,14 +44,19 @@ execSync('tsc --build tsconfig.reference.json', {
   cwd: rootDir,
 });
 
+// The CI test tree can use tsc's index.d.ts and its relative imports. The
+// transcript declaration still needs bundling for the dependency check below.
+const bundleRootTypes = process.env['QWEN_CI_TEST_TREE'] !== '1';
 try {
-  execSync(
-    'npx dts-bundle-generator --project tsconfig.build.json -o dist/index.d.ts src/index.ts',
-    {
-      stdio: 'inherit',
-      cwd: rootDir,
-    },
-  );
+  if (bundleRootTypes) {
+    execSync(
+      'npx dts-bundle-generator --project tsconfig.build.json -o dist/index.d.ts src/index.ts',
+      {
+        stdio: 'inherit',
+        cwd: rootDir,
+      },
+    );
+  }
   execSync(
     'npx dts-bundle-generator --project tsconfig.build.json -o dist/daemon/transcript.d.ts src/daemon/transcript.ts',
     {
@@ -60,11 +65,13 @@ try {
     },
   );
 
-  const dirsToRemove = ['mcp', 'query', 'transport', 'types', 'utils'];
-  for (const dir of dirsToRemove) {
-    const dirPath = join(rootDir, 'dist', dir);
-    if (existsSync(dirPath)) {
-      rmSync(dirPath, { recursive: true, force: true });
+  if (bundleRootTypes) {
+    const dirsToRemove = ['mcp', 'query', 'transport', 'types', 'utils'];
+    for (const dir of dirsToRemove) {
+      const dirPath = join(rootDir, 'dist', dir);
+      if (existsSync(dirPath)) {
+        rmSync(dirPath, { recursive: true, force: true });
+      }
     }
   }
 } catch (error) {
