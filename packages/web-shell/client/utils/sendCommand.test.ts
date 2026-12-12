@@ -22,6 +22,14 @@ describe('parseSendCommand', () => {
     });
   });
 
+  it('keeps an option-like local workspace name as a value', () => {
+    expect(parseSendCommand('--workspace --workspace hello')).toEqual({
+      ok: true,
+      workspace: '--workspace',
+      message: 'hello',
+    });
+  });
+
   it('reads quoted and = values', () => {
     expect(
       parseSendCommand(`--workspace "/work/my repo" --session-id=x1 go`),
@@ -57,6 +65,7 @@ describe('parseSendCommand', () => {
     ['--daemon peer go', '--workspace'],
     ['--daemon peer --workspace --session-id id go', '--workspace'],
     ['--daemon --workspace a go', '--daemon'],
+    ['--workspace --daemon peer go', '--workspace'],
     ['--daemon="" --workspace a go', '--daemon'],
     ['--session-id --daemon peer --workspace a go', '--session-id'],
   ])('rejects a missing value in %s', (args, option) => {

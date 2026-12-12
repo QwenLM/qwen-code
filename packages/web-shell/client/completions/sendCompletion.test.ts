@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseSendCommand } from '../utils/sendCommand';
 import { createSendArgumentCompleter } from './sendCompletion';
 import { getSlashCommandCompletionResult } from './slashCompletion';
 
@@ -7,6 +8,8 @@ const complete = createSendArgumentCompleter({
     { value: 'web', label: 'web', cwd: '/work/web' },
     { value: 'backend', label: 'Backend', cwd: '/work/backend' },
     { value: '/work/my repo', label: 'repo', cwd: '/work/my repo' },
+    { value: '--daemon', label: '--daemon', cwd: '/work/--daemon' },
+    { value: '--workspace', label: '--workspace', cwd: '/work/--workspace' },
   ],
   currentWorkspaceCwd: '/work/web',
   resolveWorkspace: (value) =>
@@ -46,11 +49,25 @@ describe('send argument completion', () => {
       '/send --workspace web ',
       '/send --workspace backend ',
       '/send --workspace "/work/my repo" ',
+      '/send --workspace "--daemon" ',
+      '/send --workspace "--workspace" ',
     ]);
     expect(applies('/send --workspace back')).toEqual([
       '/send --workspace backend ',
     ]);
   });
+
+  it.each(['--daemon', '--workspace'])(
+    'parses the completed workspace %s as a local destination',
+    (workspace) => {
+      const line = applies(`/send --workspace ${workspace}`)?.[0];
+      expect(parseSendCommand(`${line?.slice('/send'.length)}hello`)).toEqual({
+        ok: true,
+        workspace,
+        message: 'hello',
+      });
+    },
+  );
 
   it('never offers local workspaces or sessions for a linked send', () => {
     expect(complete('/send --daemon peer --workspace ')).toBeNull();

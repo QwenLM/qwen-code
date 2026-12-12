@@ -78,7 +78,12 @@ function readSendOptions(args: string): {
       while (pos < args.length && /[^\S\n]/.test(args[pos]!)) pos += 1;
     }
     const read = readValue(args, pos);
-    if (!read || !read.value.trim() || optionAt(args, pos)) {
+    const nextOption = optionAt(args, pos);
+    const localWorkspace =
+      option === '--workspace' &&
+      !values['--daemon'] &&
+      nextOption !== '--daemon';
+    if (!read || !read.value.trim() || (nextOption && !localWorkspace)) {
       return {
         values,
         pos,

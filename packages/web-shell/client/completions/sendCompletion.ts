@@ -38,7 +38,7 @@ function unquote(token: string): string {
 }
 
 function quoteIfNeeded(value: string): string {
-  return /\s/.test(value) ? `"${value}"` : value;
+  return /^--|\s/.test(value) ? `"${value}"` : value;
 }
 
 /**
@@ -113,7 +113,7 @@ export function createSendArgumentCompleter(
         id: `${pending ?? 'option'}:${choice.value}`,
         label: choice.label,
         ...(choice.detail ? { detail: choice.detail } : {}),
-        apply: `${prefix}${quoteIfNeeded(choice.value)} `,
+        apply: `${prefix}${pending ? quoteIfNeeded(choice.value) : choice.value} `,
       }),
     );
     return {
