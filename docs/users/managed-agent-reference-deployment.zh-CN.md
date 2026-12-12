@@ -72,12 +72,12 @@ set -a; . config/harness.env; set +a
 export OPENAI_API_KEY='<model-api-key>'
 export OPENAI_BASE_URL='https://<openai-compatible-endpoint>/v1'
 export OPENAI_MODEL='<model-id>'
-qwen serve --profile hosted-harness --port 4170 --hostname 127.0.0.1 --no-web
+qwen serve --profile hosted-harness --no-web
 ```
 
 systemd 布局下，改为把这三个模型变量以纯 `KEY=value` 行写入 `harness.env`。
 
-Harness 保持监听 loopback。Hosted Harness profile 不会换到其他端口：`--port` 被占用时 Harness 启动失败，并给出端口号。
+在拉取模式（设置了 `QWEN_MANAGED_HARNESS_WORK_URL`）下，Hosted Harness 不监听任何 HTTP 端口，并拒绝 `--port`、`-p`、`--hostname`、`--tls-cert` 与 `--tls-key`。它通过 `$QWEN_RUNTIME_DIR/hosted-harness-health.json`（或 `QWEN_HOSTED_HARNESS_HEALTH_FILE`）上报存活与就绪状态，并在收到 `SIGTERM` 时优雅排空持有的 Session。
 
 在 Hosted Harness 进程上设置 `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB`，即可调整已校验消息正文的缓存预算。同一进程内的 Session 共享该预算，预算包含每条缓存记录的计费开销。Harness 在启动时读取该值，单位为 MiB，接受正整数。默认值为 `256`，值为空、无效或换算成字节后超出安全整数范围时也使用默认值。
 
@@ -91,7 +91,7 @@ QWEN_SERVER_TOKEN="$QWEN_MANAGED_AGENT_HARNESS_TOKEN" \
 QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST="$QWEN_MANAGED_AGENT_CAPABILITY_DIGEST" \
 QWEN_HOSTED_HARNESS_INSTANCE_ID='harness' \
 QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080' \
-qwen serve --profile hosted-harness --port 4170 --hostname 127.0.0.1 --no-web
+qwen serve --profile hosted-harness --no-web
 ```
 
 ### 预检

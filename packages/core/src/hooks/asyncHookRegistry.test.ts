@@ -250,6 +250,18 @@ describe('AsyncHookRegistry', () => {
 
       expect(limitedRegistry.getRunningCount()).toBe(0);
     });
+
+    it('discards a pending hook without queueing output and frees its slot', () => {
+      const limitedRegistry = new AsyncHookRegistry({ maxConcurrentHooks: 1 });
+      limitedRegistry.register(entry({ hookId: 'discard-me' }));
+      expect(limitedRegistry.canAcceptMore()).toBe(false);
+
+      limitedRegistry.discard('discard-me');
+
+      expect(limitedRegistry.getRunningCount()).toBe(0);
+      expect(limitedRegistry.canAcceptMore()).toBe(true);
+      expect(limitedRegistry.hasPendingOutput()).toBe(false);
+    });
   });
 
   describe('auto timeout checker', () => {

@@ -502,10 +502,21 @@ export type {
   SessionTranscriptSnapshotState,
   SessionTranscriptTurnIndexPage,
 } from './services/session-transcript-reader.js';
+export {
+  classifySessionPromptReconciliation,
+  isSessionPromptReconciliationResult,
+  isSessionPromptReconciliationTarget,
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+} from './services/session-prompt-reconciliation.js';
+export type {
+  SessionPromptReconciliationResult,
+  SessionPromptReconciliationTarget,
+} from './services/session-prompt-reconciliation.js';
 export * from './utils/conversation-chain.js';
 export * from './utils/transcript-records.js';
 export * from './utils/conversation-branches.js';
 export * from './services/sessionTitle.js';
+export * from './services/session-title-inputs.js';
 export * from './services/sleepInhibitor.js';
 // Named exports keep @internal test helpers out of the barrel.
 export {
@@ -899,6 +910,23 @@ export type {
   HooksListingOrigin,
   HooksListingRow,
 } from './hooks/hooks-listing.js';
+export {
+  collectDisabledHookEntries,
+  computeHookKey,
+  isHookDisabledByList,
+  matchesHookIdentifier,
+} from './hooks/hook-key.js';
+export { inspectHookHealth } from './hooks/hook-health.js';
+export type { HookHealthStatus } from './hooks/hook-health.js';
+export {
+  HookCircuitBreaker,
+  DEFAULT_HOOK_FAILURE_THRESHOLD,
+  getCircuitBreakerKey,
+} from './hooks/hook-circuit-breaker.js';
+export type {
+  HookMuteReason,
+  HookMuteState,
+} from './hooks/hook-circuit-breaker.js';
 export {
   DEFAULT_STOP_HOOK_BLOCK_CAP,
   STOP_HOOK_BLOCK_CAP_ENV,

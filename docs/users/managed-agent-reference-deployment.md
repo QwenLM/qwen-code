@@ -72,12 +72,12 @@ set -a; . config/harness.env; set +a
 export OPENAI_API_KEY='<model-api-key>'
 export OPENAI_BASE_URL='https://<openai-compatible-endpoint>/v1'
 export OPENAI_MODEL='<model-id>'
-qwen serve --profile hosted-harness --port 4170 --hostname 127.0.0.1 --no-web
+qwen serve --profile hosted-harness --no-web
 ```
 
 On the systemd layout, put the three model variables in `harness.env` as plain `KEY=value` lines instead.
 
-Keep the Harness on loopback. The Hosted Harness profile does not move to another port: when `--port` is in use, the Harness fails to start, naming the port.
+In pull mode (`QWEN_MANAGED_HARNESS_WORK_URL` set), the Hosted Harness binds no HTTP listener and rejects `--port`, `-p`, `--hostname`, `--tls-cert`, and `--tls-key`. It writes its liveness and readiness status to `$QWEN_RUNTIME_DIR/hosted-harness-health.json` (or `QWEN_HOSTED_HARNESS_HEALTH_FILE`) and gracefully drains held Sessions on `SIGTERM`.
 
 Set `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB` on the Hosted Harness process to change the memory budget for caching verified message bodies. The budget is shared across Sessions in that process and includes each cache entry's accounting overhead. The Harness reads it at startup as a positive integer in MiB. The default is `256`, including when the value is empty, invalid, or too large to represent exactly in bytes.
 
@@ -91,7 +91,7 @@ QWEN_SERVER_TOKEN="$QWEN_MANAGED_AGENT_HARNESS_TOKEN" \
 QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST="$QWEN_MANAGED_AGENT_CAPABILITY_DIGEST" \
 QWEN_HOSTED_HARNESS_INSTANCE_ID='harness' \
 QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080' \
-qwen serve --profile hosted-harness --port 4170 --hostname 127.0.0.1 --no-web
+qwen serve --profile hosted-harness --no-web
 ```
 
 ### Preflight check

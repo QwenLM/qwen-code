@@ -89,7 +89,6 @@ describe('parseLauncherArgs', () => {
   it('returns defaults with no arguments', () => {
     expect(parseLauncherArgs([])).toEqual({
       daemonPort: undefined,
-      harnessPort: undefined,
       javaUrl: 'http://127.0.0.1:8080',
       tenant: 'local-java-demo',
       workspace: undefined,
@@ -102,7 +101,6 @@ describe('parseLauncherArgs', () => {
       parseLauncherArgs([
         '--daemon-port',
         '4200',
-        '--harness-port=4300',
         '--tenant',
         'team-a',
         '--workspace=/tmp/ws',
@@ -110,7 +108,6 @@ describe('parseLauncherArgs', () => {
       ]),
     ).toEqual({
       daemonPort: 4200,
-      harnessPort: 4300,
       javaUrl: 'http://127.0.0.1:8080',
       tenant: 'team-a',
       workspace: '/tmp/ws',
@@ -121,6 +118,9 @@ describe('parseLauncherArgs', () => {
   it('rejects an unsupported option', () => {
     expect(() => parseLauncherArgs(['--port', '4170'])).toThrow(
       'Unsupported managed-agent-dev option: --port',
+    );
+    expect(() => parseLauncherArgs(['--harness-port', '4270'])).toThrow(
+      'Unsupported managed-agent-dev option: --harness-port',
     );
   });
 
@@ -149,21 +149,11 @@ describe('parseLauncherArgs', () => {
     expect(() => parseLauncherArgs(['--daemon-port=0'])).toThrow(
       '--daemon-port must be an integer 1–65535',
     );
-    expect(() => parseLauncherArgs(['--harness-port', '65536'])).toThrow(
-      '--harness-port must be an integer 1–65535',
+    expect(() => parseLauncherArgs(['--daemon-port', '65536'])).toThrow(
+      '--daemon-port must be an integer 1–65535',
     );
-  });
-
-  it('rejects two explicitly equal ports', () => {
-    expect(() =>
-      parseLauncherArgs(['--daemon-port', '4170', '--harness-port=4170']),
-    ).toThrow('--daemon-port and --harness-port must differ.');
-    expect(
-      parseLauncherArgs(['--daemon-port=4170', '--harness-port=4270']),
-    ).toMatchObject({ daemonPort: 4170, harnessPort: 4270 });
     expect(parseLauncherArgs(['--daemon-port=4270'])).toMatchObject({
       daemonPort: 4270,
-      harnessPort: undefined,
     });
   });
 
@@ -482,7 +472,6 @@ describe('Session Store wiring in spring.env', () => {
   // (invalid_managed_session_store) and each Managed Turn fails.
   it('enables the Store on the Java URL in both renderings', () => {
     const input = {
-      harnessPort: 4270,
       harnessToken: 't',
       capabilityDigest: VALID_DIGEST,
       javaUrl: 'http://127.0.0.1:18218',
@@ -508,7 +497,6 @@ describe('Session Store wiring in spring.env', () => {
   it('defaults the Store URL to the default Java URL', () => {
     expect(
       renderSpringEnv({
-        harnessPort: 4270,
         harnessToken: 't',
         capabilityDigest: VALID_DIGEST,
       }),
@@ -519,7 +507,6 @@ describe('Session Store wiring in spring.env', () => {
 
   it('quotes a Java URL that carries a single quote', () => {
     const input = {
-      harnessPort: 4270,
       harnessToken: 't',
       capabilityDigest: VALID_DIGEST,
       javaUrl: "http://127.0.0.1:8080/a'b",
@@ -538,7 +525,6 @@ describe('SERVER_PORT wiring in spring.env', () => {
   // launcher waits on a port nothing serves.
   it('pins SERVER_PORT from a loopback http --java-url in both renderings', () => {
     const input = {
-      harnessPort: 4270,
       harnessToken: 't',
       capabilityDigest: VALID_DIGEST,
       javaUrl: 'http://127.0.0.1:18218',
@@ -549,7 +535,6 @@ describe('SERVER_PORT wiring in spring.env', () => {
 
   it('pins the default port too, and skips https and non-loopback URLs', () => {
     const base = {
-      harnessPort: 4270,
       harnessToken: 't',
       capabilityDigest: VALID_DIGEST,
     };
@@ -847,22 +832,18 @@ describe('generateDaemonToken / generateHarnessSecrets', () => {
 });
 
 describe('buildHarnessWiring', () => {
-  it('produces the five-condition hosted-harness contract', () => {
+  it('produces the listener-less pull hosted-harness contract', () => {
     const wiring = buildHarnessWiring({
-      harnessPort: 4270,
       workspace: '/ws',
       harnessToken: 'harness-token',
       capabilityDigest: VALID_DIGEST,
+      healthFile: '/tmp/dev-harness-health.json',
     });
     expect(wiring.serveArgs).toEqual([
       'scripts/dev.js',
       'serve',
       '--profile',
       'hosted-harness',
-      '--hostname',
-      '127.0.0.1',
-      '--port',
-      '4270',
       '--require-auth',
       '--no-web',
       '--workspace',
@@ -873,12 +854,12 @@ describe('buildHarnessWiring', () => {
       QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: VALID_DIGEST,
       QWEN_HOSTED_HARNESS_INSTANCE_ID: 'dev-harness',
       QWEN_MANAGED_HARNESS_WORK_URL: 'http://127.0.0.1:8080',
+      QWEN_HOSTED_HARNESS_HEALTH_FILE: '/tmp/dev-harness-health.json',
     });
   });
 
   it('feeds the Spring side and the harness side from one input', () => {
     const wiring = buildHarnessWiring({
-      harnessPort: 4270,
       workspace: '/ws',
       harnessToken: 'the-one-token',
       capabilityDigest: VALID_DIGEST,
@@ -894,15 +875,15 @@ describe('buildHarnessWiring', () => {
     );
   });
 
-  it('renders the harness port into argv and points the work poll at Spring', () => {
+  it('omits local listener flags and points the work poll at Spring', () => {
     const wiring = buildHarnessWiring({
-      harnessPort: 4321,
       workspace: '/ws',
       harnessToken: 't',
       capabilityDigest: VALID_DIGEST,
       javaUrl: 'http://127.0.0.1:18218',
     });
-    expect(wiring.serveArgs).toContain('4321');
+    expect(wiring.serveArgs).not.toContain('--hostname');
+    expect(wiring.serveArgs).not.toContain('--port');
     expect(wiring.extraEnv.QWEN_HOSTED_HARNESS_INSTANCE_ID).toBe('dev-harness');
     expect(wiring.extraEnv.QWEN_MANAGED_HARNESS_WORK_URL).toBe(
       'http://127.0.0.1:18218',
@@ -920,10 +901,10 @@ describe('buildHarnessWiring', () => {
 
 describe('buildServeStages', () => {
   const wiring = buildHarnessWiring({
-    harnessPort: 4270,
     workspace: '/ws',
     harnessToken: 'harness-token',
     capabilityDigest: VALID_DIGEST,
+    healthFile: '/tmp/dev-harness-health.json',
   });
   const stages = buildServeStages({
     workspace: '/ws',
@@ -941,7 +922,7 @@ describe('buildServeStages', () => {
     expect(stages.map((stage) => stage.label)).toEqual(['daemon', 'harness']);
   });
 
-  it('wires each stage with its own credentials', () => {
+  it('wires each stage with its own credentials and health check', () => {
     expect(stages[0].env).toMatchObject({
       MARKER: '1',
       QWEN_SERVER_TOKEN: 'daemon-token',
@@ -950,14 +931,14 @@ describe('buildServeStages', () => {
       MARKER: '1',
       QWEN_SERVER_TOKEN: 'harness-token',
       QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: VALID_DIGEST,
+      QWEN_HOSTED_HARNESS_HEALTH_FILE: '/tmp/dev-harness-health.json',
     });
     expect(stages[0].health).toMatchObject({
       url: 'http://127.0.0.1:4170/capabilities',
       token: 'daemon-token',
     });
     expect(stages[1].health).toMatchObject({
-      url: 'http://127.0.0.1:4270/capabilities',
-      token: 'harness-token',
+      file: '/tmp/dev-harness-health.json',
     });
   });
 
@@ -975,7 +956,7 @@ describe('buildServeStages', () => {
     expect(stages[1].args).toEqual(wiring.serveArgs);
   });
 
-  it('records pinned ports only when the caller pinned them', () => {
+  it('records pinned daemon port only when the caller pinned it', () => {
     const pinned = buildServeStages({
       workspace: '/ws',
       daemonPort: 4170,
@@ -983,16 +964,12 @@ describe('buildServeStages', () => {
       serveEnv: {},
       harnessWiring: wiring,
       pinnedDaemonPort: 4170,
-      pinnedHarnessPort: 4270,
     });
     expect(pinned[0]).toMatchObject({
       pinnedPort: 4170,
       pinnedLabel: '--daemon-port',
     });
-    expect(pinned[1]).toMatchObject({
-      pinnedPort: 4270,
-      pinnedLabel: '--harness-port',
-    });
+    expect('pinnedPort' in pinned[1]).toBe(false);
     expect('pinnedPort' in stages[0]).toBe(false);
     expect('pinnedPort' in stages[1]).toBe(false);
   });
@@ -1006,21 +983,21 @@ describe('buildServeStages', () => {
     expect(daemonExpect(null)).not.toBe(true);
   });
 
-  it('accepts only the harness instance holding this run’s digest', () => {
+  it('accepts only the harness health file for this launcher instance', () => {
     const harnessExpect = stages[1].health.expectBody;
     expect(
       harnessExpect({
-        v: 1,
-        hostedHarness: { capabilityDigest: VALID_DIGEST },
+        format: 'qwen-hosted-harness-health/1',
+        instanceId: 'dev-harness',
       }),
     ).toBe(true);
     expect(
       harnessExpect({
-        v: 1,
-        hostedHarness: { capabilityDigest: `sha256:${'b'.repeat(64)}` },
+        format: 'qwen-hosted-harness-health/1',
+        instanceId: 'other-harness',
       }),
     ).not.toBe(true);
-    expect(harnessExpect({ v: 1 })).toBe('not a hosted-harness responder');
+    expect(harnessExpect({ v: 1 })).toBe('not a hosted-harness health record');
     expect(harnessExpect(undefined)).not.toBe(true);
   });
 });

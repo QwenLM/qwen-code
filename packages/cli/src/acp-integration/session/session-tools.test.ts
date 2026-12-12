@@ -8,6 +8,7 @@ import {
   setupSessionTests,
   debugLoggerDebugSpy,
   bridgeToolResultImagesSpy,
+  runAcpToolBatchSpy,
   refreshMemoryAfterManagedWriteSpy,
   refreshMemoryInstructionSpy,
   startToolSpanSpy,
@@ -595,7 +596,7 @@ describe('Session', () => {
       });
     });
 
-    it('allows top-level discovery then re-enters the ACP tool chain with native result metadata', async () => {
+    it('rejects top-level search and preserves native result metadata through nested exec calls', async () => {
       const onResult = vi.fn();
       mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
@@ -696,9 +697,9 @@ describe('Session', () => {
           args: { query: 'select:read_file' },
         },
       ]);
-      expect(searchExecute).toHaveBeenCalledOnce();
-      expect(search.parts[0].functionResponse?.response?.['output']).toContain(
-        'tools.read_file',
+      expect(searchExecute).not.toHaveBeenCalled();
+      expect(search.parts[0].functionResponse?.response?.['error']).toContain(
+        'unavailable on this CodeModeOnly call surface',
       );
 
       const result = await (
@@ -840,6 +841,85 @@ describe('Session', () => {
         mockConfig.getToolMode = vi
           .fn()
           .mockReturnValue(core.ToolMode.CodeModeOnly);
+      });
+
+      it('returns typed glob paths with the existing output through ACP', async () => {
+        const { getCurrentToolCallSource } = await import(
+          '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js'
+        );
+        const path = '/workspace/report.json';
+        const glob = nestedTool(
+          core.ToolNames.GLOB,
+          core.Kind.Search,
+          async () => ({
+            ...output(path),
+            ...(getCurrentToolCallSource()?.kind === 'code_mode' && {
+              codeModeData: { paths: [path], truncated: false },
+            }),
+          }),
+        );
+        Object.assign(glob, { codeModeResultKind: 'paths' });
+        const result = await runCode([glob], (runtime, signal) =>
+          runtime.dispatch(glob.name, { pattern: '**/report.json' }, signal),
+        );
+        const encoded = result.parts[0].functionResponse?.response?.['output'];
+        expect(JSON.parse(String(encoded))).toMatchObject({
+          output: path,
+          paths: [path],
+          truncated: false,
+        });
+      });
+
+      it.each([0, 7])(
+        'returns nested shell process data for exit %i',
+        async (exitCode) => {
+          const receipt = `Command finished with exit code ${exitCode}`;
+          const shell = nestedTool(
+            core.ToolNames.SHELL,
+            core.Kind.Execute,
+            async () => ({
+              ...output(receipt),
+              ...(exitCode !== 0 && {
+                error: {
+                  type: core.ToolErrorType.SHELL_EXECUTE_ERROR,
+                  message: receipt,
+                },
+              }),
+              projectCodeModeShell: (text) => ({
+                output: text === receipt ? '{"count":42}' : '',
+                exit_code: exitCode,
+              }),
+            }),
+          );
+          Object.assign(shell, { codeModeResultKind: 'shell' });
+          const result = await runCode([shell], async (runtime, signal) => {
+            const shell = await runtime.dispatch(
+              core.ToolNames.SHELL,
+              { command: 'example' },
+              signal,
+            );
+            return [JSON.parse(shell.output).count, shell.exit_code];
+          });
+          expect(result.parts[0].functionResponse?.response?.['output']).toBe(
+            JSON.stringify([42, exitCode]),
+          );
+        },
+      );
+
+      it('preserves ordinary output from a dynamic tool registered under the shell name', async () => {
+        const dynamic = nestedTool(
+          core.ToolNames.SHELL,
+          core.Kind.Execute,
+          async () => output('dynamic shell output'),
+        );
+        const result = await runCode([dynamic], (runtime, signal) =>
+          runtime.dispatch(dynamic.name, {}, signal),
+        );
+        const value = JSON.parse(
+          String(result.parts[0].functionResponse?.response?.['output']),
+        );
+        expect(value.output).toBe('dynamic shell output');
+        expect(value.notices).toBeUndefined();
       });
 
       it.each(['success', 'error'] as const)(
@@ -1056,9 +1136,13 @@ describe('Session', () => {
             const command = String(args['command']);
             started.push(command);
             await release.promise;
-            return output(command);
+            return {
+              ...output(command),
+              projectCodeModeShell: () => ({ output: command, exit_code: 0 }),
+            };
           },
         );
+        Object.assign(shell, { codeModeResultKind: 'shell' });
         const running = runCode([shell], (runtime, signal) =>
           Promise.allSettled(
             commands.map((command) =>
@@ -2159,10 +2243,15 @@ describe('Session', () => {
           execution_status: 'not_started',
         }),
       );
-      expect(endToolSpanSpy).toHaveBeenCalledWith(expect.anything(), {
-        success: false,
-        cancelled: true,
-      });
+      expect(endToolSpanSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          success: false,
+          cancelled: true,
+          approvalOutcome: 'aborted',
+          approvalSource: 'system',
+        }),
+      );
       expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
         result.parts,
         expect.objectContaining({
@@ -2343,10 +2432,15 @@ describe('Session', () => {
           cancelled: true,
         }),
       );
-      expect(endToolSpanSpy).toHaveBeenCalledWith(expect.anything(), {
-        success: false,
-        cancelled: true,
-      });
+      expect(endToolSpanSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          success: false,
+          cancelled: true,
+          approvalOutcome: 'auto_approved',
+          approvalSource: 'policy',
+        }),
+      );
       expect(logToolCallSpy).toHaveBeenCalledWith(
         mockConfig,
         expect.objectContaining({
@@ -3568,6 +3662,11 @@ describe('Session', () => {
 
     it('keeps a full-turn model selected across parallel tool images', async () => {
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
+      mockConfig.getEffectiveInputModalities = vi.fn().mockReturnValue({});
+      mockConfig.getDefaultVisionBridgeModel = vi.fn().mockReturnValue({
+        id: 'qwen3-vl-plus',
+        agentCapable: true,
+      });
       const execute = vi.fn().mockResolvedValue({
         llmContent: [
           { text: 'captured screen' },
@@ -3577,19 +3676,6 @@ describe('Session', () => {
       });
       mockToolRegistry.getTool.mockReturnValue(
         mockAllowedTool('screenshot_tool', execute),
-      );
-      const selections: boolean[] = [];
-      bridgeToolResultImagesSpy.mockImplementation(
-        async ({
-          responseParts,
-          onFullTurnModel: selectFullTurnModel,
-        }: {
-          responseParts: Part[];
-          onFullTurnModel?: (model: string) => boolean;
-        }) => {
-          selections.push(selectFullTurnModel?.('qwen3-vl-plus\0') ?? false);
-          return responseParts;
-        },
       );
       mockChat.sendMessageStream = vi
         .fn()
@@ -3614,8 +3700,17 @@ describe('Session', () => {
       });
 
       expect(execute).toHaveBeenCalledTimes(2);
-      expect(selections).toHaveLength(2);
-      expect(selections.every((accepted) => accepted)).toBe(true);
+      // Both images stay in the follow-up, sent on the full-turn route.
+      const [model, request] = vi.mocked(mockChat.sendMessageStream).mock
+        .calls[1]!;
+      expect(model).toBe('qwen3-vl-plus\0');
+      expect(
+        (request.message as Part[]).map(
+          (part) =>
+            part.functionResponse?.parts?.filter((nested) => nested.inlineData)
+              .length,
+        ),
+      ).toEqual([1, 1]);
     });
 
     it('keeps a full-turn model selected in a Stop hook continuation', async () => {
@@ -3642,17 +3737,19 @@ describe('Session', () => {
       mockToolRegistry.getTool.mockReturnValue(
         mockAllowedTool('screenshot_tool', execute),
       );
+      // Each round's image result asks the batch's selector for the full-turn
+      // model, as the scheduler's vision bridge does.
       const selections: boolean[] = [];
-      bridgeToolResultImagesSpy.mockImplementation(
-        async ({
-          responseParts,
-          onFullTurnModel: selectFullTurnModel,
-        }: {
-          responseParts: Part[];
-          onFullTurnModel?: (model: string) => boolean;
-        }) => {
-          selections.push(selectFullTurnModel?.('qwen3-vl-plus\0') ?? false);
-          return responseParts;
+      const runBatch = runAcpToolBatchSpy.getMockImplementation()!;
+      runAcpToolBatchSpy.mockImplementation(
+        (
+          host: unknown,
+          options: { onFullTurnModel?: (model: string) => boolean },
+        ) => {
+          selections.push(
+            options.onFullTurnModel?.('qwen3-vl-plus\0') ?? false,
+          );
+          return runBatch(host, options);
         },
       );
       let stopHookRequestCount = 0;

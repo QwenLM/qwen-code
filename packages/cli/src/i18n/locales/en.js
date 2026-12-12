@@ -780,6 +780,9 @@ export default {
   'Stopped because': 'Stopped because',
   'Version:': 'Version:',
   'Status:': 'Status:',
+  'Key:': 'Key:',
+  'Mute:': 'Mute:',
+  'Health:': 'Health:',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Are you sure you want to uninstall extension "{{name}}"?',
   'This action cannot be undone.': 'This action cannot be undone.',
@@ -798,8 +801,12 @@ export default {
   'disabled (not approved)': 'disabled (not approved)',
   'disabled (rejected)': 'disabled (rejected)',
   'disabled (folder not trusted)': 'disabled (folder not trusted)',
+  'disabled (persistently disabled in settings)':
+    'disabled (persistently disabled in settings)',
   'disabled (turned off for this session)':
     'disabled (turned off for this session)',
+  'disabled (auto-muted after repeated failures)':
+    'disabled (auto-muted after repeated failures)',
   'View Details': 'View Details',
   'Update failed:': 'Update failed:',
   'Updating {{name}}...': 'Updating {{name}}...',
@@ -829,7 +836,12 @@ export default {
   // ============================================================================
   // Settings Labels
   // ============================================================================
-  'Code Mode Only (Experimental)': 'Code Mode Only (Experimental)',
+  'Tool Mode': 'Tool Mode',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.',
+  Direct: 'Direct',
+  'Code Mode': 'Code Mode',
+  'Persistent REPL': 'Persistent REPL',
   'Mods (Experimental)': 'Mods (Experimental)',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.',
@@ -1121,6 +1133,7 @@ export default {
     'Extension "{{name}}" has no settings to configure.',
   'Settings for "{{name}}":': 'Settings for "{{name}}":',
   '(workspace)': '(workspace)',
+  '(workspace default)': '(workspace default)',
   '(user)': '(user)',
   '[not set]': '[not set]',
   '[value stored in keychain]': '[value stored in keychain]',
@@ -1968,10 +1981,6 @@ export default {
     'Press any key to return to authentication type selection.',
   'Waiting for Qwen OAuth authentication...':
     'Waiting for Qwen OAuth authentication...',
-  'Authentication timed out. Please try again.':
-    'Authentication timed out. Please try again.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'Waiting for auth... (Press ESC or CTRL+C to cancel)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -2521,9 +2530,16 @@ export default {
   Cancel: 'Cancel',
   'Your answers:': 'Your answers:',
   '(not answered)': '(not answered)',
+  '(Recommended)': '(Recommended)',
   'Ready to submit your answers?': 'Ready to submit your answers?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navigate | Enter: Select | Esc: Cancel',
   'Authenticate using Qwen OAuth': 'Authenticate using Qwen OAuth',

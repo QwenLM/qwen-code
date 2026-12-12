@@ -493,4 +493,21 @@ describe('ManagedDiagnosticsPanel', () => {
     expect(statsTab?.getAttribute('aria-selected')).toBe('true');
     expect(document.body.textContent).toContain('110');
   });
+
+  it('renders optional MCP server description metadata in the Resources tab', async () => {
+    vi.mocked(provider.getResources).mockResolvedValue({
+      ...diagnosticResources,
+      servers: [
+        {
+          ...diagnosticResources.servers[0],
+          description: 'Browser automation MCP server',
+        },
+      ],
+    });
+    await render('en');
+    await selectTab('Resources');
+    expect(document.body.textContent).toContain(
+      'Browser automation MCP server',
+    );
+  });
 });

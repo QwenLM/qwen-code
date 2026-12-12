@@ -53,8 +53,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -88,8 +86,6 @@ public class EventTransportMultiNodeGate {
     private static final String WORKSPACE = "mq3-workspace";
     private static final String ORACLE_GROUP = "qwen-transport-gate-oracle";
     private static final String BOOTSTRAP_LITE_TOPIC = "qwen-wake-bootstrap";
-    private static final Pattern LISTENING = Pattern.compile(
-            "listening on http://127\\.0\\.0\\.1:(\\d+)");
     // Short leases so a crashed node's hold lapses within a row.
     private static final String WRITER_LEASE = "6s";
     private static final Duration SETTLE = Duration.ofSeconds(90);
@@ -250,7 +246,10 @@ public class EventTransportMultiNodeGate {
                 .contains(wakes.get(0).sequence(), wakes.get(1).sequence()));
         assertThat(outcomes(since(Map.of(), "wake", session, a, b))).containsOnly("OWNED");
         freeSession(a, session);
-        Node a2 = node("a2").start(true);
+        Node a2 = node("a2");
+        // Either control plane can dispatch to the same Harness in pull mode.
+        a2.sessionStoreNode = b;
+        a2.start(true);
         long generation = writerGeneration(session);
         Map<Node, Integer> base = baseline("wake", session, b, a2);
         arm("hold-load", session);
@@ -484,15 +483,16 @@ public class EventTransportMultiNodeGate {
     }
 
     /**
-     * §8 broker long outage and flag rollback: with the proxy frozen past the client's own
-     * attempts, a running node keeps serving Turns with both hand-offs bounded; a node restarted
-     * with the flag on refuses to start (its startup probes need the broker), and the same node —
-     * the only one left — restarted with the flag off starts and serves. Once the broker is back,
-     * it restarts with the flag on and carries wakes again.
+     * §8 broker long outage (#14249): with the proxy frozen past the client's
+     * own attempts, a running node keeps serving Turns with both hand-offs
+     * bounded; a node restarted with the flag on during the outage starts
+     * degraded (never refusing startup) and serves Turns as the sole surviving
+     * node. Once the broker returns, that node re-runs the capability probes,
+     * reconnects, subscribes, and carries wakes without another restart.
      */
     @Test
     @Timeout(360)
-    public void aLongBrokerOutageLeavesTheFlagAsTheWayBack() throws Exception {
+    public void aLongBrokerOutageStartsDegradedAndReconnectsWithoutRestart() throws Exception {
         Node a = node("a").start(true);
         String session = createSession(a);
         turn(a, session, "MQ3_BEFORE_LONG_OUTAGE");
@@ -503,14 +503,18 @@ public class EventTransportMultiNodeGate {
         // The surviving node must still own the journal whose failed sends we await.
         assertThat(writerId(session)).isEqualTo(a.bootId);
 
+        long bLogOffsetBeforeOutage;
         try (Frozen proxy = freezeProxy()) {
             turn(a, session, "MQ3_DURING_LONG_OUTAGE");
             assertThat(writerId(session)).isEqualTo(a.bootId);
             b.crashSpring();
-            String refused = b.startSpringExpectingFailure(true, Duration.ofMinutes(4));
-            // Pins MQ3 finding 3 (startup needs the broker): a fix that lets a
-            // node start through an outage inverts this.
-            assertThat(refused).contains("capability probe failed");
+            Path bLog = b.root.resolve("spring.log");
+            bLogOffsetBeforeOutage = Files.exists(bLog) ? Files.size(bLog) : 0L;
+            // #14249: restarting with the flag on while the broker is frozen
+            // starts degraded instead of failing the Spring context.
+            b.startSpring(true);
+            assertThat(readLogFrom(bLog, bLogOffsetBeforeOutage))
+                    .contains("event-transport broker unreachable");
             // The client's own attempts have run out: sends are failing.
             await().atMost(DELIVERY).until(() -> Files.readString(a.root.resolve(
                     "spring.log")).contains("dropped authoritative_journal envelope"));
@@ -528,22 +532,38 @@ public class EventTransportMultiNodeGate {
             assertBounded(since(journalBefore, "journal-handoff", null, a), "journal");
             assertBounded(since(publicBefore, "public-handoff", null, a), "public");
             a.crash();
-            int hooked = hookLines(b);
-            b.startSpring(false);
+            // b — started flag-on during the outage — is now alone and serves
+            // Turns while the proxy is still frozen, with bounded hand-offs.
+            Map<Node, Integer> degradedJournalBefore = baseline("journal-handoff", null, b);
+            Map<Node, Integer> degradedPublicBefore = baseline("public-handoff", null, b);
             String other = createSession(b);
-            turn(b, other, "MQ3_FLAG_OFF_DURING_OUTAGE");
+            long degradedStarted = System.nanoTime();
+            turn(b, other, "MQ3_DEGRADED_NODE_DURING_OUTAGE");
+            assertThat(Duration.ofNanos(System.nanoTime() - degradedStarted))
+                    .as("a Turn on a degraded-start node while the broker is frozen")
+                    .isLessThan(Duration.ofSeconds(30));
             assertThat(writerId(other)).isEqualTo(b.bootId);
-            assertThat(hookLines(b)).as("flag off, the hooked beans do not exist").isEqualTo(hooked);
+            assertBounded(since(degradedJournalBefore, "journal-handoff", null, b), "journal");
+            assertBounded(since(degradedPublicBefore, "public-handoff", null, b), "public");
+            assertThat(readLogFrom(bLog, bLogOffsetBeforeOutage))
+                    .contains("dropped authoritative_journal envelope");
         }
 
-        b.crashSpring();
-        b.startSpring(true);
+        // Proxy resumed: b reconnects, re-probes, subscribes and carries wakes
+        // without another restart.
+        Path bLog = b.root.resolve("spring.log");
+        await().atMost(DELIVERY).until(() ->
+                readLogFrom(bLog, bLogOffsetBeforeOutage)
+                        .contains("event-transport connected to broker"));
         String later = createSession(b);
         turn(b, later, "MQ3_AFTER_LONG_OUTAGE");
         assertThat(writerId(later)).isEqualTo(b.bootId);
         long wake = journalWakes(later).getLast();
-        await().atMost(DELIVERY).untilAsserted(() ->
-                assertThat(sentWakes(later)).contains(wake));
+        await().atMost(DELIVERY).untilAsserted(() -> {
+            assertThat(sentWakes(later)).contains(wake);
+            assertThat(since(Map.of(), "wake", later, b).stream()
+                    .map(line -> line.path("sequence").asLong())).contains(wake);
+        });
         assertThat(since(Map.of(), "journal-handoff", later, b)).isNotEmpty();
     }
 
@@ -556,7 +576,10 @@ public class EventTransportMultiNodeGate {
     @Timeout(300)
     public void theFleetRollsTheFlagBackAndForth() throws Exception {
         Node a = node("a").start(true);
-        Node b = node("b").start(true);
+        Node b = node("b");
+        // Either control plane can dispatch to the same Harness in pull mode.
+        b.sessionStoreNode = a;
+        b.start(true);
         String session = createSession(a);
         watch(session);
         turn(a, session, "MQ3_FLAG_ON");
@@ -1135,9 +1158,9 @@ public class EventTransportMultiNodeGate {
         public final Path root;
         public Process harness;
         public Process spring;
-        public int harnessPort;
         public int springPort;
         public String bootId;
+        private Node sessionStoreNode = this;
         private Duration skew = Duration.ZERO;
         private final StringBuilder harnessOutput = new StringBuilder();
 
@@ -1180,11 +1203,13 @@ public class EventTransportMultiNodeGate {
                     "model", Map.of("name", MODEL), "telemetry", Map.of("enabled", false),
                     "modelProviders", Map.of("openai", List.of(Map.of("id", MODEL,
                             "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
+            Path healthFile = root.resolve("runtime").resolve("hosted-harness-health.json");
+            Files.deleteIfExists(healthFile);
             ProcessBuilder builder = new ProcessBuilder(
                     System.getProperty("node.executable", "node"),
                     Path.of(System.getProperty("qwen.cli.entry")).toAbsolutePath().toString(),
                     "serve", "--profile", "hosted-harness", "--http-bridge",
-                    "--port", "0", "--hostname", "127.0.0.1", "--require-auth", "--no-web",
+                    "--require-auth", "--no-web",
                     "--workspace", workspace.toString()).directory(workspace.toFile())
                     .redirectErrorStream(true);
             Map<String, String> environment = builder.environment();
@@ -1193,6 +1218,7 @@ public class EventTransportMultiNodeGate {
             environment.putAll(Map.of("HOME", home.toString(),
                     "QWEN_HOME", config.toString(),
                     "QWEN_RUNTIME_DIR", root.resolve("runtime").toString(),
+                    "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
                     "OPENAI_API_KEY", "fake-local-key", "OPENAI_BASE_URL", modelUrl,
                     "OPENAI_MODEL", MODEL, "QWEN_MODEL", MODEL,
                     "QWEN_SERVER_TOKEN", TOKEN,
@@ -1230,47 +1256,15 @@ public class EventTransportMultiNodeGate {
                     .until(() -> {
                         assertThat(harness.isAlive()).as("%s Harness exited:\n%s", name,
                                 harnessOutput()).isTrue();
-                        Matcher match = LISTENING.matcher(harnessOutput());
-                        if (!match.find()) {
+                        JsonNode health = HostedGateTestSupport.readHarnessHealth(healthFile);
+                        if (health == null
+                                || health.path("pid").asLong(-1L) != harness.pid()
+                                || health.path("bootId").asText("").isBlank()) {
                             return false;
                         }
-                        harnessPort = Integer.parseInt(match.group(1));
+                        bootId = health.path("bootId").asText();
                         return true;
                     });
-            await().atMost(remainingBootTime(deadline, Duration.ofSeconds(30)))
-                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(100))
-                    .until(this::harnessReady);
-            JsonNode capabilities = JSON.readTree(readCapabilities((HttpURLConnection)
-                    URI.create("http://127.0.0.1:" + harnessPort + "/capabilities").toURL()
-                            .openConnection()));
-            JsonNode boot = capabilities.findValue("bootId");
-            assertThat(boot).as("%s Harness capabilities: %s", name, capabilities).isNotNull();
-            bootId = boot.asText();
-        }
-
-        private String readCapabilities(HttpURLConnection connection) throws IOException {
-            connection.setRequestProperty("Authorization", "Bearer " + TOKEN);
-            try (var in = connection.getInputStream()) {
-                return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-            }
-        }
-
-        private boolean harnessReady() {
-            HttpURLConnection connection = null;
-            try {
-                connection = (HttpURLConnection) URI.create("http://127.0.0.1:"
-                        + harnessPort + "/capabilities").toURL().openConnection();
-                connection.setRequestProperty("Authorization", "Bearer " + TOKEN);
-                connection.setConnectTimeout(1000);
-                connection.setReadTimeout(1000);
-                return connection.getResponseCode() == 200;
-            } catch (IOException unavailable) {
-                return false;
-            } finally {
-                if (connection != null) {
-                    connection.disconnect();
-                }
-            }
         }
 
         private String harnessOutput() {
@@ -1322,25 +1316,8 @@ public class EventTransportMultiNodeGate {
             }
         }
 
-        /** Starts the application and returns the log of a start that fails. */
-        public String startSpringExpectingFailure(boolean transport, Duration within)
-                throws Exception {
-            long offset = Files.exists(root.resolve("spring.log"))
-                    ? Files.size(root.resolve("spring.log")) : 0;
-            launch(transport);
-            Path ready = root.resolve("ready.json");
-            assertThat(spring.waitFor(within.toMillis(), TimeUnit.MILLISECONDS))
-                    .as("%s with the broker down should refuse to start", name).isTrue();
-            assertThat(Files.exists(ready)).isFalse();
-            assertThat(spring.exitValue()).isNotZero();
-            byte[] log = Files.readAllBytes(root.resolve("spring.log"));
-            int from = (int) Math.min(offset, log.length);
-            return new String(log, from, log.length - from, StandardCharsets.UTF_8);
-        }
-
         private void launch(boolean transport) throws Exception {
-            // A restart keeps the node's address: its Harness holds its
-            // Sessions against this store URL.
+            // Keep the listener address across a restart.
             if (springPort == 0) {
                 springPort = freePort();
             }
@@ -1354,7 +1331,7 @@ public class EventTransportMultiNodeGate {
             properties.put("spring.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver");
             properties.put("qwen.managed-agent.session-store.enabled", "true");
             properties.put("qwen.managed-agent.session-store.base-url",
-                    "http://127.0.0.1:" + springPort);
+                    "http://127.0.0.1:" + sessionStoreNode.springPort);
             properties.put("qwen.managed-agent.session-store.binding-key",
                     HostedGateTestSupport.PULL_BINDING_KEY);
             properties.put("qwen.managed-agent.session-store.workspace-id", WORKSPACE);
@@ -1462,6 +1439,15 @@ public class EventTransportMultiNodeGate {
         try (ServerSocket socket = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) {
             return socket.getLocalPort();
         }
+    }
+
+    private static String readLogFrom(Path log, long offset) throws IOException {
+        if (!Files.exists(log)) {
+            return "";
+        }
+        byte[] bytes = Files.readAllBytes(log);
+        int from = (int) Math.min(offset, bytes.length);
+        return new String(bytes, from, bytes.length - from, StandardCharsets.UTF_8);
     }
 
     private static String tail(Path log) {

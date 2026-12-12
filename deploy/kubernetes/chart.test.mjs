@@ -6,7 +6,6 @@
 
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { execFile } from 'node:child_process';
 import {
   createHash,
   createPrivateKey,
@@ -17,50 +16,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import process from 'node:process';
 import test from 'node:test';
-import { fileURLToPath, URL } from 'node:url';
-import { promisify } from 'node:util';
-import { parseAllDocuments } from 'yaml';
-
-const execute = promisify(execFile);
-const helm = process.env.HELM_BIN || 'helm';
-const chart = fileURLToPath(new URL('./chart', import.meta.url));
-const inputs = [
-  '--namespace',
-  'test-space',
-  '--set',
-  'server.image=server:test',
-  '--set',
-  'harness.image=harness:test',
-  '--set',
-  'model.id=test-model',
-  '--set',
-  'model.baseUrl=https://model.example/v1',
-  '--set',
-  'model.apiKey=fixture-key',
-];
-const render = async (args = [], baseInputs = inputs) => {
-  const { stdout } = await execute(helm, [
-    'template',
-    'fixture',
-    chart,
-    ...baseInputs,
-    ...args,
-  ]);
-  return parseAllDocuments(stdout).map((document) => {
-    assert.deepEqual(document.errors, []);
-    return document.toJSON();
-  });
-};
-const find = (objects, kind, name) =>
-  objects.find(
-    (object) =>
-      object.kind === kind &&
-      (name === undefined || object.metadata?.name === name),
-  );
-const env = (container) =>
-  Object.fromEntries(container.env.map((item) => [item.name, item]));
+import { env, find, inputs, render } from './chart-test-helpers.mjs';
 
 test('renders separated server and pull-only Harness Deployments over internal HTTPS', async () => {
   const objects = await render();
@@ -209,11 +166,14 @@ test('renders separated server and pull-only Harness Deployments over internal H
     harnessEnv.QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP,
     undefined,
   );
-  assert.equal(
-    harness.args[harness.args.indexOf('--hostname') + 1],
-    '127.0.0.1',
-  );
-  assert.equal(harness.args[harness.args.indexOf('--port') + 1], '4170');
+  assert.deepEqual(harness.args, [
+    'serve',
+    '--profile',
+    'hosted-harness',
+    '--no-web',
+  ]);
+  assert.equal(harness.args.includes('--hostname'), false);
+  assert.equal(harness.args.includes('--port'), false);
   assert.deepEqual(
     serverEnv.QWEN_MANAGED_AGENT_HARNESS_TOKEN.valueFrom,
     harnessEnv.QWEN_SERVER_TOKEN.valueFrom,
@@ -230,11 +190,15 @@ test('renders separated server and pull-only Harness Deployments over internal H
   ]) {
     assert.equal(harnessEnv[serverOnlyKey], undefined, serverOnlyKey);
   }
-  const probe = harness.readinessProbe.exec;
-  assert(probe.command[2].includes('http://127.0.0.1:4170/health'));
-  assert.match(probe.command[2], /Bearer.*QWEN_SERVER_TOKEN/);
-  assert.deepEqual(harness.startupProbe.exec, probe);
-  assert.deepEqual(harness.livenessProbe.exec, probe);
+  const aliveProbe = harness.livenessProbe.exec;
+  assert(aliveProbe.command[2].includes('hosted-harness-health.json'));
+  assert(aliveProbe.command[2].includes('qwen-hosted-harness-health/1'));
+  assert(!aliveProbe.command[2].includes('127.0.0.1:4170'));
+  assert.deepEqual(harness.startupProbe.exec, aliveProbe);
+  const readyProbe = harness.readinessProbe.exec;
+  assert(readyProbe.command[2].includes('hosted-harness-health.json'));
+  assert(readyProbe.command[2].includes("d.state!=='ACCEPTING'"));
+  assert(readyProbe.command[2].includes("d.pollStatus!=='ok'"));
   for (const [name, mountPath] of [
     ['harness-home', harnessEnv.QWEN_HOME.value],
     ['harness-tmp', '/tmp'],
@@ -371,6 +335,40 @@ test('supports independent multi-replica scaling and fails closed on invalid rep
         ),
       );
     }
+  }
+});
+
+test('passes an optional resident Session limit to Harness Pods and fails closed on invalid limits', async () => {
+  const limit = async (args) =>
+    env(
+      find(await render(args), 'Deployment', 'fixture-harness').spec.template
+        .spec.containers[0],
+    ).QWEN_HOSTED_HARNESS_MAX_SESSIONS;
+
+  for (const args of [
+    [],
+    ['--set', 'harness.maxSessions=null'],
+    ['--set', 'harness.maxSessions='],
+  ])
+    assert.equal(await limit(args), undefined);
+  assert.deepEqual(await limit(['--set', 'harness.maxSessions=500']), {
+    name: 'QWEN_HOSTED_HARNESS_MAX_SESSIONS',
+    value: '500',
+  });
+
+  for (const [flag, value] of [
+    ['--set', '0'],
+    ['--set', '-1'],
+    ['--set', '1.5'],
+    ['--set', '1000000000'],
+    ['--set', 'true'],
+    ['--set-string', '200'],
+    ['--set-string', 'abc'],
+  ]) {
+    await assert.rejects(
+      render([flag, `harness.maxSessions=${value}`]),
+      /Set harness\.maxSessions to an integer between 1 and 999999999, or leave it empty\./,
+    );
   }
 });
 

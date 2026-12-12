@@ -178,6 +178,7 @@ describe('settings presentation aliases', () => {
       'builtin:local-control',
       'builtin:connections',
       'builtin:archived-sessions',
+      'builtin:desktop-conversations',
       'builtin:model-management',
     ]) {
       expect(WEB_SHELL_SETTING_ITEM_IDS).toContain(id);
@@ -273,7 +274,7 @@ describe('settings presentation aliases', () => {
       'setting:respect-git-ignore': 'context.fileFiltering.respectGitIgnore',
       'setting:respect-qwen-ignore': 'context.fileFiltering.respectQwenIgnore',
       'setting:fuzzy-file-search': 'context.fileFiltering.enableFuzzySearch',
-      'setting:code-mode-only': 'tools.codeModeOnly',
+      'setting:code-mode-only': 'tools.mode',
       'setting:web-search': 'tools.webSearch.enabled',
       'setting:web-search-model': 'tools.webSearch.model',
       'setting:web-extractor': 'tools.webSearch.webExtractor',
@@ -304,6 +305,7 @@ describe('settings presentation aliases', () => {
       'setting:mods': 'experimental.mods',
       'setting:unified-agent-loop': 'experimental.unifiedAgentLoop',
       'setting:event-bus-agent-loop': 'experimental.eventBusAgentLoop',
+      'setting:streaming-tool-dispatch': 'experimental.streamingToolDispatch',
       'setting:model-availability-tracking':
         'experimental.modelAvailabilityTracking',
       'setting:voice-model': 'voiceModel',

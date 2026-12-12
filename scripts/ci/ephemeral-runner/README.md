@@ -144,9 +144,10 @@ used for a trial. Runner and base versions need routine security updates.
 
 ## Configure the manager
 
-Run one manager on each host, managing only that host's Docker socket. Give each
-host a unique `poolId`; matching runner labels let GitHub share work across the
-hosts without a central scheduler. `slots` is a per-host limit, not a fleet total.
+Run one manager per execution host, using its local Docker socket or SSH from a
+separate control machine. Give each host a unique `poolId`; matching runner
+labels let GitHub share work without a central scheduler. `slots` is a per-host
+limit, not a fleet total.
 Runner display names use `ecs-qwen-<poolId>-<slot>-<suffix>`, with two-digit
 slots and an eight-hex-character suffix, for example
 `ecs-qwen-hz4-ephemeral-01-1a2b3c4d`. The suffix is fresh for every
@@ -171,9 +172,10 @@ root with mode `600`, inside the root-only configuration directory. The supplied
 systemd unit loads this file; do not put it in shell history, config JSON, job
 environments or the repository. Replace it and restart the service to rotate or
 renew the token. The service fails startup if `GH_TOKEN` is missing. Docker child
-environments are allowlisted, and only the one-time JIT configuration enters a
-job container. Host root and Docker administrators are trusted and can access
-host credentials; ordinary container isolation does not change that boundary.
+environments are allowlisted; the manager passes one-time JIT configuration,
+not its PAT, to the runner container. In same-host mode, host root and Docker
+administrators can access the manager PAT; ordinary container isolation does
+not protect it.
 
 Copy `config.example.json` to `/etc/qwen-ephemeral-runner/config.json` and
 replace the placeholders: repository, actual runner group ID, unique host/pool
@@ -186,6 +188,65 @@ example runs one slot; the manager accepts up to 64 slots per host, and the
 pools on hz4 and hz5 run twenty slots each as of 2026-11-15 (hz4 maintained
 thirty when this was written). Keep capacity conservative until real CI execution and resource use are stable. Restrict configuration and
 credential directories to the manager account.
+
+### Remote control over SSH (control plane / execution host separation)
+
+To keep `GH_TOKEN`, state files, and logs off the untrusted execution host, run
+`manager.mjs` on a separate trusted control machine (Linux or macOS) and set
+`dockerHost` instead of `dockerSocket`:
+
+```json
+{
+  "dockerHost": "ssh://runner-ctl@hz15"
+}
+```
+
+`dockerHost` accepts `ssh://[user@]host[:port]` only (mutually exclusive with
+`dockerSocket`, no embedded password). In remote mode the manager:
+
+- passes `DOCKER_HOST` and `SSH_AUTH_SOCK` to `docker` while still stripping
+  `GH_TOKEN` / `GITHUB_TOKEN` from both `docker` and `ssh` child environments;
+- checks the remote Docker root disk over `ssh` (`df -Pk`) instead of reading
+  the local filesystem;
+- polls `docker inspect` every 5 seconds instead of holding one long-lived
+  `docker wait` SSH session per slot;
+- falls back to a PID lockfile when `flock` is unavailable (such as on macOS).
+
+A control machine drives Docker entirely over SSH and therefore needs no Docker
+daemon: install Node 22, `gh`, the Docker CLI (client only), and an OpenSSH
+client. The shipped `qwen-ephemeral-runner.service` unit carries
+`Requires=docker.service` and `After=docker.service` for the same-host
+deployment. On a dedicated control machine without Docker, do not use that
+unit as-is. For a foreground smoke check, source the credentials file first:
+
+```sh
+set -a; . /etc/qwen-ephemeral-runner/credentials.env; set +a
+node scripts/ci/ephemeral-runner/manager.mjs /etc/qwen-ephemeral-runner/config.json
+```
+
+macOS ships no `flock`, so the manager uses the PID-lockfile fallback there.
+For a persistent pool, use a host-local supervisor rather than an interactive
+SSH session. On Linux, adapt the shipped unit by removing its Docker service
+dependencies; keep its credentials, restart and drain settings. On macOS,
+configure launchd to start and restart the manager and allow a SIGTERM drain.
+
+Configure SSH connection multiplexing in the control machine's `~/.ssh/config`
+for the execution host with a `ControlPath` (`ControlMaster auto`,
+`ControlPath ~/.ssh/cm-%C`, `ControlPersist 60s`): without a `ControlPath`
+OpenSSH opens a fresh connection per `docker` call rather than reusing a master
+socket. Multiplexing and the manager's hardcoded `-o BatchMode=yes` both need a
+passphrase-free key or a reachable local agent. On the execution-host alias,
+set `ForwardAgent no` and `StrictHostKeyChecking yes`. Verify the host key
+through a trusted provisioning channel before adding it to the control
+machine's `known_hosts`. Restrict network rules so the execution host cannot
+initiate connections back to the control machine.
+
+The lock protects only one local state directory, not the remote pool across
+machines. On cutover or rollback, disable automatic restarts and boot startup
+on the old controller, then stop it with a drain and reconcile its slot state,
+containers, and runner registrations before starting the replacement. After a
+shared-host cutover, revoke the PAT formerly stored on the ECS host, remove its
+credential files and copies, and use a fresh credential on the controller.
 
 If the host requires an HTTP proxy for external access (GitHub, npm, etc.),
 optionally add a `proxy` object to the config:
@@ -276,6 +337,18 @@ after installing that exact source.
 Upgrading: `stallAlertRetries`, the earlier retry-count threshold, is no longer
 read. A config that still carries it has no effect and falls back to the
 1800 s default, so set `stallAlertSeconds` explicitly if you had tuned it.
+The flock target moved from `manager.lock` to `manager.lock.flock`. The two
+versions do not exclude each other. On both upgrade and rollback, stop the
+running manager and let its drain finish before starting the replacement.
+
+If startup reports that `manager.lock.reclaim` already exists, another
+manager is reclaiming a stale lock or was interrupted while doing so. Stop
+all managers using that state directory before removing the empty
+`manager.lock.reclaim` directory, then start one manager.
+If startup instead refuses a live PID in `manager.lock`, check that the PID
+belongs to the manager for this state directory. If it was reused by an
+unrelated process, stop all managers using the directory and disable their
+automatic restarts before removing the stale `manager.lock` file.
 
 ## Install and operate
 
@@ -300,8 +373,9 @@ sudo systemctl status qwen-ephemeral-runner.service
 sudo journalctl -u qwen-ephemeral-runner.service -f
 ```
 
-systemd restarts an unexpectedly exited manager after ten seconds, including a
-clean exit. An explicit `systemctl stop` leaves it stopped. This is process
+The supplied same-host systemd unit restarts an unexpectedly exited manager
+after ten seconds, including a clean exit. An explicit `systemctl stop`
+leaves it stopped. This is process
 supervision, not hang detection; inspect the journal and runner availability if
 slots are not replenishing.
 

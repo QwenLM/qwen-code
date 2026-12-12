@@ -50,6 +50,7 @@ const SERVE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const GUIDE_OPERATIONS: readonly string[] = [
   'GET /health',
   'GET /capabilities',
+  'POST /sessions/catalog',
   'POST /session',
   'DELETE /session/:id',
   'POST /session/:id/prompt',
@@ -78,6 +79,7 @@ const GUIDE_OPERATIONS: readonly string[] = [
 const SDK_METHOD_BY_OPERATION: Readonly<Record<string, string>> = {
   'GET /health': 'DaemonClient.health',
   'GET /capabilities': 'DaemonClient.capabilities',
+  'POST /sessions/catalog': 'DaemonClient.listSessionsCatalog',
   'POST /session': 'DaemonClient.createOrAttachSession',
   'DELETE /session/:id': 'DaemonClient.closeSession',
   'POST /session/:id/load': 'DaemonClient.loadSession',

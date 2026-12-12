@@ -22,7 +22,10 @@ import java.util.concurrent.atomic.AtomicReference;
 final class HostedLifecycleRelay implements AutoCloseable {
     record Request(String method, String path, Map<String, List<String>> headers, byte[] body) { }
 
+    record DirectResponse(int status, String contentType, byte[] body) { }
+
     interface Fault {
+        default DirectResponse respond(Request request) throws Exception { return null; }
         default boolean before(Request request) throws Exception { return true; }
         default byte[] rewriteRequest(Request request) throws Exception {
             return before(request) ? request.body() : null;
@@ -62,11 +65,30 @@ final class HostedLifecycleRelay implements AutoCloseable {
             var request = new Request(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
                     Map.copyOf(exchange.getRequestHeaders()), exchange.getRequestBody().readAllBytes());
             Fault selected = fault;
+            DirectResponse direct = selected.respond(request);
+            if (direct != null) {
+                if (direct.contentType() != null) {
+                    exchange.getResponseHeaders().set("Content-Type", direct.contentType());
+                }
+                byte[] directBody = direct.body() == null ? new byte[0] : direct.body();
+                boolean empty = request.method().equals("HEAD")
+                        || direct.status() == 204 || direct.status() == 304;
+                exchange.sendResponseHeaders(direct.status(), empty ? -1 : directBody.length);
+                if (!empty && directBody.length > 0) {
+                    exchange.getResponseBody().write(directBody);
+                }
+                return;
+            }
             byte[] requestBody = selected.rewriteRequest(request);
             if (requestBody == null) {
                 return;
             }
-            var outgoing = HttpRequest.newBuilder(backend.get().resolve(request.path()))
+            URI target = backend.get();
+            if (target == null) {
+                // The fixture can receive startup probes before Spring publishes its address.
+                return;
+            }
+            var outgoing = HttpRequest.newBuilder(target.resolve(request.path()))
                     .method(request.method(), HttpRequest.BodyPublishers.ofByteArray(requestBody));
             copyHeaders(request.headers(), outgoing::header);
             var response = client.send(outgoing.build(), HttpResponse.BodyHandlers.ofInputStream());

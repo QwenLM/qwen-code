@@ -179,12 +179,11 @@ export class ManagedExtensionCache {
     let count = 0;
     let bytes = 0;
     let pathBytes = 0;
-    let invalid = false;
     const seen = new Set<string>();
-    const source = createReadStream(file);
-    const parser = tar.t({
+    await tar.t({
+      file,
       strict: true,
-      onReadEntry(entry) {
+      onEntry(entry) {
         const normalized = path.posix.normalize(entry.path).replace(/\/$/u, '');
         count++;
         bytes += entry.size;
@@ -204,14 +203,11 @@ export class ManagedExtensionCache {
           bytes > MAX_ARCHIVE_EXPANDED_BYTES ||
           pathBytes > MAX_ARCHIVE_PATH_BYTES
         ) {
-          invalid = true;
-          source.destroy(new Error('Unsafe package archive.'));
+          throw new Error('Unsafe package archive.');
         }
         seen.add(normalized);
       },
     });
-    await pipeline(source, parser);
-    if (invalid) throw new Error('Unsafe package archive.');
   }
 
   private archivePath(digest: string): string {

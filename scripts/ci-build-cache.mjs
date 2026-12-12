@@ -42,17 +42,39 @@ export const isTestFile = (file) =>
   /\.(test|spec)\.[cm]?[jt]sx?$/.test(file) ||
   /(^|\/)(__tests__|__snapshots__)\//.test(file);
 
-// Root-level files and the shared build scripts every workspace build reads.
-const NON_BUILD_ROOT_DOCS = new Set([
-  'CONTRIBUTING.md',
-  'HOSTED_SHELL_UNICODE_E2E.md',
-  'SECURITY.md',
+// Shared root-level files and build scripts every workspace build or the CI
+// bundle/cache pipeline reads. Keep this an explicit allowlist so edits to
+// root docs, linter/formatter configs, or non-build helper scripts under
+// `scripts/` do not invalidate every workspace and force a full rebuild.
+export const GLOBAL_ROOT_FILES = new Set([
+  '.gitignore',
+  '.npmrc',
+  '.nvmrc',
+  '.pnpmfile.mjs',
+  'esbuild.config.js',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+]);
+
+export const GLOBAL_BUILD_SCRIPTS = new Set([
+  'scripts/build.js',
+  'scripts/build_package.js',
+  'scripts/ci-build-cache.mjs',
+  'scripts/copy_bundle_assets.js',
+  'scripts/copy_files.js',
+  'scripts/esbuild-shims.js',
+  'scripts/generate-git-commit-info.js',
+  'scripts/generate-settings-schema.ts',
+  'scripts/prepare.js',
+  'scripts/sdk-node-exporter-stub.js',
 ]);
 
 export const isGlobalInput = (file) =>
-  (!file.includes('/') && !NON_BUILD_ROOT_DOCS.has(file)) ||
+  GLOBAL_ROOT_FILES.has(file) ||
+  /^tsconfig(?:\.[^/]+)?\.json$/.test(file) ||
   file.startsWith('patches/') ||
-  (file.startsWith('scripts/') && !file.startsWith('scripts/tests/'));
+  GLOBAL_BUILD_SCRIPTS.has(file);
 
 /**
  * @param {{name: string, dir: string, deps: string[]}[]} workspaces

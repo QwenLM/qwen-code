@@ -1015,6 +1015,13 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'composerMobile.advancedMode': 'التبديل إلى الوضع المتقدم',
   'composerMobile.simpleMode': 'التبديل إلى الوضع البسيط',
   'composerMobile.hideKeyboard': 'إخفاء لوحة المفاتيح',
+  'composerMobile.collapseComposer': 'إخفاء حقل الإدخال',
+  'composerMobile.expandComposer': 'إظهار حقل الإدخال',
+  'composerMobile.expandComposerWithDraft':
+    'إظهار حقل الإدخال (توجد مسودة غير مُرسلة)',
+  'composerMobile.expandComposerRunning': 'إظهار حقل الإدخال (جارٍ إنشاء الرد)',
+  'composerMobile.expandComposerRunningWithDraft':
+    'إظهار حقل الإدخال (جارٍ إنشاء الرد، توجد مسودة غير مُرسلة)',
   'composerMobile.done': 'تم',
   'composerMobile.photos': 'الصور',
   'composerMobile.camera': 'التقاط صورة',
@@ -1175,6 +1182,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
 
 اكتب الشرح كملف HTML واحد ذاتي الاحتواء (CSS مضمّن، دون موارد خارجية). متطلب اللغة: اكتب الصفحة بأكملها باللغة العربية الفصحى — كل عنوان وجملة متن وعنصر قائمة وتسمية يجب أن تكون بالعربية؛ لا تخلط لغة أخرى. استلهم قواعد الصياغة المنضبطة ASD-STE100: فكرة واحدة لكل جملة، مبني للمعلوم، جمل قصيرة (نحو 20 كلمة كحد أقصى)، مصطلح واحد لكل مفهوم، الشروط قبل الإجراءات، قوائم لثلاثة عناصر فأكثر، بلا استعارات أو علامات تعجب. أبقِ الشيفرة والأوامر والمسارات ومفاتيح الإعداد حرفيًا كما هي. غطِّ خلفية كل سؤال، ومعنى كل خيار، والفروق، والأثر والمخاطر، وتوصية مع الأسباب. لا تُجب عن الأسئلة نيابةً عني ولا تغيّر الجلسة الرئيسية. احفظ الملف ضمن .qwen/tmp/ (مثل .qwen/tmp/ask-details.html)، ثم ردّ بمساره وملخص من جملة واحدة.`,
   'askUser.multiHint': 'اختيار متعدد',
+  'askUser.recommended': 'موصى به',
   'askUser.progress': (v) =>
     `${v?.['current'] ?? 0}/${v?.['total'] ?? 0} أسئلة`,
   'askUser.selectAnswer': 'اختر إجابة',
@@ -1291,6 +1299,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.details.loading': 'جارٍ تحميل التشخيصات...',
   'daemon.details.failed': 'فشل تحميل التشخيصات.',
   'daemon.refresh': 'تحديث',
+  'daemon.pauseRefresh': 'إيقاف التحديث مؤقتاً',
+  'daemon.resumeRefresh': 'استئناف التحديث',
+  'daemon.autoRefreshPaused': 'التحديث التلقائي متوقف مؤقتاً',
+  'daemon.copyDiagnostics': 'نسخ التشخيص',
+  'daemon.diagnosticsCopied': 'تم النسخ',
   'daemon.loading': 'جارٍ تحميل حالة الخدمة الخلفية...',
   'daemon.loadFailed': 'فشل تحميل حالة الخدمة الخلفية',
   'daemon.updatedAt': (v) => `تم التحديث ${v?.['time'] ?? ''}`,
@@ -1318,7 +1331,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.runtime.channelDown': 'متوقفة',
   'daemon.runtime.startingUp': 'بيئة التشغيل قيد البدء...',
   'daemon.runtime.startFailed': 'فشل بدء بيئة التشغيل',
-  'daemon.runtime.channelWorker': 'عامل القناة',
+  'daemon.runtime.channelWorker': 'عامل قنوات الرسائل',
   'daemon.runtime.channelWorkerRestarts': 'مرات إعادة تشغيل العامل',
   'daemon.runtime.memory': 'الذاكرة (RSS / heap)',
   'daemon.transport.title': 'النقل',
@@ -1399,6 +1412,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.charts.tokensIn': 'الإدخال',
   'daemon.charts.tokensOut': 'الإخراج',
   'daemon.charts.peak': 'الذروة',
+  'daemon.charts.syncBarLabel': 'الخط الزمني المتزامن',
+  'daemon.charts.syncLive': 'مباشر',
+  'daemon.charts.syncComparing': 'مقارنة',
+  'daemon.charts.syncPinned': 'مثبّت',
+  'daemon.charts.syncHint': 'مرّر أو انقر على أي مخطط لمحاذاة الخطوط الزمنية',
+  'daemon.charts.syncClear': 'مسح',
   'daemon.charts.concurrency.help':
     'الحمل الحي عند كل عينة: الموجهات الجارية الآن، الموجهات في قائمة الانتظار (مقبولة ولم تُرسَل بعد)، والجلسات النشطة. ارتفاع الطابور فوق النشط يشير إلى ضغط خلفي.',
   'daemon.charts.requests.help':
@@ -1562,9 +1581,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'انقطع الاتصال. يُرجى المحاولة مرة أخرى بعد إعادة الاتصال.',
   'editor.processing':
     'جارٍ المعالجة. ستُوضع الرسائل الجديدة في قائمة الانتظار.',
-  'editor.searchHint': 'ctrl+r التالي · tab قبول · enter إرسال · esc إلغاء',
+  'editor.searchHint': '↑/↓ اختيار · tab إدراج · enter إرسال · esc إلغاء',
   'editor.searchLabel': 'بحث عكسي تفاعلي:',
   'editor.searchPlaceholder': 'اكتب للبحث...',
+  'editor.historySection.pinned': 'مثبّت',
+  'editor.historySection.frequent': 'الأكثر استخداماً',
+  'editor.historySection.recent': 'الأخيرة',
+  'editor.historyPin': 'تثبيت',
+  'editor.historyUnpin': 'إلغاء التثبيت',
+  'editor.historySend': 'إرسال الآن',
+  'editor.historyDelete': 'إزالة من السجل',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
@@ -2323,6 +2349,18 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'لا يمكن تحديث هذا التثبيت من Web Shell. إرشادات التحديث:',
   'update.failed': 'تعذر إتمام التحديث. تحقق من اتصال الخدمة وأعد المحاولة.',
   'sidebar.daemonStatus': 'حالة الخدمة الخلفية',
+  'sidebar.daemonStatusSummary': (v) =>
+    `حالة الخدمة الخلفية — ${v?.['status'] ?? ''} (${arPlural(
+      v?.['count'],
+      '0 مشكلات',
+      'مشكلة واحدة',
+      'مشكلتان',
+      `${v?.['count'] ?? 0} مشكلات`,
+      `${v?.['count'] ?? 0} مشكلة`,
+      `${v?.['count'] ?? 0} مشكلة`,
+    )})`,
+  'sidebar.daemonStatusLevelOnly': (v) =>
+    `حالة الخدمة الخلفية — ${v?.['status'] ?? ''}`,
   'sidebar.scheduledTasks': 'المهام المجدولة',
   'sidebar.workflows': 'تدفقات العمل',
   'sidebar.goals': 'الأهداف',
@@ -2343,6 +2381,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} جلسة فرعية`,
       `${v?.['count']} جلسة فرعية`,
     ),
+  'sidebar.parentSession': 'الجلسة الأصلية',
+  'sidebar.parentSessionNamed': (v) => `الأصلية: ${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': 'خطأ',
   'sidebar.collapseProject': 'طي مساحة العمل',
   'sidebar.expandProject': 'توسيع مساحة العمل',
   'sidebar.search': 'البحث في الجلسات',
@@ -2376,6 +2417,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.unarchiveFailed': 'فشلت استعادة الجلسة',
   'sidebar.loadFailed': 'فشل تحميل الجلسات. انقر لإعادة المحاولة.',
   'sidebar.renameFailed': 'فشلت إعادة تسمية الجلسة',
+  'sidebar.renameAiSuggest': 'إنشاء عنوان بالذكاء الاصطناعي',
+  'sidebar.renameAiSuggesting': 'جارٍ إنشاء العنوان…',
+  'sidebar.renameAiSuggestEmpty': 'لا توجد محادثة كافية لإنشاء عنوان',
+  'sidebar.renameAiSuggestTooLarge': 'المحادثة كبيرة جداً لإنشاء عنوان',
+  'sidebar.renameAiSuggestFailed': 'فشل إنشاء العنوان',
   'sidebar.deleteFailed': 'فشل حذف الجلسة',
   'sidebar.newSessionFailed': 'فشل إنشاء جلسة جديدة',
   'sidebar.switchFailed': 'فشل تبديل الجلسة',
@@ -2402,13 +2448,32 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPr': (v) => `طلب السحب #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `طلب السحب #${v?.['number'] ?? ''} (${v?.['count'] ?? 0} إجمالًا)`,
+  'sidebar.sessionPrStateDraft': 'مسودة',
   'sidebar.sessionPrStateMerged': 'مدمج',
   'sidebar.sessionPrStateClosed': 'مغلق',
   'sidebar.sessionPrConflict': 'تعارض دمج',
   'sidebar.sessionPrCiFailed': 'فشل CI',
   'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
+  'sidebar.sessionPrCiPending': 'الفحوصات معلقة',
+  'sidebar.sessionPrRefresh': 'تحديث',
+  'sidebar.sessionPrRefreshing': 'جارٍ التحديث…',
+  'sidebar.sessionPrRefreshFor': (v) => `تحديث PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `الفحوصات معلقة (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrUnresolvedThreads': (v) =>
+    `سلاسل مراجعة غير محلولة: ${v?.['count'] ?? 0}`,
+  'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
+    `سلاسل مراجعة غير محلولة: ${v?.['count'] ?? 0}+`,
+  'sidebar.sessionPrReadyToMerge': 'جاهز للدمج',
+  'sidebar.sessionPrBehindBase': 'الفرع متأخر عن الفرع الأساسي',
+  'sidebar.sessionPrMergeBlocked': 'محظور بقواعد الدمج',
   'sidebar.sessionPrApproved': 'موافق عليه',
+  'sidebar.sessionPrApprovedCount': (v) => `موافق عليه (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrApprovedMore': (v) => `+${v?.['count'] ?? 0} آخرين`,
   'sidebar.sessionPrChangesRequested': 'مطلوب تعديلات',
   'sidebar.sessionPrReviewRequired': 'مطلوب مراجعة',
   'sidebar.sessionPrNewComment': 'تعليق جديد',
@@ -2424,6 +2489,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrRemoteUpdateSha': (v) =>
     `الإيداع البعيد ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `متزامن ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrOtherHeading': 'طلبات سحب أخرى',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `طلبات السحب المدمجة أو المغلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionIssue': (v) => `المشكلة #${v?.['number'] ?? ''}`,
   'sidebar.sessionIssueStateCompleted': 'مكتملة',
   'sidebar.sessionIssueStateNotPlanned': 'غير مخطط لها',
@@ -2437,6 +2505,20 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.exitSelection': 'إنهاء التحديد',
   'sidebar.selectedSessions': (v) =>
     `تم تحديد ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة', 'جلستان', `${v?.['count']} جلسات`, `${v?.['count']} جلسة`, `${v?.['count']} جلسة`)}`,
+  'sidebar.selectAll': 'تحديد الكل',
+  'sidebar.deselectAll': 'إلغاء تحديد الكل',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `تحديد كل الجلسات المرئية في ${v?.['name'] ?? ''}`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `إلغاء تحديد كل الجلسات المرئية في ${v?.['name'] ?? ''}`,
+  'sidebar.bulkDeleteConfirmTitle': (v) =>
+    `حذف ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة', 'جلستين', `${v?.['count']} جلسات`, `${v?.['count']} جلسة`, `${v?.['count']} جلسة`)}؟`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    `سيتم حذف ${arPlural(v?.['count'], '0 جلسات', 'الجلسة المحددة', 'الجلستين المحددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} وسجل المحادثة نهائياً. لا يمكن التراجع عن هذا الإجراء.`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    'يشمل المحادثة الحالية، وسيتم إغلاقها بعد الحذف.',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة قيد التشغيل أو لا يمكن حذفها', 'جلستين قيد التشغيل أو لا يمكن حذفهما', `${v?.['count']} جلسات قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`)}.`,
   'sidebar.unpin': 'إلغاء التثبيت',
   'sidebar.sessionGroup': 'المجموعة',
   'sidebar.groupFilter': 'مجموعة الجلسات',
@@ -2682,7 +2764,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'skilldesc.extensionCreator': 'إنشاء امتدادات Qwen Code واختبارها وتخصيصها',
   'skilldesc.goalDraft': 'تحويل نية غير محددة إلى هدف /goal قابل للتحقق',
   'skilldesc.loop': 'تشغيل موجه وفق جدول أو استيقاظ ذاتي الوتيرة',
-  'skilldesc.newApp': 'سير عمل لبناء تطبيق جديد من الصفر',
   'skilldesc.qcHelper': 'الإجابة عن أسئلة حول استخدام Qwen Code',
   'skilldesc.review':
     'مراجعة الشيفرة المعدّلة بحثًا عن الأخطاء والأمان والجودة',
@@ -3745,6 +3826,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'status.mode': 'وضع الموافقة',
   'chat.scrollToBottom': 'التمرير إلى الأسفل',
   'chatHeader.toggleEnvironment': 'تبديل معلومات البيئة',
+  'chatHeader.backToParentSession': (v) =>
+    `العودة إلى الجلسة الأصلية: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'تبديل اللوحة الجانبية',
   'environment.title': 'البيئة',
   'environment.changes': 'التغييرات',
@@ -3997,6 +4080,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'splitView.noOtherSessions': 'لا توجد جلسات أخرى',
   'splitView.empty': 'لا توجد جلسات في العرض المقسم. أضف جلسة للبدء.',
   'splitView.composerPlaceholder': 'أرسل رسالة لهذه الجلسة…',
+  'splitView.openInChat': 'فتح في المحادثة',
+  'splitView.paneReconnect': 'إعادة الاتصال',
+  'splitView.paneReconnecting': 'جارٍ إعادة الاتصال…',
+  'splitView.paneStatusRunning': 'قيد التشغيل',
+  'splitView.paneStatusApproval': 'بانتظار الإدخال',
+  'splitView.paneStatusError': 'خطأ في الاتصال',
+  'splitView.paneTabs': 'أجزاء العرض المقسم',
+  'splitView.pickerSearchPlaceholder': 'البحث في الجلسات…',
+  'splitView.pickerSearchLabel': 'تصفية الجلسات للإضافة',
+  'splitView.pickerNoMatches': 'لا توجد جلسات مطابقة',
   'channels.title': 'القنوات',
   'channels.description':
     'اربط Qwen Code بالأماكن التي يعمل فيها فريقك بالفعل.',

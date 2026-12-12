@@ -768,16 +768,16 @@ class HostedWorkspaceToolTurnIT {
         String fault = session.get("fault").toString();
         boolean applied = fault.endsWith("-reply");
         JsonNode target = report.path("target");
+        JsonNode receipt = report.path("receipt");
         assertThat(report.path("fault").asText()).isEqualTo(fault);
         assertThat(target.path("workspaceId").asText()).isEqualTo(session.get("workspaceId"));
         assertThat(target.path("resources").isArray()).isTrue();
         List<Map<String, Object>> committed = jdbc.queryForList("SELECT " + ManagedSchemaProjection.SESSION_JOURNAL_TX.columns() + " FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ? AND operation = ? AND command_id = ?",
                 tenant, sessionId, target.path("operation").asText(), target.path("commandId").asText());
         assertThat(committed).as(fault + " target commit").hasSize(applied ? 1 : 0);
-        assertThat(report.path("receipt").isMissingNode()).isEqualTo(!applied);
+        assertThat(receipt.isMissingNode()).isEqualTo(!applied);
         if (applied) {
             Map<String, Object> transaction = committed.getFirst();
-            JsonNode receipt = report.path("receipt");
             assertThat(transaction.get("transaction_id")).isEqualTo(target.path("transactionId").asText());
             assertThat(transaction.get("content_digest")).isEqualTo(target.path("contentDigest").asText());
             assertThat(transaction.get("record_digest")).isEqualTo(target.path("recordDigest").asText());
@@ -827,16 +827,22 @@ class HostedWorkspaceToolTurnIT {
                 + " WHERE f.owner_kind = 'JOURNAL' AND f.tenant_id = ? AND f.session_id = ?"
                 + " AND (r.resource_id IS NULL OR t.transaction_id IS NULL)",
                 Integer.class, tenant, sessionId)).as(fault + " dangling resource references").isZero();
-        assertThat(report.path("restoreTransactions").isArray()).isTrue();
-        int restored = 0;
-        for (JsonNode transaction : report.path("restoreTransactions")) {
-            if (transaction.path("transactionId").equals(target.path("transactionId"))) {
-                restored++;
-                assertThat(transaction.path("recordBytesBase64")).isEqualTo(target.path("recordBytesBase64"));
-                assertThat(transaction.path("recordDigest")).isEqualTo(target.path("recordDigest"));
+        assertThat(report.path("restorePages").isArray()).isTrue();
+        boolean restored = false;
+        for (JsonNode page : report.path("restorePages")) {
+            int matches = 0;
+            for (JsonNode transaction : page) {
+                if (transaction.path("transactionId").equals(target.path("transactionId"))) {
+                    matches++;
+                    assertThat(transaction.path("journalRevision")).isEqualTo(receipt.path("journalRevision"));
+                    assertThat(transaction.path("recordBytesBase64")).isEqualTo(target.path("recordBytesBase64"));
+                    assertThat(transaction.path("recordDigest")).isEqualTo(target.path("recordDigest"));
+                }
             }
+            assertThat(matches).as(fault + " duplicate target in one restore page").isLessThanOrEqualTo(1);
+            restored |= matches > 0;
         }
-        assertThat(restored).as(fault + " target restored exactly once").isEqualTo(applied ? 1 : 0);
+        assertThat(restored).as(fault + " committed target present on restore").isEqualTo(applied);
 
         ObjectMapper mapper = new ObjectMapper();
         List<Map<String, Object>> journal = jdbc.queryForList("SELECT " + ManagedSchemaProjection.SESSION_JOURNAL_TX.columns() + " FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ? ORDER BY journal_revision", tenant, sessionId);
