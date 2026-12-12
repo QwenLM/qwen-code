@@ -120,6 +120,8 @@ import {
   isWrappedSystemReminderPart,
   markCompressedHistory,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
+import type { TeamManager } from '@qwen-code/qwen-code-core/agents/team/TeamManager.js';
+import { TeamEventType } from '@qwen-code/qwen-code-core/agents/team/team-events.js';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import lockfile from 'proper-lockfile';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
@@ -1696,7 +1698,7 @@ export interface BackgroundNotificationQueueItem {
   sentMessageContext?: string;
   taskId: string;
   status: string;
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'teammate';
   toolUseId?: string;
   todoWorkChainId?: string;
   label?: string;
@@ -1710,6 +1712,11 @@ export interface BackgroundNotificationQueueItem {
   };
 }
 
+interface TeamInboxBinding {
+  manager: TeamManager;
+  sessionId: string;
+}
+
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
   continuesTodoStopGuardWorkChain: boolean;
@@ -1717,6 +1724,8 @@ interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
   turn?: BackgroundNotificationTurn;
   admissionRetries?: number;
   peer?: { sessionId: string; delivery: PeerQueuedDelivery };
+  team?: TeamInboxBinding;
+  onExpired?: () => void;
 }
 
 /**
@@ -2423,6 +2432,8 @@ export class Session implements SessionContext {
   // Background notification drain state. ACP does not have the TUI's idle
   // hook, so the session serializes registry callbacks through this queue.
   private notificationQueue: QueuedBackgroundNotification[] = [];
+  #teamInbox?: TeamInboxBinding;
+  #teammateAdmissionPending = false;
   /**
    * Notifications lost to queue overflow since the last drain. Reported as one
    * summary on the next notification turn rather than per loss, so an overflow
@@ -2786,6 +2797,8 @@ export class Session implements SessionContext {
 
     this.#bindGoalRuntime();
     this.#registerBackgroundNotificationCallbacks();
+    this.config.onTeamManagerChange?.(this.#bindTeamManager);
+    this.#bindTeamManager(this.config.getTeamManager?.() ?? null);
     this.#registerSubSessionSpawner();
     this.#registerCurrentSessionScheduledTaskCreator();
     this.config
@@ -2885,6 +2898,7 @@ export class Session implements SessionContext {
     this.#externalRecordIds.clear();
     const expired = this.takeQueuedPeerDeliveries(this.config.getSessionId());
     if (expired.length > 0) this.onPeerDeliveriesExpired?.(expired);
+    this.#bindTeamManager(this.config.getTeamManager?.() ?? null);
     this.#bindGoalRuntime();
   }
 
@@ -5049,6 +5063,11 @@ export class Session implements SessionContext {
       .listUnfinalizedBackgroundAgentIds()) {
       holds.push({ category: 'agent', id: agentId });
     }
+    // The poll owns future reports until its final empty, terminal read.
+    const team = this.#teamInbox?.manager;
+    if (team?.isLeaderInboxPolling()) {
+      holds.push({ category: 'agent', id: `team:${team.getTeamFile().name}` });
+    }
     const notificationIds = new Set<string>();
     for (const item of this.notificationQueue) {
       if (item.kind === 'agent' || item.kind === 'workflow') {
@@ -5104,7 +5123,10 @@ export class Session implements SessionContext {
       this.cronAbortController ||
       this.cronCompletion ||
       this.notificationQueue.some(
-        (item) => item.kind === 'monitor' || item.kind === 'peer',
+        (item) =>
+          item.kind === 'monitor' ||
+          item.kind === 'peer' ||
+          item.kind === 'teammate',
       ) ||
       (this.notificationCompletion &&
         this.currentAgentNotificationTaskId === null &&
@@ -5323,6 +5345,8 @@ export class Session implements SessionContext {
   dispose(): void {
     this.disposed = true;
     this.closing = true;
+    this.config.onTeamManagerChange?.(null, this.#bindTeamManager);
+    this.#bindTeamManager(null);
     this.modsClosed ??= this.mods?.close();
     this.#dropDeferredExternalRecords();
     this.cancelMcpAppCalls();
@@ -9468,7 +9492,10 @@ export class Session implements SessionContext {
    */
   async #runAutomaticTurnOnSharedLoop(turn: {
     message: Content;
-    type: SendMessageType.Cron | SendMessageType.Notification;
+    type:
+      | SendMessageType.Cron
+      | SendMessageType.Notification
+      | SendMessageType.Teammate;
     /** The send options of the turn's first round. */
     options: Partial<SendMessageOptions>;
     interactionSpan?: SendMessageOptions['interactionSpan'];
@@ -13936,6 +13963,109 @@ export class Session implements SessionContext {
     );
   }
 
+  #bindTeamManager = (manager: TeamManager | null): void => {
+    const sessionId = this.config.getSessionId();
+    const previous = this.#teamInbox;
+    if (previous?.manager === manager && previous.sessionId === sessionId) {
+      return;
+    }
+    previous?.manager.setLeaderMessageCallback(null);
+    if (previous && this.onActiveWorkChanged) {
+      const emitter = previous.manager.getEventEmitter();
+      emitter.off(TeamEventType.TEAMMATE_JOINED, this.onActiveWorkChanged);
+      emitter.off(
+        TeamEventType.ALL_TEAMMATES_TERMINATED,
+        this.onActiveWorkChanged,
+      );
+    }
+    this.#teamInbox = manager ? { manager, sessionId } : undefined;
+    const queue = this.notificationQueue.filter((item) => {
+      if (!item.team) return true;
+      item.onExpired?.();
+      return false;
+    });
+    const droppedReports = queue.length !== this.notificationQueue.length;
+    if (droppedReports) this.notificationQueue = queue;
+    if (
+      !this.disposed &&
+      (droppedReports ||
+        previous?.manager.isLeaderInboxPolling() ||
+        manager?.isLeaderInboxPolling())
+    ) {
+      this.#activeWorkChanged();
+    }
+    const team = this.#teamInbox;
+    if (!team) return;
+    if (this.onActiveWorkChanged) {
+      const emitter = team.manager.getEventEmitter();
+      emitter.on(TeamEventType.TEAMMATE_JOINED, this.onActiveWorkChanged);
+      emitter.on(
+        TeamEventType.ALL_TEAMMATES_TERMINATED,
+        this.onActiveWorkChanged,
+      );
+    }
+
+    const isCurrent = () => this.#ownsTeamMessage(team);
+    team.manager.setLeaderMessageCallback(
+      (modelText, displayText, onExpired, acceptedFromInbox) => {
+        // Acknowledged mail survives a transient pause. Only a lost binding
+        // can invalidate it; direct deliveries still need their own slot.
+        if (
+          !isCurrent() ||
+          (!acceptedFromInbox &&
+            !this.#canAcceptMessage(
+              'teammate',
+              Number(team.manager.hasReservedLeaderInboxSlot()),
+            ))
+        ) {
+          onExpired?.();
+          return;
+        }
+        // Teammate messages, like session peers, start their own turn and
+        // have no completed subagent task for the client to open.
+        this.notificationQueue.push({
+          modelText,
+          displayText,
+          taskId: randomUUID(),
+          status: 'completed',
+          kind: 'teammate',
+          label: truncateNotificationLabel(displayText),
+          continuesTodoStopGuardWorkChain: false,
+          team,
+          onExpired,
+        });
+        this.#activeWorkChanged();
+        void this.#drainNotificationQueue();
+      },
+      () =>
+        isCurrent() &&
+        !this.pendingPrompt &&
+        this.#canAcceptMessage('teammate'),
+    );
+  };
+
+  #ownsTeamMessage(team: TeamInboxBinding): boolean {
+    return (
+      !this.disposed &&
+      team === this.#teamInbox &&
+      team.sessionId === this.config.getSessionId()
+    );
+  }
+
+  #canAcceptMessage(kind: 'peer' | 'teammate', reservedSlots = 0): boolean {
+    // Until remote admission settles, an attempted delivery can reenter the queue.
+    const returningTurn = kind === 'teammate' && this.#teammateAdmissionPending;
+    return (
+      !this.disposed &&
+      !this.closing &&
+      !this.notificationsPaused &&
+      this.notificationQueue.filter((item) => item.kind === kind).length +
+        reservedSlots +
+        Number(returningTurn) <
+        MAX_BACKGROUND_NOTIFICATION_QUEUE
+    );
+  }
+
   #registerBackgroundNotificationCallbacks(): void {
     const backgroundRegistry = this.config.getBackgroundTaskRegistry();
     // Single-slot setter, so remember exactly what we installed and only ever
@@ -14182,7 +14312,7 @@ export class Session implements SessionContext {
 
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
     const backgroundQueue = this.notificationQueue.filter(
-      (queued) => queued.kind !== 'peer',
+      (queued) => queued.kind !== 'peer' && queued.kind !== 'teammate',
     );
     while (backgroundQueue.length >= MAX_BACKGROUND_NOTIFICATION_QUEUE) {
       // While the todo-stop guard defers unrelated automatic turns, a queued
@@ -14269,13 +14399,7 @@ export class Session implements SessionContext {
     displayText: string,
     delivery: PeerQueuedDelivery,
   ): boolean {
-    if (this.disposed || this.closing || this.notificationsPaused) return false;
-    if (
-      this.notificationQueue.filter((item) => item.kind === 'peer').length >=
-      MAX_BACKGROUND_NOTIFICATION_QUEUE
-    ) {
-      return false;
-    }
+    if (!this.#canAcceptMessage('peer')) return false;
     // Persist and display the message when its turn takes it. An early
     // completion record would replay as pending after the queue is gone.
     this.notificationQueue.push({
@@ -14683,7 +14807,11 @@ export class Session implements SessionContext {
   }
 
   #deferBackgroundAdmission(item: QueuedBackgroundNotification): void {
-    if (this.disposed) return;
+    this.#teammateAdmissionPending = false;
+    if (this.disposed || (item.team && !this.#ownsTeamMessage(item.team))) {
+      item.onExpired?.();
+      return;
+    }
     this.notificationQueue.unshift(item);
     this.notificationAdmissionDeferred = true;
     if (this.notificationsPaused) return;
@@ -14806,6 +14934,7 @@ export class Session implements SessionContext {
         this.currentWorkflowNotificationTaskId =
           item.kind === 'workflow' ? item.taskId : null;
         this.currentShellNotificationActive = item.kind === 'shell';
+        this.#teammateAdmissionPending = item.kind === 'teammate';
         this.currentNotificationWorkChainId = item.todoWorkChainId;
         this.#activeWorkChanged();
         try {
@@ -14872,6 +15001,7 @@ export class Session implements SessionContext {
           this.currentAgentNotificationTaskId = null;
           this.currentWorkflowNotificationTaskId = null;
           this.currentShellNotificationActive = false;
+          this.#teammateAdmissionPending = false;
           this.currentNotificationWorkChainId = undefined;
           this.#activeWorkChanged();
         }
@@ -14980,7 +15110,10 @@ export class Session implements SessionContext {
         try {
           await this.assertCanStartTurn();
           if (ac.signal.aborted) {
-            this.notificationQueue.unshift(item);
+            this.#teammateAdmissionPending = false;
+            if (item.team && !this.#ownsTeamMessage(item.team))
+              item.onExpired?.();
+            else this.notificationQueue.unshift(item);
             return;
           }
           if (channelTask?.signal.aborted) {
@@ -15027,10 +15160,18 @@ export class Session implements SessionContext {
             }
           }
           admitted = true;
+          this.#teammateAdmissionPending = false;
           if (!channelTask) this.backgroundTurn = turn;
+          if (item.team && !this.#ownsTeamMessage(item.team)) {
+            item.onExpired?.();
+            await finishBackgroundNotificationTurn('cancelled', true);
+            return;
+          }
           if (ac.signal.aborted) {
             delete item.turn;
-            this.notificationQueue.unshift(item);
+            if (item.team && !this.#ownsTeamMessage(item.team))
+              item.onExpired?.();
+            else this.notificationQueue.unshift(item);
             await finishBackgroundNotificationTurn('cancelled', true);
             return;
           }
@@ -15127,14 +15268,16 @@ export class Session implements SessionContext {
             recorder.recordBackgroundNotificationDelivery(item.taskId);
           }
           // `experimental.unifiedAgentLoop`: the turn's rounds go through
-          // `LlmClient` as a Notification send. The session keeps the
+          // `LlmClient` as a Notification or Teammate send. The session keeps the
           // notification's record and reminders, and shows each response
           // as one background message once it ended.
           logAgentLoopEntry(this.config, 'acp');
           if (this.config.isUnifiedAgentLoopEnabled?.('acp') === true) {
             const result = await this.#runAutomaticTurnOnSharedLoop({
               message: nextMessage,
-              type: SendMessageType.Notification,
+              type: item.team
+                ? SendMessageType.Teammate
+                : SendMessageType.Notification,
               options: {
                 userTurn: { promptId },
                 todoWorkChainId: item.todoWorkChainId,

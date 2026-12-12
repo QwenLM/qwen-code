@@ -38,6 +38,8 @@ export interface TeamFile {
    * `wx`-exclusive create would permanently wedge the name.
    */
   leadPid?: number;
+  /** Process start-time token paired with `leadPid` to detect PID reuse. */
+  leadProcStart?: string | null;
   /** Phase 2: pane IDs hidden from UI. */
   hiddenPaneIds?: string[];
   /** Paths pre-approved for teammate tool use. */

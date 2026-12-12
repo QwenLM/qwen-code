@@ -14,8 +14,9 @@ export interface BackgroundNotificationTurn {
    * this one, which the cross-session gate accepted; it is not a task, so
    * its `taskId` is the message id and nothing in the task registry
    * answers to it.
+   * `teammate` is a local Agent Team report, also without a task entry.
    */
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'teammate';
   toolUseId?: string;
   sourceTurnId?: string;
   label?: string;

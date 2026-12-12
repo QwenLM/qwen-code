@@ -236,12 +236,14 @@ export async function writeMessage(
 
 /**
  * Read and remove all unread messages from an inbox,
- * optionally filtered by type. Marks matched messages as read.
+ * optionally filtered by type. Checks admission under the lock after the
+ * read, then marks the accepted messages as read.
  */
 export async function consumeUnread(
   teamName: string,
   agentName: string,
   type?: MailboxMessageType,
+  canConsume?: () => boolean,
 ): Promise<MailboxMessage[]> {
   const inboxPath = getInboxPath(teamName, agentName);
   await ensureInboxFile(inboxPath);
@@ -251,7 +253,7 @@ export async function consumeUnread(
     const predicate = (m: MailboxMessage) =>
       !m.read && (type === undefined || m.type === type);
     const matching = messages.filter(predicate);
-    if (matching.length === 0) return [];
+    if (matching.length === 0 || canConsume?.() === false) return [];
 
     const updated = messages.map((m) =>
       predicate(m) ? { ...m, read: true } : m,

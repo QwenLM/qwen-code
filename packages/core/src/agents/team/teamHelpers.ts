@@ -15,10 +15,12 @@
 
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import lockfile from 'proper-lockfile';
 import { Storage } from '../../config/storage.js';
 import { isNodeError } from '../../utils/errors.js';
 import { atomicWriteJSON } from '../../utils/atomicFileWrite.js';
-import { isPidAlive } from '../../utils/process-liveness.js';
+import { isSameProcess } from '../../utils/process-liveness.js';
+import { readInbox } from './mailbox.js';
 import type { TeamFile, TeamMember } from './types.js';
 import {
   TEAMS_DIR,
@@ -295,6 +297,42 @@ export async function createTeamFile(
   });
 }
 
+/** Serializes ownership changes across removal and recreation of the team directory. */
+export async function tryAcquireTeamOwnershipLock(teamName: string) {
+  const lockDir = path.join(Storage.getGlobalQwenDir(), 'team-locks');
+  await fs.mkdir(lockDir, { recursive: true });
+  const ownership = new AbortController();
+  try {
+    const release = await lockfile.lock(path.join(lockDir, teamName), {
+      realpath: false,
+      retries: 0,
+      stale: 5000,
+      onCompromised: (err) => ownership.abort(err),
+    });
+    return {
+      signal: ownership.signal,
+      release: async () => {
+        if (!ownership.signal.aborted) await release();
+      },
+    };
+  } catch (err) {
+    if (isNodeError(err) && err.code === 'ELOCKED') return null;
+    throw err;
+  }
+}
+
+/** True when teammates left unread reports in the leader's inbox. */
+export async function hasUnreadLeaderMail(teamName: string): Promise<boolean> {
+  const messages = await readInbox(teamName, LEADER_NAME);
+  return messages.some((m) => !m.read);
+}
+
+export type ReclaimResult =
+  | 'reclaimed'
+  | 'live-owner'
+  | 'unverifiable'
+  | 'unread-mail';
+
 /**
  * Reclaim a stale team so its name can be reused.
  *
@@ -302,18 +340,26 @@ export async function createTeamFile(
  * `team_delete` does), so `team_create`'s `wx`-exclusive create would
  * otherwise wedge the name forever after a Ctrl+C, a completed
  * headless run, or a crash. A team is stale when its recorded
- * `leadPid` is no longer running — or IS this process (the caller can
- * only be creating a new team because it no longer has a manager for
- * the old one). Returns true after deleting the stale team's dirs.
+ * `leadPid` is no longer running, or when this process and session own the
+ * leftover and the caller has no active manager. The caller holds the name's
+ * ownership lock through deletion and replacement.
  *
  * Conservative on ambiguity: an unreadable/corrupt team file or a
- * pre-`leadPid` file can't prove its owner is gone, so it is left
- * for manual recovery. Likewise when the config changes between the
- * staleness check and the delete — that change means another creator
- * already reclaimed the name and created a new live generation, which
- * a by-name delete would destroy (#10209).
+ * pre-`leadPid` file can't prove its owner is gone, so it returns
+ * `'unverifiable'` and leaves the dirs for manual recovery. Likewise when
+ * the config changes between the staleness check and the delete — that
+ * change means another creator already reclaimed the name and created a
+ * new live generation, which a by-name delete would destroy (#10209).
+ *
+ * Also refuses with `'unread-mail'` when the leader inbox still holds
+ * unread teammate reports (or cannot be read cleanly): deleting would
+ * discard work the owning session never saw.
  */
-export async function tryReclaimStaleTeam(teamName: string): Promise<boolean> {
+export async function tryReclaimStaleTeam(
+  teamName: string,
+  sessionId: string,
+  ownership: AbortSignal,
+): Promise<ReclaimResult> {
   const configPath = getTeamFilePath(teamName);
   let inspectedRaw: string;
   try {
@@ -323,10 +369,11 @@ export async function tryReclaimStaleTeam(teamName: string): Promise<boolean> {
       // config.json vanished between the caller's EEXIST and this read —
       // a concurrent team_delete finished the job. The dirs may still
       // hold leftovers; clear them so the retried create starts clean.
+      ownership.throwIfAborted();
       await deleteTeamDirs(teamName);
-      return true;
+      return 'reclaimed';
     }
-    return false;
+    return 'unverifiable';
   }
   let existing: TeamFile;
   try {
@@ -336,17 +383,33 @@ export async function tryReclaimStaleTeam(teamName: string): Promise<boolean> {
     // owner — treat it like a corrupt file and leave the dirs for
     // manual recovery.
     if (parsed === null || typeof parsed !== 'object') {
-      return false;
+      return 'unverifiable';
     }
     existing = parsed as TeamFile;
   } catch {
-    return false;
+    return 'unverifiable';
   }
   if (typeof existing.leadPid !== 'number' || existing.leadPid <= 0) {
-    return false;
+    return 'unverifiable';
   }
-  if (existing.leadPid !== process.pid && isPidAlive(existing.leadPid)) {
-    return false;
+  const leadProcStart =
+    typeof existing.leadProcStart === 'string' &&
+    existing.leadProcStart.length > 0
+      ? existing.leadProcStart
+      : null;
+  if (
+    (existing.leadPid !== process.pid ||
+      existing.leadSessionId !== sessionId) &&
+    isSameProcess(existing.leadPid, leadProcStart)
+  ) {
+    return 'live-owner';
+  }
+  // Checked before the byte-identity re-read below so no I/O sits between
+  // that guard and the by-name delete it protects.
+  try {
+    if (await hasUnreadLeaderMail(teamName)) return 'unread-mail';
+  } catch {
+    return 'unread-mail';
   }
   // Generation safety (#10209): the delete below targets the team NAME,
   // not the generation inspected above. Two concurrent creators can
@@ -360,16 +423,17 @@ export async function tryReclaimStaleTeam(teamName: string): Promise<boolean> {
   try {
     const currentRaw = await fs.readFile(configPath, 'utf-8');
     if (currentRaw !== inspectedRaw) {
-      return false;
+      return 'live-owner';
     }
   } catch {
     // The config vanished or became unreadable after the inspection —
     // ambiguous, and a by-name delete could hit a generation this
     // reclaim never inspected.
-    return false;
+    return 'unverifiable';
   }
+  ownership.throwIfAborted();
   await deleteTeamDirs(teamName);
-  return true;
+  return 'reclaimed';
 }
 
 /**
