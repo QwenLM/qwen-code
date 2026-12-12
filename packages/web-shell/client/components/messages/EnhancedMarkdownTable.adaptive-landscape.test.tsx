@@ -1028,6 +1028,110 @@ describe('mobile portrait fullscreen landscape stage', () => {
     });
     expect(portalRoot.querySelector('[role="tooltip"]')).not.toBeNull();
   });
+
+  it('cancels an active column resize when rotated orientation or fullscreen changes', () => {
+    setViewport(390, 844, true);
+    const { container, portalRoot } = renderInShell(
+      <Markdown
+        content={SUMMARY_TABLE_MARKDOWN}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+    clickButton(container, 'Fullscreen');
+    const dialog = portalRoot.querySelector<HTMLElement>('[role="dialog"]')!;
+    const sliceHeader = dialog.querySelector<HTMLElement>(
+      'thead th:nth-child(2)',
+    )!;
+    const headerRect = {
+      left: 312,
+      top: 40,
+      width: 40,
+      height: 120,
+      right: 352,
+      bottom: 160,
+      x: 312,
+      y: 40,
+      toJSON: () => ({}),
+    } as DOMRect;
+    vi.spyOn(sliceHeader, 'getBoundingClientRect').mockReturnValue(headerRect);
+
+    // 1) Physical rotation mid-resize must cancel the drag so subsequent
+    // mousemoves do not subtract old clientY from new clientX.
+    const initialRotatedWidth =
+      dialog.querySelectorAll<HTMLElement>('col')[1]!.style.width;
+    expect(initialRotatedWidth).not.toBe('80px');
+    const handleRotated = dialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resize 切片"]',
+    )!;
+    act(() => {
+      handleRotated.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          button: 0,
+          clientX: 330,
+          clientY: 400,
+        }),
+      );
+    });
+    act(() => {
+      setViewport(844, 390, true);
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(dialog.getAttribute('data-table-fullscreen-landscape')).toBeNull();
+    const expectedAfterRotateWidth =
+      dialog.querySelectorAll<HTMLElement>('col')[1]!.style.width;
+    expect(expectedAfterRotateWidth).not.toBe('80px');
+    act(() => {
+      window.dispatchEvent(
+        new MouseEvent('mousemove', {
+          bubbles: true,
+          clientX: 80,
+          clientY: 400,
+        }),
+      );
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    const colsAfterRotate = Array.from(dialog.querySelectorAll('col'));
+    expect(colsAfterRotate[1]?.style.width).toBe(expectedAfterRotateWidth);
+
+    // 2) Toggling fullscreen on a non-rotated viewport (where isLandscapeRotated
+    // stays false throughout) must still cancel an in-progress column resize.
+    clickButton(dialog, 'Exit fullscreen');
+    setViewport(1280, 800, false);
+    clickButton(container, 'Fullscreen');
+    const desktopDialog =
+      portalRoot.querySelector<HTMLElement>('[role="dialog"]')!;
+    const desktopHandle = desktopDialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resize 切片"]',
+    )!;
+    act(() => {
+      desktopHandle.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          button: 0,
+          clientX: 330,
+          clientY: 400,
+        }),
+      );
+    });
+    clickButton(desktopDialog, 'Exit fullscreen');
+    const expectedInlineWidth =
+      container.querySelectorAll<HTMLElement>('col')[1]!.style.width;
+    expect(expectedInlineWidth).not.toBe('80px');
+    act(() => {
+      window.dispatchEvent(
+        new MouseEvent('mousemove', {
+          bubbles: true,
+          clientX: 80,
+          clientY: 400,
+        }),
+      );
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    const inlineCols = Array.from(container.querySelectorAll('col'));
+    expect(inlineCols[1]?.style.width).toBe(expectedInlineWidth);
+  });
 });
 
 describe('touch scroll vs tap vs long-press range selection', () => {
@@ -1591,5 +1695,29 @@ describe('CSS contracts for streaming table and landscape fullscreen', () => {
     expect(byProp.get('top')?.value).toContain('--toolbar-height');
     expect(byProp.get('top')?.value).toContain('env(safe-area-inset-right');
     expect(byProp.get('right')?.value).toContain('env(safe-area-inset-bottom');
+    expect(byProp.get('right')?.value).toContain(
+      '--web-shell-visual-viewport-inset-bottom',
+    );
+
+    const dialogDecls: Record<string, string> = {};
+    enhancedCss.walkRules((rule) => {
+      if (
+        rule.selector.includes('.landscapePortalRoot') &&
+        rule.selector.includes("[data-slot='dialog-content']")
+      ) {
+        rule.walkDecls((decl) => {
+          dialogDecls[decl.prop] = decl.value;
+        });
+      }
+    });
+    // Under 90deg clockwise rotation, physical-bottom keyboard inset sits along
+    // the rotated inline-end (right) axis, not the rotated vertical (top) axis.
+    expect(dialogDecls.top).toBe('50%');
+    expect(dialogDecls.left).toContain(
+      '--web-shell-visual-viewport-inset-bottom',
+    );
+    expect(dialogDecls['max-width']).toContain(
+      '--web-shell-visual-viewport-inset-bottom',
+    );
   });
 });

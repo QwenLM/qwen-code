@@ -2268,6 +2268,7 @@ export function EnhancedTable({
   const lastTapRef = useRef<(CellDialogState & { time: number }) | null>(null);
   useEffect(() => {
     lastTapRef.current = null;
+    setResizingColumn(null);
   }, [isLandscapeRotated]);
   const pendingTouchSelectionRef = useRef<{
     doubleTap: boolean;
@@ -2656,6 +2657,7 @@ export function EnhancedTable({
     resetCopiedCellDialog();
     cancelPendingTouchSelection();
     detachTouchDragMoveListener();
+    lastTapRef.current = null;
     stopAutoScroll();
     draggingRef.current = false;
     draggingColumnRef.current = null;
@@ -3750,6 +3752,7 @@ export function EnhancedTable({
   ) => {
     stopDragging();
     lastTapRef.current = null;
+    setResizingColumn(null);
     fullscreenClickPointerRef.current = triggerPointer;
     if (open)
       inlineHeightRef.current = shell?.getBoundingClientRect().height ?? 0;

@@ -540,4 +540,90 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     expect(tokens.landscapePopover).toBe(tokens.outerPopover);
     expect(tokens.menuBackground).not.toBe('rgb(255, 255, 255)');
   });
+
+  test('keeps rotated filter popovers and cell dialogs clear of software-keyboard inset @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openTableSession(page, testInfo, { theme: 'dark' });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const dialog = page.getByRole('dialog', {
+      name: 'Fullscreen',
+      exact: true,
+    });
+    await expect(dialog).toHaveAttribute(
+      'data-table-fullscreen-landscape',
+      'true',
+    );
+
+    const insetPx = 300;
+    const viewport = await page.evaluate((px) => {
+      const appRoot = document.querySelector<HTMLElement>(
+        '[data-web-shell-root]',
+      );
+      if (appRoot) {
+        appRoot.style.setProperty(
+          '--web-shell-visual-viewport-inset-bottom',
+          `${px}px`,
+        );
+      }
+      for (const root of document.querySelectorAll<HTMLElement>(
+        '[data-web-shell-portal-root]',
+      )) {
+        if (!root.closest('[data-table-fullscreen-landscape="true"]')) {
+          root.style.setProperty(
+            '--web-shell-visual-viewport-inset-bottom',
+            `${px}px`,
+          );
+        }
+      }
+      return { width: window.innerWidth, height: window.innerHeight };
+    }, insetPx);
+    const visiblePhysicalBottom = viewport.height - insetPx;
+
+    // 1) Filter popover must shift left of the physical-bottom keyboard band
+    //    instead of sitting underneath it.
+    await dialog.getByRole('button', { name: 'Filter 切片' }).click();
+    const popover = dialog.locator('[data-slot="popover-content"]').first();
+    await expect(popover).toBeVisible();
+    const popRect = await popover.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        bottom: r.bottom,
+      };
+    });
+    expect(popRect.top).toBeGreaterThanOrEqual(0);
+    expect(popRect.bottom).toBeLessThanOrEqual(visiblePhysicalBottom + 1);
+    expect(popRect.left).toBeGreaterThanOrEqual(0);
+    expect(popRect.right).toBeLessThanOrEqual(viewport.width + 1);
+    await page.keyboard.press('Escape');
+    await expect(popover).toBeHidden();
+
+    // 2) Nested cell dialog must stay vertically centered in the rotated stage
+    //    (not shifted off the visual top edge = physical right) and clear of
+    //    the physical-bottom keyboard band.
+    const cell = dialog.locator(
+      'td[data-row-index="0"][data-column-index="3"]',
+    );
+    await cell.dblclick();
+    const cellDialog = dialog
+      .locator('[data-web-shell-portal-root] [data-slot="dialog-content"]')
+      .first();
+    await expect(cellDialog).toBeVisible();
+    const dlgRect = await cellDialog.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        bottom: r.bottom,
+      };
+    });
+    expect(dlgRect.left).toBeGreaterThanOrEqual(0);
+    expect(dlgRect.right).toBeLessThanOrEqual(viewport.width + 1);
+    expect(dlgRect.top).toBeGreaterThanOrEqual(0);
+    expect(dlgRect.bottom).toBeLessThanOrEqual(visiblePhysicalBottom + 1);
+  });
 });

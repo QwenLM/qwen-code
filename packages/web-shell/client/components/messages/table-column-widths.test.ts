@@ -48,6 +48,38 @@ describe('estimateTextWidthPx', () => {
     );
     expect(multiline).toBe(estimateTextWidthPx('a much wider second line'));
   });
+
+  it('defers Intl.Segmenter construction until a non-ASCII/Han line is measured', async () => {
+    const OriginalSegmenter = Intl.Segmenter;
+    let calls = 0;
+    class CountingSegmenter extends OriginalSegmenter {
+      constructor(...args: ConstructorParameters<typeof Intl.Segmenter>) {
+        super(...args);
+        calls += 1;
+      }
+    }
+    vi.stubGlobal('Intl', {
+      ...Intl,
+      Segmenter: CountingSegmenter,
+    });
+    try {
+      vi.resetModules();
+      const mod = await import('./table-column-widths');
+      // Importing the module (and measuring plain ASCII/Han text) must execute
+      // zero side effects so HTML export builds can tree-shake it out cleanly.
+      expect(calls).toBe(0);
+      expect(mod.estimateTextWidthPx('Status 切片 123')).toBeGreaterThan(0);
+      expect(calls).toBe(0);
+      // First non-ASCII/Han line constructs the segmenter once and caches it.
+      expect(mod.estimateTextWidthPx('🇨🇳 1️⃣')).toBeGreaterThan(0);
+      expect(calls).toBe(1);
+      expect(mod.estimateTextWidthPx('👨‍👩‍👧‍👦')).toBeGreaterThan(0);
+      expect(calls).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
 });
 
 describe('computeAdaptiveColumnMetrics', () => {

@@ -109,7 +109,13 @@
   top: calc(
     var(--toolbar-height, 38px) + env(safe-area-inset-right, 0px) + 4px
   ) !important;
-  right: calc(env(safe-area-inset-bottom, 0px) + 12px) !important;
+  right: calc(
+    max(
+        env(safe-area-inset-bottom, 0px),
+        var(--web-shell-visual-viewport-inset-bottom, 0px)
+      ) +
+      12px
+  ) !important;
   left: auto !important;
   bottom: auto !important;
   transform: none !important;
@@ -121,12 +127,28 @@
     100dvw - var(--toolbar-height, 38px) - env(safe-area-inset-right, 0px) -
       env(safe-area-inset-left, 0px) - 20px
   );
+  max-width: calc(
+    100dvh -
+      max(
+        env(safe-area-inset-bottom, 0px),
+        var(--web-shell-visual-viewport-inset-bottom, 0px)
+      ) -
+      env(safe-area-inset-top, 0px) - 24px
+  );
   overflow-y: auto;
 }
 
+/* Under clockwise 90deg rotation, the physical-bottom software keyboard sits
+   along the stage's right edge rather than its bottom, so map the inherited
+   visual-viewport inset to horizontal centering and width instead of top. */
 .landscapePortalRoot :global([data-slot='dialog-content']) {
+  top: 50%;
+  left: calc(50% - var(--web-shell-visual-viewport-inset-bottom, 0px) / 2);
   max-height: calc(100% - 16px);
-  max-width: min(32rem, calc(100% - 24px));
+  max-width: min(
+    32rem,
+    calc(100% - var(--web-shell-visual-viewport-inset-bottom, 0px) - 24px)
+  );
 }
 
 .tableShell.fullscreenTable {

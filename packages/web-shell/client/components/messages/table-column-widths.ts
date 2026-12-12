@@ -88,9 +88,17 @@ function isWideCodePoint(codePoint: number): boolean {
 }
 
 // One rendered glyph per grapheme: a ZWJ family emoji is a single wide glyph,
-// not one contribution per component plus one per U+200D.
-const GRAPHEME_SEGMENTER =
-  typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : undefined;
+// not one contribution per component plus one per U+200D. Initialized lazily
+// so importing this module has zero top-level side effects and static HTML
+// export builds can tree-shake it out completely.
+let graphemeSegmenter: Intl.Segmenter | null | undefined;
+function getGraphemeSegmenter(): Intl.Segmenter | undefined {
+  if (graphemeSegmenter === undefined) {
+    graphemeSegmenter =
+      typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null;
+  }
+  return graphemeSegmenter ?? undefined;
+}
 
 /**
  * Estimates the single-line rendered pixel width of text at the table font size.
@@ -108,7 +116,7 @@ export function estimateTextWidthPx(text: string): number {
     // graphemes. Avoid allocating a SegmentData object per character there.
     const glyphs = /^[ -~\u3400-\u4dbf\u4e00-\u9fff]+$/.test(line)
       ? line
-      : (GRAPHEME_SEGMENTER?.segment(line) ?? line);
+      : (getGraphemeSegmenter()?.segment(line) ?? line);
     for (const glyph of glyphs) {
       const segment = typeof glyph === 'string' ? glyph : glyph.segment;
       const codePoint = segment.codePointAt(0) ?? 0;
