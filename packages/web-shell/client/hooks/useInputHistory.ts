@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import {
+  FREQUENT_INPUT_HISTORY_MIN_COUNT,
   MAX_INPUT_HISTORY_ENTRIES,
   MAX_INPUT_HISTORY_ENTRY_CHARS,
   MAX_PINNED_INPUT_HISTORY_ENTRIES,
@@ -50,6 +51,8 @@ export function mergeRemoteInputHistory(
   localEntries: readonly string[],
   remoteEntries: readonly string[],
   previousRemoteEntries: readonly string[] | null = [],
+  maxEntries: number = MAX_HISTORY,
+  shouldPreserve?: (entry: string) => boolean,
 ): string[] {
   const remoteSeen = new Set<string>();
   const remoteNewestFirst: string[] = [];
@@ -62,8 +65,15 @@ export function mergeRemoteInputHistory(
     )
       continue;
     remoteSeen.add(entry);
+    if (
+      shouldPreserve &&
+      remoteNewestFirst.length >= maxEntries &&
+      !shouldPreserve(entry)
+    ) {
+      continue;
+    }
     remoteNewestFirst.push(entry);
-    if (remoteNewestFirst.length >= MAX_HISTORY) break;
+    if (!shouldPreserve && remoteNewestFirst.length >= maxEntries) break;
   }
   const normalizedRemote = remoteNewestFirst.reverse();
   // Missing provenance makes the old window ambiguous. Never infer that all
@@ -82,24 +92,44 @@ export function mergeRemoteInputHistory(
       continue;
     }
     remoteSeen.add(entry);
+    if (
+      shouldPreserve &&
+      localOnlyNewestFirst.length >= maxEntries &&
+      !shouldPreserve(entry)
+    ) {
+      continue;
+    }
     localOnlyNewestFirst.push(entry);
-    if (localOnlyNewestFirst.length >= MAX_HISTORY) break;
+    if (!shouldPreserve && localOnlyNewestFirst.length >= maxEntries) break;
   }
 
   const local = localOnlyNewestFirst.reverse();
   const retainedLocals =
     normalizedRemote.length === 0
       ? local
-      : local.slice(-Math.min(local.length, MAX_HISTORY - 1));
-  const remoteSlots = MAX_HISTORY - retainedLocals.length;
-  // Preserve independent local entries ahead of older remote entries, but
-  // keep an incoming remote item visible when local history fills the window.
-  return [
-    ...retainedLocals,
-    ...normalizedRemote.slice(
-      Math.max(0, normalizedRemote.length - remoteSlots),
-    ),
-  ];
+      : local.slice(-Math.min(local.length, maxEntries - 1));
+  const retainedLocalSet = new Set(retainedLocals);
+  const preservedLocals = shouldPreserve
+    ? local.filter(
+        (entry) => shouldPreserve(entry) && !retainedLocalSet.has(entry),
+      )
+    : [];
+  const remoteSlots = maxEntries - retainedLocals.length;
+  const tail = normalizedRemote.slice(
+    Math.max(0, normalizedRemote.length - remoteSlots),
+  );
+  // Count/frecency candidates are retained before the positional cap pass,
+  // without duplicating them when they also fall inside the normal window.
+  const inTail = new Set(tail);
+  const preserved = shouldPreserve
+    ? normalizedRemote.filter(
+        (entry) => shouldPreserve(entry) && !inTail.has(entry),
+      )
+    : [];
+  // Preserve independent local entries ahead of older remote entries, but keep
+  // frequent candidates that fell outside the positional window. Anything
+  // already present in the ordinary tail stays exactly where it was.
+  return [...preservedLocals, ...retainedLocals, ...preserved, ...tail];
 }
 
 function readHistoryState(
@@ -128,6 +158,7 @@ function readHistory(storageKey: string): string[] | null {
 
 interface PendingRemoteEntry {
   text: string;
+  recordUsage?: boolean;
   seenRemoteRevision?: string;
   missedRemoteSnapshots: number;
   hadLocalBefore?: boolean;
@@ -430,6 +461,7 @@ function loadPendingRemoteHistory(storageKey: string): PendingRemoteEntry[] {
           ...(typeof candidate['seenRemoteRevision'] === 'string'
             ? { seenRemoteRevision: candidate['seenRemoteRevision'] }
             : {}),
+          ...(candidate['recordUsage'] === false ? { recordUsage: false } : {}),
           missedRemoteSnapshots:
             typeof missed === 'number' && Number.isFinite(missed)
               ? Math.min(
@@ -691,7 +723,7 @@ export function useInputHistory(
           normalized.length > 0 &&
           normalized.length <= MAX_INPUT_HISTORY_ENTRY_CHARS
         ) {
-          next.push({
+          const nextEntry: PendingRemoteEntry = {
             ...previous,
             text: normalized,
             ...(keepLocalOnRemoteMiss ||
@@ -702,7 +734,10 @@ export function useInputHistory(
               : {}),
             seenRemoteRevision: seenRemoteRevisionRef.current,
             missedRemoteSnapshots: 0,
-          });
+          };
+          if (recordUsage) delete nextEntry.recordUsage;
+          else nextEntry.recordUsage = false;
+          next.push(nextEntry);
         }
         pendingRemoteEntriesRef.current = next.slice(
           -MAX_PENDING_REMOTE_ENTRIES,
@@ -802,6 +837,22 @@ export function useInputHistory(
         // position is the one it had before it was pinned. Re-sorting would move
         // a never-stamped entry off the newest tail to the oldest slot, where
         // ArrowUp recalls it last and the cap prune drops it first.
+        if (!h.some((entry) => entry.trim() === trimmed)) {
+          // If the bounded string[] lost the text but separate pinned metadata
+          // survived, restore it as ordinary history instead of dropping it.
+          let insertAt = h.length;
+          const recencyOf = (entry: string): number => {
+            const key = entry.trim();
+            return Object.prototype.hasOwnProperty.call(nextMeta, key)
+              ? nextMeta[key]!.lastUsedAt
+              : 0;
+          };
+          const found = h.findIndex(
+            (entry) => recencyOf(entry) >= existing.lastUsedAt,
+          );
+          if (found !== -1) insertAt = found;
+          h = [...h.slice(0, insertAt), trimmed, ...h.slice(insertAt)];
+        }
       }
 
       mutationVersionRef.current++;
@@ -894,6 +945,9 @@ export function useInputHistory(
         return false;
       }
       const { entries: current, meta: currentMeta } = readCurrentSnapshot();
+      const remoteMetaByText = new Map<string, InputHistoryItem>();
+      for (const item of remoteItems ?? [])
+        remoteMetaByText.set(item.text, item);
       const normalizedRevision =
         typeof remoteRevision === 'string' ? remoteRevision.trim() : undefined;
       if (normalizedRevision) {
@@ -933,9 +987,36 @@ export function useInputHistory(
       const expiredPending = new Set<string>();
       const preservedLocalExpired = new Set<string>();
       const pending: PendingRemoteEntry[] = [];
+      const preservedDraftCandidates = new Set(
+        pendingRemoteEntriesRef.current
+          .filter((entry) => entry.recordUsage === false)
+          .map((entry) => entry.text),
+      );
       if (remoteHistoryEnabledRef.current) {
         for (const entry of pendingRemoteEntriesRef.current) {
-          if (remoteSet.has(entry.text)) {
+          if (entry.recordUsage === false) {
+            // Keep the candidate pending: unchanged count/time alone cannot
+            // prove that this draft-preserving write reached the daemon.
+            pending.push({ ...entry });
+            continue;
+          }
+          const remoteItem = remoteMetaByText.get(entry.text);
+          const localInfo = currentMeta[entry.text];
+          const usageArrived =
+            !remoteItem ||
+            !localInfo ||
+            (remoteItem.count >= localInfo.count &&
+              remoteItem.lastUsedAt >= localInfo.lastUsedAt);
+          if (
+            remoteSet.has(entry.text) &&
+            usageArrived &&
+            // Advancing revision alone is insufficient: another client's write
+            // may carry an older copy of this prompt. The remote count/timestamp
+            // must reach the locally pending value as well.
+            (!normalizedRevision ||
+              !entry.seenRemoteRevision ||
+              entry.seenRemoteRevision !== normalizedRevision)
+          ) {
             confirmedPending.add(entry.text);
             continue;
           }
@@ -987,7 +1068,6 @@ export function useInputHistory(
       // MAX_HISTORY window; only prepend older authoritative pinned entries
       // that would otherwise be sliced off beyond MAX_HISTORY.
       const remotePinnedTexts = new Set<string>();
-      const remoteMetaByText = new Map<string, InputHistoryItem>();
       if (visibleRemoteItems) {
         for (const item of visibleRemoteItems) {
           remoteMetaByText.set(item.text, item);
@@ -997,6 +1077,7 @@ export function useInputHistory(
         }
       }
 
+      const pendingTextSet = new Set(pending.map((entry) => entry.text));
       let merged = [
         ...mergeRemoteInputHistory(
           beforeMerge,
@@ -1004,27 +1085,150 @@ export function useInputHistory(
           remoteSourceRef.current === null
             ? null
             : [...remoteSourceRef.current],
-        ),
+          // Pin reserves its own budget on either side. Include local pins in
+          // that check or a window-resident local pin steals one regular slot.
+          remotePinnedTexts.size > 0 ||
+            Object.values(currentMeta).some((item) => item.pinned)
+            ? MAX_TOTAL_WITH_PINS
+            : MAX_HISTORY,
+          (entry) =>
+            (remoteMetaByText.get(entry.trim())?.count ??
+              currentMeta[entry.trim()]?.count ??
+              1) >= FREQUENT_INPUT_HISTORY_MIN_COUNT,
+        ).filter((entry) => {
+          const text = entry.trim();
+          if (!pendingTextSet.has(text)) return true;
+          const remoteRecency = remoteMetaByText.get(text)?.lastUsedAt;
+          if (remoteRecency === undefined) return true;
+          // An older remote copy of a pending re-send is not proof of the new
+          // submission. Remove it so the newer local value and MRU position
+          // survive rather than being overridden by a stale duplicate.
+          return (currentMeta[text]?.lastUsedAt ?? -1) <= remoteRecency;
+        }),
         ...pending.map((entry) => entry.text),
-      ].slice(-MAX_HISTORY);
+      ];
+      // No raw total-length slice here: restored frequent candidates must also
+      // reach the final class-aware prune, not erase their local counterparts.
 
       if (remotePinnedTexts.size > 0) {
         const mergedSet = new Set(merged.map((entry) => entry.trim()));
+        const placeAmongPeers = (
+          entries: readonly string[],
+          pinnedText: string,
+          peers: readonly string[],
+          fallback: number,
+        ): string[] => {
+          const trimmed = pinnedText.trim();
+          const peerIndex = peers.findIndex(
+            (entry) => entry.trim() === trimmed,
+          );
+          const withoutPin = entries.filter(
+            (entry) => entry.trim() !== trimmed,
+          );
+          for (let index = peerIndex + 1; index < peers.length; index++) {
+            const target = withoutPin.findIndex(
+              (entry) => entry.trim() === peers[index]!.trim(),
+            );
+            if (target !== -1) {
+              return [
+                ...withoutPin.slice(0, target),
+                pinnedText,
+                ...withoutPin.slice(target),
+              ];
+            }
+          }
+          for (let index = peerIndex - 1; index >= 0; index--) {
+            const target = withoutPin.findIndex(
+              (entry) => entry.trim() === peers[index]!.trim(),
+            );
+            if (target !== -1) {
+              return [
+                ...withoutPin.slice(0, target + 1),
+                pinnedText,
+                ...withoutPin.slice(target + 1),
+              ];
+            }
+          }
+          const insertAt = Math.min(Math.max(fallback, 0), withoutPin.length);
+          return [
+            ...withoutPin.slice(0, insertAt),
+            pinnedText,
+            ...withoutPin.slice(insertAt),
+          ];
+        };
+        const settledPins = visibleRemoteEntries.filter(
+          (entry) =>
+            remotePinnedTexts.has(entry) && mergedSet.has(entry.trim()),
+        );
+        let previousRemoteIndex = -1;
+        const unchangedLocalPeers = beforeMerge.filter((entry) => {
+          const remoteIndex = visibleRemoteEntries.indexOf(entry);
+          if (remoteIndex < 0) return true;
+          const text = entry.trim();
+          const sameOrder = remoteIndex > previousRemoteIndex;
+          previousRemoteIndex = remoteIndex;
+          return (
+            sameOrder &&
+            currentMeta[text]?.lastUsedAt ===
+              remoteMetaByText.get(text)?.lastUsedAt
+          );
+        });
+        for (const pinnedText of settledPins) {
+          const localIndex = beforeMerge.indexOf(pinnedText);
+          const remoteItem = remoteMetaByText.get(pinnedText);
+          const localInfo = currentMeta[pinnedText];
+          if (
+            pendingTextSet.has(pinnedText) &&
+            (localInfo?.lastUsedAt ?? -1) > (remoteItem?.lastUsedAt ?? -1)
+          ) {
+            // A locally pending newer re-send owns the MRU tail. The older
+            // remote pin must not relocate it back before that pending copy.
+            continue;
+          }
+          // Only an unchanged optimistic pin keeps its *relative* local order.
+          // Deleted predecessors and normal use on another device move it on
+          // the authoritative side, which must not be rolled back.
+          if (
+            localIndex >= 0 &&
+            unchangedLocalPeers.includes(pinnedText) &&
+            unchangedLocalPeers.some((peer) => {
+              if (peer.trim() === pinnedText.trim()) return false;
+              return merged.some((entry) => entry.trim() === peer.trim());
+            }) &&
+            localInfo?.lastUsedAt === remoteItem?.lastUsedAt &&
+            localInfo?.pinnedAt === remoteItem?.pinnedAt
+          ) {
+            merged = placeAmongPeers(
+              merged,
+              pinnedText,
+              unchangedLocalPeers,
+              localIndex,
+            );
+          } else {
+            merged = placeAmongPeers(
+              merged,
+              pinnedText,
+              visibleRemoteEntries,
+              remoteItem?.lastUsedAt === 0 ? 0 : merged.length,
+            );
+          }
+        }
+        const combinedSet = new Set(merged.map((entry) => entry.trim()));
         const missingPinned = visibleRemoteEntries.filter(
           (entry) =>
-            remotePinnedTexts.has(entry) && !mergedSet.has(entry.trim()),
+            remotePinnedTexts.has(entry) && !combinedSet.has(entry.trim()),
         );
         if (missingPinned.length > 0) {
-          merged = [...missingPinned, ...merged].slice(-MAX_TOTAL_WITH_PINS);
+          // Do not re-slice after restore: the newly prepended pins would be the
+          // first items dropped. The final class-aware prune owns the caps.
+          merged = [...missingPinned, ...merged];
         }
       }
 
       // Build authoritative metadata map for retained entries.
-      const pendingTextSet = new Set(pending.map((entry) => entry.text));
       const mergedTrimmedSet = new Set(merged.map((entry) => entry.trim()));
-      const nextMeta = emptyMetaMap();
+      let nextMeta = emptyMetaMap();
       const rescuedLocalPins: string[] = [];
-      let pinnedCount = 0;
       if (visibleRemoteItems) {
         for (const text of mergedTrimmedSet) {
           const remoteItem = remoteMetaByText.get(text);
@@ -1038,7 +1242,6 @@ export function useInputHistory(
               pendingTextSet.has(text) && localInfo
                 ? Math.max(remoteItem.lastUsedAt, localInfo.lastUsedAt)
                 : remoteItem.lastUsedAt;
-            if (remoteItem.pinned) pinnedCount++;
             nextMeta[text] = {
               count,
               lastUsedAt,
@@ -1048,23 +1251,13 @@ export function useInputHistory(
                 : {}),
             };
           } else if (localInfo) {
-            if (localInfo.pinned) pinnedCount++;
             nextMeta[text] = localInfo;
           }
         }
-        // Rescue strictly local-only pinned entries (e.g. pinned offline before
-        // connecting) that fell outside the 100-entry merge window, without
-        // resurrecting pins previously synced from and deleted on the daemon or
-        // exceeding the 30-pin / 130-entry caps.
-        const maxRescued = Math.max(
-          0,
-          Math.min(
-            MAX_PINNED_INPUT_HISTORY_ENTRIES - pinnedCount,
-            MAX_TOTAL_WITH_PINS - merged.length,
-          ),
-        );
+        // Let every strictly local-only pin reach the final `pinnedAt`
+        // comparison. A remaining-room prefilter would always prefer the first
+        // rescued entries, even when a newer one should win the pin cap.
         for (const [text, localInfo] of Object.entries(currentMeta)) {
-          if (rescuedLocalPins.length >= maxRescued) break;
           if (
             localInfo.pinned === true &&
             !mergedTrimmedSet.has(text) &&
@@ -1078,20 +1271,9 @@ export function useInputHistory(
         }
       } else {
         for (const [text, localInfo] of Object.entries(currentMeta)) {
-          if (mergedTrimmedSet.has(text)) {
-            if (localInfo.pinned) pinnedCount++;
-            nextMeta[text] = localInfo;
-          }
+          if (mergedTrimmedSet.has(text)) nextMeta[text] = localInfo;
         }
-        const maxRescued = Math.max(
-          0,
-          Math.min(
-            MAX_PINNED_INPUT_HISTORY_ENTRIES - pinnedCount,
-            MAX_TOTAL_WITH_PINS - merged.length,
-          ),
-        );
         for (const [text, localInfo] of Object.entries(currentMeta)) {
-          if (rescuedLocalPins.length >= maxRescued) break;
           if (
             localInfo.pinned === true &&
             !mergedTrimmedSet.has(text) &&
@@ -1106,6 +1288,29 @@ export function useInputHistory(
       }
       if (rescuedLocalPins.length > 0) {
         merged = [...rescuedLocalPins, ...merged];
+      }
+      const bounded = pruneEntriesWithMeta(merged, nextMeta, Date.now());
+      merged = bounded.entries;
+      nextMeta = bounded.meta;
+      const preservedDrafts = merged.filter((entry) => {
+        const text = entry.trim();
+        if (!preservedDraftCandidates.has(text)) return false;
+        const remoteItem = remoteMetaByText.get(text);
+        const localInfo = currentMeta[text];
+        // Equal usage is not evidence that this preservation write arrived.
+        // Confirming the snapshot must still not erase the draft's local MRU.
+        return (
+          !remoteItem ||
+          !localInfo ||
+          (remoteItem.count === localInfo.count &&
+            remoteItem.lastUsedAt === localInfo.lastUsedAt)
+        );
+      });
+      if (preservedDrafts.length > 0) {
+        merged = [
+          ...merged.filter((entry) => !preservedDrafts.includes(entry)),
+          ...preservedDrafts,
+        ];
       }
 
       // Remember only remote entries that survived into this bounded merged
@@ -1123,7 +1328,12 @@ export function useInputHistory(
         merged.length === current.length &&
         merged.every((entry, idx) => entry === current[idx]);
       const metaUnchanged = metaMapsEqual(currentMeta, nextMeta);
-      if (entriesUnchanged && metaUnchanged) {
+      if (
+        entriesUnchanged &&
+        metaUnchanged &&
+        !unsavedHistoryRef.current &&
+        !unsavedMetaRef.current
+      ) {
         return false;
       }
 
@@ -1217,11 +1427,28 @@ export function useInputHistory(
     [readCurrentHistory],
   );
 
+  const retryPendingPersistence = useCallback(() => {
+    if (unsavedHistoryRef.current) {
+      unsavedHistoryRef.current = !saveHistory(
+        storageKeyRef.current,
+        historyRef.current,
+        MAX_TOTAL_WITH_PINS,
+      );
+    }
+    if (unsavedMetaRef.current) {
+      unsavedMetaRef.current = !saveMeta(
+        storageKeyRef.current,
+        metaRef.current,
+      );
+    }
+  }, []);
+
   return {
     push,
     setPinned,
     remove,
     applyRemoteEntries,
+    retryPendingPersistence,
     getMutationVersion,
     navigateUp,
     navigateDown,
