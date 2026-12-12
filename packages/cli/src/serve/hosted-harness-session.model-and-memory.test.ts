@@ -24,6 +24,7 @@ import {
   ManagedSessionStoreHttpError,
   ManagedSessionStoreTransportError,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { type LlmPreparedRequest } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
@@ -490,9 +491,19 @@ describe('Hosted Harness no-tool session', () => {
           },
           { timeout: settleTimeoutMs() },
         );
+      const read = vi.spyOn(LocalManagedSessionResourceStore.prototype, 'read');
       await send().expect(202);
       await idle();
       expect(state.model).toHaveBeenCalledTimes(1);
+      // A fresh Turn runs on what its own prompt route committed.
+      expect(
+        read.mock.calls
+          .map(([ref]) => ref.kind)
+          .filter((kind) =>
+            ['managed-input', 'managed-admission'].includes(kind),
+          ),
+      ).toEqual([]);
+      read.mockRestore();
       await send({
         ...request,
         approvalSelection: { mode: 'auto-edit', revision: 2 },

@@ -382,6 +382,39 @@ function selectedFiles(
   );
 }
 
+function selectedSkillFiles(
+  files: readonly string[],
+  roots: readonly string[],
+): string[] {
+  const fileSet = new Set(files);
+  const selected = new Set<string>();
+  for (const root of roots) {
+    if (fileSet.has(root)) {
+      if (root.endsWith('/SKILL.md')) selected.add(root);
+      continue;
+    }
+    // A root with its own SKILL.md is one Skill directory, so the manifests
+    // below it are passive assets; only a root without one is a container of
+    // direct child Skills. Both shapes look the same on disk, so the root
+    // manifest deliberately wins over direct children.
+    const direct = `${root}/SKILL.md`;
+    if (fileSet.has(direct)) {
+      selected.add(direct);
+      continue;
+    }
+    const prefix = `${root}/`;
+    for (const file of files) {
+      if (!file.startsWith(prefix) || !file.endsWith('/SKILL.md')) continue;
+      const relative = file.slice(prefix.length);
+      const slash = relative.indexOf('/');
+      if (slash > 0 && relative.slice(slash) === '/SKILL.md') {
+        selected.add(file);
+      }
+    }
+  }
+  return files.filter((file) => selected.has(file));
+}
+
 function strings(value: unknown, field: string): string[] | undefined {
   if (value === undefined) return undefined;
   const entries =
@@ -459,10 +492,10 @@ export async function compileManagedExtensionPackage(
     hooks: {},
     settings: [],
   };
-  for (const file of selectedFiles(
+  for (const file of selectedSkillFiles(
     files,
     resourceRoots(config, 'skills', 'skills'),
-  ).filter((file) => file.endsWith('/SKILL.md'))) {
+  )) {
     const content = await readText(root, file);
     let skill: ReturnType<typeof parseManagedSkillContent>;
     try {
@@ -701,13 +734,18 @@ export async function compileManagedExtensionPackage(
     };
     contributions.mcpServers = Object.fromEntries(
       Object.entries(contributions.mcpServers).map(([name, recipe]) => {
-        const { description, ...transport } = object(recipe, 'mcpServer');
+        const { description, includeTools, ...transport } = object(
+          recipe,
+          'mcpServer',
+        );
         const hydrated = hydrate(transport) as Record<string, unknown>;
         return [
           name,
-          parseManagedMcpRecipe(
-            description !== undefined ? { ...hydrated, description } : hydrated,
-          ),
+          parseManagedMcpRecipe({
+            ...hydrated,
+            ...(description === undefined ? {} : { description }),
+            ...(includeTools === undefined ? {} : { includeTools }),
+          }),
         ];
       }),
     );

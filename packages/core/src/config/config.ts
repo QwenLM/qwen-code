@@ -20,6 +20,7 @@ import {
   type SubscriptionScene,
 } from '../qwen/subscription-models.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
+import { getToolApprovalMode } from '../core/permissionFlow.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
 import {
@@ -175,13 +176,17 @@ import type {
 } from '../lsp/types.js';
 import type { InstructionLoadReason } from '../hooks/types.js';
 import {
-  resolveAgentLoopSwitch,
-  UNIFIED_SURFACE_DEFAULTS,
-  EVENT_BUS_SURFACE_DEFAULTS,
+  resolveUnifiedAgentLoop,
+  resolveEventBusAgentLoop,
+  resolveStreamingToolDispatch,
   type AgentLoopSurface,
   type AgentLoopPath,
 } from './agent-loop-rollout.js';
-import { ApprovalMode } from './approval-mode.js';
+import {
+  ApprovalMode,
+  getTrustedDerivedApprovalMode,
+  type AutoModeSettings,
+} from './approval-mode.js';
 
 // Other modules
 import { ideContextStore } from '../ide/ideContext.js';
@@ -354,6 +359,7 @@ import {
   unregisterSessionProjectDir,
 } from '../utils/sessionIdContext.js';
 import { Storage } from './storage.js';
+import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -472,6 +478,27 @@ import {
 } from '../memory/prompt.js';
 import { CommitAttributionService } from '../services/commitAttribution.js';
 import { isSafeModeEnv } from '../utils/safe-mode.js';
+import {
+  GOAL_MAX_ACTIVE_MINUTES_CAP,
+  GOAL_MAX_TURNS_CAP,
+  isValidGoalMaxActiveMinutes,
+  isValidGoalMaxTurns,
+  isValidGoalTokenBudget,
+  normalizeGoalMaxActiveMinutes,
+  normalizeGoalMaxTurns,
+  normalizeGoalTokenBudget,
+} from './goal-limits.js';
+export {
+  GOAL_MAX_ACTIVE_MINUTES_CAP,
+  GOAL_MAX_TURNS_CAP,
+  GOAL_TOKEN_BUDGET_CAP,
+  isValidGoalMaxActiveMinutes,
+  isValidGoalMaxTurns,
+  isValidGoalTokenBudget,
+  normalizeGoalMaxActiveMinutes,
+  normalizeGoalMaxTurns,
+  normalizeGoalTokenBudget,
+} from './goal-limits.js';
 
 const gitCoAuthorLogger = createDebugLogger('GIT_CO_AUTHOR');
 const memoryPressureConfigLogger = createDebugLogger('MEMORY_PRESSURE');
@@ -624,6 +651,7 @@ export {
   APPROVAL_MODE_INFO,
   type ApprovalModeInfo,
   type ApprovalModeValue,
+  type AutoModeSettings,
 } from './approval-mode.js';
 
 /**
@@ -665,71 +693,6 @@ interface ManualPlanExitNoticeCursorState {
 export interface ManualPlanExitNotice {
   version: number;
   currentMode: ApprovalMode;
-}
-
-/**
- * Settings for the AUTO approval mode classifier.
- *
- * `hints` and `environment` are natural-language strings injected additively
- * into the classifier's system prompt; they do NOT use rule-matching syntax.
- * Use `permissions.allow / ask / deny` for hard rules.
- */
-export interface AutoModeSettings {
-  classifier?: {
-    timeouts?: {
-      /** Stage-1 fast classifier timeout in milliseconds. */
-      stage1Ms?: number;
-      /** Stage-2 review classifier timeout in milliseconds. */
-      stage2Ms?: number;
-    };
-    thinking?: {
-      /** Whether stage 2 may use provider/API-level thinking. */
-      stage2Enabled?: boolean;
-    };
-  };
-  hints?: {
-    /** Natural-language descriptions of actions the user wants AUTO mode to allow. */
-    allow?: string[];
-    /**
-     * Natural-language descriptions of destructive / irreversible actions the
-     * user wants AUTO mode to soft-block. Soft-block means the classifier
-     * blocks the action unless the user's most recent explicit request
-     * authorised that exact action and scope.
-     */
-    softDeny?: string[];
-    /**
-     * Natural-language descriptions of security-boundary actions the user
-     * wants the AUTO classifier to hard-block. Hard-block applies inside the
-     * classifier even when an autoMode allow hint or recent user request would
-     * normally authorise the action. This does not override
-     * `permissions.allow`; use `permissions.deny` for deterministic hard
-     * permission rules.
-     */
-    hardDeny?: string[];
-    /**
-     * @deprecated Use `softDeny`. Kept as a backward-compatible alias —
-     * entries here are merged into the SOFT BLOCK user section.
-     */
-    deny?: string[];
-  };
-  /** Environment / context lines injected into the classifier's system prompt. */
-  environment?: string[];
-  /**
-   * When true, ALL shell commands are routed through the auto-mode
-   * classifier, including read-only commands that would otherwise be
-   * auto-approved. Default false.
-   */
-  classifyAllShell?: boolean;
-  /** AUTO classifier controls for third-party MCP tools. */
-  mcp?: {
-    /**
-     * Forward MCP tool arguments (bounded and truncated) to the AUTO
-     * classifier so it can judge what the agent is about to send to the
-     * server. Default true. When false the classifier sees only the tool
-     * name, which usually results in a conservative block.
-     */
-    forwardArguments?: boolean;
-  };
 }
 
 export interface AccessibilitySettings {
@@ -990,6 +953,8 @@ export type ExtensionOriginSource =
 export type ExtensionNetworkPolicy = 'public';
 
 export interface ExtensionInstallMetadata {
+  /** SHA-256 of the verified replacement ZIP. The original source identifies the installation. */
+  archiveSha256?: string;
   source: string;
   type:
     | 'git'
@@ -1000,6 +965,8 @@ export interface ExtensionInstallMetadata {
     | 'archive-url'
     | 'snapshot';
   installId?: string;
+  /** Deterministic version locator key for multi-version store entries. */
+  versionKey?: string;
   credentialPersistence?: 'stored';
   originSource?: ExtensionOriginSource;
   releaseTag?: string; // Only present for github-release and npm installs.
@@ -1187,6 +1154,12 @@ export interface ConfigParameters {
   embeddingModel?: string;
   sandbox?: SandboxConfig;
   targetDir: string;
+  /**
+   * Optional workspace root that anchors session storage (transcripts,
+   * sidecars, runtime status, session service) when `targetDir` starts in an
+   * isolated checkout such as a daemon worktree. Defaults to `targetDir`.
+   */
+  storageTargetDir?: string;
   /**
    * Internal host-only bootstrap mode for a managed workspace whose exact
    * directory is bound after session registration. It is not a user setting.
@@ -1454,6 +1427,8 @@ export interface ConfigParameters {
   unifiedAgentLoopEnabled?: boolean;
   /** Experimental: run the shared agent loop on the event bus. */
   eventBusAgentLoopEnabled?: boolean;
+  /** Experimental: dispatch eligible read-only tools before the model stream ends. */
+  streamingToolDispatch?: boolean;
   /** Experimental: track model health across requests for the fallback chain. */
   modelAvailabilityTracking?: boolean;
   /**
@@ -1969,121 +1944,6 @@ export function validateMaxSessionTurns(value: number | undefined): number {
   return resolved;
 }
 
-/**
- * Resolves the operator's Goal token budget setting to the grant the Goal
- * runtime arms on each new Goal.
- *
- * A positive integer is the grant. `0` opts out -- the runtime treats a
- * non-finite grant as "arm nothing", and a Goal with no `tokenBudget` field
- * runs unbounded, so the opt-out never has to persist `Infinity`. `-1` is an
- * alias for `0`, matching the sibling budget settings where `-1` means
- * unlimited. Anything else (absent, other negative, fractional, NaN,
- * non-number) is the default; the caller decides whether that deserves a
- * warning via `isValidGoalTokenBudget`.
- */
-export function normalizeGoalTokenBudget(value: unknown): number {
-  if (value === 0 || value === -1) return Number.POSITIVE_INFINITY;
-  return isValidGoalTokenBudget(value) ? value : GOAL_DEFAULT_TOKEN_BUDGET;
-}
-
-/**
- * Largest accepted `model.goalTokenBudget`: 10x the built-in default.
- *
- * The bound is a typo guard, not a policy on long runs. The population for
- * this setting is exactly "people typing zeros into a safety bound", and a
- * silent extra zero disarms the runaway-spend guard the setting exists for;
- * an operator who genuinely wants more autonomy than 300M tokens per window
- * has the explicit opt-out (`0`/`-1`) instead. Values above the cap fall
- * back to the default and land in the debug log like every other invalid
- * value.
- */
-export const GOAL_TOKEN_BUDGET_CAP = 10 * GOAL_DEFAULT_TOKEN_BUDGET;
-
-/**
- * True for the values `normalizeGoalTokenBudget` honours (`-1` as the
- * opt-out alias for `0`, positives up to `GOAL_TOKEN_BUDGET_CAP`); false for
- * the values that fall back to the default.
- */
-export function isValidGoalTokenBudget(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isInteger(value) &&
-    (value === -1 || (value >= 0 && value <= GOAL_TOKEN_BUDGET_CAP))
-  );
-}
-
-/**
- * Largest accepted `model.goalMaxTurns`.
- *
- * A typo guard on the same reasoning as `GOAL_TOKEN_BUDGET_CAP`, sized well
- * above any cadence a user would ask for by hand: a Goal that genuinely
- * wants more turns than this wants no turn ceiling, which is the default.
- */
-export const GOAL_MAX_TURNS_CAP = 10_000;
-
-/**
- * Largest accepted `model.goalMaxActiveMinutes`: one week of active time.
- *
- * Active time accrues while the Goal stays active in a running process, so a
- * week of it is already far past any single authorization a user would grant
- * deliberately.
- */
-export const GOAL_MAX_ACTIVE_MINUTES_CAP = 7 * 24 * 60;
-
-/**
- * True for the values `normalizeGoalMaxTurns` honours: `0` and its alias `-1`
- * for no ceiling, or a positive integer up to `GOAL_MAX_TURNS_CAP`.
- */
-export function isValidGoalMaxTurns(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isInteger(value) &&
-    (value === -1 || (value >= 0 && value <= GOAL_MAX_TURNS_CAP))
-  );
-}
-
-/**
- * Resolves the operator's Goal turn budget to the grant the runtime arms.
- *
- * Unlike the token budget, the default is no ceiling: a turn budget is a
- * cadence a user asks for, not a runaway-spend guard every Goal needs, so an
- * absent or invalid setting arms nothing rather than falling back to a
- * number nobody chose. Direct Config embedders may use `0` or `-1` as an
- * opt-out; the CLI rejects `0` as a likely typo before this layer. The runtime
- * spells "arm nothing" as a non-finite grant.
- */
-export function normalizeGoalMaxTurns(value: unknown): number {
-  if (!isValidGoalMaxTurns(value) || value === -1 || value === 0) {
-    return Number.POSITIVE_INFINITY;
-  }
-  return value;
-}
-
-/**
- * True for the values `normalizeGoalMaxActiveMinutes` honours: `0` and its
- * alias `-1` for no ceiling, or a positive integer up to
- * `GOAL_MAX_ACTIVE_MINUTES_CAP`.
- */
-export function isValidGoalMaxActiveMinutes(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isInteger(value) &&
-    (value === -1 || (value >= 0 && value <= GOAL_MAX_ACTIVE_MINUTES_CAP))
-  );
-}
-
-/**
- * Resolves the host's Goal active-time budget to the grant the runtime arms,
- * in milliseconds. Defaults to no ceiling, exactly like
- * `normalizeGoalMaxTurns`.
- */
-export function normalizeGoalMaxActiveMinutes(value: unknown): number {
-  if (!isValidGoalMaxActiveMinutes(value) || value === -1 || value === 0) {
-    return Number.POSITIVE_INFINITY;
-  }
-  return value * 60_000;
-}
-
 function validateMaxToolCallsPerTurn(value: number | undefined): number {
   if (value == null) return 0;
   if (!Number.isInteger(value)) {
@@ -2500,6 +2360,8 @@ export interface SubSessionSpawnRequest {
    * absent means the caller's workspace. */
   workspace?: string;
   workspaceGeneration?: string;
+  /** A linked daemon to run it on; `workspace` names a workspace there. */
+  daemon?: string;
   /** The named workspace was selected under YOLO without one-time approval. */
   requiresYolo?: true;
   /** The authorization was automatic under AUTO and requires that mode still. */
@@ -2518,6 +2380,7 @@ export interface SubSessionWorkspaceBinding {
 
 export type SubSessionWorkspaceResolver = (
   workspace: string,
+  daemon?: string,
 ) => Promise<SubSessionWorkspaceBinding>;
 
 /** Result returned to the `create_sub_session` tool. `result` (the sub-session's
@@ -2624,6 +2487,7 @@ export type DerivedConfigOverrides = Partial<
     | 'getToolRegistry'
     | 'getPermissionManager'
     | 'getApprovalMode'
+    | 'getPlanExecutionMode'
     | 'getShouldAvoidPermissionPrompts'
     | 'getMcpServers'
     | 'getBareMode'
@@ -2687,39 +2551,48 @@ export function deriveApprovalModeConfig(
   const baseApprovalMode = base.getApprovalMode();
   const initialMode = getTrustedDerivedApprovalMode(base, mode);
   let autoOverrideAcquired = false;
+  const autoOverrideOwner = {};
   const acquireAutoOverride = () => {
-    if (autoOverrideAcquired || base.getApprovalMode() === ApprovalMode.AUTO) {
+    if (autoOverrideAcquired) {
       return;
     }
     if (options.hooks) {
       autoOverrideAcquired = options.hooks.acquireAutoApprovalOverride();
       return;
     }
-    base.getPermissionManager?.()?.stripDangerousRulesForAutoMode();
+    base
+      .getPermissionManager?.()
+      ?.stripDangerousRulesForAutoMode(autoOverrideOwner);
     autoOverrideAcquired = true;
   };
   const releaseAutoOverride = () => {
     if (!autoOverrideAcquired) return;
     if (options.hooks) {
       options.hooks.releaseAutoApprovalOverride();
-    } else if (base.getApprovalMode() !== ApprovalMode.AUTO) {
-      base.getPermissionManager?.()?.restoreDangerousRules();
+    } else {
+      base.getPermissionManager?.()?.restoreDangerousRules(autoOverrideOwner);
     }
     autoOverrideAcquired = false;
   };
 
   const derived = deriveConfig(base, {
     getApprovalMode: Config.prototype.getApprovalMode,
+    getPlanExecutionMode: Config.prototype.getPlanExecutionMode,
   });
   const state = derived as unknown as {
     approvalMode: ApprovalMode;
     prePlanMode?: ApprovalMode;
+    planExecutionMode?: ApprovalMode;
     approvalModeRevision: number;
     manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState;
     autoModeDenialState: AutoModeDenialState;
     permissionManager: PermissionManager | null;
   };
   state.approvalMode = initialMode;
+  state.planExecutionMode =
+    initialMode === ApprovalMode.PLAN
+      ? getToolApprovalMode(base, ToolNames.SHELL)
+      : undefined;
   state.prePlanMode =
     initialMode === ApprovalMode.PLAN
       ? baseApprovalMode === ApprovalMode.PLAN
@@ -2741,7 +2614,7 @@ export function deriveApprovalModeConfig(
       nextMode: ApprovalMode,
       setOptions?: Parameters<Config['setApprovalMode']>[1],
     ): void => {
-      const beforeMode = derived.getApprovalMode();
+      const beforePolicy = getToolApprovalMode(derived, ToolNames.SHELL);
       const hadOwnPermissionManager = Object.hasOwn(
         derived,
         'permissionManager',
@@ -2758,12 +2631,15 @@ export function deriveApprovalModeConfig(
         }
       }
 
-      const afterMode = derived.getApprovalMode();
-      if (beforeMode !== ApprovalMode.AUTO && afterMode === ApprovalMode.AUTO) {
+      const afterPolicy = getToolApprovalMode(derived, ToolNames.SHELL);
+      if (
+        beforePolicy !== ApprovalMode.AUTO &&
+        afterPolicy === ApprovalMode.AUTO
+      ) {
         acquireAutoOverride();
       } else if (
-        beforeMode === ApprovalMode.AUTO &&
-        afterMode !== ApprovalMode.AUTO
+        beforePolicy === ApprovalMode.AUTO &&
+        afterPolicy !== ApprovalMode.AUTO
       ) {
         releaseAutoOverride();
       }
@@ -2773,10 +2649,7 @@ export function deriveApprovalModeConfig(
     enumerable: true,
   });
 
-  if (
-    initialMode === ApprovalMode.AUTO &&
-    base.getApprovalMode() !== ApprovalMode.AUTO
-  ) {
+  if (getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO) {
     acquireAutoOverride();
   }
 
@@ -2802,6 +2675,7 @@ export function deriveAgentConfig(
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
     getPlanFilePath: options.getPlanFilePath,
+    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
     // The in-process agent can dequeue another message as soon as a round ends.
     requiresAgentToolSettlement: () => true,
     getFileService: () => fileService,
@@ -2822,24 +2696,6 @@ export function deriveAgentConfig(
     fileService,
     workspaceContext,
   };
-}
-
-/**
- * A subagent of an untrusted folder, or of a session-agents session (which
- * always asks, see `Config.markSessionAgentSession`), gets no privileged mode.
- */
-function getTrustedDerivedApprovalMode(
-  base: Config,
-  requestedMode: ApprovalMode,
-): ApprovalMode {
-  if (
-    (!base.isTrustedFolder() || base.isSessionAgentSession?.() === true) &&
-    requestedMode !== ApprovalMode.DEFAULT &&
-    requestedMode !== ApprovalMode.PLAN
-  ) {
-    return ApprovalMode.DEFAULT;
-  }
-  return requestedMode;
 }
 
 /**
@@ -2867,6 +2723,7 @@ export function deriveWorktreeConfig(
       requiresAgentToolSettlement: () => true,
     }),
     getProjectMemoryOwner: () => memoryOwner,
+    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
   });
@@ -3327,6 +3184,7 @@ export class Config {
   private readonly agentTeamEnabled: boolean = false;
   private readonly unifiedAgentLoopEnabled: boolean | undefined;
   private readonly eventBusAgentLoopEnabled: boolean | undefined;
+  private readonly streamingToolDispatch: boolean | undefined;
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
   private readonly agentCollaborationEnabled: boolean = false;
@@ -3520,6 +3378,9 @@ export class Config {
   private readonly approvalModeChangeListeners = new Set<
     (mode: ApprovalMode, prePlanMode: ApprovalMode | undefined) => void
   >();
+  // True on the Config that first claimed the process-global
+  // QWEN_CODE_SESSION_ID slot; only it may rotate that env in startNewSession.
+  private readonly ownsSessionEnvSlot: boolean = false;
   // True on the Config that claimed the process-global QWEN_CODE_MODEL slot
   // (first in this process); gates the global write in publishModelEnv so no
   // other instance updates it. Per-session publishing is not gated on it.
@@ -3562,6 +3423,7 @@ export class Config {
     if (!sessionEnvClaimed && process.env) {
       process.env['QWEN_CODE_SESSION_ID'] = this.sessionId;
       sessionEnvClaimed = true;
+      this.ownsSessionEnvSlot = true;
     }
     this.sessionData = params.sessionData;
     this.sessionRestoreProjectionSource = params.sessionRestoreProjectionSource;
@@ -3585,9 +3447,15 @@ export class Config {
     this.fileSystemService = new StandardFileSystemService();
     this.sandbox = params.sandbox;
     this.targetDir = path.resolve(params.targetDir);
+    const workspaceAnchorDir = params.storageTargetDir
+      ? path.resolve(params.storageTargetDir)
+      : this.targetDir;
     this.projectMemoryBaseDir = getMemoryBaseDir(this.sessionRuntimeBaseDir);
     this.plansDirectoryConfigured = Boolean(params.plansDirectory?.trim());
-    this.plansDir = Storage.getPlansDir(this.targetDir, params.plansDirectory);
+    this.plansDir = Storage.getPlansDir(
+      workspaceAnchorDir,
+      params.plansDirectory,
+    );
     this.explicitIncludeDirectories = Array.from(
       new Set(params.includeDirectories ?? []),
     );
@@ -3814,6 +3682,7 @@ export class Config {
     // from "explicitly off" and block a later per-surface default flip.
     this.unifiedAgentLoopEnabled = params.unifiedAgentLoopEnabled;
     this.eventBusAgentLoopEnabled = params.eventBusAgentLoopEnabled;
+    this.streamingToolDispatch = params.streamingToolDispatch;
     this.modelAvailabilityTracking = params.modelAvailabilityTracking ?? false;
     this.agentCollaborationEnabled = params.agentCollaborationEnabled ?? false;
     this.artifactEnabled = params.artifactEnabled ?? true;
@@ -3971,7 +3840,7 @@ export class Config {
     this.jsonSchema = params.jsonSchema;
     this.inputFile = params.inputFile;
     this.defaultFileEncoding = params.defaultFileEncoding;
-    this.storage = new Storage(this.targetDir, this.sessionRuntimeBaseDir);
+    this.storage = new Storage(workspaceAnchorDir, this.sessionRuntimeBaseDir);
     // Publish the project dir a subprocess needs to find this session's harness
     // records. It is derived from the session's *launch* cwd, so a subprocess
     // that has `cd`-ed elsewhere — which the /review skill explicitly does, into
@@ -4118,7 +3987,7 @@ export class Config {
       );
     }
     this.extensionManager = new ExtensionManager({
-      workspaceDir: this.targetDir,
+      workspaceDir: workspaceAnchorDir,
       enabledExtensionOverrides: this.overrideExtensions,
       isWorkspaceTrusted: this.isTrustedFolder(),
       locale: params.locale,
@@ -4944,6 +4813,9 @@ export class Config {
 
     this.permissionManager = new PermissionManager(this);
     this.permissionManager.initialize();
+    if (getToolApprovalMode(this, ToolNames.SHELL) === ApprovalMode.AUTO) {
+      this.permissionManager.stripDangerousRulesForAutoMode();
+    }
     this.debugLogger.debug('Permission manager initialized');
 
     // Load session subagents if they were provided before initialization
@@ -5100,7 +4972,8 @@ export class Config {
           // subdir, not the repo root) always early-returned and the
           // sweep was permanently a no-op. Fast-bail still happens, just
           // against the *correct* directory.
-          const root = findGitRoot(this.targetDir) ?? this.targetDir;
+          const anchorRoot = this.storage.getProjectRoot();
+          const root = findGitRoot(anchorRoot) ?? anchorRoot;
           const worktreeRoot = this.getWorktreeRoot();
           const worktreesDir = resolveWorktreeRootPath(root, worktreeRoot);
           try {
@@ -6905,17 +6778,25 @@ export class Config {
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
-    // Unconditional: startNewSession is only called on the canonical Config
-    // instance (the one that already claimed via sessionEnvClaimed), so this
-    // correctly updates the env var to reflect the new active session.
-    if (process.env) {
+    // Only the Config that claimed the process-global slot outside any daemon
+    // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon
+    // sessions resolve their id via `sessionIdContext` so rotating one session
+    // must not clobber the process-wide fallback seen by sibling sessions.
+    if (
+      this.ownsSessionEnvSlot &&
+      process.env &&
+      sessionIdContext.getStore() === undefined
+    ) {
       process.env['QWEN_CODE_SESSION_ID'] = this.sessionId;
     }
-    // Re-key the per-session model registry onto the new session id. Without
-    // this the entry stays keyed on the outgoing id, so after /clear (or
-    // /reset, /new, /resume) a non-owner Config's subprocesses resolve the
-    // model by the new id, miss, and fall back to another session's value.
-    // Drop the orphaned entry too — shutdown only unregisters the current id.
+    // Re-key the per-session project-dir and model registries onto the new
+    // session id, else after /clear (/reset, /new, /resume) subprocesses of a
+    // non-owner Config miss and fall back to a sibling's values. Drop the
+    // orphaned entries too: shutdown only unregisters the current id.
+    if (this.sessionProjectDirRegistered) {
+      unregisterSessionProjectDir(previousSessionId);
+      registerSessionProjectDir(this.sessionId, this.storage.getProjectDir());
+    }
     unregisterSessionModel(previousSessionId);
     this.publishModelEnv();
     this.sessionData = sessionData;
@@ -7288,11 +7169,10 @@ export class Config {
         // folder this session left. Unlike the /clear path, `name`
         // follows: it is derived from the directory's basename, which is
         // exactly what changed here.
+        const projectRoot = this.storage.getProjectRoot();
+        const name = deriveSessionName(workDir, sessionId);
         await patchSessionRecord(
-          {
-            cwd: workDir,
-            name: deriveSessionName(workDir, sessionId),
-          },
+          { cwd: workDir, projectRoot, name },
           this.sessionRegistrySlot,
         );
       });
@@ -7990,10 +7870,11 @@ export class Config {
 
   /**
    * Return a higher-priority static DashScope knob that shadows the current
-   * global effort on the tiered-effort Qwen families (qwen3.8-max, the
-   * invitation-only latest-series previews, and qwen4), so interactive
-   * callers can report the effective outcome instead of confirming a tier
-   * that will not reach the wire. The provider resolves extra_body before
+   * global effort on the tiered-effort Qwen families — whatever
+   * `isTieredEffortWireModel` accepts, unless a configured reasoning protocol
+   * overrides it — so interactive callers can report the effective outcome
+   * instead of confirming a tier that will not reach the wire. The provider
+   * resolves extra_body before
    * samplingParams before the unified reasoning setting; same-layer explicit
    * effort still wins budget.
    */
@@ -8563,6 +8444,7 @@ export class Config {
     return [
       `${this.sessionId}.jsonl`,
       `${this.sessionId}.prompt-time.json`,
+      `${this.sessionId}${SESSION_RECENCY_SUFFIX}`,
       `${this.sessionId}.runtime.json`,
       `${this.sessionId}.worktree.json`,
       `${this.sessionId}.pr.json`,
@@ -9480,20 +9362,20 @@ export class Config {
     const mcpServers = { ...(this.mcpServers || {}) };
     const extensions = this.getActiveExtensions();
     for (const extension of extensions) {
-      Object.entries(extension.config.mcpServers || {}).forEach(
-        ([key, server]) => {
-          if (mcpServers[key]) return;
-          mcpServers[key] = {
-            ...server,
-            extensionName: extension.config.name,
-            ...(extension.artifactGeneration !== undefined
-              ? {
-                  extensionArtifactRevision: `${extension.id}:${extension.artifactGeneration}`,
-                }
-              : {}),
-          };
-        },
-      );
+      Object.entries(
+        this.extensionManager.getRuntimeMcpServers(extension) ?? {},
+      ).forEach(([key, server]) => {
+        if (mcpServers[key]) return;
+        mcpServers[key] = {
+          ...server,
+          extensionName: extension.config.name,
+          ...(extension.artifactGeneration !== undefined
+            ? {
+                extensionArtifactRevision: `${extension.id}:${extension.artifactGeneration}`,
+              }
+            : {}),
+        };
+      });
     }
 
     // T2.8 — runtime layer wins over settings + extensions (shadow semantics)
@@ -10637,24 +10519,45 @@ export class Config {
     }
     const previousMode = this.approvalMode;
     const previousExecutionMode = this.planExecutionMode;
+    const previousPolicy = previousExecutionMode ?? this.getPrePlanMode();
+    const policyChanged =
+      enabled &&
+      previousMode === ApprovalMode.PLAN &&
+      previousPolicy !== executionMode;
     if (enabled) this.planExecutionMode = executionMode;
     try {
       this.setApprovalMode(enabled ? ApprovalMode.PLAN : executionMode);
+      if (policyChanged) {
+        Config.prototype.updateAutoModePermissionRules.call(
+          this,
+          previousPolicy,
+          executionMode,
+        );
+        this.autoModeDenialState = resetDenialState();
+        this.approvalModeRevision++;
+      }
     } catch (error) {
       this.planExecutionMode = previousExecutionMode;
       throw error;
     }
-    if (
-      enabled &&
-      previousMode === ApprovalMode.PLAN &&
-      previousExecutionMode !== executionMode
-    ) {
+    if (policyChanged) {
       this.notifyApprovalModeChangeListeners();
     }
   }
 
   getApprovalModeRevision(): number {
     return this.approvalModeRevision;
+  }
+
+  private updateAutoModePermissionRules(
+    previous: ApprovalMode,
+    next: ApprovalMode,
+  ): void {
+    if (next === ApprovalMode.AUTO && previous !== ApprovalMode.AUTO) {
+      this.permissionManager?.stripDangerousRulesForAutoMode();
+    } else if (previous === ApprovalMode.AUTO && next !== ApprovalMode.AUTO) {
+      this.permissionManager?.restoreDangerousRules();
+    }
   }
 
   private getManualPlanExitNoticeEventState(): ManualPlanExitNoticeEventState {
@@ -10737,13 +10640,19 @@ export class Config {
     // mode changes (the strip will happen via initialize for AUTO-default
     // sessions).
     const fromMode = this.approvalMode;
-    if (this.permissionManager) {
-      if (mode === ApprovalMode.AUTO && fromMode !== ApprovalMode.AUTO) {
-        this.permissionManager.stripDangerousRulesForAutoMode();
-      } else if (fromMode === ApprovalMode.AUTO && mode !== ApprovalMode.AUTO) {
-        this.permissionManager.restoreDangerousRules();
-      }
-    }
+    const previousPolicy = getToolApprovalMode(this, ToolNames.SHELL);
+    const nextPolicy =
+      mode === ApprovalMode.PLAN
+        ? (this.getPlanExecutionMode?.() ??
+          (fromMode === ApprovalMode.PLAN
+            ? (this.getPrePlanMode?.() ?? ApprovalMode.DEFAULT)
+            : fromMode))
+        : mode;
+    Config.prototype.updateAutoModePermissionRules.call(
+      this,
+      previousPolicy,
+      nextPolicy,
+    );
     // Update all mode bookkeeping only after fallible transition work has
     // succeeded, so callers never observe a partially applied mode change.
     let noticeEvent =
@@ -10878,11 +10787,13 @@ export class Config {
   private getPlansAnchorTargetDir(): string {
     // The canonical Config owns `plansDirectoryConfigured`; a derived
     // Config that owns it is its own anchor. Otherwise walk the prototype
-    // chain to the plans-owning base.
+    // chain to the plans-owning base. Use `storage.getProjectRoot()` so a
+    // session started directly in a worktree keeps its plans anchored to
+    // the admission workspace (`storageTargetDir ?? targetDir`).
     if (
       Object.prototype.hasOwnProperty.call(this, 'plansDirectoryConfigured')
     ) {
-      return this.targetDir;
+      return this.storage.getProjectRoot();
     }
     let current: object | null = Object.getPrototypeOf(this);
     while (current !== null && current !== Config.prototype) {
@@ -10892,11 +10803,11 @@ export class Config {
           'plansDirectoryConfigured',
         )
       ) {
-        return (current as Config).targetDir;
+        return (current as Config).storage.getProjectRoot();
       }
       current = Object.getPrototypeOf(current);
     }
-    return this.targetDir;
+    return this.storage.getProjectRoot();
   }
 
   private assertPlansDirWithinTargetDir(): void {
@@ -11362,7 +11273,7 @@ export class Config {
   getCronScheduler(): CronScheduler {
     if (!this.cronScheduler) {
       this.cronScheduler = new CronScheduler(
-        this.getProjectRoot(),
+        this.storage.getProjectRoot(),
         this.getCronRecurringMaxAgeDays() * 24 * 60 * 60 * 1000,
         // Gates run with this session's cwd, environment and permission
         // state — in the daemon that is the ACP child's, not the daemon's.
@@ -11420,23 +11331,15 @@ export class Config {
   }
 
   isUnifiedAgentLoopEnabled(surface: AgentLoopSurface): boolean {
-    return resolveAgentLoopSwitch({
-      env: process.env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'],
-      setting: this.unifiedAgentLoopEnabled,
-      surface,
-      surfaceDefault: UNIFIED_SURFACE_DEFAULTS[surface],
-      variable: 'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-    });
+    return resolveUnifiedAgentLoop(this.unifiedAgentLoopEnabled, surface);
   }
 
   isEventBusAgentLoopEnabled(surface: AgentLoopSurface): boolean {
-    return resolveAgentLoopSwitch({
-      env: process.env['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'],
-      setting: this.eventBusAgentLoopEnabled,
-      surface,
-      surfaceDefault: EVENT_BUS_SURFACE_DEFAULTS[surface],
-      variable: 'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
-    });
+    return resolveEventBusAgentLoop(this.eventBusAgentLoopEnabled, surface);
+  }
+
+  isStreamingToolDispatchEnabled(): boolean {
+    return resolveStreamingToolDispatch(this.streamingToolDispatch);
   }
 
   /** Whether the caller needs tool settlement before it reuses the agent or workspace. */

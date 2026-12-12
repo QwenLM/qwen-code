@@ -11,13 +11,13 @@ import {
   writeSync,
 } from 'node:fs';
 import * as path from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   isSameProcess,
   readLocalBootId,
   readPidNamespaceId,
   readProcStartToken,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/process-liveness.js';
 import { withChannelPidfileLock } from './pidfile-lock.js';
 
 export interface ServiceInfoWorker {

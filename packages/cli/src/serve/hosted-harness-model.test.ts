@@ -16,6 +16,9 @@ import {
   type LlmPreparedRequestCallback,
 } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import * as agentLoop from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import * as sessionTracing from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
+import * as telemetrySdk from '@qwen-code/qwen-code-core/telemetry/sdk.js';
+import type { Span } from '@opentelemetry/api';
 import { createHash } from 'node:crypto';
 import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
@@ -2901,6 +2904,7 @@ describe('Hosted Harness model boundary', () => {
       });
       const textDeltas = {
         delta: vi.fn(),
+        flush: vi.fn(async () => undefined),
         retract: vi.fn(async () => undefined),
       };
       hooks.fire.mockImplementation(async (event) =>
@@ -2958,6 +2962,7 @@ describe('Hosted Harness model boundary', () => {
     );
     const textDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await expect(
@@ -3045,6 +3050,7 @@ describe('Hosted Harness model boundary', () => {
     const hooks = hostedHooks([HookEventName.Notification]);
     const textDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await runHostedHarnessTextTurn({
@@ -3843,6 +3849,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3873,6 +3880,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3891,6 +3899,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3913,6 +3922,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3924,7 +3934,7 @@ describe('Hosted Harness resume and retraction', () => {
     expect(textDeltas.retract).toHaveBeenCalledOnce();
   });
 
-  it('commits every Content chunk through the delta stream as it arrives', async () => {
+  it('passes every Content chunk to the delta stream as it arrives', async () => {
     config([
       { type: LlmEventType.Content, value: 'chunk one' },
       { type: LlmEventType.Content, value: ' and two' },
@@ -3932,6 +3942,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async (_text: string) => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3943,6 +3954,47 @@ describe('Hosted Harness resume and retraction', () => {
       ' and two',
     ]);
   });
+
+  it.each(['success', 'model error', 'model error and a failed commit'])(
+    'flushes buffered text before the attempt completes: %s',
+    async (outcome) => {
+      const order: string[] = [];
+      config([
+        { type: LlmEventType.Content, value: 'answer' },
+        outcome === 'success'
+          ? { type: LlmEventType.Finished }
+          : {
+              type: LlmEventType.Error,
+              value: { error: { message: 'provider failed' } },
+            },
+      ]);
+      const textDeltas = {
+        delta: vi.fn(async () => undefined),
+        flush: vi.fn(async () => {
+          order.push('flush');
+          if (outcome === 'model error and a failed commit')
+            throw new Error('store failed');
+        }),
+        retract: vi.fn(async () => undefined),
+      };
+      const complete = vi.fn(async (finished: boolean) => {
+        order.push(`complete:${finished}`);
+      });
+      const turn = runHostedHarnessTextTurn({
+        ...input,
+        textDeltas,
+        modelScope: {
+          bindBudget: vi.fn(),
+          evaluate: vi.fn(),
+          diagnosticsEnabled: false,
+          beginMainAttempt: vi.fn().mockResolvedValue(complete),
+        },
+      });
+      if (outcome === 'success') await turn;
+      else await expect(turn).rejects.toThrow('provider failed');
+      expect(order).toEqual(['flush', `complete:${outcome === 'success'}`]);
+    },
+  );
 });
 
 it('uses the unique configured route for a definition model', async () => {
@@ -4408,6 +4460,34 @@ describe('createHostedLoopFireClassifier', () => {
 describe('Hosted model-round-only migration parity (#17248)', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it.each([false, true])(
+    'hands the route interaction span to the model call (unified loop: %s)',
+    async (unified) => {
+      const span = {} as Span;
+      const active = vi
+        .spyOn(sessionTracing, 'getActiveInteractionSpan')
+        .mockImplementation((promptId) =>
+          promptId === input.promptId ? span : undefined,
+        );
+      try {
+        const model = config([
+          { type: LlmEventType.Content, value: 'done' },
+          { type: LlmEventType.Finished },
+        ]);
+        state.config['isUnifiedAgentLoopEnabled'] = () => unified;
+        await runHostedHarnessTextTurn(input);
+        expect(model.sendOptions).toEqual([
+          expect.objectContaining({
+            type: SendMessageType.UserQuery,
+            interactionSpan: span,
+          }),
+        ]);
+      } finally {
+        active.mockRestore();
+      }
+    },
+  );
+
   it('runs the shared round with the setting on and matches the legacy text round', async () => {
     const events = [
       { type: LlmEventType.Content, value: 'hello ' },
@@ -4488,6 +4568,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
     ];
     const offDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     config(events);
@@ -4497,6 +4578,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
     });
     const onDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     config(events);
@@ -4564,6 +4646,223 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
       expect(replay.mock.calls[0][3]).toBe(prepared);
     } finally {
       replay.mockRestore();
+    }
+  });
+});
+
+describe('Hosted Harness interaction span telemetry attributes', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function recordingSpan() {
+    const attrs: Record<string, unknown> = {};
+    const span = {
+      setAttribute: vi.fn((key: string, value: unknown) => {
+        attrs[key] = value;
+      }),
+    } as unknown as Span;
+    return { span, attrs };
+  }
+
+  it.each([false, true])(
+    'populates model, user id, input/output messages, and forwards config to toolTurn (unified loop: %s)',
+    async (unified) => {
+      const { span, attrs } = recordingSpan();
+      const active = vi
+        .spyOn(sessionTracing, 'getActiveInteractionSpan')
+        .mockImplementation((promptId) =>
+          promptId === input.promptId ? span : undefined,
+        );
+      const sdkInit = vi
+        .spyOn(telemetrySdk, 'isTelemetrySdkInitialized')
+        .mockReturnValue(true);
+      try {
+        config([
+          { type: LlmEventType.Content, value: 'hello ' },
+          { type: LlmEventType.Content, value: 'world' },
+          {
+            type: LlmEventType.Finished,
+            value: { reason: 'STOP', usageMetadata: undefined },
+          },
+        ]);
+        state.config['isUnifiedAgentLoopEnabled'] = () => unified;
+        state.config['getModel'] = () => 'qwen3.5-plus';
+        state.config['getTelemetryUserId'] = () => 'user-42';
+        state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
+        state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () =>
+          4096;
+        const setTelemetryConfig = vi.fn();
+        const toolTurn = {
+          execute: vi.fn(async () => []),
+          consumeResults: vi.fn(async () => undefined),
+          declarations: vi.fn(async () => []),
+          setTelemetryConfig,
+        };
+
+        await runHostedHarnessTextTurn({ ...input, toolTurn });
+
+        expect(setTelemetryConfig).toHaveBeenCalledWith(state.config);
+        expect(attrs['qwen-code.model']).toBe('qwen3.5-plus');
+        expect(attrs['gen_ai.user.id']).toBe('user-42');
+        expect(JSON.parse(attrs['gen_ai.input.messages'] as string)).toEqual([
+          {
+            role: 'user',
+            parts: [{ type: 'text', content: 'hello' }],
+          },
+        ]);
+        expect(JSON.parse(attrs['gen_ai.output.messages'] as string)).toEqual([
+          {
+            role: 'assistant',
+            parts: [{ type: 'text', content: 'hello world' }],
+            finish_reason: 'stop',
+          },
+        ]);
+      } finally {
+        active.mockRestore();
+        sdkInit.mockRestore();
+      }
+    },
+  );
+
+  it('omits input messages on tool-result resume and omits output when suppressed or without finish reason', async () => {
+    const { span, attrs } = recordingSpan();
+    const active = vi
+      .spyOn(sessionTracing, 'getActiveInteractionSpan')
+      .mockReturnValue(span);
+    const sdkInit = vi
+      .spyOn(telemetrySdk, 'isTelemetrySdkInitialized')
+      .mockReturnValue(true);
+    try {
+      config([
+        { type: LlmEventType.Content, value: 'resumed reply' },
+        {
+          type: LlmEventType.Finished,
+          value: { reason: undefined, usageMetadata: undefined },
+        },
+      ]);
+      state.config['getModel'] = () => 'qwen3.5-plus';
+      state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
+      state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () => 4096;
+
+      await runHostedHarnessTextTurn({
+        ...input,
+        resumeFromToolResults: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'read_file',
+              response: { output: 'ok' },
+            },
+          },
+        ],
+      });
+
+      expect(attrs['qwen-code.model']).toBe('qwen3.5-plus');
+      expect(attrs['gen_ai.input.messages']).toBeUndefined();
+      expect(attrs['gen_ai.output.messages']).toBeUndefined();
+
+      const suppressed = recordingSpan();
+      active.mockReturnValue(suppressed.span);
+      config([
+        { type: LlmEventType.Content, value: 'hidden reply' },
+        {
+          type: LlmEventType.Finished,
+          value: { reason: 'STOP', usageMetadata: undefined },
+        },
+      ]);
+      state.config['getModel'] = () => 'qwen3.5-plus';
+      state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
+      state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () => 4096;
+      const hooks = hostedHooks([HookEventName.MessageDisplay]);
+      hooks.fire.mockImplementation(async (event) =>
+        event === HookEventName.MessageDisplay
+          ? { suppressOutput: true }
+          : undefined,
+      );
+
+      await runHostedHarnessTextTurn({ ...input, hooks: hooks.session });
+
+      expect(
+        JSON.parse(suppressed.attrs['gen_ai.input.messages'] as string),
+      ).toEqual([
+        {
+          role: 'user',
+          parts: [{ type: 'text', content: 'hello' }],
+        },
+      ]);
+      expect(suppressed.attrs['gen_ai.output.messages']).toBeUndefined();
+    } finally {
+      active.mockRestore();
+      sdkInit.mockRestore();
+    }
+  });
+
+  it('resets finish reason on retry and reflects fallback model on completion', async () => {
+    const { span, attrs } = recordingSpan();
+    const active = vi
+      .spyOn(sessionTracing, 'getActiveInteractionSpan')
+      .mockReturnValue(span);
+    const sdkInit = vi
+      .spyOn(telemetrySdk, 'isTelemetrySdkInitialized')
+      .mockReturnValue(true);
+    try {
+      // Retry without a new finish reason must not carry over an earlier reason.
+      config([
+        { type: LlmEventType.Content, value: 'partial' },
+        {
+          type: LlmEventType.Finished,
+          value: { reason: 'MAX_TOKENS', usageMetadata: undefined },
+        },
+        { type: LlmEventType.Retry },
+        { type: LlmEventType.Content, value: 'retried answer' },
+        {
+          type: LlmEventType.Finished,
+          value: { reason: undefined, usageMetadata: undefined },
+        },
+      ]);
+      state.config['getModel'] = () => 'primary-model';
+      state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
+      state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () => 4096;
+
+      await runHostedHarnessTextTurn(input);
+      expect(attrs['gen_ai.output.messages']).toBeUndefined();
+
+      let currentModel = 'primary-model';
+      const fallback = recordingSpan();
+      active.mockReturnValue(fallback.span);
+      const model = config([]);
+      model.sendMessageStream.mockImplementation(async function* () {
+        yield { type: LlmEventType.Content, value: 'partial' };
+        yield {
+          type: LlmEventType.Finished,
+          value: { reason: 'MAX_TOKENS', usageMetadata: undefined },
+        };
+        currentModel = 'fallback-model';
+        yield { type: LlmEventType.ModelFallback, toModel: 'fallback-model' };
+        yield { type: LlmEventType.Content, value: 'recovered answer' };
+        yield {
+          type: LlmEventType.Finished,
+          value: { reason: 'STOP', usageMetadata: undefined },
+        };
+      });
+      state.config['getModel'] = () => currentModel;
+      state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
+      state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () => 4096;
+
+      await runHostedHarnessTextTurn(input);
+
+      expect(fallback.attrs['qwen-code.model']).toBe('fallback-model');
+      expect(
+        JSON.parse(fallback.attrs['gen_ai.output.messages'] as string),
+      ).toEqual([
+        {
+          role: 'assistant',
+          parts: [{ type: 'text', content: 'recovered answer' }],
+          finish_reason: 'stop',
+        },
+      ]);
+    } finally {
+      active.mockRestore();
+      sdkInit.mockRestore();
     }
   });
 });

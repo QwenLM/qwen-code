@@ -9,6 +9,15 @@ name: 'Approval gate'
 # merge_group passes through once PR-stage checks have already admitted the PR.
 on:
   workflow_call:
+    inputs:
+      pr:
+        description: 'Open fork PR identified by scheduled reconciliation'
+        type: 'string'
+        required: false
+      head_sha:
+        description: 'Observed head for the fallback status if the PR lookup fails'
+        type: 'string'
+        required: false
     secrets:
       CI_BOT_PAT:
         required: false
@@ -28,6 +37,7 @@ on:
 permissions:
   contents: 'read'
   pull-requests: 'read'
+  issues: 'read'
   statuses: 'write'
 
 defaults:
@@ -37,23 +47,14 @@ defaults:
 jobs:
   gate:
     name: 'Evaluate approvals'
-    # Share the same queue across automatic and manual triggers. Job-level
-    # concurrency keeps replacement of a pending evaluation local to the gate.
+    # Automatic triggers writing the same status share a queue. A manual
+    # dispatch only supplies a PR number and still runs the full head check.
     concurrency:
       group: >-
         ${{ github.event_name == 'merge_group'
           && format('Approval gate merge-group {0}', github.event.merge_group.head_sha)
-          || (github.event_name == 'pull_request_target'
-            && format('Approval gate #{0}', github.event.pull_request.number)
-            || (github.event_name == 'workflow_dispatch'
-              && format('Approval gate #{0}', github.event.inputs.pr)
-              || (github.event.workflow_run.conclusion != 'skipped'
-                && github.event.workflow_run.conclusion != 'action_required'
-                && (startsWith(github.event.workflow_run.display_title, 'Approval gate #')
-                  && github.event.workflow_run.display_title
-                  || (github.event.workflow_run.pull_requests[0].number != null
-                    && format('Approval gate #{0}', github.event.workflow_run.pull_requests[0].number)))
-                || format('approval-gate-ignored-{0}', github.run_id)))) }}
+          || format('Approval gate {0}', github.event.pull_request.head.sha
+            || github.event.workflow_run.head_sha || inputs.head_sha || inputs.pr) }}
       cancel-in-progress: false
     if: >-
       ${{ github.event_name != 'workflow_run'
@@ -61,15 +62,63 @@ jobs:
           && github.event.workflow_run.conclusion != 'action_required'
           && (startsWith(github.event.workflow_run.display_title, 'Approval gate #')
             || github.event.workflow_run.pull_requests[0].number != null)) }}
-    runs-on: 'ubuntu-latest'
+    # A handful of API calls: runner-queue time, not the work, dominates how
+    # long an approval takes to merge. Route to the persistent ECS pool and
+    # keep hosted as the kill-switch fallback, like the triage jobs. The
+    # kill-switch only affects events that land after the flag flips; a dry
+    # label (zero registered ecs-qwen runners) leaves already-queued runs
+    # stuck, so recovery is cancel + re-run — the required check will not
+    # self-heal.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     steps:
+      - name: 'Restore workspace ownership'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          set -uo pipefail
+          RUNNER_UID="$(id -u)"
+          RUNNER_GID="$(id -g)"
+          if [ "$RUNNER_UID" != "0" ]; then
+            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
+          fi
+          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
+          echo "GIT_CONFIG_GLOBAL=/dev/null" >> "${GITHUB_ENV}"
+          echo "GIT_CONFIG_SYSTEM=/dev/null" >> "${GITHUB_ENV}"
+
       - name: 'Checkout trusted scripts'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        env:
+          # Mirrors the git/HOME checkout-hardening contract from
+          # qwen-pr-safety-precheck.yml: pin the system PATH and neutralise
+          # host/global git config, hooks, fsmonitor, templates, and
+          # repo-location overrides so a reused persistent workspace cannot
+          # hijack git or execute planted hooks during this checkout.
+          PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+          HOME: '/dev/null'
+          GIT_CONFIG_GLOBAL: '/dev/null'
+          GIT_CONFIG_SYSTEM: '/dev/null'
+          GIT_CONFIG_COUNT: '3'
+          GIT_CONFIG_KEY_0: 'core.hooksPath'
+          GIT_CONFIG_VALUE_0: '/dev/null'
+          GIT_CONFIG_KEY_1: 'core.fsmonitor'
+          GIT_CONFIG_VALUE_1: 'false'
+          GIT_CONFIG_KEY_2: 'safe.directory'
+          GIT_CONFIG_VALUE_2: '${{ github.workspace }}'
+          GIT_CONFIG_PARAMETERS: ''
+          GIT_EXEC_PATH: ''
+          GIT_TEMPLATE_DIR: '/dev/null'
+          GIT_DIR: '${{ github.workspace }}/.git'
+          GIT_WORK_TREE: '${{ github.workspace }}'
         with:
           ref: '${{ github.event.repository.default_branch }}'
           sparse-checkout: '.github/scripts'
           persist-credentials: false
+          set-safe-directory: false
 
       - name: 'Post approval status'
         env:
@@ -80,8 +129,28 @@ jobs:
           PERMISSION_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           EVENT_NAME: '${{ github.event_name }}'
           EVENT_PR: '${{ github.event.pull_request.number }}'
-          EVENT_HEAD_SHA: '${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}'
+          EVENT_HEAD_SHA: '${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.head_sha }}'
           EVENT_WORKFLOW_RUN_PR: '${{ github.event.workflow_run.pull_requests[0].number }}'
-          DISPATCH_PR: '${{ github.event.inputs.pr }}'
+          DISPATCH_PR: '${{ inputs.pr }}'
           SIGNAL_TITLE: '${{ github.event.workflow_run.display_title }}'
-        run: 'node .github/scripts/approval-gate.mjs "${GITHUB_REPOSITORY}"'
+        run: |-
+          set -euo pipefail
+          # Harden gh against the pool's shared, writable HOME config. This job
+          # runs on the persistent ecs-qwen pool; a planted ~/.config/gh
+          # (http_unix_socket) would otherwise receive the credentials below —
+          # PERMISSION_TOKEN in particular — and could forge the collaborator
+          # permission this gate counts approvals with.
+          export GH_HOST=github.com
+          # `export VAR="$(...)"` reports export's status, not the
+          # substitution's: a failing mktemp must abort the step (the gate
+          # fails closed), not continue with an empty GH_CONFIG_DIR that gh
+          # treats as unset — falling back to the shared config.
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/approval-gate-gh-config.XXXXXX")"; then
+            echo "::error::could not create gh config dir; refusing to run gh without reroute hardening"
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          # RUNNER_TEMP survives between jobs on the persistent pool; do not
+          # leave the minted config dir behind.
+          trap 'rm -rf "$GH_CONFIG_DIR"' EXIT
+          node .github/scripts/approval-gate.mjs "${GITHUB_REPOSITORY}"

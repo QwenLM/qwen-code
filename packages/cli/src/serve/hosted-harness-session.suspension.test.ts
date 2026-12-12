@@ -15,6 +15,7 @@ import {
   setupHostedTextSession,
   state,
   store,
+  wakeDeps,
 } from './hosted-harness-session.test-helper.js';
 import {
   sleep,
@@ -852,12 +853,28 @@ describe('idle suspension', () => {
       .expect(202);
     // A running Turn and a prompt delivered for its Session count once.
     expect(turnSlots()).toBe(1);
-    expect(turnSlots(SESSION_ID.toUpperCase())).toBe(1);
+    expect(turnSlots(SESSION_ID)).toBe(1);
     expect(turnSlots('other')).toBe(0);
     release();
     await vi.waitFor(() => expect(turnSlots()).toBe(2), {
       timeout: settleTimeoutMs(),
     });
+  });
+
+  it('counts a Session whose recovered Turn waits to be driven, whatever the case Java names it in', async () => {
+    const server = await app(false, undefined, true, { maxTurns: 2 });
+    const turnSlots = turnSlotsOf(server);
+    const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    await headers(supertest(server).post('/session'))
+      .send({ sessionId, sessionScope: 'thread', managedSessionStore: store() })
+      .expect(200);
+    expect(turnSlots()).toBe(2);
+    (
+      wakeDeps.last as { session: { recoveredTurn?: string } }
+    ).session.recoveredTurn = randomUUID();
+    expect(turnSlots()).toBe(1);
+    // A prompt delivered for it counts once, though Java may name it in another case.
+    expect(turnSlots(sessionId.toUpperCase())).toBe(1);
   });
 
   it('reports no Turn slots to hold prompts for without a limit or while draining', async () => {
