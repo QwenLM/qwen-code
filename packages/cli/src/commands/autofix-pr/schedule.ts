@@ -70,7 +70,7 @@ export function scheduledTask(
   if (!SESSION_ID_RE.test(state.sessionId)) {
     throw new Error(
       state.sessionId === ''
-        ? `PR #${state.prNumber} was prepared outside a Qwen Code session; a watch needs one (use --once).`
+        ? `PR #${state.prNumber} was prepared outside a Qwen Code session; a watch needs one (use --once or --audit).`
         : `the session id ${JSON.stringify(state.sessionId)} cannot be named in a command as it is.`,
     );
   }
@@ -87,7 +87,9 @@ export function scheduledTask(
     prompt:
       `Run /autofix-pr tick ${repo}#${state.prNumber}` +
       (watch.task ? ` --task ${watch.task}` : '') +
+      (state.inPlace ? ' --in-place' : '') +
       (watch.reply ? '' : ' --no-reply') +
+      (watch.resolve === false ? ' --no-resolve' : '') +
       (watch.instructions ? ` -- ${watch.instructions}` : ''),
     ...(daemon
       ? { durable: true as const, sessionMode: 'current' as const }
@@ -122,6 +124,7 @@ export interface ScheduleArgs {
   pr: number;
   every?: number;
   noReply?: boolean;
+  noResolve?: boolean;
   /** Read the instructions from the watch's instructions file. */
   instructions?: boolean;
   /** Schedule the task recorded already again, for a session that took the
@@ -135,7 +138,10 @@ export function runSchedule(
   const paths = autofixPrPaths(resolveWatchRoot(args.pr), args.pr);
   if (
     args.again &&
-    (args.every !== undefined || args.noReply || args.instructions)
+    (args.every !== undefined ||
+      args.noReply ||
+      args.noResolve ||
+      args.instructions)
   ) {
     throw new TypeError(
       '--again schedules the task recorded already; it takes no other option.',
@@ -156,36 +162,47 @@ export function runSchedule(
     // A watch `cleanup` ended is started again by a start, not here.
     assertWatching(state);
     assertNoFixInFlight(paths, args.pr);
-    if (state.inPlace) {
+    // One-shot --in-place starts never consented to scheduled rounds; require
+    // `prepare --in-place --watch` (or an already-scheduled in-place watch).
+    if (state.inPlace && state.inPlaceWatch !== true && !state.watch) {
       throw new Error(
-        `PR #${args.pr} is an in-place watch: its rounds run only when you ask (/autofix-pr ${args.pr} --in-place); there is no scheduled task.`,
+        `PR #${args.pr} is a one-shot in-place watch; start a scheduled watch with \`/autofix-pr ${args.pr} --in-place --watch\`.`,
       );
     }
     // Running someone else's code with the user's credentials in reach is
-    // confirmed for one round at a time (`--once`), never for a watch; a
-    // state that does not say the author can push is no permission either.
+    // confirmed for one round at a time (`--once` / `--audit` / one-shot
+    // `--in-place`), never for a watch; a state that does not say the author
+    // can push is no permission either.
     if (state.authorCanPush !== true) {
+      const hint = state.inPlace
+        ? 'only --once, --audit, or a one-shot --in-place (without --watch or --every)'
+        : 'only --once or --audit';
       throw new Error(
-        `PR #${args.pr}'s author cannot push to the repository; only --once is available for it.`,
+        `PR #${args.pr}'s author cannot push to the repository; ${hint} is available for it.`,
       );
     }
     let options: Omit<AutofixPrWatchOptions, 'task'>;
     if (args.again) {
       if (!state.watch) {
+        const start = state.inPlace
+          ? `/autofix-pr ${args.pr} --in-place --watch`
+          : `/autofix-pr ${args.pr}`;
         throw new Error(
-          `PR #${args.pr} has no scheduled task recorded; start the watch again with /autofix-pr ${args.pr}.`,
+          `PR #${args.pr} has no scheduled task recorded; start the watch again with ${start}.`,
         );
       }
       // Field by field: nothing else the file holds reaches the task.
       options = {
         every: state.watch.every,
         reply: state.watch.reply,
+        resolve: state.watch.resolve ?? true,
         instructions: state.watch.instructions,
       };
     } else {
       options = {
         every,
         reply: !args.noReply,
+        resolve: !args.noResolve,
         instructions,
       };
     }
@@ -198,7 +215,8 @@ export function runSchedule(
     // Checked before anything is recorded: a task that cannot be made is
     // not one to start again.
     const task = scheduledTask(state, watch, inDaemonSession());
-    writeState(paths.statePath, { ...state, watch });
+    const { lastWatch: _replaced, ...restState } = state;
+    writeState(paths.statePath, { ...restState, watch });
     return { ...task, ...watch };
   });
 }
@@ -225,6 +243,12 @@ export const scheduleCommand: CommandModule = {
         describe:
           'Rounds post their replies; --no-reply records what they handled without posting',
       })
+      .option('resolve', {
+        type: 'boolean',
+        default: true,
+        describe:
+          'Rounds resolve review threads they fixed; --no-resolve leaves them open',
+      })
       .option('instructions', {
         type: 'boolean',
         default: false,
@@ -245,6 +269,7 @@ export const scheduleCommand: CommandModule = {
           every:
             argv['every'] === undefined ? undefined : Number(argv['every']),
           noReply: argv['reply'] === false,
+          noResolve: argv['resolve'] === false,
           instructions: Boolean(argv['instructions']),
           again: Boolean(argv['again']),
         }),

@@ -10,7 +10,7 @@ import { theme } from '../../../semantic-colors.js';
 import { useKeypress } from '../../../hooks/useKeypress.js';
 import { RadioButtonSelect } from '../../shared/RadioButtonSelect.js';
 import { t } from '../../../../i18n/index.js';
-import { MCPServerStatus } from '@qwen-code/qwen-code-core';
+import { MCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import type { ServerDetailStepProps } from '../types.js';
 import {
   getStatusColor,
@@ -226,13 +226,15 @@ export const ServerDetailStep: React.FC<ServerDetailStepProps> = ({
           </Box>
         </Box>
 
-        {server.config.cwd && (
+        {(server.displayConfig ?? server.config).cwd && (
           <Box>
             <Box width={LABEL_WIDTH}>
               <Text color={theme.text.primary}>{t('Working Directory:')}</Text>
             </Box>
             <Box>
-              <Text wrap="truncate">{server.config.cwd}</Text>
+              <Text wrap="truncate">
+                {(server.displayConfig ?? server.config).cwd}
+              </Text>
             </Box>
           </Box>
         )}

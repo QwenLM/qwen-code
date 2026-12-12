@@ -25,7 +25,7 @@ import {
 import { VERIFY_PR_COORDINATE_ENV } from './verify-pr-coordinates.js';
 import { isWithinRoot } from './path-comparison.js';
 import { publishPendingCompileCache } from './compile-cache.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/settings/utils/stderr-line.js';
 import {
   captureEnvironmentBeforeLoad,
   resetEnvironmentSnapshotForTesting,
@@ -111,6 +111,7 @@ const DOCUMENTED_MODEL_ENV_KEYS = [
   'OPENAI_API_KEY',
   'OPENAI_BASE_URL',
   'OPENAI_MODEL',
+  'OPENAI_WIRE_API',
   'QWEN_MODEL',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_BASE_URL',
@@ -726,6 +727,7 @@ function reportRejectedSettingsEnv(
   for (const key of [
     'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
     'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+    'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
   ]) {
     const entry = Object.entries(env).find(
       ([candidate, value]) =>

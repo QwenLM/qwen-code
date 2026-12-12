@@ -139,8 +139,25 @@ describe('session agent routes', () => {
     orchestrator.snapshot.mockResolvedValue([{ type: 'run', runId: 'r1' }]);
     const res = await request(setup()).get(`${BASE}/runs`);
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ frames: [{ type: 'run', runId: 'r1' }] });
+    expect(res.body).toEqual({
+      frames: [{ type: 'run', runId: 'r1' }],
+      authoritative: true,
+    });
     expect(orchestrator.snapshot).toHaveBeenCalledWith(SESSION);
+  });
+
+  it('distinguishes a missing orchestrator from a recovered empty snapshot', async () => {
+    const app = setup();
+    getOrchestrator.mockReturnValueOnce(undefined);
+    expect((await request(app).get(`${BASE}/runs`)).body).toEqual({
+      frames: [],
+      authoritative: false,
+    });
+    orchestrator.snapshot.mockResolvedValue([]);
+    expect((await request(app).get(`${BASE}/runs`)).body).toEqual({
+      frames: [],
+      authoritative: true,
+    });
   });
 
   it('refuses when collaboration is off, the workspace untrusted, or the id bad', async () => {

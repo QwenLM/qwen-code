@@ -1,0 +1,32 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/** One registered workspace runtime, as `GET /capabilities` lists it. */
+export interface DaemonWorkspaceCapability {
+  id: string;
+  cwd: string;
+  displayName?: string;
+  ssh?: { host: string; port?: number; directory: string };
+  primary: boolean;
+  trusted: boolean;
+  /**
+   * New whenever the workspace is registered again. Pass it to a restore to
+   * refuse a re-registered runtime. Absent from daemons that predate it.
+   */
+  workspaceGeneration?: string;
+  /** Whether persistent Agent collaboration is enabled for this workspace. */
+  agentCollaborationEnabled?: boolean;
+  /** Whether new sessions in this workspace can use Workflow. */
+  workflowsEnabled?: boolean;
+  /** Whether this runtime can be removed without restarting the daemon. */
+  removable?: boolean;
+  /** Daemon-owned Live conversation runtime. */
+  kind?: 'live';
+}
+
+export interface DaemonWorkspaceUpdate {
+  displayName: string | null;
+}

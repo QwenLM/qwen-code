@@ -14,7 +14,7 @@ import {
   RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG,
   Storage,
 } from '@qwen-code/qwen-code-core';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
 import {
@@ -613,6 +613,8 @@ export interface AcpHttpMountSnapshot {
   connectionCount: number;
   wsStreams: number;
   preAttachGuardFailures: number;
+  /** Number of live ACP child shards currently serving this workspace mount. */
+  activeAcpChildren?: number;
 }
 
 export interface AcpHttpConnectionDiagnostic extends AcpConnectionDiagnostic {

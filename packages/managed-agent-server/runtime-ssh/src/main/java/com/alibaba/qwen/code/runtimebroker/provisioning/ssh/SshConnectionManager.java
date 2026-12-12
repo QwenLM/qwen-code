@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /** Owns SSH control sockets and ephemeral forwarding addresses, never remote workers. */
@@ -54,7 +55,8 @@ public final class SshConnectionManager implements SshConnections {
     private final Map<String, Connection> connections = new ConcurrentHashMap<>();
     private final Map<List<Object>, Route> routes = new ConcurrentHashMap<>();
     private final Set<List<Object>> direct = ConcurrentHashMap.newKeySet();
-    private final Map<String, Object> nodeLocks = new ConcurrentHashMap<>();
+    private final Map<String, ReentrantLock> nodeLocks = new ConcurrentHashMap<>();
+    private final ReentrantLock stateLock = new ReentrantLock();
     private final ReentrantReadWriteLock bootstraps = new ReentrantReadWriteLock();
     private final Thread exitHook;
     private volatile boolean closed;
@@ -171,8 +173,11 @@ public final class SshConnectionManager implements SshConnections {
 
     public void register(RuntimeLease lease, SshRuntimeNode node) {
         requireRemoteEndpoint(lease.getEndpoint());
-        synchronized (nodeLock(node)) {
-            synchronized (this) {
+        ReentrantLock nodeLock = nodeLock(node);
+        nodeLock.lock();
+        try {
+            stateLock.lock();
+            try {
                 requireOpen();
                 List<Object> key = leaseKey(lease);
                 Route previous = routes.get(key);
@@ -180,17 +185,26 @@ public final class SshConnectionManager implements SshConnections {
                     throw conflict();
                 }
                 routes.putIfAbsent(key, new Route(node, lease.getEndpoint()));
+            } finally {
+                stateLock.unlock();
             }
+        } finally {
+            nodeLock.unlock();
         }
     }
 
     /** Used only after the routing provisioner has selected an explicitly direct provider. */
-    public synchronized void registerDirect(RuntimeLease lease) {
-        requireOpen();
-        if (routes.containsKey(leaseKey(lease))) {
-            throw conflict();
+    public void registerDirect(RuntimeLease lease) {
+        stateLock.lock();
+        try {
+            requireOpen();
+            if (routes.containsKey(leaseKey(lease))) {
+                throw conflict();
+            }
+            direct.add(leaseKey(lease));
+        } finally {
+            stateLock.unlock();
         }
-        direct.add(leaseKey(lease));
     }
 
     /** Returns only a transport address; the lease retains its original remote origin. */
@@ -204,7 +218,9 @@ public final class SshConnectionManager implements SshConnections {
             throw conflict();
         }
         Connection connection = connection(route.node());
-        synchronized (nodeLock(route.node())) {
+        ReentrantLock nodeLock = nodeLock(route.node());
+        nodeLock.lock();
+        try {
             requireOpen();
             if (routes.get(leaseKey(lease)) != route || connections.get(route.node().nodeId()) != connection) {
                 throw unavailable(null);
@@ -235,6 +251,8 @@ public final class SshConnectionManager implements SshConnections {
                 recordForward(connection, route.endpoint(), null);
             }
             throw unavailable(null);
+        } finally {
+            nodeLock.unlock();
         }
     }
 
@@ -246,14 +264,19 @@ public final class SshConnectionManager implements SshConnections {
     public void forget(RuntimeLease lease) {
         List<Object> key = leaseKey(lease);
         Route route;
-        synchronized (this) {
+        stateLock.lock();
+        try {
             direct.remove(key);
             route = routes.get(key);
+        } finally {
+            stateLock.unlock();
         }
         if (route == null) {
             return;
         }
-        synchronized (nodeLock(route.node())) {
+        ReentrantLock nodeLock = nodeLock(route.node());
+        nodeLock.lock();
+        try {
             if (routes.get(key) != route) {
                 return;
             }
@@ -266,6 +289,8 @@ public final class SshConnectionManager implements SshConnections {
                 }
             }
             routes.remove(key, route);
+        } finally {
+            nodeLock.unlock();
         }
     }
 
@@ -282,8 +307,12 @@ public final class SshConnectionManager implements SshConnections {
                 return previous;
             }
         }
-        synchronized (nodeLock(node)) {
+        ReentrantLock nodeLock = nodeLock(node);
+        nodeLock.lock();
+        try {
             return connect(node, previous);
+        } finally {
+            nodeLock.unlock();
         }
     }
 
@@ -426,11 +455,14 @@ public final class SshConnectionManager implements SshConnections {
     }
 
     private Connection rememberConnection(Connection created) {
-        synchronized (this) {
+        stateLock.lock();
+        try {
             if (!closed) {
                 connections.put(created.node().nodeId(), created);
                 return created;
             }
+        } finally {
+            stateLock.unlock();
         }
         closeConnection(created);
         throw unavailable(null);
@@ -526,8 +558,8 @@ public final class SshConnectionManager implements SshConnections {
         }
     }
 
-    private Object nodeLock(SshRuntimeNode node) {
-        return nodeLocks.computeIfAbsent(node.nodeId(), ignored -> new Object());
+    private ReentrantLock nodeLock(SshRuntimeNode node) {
+        return nodeLocks.computeIfAbsent(node.nodeId(), ignored -> new ReentrantLock());
     }
 
     private int publicationPort() {
@@ -600,26 +632,32 @@ public final class SshConnectionManager implements SshConnections {
     @Override
     public void close() {
         List<Connection> snapshot;
-        List<Object> pending;
-        synchronized (this) {
+        List<ReentrantLock> pending;
+        stateLock.lock();
+        try {
             if (closed) {
                 return;
             }
             closed = true;
             pending = List.copyOf(nodeLocks.values());
+        } finally {
+            stateLock.unlock();
         }
         bootstraps.writeLock().lock();
         bootstraps.writeLock().unlock();
-        for (Object lock : pending) {
-            synchronized (lock) {
-                // A late launch must finish cleanup before the controller lock changes owner.
-            }
+        for (ReentrantLock lock : pending) {
+            lock.lock();
+            // A late launch must finish cleanup before the controller lock changes owner.
+            lock.unlock();
         }
-        synchronized (this) {
+        stateLock.lock();
+        try {
             snapshot = List.copyOf(connections.values());
             routes.clear();
             direct.clear();
             connections.clear();
+        } finally {
+            stateLock.unlock();
         }
         for (Connection connection : snapshot) {
             closeConnection(connection);

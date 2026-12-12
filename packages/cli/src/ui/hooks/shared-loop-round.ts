@@ -19,6 +19,8 @@ import {
   type AgentLoopToolExecutor,
   type ToolBatchResult,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { preserveStreamingToolDispatchContext } from '@qwen-code/qwen-code-core/event-bus/streaming-tool-dispatch.js';
+import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
 
 export interface SharedLoopRoundOptions {
   config: Config;
@@ -30,6 +32,10 @@ export interface SharedLoopRoundOptions {
   deferRecording: boolean;
   /** Run the round on the event-bus kernel. */
   useEventBus: boolean;
+  /** Allow speculative streaming dispatch for eligible read-only tools. */
+  streamingToolDispatch?: boolean;
+  /** Let a cancelled round's active batch settle past the kernel's cap. */
+  waitForCancelledToolBatch?: boolean;
   onModelEvent: NonNullable<AgentLoopHost['onModelEvent']>;
 }
 
@@ -109,6 +115,10 @@ export function startSharedLoopRound(
     keepCancelledResults: true,
     deferRecording: options.deferRecording,
     useEventBus: options.useEventBus,
+    ...(options.streamingToolDispatch !== undefined && {
+      streamingToolDispatch: options.streamingToolDispatch,
+    }),
+    waitForCancelledToolBatch: options.waitForCancelledToolBatch,
     getPendingToolSettlement: () => taken?.getPendingToolSettlement?.(),
     executor: {
       run: (requests, signal, hooks) =>
@@ -143,15 +153,18 @@ export function startSharedLoopRound(
         ...batch,
         executor: {
           run: (requests, signal, hooks) =>
-            inTurn(() => batch.executor.run(requests, signal, hooks)),
+            preserveStreamingToolDispatchContext(inTurn, () =>
+              batch.executor.run(requests, signal, hooks),
+            ),
         },
       });
-      return run.then(({ reason, parts, responses }) => ({
+      return run.then(({ reason, parts, responses, hookStopReason }) => ({
         parts: parts ?? [],
         ...(responses ? { responses } : {}),
         ...(reason === 'next_round' || reason === 'completed'
           ? {}
           : { stop: reason }),
+        ...(hookStopReason !== undefined ? { hookStopReason } : {}),
       }));
     },
     close: async () => {
@@ -159,4 +172,30 @@ export function startSharedLoopRound(
       await run.catch(() => {});
     },
   };
+}
+
+/**
+ * Start a shared-loop model round for the Ink TUI, wiring event-bus kernel
+ * opt-in, streaming read-only tool dispatch, and Mod tool hook opt-out.
+ */
+export function startInkSharedLoopRound(options: {
+  client: LlmClient;
+  round: AgentLoopRound;
+  config: Config;
+  signal: AbortSignal;
+  toolSignal: AbortSignal;
+  onModelEvent: NonNullable<AgentLoopHost['onModelEvent']>;
+}): SharedLoopRound {
+  return startSharedLoopRound(options.client, options.round, {
+    config: options.config,
+    signal: options.signal,
+    // The batch's tools run under the turn's signal, as the scheduler's do.
+    toolSignal: options.toolSignal,
+    // The TUI records only the results it sends, in its own session.
+    deferRecording: true,
+    useEventBus: options.config.isEventBusAgentLoopEnabled?.('ink') === true,
+    streamingToolDispatch: !getInteractiveModSession(options.config)
+      ?.hasToolHooks,
+    onModelEvent: options.onModelEvent,
+  });
 }
