@@ -382,7 +382,7 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
 - **session 只读的 E2E 层真正落地**（发现 2）：第 3 轮 harness/spec 改动在
   提交前被配对测量的 checkout 还原丢失；本轮重新应用、跑通并提交。门禁杀
   数纠正：开关门杀 1 条、批量门杀 2 条。
-- **7dac9082f01 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池 1688/1688 且此前红的 hooks 列表用例转绿；Web Shell 六套件 803/803；SDK hooks 4/4；棘轮 9/9；diff-scoped 测试体积门禁 15 文件；全 diff lint 0、Prettier 干净；managed-host 0/8 标记且正例齐全；transcript 无 daemon 标记；对 merge-base a9a529b4a5c 的配对导出测量 base 2,194,876 / head 2,194,757（main 已把自己的 pin 重track 到 base；head 低 119 字节、不告警）；Chromium E2E 3/3、容器 WebKit 1/1；第 4 轮 6 个变异全杀且还原逐字节一致；真实 daemon 探针 16/16（dummy 凭据会话起双活 ACP 子进程、无模型调用：user 作用域扇出 reloaded true、各 runtime 按 shadow 重推导、双 runtime 持久键覆盖、双会话流 settings_changed、冷 daemon reloaded false 且持久化、精确删除保留兄弟/无关配置/secret、空事件与空容器 prune、字面键 env hook 删除、exec 形态 wire 脱敏与子进程键奇偶及删除、未知键 404、qualified user 作用域 400、重注入覆盖）。78 条 managed-parent acpAgent 失败在纯 main 对照臂复现（缺 getProjectMemoryOwner mock），属继承、本 PR 不夹带修复。第 4 轮「env 值可原样过 wire」的说法由下面第 5 轮修订取代，该继承失败披露在第 5 轮 head 上也不再复现。
+- **7dac9082f01 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池 1688/1688 且此前红的 hooks 列表用例转绿；Web Shell 六套件 803/803；SDK hooks 4/4；棘轮 9/9；diff-scoped 测试体积门禁 15 文件；全 diff lint 0、Prettier 干净；managed-host 0/8 标记且正例齐全；transcript 无 daemon 标记；对 merge-base a9a529b4a5c 的配对导出测量 base 2,194,876 / head 2,194,757（main 已把自己的 pin 重track 到 base；head 低 119 字节、不告警）；Chromium E2E 3/3、容器 WebKit 1/1；第 4 轮 6 个变异全杀且还原逐字节一致；真实 daemon 探针 16/16（dummy 凭据会话起双活 ACP 子进程、无模型调用：user 作用域扇出 reloaded true、各 runtime 按 shadow 重推导、双 runtime 持久键覆盖、双会话流 settings_changed、冷 daemon reloaded false 且持久化、精确删除保留兄弟/无关配置/secret、空事件与空容器 prune、字面键 env hook 删除、exec 形态 wire 脱敏与子进程键奇偶及删除、未知键 404、qualified user 作用域 400、重注入覆盖）。78 条 managed-parent acpAgent 失败在纯 main 对照臂复现（缺 getProjectMemoryOwner mock），属继承、本 PR 不夹带修复。第 4 轮「env 值可原样过 wire」的说法由下面第 5 轮修订取代（env 与 headers 现在完全不过 wire）。继承失败披露在本 head 仍成立：managed-parent mock 缺口单用例复现；另有 4 条 acp-bridge shutdown 用例因 #16771 重试语义红（单文件对照臂）。
 
 ## 修订（评审第 5 轮）
 
@@ -409,6 +409,30 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   字节还原。本机 `acpAgent.test.ts` 为 952/1030，78 条失败全部带
   MCP/managed-parent 家族的继承签名 `getProjectMemoryOwner is not a function`
   ——即第 4 轮在纯 main 对照臂复现的同一签名，与本次两字段省略无关。
+
+## 修订（评审第 5 轮，接管 idle 并行 WIP）
+
+- **带 secret 字段完全不过 hook wire。** command `env` 与 http `headers` 从
+  serve 列表省略（它们携带解析后的 secret）；exec `args` 在第 4 轮已改为保留
+  占位符的显示文本。acpAgent 面向 settings 的 hook 列表用 `redactHookSecrets`
+  掩码同两字段并在写回时恢复；管理 UI 不读它们（key/health/delete 均不用），
+  故无消费者失去数据。新增 `hooks-wire.test.ts` 钉住两处省略与 shell 形态/
+  其他类型透传；acpAgent 列表期望同步更新；把 `env` 或 `headers` 加回序列化器
+  即杀新用例。
+- **并行 WIP 接管。** 一个 idle 并行会话把该硬化以未提交状态留在共享 worktree。
+  已审计跨面（bridge/SDK 为旧子进程保留可选字段；UI 不读两字段）、纠正其
+  「继承失败不再复现」的无证据声称（仍复现；单用例与单文件对照臂见下），
+  并完成验证、提交与推送。
+- **d78260ffb9a 的 CI（run 48841408771）。** `Lint & Static` 红 = runner 隔离
+  lint HOME 内 `npm audit` ENOLOCK（hz10-11 缓存缺 lockfile）；`Test (ubuntu)`
+  与 `Integration Tests (no-AK)` 为聚合门、日志 `SHARDS_RESULT: skipped`——
+  级联、无测试信号。同 workflow 稍后跨 PR run 的 Lint 均 success → runner
+  缓存瞬时问题。已发起全量重跑且不伴随 push。
+- **继承红只归因不夹带修复。** 78 条 managed-parent `acpAgent` 失败（main mock
+  缺 `getProjectMemoryOwner`；纯 main 对照臂同红）与 4 条 `acp-bridge` shutdown
+  失败（#16771 重试语义 vs 旧稳定结果契约；仅把 `session-control-plane.ts`
+  还原到 `6ea8e197c3d^` 即在本 head 转绿 1173/1173）。
+- **ROUND5_HEAD 上的验证。**（跑完后回填）
 
 ## 后续
 

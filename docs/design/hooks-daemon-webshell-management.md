@@ -456,7 +456,7 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   round-3 harness/spec edits had been reverted by a paired-measurement
   checkout before commit; they are re-applied, run, and committed here.
   Gate-kill counts corrected: switch gate kills 1 test, bulk gate kills 2.
-- **Verification at 7dac9082f01.** Full build and typecheck exit 0; CLI six-file battery 1688/1688 plus the previously-red hooks listing test green; Web Shell six suites 803/803; SDK hooks 4/4; ratchet 9/9; diff-scoped test-size gate 15 files; lint 0 and Prettier clean over the whole diff; managed-host 0/8 markers with positives; transcript clean of daemon markers; paired export measurement against merge-base a9a529b4a5c: base 2,194,876 / head 2,194,757 (main re-tracked its own pin to the base; head sits 119 bytes below it, no warning); Chromium E2E 3/3 and container WebKit 1/1; six round-4 mutants killed with byte-identical restores; real-daemon probe 16/16 (two live ACP children via dummy-credential sessions, no model calls: user-scope fan-out reloaded true, per-runtime shadow re-derivation, persisted-key overlay on both runtimes, settings_changed on both session streams, cold-daemon reloaded false with persistence, precise delete with sibling/unrelated/secret preservation, empty-event and empty-container prune, literal-key env-hook delete, exec-form wire redaction with child-key parity and delete, unknown-key 404, qualified user-scope 400, re-injection overlay). The 78 managed-parent acpAgent failures reproduce on a pure-main base arm (missing getProjectMemoryOwner mock) and are inherited, not patched here. The round-4 claim that env values may ride the wire verbatim is superseded by the round-5 revision below, and the inherited-failure disclosure no longer reproduces at the round-5 head.
+- **Verification at 7dac9082f01.** Full build and typecheck exit 0; CLI six-file battery 1688/1688 plus the previously-red hooks listing test green; Web Shell six suites 803/803; SDK hooks 4/4; ratchet 9/9; diff-scoped test-size gate 15 files; lint 0 and Prettier clean over the whole diff; managed-host 0/8 markers with positives; transcript clean of daemon markers; paired export measurement against merge-base a9a529b4a5c: base 2,194,876 / head 2,194,757 (main re-tracked its own pin to the base; head sits 119 bytes below it, no warning); Chromium E2E 3/3 and container WebKit 1/1; six round-4 mutants killed with byte-identical restores; real-daemon probe 16/16 (two live ACP children via dummy-credential sessions, no model calls: user-scope fan-out reloaded true, per-runtime shadow re-derivation, persisted-key overlay on both runtimes, settings_changed on both session streams, cold-daemon reloaded false with persistence, precise delete with sibling/unrelated/secret preservation, empty-event and empty-container prune, literal-key env-hook delete, exec-form wire redaction with child-key parity and delete, unknown-key 404, qualified user-scope 400, re-injection overlay). The 78 managed-parent acpAgent failures reproduce on a pure-main base arm (missing getProjectMemoryOwner mock) and are inherited, not patched here. The round-4 claim that env values may ride the wire verbatim is superseded by the round-5 revision below (env and headers now stay off the wire entirely). The inherited-failure disclosure still stands at this head: the managed-parent mock gap reproduces in a single-test run, and four acp-bridge shutdown tests red from #16771's retry semantics (single-file control arm).
 
 ## Revision (review round 5)
 
@@ -492,6 +492,36 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   `getProjectMemoryOwner is not a function` signature in the MCP/managed-parent
   family — the signature round 4 reproduced on a pure-main base arm, unrelated
   to this two-field omission.
+
+## Revision (review round 5, takeover of an idle parallel WIP)
+
+- **Secret-bearing fields fully off the hook wire.** Command `env` and http
+  `headers` are omitted from the serve listing (they carry resolved secrets);
+  exec-form `args` were already replaced by the placeholder-preserving display
+  text in round 4. The settings-facing hook listing in acpAgent masks the same
+  two fields via `redactHookSecrets` and restores them on write, and the
+  management UI reads neither (key, health and delete never use them), so no
+  consumer loses data. New `hooks-wire.test.ts` pins both omissions plus
+  shell-form and other-type passthrough; the acpAgent listing expectations are
+  updated; re-adding `env` or `headers` to the serializer kills the new tests.
+- **Concurrent-WIP takeover.** An idle parallel session left this hardening
+  uncommitted in the shared worktree. Audited cross-surface (bridge/SDK keep
+  the optional fields for older children; the UI reads neither), corrected its
+  unsupported doc claim that the inherited failures stopped reproducing (they
+  do not; single-test and single-file control arms below), and completed
+  verification, commit and push.
+- **CI at d78260ffb9a (run 48841408771).** `Lint & Static` red = `npm audit`
+  ENOLOCK inside the runner's isolated lint HOME (lockfile missing from that
+  runner's cache, hz10-11); `Test (ubuntu)` and `Integration Tests (no-AK)`
+  are aggregation gates logging `SHARDS_RESULT: skipped` — cascades, no test
+  signal. Later cross-PR runs of the same workflow show Lint success, i.e. a
+  runner-cache transient. A full rerun was issued without an accompanying push.
+- **Inherited reds, attributed not patched.** 78 managed-parent `acpAgent`
+  failures (main's mock lacks `getProjectMemoryOwner`; pure-main base arm reds
+  identically) and 4 `acp-bridge` shutdown failures (#16771 retry semantics vs
+  the old stable-result contract; reverting only `session-control-plane.ts` to
+  `6ea8e197c3d^` turns them green at this head, 1173/1173).
+- **Verification at ROUND5_HEAD.** (backfilled after the runs)
 
 ## Follow-up
 

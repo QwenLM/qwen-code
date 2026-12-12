@@ -12,8 +12,9 @@
  * by the placeholder-preserving display text, and command `env` / http
  * `headers` are omitted entirely. The settings loader resolves `${VAR}`
  * inside both, the management UI reads neither (they take no part in
- * `hookKey`, health or delete), and the core settings surface already masks
- * the same two fields via `redactHookSecrets`.
+ * `hookKey`, health or delete), and the settings-facing hook listing in
+ * acpAgent already masks the same two fields via `redactHookSecrets`
+ * (restored on write), so omitting them here loses no consumer.
  */
 
 import type { ServeHookConfig } from '@qwen-code/acp-bridge/status';
