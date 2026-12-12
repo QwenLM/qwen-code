@@ -264,7 +264,8 @@ function toolBreakdown(
             overlapMs: Number(timing.overlapMs),
           },
         },
-        measuredCount >= execution.success + failures,
+        measuredCount >=
+          execution.success + failures + execution.unknown + execution.running,
       );
     }
   } else return { ...result, timingIncomplete: true };

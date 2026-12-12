@@ -250,6 +250,19 @@ class ManagedSessionUsageRollupTest {
     }
 
     @Test
+    void onlyNotStartedNeedsNoTimingSample() {
+        for (String name : List.of("builtin: read", "hosted: agent")) {
+            for (String state : List.of("unknown", "running", "not_started")) {
+                ObjectNode root = activity();
+                bucket(root, "key", name, null);
+                ((ObjectNode) root.at("/toolBuckets/0/metrics/execution")).put("success", 0).put(state, 1);
+                assertThat(tools(root).at("/tools/0/timingComplete").booleanValue())
+                        .as("%s %s", name, state).isEqualTo("not_started".equals(state));
+            }
+        }
+    }
+
+    @Test
     void fillsUnknownProjectedOutcomesWithoutRecountingCalls() {
         ObjectNode root = activity();
         bucket(root, "wrapper", "hosted: agent", null);

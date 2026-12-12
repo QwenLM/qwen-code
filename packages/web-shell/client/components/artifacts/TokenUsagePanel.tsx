@@ -1021,16 +1021,18 @@ function TimeSection({
         )
       }
     >
-      <div className={styles.bodyHeader}>
-        <span className={styles.sectionAside}>
-          {t(
-            time.incomplete
-              ? 'tokenUsage.attributedTimeTotal'
-              : 'tokenUsage.timeTotal',
-            { duration: formatDuration(total) },
-          )}
-        </span>
-      </div>
+      {(!time.apiTimeUnknown || !time.toolTimeUnknown) && (
+        <div className={styles.bodyHeader}>
+          <span className={styles.sectionAside}>
+            {t(
+              time.incomplete
+                ? 'tokenUsage.attributedTimeTotal'
+                : 'tokenUsage.timeTotal',
+              { duration: formatDuration(total) },
+            )}
+          </span>
+        </div>
+      )}
       {showShares && (
         <ul className={styles.legend}>
           <li data-kind="api">

@@ -260,7 +260,7 @@ describe('TokenUsagePanel loader', () => {
     await render('s1');
     const time = container.querySelector('[data-testid=token-usage-time]')!;
     expect(time.textContent).toContain('Unallocated: 1.5s');
-    expect(time.querySelector('summary')?.textContent).not.toMatch(/0s|%/);
+    expect(time.textContent).not.toMatch(/\b0(?:\.0)?s\b|%/);
     close();
   });
   it('does not show zero tool time when there is no activity data', async () => {

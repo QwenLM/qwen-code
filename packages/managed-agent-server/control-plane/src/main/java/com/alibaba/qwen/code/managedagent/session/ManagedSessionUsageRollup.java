@@ -334,7 +334,7 @@ final class ManagedSessionUsageRollup {
             }
             for (Tool tool : wrappers.values()) {
                 tool.reconcileOutcomes();
-                tool.complete = tool.complete && tool.samples.compareTo(tool.executed) >= 0
+                tool.complete = tool.complete && tool.samples.compareTo(tool.expected) >= 0
                         && tool.samples.compareTo(tool.count) <= 0;
                 tools.computeIfAbsent(tool.key, ignored -> new Tool(tool.key, tool.name)).merge(tool);
             }
@@ -384,7 +384,8 @@ final class ManagedSessionUsageRollup {
         private BigInteger count = BigInteger.ZERO;
         private BigInteger success = BigInteger.ZERO;
         private BigInteger fail = BigInteger.ZERO;
-        private BigInteger executed = BigInteger.ZERO;
+        private BigInteger expected = BigInteger.ZERO;
+        private BigInteger executionFailures = BigInteger.ZERO;
         private BigInteger duration = BigInteger.ZERO;
         private BigInteger samples = BigInteger.ZERO;
         private BigInteger attributed = BigInteger.ZERO;
@@ -409,9 +410,12 @@ final class ManagedSessionUsageRollup {
             count = count.add(counter(metrics, "requested"));
             success = success.add(ok);
             fail = fail.add(errors).add(counter(admission, "denied")).add(counter(admission, "invalid"));
-            executed = executed.add(ok).add(errors);
-            unknown = unknown.add(counter(execution, "unknown"));
-            return ok.add(errors);
+            BigInteger unresolved = counter(execution, "unknown");
+            BigInteger expectedSamples = ok.add(errors).add(unresolved).add(counter(execution, "running"));
+            expected = expected.add(expectedSamples);
+            executionFailures = executionFailures.add(errors);
+            unknown = unknown.add(unresolved);
+            return expectedSamples;
         }
 
         BigInteger ordinary(JsonNode metrics) {
@@ -439,7 +443,7 @@ final class ManagedSessionUsageRollup {
 
         void reconcileOutcomes() {
             // Task outcomes overlap projected execution outcomes; only fill unknown slots.
-            BigInteger missingFailures = BigInteger.valueOf(failedTasks).subtract(executed.subtract(success)).max(BigInteger.ZERO);
+            BigInteger missingFailures = BigInteger.valueOf(failedTasks).subtract(executionFailures).max(BigInteger.ZERO);
             BigInteger missingSuccesses = BigInteger.valueOf(completedTasks).subtract(success).max(BigInteger.ZERO);
             BigInteger slots = projected ? unknown : count;
             if (failedTasks > 0 && completedTasks > 0 && missingFailures.add(missingSuccesses).compareTo(slots) > 0) {

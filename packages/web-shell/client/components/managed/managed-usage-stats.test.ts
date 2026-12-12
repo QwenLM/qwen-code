@@ -435,6 +435,31 @@ describe('managedDiagnosticsToUsagePanelSnapshot', () => {
     });
     expect(result.notices).toContain('tokenUsage.incompleteTiming');
   });
+  it.each(['unknown', 'running', 'not_started'] as const)(
+    'checks timing coverage for a legacy %s call',
+    (state) => {
+      const result = managedDiagnosticsToUsagePanelSnapshot(
+        diagnosticStats,
+        {
+          ...activityStatistics,
+          statistics: {
+            ...activity,
+            toolBuckets: [],
+            otherTools: {
+              ...activity.tools,
+              execution: {
+                ...activity.tools.execution,
+                success: 0,
+                [state]: 1,
+              },
+            },
+          },
+        },
+        t,
+      );
+      expect(!!result.tools.timingIncomplete).toBe(state !== 'not_started');
+    },
+  );
   it('keeps legacy calls without inventing measurements and counts admission failures', () => {
     const result = managedDiagnosticsToUsagePanelSnapshot(
       {
