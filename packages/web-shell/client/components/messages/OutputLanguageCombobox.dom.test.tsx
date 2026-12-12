@@ -84,9 +84,10 @@ function typeDraft(input: HTMLInputElement, value: string) {
   });
 }
 
-// The target stays explicit: the input arm is React-bound on the input, while
-// the popover arm is Radix's document-level listener and is only reached by
-// dispatching on document.
+// The target stays explicit. Radix listens on document in the capture phase, so
+// an Escape dispatched on the input reaches the popover layer as well, before
+// the input's own handler. Dispatching on document isolates the layer: the
+// input's React handler never runs.
 function pressKey(
   target: HTMLElement | Document,
   key: string,
@@ -129,9 +130,12 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       expect(input.value).toBe('Chi');
       expect(portalRoot.querySelector('[role="listbox"]')).toBeTruthy();
 
-      // Positive control: a non-composing Enter still resolves the draft.
+      // Positive control: a non-composing Enter still resolves the draft, and
+      // resolves it to the canonical value — a call count alone would stay green
+      // if the unique-prefix branch committed the raw fragment instead.
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenCalledTimes(1);
+      expect(onCommit).toHaveBeenLastCalledWith('Chinese');
     } finally {
       portalRoot.remove();
     }
@@ -232,6 +236,12 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       typeDraft(input, 'chinese');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('Chinese');
+
+      // A label prefix matches no value and no whole label, so it can only
+      // resolve through the unique-prefix branch's label comparison.
+      typeDraft(input, '日本');
+      pressKey(input, 'Enter');
+      expect(onCommit).toHaveBeenLastCalledWith('Japanese');
     } finally {
       portalRoot.remove();
     }
