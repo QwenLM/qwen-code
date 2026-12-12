@@ -28,6 +28,7 @@ import {
   PERSISTED_OUTPUT_ARTIFACT_PREFIX,
   PERSISTED_OUTPUT_ARTIFACTS_PREFIX,
   persistAndTruncateToolResult,
+  releasePersistedToolResult,
 } from './truncation.js';
 import {
   getToolOutputRecovery,
@@ -736,4 +737,56 @@ export async function finalizeToolResponses(
     `Tool response budget (${budget} chars): reduced ${entriesToPersist.size} result(s) from ${total} to ${finalizedTotal} chars.`,
   );
   return finalized;
+}
+
+/**
+ * Finalizes tool responses again without their PreToolUse context, after a pass
+ * that had it. `entries` carry the context-free parts and the files the call
+ * itself brought; `withContext` holds, per entry, the files the earlier pass
+ * left persisted. The earlier pass may have written the context into one, so
+ * every file the call does not own is released first, and the new pass writes a
+ * context-free one only if the text still needs it. A file the call owns rides
+ * on its entry or on a part's recovery handle and is reused. The earlier pass
+ * already reported the call's truncation, so this one reports nothing.
+ */
+export async function refinalizeWithoutHookContext(
+  config: Config,
+  entries: ToolResponseBudgetEntry[],
+  withContext: ReadonlyArray<readonly string[] | undefined>,
+  promptIds?: ReadonlyMap<string, string>,
+): Promise<ToolResponseBudgetEntry[]> {
+  const recovered = entries.map(
+    ({ responseParts }) =>
+      responseParts
+        .map(getToolOutputRecovery)
+        .find((recovery) => recovery?.persistedOutputFiles !== undefined)
+        ?.persistedOutputFiles,
+  );
+  await Promise.all(
+    entries.flatMap((entry, index) => {
+      const owned = new Set([
+        ...(entry.persistedOutputFiles ?? []),
+        ...entry.responseParts.flatMap(
+          (part) => getToolOutputRecovery(part)?.persistedOutputFiles ?? [],
+        ),
+      ]);
+      return (withContext[index] ?? [])
+        .filter((file) => !owned.has(file))
+        .map((file) => releasePersistedToolResult(file, config));
+    }),
+  );
+  return finalizeToolResponses(
+    config,
+    entries.map((entry, index) => ({
+      ...entry,
+      persistedOutputFiles: entry.persistedOutputFiles ?? recovered[index],
+    })),
+    promptIds,
+    false,
+    false,
+    undefined,
+    true,
+    'batch',
+    false,
+  );
 }

@@ -22,11 +22,9 @@ import {
   canonicalToolName,
   ToolNames,
 } from '@qwen-code/qwen-code-core/tools/tool-names.js';
-import { getToolOutputRecovery } from '@qwen-code/qwen-code-core/tools/tool-output-recovery.js';
-import { releasePersistedToolResult } from '@qwen-code/qwen-code-core/tools/truncation.js';
 import {
   enforceFunctionResponseBudget,
-  finalizeToolResponses,
+  refinalizeWithoutHookContext,
   type ToolResponseBudgetEntry,
 } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
 import {
@@ -668,35 +666,6 @@ export async function runAcpToolBatch(
   };
 
   const results = new Map<ToolCallRequestInfo, AgentLoopToolResult>();
-  const recordWithoutContext = (
-    { request, executionRequest, response, status }: AgentLoopToolResult,
-    responseParts: Part[],
-    finalized: ToolResponseBudgetEntry,
-  ) => {
-    const provenance = goalToolResultProvenance(
-      executionRequest,
-      responseParts,
-    );
-    config.getChatRecordingService()?.recordToolResult(
-      responseParts,
-      {
-        callId: request.callId,
-        status,
-        resultDisplay: response.resultDisplay,
-        persistedOutputFiles:
-          finalized.persistedOutputFiles ??
-          responseParts
-            .map(getToolOutputRecovery)
-            .find((recovery) => recovery?.persistedOutputFiles)
-            ?.persistedOutputFiles,
-        artifacts: finalized.artifacts,
-        error: response.error,
-        errorType: response.errorType,
-        executionStatus: response.executionStatus,
-      },
-      ...(provenance ? ([provenance] as const) : ([] as const)),
-    );
-  };
   try {
     const batch = await options.loop.runBatch({
       ...options.duplicates,
@@ -873,15 +842,7 @@ export async function runAcpToolBatch(
         : undefined;
     responses.forEach(({ callId, record }, index) => {
       if (preserved?.has(callId)) return;
-      if (withoutContext) {
-        recordWithoutContext(
-          ordered[index],
-          withoutContext[index].responseParts,
-          withoutContext[index],
-        );
-      } else {
-        record?.();
-      }
+      record?.(withoutContext?.[index]);
     });
     return {
       parts: withoutContext
@@ -908,30 +869,13 @@ export async function runAcpToolBatch(
 /**
  * Finalizes a batch again without its hook context. A call that went through
  * the scheduler's final budget restarts from the parts it had before it, so a
- * cut made because of a sibling's context is undone, and the file that budget
- * persisted is released first: it may hold the context, and the new pass writes
- * a context-free one if the text still needs it. A file the tool or an earlier
- * pass produced rides on the parts' recovery handle and is reused.
+ * cut made because of a sibling's context is undone.
  */
-async function finalizeWithoutHookContext(
+function finalizeWithoutHookContext(
   config: Config,
   results: AgentLoopToolResult[],
 ): Promise<ToolResponseBudgetEntry[]> {
-  await Promise.all(
-    results.flatMap(({ response }) => {
-      const contextFree = response.responsePartsWithoutHookContext;
-      if (!contextFree) return [];
-      const owned = new Set(
-        contextFree.flatMap(
-          (part) => getToolOutputRecovery(part)?.persistedOutputFiles ?? [],
-        ),
-      );
-      return (response.persistedOutputFiles ?? [])
-        .filter((file) => !owned.has(file))
-        .map((file) => releasePersistedToolResult(file, config));
-    }),
-  );
-  return finalizeToolResponses(
+  return refinalizeWithoutHookContext(
     config,
     results.map(({ response, executionRequest }) => {
       const contextFree = response.responsePartsWithoutHookContext;
@@ -945,6 +889,11 @@ async function finalizeWithoutHookContext(
         artifacts: response.artifacts,
       };
     }),
+    results.map(({ response }) =>
+      response.responsePartsWithoutHookContext
+        ? response.persistedOutputFiles
+        : undefined,
+    ),
     new Map(results.map(({ request }) => [request.callId, request.prompt_id])),
   );
 }

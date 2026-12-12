@@ -56,6 +56,10 @@ import {
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 import { isToolOutputTruncated } from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
+import {
+  finalizeToolResponses,
+  refinalizeWithoutHookContext,
+} from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
 import type { ToolInvocation } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import {
@@ -269,7 +273,6 @@ import {
   recordAllow,
   recordFallbackApprove,
   confirmAutomaticReviewOnAllow,
-  finalizeToolResponses,
   shouldRequireAutoModeReviewForAllow,
   shouldFirePermissionDeniedForAutoMode,
   shouldRunAutoModeForCall,
@@ -16779,12 +16782,9 @@ export class Session implements SessionContext {
     // end the turn asked no matter which of the exits below the batch takes,
     // and the exits that run before any tool does read it as false anyway.
     let batchTerminatesTurn = false;
-    const finalizeRecords = (
-      records: PendingToolResultRecord[],
-      withHookContext: boolean,
-    ) =>
-      finalizeToolResponses(
-        this.config,
+    const finalizeAndRecord = async (records: PendingToolResultRecord[]) => {
+      if (records.length === 0) return [];
+      const entries = (withHookContext: boolean) =>
         records.map((record) => ({
           callId: record.callId,
           toolName: record.toolName,
@@ -16793,11 +16793,10 @@ export class Session implements SessionContext {
             : (record.responsePartsWithoutHookContext ?? record.responseParts),
           persistedOutputFiles: record.persistedOutputFiles,
           artifacts: record.metadata.artifacts,
-        })),
-        new Map(records.map((record) => [record.callId, promptId])),
+        }));
+      const promptIds = new Map(
+        records.map((record) => [record.callId, promptId]),
       );
-    const finalizeAndRecord = async (records: PendingToolResultRecord[]) => {
-      if (records.length === 0) return [];
       // A turn aborted before the result is recorded (e.g. while the result
       // notification or the finalizer's persistence was awaited) keeps the
       // tool output but not the hook context. Redo the budget without it
@@ -16807,9 +16806,18 @@ export class Session implements SessionContext {
         records.some(
           (record) => record.responsePartsWithoutHookContext !== undefined,
         );
-      let finalized = await finalizeRecords(records, withHookContext);
+      let finalized = await finalizeToolResponses(
+        this.config,
+        entries(withHookContext),
+        promptIds,
+      );
       if (withHookContext && abortSignal.aborted) {
-        finalized = await finalizeRecords(records, false);
+        finalized = await refinalizeWithoutHookContext(
+          this.config,
+          entries(false),
+          finalized.map(({ persistedOutputFiles }) => persistedOutputFiles),
+          promptIds,
+        );
       }
       // Lifecycle interruption leaves a valid question batch dangling;
       // user Stop still records decline.
