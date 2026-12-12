@@ -12,7 +12,10 @@ import { DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD } from '../../config/clearCo
 import { sanitizeMimeForPlaceholder } from '../compactionInputSlimming.js';
 import { ToolNames, canonicalToolName } from '../../tools/tool-names.js';
 import { isPersistedOutputStub } from '../../tools/truncation.js';
-import { getToolOutputRecovery } from '../../tools/tool-output-recovery.js';
+import {
+  getToolOutputRecovery,
+  setToolOutputRecovery,
+} from '../../tools/tool-output-recovery.js';
 import { getApiHistoryPromptId } from '../../utils/api-history-metadata.js';
 
 export const MICROCOMPACT_CLEARED_MESSAGE = '[Old tool result content cleared]';
@@ -518,7 +521,12 @@ function clearPart(part: Part, kind: PartKind): Part {
       };
     }
     if (kind === 'nested-media') {
-      return { functionResponse: stripNestedMedia(part.functionResponse) };
+      const stripped = {
+        functionResponse: stripNestedMedia(part.functionResponse),
+      };
+      const recovery = getToolOutputRecovery(part);
+      if (recovery) setToolOutputRecovery(stripped, recovery);
+      return stripped;
     }
   }
   return part;
