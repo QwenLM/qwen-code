@@ -357,6 +357,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
       /\[Pasted Content \d+ chars\](?: #\d+)?/g,
     )) {
       reserve(match[0]);
+      if (!pendingPastes.has(match[0])) reserve(match[0].replace(/ #\d+$/, ''));
     }
     activePlaceholderIds.current = ids;
   }, [pendingPastes, parsePlaceholder, buffer.text]);
@@ -1252,17 +1253,24 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         // Refilling from the queue replaces the buffer content, superseding
         // a clipboard read still in flight exactly like a submit does.
         submitEpochRef.current += 1;
-        const currentText = buffer.text;
+        const { text, currentText } =
+          typeof popped === 'string'
+            ? { text: popped, currentText: buffer.text }
+            : popped;
         if (currentText) {
           const currentCursorOffset = logicalPosToOffset(
             buffer.lines,
             buffer.cursor[0],
             buffer.cursor[1],
           );
-          buffer.setText(`${popped}\n${currentText}`);
-          buffer.moveToOffset(popped.length + 1 + currentCursorOffset);
+          const offset =
+            currentCursorOffset === buffer.text.length
+              ? currentText.length
+              : currentCursorOffset;
+          buffer.setText(`${text}\n${currentText}`);
+          buffer.moveToOffset(text.length + 1 + offset);
         } else {
-          buffer.setText(popped);
+          buffer.setText(text);
         }
         return true;
       };

@@ -8,7 +8,7 @@ import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-i
 import {
   CLIPBOARD_PASTE_FRAMING,
   framePasteExpansion,
-  restorePasteDraft,
+  joinPasteDrafts,
 } from '../utils/paste-placeholders.js';
 
 export interface OpenTuiRestoredDraft {
@@ -38,7 +38,6 @@ export function restoreInputSubmissions(
   separator = '\n\n',
   pendingPastes: ReadonlyMap<string, string> = new Map(),
 ): OpenTuiInputSubmission {
-  let pasteExpansions = new Map(pendingPastes);
   const drafts = entries.map((entry) =>
     entry.restoredDraft &&
     (entry.displayText ?? entry.text) === entry.restoredDraft.displayText
@@ -52,18 +51,11 @@ export function restoreInputSubmissions(
           pasteExpansions: entry.pasteExpansions,
         },
   );
-  const displayTexts: string[] = [];
-  for (const draft of drafts) {
-    const restored = restorePasteDraft(
-      draft.displayText,
-      draft.pasteExpansions ?? new Map(),
-      pasteExpansions,
-      displayTexts.join(separator),
-    );
-    pasteExpansions = restored.pasteExpansions;
-    displayTexts.push(restored.text);
-  }
-  const displayText = displayTexts.join(separator);
+  const { displayText, pasteExpansions } = joinPasteDrafts(
+    drafts,
+    separator,
+    pendingPastes,
+  );
   const humanTexts = drafts.flatMap((draft) =>
     draft.humanInput ? [draft.humanInput.text] : [],
   );

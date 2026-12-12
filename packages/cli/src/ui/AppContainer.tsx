@@ -196,6 +196,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import {
   expandPendingPastePlaceholders,
+  joinPasteDrafts,
   restorePasteDraft,
 } from './utils/paste-placeholders.js';
 import { buildWorkflowSizeGuidelineChangePrefix } from './utils/workflow-size-notice.js';
@@ -1649,17 +1650,17 @@ export const AppContainer = (props: AppContainerProps) => {
   const returnPrompt = useCallback(
     (text: string, pastes: ReadonlyMap<string, string> = new Map()) => {
       const current = bufferRef.current.text;
-      const draft = restorePasteDraft(
-        text,
-        pastes,
+      const draft = joinPasteDrafts(
+        [
+          { displayText: text, pasteExpansions: pastes },
+          { displayText: current, pasteExpansions: pendingPastesRef.current },
+        ],
+        current ? '\n' : '',
         pendingPastesRef.current,
-        current,
       );
       invalidateSubmittedPromptProvenance();
       setPendingPastes(draft.pasteExpansions);
-      bufferRef.current.setText(
-        current ? `${draft.text}\n${current}` : draft.text,
-      );
+      bufferRef.current.setText(draft.displayText);
     },
     [invalidateSubmittedPromptProvenance],
   );
@@ -2859,7 +2860,7 @@ export const AppContainer = (props: AppContainerProps) => {
     [config],
   );
 
-  const popAllQueuedMessages = useCallback((): string | null => {
+  const popAllQueuedMessages = useCallback(() => {
     const goalTurnKeys = removeGoalTurns();
     if (goalTurnKeys.length > 0) {
       releaseQueuedGoalReservations(goalTurnKeys);
@@ -2869,13 +2870,18 @@ export const AppContainer = (props: AppContainerProps) => {
     const hasUnknownInput =
       submission.hasUnknownInput ||
       (buffer.text.length > 0 && humanInputProvenanceUnavailableRef.current);
-    const draft = restorePasteDraft(
-      submission.displayText ?? submission.modelText,
-      submission.pasteExpansions ?? new Map(),
+    const draft = joinPasteDrafts(
+      [
+        {
+          displayText: submission.displayText ?? submission.modelText,
+          pasteExpansions: submission.pasteExpansions,
+        },
+        { displayText: buffer.text, pasteExpansions: pendingPastes },
+      ],
+      '\n',
       pendingPastes,
-      buffer.text,
     );
-    const text = draft.text;
+    const [text, currentText] = draft.displayTexts;
     setPendingPastes(draft.pasteExpansions);
     restoredSubmissionRef.current = {
       ...submission,
@@ -2888,7 +2894,7 @@ export const AppContainer = (props: AppContainerProps) => {
     submittedPromptProvenanceUnavailableRef.current = false;
     humanInputProvenanceUnavailableRef.current =
       hasUnknownInput === true || submission.humanInput === undefined;
-    return text;
+    return currentText === buffer.text ? text : { text, currentText };
   }, [
     popAllMessages,
     releaseQueuedGoalReservations,
@@ -3797,13 +3803,21 @@ export const AppContainer = (props: AppContainerProps) => {
         // user's own text, and the model-bound copy rides along so an
         // unchanged resubmit keeps the one-shot notice (#11553).
         const currentText = buffer.text;
-        const draft = restorePasteDraft(
-          popped.displayText ?? popped.submittedPrompt ?? popped.modelText,
-          popped.pasteExpansions ?? new Map(),
+        const draft = joinPasteDrafts(
+          [
+            {
+              displayText:
+                popped.displayText ??
+                popped.submittedPrompt ??
+                popped.modelText,
+              pasteExpansions: popped.pasteExpansions,
+            },
+            { displayText: currentText, pasteExpansions: pendingPastes },
+          ],
+          currentText ? '\n' : '',
           pendingPastes,
-          currentText,
         );
-        const restoredText = draft.text;
+        const restoredText = draft.displayTexts[0];
         setPendingPastes(draft.pasteExpansions);
         restoredSubmissionRef.current = {
           modelText: restoredText,
@@ -3819,9 +3833,7 @@ export const AppContainer = (props: AppContainerProps) => {
         submittedPromptProvenanceUnavailableRef.current = false;
         humanInputProvenanceUnavailableRef.current =
           hasUnknownInput === true || popped.humanInput === undefined;
-        buffer.setText(
-          currentText ? `${restoredText}\n${currentText}` : restoredText,
-        );
+        buffer.setText(draft.displayText);
       }
 
       // A cancelled Goal continuation turn appended its synthetic prompt to

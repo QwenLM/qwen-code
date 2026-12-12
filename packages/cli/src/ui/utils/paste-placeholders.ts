@@ -23,10 +23,12 @@ export function expandPendingPastePlaceholders(
 function placeholderPattern(pastes: ReadonlyMap<string, string>): RegExp {
   const escapedPlaceholders = Array.from(pastes.keys())
     .sort((a, b) => b.length - a.length)
-    .map((placeholderValue) =>
-      placeholderValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-    );
-  return new RegExp(`(?:${escapedPlaceholders.join('|')})(?! #\\d+)`, 'g');
+    .map((key) => {
+      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      // A numbered key must not consume the prefix of a longer id.
+      return / #\d+$/.test(key) ? escaped + '(?!\\d)' : escaped;
+    });
+  return new RegExp(escapedPlaceholders.join('|'), 'g');
 }
 
 /**
@@ -93,6 +95,55 @@ export function collapseRewrite(
 export const REWRITE_CHANGED_PASTE =
   'A prompt.submit hook changed pasted text in this prompt, so it was not sent. A hook keeps a paste out by dropping the prompt.';
 
+const visiblePattern = /\[Pasted Content \d+ chars\](?: #\d+)?/g;
+
+/** Numbered labels also occupy their base, even after losing the paste map. */
+export function visiblePasteLabels(text: string): Set<string> {
+  const labels = new Set(text.match(visiblePattern) ?? []);
+  for (const label of labels) labels.add(label.replace(/ #\d+$/, ''));
+  return labels;
+}
+
+/** Reserve literal labels before assigning ids, regardless of queue order. */
+export function joinPasteDrafts(
+  drafts: ReadonlyArray<{
+    displayText: string;
+    pasteExpansions?: ReadonlyMap<string, string>;
+  }>,
+  separator: string,
+  pending: ReadonlyMap<string, string> = new Map(),
+) {
+  const literals = drafts.flatMap(({ displayText, pasteExpansions }) =>
+    (displayText.match(visiblePattern) ?? []).filter(
+      (label) => !pasteExpansions?.has(label),
+    ),
+  );
+  // A numbered literal also occupies the base. This covers a mapped base
+  // followed by a typed ticket number before a sibling claims that number.
+  let pasteExpansions = new Map(pending);
+  for (const label of literals) {
+    pasteExpansions.delete(label);
+    pasteExpansions.delete(label.replace(/ #\d+$/, ''));
+  }
+  const occupied = literals.join('\n');
+  const displayTexts = drafts.map((draft) => {
+    if (!draft.pasteExpansions?.size) return draft.displayText;
+    const restored = restorePasteDraft(
+      draft.displayText,
+      draft.pasteExpansions,
+      pasteExpansions,
+      occupied,
+    );
+    pasteExpansions = restored.pasteExpansions;
+    return restored.text;
+  });
+  return {
+    displayTexts,
+    displayText: displayTexts.join(separator),
+    pasteExpansions,
+  };
+}
+
 export function restorePasteDraft(
   text: string,
   restored: ReadonlyMap<string, string>,
@@ -101,8 +152,7 @@ export function restorePasteDraft(
 ): { text: string; pasteExpansions: Map<string, string> } {
   const pasteExpansions = new Map(pending);
   const reserved = new Set([...pending.keys(), ...restored.keys()]);
-  const visiblePattern = /\[Pasted Content \d+ chars\](?: #\d+)?/g;
-  const occupied = new Set(occupiedText.match(visiblePattern) ?? []);
+  const occupied = visiblePasteLabels(occupiedText);
   for (const match of `${text}\n${occupiedText}`.matchAll(visiblePattern)) {
     reserved.add(match[0]);
   }
@@ -180,14 +230,8 @@ export function framePasteExpansion(
   pendingPastes: ReadonlyMap<string, string>,
 ): string {
   if (pendingPastes.size === 0) return value;
-  const placeholders = Array.from(pendingPastes.keys()).sort(
-    (a, b) => b.length - a.length,
-  );
-  const escapedPlaceholders = placeholders.map((placeholder) =>
-    placeholder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-  );
   const placeholderRegex = new RegExp(
-    `[ \\t]*(?:${escapedPlaceholders.join('|')})(?! #\\d+)[ \\t]*`,
+    `[ \\t]*(?:${placeholderPattern(pendingPastes).source})[ \\t]*`,
     'g',
   );
   let matched = 0;

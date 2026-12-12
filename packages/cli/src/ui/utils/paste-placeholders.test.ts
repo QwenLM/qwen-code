@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  joinPasteDrafts,
   collapsePastes,
   collapseRewrite,
   expandPendingPastePlaceholders,
@@ -32,18 +33,55 @@ describe('restorePasteDraft', () => {
     ).toBe(`${literal}\n${body}\nappend instruction`);
   });
 
-  it('reserves map-less placeholders already visible in the draft', () => {
+  it.each(['', ' #2'])(
+    'keeps a typed ticket separate from a second paste with suffix "%s"',
+    (suffix) => {
+      const base = '[Pasted Content 1200 chars]';
+      const result = joinPasteDrafts(
+        [
+          {
+            displayText: base + ' #2',
+            pasteExpansions: new Map([[base, 'first']]),
+          },
+          {
+            displayText: base + suffix,
+            pasteExpansions: new Map([[base + suffix, 'second']]),
+          },
+        ],
+        '\n',
+      );
+      expect(
+        expandPendingPastePlaceholders(
+          result.displayText,
+          result.pasteExpansions,
+        ),
+      ).toBe('first #2\nsecond');
+    },
+  );
+
+  it('reserves literal numbered labels before assigning a base', () => {
     const base = '[Pasted Content 1200 chars]';
-    const mapLess = `${base} #2`;
-    const restored = restorePasteDraft(
-      `${mapLess}\n${base}`,
-      new Map([[base, 'restored body']]),
-      new Map([[base, 'current body']]),
+    const literal = `${base} #2`;
+    const restored = joinPasteDrafts(
+      [
+        { displayText: literal },
+        {
+          displayText: base,
+          pasteExpansions: new Map([[base, 'restored body']]),
+        },
+      ],
+      '\n',
     );
-    expect(restored.text).toBe(`${mapLess}\n${base} #3`);
+    expect(restored.displayText).toBe(`${literal}\n${base} #3`);
     expect(
-      expandPendingPastePlaceholders(restored.text, restored.pasteExpansions),
-    ).toBe(`${mapLess}\nrestored body`);
+      expandPendingPastePlaceholders(
+        restored.displayText,
+        restored.pasteExpansions,
+      ),
+    ).toBe(`${literal}\nrestored body`);
+    expect(framePasteExpansion(literal, restored.pasteExpansions)).toBe(
+      literal,
+    );
   });
 
   it('reserves map-less placeholders in text appended by the caller', () => {
@@ -111,13 +149,16 @@ describe('shared model paste encoding', () => {
     ).toBe('typed only');
   });
 
-  it('does not expand a base placeholder inside a suffixed placeholder', () => {
+  it.each([' #123', ' #2'])('keeps typed %s after a mapped paste', (suffix) => {
     const base = '[Pasted Content 1200 chars]';
-    const pastes = new Map([[base, 'new body']]);
-    expect(expandPendingPastePlaceholders(`${base} #2 ${base}`, pastes)).toBe(
-      `${base} #2 new body`,
+    const text = base + suffix;
+    const body = 'N'.repeat(1200);
+    const pastes = new Map([[base, body]]);
+    expect(expandPendingPastePlaceholders(text, pastes)).toBe(body + suffix);
+    expect(framePasteExpansion(text, pastes)).toBe(
+      `<clipboard-paste>\n${body}\n</clipboard-paste>\n${suffix.trim()}\n${CLIPBOARD_PASTE_FRAMING}`,
     );
-    expect(framePasteExpansion(`${base} #2`, pastes)).toBe(`${base} #2`);
+    expect(collapseRewrite(text, 'changed', pastes)).toBeUndefined();
   });
 
   it('escapes payload markers and backslashes, with one attribution for two pastes', () => {

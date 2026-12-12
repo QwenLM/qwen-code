@@ -170,6 +170,31 @@ describe('useMessageQueue', () => {
     ).toBe(`${placeholder}\n\n${body}`);
   });
 
+  it('reserves literal labels following a queued paste', () => {
+    const { result } = renderHook(() => useMessageQueue());
+    const base = '[Pasted Content 1200 chars]';
+    const body = 'N'.repeat(1200);
+    act(() => {
+      result.current.addMessage(body, false, undefined, false, {
+        displayText: base,
+        pasteExpansions: new Map([[base, body]]),
+      });
+      result.current.addMessage(base, false, undefined, false, {
+        displayText: base,
+      });
+      result.current.addMessage(base + ' #2', false, undefined, false, {
+        displayText: base + ' #2',
+      });
+    });
+    const popped = result.current.popAllMessages();
+    expect(
+      expandPendingPastePlaceholders(
+        popped?.displayText ?? '',
+        popped?.pasteExpansions ?? new Map(),
+      ),
+    ).toBe(`${body}\n\n${base}\n\n${base} #2`);
+  });
+
   it('should initialize with empty queue', () => {
     const { result } = renderHook(() => useMessageQueue());
 

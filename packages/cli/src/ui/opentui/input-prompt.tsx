@@ -1196,7 +1196,11 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     ): string => {
       const normalized = normalizePastedText(text);
       if (!isLargePaste(normalized)) return normalized;
-      const placeholder = nextLargePastePlaceholder(cpLen(normalized), ids);
+      const placeholder = nextLargePastePlaceholder(
+        cpLen(normalized),
+        ids,
+        bufferRef.current.text,
+      );
       pastes.set(placeholder, normalized);
       return placeholder;
     },
