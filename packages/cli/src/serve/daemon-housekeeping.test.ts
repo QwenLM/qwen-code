@@ -1956,7 +1956,7 @@ describe('daemon-housekeeping', () => {
     expect(fs.readFileSync(outsideLog, 'utf8')).toBe('must-survive-collision');
   });
 
-  it('sweeps stale mcp-reconnect and daemon-transcript-replay debug logs and pins all fixed CLI non-UUID stems', async () => {
+  it('sweeps stale fixed non-UUID debug logs and pins all direct-literal CLI stems', async () => {
     const cliSrcRoot = path.resolve(__dirname, '..');
     const discoveredStems = new Set<string>();
     const walk = (dir: string): void => {
@@ -1982,7 +1982,7 @@ describe('daemon-housekeeping', () => {
           discoveredStems.add(m[1]!);
         }
         for (const m of src.matchAll(
-          /new Config\(\{[\s\S]{0,300}?sessionId:\s*['"]([a-zA-Z0-9_-]+)['"]/g,
+          /new Config\(\{[^}]*?sessionId:\s*['"]([a-zA-Z0-9_-]+)['"]/g,
         )) {
           discoveredStems.add(m[1]!);
         }
@@ -1990,11 +1990,12 @@ describe('daemon-housekeeping', () => {
     };
     walk(cliSrcRoot);
 
-    // Positive control: the scanner must actually find the known fixed stems.
+    // Positive control: the scanner must actually find the direct-literal stems.
     expect(discoveredStems.has('workspace-mcp-discovery')).toBe(true);
     expect(discoveredStems.has('mcp-reconnect')).toBe(true);
     expect(discoveredStems.has('daemon-transcript-replay')).toBe(true);
-    for (const stem of discoveredStems) {
+    // Also pin the indirect fallback stem bound via a local variable in acpAgent.ts.
+    for (const stem of new Set([...discoveredStems, 'transcript-replay'])) {
       expect(
         isHousekeepingDebugLogSessionStem(stem),
         `fixed non-UUID session stem "${stem}" is missing from PSEUDO_DEBUG_SESSION_STEMS`,
@@ -2007,9 +2008,15 @@ describe('daemon-housekeeping', () => {
       debugDir,
       'daemon-transcript-replay.txt',
     );
+    const staleTranscriptReplay = path.join(debugDir, 'transcript-replay.txt');
     const unrelatedNote = path.join(debugDir, 'notes.txt');
     seedFileWithAge(staleReconnect, 45 * MS_PER_DAY, 'stale reconnect log');
     seedFileWithAge(staleDaemonReplay, 45 * MS_PER_DAY, 'stale replay log');
+    seedFileWithAge(
+      staleTranscriptReplay,
+      45 * MS_PER_DAY,
+      'stale fallback replay log',
+    );
     seedFileWithAge(unrelatedNote, 45 * MS_PER_DAY, 'keep unrelated');
 
     await runDaemonHousekeepingPass(
@@ -2028,6 +2035,7 @@ describe('daemon-housekeeping', () => {
 
     expect(fs.existsSync(staleReconnect)).toBe(false);
     expect(fs.existsSync(staleDaemonReplay)).toBe(false);
+    expect(fs.existsSync(staleTranscriptReplay)).toBe(false);
     expect(fs.existsSync(unrelatedNote)).toBe(true);
   });
 });

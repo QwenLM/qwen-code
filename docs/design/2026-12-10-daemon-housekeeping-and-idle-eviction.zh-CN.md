@@ -10,7 +10,7 @@
 长驻运行的 `qwen serve` Daemon 目前存在两处相互独立的资源累积缺口：
 
 1. **纯 Daemon 宿主机从未执行每日存储清理。** `packages/cli/src/services/housekeeping/scheduler.ts` 中的 `startBackgroundHousekeeping` 负责清理过期的 `file-history` 备份、debug 日志、subagent 转录、OpenAI 日志及过期空项目目录，但该入口目前仅在交互式 CLI 启动路径（`packages/cli/src/startup/startup-prefetch.ts`）中调用。只运行 `qwen serve`、不启动交互式 TUI 会话的宿主机，这些附属产物会持续累积。
-2. **`maxSessions` 触顶时即便存在零订阅空闲会话也会直接硬拒绝。** `packages/acp-bridge/src/session-control-plane.ts` 按工作区在 `byId.size + inFlightSpawns.size + inFlightRestores.size + abandonedNewSessionSettlements.size >= maxSessions`（默认 `32`）时直接抛出 `SessionLimitExceededError`（映射为 HTTP `503 session_limit_exceeded`）。即使内存里躺着已经完全空闲、零 SSE/事件流订阅且无进行中 prompt 或后台任务的旧会话，也只能干等 30 分钟空闲回收器（`DEFAULT_SESSION_IDLE_TIMEOUT_MS`），导致新建或加载历史会话被不必要地拒绝。
+2. **`maxSessions` 触顶时即便存在零订阅空闲会话也会直接硬拒绝。** `packages/acp-bridge/src/session-control-plane.ts` 按工作区在 `byId.size + inFlightSpawns.size + inFlightRestores.size + abandonedNewSessionSettlements.size >= maxSessions`（默认 `128`）时直接抛出 `SessionLimitExceededError`（映射为 HTTP `503 session_limit_exceeded`）。即使内存里躺着已经完全空闲、零 SSE/事件流订阅且无进行中 prompt 或后台任务的旧会话，也只能干等 30 分钟空闲回收器（`DEFAULT_SESSION_IDLE_TIMEOUT_MS`），导致新建或加载历史会话被不必要地拒绝。
 
 ## 2. 范围边界与正交性
 
@@ -129,9 +129,9 @@
    - 首轮延迟（60 秒 catch-up vs 10 分钟常规）、24 小时周期调度及定时器 `.unref()`。
    - 优雅停止 `stop()`：首轮触发前取消、pass 执行中通过 `AbortSignal` 立即中断且不提前写标记、以及幂等重复调用。
    - 多工作区按 `runtimeBaseDir` 去重（共享与独立目录）、排除在线会话、保留用户 `.jsonl` 主转录、非受信任工作区配置隔离、`cleanupPeriodDays` 保留期截断（默认 30 天及 `0` 钳位 1 小时）、与 `startNonInteractiveOpenAILogHousekeeping` 共享标记/锁免重复清扫，以及 `attachServeDaemonHousekeeping` 生命周期接入。
-   - 清扫根不可读（在 `file-history` 位置放一个普通文件，使 `readdir` 抛 `ENOTDIR`）时当日标记保持缺失以便重试，同时兄弟 debug 日志清扫仍完成并写入自己的标记；初次 `logDir` `realpath` 非 `ENOENT` 失败返回 `completed: false`；超时被接管的旧锁持有者退出时不删除继任者的锁；CLI 固定非 UUID stem 覆盖测试钉住全部固定 stem（`mcp-reconnect`、`daemon-transcript-replay`、`workspace-mcp-discovery`、`transcript-replay`）均由 `PSEUDO_DEBUG_SESSION_STEMS` 清扫。
-2. **能力 B 单元测试与 bridge 集成测试（`packages/acp-bridge/src/idle-session-eviction.test.ts`）：**
-   - 纯 LRU 排序（`createdAt`、`sessionLastSeenAt`、`lastSubscriberLeftAt`、`lastTurnEndedAtMs`）及最小空闲宽限校验。
+   - 清扫根不可读（在 `file-history` 位置放一个普通文件，使 `readdir` 抛 `ENOTDIR`）时当日标记保持缺失以便重试，同时兄弟 debug 日志清扫仍完成并写入自己的标记；初次 `logDir` `realpath` 非 `ENOENT` 失败返回 `completed: false`；超时被接管的旧锁持有者退出时不删除继任者的锁，初次或接管加锁阶段 `fh.close()` 遇 `ENOSPC` 时清理孤立锁文件并向上抛出异常；CLI stem 覆盖测试扫描全部直接字面量 `sessionIdContext.run` / `new Config` stem（`workspace-mcp-discovery`、`mcp-reconnect`、`daemon-transcript-replay`）并在运行时清扫中一并验证 `transcript-replay`。
+2. **能力 B 单元测试与 bridge 集成测试（`packages/acp-bridge/src/idle-session-eviction.helpers.test.ts` 与 `packages/acp-bridge/src/idle-session-eviction.test.ts`）：**
+   - 纯 LRU 排序（`createdAt`、`sessionLastSeenAt`、`lastSubscriberLeftAt`、`lastTurnEndedAtMs`）、最小空闲宽限校验、回收器活动定义与本地资格子句表（`idle-session-eviction.helpers.test.ts`）。
    - 基于真实 `createAcpSessionBridge` 验证 `spawnOrAttach`、`loadSession`/`resumeSession` 与 `branchSession`/`createSideTaskSession`（不驱逐源会话）的触顶驱逐。
    - 保护守卫：活跃 SSE 订阅、活跃/排队 prompt、goal/后台 turn、挂起权限/交互、子进程上报后台 hold（`confirmChildUnheld` 顺延下一候选或返回 503）以及全忙仍抛 `SessionLimitExceededError`。
    - 转录保留见证（带调用记录的 `loadSessionImpl` 验证驱逐仅发 `session/close` 不清除子进程持久化状态、重新加载真实触发子进程 `session/load`、且通过 `getSessionReplaySnapshot` 可观测到标志历史载荷）及高并发创建/同 ID 恢复合并/关闭竞态/总会话上限回滚压测，断言在线 + in-flight 计数始终不突破 `maxSessions`。

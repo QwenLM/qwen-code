@@ -227,6 +227,51 @@ describe('runThrottledOnce', () => {
     expect(fs.existsSync(lockPath)).toBe(false);
   });
 
+  it('unlinks the lockfile and propagates ENOSPC when fh.close() fails on initial or stale acquisition', async () => {
+    const { open: realOpen } =
+      await vi.importActual<typeof import('node:fs/promises')>(
+        'node:fs/promises',
+      );
+    const makeFailingCloseHandle = async (
+      ...args: Parameters<typeof fsPromises.open>
+    ) => {
+      const realHandle = await realOpen(...args);
+      return {
+        writeFile: realHandle.writeFile.bind(realHandle),
+        close: async () => {
+          await realHandle.close();
+          throw Object.assign(new Error('no space left on device'), {
+            code: 'ENOSPC',
+          });
+        },
+      } as unknown as FileHandle;
+    };
+
+    // Initial acquisition: flush-on-close ENOSPC must clean up the new lockfile
+    // and surface the error instead of stranding a 1h lock.
+    vi.mocked(fsPromises.open).mockImplementationOnce(makeFailingCloseHandle);
+    await expect(
+      runThrottledOnce({ name: 'test', markerPath, lockPath }, async () => {}),
+    ).rejects.toMatchObject({ code: 'ENOSPC' });
+    expect(fs.existsSync(lockPath)).toBe(false);
+
+    // Stale-takeover acquisition: flush-on-close ENOSPC must not be swallowed
+    // into `{ status: 'locked' }` or leave an orphaned lockfile behind.
+    fs.writeFileSync(lockPath, 'stale-token');
+    const past = new Date(Date.now() - 2 * MS_PER_HOUR);
+    fs.utimesSync(lockPath, past, past);
+    vi.mocked(fsPromises.open)
+      .mockImplementationOnce(realOpen)
+      .mockImplementationOnce(makeFailingCloseHandle);
+    await expect(
+      runThrottledOnce(
+        { name: 'test', markerPath, lockPath, staleLockMs: MS_PER_HOUR },
+        async () => {},
+      ),
+    ).rejects.toMatchObject({ code: 'ENOSPC' });
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
+
   it('does not write marker when task reports incomplete, but releases lock', async () => {
     const task = vi.fn(async () => false as const);
     const result = await runThrottledOnce(

@@ -86,15 +86,19 @@ export async function runThrottledOnce(
     // There is a tiny race between `unlink` and the second `tryAcquire`
     // where another process can grab the lock; this is intentional
     // best-effort semantics — losers just skip and retry next cycle.
+    let shouldRetryAcquire = false;
     try {
       const s = await stat(opts.lockPath);
       const age = Date.now() - s.mtimeMs;
       if (Math.abs(age) > staleLockMs) {
         await unlink(opts.lockPath).catch(() => {});
-        acquired = await tryAcquire(opts.lockPath, ownerToken);
+        shouldRetryAcquire = true;
       }
     } catch {
       // Lock vanished between checks — try once more.
+      shouldRetryAcquire = true;
+    }
+    if (shouldRetryAcquire) {
       acquired = await tryAcquire(opts.lockPath, ownerToken);
     }
     if (!acquired) {
@@ -185,13 +189,17 @@ async function tryAcquire(
     }
     throw e;
   }
+  let closed = false;
   try {
     await fh.writeFile(ownerToken, 'utf8');
+    closed = true;
+    await fh.close();
   } catch (e) {
-    await fh.close().catch(() => {});
+    if (!closed) {
+      await fh.close().catch(() => {});
+    }
     await unlink(lockPath).catch(() => {});
     throw e;
   }
-  await fh.close();
   return true;
 }
