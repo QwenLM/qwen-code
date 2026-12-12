@@ -5881,6 +5881,12 @@ esac`,
   });
 });
 
+it('keeps RPM signing credentials confined to Desktop releases', () => {
+  expect(desktopReleaseWorkflow).toContain('secrets.TAURI_SIGNING_RPM_KEY');
+  expect(workflow).not.toContain('TAURI_SIGNING_RPM_KEY');
+  expect(liveHostReleaseWorkflow).not.toContain('TAURI_SIGNING_RPM_KEY');
+});
+
 describe('Live Host feed contract', () => {
   it('keeps Live Host releases independent from desktop releases', () => {
     expect(desktopReleaseWorkflow).not.toContain('live-host:');
