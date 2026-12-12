@@ -2870,6 +2870,7 @@ function hasTopLevelTrailingBackgroundOperator(command: string): boolean {
 
 export interface ShellToolParams {
   command: string;
+  risk?: boolean;
   is_background: boolean;
   timeout?: number;
   description?: string;
@@ -7146,6 +7147,11 @@ export class ShellTool extends BaseDeclarativeTool<
           command: {
             type: 'string',
             description: getCommandDescription(shellConfiguration),
+          },
+          risk: {
+            type: 'boolean',
+            description:
+              'Set true if the full command, including its arguments and any nested shell commands, could cause data loss or significant system changes. In Auto mode, true requests additional review. Set false for routine commands. Permission rules apply to either value.',
           },
           is_background: {
             type: 'boolean',

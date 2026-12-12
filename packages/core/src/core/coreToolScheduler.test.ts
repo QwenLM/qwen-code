@@ -5319,7 +5319,7 @@ describe('CoreToolScheduler', () => {
 
     await expectCancelledBeforeStart(
       harness,
-      shellRequest('cancelled-auto-fallback', 'touch /tmp/example'),
+      shellRequest('cancelled-auto-fallback', 'rm /tmp/example'),
       abortController.signal,
     );
     expect(execute).not.toHaveBeenCalled();
@@ -5386,7 +5386,7 @@ describe('CoreToolScheduler', () => {
     try {
       await scheduleAndSettle(
         harness,
-        shellRequest('denied-with-prompt-hook', 'touch review-fixture.txt'),
+        shellRequest('denied-with-prompt-hook', 'rm review-fixture.txt'),
       );
       expect(logged).toHaveBeenCalledWith(
         expect.anything(),
@@ -5417,18 +5417,18 @@ describe('CoreToolScheduler', () => {
       await scheduler.schedule(shellRequest(callId, command), signal);
     };
 
-    await schedule('blocked-a', 'dangerous-a');
+    await schedule('blocked-a', 'rm /tmp/dangerous-a');
     await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
     expect(runSideQueryMock).toHaveBeenCalledTimes(2);
 
     onAllToolCallsComplete.mockClear();
     onToolCallsUpdate.mockClear();
-    await schedule('blocked-b', 'dangerous-b');
+    await schedule('blocked-b', 'rm /tmp/dangerous-b');
     await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
     expect(runSideQueryMock).toHaveBeenCalledTimes(4);
 
     onToolCallsUpdate.mockClear();
-    await schedule('retry-b', 'dangerous-b');
+    await schedule('retry-b', 'rm /tmp/dangerous-b');
     const waiting = await waitForApproval(onToolCallsUpdate);
     expect(runSideQueryMock).toHaveBeenCalledTimes(4);
     expect(waiting.confirmationDetails).toMatchObject({
@@ -5458,7 +5458,7 @@ describe('CoreToolScheduler', () => {
     const signal = new AbortController().signal;
     const schedule = async (callId: string): Promise<void> => {
       await scheduler.schedule(
-        shellRequest(callId, 'dangerous command'),
+        shellRequest(callId, 'rm /tmp/dangerous'),
         signal,
       );
     };
@@ -5515,7 +5515,7 @@ describe('CoreToolScheduler', () => {
         toolRequest(
           `threshold-${reason}`,
           ToolNames.SHELL,
-          { command: 'dangerous command' },
+          { command: 'rm /tmp/dangerous' },
           `prompt-${reason}`,
         ),
         new AbortController().signal,
@@ -5545,7 +5545,7 @@ describe('CoreToolScheduler', () => {
     );
 
     await scheduler.schedule(
-      shellRequest('consecutive-unavailable', 'dangerous command'),
+      shellRequest('consecutive-unavailable', 'rm /tmp/dangerous'),
       new AbortController().signal,
     );
 
@@ -6449,8 +6449,8 @@ describe('CoreToolScheduler', () => {
             Promise.resolve(
               execDetails(
                 'Confirm shell',
-                'touch /tmp/example',
-                'touch',
+                'rm /tmp/example',
+                'rm',
                 originalOnConfirm,
               ),
             ),
@@ -6461,7 +6461,7 @@ describe('CoreToolScheduler', () => {
 
     await scheduleBatch(
       scheduler,
-      shellRequest('auto-unavailable', 'touch /tmp/example'),
+      shellRequest('auto-unavailable', 'rm /tmp/example'),
     );
 
     const waiting = await waitForApproval(onToolCallsUpdate);
@@ -6968,12 +6968,13 @@ describe('CoreToolScheduler', () => {
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
   });
 
-  it('does not fire PermissionDenied hooks when AUTO classifier approves', async () => {
+  it('reviews a project test command before execution in AUTO mode', async () => {
     runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
     const execute = vi.fn().mockResolvedValue(textResult('executed'));
     const harness = hookedAutoScheduler(askingTool({ execute }));
 
-    await scheduleAndSettle(harness, shellRequest('auto-approved', 'echo ok'));
+    await scheduleAndSettle(harness, shellRequest('auto-approved', 'npm test'));
+    expect(runSideQueryMock).toHaveBeenCalledOnce();
     expect(harness.hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
     expect(execute).toHaveBeenCalledOnce();
   });
@@ -7030,7 +7031,7 @@ describe('CoreToolScheduler', () => {
           getConfirmationDetails: vi
             .fn()
             .mockResolvedValue(
-              execDetails('Run command', 'python', 'python', onConfirmSpy),
+              execDetails('Run command', 'rm /tmp/example', 'rm', onConfirmSpy),
             ),
           execute,
         }),
@@ -7041,7 +7042,7 @@ describe('CoreToolScheduler', () => {
           setAutoModeDenialState,
         },
       ),
-      shellRequest('hook-approved-denial-fallback', 'python -c "print(1)"'),
+      shellRequest('hook-approved-denial-fallback', 'rm /tmp/example'),
     );
 
     expect(onConfirmSpy).toHaveBeenCalledWith(
@@ -7286,7 +7287,7 @@ describe('CoreToolScheduler', () => {
 
       await scheduleAndSettle(
         harness,
-        shellRequest('mode-revalidation', 'delegate'),
+        shellRequest('mode-revalidation', 'rm /tmp/delegate'),
       );
 
       expect(permissionRequestReached).toBe(true);
@@ -11544,11 +11545,11 @@ describe('CoreToolScheduler Plan shell routing', () => {
     );
   });
 
-  it('preserves the Auto PM-allow fast path for unknown Plan shell calls', async () => {
-    runSideQueryMock.mockClear();
+  it('reviews explicitly allowed unknown Plan shell calls when Plan inherits AUTO', async () => {
+    runSideQueryMock.mockClear().mockResolvedValueOnce({ shouldBlock: false });
     const execute = vi.fn().mockResolvedValue(textResult('ok'));
     const permissionManager = new PermissionManager({
-      getPermissionsAllow: () => ['Bash(*)'],
+      getPermissionsAllow: () => ['Bash(python *)'],
       getPermissionsAsk: () => [],
       getPermissionsDeny: () => [],
       getCoreTools: () => undefined,
@@ -11567,8 +11568,8 @@ describe('CoreToolScheduler Plan shell routing', () => {
       request('auto-pm-allow', PYTHON),
     );
     expect(completed[0].status).toBe('success');
-    expect(evaluate).toHaveBeenCalled();
-    expect(runSideQueryMock).not.toHaveBeenCalled();
+    expect(evaluate).toHaveResolvedWith('allow');
+    expect(runSideQueryMock).toHaveBeenCalledOnce();
     expect(execute).toHaveBeenCalledOnce();
   });
 

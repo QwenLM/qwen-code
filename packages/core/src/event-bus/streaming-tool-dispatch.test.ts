@@ -348,6 +348,7 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
     const config = makeTestConfig({
       cwd: dir,
       fileReadCache,
+      approvalMode: ApprovalMode.AUTO,
       tools: new Map([[ToolNames.READ_FILE, readTool as never]]),
       streamingEnabled: true,
     });

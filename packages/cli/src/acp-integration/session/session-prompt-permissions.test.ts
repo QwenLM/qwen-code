@@ -2098,6 +2098,36 @@ describe('Session', () => {
       });
     });
 
+    it.each([false, true])(
+      'reviews a project test command in ACP AUTO (explicit allow=%s)',
+      async (explicitAllow) => {
+        pinLegacyLoop();
+        const { execute, generateJson } = configureAutoModeShellFallback({
+          callId: 'auto-review-project-test',
+          command: 'npm test',
+          denialState: core.createDenialState(),
+          classifierResults: [{ shouldBlock: false }],
+        });
+        const pm = new core.PermissionManager({
+          getPermissionsAllow: () => (explicitAllow ? ['Bash(npm test)'] : []),
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+          getApprovalMode: () => ApprovalMode.AUTO,
+        });
+        pm.initialize();
+        mockConfig.getPermissionManager = vi.fn().mockReturnValue(pm);
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'run the project tests' }],
+        });
+
+        expect(generateJson).toHaveBeenCalledOnce();
+        expect(mockClient.requestPermission).not.toHaveBeenCalled();
+        expect(execute).toHaveBeenCalledOnce();
+      },
+    );
+
     it('routes unknown resolved shell aliases to exact one-off ACP approval', async () => {
       pinLegacyLoop();
       const rawCommand = "python -c 'print(1)'";
@@ -4126,13 +4156,13 @@ describe('Session', () => {
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
       const setAutoModeDenialState = vi.fn();
       const invocation = {
-        params: { command: 'python -c "print(1)"' },
+        params: { command: 'rm /tmp/example' },
         getDefaultPermission: vi.fn().mockResolvedValue('ask'),
         getConfirmationDetails: vi.fn().mockResolvedValue({
           type: 'exec',
           title: 'Need permission',
-          command: 'python',
-          rootCommand: 'python',
+          command: 'rm /tmp/example',
+          rootCommand: 'rm',
           onConfirm: onConfirmSpy,
         }),
         getDescription: vi.fn().mockReturnValue('Run command'),
@@ -4173,7 +4203,7 @@ describe('Session', () => {
                 {
                   id: 'call-auto-fallback-hook-approved',
                   name: core.ToolNames.SHELL,
-                  args: { command: 'python -c "print(1)"' },
+                  args: { command: 'rm /tmp/example' },
                 },
               ],
             },
@@ -4219,7 +4249,7 @@ describe('Session', () => {
       },
       {
         label: 'destructive hook replacement',
-        command: 'python -c "print(1)"',
+        command: 'rm /tmp/example',
         state: { totalBlock: 20 },
         updatedInput: { command: 'git reset --hard' },
         allow: true,
@@ -4227,7 +4257,7 @@ describe('Session', () => {
       },
       {
         label: 'ordinary fallback hook allow',
-        command: 'python -c "print(1)"',
+        command: 'rm /tmp/example',
         state: { totalBlock: 20 },
         updatedInput: undefined,
         allow: true,
