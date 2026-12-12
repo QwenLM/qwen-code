@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  appendLocalUserTranscriptMessage,
   createDaemonTranscriptState,
+  estimateDaemonTranscriptBlockBytes,
   findDaemonRewindUserBlock,
   reduceDaemonTranscriptEvents,
   selectUnrecognizedDiagnostics,
   UNRECOGNIZED_DIAGNOSTICS_LIMIT,
+  updateLocalUserTranscriptMessage,
 } from '../src/daemon/ui/transcript.js';
 import type { DaemonUiEvent } from '../src/daemon/ui/types.js';
 import { matchTurnEvent } from '../src/daemon/DaemonClient.js';
@@ -1666,5 +1669,95 @@ describe('incremental trimmed tool and permission eviction', () => {
     expect(fast.toolBlockByCallId['call-c']).toBe('__trimmed_tool_block__');
     expect(fast.toolBlockByCallId['plan-1']).not.toBe('__trimmed_tool_block__');
     expect(fast.toolBlockByCallId).toEqual(oracle.toolBlockByCallId);
+  });
+});
+
+describe('updateLocalUserTranscriptMessage', () => {
+  it('replaces files on an existing local user block and adjusts retainedBytes', () => {
+    const seed = createDaemonTranscriptState();
+    const withUser = appendLocalUserTranscriptMessage(seed, 'hello', {
+      files: [
+        {
+          name: 'a.txt',
+          mimeType: 'text/plain',
+          text: 'hi',
+          data: new Blob(['hi']),
+        },
+      ],
+    });
+    const blockId = withUser.blocks[0]!.id;
+    const beforeBytes = withUser.retainedBytes;
+    const updated = updateLocalUserTranscriptMessage(withUser, blockId, {
+      files: [
+        {
+          name: 'a.txt',
+          mimeType: 'text/plain',
+          text: 'hi',
+          attachmentId: 'att-1',
+        },
+      ],
+    });
+    expect(updated).not.toBe(withUser);
+    expect(updated.blocks[0]).toMatchObject({
+      kind: 'user',
+      text: 'hello',
+      files: [
+        {
+          name: 'a.txt',
+          mimeType: 'text/plain',
+          text: 'hi',
+          attachmentId: 'att-1',
+        },
+      ],
+    });
+    expect(
+      (updated.blocks[0] as { files?: Array<{ data?: unknown }> }).files?.[0]
+        ?.data,
+    ).toBeUndefined();
+    const expectedDelta =
+      estimateDaemonTranscriptBlockBytes(updated.blocks[0]!) -
+      estimateDaemonTranscriptBlockBytes(withUser.blocks[0]!);
+    expect(updated.retainedBytes).toBe(beforeBytes + expectedDelta);
+    expect(withUser.blocks[0]).toMatchObject({
+      files: [
+        {
+          name: 'a.txt',
+          mimeType: 'text/plain',
+          text: 'hi',
+          data: expect.any(Blob),
+        },
+      ],
+    });
+  });
+
+  it('returns the same state when blockId is missing or not a user block', () => {
+    const seed = createDaemonTranscriptState();
+    const withUser = appendLocalUserTranscriptMessage(seed, 'hello');
+    expect(
+      updateLocalUserTranscriptMessage(withUser, 'missing', { files: [] }),
+    ).toBe(withUser);
+    const withAssistant = reduceDaemonTranscriptEvents(withUser, [
+      { type: 'assistant.text.delta', text: 'reply' },
+    ]);
+    const assistantId = withAssistant.blocks.find(
+      (b) => b.kind === 'assistant',
+    )!.id;
+    expect(
+      updateLocalUserTranscriptMessage(withAssistant, assistantId, {
+        files: [],
+      }),
+    ).toBe(withAssistant);
+  });
+
+  it('clears files when patch.files is an empty array', () => {
+    const seed = createDaemonTranscriptState();
+    const withUser = appendLocalUserTranscriptMessage(seed, 'hello', {
+      files: [{ name: 'a.txt', mimeType: 'text/plain', text: 'hi' }],
+    });
+    const blockId = withUser.blocks[0]!.id;
+    const cleared = updateLocalUserTranscriptMessage(withUser, blockId, {
+      files: [],
+    });
+    expect((cleared.blocks[0] as { files?: unknown }).files).toBeUndefined();
   });
 });
