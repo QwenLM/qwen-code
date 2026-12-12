@@ -1931,24 +1931,30 @@ mod tests {
         charge_carriage_budget(&mut entry, &mut exhausted);
         assert_eq!(entry.status, "fallback");
 
-        let plain_id = "11111111-1111-4111-8111-111111111113";
-        let plain_name = format!("{plain_id}.jsonl");
-        let plain_line = format!(
-            r#"{{"sessionId":"{plain_id}","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"user","systemPayload":{{"displayText":"plain prompt"}}}}"#,
-        );
-        fs::write(dir.join(&plain_name), plain_line).unwrap();
-        let mut plain = scan_one_catalog_entry(
-            &dir.0,
-            plain_name,
-            1.0,
-            &titles,
-            &recencies,
-            &mut Vec::new(),
-        );
-        assert!(plain.prompt_input_annotations.is_none());
-        charge_carriage_budget(&mut plain, &mut exhausted);
-        assert_eq!(plain.status, "ok");
-        assert_eq!(plain.prompt_text.as_deref(), Some("plain prompt"));
+        // Both unannotated shapes must stay native once the budget is spent.
+        for (id_suffix, text, annotations) in [
+            ("113", "plain prompt", ""),
+            ("114", "empty annotations", r#","inputAnnotations":[]"#),
+        ] {
+            let plain_id = format!("11111111-1111-4111-8111-111111111{id_suffix}");
+            let plain_name = format!("{plain_id}.jsonl");
+            let plain_line = format!(
+                r#"{{"sessionId":"{plain_id}","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"user","systemPayload":{{"displayText":"{text}"{annotations}}}}}"#,
+            );
+            fs::write(dir.join(&plain_name), plain_line).unwrap();
+            let mut plain = scan_one_catalog_entry(
+                &dir.0,
+                plain_name,
+                1.0,
+                &titles,
+                &recencies,
+                &mut Vec::new(),
+            );
+            assert!(plain.prompt_input_annotations.is_none());
+            charge_carriage_budget(&mut plain, &mut exhausted);
+            assert_eq!(plain.status, "ok");
+            assert_eq!(plain.prompt_text.as_deref(), Some(text));
+        }
     }
 
     #[test]
