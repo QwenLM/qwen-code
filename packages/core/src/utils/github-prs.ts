@@ -1149,6 +1149,41 @@ export function canonicalGhRepoHost(hostToken: string): string {
   return host === 'www.github.com' ? 'github.com' : host;
 }
 
+const GITHUB_RATE_LIMIT_MESSAGE_RE =
+  /api rate limit(?:\s+already)?\s+exceeded|secondary rate limit|\bhttp 429\b|\b429 too many requests\b|abuse detection/i;
+
+/**
+ * Returns true when a GitHub CLI or GraphQL error message indicates a primary
+ * or secondary rate limit. Shared between batched core helpers and the daemon
+ * PR watch circuit breaker so both sides classify the same errors identically.
+ */
+export function isGitHubRateLimitMessage(message: string): boolean {
+  return GITHUB_RATE_LIMIT_MESSAGE_RE.test(message);
+}
+
+/**
+ * Run gh in `cwd` with the wrappers' shared conventions (the resolved binary,
+ * the scrubbed env, the buffer cap) and return the raw tracked outcome without
+ * discarding stdout on non-zero exits (needed for batched `gh api graphql`
+ * partial-error responses, where `gh` exits 1 while still printing JSON data).
+ */
+async function runGhRaw(
+  args: readonly string[],
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  timeoutMs = GH_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<TrackedGhExecResult> {
+  const childEnv = ghEnv(env);
+  return execTrackedGhSubprocess(resolveGhBinary(childEnv, cwd), args, {
+    cwd,
+    timeout: timeoutMs,
+    maxBuffer: GH_MAX_BUFFER,
+    env: childEnv,
+    signal,
+  });
+}
+
 /**
  * Run gh in `cwd` with the wrappers' shared conventions (the resolved
  * binary, the scrubbed env, the buffer cap) and resolve its stdout. A
@@ -1164,17 +1199,12 @@ async function runGh(
   timeoutMs = GH_TIMEOUT_MS,
   signal?: AbortSignal,
 ): Promise<string> {
-  const childEnv = ghEnv(env);
-  const { error, stdout, stderr } = await execTrackedGhSubprocess(
-    resolveGhBinary(childEnv, cwd),
+  const { error, stdout, stderr } = await runGhRaw(
     args,
-    {
-      cwd,
-      timeout: timeoutMs,
-      maxBuffer: GH_MAX_BUFFER,
-      env: childEnv,
-      signal,
-    },
+    cwd,
+    env,
+    timeoutMs,
+    signal,
   );
   if (error) throw Object.assign(error, { stderr });
   return stdout;
@@ -1431,13 +1461,7 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || value === null || typeof value === 'string';
 }
 
-/** Exported for tests — the exec wrapper stays thin on purpose. */
-export function parseGhPrView(stdout: string): GitHubPullRequestView {
-  const parsed: unknown = JSON.parse(stdout);
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('unexpected gh output: expected a JSON object');
-  }
-  const entry = parsed as GhPrViewEntry;
+function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
   if (typeof entry.url !== 'string' || entry.url === '') {
     throw new Error('unexpected gh output: missing url');
   }
@@ -1537,6 +1561,15 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
   const reviewDecision = mapReviewDecision(entry.reviewDecision);
   if (reviewDecision !== null) view.reviewDecision = reviewDecision;
   return view;
+}
+
+/** Exported for tests — the exec wrapper stays thin on purpose. */
+export function parseGhPrView(stdout: string): GitHubPullRequestView {
+  const parsed: unknown = JSON.parse(stdout);
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('unexpected gh output: expected a JSON object');
+  }
+  return parseGhPrViewEntry(parsed as GhPrViewEntry);
 }
 
 /**
@@ -1690,6 +1723,1126 @@ export async function fetchGitHubPullRequestView(
       message: ghErrorMessage(error, 'gh pr view'),
     };
   }
+}
+
+// ── Batched GraphQL PR observation ─────────────────────────
+
+/**
+ * Maximum number of PRs combined into one `gh api graphql` view query.
+ * Bounded at 20 (`20 * 100 = 2,000` context nodes << GitHub's 500k node cap)
+ * to prevent 502/504 timeouts on busy repositories.
+ */
+export const GITHUB_PR_VIEW_BATCH_SIZE = 20;
+
+/**
+ * Maximum number of open PRs combined into one `gh api graphql` comment
+ * activity query (`15 * ~441 = ~6,615` nodes << GitHub's 500k node cap).
+ */
+export const GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE = 15;
+
+const GITHUB_PR_VIEW_MAX_CONTEXT_PAGES = 10;
+const GH_BATCH_TIMEOUT_MS = 20_000;
+
+const TERMINAL_PR_GRAPHQL_ERROR_RE =
+  /could not resolve to a (?:pullrequest|repository)\b|\bno pull requests found\b/i;
+
+const GH_PR_VIEW_BATCH_ROLLUP_FIELDS = `nodes {
+  __typename
+  ... on StatusContext {
+    context
+    state
+    createdAt
+  }
+  ... on CheckRun {
+    name
+    checkSuite {
+      workflowRun {
+        workflow {
+          name
+        }
+      }
+    }
+    status
+    conclusion
+    startedAt
+    completedAt
+    detailsUrl
+  }
+}
+pageInfo {
+  hasNextPage
+  endCursor
+}`;
+
+const GH_PR_VIEW_BATCH_FRAGMENT = `fragment PrViewFields on PullRequest {
+  url
+  title
+  headRefOid
+  mergeable
+  mergeStateStatus
+  isDraft
+  reviewDecision
+  state
+  commits(last: 1) {
+    nodes {
+      commit {
+        oid
+        statusCheckRollup {
+          contexts(first: 100) {
+            ${GH_PR_VIEW_BATCH_ROLLUP_FIELDS}
+          }
+        }
+      }
+    }
+  }
+}`;
+
+const GH_PR_VIEW_PAGE_FRAGMENT = `fragment PrRollupContextPage on StatusCheckRollupContextConnection {
+  ${GH_PR_VIEW_BATCH_ROLLUP_FIELDS}
+}`;
+
+interface ParsedBatchPrItem {
+  canonicalUrl: string;
+  endpointHost: string;
+  owner: string;
+  repo: string;
+  number: number;
+  protocol: 'https:' | 'http:';
+  rawUrls: string[];
+}
+
+interface BatchPrRepoGroup {
+  endpointHost: string;
+  owner: string;
+  repo: string;
+  items: ParsedBatchPrItem[];
+}
+
+interface BatchRunState<TResult> {
+  cliUnavailableResult?: TResult;
+  rateLimitedByHost: Map<string, TResult>;
+}
+
+interface GraphqlErrorItem {
+  type?: string;
+  path?: ReadonlyArray<string | number>;
+  message: string;
+}
+
+function setBatchItemResult<T>(
+  results: Map<string, T>,
+  item: ParsedBatchPrItem,
+  value: T,
+): void {
+  for (const rawUrl of item.rawUrls) {
+    results.set(rawUrl, value);
+  }
+}
+
+function groupBatchPrUrls(urls: readonly string[]): {
+  invalidUrls: string[];
+  httpOnlyItems: ParsedBatchPrItem[];
+  groups: BatchPrRepoGroup[];
+} {
+  const invalidUrls: string[] = [];
+  const httpOnlyItems: ParsedBatchPrItem[] = [];
+  const groupMap = new Map<string, BatchPrRepoGroup>();
+  const byItemKey = new Map<string, ParsedBatchPrItem>();
+
+  for (const rawUrl of urls) {
+    const canonicalUrl = pullRequestViewUrl(rawUrl);
+    if (canonicalUrl === undefined) {
+      invalidUrls.push(rawUrl);
+      continue;
+    }
+    const parsed = new URL(canonicalUrl);
+    const match = PULL_REQUEST_URL_PATH.exec(parsed.pathname)!;
+    const protocol = parsed.protocol as 'https:' | 'http:';
+    const endpointHost = canonicalGhRepoHost(parsed.host);
+    const owner = match[1]!;
+    const repo = match[2]!;
+    const number = Number(match[3]!);
+    const itemKey = `${protocol}\0${endpointHost}\0${owner.toLowerCase()}\0${repo.toLowerCase()}\0${number}`;
+    const existing = byItemKey.get(itemKey);
+    if (existing) {
+      if (!existing.rawUrls.includes(rawUrl)) {
+        existing.rawUrls.push(rawUrl);
+      }
+      continue;
+    }
+    const item: ParsedBatchPrItem = {
+      canonicalUrl,
+      endpointHost,
+      owner,
+      repo,
+      number,
+      protocol,
+      rawUrls: [rawUrl],
+    };
+    byItemKey.set(itemKey, item);
+    if (protocol === 'http:') {
+      httpOnlyItems.push(item);
+      continue;
+    }
+    const groupKey = `${endpointHost}\0${owner.toLowerCase()}\0${repo.toLowerCase()}`;
+    let group = groupMap.get(groupKey);
+    if (!group) {
+      group = { endpointHost, owner, repo, items: [] };
+      groupMap.set(groupKey, group);
+    }
+    group.items.push(item);
+  }
+  return { invalidUrls, httpOnlyItems, groups: [...groupMap.values()] };
+}
+
+function ghApiGraphqlTarget(
+  endpointHost: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): {
+  hostArgs: string[];
+  childEnv: Readonly<Record<string, string | undefined>> | undefined;
+} {
+  // `gh api --hostname` rejects `host:port`, whereas `GH_HOST` accepts it and
+  // survives `ghEnv()`.
+  if (endpointHost.includes(':')) {
+    return {
+      hostArgs: [],
+      childEnv: { ...(env ?? process.env), GH_HOST: endpointHost },
+    };
+  }
+  return {
+    hostArgs: ['--hostname', endpointHost],
+    childEnv: env,
+  };
+}
+
+function parseGraphqlErrors(raw: unknown): GraphqlErrorItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: GraphqlErrorItem[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const message =
+      typeof record['message'] === 'string' && record['message'].trim() !== ''
+        ? record['message']
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, GH_ERROR_RAW_MAX)
+        : 'GraphQL error';
+    const type =
+      typeof record['type'] === 'string' && record['type'] !== ''
+        ? record['type'].toUpperCase()
+        : undefined;
+    const errorPath = Array.isArray(record['path'])
+      ? (record['path'].filter(
+          (seg): seg is string | number =>
+            typeof seg === 'string' || typeof seg === 'number',
+        ) as Array<string | number>)
+      : undefined;
+    out.push({
+      ...(type ? { type } : {}),
+      ...(errorPath ? { path: errorPath } : {}),
+      message,
+    });
+  }
+  return out;
+}
+
+function isGraphqlRateLimitError(err: GraphqlErrorItem): boolean {
+  return err.type === 'RATE_LIMITED' || isGitHubRateLimitMessage(err.message);
+}
+
+function formatRateLimitMessage(message: string): string {
+  const cleaned = message
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, GH_ERROR_RAW_MAX);
+  return isGitHubRateLimitMessage(cleaned)
+    ? cleaned
+    : `API rate limit exceeded: ${cleaned}`;
+}
+
+function isRepositoryLevelError(err: GraphqlErrorItem): boolean {
+  return (
+    err.path !== undefined &&
+    err.path.length === 1 &&
+    err.path[0] === 'repository'
+  );
+}
+
+function isDirectAliasError(err: GraphqlErrorItem, alias: string): boolean {
+  return (
+    err.path !== undefined &&
+    err.path.length === 2 &&
+    err.path[0] === 'repository' &&
+    err.path[1] === alias
+  );
+}
+
+function isAliasSubfieldError(err: GraphqlErrorItem, alias: string): boolean {
+  return (
+    err.path !== undefined &&
+    err.path.length > 2 &&
+    err.path[0] === 'repository' &&
+    err.path[1] === alias
+  );
+}
+
+function isTerminalOrForbiddenGraphqlError(err: GraphqlErrorItem): boolean {
+  return (
+    err.type === 'NOT_FOUND' ||
+    err.type === 'FORBIDDEN' ||
+    TERMINAL_PR_GRAPHQL_ERROR_RE.test(err.message)
+  );
+}
+
+function parseJsonObject(stdout: string): Record<string, unknown> | undefined {
+  if (!stdout || stdout.trim() === '') return undefined;
+  try {
+    const parsed: unknown = JSON.parse(stdout);
+    return parsed !== null &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractRepositoryObject(
+  envelope: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const data = envelope['data'];
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    return undefined;
+  }
+  const repository = (data as Record<string, unknown>)['repository'];
+  return repository !== null &&
+    typeof repository === 'object' &&
+    !Array.isArray(repository)
+    ? (repository as Record<string, unknown>)
+    : undefined;
+}
+
+function projectGraphqlRollupContext(
+  node: unknown,
+): GhCheckRun | GhStatusContext | undefined {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) {
+    return undefined;
+  }
+  const record = node as Record<string, unknown>;
+  if (record['__typename'] === 'StatusContext') {
+    if (!isOptionalString(record['state'])) return undefined;
+    return {
+      __typename: 'StatusContext',
+      context:
+        typeof record['context'] === 'string' ? record['context'] : undefined,
+      state: typeof record['state'] === 'string' ? record['state'] : undefined,
+      createdAt:
+        typeof record['createdAt'] === 'string'
+          ? record['createdAt']
+          : undefined,
+    };
+  }
+  if (record['__typename'] === 'CheckRun') {
+    if (!isOptionalString(record['conclusion'])) return undefined;
+    const checkSuite = record['checkSuite'];
+    const workflowRun =
+      checkSuite !== null && typeof checkSuite === 'object'
+        ? (checkSuite as Record<string, unknown>)['workflowRun']
+        : undefined;
+    const workflow =
+      workflowRun !== null && typeof workflowRun === 'object'
+        ? (workflowRun as Record<string, unknown>)['workflow']
+        : undefined;
+    const workflowName =
+      workflow !== null && typeof workflow === 'object'
+        ? (workflow as Record<string, unknown>)['name']
+        : undefined;
+    return {
+      __typename: 'CheckRun',
+      name: typeof record['name'] === 'string' ? record['name'] : undefined,
+      ...(typeof workflowName === 'string' && workflowName !== ''
+        ? { workflowName }
+        : {}),
+      status:
+        typeof record['status'] === 'string' ? record['status'] : undefined,
+      conclusion:
+        typeof record['conclusion'] === 'string' ||
+        record['conclusion'] === null
+          ? (record['conclusion'] as string | null)
+          : undefined,
+      startedAt:
+        typeof record['startedAt'] === 'string' || record['startedAt'] === null
+          ? (record['startedAt'] as string | null)
+          : undefined,
+      completedAt:
+        typeof record['completedAt'] === 'string' ||
+        record['completedAt'] === null
+          ? (record['completedAt'] as string | null)
+          : undefined,
+      detailsUrl:
+        typeof record['detailsUrl'] === 'string' ||
+        record['detailsUrl'] === null
+          ? (record['detailsUrl'] as string | null)
+          : undefined,
+    };
+  }
+  return undefined;
+}
+
+interface GraphqlRollupPage {
+  commitOid?: string;
+  nodes: Array<GhCheckRun | GhStatusContext>;
+  hasNextPage: boolean;
+  endCursor?: string;
+  malformed: boolean;
+}
+
+function extractGraphqlRollupPage(
+  prRecord: Record<string, unknown>,
+): GraphqlRollupPage {
+  const commits = prRecord['commits'];
+  if (commits === null || commits === undefined) {
+    return { nodes: [], hasNextPage: false, malformed: false };
+  }
+  if (typeof commits !== 'object' || Array.isArray(commits)) {
+    return { nodes: [], hasNextPage: false, malformed: true };
+  }
+  const commitNodes = (commits as Record<string, unknown>)['nodes'];
+  if (!Array.isArray(commitNodes)) {
+    return { nodes: [], hasNextPage: false, malformed: true };
+  }
+  if (commitNodes.length === 0) {
+    return { nodes: [], hasNextPage: false, malformed: false };
+  }
+  const firstWrapper = commitNodes[0];
+  if (
+    firstWrapper === null ||
+    typeof firstWrapper !== 'object' ||
+    Array.isArray(firstWrapper)
+  ) {
+    return { nodes: [], hasNextPage: false, malformed: true };
+  }
+  const commit = (firstWrapper as Record<string, unknown>)['commit'];
+  if (commit === null || typeof commit !== 'object' || Array.isArray(commit)) {
+    return { nodes: [], hasNextPage: false, malformed: true };
+  }
+  const commitRecord = commit as Record<string, unknown>;
+  const commitOid =
+    typeof commitRecord['oid'] === 'string' && commitRecord['oid'] !== ''
+      ? commitRecord['oid']
+      : undefined;
+  const statusCheckRollup = commitRecord['statusCheckRollup'];
+  if (statusCheckRollup === null || statusCheckRollup === undefined) {
+    return { commitOid, nodes: [], hasNextPage: false, malformed: false };
+  }
+  if (
+    typeof statusCheckRollup !== 'object' ||
+    Array.isArray(statusCheckRollup)
+  ) {
+    return { commitOid, nodes: [], hasNextPage: false, malformed: true };
+  }
+  const contexts = (statusCheckRollup as Record<string, unknown>)['contexts'];
+  if (contexts === null || contexts === undefined) {
+    return { commitOid, nodes: [], hasNextPage: false, malformed: false };
+  }
+  if (typeof contexts !== 'object' || Array.isArray(contexts)) {
+    return { commitOid, nodes: [], hasNextPage: false, malformed: true };
+  }
+  const contextsRecord = contexts as Record<string, unknown>;
+  const rawNodes = contextsRecord['nodes'];
+  if (!Array.isArray(rawNodes)) {
+    return { commitOid, nodes: [], hasNextPage: false, malformed: true };
+  }
+  const nodes: Array<GhCheckRun | GhStatusContext> = [];
+  for (const node of rawNodes) {
+    const projected = projectGraphqlRollupContext(node);
+    if (projected !== undefined) nodes.push(projected);
+  }
+  const pageInfo = contextsRecord['pageInfo'];
+  const hasNextPage =
+    pageInfo !== null &&
+    typeof pageInfo === 'object' &&
+    !Array.isArray(pageInfo) &&
+    (pageInfo as Record<string, unknown>)['hasNextPage'] === true;
+  const rawCursor =
+    pageInfo !== null &&
+    typeof pageInfo === 'object' &&
+    !Array.isArray(pageInfo)
+      ? (pageInfo as Record<string, unknown>)['endCursor']
+      : undefined;
+  const endCursor =
+    typeof rawCursor === 'string' && rawCursor !== '' ? rawCursor : undefined;
+  return { commitOid, nodes, hasNextPage, endCursor, malformed: false };
+}
+
+function buildPrViewBatchQuery(items: readonly ParsedBatchPrItem[]): string {
+  const aliases = items
+    .map(
+      (item, index) =>
+        `    pr${index}: pullRequest(number: ${item.number}) { ...PrViewFields }`,
+    )
+    .join('\n');
+  return `query($owner: String!, $repo: String!) {\n  repository(owner: $owner, name: $repo) {\n${aliases}\n  }\n}\n${GH_PR_VIEW_BATCH_FRAGMENT}`;
+}
+
+function buildPrRollupPageQuery(
+  entries: ReadonlyArray<{ item: ParsedBatchPrItem; cursor: string }>,
+): { query: string; cursorArgs: string[] } {
+  const varDecls = [
+    '$owner: String!',
+    '$repo: String!',
+    ...entries.map((_, index) => `$c${index}: String!`),
+  ].join(', ');
+  const aliases = entries
+    .map(
+      ({ item }, index) =>
+        `    pr${index}: pullRequest(number: ${item.number}) { commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $c${index}) { ...PrRollupContextPage } } } } } }`,
+    )
+    .join('\n');
+  const cursorArgs: string[] = [];
+  entries.forEach(({ cursor }, index) => {
+    cursorArgs.push('-f', `c${index}=${cursor}`);
+  });
+  return {
+    query: `query(${varDecls}) {\n  repository(owner: $owner, name: $repo) {\n${aliases}\n  }\n}\n${GH_PR_VIEW_PAGE_FRAGMENT}`,
+    cursorArgs,
+  };
+}
+
+function parseBatchPrViewRecord(
+  prRecord: Record<string, unknown>,
+  rollupNodes: ReadonlyArray<GhCheckRun | GhStatusContext>,
+): GitHubPullRequestView {
+  return parseGhPrViewEntry({
+    url: prRecord['url'],
+    title: prRecord['title'],
+    headRefOid: prRecord['headRefOid'],
+    isDraft: prRecord['isDraft'],
+    mergeable: prRecord['mergeable'],
+    mergeStateStatus: prRecord['mergeStateStatus'],
+    reviewDecision: prRecord['reviewDecision'],
+    state: prRecord['state'],
+    statusCheckRollup: rollupNodes,
+  });
+}
+
+interface BatchAdapter<TResult> {
+  batchSize: number;
+  invalidUrlResult: () => TResult;
+  cwdFailedResult: (problem: {
+    reason: 'cwd_missing' | 'cwd_unusable';
+    message: string;
+  }) => TResult;
+  cliUnavailableResult: (binaryField: { binary?: string }) => TResult;
+  ghFailedResult: (
+    message: string,
+    binaryField: { binary?: string },
+  ) => TResult;
+  fetchSingle: (
+    url: string,
+    cwd: string,
+    env: Readonly<Record<string, string | undefined>> | undefined,
+    options: { signal?: AbortSignal } | undefined,
+  ) => Promise<TResult>;
+  isCliUnavailable: (result: TResult) => boolean;
+  isRateLimited: (result: TResult) => boolean;
+  isTimedOut: (result: TResult) => boolean;
+}
+
+type GraphqlBatchCallOutcome<TResult> =
+  | { outcome: 'aborted' }
+  | { outcome: 'terminal_all'; result: TResult }
+  | { outcome: 'fallback_all'; batchTimedOut: boolean }
+  | {
+      outcome: 'repository';
+      repository: Record<string, unknown>;
+      errors: GraphqlErrorItem[];
+      rateLimitedResult?: TResult;
+      binaryField: { binary?: string };
+    };
+
+type AliasClassification<TResult> =
+  | { kind: 'resolved'; result: TResult }
+  | { kind: 'fallback' }
+  | { kind: 'node'; record: Record<string, unknown> };
+
+async function runSingleItemFallback<TResult>(
+  items: readonly ParsedBatchPrItem[],
+  results: Map<string, TResult>,
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  options: { signal?: AbortSignal } | undefined,
+  batchTimedOut: boolean,
+  state: BatchRunState<TResult>,
+  adapter: BatchAdapter<TResult>,
+): Promise<void> {
+  for (let i = 0; i < items.length; i += 1) {
+    if (options?.signal?.aborted) return;
+    const item = items[i]!;
+    if (state.cliUnavailableResult !== undefined) {
+      setBatchItemResult(results, item, state.cliUnavailableResult);
+      continue;
+    }
+    const existingRateLimit = state.rateLimitedByHost.get(item.endpointHost);
+    if (existingRateLimit !== undefined) {
+      setBatchItemResult(results, item, existingRateLimit);
+      continue;
+    }
+    const single = await adapter.fetchSingle(
+      item.canonicalUrl,
+      cwd,
+      env,
+      options,
+    );
+    if (options?.signal?.aborted) return;
+    setBatchItemResult(results, item, single);
+    if (adapter.isCliUnavailable(single)) {
+      state.cliUnavailableResult = single;
+      for (let j = i + 1; j < items.length; j += 1) {
+        setBatchItemResult(results, items[j]!, single);
+      }
+      return;
+    }
+    if (adapter.isRateLimited(single)) {
+      state.rateLimitedByHost.set(item.endpointHost, single);
+      for (let j = i + 1; j < items.length; j += 1) {
+        if (items[j]!.endpointHost === item.endpointHost) {
+          setBatchItemResult(results, items[j]!, single);
+        }
+      }
+      continue;
+    }
+    // Avoid amplifying a total outage across the whole chunk when the batch
+    // timed out and the very first single-PR fallback times out as well.
+    if (batchTimedOut && i === 0 && adapter.isTimedOut(single)) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        setBatchItemResult(results, items[j]!, single);
+      }
+      return;
+    }
+  }
+}
+
+async function executeGraphqlBatchCall<TResult>(
+  group: BatchPrRepoGroup,
+  query: string,
+  extraArgs: readonly string[],
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  options: { signal?: AbortSignal } | undefined,
+  state: BatchRunState<TResult>,
+  adapter: BatchAdapter<TResult>,
+): Promise<GraphqlBatchCallOutcome<TResult>> {
+  const { hostArgs, childEnv } = ghApiGraphqlTarget(group.endpointHost, env);
+  const raw = await runGhRaw(
+    [
+      'api',
+      'graphql',
+      ...hostArgs,
+      '-f',
+      `query=${query}`,
+      '-f',
+      `owner=${group.owner}`,
+      '-f',
+      `repo=${group.repo}`,
+      ...extraArgs,
+    ],
+    cwd,
+    childEnv,
+    GH_BATCH_TIMEOUT_MS,
+    options?.signal,
+  );
+  if (raw.aborted || options?.signal?.aborted) {
+    return { outcome: 'aborted' };
+  }
+
+  const binaryField = fallbackBinaryField(ghEnv(childEnv), cwd);
+  if ((raw.error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+    const unavailable = adapter.cliUnavailableResult(binaryField);
+    state.cliUnavailableResult = unavailable;
+    return { outcome: 'terminal_all', result: unavailable };
+  }
+
+  if (raw.stderr && isGitHubRateLimitMessage(raw.stderr)) {
+    const rateLimited = adapter.ghFailedResult(
+      formatRateLimitMessage(raw.stderr),
+      binaryField,
+    );
+    state.rateLimitedByHost.set(group.endpointHost, rateLimited);
+    return { outcome: 'terminal_all', result: rateLimited };
+  }
+
+  const envelope = parseJsonObject(raw.stdout);
+  if (!envelope) {
+    return {
+      outcome: 'fallback_all',
+      batchTimedOut:
+        (raw.error as { killed?: unknown } | null)?.killed === true,
+    };
+  }
+
+  const errors = parseGraphqlErrors(envelope['errors']);
+  const rateLimitErr = errors.find(isGraphqlRateLimitError);
+  let rateLimitedResult: TResult | undefined;
+  if (rateLimitErr) {
+    rateLimitedResult = adapter.ghFailedResult(
+      formatRateLimitMessage(rateLimitErr.message),
+      binaryField,
+    );
+    state.rateLimitedByHost.set(group.endpointHost, rateLimitedResult);
+  }
+
+  const repository = extractRepositoryObject(envelope);
+  if (!repository) {
+    if (rateLimitedResult !== undefined) {
+      return { outcome: 'terminal_all', result: rateLimitedResult };
+    }
+    const repoTerminalErr = errors.find(
+      (err) =>
+        isRepositoryLevelError(err) && isTerminalOrForbiddenGraphqlError(err),
+    );
+    if (repoTerminalErr) {
+      return {
+        outcome: 'terminal_all',
+        result: adapter.ghFailedResult(repoTerminalErr.message, binaryField),
+      };
+    }
+    return { outcome: 'fallback_all', batchTimedOut: false };
+  }
+
+  return {
+    outcome: 'repository',
+    repository,
+    errors,
+    ...(rateLimitedResult !== undefined ? { rateLimitedResult } : {}),
+    binaryField,
+  };
+}
+
+function classifyAliasEntry<TResult>(
+  alias: string,
+  repository: Record<string, unknown>,
+  errors: readonly GraphqlErrorItem[],
+  endpointHost: string,
+  rateLimitedResult: TResult | undefined,
+  binaryField: { binary?: string },
+  state: BatchRunState<TResult>,
+  adapter: BatchAdapter<TResult>,
+): AliasClassification<TResult> {
+  const directErrors = errors.filter((err) => isDirectAliasError(err, alias));
+  const directRateLimit = directErrors.find(isGraphqlRateLimitError);
+  const directTerminal = directErrors.find(isTerminalOrForbiddenGraphqlError);
+  const subfieldErr = errors.find((err) => isAliasSubfieldError(err, alias));
+  const rawNode = repository[alias];
+
+  if (directRateLimit) {
+    const rl = adapter.ghFailedResult(
+      formatRateLimitMessage(directRateLimit.message),
+      binaryField,
+    );
+    state.rateLimitedByHost.set(endpointHost, rl);
+    return { kind: 'resolved', result: rl };
+  }
+  if (subfieldErr) {
+    return rateLimitedResult !== undefined
+      ? { kind: 'resolved', result: rateLimitedResult }
+      : { kind: 'fallback' };
+  }
+  if (rawNode === null || rawNode === undefined) {
+    if (directTerminal) {
+      return {
+        kind: 'resolved',
+        result: adapter.ghFailedResult(directTerminal.message, binaryField),
+      };
+    }
+    return rateLimitedResult !== undefined
+      ? { kind: 'resolved', result: rateLimitedResult }
+      : { kind: 'fallback' };
+  }
+  if (typeof rawNode !== 'object' || Array.isArray(rawNode)) {
+    return rateLimitedResult !== undefined
+      ? { kind: 'resolved', result: rateLimitedResult }
+      : { kind: 'fallback' };
+  }
+  return { kind: 'node', record: rawNode as Record<string, unknown> };
+}
+
+async function runGroupedBatch<TResult>(
+  urls: readonly string[],
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  options: { signal?: AbortSignal } | undefined,
+  adapter: BatchAdapter<TResult>,
+  runChunk: (
+    group: BatchPrRepoGroup,
+    chunk: readonly ParsedBatchPrItem[],
+    results: Map<string, TResult>,
+    state: BatchRunState<TResult>,
+  ) => Promise<void>,
+): Promise<Map<string, TResult>> {
+  const results = new Map<string, TResult>();
+  if (urls.length === 0) return results;
+
+  const { invalidUrls, httpOnlyItems, groups } = groupBatchPrUrls(urls);
+  for (const badUrl of invalidUrls) {
+    results.set(badUrl, adapter.invalidUrlResult());
+  }
+  if (httpOnlyItems.length === 0 && groups.length === 0) return results;
+
+  const cwdProblem = viewWorkingDirectoryProblem(cwd);
+  if (cwdProblem !== undefined) {
+    const failed = adapter.cwdFailedResult(cwdProblem);
+    for (const item of httpOnlyItems) setBatchItemResult(results, item, failed);
+    for (const group of groups) {
+      for (const item of group.items) setBatchItemResult(results, item, failed);
+    }
+    return results;
+  }
+
+  const state: BatchRunState<TResult> = { rateLimitedByHost: new Map() };
+  if (httpOnlyItems.length > 0 && !options?.signal?.aborted) {
+    await runSingleItemFallback(
+      httpOnlyItems,
+      results,
+      cwd,
+      env,
+      options,
+      false,
+      state,
+      adapter,
+    );
+  }
+
+  for (const group of groups) {
+    if (options?.signal?.aborted) break;
+    for (
+      let offset = 0;
+      offset < group.items.length;
+      offset += adapter.batchSize
+    ) {
+      if (options?.signal?.aborted) break;
+      const chunk = group.items.slice(offset, offset + adapter.batchSize);
+      if (state.cliUnavailableResult !== undefined) {
+        for (const item of chunk) {
+          setBatchItemResult(results, item, state.cliUnavailableResult);
+        }
+        continue;
+      }
+      const hostRateLimit = state.rateLimitedByHost.get(group.endpointHost);
+      if (hostRateLimit !== undefined) {
+        for (const item of chunk) {
+          setBatchItemResult(results, item, hostRateLimit);
+        }
+        continue;
+      }
+      if (chunk.length === 1) {
+        await runSingleItemFallback(
+          chunk,
+          results,
+          cwd,
+          env,
+          options,
+          false,
+          state,
+          adapter,
+        );
+        continue;
+      }
+      await runChunk(group, chunk, results, state);
+    }
+  }
+
+  return results;
+}
+
+const PR_VIEW_BATCH_ADAPTER: BatchAdapter<FetchGitHubPullRequestViewResult> = {
+  batchSize: GITHUB_PR_VIEW_BATCH_SIZE,
+  invalidUrlResult: () => ({
+    kind: 'failed',
+    reason: 'not_a_pr_url',
+    message: 'not a pull request URL',
+  }),
+  cwdFailedResult: (problem) => ({ kind: 'failed', ...problem }),
+  cliUnavailableResult: () => ({ kind: 'cli_unavailable' }),
+  ghFailedResult: (message, binaryField) => ({
+    kind: 'failed',
+    reason: 'gh_failed',
+    message,
+    ...binaryField,
+  }),
+  fetchSingle: fetchGitHubPullRequestView,
+  isCliUnavailable: (r) => r.kind === 'cli_unavailable',
+  isRateLimited: (r) =>
+    r.kind === 'failed' &&
+    r.reason === 'gh_failed' &&
+    isGitHubRateLimitMessage(r.message),
+  isTimedOut: (r) => r.kind === 'failed' && r.reason === 'timed_out',
+};
+
+interface PendingRollupPagination {
+  item: ParsedBatchPrItem;
+  prRecord: Record<string, unknown>;
+  commitOid: string;
+  nodes: Array<GhCheckRun | GhStatusContext>;
+  cursor: string;
+  seenCursors: Set<string>;
+}
+
+async function fetchPrViewBatchChunk(
+  group: BatchPrRepoGroup,
+  chunk: readonly ParsedBatchPrItem[],
+  results: Map<string, FetchGitHubPullRequestViewResult>,
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  options: { signal?: AbortSignal } | undefined,
+  state: BatchRunState<FetchGitHubPullRequestViewResult>,
+): Promise<void> {
+  const call = await executeGraphqlBatchCall(
+    group,
+    buildPrViewBatchQuery(chunk),
+    [],
+    cwd,
+    env,
+    options,
+    state,
+    PR_VIEW_BATCH_ADAPTER,
+  );
+  if (call.outcome === 'aborted') return;
+  if (call.outcome === 'terminal_all') {
+    for (const item of chunk) setBatchItemResult(results, item, call.result);
+    return;
+  }
+  if (call.outcome === 'fallback_all') {
+    await runSingleItemFallback(
+      chunk,
+      results,
+      cwd,
+      env,
+      options,
+      call.batchTimedOut,
+      state,
+      PR_VIEW_BATCH_ADAPTER,
+    );
+    return;
+  }
+
+  const fallbackItems: ParsedBatchPrItem[] = [];
+  let pendingPagination: PendingRollupPagination[] = [];
+
+  for (let index = 0; index < chunk.length; index += 1) {
+    const item = chunk[index]!;
+    const classified = classifyAliasEntry(
+      `pr${index}`,
+      call.repository,
+      call.errors,
+      group.endpointHost,
+      call.rateLimitedResult,
+      call.binaryField,
+      state,
+      PR_VIEW_BATCH_ADAPTER,
+    );
+    if (classified.kind === 'resolved') {
+      setBatchItemResult(results, item, classified.result);
+      continue;
+    }
+    if (classified.kind === 'fallback') {
+      fallbackItems.push(item);
+      continue;
+    }
+
+    const prRecord = classified.record;
+    const page = extractGraphqlRollupPage(prRecord);
+    if (page.malformed) {
+      if (call.rateLimitedResult) {
+        setBatchItemResult(results, item, call.rateLimitedResult);
+      } else {
+        fallbackItems.push(item);
+      }
+      continue;
+    }
+    if (page.hasNextPage) {
+      if (call.rateLimitedResult) {
+        setBatchItemResult(results, item, call.rateLimitedResult);
+      } else if (!page.endCursor || !page.commitOid) {
+        fallbackItems.push(item);
+      } else {
+        pendingPagination.push({
+          item,
+          prRecord,
+          commitOid: page.commitOid,
+          nodes: page.nodes,
+          cursor: page.endCursor,
+          seenCursors: new Set([page.endCursor]),
+        });
+      }
+      continue;
+    }
+    try {
+      setBatchItemResult(results, item, {
+        kind: 'ok',
+        view: parseBatchPrViewRecord(prRecord, page.nodes),
+      });
+    } catch {
+      if (call.rateLimitedResult) {
+        setBatchItemResult(results, item, call.rateLimitedResult);
+      } else {
+        fallbackItems.push(item);
+      }
+    }
+  }
+
+  for (
+    let pageNum = 2;
+    pageNum <= GITHUB_PR_VIEW_MAX_CONTEXT_PAGES &&
+    pendingPagination.length > 0 &&
+    !options?.signal?.aborted &&
+    state.cliUnavailableResult === undefined &&
+    !state.rateLimitedByHost.has(group.endpointHost);
+    pageNum += 1
+  ) {
+    const { query: pageQuery, cursorArgs } =
+      buildPrRollupPageQuery(pendingPagination);
+    const pageCall = await executeGraphqlBatchCall(
+      group,
+      pageQuery,
+      cursorArgs,
+      cwd,
+      env,
+      options,
+      state,
+      PR_VIEW_BATCH_ADAPTER,
+    );
+    if (pageCall.outcome === 'aborted') return;
+    if (pageCall.outcome === 'terminal_all') {
+      for (const entry of pendingPagination) {
+        setBatchItemResult(results, entry.item, pageCall.result);
+      }
+      pendingPagination = [];
+      break;
+    }
+    if (pageCall.outcome === 'fallback_all') {
+      for (const entry of pendingPagination) fallbackItems.push(entry.item);
+      pendingPagination = [];
+      break;
+    }
+
+    const nextPending: PendingRollupPagination[] = [];
+    for (let index = 0; index < pendingPagination.length; index += 1) {
+      const entry = pendingPagination[index]!;
+      const classified = classifyAliasEntry(
+        `pr${index}`,
+        pageCall.repository,
+        pageCall.errors,
+        group.endpointHost,
+        pageCall.rateLimitedResult,
+        pageCall.binaryField,
+        state,
+        PR_VIEW_BATCH_ADAPTER,
+      );
+      if (classified.kind === 'resolved') {
+        setBatchItemResult(results, entry.item, classified.result);
+        continue;
+      }
+      if (classified.kind === 'fallback') {
+        fallbackItems.push(entry.item);
+        continue;
+      }
+
+      const nextPage = extractGraphqlRollupPage(classified.record);
+      // Force-push mid-pagination or malformed page: discard stitched pages and
+      // fall back to a single atomic PR view.
+      if (nextPage.malformed || nextPage.commitOid !== entry.commitOid) {
+        if (pageCall.rateLimitedResult) {
+          setBatchItemResult(results, entry.item, pageCall.rateLimitedResult);
+        } else {
+          fallbackItems.push(entry.item);
+        }
+        continue;
+      }
+      entry.nodes.push(...nextPage.nodes);
+
+      if (nextPage.hasNextPage) {
+        if (pageCall.rateLimitedResult) {
+          setBatchItemResult(results, entry.item, pageCall.rateLimitedResult);
+        } else if (
+          !nextPage.endCursor ||
+          entry.seenCursors.has(nextPage.endCursor)
+        ) {
+          fallbackItems.push(entry.item);
+        } else {
+          entry.seenCursors.add(nextPage.endCursor);
+          entry.cursor = nextPage.endCursor;
+          nextPending.push(entry);
+        }
+        continue;
+      }
+      try {
+        setBatchItemResult(results, entry.item, {
+          kind: 'ok',
+          view: parseBatchPrViewRecord(entry.prRecord, entry.nodes),
+        });
+      } catch {
+        if (pageCall.rateLimitedResult) {
+          setBatchItemResult(results, entry.item, pageCall.rateLimitedResult);
+        } else {
+          fallbackItems.push(entry.item);
+        }
+      }
+    }
+    pendingPagination = nextPending;
+  }
+
+  // Any PR still reporting `hasNextPage` past the pagination cap falls back to
+  // single-PR `gh pr view` rather than returning a truncated rollup.
+  for (const entry of pendingPagination) {
+    const rl = state.rateLimitedByHost.get(group.endpointHost);
+    if (rl) {
+      setBatchItemResult(results, entry.item, rl);
+    } else if (state.cliUnavailableResult !== undefined) {
+      setBatchItemResult(results, entry.item, state.cliUnavailableResult);
+    } else {
+      fallbackItems.push(entry.item);
+    }
+  }
+
+  if (fallbackItems.length > 0 && !options?.signal?.aborted) {
+    await runSingleItemFallback(
+      fallbackItems,
+      results,
+      cwd,
+      env,
+      options,
+      false,
+      state,
+      PR_VIEW_BATCH_ADAPTER,
+    );
+  }
+}
+
+/**
+ * View multiple PRs in batches via aliased `gh api graphql` queries grouped by
+ * `(host, owner, repo)` and chunked to {@link GITHUB_PR_VIEW_BATCH_SIZE}.
+ */
+export function fetchGitHubPullRequestViewsBatch(
+  urls: readonly string[],
+  cwd: string,
+  env?: Readonly<Record<string, string | undefined>>,
+  options?: { signal?: AbortSignal },
+): Promise<Map<string, FetchGitHubPullRequestViewResult>> {
+  return runGroupedBatch(
+    urls,
+    cwd,
+    env,
+    options,
+    PR_VIEW_BATCH_ADAPTER,
+    (group, chunk, results, state) =>
+      fetchPrViewBatchChunk(group, chunk, results, cwd, env, options, state),
+  );
 }
 
 // ── PR changed files ───────────────────────────────────────
@@ -1878,10 +3031,7 @@ export async function fetchGitHubPullRequestFiles(
 // `latestOpinionatedReviews(last: 20)` reads active approver logins (~441 max
 // GraphQL nodes instead of 10,100). `body` is checked for emptiness in memory
 // only and is never returned or persisted.
-const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) {
-    pullRequest(number: $number) {
-      comments(last: 1) {
+const GH_PR_COMMENT_ACTIVITY_FIELDS = `      comments(last: 1) {
         nodes { id createdAt author { login } }
       }
       reviews(last: 20) {
@@ -1907,9 +3057,18 @@ const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $nu
             nodes { pullRequestReview { state } }
           }
         }
-      }
+      }`;
+
+const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+${GH_PR_COMMENT_ACTIVITY_FIELDS}
     }
   }
+}`;
+
+const GH_PR_COMMENT_ACTIVITY_BATCH_FRAGMENT = `fragment PrCommentActivityFields on PullRequest {
+${GH_PR_COMMENT_ACTIVITY_FIELDS}
 }`;
 
 export interface GitHubPullRequestCommentActivity {
@@ -2009,31 +3168,10 @@ function commentNodes(value: unknown): unknown[] {
   return Array.isArray(nodes) ? nodes : [];
 }
 
-/** Parse the bounded GraphQL comment envelope into one latest visible item. */
-export function parseGhPrCommentActivity(
-  raw: string,
+/** Parse one GraphQL pullRequest node into bounded comment/thread/approver metadata. */
+function parseGhPrCommentActivityRecord(
+  record: Record<string, unknown>,
 ): GitHubPullRequestCommentActivity {
-  const parsed = JSON.parse(raw) as unknown;
-  if (parsed === null || typeof parsed !== 'object') {
-    throw new Error('gh api graphql returned no pull request data');
-  }
-  const envelope = parsed as Record<string, unknown>;
-  if (Array.isArray(envelope['errors']) && envelope['errors'].length > 0) {
-    throw new Error('gh api graphql returned errors');
-  }
-  const data = envelope['data'];
-  const repository =
-    data !== null && typeof data === 'object'
-      ? (data as Record<string, unknown>)['repository']
-      : undefined;
-  const pr =
-    repository !== null && typeof repository === 'object'
-      ? (repository as Record<string, unknown>)['pullRequest']
-      : undefined;
-  if (pr === null || typeof pr !== 'object') {
-    throw new Error('gh api graphql returned no pull request data');
-  }
-  const record = pr as Record<string, unknown>;
   const candidates: SessionPrCommentActivity[] = [];
   for (const node of commentNodes(record['comments'])) {
     const candidate = commentCandidate(node);
@@ -2175,6 +3313,33 @@ export function parseGhPrCommentActivity(
   };
 }
 
+/** Parse the bounded GraphQL comment envelope into one latest visible item. */
+export function parseGhPrCommentActivity(
+  raw: string,
+): GitHubPullRequestCommentActivity {
+  const parsed = JSON.parse(raw) as unknown;
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  const envelope = parsed as Record<string, unknown>;
+  if (Array.isArray(envelope['errors']) && envelope['errors'].length > 0) {
+    throw new Error('gh api graphql returned errors');
+  }
+  const data = envelope['data'];
+  const repository =
+    data !== null && typeof data === 'object'
+      ? (data as Record<string, unknown>)['repository']
+      : undefined;
+  const pr =
+    repository !== null && typeof repository === 'object'
+      ? (repository as Record<string, unknown>)['pullRequest']
+      : undefined;
+  if (pr === null || typeof pr !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  return parseGhPrCommentActivityRecord(pr as Record<string, unknown>);
+}
+
 /**
  * Reads the latest visible PR comment metadata (conversation comment, non-empty
  * submitted review, or inline review comment). Review `body` is checked for
@@ -2240,6 +3405,153 @@ export async function fetchGitHubPullRequestCommentActivity(
       ...fallbackBinaryField(ghEnv(childEnv), cwd),
     };
   }
+}
+
+const PR_COMMENT_BATCH_ADAPTER: BatchAdapter<FetchGitHubPullRequestCommentActivityResult> =
+  {
+    batchSize: GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE,
+    invalidUrlResult: () => ({
+      kind: 'failed',
+      message: 'Invalid GitHub pull request URL',
+    }),
+    cwdFailedResult: (problem) => ({
+      kind: 'failed',
+      message: problem.message,
+    }),
+    cliUnavailableResult: (binaryField) => ({
+      kind: 'cli_unavailable',
+      ...binaryField,
+    }),
+    ghFailedResult: (message, binaryField) => ({
+      kind: 'failed',
+      message,
+      ...binaryField,
+    }),
+    fetchSingle: fetchGitHubPullRequestCommentActivity,
+    isCliUnavailable: (r) => r.kind === 'cli_unavailable',
+    isRateLimited: (r) =>
+      r.kind === 'failed' && isGitHubRateLimitMessage(r.message),
+    isTimedOut: (r) => r.kind === 'failed' && /\btimed out\b/i.test(r.message),
+  };
+
+function buildPrCommentActivityBatchQuery(
+  items: readonly ParsedBatchPrItem[],
+): string {
+  const aliases = items
+    .map(
+      (item, index) =>
+        `    pr${index}: pullRequest(number: ${item.number}) { ...PrCommentActivityFields }`,
+    )
+    .join('\n');
+  return `query($owner: String!, $repo: String!) {\n  repository(owner: $owner, name: $repo) {\n${aliases}\n  }\n}\n${GH_PR_COMMENT_ACTIVITY_BATCH_FRAGMENT}`;
+}
+
+async function fetchPrCommentActivityBatchChunk(
+  group: BatchPrRepoGroup,
+  chunk: readonly ParsedBatchPrItem[],
+  results: Map<string, FetchGitHubPullRequestCommentActivityResult>,
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  options: { signal?: AbortSignal } | undefined,
+  state: BatchRunState<FetchGitHubPullRequestCommentActivityResult>,
+): Promise<void> {
+  const call = await executeGraphqlBatchCall(
+    group,
+    buildPrCommentActivityBatchQuery(chunk),
+    [],
+    cwd,
+    env,
+    options,
+    state,
+    PR_COMMENT_BATCH_ADAPTER,
+  );
+  if (call.outcome === 'aborted') return;
+  if (call.outcome === 'terminal_all') {
+    for (const item of chunk) setBatchItemResult(results, item, call.result);
+    return;
+  }
+  if (call.outcome === 'fallback_all') {
+    await runSingleItemFallback(
+      chunk,
+      results,
+      cwd,
+      env,
+      options,
+      call.batchTimedOut,
+      state,
+      PR_COMMENT_BATCH_ADAPTER,
+    );
+    return;
+  }
+
+  const fallbackItems: ParsedBatchPrItem[] = [];
+  for (let index = 0; index < chunk.length; index += 1) {
+    const item = chunk[index]!;
+    const classified = classifyAliasEntry(
+      `pr${index}`,
+      call.repository,
+      call.errors,
+      group.endpointHost,
+      call.rateLimitedResult,
+      call.binaryField,
+      state,
+      PR_COMMENT_BATCH_ADAPTER,
+    );
+    if (classified.kind === 'resolved') {
+      setBatchItemResult(results, item, classified.result);
+    } else if (classified.kind === 'fallback') {
+      fallbackItems.push(item);
+    } else {
+      setBatchItemResult(results, item, {
+        kind: 'ok',
+        ...parseGhPrCommentActivityRecord(classified.record),
+      });
+    }
+  }
+
+  if (fallbackItems.length > 0 && !options?.signal?.aborted) {
+    await runSingleItemFallback(
+      fallbackItems,
+      results,
+      cwd,
+      env,
+      options,
+      false,
+      state,
+      PR_COMMENT_BATCH_ADAPTER,
+    );
+  }
+}
+
+/**
+ * Batch-reads latest visible comment, unresolved review thread count, and
+ * active approver logins for multiple open PRs via aliased `gh api graphql`
+ * queries grouped by `(host, owner, repo)` and chunked to
+ * {@link GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE}.
+ */
+export function fetchGitHubPullRequestCommentActivitiesBatch(
+  urls: readonly string[],
+  cwd: string,
+  env?: Readonly<Record<string, string | undefined>>,
+  options?: { signal?: AbortSignal },
+): Promise<Map<string, FetchGitHubPullRequestCommentActivityResult>> {
+  return runGroupedBatch(
+    urls,
+    cwd,
+    env,
+    options,
+    PR_COMMENT_BATCH_ADAPTER,
+    (group, chunk, results, state) =>
+      fetchPrCommentActivityBatchChunk(
+        group,
+        chunk,
+        results,
+        cwd,
+        env,
+        options,
+        state,
+      ),
+  );
 }
 
 // ── Create PR ──────────────────────────────────────────────
