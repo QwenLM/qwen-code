@@ -93,8 +93,23 @@ export function createRuntimeMcpShardSynchronizer<
               options.timeoutMs,
             );
             if (response['skipped'] === true) {
+              const reason = String(response['reason'] ?? 'not accepted');
+              // The direct-add path treats these two as soft refusals and
+              // returns them rather than failing the request. Throwing here
+              // would fail every later fresh create on this shard identically,
+              // because the revision is only stamped after a whole successful
+              // loop and nothing marks the shard ineligible.
+              if (
+                reason === 'budget_warning_only' ||
+                reason === 'runtime_name_conflict'
+              ) {
+                options.context.onWarning(
+                  `qwen serve: runtime MCP ${name} was skipped on ACP shard ${info.id}: ${reason}`,
+                );
+                continue;
+              }
               throw new Error(
-                `runtime MCP ${name} was skipped while synchronizing ACP shard ${info.id}: ${String(response['reason'] ?? 'not accepted')}`,
+                `runtime MCP ${name} was skipped while synchronizing ACP shard ${info.id}: ${reason}`,
               );
             }
             if (

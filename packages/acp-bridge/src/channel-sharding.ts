@@ -364,3 +364,59 @@ export function describeChannelPath(
   }
   return starting ? 'joined' : 'spawned_on_request';
 }
+
+/** A promise whose settlement is published later, for coalesced waiters. */
+export function createDeferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: unknown) => void;
+} {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/**
+ * Run an acquisition inside its span, then correct the span's channel-path
+ * attribute from the acquired channel. Enrichment must never fail the create.
+ */
+export async function withChannelPathSpan<T extends { channel: unknown }>(
+  telemetry: {
+    withSpan<R>(
+      operation: string,
+      attributes: Record<string, unknown>,
+      fn: () => Promise<R>,
+    ): Promise<R>;
+    setActiveSpanAttributes?(attributes: Record<string, unknown>): void;
+  },
+  current: { isDying: boolean } | undefined,
+  starting: unknown,
+  acquire: () => Promise<T>,
+): Promise<{ result: T; path: 'reused' | 'joined' | 'spawned_on_request' }> {
+  const provisionalPath = describeChannelPath(current, starting);
+  let path = provisionalPath;
+  const result = await telemetry.withSpan(
+    'channel.wait',
+    {
+      'qwen-code.daemon.bridge.operation': 'channel.wait',
+      'qwen-code.daemon.channel.path': provisionalPath,
+    },
+    async () => {
+      const acquired = await acquire();
+      path = describeChannelPath(current, starting, acquired.channel);
+      try {
+        telemetry.setActiveSpanAttributes?.({
+          'qwen-code.daemon.channel.path': path,
+        });
+      } catch {
+        // Span enrichment must not affect bridge behavior.
+      }
+      return acquired;
+    },
+  );
+  return { result, path };
+}

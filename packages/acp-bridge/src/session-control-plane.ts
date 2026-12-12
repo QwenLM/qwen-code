@@ -245,7 +245,8 @@ import {
   resolveMaxSessionsPerChild,
   resolveShardMemoryHighWaterBytes,
   selectIdleChannelCandidate,
-  describeChannelPath,
+  createDeferred,
+  withChannelPathSpan,
 } from './channel-sharding.js';
 import {
   createShardBroadcastContext,
@@ -5788,26 +5789,14 @@ export function createSessionControlPlane(
       engine = selection ? await selectExecutionEngine(selection) : undefined;
       const current = harness.currentFor(engine);
       const starting = harness.startingFor(engine);
-      channelPath = describeChannelPath(current, starting);
-      const acquired = await telemetry.withSpan(
-        'channel.wait',
-        {
-          'qwen-code.daemon.bridge.operation': 'channel.wait',
-          'qwen-code.daemon.channel.path': channelPath,
-        },
-        async () => {
-          const result = await harness.acquireShardForFreshSession(engine);
-          channelPath = describeChannelPath(current, starting, result.channel);
-          try {
-            telemetry.setActiveSpanAttributes?.({
-              'qwen-code.daemon.channel.path': channelPath,
-            });
-          } catch {
-            // Span enrichment must not affect bridge behavior.
-          }
-          return result;
-        },
+      const waited = await withChannelPathSpan(
+        telemetry,
+        current,
+        starting,
+        () => harness.acquireShardForFreshSession(engine),
       );
+      const acquired = waited.result;
+      channelPath = waited.path;
       releaseShardReservation = acquired.releaseReservation;
       ci = getChannelInfo(acquired.channel);
       if (ci.harness.isDying) {
@@ -11657,7 +11646,10 @@ export function createSessionControlPlane(
         effectiveScope === 'single'
           ? workspaceKey
           : `${workspaceKey}#${randomUUID()}`;
-      inFlightSpawns.set(tracker, promise);
+      // Coalesced callers must see the retried outcome, not the rejection.
+      const coalesced = createDeferred<Awaited<typeof promise>>();
+      void coalesced.promise.catch(() => {});
+      inFlightSpawns.set(tracker, coalesced.promise);
       let spawnFailure: unknown;
       let spawned: Awaited<typeof promise> | undefined;
       try {
@@ -11686,14 +11678,16 @@ export function createSessionControlPlane(
         // workspace (single-scope) or grow unbounded (thread-scope).
         inFlightSpawns.delete(tracker);
       }
-      if (spawnFailure === undefined) return spawned!;
+      if (spawnFailure === undefined) {
+        coalesced.resolve(spawned!);
+        return spawned!;
+      }
       if (
         planWedgedShardRetry(spawnFailure, {
           shardingEnabled,
           shuttingDown,
-          // Only a requested sessionId stays fenced: its id reservation is
-          // released at settlement. An anonymous create retries on another
-          // shard, which its unsettled abandoned newSession already excludes.
+          // Only a requested sessionId stays fenced; an anonymous create
+          // retries on a shard its abandoned newSession already excludes.
           abandoned:
             abandonedSettlement !== undefined &&
             originalReq.sessionId !== undefined,
@@ -11702,8 +11696,17 @@ export function createSessionControlPlane(
           trustRequests: trustedStandaloneSpawnRequests,
           trustToken: trustedStandaloneSpawn,
         })
-      )
-        return bridgeApi.spawnOrAttach(originalReq);
+      ) {
+        try {
+          const retried = await bridgeApi.spawnOrAttach(originalReq);
+          coalesced.resolve(retried);
+          return retried;
+        } catch (retryError) {
+          coalesced.reject(retryError);
+          throw retryError;
+        }
+      }
+      coalesced.reject(spawnFailure);
       throw spawnFailure;
     },
 
@@ -17564,8 +17567,6 @@ export function createSessionControlPlane(
               else runtimeMcpServerDisabled.delete(serverName);
               runtimeMcpServerConfigRevision++;
             }
-            // Publish before the throwing fan-out: clients must still see what
-            // the primary applied when a sibling rejects.
             await requestWorkspaceStatus<ServeWorkspaceMcpStatus>(
               SERVE_STATUS_EXT_METHODS.workspaceMcp,
               () => {
@@ -17913,8 +17914,7 @@ export function createSessionControlPlane(
           const hadDesiredConfig = shardingEnabled
             ? runtimeMcpServerConfigs.delete(name)
             : false;
-          // Before the throwing fan-out: a retry answers `not_present` with
-          // `hadDesiredConfig` consumed, so this would become unreachable.
+          // Before the throwing fan-out: a retry answers `not_present`.
           if (!removeSkipped || hadDesiredConfig) {
             runtimeMcpServerDisabled.delete(name);
             runtimeMcpServerNames.delete(name);
@@ -17922,14 +17922,14 @@ export function createSessionControlPlane(
               runtimeMcpServerChannelId = undefined;
             }
           }
-          if (!removeSkipped) {
+          if (!removeSkipped || hadDesiredConfig) {
             const ok = response as RemoveOk;
             broadcastWorkspaceEvent({
               type: 'mcp_server_removed',
               data: {
-                name: ok.name,
-                wasShadowingSettings: ok.wasShadowingSettings,
-                originatorClientId: ok.originatorClientId,
+                name: ok.name ?? name,
+                wasShadowingSettings: ok.wasShadowingSettings ?? false,
+                originatorClientId: ok.originatorClientId ?? originatorClientId,
               },
               ...(originatorClientId ? { originatorClientId } : {}),
             });

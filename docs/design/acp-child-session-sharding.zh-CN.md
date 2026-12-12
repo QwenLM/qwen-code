@@ -7,7 +7,7 @@
 
 ## 问题背景
 
-在 `0.29.9` 线上 `qwen serve`（7.6 小时观测窗口）中，主力工作区 `/home/shaojin.wensj/git/qwen-code` 的全部 **41 个活跃会话** 均复用在**同 1 个单线程 Node.js ACP 子进程**（`PID 3006953`）内：
+在 `0.29.9` 线上 `qwen serve`（7.6 小时观测窗口）中，主力工作区的全部 **41 个活跃会话** 均复用在**同 1 个单线程 Node.js ACP 子进程**内：
 
 - 该单子进程常驻 **3.03 GiB RSS**（`peakOldGenerationBytes = 2.67 GiB`、`peakLiveSetBytes = 2.45 GiB`），持续占用 **51.3% CPU**，触发 **691 次 Major GC**，累计 STW 停顿达 **110.5 s**。
 - `POST /session/:id/load` 的 P95 延迟从 `0.29.8` 的 `7.9 s` 飙升至 **`39.1 s`**，发生 **10** 次 60 s `504` 超时；`POST /session/:id/resume` 发生 **3** 次 60 s `504` 超时；`GET /session/:id/context` 发生 **10** 次 10 s `500` 超时。

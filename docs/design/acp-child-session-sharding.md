@@ -7,7 +7,7 @@ Date: 2026-12-11
 
 ## Problem Statement
 
-In production `qwen serve` (`0.29.9`, 7.6h observation window), all 41 active sessions in the primary workspace (`/home/shaojin.wensj/git/qwen-code`) shared a single Node.js ACP child process (`PID 3006953`):
+In production `qwen serve` (`0.29.9`, 7.6h observation window), all 41 active sessions in the primary workspace shared a single Node.js ACP child process:
 
 - The single child process held **3.03 GiB RSS** (`peakOldGenerationBytes = 2.67 GiB`, `peakLiveSetBytes = 2.45 GiB`), sustained **51.3% CPU**, and ran **691 major GCs** totaling **110.5 s** of stop-the-world pauses.
 - `POST /session/:id/load` P95 latency regressed from `7.9 s` (`0.29.8`) to **`39.1 s`**, causing **10** 60 s `504` timeouts; `POST /session/:id/resume` hit **3** 60 s `504` timeouts; `GET /session/:id/context` hit **10** 10 s `500` timeouts.

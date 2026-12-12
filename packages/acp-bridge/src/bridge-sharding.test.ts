@@ -909,10 +909,11 @@ describe('ACP child session sharding (single-factory)', () => {
             throw new Error('runtime add transport failed');
           }
           if (fail) {
+            // A hard skip (no soft reason) must stay fail-closed. The soft
+            // reasons are covered by their own case below.
             return {
               name: 'runtime-a',
               skipped: true,
-              reason: 'budget_warning_only',
             };
           }
           return {
@@ -1830,5 +1831,102 @@ describe('ACP child session sharding (single-factory)', () => {
     expect(newSpans[2]!.attributes['qwen-code.daemon.channel.path']).toBe(
       'spawned_on_request',
     );
+  });
+
+  it('lets a coalesced caller observe the wedged-shard retry', async () => {
+    const ch1 = makeShardChannel('coal-bad', {
+      newSessionImpl: () => new Promise<never>(() => {}),
+    });
+    const ch2 = makeShardChannel('coal-ok');
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 1,
+      sessionScope: 'single',
+    });
+    const owner = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await vi.waitFor(() => expect(ch1.agent.newSessionCalls).toHaveLength(1));
+    const coalesced = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    ch1.crash();
+    const [a, b] = await Promise.all([owner, coalesced]);
+    // The owner retries after the stored promise settles; a coalesced caller
+    // awaiting that promise must see the retried session, not the original
+    // channel-closed rejection for a workspace whose session now exists.
+    expect(a.sessionId).toBe(b.sessionId);
+    expect(ch2.agent.newSessionCalls).toHaveLength(1);
+  });
+
+  it('keeps creating sessions when a shard soft-skips the runtime MCP replay', async () => {
+    const okAdd = (params: Record<string, unknown>) => ({
+      name: params['name'],
+      transport: 'stdio',
+      replaced: false,
+      shadowedSettings: false,
+      toolCount: 1,
+      originatorClientId: 'test',
+    });
+    const ch1 = makeShardChannel('soft-owner', {
+      extMethodImpl: (method, params) =>
+        method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd
+          ? okAdd(params)
+          : {},
+    });
+    const ch2 = makeShardChannel('soft-shard', {
+      extMethodImpl: (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd
+          ? { name: 'runtime-a', skipped: true, reason: 'budget_warning_only' }
+          : {},
+    });
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 2,
+      channelIdleTimeoutMs: 60_000,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.addRuntimeMcpServer('runtime-a', { command: 'a' }, 'test');
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    // The direct-add path treats this reason as a soft refusal. Throwing here
+    // would fail every later create on this shard identically, with nothing
+    // marking it ineligible and the idle timer cancelled by each reservation.
+    const third = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const fourth = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    expect(third.sessionId).toBeTruthy();
+    expect(fourth.sessionId).toBeTruthy();
+    expect(ch2.agent.newSessionCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('publishes mcp_server_removed when the primary reports not_present but a desired config was removed', async () => {
+    const okAdd = (params: Record<string, unknown>) => ({
+      name: params['name'],
+      transport: 'stdio',
+      replaced: false,
+      shadowedSettings: false,
+      toolCount: 1,
+      originatorClientId: 't',
+    });
+    const ch1 = makeShardChannel('np-one', {
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return okAdd(params);
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove) {
+          return { name: params['name'], skipped: true, reason: 'not_present' };
+        }
+        return {};
+      },
+    });
+    const { bridge } = makeShardedBridge([ch1], { maxSessionsPerChild: 2 });
+    const first = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.addRuntimeMcpServer('server-np', { command: 'n' }, 't');
+    const events: Array<{ type?: string }> = [];
+    const collect = (async () => {
+      for await (const event of bridge.subscribeEvents(first.sessionId)) {
+        events.push(event as { type?: string });
+      }
+    })();
+    await bridge.removeRuntimeMcpServer('server-np', 't');
+    // A workspace-level removal did happen even though the child no longer had
+    // the server, so clients must not keep rendering it.
+    await vi.waitFor(() =>
+      expect(events.some((e) => e.type === 'mcp_server_removed')).toBe(true),
+    );
+    void collect;
   });
 });

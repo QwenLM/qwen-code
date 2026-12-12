@@ -70,6 +70,16 @@ async function throwIfUnacknowledged<T extends ShardBroadcastTarget>(
     (_, index) => settled[index]?.status === 'rejected',
   );
   if (failed.length > 0) {
+    // Log each reason before retiring: the thrown error carries only channel
+    // ids, so without this an operator cannot tell a disk-reload refusal from
+    // a transport timeout.
+    siblings.forEach((sibling, index) => {
+      const outcome = settled[index];
+      if (outcome?.status !== 'rejected') return;
+      ctx.onWarning(
+        `qwen serve: ${kind} fan-out failed on ACP shard ${sibling.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
+      );
+    });
     await Promise.allSettled(
       failed.map((sibling) => ctx.retireUnacknowledged?.(sibling)),
     );
@@ -321,6 +331,15 @@ export async function fanOutExtMethodToSiblingShards<
     if (outcome.status === 'rejected') {
       ctx.onWarning(
         `qwen serve: ${method} fan-out failed on ACP shard ${siblings[idx]?.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
+      );
+      return;
+    }
+    // A fulfilled `skipped` response means the sibling did not apply the
+    // change either; without this the route reports the primary's success
+    // while that shard's sessions never get the server's tools.
+    if (isObjectRecord(outcome.value) && outcome.value['skipped'] === true) {
+      ctx.onWarning(
+        `qwen serve: ${method} was skipped on ACP shard ${siblings[idx]?.id}: ${String(outcome.value['reason'] ?? 'not accepted')}`,
       );
     }
   });
