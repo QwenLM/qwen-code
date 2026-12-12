@@ -1022,6 +1022,20 @@ export const RU_PART3: Record<
   'sidebar.searchEmptyHint': 'Попробуйте другое название или фразу из диалога.',
   'sidebar.searchRecentEmpty': 'Здесь появятся ваши недавние сессии.',
   'sidebar.searchPartialFailure': 'Некоторые сессии не удалось найти.',
+  'sidebar.searchStageMetadata': 'Сопоставление названий, веток и PR',
+  'sidebar.searchStageContent': 'Поиск по содержимому сессий',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} ${ruPlural(v?.['total'], 'рабочая область', 'рабочие области', 'рабочих областей')}`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} ${ruPlural(v?.['total'], 'файл', 'файла', 'файлов')}`,
+  'sidebar.searchStop': 'Остановить',
+  'sidebar.searchStopped': 'Поиск остановлен.',
+  'sidebar.searchTimedOut':
+    'Некоторые рабочие области не успели завершить поиск, результаты неполные.',
+  'sidebar.searchTruncated':
+    'В каждой рабочей области просматриваются только 200 последних сессий.',
+  'sidebar.searchScopeAll': 'Все рабочие области',
+  'sidebar.searchScopeCurrent': 'Текущая рабочая область',
   'sidebar.searchNavigate': 'Перейти',
   'sidebar.searchOpen': 'Открыть',
   'sidebar.rename': 'Переименовать',

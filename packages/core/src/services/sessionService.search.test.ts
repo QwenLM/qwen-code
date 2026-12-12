@@ -153,10 +153,10 @@ function writeUser(
   writeSession(sessionId, [userText(sessionId, uuid, text)], mtime);
 }
 
-const search = (
+const search = async (
   query: string,
   options?: Parameters<SessionService['searchSessionContent']>[1],
-) => service.searchSessionContent(query, options);
+) => (await service.searchSessionContent(query, options)).hits;
 
 const idsOf = (hits: Array<{ sessionId: string }>) =>
   hits.map((hit) => hit.sessionId);

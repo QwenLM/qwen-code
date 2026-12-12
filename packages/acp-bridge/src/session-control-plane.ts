@@ -8,7 +8,8 @@ import { SessionService } from '@qwen-code/qwen-code-core/services/sessionServic
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   applySessionStartupConfig,
-  parseSessionStartupConfig,
+  assertStartupPlanModeApplied,
+  parseStartupOptions,
   type SessionStartupConfig,
 } from './session-startup-config.js';
 import { createTranscriptPageReader } from './local-transcript-read.js';
@@ -5673,7 +5674,7 @@ export function createSessionControlPlane(
     mcpServers?: BridgeSpawnRequest['mcpServers'],
     worktreeInit?: BridgeSpawnRequest,
   ): Promise<BridgeSession> {
-    const { initialCwd, onFailedSpawnTeardown } = worktreeInit ?? {};
+    const { initialCwd, onFailedSpawnTeardown, planMode } = worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -6111,6 +6112,15 @@ export function createSessionControlPlane(
         );
       }
 
+      const closeAfterInitFailure = async (reason: string) => {
+        try {
+          await closeSessionImpl(entry.sessionId, undefined, { reason });
+          sessionRemovedDuringInitialization = true;
+        } catch {
+          onFailedSpawnTeardown?.(Promise.resolve(false));
+        }
+      };
+
       let startupConfigApplied;
       if (startupConfig) {
         try {
@@ -6121,30 +6131,23 @@ export function createSessionControlPlane(
           );
           modelApplied = true;
         } catch (error) {
-          try {
-            await closeSessionImpl(entry.sessionId, undefined, {
-              reason: 'startup_config_failed',
-            });
-            sessionRemovedDuringInitialization = true;
-          } catch {
-            onFailedSpawnTeardown?.(Promise.resolve(false));
-          }
+          await closeAfterInitFailure('startup_config_failed');
           throw error;
         }
       }
 
       if (approvalMode) {
         try {
-          await applyApprovalMode(entry, approvalMode, false, clientId);
+          const applied = await applyApprovalMode(
+            entry,
+            approvalMode,
+            false,
+            clientId,
+            planMode,
+          );
+          assertStartupPlanModeApplied(planMode, approvalMode, applied, entry);
         } catch (err) {
-          try {
-            await closeSessionImpl(entry.sessionId, undefined, {
-              reason: 'approval_mode_initialization_failed',
-            });
-            sessionRemovedDuringInitialization = true;
-          } catch {
-            onFailedSpawnTeardown?.(Promise.resolve(false));
-          }
+          await closeAfterInitFailure('approval_mode_initialization_failed');
           throw err;
         }
       }
@@ -6188,6 +6191,7 @@ export function createSessionControlPlane(
           ? { parentSessionPersisted: parentSessionPersisted === true }
           : {}),
         ...(modelApplied !== undefined ? { modelApplied } : {}),
+        ...(planMode === true && approvalMode ? { planModeApplied: true } : {}),
         ...(startupConfigApplied ? { startupConfigApplied } : {}),
         ...(entry.worktree ? { worktree: entry.worktree } : {}),
         ...(entry.branch ? { branch: entry.branch } : {}),
@@ -6588,6 +6592,8 @@ export function createSessionControlPlane(
 
   const isShardHealthy = (info: ChannelInfo): boolean =>
     channelUnavailableReason(info) === undefined &&
+    !info.harness.retireWhenSessionsDrain &&
+    !info.harness.emptyReapPending &&
     info.unsettledAbandonedRestores.size === 0 &&
     info.unsettledAbandonedNewSessions.size === 0;
 
@@ -6607,10 +6613,11 @@ export function createSessionControlPlane(
     const current = currentChannelInfo();
     if (current && !current.harness.isDying) {
       if (!shardingEnabled || isShardHealthy(current)) return current;
-      const healthy = liveChannelInfos().find(isShardHealthy);
-      return healthy ?? current;
+      return liveChannelInfos().find(isShardHealthy) ?? current;
     }
-    return shardingEnabled ? liveChannelInfos()[0] : undefined;
+    if (!shardingEnabled) return undefined;
+    const live = liveChannelInfos();
+    return live.find(isShardHealthy) ?? live[0];
   };
 
   const channelInfoForEntry = (
@@ -11204,11 +11211,10 @@ export function createSessionControlPlane(
       ) {
         throw new InvalidSessionScopeError(req.sessionScope);
       }
-      const startupConfig = parseSessionStartupConfig(req.startupConfig, req);
-      const effectiveScope =
-        req.sessionId !== undefined || startupConfig !== undefined
-          ? 'thread'
-          : (req.sessionScope ?? defaultSessionScope);
+      const { startupConfig, effectiveScope } = parseStartupOptions(
+        req,
+        defaultSessionScope,
+      );
       const source = parseSessionSource(req.sourceType, req.sourceId);
       if ('error' in source) {
         throw new InvalidSessionMetadataError('sourceType', source.error);
@@ -15004,6 +15010,7 @@ export function createSessionControlPlane(
     },
 
     async getSessionTasksStatus(sessionId, reqOpts) {
+      const entryBeforeTasks = byId.get(sessionId);
       return resolveSessionTasksStatus({
         includeWorkflows: reqOpts?.includeWorkflows === true,
         request: (p) =>
@@ -15013,7 +15020,7 @@ export function createSessionControlPlane(
             p,
           ),
         readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
-        lookupEntry: () => byId.get(sessionId),
+        lookupEntry: () => entryBeforeTasks,
         fallbackCwd: boundWorkspace,
       });
     },

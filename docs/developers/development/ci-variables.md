@@ -353,6 +353,11 @@ without the `prepare` build and unpack the tree `test_build` built once.
 `Test (ubuntu-latest, Node 22.x)` passes only when the build and every shard
 pass.
 
+The [Linux unit sharding design](../../design/2026-12-12-linux-unit-sharding.md)
+describes how CLI and core pair expensive files using checked-in JUnit weights.
+Each shard's job summary lists first-attempt Vitest durations by workspace.
+The two lanes overlap, so adding those durations overstates elapsed time.
+
 `test_build` is the only job that builds. It builds through
 `scripts/ci-build-cache.mjs`: a pull request restores the build its base
 commit's `main` push saved (`key --at <base>`), falling back to the newest

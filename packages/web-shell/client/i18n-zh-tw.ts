@@ -2792,6 +2792,18 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.searchEmptyHint': '試試其他標題或會話中的文字。',
   'sidebar.searchRecentEmpty': '最近的會話會顯示在這裡。',
   'sidebar.searchPartialFailure': '部分會話暫時無法搜尋。',
+  'sidebar.searchStageMetadata': '正在比對標題、分支與 PR',
+  'sidebar.searchStageContent': '正在搜尋會話內容',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} 個工作區`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} 個檔案`,
+  'sidebar.searchStop': '停止',
+  'sidebar.searchStopped': '搜尋已停止。',
+  'sidebar.searchTimedOut': '部分工作區搜尋逾時，結果不完整。',
+  'sidebar.searchTruncated': '每個工作區僅搜尋最近 200 個會話。',
+  'sidebar.searchScopeAll': '全部工作區',
+  'sidebar.searchScopeCurrent': '目前工作區',
   'sidebar.searchNavigate': '選擇',
   'sidebar.searchOpen': '開啟',
   'sidebar.rename': '重新命名',
@@ -6242,6 +6254,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     '修改將寫入當前工作區的 .qwen/settings.json。',
   'settings.scope.userFileHint':
     '修改將寫入全域設定 ~/.qwen/settings.json，對所有工作區生效。',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    '此分類中的設定僅可在「使用者」作用域中配置。',
+  'settings.scope.noSettingsInCategory': '此分類下暫無可配置項。',
+  'settings.scope.switchToUser': '切換到使用者設定',
   'settings.search.placeholder': '搜尋設定…',
   'settings.search.ariaLabel': '搜尋設定',
   'settings.search.clear': '清除搜尋',
@@ -6267,6 +6283,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同時在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '無效數字',
+  'settings.invalidInteger': '請輸入整數。',
+  'settings.numberOutOfRange': (v) =>
+    `請輸入 ${v?.min ?? ''} 至 ${v?.max ?? ''} 之間的數值。`,
+  'settings.numberTooSmall': (v) => `數值不能小於 ${v?.min ?? ''}。`,
+  'settings.numberTooLarge': (v) => `數值不能大於 ${v?.max ?? ''}。`,
+  'settings.tightenOnlyHint': '工作區僅可收緊使用者級設定，不能放寬。',
   'settings.requiresRestart': '此更改需要重啟後才能生效。',
   'settings.requiresRestartHint': '需重啟',
   'settings.requiresRestartItems': (v) => `待生效項：${v?.items ?? ''}`,

@@ -2107,6 +2107,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionDisplay': 'خيارات العرض',
   'sidebar.sortBy': 'الفرز حسب',
   'sidebar.sortActivity': 'النشاط الأخير',
+  'sidebar.sortCreated': 'تاريخ الإنشاء',
   'sidebar.sortQuestion': 'آخر سؤال',
   'sidebar.workspaceFilter': 'مساحة العمل',
   'sidebar.filterAll': 'الكل',
@@ -2412,6 +2413,19 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.searchEmptyHint': 'جرّب عنوانًا مختلفًا أو عبارة من محادثة.',
   'sidebar.searchRecentEmpty': 'ستظهر جلساتك الأخيرة هنا.',
   'sidebar.searchPartialFailure': 'تعذر البحث في بعض الجلسات.',
+  'sidebar.searchStageMetadata': 'مطابقة العناوين والفروع وطلبات السحب',
+  'sidebar.searchStageContent': 'البحث في محتوى الجلسات',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} ${arPlural(v?.['total'], 'مساحات عمل', 'مساحة عمل', 'مساحتا عمل', 'مساحات عمل', 'مساحة عمل', 'مساحات عمل')}`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} ${arPlural(v?.['total'], 'ملفات', 'ملف', 'ملفين', 'ملفات', 'ملف', 'ملفات')}`,
+  'sidebar.searchStop': 'إيقاف',
+  'sidebar.searchStopped': 'تم إيقاف البحث.',
+  'sidebar.searchTimedOut':
+    'انتهت مهلة بعض مساحات العمل، لذا نتائجها غير مكتملة.',
+  'sidebar.searchTruncated': 'يتم البحث في أحدث 200 جلسة فقط لكل مساحة عمل.',
+  'sidebar.searchScopeAll': 'كل مساحات العمل',
+  'sidebar.searchScopeCurrent': 'مساحة العمل الحالية',
   'sidebar.searchNavigate': 'تنقل',
   'sidebar.searchOpen': 'فتح',
   'sidebar.rename': 'إعادة تسمية',

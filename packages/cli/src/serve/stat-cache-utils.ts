@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as path from 'node:path';
 
 function formatStatSig(st: fs.Stats | undefined): string {
@@ -36,6 +36,14 @@ export async function statSigAsync(
 export function realpathOr(p: string): string {
   try {
     return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+export async function realpathOrAsync(p: string): Promise<string> {
+  try {
+    return await fs.promises.realpath(p);
   } catch {
     return path.resolve(p);
   }
