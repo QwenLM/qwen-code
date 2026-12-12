@@ -2654,6 +2654,10 @@ describe('App session callbacks', () => {
     async (settingKey, scope, openAction, saveAction) => {
       mockConnection.sessionContext = { kind: 'standalone' };
       mockConnection.workspaceCwd = '';
+      // The unscoped vision picker selects from the session's ACP models;
+      // fast/fallbacks keep the fixture's fixed id.
+      const expectedValue =
+        settingKey === 'visionModel' ? 'qwen' : 'fast-model-x';
       const { container } = renderApp();
       await flush();
 
@@ -2673,7 +2677,7 @@ describe('App session callbacks', () => {
       expect(settingsSetValue).toHaveBeenCalledWith(
         scope,
         settingKey,
-        'fast-model-x',
+        expectedValue,
       );
       expect(settingsReload).toHaveBeenCalledOnce();
       expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
@@ -3208,8 +3212,9 @@ describe('App session callbacks', () => {
     const view = renderApp();
     await flush();
 
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     expect(testState.latestChatEditorProps?.selectedWorkspaceCwd).toBe(
       '/work/secondary',
@@ -3360,8 +3365,9 @@ describe('App session callbacks', () => {
     renderApp();
     await flush();
 
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     await act(async () => {
       testState.latestChatEditorProps?.onSubmit('secondary prompt');
@@ -3401,8 +3407,9 @@ describe('App session callbacks', () => {
     renderApp({ onToast });
     await flush();
 
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     // Mutate the accepted snapshot in place so the selection ref remains stale
     // and the create-time trust guard, rather than the cleanup effect, is tested.
