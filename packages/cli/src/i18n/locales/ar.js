@@ -2026,7 +2026,7 @@ export default {
   'Checked in at .qwen/settings.json':
     'محفوظة في المستودع ضمن .qwen/settings.json',
   'User settings': 'إعدادات المستخدم',
-  'Saved in at ~/.qwen/settings.json': 'محفوظة في ~/.qwen/settings.json',
+  'Saved in {{path}}': 'محفوظة في {{path}}',
   'Add a new rule…': 'إضافة قاعدة جديدة…',
   'Add {{type}} permission rule': 'إضافة قاعدة إذن {{type}}',
   'Permission rules are a tool name, optionally followed by a specifier in parentheses.':
