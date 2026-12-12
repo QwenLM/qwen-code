@@ -16,7 +16,9 @@
 
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
-import { SettingScope } from '../../config/settings.js';
+import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
+import { computeHookKey } from '@qwen-code/serve/support/runtime/hooks-key.js';
+import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
   SessionNotFoundError,
@@ -28,9 +30,11 @@ import {
   resolveWorkspaceRuntimeFromParam,
   sendGenerationClosedError,
   sendUntrustedWorkspaceResponse,
+  sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import type {
   WorkspaceRegistry,
+  WorkspaceRuntime,
   WorkspaceRuntimeEnvMetadata,
 } from '../workspace-registry.js';
 import {
@@ -40,6 +44,7 @@ import {
 import {
   buildHookDeleteWrites,
   buildHooksStateWrites,
+  indexHookPositions,
   WorkspaceHookConflictError,
   WorkspaceHookNotFoundError,
 } from '../workspace-hooks-management.js';
@@ -170,6 +175,106 @@ function resolveRuntimeEnv(
   return metadata.effectiveEnv ?? {};
 }
 
+function toEnvRecord(env: Readonly<NodeJS.ProcessEnv>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === 'string') out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Expand user-scope disable/enable keys across all registered non-SSH runtimes
+ * when the matched raw user hook depends on per-workspace env placeholders
+ * (e.g. `http.url`, `prompt.prompt`, or `matcher`), so a user-scope write from
+ * a secondary workspace stays truly global across all runtimes.
+ */
+function expandUserScopeKeysAcrossRuntimes(
+  fresh: LoadedSettings,
+  keys: readonly string[] | undefined,
+  runtimes: readonly WorkspaceRuntime[],
+): string[] | undefined {
+  if (!keys || keys.length === 0 || runtimes.length <= 1) {
+    return keys ? [...keys] : undefined;
+  }
+  const resolvedHooks = fresh.user.settings.hooks as
+    | Record<string, unknown>
+    | undefined;
+  const rawHooks = fresh.user.originalSettings.hooks as
+    | Record<string, unknown>
+    | undefined;
+  if (!resolvedHooks || !rawHooks) return [...keys];
+  const positions = indexHookPositions(resolvedHooks);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (key: string) => {
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(key);
+    }
+  };
+  for (const key of keys) {
+    add(key);
+    const pos = positions.get(key);
+    if (!pos) continue;
+    const rawDefs = rawHooks[pos.eventName];
+    if (!Array.isArray(rawDefs)) continue;
+    const rawDef = rawDefs[pos.definitionIndex];
+    if (!rawDef || typeof rawDef !== 'object') continue;
+    const rawList = (rawDef as Record<string, unknown>)['hooks'];
+    if (!Array.isArray(rawList)) continue;
+    const rawHook = rawList[pos.hookIndex];
+    if (!rawHook || typeof rawHook !== 'object') continue;
+    const rawMatcher =
+      typeof (rawDef as Record<string, unknown>)['matcher'] === 'string'
+        ? ((rawDef as Record<string, unknown>)['matcher'] as string)
+        : undefined;
+    const wrapper = {
+      hooks: {
+        [pos.eventName]: [
+          {
+            ...(rawMatcher !== undefined ? { matcher: rawMatcher } : {}),
+            hooks: [rawHook],
+          },
+        ],
+      },
+    };
+    for (const runtime of runtimes) {
+      if (runtime.routeFileSystemFactory?.sshWorkspace) continue;
+      const env = resolveRuntimeEnv(runtime.env);
+      // Wrap under top-level `hooks` so `resolveCommandHooks: true` activates
+      // (preserving commandForDisplay/argsForDisplay) and `matcher` expands
+      // identically to `readSettingsSnapshot`.
+      const resolvedWrapper = resolveEnvVarsInObjectWithHooks(
+        wrapper,
+        env !== undefined ? toEnvRecord(env) : undefined,
+        { processEnvFallback: env === undefined },
+      ) as {
+        hooks?: Record<
+          string,
+          Array<{ matcher?: unknown; hooks?: Array<Record<string, unknown>> }>
+        >;
+      };
+      const resolvedDef = resolvedWrapper.hooks?.[pos.eventName]?.[0];
+      const expanded = resolvedDef?.hooks?.[0];
+      const resolvedMatcher =
+        typeof resolvedDef?.matcher === 'string'
+          ? resolvedDef.matcher
+          : undefined;
+      if (expanded && typeof expanded['type'] === 'string') {
+        add(
+          computeHookKey(
+            pos.eventName,
+            resolvedMatcher,
+            expanded as { type: string },
+          ),
+        );
+      }
+    }
+  }
+  return out;
+}
+
 async function reloadAndPublish(
   target: HooksWriteTarget,
   scope: SettingScope,
@@ -251,15 +356,71 @@ export function registerWorkspaceHooksRoutes(
     captureGenerationAssertion,
   } = deps;
 
+  const resolvePrimaryEnvironment = (
+    body: Record<string, unknown>,
+    scope: SettingScope,
+    fallbackEnv: Readonly<NodeJS.ProcessEnv> | undefined,
+    res: Response,
+  ):
+    | { ok: true; env: Readonly<NodeJS.ProcessEnv> | undefined }
+    | { ok: false } => {
+    const rawSelector = body['environmentWorkspace'];
+    if (rawSelector === undefined) {
+      return {
+        ok: true,
+        env: fallbackEnv,
+      };
+    }
+    if (typeof rawSelector !== 'string' || rawSelector.trim().length === 0) {
+      res.status(400).json({
+        error: 'environmentWorkspace must be a non-empty string',
+        code: 'workspace_mismatch',
+      });
+      return { ok: false };
+    }
+    const selector = rawSelector.trim();
+    const matched =
+      workspaceRegistry.getByWorkspaceId(selector) ??
+      workspaceRegistry.getByWorkspaceCwd(selector);
+    if (!matched || matched.routeFileSystemFactory?.sshWorkspace) {
+      res.status(400).json({
+        error: `Unknown or inactive environmentWorkspace: ${selector}`,
+        code: 'workspace_mismatch',
+      });
+      return { ok: false };
+    }
+    if (scope !== SettingScope.User && !matched.primary) {
+      res.status(400).json({
+        error:
+          'environmentWorkspace for another workspace is only allowed for scope "user"',
+        code: 'invalid_scope',
+      });
+      return { ok: false };
+    }
+    return { ok: true, env: resolveRuntimeEnv(matched.env) };
+  };
+
   const handleStatePatch = async (
     req: Request,
     res: Response,
     target: HooksWriteTarget,
     allowedScopes: ReadonlySet<string>,
+    isPrimarySurface = false,
   ): Promise<void> => {
     const body = safeBody(req);
     const scope = parseScope(body, allowedScopes, target.trusted, res);
     if (!scope) return;
+    let snapshotEnvironment = target.snapshotEnvironment;
+    if (isPrimarySurface) {
+      const resolved = resolvePrimaryEnvironment(
+        body,
+        scope,
+        target.snapshotEnvironment,
+        res,
+      );
+      if (!resolved.ok) return;
+      snapshotEnvironment = resolved.env;
+    }
     const disableAllHooks = body['disableAllHooks'];
     if (disableAllHooks !== undefined && typeof disableAllHooks !== 'boolean') {
       res.status(400).json({
@@ -290,18 +451,29 @@ export function registerWorkspaceHooksRoutes(
         : target.bridge,
     );
     if (clientId === null) return;
+    const allRuntimes =
+      scope === SettingScope.User ? workspaceRegistry.listAll() : [];
     const ok = await persistOrRespond(res, target, () =>
       persistSettings(
         target.workspace,
-        (fresh) =>
-          buildHooksStateWrites(fresh, {
+        (fresh) => {
+          const effectiveDisable =
+            scope === SettingScope.User
+              ? expandUserScopeKeysAcrossRuntimes(fresh, disable, allRuntimes)
+              : disable;
+          const effectiveEnable =
+            scope === SettingScope.User
+              ? expandUserScopeKeysAcrossRuntimes(fresh, enable, allRuntimes)
+              : enable;
+          return buildHooksStateWrites(fresh, {
             scope,
             ...(disableAllHooks !== undefined ? { disableAllHooks } : {}),
-            ...(disable ? { disable } : {}),
-            ...(enable ? { enable } : {}),
-          }),
+            ...(effectiveDisable ? { disable: effectiveDisable } : {}),
+            ...(effectiveEnable ? { enable: effectiveEnable } : {}),
+          });
+        },
         target.assertGenerationOpen,
-        target.snapshotEnvironment,
+        snapshotEnvironment,
       ),
     );
     if (!ok) return;
@@ -325,10 +497,22 @@ export function registerWorkspaceHooksRoutes(
     res: Response,
     target: HooksWriteTarget,
     allowedScopes: ReadonlySet<string>,
+    isPrimarySurface = false,
   ): Promise<void> => {
     const body = safeBody(req);
     const scope = parseScope(body, allowedScopes, target.trusted, res);
     if (!scope) return;
+    let snapshotEnvironment = target.snapshotEnvironment;
+    if (isPrimarySurface) {
+      const resolved = resolvePrimaryEnvironment(
+        body,
+        scope,
+        target.snapshotEnvironment,
+        res,
+      );
+      if (!resolved.ok) return;
+      snapshotEnvironment = resolved.env;
+    }
     const hookKey = body['hookKey'];
     if (typeof hookKey !== 'string' || hookKey.length === 0) {
       res.status(400).json({
@@ -361,7 +545,7 @@ export function registerWorkspaceHooksRoutes(
         target.workspace,
         (fresh) => buildHookDeleteWrites(fresh, scope, hookKey, eventName),
         target.assertGenerationOpen,
-        target.snapshotEnvironment,
+        snapshotEnvironment,
       ),
     );
     if (!ok) return;
@@ -378,25 +562,36 @@ export function registerWorkspaceHooksRoutes(
     });
   };
 
-  const primaryTarget = (routeLabel: string): HooksWriteTarget => ({
-    workspace: boundWorkspace,
-    snapshotEnvironment: resolveRuntimeEnv(workspaceRegistry.primary.env),
-    trusted: deps.isWorkspaceTrusted(),
-    bridge: primaryBridge,
-    assertGenerationOpen: captureGenerationAssertion() ?? (() => {}),
-    routeLabel,
-  });
+  const primaryTarget = (
+    res: Response,
+    routeLabel: string,
+  ): HooksWriteTarget | null => {
+    const primaryEntry = workspaceRegistry.primaryEntry;
+    const primaryRuntime =
+      primaryEntry.state === 'active'
+        ? primaryEntry.current?.runtime
+        : undefined;
+    if (!primaryRuntime) {
+      sendWorkspaceRuntimeUnavailable(res, primaryEntry);
+      return null;
+    }
+    return {
+      workspace: boundWorkspace,
+      snapshotEnvironment: resolveRuntimeEnv(primaryRuntime.env),
+      trusted: deps.isWorkspaceTrusted(),
+      bridge: primaryBridge,
+      assertGenerationOpen: captureGenerationAssertion() ?? (() => {}),
+      routeLabel,
+    };
+  };
 
   app.patch(
     '/workspace/hooks/state',
     mutate({ strict: true }),
     async (req: Request, res: Response) => {
-      await handleStatePatch(
-        req,
-        res,
-        primaryTarget('PATCH /workspace/hooks/state'),
-        PRIMARY_SCOPES,
-      );
+      const target = primaryTarget(res, 'PATCH /workspace/hooks/state');
+      if (!target) return;
+      await handleStatePatch(req, res, target, PRIMARY_SCOPES, true);
     },
   );
 
@@ -404,12 +599,9 @@ export function registerWorkspaceHooksRoutes(
     '/workspace/hooks',
     mutate({ strict: true }),
     async (req: Request, res: Response) => {
-      await handleDelete(
-        req,
-        res,
-        primaryTarget('DELETE /workspace/hooks'),
-        PRIMARY_SCOPES,
-      );
+      const target = primaryTarget(res, 'DELETE /workspace/hooks');
+      if (!target) return;
+      await handleDelete(req, res, target, PRIMARY_SCOPES, true);
     },
   );
 

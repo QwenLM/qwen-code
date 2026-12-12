@@ -240,15 +240,26 @@ export function WorkspaceHooksDialog({
   // User-scope writes go through the primary surface (the qualified surface
   // refuses global settings by design); workspace-scope writes stay on the
   // dialog workspace's qualified surface.
+  const workspaceEntry = workspace.capabilities?.workspaces?.find(
+    (entry) => entry.cwd === workspaceCwd,
+  );
+  const environmentWorkspace =
+    workspaceEntry?.primary === false ? workspaceCwd : undefined;
+
   const writeState = useCallback(
     async (req: DaemonHooksStateUpdateRequest) => {
       const client = workspace.client;
       if (req.scope === 'user') {
-        return client.updateWorkspaceHooksState(req);
+        const needsEnv =
+          Boolean(environmentWorkspace) &&
+          (Boolean(req.disable?.length) || Boolean(req.enable?.length));
+        return client.updateWorkspaceHooksState(
+          needsEnv ? { ...req, environmentWorkspace } : req,
+        );
       }
       return client.workspaceByCwd(workspaceCwd).updateWorkspaceHooksState(req);
     },
-    [workspace.client, workspaceCwd],
+    [environmentWorkspace, workspace.client, workspaceCwd],
   );
 
   const runAction = useCallback(
@@ -316,9 +327,6 @@ export function WorkspaceHooksDialog({
 
   const hooks = useMemo(() => status?.hooks ?? [], [status]);
   const writesAvailable = status?.writable !== false;
-  const workspaceEntry = workspace.capabilities?.workspaces?.find(
-    (entry) => entry.cwd === workspaceCwd,
-  );
   const workspaceTrusted =
     workspaceEntry !== undefined
       ? workspaceEntry.trusted !== false
@@ -420,6 +428,9 @@ export function WorkspaceHooksDialog({
         scope: hookWriteScope(target),
         hookKey: target.hookKey!,
         eventName: target.eventName,
+        ...(hookWriteScope(target) === 'user' && environmentWorkspace
+          ? { environmentWorkspace }
+          : {}),
       };
       const client = workspace.client;
       const res =

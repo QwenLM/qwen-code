@@ -190,6 +190,12 @@ follow the same failure semantics as the sibling qualified settings routes.
 - `disable: string[]` / `enable: string[]` + `scope` — adds/removes `hookKey`s
   in `hooks.disabled` (dedup, order-preserving; enabling removes the key).
   A batch disable of every broken hook is the same call with the broken keys.
+  Primary `scope: 'user'` writes and deletes also accept an optional
+  `environmentWorkspace` (validated against `workspaceRegistry`, rejecting
+  unknown, inactive, internal, or SSH workspaces with 400) so non-primary
+  dialogs resolve per-workspace env placeholders accurately and expand
+  equivalent user keys across registered runtimes without moving user writes
+  onto the qualified surface.
 
 `DELETE …/hooks` accepts `hookKey` + `scope` (+ optional `eventName` to narrow
 the search). It removes exactly one hook config, not its matcher group:

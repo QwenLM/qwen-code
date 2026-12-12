@@ -102,10 +102,16 @@ export async function reloadHooks(
   let allReloaded = systemReloaded;
   const targetDisableAll = settings.merged.disableAllHooks ?? false;
   for (const config of configs) {
-    while (config.isHookSystemInitializing?.()) {
-      await config.waitForHookSystemInitialization?.();
+    let hadHookSystem = false;
+    try {
+      while (config.isHookSystemInitializing?.()) {
+        await config.waitForHookSystemInitialization?.();
+      }
+      hadHookSystem = Boolean(config.getHookSystem());
+    } catch {
+      allReloaded = false;
+      continue;
     }
-    const hadHookSystem = Boolean(config.getHookSystem());
     const approval = getProjectHooksForApproval(settings);
     const hash = approval && hashProjectHooks(approval);
     config.setHooksFromSettings(

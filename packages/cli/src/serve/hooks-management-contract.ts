@@ -138,9 +138,13 @@ function interpreterName(command: string): string {
 // name / encoding, so a following token is not a script path.
 const BOOLEAN_FLAG_RE = /^-[uxnvB]+$/;
 
-function interpreterScript(args: Iterable<unknown>): string | undefined {
+function interpreterScript(
+  args: Iterable<unknown>,
+  isShell = false,
+): string | undefined {
   for (const arg of args) {
     if (typeof arg !== 'string') break;
+    if (isShell && arg.startsWith('+')) break;
     if (!arg.startsWith('-')) return arg;
     if (arg !== '--inspect' && !BOOLEAN_FLAG_RE.test(arg)) break;
   }
@@ -172,15 +176,27 @@ function* shellWords(command: string): Generator<string, void> {
 function shellScript(
   command: string,
 ): { script: string; searchPath: boolean } | undefined {
-  const words = shellWords(command.trimStart());
+  const trimmed = command.trimStart();
+  // Strip quoted strings and the three allowed *_PROJECT_DIR placeholders;
+  // any remaining unquoted shell syntax (redirects like `2>&1`, pipes,
+  // chains, subshells, globs, unknown vars) stops static probing cleanly.
+  const unquoted = trimmed
+    .replace(/"[^"]*"|'[^']*'/g, '')
+    .replace(SHELL_PROJECT_DIR, '');
+  if (
+    /[><|&;`\n\r(){}~#%?*[\]$]/.test(unquoted) ||
+    (process.platform !== 'win32' && unquoted.includes('\\'))
+  ) {
+    return undefined;
+  }
+  const words = shellWords(trimmed);
   const first = words.next().value;
-  if (!first) return undefined;
+  if (!first || /^[A-Za-z_][A-Za-z0-9_]*=/.test(first)) return undefined;
   const name = interpreterName(first);
   if (INTERPRETER_RE.test(name)) {
-    const script = interpreterScript(words);
-    return script
-      ? { script, searchPath: SHELL_INTERPRETER_RE.test(name) }
-      : undefined;
+    const isShell = SHELL_INTERPRETER_RE.test(name);
+    const script = interpreterScript(words, isShell);
+    return script ? { script, searchPath: isShell } : undefined;
   }
   return SCRIPT_EXTENSIONS.test(first) && /[\\/]/.test(first)
     ? { script: first, searchPath: false }
@@ -246,8 +262,8 @@ export function checkHookHealth(
     }
     const name = interpreterName(executable);
     if (Array.isArray(config.args) && INTERPRETER_RE.test(name)) {
-      script = interpreterScript(config.args);
       searchScriptOnPath = SHELL_INTERPRETER_RE.test(name);
+      script = interpreterScript(config.args, searchScriptOnPath);
     }
   } else {
     const parsed = shellScript(command);

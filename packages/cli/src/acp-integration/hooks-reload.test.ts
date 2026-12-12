@@ -343,6 +343,27 @@ describe('reloadHooks', () => {
     );
   });
 
+  it('isolates waitForHookSystemInitialization rejections so sibling configs still reload', async () => {
+    const brokenInit = makeConfig(root);
+    Object.assign(brokenInit.config, {
+      isHookSystemInitializing: () => true,
+      waitForHookSystemInitialization: vi.fn(async () => {
+        throw new Error('init failed');
+      }),
+    });
+    const healthy = makeConfig(root);
+    await expect(
+      reloadHooks(
+        makeSettings(),
+        brokenInit.config,
+        new Map([['s-ok', { getConfig: () => healthy.config }]]),
+        root,
+      ),
+    ).resolves.toEqual({ reloaded: false });
+    expect(healthy.config.setHooksFromSettings).toHaveBeenCalledOnce();
+    expect(healthy.reload).toHaveBeenCalledOnce();
+  });
+
   it('hot-toggles disableAllHooks and reports reloaded:false when a config refuses the change', async () => {
     let current = false;
     const locked = makeConfig(root);

@@ -377,6 +377,32 @@ describe('checkHookHealth (read-only static)', () => {
     ).toEqual({ status: 'ok' });
   });
 
+  it('does not misclassify shell redirects, leading env assignments, or shell +flags as missing scripts', () => {
+    fs.writeFileSync(path.join(dir, 'hook.sh'), 'echo ok\n');
+    fs.writeFileSync(path.join(dir, 'init.sh'), 'echo init\n');
+    fs.writeFileSync(path.join(dir, 'script.js'), 'console.log(1)\n');
+    for (const command of [
+      'bash ./hook.sh',
+      'bash ./hook.sh 2>/dev/null',
+      'bash 2>&1 ./hook.sh',
+      'bash 2>/dev/null ./hook.sh',
+      'node 2>/dev/null script.js',
+      'BASH_ENV=./init.sh bash ./hook.sh',
+      'bash +x ./hook.sh',
+      'sh +e ./hook.sh',
+    ]) {
+      expect(checkHookHealth({ type: 'command', command }, dir)).toEqual({
+        status: 'ok',
+      });
+    }
+    expect(
+      checkHookHealth(
+        { type: 'command', command: 'bash ./actually-missing.sh' },
+        dir,
+      ),
+    ).toMatchObject({ status: 'broken', code: 'missing_script' });
+  });
+
   it('treats unexpanded env placeholders in exec hooks conservatively beside a missing-path control', () => {
     expect(
       checkHookHealth(

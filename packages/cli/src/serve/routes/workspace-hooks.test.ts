@@ -190,6 +190,7 @@ function makeApp(
   });
   return {
     app,
+    registry,
     persistSettings,
     primaryBridge,
     primaryGuard,
@@ -863,6 +864,164 @@ describe('user-scope fan-out across runtimes', () => {
     expect(allCold.body).toEqual({ scope: 'user', reloaded: false });
   });
 
+  it('skips sshWorkspace siblings during user-scope fan-out so SSH does not downgrade reloaded', async () => {
+    const sshBridge = makeBridge({ reloadFails: true });
+    const sshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-route-ssh-'));
+    try {
+      const sshRuntime = {
+        ...makeRuntime('ssh-ws', sshDir, true, false, sshBridge),
+        routeFileSystemFactory: { sshWorkspace: true },
+      } as unknown as WorkspaceRuntime;
+      const { app } = makeApp({ extraRuntimes: [sshRuntime] });
+      const res = await request(app)
+        .patch('/workspace/hooks/state')
+        .send({ scope: 'user', disable: ['k1'] });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ scope: 'user', reloaded: true });
+      expect(sshBridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(sshDir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves user-scope http/prompt hooks using environmentWorkspace and expands equivalent keys across runtimes', async () => {
+    writeUserSettings({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [{ type: 'http', url: 'https://${HOOK_HOST}/notify' }],
+          },
+        ],
+      },
+    });
+    const primaryKey = computeHookKey('PreToolUse', 'Bash', {
+      type: 'http',
+      url: 'https://primary.example/notify',
+    });
+    const secondaryKey = computeHookKey('PreToolUse', 'Bash', {
+      type: 'http',
+      url: 'https://secondary.example/notify',
+    });
+    expect(primaryKey).not.toBe(secondaryKey);
+
+    vi.stubEnv('HOOK_HOST', 'primary.example');
+    try {
+      const { app } = makeApp({
+        secondaryEnv: {
+          mode: 'parent-process',
+          overlayKeys: [],
+          effectiveEnv: { ...process.env, HOOK_HOST: 'secondary.example' },
+        },
+      });
+      // Unknown environmentWorkspace is refused with 400 (never silently falls back).
+      const badEnv = await request(app).delete('/workspace/hooks').send({
+        scope: 'user',
+        hookKey: secondaryKey,
+        environmentWorkspace: '/no/such/workspace',
+      });
+      expect(badEnv.status).toBe(400);
+      expect(badEnv.body.code).toBe('workspace_mismatch');
+
+      // PATCH disable with secondary's key records both equivalent keys so primary sees it disabled too.
+      const patchRes = await request(app)
+        .patch('/workspace/hooks/state')
+        .send({
+          scope: 'user',
+          disable: [secondaryKey],
+          environmentWorkspace: secondary,
+        });
+      expect(patchRes.status).toBe(200);
+      expect(
+        (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+      ).toEqual([secondaryKey, primaryKey]);
+
+      // PATCH enable with secondary's key clears both equivalent keys.
+      const enableRes = await request(app)
+        .patch('/workspace/hooks/state')
+        .send({
+          scope: 'user',
+          enable: [secondaryKey],
+          environmentWorkspace: secondary,
+        });
+      expect(enableRes.status).toBe(200);
+      expect(
+        (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+      ).toBeUndefined();
+
+      // Without environmentWorkspace (primary-only env), secondary's key 404s.
+      const primaryOnlyDel = await request(app)
+        .delete('/workspace/hooks')
+        .send({ scope: 'user', hookKey: secondaryKey });
+      expect(primaryOnlyDel.status).toBe(404);
+
+      // With environmentWorkspace set to the secondary workspace, DELETE finds and removes the entry.
+      const delRes = await request(app).delete('/workspace/hooks').send({
+        scope: 'user',
+        hookKey: secondaryKey,
+        environmentWorkspace: secondary,
+      });
+      expect(delRes.status).toBe(200);
+      expect(readUserSettings()['hooks']).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps runtime-overlay isolated, preserves literal command keys, and expands env matchers across runtimes', async () => {
+    writeUserSettings({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: '${HOOK_MATCHER}',
+            hooks: [
+              { type: 'command', command: '${TOOL_DIR}/check.sh' },
+              { type: 'http', url: 'https://${HOOK_HOST}/notify' },
+            ],
+          },
+        ],
+      },
+    });
+    vi.stubEnv('HOOK_HOST', 'daemon.example');
+    vi.stubEnv('HOOK_MATCHER', 'Bash');
+    vi.stubEnv('TOOL_DIR', '/opt/primary');
+    try {
+      const { app } = makeApp({
+        secondaryEnv: {
+          mode: 'runtime-overlay',
+          overlayKeys: ['HOOK_MATCHER', 'TOOL_DIR'],
+          effectiveEnv: { HOOK_MATCHER: 'Edit', TOOL_DIR: '/opt/secondary' },
+        },
+      });
+      const cmdPrimary = computeHookKey('PreToolUse', 'Bash', {
+        type: 'command',
+        command: '${TOOL_DIR}/check.sh',
+      });
+      const cmdSecondary = computeHookKey('PreToolUse', 'Edit', {
+        type: 'command',
+        command: '${TOOL_DIR}/check.sh',
+      });
+      const httpPrimary = computeHookKey('PreToolUse', 'Bash', {
+        type: 'http',
+        url: 'https://daemon.example/notify',
+      });
+      const httpSecondaryLiteral = computeHookKey('PreToolUse', 'Edit', {
+        type: 'http',
+        url: 'https://${HOOK_HOST}/notify',
+      });
+
+      const res = await request(app)
+        .patch('/workspace/hooks/state')
+        .send({ scope: 'user', disable: [cmdPrimary, httpPrimary] });
+      expect(res.status).toBe(200);
+      expect(
+        (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+      ).toEqual([cmdPrimary, cmdSecondary, httpPrimary, httpSecondaryLiteral]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(['primary', 'secondary'])(
     'reports incomplete reload after %s failure but still tries and notifies both',
     async (failed) => {
@@ -885,6 +1044,36 @@ describe('user-scope fan-out across runtimes', () => {
 });
 
 describe('generation closed after the write landed', () => {
+  it('answers 503 JSON (not 500) when primaryEntry is transitioning during PATCH or DELETE', async () => {
+    const { app, registry, persistSettings } = makeApp();
+    registry.beginReplacement(registry.primaryEntry, 'policy-2');
+    const patchRes = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'user', disable: ['k1'] });
+    expect(patchRes.status).toBe(503);
+    expect(patchRes.body.code).toBe('workspace_runtime_unavailable');
+    const delRes = await request(app)
+      .delete('/workspace/hooks')
+      .send({ scope: 'workspace', hookKey: targetKey });
+    expect(delRes.status).toBe(503);
+    expect(delRes.body.code).toBe('workspace_runtime_unavailable');
+    expect(persistSettings).not.toHaveBeenCalled();
+  });
+
+  it('refuses cross-workspace environmentWorkspace for scope workspace (400)', async () => {
+    const { app, persistSettings } = makeApp();
+    const res = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({
+        scope: 'workspace',
+        disable: ['k1'],
+        environmentWorkspace: secondary,
+      });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_scope');
+    expect(persistSettings).not.toHaveBeenCalled();
+  });
+
   it('primary surface answers 503 and skips the reload', async () => {
     const { app, persistSettings, primaryGuard, primaryBridge } = makeApp();
     const original = persistSettings.getMockImplementation()!;

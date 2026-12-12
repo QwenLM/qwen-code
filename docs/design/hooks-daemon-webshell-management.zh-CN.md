@@ -167,7 +167,10 @@ runtime。未信任或 generation 已关闭的 runtime 遵循兄弟 qualified se
   （`SessionNotFoundError`）与真实重载失败，不被冷兄弟拉低为 `reloaded: false`；
 - `disable: string[]` / `enable: string[]` + `scope` —— 在 `hooks.disabled`
   中增删 `hookKey`（去重保序；启用即移除键）。一键禁用全部失效项就是带全部
-  失效键的同一次调用。
+  失效键的同一次调用。primary 面上的 `scope: 'user'` 写入与删除还接受可选的
+  `environmentWorkspace`（经 `workspaceRegistry` 校验，拒绝未知/非活跃/内部/
+  SSH 工作区并返回 400），使非 primary 弹窗能按自身 runtime 环境解析变量并在
+  各 runtime 间展开等价 user 键，同时保持 qualified 面绝不写全局文件。
 
 `DELETE …/hooks` 接受 `hookKey` + `scope`（可选 `eventName` 收窄搜索）。精确
 删除单条 hook config，而非其 matcher 组：

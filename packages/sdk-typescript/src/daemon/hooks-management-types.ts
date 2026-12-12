@@ -30,6 +30,11 @@ export interface DaemonHooksStateUpdateRequest {
   disable?: string[];
   /** hookKeys to remove from hooks.disabled. */
   enable?: string[];
+  /**
+   * Optional registered workspace (id or cwd) whose runtime environment
+   * produced the supplied keys for a `scope: 'user'` write on the primary route.
+   */
+  environmentWorkspace?: string;
 }
 
 export interface DaemonHooksStateUpdateResult {
@@ -45,6 +50,11 @@ export interface DaemonHookDeleteRequest {
   hookKey: string;
   /** Narrow the search to one event when provided. */
   eventName?: string;
+  /**
+   * Optional registered workspace (id or cwd) whose runtime environment
+   * produced `hookKey` for a `scope: 'user'` delete on the primary route.
+   */
+  environmentWorkspace?: string;
 }
 
 export interface DaemonHookDeleteResult {

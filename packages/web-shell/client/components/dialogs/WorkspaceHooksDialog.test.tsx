@@ -32,7 +32,9 @@ const client = {
 };
 
 let capabilities:
-  | { workspaces?: Array<{ cwd: string; trusted?: boolean }> }
+  | {
+      workspaces?: Array<{ cwd: string; trusted?: boolean; primary?: boolean }>;
+    }
   | undefined;
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -1026,6 +1028,22 @@ describe('WorkspaceHooksDialog management', () => {
       disableAllHooks: false,
     });
     expect(updateWorkspaceHooksStateQualified).not.toHaveBeenCalled();
+  });
+
+  it('threads environmentWorkspace on user-scope writes issued from a non-primary workspace', async () => {
+    capabilities = {
+      workspaces: [
+        { cwd: '/work/primary', trusted: true, primary: true },
+        { cwd: '/work/w', trusted: true, primary: false },
+      ],
+    };
+    await renderDialog(statusWith([userHook]));
+    await act(async () => findSwitch('Disable hook').click());
+    expect(updateWorkspaceHooksState).toHaveBeenCalledWith({
+      scope: 'user',
+      disable: ['v1:PreToolUse:Bash:user'],
+      environmentWorkspace: '/work/w',
+    });
   });
 });
 
