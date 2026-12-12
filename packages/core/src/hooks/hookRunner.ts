@@ -778,7 +778,9 @@ export class HookRunner {
     );
     this.functionRunner = new FunctionHookRunner();
     this.promptRunner = config ? new PromptHookRunner(config) : null;
-    this.asyncRegistry = new AsyncHookRegistry();
+    this.asyncRegistry = new AsyncHookRegistry({
+      getSessionId: config ? () => config.getSessionId() : undefined,
+    });
   }
 
   /**

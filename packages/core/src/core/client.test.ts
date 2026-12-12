@@ -1574,6 +1574,7 @@ describe('Gemini Client (client.ts)', () => {
       });
       registry.complete('bg-1');
       vi.mocked(mockConfig.getHookSystem).mockReturnValue({
+        getAsyncRegistry: () => registry,
         getPendingAsyncOutput: () => registry.getPendingOutput(),
       } as unknown as ReturnType<Config['getHookSystem']>);
       return registry;
@@ -1894,6 +1895,26 @@ describe('Gemini Client (client.ts)', () => {
         type: SendMessageType.UserQuery,
       });
       expect(getLastTurnRequestText()).toContain('survives a pre-push exit');
+    });
+
+    it('drops retained and queued hook output on chat reset', async () => {
+      installAsyncOutput('old retained');
+      mockTurnRunFn.mockImplementationOnce(() => {
+        throw new Error('chat pre-push failure');
+      });
+      const options = { type: SendMessageType.UserQuery };
+      await expect(run([{ text: 'first' }], 'old', options)).rejects.toThrow(
+        'chat pre-push failure',
+      );
+      const queued = installAsyncOutput('old queued');
+      await client.resetChat();
+      expect(queued.hasPendingOutput()).toBe(false);
+      installAsyncOutput('fresh context');
+      await run([{ text: 'next' }], 'new', options);
+      const text = getLastTurnRequestText();
+      expect(text).toContain('fresh context');
+      expect(text).not.toContain('old retained');
+      expect(text).not.toContain('old queued');
     });
 
     it('a retained block is not consumed by a side send', async () => {

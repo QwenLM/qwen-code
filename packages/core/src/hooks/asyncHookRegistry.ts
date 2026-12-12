@@ -35,6 +35,7 @@ export function generateHookId(): string {
  * Configuration options for AsyncHookRegistry
  */
 export interface AsyncHookRegistryOptions {
+  getSessionId?: () => string;
   maxConcurrentHooks?: number;
   enableAutoTimeoutCheck?: boolean;
   timeoutCheckInterval?: number;
@@ -48,6 +49,8 @@ export class AsyncHookRegistry {
   private readonly pendingHooks: Map<string, PendingAsyncHook> = new Map();
   private readonly completedOutputs: AsyncHookOutputMessage[] = [];
   private readonly completedContexts: string[] = [];
+  private readonly discardedDeliveries = new WeakSet<PendingAsyncHook>();
+  private readonly getSessionId?: () => string;
   /**
    * Failure notices already injected, keyed by session, hook name and
    * message. A hook that keeps failing the same way (missing script, same
@@ -59,6 +62,7 @@ export class AsyncHookRegistry {
   private timeoutCheckTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: AsyncHookRegistryOptions = {}) {
+    this.getSessionId = options.getSessionId;
     this.maxConcurrentHooks =
       options.maxConcurrentHooks ?? DEFAULT_MAX_CONCURRENT_HOOKS;
 
@@ -127,6 +131,10 @@ export class AsyncHookRegistry {
       status: 'running',
     };
 
+    // A sequential SessionEnd hook can register after /clear has returned.
+    if (this.getSessionId && hook.sessionId !== this.getSessionId()) {
+      this.discardedDeliveries.add(pendingHook);
+    }
     this.pendingHooks.set(hookId, pendingHook);
     debugLogger.debug(
       `Registered async hook: ${hookId} (${hook.hookName}) for event ${hook.hookEvent} [${this.getRunningCount()}/${this.maxConcurrentHooks}]`,
@@ -164,7 +172,9 @@ export class AsyncHookRegistry {
     hook.output = output;
 
     // Process output for delivery
-    this.processCompletedOutput(hook);
+    if (!this.discardedDeliveries.has(hook)) {
+      this.processCompletedOutput(hook);
+    }
 
     // Remove from pending
     this.pendingHooks.delete(hookId);
@@ -209,6 +219,7 @@ export class AsyncHookRegistry {
     type: 'error' | 'warning',
     message: string,
   ): void {
+    if (this.discardedDeliveries.has(hook)) return;
     const identity = hook.dedupKey ?? hook.hookName;
     const signature = `${hook.sessionId}\0${identity}\0${message}`;
     if (this.emittedFailureSignatures.has(signature)) {
@@ -292,6 +303,15 @@ export class AsyncHookRegistry {
     return Array.from(this.pendingHooks.values()).filter(
       (hook) => hook.sessionId === sessionId,
     );
+  }
+
+  resetDelivery(): void {
+    this.completedOutputs.length = 0;
+    this.completedContexts.length = 0;
+    // Old processes still count toward concurrency and must retain their timers.
+    for (const hook of this.pendingHooks.values()) {
+      this.discardedDeliveries.add(hook);
+    }
   }
 
   /**

@@ -34,6 +34,40 @@ describe('AsyncHookRegistry', () => {
     registry = new AsyncHookRegistry();
   });
 
+  it('keeps tracking old hooks but drops late output after a reset', () => {
+    registry.register(hookN(1, { stdout: 'old' }));
+    registry.register(hookN(2));
+    registry.register(hookN(3));
+    registry.resetDelivery();
+    expect(registry.getRunningCount()).toBe(3);
+    registry.complete('test-hook-1');
+    registry.fail('test-hook-2', new Error('old failure'));
+    registry.timeout('test-hook-3');
+    expect(registry.getRunningCount()).toBe(0);
+    expect(registry.hasPendingOutput()).toBe(false);
+    registry.register(hookN(4, { stdout: 'new' }));
+    registry.complete('test-hook-4');
+    expect(registry.getPendingOutput().messages).toEqual([
+      expect.objectContaining({ message: 'new' }),
+    ]);
+  });
+
+  it('ignores an old SessionEnd hook registered after the session switch', () => {
+    let sessionId = 'session-1';
+    const hooks = new AsyncHookRegistry({ getSessionId: () => sessionId });
+    sessionId = 'session-2';
+    hooks.resetDelivery();
+    hooks.register(
+      entry({ hookEvent: HookEventName.SessionEnd, stdout: 'old' }),
+    );
+    hooks.complete('test-hook-1');
+    hooks.register(entry({ sessionId, stdout: 'fresh' }));
+    hooks.complete('test-hook-1');
+    expect(hooks.getPendingOutput().messages.map((m) => m.message)).toEqual([
+      'fresh',
+    ]);
+  });
+
   describe('generateHookId', () => {
     it('should generate unique hook IDs', () => {
       const id1 = generateHookId();
