@@ -18,11 +18,11 @@
  * witnessed against workspaces whose catalog is still cold.
  */
 
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   countDescendants,
   spawnDaemon,
@@ -106,7 +106,9 @@ function seedWorkspace(
 }
 
 function buildFixture(): Fixture {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-scan-worker-rig-'));
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-scan-worker-rig-')),
+  );
   const qwenHome = path.join(root, '.qwen');
   const names = ['ws-warm-a', 'ws-warm-b', 'ws-cold-during', 'ws-cold-after'];
   const dirs = names.map((name) => {
@@ -220,15 +222,24 @@ async function waitForSessions(
 }
 
 const HERMETIC_ENV_DROP = [/^QWEN_/, /^NODE_OPTIONS$/, /^OPENAI_/];
+const sandboxed = Boolean(
+  process.env['QWEN_SANDBOX'] &&
+    process.env['QWEN_SANDBOX']!.toLowerCase() !== 'false',
+);
+const hasVendoredHelper =
+  process.platform !== 'win32' && resolveSessionScanner() !== undefined;
 
-describe('qwen serve persistent session-scan worker (real daemon)', () => {
-  let fixture: Fixture;
+describe.skipIf(
+  process.platform === 'win32' || sandboxed || !hasVendoredHelper,
+)('qwen serve persistent session-scan worker (real daemon)', () => {
+  let fixture: Fixture | undefined;
   const daemons: SpawnedDaemon[] = [];
 
   const startDaemon = async (
     workspaces: readonly string[],
     extraEnv: Record<string, string> = {},
   ): Promise<SpawnedDaemon> => {
+    const activeFixture = fixture!;
     const [first, ...rest] = workspaces as [string, ...string[]];
     const daemon = await spawnDaemon({
       workspaceCwd: first,
@@ -239,9 +250,9 @@ describe('qwen serve persistent session-scan worker (real daemon)', () => {
       ],
       envDrop: HERMETIC_ENV_DROP,
       env: {
-        HOME: fixture.root,
-        QWEN_HOME: fixture.qwenHome,
-        QWEN_RUNTIME_DIR: fixture.qwenHome,
+        HOME: activeFixture.root,
+        QWEN_HOME: activeFixture.qwenHome,
+        QWEN_RUNTIME_DIR: activeFixture.qwenHome,
         // Force the native dual-track regardless of corpus size so the
         // comparison is worker vs one-shot, not Rust vs JavaScript.
         QWEN_SESSION_SCAN_MIN_FILES: '0',
@@ -261,15 +272,18 @@ describe('qwen serve persistent session-scan worker (real daemon)', () => {
     for (const daemon of daemons) {
       await daemon.dispose();
     }
-    fs.rmSync(fixture.root, { recursive: true, force: true });
+    if (fixture) {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
   });
 
   it('reuses one worker across a concurrent burst and matches a worker-disabled daemon', async () => {
-    const [warmA, warmB] = fixture.warm as [string, string];
+    const activeFixture = fixture!;
+    const [warmA, warmB] = activeFixture.warm as [string, string];
     const workerDaemon = await startDaemon([
-      ...fixture.warm,
-      fixture.coldDuring,
-      fixture.coldAfter,
+      ...activeFixture.warm,
+      activeFixture.coldDuring,
+      activeFixture.coldAfter,
     ]);
 
     const baselineA = await listSessions(workerDaemon, warmA);
@@ -295,7 +309,7 @@ describe('qwen serve persistent session-scan worker (real daemon)', () => {
     ]);
     expect(workerPids(workerDaemon.daemon.pid!)).toEqual([reusedPid]);
 
-    const controlDaemon = await startDaemon(fixture.warm, {
+    const controlDaemon = await startDaemon(activeFixture.warm, {
       QWEN_DISABLE_RUST_SESSION_SCAN_WORKER: '1',
     });
     expect(await listSessions(controlDaemon, warmA)).toEqual(baselineA);
@@ -307,7 +321,10 @@ describe('qwen serve persistent session-scan worker (real daemon)', () => {
     // existing one-shot path, while the crash backoff window is armed.
     process.kill(reusedPid, 'SIGKILL');
     expect(await waitFor(() => !isAlive(reusedPid), 10_000)).toBe(true);
-    const duringBackoff = await listSessions(workerDaemon, fixture.coldDuring);
+    const duringBackoff = await listSessions(
+      workerDaemon,
+      activeFixture.coldDuring,
+    );
     expect(duringBackoff).toHaveLength(SESSIONS_PER_WORKSPACE + 1);
     expect(duringBackoff.some((row) => row.titleSource === 'manual')).toBe(
       true,
@@ -316,7 +333,10 @@ describe('qwen serve persistent session-scan worker (real daemon)', () => {
     // After the first crash backoff elapses, another cold workspace forces a
     // fresh native scan and the worker lazily respawns with a new pid.
     await sleep(2_000);
-    const afterBackoff = await listSessions(workerDaemon, fixture.coldAfter);
+    const afterBackoff = await listSessions(
+      workerDaemon,
+      activeFixture.coldAfter,
+    );
     expect(afterBackoff).toHaveLength(SESSIONS_PER_WORKSPACE + 1);
     const respawned = workerPids(workerDaemon.daemon.pid!);
     expect(respawned).toHaveLength(1);
@@ -329,7 +349,8 @@ describe('qwen serve persistent session-scan worker (real daemon)', () => {
   });
 
   it('leaves no orphan worker when the daemon is hard-killed', async () => {
-    const [warmA] = fixture.warm as [string, string];
+    const activeFixture = fixture!;
+    const [warmA] = activeFixture.warm as [string, string];
     const daemon = await startDaemon([warmA]);
     await listSessions(daemon, warmA);
     const workers = workerPids(daemon.daemon.pid!);
@@ -338,9 +359,7 @@ describe('qwen serve persistent session-scan worker (real daemon)', () => {
 
     // SIGKILL skips every JS exit hook, so only the worker's own stdin-EOF /
     // broken-pipe handling can reap it.
-    execFileSync('kill', ['-9', String(daemon.daemon.pid!)], {
-      timeout: 5_000,
-    });
+    process.kill(daemon.daemon.pid!, 'SIGKILL');
     expect(await waitFor(() => !isAlive(workerPid), 15_000)).toBe(true);
     await daemon.dispose();
   });

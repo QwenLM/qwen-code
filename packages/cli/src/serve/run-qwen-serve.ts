@@ -4589,6 +4589,8 @@ async function runQwenServeImpl(
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
     await stopPrWatchOnShutdown?.();
+  });
+  serveAppLifecycle.addAppDrain(async () => {
     releaseScannerWorkerMode();
     if (!isSessionScannerWorkerEnabled()) {
       await shutdownSessionScannerWorkers();
