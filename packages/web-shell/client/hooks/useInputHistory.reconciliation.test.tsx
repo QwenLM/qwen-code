@@ -200,3 +200,54 @@ it('does not put an unanchored old remote pin after a newly sent prompt', () => 
   ]);
   expect(current.getLastEntry()).toBe('fresh-send');
 });
+
+it('keeps legacy duplicate counts when pinning without sidecar metadata', () => {
+  localStorage.setItem(
+    'probe',
+    JSON.stringify(['hot prompt', 'hot prompt', 'hot prompt']),
+  );
+  mount('probe');
+  expect(
+    current.getItems().find((item) => item.text === 'hot prompt')?.count,
+  ).toBe(3);
+  act(() => expect(current.setPinned('hot prompt', true, 200)).toBe(true));
+  expect(JSON.parse(localStorage.getItem('probe:meta')!)['hot prompt']).toEqual(
+    {
+      count: 3,
+      lastUsedAt: 0,
+      pinned: true,
+      pinnedAt: 200,
+    },
+  );
+  expect(
+    current.getItems().find((item) => item.text === 'hot prompt')?.count,
+  ).toBe(3);
+});
+
+it('keeps a legacy duplicate count after first-sync metadata reconstruction', () => {
+  localStorage.setItem('probe', JSON.stringify(['hot', 'other', 'hot']));
+  mount('probe');
+  act(() => current.applyRemoteEntries(['other'], 0, 'r1'));
+  expect(JSON.parse(localStorage.getItem('probe:meta')!).hot).toMatchObject({
+    count: 2,
+    lastUsedAt: 0,
+  });
+  act(() => current.push('hot'));
+  expect(JSON.parse(localStorage.getItem('probe:meta')!).hot.count).toBe(3);
+});
+
+it('keeps an explicit v2 count ahead of raw duplicate rows when pinning', () => {
+  localStorage.setItem(
+    'probe',
+    JSON.stringify(['hot prompt', 'hot prompt', 'hot prompt']),
+  );
+  localStorage.setItem(
+    'probe:meta',
+    JSON.stringify({ 'hot prompt': { count: 7, lastUsedAt: 100 } }),
+  );
+  mount('probe');
+  act(() => expect(current.setPinned('hot prompt', true, 200)).toBe(true));
+  expect(
+    JSON.parse(localStorage.getItem('probe:meta')!)['hot prompt'].count,
+  ).toBe(7);
+});

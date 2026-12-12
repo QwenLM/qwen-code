@@ -814,6 +814,10 @@ export function useInputHistory(
         ? currentMeta[trimmed]
         : undefined;
       const nextMeta = cloneMetaMap(currentMeta);
+      const legacyItem = buildItemsFromEntriesAndMeta(
+        rawEntries,
+        currentMeta,
+      ).find((item) => item.text === trimmed);
 
       if (pinned) {
         if (deletedTombstonesRef.current.delete(trimmed)) {
@@ -823,7 +827,7 @@ export function useInputHistory(
           );
         }
         nextMeta[trimmed] = {
-          count: existing?.count ?? 1,
+          count: existing?.count ?? legacyItem?.count ?? 1,
           lastUsedAt: existing?.lastUsedAt ?? 0,
           pinned: true,
           pinnedAt: now,
@@ -1322,6 +1326,19 @@ export function useInputHistory(
       }
       if (rescuedLocalPins.length > 0) {
         merged = [...rescuedLocalPins, ...merged];
+      }
+      const legacyCountsByText = new Map(
+        buildItemsFromEntriesAndMeta(current, currentMeta).map(
+          (item) => [item.text, item.count] as const,
+        ),
+      );
+      for (const text of mergedTrimmedSet) {
+        const legacyCount = legacyCountsByText.get(text) ?? 1;
+        if (nextMeta[text] === undefined && legacyCount > 1) {
+          // Preserve accumulated v1 counts when neither the remote nor the
+          // sidecar supplies one. Singleton absence stays a metadata no-op.
+          nextMeta[text] = { count: legacyCount, lastUsedAt: 0 };
+        }
       }
       const bounded = pruneEntriesWithMeta(merged, nextMeta, Date.now());
       merged = bounded.entries;
