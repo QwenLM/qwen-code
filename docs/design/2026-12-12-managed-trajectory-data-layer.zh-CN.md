@@ -146,7 +146,8 @@ helper 返回最新页与实时流续传所需的覆盖序列号。
   绝不推导 `startedAt`。活动读取失败降级为「无计时帧」——转录页本身完整，绝不
   因诊断失败标 `partial`。
 - **不发请求计时帧与 usage 帧**（见上文边界）。
-- 错误映射复用窗口钩子现有失败语义：`invalid_message_cursor` / 重放下限过期
+- 错误映射复用窗口钩子现有失败语义：`invalid_message_cursor`、重放下限过期
+  （`cursor_expired`）、`message_projection_changed`（投影版本在游标下变化）
   以 `body.code = 'invalid_transcript_cursor'` 重抛（→ `expired`，回到最新）；
   `message_projection_pending` 以 `body.code =
 'transcript_projection_pending'` 重抛（→ `unreadable`，可重试）。其余错误

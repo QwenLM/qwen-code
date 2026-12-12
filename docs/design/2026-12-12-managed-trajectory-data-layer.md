@@ -169,11 +169,12 @@ sequence the live stream resumes after.
   `partial` because of a diagnostics failure.
 - **No request timing or usage frames** (boundary above).
 - Error mapping reuses the window hook's existing failure semantics:
-  `invalid_message_cursor` / replay-floor expiry are rethrown with
-  `body.code = 'invalid_transcript_cursor'` (→ `expired`, return to latest);
-  `message_projection_pending` with `body.code =
-'transcript_projection_pending'` (→ `unreadable`, retryable). Other errors
-  propagate unchanged.
+  `invalid_message_cursor`, replay-floor expiry (`cursor_expired`), and
+  `message_projection_changed` (the projection version moved under the
+  cursor) are rethrown with `body.code = 'invalid_transcript_cursor'`
+  (→ `expired`, return to latest); `message_projection_pending` with
+  `body.code = 'transcript_projection_pending'` (→ `unreadable`, retryable).
+  Other errors propagate unchanged.
 
 ### Live events
 

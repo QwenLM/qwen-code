@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { extractToolLifecycle } from '@qwen-code/sdk/daemon';
+import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import { buildTrajectory } from '../../trajectory/buildTrajectory';
 import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindow';
 import { createTrajectoryPageLoader } from '../../trajectory/transcriptPageLoader';
@@ -299,6 +300,7 @@ describe('createManagedTrajectoryTranscriptClient', () => {
   it.each([
     ['invalid_message_cursor', 'invalid_transcript_cursor'],
     ['cursor_expired', 'invalid_transcript_cursor'],
+    ['message_projection_changed', 'invalid_transcript_cursor'],
     ['message_projection_pending', 'transcript_projection_pending'],
   ])('maps %s onto the window failure code %s', async (code, expected) => {
     const failure = Object.assign(new Error('read failed'), { code });
@@ -419,6 +421,10 @@ describe('row identity', () => {
     expect(combinedKeys).toHaveLength(latestKeys.length + 2);
   });
 
+  // contentPartId is the live-delta shape; materialized history items carry
+  // only itemId, so production takes the itemId fallback (pinned by the
+  // real-link prepend-key assertion). This case pins adapter behaviour, not
+  // producer coverage.
   it('merges same-part deltas and separates distinct parts', async () => {
     const page = await pageOf([
       identified(3, 'assistant_delta', 'item_a', 'part_a', 'one '),
@@ -555,6 +561,83 @@ describe('tool timing join', () => {
     expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(7);
   });
 
+  it('stops walking once every call is covered even if more pages exist', async () => {
+    const listActivity = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolsPage([measured('call-other', '5')], {
+          hasMore: true,
+          nextCursor: 'page-2',
+        }),
+      )
+      .mockResolvedValueOnce(
+        toolsPage([measured('call-1', '7')], {
+          hasMore: true,
+          nextCursor: 'page-3',
+        }),
+      );
+    const page = await readPageWithTimings(listActivity);
+    expect(listActivity).toHaveBeenCalledTimes(2);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(7);
+  });
+
+  it('places each timing frame right after its own tool when a page carries four', async () => {
+    const events: ManagedAgentSessionEvent[] = [];
+    const items = [];
+    for (let k = 0; k < 4; k += 1) {
+      const callId = `call-${k}`;
+      events.push(
+        event(10 + k * 3, 'tool_requested', {
+          toolCallId: callId,
+          toolName: 'read_file',
+          status: 'pending',
+        }),
+        event(11 + k * 3, 'tool_started', {
+          toolCallId: callId,
+          toolName: 'read_file',
+          status: 'in_progress',
+        }),
+        event(12 + k * 3, 'tool_completed', {
+          toolCallId: callId,
+          toolName: 'read_file',
+          status: 'completed',
+        }),
+      );
+      items.push(measured(callId, String((k + 1) * 10)));
+    }
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+        listActivity: vi.fn(async () => toolsPage(items)),
+      }),
+      REQUEST,
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const entries = projectTrajectoryWindow(page.events);
+    expect(entries).toHaveLength(8);
+    for (let k = 0; k < 4; k += 1) {
+      const blockEntry = entries[k * 2]!;
+      const timingEntry = entries[k * 2 + 1]!;
+      expect(blockEntry.kind).toBe('block');
+      expect(
+        blockEntry.kind === 'block' &&
+          blockEntry.block.kind === 'tool' &&
+          blockEntry.block.toolCallId,
+      ).toBe(`call-${k}`);
+      expect(timingEntry.kind).toBe('timing');
+      expect(timingEntry.kind === 'timing' && timingEntry.timing.callId).toBe(
+        `call-${k}`,
+      );
+      expect(
+        timingEntry.kind === 'timing' && timingEntry.timing.durationMs,
+      ).toBe((k + 1) * 10);
+    }
+  });
+
   it('stops at the page budget even when calls remain uncovered', async () => {
     const listActivity = vi.fn(async () =>
       toolsPage([measured('call-other', '5')], {
@@ -575,6 +658,139 @@ describe('tool timing join', () => {
     const listActivity = vi.fn();
     await readPageWithTimings(listActivity, { toolTiming: false });
     expect(listActivity).not.toHaveBeenCalled();
+  });
+});
+
+describe('guard pins (verify round-2 survivors)', () => {
+  async function pageWith(
+    events: ManagedAgentSessionEvent[],
+    listActivity: NonNullable<
+      ManagedAgentProvider['diagnostics']
+    >['listActivity'],
+  ) {
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+        listActivity,
+      }),
+      REQUEST,
+    );
+    return client.getSessionTranscriptPage(SESSION_ID, { limit: 100 });
+  }
+
+  const completion = (status: string, extra: Record<string, unknown> = {}) => [
+    event(5, 'tool_requested', {
+      toolCallId: 'call-1',
+      toolName: 'read_file',
+      status: 'pending',
+    }),
+    event(6, 'tool_started', {
+      toolCallId: 'call-1',
+      toolName: 'read_file',
+      status: 'in_progress',
+    }),
+    event(7, 'tool_completed', {
+      toolCallId: 'call-1',
+      toolName: 'read_file',
+      status,
+      ...extra,
+    }),
+  ];
+
+  const toolRow = (events: readonly DaemonEvent[]) => {
+    const row = buildTrajectory(projectTrajectoryWindow([...events])).rows.find(
+      (candidate) => candidate.kind === 'tool',
+    );
+    return row?.kind === 'tool' ? row : undefined;
+  };
+
+  it.each([
+    ['cancelled', { cancelled: true }],
+    ['failed', { failed: true }],
+  ])(
+    'settles a %s history completion with its own status',
+    async (status, extra) => {
+      const page = await pageWith(
+        completion(status, extra),
+        vi.fn(async () => toolsPage([])),
+      );
+      expect(toolRow(page.events)?.block.status).toBe(status);
+    },
+  );
+
+  it('omits an empty tool name instead of carrying it', async () => {
+    const page = await pageWith(
+      [
+        event(6, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: '',
+          status: 'in_progress',
+        }),
+      ],
+      vi.fn(async () => toolsPage([])),
+    );
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect('toolName' in update).toBe(false);
+  });
+
+  it.each([['-5'], [String(Number.MAX_SAFE_INTEGER + 1)]])(
+    'refuses a %s duration measurement',
+    async (duration) => {
+      const page = await pageWith(
+        completion('completed'),
+        vi.fn(async () => toolsPage([measured('call-1', duration)])),
+      );
+      expect(toolRow(page.events)?.timing).toBeUndefined();
+    },
+  );
+
+  it('carries toolStatus cancelled from a cancelled execution', async () => {
+    const page = await pageWith(
+      completion('completed'),
+      vi.fn(async () =>
+        toolsPage([measured('call-1', '12', { execution: 'cancelled' })]),
+      ),
+    );
+    expect(toolRow(page.events)?.toolStatus).toBe('cancelled');
+  });
+
+  it('keeps the newest measurement when the same call appears on two pages', async () => {
+    const listActivity = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolsPage([measured('call-1', '77')], {
+          hasMore: true,
+          nextCursor: 'older',
+        }),
+      )
+      .mockResolvedValueOnce(toolsPage([measured('call-1', '5')]));
+    const page = await pageWith(completion('completed'), listActivity);
+    expect(toolRow(page.events)?.timing?.durationMs).toBe(77);
+  });
+
+  it('stops on a non-tools activity page', async () => {
+    const listActivity = vi.fn(async () => ({
+      ...toolsPage([]),
+      kind: 'files' as const,
+      hasMore: true,
+      nextCursor: 'more',
+    }));
+    const page = await pageWith(completion('completed'), listActivity);
+    expect(listActivity).toHaveBeenCalledTimes(1);
+    expect(toolRow(page.events)?.timing).toBeUndefined();
+  });
+
+  it('stops at hasMore false even with a stale cursor', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured('call-other', '5')], {
+        hasMore: false,
+        nextCursor: 'stale',
+      }),
+    );
+    const page = await pageWith(completion('completed'), listActivity);
+    expect(listActivity).toHaveBeenCalledTimes(1);
+    expect(toolRow(page.events)?.timing).toBeUndefined();
   });
 });
 
@@ -616,6 +832,11 @@ describe('managedTrajectoryLiveFrames', () => {
     expect(
       managedTrajectoryLiveFrames(
         event(14, 'tool_started', { toolCallId: 'call-1' }),
+      ),
+    ).toEqual([]);
+    expect(
+      managedTrajectoryLiveFrames(
+        event(15, 'tool_started', { toolCallId: 'call-1', toolName: '' }),
       ),
     ).toEqual([]);
   });
