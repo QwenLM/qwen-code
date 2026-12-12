@@ -76,7 +76,7 @@ import {
 } from './persisted-session-list-cache.js';
 import { runWithConcurrency } from '../concurrency.js';
 import { laterActivityTimestamp } from './activity-timestamp.js';
-import { classifyTopLevelConversationSource } from '../../runtime/live-session-source.js';
+import { classifyTopLevelConversationSource } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
