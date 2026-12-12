@@ -2,7 +2,7 @@
 
 [English](empty-project-dir-reclamation.md) | [简体中文](empty-project-dir-reclamation.zh-CN.md)
 
-**Status:** Implemented (Issue #19600)
+**Status:** Implemented (Issue #19600; landed in #19614)
 
 ## Problem Statement
 
@@ -71,6 +71,8 @@ A census on the host that triggered issue #19600 (2026-12-09) showed:
 
 Add `Storage.getProjectsDir()` in `packages/core/src/config/storage.ts`, share
 `getErrnoCode()` next to `isNodeError()` in `packages/core/src/utils/errors.ts`,
+share the deletion guards `safeRealpath()` and `verifyNoSymlinkAncestors()` in
+`packages/core/src/utils/fs-safety.ts` so both cleanup modules import one copy,
 publish the storage anchor `projectRoot` (`config.storage.getProjectRoot()`) in
 `session-registry.ts` alongside a fail-closed read-only
 `listSessionStorageRoots()` helper, add `ENOENT` directory self-healing to
@@ -118,12 +120,14 @@ Safety and boundedness invariants:
   rejects `rmdir` with `ENOTEMPTY`/`EEXIST`/`EBUSY`, stopping cleanup for that
   project with zero data loss.
 - **Symlink safety:** Uses `dirent.isDirectory()` and `fs.lstat()` throughout
-  and re-validates every path component from the managed root down to the
-  target (plus `realpath` parent containment) immediately before each
-  `fs.rmdir()`, blocking both `readdir`→`lstat` and scan→`rmdir` intermediate
-  symlink swaps. Because Node.js lacks `unlinkat(AT_REMOVEDIR)`, a concurrent
-  same-user swap inside the single POSIX `rmdir(path)` syscall itself remains
-  an accepted platform limit (bounded to empty directories only).
+  and calls the shared `verifyNoSymlinkAncestors()` from
+  `packages/core/src/utils/fs-safety.ts` to re-validate every path component
+  from the managed root down to the target (plus `realpath` parent containment)
+  immediately before each `fs.rmdir()`, blocking both `readdir`→`lstat` and
+  scan→`rmdir` intermediate symlink swaps. Because Node.js lacks
+  `unlinkat(AT_REMOVEDIR)`, a concurrent same-user swap inside the single POSIX
+  `rmdir(path)` syscall itself remains an accepted platform limit (bounded to
+  empty directories only).
 - **Bounded traversal and completion semantics:** Enforces
   `MAX_SUBTREE_DEPTH = 4` (project root is depth 0), `MAX_SUBTREE_DIRS = 32`
   (project root counts as 1, allowing up to 31 nested subdirectories), and
@@ -153,9 +157,10 @@ Extend `cleanupOldToolResults(globalTempDir, maxAgeMs)` to:
   preserving non-hash directories (`clipboard`, `gh-pr-watch`,
   `session-writer-locks`, etc.). Writers recreate `<hash>/` on demand via
   `mkdir(..., { recursive: true })`.
-- Never follow symlinked `tool-results/` directories, and re-validate every
-  path component from `globalTempDir` down to the target (plus `realpath`
-  parent containment) immediately before each `fs.rmdir()`.
+- Never follow symlinked `tool-results/` directories, and call the same shared
+  `verifyNoSymlinkAncestors()` to re-validate every path component from
+  `globalTempDir` down to the target (plus `realpath` parent containment)
+  immediately before each `fs.rmdir()`.
 
 ### 3. Background Housekeeping Integration (`packages/cli/src/services/housekeeping/scheduler.ts`)
 
@@ -196,7 +201,9 @@ Add `empty-projects-cleanup` to the existing serial interactive
   empty dirs and nested empty subdirs (`chats/`, `workflows/`, `chats/archive/`),
   uniform handling regardless of `/tmp` vs non-`/tmp` names, preservation of any
   file/dotfile/metadata/symlink (including `Dirent`→`lstat` and scan→`rmdir`
-  intermediate symlink swaps)/recent-child/deep-tree/wide-tree/excluded-dir/excluded-root,
+  intermediate symlink swaps, both to an external tree and to a decoy inside
+  `projectsDir` so the symlink clause is pinned independently of `realpath`
+  containment)/recent-child/deep-tree/wide-tree/excluded-dir/excluded-root,
   live local + worktree `projectRoot` + foreign-`pidNs` + foreign-`bootId`
   protection, fail-closed `EACCES` (registry dir and per-record `chmod 000`
   `read-error`), present-but-corrupt JSON (`unreadable`), and newer-schema
@@ -214,6 +221,12 @@ Add `empty-projects-cleanup` to the existing serial interactive
   dirs (`clipboard`, `gh-pr-watch`), symlink safety (including scan→`rmdir`
   intermediate hash-dir swap), and invalid `maxAgeMs` (`NaN`, `-1`) against a
   real expired regular file.
+- Unit tests in `packages/core/src/utils/fs-safety.test.ts` covering the shared
+  guard directly: `ok` for real nested and `..`-prefixed child names, `unsafe`
+  for the root itself / parent escapes / absolute outside paths / leaf and
+  intermediate symlinks / non-directory components / a resolved parent outside
+  the resolved managed root, `missing` for `ENOENT`, `error` for a non-`ENOENT`
+  `lstat` failure, and `safeRealpath` resolution plus `undefined` on failure.
 - Registration-wiring tests in `startInteractiveUI.test.tsx`,
   `start-opentui-ui.test.tsx`, `acpAgent.test.ts`, and `config.test.ts`
   verifying `projectRoot` (`storage.getProjectRoot()`) publication.

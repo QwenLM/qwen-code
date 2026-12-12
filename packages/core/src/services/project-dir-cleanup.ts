@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { Storage } from '../config/storage.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrnoCode } from '../utils/errors.js';
+import { safeRealpath, verifyNoSymlinkAncestors } from '../utils/fs-safety.js';
 import { getProjectKey, sanitizeCwd } from '../utils/paths.js';
 import { listSessionStorageRoots } from './session-registry.js';
 
@@ -75,14 +76,6 @@ function extractTopLevelChild(
   return firstSegment && firstSegment !== '.' && firstSegment !== '..'
     ? firstSegment
     : undefined;
-}
-
-async function safeRealpath(targetPath: string): Promise<string | undefined> {
-  try {
-    return await fs.realpath(targetPath);
-  } catch {
-    return undefined;
-  }
 }
 
 async function addWorkspaceRootExclusions(
@@ -238,63 +231,6 @@ async function inspectEmptyProjectSubtree(
     return { kind: 'empty', postOrderDirs };
   }
   return { kind: outcome };
-}
-
-type PathCheckOutcome = 'ok' | 'missing' | 'unsafe' | 'error';
-
-/**
- * Re-validates every path component from `managedRoot` down to `targetDir` via
- * `lstat` (plus `realpath` parent containment) immediately before `rmdir`,
- * narrowing the intermediate-symlink-swap window between scan and delete.
- * Note: Node.js lacks `unlinkat(AT_REMOVEDIR)`, so a same-user concurrent
- * swap inside the single `rmdir(path)` syscall remains a POSIX platform limit.
- */
-async function verifyNoSymlinkAncestors(
-  managedRoot: string,
-  realManagedRoot: string | undefined,
-  targetDir: string,
-): Promise<PathCheckOutcome> {
-  const rel = path.relative(managedRoot, targetDir);
-  if (
-    !rel ||
-    rel === '.' ||
-    rel === '..' ||
-    rel.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(rel)
-  ) {
-    return 'unsafe';
-  }
-
-  let cur = managedRoot;
-  for (const segment of rel.split(path.sep)) {
-    cur = path.join(cur, segment);
-    let st;
-    try {
-      st = await fs.lstat(cur);
-    } catch (error) {
-      return getErrnoCode(error) === 'ENOENT' ? 'missing' : 'error';
-    }
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      return 'unsafe';
-    }
-  }
-
-  if (realManagedRoot) {
-    const realParent = await safeRealpath(path.dirname(targetDir));
-    if (!realParent) {
-      return 'missing';
-    }
-    const parentRel = path.relative(realManagedRoot, realParent);
-    if (
-      parentRel === '..' ||
-      parentRel.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(parentRel)
-    ) {
-      return 'unsafe';
-    }
-  }
-
-  return 'ok';
 }
 
 type RemoveOutcome = 'removed' | 'race' | 'vanished' | 'error';
