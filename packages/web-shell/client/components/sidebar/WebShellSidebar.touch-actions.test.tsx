@@ -1063,7 +1063,8 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     ).not.toBeNull();
     const autofixAction = Array.from(sheet.querySelectorAll('button')).find(
       (b) =>
-        b.textContent?.includes('#9501') && b.textContent?.includes('Autofix'),
+        b.textContent?.includes('#9501') &&
+        b.textContent?.includes('Watch and fix'),
     );
     expect(autofixAction).toBeDefined();
     act(() => {

@@ -1305,7 +1305,7 @@ describe('GitDialog', () => {
     const autofixBtn = document.body.querySelector<HTMLButtonElement>(
       '[data-testid="autofix-pr-action"]',
     );
-    expect(autofixBtn?.textContent).toBe('Autofix');
+    expect(autofixBtn?.textContent).toBe('Watch and fix');
     await act(async () => {
       autofixBtn!.click();
       await Promise.resolve();

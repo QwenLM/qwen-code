@@ -696,8 +696,10 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
 
     let menu = await openSessionMenu();
-    expect(menuItem(menu, 'Autofix PR #100 in this session')).toBeUndefined();
-    const startItem = menuItem(menu, 'Autofix PR #101 in this session');
+    expect(
+      menuItem(menu, 'Watch and fix PR #100 in this session'),
+    ).toBeUndefined();
+    const startItem = menuItem(menu, 'Watch and fix PR #101 in this session');
     const watchItem = menuItem(menu, 'PR #102 watch (Watching)');
     const resumeItem = menuItem(menu, 'Resume autofix PR #103');
     expect(startItem).not.toBeUndefined();
@@ -981,9 +983,13 @@ describe('WebShellSidebar bind PR', () => {
     // session sits in /tmp/project, so resuming or restarting them here would
     // silently no-op; the items are withheld instead.
     expect(menuItem(menu, 'Resume autofix PR #201')).toBeUndefined();
-    expect(menuItem(menu, 'Autofix PR #202 in this session')).toBeUndefined();
+    expect(
+      menuItem(menu, 'Watch and fix PR #202 in this session'),
+    ).toBeUndefined();
     // Merged watch suppresses the item even when session PR state is still 'open'.
-    expect(menuItem(menu, 'Autofix PR #203 in this session')).toBeUndefined();
+    expect(
+      menuItem(menu, 'Watch and fix PR #203 in this session'),
+    ).toBeUndefined();
     expect(startInSession).not.toHaveBeenCalled();
     expect(startInNewSession).not.toHaveBeenCalled();
     await dismissMenu();
@@ -1000,7 +1006,7 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
     const loadingMenu = await openSessionMenu();
     expect(
-      menuItem(loadingMenu, 'Autofix PR #201 in this session'),
+      menuItem(loadingMenu, 'Watch and fix PR #201 in this session'),
     ).toBeUndefined();
   });
 
@@ -1074,7 +1080,7 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
 
     const menu = await openSessionMenu();
-    act(() => click(menuItem(menu, 'Autofix PR #204 in this session')!));
+    act(() => click(menuItem(menu, 'Watch and fix PR #204 in this session')!));
     await flushSidebar();
     // No --in-place: an in-place prepare refuses to convert a worktree watch,
     // so forcing it here would dead-end on "run cleanup first".
@@ -1158,7 +1164,7 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
 
     const menu = await openSessionMenu();
-    act(() => click(menuItem(menu, 'Autofix PR #205 in this session')!));
+    act(() => click(menuItem(menu, 'Watch and fix PR #205 in this session')!));
     await flushSidebar();
     expect(startInSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/205 --in-place --watch',
@@ -1235,7 +1241,9 @@ describe('WebShellSidebar bind PR', () => {
     // refuses another checkout and the daemon confines commands to the session
     // directory, so offering the item would be a guaranteed dead end.
     const menu = await openSessionMenu();
-    expect(menuItem(menu, 'Autofix PR #208 in this session')).toBeUndefined();
+    expect(
+      menuItem(menu, 'Watch and fix PR #208 in this session'),
+    ).toBeUndefined();
     expect(menuItem(menu, 'Resume autofix PR #208')).toBeUndefined();
     expect(startInSession).not.toHaveBeenCalled();
 
@@ -1319,7 +1327,7 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
 
     const menu = await openSessionMenu();
-    const item = menuItem(menu, 'Autofix PR #211 in this session');
+    const item = menuItem(menu, 'Watch and fix PR #211 in this session');
     expect(item).not.toBeUndefined();
     act(() => click(item!));
     await flushSidebar();
@@ -1362,7 +1370,7 @@ describe('WebShellSidebar bind PR', () => {
     const secondaryMenu = await openSessionMenu();
     const secondaryItem = menuItem(
       secondaryMenu,
-      'Autofix PR #211 in this session',
+      'Watch and fix PR #211 in this session',
     );
     expect(secondaryItem).not.toBeUndefined();
     act(() => click(secondaryItem!));
@@ -1467,8 +1475,12 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
 
     const menu = await openSessionMenu();
-    expect(menuItem(menu, 'Autofix PR #212 in this session')).toBeUndefined();
-    expect(menuItem(menu, 'Autofix PR #213 in this session')).toBeUndefined();
+    expect(
+      menuItem(menu, 'Watch and fix PR #212 in this session'),
+    ).toBeUndefined();
+    expect(
+      menuItem(menu, 'Watch and fix PR #213 in this session'),
+    ).toBeUndefined();
     expect(menuItem(menu, 'Resume autofix PR #212')).toBeUndefined();
     expect(menuItem(menu, 'Resume autofix PR #213')).toBeUndefined();
     expect(startInSession).not.toHaveBeenCalled();
@@ -1498,7 +1510,7 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
     const archivedMenu = await openSessionMenu();
     expect(
-      menuItem(archivedMenu, 'Autofix PR #206 in this session'),
+      menuItem(archivedMenu, 'Watch and fix PR #206 in this session'),
     ).toBeUndefined();
 
     // Control: the same row without the archived flag does offer the item, so
@@ -1510,7 +1522,7 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
     const liveMenu = await openSessionMenu();
     expect(
-      menuItem(liveMenu, 'Autofix PR #206 in this session'),
+      menuItem(liveMenu, 'Watch and fix PR #206 in this session'),
     ).not.toBeUndefined();
     expect(startInSession).not.toHaveBeenCalled();
   });
@@ -1595,7 +1607,7 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
 
     const menu = await openSessionMenu();
-    const item = menuItem(menu, 'Autofix PR #210 in this session');
+    const item = menuItem(menu, 'Watch and fix PR #210 in this session');
     expect(item).not.toBeUndefined();
     act(() => click(item!));
     await flushSidebar();
@@ -1702,7 +1714,7 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
     const gatedMenu = await openSessionMenu();
     expect(
-      menuItem(gatedMenu, 'Autofix PR #207 in this session'),
+      menuItem(gatedMenu, 'Watch and fix PR #207 in this session'),
     ).toBeUndefined();
     await dismissMenu();
 
@@ -1712,7 +1724,7 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
     const openMenu = await openSessionMenu();
     expect(
-      menuItem(openMenu, 'Autofix PR #207 in this session'),
+      menuItem(openMenu, 'Watch and fix PR #207 in this session'),
     ).not.toBeUndefined();
 
     // The gate also applies on the entry-present restart branch, not only to a
@@ -1763,7 +1775,7 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
     const restartMenu = await openSessionMenu();
     expect(
-      menuItem(restartMenu, 'Autofix PR #207 in this session'),
+      menuItem(restartMenu, 'Watch and fix PR #207 in this session'),
     ).toBeUndefined();
   });
 
@@ -2026,8 +2038,8 @@ describe('WebShellSidebar bind PR', () => {
       const btn = document.querySelector<HTMLButtonElement>(
         '[data-testid="autofix-pr-action"]',
       );
-      expect(btn?.textContent).toBe('Autofix');
-      expect(btn?.title).toBe('Start /autofix-pr for PR #309 in this session');
+      expect(btn?.textContent).toBe('Watch and fix');
+      expect(btn?.title).toContain('Watch PR #309 in this session');
       await act(async () => {
         btn!.click();
         await Promise.resolve();
@@ -2129,7 +2141,9 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
 
     const menu = await openSessionMenu();
-    expect(menuItem(menu, 'Autofix PR #310 in this session')).toBeUndefined();
+    expect(
+      menuItem(menu, 'Watch and fix PR #310 in this session'),
+    ).toBeUndefined();
     expect(startInSession).not.toHaveBeenCalled();
   });
 

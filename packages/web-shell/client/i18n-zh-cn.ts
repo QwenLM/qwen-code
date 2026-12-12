@@ -2367,11 +2367,6 @@ export const ZH: Messages = {
     `在新会话中运行 /autofix-pr stop ${v?.pr ?? ''} 以停止该监视`,
   'autofixPrWatches.resumeFailed': '恢复监视失败',
   'autofixPrWatches.startFailed': '启动 /autofix-pr 失败',
-  'autofixPr.action.start': '自动修复',
-  'autofixPr.action.startHint': (v) =>
-    `在新会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
-  'autofixPr.action.startInSessionHint': (v) =>
-    `在本会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
   'autofixPr.action.resume': '恢复监视',
   'autofixPr.action.resumeHint': (v) =>
     `恢复对 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,
@@ -2404,7 +2399,6 @@ export const ZH: Messages = {
   'autofixPr.dialog.openWatch': '查看监视',
   'autofixPr.dialog.alreadyWatched': '该拉取请求已有正在运行的监视。',
   'autofixPr.error.workspaceUnavailable': '所选工作区不可用或未受信任。',
-  'autofixPr.menu.start': (v) => `在本会话中自动修复 PR #${v?.number ?? ''}`,
   'autofixPr.menu.resume': (v) => `恢复监视 PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `查看 PR #${v?.number ?? ''} 监视（${v?.status ?? ''}）`,
