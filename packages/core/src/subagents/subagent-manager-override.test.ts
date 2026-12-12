@@ -189,12 +189,17 @@ describe('SubagentManager.buildSubagentContextOverride bound-tool isolation', ()
     });
 
     it('leaves getMcpServers untouched and discovers nothing in safe mode', async () => {
-      const { parent } = await createParent({ safeMode: true });
       // Safe mode keeps only the caller-declared top-tier servers; the
-      // frontmatter half is repo-shipped and must not join them.
-      parent.addMcpServers({
-        'top-tier': { type: 'stdio', command: 'node-top' } as never,
+      // frontmatter half is repo-shipped and must not join them. Seed them
+      // through `topTierMcpServers`, not `addMcpServers`: the latter feeds the
+      // merged set, which safe mode never reads, so the survival assertion
+      // below would otherwise compare two empty maps and could not fail.
+      const topTierSpec = { type: 'stdio', command: 'node-top' };
+      const { parent } = await createParent({
+        safeMode: true,
+        topTierMcpServers: { 'top-tier': topTierSpec as never },
       });
+      expect(parent.isSafeMode()).toBe(true);
       const discover = vi
         .spyOn(ToolRegistry.prototype, 'discoverToolsForServer')
         .mockResolvedValue(undefined);
@@ -206,7 +211,7 @@ describe('SubagentManager.buildSubagentContextOverride bound-tool isolation', ()
         expect(
           Object.prototype.hasOwnProperty.call(child, 'getMcpServers'),
         ).toBe(false);
-        expect(child.getMcpServers()).toEqual(parent.getMcpServers());
+        expect(child.getMcpServers()).toEqual({ 'top-tier': topTierSpec });
         expect(discover).not.toHaveBeenCalled();
       } finally {
         discover.mockRestore();

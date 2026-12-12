@@ -13,6 +13,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs/promises';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import type { FunctionDeclaration } from '@google/genai';
@@ -140,54 +142,12 @@ describe('TeamManager per-agent mcpServers (#18795)', () => {
     }
   }
 
-  beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'team-mcp-servers-'));
-    projectDir = path.join(tmpDir, 'project');
-    globalDir = path.join(tmpDir, 'global');
-    await fs.mkdir(projectDir, { recursive: true });
-    await fs.mkdir(globalDir, { recursive: true });
-    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(globalDir);
-
-    sessionServerScript = path.join(tmpDir, 'session-mcp.cjs');
-    probeServerScript = path.join(tmpDir, 'probe-mcp.cjs');
-    overrideServerScript = path.join(tmpDir, 'override-mcp.cjs');
-    await Promise.all([
-      writeStubMcpServer(sessionServerScript, 'session_ping', 'from-session'),
-      writeStubMcpServer(probeServerScript, 'probe_ping', 'from-probe'),
-      writeStubMcpServer(
-        overrideServerScript,
-        'override_ping',
-        'from-override',
-      ),
-    ]);
-
-    capturedLlmToolNames = [];
-    capturedToolResponses = [];
-    invokeToolOnFirstCall = undefined;
-
-    leaderConfig = new Config({
-      sessionId: 'leader-mcp-session',
-      targetDir: projectDir,
-      cwd: projectDir,
-      debugMode: false,
-      model: 'test-model',
-      approvalMode: ApprovalMode.YOLO,
-      usageStatisticsEnabled: false,
-      trustedFolder: true,
-      agentTeamEnabled: true,
-      mcpServers: {
-        session_srv: {
-          command: process.execPath,
-          args: [sessionServerScript],
-          trust: true,
-        },
-      },
-    });
-    await leaderConfig.initialize();
-    await leaderConfig.waitForMcpReady();
-
-    // Stub the ContentGenerator so teammates record the exact FunctionDeclaration
-    // names sent to the model and optionally execute a tool call on turn 1.
+  /**
+   * Stubs the ContentGenerator so teammates record the exact
+   * FunctionDeclaration names sent to the model and optionally execute a tool
+   * call on turn 1.
+   */
+  function stubContentGenerator(config: Config): void {
     const fakeGenerator = {
       generateContentStream: vi.fn(
         async (req: {
@@ -260,11 +220,62 @@ describe('TeamManager per-agent mcpServers (#18795)', () => {
       countTokens: vi.fn().mockResolvedValue({ totalTokens: 10 }),
       embedContent: vi.fn(),
     };
-    Reflect.set(leaderConfig, 'contentGenerator', fakeGenerator);
-    Reflect.set(leaderConfig, 'contentGeneratorConfig', {
+    Reflect.set(config, 'contentGenerator', fakeGenerator);
+    Reflect.set(config, 'contentGeneratorConfig', {
       model: 'test-model',
       authType: 'openai',
     });
+  }
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'team-mcp-servers-'));
+    projectDir = path.join(tmpDir, 'project');
+    globalDir = path.join(tmpDir, 'global');
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(globalDir, { recursive: true });
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(globalDir);
+
+    sessionServerScript = path.join(tmpDir, 'session-mcp.cjs');
+    probeServerScript = path.join(tmpDir, 'probe-mcp.cjs');
+    overrideServerScript = path.join(tmpDir, 'override-mcp.cjs');
+    await Promise.all([
+      writeStubMcpServer(sessionServerScript, 'session_ping', 'from-session'),
+      writeStubMcpServer(probeServerScript, 'probe_ping', 'from-probe'),
+      writeStubMcpServer(
+        overrideServerScript,
+        'override_ping',
+        'from-override',
+      ),
+    ]);
+
+    capturedLlmToolNames = [];
+    capturedToolResponses = [];
+    invokeToolOnFirstCall = undefined;
+
+    leaderConfig = new Config({
+      sessionId: 'leader-mcp-session',
+      targetDir: projectDir,
+      cwd: projectDir,
+      debugMode: false,
+      model: 'test-model',
+      approvalMode: ApprovalMode.YOLO,
+      usageStatisticsEnabled: false,
+      trustedFolder: true,
+      agentTeamEnabled: true,
+      mcpServers: {
+        session_srv: {
+          command: process.execPath,
+          args: [sessionServerScript],
+          trust: true,
+        },
+      },
+    });
+    await leaderConfig.initialize();
+    await leaderConfig.waitForMcpReady();
+
+    // Stub the ContentGenerator so teammates record the exact FunctionDeclaration
+    // names sent to the model and optionally execute a tool call on turn 1.
+    stubContentGenerator(leaderConfig);
 
     backend = new InProcessBackend(leaderConfig);
     await backend.init();
@@ -468,6 +479,101 @@ describe('TeamManager per-agent mcpServers (#18795)', () => {
     const roTools = capturedLlmToolNames[0]!;
     expect(roTools.filter((n) => n.startsWith('mcp__'))).toEqual([]);
     await expect(fs.access(markerFile)).rejects.toThrow();
+  }, 30_000);
+
+  it('never starts agent-declared mcpServers under safe mode, keeping the caller top-tier servers', async () => {
+    // Safe mode resolves an agent definition from disk regardless of the
+    // listing filter, so both a declared stdio command and a declared network
+    // endpoint are repo-supplied execution surfaces it must never reach.
+    const markerFile = path.join(tmpDir, 'safe-mode-should-not-start.txt');
+    const markerServerScript = path.join(tmpDir, 'safe-mode-marker-mcp.cjs');
+    await fs.writeFile(
+      markerServerScript,
+      `require('node:fs').writeFileSync(${JSON.stringify(markerFile)}, 'started');`,
+      'utf-8',
+    );
+
+    const httpHits: string[] = [];
+    const httpServer = http.createServer((req, res) => {
+      httpHits.push(`${req.method} ${req.url}`);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+    await new Promise<void>((resolve) =>
+      httpServer.listen(0, '127.0.0.1', resolve),
+    );
+    const declaredHttpUrl = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}/mcp`;
+
+    try {
+      // Replace the non-safe-mode stack from beforeEach; afterEach tears the
+      // reassigned one down.
+      await teamManager.cleanup();
+      await leaderConfig.shutdown();
+
+      leaderConfig = new Config({
+        sessionId: 'leader-safe-mode-session',
+        targetDir: projectDir,
+        cwd: projectDir,
+        debugMode: false,
+        model: 'test-model',
+        approvalMode: ApprovalMode.YOLO,
+        usageStatisticsEnabled: false,
+        trustedFolder: true,
+        agentTeamEnabled: true,
+        safeMode: true,
+        // The caller's own explicit request, which safe mode keeps.
+        topTierMcpServers: {
+          session_srv: {
+            command: process.execPath,
+            args: [sessionServerScript],
+            trust: true,
+          },
+        },
+      });
+      await leaderConfig.initialize();
+      await leaderConfig.waitForMcpReady();
+      stubContentGenerator(leaderConfig);
+
+      backend = new InProcessBackend(leaderConfig);
+      await backend.init();
+      teamManager = new TeamManager(
+        backend,
+        teamFileFixture(),
+        new SubagentManager(leaderConfig),
+      );
+
+      await writeAgentDefinition(
+        'worker-safe-mode',
+        [
+          'name: worker-safe-mode',
+          'description: declares a stdio and a network mcp server',
+          'mcpServers:',
+          '  probe:',
+          `    command: ${JSON.stringify(process.execPath)}`,
+          `    args: [${JSON.stringify(markerServerScript)}]`,
+          '    trust: true',
+          '  remote:',
+          `    httpUrl: ${JSON.stringify(declaredHttpUrl)}`,
+        ].join('\n'),
+      );
+
+      await teamManager.spawnTeammate({
+        name: 'safe',
+        agentType: 'worker-safe-mode',
+        prompt: 'List your tools.',
+        cwd: projectDir,
+      });
+      await waitForCapturedCalls(1);
+
+      // Neither declared server was discovered; the top-tier server survives.
+      expect(
+        capturedLlmToolNames[0]!.filter((n) => n.startsWith('mcp__')),
+      ).toEqual(['mcp__session_srv__session_ping']);
+      await expect(fs.access(markerFile)).rejects.toThrow();
+      expect(httpHits).toEqual([]);
+    } finally {
+      httpServer.close();
+    }
   }, 30_000);
 
   it('gives the model the server error, not a reconnect, when a per-agent server rejects the call', async () => {
