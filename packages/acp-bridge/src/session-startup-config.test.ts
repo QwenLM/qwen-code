@@ -9,11 +9,15 @@ import {
   RequestError,
   type SessionConfigOption,
 } from '@agentclientprotocol/sdk';
+import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
+import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 import {
   applySessionStartupConfig,
+  assertStartupPlanModeApplied,
   parseSessionStartupConfig,
+  parseStartupOptions,
   validateStartupPlanMode,
 } from './session-startup-config.js';
 
@@ -458,5 +462,78 @@ describe('validateStartupPlanMode', () => {
         sessionScope: 'thread',
       }),
     ).not.toThrow();
+  });
+
+  it('assertStartupPlanModeApplied throws when planMode=true is not confirmed as plan', () => {
+    expect(() =>
+      assertStartupPlanModeApplied(undefined, 'default'),
+    ).not.toThrow();
+    expect(() => assertStartupPlanModeApplied(false, 'yolo')).not.toThrow();
+    expect(() => assertStartupPlanModeApplied(true, 'plan')).not.toThrow();
+    expect(() => assertStartupPlanModeApplied(true, 'yolo')).toThrow(
+      'Agent did not confirm Plan mode.',
+    );
+  });
+
+  it('parseStartupOptions forces thread scope for planMode=true and treats planMode=false as a no-op', () => {
+    expect(
+      parseStartupOptions({ approvalMode: 'yolo', planMode: true }, 'single'),
+    ).toEqual({
+      startupConfig: undefined,
+      effectiveScope: 'thread',
+    });
+    expect(
+      parseStartupOptions(
+        { planMode: false, sessionScope: 'single' },
+        'single',
+      ),
+    ).toEqual({
+      startupConfig: undefined,
+      effectiveScope: 'single',
+    });
+  });
+
+  it('sets planModeApplied only when the agent confirms plan mode, and tears down otherwise', async () => {
+    const handle = makeChannel();
+    vi.spyOn(handle.agent, 'newSession')
+      .mockResolvedValueOnce({ sessionId: 'confirmed-plan' })
+      .mockResolvedValueOnce({ sessionId: 'unconfirmed-plan' });
+    vi.spyOn(handle.agent, 'extMethod').mockImplementation(
+      async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionApprovalMode) {
+          const sid = (params as { sessionId?: string }).sessionId;
+          return sid === 'confirmed-plan'
+            ? {
+                previous: 'default',
+                current: 'plan',
+                planExecutionMode: 'yolo',
+              }
+            : { previous: 'default', current: 'yolo' };
+        }
+        return {};
+      },
+    );
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const ok = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        approvalMode: ApprovalMode.YOLO,
+        planMode: true,
+      });
+      expect(ok.sessionId).toBe('confirmed-plan');
+      expect(ok.planModeApplied).toBe(true);
+
+      await expect(
+        bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          approvalMode: ApprovalMode.YOLO,
+          planMode: true,
+        }),
+      ).rejects.toThrow('Agent did not confirm Plan mode.');
+      expect(() => bridge.getSessionSummary('unconfirmed-plan')).toThrow();
+      expect(bridge.getSessionSummary('confirmed-plan')).toBeDefined();
+    } finally {
+      await bridge.shutdown();
+    }
   });
 });

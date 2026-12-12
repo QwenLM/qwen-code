@@ -8,8 +8,8 @@ import { SessionService } from '@qwen-code/qwen-code-core/services/sessionServic
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   applySessionStartupConfig,
-  parseSessionStartupConfig,
-  resolveStartupScope,
+  assertStartupPlanModeApplied,
+  parseStartupOptions,
   type SessionStartupConfig,
 } from './session-startup-config.js';
 import { createTranscriptPageReader } from './local-transcript-read.js';
@@ -6231,13 +6231,14 @@ export function createSessionControlPlane(
 
       if (approvalMode) {
         try {
-          await applyApprovalMode(
+          const applied = await applyApprovalMode(
             entry,
             approvalMode,
             false,
             clientId,
             planMode,
           );
+          assertStartupPlanModeApplied(planMode, applied.mode);
         } catch (err) {
           try {
             await closeSessionImpl(entry.sessionId, undefined, {
@@ -11286,10 +11287,8 @@ export function createSessionControlPlane(
       ) {
         throw new InvalidSessionScopeError(req.sessionScope);
       }
-      const startupConfig = parseSessionStartupConfig(req.startupConfig, req);
-      const effectiveScope = resolveStartupScope(
+      const { startupConfig, effectiveScope } = parseStartupOptions(
         req,
-        startupConfig,
         defaultSessionScope,
       );
       const source = parseSessionSource(req.sourceType, req.sourceId);

@@ -14775,6 +14775,7 @@ export function App({
           retry: opts?.retry,
           optimisticUserMessage: opts?.optimisticUserMessage,
           hasInFlightCreate: createSessionPromiseRef.current !== null,
+          overloadPaused: overloadPausedRef.current && !managedModeRef.current,
           text: preparedPrompt,
           images,
           files,

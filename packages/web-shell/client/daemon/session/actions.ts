@@ -1805,6 +1805,7 @@ export function createDaemonSessionActions({
             optimisticBlockId,
             displayedFiles,
             uploaded.fileReferences,
+            true,
           );
         }
         const active = activePromptsRef.current.get(sessionId);
@@ -2256,6 +2257,7 @@ export function createDaemonSessionActions({
           optimisticBlockId,
           displayedFiles,
           uploaded.fileReferences,
+          true,
         );
       }
       onPromptAdmitted?.(session, {

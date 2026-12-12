@@ -205,11 +205,13 @@ export function validateStartupPlanMode(req: {
   sessionScope?: string;
 }): void {
   if (req.planMode === undefined) return;
-  if (
-    typeof req.planMode !== 'boolean' ||
-    !req.approvalMode ||
-    req.approvalMode === 'plan'
-  ) {
+  if (typeof req.planMode !== 'boolean') {
+    throw new Error(
+      '`planMode` must be a boolean with a non-plan approvalMode',
+    );
+  }
+  if (!req.planMode) return;
+  if (!req.approvalMode || req.approvalMode === 'plan') {
     throw new Error(
       '`planMode` must be a boolean with a non-plan approvalMode',
     );
@@ -232,7 +234,35 @@ export function resolveStartupScope(
   validateStartupPlanMode(req);
   return req.sessionId !== undefined ||
     startupConfig !== undefined ||
-    req.planMode !== undefined
+    req.planMode === true
     ? 'thread'
     : ((req.sessionScope as 'single' | 'thread' | undefined) ?? defaultScope);
+}
+
+export function parseStartupOptions(
+  req: {
+    sessionId?: string;
+    planMode?: unknown;
+    sessionScope?: string;
+    approvalMode?: string;
+    startupConfig?: unknown;
+    modelServiceId?: unknown;
+  },
+  defaultScope: 'single' | 'thread',
+): {
+  startupConfig: SessionStartupConfig | undefined;
+  effectiveScope: 'single' | 'thread';
+} {
+  const startupConfig = parseSessionStartupConfig(req.startupConfig, req);
+  const effectiveScope = resolveStartupScope(req, startupConfig, defaultScope);
+  return { startupConfig, effectiveScope };
+}
+
+export function assertStartupPlanModeApplied(
+  planMode: boolean | undefined,
+  appliedMode: string,
+): void {
+  if (planMode === true && appliedMode !== 'plan') {
+    throw new Error('Agent did not confirm Plan mode.');
+  }
 }

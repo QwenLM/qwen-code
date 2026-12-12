@@ -150,6 +150,12 @@ export async function createAndAttachSessionForPrompt({
   // The SDK verifies that startupConfig was applied before returning. Older
   // backends without `session_startup_config` keep the post-create model and
   // reasoning setters as a fallback.
+  //
+  // For workspace sessions selecting only a model (no reasoning effort and no
+  // explicit non-persisting startupConfig), pass top-level `modelServiceId` on
+  // `POST /session` instead of `startupConfig`: the daemon applies it via
+  // `unstable_setSessionModel` in the same request, preserving workspace
+  // default persistence and best-effort fallback (`modelApplied`).
   const isStandalone = sessionContext?.kind === 'standalone';
   const normalizedModelId = modelId?.trim() || undefined;
   const resolvedStartupConfig: SessionStartupConfig | undefined = startupConfig
@@ -163,19 +169,24 @@ export async function createAndAttachSessionForPrompt({
       }
     : supportsSessionStartupConfig &&
         normalizedModelId &&
-        (!isStandalone || reasoningEffort !== undefined)
+        reasoningEffort !== undefined
       ? {
           modelServiceId: normalizedModelId,
-          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+          reasoningEffort,
         }
       : undefined;
+  const sendWorkspaceModelAtCreate =
+    !isStandalone &&
+    !resolvedStartupConfig &&
+    supportsSessionStartupConfig &&
+    normalizedModelId !== undefined;
   const sendPlanModeAtCreate =
-    sessionContext?.kind !== 'standalone' &&
+    !isStandalone &&
     planMode &&
     approvalMode !== undefined &&
     approvalMode !== 'plan';
   const created = await sessionActions.createSession(
-    sessionContext?.kind === 'standalone'
+    isStandalone
       ? {
           sessionContext,
           ...(resolvedStartupConfig
@@ -195,7 +206,9 @@ export async function createAndAttachSessionForPrompt({
           sourceType: sessionSourceType,
           ...(resolvedStartupConfig
             ? { startupConfig: resolvedStartupConfig }
-            : {}),
+            : sendWorkspaceModelAtCreate
+              ? { modelServiceId: normalizedModelId }
+              : {}),
           ...(approvalMode ? { approvalMode } : {}),
           ...(sendPlanModeAtCreate ? { planMode: true } : {}),
           ...(worktree ? { worktree } : {}),
@@ -280,23 +293,24 @@ export async function createAndAttachSessionForPrompt({
     if (
       normalizedModelId &&
       !resolvedStartupConfig &&
-      sessionContext?.kind === 'standalone' &&
+      (isStandalone || sendWorkspaceModelAtCreate) &&
       modelApplied === false
     ) {
       if (reasoningEffort) {
         preparationStep = 'confirm the requested model was applied';
         throw new Error(
-          `The requested model ${normalizedModelId} was not applied to the standalone session; it is running on the agent default model.`,
+          `The requested model ${normalizedModelId} was not applied to the ${isStandalone ? 'standalone ' : ''}session; it is running on the agent default model.`,
         );
       }
       warn(
-        `[WebShell] standalone session is running on the agent default model: failed to apply ${normalizedModelId} at spawn.`,
+        `[WebShell] ${isStandalone ? 'standalone ' : ''}session is running on the agent default model: failed to apply ${normalizedModelId} at spawn.`,
       );
     }
     if (
       normalizedModelId &&
       !resolvedStartupConfig &&
-      sessionContext?.kind !== 'standalone'
+      !isStandalone &&
+      !(sendWorkspaceModelAtCreate && modelApplied !== undefined)
     ) {
       preparationStep = 'set model for new session';
       const detachedSession = getDetachedSession();

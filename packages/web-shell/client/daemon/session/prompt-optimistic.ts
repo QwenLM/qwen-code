@@ -73,8 +73,15 @@ export function syncOptimisticPromptFiles(
   blockId: string | undefined,
   files: readonly NormalizedPromptFile[],
   fileReferences: ReadonlyArray<DaemonSessionAttachmentReference | undefined>,
+  stripLocalData = false,
 ): void {
-  if (!blockId || files.length === 0 || !fileReferences.some(Boolean)) return;
+  if (
+    !blockId ||
+    files.length === 0 ||
+    (!stripLocalData && !fileReferences.some(Boolean))
+  ) {
+    return;
+  }
   store.updateLocalUserMessage?.(blockId, {
     files: promptFilesForTranscript(files, fileReferences),
   });
@@ -82,6 +89,7 @@ export function syncOptimisticPromptFiles(
 
 export type DetachedCreateSessionOverrides = Pick<
   CreateSessionRequest,
+  | 'modelServiceId'
   | 'approvalMode'
   | 'planMode'
   | 'sourceType'
@@ -94,6 +102,9 @@ export function buildCreateSessionOverrides(
   options?: DetachedCreateSessionOverrides,
 ): DetachedCreateSessionOverrides {
   return {
+    ...(options?.modelServiceId !== undefined
+      ? { modelServiceId: options.modelServiceId }
+      : {}),
     ...(options?.approvalMode !== undefined
       ? { approvalMode: options.approvalMode }
       : {}),

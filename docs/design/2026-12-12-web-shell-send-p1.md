@@ -1,98 +1,150 @@
-# Web Shell Send Latency P1: Startup Config Merge & Optimistic Rendering
+# Web Shell Send Latency (P0 + P1): Incremental Projection, Startup Config Merge & Optimistic Rendering
 
 [English](2026-12-12-web-shell-send-p1.md) | [简体中文](2026-12-12-web-shell-send-p1.zh-CN.md)
 
 ## Problem
 
-The first message on the Welcome page waits 1.5–6 s for session creation before
-the user sees any feedback. Model, reasoning effort, and plan mode are applied
-via serial post-create RPCs. Messages with attachments or in Managed mode show
-no optimistic bubble until the server acknowledges the prompt.
+Sending a message in Web Shell incurs two classes of perceived latency:
+
+1. **Existing sessions (P0)**: Structural transcript updates wait behind the
+   100 ms input-quiet and 50 ms frame-throttle window, re-project the entire
+   transcript on every send, smooth-scroll to the bottom, and wait for the HTTP
+   round-trip before rendering plain-text mid-turn queued rows.
+2. **New sessions & attachments (P1)**: The first message on the Welcome page
+   waits 1.5–6 s for session creation before any user bubble appears. Model,
+   reasoning effort, and plan mode are applied via 1–3 serial post-create RPCs.
+   Messages with attachments and Managed-mode submissions show no optimistic
+   bubble until the server responds.
 
 ## Goals
 
-1. Merge non-default model, reasoning effort, and plan mode into `POST /session`
-   to eliminate serial post-create RPCs.
-2. Render an optimistic user message immediately on Welcome-page submit, before
+1. Bypass input-quiet/throttle waits for structural transcript changes, project
+   appended user tails incrementally while preserving reference identity for
+   history rows, render plain-text mid-turn rows optimistically, and snap to
+   bottom with `'auto'`.
+2. Merge non-default model, reasoning effort, and plan mode into `POST /session`
+   while preserving workspace default-model persistence, best-effort fallback,
+   and fail-closed plan-mode confirmation.
+3. Render an optimistic user message immediately on Welcome-page submit before
    session creation completes.
-3. Enable optimistic rendering for attachment-bearing messages and Managed mode.
+4. Enable optimistic rendering for attachment-bearing messages and Managed mode.
 
 ## Scope Boundaries
 
 - `sessionAdapter` hosts keep their existing non-optimistic path: adapter event
   streams lack `originatorClientId`, so safe deduplication is not possible.
-- Slash commands (`/`) and shell commands (`!`) are excluded from Welcome
-  optimistic rendering.
+- Slash commands (`/`) and shell commands (`!`), retries, and overload-paused
+  states are excluded from Welcome optimistic rendering.
 - The PR #19998 touch blur contract is unchanged: composer commit timing, focus
   arrival counting, and `readOnly` vs `disabled` behavior are preserved.
-- Old daemons without `session_startup_config` capability fall back to
-  post-create setters.
+- Old daemons without `session_startup_config` or `planModeApplied` fall back
+  transparently to post-create setters.
 
 ## Proposed Solution
 
-### Startup Config Merge
+### P0: Structural Notify, Tail-Append Projection & Mid-Turn Optimistic Row
 
-`sessionPreparation.ts` resolves a unified `startupConfig` containing
-`modelServiceId` and `reasoningEffort` when the daemon advertises
-`session_startup_config`. For workspace sessions, `planMode: true` is sent
-alongside `approvalMode` in the create request. The bridge validates the
-combination via `validateStartupPlanMode` and reports `planModeApplied` on
-success. When the daemon confirms application, post-create setters are skipped.
+- `useAnimationFrameTranscriptBlocks.ts`: When `store.getBlockChangeSummary()`
+  reports a structural change, cancel any queued animation frame and notify
+  synchronously instead of waiting out the input-quiet window; pure streaming
+  text deltas keep the throttled/deferred path.
+- `useMessages.ts`: Add `projectAppendedTailMessages` to project only newly
+  appended standalone user blocks while reusing prior message references, and
+  rewrite `reuseUnchangedProjectedPrefix` to retain equal prefix items on full
+  re-projection.
+- `useQueuedPrompts.ts`: Insert a `midTurnState: 'submitting'` row immediately
+  for plain-text mid-turn submissions and upgrade/remove it on server response.
+- `MessageList.tsx`: Use `'auto'` scroll behavior when snapping to the bottom on
+  user submit.
 
-### Welcome Optimistic Rendering
+### P1: Startup Config Merge & Plan Mode at Create
 
-A `PendingWelcomePrompt` state renders the user message in `LiveMessageList`
-when `messages.length === 0`. Token-based cleanup ensures stale prompts cannot
-clear newer state. The pending prompt is dropped when real messages arrive,
-the source version changes, the workspace changes, or the allocated session
-mismatches the current connection. Composer commit timing is unchanged.
+- `sessionPreparation.ts`:
+  - When explicit `startupConfig` is provided (e.g. subscription draft model),
+    merge `reasoningEffort` into `startupConfig` if supported.
+  - For workspace sessions selecting only a model (no `reasoningEffort`), send
+    top-level `modelServiceId` on `POST /session` (when
+    `supportsSessionStartupConfig` is true) so the daemon applies it via
+    `unstable_setSessionModel` in the same request—preserving default-model
+    persistence and best-effort `modelApplied` semantics without a post-create
+    round-trip.
+  - When `modelId` and `reasoningEffort` are both selected and the daemon
+    advertises `session_startup_config`, send `startupConfig: { modelServiceId,
+reasoningEffort }` so both apply fail-closed in `POST /session`.
+  - For workspace Plan mode, send `planMode: true` alongside the non-plan
+    `approvalMode`.
+- `packages/acp-bridge` & `packages/cli`: Validate `planMode` at both route
+  (`parseOptionalPlanMode`) and bridge (`parseStartupOptions` /
+  `validateStartupPlanMode`) boundaries. `assertStartupPlanModeApplied` verifies
+  the agent returned `mode === 'plan'` before emitting `planModeApplied: true`,
+  and closes the fresh session fail-closed otherwise.
 
-### Attachment Optimistic Rendering
+### P1: Welcome, Attachment & Managed Optimistic Rendering
 
-`appendLocalPromptMessage` inserts the user block with local file data before
-upload starts. After upload, `syncOptimisticPromptFiles` patches the block with
-server `attachmentId` references via `updateLocalUserTranscriptMessage`. Upload
-failure preserves the local-data block; definite rejection strips file data.
-
-### Managed Optimistic Rendering
-
-`OptimisticManagedMessage` tracks the submitted turn. Reconciliation uses
-`turnId` when available, falling back to `afterEventId` comparison. Session
-switches and discard actions clear the optimistic state.
+- `pending-welcome-prompt.ts` & `App.tsx`: Render `PendingWelcomePrompt` in
+  `LiveMessageList` while `messages.length === 0`. Token-based cleanup ensures
+  stale prompts cannot clear newer state; mismatches in `sourceVersion`,
+  `workspaceCwd`, `allocatedSessionId`, `managedMode`, or non-empty messages
+  hide it immediately.
+- `prompt-optimistic.ts`, `actions.ts`, and `sdk-typescript`: Append the local
+  user block with local file `Blob` data before upload starts. On accepted
+  submit, `syncOptimisticPromptFiles(..., stripLocalData = true)` patches
+  uploaded `attachmentId` references and releases local `Blob` data via
+  `updateLocalUserTranscriptMessage` (updating `retainedBytes`). On upload
+  failure or definite rejection, local preview data stays intact for retry.
+- `optimistic-managed-messages.ts`, `ManagedSessionsPage.tsx`, and
+  `use-managed-chat-controller.ts`: Track optimistic Managed user messages,
+  reconcile by `turnId` (falling back to `afterEventId` while in flight), and
+  clear stale optimistic entries on session switch, abort, discard, or error.
 
 ## Design Decisions
 
-- **Token-based cleanup**: Prevents race conditions where a late failure from
-  an old submission clears a newer pending prompt.
-- **Tail comparison for block ID**: Handles mock stores that return undefined
-  from append, avoiding false block ID capture.
+- **Top-level `modelServiceId` vs `startupConfig`**: Using `modelServiceId` for
+  workspace model-only selections preserves `persistDefault: true` and
+  best-effort fallback while still eliminating the post-create `setModel` RPC;
+  `startupConfig` remains reserved for fail-closed pairs (explicit
+  `startupConfig` or model + `reasoningEffort`).
+- **Fail-closed `planModeApplied`**: Verifying `applied.mode === 'plan'` in the
+  bridge ensures an older agent ignoring `planMode: true` never runs a Plan
+  request in a permissive approval mode.
+- **Token-based cleanup & tail comparison**: Prevents stale submissions from
+  clearing newer pending prompts and avoids false block-id capture on mock
+  stores.
 - **Optional store method**: `updateLocalUserMessage` is optional on
-  `DaemonTranscriptStore` to avoid breaking existing test mocks.
-- **Standalone best-effort preservation**: Standalone sessions without reasoning
-  effort keep the existing `modelServiceId` path to avoid fail-closed behavior
-  on model-only selection.
+  `DaemonTranscriptStore` to stay backward-compatible with existing test mocks.
 
 ## Constraints
 
-- `App.tsx` ratchet ceiling: 31354 lines (current: 31249, margin: 105).
-- `session-control-plane.ts` ceiling: 18383 lines.
-- `actions.ts` threshold: 5000 lines (extracted helpers to `prompt-optimistic.ts`).
+- `App.tsx` ratchet ceiling: 31,354 lines.
+- `session-control-plane.ts` ratchet ceiling: 18,383 lines.
+- `actions.ts` threshold: 5,000 lines (helpers extracted to
+  `prompt-optimistic.ts`).
 
 ## Validation Plan
 
-- Unit tests: sessionPreparation (34), actions (482), AppPromptAdmission (114),
-  ManagedSessionsPage (268), use-managed-chat-controller (25), transcript (50),
-  startup-config (40), standalone-sessions (176).
-- Real-environment E2E: Welcome first message latency, attachment optimistic
-  rendering, touch blur contract verification via Playwright WebKit.
+- Unit tests across `acp-bridge`, `sdk-typescript`, `cli`, and `web-shell`
+  covering startup-config/planMode validation & teardown,
+  `updateLocalUserTranscriptMessage`, `sessionPreparation` merge/fallback paths,
+  `pending-welcome-prompt`, `prompt-optimistic`, `optimistic-managed-messages`,
+  `useMessages.tailAppend`, `useAnimationFrameTranscriptBlocks`,
+  `useQueuedPrompts`, and mobile touch blur.
+- Real-environment E2E against `qwen serve --web --enable-session-shell` with
+  Playwright Chromium & WebKit (no mocks): Welcome first-message latency &
+  single-POST startup config, 120-row history send latency, attachment
+  optimistic preview & reconciliation, mid-turn optimistic row, and touch blur
+  trace verification.
 
 ## Acceptance Criteria
 
-- Welcome first message appears in DOM within 1 frame of submit (no session
-  creation wait).
-- Model + reasoning + plan mode applied in a single `POST /session` when
-  capability is present.
-- No duplicate user bubbles after server acknowledgment.
-- Attachment upload failure preserves draft and local preview.
-- Touch blur contract passes mobile-webkit E2E without regression.
-- All ratchet gates pass.
+- Welcome first message appears in DOM immediately before `POST /session`
+  resolves, with zero duplicate bubbles after reconciliation.
+- Model, reasoning effort, and plan mode apply inside `POST /session` with zero
+  post-create RPCs when supported, while preserving workspace model persistence
+  and old-daemon fallback.
+- Unconfirmed `planMode: true` fails closed and tears down the fresh session.
+- Attachment messages appear before upload finishes, strip local `Blob` data on
+  accept, and preserve retry on failure.
+- Managed optimistic messages reconcile without duplicates and never reappear
+  after session switch or abort.
+- Touch blur contract passes mobile-webkit E2E with zero non-empty `focusout`.
+- All build, typecheck, lint/oxlint, and file-size ratchet gates pass.

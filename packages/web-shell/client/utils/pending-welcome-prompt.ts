@@ -17,6 +17,7 @@ export function shouldShowPendingWelcomePrompt(params: {
   retry?: boolean;
   optimisticUserMessage?: boolean;
   hasInFlightCreate: boolean;
+  overloadPaused?: boolean;
   text: string;
   images?: PromptImage[];
   files?: PromptFile[];
@@ -26,7 +27,8 @@ export function shouldShowPendingWelcomePrompt(params: {
     params.preserveComposer ||
     params.retry ||
     params.optimisticUserMessage === false ||
-    params.hasInFlightCreate
+    params.hasInFlightCreate ||
+    params.overloadPaused
   ) {
     return false;
   }

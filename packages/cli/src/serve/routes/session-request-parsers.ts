@@ -103,11 +103,17 @@ export function parseOptionalPlanMode(
   if (rawPlanMode === undefined) {
     return undefined;
   }
-  if (
-    typeof rawPlanMode !== 'boolean' ||
-    !approvalMode ||
-    approvalMode === 'plan'
-  ) {
+  if (typeof rawPlanMode !== 'boolean') {
+    res.status(400).json({
+      error: '`planMode` must be a boolean with a non-plan execution mode',
+      code: 'invalid_plan_mode',
+    });
+    return null;
+  }
+  if (!rawPlanMode) {
+    return false;
+  }
+  if (!approvalMode || approvalMode === 'plan') {
     res.status(400).json({
       error: '`planMode` must be a boolean with a non-plan execution mode',
       code: 'invalid_plan_mode',
@@ -121,7 +127,7 @@ export function parseOptionalPlanMode(
     });
     return null;
   }
-  return rawPlanMode;
+  return true;
 }
 
 export function parseRequestedSessionSource(
