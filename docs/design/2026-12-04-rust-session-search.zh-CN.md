@@ -4,7 +4,7 @@
 
 - **状态：** 已实现（已通过 PR #19167 合入 `4e48cc22f75e`；`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin` 四平台二进制均由 `.github/workflows/verify-session-scan-helper.yml` 校验）
 - **日期：** 2026-12-04
-- **关联 PR / Issue：** PR #19167（合入提交 `4e48cc22f75e`）、后续跟踪 issue #19200、后续性能 issue #19596（由 PR #19613 实现，合入提交 `fceaf5126e9`）；PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
+- **关联 PR / Issue：** PR #19167（合入提交 `4e48cc22f75e`）、后续跟踪 issue #19200（跟进 PR #19271）、后续性能 issue #19596（由 PR #19613 实现，合入提交 `fceaf5126e9`）；PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
 
 ## 背景与问题
 
@@ -33,7 +33,7 @@
 - 不引入落盘倒排索引 / 全文索引库。
 - 不扩展到归档会话搜索（范围保持与现有 `searchSessionContent` 一致，仅 `active`）。
 - 不变更 REST API 协议或摘要裁剪格式。
-- 不修改 `session-scanner.ts` 与 `session-scanner.test.ts`（避免与 PR #19163 产生直接冲突）。
+- 不修改 `session-scanner.ts` 与 `session-scanner.test.ts`。PR #19167 遵守该约束，以免与 PR #19163 冲突；后续改动只允许以纯新增的只读接口触碰 `session-scanner.ts`。PR #19271 现已不再修改它：起初为此新增了一个只读访问器，现改用 `main` 在 #19832 中新增且函数体相同的 `isSessionScannerBinaryRetired`；`session-scanner.test.ts` 仍未改动。
 
 ## 技术方案
 
@@ -74,7 +74,7 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 
 ### 2. TypeScript 编排模块（`session-search-scanner.ts`）
 
-为满足 `scripts/ts-file-size-ratchet.json`（抽离后将 `sessionService.ts` 行数上限从 `7,693` 下调至 `7,473` 行）并避开与 PR #19163 在 `session-scanner.ts` 上的直接冲突，将全部搜索辅助函数与双轨编排收拢至独立模块 `packages/core/src/services/session-search-scanner.ts`：
+为满足 `scripts/ts-file-size-ratchet.json`（抽离后将 `sessionService.ts` 行数上限从 `7,693` 下调至 `7,473` 行），同时在当时避开 PR #19163 开放期间对 `session-scanner.ts` 的改动（现行规则见上文非目标），将全部搜索辅助函数与双轨编排收拢至独立模块 `packages/core/src/services/session-search-scanner.ts`：
 
 - **业务权威判定全部留在 TypeScript**：
   - 每收到一条 Rust `"match"`，TS 先执行 `sessionBelongsToCurrentProject(sessionId, cwd, signal)`；非当前项目直接忽略且不计入 `maxResults`。
@@ -90,13 +90,13 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 
 ## 设计决策与权衡
 
-| 决策项         | 选定方案                                                                 | 理由                                                                                                            |
-| -------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| 辅助二进制形态 | 复用 `qwen-session-scan` 新增 `search-sessions` 子命令                   | 零新增打包/权限/发布流水线，直接复用 `resolveSessionScanner` 与 `verify-session-scan-helper.yml`。              |
-| TS 模块拆分    | 独立 `session-search-scanner.ts` + `sessionService.ts` 薄委托            | 将 `sessionService.ts` 棘轮上限从 7,693 行下调至 7,473 行，且在 PR #19163 开放期间不触碰 `session-scanner.ts`。 |
-| 查询词传输     | `--query-stdin`                                                          | 不在 `ps` 参数中泄露搜索词，避免 `-` 开头参数歧义与 `ARG_MAX` 上限。                                            |
-| 输出协议       | 带 `(lineOffset, lineLength)` 的有序流式 NDJSON                          | 凑满 `maxResults` 立刻早停、避免大行打爆 stdout 缓冲，且摘要裁剪 100% 留在 TS 权威路径。                        |
-| Unicode 保真   | 显式 25 码点 ECMA-262 空白 + `char::to_lowercase()` + `ς→σ`，TS 逐条复核 | 全量 1,114,112 码点实测 0 差异；TS 复核兜底保证即便未来 Unicode 版本演进也逐字节一致。                          |
+| 决策项         | 选定方案                                                                 | 理由                                                                                                                                   |
+| -------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| 辅助二进制形态 | 复用 `qwen-session-scan` 新增 `search-sessions` 子命令                   | 零新增打包/权限/发布流水线，直接复用 `resolveSessionScanner` 与 `verify-session-scan-helper.yml`。                                     |
+| TS 模块拆分    | 独立 `session-search-scanner.ts` + `sessionService.ts` 薄委托            | 将 `sessionService.ts` 棘轮上限从 7,693 行下调至 7,473 行；PR #19167 当时也因此未触碰 `session-scanner.ts`（历史原因，见上文非目标）。 |
+| 查询词传输     | `--query-stdin`                                                          | 不在 `ps` 参数中泄露搜索词，避免 `-` 开头参数歧义与 `ARG_MAX` 上限。                                                                   |
+| 输出协议       | 带 `(lineOffset, lineLength)` 的有序流式 NDJSON                          | 凑满 `maxResults` 立刻早停、避免大行打爆 stdout 缓冲，且摘要裁剪 100% 留在 TS 权威路径。                                               |
+| Unicode 保真   | 显式 25 码点 ECMA-262 空白 + `char::to_lowercase()` + `ς→σ`，TS 逐条复核 | 全量 1,114,112 码点实测 0 差异；TS 复核兜底保证即便未来 Unicode 版本演进也逐字节一致。                                                 |
 
 ## 约束与风险
 
