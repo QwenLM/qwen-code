@@ -486,6 +486,7 @@ export type WebShellSidebarPrimaryNavItem =
   | 'workflows'
   | 'goals'
   | 'artifacts'
+  | 'todos'
   | 'managed';
 
 export interface WebShellSidebarCustomPageContext {
@@ -614,6 +615,7 @@ export const DEFAULT_PRIMARY_NAV_ITEMS: readonly WebShellSidebarPrimaryNavItem[]
     'workflows',
     'goals',
     'artifacts',
+    'todos',
     'managed',
   ];
 
@@ -737,6 +739,7 @@ interface WebShellSidebarProps {
   onOpenPrWatches?: () => void;
   onOpenWorkflows: () => void;
   onOpenGoals: () => void;
+  onOpenTodos: () => void;
   /** Opens the workspace artifact library page; absent when the daemon does
    * not advertise `workspace_artifact_library`. */
   onOpenArtifacts?: () => void;
@@ -1451,6 +1454,7 @@ export function WebShellSidebar({
   onOpenPrWatches,
   onOpenWorkflows,
   onOpenGoals,
+  onOpenTodos,
   onOpenArtifacts,
   onOpenSessions,
   canOpenSessionsOverview,
@@ -1670,6 +1674,7 @@ export function WebShellSidebar({
         (primaryNavItems.has('prWatches') && Boolean(onOpenPrWatches)) ||
         primaryNavItems.has('workflows') ||
         primaryNavItems.has('goals') ||
+        primaryNavItems.has('todos') ||
         (primaryNavItems.has('artifacts') && Boolean(onOpenArtifacts)))) ||
     (primaryNavItems.has('managed') && Boolean(onOpenManagedSessions)) ||
     primaryNavCustomItems.length > 0 ||
@@ -9121,6 +9126,15 @@ export function WebShellSidebar({
       active: activePage === 'goals',
       icon: <TargetIcon size={16} strokeWidth={1.2} />,
       onClick: () => openNavigation(onOpenGoals),
+    });
+  }
+  if (projectFeaturesEnabled && primaryNavItems.has('todos')) {
+    primaryNavEntries.push({
+      key: 'todos',
+      label: t('sidebar.todos'),
+      active: activePage === 'todos',
+      icon: <ListTodoIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(onOpenTodos),
     });
   }
   if (

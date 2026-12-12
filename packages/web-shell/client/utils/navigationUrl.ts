@@ -13,6 +13,7 @@ export const WEB_SHELL_PAGES = [
   'pr-watches',
   'goals',
   'artifacts',
+  'todos',
   'settings',
 ] as const;
 export type WebShellPage = (typeof WEB_SHELL_PAGES)[number];

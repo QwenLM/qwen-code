@@ -75,7 +75,8 @@ type WebShellSidebarPrimaryNavItem =
   | 'workflows' // Requires workflow support
   | 'managed' // Requires a managed-agent provider
   | 'scheduledTasks' // 📅 Scheduled Tasks button
-  | 'goals'; // 🎯 Goals button
+  | 'goals' // 🎯 Goals button
+  | 'todos'; // ☑ Todos button
 
 interface WebShellSidebarCustomPageContext {
   close: () => void; // close the custom panel and return to chat
