@@ -36,6 +36,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -283,15 +284,6 @@ describe('raw JUnit report retention', () => {
     // on every full-profile lane inside a job holding `checks: write`, so a
     // relaxation to a mutable tag must not pass unnoticed.
     expect(upload.uses).toMatch(/^actions\/upload-artifact@[0-9a-f]{40}$/);
-    // `*` does not cross `/`, so a single-level pattern cannot reach a
-    // nested workspace's report (packages/channels/base/junit.xml); `**`
-    // keeps every depth. Both workspace trees report: the side lane runs
-    // integrations/* too. The globber follows symlinks, and pnpm links each
-    // workspace into its dependents' node_modules, so the exclusion keeps
-    // every report from being packed once per link.
-    expect(upload.with.path).toBe(
-      'packages/**/junit.xml\nintegrations/**/junit.xml\n!**/node_modules/**\n',
-    );
     expect(upload.with['retention-days']).toBe(7);
     expect(upload.with['if-no-files-found']).toBe('ignore');
   });
@@ -318,13 +310,10 @@ describe('raw JUnit report retention', () => {
     const unitTests = steps.find((step) => step.id === 'unit_tests');
     expect(publisher['continue-on-error']).toBe(true);
     expect(publisher.with['fail-on-error']).toBe('false');
-    // The badge reads the same reports as the artifact upload, but it cannot
-    // copy that step's pattern: this action splits `path` on commas and globs
-    // each segment on its own, so `!**/node_modules/**` is a no-op segment and
-    // every pnpm link copy counts. List each workspace depth explicitly
-    // instead (flat packages, packages/channels/*, the cua-driver tree and
-    // integrations/*); the scripts suite checks the set against the workspace
-    // declarations.
+    // The actions accept different separators for the same bounded paths.
+    expect(upload.with.path.trim().split('\n')).toEqual(
+      publisher.with.path.split(','),
+    );
     expect(publisher.with.path).toBe(
       'packages/*/junit.xml,packages/channels/*/junit.xml,packages/cua-driver/typescript/junit.xml,integrations/*/junit.xml',
     );
@@ -542,11 +531,16 @@ it('pins the build-to-shard artifact handoff on both ends', () => {
   );
 });
 
-it
-  .skipIf(process.platform === 'win32')
-  .each(['test', 'web_shell_e2e_smoke', 'integration_no_ak'])(
-  'refreshes host assets on older PR checkouts in %s',
-  (job) => {
+it.skipIf(process.platform === 'win32').each([
+  ['test', 'pull_request', true],
+  ['test', 'merge_group', true],
+  ['test', 'workflow_dispatch', false],
+  ['test', 'push', false],
+  ['web_shell_e2e_smoke', 'pull_request', false],
+  ['integration_no_ak', 'pull_request', false],
+])(
+  'restores host assets and build timestamps in %s on %s',
+  (job, event, fresh) => {
     const root = mkdtempSync(join(tmpdir(), 'ci-host-assets-'));
     try {
       mkdirSync(join(root, 'scripts'));
@@ -566,6 +560,7 @@ export function copyOpenTuiAssets() {
       );
       writeFileSync(join(root, 'host-native.so'), 'consumer-host');
       writeFileSync(join(root, 'dist', 'cli.js'), 'built-bundle');
+      utimesSync(join(root, 'dist', 'cli.js'), 1, 1);
       writeFileSync(
         join(root, 'dist', 'opentui-assets', 'native.so'),
         'build-host',
@@ -587,9 +582,14 @@ export function copyOpenTuiAssets() {
       );
       execFileSync('bash', ['-e', '-o', 'pipefail', '-c', unpack.run], {
         cwd: root,
-        env: { ...process.env, RUNNER_TEMP: runnerTemp },
+        env: {
+          ...process.env,
+          RUNNER_TEMP: runnerTemp,
+          GITHUB_EVENT_NAME: event,
+        },
       });
 
+      expect(statSync(join(root, 'dist', 'cli.js')).mtimeMs > 1000).toBe(fresh);
       expect(readFileSync(join(root, 'dist', 'cli.js'), 'utf8')).toBe(
         'built-bundle',
       );
