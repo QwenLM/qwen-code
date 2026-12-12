@@ -22,7 +22,10 @@ import {
 } from '../../subagentDetailsContext';
 import { MessageList } from '../MessageList';
 import { getAgentDescription } from '../messages/toolFormatting';
-import { Badge } from '../ui/badge';
+import { TaskStatusActions } from '../../tasks-core/TaskStatusActions';
+import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
+import { TaskStopButton } from '../../tasks-core/TaskStopButton';
+import { normalizeTaskStatus } from '../../tasks-core/task-status';
 import type { TurnOutputOpenRequest } from './TurnOutputs';
 import {
   getArtifactsByTurn,
@@ -165,8 +168,7 @@ function SubagentDetailContent({
     () => getSubagentMetrics(rootTool, resolution),
     [resolution, rootTool],
   );
-  const isRunning =
-    metrics.status === 'running' || metrics.status === 'in_progress';
+  const isRunning = normalizeTaskStatus(metrics.status) === 'running';
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
 
@@ -265,25 +267,18 @@ function SubagentDetailContent({
           {description && (
             <div className={styles.description}>{description}</div>
           )}
-          <div className={styles.statusActions}>
-            <Badge
-              variant="outline"
-              className={styles.statusTag}
-              data-status={metrics.status}
-            >
-              {statusLabel(metrics.status, t)}
-            </Badge>
+          <TaskStatusActions>
+            <TaskStatusBadge
+              status={metrics.status}
+              label={statusLabel(metrics.status, t)}
+            />
             {isRunning && onStop && (
-              <button
-                type="button"
-                className={styles.stopButton}
-                disabled={stopping}
+              <TaskStopButton
+                busy={stopping}
                 onClick={() => void handleStop()}
-              >
-                {stopping ? t('common.loading') : t('tasks.action.stop')}
-              </button>
+              />
             )}
-          </div>
+          </TaskStatusActions>
         </div>
         {stopError && <div className={styles.stopError}>{stopError}</div>}
       </div>
