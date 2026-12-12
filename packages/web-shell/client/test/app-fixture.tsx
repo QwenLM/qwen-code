@@ -61,7 +61,10 @@ import type { offlineDaemon } from '../daemon/availability.test-fixtures.js';
 import { WebShellNavigationBoundary } from '../navigation';
 
 import type { ManagedAgentProvider } from '../components/managed/managed-agent-provider';
-import type { WorkspaceSelectorOption } from '../components/WorkspaceSelector';
+import type {
+  WorkspaceSelectorMenuItems,
+  WorkspaceSelectorOption,
+} from '../components/WorkspaceSelector';
 import type { ComposerIntegrations } from '../components/composer/composer-integrations';
 
 import type { DaemonStatusCardRenderers } from '../components/messages/daemon-status-cards-context';
@@ -95,6 +98,7 @@ vi.mock('../hooks/useApprovalModes', async () => {
 });
 
 const editorAddTags = vi.hoisted(() => vi.fn());
+const editorCarryDraft = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock('../components/managed/ManagedSessionsPage', async () => {
   const React = await import('react');
@@ -349,7 +353,7 @@ function activeGoalSnapshot(
 type ChatEditorTestProps = {
   slashArgumentCompleter?: import('../completions/slashCompletion').SlashArgumentCompleter;
   btwEnabled?: boolean;
-  contextChipPlacement?: 'toolbar' | 'below' | 'header';
+  contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;
   liveVoicePortalContainer?: HTMLElement | null;
   collapsedVoice?: import('../components/composer/CollapsedComposerBar').CollapsedComposerVoiceBridge;
@@ -431,7 +435,7 @@ type ChatEditorTestProps = {
   workspaceFeaturesEnabled?: boolean;
   attachmentsEnabled?: boolean;
   selectedWorkspaceCwd?: string;
-  workspaceMenuItems?: React.ReactNode;
+  workspaceMenuItems?: WorkspaceSelectorMenuItems;
   onSelectWorkspace?: (cwd: string | undefined) => void;
   standaloneTargetSupported?: boolean;
   selectedStandaloneTarget?: boolean;
@@ -446,6 +450,27 @@ type ChatEditorTestProps = {
     name?: string;
     slug?: string;
   }) => void;
+  activeContextMenu?: 'workspace' | 'git' | 'branch' | null;
+  onActiveContextMenuChange?: (
+    next:
+      | ('workspace' | 'git' | 'branch' | null)
+      | ((
+          current: 'workspace' | 'git' | 'branch' | null,
+        ) => 'workspace' | 'git' | 'branch' | null),
+  ) => void;
+  gitModeDraft?: {
+    selectedMode: 'current' | 'branch' | 'worktree';
+    branchName: string;
+  };
+  onGitModeDraftChange?: (
+    update: (current: {
+      selectedMode: 'current' | 'branch' | 'worktree';
+      branchName: string;
+    }) => {
+      selectedMode: 'current' | 'branch' | 'worktree';
+      branchName: string;
+    },
+  ) => void;
   gitBranch?: string;
   gitStatus?: DaemonWorkspaceGitStatus;
   gitWorktree?: boolean;
@@ -464,6 +489,7 @@ type ChatEditorTestProps = {
 
 type MockComposerHandle = {
   clear: () => void;
+  carryDraftToWorkspace: (nextScopeKey: string | undefined) => Promise<void>;
   addTags: (tags: unknown, options?: unknown) => void;
   hasAttachments: () => boolean;
   hasInput: () => boolean;
@@ -1817,6 +1843,7 @@ vi.mock('../components/ChatEditor', async () => {
               ),
             hasInput: () => testState.prompt.trim().length > 0,
             addTags: editorAddTags,
+            carryDraftToWorkspace: editorCarryDraft,
             insertText: editorInsertText,
             selectFollowupChip: (text, commitAccepted) => {
               latestPropsRef.current.onSubmit(
@@ -4807,6 +4834,7 @@ export {
   messageListScrollToMessage,
   approvalModesProbe,
   editorAddTags,
+  editorCarryDraft,
   mcpAppMessageHost,
   activeGoalSnapshot,
   voiceSetting,
