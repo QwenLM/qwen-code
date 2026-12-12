@@ -520,7 +520,7 @@ class HostedAutomationFaultGatesIT {
         // during setup would otherwise admit a scheduled occurrence of its own.
         scannerHold = SchedulerHold.hold(spring.getBean("managedAutomationScheduler",
                 ThreadPoolTaskScheduler.class), Duration.ofSeconds(30));
-        String id = create(session, "FG11C_SETTLED", "* * * * *", "settled-crash-base");
+        String id = createSettledCrashSchedule(session);
         String key = "settled-crash-run";
         String runId = AutomationLedgerStore.automationRunId(id,
                 "manual:" + key);
@@ -550,6 +550,25 @@ class HostedAutomationFaultGatesIT {
         assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)
                 && prompt.contains("Occurrence: manual:" + key)).as("model Turns of the settled run").hasSize(1);
         request("DELETE", "/v1/agent-automations/" + id, null, "settled-crash-retire", 202);
+    }
+
+    // The previous case restarted the Harness. A lost create response can mean
+    // the definition already committed, so replay only that operation.
+    private String createSettledCrashSchedule(String session) throws Exception {
+        Map<String, Object> body = definition(session, "FG11C_SETTLED", "* * * * *");
+        HttpResponse<String> created = waiting().atMost(Duration.ofSeconds(90))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofSeconds(1)).until(() -> {
+                    HttpResponse<String> response = send("POST", "/v1/agent-automations", body, "settled-crash-base");
+                    if (response.statusCode() == 503) {
+                        assertThat(json.readTree(response.body()).path("error").path("code").asText())
+                                .as(response.body()).isEqualTo("automation_operation_unknown");
+                    } else {
+                        assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+                    }
+                    return response;
+                }, response -> response.statusCode() == 202);
+        assertThat(commands(session, "defineSchedule")).hasSize(1);
+        return json.readTree(created.body()).path("id").asText();
     }
 
     private Hold storeHold(String name, Predicate<JsonNode> rule) {
