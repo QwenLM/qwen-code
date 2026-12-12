@@ -61,7 +61,9 @@ export function isWorktreeSnapshotFileForSessionSync(
   );
 }
 
-async function readSnapshotDirectoryEntries(dir: string): Promise<string[]> {
+export async function readSnapshotDirectoryEntries(
+  dir: string,
+): Promise<readonly string[]> {
   try {
     return await fs.readdir(dir);
   } catch (error) {
@@ -70,7 +72,7 @@ async function readSnapshotDirectoryEntries(dir: string): Promise<string[]> {
   }
 }
 
-async function hasSnapshotFileForSessionInEntries(
+export async function hasSnapshotFileForSessionInEntries(
   dir: string,
   sessionId: string,
   entries: readonly string[],
@@ -156,11 +158,12 @@ function snapshotRefName(sessionId: string): string | undefined {
 }
 
 /**
- * Best-effort anchors an unreachable detached commit under
+ * Anchors an unreachable detached commit under
  * `refs/qwen-worktree-snapshots/<sessionId>` so `git gc` will not collect the
  * base commit needed by a delta worktree snapshot. Skips anchoring when the
  * commit is already reachable from any local branch, remote-tracking branch,
- * or tag.
+ * or tag. A failed anchor write propagates instead of letting cleanup
+ * delete an unprotected checkout.
  */
 export async function anchorDetachedSnapshotCommit(
   repoDir: string,
@@ -169,25 +172,21 @@ export async function anchorDetachedSnapshotCommit(
 ): Promise<boolean> {
   const ref = snapshotRefName(sessionId);
   if (!ref || !/^[0-9a-f]{40,64}$/i.test(commitSha)) return false;
-  try {
-    const reachable = await runGit(repoDir, [
-      ...NO_EXEC_CONFIG,
-      '--no-optional-locks',
-      'for-each-ref',
-      '--count=1',
-      '--contains',
-      commitSha,
-      '--format=%(refname)',
-      'refs/heads',
-      'refs/remotes',
-      'refs/tags',
-    ]);
-    if (reachable.trim().length > 0) return false;
-    await runGit(repoDir, [...NO_EXEC_CONFIG, 'update-ref', ref, commitSha]);
-    return true;
-  } catch {
-    return false;
-  }
+  const reachable = await runGit(repoDir, [
+    ...NO_EXEC_CONFIG,
+    '--no-optional-locks',
+    'for-each-ref',
+    '--count=1',
+    '--contains',
+    commitSha,
+    '--format=%(refname)',
+    'refs/heads',
+    'refs/remotes',
+    'refs/tags',
+  ]);
+  if (reachable.trim().length > 0) return false;
+  await runGit(repoDir, [...NO_EXEC_CONFIG, 'update-ref', ref, commitSha]);
+  return true;
 }
 
 /**
@@ -293,6 +292,7 @@ export interface PruneWorktreeSnapshotsOptions {
       directories: readonly string[] | undefined,
       canUnanchor: () => boolean,
     ) => Promise<T>,
+    resolvedRepoCommonDir?: string,
   ) => Promise<T>;
 }
 
@@ -351,13 +351,14 @@ export async function pruneWorktreeSnapshots(
   if (!options.repoDir) {
     return pruneWorktreeSnapshotsInternal(options);
   }
-  return withWorktreeSnapshotAnchorOp(options.repoDir, () =>
-    pruneWorktreeSnapshotsInternal(options),
+  return withWorktreeSnapshotAnchorOp(options.repoDir, (repoCommonDir) =>
+    pruneWorktreeSnapshotsInternal(options, repoCommonDir),
   );
 }
 
 async function pruneWorktreeSnapshotsInternal(
   options: PruneWorktreeSnapshotsOptions,
+  resolvedRepoCommonDir?: string,
 ): Promise<PruneWorktreeSnapshotsReport> {
   const nowMs = options.nowMs ?? Date.now();
   const maxAgeMs = options.maxAgeMs ?? DEFAULT_SNAPSHOT_MAX_AGE_MS;
@@ -507,7 +508,7 @@ async function pruneWorktreeSnapshotsInternal(
     }
   }
 
-  if (options.repoDir && removedSessions.size > 0) {
+  if (options.repoDir) {
     const repoDir = options.repoDir;
     const remainingSessions = new Set(
       groups.filter((g) => !removedGroupSet.has(g)).map((g) => g.sessionId),
@@ -519,8 +520,19 @@ async function pruneWorktreeSnapshotsInternal(
         sharedDirs: readonly string[] | undefined,
         canUnanchor: () => boolean = () => true,
       ): Promise<void> => {
-        if (sharedDirs === undefined) {
-          throw new Error('Snapshot consumer directories cannot be enumerated');
+        if (sharedDirs === undefined || !canUnanchor()) return;
+        const candidates = new Set(removedSessions);
+        if (options.withSnapshotConsumers) {
+          const refs = await runGit(repoDir, [
+            ...NO_EXEC_CONFIG,
+            'for-each-ref',
+            '--format=%(refname)',
+            SNAPSHOT_REF_PREFIX,
+          ]);
+          for (const ref of refs.split('\n').map((ref) => ref.trim())) {
+            const sessionId = ref.slice(SNAPSHOT_REF_PREFIX.length);
+            if (snapshotRefName(sessionId) === ref) candidates.add(sessionId);
+          }
         }
         const entriesByDir = new Map<string, readonly string[]>();
         for (const dir of new Set([
@@ -529,28 +541,47 @@ async function pruneWorktreeSnapshotsInternal(
         ])) {
           entriesByDir.set(dir, await readSnapshotDirectoryEntries(dir));
         }
-        for (const sessionId of removedSessions) {
+        const errors: unknown[] = [];
+        for (const sessionId of candidates) {
           if (remainingSessions.has(sessionId)) continue;
-          let hasSnapshot = false;
-          for (const [dir, entries] of entriesByDir) {
-            if (
-              await hasSnapshotFileForSessionInEntries(dir, sessionId, entries)
-            ) {
-              hasSnapshot = true;
-              break;
+          try {
+            let hasSnapshot = false;
+            for (const [dir, entries] of entriesByDir) {
+              if (
+                await hasSnapshotFileForSessionInEntries(
+                  dir,
+                  sessionId,
+                  entries,
+                )
+              ) {
+                hasSnapshot = true;
+                break;
+              }
             }
+            if (!hasSnapshot && canUnanchor()) {
+              await unanchorDetachedSnapshotCommitWithRestore(
+                repoDir,
+                sessionId,
+                canUnanchor,
+              );
+            }
+          } catch (error) {
+            errors.push(error);
           }
-          if (!hasSnapshot && canUnanchor()) {
-            await unanchorDetachedSnapshotCommitWithRestore(
-              repoDir,
-              sessionId,
-              canUnanchor,
-            );
-          }
+        }
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1) {
+          throw new AggregateError(
+            errors,
+            'Some snapshot anchors could not be removed',
+          );
         }
       };
       if (options.withSnapshotConsumers) {
-        await options.withSnapshotConsumers(removeUnusedAnchors);
+        await options.withSnapshotConsumers(
+          removeUnusedAnchors,
+          resolvedRepoCommonDir,
+        );
       } else {
         await removeUnusedAnchors([]);
       }

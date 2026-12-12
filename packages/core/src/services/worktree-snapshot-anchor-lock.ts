@@ -45,9 +45,22 @@ export function isMissingSnapshotGitBackend(error: unknown): boolean {
   );
 }
 
+// spawn ENOENT conflates a deleted cwd with a missing Git executable.
+export async function isMissingSnapshotWorkspace(
+  repoDir: string,
+): Promise<boolean> {
+  try {
+    await fs.stat(repoDir);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw error;
+  }
+}
+
 export async function withWorktreeSnapshotAnchorOp<T>(
   repoDir: string,
-  operation: () => Promise<T>,
+  operation: (repoCommonDir?: string) => Promise<T>,
 ): Promise<T> {
   let key: string;
   try {
@@ -59,6 +72,7 @@ export async function withWorktreeSnapshotAnchorOp<T>(
     ) {
       throw error;
     }
+    await isMissingSnapshotWorkspace(repoDir);
     // A non-Git workspace cannot hold a snapshot ref. Archive moves and
     // ordinary session deletion must still work without creating a warning.
     return operation();
@@ -81,7 +95,7 @@ export async function withWorktreeSnapshotAnchorOp<T>(
     }
   };
   try {
-    return await operation();
+    return await operation(key);
   } finally {
     release();
   }

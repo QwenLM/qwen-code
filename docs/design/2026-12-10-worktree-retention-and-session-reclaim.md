@@ -563,3 +563,60 @@ snapshot formats:
     snapshot pair and a detached anchor. They do not make capture-file creation
     atomic with Git ref creation, prove crash recovery before that anchor
     exists, or coordinate an independently invoked `git gc`.
+
+15. **Backend classification, ref restoration, and batched cleanup:** A
+    confirmed non-Git workspace has no snapshot refs and follows the repo-local
+    silent path. An existing workspace whose Git executable is unavailable is
+    instead unknown: file-only registration, archive, and deletion can finish,
+    but consumer history is degraded to incomplete. It must not be presented as
+    a confirmed non-Git root or leave stale history complete enough to authorize
+    another consumer's ref release. Other Git discovery errors remain failures,
+    not a license to infer either condition.
+
+    A consumer-history write failure marks the in-memory history unknown and,
+    by default, does not turn a successful runtime registration into a destroyed
+    runtime that stays registered. The registration/scratch paths therefore
+    continue without inventing a complete consumer list. Committed removal and
+    quarantine explicitly opt into throwing after their mutation has finished:
+    drain completion and removal notifications still run before the original
+    storage error is reported. This controls only the history-write path; other
+    validation and runtime failures retain their existing error handling. A
+    persist-failed unknown marker is not claimed to be crash-atomic or to
+    reconstruct lost history after a daemon restart.
+
+    A pruned aggregate or its `WorktreeSnapshotPruneError.cause` retains each
+    typed ref-restore failure with its repository, session, ref, and previous
+    object. Pending restoration is drained before recording consumers or
+    publishing runtimes even when history is unknown. Unknown history prevents
+    new unanchoring, but cannot erase an already owed restoration. The original
+    pruning error and its partial file counters still propagate unchanged.
+    Concurrent per-ref failures are isolated rather than being reduced to an
+    arbitrary first error or a bare raw Git exception.
+
+    Batch releases are grouped within a single request by the resolved Git
+    common directory, with unresolved repositories kept separate; this is not
+    an indefinite Git-root cache. Each group shares one consumer operation and
+    its directory-list cache with releases for that repository. Ownership locks
+    taken by the original per-session cleanup remain held until that group's
+    inspection and restoration work completes, and every deferred release runs
+    in `finally`. An ownership-rejected path instead releases its original lock
+    without joining the deferred phase. Both record mutations and repo releases
+    settle before a batch failure is propagated, so draining or cleanup errors
+    do not strand deferred ownership locks. A common directory captured for
+    grouping is verified again under the repo lock; if it changed, that group
+    must not release against a different repository. Directory reads are cached
+    only within one consumer operation:
+    a retry after unresolved membership intent clears the cache and reads again
+    so a newly captured pair cannot be erased by stale listings. Refs are still
+    checked individually against live snapshot members and the membership
+    guard. These guarantees concern cooperating daemon operations, not arbitrary
+    writers in other daemons or an independently scheduled external GC.
+
+    Creating a required detached anchor is part of the destructive-cleanup
+    safety condition, not a best-effort decoration. Failure to create that ref
+    propagates before `removeUserWorktree`, preserving the checkout and rescue
+    snapshot. The new real-Git witnesses cover detached anchor-write failure,
+    actual ref deletions followed by typed restore failures, and fresh captures
+    during a retry. They supplement real store writes, ownership checks, and
+    eventual built-daemon verification rather than promising atomic capture and
+    ref creation or unknown-archive recovery.

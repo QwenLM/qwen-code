@@ -1649,8 +1649,13 @@ export function createServeApp(
     defaultBridgeForAdmission = bridge;
   }
   const archiveCoordinator = new SessionArchiveCoordinator(
-    (repoDir, operation) =>
-      withWorkspaceSnapshotConsumers(workspaceRegistry, repoDir, operation),
+    (repoDir, operation, resolvedRepoCommonDir) =>
+      withWorkspaceSnapshotConsumers(
+        workspaceRegistry,
+        repoDir,
+        operation,
+        resolvedRepoCommonDir,
+      ),
   );
   const conversationRuntimeActivity =
     deps.liveConversationWorkspace ||

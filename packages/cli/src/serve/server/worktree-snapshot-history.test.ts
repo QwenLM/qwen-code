@@ -72,6 +72,10 @@ const inFlightRegistration = vi.hoisted(() => ({
   registration: undefined as Promise<void> | undefined,
 }));
 
+const anchorRestoreFailures = vi.hoisted(() => ({
+  refs: new Set<string>(),
+}));
+
 vi.mock(
   '@qwen-code/qwen-code-core/utils/git-branches.js',
   async (importOriginal) => {
@@ -82,6 +86,18 @@ vi.mock(
     return {
       ...actual,
       runGit: async (repoDir: string, args: string[]) => {
+        const ref =
+          args.find((arg) => arg.startsWith('refs/qwen-worktree-snapshots/')) ??
+          '';
+
+        if (
+          anchorRestoreFailures.refs.has(ref) &&
+          args.includes('update-ref') &&
+          !args.includes('-d')
+        ) {
+          anchorRestoreFailures.refs.delete(ref);
+          throw new Error(`injected restore failure for ${ref}`);
+        }
         const pending = actual.runGit(repoDir, args);
         const { registry, runtime, repo, home, expectedSha } =
           inFlightRegistration;
@@ -276,6 +292,8 @@ describe('snapshot anchors over workspace registration history', () => {
   let root: string;
 
   afterEach(() => {
+    anchorRestoreFailures.refs.clear();
+
     inFlightRegistration.registry = undefined;
     inFlightRegistration.runtime = undefined;
     inFlightRegistration.registration = undefined;

@@ -720,8 +720,14 @@ async function discardPreservedAttemptSnapshot(
     withSnapshotConsumers: <T>(
       repoDir: string,
       operation: SnapshotConsumerOperation<T>,
+      resolvedRepoCommonDir?: string,
     ): Promise<T> =>
-      withWorkspaceSnapshotConsumers(registry, repoDir, operation),
+      withWorkspaceSnapshotConsumers(
+        registry,
+        repoDir,
+        operation,
+        resolvedRepoCommonDir,
+      ),
     logPreserve: logWorktreeCleanupPreserve,
   });
 }
@@ -1388,11 +1394,12 @@ async function sweepWorktreeRetentionOnceInStorage(
           referencedArchiveKeys,
           repoDir: scope.repoTop,
           withSnapshotConsumers: scope.repoTop
-            ? (operation) =>
+            ? (operation, resolvedRepoCommonDir) =>
                 withWorkspaceSnapshotConsumers(
                   registry,
                   scope.repoTop!,
                   operation,
+                  resolvedRepoCommonDir,
                 )
             : undefined,
         });
@@ -1405,7 +1412,9 @@ async function sweepWorktreeRetentionOnceInStorage(
         }
       } catch (error) {
         if (error instanceof WorktreeSnapshotPruneError) {
-          snapshotPruneChanged = true;
+          if (error.partialReport.removedFiles > 0) {
+            snapshotPruneChanged = true;
+          }
           const { removedGroups, removedFiles, freedBytes } =
             error.partialReport;
           writeStderrLine(

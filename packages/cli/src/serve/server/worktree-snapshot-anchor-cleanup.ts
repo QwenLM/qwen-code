@@ -7,7 +7,8 @@
 import path from 'node:path';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
-  hasWorktreeSnapshotFileForSession,
+  hasSnapshotFileForSessionInEntries,
+  readSnapshotDirectoryEntries,
   unanchorDetachedSnapshotCommitWithRestore,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import {
@@ -20,27 +21,45 @@ import type { SnapshotConsumerOperation } from '../workspace-runtime-storage.js'
 
 type SnapshotAnchorCleanupLogger = typeof logWorktreeCleanupPreserve;
 
-export async function releaseDetachedSnapshotAnchorIfUnused(params: {
+interface SnapshotAnchorCleanupParams {
   service: Pick<SessionService, 'getWorktreeSessionPathForArchiveState'>;
-  sessionId: string;
   runtimeWorkspaceCwd?: string;
   repoDir?: string;
+  expectedRepoCommonDir?: string;
   withSnapshotConsumers: <T>(
     repoDir: string,
     operation: SnapshotConsumerOperation<T>,
+    resolvedRepoCommonDir?: string,
   ) => Promise<T>;
   logPreserve: SnapshotAnchorCleanupLogger;
-}): Promise<void> {
+}
+
+export async function releaseDetachedSnapshotAnchorIfUnused(
+  params: SnapshotAnchorCleanupParams & { sessionId: string },
+): Promise<void> {
+  const { sessionId, ...rest } = params;
+  await releaseDetachedSnapshotAnchorsIfUnused({
+    ...rest,
+    sessionIds: [sessionId],
+  });
+}
+
+export async function releaseDetachedSnapshotAnchorsIfUnused(
+  params: SnapshotAnchorCleanupParams & { sessionIds: readonly string[] },
+): Promise<void> {
   const {
     service,
-    sessionId,
+    sessionIds,
     runtimeWorkspaceCwd,
     repoDir,
+    expectedRepoCommonDir,
     withSnapshotConsumers,
     logPreserve,
   } = params;
+  const entriesByDir = new Map<string, Promise<readonly string[]>>();
   const inspectSnapshotDirs = async (
     sharedDirs: readonly string[],
+    sessionId: string,
   ): Promise<boolean> => {
     const snapshotDirs = new Set([
       ...(['active', 'archived'] as const).map((state) =>
@@ -54,9 +73,15 @@ export async function releaseDetachedSnapshotAnchorIfUnused(params: {
       await Promise.all(
         [...snapshotDirs].map(async (directory) => {
           try {
-            return await hasWorktreeSnapshotFileForSession(
+            let entries = entriesByDir.get(directory);
+            if (!entries) {
+              entries = readSnapshotDirectoryEntries(directory);
+              entriesByDir.set(directory, entries);
+            }
+            return await hasSnapshotFileForSessionInEntries(
               directory,
               sessionId,
+              await entries,
             );
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -78,62 +103,89 @@ export async function releaseDetachedSnapshotAnchorIfUnused(params: {
     ).some(Boolean);
   };
   if (!runtimeWorkspaceCwd) {
-    if (!(await inspectSnapshotDirs([]))) {
-      logPreserve(
-        sessionId,
-        'runtime workspace cwd is unavailable',
-        'snapshot anchor',
-      );
+    for (const sessionId of sessionIds) {
+      if (!(await inspectSnapshotDirs([], sessionId))) {
+        logPreserve(
+          sessionId,
+          'runtime workspace cwd is unavailable',
+          'snapshot anchor',
+        );
+      }
     }
     return;
   }
   const authorizedRepo = repoDir ?? runtimeWorkspaceCwd;
   for (;;) {
+    entriesByDir.clear();
     let resolveUnassignedIntents: (() => Promise<boolean>) | undefined;
-    let retryForUnassignedIntent = false;
+    const pendingSessions = new Set<string>();
     try {
-      await withWorktreeSnapshotAnchorOp(authorizedRepo, async () => {
-        await withSnapshotConsumers(
-          authorizedRepo,
-          async (sharedDirs, canUnanchor, repositoryState, resolve) => {
-            resolveUnassignedIntents = resolve;
-            if (repositoryState === 'non-git') return;
-            if (sharedDirs === undefined) {
+      await withWorktreeSnapshotAnchorOp(
+        authorizedRepo,
+        async (repoCommonDir) => {
+          if (
+            expectedRepoCommonDir !== undefined &&
+            repoCommonDir !== expectedRepoCommonDir
+          ) {
+            for (const sessionId of sessionIds) {
               logPreserve(
                 sessionId,
-                'shared snapshot directories cannot be enumerated',
+                'snapshot repository identity changed',
                 'snapshot anchor',
               );
-              return;
             }
-            if (!(await inspectSnapshotDirs(sharedDirs))) {
-              if (!canUnanchor()) {
-                retryForUnassignedIntent = true;
+            return;
+          }
+          await withSnapshotConsumers(
+            authorizedRepo,
+            async (sharedDirs, canUnanchor, repositoryState, resolve) => {
+              resolveUnassignedIntents = resolve;
+              if (repositoryState === 'non-git') return;
+              if (sharedDirs === undefined) {
+                for (const sessionId of sessionIds) {
+                  logPreserve(
+                    sessionId,
+                    'shared snapshot directories cannot be enumerated',
+                    'snapshot anchor',
+                  );
+                }
                 return;
               }
-              await unanchorDetachedSnapshotCommitWithRestore(
-                authorizedRepo,
-                sessionId,
-                canUnanchor,
-              );
-            }
-          },
-        );
-      });
-      if (retryForUnassignedIntent) {
+              for (const sessionId of sessionIds) {
+                if (await inspectSnapshotDirs(sharedDirs, sessionId)) continue;
+                if (!canUnanchor()) {
+                  pendingSessions.add(sessionId);
+                  continue;
+                }
+                await unanchorDetachedSnapshotCommitWithRestore(
+                  authorizedRepo,
+                  sessionId,
+                  canUnanchor,
+                );
+              }
+            },
+            repoCommonDir,
+          );
+        },
+      );
+      if (pendingSessions.size > 0) {
         if (await resolveUnassignedIntents?.()) continue;
-        logPreserve(
-          sessionId,
-          'workspace registration or removal is pending',
-          'snapshot anchor',
-        );
+        for (const sessionId of pendingSessions) {
+          logPreserve(
+            sessionId,
+            'workspace registration or removal is pending',
+            'snapshot anchor',
+          );
+        }
       }
     } catch (error) {
       if (isNonGitSnapshotAnchorError(error)) return;
-      logPreserve(sessionId, 'snapshot state is unknown', 'snapshot anchor', {
-        directory: authorizedRepo,
-        error: errorMessage(error),
-      });
+      for (const sessionId of sessionIds) {
+        logPreserve(sessionId, 'snapshot state is unknown', 'snapshot anchor', {
+          directory: authorizedRepo,
+          error: errorMessage(error),
+        });
+      }
     }
     return;
   }

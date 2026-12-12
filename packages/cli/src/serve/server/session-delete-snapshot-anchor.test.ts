@@ -69,8 +69,8 @@ vi.mock(
     return {
       ...actual,
       unanchorDetachedSnapshotCommitWithRestore: vi.fn(),
-      hasWorktreeSnapshotFileForSession: async (
-        ...args: Parameters<typeof actual.hasWorktreeSnapshotFileForSession>
+      hasSnapshotFileForSessionInEntries: async (
+        ...args: Parameters<typeof actual.hasSnapshotFileForSessionInEntries>
       ) => {
         if (cleanupControl.observeAnchorLock) {
           // A premature promise-return would release the checkout lock during
@@ -80,7 +80,7 @@ vi.mock(
             cleanupControl.anchorLockReleases,
           );
         }
-        return actual.hasWorktreeSnapshotFileForSession(...args);
+        return actual.hasSnapshotFileForSessionInEntries(...args);
       },
     };
   },
@@ -553,6 +553,13 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
       }),
     });
     for (const property of ['snapshotPath', 'metaPath'] as const) {
+      fs.copyFileSync(
+        captured[property],
+        path.join(
+          path.dirname(session.sidecarPath),
+          path.basename(captured[property]),
+        ),
+      );
       const renamed = captured[property].replace(
         /\.\d+\.\d+\.worktree-snapshot\./,
         '.older.worktree-snapshot.',
@@ -561,6 +568,15 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
       fs.renameSync(captured[property], renamed);
       captured[property] = renamed;
     }
+    const ownPair = () =>
+      fs
+        .readdirSync(path.dirname(session.sidecarPath))
+        .filter(
+          (entry) =>
+            entry.startsWith(`${session.id}.`) &&
+            entry.includes('.worktree-snapshot.'),
+        );
+    expect(ownPair()).toHaveLength(2);
     const registry = createWorkspaceRegistry([target.runtime, otherRuntime]);
     coordinator = new SessionArchiveCoordinator((repoDir, operation) =>
       withWorkspaceSnapshotConsumers(registry, repoDir, operation),
@@ -595,19 +611,12 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
         runtimeWorkspaceCwd: target.repo,
       }),
     );
+    expect(result.errors).toEqual([]);
     expect(result.removed).toEqual([session.id]);
-    expect(
-      fs
-        .readdirSync(path.dirname(session.sidecarPath))
-        .filter(
-          (entry) =>
-            entry.startsWith(`${session.id}.`) &&
-            entry.includes('.worktree-snapshot.'),
-        ),
-    ).toEqual([]);
     expect(git(target.repo, target.home, 'rev-parse', '--verify', ref)).toBe(
       target.head,
     );
+    expect(ownPair()).toEqual([]);
     git(target.repo, target.home, 'reflog', 'expire', '--expire=now', '--all');
     git(target.repo, target.home, 'gc', '--aggressive', '--prune=now');
     expect(git(target.repo, target.home, 'rev-parse', '--verify', ref)).toBe(

@@ -30,7 +30,6 @@ import {
   anchorDetachedSnapshotCommit,
   selectWorktreeSnapshot,
   verifyRestoredWorktreeSnapshot,
-  type WorktreeSnapshotMeta,
   type WorktreeSnapshotPaths,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import { withWorktreeSnapshotAnchorOp } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
@@ -935,25 +934,37 @@ export async function executeWorktreeCleanup(
     needsSnapshot = true;
   }
   let checkoutMatchesCapture = true;
-  let capturedMeta:
-    | Omit<WorktreeSnapshotMeta, 'version' | 'createdAt'>
-    | undefined;
+
   if (needsSnapshot) {
     try {
-      const meta = await buildWorktreeSnapshotMeta(plan.lockKey, {
-        sessionId,
-        slug: sidecar.slug,
-        baseCommit: sidecar.worktreeBase || sidecar.originalHeadCommit,
-      });
-      capturedMeta = meta;
-      snapshot = await captureWorktreeSnapshot({
-        worktreePath: plan.lockKey,
-        snapshotDir: path.dirname(plan.sidecarPath),
-        meta,
-        worktreeRoot: plan.worktreeRoot,
-      });
-      checkoutMatchesCapture = snapshot.checkoutMatchesCapture;
-      logWorktreeCleanupSnapshot(sessionId, snapshot.snapshotPath);
+      await withWorktreeSnapshotAnchorOp(
+        sidecar.originalCwd,
+        async (repoCommonDir) => {
+          const meta = await buildWorktreeSnapshotMeta(plan.lockKey, {
+            sessionId,
+            slug: sidecar.slug,
+            baseCommit: sidecar.worktreeBase || sidecar.originalHeadCommit,
+          });
+
+          snapshot = await captureWorktreeSnapshot({
+            worktreePath: plan.lockKey,
+            snapshotDir: path.dirname(plan.sidecarPath),
+            meta,
+            worktreeRoot: plan.worktreeRoot,
+          });
+          // Publishing the pair and its anchor under this lock prevents an
+          // orphan/no-plan release from deleting the ref between those steps.
+          if (repoCommonDir !== undefined && meta.branch === '') {
+            await anchorDetachedSnapshotCommit(
+              sidecar.originalCwd,
+              sessionId,
+              meta.headCommit,
+            );
+          }
+          checkoutMatchesCapture = snapshot.checkoutMatchesCapture;
+          logWorktreeCleanupSnapshot(sessionId, snapshot.snapshotPath);
+        },
+      );
     } catch (error) {
       const label =
         error instanceof WorktreeSnapshotBoundExceededError
@@ -1101,15 +1112,6 @@ export async function executeWorktreeCleanup(
       );
       return preserved(undefined, true);
     }
-  }
-  if (snapshot !== undefined && capturedMeta && capturedMeta.branch === '') {
-    await withWorktreeSnapshotAnchorOp(sidecar.originalCwd, () =>
-      anchorDetachedSnapshotCommit(
-        sidecar.originalCwd,
-        sessionId,
-        capturedMeta.headCommit,
-      ),
-    );
   }
   const result = await new GitWorktreeService(sidecar.originalCwd, {
     worktreeRoot: plan.worktreeRoot,

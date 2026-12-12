@@ -705,6 +705,7 @@ export function registerWorkspaceManagementRoutes(
               disposedQuarantines.delete(runtime);
               deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
             },
+            { throwAfterMutation: true },
           );
         } catch (error) {
           failures.push(error);
@@ -2222,6 +2223,7 @@ export function registerWorkspaceManagementRoutes(
               workspaceRegistry.completeDrain(runtime);
               deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
             },
+            { throwAfterMutation: true },
           );
         } catch (err) {
           logCleanupFailure(
