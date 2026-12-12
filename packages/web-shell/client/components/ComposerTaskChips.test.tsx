@@ -12,6 +12,7 @@ import {
   type ComposerChipTask,
 } from '../utils/composerTasks';
 import { I18nProvider } from '../i18n';
+import styles from './ComposerTaskChips.module.css';
 import {
   ComposerTaskChips,
   type ComposerTaskChipsHandle,
@@ -43,6 +44,20 @@ function workflow(
     tokenBudgetTotal: null,
     recentLogs: [],
     pendingApprovalCount: 0,
+  };
+}
+
+function agent(id: string): ComposerChipTask {
+  return {
+    kind: 'agent',
+    id,
+    label: `Agent ${id}`,
+    description: `Agent ${id}`,
+    status: 'running',
+    startTime: 1_000,
+    runtimeMs: 1_000,
+    isBackgrounded: true,
+    subagentType: 'general-purpose',
   };
 }
 
@@ -323,6 +338,85 @@ describe('ComposerTaskChips', () => {
 
     render([workflow('wf-1', 'paused')]);
     expect(chips().map((chip) => chip.textContent)).toEqual(['1 workflow']);
+  });
+
+  function pressEnter(button: HTMLButtonElement) {
+    const runDefault = button.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    // jsdom does not synthesize the native button click on Enter.
+    if (runDefault) {
+      button.click();
+    }
+  }
+
+  it('gates subagent readiness per dropdown row while keeping the aggregate chip enabled', () => {
+    const creating = agent('creating');
+    const ready = agent('ready');
+    const props = {
+      getTaskUnavailableReason: (task: ComposerChipTask) =>
+        task.id === creating.id ? 'subagent.creating' : undefined,
+    };
+    const { onSelectTask } = render([creating, ready], props);
+
+    expect(chips()[0].hasAttribute('aria-disabled')).toBe(false);
+    act(() => chips()[0].click());
+    expect(chips()[0].getAttribute('aria-expanded')).toBe('true');
+    const list = container.querySelector('[data-testid="composer-task-list"]')!;
+    const [creatingRow, readyRow] = list.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    );
+
+    expect(creatingRow.getAttribute('aria-disabled')).toBe('true');
+    expect(creatingRow.title).toBe('Creating…');
+    expect(
+      creatingRow.querySelector(`.${styles.rowLabel}`)?.hasAttribute('title'),
+    ).toBe(false);
+    act(() => creatingRow.focus());
+    expect(document.activeElement).toBe(creatingRow);
+    act(() => creatingRow.click());
+    expect(onSelectTask).not.toHaveBeenCalled();
+    act(() => pressEnter(creatingRow));
+    expect(onSelectTask).not.toHaveBeenCalled();
+    expect(list.isConnected).toBe(true);
+
+    expect(readyRow.hasAttribute('aria-disabled')).toBe(false);
+    act(() => readyRow.click());
+    expect(onSelectTask).toHaveBeenCalledExactlyOnceWith(ready);
+  });
+
+  it('gates subagent readiness on a single-task chip', () => {
+    const task = agent('single');
+    const onSelectTask = vi.fn();
+    const props = {
+      onSelectTask,
+      getTaskUnavailableReason: () => 'subagent.creating',
+    };
+    render([task], props);
+
+    const chip = chips()[0];
+    expect(chip.getAttribute('aria-disabled')).toBe('true');
+    expect(chip.title).toBe('Creating…');
+    act(() => chip.focus());
+    expect(document.activeElement).toBe(chip);
+    act(() => chip.click());
+    expect(onSelectTask).not.toHaveBeenCalled();
+    act(() => pressEnter(chip));
+    expect(onSelectTask).not.toHaveBeenCalled();
+
+    const readyProps = {
+      onSelectTask,
+      getTaskUnavailableReason: () => undefined,
+    };
+    render([task], readyProps);
+    expect(chips()[0].hasAttribute('aria-disabled')).toBe(false);
+    expect(chips()[0].title).toBe(task.label);
+    act(() => chips()[0].click());
+    expect(onSelectTask).toHaveBeenCalledExactlyOnceWith(task, true);
   });
 
   it('opens the task directly when its chip stands for one task', () => {

@@ -1469,9 +1469,22 @@ function mergeTranscriptUpdateMeta(
   ];
   const existingTranscript = extractTranscriptMeta(existingRecord);
   const incomingTranscript = extractTranscriptMeta(incomingRecord);
+  const merged = {
+    ...existingRecord,
+    ...incomingRecord,
+  };
+  const existingReadiness = existingRecord?.['subagentSessionReady'];
+  const incomingReadiness = incomingRecord?.['subagentSessionReady'];
+  if (existingReadiness === true || incomingReadiness === true) {
+    merged['subagentSessionReady'] = true;
+  } else if (existingReadiness === false || incomingReadiness === false) {
+    merged['subagentSessionReady'] = false;
+  } else {
+    delete merged['subagentSessionReady'];
+  }
+
   return {
-    ...(existingRecord ?? {}),
-    ...(incomingRecord ?? {}),
+    ...merged,
     ...(existingTranscript || incomingTranscript || sourceRecordIds.length > 0
       ? {
           qwenTranscript: {

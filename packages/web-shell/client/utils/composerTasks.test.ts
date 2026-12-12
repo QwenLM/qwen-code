@@ -1,18 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  DaemonSessionAgentTaskStatus,
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
   SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
+import type { ACPToolCall, Message } from '../adapters/types';
 import type { ArtifactPanelTab } from '../components/artifacts/ArtifactPanel';
 import { getTranslator } from '../i18n';
 import {
   buildTaskExplainQuestion,
   explainDisplayLabel,
   findComposerTaskTab,
+  findToolCall,
   getComposerTaskChipGroups,
   getRemoteRunChipTasks,
+  indexToolCallsById,
   isComposerTask,
+  resolveAgentTaskTool,
   sessionTabId,
 } from './composerTasks';
 
@@ -24,6 +29,118 @@ const base = {
   startTime: 0,
   runtimeMs: 0,
 };
+
+describe('composer agent tool lookup', () => {
+  const task: DaemonSessionAgentTaskStatus = {
+    ...base,
+    kind: 'agent',
+    isBackgrounded: true,
+    subagentType: 'general-purpose',
+  };
+  const nested: ACPToolCall = {
+    callId: 'nested',
+    toolName: 'agent',
+    status: 'in_progress',
+  };
+  const parent: ACPToolCall = {
+    ...nested,
+    callId: 'parent',
+    subTools: [{ ...nested, callId: 'parent' }, nested],
+  };
+
+  it('finds and indexes tool calls depth-first, keeping the first match', () => {
+    const messages: Message[] = [
+      { id: 'text', role: 'assistant', content: 'Starting work' },
+      { id: 'first', role: 'tool_group', tools: [parent, { ...nested }] },
+      { id: 'later', role: 'tool_group', tools: [{ ...nested }] },
+    ];
+    const index = indexToolCallsById(messages);
+
+    expect([...index.keys()]).toEqual(['parent', 'nested']);
+    expect(index.get('parent')).toBe(parent);
+    expect(index.get('nested')).toBe(nested);
+    expect(findToolCall(messages, 'parent')).toBe(parent);
+    expect(findToolCall(messages, 'nested')).toBe(nested);
+    expect(findToolCall(messages, 'text')).toBeUndefined();
+  });
+
+  it('resolves a task to its transcript tool call', () => {
+    const index = new Map([[nested.callId, nested]]);
+    expect(
+      resolveAgentTaskTool({ ...task, toolUseId: nested.callId }, index),
+    ).toBe(nested);
+  });
+
+  it.each([
+    [undefined, 'task-1'],
+    ['missing', 'missing'],
+  ])('falls back for toolUseId %s', (toolUseId, callId) => {
+    const index = new Map([[task.id, nested]]);
+    expect(resolveAgentTaskTool({ ...task, toolUseId }, index)).toStrictEqual({
+      callId,
+      toolName: 'agent',
+      title: 'Agent: task',
+      status: 'in_progress',
+      args: {
+        description: 'task',
+        subagent_type: 'general-purpose',
+        run_in_background: true,
+      },
+      rawOutput: {
+        type: 'task_execution',
+        subagentName: 'general-purpose',
+        status: 'running',
+      },
+      startTime: 0,
+    });
+  });
+
+  it('preserves the prompt and end time when provided', () => {
+    expect(
+      resolveAgentTaskTool(
+        { ...task, prompt: 'Inspect the output', endTime: 100 },
+        new Map(),
+      ),
+    ).toMatchObject({
+      args: {
+        description: 'task',
+        prompt: 'Inspect the output',
+        subagent_type: 'general-purpose',
+        run_in_background: true,
+      },
+      endTime: 100,
+    });
+  });
+
+  it('omits the subagent type argument when absent', () => {
+    const result = resolveAgentTaskTool(
+      { ...task, subagentType: undefined },
+      new Map(),
+    );
+    expect(result.args).toStrictEqual({
+      description: 'task',
+      run_in_background: true,
+    });
+  });
+
+  it.each([
+    ['running', 'in_progress'],
+    ['paused', 'in_progress'],
+    ['failed', 'failed'],
+    ['completed', 'completed'],
+  ] as const)(
+    'maps fallback status %s to %s while preserving the raw status',
+    (status, toolStatus) => {
+      const result = resolveAgentTaskTool({ ...task, status }, new Map());
+      expect(result.status).toBe(toolStatus);
+      expect(result.rawOutput).toStrictEqual({
+        type: 'task_execution',
+        subagentName: 'general-purpose',
+        status,
+      });
+    },
+  );
+});
 
 describe('isComposerTask', () => {
   it('shows non-agent tasks and excludes agents', () => {
