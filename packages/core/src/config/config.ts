@@ -432,6 +432,7 @@ import {
 } from '../memory/paths.js';
 import {
   type AutoMemoryIndexRead,
+  createLegacyProjectMemoryNoticeSlot,
   readAutoMemoryIndexWithStats,
   readUserAutoMemoryIndexWithStats,
 } from '../memory/store.js';
@@ -3064,6 +3065,7 @@ export class Config {
   // lookup so every agent contributes to the same session budget.
   private readonly toolResultBudget = { bytesWritten: 0 };
   private fileHistoryService: FileHistoryService | undefined;
+  private commitAttributionService = new CommitAttributionService();
   private readonly proxy: string | undefined;
   private cwd: string;
   private readonly explicitIncludeDirectories: string[];
@@ -3221,6 +3223,7 @@ export class Config {
    * with the memory load that discovered them; surfaced by `getWarnings()`.
    */
   private ignoredExtensionRules: string[] = [];
+  private readonly legacyNotice = createLegacyProjectMemoryNoticeSlot();
   private readonly allowedHttpHookUrls: string[];
   private readonly allowPrivateNetworkHooks: boolean;
   private readonly onPersistPermissionRuleCallback: ConfigParameters['onPersistPermissionRule'];
@@ -5383,7 +5386,11 @@ export class Config {
       const owner = this.getProjectMemoryOwner();
       const [managedAutoMemoryIndexRead, userAutoMemoryIndexRead] =
         await Promise.all([
-          readAutoMemoryIndexWithStats(projectRoot, owner).catch((error) => {
+          readAutoMemoryIndexWithStats(
+            projectRoot,
+            owner,
+            this.legacyNotice,
+          ).catch((error) => {
             this.debugLogger.warn('Project memory index read failed', error);
             return null;
           }),
@@ -5397,9 +5404,6 @@ export class Config {
         getUserAutoMemoryIndexPath(),
         userAutoMemoryIndexRead,
       );
-      const managedAutoMemoryIndex =
-        managedAutoMemoryIndexRead?.content ?? null;
-      const userAutoMemoryIndex = userAutoMemoryIndexRead?.content ?? null;
       // Always surface the user-level section so the main assistant knows the
       // dir exists and can route ad-hoc "remember this cross-project" saves
       // there. When empty the prompt builder emits a "MEMORY.md is currently
@@ -5409,7 +5413,7 @@ export class Config {
       const memoryDir = getAutoMemoryRoot(projectRoot, owner);
       const userSection = {
         memoryDir: getUserAutoMemoryRoot(),
-        indexContent: userAutoMemoryIndex,
+        indexContent: userAutoMemoryIndexRead?.content ?? null,
       };
       const teamSection = teamMemoryEnabled
         ? {
@@ -5426,7 +5430,7 @@ export class Config {
       } else {
         const catalog = buildAutoMemoryIndexContext(
           memoryDir,
-          managedAutoMemoryIndex,
+          managedAutoMemoryIndexRead?.content ?? null,
           userSection,
           teamSection,
           this.getModelContextWindowSize(),
@@ -6163,10 +6167,9 @@ export class Config {
     const runtime = this.sessionRestoreRuntime;
     if (!runtime) return;
     this.sessionRestoreRuntime = undefined;
-
     if (runtime.attributionSnapshot) {
       try {
-        CommitAttributionService.getInstance().restoreFromSnapshot(
+        this.getCommitAttributionService().restoreFromSnapshot(
           runtime.attributionSnapshot,
         );
       } catch (error) {
@@ -6331,6 +6334,7 @@ export class Config {
     );
     const extra = [
       ...ruleWarnings,
+      ...this.legacyNotice.warnings,
       ...(memoryContextWarning ? [memoryContextWarning] : []),
       ...(this.getHookSystem()?.getConfigWarnings() ?? []),
     ];
@@ -6488,12 +6492,7 @@ export class Config {
     this.modelAvailabilityService = undefined;
     this.llmClient?.clearBackgroundInteractionPromptIds?.();
     refreshSessionContext(this.sessionId);
-    // The commit-attribution singleton accumulates per-file AI edits
-    // and a session-scoped prompt counter — both stop being meaningful
-    // when the session resets. Without this, pending attributions
-    // from the previous session could attach to a commit in the new
-    // one, and the "N-shotted" PR label would span sessions.
-    CommitAttributionService.resetInstance();
+    this.commitAttributionService = new CommitAttributionService();
     if (this.initialized) {
       logStartSession(
         this,
@@ -11948,6 +11947,10 @@ export class Config {
       }
     }
     return this.fileHistoryService;
+  }
+
+  getCommitAttributionService(): CommitAttributionService {
+    return this.commitAttributionService;
   }
 
   getProxy(): string | undefined {
