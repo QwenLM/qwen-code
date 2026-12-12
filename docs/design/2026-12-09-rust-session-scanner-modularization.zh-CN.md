@@ -51,8 +51,7 @@
 | `src/export.rs`        | `project-export` 流式投影及同模块 Rust 单元测试                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `src/pr_commands.rs`   | `scan-pr-commands` 及同模块 Rust 单元测试                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `src/prompt_time.rs`   | `scan-prompt-time` 末次用户提问时间与前置 SHA-256 双轨扫描及同模块 Rust 单元测试                                                                                                                                                                                                                                                                                                                                                                |
-
-| `src/search_text.rs` | `search-sessions-text` 与 `build-search-text`：上游 #19908 的有界可搜索文本投影与边车缓存 |
+| `src/search_text.rs`   | `search-sessions-text` 与 `build-search-text`：上游 #19908 的有界可搜索文本投影与边车缓存                                                                                                                                                                                                                                                                                                                                                       |
 
 依赖方向严格分层且无环：
 
