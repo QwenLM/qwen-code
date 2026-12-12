@@ -16,6 +16,7 @@ import {
   createLazyVoiceWsConnectionHandler,
   createLazyWorkspaceSkillsStatusProvider,
   mountHostedHarnessRoutes,
+  mountLazyMemoryImportRoutes,
   mountLazyRemoteAccessRoutes,
   mountLazyRoutes,
   mountLazyVoiceRoutes,
@@ -3259,25 +3260,9 @@ export function createServeApp(
   });
 
   // Workspace memory + agents CRUD routes.
-  const memoryImportMount = mountLazyRoutes(app, {
-    match: (req) =>
-      /^\/workspaces\/[^/]+\/memory\/import(?:\/|$)/i.test(req.path),
-    register: async (r, stopSignal) => {
-      const { mountMemoryImportRoutes } = await import('./memory-import.js');
-      if (stopSignal.aborted) return;
-      return mountMemoryImportRoutes(r, {
-        workspaceRegistry,
-        mutate,
-        stopSignal,
-      });
-    },
-  });
-  serveAppLifecycle.addAppDrain(memoryImportMount.stop);
-  void memoryImportMount.ensureLoaded().catch((err: unknown) => {
-    writeStderrLine(
-      `qwen serve: memory-import recovery failed: ${String(err)}`,
-    );
-  });
+  serveAppLifecycle.addAppDrain(
+    mountLazyMemoryImportRoutes(app, { workspaceRegistry, mutate }).stop,
+  );
   mountWorkspaceMemoryRoutes(app, {
     bridge: primaryBridge,
     boundWorkspace: primaryBoundWorkspace,

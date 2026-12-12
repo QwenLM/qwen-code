@@ -256,6 +256,30 @@ describe('createServeApp lazy-route wiring regressions', () => {
     expect(mountSpy.mock.calls[0]?.[1].stopSignal?.aborted).toBe(true);
   });
 
+  it('exposes app.locals.stopMemoryImport so failed-startup disposal stops memory-import without lifecycle close', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-mi-local-'));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+    const stopSpy = vi.fn(async () => {});
+    const mountSpy = vi
+      .spyOn(memoryImportModule, 'mountMemoryImportRoutes')
+      .mockReturnValue(stopSpy);
+
+    const app = createServeApp(baseOpts, undefined, {
+      boundWorkspace: tmpDir,
+      bridge: makeBridge(),
+      primaryWorkspaceTrusted: true,
+    } as never);
+    cleanups.push(() => getServeAppLifecycle(app).close());
+
+    await vi.waitFor(() => expect(mountSpy).toHaveBeenCalledTimes(1));
+    const stopMemoryImport = (app.locals as { stopMemoryImport?: () => void })
+      .stopMemoryImport;
+    expect(typeof stopMemoryImport).toBe('function');
+    stopMemoryImport?.();
+    expect(mountSpy.mock.calls[0]?.[1].stopSignal?.aborted).toBe(true);
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('skips mounting memory-import routes when lifecycle closes before the dynamic import settles', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-mi-early-'));
     cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));

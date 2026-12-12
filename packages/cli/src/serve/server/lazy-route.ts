@@ -27,6 +27,7 @@ import type {
 import type { createVoiceWsConnectionHandler } from '../voice/voice-ws.js';
 import type { RemoteAccessService } from '../remote-access.js';
 import type { registerRemoteAccessRoutes } from '../routes/remote-access.js';
+import type { mountMemoryImportRoutes } from '../memory-import.js';
 
 type VoiceWsHandlerOptions = Parameters<
   typeof createVoiceWsConnectionHandler
@@ -36,6 +37,10 @@ type RemoteAccessServiceOptions = ConstructorParameters<
   typeof RemoteAccessService
 >[0];
 type RemoteAccessRouteDeps = Parameters<typeof registerRemoteAccessRoutes>[1];
+type MemoryImportRouteDeps = Omit<
+  Parameters<typeof mountMemoryImportRoutes>[1],
+  'stopSignal'
+>;
 
 type RealWorkspaceSkillsStatusProvider = ReturnType<
   typeof createWorkspaceSkillsStatusProvider
@@ -674,4 +679,32 @@ export function mountLazyRemoteAccessRoutes(
       };
     },
   });
+}
+
+/**
+ * Lazily mounts `/workspaces/:workspace/memory/import` while still kicking
+ * startup recovery asynchronously, exposing `app.locals.stopMemoryImport`, and
+ * draining in-flight recovery/import work on shutdown.
+ */
+export function mountLazyMemoryImportRoutes(
+  app: Application,
+  deps: MemoryImportRouteDeps,
+): LazyRouteHandle {
+  const handle = mountLazyRoutes(app, {
+    match: (req) =>
+      /^\/workspaces\/[^/]+\/memory\/import(?:\/|$)/i.test(req.path),
+    register: async (router, stopSignal) => {
+      const { mountMemoryImportRoutes } = await import('../memory-import.js');
+      if (stopSignal.aborted) return;
+      return mountMemoryImportRoutes(router, { ...deps, stopSignal });
+    },
+  });
+  (app.locals as { stopMemoryImport?: () => void }).stopMemoryImport =
+    handle.stopSync;
+  void handle.ensureLoaded().catch((err: unknown) => {
+    writeStderrLine(
+      `qwen serve: memory-import recovery failed: ${String(err)}`,
+    );
+  });
+  return handle;
 }
