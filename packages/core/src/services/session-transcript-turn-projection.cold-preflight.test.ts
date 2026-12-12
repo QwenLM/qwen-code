@@ -923,6 +923,46 @@ describe('session-transcript-turn-projection cold preflight and guard witnesses'
   );
 
   it.skipIf(!resolveSessionScanner())(
+    'admits a cold transcript with empty deletedTelemetry arrays in the tail window',
+    async () => {
+      await fs.writeFile(
+        filePath,
+        `${[
+          makeRecord({
+            uuid: 'dte-u1',
+            parentUuid: null,
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'root prompt' }] },
+          }),
+          makeRecord({
+            uuid: 'dte-empty',
+            parentUuid: 'dte-u1',
+            type: 'system',
+            subtype: 'ui_telemetry',
+            deletedTelemetryPromptIds: [],
+            deletedTelemetryAgentLaunchIds: [],
+          }),
+        ].join('\n')}\n`,
+        'utf8',
+      );
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+      const counter = countCompactSpawns();
+      const events: TurnProjectionModeEvent[] = [];
+      setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+        events.push(event),
+      );
+      const page = await newTrustedReader().readTurnIndexPage(SESSION_ID);
+      expect(events.map((event) => event.mode)).toEqual(['compact_cold']);
+      expect(counter.compactSpawns()).toBe(1);
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+      await forceDenseOracle();
+      expect(page).toEqual(
+        await newDenseOracleReader().readTurnIndexPage(SESSION_ID),
+      );
+    },
+  );
+
+  it.skipIf(!resolveSessionScanner())(
     'keeps warm incremental extension serving under tight heap budget while cold construction still rejects',
     async () => {
       await fs.writeFile(
