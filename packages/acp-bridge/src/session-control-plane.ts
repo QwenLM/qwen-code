@@ -12860,9 +12860,9 @@ export function createSessionControlPlane(
       // but keeps the grace-hold stamp alive so the session survives the
       // subscribe → drain → detach cycle. `detachClient` re-arms the timer
       // for the remaining window once the last subscriber drops. Only cancel
-      // after subscribe succeeds so a failed subscribe preserves the pending
-      // close.
-      cancelPromptSettledTimer(entry);
+      // after subscribe succeeds, and never during a close probe: a refused
+      // probe leaves the session live with no path to re-arm the timer.
+      if (!entry.activeWorkCloseInFlight) cancelPromptSettledTimer(entry);
       if (!subOpts?.snapshot) return raw;
 
       // A5: wrap the iterator to inject a synthetic `session_snapshot`
