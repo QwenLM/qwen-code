@@ -143,6 +143,7 @@ export {
 } from './sse.js';
 export {
   appendLocalUserTranscriptMessage,
+  updateLocalUserTranscriptMessage,
   createDaemonToolPreview,
   createDaemonToolResultPreview,
   createDaemonTranscriptState,
