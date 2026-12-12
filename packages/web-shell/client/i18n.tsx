@@ -1372,11 +1372,13 @@ const EN: Messages = {
     'This view can only send to and open sessions in its workspace.',
   'send.remoteSessionUnavailable': (v) =>
     `This sub-session runs on the linked daemon "${v?.['name'] ?? ''}". Connect this browser to that daemon to open it.`,
-  'send.missingMessage':
-    'Add the message after the options: /send [--workspace <name>] [--session-id <id>] <message>',
+  'send.daemonUnavailable':
+    'To use /send --daemon, update Web Shell, the SDK and the sending daemon.',
+  'send.missingMessage': 'Add a message after the /send options.',
   'send.missingValue': (v) => `${v?.option ?? ''} needs a value`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} is given twice`,
-  'send.option.workspace': 'Workspace to send to (default: this one)',
+  'send.option.daemon': 'Linked daemon name (requires --workspace)',
+  'send.option.workspace': 'Workspace to send to',
   'send.option.sessionId': 'Session to send to (default: a new one)',
   'at.category.mcpResources': 'MCP resources',
   'at.category.mcpResources.description': 'Reference MCP server resources',

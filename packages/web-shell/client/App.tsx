@@ -181,6 +181,7 @@ import {
   SESSION_LIST_PAGE_SIZE,
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
   SESSION_SIDE_TASK_FEATURE,
+  SESSION_SUB_SESSION_SEND_DAEMON_FEATURE,
   SESSION_SUB_SESSION_SEND_FEATURE,
   SESSION_TRANSCRIPT_PAGINATION_FEATURE,
   WEB_SHELL_SESSION_SOURCE_TYPE,
@@ -6241,6 +6242,13 @@ export function App({
     workspaceContextActive &&
     connection.capabilities?.features.includes(
       SESSION_SUB_SESSION_SEND_FEATURE,
+    ) === true;
+  const sendDaemonAvailable =
+    sendCommandAvailable &&
+    !lockedWorkspaceCwd &&
+    workspace.client.supportsLinkedSubSessionSend === true &&
+    connection.capabilities?.features.includes(
+      SESSION_SUB_SESSION_SEND_DAEMON_FEATURE,
     ) === true;
   const sideTaskRestoreAvailable =
     sideTasksAvailable &&
@@ -12921,6 +12929,7 @@ export function App({
     });
     const callerSessionId = connection.sessionId;
     return createSendArgumentCompleter({
+      allowDaemon: sendDaemonAvailable,
       workspaces,
       currentWorkspaceCwd: callerCwd,
       resolveWorkspace: (value) => resolveSendWorkspace(sendWorkspaces, value),
@@ -12935,18 +12944,21 @@ export function App({
                 detail: session.sessionId.slice(0, 8),
               }))
           : undefined,
-      optionDetail: (option) =>
-        t(
+      optionDetail: (option) => {
+        if (option === '--daemon') return t('send.option.daemon');
+        return t(
           option === '--workspace'
             ? 'send.option.workspace'
             : 'send.option.sessionId',
-        ),
+        );
+      },
     });
   }, [
     connection.sessionId,
     connection.workspaceCwd,
     lockedWorkspaceCwd,
     sendCommandAvailable,
+    sendDaemonAvailable,
     sendCompletionCwd,
     sendCompletionSessions,
     sendWorkspaces,
@@ -12957,9 +12969,12 @@ export function App({
       let next: string | undefined;
       if (sendCommandAvailable && /^\/send\s/.test(text)) {
         const named = getSendWorkspace(text.slice('/send'.length));
-        const cwd = named
-          ? resolveSendWorkspace(sendWorkspaces, named)
-          : connection.workspaceCwd;
+        const cwd =
+          named === null
+            ? undefined
+            : named
+              ? resolveSendWorkspace(sendWorkspaces, named)
+              : connection.workspaceCwd;
         // Only a workspace it knows; a half-typed name lists nothing.
         next =
           (!lockedWorkspaceCwd || cwd === lockedWorkspaceCwd) &&
@@ -12987,12 +13002,21 @@ export function App({
       const callerSessionId = connection.sessionId;
       const callerCwd = connection.workspaceCwd;
       if (!callerSessionId || !callerCwd) return;
-      const workspaceCwd =
-        command.workspace === undefined
+      const linked = command.daemon !== undefined;
+      const workspaceCwd = linked
+        ? command.workspace
+        : command.workspace === undefined
           ? callerCwd
           : resolveSendWorkspace(sendWorkspaces, command.workspace);
-      if (lockedWorkspaceCwd && workspaceCwd !== lockedWorkspaceCwd) {
+      if (
+        lockedWorkspaceCwd &&
+        (linked || workspaceCwd !== lockedWorkspaceCwd)
+      ) {
         pushToast('error', t('send.workspaceLocked'));
+        return;
+      }
+      if (linked && !sendDaemonAvailable) {
+        pushToast('error', t('send.daemonUnavailable'));
         return;
       }
       const owner = sessionOwnerGuard.capture();
@@ -13011,7 +13035,7 @@ export function App({
             !owner.isCurrent() ||
             sessionWriteBlockedRef.current ||
             isCurrentDraft?.() === false ||
-            (currentLock && workspaceCwd !== currentLock)
+            (currentLock && (linked || workspaceCwd !== currentLock))
           )
             return;
         }
@@ -13030,7 +13054,10 @@ export function App({
           callerSessionId,
           {
             prompt: command.message,
-            ...(workspaceCwd !== callerCwd ? { workspace: workspaceCwd } : {}),
+            ...(linked ? { daemon: command.daemon } : {}),
+            ...(linked || workspaceCwd !== callerCwd
+              ? { workspace: workspaceCwd }
+              : {}),
             ...(command.sessionId
               ? { targetSessionId: command.sessionId }
               : {}),
@@ -13038,10 +13065,12 @@ export function App({
           connection.clientId,
         );
         commitAccepted?.();
-        sessionCatalogController.sessionCreated(
-          result.workspaceCwd ?? callerCwd,
-          result.sessionId,
-        );
+        if (!linked) {
+          sessionCatalogController.sessionCreated(
+            result.workspaceCwd ?? callerCwd,
+            result.sessionId,
+          );
+        }
         if (owner.isCurrent()) {
           setSubSessionTasksRefresh((value) => value + 1);
         }
@@ -13068,6 +13097,7 @@ export function App({
       lockedWorkspaceCwd,
       onSubmitBefore,
       pushToast,
+      sendDaemonAvailable,
       sendWorkspaces,
       sessionCatalogController,
       sessionOwnerGuard,
@@ -23626,7 +23656,11 @@ export function App({
             runVisibleRecap();
             return true;
           }
-          if (cmd === 'send' && sendCommandAvailable) {
+          if (
+            cmd === 'send' &&
+            (sendCommandAvailable ||
+              getSendWorkspace(text.slice(match[0].length)) === null)
+          ) {
             if (!requireActiveSessionForLocalCommand()) return false;
             if (images?.length || files?.length) {
               pushToast('error', t('send.noAttachments'));
@@ -25783,6 +25817,7 @@ export function App({
           sideTaskAvailable: sideTasksAvailable,
           subscriptionAvailable,
           sendAvailable: sendCommandAvailable,
+          sendDaemonAvailable,
         }),
         [...additionalSlashCommands],
       ),
@@ -25835,6 +25870,7 @@ export function App({
     loadedSkills,
     pendingSessionContext,
     sendCommandAvailable,
+    sendDaemonAvailable,
     sideTasksAvailable,
     t,
     useWorkspaceSkillSnapshot,
@@ -26291,7 +26327,9 @@ export function App({
       const [text, images, files, commit, metadata] = args;
       if (
         !collaborationAvailable ||
-        (sendCommandAvailable && /^\/send(?:\s|$)/i.test(text))
+        (/^\/send(?:\s|$)/i.test(text) &&
+          (sendCommandAvailable ||
+            getSendWorkspace(text.slice('/send'.length)) === null))
       ) {
         return handleEditorSubmit(...args);
       }

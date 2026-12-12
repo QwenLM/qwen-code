@@ -14,6 +14,7 @@ export interface SendCompletionChoice {
 }
 
 export interface SendCompletionSources {
+  allowDaemon?: boolean;
   /** `--workspace` choices; `value` is what the command resolves to `cwd`. */
   workspaces: ReadonlyArray<SendCompletionChoice & { cwd: string }>;
   /** The workspace `/send` targets without `--workspace`. */
@@ -37,7 +38,7 @@ function unquote(token: string): string {
 }
 
 function quoteIfNeeded(value: string): string {
-  return /\s/.test(value) ? `"${value}"` : value;
+  return /^--|\s/.test(value) ? `"${value}"` : value;
 }
 
 /**
@@ -74,6 +75,8 @@ export function createSendArgumentCompleter(
     }
 
     let choices: readonly SendCompletionChoice[] | undefined;
+    if (pending && (pending === '--daemon' || used.has('--daemon')))
+      return null;
     if (pending === '--workspace') {
       choices = sources.workspaces;
     } else if (pending === '--session-id') {
@@ -85,13 +88,14 @@ export function createSendArgumentCompleter(
       choices = sources.sessionsFor(cwd);
     } else {
       if (typed && !typed.startsWith('-')) return null;
-      choices = SEND_COMMAND_OPTIONS.filter((option) => !used.has(option)).map(
-        (option) => ({
-          value: option,
-          label: option,
-          detail: sources.optionDetail(option),
-        }),
-      );
+      choices = SEND_COMMAND_OPTIONS.filter(
+        (option) =>
+          !used.has(option) && (option !== '--daemon' || sources.allowDaemon),
+      ).map((option) => ({
+        value: option,
+        label: option,
+        detail: sources.optionDetail(option),
+      }));
     }
     if (!choices) return null;
 
@@ -109,7 +113,7 @@ export function createSendArgumentCompleter(
         id: `${pending ?? 'option'}:${choice.value}`,
         label: choice.label,
         ...(choice.detail ? { detail: choice.detail } : {}),
-        apply: `${prefix}${quoteIfNeeded(choice.value)} `,
+        apply: `${prefix}${pending ? quoteIfNeeded(choice.value) : choice.value} `,
       }),
     );
     return {

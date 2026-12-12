@@ -4666,7 +4666,7 @@ independent per-thread conversations, create sessions with
 
 ### `POST /session/:id/sub-sessions`
 
-A person sends a prompt from the page of session `:id` to a new session or any existing one, in its own workspace or another registered one (capability `session_sub_session_send`). The daemon runs it as a `sent` launch of `create_sub_session` with `:id` as the caller: the same trust and cap checks, and the same completion notification, which `:id` takes as a turn of its own. Unlike the tool, picking the workspace is the approval, so nothing is asked separately; the target keeps its own approval mode; and the delegation depth limit does not apply. As with the tool, any session but `:id` itself can be the target, keeping its own parent and source.
+A person sends a prompt from the page of session `:id` using `session_sub_session_send`. A send queues a turn and reports its result to the open session. On the same daemon, a person can select any other active session in a trusted workspace or start a new session. Choosing the workspace approves that local send, the target keeps its own approval mode and the delegation depth limit does not apply.
 
 ```bash
 curl -X POST http://127.0.0.1:4170/session/$SID/sub-sessions \
@@ -4676,16 +4676,36 @@ curl -X POST http://127.0.0.1:4170/session/$SID/sub-sessions \
 ```
 
 - `prompt` (required): non-empty, at most the `create_sub_session` prompt limit.
-- `workspace`: a registered, trusted workspace path or id. Absent means the caller's own workspace.
-- `targetSessionId`: an existing session to send to instead of starting a new one. Pass `workspace` too when it lives in another workspace.
+- `daemon` names a link configured on the sending daemon. Omit it for a local send.
+- `workspace` names a trusted workspace by path or ID. A linked send requires a workspace on the target daemon. A local send defaults to the caller's workspace.
+- `targetSessionId` requests a follow-up. On a linked daemon, use the full UUID of a child started with the same grant and caller session.
 
-The response carries `sessionId`, `workspaceCwd` when the session runs in another workspace, and `taskId` when the completion's task id is not the session id (a follow-up). Errors: `400` (`invalid_sub_session_prompt`, `invalid_sub_session_workspace`, `invalid_sub_session_target`), `409 sub_session_send_refused` with the launcher's reason (an untrusted or unknown workspace, an unknown session, `:id` itself as the target, a cap, or a caller that does not record its chat), `501 sub_session_send_unavailable` for a session whose runtime cannot start sub-sessions, and the usual owner-route errors (standalone sessions are refused).
+Before sending `daemon`, check that the sending daemon advertises `session_sub_session_send_daemon` in `GET /capabilities`. Older daemons can ignore the field and send locally. Use a TypeScript SDK that supports the option. Its `sendToSubSession` method checks the capability on each remote send. The target daemon applies the caller's approval mode and its own limits as for a linked tool call. Only the caller records that a person initiated the send.
 
-While the target runs, the send is listed in `GET /session/:id/tasks?includeSubSessions=true`.
+```ts
+const destination = { daemon: 'devbox', workspace: '/work/other' };
+const first = await client.sendToSubSession(sessionId, {
+  ...destination,
+  prompt: 'Summarize the open issues',
+});
+await client.sendToSubSession(sessionId, {
+  ...destination,
+  targetSessionId: first.sessionId,
+  prompt: 'Group them by priority',
+});
+```
+
+The `202` response includes `sessionId`, the destination `workspaceCwd` for cross-workspace sends and a distinct `taskId` for a follow-up. A linked send always returns `daemonLink`, `workspaceId`, `workspaceCwd`, `workspaceGeneration`, `sessionId` and `taskId`. The first task ID equals the child session ID. Use the task ID to match each subsequent notification to its turn.
+
+Malformed inputs return `400` with `invalid_sub_session_prompt`, `invalid_sub_session_daemon`, `invalid_sub_session_workspace` or `invalid_sub_session_target`. A refused launch returns `409 sub_session_send_refused` with the reason. A runtime that cannot start sub-sessions returns `501 sub_session_send_unavailable`. The usual owner checks apply, including the restriction on standalone sessions. If the connection drops, the target may already have received the prompt. Check its session before sending again.
+
+Use `GET /session/:id/tasks?includeSubSessions=true&includeRemoteSubSessions=true` to include linked sends. Omitting `includeRemoteSubSessions` keeps the list local.
 
 A destination workspace using the `consensus` permission policy returns `409 sub_session_send_refused` before launching work. Send the message directly from the destination session to use its consensus approvals.
 
-The message is written to `:id`'s conversation as an `agent_mention` record whose `_meta.qwenAgentMessage.sentTo` is `{ sessionId, workspaceCwd, title? }` (the target), without starting a turn. When the target's turn settles, `:id` receives the completion notification and runs a turn in which its model tells the person what the target replied; the notification's label is `<workspace> · <title>`, and `backgroundTask.fromSession` identifies `{ sessionId, workspaceCwd }` for the target. The prompt the target receives carries `{ type: "source", sessionId, workspaceCwd, title? }` (the caller) among `_meta.inputAnnotations` on its `user_message_chunk`, live and on replay; the model's `create_sub_session` launches carry it too. The TypeScript SDK exposes the sender on normalized delta metadata as `sourceAnnotation` and keeps `inputAnnotations` for reference annotations.
+The caller records an `agent_mention` with `_meta.qwenAgentMessage.sentTo` containing `{ sessionId, workspaceCwd, title? }` without starting a turn. A linked destination's title includes the link name. When the target finishes, the caller receives a completion notification and runs a turn to relay the response. Local notifications use `backgroundTask.fromSession` to identify the target. Linked notifications use a remote session link with the workspace ID and generation.
+
+The target receives the caller's `{ type: "source", sessionId, workspaceCwd, title? }` among `_meta.inputAnnotations` on its `user_message_chunk`, live and on replay. The model's `create_sub_session` launches carry it too. The TypeScript SDK exposes the sender on normalized delta metadata as `sourceAnnotation` and keeps `inputAnnotations` for reference annotations.
 
 ### `DELETE /session/:id`
 

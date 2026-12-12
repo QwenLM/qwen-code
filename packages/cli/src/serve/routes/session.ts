@@ -74,6 +74,8 @@ import {
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { SubSessionLauncher } from '../create-sub-session.js';
+import { DaemonLinkError } from '../daemon-link-client.js';
+import { DAEMON_LINK_LABEL } from '../daemon-link-grants.js';
 import {
   normalizeSessionArtifactListFilter,
   type SessionArtifactInput,
@@ -7462,9 +7464,20 @@ export function registerSessionRoutes(
           });
           return;
         }
+        const daemon = body['daemon'];
+        if (
+          daemon !== undefined &&
+          (typeof daemon !== 'string' || !DAEMON_LINK_LABEL.test(daemon))
+        ) {
+          res.status(400).json({
+            code: 'invalid_sub_session_daemon',
+            error: '`daemon` must be a daemon link name',
+          });
+          return;
+        }
         const workspace = body['workspace'];
         if (
-          workspace !== undefined &&
+          (daemon !== undefined || workspace !== undefined) &&
           (typeof workspace !== 'string' ||
             workspace.trim().length === 0 ||
             workspace.length > MAX_SUB_SESSION_WORKSPACE_CHARS ||
@@ -7480,11 +7493,16 @@ export function registerSessionRoutes(
         const targetSessionId = body['targetSessionId'];
         if (
           targetSessionId !== undefined &&
-          !isValidCronTaskRoutingId(targetSessionId)
+          (daemon !== undefined
+            ? parseCallerSuppliedSessionId(targetSessionId).kind !== 'valid'
+            : !isValidCronTaskRoutingId(targetSessionId))
         ) {
           res.status(400).json({
             code: 'invalid_sub_session_target',
-            error: `\`targetSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
+            error:
+              daemon !== undefined
+                ? '`targetSessionId` must be the full remote session UUID'
+                : `\`targetSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
           });
           return;
         }
@@ -7507,16 +7525,17 @@ export function registerSessionRoutes(
           result = await launcher.launchForPerson({
             callerSessionId: sessionId,
             prompt: prompt.trim(),
+            ...(daemon !== undefined ? { daemon } : {}),
             ...(typeof workspace === 'string' ? { workspace } : {}),
             ...(typeof targetSessionId === 'string'
               ? { sessionId: targetSessionId }
               : {}),
           });
         } catch (error) {
-          // The launcher refuses with plain errors (untrusted or unknown
-          // workspace, an unknown target, caps), written for the person.
-          // Typed errors keep their usual status.
-          if (!(error instanceof Error) || error.constructor !== Error) {
+          if (
+            !(error instanceof DaemonLinkError) &&
+            (!(error instanceof Error) || error.constructor !== Error)
+          ) {
             throw error;
           }
           res.status(409).json({
@@ -7527,6 +7546,13 @@ export function registerSessionRoutes(
         }
         res.status(202).json({
           sessionId: result.sessionId,
+          ...(result.daemonLink !== undefined
+            ? {
+                daemonLink: result.daemonLink,
+                workspaceId: result.workspaceId,
+                workspaceGeneration: result.workspaceGeneration,
+              }
+            : {}),
           ...(result.workspaceCwd !== undefined
             ? { workspaceCwd: result.workspaceCwd }
             : {}),
