@@ -48,10 +48,12 @@ that only edits the event arrays would be undone by the next re-injection.
   hook-system consumption of `hooks.disabled`, the core `hookKey` export, and
   the core health check). It does not modify the CLI `commands/hooks.tsx` or
   the TUI `/hooks` dialog (PR 3).
-- This PR compiles and passes its gates on current `origin/main` alone. The
-  serve-layer `hookKey` and health modules therefore implement the shared
-  contract locally; once PR 1 lands they can be replaced by the core exports
-  without a wire change.
+- PR 1 (`#19955`) has since landed on `main`, so `hooks.disabled` enforcement
+  (`settingsDisabled`), `autoMuted`, and live `disableAllHooks` hot toggling
+  are active end-to-end. Serve-layer health enrichment reuses child-computed
+  health when `?includeHealth=true` is requested (while sanitizing resolved
+  env secrets from `health.message`) and enforces `HookRegistry` scope
+  isolation (`workspace` `hooks.disabled` applies only to `project` hooks).
 - Recent per-hook execution error summaries (`errorCount` / `lastError` /
   `lastErrorAt`) are optional in the contract. The daemon has no per-hook
   execution error aggregation today (execution outcomes live in the transcript
@@ -172,11 +174,19 @@ follow the same failure semantics as the sibling qualified settings routes.
 
 `PATCH …/hooks/state` accepts:
 
-- `disableAllHooks: boolean` + `scope` — writes the top-level key. Live configs
-  capture it at startup, so the response is `reloaded: false` with
-  `requiresRestart: true`, even if the hook maps reload successfully;
+- `disableAllHooks: boolean` + `scope` — writes the top-level key and applies
+  `Config.setDisableAllHooks` during live reload (landed in PR 1 `#19955`).
+  Returns `reloaded: true` when live runtimes apply the toggle, or
+  `reloaded: false, requiresRestart: true` on a cold daemon or when a locked
+  runtime refuses the live change;
 - primary workspace writes require trust (403 otherwise). The approval hash
-  excludes only the management list, not any executable definitions;
+  excludes only non-executable disable metadata (`hooks.disabled` and per-hook
+  `enabled`), not any executable definitions;
+- `GET /workspace/hooks` and `GET /workspaces/:workspace/hooks` return
+  `writable: false` whenever write routes are omitted (for example under
+  `experimentalPairedEngines`), locking write controls in the dialog. For
+  `user`-scope writes, cold siblings (`SessionNotFoundError`) do not downgrade
+  a live reload to `reloaded: false`;
 - `disable: string[]` / `enable: string[]` + `scope` — adds/removes `hookKey`s
   in `hooks.disabled` (dedup, order-preserving; enabling removes the key).
   A batch disable of every broken hook is the same call with the broken keys.
@@ -257,8 +267,8 @@ from each. Event publication failures are logged.
   button targets only enabled, writable broken hooks and hides if none qualify;
 - filter chips: all / broken / disabled / user / project;
 - per-hook card: health badge (`ok` / `warning` / `broken` with the reason
-  copy), an enable/disable Switch writing `hooks.disabled` (with a note that
-  the list is recorded now and enforced once the hooks-core PR lands), and a
+  copy), an enable/disable Switch writing `hooks.disabled` (persisted beside
+  the event arrays so external re-injection cannot re-enable it), and a
   delete button for `user` / `project` entries with an AlertDialog
   confirmation stating permanent removal from settings and the target scope;
 - user-scope writes go through the primary route, workspace-scope writes
@@ -311,9 +321,10 @@ New interactive copy is available in EN, zh-CN, zh-TW, ru and ar.
   (falling back to the daemon process PATH when unavailable), which can still
   differ from a custom hook shell environment; verdicts are advisory
   diagnostics, never a guarantee about execution.
-- Before PR 1 lands, the persisted `hooks.disabled` is reflected in the UI by
-  the serve overlay but is not yet consumed by the core hook system; live
-  execution follows PR 1. The reload call is forward-compatible.
+- PR 1 (`#19955`) is now merged on `main`, so `hooks.disabled` enforcement
+  and live `disableAllHooks` hot toggling take effect immediately on live
+  sessions; only cold daemons or policy-locked sessions report
+  `requiresRestart: true`.
 - The app registers the management dialog at startup. Extracting the tab-stop
   helper keeps `App.tsx` below its tightened size ceiling.
 
@@ -340,9 +351,9 @@ New interactive copy is available in EN, zh-CN, zh-TW, ru and ar.
    qualified surface refuses user scope with 400 and never touches the global
    file.
 3. The persisted disable list survives re-injection of the original entry into
-   the event array (the list lives beside the event arrays). Execution-level
-   enforcement lands with PR 1; until then the UI copy states that the list is
-   recorded but not enforced.
+   the event array (the list lives beside the event arrays) and is enforced by
+   the core hook registry (with `workspace` `hooks.disabled` scoped strictly
+   to `project` hooks).
 4. Deleting one hook leaves its siblings, other settings, and raw secrets
    intact; an empty definition is cleaned up.
 5. A write returns `reloaded` truthfully and emits `settings_changed`; a cold
@@ -585,8 +596,10 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
 
 ## Follow-up
 
-- PR 1: core consumption of `hooks.disabled`, core `hookKey`/health exports;
-  afterwards the serve contract module delegates to core.
+- PR 1 (`#19955`, merged): core consumption of `hooks.disabled`, core
+  `hookKey`/health exports, and live `disableAllHooks` hot toggling; the serve
+  health probe can be further consolidated onto core's health helper in a
+  subsequent cleanup if desired.
 - PR 3: CLI TUI parity using the same contract.
 - Per-hook execution error aggregation, if wanted, needs a daemon-side store
   fed by hook-lifecycle telemetry (out of scope here).

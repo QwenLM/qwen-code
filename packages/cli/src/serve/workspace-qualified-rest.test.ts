@@ -844,7 +844,7 @@ describe('workspace-qualified core REST', () => {
         h.secondaryWorkspaceService.getWorkspaceHooksStatus,
       ).toHaveBeenCalledWith(
         expect.objectContaining({ workspaceCwd: h.secondaryCwd }),
-        { HOOK_BIN: '/secondary' },
+        { includeHealth: false, environment: { HOOK_BIN: '/secondary' } },
       );
       const tools = await request(h.app)
         .get(`/workspaces/${encodeURIComponent(h.secondaryId)}/tools`)

@@ -180,7 +180,12 @@ async function reloadAndPublish(
   const primaryOutcome = await reloadLiveHooks(target.bridge, target.workspace);
   publishHooksChanged(target.bridge, scopeLabel, clientId);
   if (scope !== SettingScope.User) return primaryOutcome === 'reloaded';
-  const siblings = registry.listAll().filter((runtime) => !runtime.primary);
+  const siblings = registry
+    .listAll()
+    .filter(
+      (runtime) =>
+        !runtime.primary && !runtime.routeFileSystemFactory?.sshWorkspace,
+    );
   const siblingOutcomes = await Promise.all(
     siblings.map(async (runtime) => {
       const outcome = await reloadLiveHooks(
@@ -308,10 +313,10 @@ export function registerWorkspaceHooksRoutes(
     );
     res.status(200).json({
       scope: scope === SettingScope.User ? 'user' : 'workspace',
-      // Registry reload cannot change the constructor-only master switch.
-      ...(disableAllHooks === undefined
-        ? { reloaded }
-        : { reloaded: false, requiresRestart: true }),
+      reloaded,
+      ...(disableAllHooks !== undefined && !reloaded
+        ? { requiresRestart: true }
+        : {}),
     });
   };
 

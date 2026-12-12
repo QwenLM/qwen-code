@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
@@ -92,8 +93,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
      * their own window.
      */
     public static final Duration MIN_V3_RESULT_WINDOW = Duration.ofSeconds(1);
-    private static final Duration DEFAULT_V3_RESULT_WINDOW =
-            Duration.ofMinutes(30);
+    private static final Duration DEFAULT_V3_RESULT_WINDOW = Duration.ofMinutes(30);
 
     private final HarnessSessionResolver sessionResolver;
     private RuntimeExtensionCommandVerifier extensionCommandVerifier;
@@ -132,8 +132,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         bindingProvisioning.configureTracer(tracer);
     }
 
-    public RuntimeBindingRecord findLatestBindingByHarnessSession(
-            String tenantId, String harnessSessionId) {
+    public void configureMetrics(ManagedMetrics metrics) {
+        bindingProvisioning.tracing().configureMetrics(metrics);
+    }
+
+    public RuntimeBindingRecord findLatestBindingByHarnessSession(String tenantId, String harnessSessionId) {
         return bindingRegistry.findLatestBindingByHarnessSession(tenantId, harnessSessionId, true);
     }
 
@@ -145,24 +148,17 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
      * while it can never warm a retry, so the repair-for-warmth read
      * above stays READY-only.
      */
-    public RuntimeBindingRecord findLatestBindingByHarnessSessionAnyState(
-            String tenantId, String harnessSessionId) {
+    public RuntimeBindingRecord findLatestBindingByHarnessSessionAnyState(String tenantId, String harnessSessionId) {
         return bindingRegistry.findLatestBindingByHarnessSession(tenantId, harnessSessionId, false);
     }
 
-    public RuntimeBrokerService(HarnessSessionResolver sessionResolver,
-            RuntimeProvisioner provisioner, RuntimeTransport transport,
-            RuntimeBindingRepository bindingRepository,
-            RuntimeSessionRepository sessionRepository,
-            ToolExecutionRepository executionRepository,
-            String brokerOwnerId, Duration operationLeaseDuration,
-            Duration dispatchLeaseDuration) {
-        this(sessionResolver, provisioner, transport, bindingRepository,
-                sessionRepository, executionRepository, brokerOwnerId,
-                operationLeaseDuration, dispatchLeaseDuration, null,
-                DEFAULT_V3_RESULT_WINDOW, Clock.systemUTC(),
-                () -> UUID.randomUUID().toString(), newScheduler(),
-                newRenewalScheduler());
+    public RuntimeBrokerService(HarnessSessionResolver sessionResolver, RuntimeProvisioner provisioner,
+            RuntimeTransport transport, RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository, ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration operationLeaseDuration, Duration dispatchLeaseDuration) {
+        this(sessionResolver, provisioner, transport, bindingRepository, sessionRepository, executionRepository,
+                brokerOwnerId, operationLeaseDuration, dispatchLeaseDuration, null, DEFAULT_V3_RESULT_WINDOW,
+                Clock.systemUTC(), () -> UUID.randomUUID().toString(), newScheduler(), newRenewalScheduler());
     }
 
     public RuntimeBrokerService(HarnessSessionResolver sessionResolver,

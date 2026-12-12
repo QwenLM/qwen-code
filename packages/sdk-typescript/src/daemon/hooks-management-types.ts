@@ -34,7 +34,7 @@ export interface DaemonHooksStateUpdateRequest {
 
 export interface DaemonHooksStateUpdateResult {
   scope: 'user' | 'workspace';
-  /** False on a cold daemon, an older child, or a master switch write. */
+  /** False on a cold daemon, an older child, or when a locked session refuses a live toggle. */
   reloaded: boolean;
   requiresRestart?: boolean;
 }

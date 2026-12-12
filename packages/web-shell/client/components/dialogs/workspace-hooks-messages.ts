@@ -38,6 +38,8 @@ export const WORKSPACE_HOOKS_MESSAGES_EN: Record<string, MessageEntry> = {
   'workspaceHooks.reason.pendingApproval': 'Awaiting approval',
   'workspaceHooks.reason.rejected': 'Approval denied',
   'workspaceHooks.reason.registryDisabled': 'Disabled in registry',
+  'workspaceHooks.reason.settingsDisabled': 'Disabled in settings',
+  'workspaceHooks.reason.autoMuted': 'Auto-muted after failures',
   'workspaceHooks.reloadIncomplete':
     'Changes were saved, but not all active sessions reloaded them.',
   'workspaceHooks.writesUnavailable':
@@ -65,11 +67,11 @@ export const WORKSPACE_HOOKS_MESSAGES_EN: Record<string, MessageEntry> = {
     'Path targets another platform',
   'workspaceHooks.health.legacy_ms_timeout':
     'Timeout looks like legacy milliseconds',
-  'workspaceHooks.disabledByKey': 'Disabled (not yet enforced)',
+  'workspaceHooks.disabledByKey': 'Disabled in settings',
   'workspaceHooks.enable': 'Enable hook',
   'workspaceHooks.disable': 'Disable hook',
   'workspaceHooks.reinjectNote':
-    'Disabling writes hooks.disabled. This build records the list but does not enforce it yet; the hook keeps running until the hooks-core update lands.',
+    'Stored in hooks.disabled so it stays disabled even if external tools re-inject the hook.',
   'workspaceHooks.delete': 'Delete',
   'workspaceHooks.deleteTitle': 'Delete this hook?',
   'workspaceHooks.deleteDescription': (v) =>
@@ -99,6 +101,8 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'workspaceHooks.reason.pendingApproval': '等待批准',
   'workspaceHooks.reason.rejected': '已拒绝批准',
   'workspaceHooks.reason.registryDisabled': '已在注册表中禁用',
+  'workspaceHooks.reason.settingsDisabled': '已在设置中禁用',
+  'workspaceHooks.reason.autoMuted': '连续失败后已自动静默',
   'workspaceHooks.reloadIncomplete':
     '更改已保存，但并非所有活跃会话都完成了热重载。',
   'workspaceHooks.writesUnavailable':
@@ -124,11 +128,11 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'workspaceHooks.health.missing_script': '脚本不存在',
   'workspaceHooks.health.platform_path_mismatch': '路径指向其他平台',
   'workspaceHooks.health.legacy_ms_timeout': '超时疑似遗留毫秒值',
-  'workspaceHooks.disabledByKey': '已禁用（尚未生效）',
+  'workspaceHooks.disabledByKey': '已在设置中禁用',
   'workspaceHooks.enable': '启用 hook',
   'workspaceHooks.disable': '禁用 hook',
   'workspaceHooks.reinjectNote':
-    '禁用会写入 hooks.disabled。当前版本只记录该列表、尚不强制执行；在 hooks-core 更新落地前，该 hook 仍会运行。',
+    '禁用记录保存在 hooks.disabled 中，即使外部工具重新注入该 hook 也会保持禁用。',
   'workspaceHooks.delete': '删除',
   'workspaceHooks.deleteTitle': '删除此 hook？',
   'workspaceHooks.deleteDescription': (v) =>
@@ -158,6 +162,8 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'workspaceHooks.reason.pendingApproval': '等待核准',
   'workspaceHooks.reason.rejected': '已拒絕核准',
   'workspaceHooks.reason.registryDisabled': '已在登錄表中停用',
+  'workspaceHooks.reason.settingsDisabled': '已在設定中停用',
+  'workspaceHooks.reason.autoMuted': '連續失敗後已自動靜音',
   'workspaceHooks.reloadIncomplete':
     '變更已儲存，但並非所有活躍工作階段都完成了熱重載。',
   'workspaceHooks.writesUnavailable':
@@ -183,11 +189,11 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'workspaceHooks.health.missing_script': '腳本不存在',
   'workspaceHooks.health.platform_path_mismatch': '路徑指向其他平台',
   'workspaceHooks.health.legacy_ms_timeout': '超時疑似遺留毫秒值',
-  'workspaceHooks.disabledByKey': '已停用（尚未生效）',
+  'workspaceHooks.disabledByKey': '已在設定中停用',
   'workspaceHooks.enable': '啟用 hook',
   'workspaceHooks.disable': '停用 hook',
   'workspaceHooks.reinjectNote':
-    '停用會寫入 hooks.disabled。目前版本只記錄該清單、尚不強制執行；在 hooks-core 更新落地前，該 hook 仍會執行。',
+    '停用記錄儲存在 hooks.disabled 中，即使外部工具重新注入該 hook 也會保持停用。',
   'workspaceHooks.delete': '刪除',
   'workspaceHooks.deleteTitle': '刪除此 hook？',
   'workspaceHooks.deleteDescription': (v) =>
@@ -219,6 +225,8 @@ export const WORKSPACE_HOOKS_MESSAGES_RU: Record<string, MessageEntry> = {
   'workspaceHooks.reason.pendingApproval': 'Ожидает одобрения',
   'workspaceHooks.reason.rejected': 'Отклонено',
   'workspaceHooks.reason.registryDisabled': 'Отключено в реестре',
+  'workspaceHooks.reason.settingsDisabled': 'Отключено в настройках',
+  'workspaceHooks.reason.autoMuted': 'Автоматически заглушён после сбоев',
   'workspaceHooks.reloadIncomplete':
     'Изменения сохранены, но не все активные сеансы их перезагрузили.',
   'workspaceHooks.writesUnavailable':
@@ -246,11 +254,11 @@ export const WORKSPACE_HOOKS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Путь предназначен для другой платформы',
   'workspaceHooks.health.legacy_ms_timeout':
     'Таймаут похож на устаревшие миллисекунды',
-  'workspaceHooks.disabledByKey': 'Отключено (пока не применяется)',
+  'workspaceHooks.disabledByKey': 'Отключено в настройках',
   'workspaceHooks.enable': 'Включить хук',
   'workspaceHooks.disable': 'Отключить хук',
   'workspaceHooks.reinjectNote':
-    'Отключение записывает hooks.disabled. Эта сборка только сохраняет список, но пока не применяет его; хук продолжает выполняться до обновления hooks-core.',
+    'Сохраняется в hooks.disabled и остаётся отключённым даже при повторном добавлении извне.',
   'workspaceHooks.delete': 'Удалить',
   'workspaceHooks.deleteTitle': 'Удалить этот хук?',
   'workspaceHooks.deleteDescription': (v) =>
@@ -282,6 +290,8 @@ export const WORKSPACE_HOOKS_MESSAGES_AR: Record<string, MessageEntry> = {
   'workspaceHooks.reason.pendingApproval': 'بانتظار الموافقة',
   'workspaceHooks.reason.rejected': 'رُفض الطلب',
   'workspaceHooks.reason.registryDisabled': 'معطّل في السجل',
+  'workspaceHooks.reason.settingsDisabled': 'معطّل في الإعدادات',
+  'workspaceHooks.reason.autoMuted': 'كُتم تلقائياً بعد إخفاقات متكررة',
   'workspaceHooks.reloadIncomplete':
     'حُفظت التغييرات، لكن لم تُعد جميع الجلسات النشطة تحميلها.',
   'workspaceHooks.writesUnavailable':
@@ -308,11 +318,11 @@ export const WORKSPACE_HOOKS_MESSAGES_AR: Record<string, MessageEntry> = {
   'workspaceHooks.health.platform_path_mismatch': 'المسار مخصص لمنصة أخرى',
   'workspaceHooks.health.legacy_ms_timeout':
     'يبدو أن المهلة بالمللي ثانية كما في الإصدارات القديمة',
-  'workspaceHooks.disabledByKey': 'معطّل (لم يُطبّق بعد)',
+  'workspaceHooks.disabledByKey': 'معطّل في الإعدادات',
   'workspaceHooks.enable': 'تفعيل الخطاف',
   'workspaceHooks.disable': 'تعطيل الخطاف',
   'workspaceHooks.reinjectNote':
-    'يُحفظ التعطيل في hooks.disabled. لا يطبّق هذا الإصدار القائمة بعد، وسيستمر تشغيل الخطاف حتى تحديث hooks-core.',
+    'يُحفظ التعطيل في hooks.disabled ليبقى معطّلاً حتى إذا أعادت أدوات خارجية حقنه.',
   'workspaceHooks.delete': 'حذف',
   'workspaceHooks.deleteTitle': 'هل تريد حذف هذا الخطاف؟',
   'workspaceHooks.deleteDescription': (v) =>

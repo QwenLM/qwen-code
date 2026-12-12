@@ -835,10 +835,12 @@ export function createDaemonWorkspaceService(
       } as ServeWorkspacePreflightStatus;
     },
 
-    async getWorkspaceHooksStatus(_ctx, environment) {
+    async getWorkspaceHooksStatus(_ctx, options) {
+      const { includeHealth, environment } = options ?? {};
       let status = await queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceHooks,
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
+        includeHealth !== undefined ? { includeHealth } : undefined,
       );
       // Management enrichment (hookKey, health, persisted disable state) is
       // best-effort: a settings read failure still answers the base status.

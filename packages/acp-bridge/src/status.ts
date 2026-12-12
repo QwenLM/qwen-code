@@ -1728,14 +1728,15 @@ export interface ServeHookEntry {
   enabled: boolean;
   /** Why a disabled hook is off; absent when enabled or the reason is entry-local. */
   disabledReason?: string;
-  hookId?: string;
-  skillRoot?: string;
-  /** Stable management key (v1 contract shared with the hooks-core PR). */
+  /** Stable management key (v1 contract shared with hooks-core). */
   hookKey?: string;
   disabledScopes?: Array<'user' | 'workspace' | 'system' | 'systemDefaults'>;
   ambiguous?: boolean;
-  /** Static health; absent when the serve layer could not compute it. */
+  /** Static health; absent when not requested or unavailable. */
   health?: ServeHookHealthStatus;
+  muteMessage?: string;
+  hookId?: string;
+  skillRoot?: string;
 }
 
 export interface ServeWorkspaceHooksStatus {

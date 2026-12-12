@@ -486,18 +486,20 @@ export function registerWorkspaceDiagnosticStatusRoutes(
   });
 
   // GET /workspace/hooks — read-only hook configuration status.
-  app.get('/workspace/hooks', async (_req, res) => {
+  app.get('/workspace/hooks', async (req, res) => {
     try {
       const ctx = buildWorkspaceCtx('GET /workspace/hooks');
+      const environment =
+        deps.workspaceRegistry.primary.env.mode === 'runtime-overlay'
+          ? (deps.workspaceRegistry.primary.env.effectiveEnv ?? {})
+          : deps.workspaceRegistry.primary.env.effectiveEnv;
       const status = await runInCapturedGeneration(
         deps.captureGenerationAssertion,
         () =>
-          workspace.getWorkspaceHooksStatus(
-            ctx,
-            deps.workspaceRegistry.primary.env.mode === 'runtime-overlay'
-              ? (deps.workspaceRegistry.primary.env.effectiveEnv ?? {})
-              : deps.workspaceRegistry.primary.env.effectiveEnv,
-          ),
+          workspace.getWorkspaceHooksStatus(ctx, {
+            includeHealth: req.query['includeHealth'] === 'true',
+            ...(environment !== undefined ? { environment } : {}),
+          }),
       );
       res
         .status(200)
@@ -604,13 +606,15 @@ export function registerWorkspaceQualifiedDiagnosticStatusRoutes(
             );
             break;
           case 'getWorkspaceHooksStatus': {
+            const environment =
+              runtime.env.mode === 'runtime-overlay'
+                ? (runtime.env.effectiveEnv ?? {})
+                : runtime.env.effectiveEnv;
             const hooksStatus = await runInRuntimeGeneration(runtime, () =>
-              runtime.workspaceService.getWorkspaceHooksStatus(
-                ctx,
-                runtime.env.mode === 'runtime-overlay'
-                  ? (runtime.env.effectiveEnv ?? {})
-                  : runtime.env.effectiveEnv,
-              ),
+              runtime.workspaceService.getWorkspaceHooksStatus(ctx, {
+                includeHealth: req.query['includeHealth'] === 'true',
+                ...(environment !== undefined ? { environment } : {}),
+              }),
             );
             result =
               deps.hooksWriteAvailable === false

@@ -146,6 +146,7 @@ export interface DaemonHookEntry {
   disabledScopes?: Array<'user' | 'workspace' | 'system' | 'systemDefaults'>;
   ambiguous?: boolean;
   health?: DaemonHookHealthStatus;
+  muteMessage?: string;
 }
 
 export interface DaemonWorkspaceHooksStatus {

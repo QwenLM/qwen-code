@@ -70,9 +70,13 @@ function matchesFilter(hook: DaemonHookEntry, filter: HooksFilter): boolean {
   }
 }
 
-/** Settings scope a hook's disable/enable/delete write targets. */
+/**
+ * Settings scope a hook's disable/enable/delete write targets.
+ * Matches core HookRegistry scope isolation: workspace `hooks.disabled` only
+ * applies to project hooks; user, extension and system hooks write to user scope.
+ */
 function hookWriteScope(hook: DaemonHookEntry): 'user' | 'workspace' {
-  return hook.source === 'user' ? 'user' : 'workspace';
+  return hook.source === 'project' ? 'workspace' : 'user';
 }
 
 function healthLabelKey(hook: DaemonHookEntry): string {
@@ -92,12 +96,16 @@ function writable(scope: string): scope is 'user' | 'workspace' {
   return scope === 'user' || scope === 'workspace';
 }
 
+function isKeyDisabledReason(reason?: string): boolean {
+  return reason === 'disabled_by_key' || reason === 'settingsDisabled';
+}
+
 function canToggle(hook: DaemonHookEntry) {
   if (hook.source === 'session' || hook.ambiguous || !hook.hookKey)
     return false;
   if (hook.enabled) return !hook.disabledScopes?.length;
   return (
-    hook.disabledReason === 'disabled_by_key' &&
+    isKeyDisabledReason(hook.disabledReason) &&
     !!hook.disabledScopes?.length &&
     hook.disabledScopes.every(writable)
   );
@@ -148,6 +156,7 @@ export function WorkspaceHooksDialog({
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string>();
   const [reloadIncomplete, setReloadIncomplete] = useState(false);
+  const [restartRequired, setRestartRequired] = useState(false);
   const busyRef = useRef(false);
   const activeWorkspaceCwdRef = useRef(workspaceCwd);
   activeWorkspaceCwdRef.current = workspaceCwd;
@@ -190,6 +199,7 @@ export function WorkspaceHooksDialog({
     setDeleteTarget(null);
     setActionError(undefined);
     setReloadIncomplete(false);
+    setRestartRequired(false);
     setDecisionError(false);
     setError(null);
   }, [workspaceCwd]);
@@ -258,13 +268,17 @@ export function WorkspaceHooksDialog({
       setBusy(true);
       setActionError(undefined);
       setReloadIncomplete(false);
+      setRestartRequired(false);
       let saved = false;
       let partialReload = false;
+      let needsRestart = false;
       const observeReload = (res?: {
         reloaded?: boolean;
         requiresRestart?: boolean;
       }) => {
-        if (wasInitialized && res?.reloaded === false && !res.requiresRestart) {
+        if (res?.requiresRestart) {
+          needsRestart = true;
+        } else if (wasInitialized && res?.reloaded === false) {
           partialReload = true;
         }
       };
@@ -274,8 +288,9 @@ export function WorkspaceHooksDialog({
           saved = true;
           observeReload(res);
         }, observeReload);
-        if (partialReload && activeWorkspaceCwdRef.current === targetCwd) {
-          setReloadIncomplete(true);
+        if (activeWorkspaceCwdRef.current === targetCwd) {
+          if (needsRestart) setRestartRequired(true);
+          else if (partialReload) setReloadIncomplete(true);
         }
       } catch {
         if (activeWorkspaceCwdRef.current === targetCwd) {
@@ -344,7 +359,11 @@ export function WorkspaceHooksDialog({
 
   const effectiveScope = status?.allHooksDisabledScope ?? 'user';
   const masterScope =
-    effectiveScope === 'systemDefaults' ? 'workspace' : effectiveScope;
+    effectiveScope === 'systemDefaults'
+      ? workspaceTrusted
+        ? 'workspace'
+        : 'user'
+      : effectiveScope;
 
   const focusIndex = useMemo(() => {
     const target = focusedHook(hooks, focusHook);
@@ -378,10 +397,10 @@ export function WorkspaceHooksDialog({
   const disableAllBroken = () =>
     runAction(async (write) => {
       const userKeys = brokenSettingsHooks
-        .filter((hook) => hook.source === 'user' && hook.hookKey)
+        .filter((hook) => hookWriteScope(hook) === 'user' && hook.hookKey)
         .map((hook) => hook.hookKey!);
       const workspaceKeys = brokenSettingsHooks
-        .filter((hook) => hook.source !== 'user' && hook.hookKey)
+        .filter((hook) => hookWriteScope(hook) === 'workspace' && hook.hookKey)
         .map((hook) => hook.hookKey!);
       if (userKeys.length > 0) {
         await write({ scope: 'user', disable: userKeys });
@@ -441,9 +460,6 @@ export function WorkspaceHooksDialog({
                   ),
                 })}
           </span>
-          <span className="text-xs text-muted-foreground">
-            {t('workspaceHooks.restartNote')}
-          </span>
         </div>
         <Switch
           id="workspace-hooks-master-switch"
@@ -479,7 +495,11 @@ export function WorkspaceHooksDialog({
         </Alert>
       ) : null}
 
-      {reloadIncomplete ? (
+      {restartRequired ? (
+        <Alert data-testid="workspace-hooks-restart-required">
+          <AlertDescription>{t('workspaceHooks.restartNote')}</AlertDescription>
+        </Alert>
+      ) : reloadIncomplete ? (
         <Alert data-testid="workspace-hooks-reload-incomplete">
           <AlertDescription>
             {t('workspaceHooks.reloadIncomplete')}
@@ -651,10 +671,15 @@ export function WorkspaceHooksDialog({
                     <Badge
                       variant={hook.enabled ? 'secondary' : 'outline'}
                       className="text-xs"
+                      title={
+                        hook.disabledReason === 'autoMuted'
+                          ? hook.muteMessage
+                          : undefined
+                      }
                     >
                       {hook.enabled
                         ? t('workspaceHooks.enabled')
-                        : hook.disabledReason === 'disabled_by_key'
+                        : isKeyDisabledReason(hook.disabledReason)
                           ? t('workspaceHooks.disabledByKey')
                           : reasonLabel === reason
                             ? t('workspaceHooks.disabled')
@@ -669,7 +694,7 @@ export function WorkspaceHooksDialog({
                   <div className="flex items-center gap-2">
                     {hook.source !== 'session' &&
                     (hook.enabled ||
-                      hook.disabledReason === 'disabled_by_key') ? (
+                      isKeyDisabledReason(hook.disabledReason)) ? (
                       <Switch
                         size="sm"
                         checked={hook.enabled}

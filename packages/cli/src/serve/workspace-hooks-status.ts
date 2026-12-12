@@ -8,9 +8,7 @@
  * Serve-layer enrichment of the workspace hooks status: stable hookKey,
  * static health, and the persisted disable state (`hooks.disabled`,
  * `disableAllHooks`). Shared by the primary and workspace-qualified GET so
- * the two surfaces cannot drift. The disable overlay reflects the persisted
- * state even before the hooks-core PR (PR 1) teaches the registry to consume
- * `hooks.disabled`.
+ * the two surfaces cannot drift.
  */
 
 import type {
@@ -103,22 +101,27 @@ export function enrichWorkspaceHooksStatus(
         ? positions[entry.source].get(hookKey)
         : undefined;
     // Never expose a resolved argument, even in a missing-script message.
-    const health = checkHookHealth(
-      position?.config.type === 'command'
-        ? {
-            ...entry.config,
-            command: position.config.command,
-            args: position.config.args,
-          }
-        : entry.config,
-      status.workspaceCwd,
-      envPath,
-    );
+    // Reuse child-computed health when present (e.g. includeHealth=true),
+    // still stripping potentially expanded messages on the wire.
+    const health = entry.health
+      ? { ...entry.health }
+      : checkHookHealth(
+          position?.config.type === 'command'
+            ? {
+                ...entry.config,
+                command: position.config.command,
+                args: position.config.args,
+              }
+            : entry.config,
+          status.workspaceCwd,
+          envPath,
+        );
     if (health.status === 'broken') brokenCount += 1;
     if (
       health.code &&
       health.code !== 'legacy_ms_timeout' &&
       (exec ||
+        ('command' in entry.config && entry.config.command.includes('$')) ||
         (position &&
           'command' in entry.config &&
           position.config.command !== entry.config.command))
@@ -126,8 +129,12 @@ export function enrichWorkspaceHooksStatus(
       delete health.message;
     const row: ServeHookEntry = { ...entry, hookKey, health };
     if (!hookKey || entry.source === 'session') return row;
-    const scopes = owners.get(hookKey);
-    if (scopes) {
+    // Match HookRegistry scope isolation: workspace hooks.disabled only
+    // applies to project hooks; non-project hooks honor user/system tiers.
+    const scopes = owners
+      .get(hookKey)
+      ?.filter((scope) => entry.source === 'project' || scope !== 'workspace');
+    if (scopes && scopes.length > 0) {
       row.disabledScopes = scopes;
       if (row.enabled) {
         row.enabled = false;

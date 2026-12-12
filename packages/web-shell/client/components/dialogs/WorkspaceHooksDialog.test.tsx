@@ -451,12 +451,12 @@ describe('WorkspaceHooksDialog management', () => {
         {
           ...userHook,
           enabled: false,
-          disabledReason: 'disabled_by_key',
+          disabledReason: 'settingsDisabled',
           disabledScopes: ['user'],
         },
       ]),
     );
-    expect(container.textContent).toContain('Disabled (not yet enforced)');
+    expect(container.textContent).toContain('Disabled in settings');
     await act(async () => {
       findSwitch('Enable hook').click();
     });
@@ -484,7 +484,7 @@ describe('WorkspaceHooksDialog management', () => {
     expect(updateWorkspaceHooksStateQualified).not.toHaveBeenCalled();
   });
 
-  it('overrides system defaults in the workspace and explains restart for live sessions', async () => {
+  it('overrides system defaults in the workspace and shows restart notice only when requiresRestart is returned', async () => {
     await renderDialog(
       statusWith([projectHook], {
         allHooksDisabledScope: 'systemDefaults',
@@ -492,12 +492,18 @@ describe('WorkspaceHooksDialog management', () => {
         disabled: false,
       }),
     );
-    expect(container.textContent).toContain('Restart the daemon');
+    expect(container.textContent).not.toContain('Restart the daemon');
+    updateWorkspaceHooksStateQualified.mockResolvedValueOnce({
+      scope: 'workspace',
+      reloaded: false,
+      requiresRestart: true,
+    });
     await act(async () => findSwitch('Disable all hooks').click());
     expect(updateWorkspaceHooksStateQualified).toHaveBeenCalledWith({
       scope: 'workspace',
       disableAllHooks: false,
     });
+    expect(container.textContent).toContain('Restart the daemon');
     expect(updateWorkspaceHooksState).not.toHaveBeenCalled();
   });
 
@@ -986,6 +992,40 @@ describe('WorkspaceHooksDialog management', () => {
     );
     expect(switches[0]?.hasAttribute('disabled')).toBe(true);
     expect(switches[1]?.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('writes extension and system hook disables to user scope so HookRegistry enforces them', async () => {
+    const extHook = {
+      ...userHook,
+      source: 'extensions' as const,
+      hookKey: 'v1:PreToolUse:Bash:ext1',
+      config: { type: 'command', command: 'echo ext' },
+    };
+    await renderDialog(statusWith([extHook]));
+    await act(async () => findSwitch('Disable hook').click());
+    expect(updateWorkspaceHooksState).toHaveBeenCalledWith({
+      scope: 'user',
+      disable: ['v1:PreToolUse:Bash:ext1'],
+    });
+    expect(updateWorkspaceHooksStateQualified).not.toHaveBeenCalled();
+  });
+
+  it('falls back to user scope for systemDefaults master switch when the workspace is untrusted', async () => {
+    capabilities = { workspaces: [{ cwd: '/work/w', trusted: false }] };
+    await renderDialog(
+      statusWith([projectHook], {
+        allHooksDisabledScope: 'systemDefaults',
+        allHooksDisabled: true,
+      }),
+    );
+    const master = findSwitch('Disable all hooks');
+    expect(master.hasAttribute('disabled')).toBe(false);
+    await act(async () => master.click());
+    expect(updateWorkspaceHooksState).toHaveBeenCalledWith({
+      scope: 'user',
+      disableAllHooks: false,
+    });
+    expect(updateWorkspaceHooksStateQualified).not.toHaveBeenCalled();
   });
 });
 

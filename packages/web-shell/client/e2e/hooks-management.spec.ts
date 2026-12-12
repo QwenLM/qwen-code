@@ -11,7 +11,7 @@ test('hooks management dialog @smoke', async ({ page }, testInfo) => {
   await openHooksManagementHarness(page, String(testInfo.project.use.baseURL));
   const dialog = page.locator('[role="dialog"]');
   await expect(dialog).toContainText('Script not found');
-  await expect(dialog).toContainText('Disabled (not yet enforced)');
+  await expect(dialog).toContainText('Disabled in settings');
   // Ephemeral session hooks carry health but no disable switch: the
   // persistent hooks.disabled list cannot address them.
   const sessionCard = dialog.locator('div.gap-1.rounded-md', {

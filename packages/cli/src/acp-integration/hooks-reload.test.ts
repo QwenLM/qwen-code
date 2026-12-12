@@ -18,6 +18,7 @@ import {
 
 vi.mock('../config/hook-approvals.js', () => ({
   applyProjectHooksApproval: vi.fn(() => undefined),
+  getProjectHooksApprovalState: vi.fn(() => 'pending'),
   getProjectHooksForApproval: vi.fn(() => undefined),
   hashProjectHooks: (subject: unknown) => `hash:${JSON.stringify(subject)}`,
 }));
@@ -212,6 +213,159 @@ describe('reloadHooks', () => {
     expect(settings.reloadScopesFromDiskAtomically).toHaveBeenCalledTimes(2);
     expect(bootstrap.config.setHooksFromSettings).toHaveBeenCalledTimes(1);
     expect(loadedProjectHooksHash(bootstrap.config)).toBeUndefined();
+  });
+
+  it('re-applies project approval before lazy HookSystem build and includes disableAllHooks sessions and extraConfigs', async () => {
+    const order: string[] = [];
+    const hooks = { Stop: [{ hooks: [{ type: 'command', command: 'x' }] }] };
+    const approval = {
+      root,
+      hooks,
+      resolved: hooks,
+      env: { files: {}, settings: null },
+    };
+    vi.mocked(getProjectHooksForApproval).mockReturnValue(approval);
+    vi.mocked(applyProjectHooksApproval).mockImplementation(() => {
+      order.push('approve');
+      return 'rejected';
+    });
+
+    const makePaused = () => {
+      let disabled = true;
+      let initializing = true;
+      const base = makeConfig(root, false);
+      const setDisableAllHooks = vi.fn(async (next: boolean) => {
+        order.push(`setDisable:${next}`);
+        disabled = next;
+      });
+      const waitForHookSystemInitialization = vi.fn(async () => {
+        order.push('waitInit');
+        initializing = false;
+      });
+      Object.assign(base.config, {
+        getHookSystem: () => undefined,
+        getDisableAllHooks: () => disabled,
+        isHookSystemInitializing: () => initializing,
+        setDisableAllHooks,
+        waitForHookSystemInitialization,
+      });
+      return { ...base, setDisableAllHooks, waitForHookSystemInitialization };
+    };
+
+    const bootstrap = makePaused();
+    const pausedSession = makePaused();
+    const initializing = makePaused();
+    const settings = {
+      ...makeSettings(),
+      merged: { hooks, disableAllHooks: false },
+    } as unknown as LoadedSettings;
+
+    await expect(
+      reloadHooks(
+        settings,
+        bootstrap.config,
+        new Map([['s1', { getConfig: () => pausedSession.config }]]),
+        root,
+        [initializing.config],
+      ),
+    ).resolves.toEqual({ reloaded: true });
+
+    for (const target of [bootstrap, pausedSession, initializing]) {
+      expect(target.waitForHookSystemInitialization).toHaveBeenCalledOnce();
+      expect(target.setDisableAllHooks).toHaveBeenCalledWith(false);
+    }
+    expect(applyProjectHooksApproval).toHaveBeenCalledTimes(3);
+    expect(order.indexOf('approve')).toBeLessThan(
+      order.indexOf('setDisable:false'),
+    );
+  });
+
+  it('reloads initializing configs (disableAllHooks:false) and skips policy-locked read-only sessions without failing reload', async () => {
+    const bootstrap = makeConfig(root);
+    let initHookSystem: { reload: ReturnType<typeof vi.fn> } | undefined;
+    let isInit = true;
+    const initReload = vi.fn(async () => {});
+    const initializing = makeConfig(root);
+    Object.assign(initializing.config, {
+      getHookSystem: () => initHookSystem,
+      getDisableAllHooks: () => false,
+      canToggleDisableAllHooks: () => true,
+      isHookSystemInitializing: () => isInit,
+      waitForHookSystemInitialization: vi.fn(async () => {
+        initHookSystem = { reload: initReload };
+        isInit = false;
+      }),
+    });
+
+    const readOnlySession = makeConfig(root);
+    Object.assign(readOnlySession.config, {
+      getHookSystem: () => undefined,
+      getDisableAllHooks: () => true,
+      canToggleDisableAllHooks: () => false,
+      setDisableAllHooks: vi.fn(async () => {}),
+    });
+
+    const result = await reloadHooks(
+      makeSettings(),
+      bootstrap.config,
+      new Map([['ro', { getConfig: () => readOnlySession.config }]]),
+      root,
+      [initializing.config],
+    );
+    expect(result).toEqual({ reloaded: true });
+    expect(initializing.config.setHooksFromSettings).toHaveBeenCalledOnce();
+    expect(initReload).toHaveBeenCalledOnce();
+    expect(readOnlySession.config.setHooksFromSettings).not.toHaveBeenCalled();
+  });
+
+  it('syncs projectHooksApprovalSubject even on ungated YOLO configs so exiting YOLO cannot bypass approval', async () => {
+    const yolo = makeConfig(root, false);
+    const fresh = {
+      root,
+      hooks: { Stop: [{ hooks: [{ type: 'command', command: 'new' }] }] },
+      resolved: { Stop: [{ hooks: [{ type: 'command', command: 'new' }] }] },
+      env: { files: {}, settings: null },
+    };
+    let storedSubject: unknown = { hooks: {} };
+    const setProjectHooksApproval = vi.fn((subject: unknown) => {
+      storedSubject = subject;
+    });
+    Object.assign(yolo.config, {
+      setProjectHooksApproval,
+      getProjectHooksApprovalSubject: () => storedSubject,
+    });
+    vi.mocked(getProjectHooksForApproval).mockReturnValueOnce(fresh);
+
+    await reloadHooks(makeSettings(), yolo.config, new Map(), root);
+    expect(setProjectHooksApproval).toHaveBeenCalledWith(fresh, 'pending');
+    expect(loadedProjectHooksHash(yolo.config)).toBe(
+      `hash:${JSON.stringify(fresh)}`,
+    );
+  });
+
+  it('hot-toggles disableAllHooks and reports reloaded:false when a config refuses the change', async () => {
+    let current = false;
+    const locked = makeConfig(root);
+    const setDisableAllHooks = vi.fn(async (_next: boolean) => {});
+    Object.assign(locked.config, {
+      setDisableAllHooks,
+      getDisableAllHooks: () => current,
+    });
+    const settings = {
+      ...makeSettings(),
+      merged: { hooks: { PreToolUse: [] }, disableAllHooks: true },
+    } as unknown as LoadedSettings;
+    await expect(
+      reloadHooks(settings, locked.config, new Map(), root),
+    ).resolves.toEqual({ reloaded: false });
+    expect(setDisableAllHooks).toHaveBeenCalledWith(true);
+
+    setDisableAllHooks.mockImplementationOnce(async (next: boolean) => {
+      current = next;
+    });
+    await expect(
+      reloadHooks(settings, locked.config, new Map(), root),
+    ).resolves.toEqual({ reloaded: true });
   });
 
   it('throws when the user/workspace settings cannot be re-read', async () => {

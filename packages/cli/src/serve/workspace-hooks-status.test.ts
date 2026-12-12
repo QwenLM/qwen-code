@@ -273,7 +273,7 @@ describe('enrichWorkspaceHooksStatus', () => {
     },
   );
 
-  it('reports the actual key owners even on a different source, excluding session hooks', () => {
+  it('enforces HookRegistry scope isolation: workspace hooks.disabled only affects project hooks, never user/extensions/session', () => {
     fs.writeFileSync(
       path.join(home, 'settings.json'),
       JSON.stringify({ hooks: { disabled: [key, key] } }),
@@ -286,17 +286,77 @@ describe('enrichWorkspaceHooksStatus', () => {
     const status = baseStatus();
     status.hooks.push(
       { ...status.hooks[0], source: 'user' },
+      { ...status.hooks[0], source: 'extensions' },
       { ...status.hooks[0], source: 'session' },
     );
     const result = enrichWorkspaceHooksStatus(status, load());
     expect(result.disabledHookKeys).toEqual([key]);
-    for (const i of [0, 2]) {
-      expect(result.hooks[i].disabledScopes).toEqual(['user', 'workspace']);
-      expect(result.hooks[i].ambiguous).toBeUndefined();
-      expect(result.hooks[i].enabled).toBe(false);
-    }
-    expect(result.hooks[3].enabled).toBe(true);
-    expect(result.hooks[3].disabledScopes).toBeUndefined();
+    expect(result.hooks[0].disabledScopes).toEqual(['user', 'workspace']);
+    expect(result.hooks[0].enabled).toBe(false);
+    expect(result.hooks[2].disabledScopes).toEqual(['user']);
+    expect(result.hooks[2].enabled).toBe(false);
+    expect(result.hooks[3].disabledScopes).toEqual(['user']);
+    expect(result.hooks[3].enabled).toBe(false);
+    expect(result.hooks[4].enabled).toBe(true);
+    expect(result.hooks[4].disabledScopes).toBeUndefined();
+
+    // Workspace-only hooks.disabled must never mark an extension or user hook disabled.
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({}));
+    const wsOnly = enrichWorkspaceHooksStatus(baseStatus(), load());
+    expect(wsOnly.hooks[0].disabledScopes).toEqual(['workspace']);
+    expect(wsOnly.hooks[0].enabled).toBe(false);
+    const extStatus = baseStatus();
+    extStatus.hooks = [{ ...status.hooks[0], source: 'extensions' }];
+    const extResult = enrichWorkspaceHooksStatus(extStatus, load());
+    expect(extResult.hooks[0].disabledScopes).toBeUndefined();
+    expect(extResult.hooks[0].enabled).toBe(true);
+  });
+
+  it('still strips leaked secrets from child-supplied health.message on exec rows', () => {
+    const status = baseStatus();
+    status.hooks[0] = {
+      ...status.hooks[0],
+      config: {
+        type: 'command',
+        command: '/opt/${SECRET}/run',
+        commandText: '/opt/${SECRET}/run --flag',
+      },
+      health: {
+        status: 'broken',
+        code: 'missing_executable',
+        message: 'Executable not found: /opt/leaked-secret/run',
+      },
+    };
+    const result = enrichWorkspaceHooksStatus(status, load());
+    expect(result.hooks[0].health).toEqual({
+      status: 'broken',
+      code: 'missing_executable',
+    });
+    expect(JSON.stringify(result)).not.toContain('leaked-secret');
+
+    // Also strip leaked secrets on shell-form non-user/project entries with `$`
+    const shellExt = baseStatus();
+    shellExt.hooks = [
+      {
+        ...shellExt.hooks[0],
+        source: 'extensions',
+        config: {
+          type: 'command',
+          command: '/opt/$SECRET/run.sh',
+        },
+        health: {
+          status: 'broken',
+          code: 'missing_executable',
+          message: 'Executable not found: /opt/leaked-shell-secret/run.sh',
+        },
+      },
+    ];
+    const shellResult = enrichWorkspaceHooksStatus(shellExt, load());
+    expect(shellResult.hooks[0].health).toEqual({
+      status: 'broken',
+      code: 'missing_executable',
+    });
+    expect(JSON.stringify(shellResult)).not.toContain('leaked-shell-secret');
   });
 
   it('flags every same-source key collision, not unrelated entries', () => {

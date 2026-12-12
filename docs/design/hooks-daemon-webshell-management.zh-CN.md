@@ -40,9 +40,12 @@ Web Shell 的工作区 hooks 弹窗基本只读：它列出工作区 ACP 子进�
 - 本 PR 不修改 `packages/core/src/hooks/*`（PR 1 负责 core hook 系统对
   `hooks.disabled` 的消费、core `hookKey` 导出与 core 健康检查）；不修改 CLI
   `commands/hooks.tsx` 与 TUI `/hooks` 弹窗（PR 3）。
-- 本 PR 在当前 `origin/main` 上独立编译并通过门禁。因此 serve 层的 `hookKey`
-  与健康模块本地实现共享契约；PR 1 合入后可直接替换为 core 导出，线上协议
-  不变。
+- PR 1（`#19955`）现已合入 `main`，因此 `hooks.disabled` 强制拦截
+  （`settingsDisabled`）、`autoMuted` 与 `disableAllHooks` 活切换均已端到端
+  生效。Serve 层在 `?includeHealth=true` 时复用子进程健康诊断（并对
+  `health.message` 中的解析态环境变量密钥脱敏），同时严格对齐
+  `HookRegistry` 作用域隔离（`workspace` 的 `hooks.disabled` 仅对 `project`
+  hook 生效）。
 - 近期单 hook 执行错误摘要（`errorCount` / `lastError` / `lastErrorAt`）在契约
   中可选。Daemon 目前没有按 hook 聚合执行错误的存储（执行结果在转录的
   hook-lifecycle 遥测里），本 PR 不新造存储；这些字段保持缺省，UI 不渲染。
@@ -153,10 +156,15 @@ runtime。未信任或 generation 已关闭的 runtime 遵循兄弟 qualified se
 
 `PATCH …/hooks/state` 接受：
 
-- `disableAllHooks: boolean` + `scope` —— 写顶层键。活配置在启动时读取它，
-  即使 hook 映射重载成功也返回 `reloaded: false` 和 `requiresRestart: true`；
-- primary 的 workspace 写入要求信任，否则返回 403。审批哈希只排除管理列表，
-  不排除任何可执行定义；
+- `disableAllHooks: boolean` + `scope` —— 写顶层键，并在热重载时调用
+  PR 1（`#19955`）提供的 `Config.setDisableAllHooks`。活 runtime 成功应用时
+  返回 `reloaded: true`；冷 daemon 或被策略/安全模式锁定时返回
+  `reloaded: false, requiresRestart: true`；
+- primary 的 workspace 写入要求信任，否则返回 403。审批哈希只排除非执行类
+  禁用元数据（`hooks.disabled` 与单条 `enabled`），不排除任何可执行定义；
+- 当写路由未挂载（如 `experimentalPairedEngines`）时，两条 GET 均返回
+  `writable: false`，对话框锁定全部写控件；`user` 作用域写入区分冷兄弟
+  （`SessionNotFoundError`）与真实重载失败，不被冷兄弟拉低为 `reloaded: false`；
 - `disable: string[]` / `enable: string[]` + `scope` —— 在 `hooks.disabled`
   中增删 `hookKey`（去重保序；启用即移除键）。一键禁用全部失效项就是带全部
   失效键的同一次调用。
@@ -224,9 +232,9 @@ runtime。bridge 会把重载转发给存活的兄弟 ACP 分片，并要求每�
   `disable` 请求，仅针对已启用且可写的失效 hook，无符合条件的条目时隐藏；
 - 筛选芯片：全部 / 异常 / 已禁用 / 用户 / 项目；
 - 单 hook 卡片：健康徽章（`ok` / `warning` / `broken` 与原因文案）、写
-  `hooks.disabled` 的启用/禁用 Switch（附注说明该列表当前只被记录，待
-  hooks-core PR 落地后才强制执行）、对 `user` / `project` 条目的删除按钮，
-  AlertDialog 二次确认说明将从对应作用域设置中永久移除该条目；
+  `hooks.disabled` 的启用/禁用 Switch（持久化在事件数组旁，外部重新注入也不会
+  恢复启用）、对 `user` / `project` 条目的删除按钮，AlertDialog 二次确认说明将
+  从对应作用域设置中永久移除该条目；
 - user 作用域写入走 primary 路由，workspace 作用域写入走该弹窗工作区的
   qualified 路由；禁用开关面向 settings 来源（user、project、system、
   extensions），session hooks 保持只读（持久列表不作用于临时条目）；删除仍
@@ -245,7 +253,8 @@ runtime。bridge 会把重载转发给存活的兄弟 ACP 分片，并要求每�
 
 ## 约束
 
-- 不改 core hooks；不改 TUI；serve 契约模块是 PR 1 落地前唯一的镜像点。
+- 不改 `packages/core/src/hooks/*`；不改 TUI；与已合入的 PR 1 共享完全一致的
+  `hookKey`、作用域隔离与健康诊断契约。
 - qualified 路由绝不写 user 作用域，绝不回退 primary runtime。
 - 写入保留无关配置与原始 secrets；删除在原始块上按位置进行，以管理键
   匹配。
@@ -267,8 +276,9 @@ runtime。bridge 会把重载转发给存活的兄弟 ACP 分片，并要求每�
 - 静态健康探针优先使用所选 runtime 的 `effectiveEnv` PATH（缺省时回退到
   daemon 进程环境），仍可能与 hook 运行时的自定义 shell 环境不同；结论是
   advisory 诊断，不构成对执行的保证。
-- PR 1 落地前，持久化的 `hooks.disabled` 由 serve 覆盖反映到 UI，但 core hook
-  系统尚未消费；活会话执行跟随 PR 1。reload 调用向前兼容。
+- PR 1（`#19955`）现已合入 `main`，`hooks.disabled` 强制拦截与
+  `disableAllHooks` 热切换在活会话上即时生效；仅冷 daemon 或策略锁定会话
+  返回 `requiresRestart: true`。
 - 应用启动时注册管理弹窗。抽取 Tab 焦点助手后，`App.tsx` 低于收紧后的体积上限。
 
 ## 验证计划
@@ -292,8 +302,8 @@ runtime。bridge 会把重载转发给存活的兄弟 ACP 分片，并要求每�
 2. primary 面的 PATCH/DELETE 写 user 或 workspace 作用域；qualified 面以 400
    拒绝 user 作用域，绝不触碰全局文件。
 3. 外部写入器把原条目加回事件数组后，持久化的禁用列表依然保留（列表与事件
-   数组并列存放）。执行层强制禁用随 PR 1 落地；在此之前 UI 文案明确说明该
-   列表只被记录、尚未强制执行。
+   数组并列存放），并由 core hook 注册表强制执行（其中 `workspace` 作用域的
+   `hooks.disabled` 严格限定于 `project` hooks）。
 4. 删除单条 hook 后同组兄弟、其他配置与原始 secrets 完好；空定义被清理。
 5. 写入如实返回 `reloaded` 并发出 `settings_changed`；冷 daemon 返回
    `reloaded: false` 且仍持久化。
@@ -479,8 +489,9 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
 
 ## 后续
 
-- PR 1：core 消费 `hooks.disabled`、core `hookKey`/health 导出；之后 serve
-  契约模块委托 core。
+- PR 1（`#19955`，已合入）：core 消费 `hooks.disabled`、core `hookKey`/health
+  导出与 `disableAllHooks` 热切换；后续可视需要进一步收口 serve 侧静态健康
+  助手到 core 实现。
 - PR 3：CLI TUI 按同一契约对齐。
 - 如需按 hook 聚合执行错误，需要由 hook-lifecycle 遥测喂入的 daemon 侧存储
   （不在本 PR 范围）。

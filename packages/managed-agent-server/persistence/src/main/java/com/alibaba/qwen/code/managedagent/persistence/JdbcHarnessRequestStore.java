@@ -208,13 +208,28 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
 
     @Override
     public Outcome find(String tenant, String requestId) {
-        var rows = jdbc.query("SELECT state, delivered_at, reply_status, reply_headers_json, reply_body"
+        var rows = jdbc.query("SELECT state, delivered_at, reply_status, reply_headers_json, reply_body,"
+                + " gmt_create, gmt_modified"
                 + " FROM ma_harness_request WHERE tenant_id = ? AND request_id = ?",
                 (row, index) -> {
                     State state = State.valueOf(row.getString(1));
+                    long deliveredValue = row.getLong(2);
+                    Long deliveredAt = row.wasNull() ? null : deliveredValue;
+                    long createdAt = row.getLong(6);
+                    long modifiedAt = row.getLong(7);
                     Reply reply = state == State.ANSWERED
                             ? new Reply(row.getInt(3), headers(row.getString(4)), row.getBytes(5)) : null;
-                    return new Outcome(state, row.getObject(2) != null, reply);
+                    Long queueWaitMillis = null;
+                    if (deliveredAt != null) {
+                        queueWaitMillis = Math.max(0L, deliveredAt - createdAt);
+                    } else if (state == State.EXPIRED) {
+                        queueWaitMillis = Math.max(0L, modifiedAt - createdAt);
+                    }
+                    Long executionMillis = null;
+                    if (deliveredAt != null && (state == State.ANSWERED || state == State.EXPIRED)) {
+                        executionMillis = Math.max(0L, modifiedAt - deliveredAt);
+                    }
+                    return new Outcome(state, deliveredAt != null, reply, queueWaitMillis, executionMillis);
                 }, tenant, requestId);
         return rows.isEmpty() ? null : rows.getFirst();
     }

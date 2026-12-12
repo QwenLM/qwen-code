@@ -64,8 +64,7 @@ function readDisabledList(
  * `disableAllHooks` writes the top-level key; `disable`/`enable` add/remove
  * hookKeys in `hooks.disabled` (dedup, order-preserving). The list lives
  * beside the event arrays, so re-injecting the original entry into
- * `hooks.<Event>` cannot resurrect a disabled hook once the registry consumes
- * the list (hooks-core PR); until then the list is recorded, not enforced.
+ * `hooks.<Event>` cannot resurrect a disabled hook.
  */
 export function buildHooksStateWrites(
   settings: LoadedSettings,

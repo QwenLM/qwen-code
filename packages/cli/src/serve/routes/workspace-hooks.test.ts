@@ -228,7 +228,7 @@ afterEach(() => {
 });
 
 describe('PATCH /workspace/hooks/state (primary)', () => {
-  it('requires restart for the user master switch but still broadcasts on an untrusted primary', async () => {
+  it('hot-reloads the user master switch and still broadcasts on an untrusted primary', async () => {
     const { app, primaryBridge, persistSettings } = makeApp({
       primaryTrusted: false,
     });
@@ -238,8 +238,7 @@ describe('PATCH /workspace/hooks/state (primary)', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       scope: 'user',
-      reloaded: false,
-      requiresRestart: true,
+      reloaded: true,
     });
     expect(readUserSettings()['disableAllHooks']).toBe(true);
     expect(readSettings(workspace)['disableAllHooks']).toBeUndefined();
@@ -513,9 +512,9 @@ describe('DELETE /workspace/hooks (primary)', () => {
 });
 
 describe('workspace-qualified hooks writes', () => {
-  it('requires restart even when clearing the master switch alongside key changes', async () => {
+  it('reports requiresRestart when clearing the master switch cannot reload live sessions', async () => {
     writeSettings(secondary, { disableAllHooks: true });
-    const { app, secondaryBridge } = makeApp();
+    const { app, secondaryBridge } = makeApp({ secondaryReloadFails: true });
     const res = await request(app)
       .patch(`/workspaces/${encodeURIComponent(secondary)}/hooks/state`)
       .send({ scope: 'workspace', disableAllHooks: false, disable: ['k9'] });

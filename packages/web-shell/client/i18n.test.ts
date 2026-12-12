@@ -2402,22 +2402,11 @@ describe('hooks management catalog parity', () => {
     );
   });
 
-  // The persisted disable list is not consumed by the running registry until
-  // the hooks-core PR lands, so the copy must disclose that instead of
-  // promising enforcement.
-  it('discloses that the disable list is not enforced yet', () => {
-    const expected = [
-      ['en', 'does not enforce it yet', 'not yet enforced'],
-      ['zh-CN', '尚不强制执行', '尚未生效'],
-      ['zh-TW', '尚不強制執行', '尚未生效'],
-      ['ru', 'пока не применяет', 'пока не применяется'],
-      ['ar', 'لا يطبّق هذا الإصدار القائمة بعد', 'لم يُطبّق بعد'],
-    ] as const;
-    for (const [language, pending, badge] of expected) {
+  it('explains hooks.disabled persistence in every locale', () => {
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
       const t = getTranslator(language);
       expect(t('workspaceHooks.reinjectNote')).toContain('hooks.disabled');
-      expect(t('workspaceHooks.reinjectNote')).toContain(pending);
-      expect(t('workspaceHooks.disabledByKey')).toContain(badge);
+      expect(t('workspaceHooks.disabledByKey')).not.toContain('not yet');
     }
   });
 });

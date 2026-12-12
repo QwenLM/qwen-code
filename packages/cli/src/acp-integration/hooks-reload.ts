@@ -18,20 +18,33 @@ import { SettingScope, type LoadedSettings } from '../config/settings.js';
 import { resolveHookSettingsForConfig } from '../config/hook-settings.js';
 import {
   applyProjectHooksApproval,
+  getProjectHooksApprovalState,
   getProjectHooksForApproval,
   hashProjectHooks,
 } from '../config/hook-approvals.js';
 import { normalizeProjectRoot } from '../config/approval-project-root.js';
 import { sessionWorkspaceRoot } from './workspace-settings.js';
 
-// Config retains its startup subject. Snapshot the replacement's hash (including
-// project env) at swap time; an empty replacement also supersedes startup.
+// Fallback snapshot for test doubles that lack Config.setProjectHooksApproval;
+// real Config instances store the live subject via setProjectHooksApproval so
+// SettingsWatcher updates and reloadHooks stay in sync.
 const reloadedHashes = new WeakMap<Config, string | undefined>();
 
 export function loadedProjectHooksHash(config: Config): string | undefined {
+  if (typeof config.setProjectHooksApproval === 'function') {
+    const subject = config.getProjectHooksApprovalSubject();
+    return subject && hashProjectHooks(subject);
+  }
   if (reloadedHashes.has(config)) return reloadedHashes.get(config);
   const subject = config.getProjectHooksApprovalSubject();
   return subject && hashProjectHooks(subject);
+}
+
+function isPolicyLocked(config: Config): boolean {
+  if (typeof config.canToggleDisableAllHooks === 'function') {
+    return !config.canToggleDisableAllHooks();
+  }
+  return config.getBareMode() || config.isSafeMode();
 }
 
 export async function reloadHooks(
@@ -39,17 +52,32 @@ export async function reloadHooks(
   bootstrapConfig: Config,
   sessions: ReadonlyMap<string, { getConfig(): Config }>,
   cwd: string,
+  extraConfigs: Iterable<Config> = [],
 ): Promise<Record<string, unknown>> {
   const root = normalizeProjectRoot(cwd);
+  const initializing = new Set(extraConfigs);
   const configs = new Set(
     [
       bootstrapConfig,
+      ...initializing,
       ...[...sessions.values()].map((s) => s.getConfig()),
-    ].filter(
-      (config) =>
-        normalizeProjectRoot(sessionWorkspaceRoot(config)) === root &&
-        (config === bootstrapConfig || Boolean(config.getHookSystem())),
-    ),
+    ].filter((config) => {
+      if (normalizeProjectRoot(sessionWorkspaceRoot(config)) !== root) {
+        return false;
+      }
+      if (config === bootstrapConfig) return true;
+      const hasHookSystem = Boolean(config.getHookSystem());
+      // Never inject workspace/user hooks into policy-locked read-only
+      // sessions (agentHostReadOnly, sshWorkspace, sandbox, skipHooks) that
+      // intentionally skipped HookSystem initialization.
+      if (isPolicyLocked(config) && !hasHookSystem) return false;
+      return (
+        hasHookSystem ||
+        config.isHookSystemInitializing?.() === true ||
+        initializing.has(config) ||
+        config.getDisableAllHooks?.() === true
+      );
+    }),
   );
   if (configs.size === 0) {
     return { reloaded: false };
@@ -72,7 +100,12 @@ export async function reloadHooks(
     SettingScope.SystemDefaults,
   ]);
   let allReloaded = systemReloaded;
+  const targetDisableAll = settings.merged.disableAllHooks ?? false;
   for (const config of configs) {
+    while (config.isHookSystemInitializing?.()) {
+      await config.waitForHookSystemInitialization?.();
+    }
+    const hadHookSystem = Boolean(config.getHookSystem());
     const approval = getProjectHooksForApproval(settings);
     const hash = approval && hashProjectHooks(approval);
     config.setHooksFromSettings(
@@ -88,14 +121,29 @@ export async function reloadHooks(
       ),
     );
     reloadedHashes.set(config, hash);
-    // An edited project block has a new hash and no approval: re-derive the
-    // gate so it stays pending until re-approved instead of running under
-    // the previous block's decision.
-    if (config.isProjectHooksApprovalGated()) {
+    // Always sync the approval subject on Config (matching TUI `/hooks`
+    // reload) so exiting command-line YOLO evaluates the replacement block,
+    // never a stale startup subject.
+    if (config.isProjectHooksApprovalGated() || !hadHookSystem) {
       applyProjectHooksApproval(config, approval);
+    } else {
+      config.setProjectHooksApproval?.(
+        approval,
+        getProjectHooksApprovalState(approval),
+      );
     }
     try {
-      await config.getHookSystem()?.reload();
+      await config.setDisableAllHooks?.(targetDisableAll);
+      if (
+        typeof config.getDisableAllHooks === 'function' &&
+        config.getDisableAllHooks() !== targetDisableAll &&
+        (config === bootstrapConfig || !isPolicyLocked(config))
+      ) {
+        allReloaded = false;
+      }
+      if (hadHookSystem) {
+        await config.getHookSystem()?.reload();
+      }
     } catch {
       allReloaded = false;
     }
