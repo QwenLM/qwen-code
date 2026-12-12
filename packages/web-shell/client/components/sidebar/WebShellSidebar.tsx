@@ -174,7 +174,7 @@ import {
   type WorkspaceOverviewItem,
 } from './workspaceOverviewModel';
 import { writeClipboardText } from '../../utils/clipboard';
-import { isDesktopShell } from '../../utils/externalOpen';
+import { isDesktopShell, isExternalOpenUrl } from '../../utils/externalOpen';
 import {
   useSessionPrRefreshFactory,
   resolveSessionPrWorkspaceScope,
@@ -6944,8 +6944,11 @@ export function WebShellSidebar({
           <CalendarClockIcon aria-label={t('sidebar.scheduledTasks')} />
         </span>
       ) : null;
-      const hasPrBadge =
-        orderSessionPrsForDisplay(session.prs ?? []).length > 0;
+      // One openable binding is enough to know the badge renders; the badge's
+      // deduplicating helper is not needed for this boolean.
+      const hasPrBadge = Boolean(
+        session.prs?.some((pr) => isExternalOpenUrl(pr.url)),
+      );
       const worktreeLabel =
         session.worktree?.branch || session.worktree?.slug || undefined;
       const prBadge = (
