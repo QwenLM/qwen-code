@@ -179,6 +179,9 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       // unresolvable canonical path must not abort the later sibling's sweep.
       expect(fs.existsSync(staleGoodLog)).toBe(false);
     } finally {
+      // Witness that the spy actually intercepted the production call; if
+      // module interception ever stops working these arms would pass vacuously.
+      expect(spy).toHaveBeenCalledWith(path.resolve(wsBad));
       spy.mockRestore();
     }
   });
@@ -190,7 +193,8 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
     const wsAnchor = path.join(tempRoot, 'degrade-key-anchor');
     const wsBad = path.join(tempRoot, 'degrade-key-bad');
     const wsGood = path.join(tempRoot, 'degrade-key-good');
-    for (const dir of [wsAnchor, wsBad, wsGood]) {
+    const wsProbe = path.join(tempRoot, 'degrade-key-probe');
+    for (const dir of [wsAnchor, wsBad, wsGood, wsProbe]) {
       fs.mkdirSync(dir, { recursive: true });
     }
     const sharedLogDir = path.join(wsBad, 'logs', 'openai');
@@ -210,6 +214,19 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
     );
     seedFileWithAge(staleAnchor, 45 * MS_PER_DAY, 'anchor-must-be-swept');
+    // Second control, aimed at the SIBLING resolver rather than the pass as a
+    // whole: this log lives under wsBad but in a directory that is NOT a
+    // registered skip key, and the probe workspace names it directly. Resolving
+    // it walks up through wsBad, so if the spy ever intercepted same-module
+    // calls the probe would get no target and this log would survive — which
+    // the anchor control alone cannot detect, because the anchor's own
+    // resolution never touches wsBad.
+    const probeLogDir = path.join(wsBad, 'logs', 'openai-extra');
+    const staleProbe = path.join(
+      probeLogDir,
+      'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(staleProbe, 45 * MS_PER_DAY, 'probe-must-be-swept');
 
     const realCanonicalize = housekeepingShared.canonicalizePath;
     const spy = vi
@@ -240,11 +257,21 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
               trusted: true,
               sessionRuntimeBaseDir: fakeQwenDir,
             },
+            {
+              workspaceCwd: wsProbe,
+              trusted: true,
+              sessionRuntimeBaseDir: fakeQwenDir,
+            },
           ],
           loadSettings: (cwd) => {
             if (cwd === wsBad) throw new Error('settings unreadable');
             return makeSettings({
-              openAILoggingDir: cwd === wsGood ? sharedLogDir : undefined,
+              openAILoggingDir:
+                cwd === wsGood
+                  ? sharedLogDir
+                  : cwd === wsProbe
+                    ? probeLogDir
+                    : undefined,
               openAILogRetentionDays: 30,
             });
           },
@@ -254,7 +281,11 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
 
       expect(fs.readFileSync(staleShared, 'utf8')).toBe('shared-must-survive');
       expect(fs.existsSync(staleAnchor)).toBe(false);
+      expect(fs.existsSync(staleProbe)).toBe(false);
     } finally {
+      // Witness that the spy actually intercepted the production call; if
+      // module interception ever stops working these arms would pass vacuously.
+      expect(spy).toHaveBeenCalledWith(path.resolve(wsBad));
       spy.mockRestore();
     }
   });
@@ -278,6 +309,15 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
     );
     seedFileWithAge(staleShared, 45 * MS_PER_DAY, 'shared-must-survive');
+    // Positive control: without a log that MUST be deleted, an early return or
+    // a target-less resolver would satisfy the survival assertion on its own.
+    const staleAnchor = path.join(
+      wsAnchor,
+      'logs',
+      'openai',
+      'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(staleAnchor, 45 * MS_PER_DAY, 'anchor-must-be-swept');
 
     const realCanonicalize = housekeepingShared.canonicalizePath;
     const spy = vi
@@ -321,9 +361,78 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       );
 
       expect(fs.readFileSync(staleShared, 'utf8')).toBe('shared-must-survive');
+      expect(fs.existsSync(staleAnchor)).toBe(false);
     } finally {
+      // Witness that the spy actually intercepted the production call; if
+      // module interception ever stops working these arms would pass vacuously.
+      expect(spy).toHaveBeenCalledWith(path.resolve(wsBad));
       spy.mockRestore();
     }
+  });
+
+  it('canonicalizes the unreadable workspace cwd so a relative log dir collides with the real-path sibling', async () => {
+    // No spy here: canonicalization SUCCEEDS, which is the case none of the
+    // other arms exercise. The link and its target sit at different depths, so
+    // a relative `..` log dir resolves to different directories depending on
+    // whether the cwd was canonicalized. Without it the degraded workspace
+    // registers a key for an unrelated directory and the real-path sibling
+    // sweeps a directory the unreadable workspace also uses.
+    const wsAnchor = path.join(tempRoot, 'rel-key-anchor');
+    const realBad = path.join(tempRoot, 'rel-key-deep', 'nested', 'real-bad');
+    const wsBad = path.join(tempRoot, 'rel-key-link');
+    const wsGood = path.join(tempRoot, 'rel-key-good');
+    for (const dir of [wsAnchor, realBad, wsGood]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.symlinkSync(realBad, wsBad, 'dir');
+    // <realBad>/../shared-openai, i.e. one level above the REAL target.
+    const collidedDir = path.join(realBad, '..', 'shared-openai');
+    const staleShared = path.join(
+      collidedDir,
+      'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(staleShared, 45 * MS_PER_DAY, 'shared-must-survive');
+    const staleAnchor = path.join(
+      wsAnchor,
+      'logs',
+      'openai',
+      'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(staleAnchor, 45 * MS_PER_DAY, 'anchor-must-be-swept');
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsAnchor,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+          {
+            workspaceCwd: wsBad,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+            openAILoggingDir: '../shared-openai',
+          },
+          {
+            workspaceCwd: wsGood,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: (cwd) => {
+          if (cwd === wsBad) throw new Error('settings unreadable');
+          return makeSettings({
+            openAILoggingDir: cwd === wsGood ? collidedDir : undefined,
+            openAILogRetentionDays: 30,
+          });
+        },
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.readFileSync(staleShared, 'utf8')).toBe('shared-must-survive');
+    expect(fs.existsSync(staleAnchor)).toBe(false);
   });
 
   it('degrades the deeper log-dir canonicalization too, not just the workspace cwd', async () => {
@@ -387,6 +496,9 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
 
       expect(fs.existsSync(staleGoodLog)).toBe(false);
     } finally {
+      // Witness that the spy actually intercepted the production call; if
+      // module interception ever stops working these arms would pass vacuously.
+      expect(spy).toHaveBeenCalledWith(path.resolve(wsBad));
       spy.mockRestore();
     }
   });
@@ -400,13 +512,16 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
     // all three, and nested interpolation also occurs in the parsed corpus.
     // The AST is immune to them by construction. It also sees `sessionId`
     // behind a nested object literal, which a `[^}]*?` text pattern cannot.
+    const spreadPremiseViolations = new Set<string>();
     const collectStems = (file: string, into: Set<string>): void => {
       const text = fs.readFileSync(file, 'utf8');
       // Cheap pre-filter: only a handful of files can contain a binding, and
-      // parsing every source file would dominate this test's time budget.
+      // parsing every source file would dominate this test's time budget. The
+      // needles omit the call parenthesis so an explicit type argument
+      // (`sessionIdContext.run<void>(…)`) does not slip through.
       if (
-        !text.includes('sessionIdContext.run(') &&
-        !text.includes('new Config(')
+        !text.includes('sessionIdContext.run') &&
+        !text.includes('new Config')
       ) {
         return;
       }
@@ -441,6 +556,40 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
           const arg = node.arguments?.[0];
           if (arg && ts.isObjectLiteralExpression(arg)) {
             for (const prop of arg.properties) {
+              if (ts.isSpreadAssignment(prop)) {
+                // The collector does not resolve spreads. Rather than freezing
+                // that limitation as an invariant, pin its PREMISE: no source
+                // spread into a Config literal in this corpus may carry a fixed
+                // sessionId, so the premise going false turns this red instead
+                // of silently leaving a leak uncovered.
+                if (!ts.isIdentifier(prop.expression)) continue;
+                const spreadName = prop.expression.text;
+                for (const stmt of sf.statements) {
+                  if (!ts.isVariableStatement(stmt)) continue;
+                  for (const decl of stmt.declarationList.declarations) {
+                    if (
+                      !ts.isIdentifier(decl.name) ||
+                      decl.name.text !== spreadName ||
+                      !decl.initializer ||
+                      !ts.isObjectLiteralExpression(decl.initializer)
+                    ) {
+                      continue;
+                    }
+                    for (const p of decl.initializer.properties) {
+                      if (!ts.isPropertyAssignment(p)) continue;
+                      const pn = ts.isIdentifier(p.name)
+                        ? p.name.text
+                        : ts.isStringLiteral(p.name)
+                          ? p.name.text
+                          : undefined;
+                      if (pn === 'sessionId' && literal(p.initializer)) {
+                        spreadPremiseViolations.add(`${file}:${spreadName}`);
+                      }
+                    }
+                  }
+                }
+                continue;
+              }
               if (!ts.isPropertyAssignment(prop)) continue;
               const name = ts.isIdentifier(prop.name)
                 ? prop.name.text
@@ -501,6 +650,9 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
         `fixed non-UUID session stem "${stem}" is missing from PSEUDO_DEBUG_SESSION_STEMS`,
       ).toBe(true);
     }
+    // The premise the spread limitation rests on, checked against the corpus
+    // rather than asserted as a permanent limitation.
+    expect([...spreadPremiseViolations]).toEqual([]);
 
     // Discriminating fixture, scanned on its own so novel stems do not pollute
     // the allowlist pin above. Each line targets one failure mode a text-based
@@ -539,17 +691,25 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
         "new Config({ 'sessionId': `quoted-key-stem` })",
         // Binding-like text inside a string literal is not a binding.
         'const doc = "sessionIdContext.run(\'inside-string-stem\')";',
-        // Known boundary: the collector reads direct property assignments, so a
-        // stem carried in through a spread is NOT discovered. No spread source
-        // in the corpus carries a fixed stem today; this pins the boundary
-        // rather than pretending it is covered.
+        // Documents current collector behaviour, not an invariant: it reads
+        // direct property assignments, so a spread-carried stem is not
+        // discovered. Implementing spread resolution should flip this line.
+        // The corpus premise that makes the gap harmless is asserted separately.
         "const SPREAD_SRC = { sessionId: 'spread-carried-stem' };",
         'new Config({ ...SPREAD_SRC })',
         '',
       ].join('\n'),
     );
+    // Separate file: its ONLY binding carries an explicit type argument, so a
+    // pre-filter needle that includes the call parenthesis would skip the whole
+    // file and silently lose the stem.
+    fs.writeFileSync(
+      path.join(fixtureDir, 'type-args.ts'),
+      "sessionIdContext.run<void>('type-arg-stem', async () => {});\n",
+    );
     const fixtureStems = new Set<string>();
     walk(fixtureDir, fixtureStems);
+    expect(fixtureStems.has('type-arg-stem')).toBe(true);
     expect(fixtureStems.has('line-comment-stem')).toBe(false);
     expect(fixtureStems.has('single-block-stem')).toBe(false);
     expect(fixtureStems.has('jsdoc-stem')).toBe(false);
