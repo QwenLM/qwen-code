@@ -51,7 +51,7 @@ overrides:
   ws@7: ^7.5.14
   ws@8: ^8.23.0
 
-pnpmfileChecksum: sha256-ZjAX5QrhMFwZ1egJ/VK4GwV+WcwN4dwH1HfH6gv31j4=
+pnpmfileChecksum: sha256-m2MFE0J9AEoENhFhNG+uLGNm4q7P/lR+KltKWqA+SJg=
 
 importers:
 
@@ -834,6 +834,9 @@ importers:
       '@qwen-code/serve':
         specifier: workspace:*
         version: link:../serve
+      '@qwen-code/settings':
+        specifier: workspace:*
+        version: link:../settings
       '@qwen-code/web-templates':
         specifier: workspace:*
         version: link:../web-templates
@@ -2057,19 +2060,40 @@ importers:
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      ansi-regex:
+        specifier: 6.2.2
+        version: 6.2.2
       proper-lockfile:
         specifier: ^4.1.2
         version: 4.1.2
       remark-parse:
         specifier: ^11.0.0
         version: 11.0.0(supports-color@7.2.0)
+      undici:
+        specifier: 7.30.2
+        version: 7.30.2
       unified:
         specifier: ^11.0.0
         version: 11.0.5
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.6
     devDependencies:
       typescript:
         specifier: 5.8.3
         version: 5.8.3
+      vitest:
+        specifier: ^3.1.1
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@20.19.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
+
+  packages/settings:
+    devDependencies:
+      typescript:
+        specifier: 5.8.3
+        version: 5.8.3
+      vitest:
+        specifier: ^3.1.1
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@20.19.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
 
   packages/vscode-ide-companion:
     dependencies:

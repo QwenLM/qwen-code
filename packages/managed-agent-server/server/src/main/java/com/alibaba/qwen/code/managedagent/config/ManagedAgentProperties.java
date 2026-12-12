@@ -409,6 +409,11 @@ public class ManagedAgentProperties
         runtimeBroker.getMcpParking().validate();
         extensions.validate();
         telemetry.validate();
+        Duration deltaDelay = events.getDeltaMaterializeDelay();
+        if (deltaDelay == null || deltaDelay.isNegative()) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.events.delta-materialize-delay must be zero or positive");
+        }
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
@@ -1048,6 +1053,13 @@ public class ManagedAgentProperties
         private Duration batchInterval = Duration.ofMillis(75);
         @DurationUnit(ChronoUnit.MILLIS)
         private Duration materializeInterval = Duration.ofMillis(100);
+        /**
+         * How long the background materializer waits before folding continuing
+         * text or reasoning deltas of an already-open assistant content part;
+         * 0s disables pacing.
+         */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration deltaMaterializeDelay = Duration.ofSeconds(2);
         private int batchMaxEvents = 64;
         private int batchMaxBytes = 65536;
         /**
@@ -1086,6 +1098,7 @@ public class ManagedAgentProperties
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;
         private boolean webTerminal;
+        private boolean externalUserShell;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private boolean trustedLocalRebootRecovery = true;

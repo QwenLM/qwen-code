@@ -4,24 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lstat as lstatAsync, type FileHandle } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import {
   isPromptLedgerTerminalRecord,
   readPromptLedgerRecordsAsync,
   type PromptLedgerRecord,
   type PromptLedgerTerminalRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
-import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { parseLineTolerantWithIntegrity } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
 import {
   openNoFollow,
   readRangeAsync,
 } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
-import { runWithConcurrency } from './concurrency.js';
 
 const LEDGER_TAIL_BYTES = 64 * 1024;
 const RECOVERY_SOURCE_TAIL_BYTES = 64 * 1024;
-const RECOVERY_SCAN_CONCURRENCY = 16;
 const TERMINAL_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 const LIFECYCLE_INTERRUPTION_CODES = new Set([
   'daemon_shutdown',
@@ -45,11 +42,6 @@ export interface RestartRecoveryItem {
   interruption: string;
 }
 
-export interface RestartRecoveryScanResult {
-  items: RestartRecoveryItem[];
-  truncated: boolean;
-}
-
 export type RestartRecoveryState =
   | {
       kind: 'interrupted';
@@ -58,22 +50,6 @@ export type RestartRecoveryState =
     }
   | { kind: 'settled' }
   | { kind: 'missing' };
-
-export interface ScanRestartRecoveriesInput {
-  sessionService: Pick<SessionService, 'getPromptLedgerPath'>;
-  sessionIds: readonly string[];
-  /** Only entries at or after this timestamp are returned. */
-  sinceMs: number;
-  /** Maximum returned items; callers may enumerate before their own filtering. */
-  limit?: number;
-  /** Optional signal to cancel an in-progress recovery scan. */
-  signal?: AbortSignal;
-  /**
-   * Optional memory-only live check. A session with an active or queued prompt
-   * is running now, not interrupted by a restart, so it is omitted.
-   */
-  isSessionLiveActive?: (sessionId: string) => boolean;
-}
 
 /**
  * Verifies asynchronously that the trailing window of a transcript has intact
@@ -165,7 +141,6 @@ export async function hasIntactRecoverySourceTail(
  */
 export async function readRestartRecoveryState(
   ledgerPath: string,
-  sinceMs?: number,
   signal?: AbortSignal,
 ): Promise<RestartRecoveryState> {
   signal?.throwIfAborted();
@@ -201,7 +176,6 @@ export async function readRestartRecoveryState(
   }
 
   if (newestAt === -Infinity) return { kind: 'missing' };
-  if (sinceMs !== undefined && newestAt < sinceMs) return { kind: 'settled' };
 
   if (newestInFlight !== undefined) {
     return {
@@ -228,68 +202,4 @@ export async function readRestartRecoveryState(
         : 'interrupted',
     lastActivityAt: new Date(newestAt).toISOString(),
   };
-}
-
-/**
- * Lists sessions with a prompt whose latest ledger record did not settle.
- *
- * Reads only the bounded tail of each prompt ledger asynchronously with
- * bounded concurrency so large workspaces do not stall the event loop. The
- * ledger is written at admission and at every terminal, so reducing it by
- * prompt id tells a crash (`in_flight`), an interrupted turn, or a settled
- * turn apart. Sessions with no readable evidence (or unsafe non-regular paths)
- * are skipped rather than guessed.
- */
-export async function scanRestartRecoveries({
-  sessionService,
-  sessionIds,
-  sinceMs,
-  limit = MAX_RESTART_RECOVERY_ITEMS,
-  signal,
-  isSessionLiveActive,
-}: ScanRestartRecoveriesInput): Promise<RestartRecoveryScanResult> {
-  const matched: Array<{ index: number; item: RestartRecoveryItem }> = [];
-  await runWithConcurrency(
-    sessionIds,
-    RECOVERY_SCAN_CONCURRENCY,
-    async (sessionId, index) => {
-      const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
-      let mtimeMs: number;
-      try {
-        const stat = await lstatAsync(ledgerPath);
-        if (!stat.isFile()) return;
-        mtimeMs = stat.mtimeMs;
-      } catch {
-        signal?.throwIfAborted();
-        return;
-      }
-      // The ledger is append-only, so its mtime bounds every record in it.
-      if (mtimeMs < sinceMs) return;
-
-      const state = await readRestartRecoveryState(ledgerPath, sinceMs, signal);
-      if (state.kind !== 'interrupted') return;
-      if (isSessionLiveActive?.(sessionId)) return;
-
-      matched.push({
-        index,
-        item: {
-          sessionId,
-          lastActivityAt: state.lastActivityAt,
-          interruption: state.interruption,
-        },
-      });
-    },
-    { signal },
-  );
-
-  matched.sort(
-    (left, right) =>
-      Date.parse(right.item.lastActivityAt) -
-        Date.parse(left.item.lastActivityAt) || left.index - right.index,
-  );
-  const truncated = matched.length > limit;
-  const items = (truncated ? matched.slice(0, limit) : matched).map(
-    (entry) => entry.item,
-  );
-  return { items, truncated };
 }

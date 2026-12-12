@@ -140,7 +140,7 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 | --- | --- | --- | --- | --- |
 | `capability-probe-group` | — | 字符串 | `qwen-managed-journal-capability-probe` | 启动时 LiteTopic 能力探测所使用的 RocketMQ 消费组。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；探测无法订阅时启动失败。 |
 | `enabled` | — | 布尔 | `false` | 是否将已提交的 Session 日志记录和公开事件同时发布到 RocketMQ LiteTopic broker，由其消费者在节点间传递唤醒与物化通知。需要 RocketMQ 5.5.0 及以上版本并开启 `enableLmq`，且须预先创建 LITE 主题和消费组；broker 无法提供时启动失败。 |
-| `endpoints` | — | 字符串 | *（空）* | 事件传输连接的 RocketMQ proxy gRPC 端点，格式为 `host:port`（例如 `host:8081`）。`qwen.managed-agent.event-transport.enabled` 为 true 时必填；broker 不可达或不是 gRPC（RocketMQ 5）proxy 时启动失败。 |
+| `endpoints` | — | 字符串 | *（空）* | 事件传输连接的 RocketMQ proxy gRPC 端点，格式为 `host:port`（例如 `host:8081`）。`qwen.managed-agent.event-transport.enabled` 为 true 时必填；启动时若 broker 不可达，节点会软降级启动并在后台重跑能力探针后自动重连，而可达但拒绝 LiteTopic 或非兼容 gRPC（RocketMQ 5）proxy 的 broker 仍会启动快速失败。 |
 | `owner-group` | — | 字符串 | `qwen-managed-session-owner` | 所有节点共用的 RocketMQ 消费组；每个节点在其中订阅自己持有的 Session 的 LiteTopic，使 Session 的通知送达其所有者。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组。 |
 | `owner-reconcile-interval` | — | 时长 | `1s` | 节点将其在 owner 消费组中的订阅与自己持有的 Session 对齐的频率：订阅新持有的 Session，退订已释放的 Session。不带单位的数字按秒计。 |
 | `topic` | — | 字符串 | *（空）* | 父级 RocketMQ 主题，每个 Session 的 LiteTopic 与唤醒引导 LiteTopic 都位于其下。`qwen.managed-agent.event-transport.enabled` 为 true 时必填。需预先创建为 LITE 主题（`message.type=LITE`）；该主题拒收 LiteTopic 消息时启动失败。 |
@@ -156,6 +156,7 @@ Session 事件流（SSE）、Harness 输出写入 Session 事件时的批处理�
 | `batch-interval` | — | 时长 | `75ms` | Hosted Harness 流式输出的文本在作为一个批次写入 Session 事件前缓冲的时长；批次达到 `qwen.managed-agent.events.batch-max-events` 或 `qwen.managed-agent.events.batch-max-bytes` 时会提前写入。零或负值启动时拒绝。不带单位的数字按毫秒计。 |
 | `batch-max-bytes` | — | 整数 | `65536` | 单个事件批次在提前写入前可累积的流式文本字节数，按每个增量的 UTF-8 文本长度加 128 字节估算。零或负值启动时拒绝。 |
 | `batch-max-events` | — | 整数 | `64` | 单个事件批次在提前写入前可累积的流式文本增量条数；读取 Harness 流的队列容量也取该值的两倍，最少 128。零或负值启动时拒绝。 |
+| `delta-materialize-delay` | — | 时长 | `2s` | 后台消息物化任务将已打开 assistant 内容片段的续写文本或推理增量归并进消息视图前的等待时长；设为 `0s` 可关闭降频。新内容片段的首条增量、非增量事件以及 Turn 终态事件仍会在下一个 `qwen.managed-agent.events.materialize-interval` 周期立即物化。负值启动时拒绝。不带单位的数字按秒计。 |
 | `heartbeat-interval` | — | 时长 | `15s` | 空闲的 Session 事件流（SSE）发送 `keepalive` 注释的频率。不带单位的数字按秒计。 |
 | `materialize-interval` | — | 时长 | `100ms` | 消息物化任务将新提交的 Session 事件归并进消息视图（供消息与对话记录查询读取）的频率。不带单位的数字按毫秒计。 |
 | `poll-interval` | — | 时长 | `5s` | 打开的 Session 事件流等待进程内事件通知的最长时间，超时后从数据库重新读取该 Session 的事件，以补上通知遗漏的部分。它也决定空闲事件流最迟多久察觉读取授权已被撤销。不带单位的数字按秒计。 |
@@ -280,6 +281,7 @@ tool publication 与 Session 资源 / journal 冷存储共用的通用 Aliyun OS
 | `external-provider-url` | `QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL` | 字符串 | *（空）* | 由运维方运行的外部 Runtime provider 的基础 URL；Broker 向该路径下的 `provision` 与 `observe` 路由发送 POST 请求，且不跟随重定向。使用 `external-scratch` 与 `external-workspace` provisioner 时必填：除带主机名且不含凭据、查询串或片段的 HTTP(S) URL 外，其他取值启动时拒绝。可信网络之外请使用 HTTPS。 |
 | `external-request-timeout` | `QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_REQUEST_TIMEOUT` | 时长 | `30s` | 对外部 Runtime provider 的单次 HTTP 调用最长可用多久，超时即失败；建立连接另有固定的 5 秒上限。不带单位的数字按秒绑定。仅在使用外部 provisioner 时读取，此时小于 1ms 的值启动时拒绝。 |
 | `external-startup-timeout` | `QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_STARTUP_TIMEOUT` | 时长 | `2m` | 调用 `provision` 后，Broker 轮询外部 provider 的 `observe` 路由、等待所放置的 worker 就绪的最长时间；超时后本次放置以可重试的 `runtime_external_unavailable` 失败。不带单位的数字按秒绑定。仅在使用外部 provisioner 时读取，此时小于 1ms 的值启动时拒绝。 |
+| `external-user-shell` | — | 布尔 | `false` | 外部 Shell Worker（hosted-workspace-external-shell/1 与 developer-capability hosted-workspace-shell/1）是否接受用户直接发起的 `!cmd` shell 命令。默认 false。与 `qwen.managed-agent.runtime-broker.web-terminal` 分开，使外部宿主在显式开启的同时不暴露交互式 WebSocket PTY；两个开关彼此独立。参见 [Managed 会话用户 Shell 设计](../design/2026-12-08-managed-user-shell.zh-CN.md)。 |
 | `isolation-class` | `QWEN_MANAGED_AGENT_RUNTIME_ISOLATION` | 字符串 | `session` | Broker 如何在未绑定 Workspace 的 Session 之间共享 Runtime worker：`session` 为每个 Hosted Session 单独启动 worker，`workspace` 让配置的整个 Workspace 共用一个 worker。在 `local-process` 上启用 Hosted Workspace 文件、启用子 Workspace 或使用外部 provisioner 时，`workspace` 启动时拒绝；使用 `static` provisioner 时，`session` 启动时拒绝。绑定 Workspace 的 Session 改用 `qwen.managed-agent.runtime-broker.bound-session-isolation-class`。 |
 | `local-directory-import-enabled` | `QWEN_MANAGED_AGENT_LOCAL_DIRECTORY_IMPORT_ENABLED` | 布尔 | `false` | 是否允许 WebShell 将本机上已有的目录导入为 Workspace：导入时把其父目录登记为存储，并授予发起导入的 actor OWNER 权限。仅适用于可信的单用户主机：要求 `server.address` 为回环地址并使用 signed 认证或 `qwen.managed-agent.trusted-actor-header`，同时开启 `qwen.managed-agent.harness.workspace-files-enabled`、`qwen.managed-agent.runtime-broker.durable-local-process` 和 `qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled`，否则启动时拒绝。 |
 | `node-executable` | `QWEN_MANAGED_AGENT_NODE_EXECUTABLE` | 字符串 | *（空）* | Node.js 可执行文件的路径，用于运行本地 Runtime worker（`qwen.managed-agent.runtime-broker.worker-entry`）以及本地 Workspace 文件读取和上传的辅助进程。使用 `local-process` provisioner 时必填，留空时启动时拒绝。预检会检查它是否可执行。 |

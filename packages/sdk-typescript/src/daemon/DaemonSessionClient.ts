@@ -61,6 +61,7 @@ import type {
   DaemonSessionSummary,
   DaemonShellCommandResult,
   DaemonSessionArtifactInput,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactsEnvelope,
   SessionSourceInput,
@@ -1135,8 +1136,14 @@ export class DaemonSessionClient {
     );
   }
 
-  artifacts(): Promise<DaemonSessionArtifactsEnvelope> {
-    return this.client.listSessionArtifacts(this.sessionId, this.clientId);
+  artifacts(
+    filter?: DaemonSessionArtifactListFilter,
+  ): Promise<DaemonSessionArtifactsEnvelope> {
+    return this.client.listSessionArtifacts(
+      this.sessionId,
+      this.clientId,
+      filter,
+    );
   }
 
   addArtifact(
@@ -1643,8 +1650,8 @@ export class DaemonSessionClient {
     return await this.client.closeSession(this.sessionId, this.clientId);
   }
 
-  async detach(): Promise<void> {
-    return await this.client.detachSession(this.sessionId, this.clientId);
+  async detach(opts?: { keepalive?: boolean }): Promise<void> {
+    return await this.client.detachSession(this.sessionId, this.clientId, opts);
   }
 
   async updateMetadata(metadata: {

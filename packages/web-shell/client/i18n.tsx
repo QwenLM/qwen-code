@@ -21,6 +21,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -1186,6 +1187,10 @@ const EN: Messages = {
   'approval.goal.failed': 'Could not submit your choice. Please try again.',
   'approval.execQuestion': (v) => `Allow execution of: '${v?.tool ?? ''}'?`,
   'approval.changeQuestion': 'Apply this change?',
+  'approval.localOnly.hint':
+    'This daemon accepts approvals only on its own machine, so a choice made here may be refused.',
+  'approval.localOnly.refused':
+    'This daemon accepts approvals only on its own machine. Approve this request there; from here you can only reject it.',
   'approval.launchAgentQuestion': 'Launch this agent?',
   'approval.explain': 'Explain',
   'approval.explanation': 'Command explanation',
@@ -1483,6 +1488,8 @@ const EN: Messages = {
   'session.unarchiveFailed': 'Failed to unarchive this conversation.',
   'session.workspaceActionUnavailable':
     'This action is available only in project conversations.',
+  'session.backendActionUnavailable':
+    'This action is not supported by the current session backend.',
   'common.save': 'save',
   'common.navigate': '↑↓ to navigate',
   'common.next': 'next',
@@ -1888,6 +1895,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'daemon.charts.tokensIn': 'Input',
   'daemon.charts.tokensOut': 'Output',
   'daemon.charts.peak': 'peak',
+  'daemon.charts.syncBarLabel': 'Synchronized timeline',
+  'daemon.charts.syncLive': 'Live',
+  'daemon.charts.syncComparing': 'Comparing',
+  'daemon.charts.syncPinned': 'Pinned',
+  'daemon.charts.syncHint': 'Hover or tap any chart to align timelines',
+  'daemon.charts.syncClear': 'Clear',
   'daemon.charts.concurrency.help':
     'Live load at each sample: prompts running now, prompts queued (accepted but not yet dispatched), and active sessions. Queued rising above active is backpressure.',
   'daemon.charts.requests.help':
@@ -2063,9 +2076,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Connection interrupted. Please try again after it reconnects.',
   'editor.sessionLoading': 'Session is still loading. Try again in a moment.',
   'editor.processing': 'Processing. New messages will be queued.',
-  'editor.searchHint': 'ctrl+r next · tab accept · enter send · esc cancel',
+  'editor.searchHint': '↑/↓ select · tab insert · enter send · esc cancel',
   'editor.searchLabel': 'reverse-i-search:',
   'editor.searchPlaceholder': 'type to search...',
+  'editor.historySection.pinned': 'Pinned',
+  'editor.historySection.frequent': 'Frequent',
+  'editor.historySection.recent': 'Recent',
+  'editor.historyPin': 'Pin',
+  'editor.historyUnpin': 'Unpin',
+  'editor.historySend': 'Send now',
+  'editor.historyDelete': 'Remove from history',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -2919,6 +2939,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.showAllSessions': 'Show all',
   'sidebar.showMoreSessions': (v) => `Show ${v?.['count'] ?? 0} more`,
   'sidebar.subSessions': (v) => plural(v?.['count'], 'sub-session'),
+  'sidebar.parentSession': 'Parent session',
+  'sidebar.parentSessionNamed': (v) => `Parent: ${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': 'Error',
   'sidebar.collapseProject': 'Collapse workspace',
   'sidebar.expandProject': 'Expand workspace',
   'sidebar.search': 'Search sessions',
@@ -4607,6 +4630,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.mode': 'Approval mode',
   'chat.scrollToBottom': 'Scroll to bottom',
   'chatHeader.toggleEnvironment': 'Toggle environment information',
+  'chatHeader.backToParentSession': (v) =>
+    `Back to parent session: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'Toggle right panel',
   'chatHeader.openArtifacts': (v) => `Artifacts (${v?.count ?? 0})`,
   'chatHeader.openScheduledTasks': (v) => `Scheduled tasks (${v?.count ?? 0})`,
@@ -5064,6 +5089,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'splitView.noOtherSessions': 'No other sessions',
   'splitView.empty': 'No sessions in the split. Add one to get started.',
   'splitView.composerPlaceholder': 'Message this session…',
+  'splitView.openInChat': 'Open in chat',
+  'splitView.paneReconnect': 'Reconnect',
+  'splitView.paneReconnecting': 'Reconnecting…',
+  'splitView.paneStatusRunning': 'Running',
+  'splitView.paneStatusApproval': 'Awaiting input',
+  'splitView.paneStatusError': 'Connection error',
+  'splitView.paneTabs': 'Split view panes',
+  'splitView.pickerSearchPlaceholder': 'Search sessions…',
+  'splitView.pickerSearchLabel': 'Filter sessions to add',
+  'splitView.pickerNoMatches': 'No matching sessions',
   'channels.title': 'Channels',
   'channels.description':
     'Connect Qwen Code to the places where your team already works.',
@@ -5705,6 +5740,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
+  ...DAEMON_STATUS_MESSAGES_EN,
 };
 
 /**
