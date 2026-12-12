@@ -16779,10 +16779,12 @@ describe('createServeApp', () => {
       // A genuine environment fault carries no code and stays a 500: the
       // merge-state 409 must not swallow real daemon failures.
       const bridge = fakeBridge();
+      const daemonLog = fakeDaemonLog();
+      const error = "Failed to capture the source checkout's dirty state: boom";
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND },
         undefined,
-        { bridge },
+        { bridge, daemonLog },
       );
       mockWt.impl = () => ({
         isGitRepository: () => Promise.resolve(true),
@@ -16790,7 +16792,7 @@ describe('createServeApp', () => {
         createUserWorktree: () =>
           Promise.resolve({
             success: false,
-            error: "Failed to capture the source checkout's dirty state: boom",
+            error,
           }),
       });
       mockBranchOps.getHeadCommit = () => Promise.resolve('b'.repeat(40));
@@ -16802,7 +16804,16 @@ describe('createServeApp', () => {
           .send({ worktree: { slug: 'my-task' } });
 
         expect(res.status).toBe(500);
-        expect(res.body.code).toBe('worktree_create_failed');
+        expect(res.body).toEqual({ code: 'worktree_create_failed', error });
+        expect(daemonLog.warn).toHaveBeenCalledWith(
+          'worktree creation failed',
+          {
+            route: 'POST /session',
+            workspaceCwd: WS_BOUND,
+            slug: 'my-task',
+            error,
+          },
+        );
         expect(bridge.calls).toHaveLength(0);
       } finally {
         mockBranchOps.getHeadCommit = undefined;
