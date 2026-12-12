@@ -104,7 +104,10 @@ import {
   parseSessionSource,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from './session-source.js';
-import type { PermissionMediator } from './permission.js';
+import {
+  PERMISSION_REJECTION_REASON_META_KEY,
+  type PermissionMediator,
+} from './permission.js';
 import type {
   PermissionRequestRecord,
   PermissionResolution,
@@ -660,16 +663,22 @@ function preserveScheduledTaskCreateErrorOverAcp(err: unknown): never {
 function resolutionToAcpResponse(
   resolution: PermissionResolution,
 ): RequestPermissionResponse & Record<string, unknown> {
+  const rejectionMetadata =
+    resolution.rejectionReason === undefined
+      ? undefined
+      : { [PERMISSION_REJECTION_REASON_META_KEY]: resolution.rejectionReason };
   if (resolution.kind === 'option') {
     return {
       outcome: { outcome: 'selected', optionId: resolution.optionId },
       ...(resolution.metadata ?? {}),
+      ...(rejectionMetadata ? { _meta: rejectionMetadata } : {}),
     };
   }
   return {
     outcome: { outcome: 'cancelled' },
     _meta: {
       [DAEMON_PERMISSION_CANCEL_REASON_META_KEY]: resolution.reason,
+      ...rejectionMetadata,
     },
   };
 }

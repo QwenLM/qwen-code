@@ -6,9 +6,15 @@
 
 import { expect, vi, beforeEach, afterEach } from 'vitest';
 
-import { Session } from '../Session.js';
+import type { EventEmitter } from 'node:events';
+import { Session, type DaemonToolLoopState } from '../Session.js';
 
-import type { Content, GenerateContentResponse, Part } from '@google/genai';
+import type {
+  Content,
+  FunctionCall,
+  GenerateContentResponse,
+  Part,
+} from '@google/genai';
 import type {
   ChatRecord,
   Config,
@@ -532,6 +538,62 @@ let mockGoalRuntime: {
   dispatch: ReturnType<typeof vi.fn>;
 };
 let boundGoalHost: core.GoalTurnHost | undefined;
+
+export type ToolCallInternals = {
+  runToolCalls: (
+    abortSignal: AbortSignal,
+    promptId: string,
+    functionCalls: FunctionCall[],
+    toolLoopState?: DaemonToolLoopState,
+    onFullTurnModel?: (model: string) => boolean,
+  ) => Promise<{
+    parts: Part[];
+    stopAfterPermissionCancel: boolean;
+    loopDetected?: boolean;
+  }>;
+};
+
+export function mockAllowedTool(
+  name: string,
+  execute: ReturnType<typeof vi.fn>,
+) {
+  return {
+    name,
+    kind: core.Kind.Read,
+    displayName: name,
+    description: name,
+    build: vi.fn().mockReturnValue({
+      params: {},
+      execute,
+      getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+      getDescription: vi.fn().mockReturnValue(name),
+      toolLocations: vi.fn().mockReturnValue([]),
+    }),
+    canUpdateOutput: false,
+    isOutputMarkdown: true,
+  };
+}
+
+export function emitNestedInfoPermission(
+  eventEmitter: EventEmitter,
+  respond: ReturnType<typeof vi.fn>,
+) {
+  eventEmitter.emit(core.AgentEventType.TOOL_WAITING_APPROVAL, {
+    subagentId: 'subagent-1',
+    round: 1,
+    callId: 'nested_shell',
+    name: core.ToolNames.SHELL,
+    description: 'Shell permission',
+    args: {},
+    confirmationDetails: {
+      type: 'info',
+      title: 'Shell permission',
+      prompt: 'Allow shell?',
+    },
+    respond,
+    timestamp: Date.now(),
+  });
+}
 
 function mockConfirmingTool(
   name: string,

@@ -23,6 +23,7 @@ import {
   type PermissionMediator,
   type PermissionPolicy,
   type PermissionRequestRecord,
+  permissionDecision,
   type PermissionResolution,
   type PermissionVote,
   type PermissionVoteOutcome,
@@ -70,11 +71,17 @@ export const CANCEL_VOTE_SENTINEL = '__cancelled__' as const;
  * `resolvedOrder.shift()` (drop oldest), not LRU; mirrors the FIFO
  * `PermissionAuditRing` correction. Mirrors the
  * `MAX_RESOLVED_PERMISSION_RECORDS` constant from the previous inline
- * implementation in `httpAcpBridge.ts` (512 entries). Stores only
- * requestId / sessionId / outcome, so 512 records stays well under
- * 100 KB across normal UI reconnect/race windows.
+ * implementation in `httpAcpBridge.ts` (512 entries). Retain identifiers and the decision
+ * only. The capacity bounds the record count, not the byte size.
  */
 const MAX_RESOLVED_PERMISSION_RECORDS = 512;
+
+function auditVote({
+  rejectionReason: _private,
+  ...vote
+}: PermissionVote): PermissionVote {
+  return vote;
+}
 
 /**
  * Structured "why did this resolve like that?" record attached to
@@ -306,6 +313,7 @@ interface MediatorPending {
   readonly resolve: (resolution: PermissionResolution) => void;
   /** Per-option vote sets for `consensus`; empty for other policies. */
   readonly tallies: Map<string /*optionId*/, Set<string /*clientId*/>>;
+  readonly rejectionReasonsByOption: Map<string, string>;
   /** Snapshot of eligible voters for `consensus`; empty for others. */
   readonly votersAtIssue: ReadonlySet<string>;
   /** Mediator-internal — do not read or write from outside the class. */
@@ -441,6 +449,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         timeoutMs,
         resolve,
         tallies: new Map(),
+        rejectionReasonsByOption: new Map(),
         votersAtIssue,
         timer: undefined,
         consensusQuorumCapNoted: false,
@@ -602,11 +611,22 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       };
       // Audit ordering invariant: `voted` before `resolved`.
       this.safeAudit(() =>
-        this.deps.audit.recordVoted(this.toRecord(pending), vote, outcome),
+        this.deps.audit.recordVoted(
+          this.toRecord(pending),
+          auditVote(vote),
+          outcome,
+        ),
       );
       this.resolveEntry(
         pending,
-        { kind: 'cancelled', reason: 'agent_cancelled' },
+        {
+          kind: 'cancelled',
+          reason: 'agent_cancelled',
+          ...(vote.rejectionReason !== undefined &&
+          this.canAttributeCancellationReason(pending, vote)
+            ? { rejectionReason: vote.rejectionReason }
+            : {}),
+        },
         {
           type: 'voter-cancelled',
           resolverClientId: vote.clientId,
@@ -806,7 +826,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         this.safeAudit(() =>
           this.deps.audit.recordVoted(
             this.toRecord(pending),
-            { ...vote, optionId: originalOptionId },
+            { ...auditVote(vote), optionId: originalOptionId },
             outcome,
           ),
         );
@@ -823,12 +843,25 @@ export class MultiClientPermissionMediator implements PermissionMediator {
 
     const quorum = this.consensusQuorumFor(pending);
     if (bucket.size >= quorum) {
-      return this.resolveWithVote(pending, vote, {
-        type: 'consensus-quorum',
-        resolvedOptionId: vote.optionId,
-        quorum,
-        tally: bucket.size,
-      });
+      return this.resolveWithVote(
+        pending,
+        vote,
+        {
+          type: 'consensus-quorum',
+          resolvedOptionId: vote.optionId,
+          quorum,
+          tally: bucket.size,
+        },
+        vote.rejectionReason ??
+          pending.rejectionReasonsByOption.get(vote.optionId),
+      );
+    }
+
+    if (
+      vote.rejectionReason !== undefined &&
+      !pending.rejectionReasonsByOption.has(vote.optionId)
+    ) {
+      pending.rejectionReasonsByOption.set(vote.optionId, vote.rejectionReason);
     }
 
     const outcome: PermissionVoteOutcome = {
@@ -836,7 +869,11 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       votesNeeded: this.votesNeededFor(pending),
     };
     this.safeAudit(() =>
-      this.deps.audit.recordVoted(this.toRecord(pending), vote, outcome),
+      this.deps.audit.recordVoted(
+        this.toRecord(pending),
+        auditVote(vote),
+        outcome,
+      ),
     );
     this.safeEmit(pending.sessionId, {
       type: 'permission_partial_vote',
@@ -896,17 +933,49 @@ export class MultiClientPermissionMediator implements PermissionMediator {
   // Shared vote-resolution helpers
   // ===========================================================
 
+  private canAttributeCancellationReason(
+    pending: MediatorPending,
+    vote: PermissionVote,
+  ): boolean {
+    switch (pending.policy) {
+      case 'first-responder':
+        return true;
+      case 'designated':
+        return (
+          pending.originatorClientId === undefined ||
+          vote.clientId === pending.originatorClientId
+        );
+      case 'consensus':
+        return (
+          vote.clientId !== undefined &&
+          pending.votersAtIssue.has(vote.clientId)
+        );
+      case 'local-only':
+        return vote.fromLoopback;
+      default: {
+        const _exhaustive: never = pending.policy;
+        void _exhaustive;
+        return false;
+      }
+    }
+  }
+
   private resolveWithVote(
     pending: MediatorPending,
     vote: PermissionVote,
     decisionReason: PermissionDecisionReason,
+    rejectionReason = vote.rejectionReason,
   ): PermissionVoteOutcome {
     const outcome: PermissionVoteOutcome = {
       kind: 'resolved',
       resolvedOptionId: vote.optionId,
     };
     this.safeAudit(() =>
-      this.deps.audit.recordVoted(this.toRecord(pending), vote, outcome),
+      this.deps.audit.recordVoted(
+        this.toRecord(pending),
+        auditVote(vote),
+        outcome,
+      ),
     );
     this.resolveEntry(
       pending,
@@ -914,6 +983,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         kind: 'option',
         optionId: vote.optionId,
         ...(vote.metadata ? { metadata: vote.metadata } : {}),
+        ...(rejectionReason !== undefined ? { rejectionReason } : {}),
       },
       decisionReason,
       vote.clientId,
@@ -928,7 +998,11 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     stderrDetail: string,
   ): PermissionVoteOutcome {
     this.safeAudit(() =>
-      this.deps.audit.recordForbidden(this.toRecord(pending), vote, reason),
+      this.deps.audit.recordForbidden(
+        this.toRecord(pending),
+        auditVote(vote),
+        reason,
+      ),
     );
     this.safeEmit(pending.sessionId, {
       type: 'permission_forbidden',
@@ -1110,14 +1184,14 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       requestId: pending.requestId,
       sessionId: pending.sessionId,
       promptId: pending.promptId,
-      resolution,
+      resolution: permissionDecision(resolution),
       resolverClientId,
     });
     if (decisionReason !== undefined) {
       this.safeAudit(() =>
         this.deps.audit.recordResolved(
           this.toRecord(pending),
-          resolution,
+          permissionDecision(resolution),
           decisionReason,
         ),
       );

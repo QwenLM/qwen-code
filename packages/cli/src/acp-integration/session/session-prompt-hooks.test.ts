@@ -4367,12 +4367,14 @@ describe('Session', () => {
         yield* createEmptyStream();
       }
 
-      it('ends the turn after cancelled ask_user_question with the follow-up kept', async () => {
+      it('ends the turn and keeps the rejection reason and follow-up in history', async () => {
+        const execute = vi.fn();
         mockToolRegistry.getTool.mockReturnValue(
-          mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, vi.fn()),
+          mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, execute),
         );
         vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
           outcome: { outcome: 'cancelled' },
+          _meta: { rejectionReason: 'Please wait for more context.' },
         });
         mockChat.sendMessageStream = vi
           .fn()
@@ -4389,6 +4391,8 @@ describe('Session', () => {
         await expect(promptPromise).resolves.toEqual({
           stopReason: 'end_turn',
         });
+        expect(execute).not.toHaveBeenCalled();
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
         expect(mockChat.addHistory).toHaveBeenCalledWith({
           role: 'user',
           parts: [
@@ -4396,6 +4400,10 @@ describe('Session', () => {
               functionResponse: expect.objectContaining({
                 id: 'ask-user-question-call',
                 name: core.ToolNames.ASK_USER_QUESTION,
+                response: {
+                  error:
+                    '[Operation Cancelled] Reason: Tool "ask_user_question" was canceled by the user. Reason: Please wait for more context.',
+                },
               }),
             }),
             {

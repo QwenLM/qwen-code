@@ -2206,6 +2206,25 @@ describe('Session', () => {
             optionId: core.ToolConfirmationOutcome.Cancel,
           },
         }),
+      [undefined],
+    ],
+    [
+      'cancelled with a reason',
+      () =>
+        vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
+          outcome: { outcome: 'cancelled' },
+          _meta: { rejectionReason: 'Keep the workflow read-only.' },
+        }),
+      [{ cancelMessage: 'Keep the workflow read-only.' }],
+    ],
+    [
+      'cancelled with a blank reason',
+      () =>
+        vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
+          outcome: { outcome: 'cancelled' },
+          _meta: { 'qwen-code/rejectionReason': '   ' },
+        }),
+      [undefined],
     ],
     [
       'failed',
@@ -2213,10 +2232,11 @@ describe('Session', () => {
         vi
           .mocked(mockClient.requestPermission)
           .mockRejectedValueOnce(new Error('client gone')),
+      [],
     ],
   ])(
     'ends a %s background workflow approval with its background meta',
-    async (label, arrange) => {
+    async (_label, arrange, expectedPayload) => {
       arrange();
       mockToolRegistry.getTool.mockReturnValue(undefined);
       const callback = mockWorkflowRunRegistry.setApprovalRequestCallback.mock
@@ -2235,8 +2255,9 @@ describe('Session', () => {
         'wf_1',
         'wfap_2',
         core.ToolConfirmationOutcome.Cancel,
-        ...(label === 'denied' ? [undefined] : []),
+        ...expectedPayload,
       );
+      const expectedReason = expectedPayload[0]?.cancelMessage;
       expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
         sessionId: 'test-session-id',
         update: {
@@ -2249,6 +2270,9 @@ describe('Session', () => {
             workflowApproval: true,
             backgroundWorkflowApproval: true,
             approvalOutcome: 'denied',
+            ...(expectedReason !== undefined
+              ? { 'qwen-code/rejectionReason': expectedReason }
+              : {}),
           },
         },
       });

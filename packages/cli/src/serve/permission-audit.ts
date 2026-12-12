@@ -33,6 +33,7 @@ import type {
   PermissionAuditPublisher,
   PermissionDecisionReason,
 } from '@qwen-code/acp-bridge';
+import { permissionDecision } from '@qwen-code/acp-bridge/permission';
 import type {
   PermissionPolicy,
   PermissionRequestRecord,
@@ -43,9 +44,8 @@ import type {
 
 /**
  * Default capacity of the audit ring. Mirrors the pre-F3
- * `MAX_RESOLVED_PERMISSION_RECORDS` (512); each row is small (≤1KB
- * with field names + UUID + decision reason) so 512 entries stays
- * well under 100 KB. Operators can override at construction time.
+ * `MAX_RESOLVED_PERMISSION_RECORDS` (512). The limit counts entries.
+ * Resolved rows contain the decision without feedback or answers. Operators can override at construction time.
  */
 export const DEFAULT_PERMISSION_AUDIT_RING_SIZE = 512;
 
@@ -250,7 +250,7 @@ export function createPermissionAuditPublisher(deps: {
         recordedAtMs: now(),
         requestId: record.requestId,
         sessionId: record.sessionId,
-        resolution,
+        resolution: permissionDecision(resolution),
         decisionReason,
       });
     },

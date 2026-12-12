@@ -4,15 +4,93 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PERMISSION_REJECTION_REASON_META_KEY } from '@qwen-code/acp-bridge/permission';
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
+import {
+  cancelledAfterCompletionMessage,
+  cancelledBeforeCompletionMessage,
+} from '@qwen-code/qwen-code-core/core/tool-interruption.js';
 import type {
   AgentSideConnection,
   PermissionOption,
   RequestPermissionRequest,
   RequestPermissionResponse,
+  SessionUpdate,
   ToolCallContent,
 } from '@agentclientprotocol/sdk';
+
+export function unattendedPermissionNotice(cause: unknown): string | undefined {
+  return cause === 'timeout'
+    ? 'Permission request timed out. Stop and await further instructions; do not retry.'
+    : cause === 'session_closed'
+      ? 'The session closed during permission approval. Stop and do not retry.'
+      : undefined;
+}
+
+export function describeToolCancellation(
+  interrupted: boolean,
+  signal: AbortSignal,
+  rejectionReason?: string,
+): string {
+  const notice = interrupted
+    ? cancelledBeforeCompletionMessage(signal)
+    : cancelledAfterCompletionMessage(signal);
+  return rejectionReason === undefined
+    ? notice
+    : `${notice}\nRejection reason: ${rejectionReason}`;
+}
+
+export interface PermissionCancellationOptions {
+  skipPersistence?: boolean;
+  isRejectionReason?: boolean;
+}
+
+export function buildPermissionCancellation(
+  toolName: string,
+  isHostRefusal: boolean,
+  message?: string,
+  opts?: PermissionCancellationOptions,
+) {
+  const notice = isHostRefusal
+    ? `Tool "${toolName}" requires approval, which is unavailable on this read-only Agent Host.`
+    : `Tool "${toolName}" was canceled by the user.`;
+  return {
+    error: new Error(
+      opts?.isRejectionReason && message !== undefined
+        ? `${notice} Reason: ${message}`
+        : (message ?? notice),
+    ),
+    options: {
+      status: isHostRefusal ? ('error' as const) : ('cancelled' as const),
+      errorType: isHostRefusal ? ToolErrorType.EXECUTION_DENIED : undefined,
+      executionStatus: 'not_started' as const,
+      stopAfterPermissionCancel: !isHostRefusal,
+      ...(opts?.skipPersistence === true ? { skipPersistence: true } : {}),
+    },
+  };
+}
+
+export function buildWorkflowApprovalUpdate(
+  toolCall: RequestPermissionRequest['toolCall'],
+  success: boolean,
+  rejectionReason?: string,
+): SessionUpdate {
+  return {
+    sessionUpdate: 'tool_call_update',
+    toolCallId: toolCall.toolCallId,
+    status: success ? 'completed' : 'failed',
+    content: [],
+    _meta: {
+      ...toolCall._meta,
+      approvalOutcome: success ? 'approved' : 'denied',
+      ...(rejectionReason !== undefined
+        ? { [PERMISSION_REJECTION_REASON_META_KEY]: rejectionReason }
+        : {}),
+    },
+  };
+}
 
 const basicPermissionOptions = [
   {

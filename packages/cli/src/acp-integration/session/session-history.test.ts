@@ -1889,7 +1889,10 @@ describe('Session', () => {
           if (recordsDecline) {
             expect(results[0]?.functionResponse?.response).toEqual(
               expect.objectContaining({
-                error: expect.stringMatching(/cancel/i),
+                error:
+                  cancelReason === 'timeout'
+                    ? expect.stringContaining('Permission request timed out.')
+                    : expect.stringMatching(/cancel/i),
               }),
             );
           }

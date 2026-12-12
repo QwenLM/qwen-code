@@ -103,6 +103,9 @@ function makeVote(overrides: Partial<PermissionVote> = {}): PermissionVote {
     optionId: overrides.optionId ?? 'proceed_once',
     receivedAtMs: overrides.receivedAtMs ?? 1_000_010,
     fromLoopback: overrides.fromLoopback ?? false,
+    ...(overrides.rejectionReason !== undefined
+      ? { rejectionReason: overrides.rejectionReason }
+      : {}),
   };
 }
 
@@ -129,6 +132,22 @@ describe('MultiClientPermissionMediator — first-responder', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each([CANCEL_VOTE_SENTINEL, 'reject_once'])(
+    'delivers private feedback only to the requester (%s)',
+    async (optionId) => {
+      const { mediator, calls } = makeMediator();
+      const pending = mediator.request(makeRecord(), 5000);
+      const rejectionReason = 'Private feedback';
+      mediator.vote(makeVote({ optionId, rejectionReason }));
+      await expect(pending).resolves.toMatchObject({ rejectionReason });
+      expect(calls.map((call) => call.kind)).toContain('resolved');
+      expect(JSON.stringify(calls)).not.toContain(rejectionReason);
+      expect(mediator['resolved'].get('req-1')?.resolution).not.toHaveProperty(
+        'rejectionReason',
+      );
+    },
+  );
 
   it('synchronously registers pending in `request()` (N1 invariant)', () => {
     const { mediator } = makeMediator();
@@ -278,6 +297,85 @@ describe('MultiClientPermissionMediator — voter cancel sentinel', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each([
+    {
+      policy: 'first-responder',
+      clientId: 'client_B',
+      fromLoopback: false,
+      allowed: true,
+    },
+    {
+      policy: 'designated',
+      clientId: 'client_A',
+      fromLoopback: false,
+      allowed: true,
+    },
+    {
+      policy: 'designated',
+      clientId: 'client_B',
+      fromLoopback: false,
+      allowed: false,
+    },
+    {
+      policy: 'designated',
+      clientId: 'client_B',
+      fromLoopback: false,
+      withoutOriginator: true,
+      allowed: true,
+    },
+    {
+      policy: 'consensus',
+      clientId: 'client_B',
+      fromLoopback: false,
+      allowed: true,
+    },
+    {
+      policy: 'consensus',
+      clientId: 'client_late_join',
+      fromLoopback: false,
+      allowed: false,
+    },
+    {
+      policy: 'local-only',
+      clientId: 'client_A',
+      fromLoopback: true,
+      allowed: true,
+    },
+    {
+      policy: 'local-only',
+      clientId: 'client_A',
+      fromLoopback: false,
+      allowed: false,
+    },
+  ] as const)(
+    'only preserves a cancel reason for an eligible $policy voter ($clientId, loopback=$fromLoopback)',
+    async (row) => {
+      const { policy, clientId, fromLoopback, allowed } = row;
+      const { mediator } = makeMediator(policy);
+      const record = makeRecord(
+        'withoutOriginator' in row ? { originatorClientId: undefined } : {},
+      );
+      const pending = mediator.request(record, 5_000);
+      const rejectionReason = 'Use a read-only operation.';
+
+      expect(
+        mediator.vote({
+          ...makeVote({
+            clientId,
+            fromLoopback,
+            optionId: CANCEL_VOTE_SENTINEL,
+          }),
+          rejectionReason,
+        }),
+      ).toEqual({ kind: 'resolved', resolvedOptionId: CANCEL_VOTE_SENTINEL });
+      await expect(pending).resolves.toEqual({
+        kind: 'cancelled',
+        reason: 'agent_cancelled',
+        ...(allowed ? { rejectionReason } : {}),
+      });
+    },
+  );
 
   it('resolves cancelled on cancel sentinel regardless of policy', async () => {
     for (const policy of [
@@ -827,6 +925,66 @@ describe('MultiClientPermissionMediator — consensus', () => {
     });
   });
 
+  it('keeps the first eligible reason when a later vote reaches quorum without one', async () => {
+    const clients = ['client_A', 'client_B', 'client_C', 'client_D'];
+    const { mediator } = makeMediator('consensus', new Set(clients));
+    const pending = mediator.request(makeRecord(), 5000);
+    for (const [index, clientId] of clients.slice(0, 3).entries()) {
+      mediator.vote(
+        makeVote({
+          clientId,
+          optionId: 'reject_once',
+          rejectionReason: ['First', 'Second'][index],
+        }),
+      );
+    }
+    await expect(pending).resolves.toMatchObject({
+      kind: 'option',
+      optionId: 'reject_once',
+      rejectionReason: 'First',
+    });
+  });
+
+  it.each([undefined, 'Ask the user first.'])(
+    'preserves a rejection reason at quorum (final reason: %s)',
+    async (finalReason) => {
+      const { mediator, calls } = makeMediator(
+        'consensus',
+        new Set(['client_A', 'client_B']),
+      );
+      const pending = mediator.request(makeRecord(), 5_000);
+      const rejectionReason = 'Use a read-only operation.';
+      mediator.vote(
+        makeVote({
+          clientId: 'client_C',
+          optionId: 'reject_once',
+          rejectionReason: 'Ignore this ineligible vote.',
+        }),
+      );
+      mediator.vote(
+        makeVote({
+          clientId: 'client_A',
+          optionId: 'reject_once',
+          rejectionReason,
+        }),
+      );
+      mediator.vote(
+        makeVote({
+          clientId: 'client_B',
+          optionId: 'reject_once',
+          rejectionReason: finalReason,
+        }),
+      );
+
+      await expect(pending).resolves.toEqual({
+        kind: 'option',
+        optionId: 'reject_once',
+        rejectionReason: finalReason ?? rejectionReason,
+      });
+      expect(JSON.stringify(calls)).not.toContain('rejectionReason');
+    },
+  );
+
   it('keeps the original vote on idempotent re-vote (no tally change, no partial_vote re-emit)', async () => {
     const { mediator, events } = makeMediator(
       'consensus',
@@ -1160,7 +1318,10 @@ describe('MultiClientPermissionMediator — local-only', () => {
     const { mediator, events, calls } = makeMediator('local-only');
     const record = makeRecord({ originatorClientId: 'client_PROMPT' });
     const promise = mediator.request(record, 5_000);
-    const outcome = mediator.vote(makeVote({ fromLoopback: false }));
+    const outcome = mediator.vote(
+      makeVote({ fromLoopback: false, rejectionReason: 'Private feedback' }),
+    );
+    expect(JSON.stringify(calls)).not.toContain('Private feedback');
     expect(outcome).toEqual({
       kind: 'forbidden',
       reason: 'remote_not_allowed',

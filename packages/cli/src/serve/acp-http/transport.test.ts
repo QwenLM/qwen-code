@@ -2667,65 +2667,72 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     reader.close();
   });
 
-  it('permission request round-trips agent→client→agent', async () => {
-    let resolvedWith: unknown;
-    bridge.respondToSessionPermission = ((
-      _s: string,
-      _r: string,
-      resp: unknown,
-    ) => {
-      resolvedWith = resp;
-      return true;
-    }) as never;
-    bridge.promptBehavior = async (_s, q) => {
-      q.push({
-        type: 'permission_request',
-        data: {
-          requestId: 'perm-1',
-          sessionId: 'sess-1',
-          toolCall: { name: 'shell' },
-          options: [{ optionId: 'allow', name: 'Allow' }],
-        },
-      });
-      await new Promise((r) => setTimeout(r, 30));
-      return { stopReason: 'end_turn' };
-    };
-    const connId = await initialize();
-    await newSession(connId);
-    const sessStream = await openStream(connId, 'sess-1');
-    const reader = frameReader(sessStream);
-    try {
-      await new Promise((r) => setTimeout(r, 50));
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 7,
-        method: 'session/prompt',
-        params: {
-          sessionId: 'sess-1',
-          prompt: [{ type: 'text', text: 'rm' }],
-        },
-      });
-      const reqFrame = (await reader.next()) as {
-        id: number;
-        method: string;
-        params: { _meta: Record<string, { requestId: string }> };
+  it.each([
+    { outcome: { outcome: 'selected', optionId: 'allow' } },
+    {
+      outcome: { outcome: 'cancelled' },
+      _meta: { rejectionReason: 'Use a read-only operation.' },
+    },
+  ])(
+    'permission request round-trips agent→client→agent ($outcome.outcome)',
+    async (result) => {
+      let resolvedWith: unknown;
+      bridge.respondToSessionPermission = ((
+        _s: string,
+        _r: string,
+        resp: unknown,
+      ) => {
+        resolvedWith = resp;
+        return true;
+      }) as never;
+      bridge.promptBehavior = async (_s, q) => {
+        q.push({
+          type: 'permission_request',
+          data: {
+            requestId: 'perm-1',
+            sessionId: 'sess-1',
+            toolCall: { name: 'shell' },
+            options: [{ optionId: 'allow', name: 'Allow' }],
+          },
+        });
+        await new Promise((r) => setTimeout(r, 30));
+        return { stopReason: 'end_turn' };
       };
-      expect(reqFrame.method).toBe('session/request_permission');
-      expect(reqFrame.params._meta['qwen'].requestId).toBe('perm-1');
-      // Client answers with a JSON-RPC response echoing the issued id.
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: reqFrame.id,
-        result: { outcome: { outcome: 'selected', optionId: 'allow' } },
-      });
-      await waitUntil(() => resolvedWith !== undefined);
-      expect(resolvedWith).toEqual({
-        outcome: { outcome: 'selected', optionId: 'allow' },
-      });
-    } finally {
-      reader.close();
-    }
-  });
+      const connId = await initialize();
+      await newSession(connId);
+      const sessStream = await openStream(connId, 'sess-1');
+      const reader = frameReader(sessStream);
+      try {
+        await new Promise((r) => setTimeout(r, 50));
+        await post(connId, {
+          jsonrpc: '2.0',
+          id: 7,
+          method: 'session/prompt',
+          params: {
+            sessionId: 'sess-1',
+            prompt: [{ type: 'text', text: 'rm' }],
+          },
+        });
+        const reqFrame = (await reader.next()) as {
+          id: number;
+          method: string;
+          params: { _meta: Record<string, { requestId: string }> };
+        };
+        expect(reqFrame.method).toBe('session/request_permission');
+        expect(reqFrame.params._meta['qwen'].requestId).toBe('perm-1');
+        // Client answers with a JSON-RPC response echoing the issued id.
+        await post(connId, {
+          jsonrpc: '2.0',
+          id: reqFrame.id,
+          result,
+        });
+        await waitUntil(() => resolvedWith !== undefined);
+        expect(resolvedWith).toEqual(result);
+      } finally {
+        reader.close();
+      }
+    },
+  );
 
   it('suspends the designated workflow voter after remote grace while its prompt runs', async () => {
     const connId = await initialize();
