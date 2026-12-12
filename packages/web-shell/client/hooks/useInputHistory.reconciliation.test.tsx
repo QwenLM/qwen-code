@@ -313,6 +313,59 @@ it('keeps adjacent legacy counts when pinning another text', () => {
   expect(current.getItems().find((item) => item.text === 'hot')?.count).toBe(2);
 });
 
+it('keeps duplicated peer counts through pin-absent-first and unpin', () => {
+  localStorage.setItem('probe', JSON.stringify(['dup', 'dup', 'oth', 'oth']));
+  mount('probe');
+  for (const text of ['dup', 'oth']) {
+    expect(current.getItems().find((item) => item.text === text)).toMatchObject(
+      { count: 2, lastUsedAt: 0 },
+    );
+  }
+  act(() => expect(current.setPinned('fresh', true, 200)).toBe(true));
+  expect(JSON.parse(localStorage.getItem('probe')!)).toEqual([
+    'fresh',
+    'dup',
+    'oth',
+  ]);
+  const pinnedMeta = JSON.parse(localStorage.getItem('probe:meta')!);
+  for (const text of ['dup', 'oth']) {
+    expect(pinnedMeta[text]).toEqual({ count: 2, lastUsedAt: 0 });
+  }
+  act(() => expect(current.setPinned('fresh', false, 300)).toBe(true));
+  const unpinnedMeta = JSON.parse(localStorage.getItem('probe:meta')!);
+  for (const text of ['dup', 'oth']) {
+    expect(unpinnedMeta[text]).toEqual({ count: 2, lastUsedAt: 0 });
+  }
+  expect(current.getLastEntry()).toBe('oth');
+});
+
+it('keeps explicit counts and omits singleton sidecars when pinning absent text', () => {
+  localStorage.setItem('probe', JSON.stringify(['dup', 'dup', 'solo']));
+  localStorage.setItem(
+    'probe:meta',
+    JSON.stringify({ dup: { count: 1, lastUsedAt: 42 } }),
+  );
+  mount('probe');
+  act(() => expect(current.setPinned('fresh', true, 200)).toBe(true));
+  const meta = JSON.parse(localStorage.getItem('probe:meta')!);
+  expect(meta.dup).toEqual({ count: 1, lastUsedAt: 42 });
+  expect(meta.solo).toBeUndefined();
+});
+
+it('keeps explicit counts and omits singleton sidecars for non-counting drafts', () => {
+  localStorage.setItem('probe', JSON.stringify(['dup', 'dup', 'solo']));
+  localStorage.setItem(
+    'probe:meta',
+    JSON.stringify({ dup: { count: 7, lastUsedAt: 100 } }),
+  );
+  mount('probe');
+  act(() => current.push('dup', { recordUsage: false }));
+  act(() => current.push('solo', { recordUsage: false }));
+  const meta = JSON.parse(localStorage.getItem('probe:meta')!);
+  expect(meta.dup).toEqual({ count: 7, lastUsedAt: 100 });
+  expect(meta.solo).toBeUndefined();
+});
+
 it('does not override an explicit unstamped count with raw legacy rows', () => {
   localStorage.setItem('probe', JSON.stringify(['dup', 'dup', 'other']));
   localStorage.setItem(

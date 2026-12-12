@@ -861,6 +861,15 @@ export function useInputHistory(
           pinnedAt: now,
         };
         if (!h.some((entry) => entry.trim() === trimmed)) {
+          // Capture peer legacy counts before flattening drops duplicate rows.
+          for (const [peerText, peerCount] of legacyOccurrenceCounts(h)) {
+            if (
+              peerCount > 1 &&
+              !Object.prototype.hasOwnProperty.call(nextMeta, peerText)
+            ) {
+              nextMeta[peerText] = { count: peerCount, lastUsedAt: 0 };
+            }
+          }
           // Include metadata-only pinned peers before choosing the insertion
           // point; pruning restores them ahead of the raw window anyway.
           h = buildItemsFromEntriesAndMeta([...h, trimmed], nextMeta).map(
