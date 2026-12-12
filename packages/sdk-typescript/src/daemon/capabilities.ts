@@ -102,6 +102,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_mid_turn_send_now: { since: 'v1' },
   session_cancel: { since: 'v1' },
   session_events: { since: 'v1' },
+  session_events_multiplex: { since: 'v1' },
   session_artifacts: { since: 'v1' },
   session_artifacts_persistence: { since: 'v1' },
   session_artifact_library: { since: 'v1' },
@@ -423,6 +424,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // may be `null` for too-short histories or transient model failures
   // (best-effort, never throws). SDK helper: `DaemonClient.recapSession`.
   session_recap: { since: 'v1' },
+  // Daemon hosts `POST /session/:id/title/suggest`,
+  // `POST /workspaces/:workspace/session/:id/title/suggest`, and
+  // `POST /standalone/sessions/:id/title/suggest` to generate a suggested
+  // title for live, cold, or archived sessions without mutating state.
+  // Prefers the fast model and falls back to the workspace/session main model.
+  session_title_suggestion: { since: 'v1' },
   // `POST /session/:id/mod-row` asks the session's Mods for a transcript row
   // the client draws (Mod row sites on the `desktop` surface). Returns
   // `{status:'unhooked'|'unanswered'}` or `{status:'answered', props?}`.

@@ -158,6 +158,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   session_cancel: { standing: 'managed', evidence: 'surface:TURN_CANCEL' },
   session_events: { standing: 'managed', evidence: 'surface:TAIL_EVENTS' },
+  session_events_multiplex: LEGACY_ONLY(
+    'multiplexed REST SSE stream for local daemon HTTP/1.1 clients',
+  ),
   session_artifacts: { standing: 'managed', evidence: 'surface:ARTIFACT_LIST' },
   session_artifacts_persistence: {
     standing: 'managed',
@@ -465,6 +468,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SIDE_QUERY_CREATE',
   },
+  session_title_suggestion: NO_MANAGED_EQUIVALENT(
+    'no Managed session title suggestion route',
+  ),
   session_mod_rows: NO_MANAGED_EQUIVALENT('no Managed Mod row route'),
   session_generation: NO_MANAGED_EQUIVALENT(
     'no Managed stateless generation route',

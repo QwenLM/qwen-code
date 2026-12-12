@@ -62,6 +62,26 @@ internalTls:
   # Empty means generate and retain a self-signed internal CA and server cert Secret.
   existingSecret: ''
 
+eventTransport:
+  # Optional external RocketMQ 5.5+ LiteTopic EventTransport for multi-replica wake and materialization acceleration.
+  enabled: false
+  # Required when enabled: RocketMQ proxy gRPC endpoint (host:port).
+  endpoints: ''
+  # Required when enabled: pre-created LITE parent topic.
+  topic: 'qwen-managed-events'
+  # Optional RocketMQ 5.x namespace (for example, an Aliyun RocketMQ instance namespace).
+  namespace: ''
+  # Enable TLS on the RocketMQ gRPC client. Set to false only for plaintext internal proxies on trusted networks.
+  sslEnabled: true
+  # Pre-created LITE consumer groups and shared wake bootstrap LiteTopic.
+  capabilityProbeGroup: 'qwen-managed-journal-capability-probe'
+  wakeBootstrapLiteTopic: 'qwen-wake-bootstrap'
+  wakeBootstrapGroup: 'qwen-managed-wake-bootstrap'
+  ownerGroup: 'qwen-managed-session-owner'
+  ownerReconcileInterval: '1s'
+  # Optional existing Secret in the release namespace with `access-key` and `secret-key` for RocketMQ ACL.
+  existingSecret: ''
+
 mysql:
   image: 'mysql:8.4'
   storage:
