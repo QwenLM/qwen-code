@@ -71,7 +71,7 @@ describe('DaemonClient.searchSessionsStream', () => {
     }).rejects.toBeInstanceOf(SseFramingError);
   });
 
-  it('forwards AbortSignal to the underlying HTTP request', async () => {
+  it('forwards AbortSignal and sourceType to the underlying HTTP request', async () => {
     const { client, restFetch } = setup(
       new Response('event: done\ndata: {"v":1}\n\n', {
         status: 200,
@@ -79,11 +79,63 @@ describe('DaemonClient.searchSessionsStream', () => {
       }),
     );
     const controller = new AbortController();
-    for await (const _event of client.searchSessionsStream(request, {
-      signal: controller.signal,
-    })) {
+    for await (const _event of client.searchSessionsStream(
+      { ...request, sourceType: 'default' },
+      { signal: controller.signal },
+    )) {
       // consume the one done event
     }
     expect(restFetch.mock.calls[0][1]?.signal).toBe(controller.signal);
+    expect(JSON.parse(String(restFetch.mock.calls[0][1]?.body))).toEqual({
+      ...request,
+      sourceType: 'default',
+    });
+  });
+
+  it('forwards AbortSignal on workspace and standalone session page methods', async () => {
+    const observedSignals: Array<AbortSignal | null | undefined> = [];
+    const customFetch = vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/capabilities')) {
+        return Response.json({
+          protocolVersion: 'v1',
+          features: ['standalone_sessions_v1'],
+        });
+      }
+      observedSignals.push(init?.signal);
+      return Response.json({ sessions: [] });
+    }) as unknown as typeof fetch;
+    const client = new DaemonClient({
+      baseUrl: 'https://d/',
+      token: 'secret',
+      fetch: customFetch,
+    });
+    const controller = new AbortController();
+
+    await client.listWorkspaceSessionsPage(
+      '/a',
+      { pageSize: 50 },
+      { signal: controller.signal },
+    );
+    await client
+      .workspaceByCwd('/a')
+      .listWorkspaceSessionsPage(
+        { pageSize: 50 },
+        { signal: controller.signal },
+      );
+    await client.listStandaloneSessionsPage(
+      { pageSize: 50 },
+      { signal: controller.signal },
+    );
+
+    expect(observedSignals).toHaveLength(3);
+    for (const signal of observedSignals) {
+      expect(signal?.aborted).toBe(false);
+    }
+    // Aborting the caller controller must abort every combined request signal.
+    controller.abort();
+    for (const signal of observedSignals) {
+      expect(signal?.aborted).toBe(true);
+    }
   });
 });

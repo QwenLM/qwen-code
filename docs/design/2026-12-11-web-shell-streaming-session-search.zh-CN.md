@@ -101,25 +101,28 @@ workspace id、绝对路径、规范路径及重复选择器去重，最多 256 
 目录（`size=100`、`recencyAt`），匹配 `displayName`、`sessionId`、绑定的 PR 号及
 这些 PR 关闭的 issue 号（带或不带 `#`）、分支名、worktree 分支与 worktree slug。
 这与浏览器的 `sessionMatchesGitQuery` 加标题/id 匹配一致，因此服务端找到的正是
-客户端过去靠自己爬完每一页才找到的东西。命中立即以 `metadata_hits` 流式发出。每个
-目标最多发出请求 `maxResults` 条元数据命中（省略时为 20），达到上限立即停止后续
-目录翻页。这个只读 POST 在细化查询时发出，因此归入共享读限流档位，不消耗 mutation
-配额。
+客户端过去靠自己爬完每一页才找到的东西。命中立即以 `metadata_hits` 流式发出。当
+请求携带 `sourceType` 时，阶段 A 会将其透传给目录翻页，使每个目标的 `maxResults`
+元数据上限（省略时为 20）只消耗在匹配当前来源的条目上而非会被客户端丢弃的条目，达到
+上限立即停止后续目录翻页。目录返回的 `liveMergeFailed` 与 `truncated` 标记也会并入
+阶段 A 错误集合，在阶段 B 的唯一 `workspace_done` 终止帧中上报，既不中断流式命中，
+又保留与旧路径一致的部分失败提示。这个只读 POST 在细化查询时发出，因此归入共享读
+限流档位，不消耗 mutation 配额。
 各目标按优先级顺序启动但相互重叠（并发 6）：目录翻页是廉价的缓存 I/O，第一轮实测
 中串行翻页是暖缓存延迟的主因。元数据阶段错误暂存并在阶段 B 的唯一一条
 `workspace_done` 终止帧中合并上报，确保每个工作区严格只发 1 条终止帧。
 
 **阶段 B——有界内容搜索。** `runWithConcurrency` 同时最多扫 3 个工作区，每个
-helper 限 `--threads 6`，最坏情况是 18 个原生 worker 而不是 96。某个工作区的命中在
-该工作区富化完成且代次仍有效后立即以 `content_hit` 帧发出，因此结果是跨工作区增量
-到达，而不是等最慢的那个；逐命中的 `getSessionListItem` 查询改为用既有的
-`PAGE_SIDECAR_CONCURRENCY` 并发，不再串行。sidecar 与 recency 富化改为**按确认命中**
-进行，不再等整次扫描结束成批：`SessionContentSearchOptions.onHit` 把每条扫描命中交给
-同一 flush，在那里完成富化并立刻发出 `content_hit`。organization 快照只读一次，
+helper 限 `--threads 6`，最坏情况是 18 个原生 worker 而不是 96。sidecar 与 recency
+富化**按确认命中**执行，不再等整次扫描结束成批：`SessionContentSearchOptions.onHit`
+把每条扫描命中交给共享 flush 队列（逐命中的 `getSessionListItem` 查询受
+`PAGE_SIDECAR_CONCURRENCY` 并发限制），只要工作区代次仍有效，富化完成即立刻发出
+`content_hit` 帧。organization 快照只读一次，
 runtime-roots loader 在 flush 之间共享，因此流式化不会给每条命中多付一次
 `git rev-parse --show-toplevel`；尾部 flush 只补扫描器从未流过的命中；整次搜索共用
 身份去重集合，因此重复确认的命中不会进入第二次 flush。收到 `done` 后，退出看门狗
-只负责回收挂住的 helper，不会把完整扫描标成 `timedOut`。因此 Stop **不再丢弃**在扫工作区已确认的命中，包括触发 deadline 返回
+会回收挂住的 helper 并向门控记一次 `exit-hang` 瞬态失败（连续挂住仍会触发冷却，避免
+每次白等 30 秒），同时保持完整扫描的 `timedOut: false`。因此 Stop **不再丢弃**在扫工作区已确认的命中，包括触发 deadline 返回
 `timedOut` 之前已确认的那些。不传 `onHit` 的调用方保持原来的成批结果。
 `session-list.streaming.test.ts` 用「发出门控」的驱动钉住逐条形态、去重与超时保留；删
 `onHit` 或删尾部去重都会把它打红。`progress` 帧携带 `stage`、
@@ -145,8 +148,8 @@ runtime-roots loader 在 flush 之间共享，因此流式化不会给每条命�
 使用。signal 作为独立参数而不是 `DaemonSessionListPageOptions` 的字段，因为该类型
 被复用为 `POST /sessions/catalog` 的 JSON 正文。
 
-既有的两个流事件解析器逐字搬入 `daemon/stream-event-parsers.ts`，新的搜索流解析器
-也放在那里；这使 `DaemonClient.ts` 保持在其行数棘轮上限之下。
+既有的 artifact-library 流事件解析器逐字搬入 `daemon/stream-event-parsers.ts`，
+新的搜索流解析器也放在那里；这使 `DaemonClient.ts` 保持在其行数棘轮上限之下。
 
 ### Web Shell
 

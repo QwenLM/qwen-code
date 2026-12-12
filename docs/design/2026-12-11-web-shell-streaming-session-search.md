@@ -128,9 +128,14 @@ matches `displayName`, `sessionId`, bound PR numbers and the numbers of the
 issues those PRs close (with or without `#`), branch name, worktree branch, and
 worktree slug. This mirrors the browser's `sessionMatchesGitQuery` plus
 title/id matching, so the server finds exactly what the client used to find by
-crawling every page itself. Matches stream as `metadata_hits` immediately. Each
-target stops at the request's `maxResults` metadata hits (20 when omitted), and
-reaching that cap stops further catalog paging. Because this read-only POST is
+crawling every page itself. Matches stream as `metadata_hits` immediately. When
+the request specifies `sourceType`, Phase A forwards it to the catalog listing
+so the per-target `maxResults` cap (20 when omitted) is spent only on matching
+sources rather than rows the active tab would discard, and reaching that cap
+stops further catalog paging. Catalog `liveMergeFailed` and `truncated` markers
+are recorded alongside Phase A errors so Phase B's single terminal
+`workspace_done` frame surfaces partial metadata coverage without interrupting
+streaming hits. Because this read-only POST is
 issued while refining a query, it uses the daemon's shared read rate-limit tier
 rather than the mutation budget.
 Targets start in priority order but overlap (concurrency 6): catalog paging is
@@ -141,20 +146,19 @@ one terminal frame.
 
 **Phase B — bounded content search.** `runWithConcurrency` scans at most 3
 workspaces at a time, each helper capped at `--threads 6`, so the worst case is
-18 native workers instead of 96. A workspace's hits stream as `content_hit`
-frames as soon as that workspace's enrichment finishes and its generation is
-still current, so results arrive incrementally across workspaces rather than
-after the slowest one; the per-hit `getSessionListItem` lookups now run with the
-existing `PAGE_SIDECAR_CONCURRENCY` instead of serially. Sidecar and recency
-enrichment run **per confirmed hit** rather than in one batch at scan end:
-`SessionContentSearchOptions.onHit` hands each scanned hit to the same flush,
-which enriches it and emits its `content_hit` frame there and then. The
+18 native workers instead of 96. Sidecar and recency enrichment run **per
+confirmed hit** rather than in one batch at scan end:
+`SessionContentSearchOptions.onHit` hands each scanned hit to a shared flush
+queue (with per-hit `getSessionListItem` lookups bounded by
+`PAGE_SIDECAR_CONCURRENCY`), which enriches it and immediately emits a
+`content_hit` frame whenever the workspace generation is still current. The
 organization snapshot is read once and the runtime-roots loader is shared across
 flushes, so streaming costs no extra `git rev-parse --show-toplevel` per hit, and
 a tail flush covers only hits the scanner never streamed. A search-wide identity
 set also drops repeated confirmations before they reach a second flush. Once
-`done` is consumed, an exit watchdog merely collects a hung helper; it does not
-turn the complete scan into `timedOut`. Stop therefore no longer discards hits the scanner had already confirmed
+`done` is consumed, an exit watchdog kills a hung helper and reports the exit
+hang as a transient gate failure (so repeated 30 s exit hangs still arm the
+cooldown), while keeping the completed scan's `timedOut: false`. Stop therefore no longer discards hits the scanner had already confirmed
 in the in-flight workspace, including hits confirmed before a deadline returned
 `timedOut`. Callers that omit `onHit` keep the previous batch-at-end result.
 `session-list.streaming.test.ts` pins the per-hit shape, the dedupe and the
@@ -187,7 +191,7 @@ argument for the legacy fallback. The signal is a separate parameter rather
 than a field on `DaemonSessionListPageOptions` because that type is reused as
 the JSON body of `POST /sessions/catalog`.
 
-The two existing stream-event parsers moved verbatim into
+The existing artifact-library stream-event parser moved verbatim into
 `daemon/stream-event-parsers.ts`, which also hosts the new search-stream parser;
 this keeps `DaemonClient.ts` under its size-ratchet ceiling.
 

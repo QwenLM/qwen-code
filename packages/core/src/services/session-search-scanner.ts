@@ -1007,8 +1007,13 @@ async function runSearchSessionsAttempt(
     }
     if (timedOut) {
       // A helper that hung on exit is still dead, but a completed scan must not
-      // become partial once `done` was consumed.
+      // become partial once `done` was consumed. Keep the verdict transient so
+      // repeated post-done exit hangs still arm the cooldown gate.
       killHelper();
+      if (sawDone) {
+        verdict.outcome = 'transient';
+        verdict.detail = 'exit-hang';
+      }
       return { hits, timedOut: !sawDone };
     }
 
@@ -1129,6 +1134,14 @@ export async function searchSessionsWithRust(
       } else {
         attempt.release();
       }
+      return;
+    }
+    if (result !== undefined && verdict.outcome === 'transient') {
+      // A helper that emitted `done` and then hung on exit returned complete
+      // hits (`timedOut: false`), but it still burned the 30s exit watchdog:
+      // settle transient so repeated exit hangs arm the cooldown gate instead
+      // of stalling every subsequent search for 30s.
+      attempt.settle('transient', verdict.detail);
       return;
     }
     attempt.settle(

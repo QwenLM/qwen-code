@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { resetSessionTranscriptIndexCacheForTest } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   sessionArtifactSummarySidecarPath,
@@ -108,10 +110,18 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
     streaming: boolean,
     gateEmissions = true,
   ): Promise<{
-    emitted: Array<{ sessionId: string; confirmedAt: number }>;
+    emitted: Array<{
+      sessionId: string;
+      confirmedAt: number;
+      session: BridgeSessionSummary;
+    }>;
     result: Awaited<ReturnType<typeof searchWorkspaceSessionsForResponse>>;
   }> {
-    const emitted: Array<{ sessionId: string; confirmedAt: number }> = [];
+    const emitted: Array<{
+      sessionId: string;
+      confirmedAt: number;
+      session: BridgeSessionSummary;
+    }> = [];
     let confirmed = 0;
     let nextGate: Promise<void>;
     let resolveEmission: () => void = () => {};
@@ -152,6 +162,7 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
                 emitted.push({
                   sessionId: row.session.sessionId,
                   confirmedAt: confirmed,
+                  session: row.session,
                 });
                 resolveEmission();
                 resetGate();
@@ -227,15 +238,55 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
     await persist(row);
     await writeArtifactSidecar(row, 7);
 
-    const { result } = await drive(
+    const { emitted, result } = await drive(
       [{ sessionId: row.sessionId, snippet: 'stored prompt' }],
       false,
       true,
     );
 
-    // Enrichment writes back to the emitted object, so streaming cannot drop
-    // artifact counts / PR badges / recency timestamps the batch path carries.
+    // Enrichment writes back to the emitted object before onHit fires, so
+    // streaming cannot drop artifact counts / PR badges / recency timestamps.
+    expect(emitted[0]?.session.artifactCount).toBe(7);
     expect(result.results[0]?.session.artifactCount).toBe(7);
+  });
+
+  it('resolves git runtime roots at most once across per-hit flushes', async () => {
+    const rows = [summary(2), summary(1), summary(0)];
+    await Promise.all(rows.map(persist));
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    for (const row of rows) {
+      await writeWorktreeSession(
+        path.join(chats, `${row.sessionId}.worktree.json`),
+        {
+          slug: `task-${row.sessionId.slice(-2)}`,
+          worktreePath: path.join(workspaceCwd, '.missing-wt', row.sessionId),
+          worktreeBranch: 'feat/test',
+          originalCwd: workspaceCwd,
+          workspaceCwd,
+          originalBranch: 'main',
+          originalHeadCommit: 'source-sha',
+          worktreeBase: 'base-sha',
+        },
+      );
+    }
+    const repoTopSpy = vi
+      .spyOn(GitWorktreeService.prototype, 'getRepoTopLevel')
+      .mockResolvedValue(workspaceCwd);
+
+    const { emitted } = await drive(
+      rows.map((row) => ({
+        sessionId: row.sessionId,
+        snippet: 'stored prompt',
+      })),
+      false,
+      true,
+    );
+
+    expect(emitted.map((row) => row.confirmedAt)).toEqual([1, 2, 3]);
+    expect(repoTopSpy).toHaveBeenCalledTimes(1);
   });
   it('emits a session only once even if the native attempt confirms it twice', async () => {
     const row = summary(0);

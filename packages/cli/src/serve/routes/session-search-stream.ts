@@ -5,6 +5,7 @@
  */
 
 import type { Application, Request, Response } from 'express';
+import { parseSessionSource } from '@qwen-code/acp-bridge';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { runWithConcurrency } from '../concurrency.js';
 import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
@@ -189,12 +190,20 @@ interface StreamRequestBody {
   q?: unknown;
   workspaces?: unknown;
   maxResults?: unknown;
+  sourceType?: unknown;
 }
 
 function parseBody(
   rawBody: unknown,
   res: Response,
-): { q: string; workspaces?: string[]; maxResults?: number } | undefined {
+):
+  | {
+      q: string;
+      workspaces?: string[];
+      maxResults?: number;
+      sourceType?: string;
+    }
+  | undefined {
   const body: StreamRequestBody =
     typeof rawBody === 'object' && rawBody !== null && !Array.isArray(rawBody)
       ? (rawBody as StreamRequestBody)
@@ -245,10 +254,23 @@ function parseBody(
     }
     maxResults = parsed;
   }
+  let sourceType: string | undefined;
+  if (body.sourceType !== undefined) {
+    const parsedSource = parseSessionSource(body.sourceType, undefined);
+    if ('error' in parsedSource) {
+      res.status(400).json({
+        error: parsedSource.error,
+        code: 'invalid_session_source',
+      });
+      return undefined;
+    }
+    sourceType = parsedSource.sourceType;
+  }
   return {
     q,
     ...(workspaces ? { workspaces } : {}),
     ...(maxResults !== undefined ? { maxResults } : {}),
+    ...(sourceType !== undefined ? { sourceType } : {}),
   };
 }
 
@@ -387,6 +409,9 @@ export function registerSessionSearchStreamRoutes(
                     size: METADATA_PAGE_SIZE,
                     archiveState: 'active',
                     sortBy: 'recencyAt',
+                    ...(parsed.sourceType !== undefined
+                      ? { sourceType: parsed.sourceType }
+                      : {}),
                     ...(cursor ? { cursor } : {}),
                   },
                   readOptionsFor(runtime),
@@ -396,6 +421,17 @@ export function registerSessionSearchStreamRoutes(
               if (!isCurrent()) {
                 unavailableTargets.add(cwd);
                 return;
+              }
+              if (
+                (page.liveMergeFailed || page.truncated) &&
+                !phaseAErrors.has(cwd)
+              ) {
+                phaseAErrors.set(cwd, {
+                  code: 'session_search_incomplete',
+                  message: page.liveMergeFailed
+                    ? 'Live sessions could not be merged into metadata search'
+                    : 'Metadata search catalog was truncated',
+                });
               }
               for (const session of page.sessions) {
                 if (metadataHits >= maxMetadataHits) break;

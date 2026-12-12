@@ -218,8 +218,8 @@ describe('session-search-scanner deadline & bounded-scan contract', () => {
       // 2 opens total = 1 per match confirmation, zero JS rescan.
       expect(openCalls).toBe(2);
 
-      // 2. Helper that emits only header and goes silent for 30s must be killed
-      // and report a partial result — NOT rescan a multi-GB directory in JS.
+      // 2. Helper that confirms one hit and then goes silent for 30s must be
+      // killed and return the partial hit — NOT rescan the directory in JS.
       let silentKillCalled = false;
       let stdout2!: PassThrough;
       const silentSpawn = (() => {
@@ -244,24 +244,44 @@ describe('session-search-scanner deadline & bounded-scan contract', () => {
       }) as unknown as SessionSearchSpawn;
 
       setSessionSearchSpawnForTesting(silentSpawn);
+      let confirmSilentHit!: () => void;
+      const silentHitConfirmed = new Promise<void>((resolve) => {
+        confirmSilentHit = resolve;
+      });
       const silentPromise = searchSessionContentInDir({
         chatsDir: chatsDir(),
         query: 'progress-needle',
         belongsToProject: async () => true,
         binaryPath: fakeBin,
+        searchOptions: { onHit: confirmSilentHit },
       });
       const silentOpenSpy = vi.spyOn(fs.promises, 'open');
       stdout2.write('{"version":1,"type":"header"}\n');
+      stdout2.write(
+        `${JSON.stringify({
+          type: 'match',
+          name: `${SESSION_1}.jsonl`,
+          sessionId: SESSION_1,
+          cwd,
+          lineOffset: 0,
+          lineLength: Number(stat1.size) - 1,
+          fileSize: Number(stat1.size),
+          dev: String(stat1.dev),
+          ino: String(stat1.ino),
+        })}\n`,
+      );
+      await silentHitConfirmed;
+      await new Promise<void>((resolve) => setImmediate(resolve));
       await vi.advanceTimersByTimeAsync(30_000);
       const stalled = await silentPromise;
       const silentOpenCount = silentOpenSpy.mock.calls.length;
       silentOpenSpy.mockRestore();
       expect(silentKillCalled).toBe(true);
       expect(stalled.timedOut).toBe(true);
-      // Nothing was confirmed before the stall, and the unscanned tail is not
-      // recovered by a single-threaded JS walk of the whole directory.
-      expect(stalled.hits).toEqual([]);
-      expect(silentOpenCount).toBe(0);
+      // The confirmed hit survives the stall, and only its file was opened —
+      // zero JS rescan of SESSION_2 or any other unscanned session.
+      expect(stalled.hits.map((h) => h.sessionId)).toEqual([SESSION_1]);
+      expect(silentOpenCount).toBe(1);
 
       // 3. Helper exits 0 immediately after header->match->done while TS confirmation I/O takes 31s:
       // must NOT trip the helper inactivity timeout and must open the matched file only once (not rescan all 16 files).

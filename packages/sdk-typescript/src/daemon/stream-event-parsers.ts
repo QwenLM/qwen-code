@@ -139,6 +139,11 @@ export interface DaemonSessionSearchStreamRequest {
   workspaces?: string[];
   /** Maximum matching sessions per workspace, 1–50. */
   maxResults?: number;
+  /**
+   * Optional session source filter applied to server-side metadata matching
+   * (same syntax and `'default'` grouping as `GET /workspaces/:workspace/sessions`).
+   */
+  sourceType?: string;
 }
 
 /** One workspace's worth of server-side metadata matches. */

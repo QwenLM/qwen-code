@@ -267,67 +267,81 @@ export function useSessionSearch({
 
     const runLegacy = async (withStandalone = true) => {
       if (!client) return;
-      const tasks = cwds.map(async (cwd) => {
-        if (typeof client.listWorkspaceSessionsPage !== 'function') return;
-        // The write is allowed only in the generation this crawl STARTED in,
-        // never the (possibly later) generation it finished in.
-        const crawlGeneration = crawlGenerationRef.current;
-        const cacheKey = JSON.stringify([cwd, listOptions, qualified]);
-        // Short queries only show recent pages, not a cached full crawl.
-        const cached = fullSearch
-          ? pageCacheRef.current.get(cacheKey)
-          : undefined;
-        if (cached) {
-          for (const session of cached.sessions)
-            add({ session, workspaceCwd: cwd });
-          if (cached.failed) failed = true;
-          progress.completedWorkspaces++;
-          publish(true);
-          return;
+      const hasContentSearch =
+        fullSearch && typeof client.searchWorkspaceSessions === 'function';
+      let metadataDone = 0;
+      let contentDone = 0;
+      const markMetadataDone = () => {
+        metadataDone++;
+        if (hasContentSearch && metadataDone >= cwds.length) {
+          progress.stage = 'content';
+          progress.completedWorkspaces = contentDone;
+        } else {
+          progress.completedWorkspaces = metadataDone;
         }
-        const collected: DaemonSessionSummary[] = [];
-        let workspaceFailed = false;
-        let cursor: string | undefined;
-        let reachedEnd = false;
-        const cursors = new Set<string>();
-        do {
-          const options = { ...listOptions, ...(cursor ? { cursor } : {}) };
-          const page = await (qualified
-            ? client.workspaceByCwd(cwd).listWorkspaceSessionsPage(options, {
-                signal: controller.signal,
-              })
-            : client.listWorkspaceSessionsPage(cwd, options, {
-                signal: controller.signal,
-              }));
-          if (controller.signal.aborted) return;
-          for (const session of page.sessions) {
-            collected.push(session);
-            add({ session, workspaceCwd: cwd });
-          }
-          if (page.liveMergeFailed || page.truncated) workspaceFailed = true;
-          publish(true);
-          cursor = page.nextCursor;
-          if (!cursor || cursors.has(cursor)) {
-            reachedEnd = true;
-            break;
-          }
-          if (!fullSearch) break;
-          cursors.add(cursor);
-        } while (!controller.signal.aborted);
-        if (
-          fullSearch &&
-          reachedEnd &&
-          !controller.signal.aborted &&
-          crawlGenerationRef.current === crawlGeneration
-        ) {
-          pageCacheRef.current.set(cacheKey, {
-            sessions: collected,
-            failed: workspaceFailed,
-          });
-        }
-        if (workspaceFailed) failed = true;
-        progress.completedWorkspaces++;
         publish(true);
+      };
+      const tasks = cwds.map(async (cwd) => {
+        try {
+          if (typeof client.listWorkspaceSessionsPage !== 'function') return;
+          // The write is allowed only in the generation this crawl STARTED in,
+          // never the (possibly later) generation it finished in.
+          const crawlGeneration = crawlGenerationRef.current;
+          const cacheKey = JSON.stringify([cwd, listOptions, qualified]);
+          // Short queries only show recent pages, not a cached full crawl.
+          const cached = fullSearch
+            ? pageCacheRef.current.get(cacheKey)
+            : undefined;
+          if (cached) {
+            for (const session of cached.sessions)
+              add({ session, workspaceCwd: cwd });
+            if (cached.failed) failed = true;
+            return;
+          }
+          const collected: DaemonSessionSummary[] = [];
+          let workspaceFailed = false;
+          let cursor: string | undefined;
+          let reachedEnd = false;
+          const cursors = new Set<string>();
+          do {
+            const options = { ...listOptions, ...(cursor ? { cursor } : {}) };
+            const page = await (qualified
+              ? client.workspaceByCwd(cwd).listWorkspaceSessionsPage(options, {
+                  signal: controller.signal,
+                })
+              : client.listWorkspaceSessionsPage(cwd, options, {
+                  signal: controller.signal,
+                }));
+            if (controller.signal.aborted) return;
+            for (const session of page.sessions) {
+              collected.push(session);
+              add({ session, workspaceCwd: cwd });
+            }
+            if (page.liveMergeFailed || page.truncated) workspaceFailed = true;
+            publish(true);
+            cursor = page.nextCursor;
+            if (!cursor || cursors.has(cursor)) {
+              reachedEnd = true;
+              break;
+            }
+            if (!fullSearch) break;
+            cursors.add(cursor);
+          } while (!controller.signal.aborted);
+          if (
+            fullSearch &&
+            reachedEnd &&
+            !controller.signal.aborted &&
+            crawlGenerationRef.current === crawlGeneration
+          ) {
+            pageCacheRef.current.set(cacheKey, {
+              sessions: collected,
+              failed: workspaceFailed,
+            });
+          }
+          if (workspaceFailed) failed = true;
+        } finally {
+          if (!controller.signal.aborted) markMetadataDone();
+        }
       });
       if (
         withStandalone &&
@@ -337,7 +351,7 @@ export function useSessionSearch({
       ) {
         tasks.push(runStandalone());
       }
-      if (fullSearch && typeof client.searchWorkspaceSessions === 'function') {
+      if (hasContentSearch) {
         tasks.push(
           ...cwds.map(async (cwd) => {
             try {
@@ -365,6 +379,14 @@ export function useSessionSearch({
               )
                 return;
               throw error;
+            } finally {
+              if (!controller.signal.aborted) {
+                contentDone++;
+                if (progress.stage === 'content') {
+                  progress.completedWorkspaces = contentDone;
+                  publish(true);
+                }
+              }
             }
           }),
         );
@@ -412,6 +434,7 @@ export function useSessionSearch({
           {
             q: normalizedQuery,
             workspaces: cwds,
+            ...(source ? { sourceType: source } : {}),
           },
           { signal: controller.signal },
         )) {

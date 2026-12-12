@@ -20,7 +20,8 @@ import {
 type SearchOptions = Parameters<typeof useSessionSearch>[0];
 type SearchEntry = ReturnType<typeof useSessionSearch>['entries'][number];
 
-interface SessionSearchDialogProps extends Omit<SearchOptions, 'query'> {
+interface SessionSearchDialogProps
+  extends Omit<SearchOptions, 'query' | 'scope'> {
   onClose: () => void;
   onSelect: (entry: SearchEntry) => void;
   restoreFocus: HTMLElement | null;
@@ -205,25 +206,35 @@ export function SessionSearchDialog({
           <div
             role="region"
             aria-label={
-              progress.stage === 'metadata'
-                ? t('sidebar.searchStageMetadata')
-                : t('sidebar.searchStageContent')
+              loading
+                ? progress.stage === 'metadata'
+                  ? t('sidebar.searchStageMetadata')
+                  : t('sidebar.searchStageContent')
+                : t('sidebar.searchWorkspaceProgress', {
+                    completed: progress.completedWorkspaces,
+                    total: progress.totalWorkspaces,
+                  })
             }
             className="shrink-0 border-b border-border/60 px-5 py-2 text-[11px] text-muted-foreground"
           >
-            {/* Stage changes are announced once; frame-by-frame counters stay
-                out of the live region so assistive tech is not flooded. */}
-            <span className="sr-only" role="status" aria-live="polite">
-              {progress.stage === 'metadata'
-                ? t('sidebar.searchStageMetadata')
-                : t('sidebar.searchStageContent')}
-            </span>
-            <div className="flex items-center gap-2">
-              <span className="truncate">
+            {/* Stage changes are announced once while loading; frame-by-frame
+                counters stay out of the live region so assistive tech is not
+                flooded, and a stopped search stops announcing active stages. */}
+            {loading && (
+              <span className="sr-only" role="status" aria-live="polite">
                 {progress.stage === 'metadata'
                   ? t('sidebar.searchStageMetadata')
                   : t('sidebar.searchStageContent')}
               </span>
+            )}
+            <div className="flex items-center gap-2">
+              {loading && (
+                <span className="truncate">
+                  {progress.stage === 'metadata'
+                    ? t('sidebar.searchStageMetadata')
+                    : t('sidebar.searchStageContent')}
+                </span>
+              )}
               <span className="ms-auto shrink-0 tabular-nums">
                 {t('sidebar.searchWorkspaceProgress', {
                   completed: progress.completedWorkspaces,
@@ -310,7 +321,7 @@ export function SessionSearchDialog({
                 </span>
                 <div
                   role="group"
-                  aria-label={t('sidebar.searchScopeAll')}
+                  aria-label={t('sidebar.workspaceFilter')}
                   className="ms-auto flex shrink-0 overflow-hidden rounded-md border border-border/60"
                 >
                   {(['all', 'current'] as const).map((value) => (
@@ -338,9 +349,11 @@ export function SessionSearchDialog({
                   className="flex items-center justify-between gap-3 px-3 pb-3 text-xs text-muted-foreground"
                 >
                   <span>
-                    {progress?.timedOutWorkspaces.length
-                      ? t('sidebar.searchTimedOut')
-                      : t('sidebar.searchStopped')}
+                    {progress?.timedOutWorkspaces.length && stopped
+                      ? `${t('sidebar.searchTimedOut')} ${t('sidebar.searchStopped')}`
+                      : progress?.timedOutWorkspaces.length
+                        ? t('sidebar.searchTimedOut')
+                        : t('sidebar.searchStopped')}
                   </span>
                   <button
                     type="button"

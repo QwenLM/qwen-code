@@ -31,8 +31,24 @@ vi.mock('../server/session-list.js', () => ({
   searchWorkspaceSessionsForResponse: async (...args: unknown[]) => {
     const result = await searchWorkspaceSessionsForResponse(...args);
     const options = args[2] as
-      | { onHit?: (row: unknown) => void | Promise<void> }
+      | {
+          onHit?: (row: unknown) => void | Promise<void>;
+          onProgress?: (progress: {
+            scannedFiles: number;
+            totalFiles: number;
+          }) => void;
+        }
       | undefined;
+    const progressFrames = (
+      result as {
+        progressFrames?: Array<{ scannedFiles: number; totalFiles: number }>;
+      }
+    ).progressFrames;
+    if (options?.onProgress && progressFrames) {
+      for (const progress of progressFrames) {
+        options.onProgress(progress);
+      }
+    }
     if (options?.onHit) {
       for (const row of (result as { results: unknown[] }).results ?? []) {
         await options.onHit(row);
@@ -91,10 +107,24 @@ function makeEntry(
   } as WorkspaceEntry;
 }
 
+function makePrimaryEntry(cwd: string): WorkspaceEntry {
+  const runtime = makeRuntime(cwd, { primary: true });
+  return makeEntry(cwd, {
+    primary: true,
+    current: {
+      generationId: 1,
+      policyRevision: 'r1',
+      runtime,
+      guard: { id: 'g1', closed: false, assertOpen: () => {}, close: () => {} },
+    },
+  });
+}
+
 function makeRegistry(entries: WorkspaceEntry[]): WorkspaceRegistry {
   return {
     listEntries: () => entries.filter((entry) => !entry.internal),
     listAllEntries: () => entries,
+    getPrimaryEntry: () => entries.find((entry) => entry.primary),
     getEntryByWorkspaceId: (id: string) =>
       entries.find((entry) => entry.workspaceId === id),
     getEntryByWorkspaceCwd: (cwd: string) =>
@@ -326,9 +356,14 @@ describe('POST /sessions/search/stream', () => {
   });
 
   it.each([
-    ['unknown', makeEntry('/a'), '/missing', 'workspace_not_found'],
-    ['untrusted secondary', makeEntry('/a'), '/b', 'untrusted_workspace'],
-    ['draining', makeEntry('/a'), '/b', 'workspace_unavailable'],
+    ['unknown', makePrimaryEntry('/a'), '/missing', 'workspace_not_found'],
+    [
+      'untrusted secondary',
+      makePrimaryEntry('/a'),
+      '/b',
+      'untrusted_workspace',
+    ],
+    ['draining', makePrimaryEntry('/a'), '/b', 'workspace_unavailable'],
   ])(
     'reports %s per workspace without falling back to primary',
     async (_label, primaryEntry, selector, code) => {
@@ -548,6 +583,84 @@ describe('POST /sessions/search/stream', () => {
     expect(frames.filter((f) => f.event === 'workspace_done')).toHaveLength(1);
     expect(searchWorkspaceSessionsForResponse).toHaveBeenCalledTimes(1);
   });
+
+  it('validates and forwards sourceType to Phase A metadata listing', async () => {
+    const bad = await request(makeApp([makeEntry('/a')]))
+      .post('/sessions/search/stream')
+      .send({ q: 'needle', sourceType: 'INVALID!' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.code).toBe('invalid_session_source');
+
+    const ok = await request(makeApp([makeEntry('/a')]))
+      .post('/sessions/search/stream')
+      .send({ q: 'needle', sourceType: 'default' });
+    expect(ok.status).toBe(200);
+    expect(listWorkspaceSessionsForResponse).toHaveBeenCalledWith(
+      expect.anything(),
+      '/a',
+      expect.objectContaining({
+        archiveState: 'active',
+        sortBy: 'recencyAt',
+        sourceType: 'default',
+      }),
+      expect.anything(),
+    );
+  });
+
+  it('forwards scanner scanned/total file progress frames over SSE', async () => {
+    searchWorkspaceSessionsForResponse.mockResolvedValueOnce({
+      results: [],
+      progressFrames: [
+        { scannedFiles: 12, totalFiles: 200 },
+        { scannedFiles: 64, totalFiles: 200 },
+      ],
+    });
+    const res = await request(makeApp([makeEntry('/a')]))
+      .post('/sessions/search/stream')
+      .send({ q: 'needle' });
+    expect(res.status).toBe(200);
+    const fileFrames = parseSse(res.text).filter(
+      (frame) =>
+        frame.event === 'progress' &&
+        frame.data['stage'] === 'content' &&
+        frame.data['totalFiles'] === 200,
+    );
+    expect(
+      fileFrames.map((frame) => ({
+        workspace: frame.data['activeWorkspace'],
+        scanned: frame.data['scannedFiles'],
+        total: frame.data['totalFiles'],
+      })),
+    ).toEqual([
+      { workspace: '/a', scanned: 12, total: 200 },
+      { workspace: '/a', scanned: 64, total: 200 },
+    ]);
+  });
+
+  it.each([
+    ['liveMergeFailed', { liveMergeFailed: true }],
+    ['truncated', { truncated: true }],
+  ])(
+    'surfaces Phase A catalog %s as a workspace_done error without interrupting hits',
+    async (_label, flag) => {
+      listWorkspaceSessionsForResponse.mockResolvedValueOnce({
+        sessions: [session('title-hit', { displayName: 'needle title' })],
+        ...flag,
+      });
+      const res = await request(makeApp([makeEntry('/a')]))
+        .post('/sessions/search/stream')
+        .send({ q: 'needle' });
+      const frames = parseSse(res.text);
+      expect(
+        frames.filter((frame) => frame.event === 'metadata_hits'),
+      ).toHaveLength(1);
+      const done = frames.filter((frame) => frame.event === 'workspace_done');
+      expect(done).toHaveLength(1);
+      expect((done[0]!.data['error'] as Record<string, unknown>)['code']).toBe(
+        'session_search_incomplete',
+      );
+    },
+  );
 
   it('fails closed when a workspace leaves active state mid-search', async () => {
     const entryA = makeEntry('/a');
