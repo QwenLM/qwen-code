@@ -2759,6 +2759,19 @@ enum DiscoveredChatsDir {
     NonUtf8,
 }
 
+// Each worker drains a shared atomic queue. On refusal the caller can finish
+// the unclaimed work without restarting the batch or waiting for a free slot.
+fn spawn_usage_worker<'scope>(
+    scope: &'scope thread::Scope<'scope, '_>,
+    worker: impl FnOnce() + Copy + Send + 'scope,
+) -> bool {
+    if thread::Builder::new().spawn_scoped(scope, worker).is_err() {
+        worker();
+        return false;
+    }
+    true
+}
+
 fn cmd_summarize_usage_projects_dir(
     projects_dir: &str,
     since_ms: Option<f64>,
@@ -2809,7 +2822,7 @@ fn cmd_summarize_usage_projects_dir(
             let dir_results_ref = &dir_results;
             let next_dir_ref = &next_dir;
             let selected_ref = &manifest.selected_sessions;
-            s.spawn(move || loop {
+            if !spawn_usage_worker(s, move || loop {
                 let d_idx = next_dir_ref.fetch_add(1, Ordering::Relaxed);
                 if d_idx >= dir_count {
                     break;
@@ -2904,7 +2917,9 @@ fn cmd_summarize_usage_projects_dir(
                     });
                     *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::Ok(entries));
                 }
-            });
+            }) {
+                break;
+            }
         }
     });
 
@@ -3052,7 +3067,7 @@ fn cmd_summarize_usage_projects_dir(
                 let out_ref = &out;
                 let err_ref = &write_error;
                 let keep_ref = &manifest.keep_exec_id_sessions;
-                s.spawn(move || {
+                if !spawn_usage_worker(s, move || {
                     let mut scratch = UsageWorkerScratch::new();
                     loop {
                         if stop_ref.load(Ordering::Relaxed) {
@@ -3091,7 +3106,9 @@ fn cmd_summarize_usage_projects_dir(
                             break;
                         }
                     }
-                });
+                }) {
+                    break;
+                }
             }
         });
     }
@@ -3204,7 +3221,7 @@ pub(crate) fn cmd_summarize_usage(
             let stop_ref = &stop;
             let out_ref = &out;
             let err_ref = &write_error;
-            s.spawn(move || {
+            if !spawn_usage_worker(s, move || {
                 let mut scratch = UsageWorkerScratch::new();
                 loop {
                     if stop_ref.load(Ordering::Relaxed) {
@@ -3242,7 +3259,9 @@ pub(crate) fn cmd_summarize_usage(
                         break;
                     }
                 }
-            });
+            }) {
+                break;
+            }
         }
     });
 

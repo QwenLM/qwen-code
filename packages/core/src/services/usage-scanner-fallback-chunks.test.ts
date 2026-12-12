@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -392,6 +392,47 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     expect(dataOf(blankPath).endTimestamp).toBe('2026-12-01T00:00:04.000Z');
     expect(dataOf(spacedPath).endTimestamp).toBe('2026-12-01T00:00:06.000Z');
     expect(dataOf(spacedPath).lastTsFallback).toBe('2026-12-01T00:00:05.000Z');
+  });
+
+  it.skipIf(
+    process.platform !== 'linux' ||
+      process.getuid?.() === 0 ||
+      !fs.existsSync('/usr/bin/prlimit'),
+  )('completes both native queues without permission to create workers', () => {
+    const timestamp = '2026-12-01T10:00:00.000Z';
+    const paths = ['one', 'two', 'three'].map((id) =>
+      transcript(id, [apiLine(id, '/repo', timestamp)]),
+    );
+    for (const mode of [
+      ['--files-stdin'],
+      ['--projects-dir', path.join(qwenDir, 'projects')],
+    ]) {
+      const result = spawnSync(
+        '/usr/bin/prlimit',
+        [
+          '--nproc=1',
+          '--',
+          resolveSessionScanner()!,
+          'summarize-usage',
+          '--threads',
+          '4',
+          ...mode,
+        ],
+        { encoding: 'utf8', input: `${paths.join('\n')}\n` },
+      );
+      expect(result.status).toBe(0);
+      const frames = result.stdout
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { type: string; idx?: number });
+      expect(frames.at(-1)?.type).toBe('done');
+      const files = frames
+        .filter((frame) => frame.type === 'file')
+        .sort((a, b) => Number(a.idx) - Number(b.idx));
+      expect(files).toMatchObject(
+        paths.map((_, idx) => ({ idx, status: 'ok', hasEvents: true })),
+      );
+    }
   });
 
   it('counts only telemetry rows kept intact by the host readline', async () => {

@@ -3,7 +3,8 @@
 [English](rust-usage-fallback-chunk-parallel.md) | [简体中文](rust-usage-fallback-chunk-parallel.zh-CN.md)
 
 - **日期：** 2026-12-11
-- **状态：** 已实现；下文验证结果均来自本次改动的实测
+- **状态：** [#20006](https://github.com/QwenLM/qwen-code/pull/20006) 已于 2026-12-12 合入。下文实测数据来自该改动。
+- **跟进（2026-12-12）：** 如果系统拒绝创建外层线程，调用线程接手同一队列，本阶段不再启动工作线程。此规则覆盖目录发现、发现后的文件扫描和显式文件列表。已启动线程保留已领取的任务。在线程创建全部或部分被拒绝时，验证每个输入只有一个结果且包含末尾 `done`，按索引排序后与无限制时一致。并行度降低可能增加延迟。
 - **关联 Issue：** [#19402](https://github.com/QwenLM/qwen-code/issues/19402)
 - **范围：** 仅 Rust 性能切片 S8（`usage.rs`、其 CLI 标志及 usage-scanner 对拍面）
 
