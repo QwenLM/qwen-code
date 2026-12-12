@@ -5,6 +5,7 @@
  */
 
 import http from 'node:http';
+import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as undiciLoader from '@qwen-code/serve/support/utils/load-undici.js';
@@ -218,6 +219,47 @@ describe('resolving a workspace on a linked daemon', () => {
 });
 
 describe('following a launch on a linked daemon', () => {
+  it.each([
+    { sessionId: randomUUID() },
+    { sessionId: undefined },
+    { workspaceGeneration: undefined },
+    { workspaceGeneration: 'stale' },
+    { workspaceId: 'elsewhere' },
+    { workspaceCwd: '/elsewhere' },
+    { taskId: undefined },
+    { taskId: 'unrelated' },
+  ])(
+    'rejects a mismatched follow-up receipt %j without retrying',
+    async (change) => {
+      const sessionId = randomUUID();
+      const link = await serve((_req, res) => {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.end(
+          sse('accepted', {
+            ...BINDING,
+            sessionId,
+            taskId: `${sessionId}:${randomUUID()}`,
+            ...change,
+          }) + sse('settled', { status: 'completed' }),
+        );
+      });
+      const onEvent = vi.fn();
+      await expect(
+        streamLinkedLaunch(
+          link,
+          { ...REQUEST, sessionId },
+          onEvent,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({
+        code: 'invalid_response',
+        mayHaveStarted: true,
+      });
+      expect(onEvent).not.toHaveBeenCalled();
+      expect(link.requests).toHaveLength(1);
+    },
+  );
+
   it.each(['first-turn', 'sent'] as const)(
     'reports a failed %s request before response headers as possibly started',
     async (completion) => {
