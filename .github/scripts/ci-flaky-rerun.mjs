@@ -724,6 +724,16 @@ export async function actOnDecisions(client, targets, decisions) {
   }
 }
 
+export function isRateLimitError(error) {
+  const text =
+    typeof error === 'string'
+      ? error
+      : `${error?.message ?? ''}\n${error?.stderr ?? ''}`;
+  return /(?:API )?rate limit (?:already )?exceeded|secondary rate limit|\bRATE_LIMITED\b/i.test(
+    text,
+  );
+}
+
 export async function resetSuccessfulFailures(client, prs) {
   for (const pr of prs) {
     try {
@@ -737,6 +747,12 @@ export async function resetSuccessfulFailures(client, prs) {
       if (!state || state.count === 0 || !succeededAfter(pr, state)) continue;
       await client.comment(pr.number, markerFor(state, 'reset', 0));
     } catch (error) {
+      if (isRateLimitError(error)) {
+        process.stderr.write(
+          `reset: stopping early after hitting GitHub API rate limit on PR ${pr.number}: ${error.message}\n`,
+        );
+        break;
+      }
       process.stderr.write(
         `reset: skipping PR ${pr.number}: ${error.message}\n`,
       );
@@ -813,8 +829,10 @@ export class GhClient {
     // open-PR count — the same growth that broke the single bulk query.
     const detailed = new Array(prs.length);
     let next = 0;
+    let rateLimited = false;
     const worker = async () => {
       for (let i = next++; i < prs.length; i = next++) {
+        if (rateLimited) break;
         const pr = prs[i];
         try {
           const { statusCheckRollup } = JSON.parse(
@@ -830,6 +848,15 @@ export class GhClient {
           );
           detailed[i] = { ...pr, statusCheckRollup };
         } catch (error) {
+          if (isRateLimitError(error)) {
+            if (!rateLimited) {
+              rateLimited = true;
+              process.stderr.write(
+                `prList: stopping early after hitting GitHub API rate limit on PR ${pr.number}: ${error.message}\n`,
+              );
+            }
+            break;
+          }
           process.stderr.write(
             `prList: skipping PR ${pr.number}: ${error.message}\n`,
           );
@@ -848,7 +875,7 @@ export class GhClient {
     const output = await this.gh([
       'api',
       '--paginate',
-      `repos/${this.repo}/issues/${prNumber}/comments`,
+      `repos/${this.repo}/issues/${prNumber}/comments?per_page=100`,
       '--jq',
       '.[] | {body, createdAt: .created_at, author: {login: .user.login}}',
     ]);
@@ -1004,6 +1031,111 @@ function runStillCurrent(run, target, runAttempt) {
   );
 }
 
+export async function scanTargets(client, targets, options = {}) {
+  const activeDays = options.activeDays ?? DEFAULT_ACTIVE_DAYS;
+  const staleMinutes = options.staleMinutes ?? DEFAULT_STALE_MINUTES;
+  const maxCandidates = options.maxCandidates ?? DEFAULT_MAX_CANDIDATES;
+  const trustedLogin = options.trustedLogin ?? client.trustedMarkerLogin;
+  const candidates = [];
+  const selectedPrs = new Set();
+  const skippedPrs = new Set();
+  const skippedPrHeads = new Set();
+  const skippedRuns = new Set();
+  const commentsByPr = new Map();
+
+  for (const target of targets) {
+    if (candidates.length >= maxCandidates) break;
+    const prHeadKey = `${target.prNumber}:${target.headSha}`;
+    const runHeadKey = `${target.runId}:${target.headSha}`;
+    if (
+      selectedPrs.has(target.prNumber) ||
+      skippedPrs.has(target.prNumber) ||
+      skippedPrHeads.has(prHeadKey) ||
+      skippedRuns.has(runHeadKey)
+    ) {
+      continue;
+    }
+    try {
+      if (target.jobId === null) continue;
+      const before = await client.run(target.runId);
+      if (!runStillCurrent(before, target, before.run_attempt)) {
+        skippedRuns.add(runHeadKey);
+        continue;
+      }
+      const job = await client.job(target.jobId);
+      if (
+        !eligibleAttemptJob(job, target, before.run_attempt, {
+          activeDays,
+          staleMinutes,
+          ...(options.now !== undefined ? { now: options.now } : {}),
+        })
+      ) {
+        continue;
+      }
+      const log = skillLog(await client.jobLog(target.jobId));
+      const candidate = {
+        ...target,
+        completedAt: job.completed_at,
+        runAttempt: before.run_attempt,
+        failureKey: fingerprint(target, log),
+      };
+      let comments;
+      if (commentsByPr.has(target.prNumber)) {
+        comments = commentsByPr.get(target.prNumber);
+      } else {
+        comments = await client.comments(target.prNumber);
+        commentsByPr.set(target.prNumber, comments);
+      }
+      if (alreadyHandled(comments, candidate, trustedLogin)) {
+        continue;
+      }
+      const pr = await client.currentPr(target.prNumber);
+      if (pr.state !== 'OPEN' || pr.isDraft || pr.baseRefName !== 'main') {
+        skippedPrs.add(target.prNumber);
+        continue;
+      }
+      if (pr.headRefOid !== target.headSha) {
+        skippedPrHeads.add(prHeadKey);
+        continue;
+      }
+      const current = latestMatchingTarget(pr, target);
+      if (current?.runId !== target.runId || current?.jobId !== target.jobId) {
+        continue;
+      }
+      const actionCount = currentActionCount(pr, comments, trustedLogin);
+      if (actionCount >= MAX_ACTIONS) {
+        skippedPrHeads.add(prHeadKey);
+        continue;
+      }
+      const after = await client.run(target.runId);
+      if (!runStillCurrent(after, target, before.run_attempt)) {
+        skippedRuns.add(runHeadKey);
+        continue;
+      }
+      candidates.push({
+        ...candidate,
+        actionCount,
+        changedFiles: (pr.files ?? []).map((file) => file.path).slice(0, 100),
+        log,
+      });
+      selectedPrs.add(target.prNumber);
+    } catch (error) {
+      const stderr = error.stderr ? `\n${String(error.stderr).trim()}` : '';
+      if (isRateLimitError(error)) {
+        process.stderr.write(
+          `scan: stopping early after hitting GitHub API rate limit on PR ${target.prNumber}: ${error.message}${stderr}\n`,
+        );
+        break;
+      }
+      process.stderr.write(
+        `scan: skipping PR ${target.prNumber}: ${error.message}${stderr}\n`,
+      );
+    }
+  }
+
+  return candidates;
+}
+
 async function scan(args) {
   const workdir = requiredArg(args, 'workdir');
   const repo = requiredArg(args, 'repo');
@@ -1022,64 +1154,12 @@ async function scan(args) {
     activeDays,
     staleMinutes,
   });
-  const candidates = [];
-  const selectedPrs = new Set();
-
-  for (const target of targets) {
-    if (candidates.length >= maxCandidates) break;
-    if (selectedPrs.has(target.prNumber)) continue;
-    try {
-      if (target.jobId === null) continue;
-      const before = await client.run(target.runId);
-      if (!runStillCurrent(before, target, before.run_attempt)) continue;
-      const job = await client.job(target.jobId);
-      if (
-        !eligibleAttemptJob(job, target, before.run_attempt, {
-          activeDays,
-          staleMinutes,
-        })
-      ) {
-        continue;
-      }
-      const log = skillLog(await client.jobLog(target.jobId));
-      const candidate = {
-        ...target,
-        completedAt: job.completed_at,
-        runAttempt: before.run_attempt,
-        failureKey: fingerprint(target, log),
-      };
-      const comments = await client.comments(target.prNumber);
-      const pr = await client.currentPr(target.prNumber);
-      const current = latestMatchingTarget(pr, target);
-      const after = await client.run(target.runId);
-      if (
-        pr.state !== 'OPEN' ||
-        pr.isDraft ||
-        pr.baseRefName !== 'main' ||
-        pr.headRefOid !== target.headSha ||
-        current?.runId !== target.runId ||
-        current?.jobId !== target.jobId ||
-        !runStillCurrent(after, target, before.run_attempt) ||
-        alreadyHandled(comments, candidate, trustedLogin)
-      ) {
-        continue;
-      }
-      const actionCount = currentActionCount(pr, comments, trustedLogin);
-      if (actionCount >= MAX_ACTIONS) continue;
-      candidates.push({
-        ...candidate,
-        actionCount,
-        changedFiles: (pr.files ?? []).map((file) => file.path).slice(0, 100),
-        log,
-      });
-      selectedPrs.add(target.prNumber);
-    } catch (error) {
-      const stderr = error.stderr ? `\n${String(error.stderr).trim()}` : '';
-      process.stderr.write(
-        `scan: skipping PR ${target.prNumber}: ${error.message}${stderr}\n`,
-      );
-    }
-  }
+  const candidates = await scanTargets(client, targets, {
+    activeDays,
+    staleMinutes,
+    maxCandidates,
+    trustedLogin,
+  });
 
   const path = writeJson(workdir, 'ci-flaky-input.json', { candidates });
   process.stdout.write(`target_found=${candidates.length > 0}\n`);
