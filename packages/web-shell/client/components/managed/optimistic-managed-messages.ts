@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type { PromptFile, PromptImage } from '../../adapters/promptTypes';
 import type { Message, UserMessage } from '../../adapters/types';
 import type {

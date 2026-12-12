@@ -1,4 +1,9 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -137,6 +142,74 @@ describe('projectAppendedTailMessages', () => {
     expect(incremental).toEqual(
       transcriptBlocksToLocalizedMessages(nextBlocks, t),
     );
+  });
+
+  it('bails out when a prefix block was replaced in place, even if the tail grew', () => {
+    // The optimistic attachment patch COW-replaces a prefix user block, so a
+    // longer array is not proof that the prefix is untouched.
+    const prefixBlocks: DaemonTranscriptBlock[] = [
+      makeUserBlock('u-1', 'first'),
+      makeAssistantBlock('a-1', 'answer'),
+    ];
+    const previousMessages = transcriptBlocksToLocalizedMessages(
+      prefixBlocks,
+      t,
+    );
+    const replaced: DaemonTranscriptBlock[] = [
+      makeUserBlock('u-1', 'first'),
+      prefixBlocks[1]!,
+      makeUserBlock('local-user-1', 'new message'),
+    ];
+
+    expect(
+      projectAppendedTailMessages(
+        { blocks: prefixBlocks, messages: previousMessages, t },
+        replaced,
+        t,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('bails out when the block array shrank or stayed the same length', () => {
+    const prefixBlocks: DaemonTranscriptBlock[] = [
+      makeUserBlock('u-1', 'first'),
+      makeAssistantBlock('a-1', 'answer'),
+      makeUserBlock('u-2', 'second'),
+    ];
+    const previousMessages = transcriptBlocksToLocalizedMessages(
+      prefixBlocks,
+      t,
+    );
+    const previous = { blocks: prefixBlocks, messages: previousMessages, t };
+
+    expect(
+      projectAppendedTailMessages(previous, prefixBlocks.slice(0, 2), t),
+    ).toBeUndefined();
+    expect(
+      projectAppendedTailMessages(previous, prefixBlocks.slice(0, 1), t),
+    ).toBeUndefined();
+    expect(projectAppendedTailMessages(previous, [], t)).toBeUndefined();
+    expect(
+      projectAppendedTailMessages(previous, [...prefixBlocks], t),
+    ).toBeUndefined();
+  });
+
+  it('bails out when the translator instance changed', () => {
+    const prefixBlocks: DaemonTranscriptBlock[] = [
+      makeUserBlock('u-1', 'first'),
+    ];
+    const previousMessages = transcriptBlocksToLocalizedMessages(
+      prefixBlocks,
+      t,
+    );
+
+    expect(
+      projectAppendedTailMessages(
+        { blocks: prefixBlocks, messages: previousMessages, t },
+        [...prefixBlocks, makeUserBlock('local-user-1', 'new message')],
+        getTranslator('zh-CN'),
+      ),
+    ).toBeUndefined();
   });
 
   it('supports appending multiple standalone user blocks including mid-turn injections', () => {

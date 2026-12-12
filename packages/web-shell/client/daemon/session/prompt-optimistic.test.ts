@@ -1,8 +1,13 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { describe, expect, it, vi } from 'vitest';
 import type { DaemonTranscriptStore } from '@qwen-code/sdk/daemon';
 import {
   appendLocalPromptMessage,
-  buildCreateSessionOverrides,
   syncOptimisticPromptFiles,
 } from './prompt-optimistic';
 
@@ -91,21 +96,5 @@ describe('prompt-optimistic', () => {
     expect(appendLocalPromptMessage(store, 'hi', [], [], [], false)).toBe(
       'local:2',
     );
-  });
-
-  it('forwards modelServiceId and planMode in buildCreateSessionOverrides', () => {
-    expect(
-      buildCreateSessionOverrides({
-        modelServiceId: 'qwen4-max',
-        approvalMode: 'yolo',
-        planMode: true,
-        sourceType: 'default',
-      }),
-    ).toEqual({
-      modelServiceId: 'qwen4-max',
-      approvalMode: 'yolo',
-      planMode: true,
-      sourceType: 'default',
-    });
   });
 });

@@ -258,11 +258,31 @@ export function parseStartupOptions(
   return { startupConfig, effectiveScope };
 }
 
+/**
+ * Attests both halves of the create-time plan contract: the child entered plan
+ * AND kept the requested execution policy. Throws `startup_config_rejected`
+ * carrying the session id so the create route rolls the persisted recording
+ * back — a plain Error would leave a 409-conflicting or listed phantom session.
+ */
 export function assertStartupPlanModeApplied(
   planMode: boolean | undefined,
-  appliedMode: string,
+  approvalMode: string | undefined,
+  applied: { mode: string; planExecutionMode?: string },
+  session: { sessionId: string },
 ): void {
-  if (planMode === true && appliedMode !== 'plan') {
-    throw new Error('Agent did not confirm Plan mode.');
+  if (planMode !== true) return;
+  if (applied.mode !== 'plan') {
+    throw new SessionStartupConfigError(
+      'startup_config_rejected',
+      'Agent did not confirm Plan mode.',
+      session.sessionId,
+    );
+  }
+  if (applied.planExecutionMode !== approvalMode) {
+    throw new SessionStartupConfigError(
+      'startup_config_rejected',
+      'Agent did not confirm the requested Plan execution mode.',
+      session.sessionId,
+    );
   }
 }

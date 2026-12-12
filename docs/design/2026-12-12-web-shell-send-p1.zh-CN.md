@@ -61,8 +61,14 @@ Web Shell 发送消息存在两类感知延迟：
   - 工作区 Plan 模式随非 plan `approvalMode` 一并传入 `planMode: true`。
 - `packages/acp-bridge` 与 `packages/cli`：在路由（`parseOptionalPlanMode`）和
   bridge（`parseStartupOptions` / `validateStartupPlanMode`）两层校验 `planMode`；
-  `assertStartupPlanModeApplied` 核验 agent 返回 `mode === 'plan'` 后才输出
-  `planModeApplied: true`，未确认则 fail-closed 关闭刚创建的会话。
+  `assertStartupPlanModeApplied` 在输出 `planModeApplied: true` 前核验两个半部：
+  agent 返回 `mode === 'plan'`，且保留了请求的执行策略。未确认时关闭刚创建的会话，
+  并抛出携带 sessionId 的 `SessionStartupConfigError('startup_config_rejected')`，
+  使 REST 路由与 ACP dispatch 两条路径都回滚已持久化的 recording，而不再留下
+  409 冲突或可列出的幻影会话。
+- `session-create-requests.ts` 承载建会话请求构造（共享的 override 省略规则、
+  thread 作用域的 detached 请求、以及 standalone 子集）。standalone builder 在
+  运行时丢弃工作区专属键，因为 `POST /standalone/sessions` 校验精确 body。
 
 ### P1：Welcome、附件与 Managed 乐观渲染
 

@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { DaemonUserMessage } from '../adapters/messageTypes.js';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes.js';

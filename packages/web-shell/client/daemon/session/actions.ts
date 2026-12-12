@@ -50,12 +50,14 @@ import { isDefinitelyRejectedPromptAdmission } from '../../utils/promptAdmission
 import { getLatestHookPromptBlockId } from '../../utils/userBlocks.js';
 import {
   appendLocalPromptMessage,
-  buildCreateSessionOverrides,
-  buildStandaloneCreateOverrides,
   normalizePromptFiles,
   syncOptimisticPromptFiles,
-  type DetachedCreateSessionOverrides,
 } from './prompt-optimistic.js';
+import {
+  buildCreateSessionOverrides,
+  buildStandaloneCreateOverrides,
+  type DetachedCreateSessionOverrides,
+} from './session-create-requests.js';
 import {
   extractHttpStatus,
   isInvalidClientIdError,

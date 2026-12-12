@@ -75,9 +75,17 @@ reasoningEffort }` so both apply fail-closed in `POST /session`.
     `approvalMode`.
 - `packages/acp-bridge` & `packages/cli`: Validate `planMode` at both route
   (`parseOptionalPlanMode`) and bridge (`parseStartupOptions` /
-  `validateStartupPlanMode`) boundaries. `assertStartupPlanModeApplied` verifies
-  the agent returned `mode === 'plan'` before emitting `planModeApplied: true`,
-  and closes the fresh session fail-closed otherwise.
+  `validateStartupPlanMode`) boundaries. `assertStartupPlanModeApplied` attests
+  both halves before emitting `planModeApplied: true`: the agent returned
+  `mode === 'plan'` AND kept the requested execution policy. An unconfirmed plan
+  closes the fresh session and throws `SessionStartupConfigError` with
+  `startup_config_rejected` carrying the session id, so both the REST route and
+  the ACP dispatch roll the persisted recording back instead of leaving a
+  409-conflicting or listed phantom session.
+- `session-create-requests.ts` owns create-request construction (shared override
+  omission rules, the thread-scoped detached request, and the standalone subset).
+  The standalone builder drops workspace-only keys at runtime because
+  `POST /standalone/sessions` validates an exact body.
 
 ### P1: Welcome, Attachment & Managed Optimistic Rendering
 

@@ -65,7 +65,7 @@ import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import {
   buildDetachedSessionCreateRequest,
   type DetachedCreateSessionOverrides,
-} from './prompt-optimistic.js';
+} from './session-create-requests.js';
 import {
   bindSessionEventStream,
   clearSessionEventStream,

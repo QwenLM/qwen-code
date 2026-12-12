@@ -6238,7 +6238,7 @@ export function createSessionControlPlane(
             clientId,
             planMode,
           );
-          assertStartupPlanModeApplied(planMode, applied.mode);
+          assertStartupPlanModeApplied(planMode, approvalMode, applied, entry);
         } catch (err) {
           try {
             await closeSessionImpl(entry.sessionId, undefined, {
