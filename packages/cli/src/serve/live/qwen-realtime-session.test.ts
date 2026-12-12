@@ -500,11 +500,12 @@ describe('qwen-realtime-session', () => {
     }
   });
 
-  it('uses the active response when response.done omits its identifier', async () => {
+  it('uses the active response for idless completions in successive direct turns', async () => {
     const socket = new FakeSocket();
     const callbacks = {
       onError: vi.fn(),
       onResponseDone: vi.fn(),
+      onIgnoredEvent: vi.fn(),
     } satisfies QwenRealtimeCallbacks;
     await connect(socket, callbacks);
 
@@ -521,6 +522,24 @@ describe('qwen-realtime-session', () => {
       expect.objectContaining({
         responseId: 'response-direct',
         inputItemId: 'input-direct',
+        status: 'completed',
+      }),
+    );
+
+    commitFinalInput(socket, 'input-second', '下一问');
+    responseCreated(socket, 'response-second');
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-second-done',
+      response: { status: 'completed' },
+    });
+    expect(callbacks.onError).not.toHaveBeenCalled();
+    expect(callbacks.onIgnoredEvent).not.toHaveBeenCalled();
+    expect(callbacks.onResponseDone).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        responseId: 'response-second',
+        inputItemId: 'input-second',
         status: 'completed',
       }),
     );
@@ -577,6 +596,72 @@ describe('qwen-realtime-session', () => {
       JSON.stringify({ prompt: '检查当前页面' }),
     );
     expect(callbacks.onDelegateCall).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an active response separate from an anonymous VAD cancellation', async () => {
+    const socket = new FakeSocket();
+    const callbacks = {
+      onUsage: vi.fn(),
+      onResponseDone: vi.fn(),
+      onOutputTextDone: vi.fn(),
+      onIgnoredEvent: vi.fn(),
+    } satisfies QwenRealtimeCallbacks;
+    await connect(socket, callbacks);
+
+    responseCreated(socket, 'response-a');
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-a-done',
+      response: {
+        id: 'response-a',
+        status: 'completed',
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      },
+    });
+    responseCreated(socket, 'response-b');
+    socket.message({
+      type: 'response.done',
+      event_id: 'anonymous-vad-cancellation',
+      response: {
+        status: 'cancelled',
+        status_details: { type: 'cancelled', reason: 'turn_detected' },
+        usage: { input_tokens: 20, output_tokens: 0, total_tokens: 20 },
+      },
+    });
+    expect(callbacks.onIgnoredEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'anonymous-vad-cancellation',
+        reason: 'cancelled_response',
+      }),
+    );
+    expect(
+      callbacks.onResponseDone.mock.calls.map(([done]) => done.responseId),
+    ).toEqual(['response-a']);
+
+    socket.message({
+      type: 'response.output_text.done',
+      event_id: 'response-b-output',
+      response_id: 'response-b',
+      text: 'B survives',
+    });
+    expect(callbacks.onOutputTextDone).toHaveBeenCalledWith(
+      expect.objectContaining({ responseId: 'response-b', text: 'B survives' }),
+    );
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-b-done',
+      response: {
+        id: 'response-b',
+        status: 'completed',
+        usage: { input_tokens: 30, output_tokens: 5, total_tokens: 35 },
+      },
+    });
+    expect(
+      callbacks.onUsage.mock.calls.map(([event]) => event.usage.totalTokens),
+    ).toEqual([2, 20, 35]);
+    expect(
+      callbacks.onResponseDone.mock.calls.map(([done]) => done.responseId),
+    ).toEqual(['response-a', 'response-b']);
   });
 
   it('keeps the next voice turn after an anonymous VAD cancellation without committed input', async () => {

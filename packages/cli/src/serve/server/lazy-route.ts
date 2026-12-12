@@ -421,9 +421,7 @@ export function mountLazyWorkspaceExtensionRoutes(
     bootstrapTimer.unref();
   };
   scheduleBootstrap();
-  (
-    app.locals as { stopExtensionGenerationReconciler?: () => void }
-  ).stopExtensionGenerationReconciler = () => {
+  const stopReconciler = () => {
     reconcilerStopped = true;
     reconcileDue = false;
     if (bootstrapTimer) {
@@ -434,7 +432,13 @@ export function mountLazyWorkspaceExtensionRoutes(
     stopLoadedReconciler = undefined;
     triggerLoadedReconcile = undefined;
   };
-  return handle.stop;
+  (
+    app.locals as { stopExtensionGenerationReconciler?: () => void }
+  ).stopExtensionGenerationReconciler = stopReconciler;
+  return async () => {
+    stopReconciler();
+    await handle.stop();
+  };
 }
 
 type WorkspaceVoiceRouteDeps = Parameters<

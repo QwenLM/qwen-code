@@ -2160,14 +2160,28 @@ export function openQwenRealtimeSession(
         case 'response.done': {
           const frameResponseId =
             readResponseId(message, true) ?? readResponseId(message);
-          const responseId = frameResponseId ?? activeResponseId;
+          const responseRecord = isRecord(message['response'])
+            ? message['response']
+            : undefined;
+          const statusDetails = isRecord(responseRecord?.['status_details'])
+            ? responseRecord['status_details']
+            : undefined;
+          // A fully anonymous VAD cancellation does not belong to activeResponseId.
+          const anonymousVadCancellation =
+            frameResponseId === undefined &&
+            responseRecord?.['status'] === 'cancelled' &&
+            statusDetails?.['type'] === 'cancelled' &&
+            statusDetails['reason'] === 'turn_detected';
+          const responseId = anonymousVadCancellation
+            ? undefined
+            : (frameResponseId ?? activeResponseId);
           const duplicateIdlessCompletion =
             frameResponseId === undefined &&
             lastCompletedResponseId !== undefined &&
-            isRecord(message['response']) &&
-            message['response']['status'] === 'completed';
+            responseRecord?.['status'] === 'completed';
           if (duplicateIdlessCompletion) {
-            // The retry can arrive after the next response is already active.
+            // Until new input resets ownership, prefer rejecting an ambiguous
+            // retry over ending the active response on an older one's behalf.
             ignoreEvent(message, type, 'stale_response');
             break;
           }

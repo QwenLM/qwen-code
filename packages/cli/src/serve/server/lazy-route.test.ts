@@ -829,10 +829,10 @@ describe('lazy-route lifecycle and safety primitives', () => {
     it('cancels the 30s bootstrap timer if stopped early, and triggers reconcileNow at 30s even after an early HTTP load', async () => {
       vi.useFakeTimers();
 
-      // Case 1: stopped before 30s -> never loads module.
+      // Case 1: the returned stop closes the timer before 30s -> never loads module.
       const app1 = express();
-      mountLazyWorkspaceExtensionRoutes(app1, {} as never);
-      (app1.locals['stopExtensionGenerationReconciler'] as () => void)();
+      const stop1 = mountLazyWorkspaceExtensionRoutes(app1, {} as never);
+      await stop1();
       await vi.advanceTimersByTimeAsync(35_000);
       expect(mockState.extensionsRegister).not.toHaveBeenCalled();
 
@@ -975,15 +975,17 @@ describe('lazy-route lifecycle and safety primitives', () => {
         },
       );
       const app6 = express();
-      mountLazyWorkspaceExtensionRoutes(app6, {} as never);
+      const stop6 = mountLazyWorkspaceExtensionRoutes(app6, {} as never);
       const callsBeforeLateLoad =
         mockState.extensionsRegister.mock.calls.length;
       await vi.advanceTimersByTimeAsync(30_000);
       expect(mockState.extensionsRegister).toHaveBeenCalledTimes(
         callsBeforeLateLoad + 1,
       );
+      const pendingStop = stop6();
       (app6.locals['stopExtensionGenerationReconciler'] as () => void)();
       stopDuringLoadStateGate.resolve();
+      await pendingStop;
       await vi.advanceTimersByTimeAsync(0);
       expect(stoppedLateLoad).toHaveBeenCalledTimes(1);
       expect(stoppedLateReconcile).not.toHaveBeenCalled();
