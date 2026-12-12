@@ -459,7 +459,62 @@ describe('mobile portrait fullscreen landscape stage', () => {
     ).toBe(false);
   });
 
-  it('auto-fits preserved spaces and measures multiline cells by their longest line', () => {
+  it.each([false, true])(
+    'keeps a fullscreen filter open on background scroll but dismisses it on table scroll (shadow=%s)',
+    (shadow) => {
+      setViewport(390, 844, true);
+      const { container, portalRoot } = renderInShell(
+        <Markdown content={SUMMARY_TABLE_MARKDOWN} tableMode="advanced" />,
+      );
+      if (shadow) {
+        const host = container.appendChild(document.createElement('div'));
+        host.attachShadow({ mode: 'open' }).appendChild(portalRoot);
+      }
+      clickButton(container, 'Fullscreen');
+      const dialog = portalRoot.querySelector<HTMLElement>(
+        '[data-table-fullscreen-landscape]',
+      )!;
+      clickButton(dialog, 'Filter 切片');
+      const filter = () =>
+        dialog.querySelector('[data-markdown-table-filter-owner]');
+      expect(filter()).not.toBeNull();
+      act(() => {
+        container.dispatchEvent(new Event('scroll'));
+      });
+      expect(filter()).not.toBeNull();
+      act(() => {
+        dialog
+          .querySelector('table')!
+          .parentElement!.dispatchEvent(new Event('scroll'));
+      });
+      expect(filter()).toBeNull();
+    },
+  );
+
+  it('auto-fits literal GFM cell text including spaces and escaped HTML', () => {
+    const line = 'abcdefghijklmnop';
+    const { container } = renderInShell(
+      <Markdown
+        tableMode="advanced"
+        content={`| A | B | C |\n|---|---|---|\n| ${line} x | ${line}          x | ${line}<br>${line} |`}
+      />,
+    );
+    expect(container.querySelector('tbody')?.textContent).toContain(
+      `${line}<br>${line}`,
+    );
+    act(() => {
+      for (const handle of container.querySelectorAll('[role="separator"]')) {
+        handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      }
+    });
+    const widths = Array.from(container.querySelectorAll('col'))
+      .slice(1, 4)
+      .map((col) => parseFloat(col.style.width));
+    expect(widths[1]).toBeGreaterThan(widths[0]!);
+    expect(widths[2]).toBeGreaterThan(widths[1]!);
+  });
+
+  it('measures literal newlines in JSX cells by the longest line and preserves spaces', () => {
     const line = 'abcdefghijklmnop';
     const values = [
       line,
@@ -1290,6 +1345,74 @@ describe('touch scroll vs tap vs long-press range selection', () => {
     vi.advanceTimersByTime(350);
     expect(tap(cells[1]!)).toBe(true);
     expect(details()).toBe(true);
+  });
+
+  it.each([100, 350])(
+    'cancels a pending touch when sorting moves its cell before release at %ims',
+    (duration) => {
+      vi.useFakeTimers();
+      const { container } = renderSimpleTable();
+      const held = container.querySelector<HTMLElement>(
+        'td[data-row-index="0"][data-column-index="0"]',
+      )!;
+      act(() => {
+        held.dispatchEvent(
+          touchEvent('touchstart', [{ clientX: 12, clientY: 40 }]),
+        );
+      });
+      clickButton(container, 'Sort by Team');
+      clickButton(container, 'Sort by Team, ascending');
+      expect(held.isConnected).toBe(true);
+      expect(held.dataset.rowIndex).toBe('1');
+      act(() => {
+        vi.advanceTimersByTime(duration);
+      });
+      act(() => {
+        held.dispatchEvent(touchEvent('touchend', []));
+      });
+      expect(container.querySelector('[class*="selectedCell"]')).toBeNull();
+    },
+  );
+
+  it('does not start dragging after the held row disappears with unchanged headers', () => {
+    vi.useFakeTimers();
+    const table = (second: boolean) => (
+      <EnhancedMarkdownTable>
+        <thead>
+          <tr>
+            <th>Team</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Alpha</td>
+          </tr>
+          {second && (
+            <tr>
+              <td>Beta</td>
+            </tr>
+          )}
+        </tbody>
+      </EnhancedMarkdownTable>
+    );
+    const { container, rerender } = renderInShell(table(true));
+    const finger = { clientX: 12, clientY: 40 };
+    const held = container.querySelector(
+      'td[data-row-index="1"][data-column-index="0"]',
+    )!;
+    act(() => {
+      held.dispatchEvent(touchEvent('touchstart', [finger]));
+      vi.advanceTimersByTime(100);
+    });
+    rerender(table(false));
+    expect(held.isConnected).toBe(false);
+    const move = touchEvent('touchmove', [finger]);
+    act(() => {
+      vi.advanceTimersByTime(300);
+      window.dispatchEvent(move);
+    });
+    expect(move.defaultPrevented).toBe(false);
+    expect(container.querySelector('[class*="dragging"]')).toBeNull();
   });
 
   it('does not hijack single-finger touch swipes for scrolling', () => {

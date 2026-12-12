@@ -224,7 +224,7 @@ describe('computeAdaptiveColumnMetrics', () => {
     expect(estimateTextWidthPx('👨‍👩‍👧‍👦')).toBe(estimateTextWidthPx('👨'));
     expect(estimateTextWidthPx('👨‍👩‍👧‍👦')).toBe(15);
     expect(estimateTextWidthPx('1')).toBe(6);
-    for (const glyph of ['✓', '✗', '❤', '➜', '⬆', '⚠']) {
+    for (const glyph of ['✓', '✗', '❤', '➜', '⬆', '⚠', '☝', '✍']) {
       expect(estimateTextWidthPx(glyph)).toBe(8);
     }
     for (const glyph of [
@@ -233,6 +233,11 @@ describe('computeAdaptiveColumnMetrics', () => {
       '⭐',
       '⚠️',
       '❤️',
+      '❤️\u20dd',
+      '❤️‍🔥',
+      '❤️‍🩹',
+      '☝🏽',
+      '✍🏽',
       '⬆️',
       '🇨🇳',
       '1️⃣',

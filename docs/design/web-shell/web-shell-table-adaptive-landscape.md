@@ -142,6 +142,8 @@ Because `EnhancedMarkdownTable` only mounts when `!isStreaming`, its header and 
 
 11. **Resize and gesture boundaries (round 12).** Measure body text before whitespace normalization. A flexible column already wider than 640px can shrink in steps but cannot grow beyond its starting width. The separator reports the rendered width and effective maximum. Scrolling the transcript behind a fullscreen filter must not dismiss it when the keyboard opens. A header change breaks a double-tap sequence even if cell indices are reused.
 
+12. **Combined emoji and filter scrolling (round 13).** Check the whole grapheme for emoji presentation, including internal VS16 and skin-tone modifiers. For example, ❤️‍🔥 and ☝🏽 each count once as wide; bare ❤ and ☝ remain narrow. These are estimates, not font measurements. GFM cells preserve internal spaces and display `<br>` literally; longest-line sizing applies to actual newlines in JSX cells. Background scroll must leave a fullscreen filter open, while scrolling the table closes it.
+
 ## Acceptance Criteria
 
 - Streaming tables still parsed as Markdown (`isStreaming === true`; the existing plain-text fallback above 32,000 characters is unchanged) render with `table-layout: fixed` and do not shift column widths as tokens stream in; static `basic` tables remain `table-layout: auto`.

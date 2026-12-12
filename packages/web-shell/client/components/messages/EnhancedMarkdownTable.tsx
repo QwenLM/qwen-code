@@ -2275,6 +2275,7 @@ export function EnhancedTable({
     setResizingColumn(null);
   }, [isLandscapeRotated]);
   const pendingTouchSelectionRef = useRef<{
+    cell: HTMLTableCellElement;
     doubleTap: boolean;
     rowIndex: number;
     columnIndex: number;
@@ -2706,9 +2707,10 @@ export function EnhancedTable({
   useEffect(() => {
     if (!openFilterMenu) return;
     const filterOwnerId = `${tableId}-filter-${openFilterMenu.columnIndex}`;
+    // Scroll does not cross shadow roots. In fullscreen, listen inside the
+    // fixed dialog so keyboard-induced background scrolling is ignored.
+    const scrollRoot = fullscreen ? shell : document;
     const closeOnScroll = (event: Event) => {
-      // Keyboard occlusion can scroll the transcript behind the fixed dialog.
-      if (fullscreen && shell && !event.composedPath().includes(shell)) return;
       if (event.target instanceof Element) {
         const owner = event.target.closest(
           '[data-markdown-table-filter-owner]',
@@ -2723,10 +2725,10 @@ export function EnhancedTable({
       setOpenFilterMenu(null);
     };
     const closeOnResize = () => setOpenFilterMenu(null);
-    document.addEventListener('scroll', closeOnScroll, true);
+    scrollRoot?.addEventListener('scroll', closeOnScroll, true);
     window.addEventListener('resize', closeOnResize);
     return () => {
-      document.removeEventListener('scroll', closeOnScroll, true);
+      scrollRoot?.removeEventListener('scroll', closeOnScroll, true);
       window.removeEventListener('resize', closeOnResize);
     };
   }, [fullscreen, openFilterMenu, shell, tableId]);
@@ -2856,6 +2858,18 @@ export function EnhancedTable({
       ),
     [detailColumns, table.columnCount],
   );
+  // A keyed cell can move without unmounting. Cancel before either touchend
+  // or the hold timer commits a selection at its previous row index.
+  useLayoutEffect(() => {
+    const pending = pendingTouchSelectionRef.current;
+    if (
+      pending &&
+      (!containerRef.current?.contains(pending.cell) ||
+        pending.cell.dataset.rowIndex !== String(pending.rowIndex))
+    ) {
+      cancelPendingTouchSelection();
+    }
+  }, [visibleRows, orderedVisibleColumnIndexes, cancelPendingTouchSelection]);
   const frozenColumnIndex = freezeFirstColumn
     ? orderedVisibleColumnIndexes[0]
     : undefined;
@@ -3532,6 +3546,7 @@ export function EnhancedTable({
       });
     }, TOUCH_SELECTION_HOLD_MS);
     pendingTouchSelectionRef.current = {
+      cell: event.currentTarget,
       doubleTap:
         previous !== null &&
         previous.rowKey === visibleRows[rowIndex]?.key &&

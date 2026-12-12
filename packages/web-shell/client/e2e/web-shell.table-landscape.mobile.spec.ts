@@ -576,6 +576,12 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     await dialog.getByRole('button', { name: 'Filter 切片' }).click();
     const popover = dialog.locator('[data-slot="popover-content"]');
     await expect(popover).toBeVisible();
+    // WebKit does not always scroll the transcript when the viewport shrinks.
+    await page
+      .locator('[data-web-shell-root]')
+      .first()
+      .dispatchEvent('scroll', { bubbles: false });
+    await expect(popover).toBeVisible();
     // Simulate only the viewport change; the app must propagate it to portals.
     const viewport = await page.evaluate((px) => {
       const vv = window.visualViewport!;

@@ -118,8 +118,9 @@ export function estimateTextWidthPx(text: string): number {
       const codePoint = segment.codePointAt(0) ?? 0;
       if (
         isWideCodePoint(codePoint) ||
-        (codePoint >= 0x2000 && /^\p{Emoji_Presentation}/u.test(segment)) ||
-        segment.endsWith('\ufe0f') ||
+        // A text-default base can be followed by a modifier or ZWJ emoji.
+        (codePoint >= 0x2000 && /\p{Emoji_Presentation}/u.test(segment)) ||
+        segment.includes('\ufe0f') ||
         segment.endsWith('\u20e3')
       ) {
         width += TABLE_FONT_SIZE_PX * 1.06;
