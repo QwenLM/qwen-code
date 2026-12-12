@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Request } from '@playwright/test';
+import { expect, test, type Page, type Request } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -51,7 +51,7 @@ async function setup(page: Page, baseURL: string | undefined) {
   const newSession = scenario.sessions.find(
     ({ sessionId }) => sessionId === scenario.sessionId,
   )!;
-  newSession.displayName = null;
+  delete newSession.displayName;
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   const autoTitle = await holdAutoTitle(page, scenario.sessionId);
   await page.setViewportSize({ width: 1440, height: 900 });

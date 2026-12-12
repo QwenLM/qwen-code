@@ -95,8 +95,8 @@ env:
   GROWTH_BUDGET_TEST_LINES: '${{ vars.QWEN_AUTOFIX_GROWTH_BUDGET_TEST_LINES || 400 }}'
   # A budget breach engages Critical-only and makes the round a growth-audit round. → qwen-autofix.md#af-075
   API_AUTH_MAX_ROUNDS: '3'
-  # Checks the settle gate skips: 'review-pr' carries nothing the loop acts on. → qwen-autofix.md#af-160
-  NON_BLOCKING_CHECKS: '["review-pr"]'
+  # Review checks carry no feedback the settle gate acts on. → qwen-autofix.md#af-160
+  NON_BLOCKING_CHECKS: '["review-pr","PR lifecycle review / review-pr"]'
   # Failed-check patterns that mean INFRASTRUCTURE died, not the code. → qwen-autofix.md#af-076
   # The built-tree handoff is anchored to the RETRY step's name on purpose: the
   # artifact fetch expiring is a routing fault on the host, not the PR's code,
@@ -2609,7 +2609,9 @@ jobs:
             # Full rationale → qwen-autofix.md#af-028
             REVIEW_PR_LIVE="$(jq -r '
               [ .[]
-                | select((((.status // .state // "") == "IN_PROGRESS") and ((.name // "") == "review-pr") and ((.workflowName // "") == "🧐 Qwen Pull Request Review"))) ]
+                | select((.status // .state) == "IN_PROGRESS")
+                | select((.workflowName == "🧐 Qwen Pull Request Review" and .name == "review-pr") or
+                         (.workflowName == "Qwen Triage" and .name == "PR lifecycle review / review-pr")) ]
               | length > 0
             ' <<< "${CHECKS_JSON}")"
 
@@ -2696,7 +2698,9 @@ jobs:
               if [[ "${EVENT_NAME}" == 'pull_request_review' && "${DRY_RUN}" != "true" && "${REVIEW_SENDER}" != "${REVIEW_BOT}" ]]; then
                 REVIEW_STARTED_AT="$(jq -r '
                   [ .[]
-                    | select((((.status // .state // "") | IN("QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED")) and ((.name // "") == "review-pr") and ((.workflowName // "") == "🧐 Qwen Pull Request Review")))
+                    | select((.status // .state) | IN("QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED"))
+                    | select((.workflowName == "🧐 Qwen Pull Request Review" and .name == "review-pr") or
+                             (.workflowName == "Qwen Triage" and .name == "PR lifecycle review / review-pr"))
                     | (.startedAt // "")
                     | select(. != "") ] | first // ""' <<< "${CHECKS_JSON}")"
                 # An empty key (a queued check with no startedAt yet) would
@@ -3211,7 +3215,7 @@ jobs:
                   | select((.conclusion // .state // "") | IN("FAILURE", "FAILED", "ERROR", "TIMED_OUT", "ACTION_REQUIRED"))
                   | select((.workflowName // "") != "Qwen Autofix")
                   | (.name // .workflowName // "")
-                  | select(. != "review-pr")
+                  | select(. != "review-pr" and . != "PR lifecycle review / review-pr")
                   | select(. != "" and (. as $n | $green | index($n))) ]')" || STALE_BASE_REDS='[]'
               if [[ "${STALE_BASE_REDS}" != '[]' ]]; then
                 # --jq '.status': the compare document is ~60KB; only the
@@ -6243,21 +6247,26 @@ jobs:
                         ROLLUP_R="$(gh pr view "${PR}" --repo "${REPO}" --json statusCheckRollup --jq '.statusCheckRollup // []' 2> /dev/null || echo '[]')"
                         REVIEW_LIVE_R="$(jq -r '
                           [ .[]
-                            | select((((.status // .state // "") | IN("QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED")) and ((.name // "") == "review-pr") and ((.workflowName // "") == "🧐 Qwen Pull Request Review"))) ]
+                            | select((.status // .state) | IN("QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED"))
+                            | select((.workflowName == "🧐 Qwen Pull Request Review" and .name == "review-pr") or
+                                     (.workflowName == "Qwen Triage" and (.name // "" | startswith("PR lifecycle review / ")))) ]
                           | length > 0
                         ' <<< "${ROLLUP_R}" 2> /dev/null || echo '')"
                         if [[ "${REVIEW_LIVE_R}" != 'true' ]]; then
-                          RWID_R="$(gh api "repos/${REPO}/actions/workflows/qwen-code-pr-review.yml" --jq '.id' 2> /dev/null || echo '')"
-                          LIVE_HEAD_R="$(jq -r '.headRefOid // ""' <<< "$(gh pr view "${PR}" --repo "${REPO}" --json headRefOid 2> /dev/null || echo '{}')")"
-                          if [[ -n "${RWID_R}" ]]; then
-                            REVIEW_LIVE_R="$(gh api "repos/${REPO}/actions/workflows/${RWID_R}/runs?per_page=100" 2> /dev/null | jq -r --arg pr "${PR}" --arg head "${LIVE_HEAD_R}" '
-                              [ .workflow_runs[]?
-                                | select((.event // "") == "pull_request_target")
-                                | select((.status // "") | IN("queued", "waiting", "pending", "requested", "in_progress"))
-                                | select((($head != "") and ((.head_sha // "") == $head)) or any(.pull_requests[]?; (.number | tostring) == $pr)) ]
-                              | length > 0
-                            ' 2> /dev/null || echo '')"
-                          fi
+                          LIFECYCLE_RUNS="$(gh api "repos/${REPO}/actions/workflows/qwen-triage.yml/runs?event=pull_request_target&per_page=100" 2>/dev/null | jq -r --arg title "Qwen Triage — PR/Issue #${PR}" '
+                            .workflow_runs[]?
+                            | select(.display_title == $title and .status != "completed")
+                            | .id
+                          ' 2>/dev/null || true)"
+                          while IFS= read -r review_run; do
+                            [[ -n "$review_run" ]] || continue
+                            if gh api --paginate "repos/${REPO}/actions/runs/$review_run/jobs?per_page=100" 2>/dev/null | jq -es '
+                              any(.[].jobs[]?; .status != "completed" and (.name | startswith("PR lifecycle review / ")))
+                            ' >/dev/null 2>&1; then
+                              REVIEW_LIVE_R=true
+                              break
+                            fi
+                          done <<< "$LIFECYCLE_RUNS"
                         fi
                         # The deferral promises that the NEXT scan's round
                         # performs the refresh, so it is honest only while a

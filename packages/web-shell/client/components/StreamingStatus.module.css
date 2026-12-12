@@ -25,6 +25,50 @@
   color: var(--foreground);
 }
 
+.cancelHint {
+  position: relative;
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* Enlarge the touch hit box past the text glyph without stealing the
+   separator's layout box or overlapping it with negative margins. */
+.cancelHint::after {
+  content: '';
+  position: absolute;
+  inset: -4px -6px;
+}
+
+.cancelHint:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.cancelHint:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.cancelHint:disabled {
+  cursor: default;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .label + .streamingMeta::before {
   content: '(';
 }

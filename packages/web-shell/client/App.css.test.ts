@@ -20,6 +20,13 @@ const chatPaneCss = postcss.parse(
   },
 );
 
+const chatEditorCss = postcss.parse(
+  readFileSync(
+    new URL('./components/ChatEditor.module.css', import.meta.url),
+    'utf8',
+  ),
+);
+
 const tidy = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 function declarations(rule: Rule): Map<string, string> {
@@ -62,14 +69,34 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     expect(rules.some((decls) => decls.get('flex') === '1 1 auto')).toBe(false);
   });
 
-  it('pins flex: 1 1 0% on ChatPane .body', () => {
-    const bodyRules = findRules(chatPaneCss, '.body');
+  it('keeps .chatSubtree .chatSurface as display: contents so .content and .footer stay direct flex children of .chatViewWrap', () => {
+    const surfaceRules = findRules(appCss, '.chatSubtree .chatSurface');
+    expect(surfaceRules).toHaveLength(1);
+    expect(surfaceRules[0]?.get('display')).toBe('contents');
+  });
+
+  it('pins flex: 1 1 0% on ChatPane .pane .body', () => {
+    const bodyRules = findRules(chatPaneCss, '.pane .body');
     expect(bodyRules.length).toBeGreaterThan(0);
     expect(bodyRules.some((decls) => decls.get('flex') === '1 1 0%')).toBe(
       true,
     );
     expect(bodyRules.some((decls) => decls.get('flex') === '1 1 auto')).toBe(
       false,
+    );
+  });
+
+  it('pins flex: 1 1 0%, min-height: 0, and height: auto on ChatPane .pane .surface', () => {
+    const surfaceRules = findRules(chatPaneCss, '.pane .surface');
+    expect(surfaceRules.length).toBeGreaterThan(0);
+    expect(surfaceRules.some((decls) => decls.get('flex') === '1 1 0%')).toBe(
+      true,
+    );
+    expect(surfaceRules.some((decls) => decls.get('min-height') === '0')).toBe(
+      true,
+    );
+    expect(surfaceRules.some((decls) => decls.get('height') === 'auto')).toBe(
+      true,
     );
   });
 
@@ -113,5 +140,145 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     );
     expect(emptyApprovalRules).toHaveLength(1);
     expect(emptyApprovalRules[0]?.get('position')).toBe('relative');
+  });
+});
+
+describe('touch follow-up chip theme tokens', () => {
+  it('uses theme tokens for each color declaration in both themes', () => {
+    for (const selector of [
+      '.mobileFollowupAccept',
+      '.mobileFollowupAccept:not(:disabled):hover',
+    ]) {
+      const rules = findRules(chatEditorCss, selector);
+      expect(rules.length, `${selector} exists`).toBeGreaterThan(0);
+      const declarations = rules.flatMap((decls) => [...decls.entries()]);
+      for (const [property, value] of declarations) {
+        if (
+          !['background', 'color', 'border', 'border-color'].includes(property)
+        ) {
+          continue;
+        }
+        expect(value, `${selector} ${property} uses a theme token`).toMatch(
+          /var\(--chat-editor-[\w-]+/,
+        );
+      }
+      const themeTokens = rules
+        .flatMap((decls) => [...decls.values()])
+        .join(' ')
+        .match(/--chat-editor-[\w-]+/g);
+      expect(themeTokens, `${selector} uses theme tokens`).not.toBeNull();
+      for (const theme of ['.themeDark', '.themeLight']) {
+        const declared = new Set<string>();
+        findRules(appCss, theme).forEach((decls) => {
+          for (const prop of decls.keys()) declared.add(prop);
+        });
+        for (const token of themeTokens!) {
+          expect(declared.has(token), `${theme} declares ${token}`).toBe(true);
+        }
+      }
+    }
+  });
+});
+
+describe('Collapsed composer FAB contract', () => {
+  // The collapsed bar intentionally renders only the safe expand FAB — never
+  // a one-tap Stop button in the thumb zone — and signals in-flight turns via
+  // a non-interactive running ring around the expand button.
+  it('omits collapsed stop FAB rules and styles the non-interactive running ring', () => {
+    expect(findRules(appCss, '.collapsedComposerStopButton')).toEqual([]);
+    expect(findRules(appCss, '.collapsedComposerStopIcon')).toEqual([]);
+
+    const base = findRules(appCss, '.collapsedComposerButton');
+    expect(base.length).toBeGreaterThan(0);
+    expect(
+      base.some((decls) => decls.get('border')?.includes('var(--border)')),
+    ).toBe(true);
+    expect(
+      base.some((decls) => decls.get('color') === 'var(--foreground)'),
+    ).toBe(true);
+
+    const ringRules = findRules(appCss, '.collapsedComposerRunningRing');
+    expect(ringRules).toHaveLength(2);
+    const defaultRing = ringRules[0]!;
+    expect(defaultRing.get('pointer-events')).toBe('none');
+    expect(defaultRing.get('border-top-color')).toContain(
+      '--status-running-fg',
+    );
+    expect(defaultRing.get('animation')).toContain('collapsedComposerSpin');
+
+    let hasSpinKeyframes = false;
+    appCss.walkAtRules('keyframes', (atRule) => {
+      if (atRule.params.trim() === 'collapsedComposerSpin') {
+        hasSpinKeyframes = true;
+      }
+    });
+    expect(hasSpinKeyframes).toBe(true);
+
+    let reducedMotionRing: Map<string, string> | undefined;
+    appCss.walkAtRules('media', (atRule) => {
+      if (!atRule.params.includes('prefers-reduced-motion: reduce')) return;
+      atRule.walkRules((rule) => {
+        if (
+          rule.selectors.map(tidy).includes('.collapsedComposerRunningRing')
+        ) {
+          reducedMotionRing = declarations(rule);
+        }
+      });
+    });
+    expect(reducedMotionRing).toBeDefined();
+    expect(reducedMotionRing!.get('animation')).toBe('none');
+    expect(reducedMotionRing!.get('border-color')).toContain(
+      '--status-running-fg',
+    );
+  });
+
+  it('styles the multi-slot collapsed voice/live capsule without clipping overlays and stacks scroll-to-bottom + /btw up to 560px', () => {
+    const capsule = findRules(appCss, '.collapsedComposerBarCapsule');
+    expect(capsule.length).toBeGreaterThan(0);
+    expect(capsule[0]!.get('height')).toBe('48px');
+    expect(capsule[0]!.get('bottom')).toBe('calc(100% + 8px)');
+    expect(capsule[0]!.get('overflow')).toBeUndefined();
+    expect(capsule[0]!.get('border-radius')).toBe('999px');
+
+    const emptySlot = findRules(appCss, '.collapsedComposerSlot:empty');
+    expect(emptySlot.length).toBeGreaterThan(0);
+    expect(emptySlot[0]!.get('display')).toBe('none');
+
+    const hideInactiveLive = findRules(
+      appCss,
+      ".collapsedComposerBarVoiceActive [data-web-shell-collapsed-live-trigger][data-active='false']",
+    );
+    expect(hideInactiveLive.length).toBeGreaterThan(0);
+    expect(hideInactiveLive[0]!.get('display')).toBe('none');
+
+    const hideIdleVoiceDuringLive = findRules(
+      appCss,
+      '.collapsedComposerBarLiveActive [data-web-shell-collapsed-voice-trigger]',
+    );
+    expect(hideIdleVoiceDuringLive.length).toBeGreaterThan(0);
+    expect(hideIdleVoiceDuringLive[0]!.get('display')).toBe('none');
+
+    let stackedScrollRule: Map<string, string> | undefined;
+    let stackedBtwRule: Map<string, string> | undefined;
+    appCss.walkAtRules('media', (atRule) => {
+      if (!atRule.params.includes('max-width: 560px')) return;
+      atRule.walkRules((rule) => {
+        const selectors = rule.selectors.map(tidy);
+        if (selectors.includes('.scrollToBottomLayerCollapsedStacked')) {
+          stackedScrollRule = declarations(rule);
+        }
+        if (selectors.includes('.btwPanelCollapsedStacked')) {
+          stackedBtwRule = declarations(rule);
+        }
+      });
+    });
+    expect(stackedScrollRule).toBeDefined();
+    expect(stackedScrollRule!.get('bottom')).toContain(
+      '--web-shell-collapsed-composer-inset',
+    );
+    expect(stackedBtwRule).toBeDefined();
+    expect(stackedBtwRule!.get('padding-bottom')).toContain(
+      '--web-shell-collapsed-scroll-clearance',
+    );
   });
 });

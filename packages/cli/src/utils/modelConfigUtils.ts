@@ -31,7 +31,7 @@ import { sanitizeProviderBaseUrl } from './acpModelUtils.js';
  */
 const AUTH_ENV_MODEL_VARS: Record<AuthType, string[]> = {
   [AuthType.USE_OPENAI]: ['OPENAI_MODEL', 'QWEN_MODEL'],
-  [AuthType.USE_OPENAI_RESPONSES]: ['OPENAI_MODEL'],
+  [AuthType.USE_OPENAI_RESPONSES]: ['OPENAI_MODEL', 'QWEN_MODEL'],
   [AuthType.USE_GEMINI]: ['GEMINI_MODEL'],
   [AuthType.USE_VERTEX_AI]: ['GOOGLE_MODEL'],
   [AuthType.USE_ANTHROPIC]: ['ANTHROPIC_MODEL'],
@@ -186,6 +186,7 @@ function buildIgnoredTopLevelGenerationConfigWarning(
 export interface CliGenerationConfigInputs {
   argv: {
     model?: string | undefined;
+    authType?: string | undefined;
     openaiApiKey?: string | undefined;
     openaiBaseUrl?: string | undefined;
     openaiLogging?: boolean | undefined;
@@ -193,6 +194,7 @@ export interface CliGenerationConfigInputs {
   };
   settings: Settings;
   selectedAuthType: AuthType | undefined;
+  deferReasoningEffort?: boolean;
   /**
    * Injectable env for testability. Defaults to process.env at callsites.
    */
@@ -225,12 +227,14 @@ export function getAuthTypeFromEnv(
     return AuthType.QWEN_OAUTH;
   }
 
+  const wantsResponses =
+    env['OPENAI_WIRE_API']?.trim().toLowerCase() === 'responses';
   if (
     env['OPENAI_API_KEY'] &&
     (env['OPENAI_MODEL'] || env['QWEN_MODEL']) &&
-    env['OPENAI_BASE_URL']
+    (env['OPENAI_BASE_URL'] || wantsResponses)
   ) {
-    return AuthType.USE_OPENAI;
+    return wantsResponses ? AuthType.USE_OPENAI_RESPONSES : AuthType.USE_OPENAI;
   }
 
   if (env['GEMINI_API_KEY'] && env['GEMINI_MODEL']) {
@@ -263,7 +267,7 @@ export function getAuthTypeFromEnv(
  * - argv.model > settings.model.name > auth-specific env model vars
  *
  * Env var mapping by auth type (mirrors core's AUTH_ENV_MAPPINGS):
- * - USE_OPENAI: OPENAI_MODEL, QWEN_MODEL
+ * - USE_OPENAI / USE_OPENAI_RESPONSES: OPENAI_MODEL, QWEN_MODEL
  * - USE_GEMINI: GEMINI_MODEL
  * - USE_VERTEX_AI: GOOGLE_MODEL
  * - USE_ANTHROPIC: ANTHROPIC_MODEL
@@ -273,6 +277,80 @@ export function getAuthTypeFromEnv(
  * When model is resolved from an auth-specific env var, only that env var is
  * kept in the filtered env so core can access the provider metadata.
  */
+const VALID_AUTH_TYPES: ReadonlySet<string> = new Set(Object.values(AuthType));
+
+function isSameOrCompatibleAuthType(
+  a: AuthType | string | undefined,
+  b: AuthType | string | undefined,
+): boolean {
+  if (!a || !b) {
+    return false;
+  }
+  if (a === b) {
+    return true;
+  }
+  const openAiFamily =
+    (a === AuthType.USE_OPENAI || a === AuthType.USE_OPENAI_RESPONSES) &&
+    (b === AuthType.USE_OPENAI || b === AuthType.USE_OPENAI_RESPONSES);
+  return openAiFamily;
+}
+
+function parseAuthTypePrefixedModel(
+  rawModel: string,
+): { authType: AuthType; modelId: string } | undefined {
+  const colonIdx = rawModel.indexOf(':');
+  if (colonIdx <= 0 || colonIdx === rawModel.length - 1) {
+    return undefined;
+  }
+  const prefix = rawModel.slice(0, colonIdx);
+  if (!VALID_AUTH_TYPES.has(prefix)) {
+    return undefined;
+  }
+  return {
+    authType: prefix as AuthType,
+    modelId: rawModel.slice(colonIdx + 1),
+  };
+}
+
+function findUniqueCrossProtocolModel(
+  modelId: string,
+  excludedAuthType: AuthType | undefined,
+  modelProviders: ModelProvidersConfig,
+  providerProtocol: ProviderProtocolConfig | undefined,
+): { protocol: AuthType; provider: ProviderModelConfig } | undefined {
+  const matchesByProtocol = new Map<AuthType, ProviderModelConfig>();
+  for (const [providerId, models] of Object.entries(modelProviders)) {
+    if (!Array.isArray(models)) {
+      continue;
+    }
+    for (const model of models) {
+      if (model.id !== modelId) {
+        continue;
+      }
+      const protocol = tryResolveModelProtocol(
+        providerId,
+        model,
+        providerProtocol,
+      );
+      if (
+        !protocol ||
+        protocol === AuthType.QWEN_OAUTH ||
+        protocol === excludedAuthType
+      ) {
+        continue;
+      }
+      if (!matchesByProtocol.has(protocol)) {
+        matchesByProtocol.set(protocol, model);
+      }
+    }
+  }
+  if (matchesByProtocol.size !== 1) {
+    return undefined;
+  }
+  const [[protocol, provider]] = matchesByProtocol.entries();
+  return { protocol, provider };
+}
+
 export function resolveCliGenerationConfig(
   inputs: CliGenerationConfigInputs,
 ): ResolvedCliGenerationConfig {
@@ -283,12 +361,25 @@ export function resolveCliGenerationConfig(
   // argv.model > settings.model.name > auth-specific env model vars
   // Env vars are ONLY considered when neither argv.model nor settings.model.name is set.
   let resolvedModel: string | undefined;
+  let cliModel: string | undefined = argv.model;
+  let explicitModelAuthType: AuthType | undefined;
   let sourceEnvVar: string | undefined;
   // Whether the model came from settings.model.name (vs argv/env). The persisted
   // settings.model.baseUrl disambiguator only applies to this case.
   let resolvedFromSettings = false;
   if (argv.model) {
-    resolvedModel = argv.model;
+    const parsedPrefixed = parseAuthTypePrefixedModel(argv.model);
+    if (
+      parsedPrefixed &&
+      (!argv.authType ||
+        isSameOrCompatibleAuthType(argv.authType, parsedPrefixed.authType))
+    ) {
+      explicitModelAuthType = parsedPrefixed.authType;
+      resolvedModel = parsedPrefixed.modelId;
+      cliModel = parsedPrefixed.modelId;
+    } else {
+      resolvedModel = argv.model;
+    }
   } else if (settings.model?.name) {
     // Self-heal configs already corrupted by older builds.
     resolvedModel = stripRuntimeSnapshotPrefix(settings.model.name);
@@ -309,16 +400,17 @@ export function resolveCliGenerationConfig(
   // entry anywhere in the map flip an `openai` selection to openai-responses,
   // which has no DEFAULT_MODELS entry — the session would then start on a
   // wire and a fallback model id no config file contains.
-  const authType =
-    selectedAuthType && resolvedModel !== undefined
+  const baseAuthType = explicitModelAuthType ?? selectedAuthType;
+  let authType =
+    baseAuthType && resolvedModel !== undefined
       ? resolveModelSelectionAuthType(
-          selectedAuthType,
+          baseAuthType,
           resolvedModel,
           settings.modelProviders,
           settings.providerProtocol,
           resolvedFromSettings ? settings.model?.baseUrl : undefined,
         )
-      : selectedAuthType;
+      : baseAuthType;
 
   // Find a matching provider for the resolved model (for metadata: generationConfig, envKey, etc.)
   // When resolvedModel is from settings and matches a provider, modelProvider.id == settings.model.name,
@@ -353,7 +445,11 @@ export function resolveCliGenerationConfig(
       // config that sets model.name in a higher scope with no baseUrl key at
       // all; the id-only fallback bounds the blast radius to a same-id provider.
       const persistedBaseUrl = settings.model?.baseUrl;
-      if (resolvedFromSettings && persistedBaseUrl) {
+      if (
+        resolvedFromSettings &&
+        persistedBaseUrl &&
+        authType !== AuthType.QWEN_SUBSCRIPTION
+      ) {
         const exactMatch = providers.find(
           (p) => p.id === resolvedModel && p.baseUrl === persistedBaseUrl,
         );
@@ -374,6 +470,32 @@ export function resolveCliGenerationConfig(
       } else {
         modelProvider = providers.find((p) => p.id === resolvedModel);
       }
+    }
+  }
+
+  // When CLI `-m <model>` names a model registered under a different protocol
+  // (and the caller did not pin `--auth-type` or `--openai-base-url`), adopt
+  // that unique protocol instead of pairing the model id with the inherited
+  // settings.security.auth.{selectedType,baseUrl}.
+  if (
+    argv.model &&
+    !argv.authType &&
+    !argv.openaiBaseUrl &&
+    !explicitModelAuthType &&
+    authType &&
+    !modelProvider &&
+    resolvedModel &&
+    settings.modelProviders
+  ) {
+    const crossMatch = findUniqueCrossProtocolModel(
+      resolvedModel,
+      authType,
+      settings.modelProviders,
+      settings.providerProtocol,
+    );
+    if (crossMatch) {
+      authType = crossMatch.protocol;
+      modelProvider = crossMatch.provider;
     }
   }
 
@@ -398,10 +520,14 @@ export function resolveCliGenerationConfig(
     }
   }
 
+  const settingsAuthType = settings.security?.auth?.selectedType;
+  const settingsAuthMatches =
+    !settingsAuthType || isSameOrCompatibleAuthType(settingsAuthType, authType);
+
   const configSources: ModelConfigSourcesInput = {
     authType,
     cli: {
-      model: argv.model,
+      model: cliModel,
       apiKey: argv.openaiApiKey,
       baseUrl: argv.openaiBaseUrl,
     },
@@ -409,8 +535,10 @@ export function resolveCliGenerationConfig(
       model: settings.model?.name
         ? stripRuntimeSnapshotPrefix(settings.model.name)
         : undefined,
-      apiKey: settings.security?.auth?.apiKey,
-      baseUrl: settings.security?.auth?.baseUrl,
+      apiKey: settingsAuthMatches ? settings.security?.auth?.apiKey : undefined,
+      baseUrl: settingsAuthMatches
+        ? settings.security?.auth?.baseUrl
+        : undefined,
       generationConfig: settings.model?.generationConfig as
         | Partial<ContentGeneratorConfig>
         | undefined,
@@ -459,10 +587,7 @@ export function resolveCliGenerationConfig(
     openAILoggingDir,
   };
 
-  // Apply the global reasoning-effort preference (settings.model.reasoningEffort,
-  // set via /effort) onto the unified reasoning config. Skip when thinking is
-  // explicitly disabled (reasoning === false) so effort never silently
-  // re-enables it; provider adapters clamp the tier to the active model.
+  // Local CLI resolves the global fallback after it knows the selected route.
   const rawReasoningEffort = settings.model?.reasoningEffort;
   const reasoningDisabled = rawReasoningEffort === 'none';
   const reasoningEffort = reasoningDisabled
@@ -475,7 +600,11 @@ export function resolveCliGenerationConfig(
     rawReasoningEffort && !reasoningDisabled && !reasoningEffort
       ? `Ignoring invalid model.reasoningEffort "${rawReasoningEffort}"; expected one of: none, ${REASONING_EFFORT_TIERS.join(', ')}.`
       : undefined;
-  if (reasoningDisabled && generationConfig.thinkingMandatory !== true) {
+  if (
+    !inputs.deferReasoningEffort &&
+    reasoningDisabled &&
+    generationConfig.thinkingMandatory !== true
+  ) {
     generationConfig.reasoning = false;
     if (getBuiltinDeepSeekReasoning({ ...generationConfig, authType })) {
       resolved.sources['reasoning'] = {
@@ -483,7 +612,11 @@ export function resolveCliGenerationConfig(
         settingsPath: 'model.reasoningEffort',
       };
     }
-  } else if (reasoningEffort && generationConfig.reasoning !== false) {
+  } else if (
+    !inputs.deferReasoningEffort &&
+    reasoningEffort &&
+    generationConfig.reasoning !== false
+  ) {
     generationConfig.reasoning = {
       ...(generationConfig.reasoning ?? {}),
       effort: reasoningEffort,
@@ -497,7 +630,12 @@ export function resolveCliGenerationConfig(
     baseUrl: resolved.config.baseUrl || '',
     generationConfig,
     ...(modelProvider
-      ? { registryBaseUrl: modelProvider.baseUrl ?? null }
+      ? {
+          registryBaseUrl:
+            authType === AuthType.QWEN_SUBSCRIPTION
+              ? resolved.config.baseUrl
+              : (modelProvider.baseUrl ?? null),
+        }
       : {}),
     sources: resolved.sources,
     warnings: [

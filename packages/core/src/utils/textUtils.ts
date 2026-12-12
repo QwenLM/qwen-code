@@ -25,6 +25,14 @@ export function stripAnsiAndControl(text: string): string {
 }
 
 /**
+ * Whether `stripAnsiAndControl` would change `text`, found without building the
+ * stripped copy: every sequence it strips holds a C0/C1 control character.
+ */
+export function containsControlCharacters(text: string): boolean {
+  return text.search(CONTROL_CHARS_RE) !== -1;
+}
+
+/**
  * Safely replaces text with literal strings, avoiding ECMAScript GetSubstitution issues.
  * Escapes $ characters to prevent template interpretation.
  */

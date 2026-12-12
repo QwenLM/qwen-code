@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { convertToFunctionResponse } from '../core/coreToolScheduler.js';
 import { finalizeToolResponses } from './tool-response-finalizer.js';
+import { isPersistedOutputStub } from './truncation.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -255,7 +257,12 @@ describe('WebFetchTool', () => {
         redirectUrl: 'https://other.example/docs',
         status: 302,
       });
-      const result = await managedRun(url);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        managedRun(url),
+      );
+      expect(result.codeModeData).toEqual({
+        fields: { redirectUrl: 'https://other.example/docs', httpStatus: 302 },
+      });
       expect(result.llmContent).toContain('https://other.example/docs');
       expect(
         Buffer.byteLength(JSON.stringify(result.llmContent)),
@@ -513,13 +520,10 @@ describe('WebFetchTool', () => {
           mockGenerateContent.mockRejectedValue(new Error('API error'));
         else mockGenerateContent.mockResolvedValue({ text: summary });
         const result = await run('https://example.com/large');
+        expect(result.persistedOutputFiles).toHaveLength(1);
+        const originalArtifact = result.persistedOutputFiles![0]!;
         if (processingFailure) {
-          expect(result.persistedOutputFiles).toHaveLength(1);
-          expect(fs.readFileSync(result.persistedOutputFiles![0], 'utf8')).toBe(
-            body,
-          );
-        } else {
-          expect(result.persistedOutputFiles).toBeUndefined();
+          expect(isPersistedOutputStub(result.llmContent as string)).toBe(true);
         }
         const [finalized] = await finalizeToolResponses(
           { ...mockConfig, getToolOutputBatchBudget: () => 500 } as Config,
@@ -536,13 +540,16 @@ describe('WebFetchTool', () => {
             },
           ],
         );
-        const artifact = finalized.persistedOutputFiles![0];
+        const artifact = finalized.persistedOutputFiles![0]!;
+        expect(artifact).toBe(originalArtifact);
         const saved = fs.readFileSync(artifact, 'utf8');
-        expect(saved).toBe(processingFailure ? body : result.llmContent);
-        if (!processingFailure) expect(saved).toContain(summary.trim());
+        expect(saved).toBe(body);
+        if (!processingFailure)
+          expect(result.llmContent).toContain(summary.trim());
         const output = finalized.responseParts[0].functionResponse!.response![
           'output'
         ] as string;
+        expect(isPersistedOutputStub(output)).toBe(true);
         expect(output).toContain(artifact);
         expect(output.length).toBeLessThanOrEqual(500);
       },
@@ -1020,11 +1027,15 @@ describe('WebFetchTool', () => {
         success: true,
         text: 'CY 2025 tribal FQHC PPS rate: $718.00',
       });
-      const { result, sent } = await runCapturing(
-        PDF,
-        { text: 'The rate is $718.00.' },
-        'https://example.com/doc.pdf',
-        'what is the rate?',
+      const { result, sent } = await runWithToolCallSource(
+        { kind: 'code_mode' },
+        () =>
+          runCapturing(
+            { ...PDF, finalUrl: 'https://example.com/doc.pdf' },
+            { text: 'The rate is $718.00.' },
+            'https://example.com/doc.pdf',
+            'what is the rate?',
+          ),
       );
 
       // Extracted PDF text — not mojibake — reaches the side-query.
@@ -1038,6 +1049,13 @@ describe('WebFetchTool', () => {
         /saved to (\S+\.pdf)\./,
       )?.[1];
       expect(savedPath).toBeDefined();
+      expect(result.codeModeData).toEqual({
+        fields: {
+          url: 'https://example.com/doc.pdf',
+          httpStatus: 200,
+          outputFile: savedPath,
+        },
+      });
       expect(fs.readFileSync(savedPath!)).toEqual(pdfBytes);
       expect(result.resultFilePaths).toEqual([savedPath]);
 

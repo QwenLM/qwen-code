@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import AjvPkg, { type AnySchema, type Ajv, type ValidateFunction } from 'ajv';
+import AjvPkg, {
+  type AnySchema,
+  type Ajv,
+  type ErrorObject,
+  type ValidateFunction,
+} from 'ajv';
 // Ajv2020 is the documented way to use draft-2020-12: https://ajv.js.org/json-schema.html#draft-2020-12
 // eslint-disable-next-line import/no-internal-modules
 import Ajv2020Pkg from 'ajv/dist/2020.js';
@@ -202,6 +207,14 @@ function isExactJsonValue(value: unknown): boolean {
   }
 }
 
+// Each strict schema gets its own isolated Ajv instance cached by object
+// identity so distinct schema objects never collide on `$id` and short-lived
+// schemas are garbage-collected.
+const strictValidators = new WeakMap<
+  object,
+  { ajv: Ajv; validate: ValidateFunction }
+>();
+
 /**
  * Simple utility to validate objects against JSON Schemas.
  * Supports both draft-07 (default) and draft-2020-12 schemas.
@@ -211,22 +224,34 @@ export class SchemaValidator {
    * Validates trusted application data without coercion or fail-open schema
    * handling. Unlike {@link validate}, this method never mutates `data` and
    * reports schema compilation failures to the caller.
+   *
+   * Once a schema object has compiled, its validator is reused, so a schema
+   * object must not be mutated after it has been passed here.
    */
   static validateStrict(schema: unknown, data: unknown): string | null {
     if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
       return 'schema must be a JSON object';
     }
-    const strictAjv: Ajv = isDraft2020Uri(
-      (schema as { $schema?: unknown }).$schema,
-    )
-      ? new Ajv2020Class({ allErrors: true, strictSchema: true })
-      : new AjvClass({ allErrors: true, strictSchema: true });
-    addFormatsFunc(strictAjv);
+    let cached = strictValidators.get(schema);
+    if (!cached) {
+      const strictAjv: Ajv = isDraft2020Uri(
+        (schema as { $schema?: unknown }).$schema,
+      )
+        ? new Ajv2020Class({ allErrors: true, strictSchema: true })
+        : new AjvClass({ allErrors: true, strictSchema: true });
+      addFormatsFunc(strictAjv);
+      try {
+        const validate = strictAjv.compile(schema as AnySchema);
+        cached = { ajv: strictAjv, validate };
+        strictValidators.set(schema, cached);
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    }
     try {
-      const validate = strictAjv.compile(schema as AnySchema);
-      return validate(data)
+      return cached.validate(data)
         ? null
-        : strictAjv.errorsText(validate.errors, { dataVar: 'value' });
+        : cached.ajv.errorsText(cached.validate.errors, { dataVar: 'value' });
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
@@ -466,10 +491,88 @@ function validateWithCoercion(
 
     valid = validate(data);
     if (!valid && validate.errors) {
-      return validator.errorsText(validate.errors, { dataVar: 'params' });
+      return (
+        validator.errorsText(validate.errors, { dataVar: 'params' }) +
+        describeBrokenJsonStrings(validate.errors, data)
+      );
     }
   }
   return null;
+}
+
+const BROKEN_JSON_HINT_PREFIX = '\nMalformed JSON argument guidance:\n';
+
+export function getSchemaValidationRetryMessage(message: string): string {
+  const hintStart = message.indexOf(BROKEN_JSON_HINT_PREFIX);
+  return hintStart === -1 ? message : message.slice(0, hintStart);
+}
+
+/**
+ * Explains `type` errors on strings that hold broken JSON. Such a string is
+ * usually an array or object the model wrote with a syntax error, which a
+ * provider passed on as text (DashScope does so for buffered tool
+ * arguments). "must be array" alone does not show that the text is the
+ * problem, and the model resends the same text.
+ */
+function describeBrokenJsonStrings(
+  errors: ErrorObject[],
+  data: Record<string, unknown>,
+): string {
+  const expectedByPath = new Map<string, Set<string>>();
+  for (const error of errors) {
+    if (error.keyword !== 'type') continue;
+    const expected: unknown = error.params['type'];
+    for (const type of Array.isArray(expected) ? expected : [expected]) {
+      if (type !== 'array' && type !== 'object') continue;
+      const types = expectedByPath.get(error.instancePath) ?? new Set<string>();
+      types.add(type);
+      expectedByPath.set(error.instancePath, types);
+    }
+  }
+
+  const notes: string[] = [];
+  for (const [instancePath, types] of expectedByPath) {
+    let value: unknown = data;
+    for (const part of instancePath.split('/').slice(1)) {
+      if (typeof value !== 'object' || value === null) break;
+      value = (value as Record<string, unknown>)[
+        part.replace(/~1/g, '/').replace(/~0/g, '~')
+      ];
+    }
+    if (typeof value !== 'string') continue;
+    const text = value.trim();
+    if (!text.startsWith('[') && !text.startsWith('{')) continue;
+    try {
+      JSON.parse(text);
+    } catch (parseError) {
+      const reason =
+        parseError instanceof Error ? parseError.message : String(parseError);
+      // V8 can quote input containing "position N" in errors with no offset.
+      const position = Number(
+        / at position (\d+) \(line \d+ column \d+\)$/.exec(reason)?.[1],
+      );
+      // Parser messages may contain the argument itself. Keep only the offset.
+      const location =
+        Number.isInteger(position) && position <= text.length
+          ? ` at position ${position} in the trimmed text (zero-based UTF-16 offset)`
+          : '';
+      const expected = types.size === 2 ? 'array or object' : [...types][0];
+      const failedAlternative = errors.some(
+        (error) =>
+          (error.keyword === 'anyOf' || error.keyword === 'oneOf') &&
+          (instancePath === error.instancePath ||
+            instancePath.startsWith(`${error.instancePath}/`)),
+      );
+      const condition = failedAlternative
+        ? 'If the schema alternative requiring a structured value applies, fix'
+        : 'Fix';
+      notes.push(
+        `params${instancePath} arrived as a string whose text is not valid JSON${location}. ` +
+          `${condition} the JSON syntax and send it as a JSON ${expected}, not as a string.`,
+      );
+    }
+  }
+  return notes.length > 0 ? BROKEN_JSON_HINT_PREFIX + notes.join('\n') : '';
 }
 
 /**

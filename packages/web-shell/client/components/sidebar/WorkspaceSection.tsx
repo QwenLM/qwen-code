@@ -58,12 +58,17 @@ import {
 } from './sessionSearch';
 import { useSessionContentSearch } from './useSessionContentSearch';
 import { measureSessionTitleScroll } from './sessionTitleScroll';
-import type { SessionTreeRenderOptions } from './sessionTree';
+import {
+  resolveSessionTreePreview,
+  type SessionTreeRenderOptions,
+} from './sessionTree';
 import { useSessionTree } from './useSessionTree';
+import { buildSessionTreeSection } from './SessionTreeControls';
 import {
   collectScheduledTaskSession,
   type ScheduledTaskSessionSection,
 } from './scheduled-task-session-groups';
+import { partitionSessionsByColor } from './sessionColorGroups';
 import { groupSessionsByChannelType } from './channelSessionGroups';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
@@ -132,6 +137,8 @@ export interface WorkspaceHeaderActionsContext {
   overview: WorkspaceOverviewSnapshot | undefined;
   /** Current branch from the git poll; null/undefined when not a git repo or not polled. */
   gitBranch: string | null | undefined;
+  /** Full polled git status for touch menu summary display. */
+  gitStatus?: DaemonWorkspaceGitStatus | null;
 }
 
 interface WorkspaceSectionProps {
@@ -161,7 +168,7 @@ interface WorkspaceSectionProps {
   sessionCatalogRequestsEnabled?: boolean;
   sessionGroupCatalog?: DaemonSessionGroupCatalog;
   sessionLiveStateEnabled?: boolean;
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   sourceType?: string;
   channelGroupingEnabled?: boolean;
   ungroupedLabel: string;
@@ -241,6 +248,10 @@ interface WorkspaceSectionProps {
   groupActionsDisabled?: boolean;
   excludePinned?: boolean;
   limitSessions?: boolean;
+  /** Currently open session in this workspace; auto-expands its parent when it is a child. */
+  activeSessionId?: string;
+  /** Reports whether a child session has an unread completed turn for collapsed parent rollups. */
+  isSessionUnread?: (session: DaemonSessionSummary) => boolean;
   /**
    * The session currently being renamed in the sidebar, when this section owns
    * it. A catalog refresh can reorder rows while the editor is open; revealing
@@ -274,6 +285,35 @@ interface WorkspaceSectionProps {
   onOpenGitDiff?: (workspaceCwd: string) => void;
   /** Commit entry for the same picker; the row still opens without it. */
   onOpenCommit?: (workspaceCwd: string) => void;
+  /** Opens the management view for a clicked overview facet in this workspace. */
+  onOpenOverviewItem?: (
+    item: WorkspaceOverviewItem,
+    workspaceCwd: string,
+  ) => void;
+  /** Facets that render as interactive rows in the hover details popover. */
+  manageableOverviewItems?: ReadonlySet<WorkspaceOverviewItem>;
+  /** Touch/mobile drawer mode: renders touch-friendly group header menus. */
+  isTouchActions?: boolean;
+  /** Propagates open state of touch group header menus to sidebar overlay guards. */
+  onGroupMenuOpenChange?: (open: boolean) => void;
+  /**
+   * Selection-mode toggle for selecting or clearing every currently visible
+   * selectable session rendered under this workspace.
+   */
+  selectionToggle?: WorkspaceSelectionToggle;
+}
+
+export interface WorkspaceSelectionToggle {
+  /** Override visible sessions when the parent renders the workspace body. */
+  sessionsOverride?: readonly DaemonSessionSummary[];
+  isSelectable: (session: DaemonSessionSummary) => boolean;
+  isSelected: (session: DaemonSessionSummary) => boolean;
+  onToggleAll: (sessions: DaemonSessionSummary[], select: boolean) => void;
+  disabled?: boolean;
+  selectAllLabel: string;
+  deselectAllLabel: string;
+  selectAllAriaLabel: string;
+  deselectAllAriaLabel: string;
 }
 
 export function WorkspaceSection({
@@ -325,12 +365,19 @@ export function WorkspaceSection({
   groupActionsDisabled,
   excludePinned = false,
   limitSessions = true,
+  activeSessionId,
+  isSessionUnread,
   editingSessionId,
   isPinnedSectionMember,
   onOpenPathLocally,
   onOpenTerminalLocally,
   onOpenGitDiff,
   onOpenCommit,
+  onOpenOverviewItem,
+  manageableOverviewItems,
+  isTouchActions = false,
+  onGroupMenuOpenChange,
+  selectionToggle,
 }: WorkspaceSectionProps) {
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -350,6 +397,22 @@ export function WorkspaceSection({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [visibleSessionCount, setVisibleSessionCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
+  );
+  const [groupVisibleCounts, setGroupVisibleCounts] = useState<
+    ReadonlyMap<string, number>
+  >(() => new Map());
+  const setGroupVisibleCount = useCallback(
+    (groupId: string, nextCount: number) => {
+      setGroupVisibleCounts((current) => {
+        const prev = current.get(groupId) ?? SIDEBAR_SESSION_PREVIEW_LIMIT;
+        if (prev === nextCount) return current;
+        const next = new Map(current);
+        if (nextCount === SIDEBAR_SESSION_PREVIEW_LIMIT) next.delete(groupId);
+        else next.set(groupId, nextCount);
+        return next;
+      });
+    },
+    [],
   );
   const [gitStatus, setGitStatus] = useState<DaemonWorkspaceGitStatus>();
   const fulfilledPendingSessions = useRef(new Set<string>());
@@ -374,6 +437,9 @@ export function WorkspaceSection({
     if (!expansionRequest || controlledExpanded !== undefined) return;
     setInternalExpanded(expansionRequest.expanded);
     setVisibleSessionCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
+    setGroupVisibleCounts((current) =>
+      current.size === 0 ? current : new Map(),
+    );
     writeWorkspaceExpanded(storageId, expansionRequest.expanded);
   }, [expansionRequest, controlledExpanded, storageId]);
 
@@ -381,6 +447,9 @@ export function WorkspaceSection({
     // The five-row preview is scoped per source; reset the expanded count
     // when the section collapses or the source changes.
     setVisibleSessionCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
+    setGroupVisibleCounts((current) =>
+      current.size === 0 ? current : new Map(),
+    );
   }, [expanded, sourceType]);
 
   // The render site keys this component by workspace id, so an id change
@@ -876,23 +945,21 @@ export function WorkspaceSection({
       SIDEBAR_SESSION_PREVIEW_LIMIT,
     );
 
-  const sessionTree = useSessionTree(storageId, searchedSessions, searchActive);
+  const sessionTree = useSessionTree(
+    storageId,
+    searchedSessions,
+    searchActive,
+    {
+      activeSessionId,
+      isSessionUnread,
+    },
+  );
   const buildSessionTreeRows = (
     treeSessions: readonly DaemonSessionSummary[],
-  ) => {
-    const rows = sessionTree.buildRows(treeSessions);
-    return {
-      rows,
-      nodes: rows.map((row) => (
-        <Fragment key={row.session.sessionId}>
-          {renderSessionWithSnippet(
-            row.session,
-            sessionTree.renderOptions(row),
-          )}
-        </Fragment>
-      )),
-    };
-  };
+  ) =>
+    buildSessionTreeSection(sessionTree, treeSessions, (row, tree) =>
+      renderSessionWithSnippet(row.session, tree),
+    );
   const renderReadOnlySessionRow = (session: DaemonSessionSummary) => {
     const label = getSessionLabel(session, untitledSessionLabel);
     // The body text stays the label; the id lives in the accessible name so
@@ -900,7 +967,9 @@ export function WorkspaceSection({
     const accessibleLabel = session.displayName?.trim()
       ? `${label}. ${trustToOpenLabel}`
       : `${label} (${session.sessionId.slice(0, 8)}). ${trustToOpenLabel}`;
-    const stamp = session.updatedAt || session.createdAt;
+    const stamp =
+      (sortBy === 'recencyAt' ? session.recencyAt : session.updatedAt) ||
+      session.createdAt;
     const row = (
       <div
         key={session.sessionId}
@@ -921,6 +990,7 @@ export function WorkspaceSection({
         label={label}
         time={stamp ? formatDateTime(stamp) : ''}
         completedUnread={false}
+        readOnly
       >
         {row}
       </SessionDetailsTooltip>
@@ -936,30 +1006,35 @@ export function WorkspaceSection({
         depth: 0 as const,
         childCount: 0,
         expanded: false,
+        isLastChild: false,
+        childStatus: null,
       }))
     : sessionTree.buildRows(visibleSessions);
-  // Measure the edited row in the rendered tree-row sequence (the one actually
-  // sliced), not the raw catalog: collapsed parents hide their children, so a
-  // raw-array index diverges from the rendered row count.
-  const editingRowBeyondBound = editingIndexBeyond(
-    directTreeRows.findIndex(
-      (row) => row.session.sessionId === editingSessionId,
-    ),
-    visibleSessionCount,
-  );
-  const directSessions =
-    searchActive ||
-    !limitSessions ||
-    editingRowBeyondBound ||
-    directTreeRows.length <= visibleSessionCount
-      ? directTreeRows
-      : directTreeRows.slice(0, visibleSessionCount);
+  const isEditingSessionRow = editingSessionId
+    ? (session: DaemonSessionSummary) => session.sessionId === editingSessionId
+    : undefined;
+  const directPreview = resolveSessionTreePreview({
+    rows: directTreeRows,
+    baseRootLimit: visibleSessionCount,
+    activeSessionId,
+    canLimit: limitSessions && !searchActive,
+    isEditingSession: isEditingSessionRow,
+  });
+  const directRootCount = directPreview.rootCount;
+  const directSessions = directPreview.displayedRows;
 
   const groupedSessions = useMemo(() => {
     // The grouped branch has no trust gate of its own; untrusted secondary
     // workspaces keep the flat branch's read-only "trust to open" rows.
     if (channelGroupingEnabled || readOnly) return null;
+    const { colorSections, remainingSessions } = partitionSessionsByColor(
+      searchedSessions,
+      organizationEnabled,
+    );
     const assigned = new Set<string>();
+    colorSections.forEach((section) => {
+      section.sessions.forEach((session) => assigned.add(session.sessionId));
+    });
     const sections = organizationEnabled
       ? groups.map((group) => {
           // Group sections derive from the search-filtered list, not the
@@ -967,7 +1042,7 @@ export function WorkspaceSection({
           // section, but dropping them here rendered a group whose members are
           // all pinned as `· 0`, indistinguishable from lost memberships
           // (#10391).
-          const items = searchedSessions.filter(
+          const items = remainingSessions.filter(
             (session) => session.groupId === group.id,
           );
           items.forEach((session) => assigned.add(session.sessionId));
@@ -975,14 +1050,21 @@ export function WorkspaceSection({
         })
       : [];
     const scheduledSections = new Map<string, ScheduledTaskSessionSection>();
-    for (const session of searchedSessions) {
+    for (const session of remainingSessions) {
       if (assigned.has(session.sessionId)) continue;
       if (collectScheduledTaskSession(scheduledSections, session)) {
         assigned.add(session.sessionId);
       }
     }
-    if (sections.length === 0 && scheduledSections.size === 0) return null;
+    if (
+      colorSections.length === 0 &&
+      sections.length === 0 &&
+      scheduledSections.size === 0
+    ) {
+      return null;
+    }
     return {
+      colorSections,
       sections,
       scheduledSections: [...scheduledSections.values()],
       // Pinned sessions without a group stay Pinned-section-only; they never
@@ -1016,6 +1098,167 @@ export function WorkspaceSection({
         : null,
     [channelCatalog, channelGroupingEnabled, t, visibleSessions],
   );
+
+  const rendersSessionBody =
+    renderSessions && (expanded || searchActive) && !loadError;
+
+  const resolveGroupTreePreview = (
+    groupKey: string,
+    rows: ReturnType<typeof sessionTree.buildRows>,
+  ) =>
+    resolveSessionTreePreview({
+      rows,
+      baseRootLimit:
+        groupVisibleCounts.get(groupKey) ?? SIDEBAR_SESSION_PREVIEW_LIMIT,
+      activeSessionId,
+      canLimit: limitSessions && !searchActive,
+      isEditingSession: isEditingSessionRow,
+    });
+
+  const channelGroupEntries =
+    rendersSessionBody && channelSessionGroups
+      ? channelSessionGroups.map((group) => {
+          const tree = buildSessionTreeRows(group.sessions);
+          const preview = resolveGroupTreePreview(group.id, tree.rows);
+          return {
+            group,
+            tree,
+            preview,
+            groupLimited:
+              limitSessions && !searchActive && !preview.editingBeyondBound,
+          };
+        })
+      : null;
+
+  const groupedColorEntries =
+    rendersSessionBody && groupedSessions && !channelGroupingEnabled
+      ? groupedSessions.colorSections.map(({ id, color, sessions }) => {
+          const tree = buildSessionTreeRows(sessions);
+          const preview = resolveGroupTreePreview(id, tree.rows);
+          return {
+            id,
+            color,
+            sessions,
+            tree,
+            preview,
+            groupLimited:
+              limitSessions && !searchActive && !preview.editingBeyondBound,
+          };
+        })
+      : null;
+
+  const groupedSectionEntries =
+    rendersSessionBody && groupedSessions && !channelGroupingEnabled
+      ? groupedSessions.sections.map(({ group, sessions }) => {
+          const tree = buildSessionTreeRows(sessions);
+          const key = `group:${group.id}`;
+          const preview = resolveGroupTreePreview(key, tree.rows);
+          return {
+            group,
+            sessions,
+            tree,
+            preview,
+            groupLimited:
+              limitSessions && !searchActive && !preview.editingBeyondBound,
+          };
+        })
+      : null;
+
+  const ungroupedPreview = ungroupedTree
+    ? resolveGroupTreePreview('ungrouped', ungroupedTree.rows)
+    : undefined;
+
+  const visibleSelectionCandidates = (() => {
+    if (!selectionToggle || disabled || readOnly) return [];
+    let raw: readonly DaemonSessionSummary[];
+    if (selectionToggle.sessionsOverride !== undefined) {
+      raw = selectionToggle.sessionsOverride;
+    } else if (
+      !renderSessions ||
+      (!expanded && !searchActive) ||
+      temporarilyCollapsed ||
+      loadError
+    ) {
+      raw = [];
+    } else if (channelGroupEntries) {
+      const collected: DaemonSessionSummary[] = [];
+      for (const { group, preview } of channelGroupEntries) {
+        if (collapsedGroupIds.has(group.id)) continue;
+        for (const row of preview.displayedRows) collected.push(row.session);
+      }
+      raw = collected;
+    } else if (groupedSessions && groupedSectionEntries) {
+      const collected: DaemonSessionSummary[] = [];
+      for (const { id, preview } of groupedColorEntries ?? []) {
+        if (collapsedGroupIds.has(id)) continue;
+        for (const row of preview.displayedRows) collected.push(row.session);
+      }
+      for (const { group, preview } of groupedSectionEntries) {
+        if (collapsedGroupIds.has(group.id)) continue;
+        for (const row of preview.displayedRows) collected.push(row.session);
+      }
+      for (const section of groupedSessions.scheduledSections) {
+        if (collapsedGroupIds.has(section.id)) continue;
+        const sectionLimited =
+          limitSessions &&
+          !searchActive &&
+          !revealsEditingSession(section.sessions);
+        const limit =
+          groupVisibleCounts.get(section.id) ?? SIDEBAR_SESSION_PREVIEW_LIMIT;
+        const items = sectionLimited
+          ? section.sessions.slice(0, limit)
+          : section.sessions;
+        collected.push(...items);
+      }
+      if (
+        groupedSessions.ungrouped.length > 0 &&
+        ungroupedPreview &&
+        !collapsedGroupIds.has('ungrouped')
+      ) {
+        for (const row of ungroupedPreview.displayedRows) {
+          collected.push(row.session);
+        }
+      }
+      raw = collected;
+    } else {
+      raw = directSessions.map((row) => row.session);
+    }
+
+    const deduped: DaemonSessionSummary[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+      if (seen.has(item.sessionId)) continue;
+      seen.add(item.sessionId);
+      const scoped =
+        item.workspaceCwd === workspace.cwd
+          ? item
+          : { ...item, workspaceCwd: workspace.cwd };
+      // Pinned sessions stay protected from workspace-wide Select all even when
+      // a named group renders its pinned members inline (#10391).
+      if (scoped.isPinned) continue;
+      deduped.push(scoped);
+    }
+    return deduped;
+  })();
+
+  const selectableVisibleSessions = selectionToggle
+    ? visibleSelectionCandidates.filter((session) =>
+        selectionToggle.isSelectable(session),
+      )
+    : [];
+  const selectedVisibleSessions = selectionToggle
+    ? visibleSelectionCandidates.filter((session) =>
+        selectionToggle.isSelected(session),
+      )
+    : [];
+  const hasVisibleSelectionAction =
+    selectableVisibleSessions.length > 0 || selectedVisibleSessions.length > 0;
+  const allVisibleSelected =
+    selectableVisibleSessions.length > 0
+      ? selectableVisibleSessions.every((session) =>
+          selectionToggle!.isSelected(session),
+        )
+      : selectedVisibleSessions.length > 0;
 
   const toggleExpanded = () => {
     if (disabled) return;
@@ -1087,10 +1330,40 @@ export function WorkspaceSection({
           </>
         )}
       </button>
-      {headerActions?.(actionsVisible, {
-        overview: overview ?? retainedOverview,
-        gitBranch: gitStatus?.branch,
-      })}
+      {selectionToggle ? (
+        hasVisibleSelectionAction ? (
+          <button
+            className={styles.selectionToggle}
+            type="button"
+            disabled={selectionToggle.disabled}
+            aria-label={
+              allVisibleSelected
+                ? selectionToggle.deselectAllAriaLabel
+                : selectionToggle.selectAllAriaLabel
+            }
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              selectionToggle.onToggleAll(
+                allVisibleSelected
+                  ? selectedVisibleSessions
+                  : selectableVisibleSessions,
+                !allVisibleSelected,
+              );
+            }}
+          >
+            {allVisibleSelected
+              ? selectionToggle.deselectAllLabel
+              : selectionToggle.selectAllLabel}
+          </button>
+        ) : null
+      ) : (
+        headerActions?.(actionsVisible, {
+          overview: overview ?? retainedOverview,
+          gitBranch: gitStatus?.branch,
+          gitStatus,
+        })
+      )}
     </div>
   );
   return (
@@ -1136,6 +1409,15 @@ export function WorkspaceSection({
               ? () => onOpenTerminalLocally(workspace.cwd)
               : undefined
           }
+          onOpenOverviewItem={
+            onOpenOverviewItem &&
+            gitPollCwd &&
+            workspace.trusted &&
+            !workspace.ssh
+              ? (item) => onOpenOverviewItem(item, workspace.cwd)
+              : undefined
+          }
+          manageableItems={manageableOverviewItems}
         >
           {headerRow}
         </WorkspaceDetailsTooltip>
@@ -1164,9 +1446,12 @@ export function WorkspaceSection({
               // when the grouped view has nothing to render either.
               !(
                 groupedSessions &&
-                (groupedSessions.sections.some(
+                (groupedSessions.colorSections.some(
                   (section) => section.sessions.length > 0,
                 ) ||
+                  groupedSessions.sections.some(
+                    (section) => section.sessions.length > 0,
+                  ) ||
                   groupedSessions.scheduledSections.some(
                     (section) => section.sessions.length > 0,
                   ))
@@ -1188,20 +1473,21 @@ export function WorkspaceSection({
               ) : (
                 <div className={styles.empty}>{noSessionsLabel}</div>
               )
-            ) : channelSessionGroups ? (
+            ) : channelGroupEntries ? (
               <>
-                {channelSessionGroups.map((group) => {
-                  const tree = buildSessionTreeRows(group.sessions);
-                  return (
+                {channelGroupEntries.map(
+                  ({ group, tree, preview, groupLimited }) => (
                     <SessionGroupSection
                       id={group.id}
                       key={group.id}
                       label={group.label}
-                      count={tree.rows.length}
-                      limitSessions={
-                        limitSessions &&
-                        !searchActive &&
-                        !revealsEditingSession(group.sessions)
+                      count={tree.rootCount}
+                      itemCount={tree.rootCount}
+                      renderChildren={(limit) => tree.renderNodes(limit)}
+                      limitSessions={groupLimited}
+                      visibleCount={preview.visibleCount}
+                      onVisibleCountChange={(next) =>
+                        setGroupVisibleCount(group.id, next)
                       }
                       expanded={!collapsedGroupIds.has(group.id)}
                       onToggle={() => {
@@ -1212,55 +1498,84 @@ export function WorkspaceSection({
                           return next;
                         });
                       }}
-                    >
-                      {tree.nodes}
-                    </SessionGroupSection>
-                  );
-                })}
+                    />
+                  ),
+                )}
               </>
-            ) : groupedSessions && !channelGroupingEnabled ? (
+            ) : groupedSessions && groupedSectionEntries ? (
               <>
-                {groupedSessions.sections.map(({ group, sessions }) => {
-                  const tree = buildSessionTreeRows(sessions);
-                  return (
+                {(groupedColorEntries ?? []).map(
+                  ({ id, color, tree, preview, groupLimited }) => (
                     <SessionGroupSection
-                      id={`group:${group.id}`}
-                      key={`${group.id}:${sourceType ?? ''}`}
-                      label={group.name}
-                      count={tree.rows.length}
-                      limitSessions={
-                        limitSessions &&
-                        !searchActive &&
-                        !revealsEditingSession(sessions)
+                      id={id}
+                      key={`${id}:${sourceType ?? ''}`}
+                      label={t(`sidebar.groupColor.${color}`)}
+                      count={tree.rootCount}
+                      itemCount={tree.rootCount}
+                      renderChildren={(limit) => tree.renderNodes(limit)}
+                      limitSessions={groupLimited}
+                      visibleCount={preview.visibleCount}
+                      onVisibleCountChange={(next) =>
+                        setGroupVisibleCount(id, next)
                       }
-                      color={group.color}
-                      expanded={!collapsedGroupIds.has(group.id)}
+                      color={color}
+                      expanded={!collapsedGroupIds.has(id)}
                       onToggle={() => {
                         setCollapsedGroupIds((current) => {
                           const next = new Set(current);
-                          if (next.has(group.id)) next.delete(group.id);
-                          else next.add(group.id);
+                          if (next.has(id)) next.delete(id);
+                          else next.add(id);
                           return next;
                         });
                       }}
-                      onRename={
-                        onRenameGroup
-                          ? () => onRenameGroup(group, workspace.cwd)
-                          : undefined
-                      }
-                      onDelete={
-                        onDeleteGroup
-                          ? () => onDeleteGroup(group, workspace.cwd)
-                          : undefined
-                      }
-                      renameLabel={renameGroupLabel}
-                      deleteLabel={deleteGroupLabel}
-                      actionsDisabled={groupActionsDisabled}
-                    >
-                      {tree.nodes}
-                    </SessionGroupSection>
-                  );
-                })}
+                    />
+                  ),
+                )}
+                {groupedSectionEntries.map(
+                  ({ group, tree, preview, groupLimited }) => {
+                    const groupKey = `group:${group.id}`;
+                    return (
+                      <SessionGroupSection
+                        id={groupKey}
+                        key={`${group.id}:${sourceType ?? ''}`}
+                        label={group.name}
+                        count={tree.rootCount}
+                        itemCount={tree.rootCount}
+                        renderChildren={(limit) => tree.renderNodes(limit)}
+                        limitSessions={groupLimited}
+                        visibleCount={preview.visibleCount}
+                        onVisibleCountChange={(next) =>
+                          setGroupVisibleCount(groupKey, next)
+                        }
+                        color={group.color}
+                        expanded={!collapsedGroupIds.has(group.id)}
+                        onToggle={() => {
+                          setCollapsedGroupIds((current) => {
+                            const next = new Set(current);
+                            if (next.has(group.id)) next.delete(group.id);
+                            else next.add(group.id);
+                            return next;
+                          });
+                        }}
+                        onRename={
+                          onRenameGroup
+                            ? () => onRenameGroup(group, workspace.cwd)
+                            : undefined
+                        }
+                        onDelete={
+                          onDeleteGroup
+                            ? () => onDeleteGroup(group, workspace.cwd)
+                            : undefined
+                        }
+                        renameLabel={renameGroupLabel}
+                        deleteLabel={deleteGroupLabel}
+                        actionsDisabled={groupActionsDisabled}
+                        isTouchActions={isTouchActions}
+                        onMenuOpenChange={onGroupMenuOpenChange}
+                      />
+                    );
+                  },
+                )}
                 {groupedSessions.scheduledSections.map((section) => (
                   <SessionGroupSection
                     id={section.id}
@@ -1271,6 +1586,13 @@ export function WorkspaceSection({
                       limitSessions &&
                       !searchActive &&
                       !revealsEditingSession(section.sessions)
+                    }
+                    visibleCount={
+                      groupVisibleCounts.get(section.id) ??
+                      SIDEBAR_SESSION_PREVIEW_LIMIT
+                    }
+                    onVisibleCountChange={(next) =>
+                      setGroupVisibleCount(section.id, next)
                     }
                     icon={
                       <CalendarClockIcon data-web-shell-scheduled-task-group />
@@ -1288,30 +1610,38 @@ export function WorkspaceSection({
                     {section.sessions.map((session) => renderSession(session))}
                   </SessionGroupSection>
                 ))}
-                {groupedSessions.ungrouped.length > 0 && ungroupedTree && (
-                  <SessionGroupSection
-                    key={`ungrouped:${sourceType ?? ''}`}
-                    id="ungrouped"
-                    label={ungroupedLabel}
-                    count={ungroupedTree.rows.length}
-                    limitSessions={
-                      limitSessions &&
-                      !searchActive &&
-                      !revealsEditingSession(groupedSessions.ungrouped)
-                    }
-                    expanded={!collapsedGroupIds.has('ungrouped')}
-                    onToggle={() => {
-                      setCollapsedGroupIds((current) => {
-                        const next = new Set(current);
-                        if (next.has('ungrouped')) next.delete('ungrouped');
-                        else next.add('ungrouped');
-                        return next;
-                      });
-                    }}
-                  >
-                    {ungroupedTree.nodes}
-                  </SessionGroupSection>
-                )}
+                {groupedSessions.ungrouped.length > 0 &&
+                  ungroupedTree &&
+                  ungroupedPreview && (
+                    <SessionGroupSection
+                      key={`ungrouped:${sourceType ?? ''}`}
+                      id="ungrouped"
+                      label={ungroupedLabel}
+                      count={ungroupedTree.rootCount}
+                      itemCount={ungroupedTree.rootCount}
+                      renderChildren={(limit) =>
+                        ungroupedTree.renderNodes(limit)
+                      }
+                      limitSessions={
+                        limitSessions &&
+                        !searchActive &&
+                        !ungroupedPreview.editingBeyondBound
+                      }
+                      visibleCount={ungroupedPreview.visibleCount}
+                      onVisibleCountChange={(next) =>
+                        setGroupVisibleCount('ungrouped', next)
+                      }
+                      expanded={!collapsedGroupIds.has('ungrouped')}
+                      onToggle={() => {
+                        setCollapsedGroupIds((current) => {
+                          const next = new Set(current);
+                          if (next.has('ungrouped')) next.delete('ungrouped');
+                          else next.add('ungrouped');
+                          return next;
+                        });
+                      }}
+                    />
+                  )}
               </>
             ) : (
               <>
@@ -1326,27 +1656,26 @@ export function WorkspaceSection({
                     </Fragment>
                   );
                 })}
-                {limitSessions &&
-                  !searchActive &&
-                  !editingRowBeyondBound &&
-                  directTreeRows.length > visibleSessionCount && (
-                    <button
-                      type="button"
-                      className={sidebarStyles.showAllSessions}
-                      onClick={() =>
-                        setVisibleSessionCount(
-                          (count) => count + SIDEBAR_SESSION_EXPAND_STEP,
-                        )
-                      }
-                    >
-                      {t('sidebar.showMoreSessions', {
-                        count: Math.min(
+                {directPreview.previewLimited && (
+                  <button
+                    type="button"
+                    className={sidebarStyles.showAllSessions}
+                    onClick={() =>
+                      setVisibleSessionCount(
+                        (count) =>
+                          Math.max(count, directPreview.visibleCount) +
                           SIDEBAR_SESSION_EXPAND_STEP,
-                          directTreeRows.length - visibleSessionCount,
-                        ),
-                      })}
-                    </button>
-                  )}
+                      )
+                    }
+                  >
+                    {t('sidebar.showMoreSessions', {
+                      count: Math.min(
+                        SIDEBAR_SESSION_EXPAND_STEP,
+                        directRootCount - directPreview.visibleCount,
+                      ),
+                    })}
+                  </button>
+                )}
               </>
             )}
           </div>

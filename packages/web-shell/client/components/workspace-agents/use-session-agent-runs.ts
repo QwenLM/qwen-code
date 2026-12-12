@@ -56,6 +56,8 @@ interface TrackedFrame {
   frame: SessionAgentRunFrame;
   /** Arrival order, so the list does not reshuffle as frames update. */
   order: number;
+  /** Stream arrival or snapshot request that supplied this frame. */
+  revision: number;
   /**
    * The run is off the screen for good: its record is in the transcript, or
    * none will be written. Kept, slimmed, so that a stale snapshot cannot put
@@ -80,6 +82,7 @@ function settledEntry(tracked: TrackedFrame): TrackedFrame {
   const { frame } = tracked;
   return {
     order: tracked.order,
+    revision: tracked.revision,
     settled: true,
     frame: {
       type: 'run',
@@ -90,6 +93,27 @@ function settledEntry(tracked: TrackedFrame): TrackedFrame {
       activityAt: frame.activityAt,
     },
   };
+}
+
+function trackRunFrame(
+  existing: TrackedFrame | undefined,
+  frame: SessionAgentRunFrame,
+  order: number,
+  revision: number,
+): TrackedFrame {
+  if (existing) {
+    if (existing.settled || existing.revision > revision) return existing;
+    const wasTerminal = isTerminalRunStatus(existing.frame.status);
+    if (wasTerminal && !isTerminalRunStatus(frame.status)) return existing;
+    if (
+      frame.activityAt < existing.frame.activityAt &&
+      !isTerminalRunStatus(frame.status)
+    ) {
+      return existing;
+    }
+  }
+  const tracked = { frame, order: existing?.order ?? order, revision };
+  return isSettledRunFrame(frame) ? settledEntry(tracked) : tracked;
 }
 
 /**
@@ -105,24 +129,10 @@ export function applyRunFrame(
   order: number,
 ): RunFrameMap {
   const existing = current.get(frame.runId);
-  if (existing) {
-    if (existing.settled) return current;
-    const wasTerminal = isTerminalRunStatus(existing.frame.status);
-    if (wasTerminal && !isTerminalRunStatus(frame.status)) return current;
-    // A snapshot fetched before a streamed frame can arrive after it.
-    if (
-      frame.activityAt < existing.frame.activityAt &&
-      !isTerminalRunStatus(frame.status)
-    ) {
-      return current;
-    }
-  }
-  const tracked: TrackedFrame = { frame, order: existing?.order ?? order };
+  const tracked = trackRunFrame(existing, frame, order, order);
+  if (tracked === existing) return current;
   const next = new Map(current);
-  next.set(
-    frame.runId,
-    isSettledRunFrame(frame) ? settledEntry(tracked) : tracked,
-  );
+  next.set(frame.runId, tracked);
   return next;
 }
 
@@ -144,13 +154,42 @@ export function pruneRunFrames(
   return next ?? current;
 }
 
+function reconcileRunSnapshot(
+  current: RunFrameMap,
+  frames: readonly SessionAgentRunFrame[],
+  sessionId: string,
+  requested: number,
+  arrived: number,
+): RunFrameMap {
+  const present = new Set<string>();
+  let next: Map<string, TrackedFrame> | undefined;
+  for (const frame of frames) {
+    if (frame.sessionId && frame.sessionId !== sessionId) continue;
+    present.add(frame.runId);
+    const existing = (next ?? current).get(frame.runId);
+    const tracked = trackRunFrame(existing, frame, arrived, requested);
+    if (tracked === existing) continue;
+    next ??= new Map(current);
+    next.set(frame.runId, tracked);
+  }
+  // A missed terminal event can leave no record or frame to replay.
+  // Only retire entries known before this GET began.
+  for (const [id, tracked] of current) {
+    if (tracked.settled || tracked.revision > requested || present.has(id)) {
+      continue;
+    }
+    next ??= new Map(current);
+    next.set(id, settledEntry(tracked));
+  }
+  return next ?? current;
+}
+
 /**
  * Live agent runs of one chat session: the `runs` snapshot, then the
- * `session-events` stream. A run keeps its card, finished or not, until a
- * frame settles it (see {@link isSettledRunFrame}) or its `agent_message`
- * shows up in the transcript (`settledRunIds`), which is what replaces it on
- * screen. A finished run whose record waits behind a main-model turn, or a
- * run a daemon restart cut short, stays until then.
+ * `session-events` stream. The authoritative snapshot includes live runs,
+ * finished runs whose records are pending, and retryable runs. A run leaves
+ * the screen when a frame settles it, its record appears in the transcript,
+ * or a snapshot confirms it left while the stream was disconnected.
  */
 export function useSessionAgentRuns({
   api,
@@ -177,23 +216,36 @@ export function useSessionAgentRuns({
     setState({ key, frames: new Map() });
     if (!api || !sessionId) return;
     let disposed = false;
-    let order = 0;
-    const apply = (frames: readonly SessionAgentRunFrame[]) => {
-      if (disposed || frames.length === 0) return;
+    let revision = 0;
+    let appliedSnapshot = 0;
+    const update = (reduce: (current: RunFrameMap) => RunFrameMap) => {
+      if (disposed) return;
       setState((current) => {
         if (current.key !== sessionId) return current;
-        let next = current.frames;
-        for (const frame of frames) {
-          if (frame.sessionId && frame.sessionId !== sessionId) continue;
-          next = applyRunFrame(next, frame, order++);
-        }
+        const next = reduce(current.frames);
         return next === current.frames ? current : { ...current, frames: next };
       });
     };
     const loadSnapshot = () => {
       if (availability && availability.getSnapshot() !== 'available') return;
+      const requested = ++revision;
       api.listRuns(sessionId).then(
-        (result) => apply(result.frames ?? []),
+        ({ frames, authoritative }) => {
+          if (disposed || !frames || requested < appliedSnapshot) return;
+          appliedSnapshot = requested;
+          // Older daemons return an empty list before their orchestrator exists.
+          if (!(authoritative ?? frames.length > 0)) return;
+          const arrived = ++revision;
+          update((current) =>
+            reconcileRunSnapshot(
+              current,
+              frames,
+              sessionId,
+              requested,
+              arrived,
+            ),
+          );
+        },
         () => {
           // The stream (or the next poll) retries.
         },
@@ -204,7 +256,7 @@ export function useSessionAgentRuns({
       if (poll !== undefined) clearInterval(poll);
       poll = undefined;
     };
-    let streamState: AgentStreamState = 'closed';
+    let streamState: AgentStreamState | undefined;
     const startPolling = () => {
       if (
         poll === undefined &&
@@ -230,13 +282,22 @@ export function useSessionAgentRuns({
     const unsubscribe = api.subscribe(
       sessionId,
       (event) => {
-        if (event?.type === 'run') apply([event]);
+        if (
+          event?.type !== 'run' ||
+          (event.sessionId && event.sessionId !== sessionId)
+        ) {
+          return;
+        }
+        const received = ++revision;
+        update((current) => applyRunFrame(current, event, received));
       },
       (nextState: AgentStreamState) => {
         if (disposed) return;
+        const reconnected = streamState === 'closed' && nextState === 'open';
         streamState = nextState;
         if (streamState === 'open') {
           stopPolling();
+          if (reconnected) loadSnapshot();
         } else {
           startPolling();
         }

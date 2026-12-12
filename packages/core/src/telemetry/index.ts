@@ -38,7 +38,6 @@ export {
   logUserPrompt,
   logUserRetry,
   logToolCall,
-  logRepeatedToolFailureGuard,
   logApiRequest,
   logApiError,
   logApiCancel,
@@ -111,7 +110,6 @@ export {
   MemorySearchEvent,
   MemoryMigrationEvent,
   MemoryRecallModeTransitionEvent,
-  RepeatedToolFailureGuardEvent,
 } from './types.js';
 export {
   makeSlashCommandEvent,
@@ -139,7 +137,6 @@ export {
   // Core metrics functions
   recordToolCallMetrics,
   recordToolExecutionMetrics,
-  recordRepeatedToolFailureGuardMetrics,
   recordTokenUsageMetrics,
   recordApiResponseMetrics,
   recordApiErrorMetrics,
@@ -203,6 +200,7 @@ export {
   truncateSpanError,
 } from './session-tracing.js';
 export type {
+  InteractionSpanConfig,
   StartInteractionOptions,
   StartLLMRequestSpanOptions,
   EndInteractionOptions,
@@ -282,5 +280,9 @@ export {
   areSensitiveSpanAttributesEnabled,
   truncateContent,
 } from './detailed-span-attributes.js';
-export { getTraceContext, formatTraceparent } from './trace-context.js';
+export {
+  getTraceContext,
+  formatTraceparent,
+  getInternalTracePropagationHeaders,
+} from './trace-context.js';
 export type { TraceContext } from './trace-context.js';
