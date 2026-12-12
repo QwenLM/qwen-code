@@ -9,6 +9,13 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
+  'autofixPr.action.start': 'Watch and fix',
+  'autofixPr.action.startHint': (v) =>
+    `Watch PR #${v?.['number'] ?? ''} in a new session to automatically fix CI failures, address review feedback, and resolve merge conflicts`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `Watch PR #${v?.['number'] ?? ''} in this session to automatically fix CI failures, address review feedback, and resolve merge conflicts`,
+  'autofixPr.menu.start': (v) =>
+    `Watch and fix PR #${v?.['number'] ?? ''} in this session`,
   'sessionWatch.short.watching': 'Watch',
   'sessionWatch.short.fixing': 'Fix',
   'sessionWatch.short.retrying': 'Retry',
@@ -70,6 +77,13 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
 };
 
 export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'autofixPr.action.start': '监视并修复',
+  'autofixPr.action.startHint': (v) =>
+    `在新会话中持续监视 PR #${v?.['number'] ?? ''}，自动修复 CI 失败、处理评审意见并解决合并冲突`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `在本会话中持续监视 PR #${v?.['number'] ?? ''}，自动修复 CI 失败、处理评审意见并解决合并冲突`,
+  'autofixPr.menu.start': (v) =>
+    `在本会话中监视并修复 PR #${v?.['number'] ?? ''}`,
   'sessionWatch.short.watching': '监视',
   'sessionWatch.short.fixing': '修复',
   'sessionWatch.short.retrying': '重试',
@@ -126,6 +140,13 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
+  'autofixPr.action.start': 'Следить и исправлять',
+  'autofixPr.action.startHint': (v) =>
+    `Следить за PR #${v?.['number'] ?? ''} в новой сессии, автоматически исправлять ошибки CI, обрабатывать замечания и разрешать конфликты слияния`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `Следить за PR #${v?.['number'] ?? ''} в этой сессии, автоматически исправлять ошибки CI, обрабатывать замечания и разрешать конфликты слияния`,
+  'autofixPr.menu.start': (v) =>
+    `Следить за PR #${v?.['number'] ?? ''} и исправлять его в этой сессии`,
   'sessionWatch.short.watching': 'Слеж.',
   'sessionWatch.short.fixing': 'Испр.',
   'sessionWatch.short.retrying': 'Ещё',

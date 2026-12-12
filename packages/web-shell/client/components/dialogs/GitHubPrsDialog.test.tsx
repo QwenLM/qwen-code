@@ -344,7 +344,7 @@ describe('GitHubPrsContent', () => {
     );
     expect(buttons).toHaveLength(2);
     expect(buttons[0]?.textContent).toBe('Watching');
-    expect(buttons[1]?.textContent).toBe('Autofix');
+    expect(buttons[1]?.textContent).toBe('Watch and fix');
     expect(buttons[1]?.className).toContain('prominent');
 
     await act(async () => {

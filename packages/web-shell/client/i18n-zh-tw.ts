@@ -2237,11 +2237,11 @@ export const ZH_TW: Record<string, MessageValue> = {
     `在新會話中執行 /autofix-pr stop ${v?.pr ?? ''} 以停止此監視`,
   'autofixPrWatches.resumeFailed': '恢復監視失敗',
   'autofixPrWatches.startFailed': '啟動 /autofix-pr 失敗',
-  'autofixPr.action.start': '自動修復',
+  'autofixPr.action.start': '監視並修復',
   'autofixPr.action.startHint': (v) =>
-    `在新會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
+    `在新會話中持續監視 PR #${v?.number ?? ''}，自動修復 CI 失敗、處理審查意見並解決合併衝突`,
   'autofixPr.action.startInSessionHint': (v) =>
-    `在本會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
+    `在本會話中持續監視 PR #${v?.number ?? ''}，自動修復 CI 失敗、處理審查意見並解決合併衝突`,
   'autofixPr.action.resume': '恢復監視',
   'autofixPr.action.resumeHint': (v) =>
     `恢復對 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
@@ -2274,7 +2274,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.dialog.openWatch': '檢視監視',
   'autofixPr.dialog.alreadyWatched': '該拉取請求已有正在執行的監視。',
   'autofixPr.error.workspaceUnavailable': '所選工作區不可用或未受信任。',
-  'autofixPr.menu.start': (v) => `在本會話中自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.menu.start': (v) => `在本會話中監視並修復 PR #${v?.number ?? ''}`,
   'autofixPr.menu.resume': (v) => `恢復監視 PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `檢視 PR #${v?.number ?? ''} 監視（${v?.status ?? ''}）`,

@@ -193,7 +193,10 @@ describe('AutofixPrActionButton', () => {
     const ctx = makeContext();
     const onTriggered = vi.fn();
     const btn = renderButton(ctx, { onTriggered });
-    expect(btn?.textContent).toBe('Autofix');
+    expect(btn?.textContent).toBe('Watch and fix');
+    expect(btn?.title).toBe(
+      'Watch PR #42 in a new session to automatically fix CI failures, address review feedback, and resolve merge conflicts',
+    );
     expect(btn?.dataset.autofixPrState).toBe('start');
 
     await act(async () => {
@@ -265,7 +268,7 @@ describe('AutofixPrActionButton', () => {
       makeWatch({ ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' } }),
     ]);
     const btn = renderButton(ctx);
-    expect(btn?.textContent).toBe('Autofix');
+    expect(btn?.textContent).toBe('Watch and fix');
     await act(async () => {
       btn!.click();
       await Promise.resolve();
@@ -285,7 +288,7 @@ describe('AutofixPrActionButton', () => {
       }),
     ]);
     const inPlaceBtn = renderButton(inPlaceCtx);
-    expect(inPlaceBtn?.textContent).toBe('Autofix');
+    expect(inPlaceBtn?.textContent).toBe('Watch and fix');
     await act(async () => {
       inPlaceBtn!.click();
       await Promise.resolve();
@@ -368,7 +371,7 @@ describe('AutofixPrActionButton', () => {
     const subBtn = renderButton(subCtx, {
       prUrl: 'https://github.com/acme/widgets/pull/42/files?w=1',
     });
-    expect(subBtn?.textContent).toBe('Autofix');
+    expect(subBtn?.textContent).toBe('Watch and fix');
     await act(async () => {
       subBtn!.click();
       await Promise.resolve();
@@ -446,8 +449,10 @@ describe('AutofixPrActionButton', () => {
         targetSession: { sessionId: 'sess-current' },
         onTriggered,
       });
-      expect(btn?.textContent).toBe('Autofix');
-      expect(btn?.title).toBe('Start /autofix-pr for PR #42 in this session');
+      expect(btn?.textContent).toBe('Watch and fix');
+      expect(btn?.title).toBe(
+        'Watch PR #42 in this session to automatically fix CI failures, address review feedback, and resolve merge conflicts',
+      );
 
       await act(async () => {
         btn!.click();
@@ -510,7 +515,7 @@ describe('AutofixPrActionButton', () => {
       const btn = renderButton(ctx, {
         targetSession: { sessionId: 'sess-owner' },
       });
-      expect(btn?.textContent).toBe('Autofix');
+      expect(btn?.textContent).toBe('Watch and fix');
 
       await act(async () => {
         btn!.click();
@@ -575,7 +580,7 @@ describe('AutofixPrActionButton', () => {
         workspaceCwd: '/clones/a',
         targetSession: { sessionId: 'sess-own' },
       });
-      expect(ownBtn?.textContent).toBe('Autofix');
+      expect(ownBtn?.textContent).toBe('Watch and fix');
       await act(async () => {
         ownBtn!.click();
         await Promise.resolve();

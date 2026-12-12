@@ -5986,7 +5986,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         const btn = document.querySelector<HTMLButtonElement>(
           '[data-testid="autofix-pr-action"]',
         );
-        expect(btn?.textContent).toBe('Autofix');
+        expect(btn?.textContent).toBe('Watch and fix');
         await act(async () => {
           btn!.click();
           await Promise.resolve();

@@ -489,11 +489,6 @@ export const RU_PART3: Record<
     `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для остановки наблюдения`,
   'autofixPrWatches.resumeFailed': 'Не удалось возобновить наблюдение',
   'autofixPrWatches.startFailed': 'Не удалось запустить /autofix-pr',
-  'autofixPr.action.start': 'Автоисправление',
-  'autofixPr.action.startHint': (v) =>
-    `Запустить /autofix-pr для PR #${v?.number ?? ''} в новой сессии`,
-  'autofixPr.action.startInSessionHint': (v) =>
-    `Запустить /autofix-pr для PR #${v?.number ?? ''} в этой сессии`,
   'autofixPr.action.resume': 'Возобновить',
   'autofixPr.action.resumeHint': (v) =>
     `Возобновить наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
@@ -530,8 +525,6 @@ export const RU_PART3: Record<
     'Для этого пулл-реквеста уже идёт активное наблюдение.',
   'autofixPr.error.workspaceUnavailable':
     'Выбранная рабочая область недоступна или не является доверенной.',
-  'autofixPr.menu.start': (v) =>
-    `Автоисправить PR #${v?.number ?? ''} в этой сессии`,
   'autofixPr.menu.resume': (v) =>
     `Возобновить наблюдение PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>

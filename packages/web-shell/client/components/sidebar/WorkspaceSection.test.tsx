@@ -522,7 +522,7 @@ describe('WorkspaceSection label', () => {
     });
     expect(
       document.querySelector('[data-testid="autofix-pr-action"]')?.textContent,
-    ).toBe('Autofix');
+    ).toBe('Watch and fix');
     vi.useRealTimers();
   });
 
