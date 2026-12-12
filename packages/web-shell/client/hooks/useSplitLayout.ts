@@ -111,10 +111,10 @@ export function enforcePaneWidthFloor({
     1,
     containerWidth - dividerCount * SPLIT_DIVIDER_WIDTH_PX,
   );
-  const minBound = Math.max(
-    SPLIT_MIN_WEIGHT_FLOOR,
-    (SPLIT_MIN_PANE_WIDTH_PX / effectiveWidth) * totalWeight,
-  );
+  // Resize operations already enforce SPLIT_MIN_WEIGHT_FLOOR, and adding panes
+  // via reconcilePaneWeights never shrinks an existing weight below its prior
+  // value, so only the pixel floor needs re-checking here.
+  const minBound = (SPLIT_MIN_PANE_WIDTH_PX / effectiveWidth) * totalWeight;
   if (!(minBound * totalWeight < totalWeight)) {
     return resetPaneWeights(paneIds);
   }

@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, useState } from 'react';
+import { StrictMode, act, useEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../i18n';
 import {
@@ -30,6 +30,7 @@ describe('SplitPaneOrderControls', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     act(() => root.unmount());
     container.remove();
   });
@@ -228,6 +229,94 @@ describe('SplitPaneOrderControls', () => {
       );
     });
     expect(focusSpy.mock.contexts.at(-1)).toBe(movedGrip);
+  });
+
+  it('retains real document focus on the moved grip after sibling passive effects and does not replay consumed ticks under StrictMode', async () => {
+    function DisplacedComposer({ id }: { id: string }) {
+      const inputRef = useRef<HTMLInputElement>(null);
+      useEffect(() => {
+        inputRef.current?.focus();
+      }, []);
+      return <input ref={inputRef} data-testid={`composer-${id}`} />;
+    }
+    function StrictReorderFixture() {
+      const [ids, setIds] = useState(['Main', 'A', 'B']);
+      const move = (index: number, direction: -1 | 1) => {
+        setIds((previous) => {
+          const next = [...previous];
+          const [id] = next.splice(index, 1);
+          next.splice(index + direction, 0, id!);
+          return next;
+        });
+      };
+      return (
+        <StrictMode>
+          <I18nProvider language="en">
+            {ids.map((id, index) => (
+              <section key={id} data-pane={id}>
+                <header>
+                  <SplitPaneDragHandle
+                    title={id}
+                    canMoveEarlier={index > 0}
+                    canMoveLater={index + 1 < ids.length}
+                    onMove={(direction) => move(index, direction)}
+                  />
+                  <SplitPaneMoveButtons
+                    canMoveEarlier={index > 0}
+                    canMoveLater={index + 1 < ids.length}
+                    onMove={(direction) => move(index, direction)}
+                  />
+                </header>
+                <DisplacedComposer id={id} />
+              </section>
+            ))}
+          </I18nProvider>
+        </StrictMode>
+      );
+    }
+
+    await act(async () => {
+      root.render(<StrictReorderFixture />);
+      await Promise.resolve();
+    });
+
+    // Move A earlier ([Main, A, B] -> [A, Main, B]): Main shifts and replays
+    // its passive composer mount focus, yet activeElement must end on A's grip.
+    const moveEarlierA = container.querySelector<HTMLButtonElement>(
+      '[data-pane="A"] [data-testid="pane-move-earlier"]',
+    )!;
+    act(() => {
+      moveEarlierA.focus();
+      moveEarlierA.click();
+    });
+    await Promise.resolve();
+    const gripA = container.querySelector<HTMLButtonElement>(
+      '[data-pane="A"] [data-testid="pane-drag-handle"]',
+    )!;
+    expect(document.activeElement).toBe(gripA);
+
+    // Next move B earlier ([A, Main, B] -> [A, B, Main], then [B, A, Main]):
+    // displacing previously-moved A must not replay A's consumed focus tick.
+    const moveEarlierB = container.querySelector<HTMLButtonElement>(
+      '[data-pane="B"] [data-testid="pane-move-earlier"]',
+    )!;
+    act(() => {
+      moveEarlierB.focus();
+      moveEarlierB.click();
+    });
+    await Promise.resolve();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-pane="B"] [data-testid="pane-move-earlier"]',
+        )!
+        .click();
+    });
+    await Promise.resolve();
+    const gripB = container.querySelector<HTMLButtonElement>(
+      '[data-pane="B"] [data-testid="pane-drag-handle"]',
+    )!;
+    expect(document.activeElement).toBe(gripB);
   });
 
   it('respects boundary disabled states on move buttons', () => {

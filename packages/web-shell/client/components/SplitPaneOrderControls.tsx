@@ -4,10 +4,49 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, GripVertical } from 'lucide-react';
 import { useI18n } from '../i18n';
 import styles from './SplitPaneOrderControls.module.css';
+
+function useRestoreGripFocus(
+  getGrip: () => HTMLButtonElement | null | undefined,
+): () => void {
+  const [focusTick, setFocusTick] = useState(0);
+  const nextTickRef = useRef(0);
+  const pendingTickRef = useRef(0);
+  const getGripRef = useRef(getGrip);
+  getGripRef.current = getGrip;
+
+  useLayoutEffect(() => {
+    if (focusTick === 0 || pendingTickRef.current !== focusTick) return;
+    getGripRef.current()?.focus();
+  }, [focusTick]);
+
+  // Passive effects on displaced sibling panes (e.g. CodeMirror mount focus
+  // under StrictMode Placement remounts) run after commit layout effects;
+  // re-assert grip focus in a microtask once the passive-effect pass finishes,
+  // then consume the request so later effect replays on this pane stay inert.
+  useEffect(() => {
+    if (focusTick === 0 || pendingTickRef.current !== focusTick) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || pendingTickRef.current !== focusTick) return;
+      pendingTickRef.current = 0;
+      getGripRef.current()?.focus();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [focusTick]);
+
+  return () => {
+    const next = nextTickRef.current + 1;
+    nextTickRef.current = next;
+    pendingTickRef.current = next;
+    setFocusTick(next);
+  };
+}
 
 export interface SplitPaneDragHandleProps {
   title: string;
@@ -32,16 +71,12 @@ export function SplitPaneDragHandle({
   const hintId = useId();
   const label = t('splitView.dragPaneToReorder', { title });
   const gripRef = useRef<HTMLButtonElement>(null);
-  const [focusTick, setFocusTick] = useState(0);
-  useLayoutEffect(() => {
-    if (focusTick === 0) return;
-    gripRef.current?.focus();
-  }, [focusTick]);
+  const scheduleGripFocus = useRestoreGripFocus(() => gripRef.current);
 
   const handleMove = (direction: -1 | 1) => {
     // The parent's reorder can blur the moved DOM node and disable its button
     // at a boundary, so focus the stable grip in the same batched commit.
-    setFocusTick((tick) => tick + 1);
+    scheduleGripFocus();
     onMove(direction);
   };
 
@@ -102,16 +137,13 @@ export function SplitPaneMoveButtons({
 }: SplitPaneMoveButtonsProps) {
   const { t } = useI18n();
   const moveGroupRef = useRef<HTMLSpanElement>(null);
-  const [focusTick, setFocusTick] = useState(0);
-  useLayoutEffect(() => {
-    if (focusTick === 0) return;
+  const scheduleGripFocus = useRestoreGripFocus(() =>
     moveGroupRef.current
       ?.closest('header')
-      ?.querySelector<HTMLButtonElement>('[data-testid="pane-drag-handle"]')
-      ?.focus();
-  }, [focusTick]);
+      ?.querySelector<HTMLButtonElement>('[data-testid="pane-drag-handle"]'),
+  );
   const handleMove = (direction: -1 | 1) => {
-    setFocusTick((tick) => tick + 1);
+    scheduleGripFocus();
     onMove(direction);
   };
   return (

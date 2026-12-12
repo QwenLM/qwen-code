@@ -158,6 +158,12 @@ The first floor-on-add approach applied `enforcePaneWidthFloor` only in the rend
 - Workspace labels repeat collision detection after adding the parent directory. If two labels still collide, each gets its full cwd. The single-pass fallback is shared with the other workspace pickers, and the selected menu item has its unique label as its accessible name.
 - The creation live region stays mounted while `creating` transitions from false to true, rather than appearing already populated. App's overload wiring is exercised at the App level for both local and managed providers. The Escape browser test waits for the real Radix popper to unmount before one subsequent Escape; it must not retry and hide a swallowed keypress.
 
+### 3.13 Post-Passive Reorder Focus And Slice-3 Integration
+
+- During a columns reorder, displaced sibling panes can replay passive effects after the commit's layout effects (for example, React 19 `<StrictMode>` re-running CodeMirror's mount `view.focus()` on a `Placement`-moved subtree). Both `SplitPaneDragHandle` and `SplitPaneMoveButtons` share `useRestoreGripFocus`: they focus the moved pane's drag handle synchronously in `useLayoutEffect` and re-assert focus in a cancellable `queueMicrotask` scheduled from `useEffect([focusTick])`, immediately consuming `pendingTickRef` so later effect replays on a previously moved pane stay inert. Pinned by a permanent `@smoke` browser spec (`web-shell.split-reorder-focus.spec.ts`) and a `<StrictMode>` unit regression.
+- `enforcePaneWidthFloor` enforces the pixel floor directly without wrapping in `SPLIT_MIN_WEIGHT_FLOOR`: resize producers already clamp weights to `SPLIT_MIN_WEIGHT_FLOOR` and adding panes via `reconcilePaneWeights` never shrinks existing weights, so the extra wrapper was unreachable on the add path.
+- `SplitView` integrates cleanly with Slice 3's outer SSE deduplication (`PaneLiveReporter` and `useSuspendDaemonSessionEventStream`), keeping per-pane live reporting and outer stream suspension intact alongside Slice 2 layout, resize, reorder, creation, and share controls.
+
 ## 4. Accessibility, i18n, and CSS Conventions
 
 - All new UI labels, tooltips, and `aria-label`s live in `split-view-messages.ts` across all 5 shipped Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`), are stubbed in the document-export transcript build to preserve its byte budget, and are verified by `i18n.test.ts`.

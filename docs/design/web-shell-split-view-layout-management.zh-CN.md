@@ -158,6 +158,12 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - 工作区标签在追加父目录后重新检查碰撞；若仍相同，分别给出完整 cwd。第二轮去重与其他工作区选择器共享，菜单项也以唯一标签作为可访问名。
 - 创建中 live region 保持挂载，仅让 `creating` 从 false 到 true 改变内容，而不是与文本一起首次插入。App 级用例分别验证本地与 managed provider 的过载传递。Escape 浏览器用例等待真实 Radix popper 卸载后只再按一次 Escape，不用重试掩盖被吞掉的按键。
 
+### 3.13 重排被动副作用后焦点保持与切片 3 集成
+
+- 列布局重排时，被挤开的兄弟窗格可能在提交的 layout effect 之后重放被动副作用（例如 React 19 `<StrictMode>` 对发生 `Placement` 位移的子树重跑 CodeMirror 挂载 `view.focus()`）。`SplitPaneDragHandle` 与 `SplitPaneMoveButtons` 共用 `useRestoreGripFocus`：先在 `useLayoutEffect` 同步聚焦被移动窗格的抓手，再在 `useEffect([focusTick])` 中调度可取消的 `queueMicrotask` 于同批被动副作用结束后复核聚焦，并立即消费 `pendingTickRef`，确保先前移动过的窗格在后续被动副作用重放时不再抢焦。该不变量已由永久 `@smoke` 浏览器规格（`web-shell.split-reorder-focus.spec.ts`）与 `<StrictMode>` 单测双重钉住。
+- `enforcePaneWidthFloor` 直接按像素下限计算，不再叠加 `SPLIT_MIN_WEIGHT_FLOOR` 包装：调宽入口已强制 `SPLIT_MIN_WEIGHT_FLOOR`，而 `reconcilePaneWeights` 在新增窗格时不会缩小既有权重，该外层包装在新增路径上不可达。
+- `SplitView` 已与切片 3 的外层 SSE 去重（`PaneLiveReporter` 与 `useSuspendDaemonSessionEventStream`）完整融合，在保留外层流挂起与崩溃恢复的同时提供切片 2 的布局、调宽、重排、新建窗格与分享能力。
+
 ## 4. 无障碍、i18n 与 CSS 规范
 
 - 新增文案集中在 `split-view-messages.ts`，覆盖 Web Shell 全部 5 种内置语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），并在导出文档 transcript 构建中替换为空 stub 以守住字节预算，由 `i18n.test.ts` 验证。
