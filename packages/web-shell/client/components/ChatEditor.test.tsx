@@ -908,7 +908,7 @@ describe('ChatEditor simple composer', () => {
     },
   );
 
-  it('keeps advanced and host controls out of the simple menu', async () => {
+  it('keeps advanced and host controls out of the simple composer and menu', async () => {
     const props: ChatEditorRenderProps = {
       customization: {
         ...simple,
@@ -925,14 +925,16 @@ describe('ChatEditor simple composer', () => {
 
     expect(container.querySelector('[data-web-shell-mode-button]')).toBeNull();
     expect(container.querySelector('[data-web-shell-model-button]')).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-context-usage]'),
+    ).toBeNull();
     expect(container.textContent).not.toContain('Host start action');
+    expect(container.textContent).not.toContain('Host end action');
+    expect(container.textContent).not.toContain('Host right action');
+
     const menu = await openSimpleMenu(container);
     expect(menu.querySelector('[data-web-shell-mode-button]')).toBeNull();
     expect(menu.querySelector('[data-web-shell-model-button]')).toBeNull();
-    expect(menu.querySelector('[data-web-shell-context-usage]')).toBeNull();
-    expect(menu.textContent).not.toContain('Host start action');
-    expect(menu.textContent).not.toContain('Host end action');
-    expect(menu.textContent).not.toContain('Host right action');
 
     rerenderChatEditor(container, {
       ...props,
