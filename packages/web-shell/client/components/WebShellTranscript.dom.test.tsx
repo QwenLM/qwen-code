@@ -2,7 +2,11 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionArtifact,
+  DaemonTranscriptBlock,
+} from '@qwen-code/sdk/daemon';
+import type { ArtifactActionsRenderInfo } from '../customization';
 import { WebShellTranscript } from './WebShellTranscript';
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
@@ -53,6 +57,78 @@ afterEach(() => {
 });
 
 describe('WebShellTranscript DOM integration', () => {
+  it('renders host actions in read-only mode and ignores artifacts in document mode', () => {
+    const workspaceArtifact: DaemonSessionArtifact = {
+      id: 'workspace-artifact',
+      title: 'report.html',
+      kind: 'html',
+      storage: 'workspace',
+      status: 'available',
+      workspacePath: 'report.html',
+    } as DaemonSessionArtifact;
+    const linkArtifact: DaemonSessionArtifact = {
+      id: 'link-artifact',
+      title: 'External docs',
+      kind: 'link',
+      storage: 'external_url',
+      status: 'available',
+      url: 'https://example.com/docs',
+    } as DaemonSessionArtifact;
+    const renderActions = vi.fn((info: ArtifactActionsRenderInfo) => (
+      <>
+        <button type="button">Share {info.artifact.title}</button>
+        {info.defaultOpenAction}
+      </>
+    ));
+    const props = {
+      language: 'en' as const,
+      blocks: [
+        block({ id: 'prompt', kind: 'user', text: 'Make a report' }),
+        block({ id: 'answer', kind: 'assistant', text: 'Done' }, 2),
+      ],
+      sourceSessionId: 'saved-session',
+      turnArtifacts: new Map([['prompt', [workspaceArtifact, linkArtifact]]]),
+      artifact: { renderActions },
+    };
+    const { container } = render(<WebShellTranscript {...props} />);
+
+    expect(container.textContent).toContain('Share report.html');
+    expect(
+      container.querySelector<HTMLButtonElement>('button:disabled')
+        ?.textContent,
+    ).toBe('Preview');
+    expect(
+      container.querySelector('a[href="https://example.com/docs"]')
+        ?.textContent,
+    ).toBe('Open');
+    expect(renderActions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        artifact: workspaceArtifact,
+        turnId: 'prompt',
+        sourceSessionId: 'saved-session',
+        canOpen: false,
+        open: undefined,
+        openBlockedReason: undefined,
+        canDownload: false,
+      }),
+    );
+    expect(renderActions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        artifact: linkArtifact,
+        canOpen: true,
+        open: expect.any(Function),
+      }),
+    );
+
+    renderActions.mockClear();
+    const { container: documentContainer } = render(
+      <WebShellTranscript {...props} renderMode="document" />,
+    );
+    expect(documentContainer.textContent).toContain('Make a report');
+    expect(documentContainer.textContent).not.toContain('report.html');
+    expect(renderActions).not.toHaveBeenCalled();
+  });
+
   it('renders representative transcript blocks without daemon providers', () => {
     const blocks: DaemonTranscriptBlock[] = [
       block({ id: 'u1', kind: 'user', text: 'Inspect the project' }, 1),
@@ -639,6 +715,22 @@ describe('WebShellTranscript DOM integration', () => {
     expect(
       document.body.querySelector('[data-web-shell-portal-root]'),
     ).toBeNull();
+  });
+
+  it('applies dir="rtl" and lang="ar" to both root and portal root for Arabic', () => {
+    const { container, unmount } = render(
+      <WebShellTranscript blocks={[]} theme="light" language="ar" />,
+    );
+    const root = container.querySelector<HTMLElement>('[data-web-shell-root]');
+    const portal = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-portal-root]',
+    );
+    expect(root?.lang).toBe('ar');
+    expect(root?.dir).toBe('rtl');
+    expect(portal?.lang).toBe('ar');
+    expect(portal?.dir).toBe('rtl');
+
+    unmount();
   });
 
   it('falls back to the built-in Markdown renderer when customization throws', () => {

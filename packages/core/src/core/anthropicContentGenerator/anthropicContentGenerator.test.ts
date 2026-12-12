@@ -1111,6 +1111,24 @@ describe('AnthropicContentGenerator', () => {
       expect(reqHeaders['anthropic-beta']).toContain(EFFORT_BETA);
     });
 
+    it('reports the request dispatch before the SDK call', async () => {
+      createImpl.mockResolvedValue(streamOf(messageDelta('end_turn', 1)));
+      const onDispatch = vi.fn();
+      // Same module instance as the generator's, afresh after resetModules().
+      const { observeRequestDispatch } = await import(
+        '../loggingContentGenerator/request-dispatch.js'
+      );
+
+      await observeRequestDispatch(onDispatch, async () => {
+        await drain(await openStream());
+      });
+
+      expect(onDispatch).toHaveBeenCalledTimes(1);
+      expect(onDispatch.mock.invocationCallOrder[0]).toBeLessThan(
+        createImpl.mock.invocationCallOrder[0],
+      );
+    });
+
     it('also sends the computed beta header on streaming requests', async () => {
       // A separate code path from generateContent(). message_delta, not a
       // bare message_stop, which signals an empty stream and a fallback retry.
@@ -3468,15 +3486,15 @@ describe('AnthropicContentGenerator', () => {
 
     it('uses the default lifetime cap when nothing overrides it', async () => {
       // Drips every 200s stay inside the 240s default idle window, so only
-      // the 900s default lifetime cap can fire.
+      // the default lifetime cap can fire. This wire has no progress window.
       const { stream, gated } = await openGated({}); // drip-fed, never ends
       const captured = consumeUntilSettled(stream);
       gated.push(messageStart());
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i <= DEFAULT_STREAM_MAX_LIFETIME_MS / 200_000; i++) {
         gated.push(thinkingDelta(0, 't'));
         await vi.advanceTimersByTimeAsync(200_000);
       }
-      // The cap fires at t=900s; the t=800s drip holds the idle timer to 1040s.
+      // The cap fires at the default; the last drip holds the idle timer past it.
       const err = await settledOr(
         captured,
         'default-lifetime-cap-did-not-fire',
@@ -3485,6 +3503,8 @@ describe('AnthropicContentGenerator', () => {
         lifetimeExceeded(DEFAULT_STREAM_MAX_LIFETIME_MS),
       );
       expect((err as Error).message).toContain('QWEN_STREAM_MAX_LIFETIME_MS');
+      // The ceiling, not a progress window, cut this one-character drip.
+      expect((err as { progressChars?: number }).progressChars).toBeUndefined();
     });
 
     it('leaves streams unguarded when both timeouts are disabled (<= 0)', async () => {

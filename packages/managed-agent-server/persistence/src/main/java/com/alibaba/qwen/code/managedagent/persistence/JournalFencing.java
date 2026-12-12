@@ -3,16 +3,22 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
-import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.dao.QueryTimeoutException;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -42,7 +48,7 @@ final class JournalFencing {
                     + ManagedSessionStoreModels.MAX_WRITER_TOKEN_LENGTH + "}$");
 
     void checkLifecycleWriter(String tenantId, String sessionId,
-            com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority authority) {
+            RuntimeLifecycleAuthority authority) {
         // Ordinary traffic fences per Session (head row, drain admission);
         // taking the two tenant-wide rows here would let any long holder of
         // them wedge every Session of the tenant (#13800). No v2 probe may
@@ -77,8 +83,8 @@ final class JournalFencing {
      * instead of aborting the sweep; any other failure propagates unchanged.
      */
     static <T> T skipContended(
-            org.springframework.transaction.support.TransactionTemplate transactions,
-            org.springframework.transaction.support.TransactionCallback<T> body) {
+            TransactionTemplate transactions,
+            TransactionCallback<T> body) {
         try {
             return transactions.execute(body);
         } catch (ManagedAgentException refusal) {
@@ -128,11 +134,31 @@ final class JournalFencing {
 
     static boolean deadlockVictim(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof java.sql.SQLException sql && sql.getErrorCode() == 1213) {
+            if (cause instanceof SQLException sql && sql.getErrorCode() == 1213) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Normalizes MySQL deadlock victims (1213 / SQLState 40001) to
+     * {@link DeadlockLoserDataAccessException} regardless of which Spring JDBC
+     * exception translator ran, so callers outside the transaction can retry
+     * without depending on {@code java.sql}.
+     */
+    static <T> T normalizeDeadlock(String message, Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (PessimisticLockingFailureException error) {
+            if (error instanceof DeadlockLoserDataAccessException) {
+                throw error;
+            }
+            if (deadlockVictim(error)) {
+                throw new DeadlockLoserDataAccessException(message, error);
+            }
+            throw error;
+        }
     }
 
     void lockPlacementBounded(String tenantId) {
@@ -150,7 +176,7 @@ final class JournalFencing {
     // commits use without the tenant guard; taking them before the Session
     // row would close a cycle with those lanes on the same Session.
     void requireSessionStorageOpen(String tenantId, String workspaceId, String sessionId) {
-        WorkspaceMigrationAdmission.requirePhysicalOpen(jdbc, tenantId,
+        WorkspaceMigrationAdmission.requirePhysicalOpenForAdmission(jdbc, tenantId,
                 WorkspaceMigrationAdmission.sessionStorage(jdbc, tenantId, sessionId, workspaceId));
     }
 
@@ -170,13 +196,33 @@ final class JournalFencing {
         }
     }
 
-    private boolean transactional() {
-        Boolean transactional = jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection -> {
-            var target = org.springframework.jdbc.datasource.DataSourceUtils.getTargetConnection(connection);
-            return !target.getAutoCommit() && org.springframework.jdbc.datasource.DataSourceUtils
+    // The first statement of a commit or an ordinary authorization: the same
+    // root lock, taken by a read that also returns the placement, storage and
+    // retirement the caller checks. acquireWriter registers the root, so the
+    // upsert runs only when no writer has done so yet.
+    JdbcHarnessPlacementStore.SessionRoot lockRegisteredRoot(String tenantId, String sessionId) {
+        if (!transactional()) {
+            return JdbcHarnessPlacementStore.lockRoot(jdbc, tenantId, sessionId);
+        }
+        var root = namedRootDeadlock(() -> JdbcHarnessPlacementStore.lockRoot(jdbc, tenantId, sessionId));
+        if (root != null && root.registered()) {
+            return root;
+        }
+        ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
+        return JdbcHarnessPlacementStore.lockRoot(jdbc, tenantId, sessionId);
+    }
+
+    static boolean isTransactional(JdbcTemplate jdbc) {
+        Boolean transactional = jdbc.execute((ConnectionCallback<Boolean>) connection -> {
+            var target = DataSourceUtils.getTargetConnection(connection);
+            return !target.getAutoCommit() && DataSourceUtils
                     .isConnectionTransactional(target, jdbc.getDataSource());
         });
         return Boolean.TRUE.equals(transactional);
+    }
+
+    boolean transactional() {
+        return isTransactional(jdbc);
     }
 
     // An ordinary write against a v2-claimed Session must fail with the
@@ -191,11 +237,32 @@ final class JournalFencing {
     // established and the classification costs one lock-free session-scoped
     // range scan on the caller's own connection.
     void requireNoLifecycleClaim(String tenantId, String sessionId) {
-        if (!jdbc.queryForList("SELECT operation_id FROM ma_operation WHERE scope_key = ?"
+        if (!jdbc.queryForList("SELECT operation_id FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ?"
                 + " AND operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE') AND tenant_id = ? AND session_id = ?"
-                + " AND lifecycle_protocol_version = 2", ManagedSessionStore.sessionScopeKey(tenantId, sessionId), tenantId, sessionId).isEmpty()) {
+                + " AND lifecycle_protocol_version = 2", ManagedSchemaKeys.identity(sessionId), tenantId, sessionId).isEmpty()) {
             throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
         }
+    }
+
+    Timestamp requireNoLifecycleClaimAndNow(String tenantId, String sessionId) {
+        record ClaimAndNow(boolean claimed, Timestamp now) {
+        }
+        ClaimAndNow result = jdbc.query(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ?"
+                        + " AND operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE') AND tenant_id = ? AND session_id = ?"
+                        + " AND lifecycle_protocol_version = 2) THEN 1 ELSE 0 END AS has_v2_claim, "
+                        + ManagedSchemaTime.SQL_NOW + " AS database_now",
+                (row, index) -> new ClaimAndNow(
+                        row.getInt("has_v2_claim") == 1,
+                        ManagedSchemaTime.timestamp(row, "database_now")),
+                ManagedSchemaKeys.identity(sessionId), tenantId, sessionId).getFirst();
+        if (result.claimed()) {
+            throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
+        }
+        if (result.now() == null) {
+            throw new IllegalStateException("Database time is unavailable");
+        }
+        return result.now();
     }
 
     void requireOrdinaryAdmission(String tenantId, String sessionId) {
@@ -208,23 +275,9 @@ final class JournalFencing {
 
     boolean lifecycleFenced(String tenantId, String sessionId) {
         return !jdbc.queryForList(
-                        "SELECT phase FROM ma_session_head WHERE phase <> 'OPEN' AND tenant_key = ?"
-                            + " AND harness_key = ? AND tenant_id = ? AND harness_session_id = ?"
+                        "SELECT phase FROM ma_session_head WHERE phase <> 'OPEN' AND"
+                            + " tenant_id = ? AND harness_session_id = ?"
                             + " FOR UPDATE",
-                        RuntimeAdmissionFences.harnessDrainKey(tenantId),
-                        RuntimeAdmissionFences.harnessDrainKey(sessionId),
-                        tenantId,
-                        sessionId)
-                .isEmpty();
-    }
-
-    boolean lifecycleProtocolFenced(String tenantId, String sessionId) {
-        return !jdbc.queryForList(
-                        "SELECT operation_id FROM ma_session_head WHERE tenant_key = ? AND"
-                            + " harness_key = ? AND tenant_id = ? AND harness_session_id = ? AND"
-                            + " operation_id IS NOT NULL FOR UPDATE",
-                        RuntimeAdmissionFences.harnessDrainKey(tenantId),
-                        RuntimeAdmissionFences.harnessDrainKey(sessionId),
                         tenantId,
                         sessionId)
                 .isEmpty();
@@ -240,6 +293,12 @@ final class JournalFencing {
     JdbcHarnessPlacementStore.Placement requirePlacement(String tenant, String workspace,
             String session, String token, String writer, boolean newWork) {
         return JdbcHarnessPlacementStore.requireCurrent(jdbc, credentials, tenant, workspace, session, token, writer, newWork);
+    }
+
+    JdbcHarnessPlacementStore.Placement requirePlacement(JdbcHarnessPlacementStore.SessionRoot root, String tenant,
+            String workspace, String session, String token, String writer) {
+        return JdbcHarnessPlacementStore.requireCurrent(root == null ? null : root.placement(), credentials,
+                tenant, workspace, session, token, writer, false);
     }
 
     void requireWriter(JournalStoreRows.HeadRow head, String writerId,
@@ -275,6 +334,29 @@ final class JournalFencing {
         return transactional()
                 ? storeRows.requireHeadWithRootLocked(tenantId, sessionId)
                 : storeRows.requireHeadForUpdate(tenantId, sessionId);
+    }
+
+    JournalStoreRows.HeadRow requireHeadUnderRoot(JdbcHarnessPlacementStore.SessionRoot root,
+            String tenantId, String sessionId) {
+        return !transactional() ? storeRows.requireHeadForUpdate(tenantId, sessionId)
+                : verifyHeadUnderRoot(root, storeRows.lockHead(tenantId, sessionId));
+    }
+
+    JournalStoreRows.HeadRow requireHeadUnderRoot(JdbcHarnessPlacementStore.SessionRoot root,
+            JournalStoreRows.HeadRow head, String tenantId, String sessionId) {
+        return !transactional() ? storeRows.requireHeadForUpdate(tenantId, sessionId)
+                : verifyHeadUnderRoot(root, head);
+    }
+
+    private static JournalStoreRows.HeadRow verifyHeadUnderRoot(JdbcHarnessPlacementStore.SessionRoot root,
+            JournalStoreRows.HeadRow head) {
+        if (root.retired()) {
+            throw ToolPublicationRetentionStore.retired();
+        }
+        if (head == null || !"MANAGED_SESSION".equals(head.headKind())) {
+            throw JournalStoreRows.sessionNotFound();
+        }
+        return head;
     }
 
     static String tokenHash(String writerToken) {

@@ -5,6 +5,11 @@
  */
 
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
+import {
+  SUBSCRIPTION_MODELS_CACHED,
+  SUBSCRIPTION_MODELS_UNAVAILABLE,
+} from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import {
@@ -166,7 +171,6 @@ import {
   listSavedWorkflows,
   resolveSavedWorkflowScript,
   extractAndStripMeta,
-  listWorkflowSnapshots,
   claimInterruptedWorkflowRuns,
   claimInterruptedWorkflowRun,
   isWorkflowRunId,
@@ -188,8 +192,16 @@ import {
   type InboundPolicy,
   SessionSourceService,
   SessionSourceError,
+  prepareTurnSkillSnapshot,
+  hasTurnResourceWork,
+  UnsupportedTurnExtensionComponentError,
+  runWithTurnSkillSnapshot,
 } from '@qwen-code/qwen-code-core';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import {
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+  isSessionPromptReconciliationTarget,
+} from '@qwen-code/qwen-code-core/services/session-prompt-reconciliation.js';
 import {
   GeneratedUiStateError,
   GeneratedUiStateService,
@@ -239,7 +251,10 @@ import type {
 } from '@agentclientprotocol/sdk';
 import { pickAuthMethodsForAuthRequired } from './authMethods.js';
 import { AcpFileSystemService } from './service/filesystem.js';
-import { ndJsonStream } from '@qwen-code/acp-bridge/ndJsonStream';
+import {
+  DAEMON_ACP_NDJSON_LIMITS,
+  ndJsonStream,
+} from '@qwen-code/acp-bridge/ndJsonStream';
 import { createAcpOutput } from './acp-output.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
@@ -250,16 +265,26 @@ import {
 import { observeAcpToolResultWire } from '../nonInteractive/tool-result-boundary-diagnostics.js';
 import { Readable } from 'node:stream';
 import { normalizeDisabledToolList } from '../config/normalizeDisabledTools.js';
+import { isGeneratedUiSettingEnabled } from '../config/generated-ui-settings.js';
 import {
   SESSION_EXECUTION_ENGINE_META_KEY,
   SessionExecutionEngineError,
   type SessionExecutionEngine,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
-import { readBackgroundShellOutputTail } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
+import {
+  readBackgroundShellOutputTail,
+  readEvictedShellTaskFromDisk,
+} from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import { sampleProcessTreeRssBytes } from '@qwen-code/qwen-code-core/utils/process-resources.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
+import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import {
+  UserFeedbackEvent,
+  UserFeedbackRating,
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { formatBtwToolCallNotice } from '../ui/utils/btw-view.js';
+import { persistSessionUsageOnClose } from '../utils/usage-persistence.js';
 import type { Stats } from 'node:fs';
 import { realpathSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
@@ -270,10 +295,22 @@ import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersSco
 import {
   getOperatorTrustSettings,
   loadSettings,
-  reloadEnvironment,
+  readSettingsSnapshot,
   SettingScope,
 } from '../config/settings.js';
 import { loadSettingsCached } from '../config/settings-cache.js';
+import {
+  canonicalWorkspacePath,
+  isContainedRelative,
+  isSameWorkspaceRoot,
+  loadFreshSettingsForWorkspace,
+  loadRequestSettings,
+  loadSessionSettings,
+  reloadWorkspaceEnvironment,
+  safeWorkspaceCwd,
+  sessionWorkspaceRoot,
+  workspaceCwd as liveWorkspaceCwd,
+} from './workspace-settings.js';
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
@@ -288,7 +325,10 @@ import {
   hashProjectHooks,
   summarizeProjectHooks,
 } from '../config/hook-approvals.js';
-import { assembleMcpServers } from '../config/mcpServers.js';
+import {
+  assembleMcpServers,
+  getDisplayMcpServerConfig,
+} from '../config/mcpServers.js';
 import { recomputeMcpGating } from '../config/hot-reload.js';
 import {
   REDACTED_MCP_SECRET,
@@ -336,10 +376,16 @@ import {
   isInactiveExtensionSkill,
 } from './extension-skills.js';
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
+import { acpModRowSites } from './session/acp-mod-session.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
+import {
+  copyModelPreferences,
+  getModelPreferenceKey,
+} from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { applyRestoredSessionApprovalMode } from './session-approval-mode-persistence.js';
 import { HistoryReplayer } from './session/history-replayer.js';
 import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
+import { TurnSkillLeases } from './session/turn-skill-leases.js';
 import { ActiveWorkReporter } from './active-work-reporter.js';
 import {
   shouldProbeChildHeap,
@@ -358,6 +404,8 @@ import {
   buildModelReasoningRoutePreview,
   clearReasoningRequestOverrides,
   getConfiguredModelReasoning,
+  getThinkingStrengthForConfig,
+  getReasoningEffortForDisplay,
   getDefaultReasoningConfig,
   getGptReasoningOverrideState,
   getModelConfiguration,
@@ -366,9 +414,12 @@ import {
   PERSIST_REASONING_SELECTION_META_KEY,
   parseReasoningSelection,
   REASONING_SELECTION_PERSISTED_META_KEY,
+  SEED_REASONING_DEFAULT_META_KEY,
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NAMES,
   REASONING_EFFORT_NONE,
+  applyHotReloadModelSwitch,
+  resolveHotReloadModelSwitch,
   type ModelReasoningConfiguration,
   type ReasoningSelection,
 } from './model-configuration.js';
@@ -379,7 +430,7 @@ import {
 } from './skill-management.js';
 import {
   buildSessionAgentsStatus,
-  buildSessionTasksStatus,
+  serializeShellTask,
 } from './session/tasksSnapshot.js';
 import {
   collectHistoryReplayUpdates,
@@ -411,6 +462,7 @@ import {
   MAX_EXTERNAL_RECORD_TEXT_LENGTH,
   parseSessionExternalRecordParams,
 } from './session-external-record-params.js';
+import { handleSessionModelUsage } from './session-model-usage.js';
 import { ACP_ERROR_CODES } from './errorCodes.js';
 import { registerCleanup, runExitCleanup } from '../utils/cleanup.js';
 import { QWEN_CODE_SERVE_ENV } from '../config/acp-channel-fallback.js';
@@ -429,7 +481,6 @@ import {
 } from '../i18n/index.js';
 import {
   createLocalWorkflowAncestorTrustProvider,
-  isWorkspaceTrusted,
   loadTrustedFolders,
 } from '../config/trustedFolders.js';
 import { createParentWorkflowAncestorTrustProvider } from './workflow-ancestor-trust.js';
@@ -520,9 +571,14 @@ import {
   DAEMON_CHANNEL_DELIVERY_META_KEY,
   DAEMON_EXPECTED_APPROVAL_MODE_META_KEY,
   DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY,
+  TURN_SKILL_LEASE_META_KEY,
+  TURN_SKILL_LEASE_METHOD,
+  SESSION_RETIREMENT_RECEIPT_META_KEY,
   DAEMON_MODEL_PROMPT_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
+  DAEMON_USER_PROMPT_META_KEY,
+  DAEMON_PROMPT_SOURCE_META_KEY,
   SUBMITTED_PROMPT_META_KEY,
   DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY,
   DAEMON_SUPPRESS_RESTORE_ASK_USER_QUESTION_META_KEY,
@@ -532,7 +588,6 @@ import {
   LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   LOAD_REPLAY_MAX_BYTES,
   LOAD_REPLAY_MAX_UPDATES,
-  LOAD_REPLAY_META_KEY,
   LOAD_REPLAY_MODE_META_KEY,
   LOAD_REPLAY_PAGE_SIZE_META_KEY,
   LOAD_REPLAY_VERSION,
@@ -547,11 +602,17 @@ import {
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
   TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
   isValidTrustedModelPrompt,
-  WORKTREE_MCP_DEFER_META_KEY,
   type ClientMcpOverWsRuntimeConfig,
   type BridgeConversationDirectoryExpectation,
   type BridgeLoadReplayEnvelope,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  buildLoadReplayMetaWithStaging,
+  buildSessionTasksStatusForAgent,
+  cleanupStagedReplayFile,
+  parseSessionTranscriptParams,
+  resolveTrustedSameHostStaging,
+} from './session/same-host-replay-staging.js';
 import {
   beginAcpBootstrapConfigProfiling,
   buildAndFreezeAcpStartupProfile,
@@ -567,16 +628,24 @@ import {
 } from '../ui/commands/contextCommand.js';
 import type { HistoryItemContextUsage } from '../ui/types.js';
 import { fireSessionDeleteHook } from '../hooks/session-delete-hook.js';
+import * as initialCwd from './initial-cwd.js';
+import {
+  formatCommandHook,
+  isCommandHookArgs,
+  isNonBlankHookCommand,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import {
   executeGeneration,
   GENERATION_MAX_PROMPT_BYTES,
   GENERATION_TIMEOUT_MS,
+  parseWorkspaceGenerationOptions,
   type GenerationEvent,
 } from './generation.js';
 import {
   executeBtwGeneration,
   BTW_STREAM_TIMEOUT_MS,
+  type BtwGenerationEvent,
 } from './btw-generation.js';
 
 type SessionOwnedWorkflowTool = {
@@ -1062,7 +1131,8 @@ function buildAcpLocalReadRoots(config: Config): string[] {
     config.storage.getProjectTempDir(),
     path.join(config.storage.getProjectDir(), 'subagents'),
     path.join(config.getSessionRuntimeBaseDir(), 'tmp'),
-    getAutoMemoryRoot(config.getTargetDir()),
+    config.getProjectAutoMemoryRoot?.() ??
+      getAutoMemoryRoot(config.getTargetDir()),
     getUserAutoMemoryRoot(),
     ...config.storage.getUserSkillsDirs(),
     Storage.getUserExtensionsDir(),
@@ -1157,13 +1227,23 @@ function loadRestoreOptions(
   params: LoadSessionRequest,
 ): SelectiveSessionRestoreOptions {
   const hideInheritedHistory = shouldHideInheritedHistory(params);
-  if (!isBulkLoadReplayRequest(params)) {
-    return { replay: { kind: 'all', hideInheritedHistory } };
-  }
-  const limit = getLoadReplayPageSize(params);
-  return limit === undefined
-    ? { replay: { kind: 'all', hideInheritedHistory } }
-    : { replay: { kind: 'recent', limit, hideInheritedHistory } };
+  const limit = isBulkLoadReplayRequest(params)
+    ? getLoadReplayPageSize(params)
+    : undefined;
+  const options = {
+    replay:
+      limit === undefined
+        ? ({ kind: 'all', hideInheritedHistory } as const)
+        : ({ kind: 'recent', limit, hideInheritedHistory } as const),
+  };
+  const meta = isObjectRecord(params._meta) ? params._meta : undefined;
+  const promptReconciliation = meta?.[SESSION_PROMPT_RECONCILIATION_META_KEY];
+  return {
+    ...options,
+    ...(isSessionPromptReconciliationTarget(promptReconciliation)
+      ? { promptReconciliation }
+      : {}),
+  };
 }
 
 const RESUME_RESTORE_OPTIONS: SelectiveSessionRestoreOptions = {
@@ -1258,6 +1338,11 @@ function mapSessionRestoreRequestError(
       sessionId,
       snapshotSize: error.snapshotSize,
       maxBytes: error.maxBytes,
+      ...(error.dimension !== 'snapshot' ? { dimension: error.dimension } : {}),
+      ...(error.measuredBytes !== undefined
+        ? { measuredBytes: error.measuredBytes }
+        : {}),
+      ...(error.retryable !== undefined ? { retryable: error.retryable } : {}),
     });
   }
   if (error instanceof SessionTranscriptPageTooLargeError) {
@@ -1288,12 +1373,32 @@ function mapSessionRestoreRequestError(
   return error;
 }
 
+// Unpaged bulk session/load envelopes (`replay.kind === 'all'`) have no page
+// size and historically relied on the 64 MiB NDJSON frame ceiling
+// (`DAEMON_ACP_NDJSON_LIMITS.maxFrameBytes`). Keep only a small wrapper margin
+// here; the complete response (including artifactSnapshot and config data) is
+// checked against the same frame ceiling before it is returned.
+const LOAD_RESPONSE_FRAME_MARGIN_BYTES = 4 * 1024;
+export const UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES =
+  DAEMON_ACP_NDJSON_LIMITS.maxFrameBytes - LOAD_RESPONSE_FRAME_MARGIN_BYTES;
+
+function assertLoadResponseFitsFrame(
+  sessionId: string,
+  response: LoadSessionResponse,
+): void {
+  const frameBytes = Buffer.byteLength(JSON.stringify(response), 'utf8');
+  const limit =
+    DAEMON_ACP_NDJSON_LIMITS.maxFrameBytes - LOAD_RESPONSE_FRAME_MARGIN_BYTES;
+  if (frameBytes > limit) {
+    throw new HistoryReplayLimitError(sessionId, 'bytes', frameBytes, limit);
+  }
+}
+
 function validateLoadReplayEnvelope(
   sessionId: string,
   envelope: BridgeLoadReplayEnvelope,
-  enforceLimits: boolean,
+  maxBytes: number = LOAD_REPLAY_MAX_BYTES,
 ): void {
-  if (!enforceLimits) return;
   if (envelope.updates.length > LOAD_REPLAY_MAX_UPDATES) {
     throw new HistoryReplayLimitError(
       sessionId,
@@ -1303,13 +1408,8 @@ function validateLoadReplayEnvelope(
     );
   }
   const pageBytes = Buffer.byteLength(JSON.stringify(envelope), 'utf8');
-  if (pageBytes > LOAD_REPLAY_MAX_BYTES) {
-    throw new HistoryReplayLimitError(
-      sessionId,
-      'bytes',
-      pageBytes,
-      LOAD_REPLAY_MAX_BYTES,
-    );
+  if (pageBytes > maxBytes) {
+    throw new HistoryReplayLimitError(sessionId, 'bytes', pageBytes, maxBytes);
   }
 }
 
@@ -1323,7 +1423,7 @@ function appendGoalUpdatesWithinLimits(
   sessionId: string,
   envelope: BridgeLoadReplayEnvelope,
   goalUpdates: readonly SessionUpdate[],
-  enforceLimits: boolean,
+  maxBytes: number = LOAD_REPLAY_MAX_BYTES,
 ): boolean {
   if (goalUpdates.length === 0) return true;
   const withGoal = {
@@ -1331,7 +1431,7 @@ function appendGoalUpdatesWithinLimits(
     updates: [...envelope.updates, ...goalUpdates],
   };
   try {
-    validateLoadReplayEnvelope(sessionId, withGoal, enforceLimits);
+    validateLoadReplayEnvelope(sessionId, withGoal, maxBytes);
   } catch (error) {
     if (!(error instanceof HistoryReplayLimitError)) throw error;
     debugLogger.debug(
@@ -1466,11 +1566,6 @@ function getSessionSource(params: {
       ? { daemonOwnedStandaloneCreation: true }
       : {}),
   };
-}
-
-function shouldDeferMcpDiscovery(params: { _meta?: unknown }): boolean {
-  const meta = isObjectRecord(params._meta) ? params._meta : undefined;
-  return meta?.[WORKTREE_MCP_DEFER_META_KEY] === true;
 }
 
 function getLoadReplayPageSize(params: LoadSessionRequest): number | undefined {
@@ -1639,6 +1734,9 @@ type QwenMcpServerConfig = {
 type QwenHookConfig = {
   type: 'command' | 'http';
   command?: string;
+  /** The settings read returns null for invalid configured args. */
+  args?: string[] | null;
+  invalidReason?: string;
   url?: string;
   headers?: Record<string, string>;
   allowedEnvVars?: string[];
@@ -1648,6 +1746,7 @@ type QwenHookConfig = {
   env?: Record<string, string>;
   async?: boolean;
   once?: boolean;
+  if?: string;
   statusMessage?: string;
   shell?: 'bash' | 'powershell';
 };
@@ -2680,7 +2779,10 @@ function isHookEvent(value: unknown): value is QwenHookEvent {
   );
 }
 
-function normalizeHookConfig(value: unknown): QwenHookConfig {
+function normalizeHookConfig(
+  value: unknown,
+  configured?: Record<string, unknown>,
+): QwenHookConfig {
   const input = toRecord(value);
   const type = input['type'];
   if (type !== 'command' && type !== 'http') {
@@ -2692,13 +2794,37 @@ function normalizeHookConfig(value: unknown): QwenHookConfig {
   const config: QwenHookConfig = { type };
   if (type === 'command') {
     const command = input['command'];
-    if (typeof command !== 'string' || !command.trim()) {
+    const args = input['args'];
+    if (!isNonBlankHookCommand(command)) {
       throw RequestError.invalidParams(
         undefined,
         'Command hooks require a command',
       );
     }
-    config.command = command.trim();
+    if (args === undefined) {
+      config.command = command.trim();
+    } else {
+      const configuredCommand = configured?.['command'];
+      config.command =
+        typeof configuredCommand === 'string' ? configuredCommand : command;
+      if (!isCommandHookArgs(args)) {
+        const reason = 'Command hook args must be a list of strings';
+        if (configured === undefined) {
+          throw RequestError.invalidParams(undefined, reason);
+        }
+        // Keep the handler visible and prevent an unchanged echo from
+        // turning it into a shell hook.
+        config.args = null;
+        config.invalidReason = reason;
+      } else {
+        const configuredArgs = configured
+          ? (configured['args'] ?? input['argsForDisplay'])
+          : undefined;
+        config.args = [
+          ...(isCommandHookArgs(configuredArgs) ? configuredArgs : args),
+        ];
+      }
+    }
     config.env = normalizeStringRecord(input['env']);
     if (typeof input['async'] === 'boolean') config.async = input['async'];
     const shell = input['shell'];
@@ -2713,6 +2839,7 @@ function normalizeHookConfig(value: unknown): QwenHookConfig {
     config.allowedEnvVars = normalizeStringArray(input['allowedEnvVars']);
     if (typeof input['once'] === 'boolean') config.once = input['once'];
   }
+  if (typeof input['if'] === 'string' && input['if']) config.if = input['if'];
   const timeout = normalizeOptionalNumber(input['timeout']);
   if (timeout !== undefined) config.timeout = timeout;
   for (const key of ['name', 'description', 'statusMessage'] as const) {
@@ -2724,7 +2851,10 @@ function normalizeHookConfig(value: unknown): QwenHookConfig {
   return config;
 }
 
-function normalizeHookDefinition(value: unknown): QwenHookDefinition {
+function normalizeHookDefinition(
+  value: unknown,
+  configuredValue?: unknown,
+): QwenHookDefinition {
   const input = toRecord(value);
   const hooks = input['hooks'];
   if (!Array.isArray(hooks) || hooks.length === 0) {
@@ -2733,8 +2863,20 @@ function normalizeHookDefinition(value: unknown): QwenHookDefinition {
       'Hook definition requires at least one hook',
     );
   }
+  const configuredHooks = toRecord(configuredValue)['hooks'];
   const definition: QwenHookDefinition = {
-    hooks: hooks.map(normalizeHookConfig),
+    hooks: hooks.map((hook, index) =>
+      normalizeHookConfig(
+        hook,
+        configuredValue === undefined
+          ? undefined
+          : toRecord(
+              Array.isArray(configuredHooks)
+                ? configuredHooks[index]
+                : undefined,
+            ),
+      ),
+    ),
   };
   if (typeof input['matcher'] === 'string') {
     definition.matcher = input['matcher'];
@@ -2749,6 +2891,7 @@ function readHooks(
   source: Record<string, unknown>,
   scope: QwenSettingsScope | 'extension',
   extensionName?: string,
+  configuredHooks?: unknown,
 ): Array<{
   event: QwenHookEvent;
   scope: QwenSettingsScope | 'extension';
@@ -2757,6 +2900,7 @@ function readHooks(
   extensionName?: string;
 }> {
   const hooksRoot = toRecord(source['hooks']);
+  const configuredRoot = toRecord(configuredHooks);
   const entries: Array<{
     event: QwenHookEvent;
     scope: QwenSettingsScope | 'extension';
@@ -2766,6 +2910,7 @@ function readHooks(
   }> = [];
   for (const event of QWEN_HOOK_EVENTS) {
     const eventHooks = hooksRoot[event];
+    const configuredEventHooks = configuredRoot[event];
     if (!Array.isArray(eventHooks)) continue;
     eventHooks.forEach((hookValue, index) => {
       try {
@@ -2773,7 +2918,14 @@ function readHooks(
           event,
           scope,
           index,
-          hook: redactHookSecrets(normalizeHookDefinition(hookValue)),
+          hook: redactHookSecrets(
+            normalizeHookDefinition(
+              hookValue,
+              (Array.isArray(configuredEventHooks)
+                ? configuredEventHooks[index]
+                : undefined) ?? null,
+            ),
+          ),
           extensionName,
         });
       } catch (error) {
@@ -2825,7 +2977,7 @@ async function resolvePreferredMemoryFile(
 
 async function resolveQwenMemoryPaths(params: {
   cwd: string;
-  projectRoot: string;
+  autoMemoryDir: string;
 }): Promise<QwenMemoryPaths> {
   const fallbackFilename = getAllMemoryFilenames()[0] ?? 'QWEN.md';
   const userMemoryFile = await resolvePreferredMemoryFile(
@@ -2836,8 +2988,6 @@ async function resolveQwenMemoryPaths(params: {
     params.cwd,
     fallbackFilename,
   );
-  const autoMemoryDir = getAutoMemoryRoot(params.projectRoot);
-
   // Resolve-only: `getMemoryPaths` is a read query, so it must not create
   // files or directories as a side effect (the old code ran ensureMemoryFile
   // + fs.mkdir on every call, including against a client-controlled
@@ -2846,7 +2996,7 @@ async function resolveQwenMemoryPaths(params: {
   return {
     userMemoryFile,
     projectMemoryFile,
-    autoMemoryDir,
+    autoMemoryDir: params.autoMemoryDir,
   };
 }
 
@@ -3401,9 +3551,14 @@ export async function runAcpAgent(
             ) {
               return [];
             }
+            const sessionId = cfg.getSessionId?.();
             return [
               Promise.resolve().then(() =>
-                hookSystem.fireSessionEndEvent(reason, controller.signal),
+                sessionId
+                  ? sessionIdContext.run(sessionId, () =>
+                      hookSystem.fireSessionEndEvent(reason, controller.signal),
+                    )
+                  : hookSystem.fireSessionEndEvent(reason, controller.signal),
               ),
             ];
           }),
@@ -3980,6 +4135,7 @@ async function assertManagedConversationDirectoryIdentity(
 
 class QwenAgent implements Agent {
   private readonly workspaceSettings: LoadedSettings;
+  private readonly turnSkillLeases = new TurnSkillLeases();
   private sessions: Map<string, Session> = new Map();
   /**
    * Cross-session messaging for every session this process hosts.
@@ -4006,6 +4162,11 @@ class QwenAgent implements Agent {
   private readonly registeredSessions = new Set<string>();
   private inboxAddress: { ipcPath: string; ipcToken: string } | null = null;
   private modelProviderReloadRevision = 0;
+  private generatedUiReloadRevision = 0;
+  private readonly generatedUiReloads = new WeakMap<
+    Session,
+    { enabled: boolean; completion: Promise<boolean> }
+  >();
   private readonly historyMutationTails = new Map<string, Promise<void>>();
   private readonly startingSessionIds = new Set<string>();
   /**
@@ -4015,6 +4176,11 @@ class QwenAgent implements Agent {
    * an orphaned live run out from under itself. Pruned as they drain.
    */
   private readonly detachedWorkflowRegistries = new Set<WorkflowRunRegistry>();
+  private readonly workflowRecoveryCompleted = new WeakSet<Session>();
+  private readonly workflowRecoveryInFlight = new Map<
+    string,
+    ReturnType<typeof claimInterruptedWorkflowRuns>
+  >();
   private activePromptCalls = new Map<string, Set<ActivePromptCall>>();
   private workspaceMcpDiscoveryConfig: Config | undefined;
   private workspaceMcpDiscoveryPromise: Promise<void> | undefined;
@@ -4597,15 +4763,22 @@ class QwenAgent implements Agent {
       const settings = loadSettings(this.config.getTargetDir());
       const discoveryConfig = this.workspaceMcpDiscoveryConfig;
       const sessions = this.getActiveSessions();
+      const sessionConfigs = new Set(
+        sessions.map((session) => session.getConfig()),
+      );
       const liveConfigs = new Set([
         this.config,
-        ...sessions.map((session) => session.getConfig()),
+        ...sessionConfigs,
         ...(discoveryConfig ? [discoveryConfig] : []),
       ]);
       const syncErrors: unknown[] = [];
       for (const config of liveConfigs) {
         try {
-          const cwd = config.getTargetDir();
+          // MCP settings and approvals belong to the workspace that admitted
+          // the session. A session/cd only moves its working directory.
+          const workspaceRoot = sessionConfigs.has(config)
+            ? sessionWorkspaceRoot(config)
+            : config.getTargetDir();
           // Same bare/safe guard as registerMcpHotReload (config/hot-reload.ts)
           // — each live Config in this Set may independently be bare/safe or
           // not, so the check is per-config, not hoisted outside the loop.
@@ -4622,7 +4795,7 @@ class QwenAgent implements Agent {
             ? { ...config.getTopTierMcpServers() }
             : assembleMcpServers(
                 settings.merged.mcpServers,
-                cwd,
+                workspaceRoot,
                 config.getTopTierMcpServers(),
               );
           const bootAllowed = config.getCliAllowedMcpServerNames();
@@ -4631,7 +4804,7 @@ class QwenAgent implements Agent {
             : recomputeMcpGating(
                 settings,
                 mcpServers,
-                cwd,
+                workspaceRoot,
                 bootAllowed,
                 config.getApprovalMode() === ApprovalMode.YOLO,
               );
@@ -4767,6 +4940,46 @@ class QwenAgent implements Agent {
     }
   }
 
+  private finalizeSessionUsageOnTeardown(
+    sessionId: string,
+    session: Session,
+    cleanupErrors?: unknown[],
+  ): void {
+    let sessionConfig: ReturnType<Session['getConfig']> | undefined;
+    try {
+      sessionConfig =
+        typeof session?.getConfig === 'function'
+          ? session.getConfig()
+          : undefined;
+    } catch (error) {
+      cleanupErrors?.push(error);
+    }
+    let activeSessionId: string | undefined;
+    try {
+      activeSessionId = sessionConfig?.getSessionId?.();
+    } catch (error) {
+      cleanupErrors?.push(error);
+    }
+    const sessionIdsToFinalize =
+      activeSessionId && activeSessionId !== sessionId
+        ? [sessionId, activeSessionId]
+        : [sessionId];
+    for (const id of sessionIdsToFinalize) {
+      if (sessionConfig) {
+        try {
+          persistSessionUsageOnClose(sessionConfig, id);
+        } catch (error) {
+          cleanupErrors?.push(error);
+        }
+      }
+      try {
+        uiTelemetryService.removeSession(id);
+      } catch (error) {
+        cleanupErrors?.push(error);
+      }
+    }
+  }
+
   private async removeStoredSessionEntry(
     sessionId: string,
     session: Session,
@@ -4808,8 +5021,9 @@ class QwenAgent implements Agent {
     } catch (error) {
       cleanupErrors.push(error);
     }
+    this.finalizeSessionUsageOnTeardown(sessionId, session, cleanupErrors);
     try {
-      uiTelemetryService.removeSession(sessionId);
+      await this.turnSkillLeases.collect(sessionId, true);
     } catch (error) {
       cleanupErrors.push(error);
     }
@@ -5024,6 +5238,7 @@ class QwenAgent implements Agent {
     sessionId: string,
     opts?: {
       requireFlush?: boolean;
+      retirement?: boolean;
       drainTimeoutMs?: number;
       shutdownConfig?: boolean;
       waitForCloseGate?: boolean;
@@ -5042,17 +5257,36 @@ class QwenAgent implements Agent {
       skipMemoryFlush?: boolean;
       cancelReason?: 'user';
     },
-  ): Promise<{ closed: boolean; holds: ActiveWorkHoldV1[] }> {
+  ): Promise<{
+    closed: boolean;
+    holds: ActiveWorkHoldV1[];
+    retirementUnavailable?: true;
+  }> {
     const session = this.sessions.get(sessionId);
     if (!session) {
+      if (opts?.retirement)
+        throw new Error('Retirement requires a live native session');
       this.mcpPool?.releaseSession(sessionId);
       // Already gone is the outcome the caller wanted, not a refusal.
       return { closed: true, holds: [] };
     }
 
     const recorder = session.getConfig().getChatRecordingService();
+    if (opts?.retirement && !recorder)
+      return { closed: false, holds: [], retirementUnavailable: true };
     const requireFlush = opts?.requireFlush === true;
-    if (requireFlush) await recorder?.flush();
+    if (requireFlush) {
+      try {
+        await recorder?.flush();
+      } catch (error) {
+        if (!opts?.retirement) throw error;
+        debugLogger.warn(
+          'Native retirement refused before close: recorder flush failed',
+          error,
+        );
+        return { closed: false, holds: [], retirementUnavailable: true };
+      }
+    }
     const drainTimeoutMs = opts?.drainTimeoutMs ?? SESSION_DRAIN_TIMEOUT_MS;
     // The memory flush below spends only what the close budget has left: the
     // bridge sizes drainTimeoutMs under its own outer wait.
@@ -5070,7 +5304,9 @@ class QwenAgent implements Agent {
     // into a new hold while the drain below is in progress, so this early read
     // is an optimization rather than the final authorization.
     if (opts?.onlyIfUnheld) {
-      const holds = session.collectActiveWorkHolds();
+      const holds = session.collectActiveWorkHolds({
+        includeScheduledTasks: true,
+      });
       if (holds.length > 0) {
         cancelClose();
         return { closed: false, holds };
@@ -5087,7 +5323,9 @@ class QwenAgent implements Agent {
           drainTimeoutMs,
           'close',
         );
-        const holds = session.collectActiveWorkHolds();
+        const holds = session.collectActiveWorkHolds({
+          includeScheduledTasks: true,
+        });
         if (holds.length > 0) {
           return { closed: false, holds };
         }
@@ -5165,6 +5403,8 @@ class QwenAgent implements Agent {
         sessionId,
         async () => {
           if (this.sessions.get(sessionId) !== session) {
+            if (opts?.retirement)
+              throw new Error('Native session changed during retirement');
             removedFromStore = true;
             return undefined;
           }
@@ -5174,7 +5414,9 @@ class QwenAgent implements Agent {
           // every active turn has settled, while both the close gate and the
           // history-mutation gate still block destructive races.
           if (opts?.onlyIfUnheld) {
-            const holds = session.collectActiveWorkHolds();
+            const holds = session.collectActiveWorkHolds({
+              includeScheduledTasks: true,
+            });
             if (holds.length > 0) {
               return { closed: false, holds };
             }
@@ -5210,6 +5452,7 @@ class QwenAgent implements Agent {
           } catch (error) {
             closeError = error;
           }
+          if (opts?.retirement && closeError !== undefined) throw closeError;
           if (recorder?.hasWriteOwnership()) {
             throw closeError ?? new SessionWriterUnavailableError();
           }
@@ -5430,6 +5673,7 @@ class QwenAgent implements Agent {
       registerSession({
         sessionId,
         cwd: config.getTargetDir(),
+        projectRoot: config.storage?.getProjectRoot?.(),
         qwenVersion: config.getCliVersion() ?? null,
         // What spawned this process, as far as it can tell: the daemon
         // marks the children it starts, and anything else running
@@ -5497,6 +5741,12 @@ class QwenAgent implements Agent {
         }),
       ),
     );
+    // Any session whose budgeted close/drain threw before reaching
+    // removeStoredSessionEntry is still in `this.sessions`; sweep its live
+    // telemetry bucket per session so its delta is not lost on process exit.
+    for (const [sessionId, session] of [...this.sessions.entries()]) {
+      this.finalizeSessionUsageOnTeardown(sessionId, session);
+    }
     // Turn admission can return a peer item to the queue after the inbox's
     // first snapshot. Session disposal detaches those items as well.
     await Promise.all(this.pendingPeerExpiries);
@@ -5607,7 +5857,7 @@ class QwenAgent implements Agent {
     cwd: string,
     operation: (settings: LoadedSettings) => T,
   ): T {
-    const settings = loadSettingsCached(cwd);
+    const settings = loadSessionSettings(this.config.getTargetDir(), cwd);
     return this.runWithPinnedRuntimeBaseDir(settings, cwd, () =>
       operation(settings),
     );
@@ -5832,6 +6082,9 @@ class QwenAgent implements Agent {
     }
 
     const responseMeta: Record<string, unknown> = {
+      ...(args._meta?.[SESSION_RETIREMENT_RECEIPT_META_KEY] === 1
+        ? { [SESSION_RETIREMENT_RECEIPT_META_KEY]: 1 }
+        : {}),
       ...(this.managedToolInvocationGuard
         ? {
             [EXTERNAL_TOOL_GUARD_READY_META_KEY]:
@@ -6086,7 +6339,7 @@ class QwenAgent implements Agent {
           // persists model changes through this instance, so a mix-up writes to
           // another workspace's settings.json.
           const settings = profiler.timeSync('settings_load', () =>
-            loadSettingsCached(cwd),
+            loadSessionSettings(this.config.getTargetDir(), cwd),
           );
           const startupModel =
             params._meta?.[SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY];
@@ -6113,8 +6366,16 @@ class QwenAgent implements Agent {
               'Authentication is restricted by policy.',
             );
           }
-          this.settings = settings;
-          const deferMcpDiscovery = shouldDeferMcpDiscovery(params);
+          this.adoptRequestSettings(settings, cwd);
+          const { initialWorkingDir, initializeOptions } =
+            await initialCwd.resolveNewSessionCwdOptions(
+              params,
+              settings,
+              this.isTrustedManagedParent(),
+              executionEngine,
+              sessionSource?.sourceType,
+              initializationDeadline?.signal,
+            );
           const configProviderRevision = this.modelProviderReloadRevision;
           const config = await profiler.time('config_setup', () =>
             this.newSessionConfig(
@@ -6124,18 +6385,12 @@ class QwenAgent implements Agent {
               sessionSource,
               requestedSessionId,
               undefined,
-              initializationDeadline || deferMcpDiscovery
-                ? {
-                    ...(initializationDeadline
-                      ? { signal: initializationDeadline.signal }
-                      : {}),
-                    ...(deferMcpDiscovery ? { skipMcpDiscovery: true } : {}),
-                  }
-                : undefined,
+              initializeOptions,
               undefined,
               undefined,
               executionEngine,
               startupSubscriptionModel,
+              initialWorkingDir,
             ),
           );
           let session: Session;
@@ -6179,13 +6434,7 @@ class QwenAgent implements Agent {
             withExecutionEngineReceipt<NewSessionResponse>(
               {
                 sessionId: session.getId(),
-                ...(config.getBundledGeneratedUiStatus?.()
-                  ? {
-                      _meta: {
-                        generatedUi: config.getBundledGeneratedUiStatus(),
-                      },
-                    }
-                  : {}),
+                ...initialCwd.responseMeta(config, initialWorkingDir),
                 models: this.buildAvailableModels(config),
                 modes: this.buildModesData(config),
                 configOptions: this.buildConfigOptions(
@@ -6302,10 +6551,10 @@ class QwenAgent implements Agent {
       );
     const liveSession = this.sessions.get(sessionId);
     if (liveSession) {
-      const settings = profiler.timeSync('settings_load', () =>
-        loadSettingsCached(params.cwd),
-      );
       const liveConfig = liveSession.getConfig();
+      const settings = profiler.timeSync('settings_load', () =>
+        loadSessionSettings(this.config.getTargetDir(), params.cwd),
+      );
       return profiler.time('live_restore', async () => {
         await this.assertLiveSessionScope(liveConfig, settings, params.cwd);
         return this.withLiveSessionRestore(
@@ -6330,10 +6579,16 @@ class QwenAgent implements Agent {
             );
             const replayPage = projection?.replay;
             if (!replayPage || replayPage.records.length === 0) {
-              return withRestoreHint(liveSession, response);
+              const loadResponse = withRestoreHint(liveSession, response);
+              assertLoadResponseFitsFrame(sessionId, loadResponse);
+              return loadResponse;
             }
 
             const bulkReplay = isBulkLoadReplayRequest(params);
+            const maxReplayBytes =
+              restoreOptions.replay.kind === 'recent'
+                ? LOAD_REPLAY_MAX_BYTES
+                : UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES;
             const replay = await profiler.time('history_replay', () =>
               collectHistoryReplayUpdates({
                 sessionId,
@@ -6357,10 +6612,10 @@ class QwenAgent implements Agent {
                 // under the gate: isTurnIdle() is structurally false while
                 // the close gate is held (#9704).
                 finalizeDangling: true,
-                ...(restoreOptions.replay.kind === 'recent'
+                ...(bulkReplay
                   ? {
                       limits: {
-                        maxBytes: LOAD_REPLAY_MAX_BYTES,
+                        maxBytes: maxReplayBytes,
                         maxUpdates: LOAD_REPLAY_MAX_UPDATES,
                       },
                     }
@@ -6424,10 +6679,17 @@ class QwenAgent implements Agent {
                   );
                 }
               }
+              // Paginated live loads already streamed their replay updates;
+              // this response carries only bounded modes/models/configOptions
+              // plus the statically capped artifactSnapshot, so it cannot
+              // exceed the frame ceiling and must not throw after streaming.
               return withRestoreHint(liveSession, response);
             }
 
-            const enforceLimits = restoreOptions.replay.kind === 'recent';
+            // Every bulk load replay travels in a single NDJSON response frame
+            // that the bridge validates against LOAD_REPLAY_MAX_UPDATES and
+            // DAEMON_ACP_NDJSON_LIMITS.maxFrameBytes, so enforce envelope limits
+            // even when the caller omitted `historyPageSize`.
             const envelope: BridgeLoadReplayEnvelope = {
               v: LOAD_REPLAY_VERSION,
               updates: replay.updates,
@@ -6442,23 +6704,34 @@ class QwenAgent implements Agent {
                 : {}),
               ...(replayPage.hasMore ? { hasMore: true } : {}),
             };
-            if (enforceLimits) {
-              degradeReplayEnvelopeAppHtml(envelope, LOAD_REPLAY_MAX_BYTES);
-            }
-            validateLoadReplayEnvelope(sessionId, envelope, enforceLimits);
+            degradeReplayEnvelopeAppHtml(envelope, maxReplayBytes);
+            validateLoadReplayEnvelope(sessionId, envelope, maxReplayBytes);
             // The card is presentation: a full page simply goes without it.
             appendGoalUpdatesWithinLimits(
               sessionId,
               envelope,
               renderGoalUpdates(),
-              enforceLimits,
+              maxReplayBytes,
             );
-            return withRestoreHint(liveSession, {
+            const stagedReplay = await buildLoadReplayMetaWithStaging(
+              envelope,
+              resolveTrustedSameHostStaging(
+                this.isTrustedManagedParent(),
+                this.clientCapabilities?._meta,
+              ),
+              debugLogger,
+            );
+            const loadResponse = withRestoreHint(liveSession, {
               ...response,
-              _meta: {
-                [LOAD_REPLAY_META_KEY]: envelope,
-              },
+              _meta: stagedReplay.meta,
             });
+            try {
+              assertLoadResponseFitsFrame(sessionId, loadResponse);
+            } catch (error) {
+              await cleanupStagedReplayFile(stagedReplay.stagedFilePath);
+              throw error;
+            }
+            return loadResponse;
           },
         );
       });
@@ -6468,11 +6741,15 @@ class QwenAgent implements Agent {
       // Load per-request settings only after reserving a non-live id. The check
       // must resolve `advanced.runtimeOutputDir` from this request's cwd.
       const settings = profiler.timeSync('settings_load', () =>
-        loadSettingsCached(params.cwd),
+        loadSessionSettings(this.config.getTargetDir(), params.cwd),
       );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
-          const sessionService = new SessionService(params.cwd);
+          const worktreeRoot = settings?.merged?.worktree?.root;
+          const sessionService =
+            worktreeRoot !== undefined
+              ? new SessionService(params.cwd, { worktreeRoot })
+              : new SessionService(params.cwd);
           return resolvePersistedSessionIdForRestore(sessionService, sessionId);
         }),
       );
@@ -6485,7 +6762,7 @@ class QwenAgent implements Agent {
       // Adopt into the "latest loaded" cache only once the session is
       // confirmed — a failed probe for a stale id must not repoint
       // agent-level readers at this request's workspace.
-      this.settings = settings;
+      this.adoptRequestSettings(settings, params.cwd);
 
       const configProviderRevision = this.modelProviderReloadRevision;
       const config = await profiler.time('config_setup', () =>
@@ -6540,30 +6817,42 @@ class QwenAgent implements Agent {
           projection.replay?.goalRecoverySourceUuid;
       const bulkReplay = isBulkLoadReplayRequest(params);
       let replayEnvelope: BridgeLoadReplayEnvelope | undefined;
+      let replayMeta: Record<string, unknown> | undefined;
+      let stagedReplayFilePath: string | undefined;
       const replayUsage = createReplayCumulativeUsage();
       let recoveredGoalPublicationKey: string | undefined;
       let suppressedRecoveredGoalId: string | undefined;
       let streamGoalUpdates: SessionUpdate[] = [];
       let response: LoadSessionResponse | undefined;
       const buildResponse = () =>
-        profiler.timeSync('response_build', () => ({
-          modes: this.buildModesData(config),
-          models: this.buildAvailableModels(config),
-          configOptions: this.buildConfigOptions(
-            config,
-            getDefaultReasoningConfig(config, settings),
-          ),
-          ...(projection?.runtime.artifactSnapshot
-            ? { artifactSnapshot: projection.runtime.artifactSnapshot }
-            : {}),
-          ...(replayEnvelope
-            ? {
-                _meta: {
-                  [LOAD_REPLAY_META_KEY]: replayEnvelope,
-                },
-              }
-            : {}),
-        })) as LoadSessionResponse;
+        profiler.timeSync('response_build', () => {
+          const result = {
+            modes: this.buildModesData(config),
+            models: this.buildAvailableModels(config),
+            configOptions: this.buildConfigOptions(
+              config,
+              getDefaultReasoningConfig(config, settings),
+            ),
+            ...(projection?.runtime.artifactSnapshot
+              ? { artifactSnapshot: projection.runtime.artifactSnapshot }
+              : {}),
+            ...(replayMeta || projection?.promptReconciliation
+              ? {
+                  _meta: {
+                    ...replayMeta,
+                    ...(projection?.promptReconciliation
+                      ? {
+                          [SESSION_PROMPT_RECONCILIATION_META_KEY]:
+                            projection.promptReconciliation,
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
+          } as LoadSessionResponse;
+          assertLoadResponseFitsFrame(sessionId, result);
+          return result;
+        });
       try {
         if (!provisionalStandalone) {
           await restoreModel();
@@ -6585,6 +6874,10 @@ class QwenAgent implements Agent {
             ),
             replayHistory: false,
             prepareBeforeSessionCreate: async () => {
+              const maxReplayBytes =
+                restoreOptions.replay.kind === 'recent'
+                  ? LOAD_REPLAY_MAX_BYTES
+                  : UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES;
               if (bulkReplay && projection?.replay) {
                 const replay = await profiler.time('history_replay', () =>
                   collectHistoryReplayUpdates({
@@ -6602,14 +6895,10 @@ class QwenAgent implements Agent {
                             projection.replay!.branchPointsByAssistantUuid,
                         }
                       : {}),
-                    ...(restoreOptions.replay.kind === 'recent'
-                      ? {
-                          limits: {
-                            maxBytes: LOAD_REPLAY_MAX_BYTES,
-                            maxUpdates: LOAD_REPLAY_MAX_UPDATES,
-                          },
-                        }
-                      : {}),
+                    limits: {
+                      maxBytes: maxReplayBytes,
+                      maxUpdates: LOAD_REPLAY_MAX_UPDATES,
+                    },
                     logger: debugLogger,
                   }),
                 );
@@ -6631,16 +6920,11 @@ class QwenAgent implements Agent {
                     : {}),
                   ...(projection.replay.hasMore ? { hasMore: true } : {}),
                 };
-                if (restoreOptions.replay.kind === 'recent') {
-                  degradeReplayEnvelopeAppHtml(
-                    replayEnvelope,
-                    LOAD_REPLAY_MAX_BYTES,
-                  );
-                }
+                degradeReplayEnvelopeAppHtml(replayEnvelope, maxReplayBytes);
                 validateLoadReplayEnvelope(
                   sessionId,
                   replayEnvelope,
-                  restoreOptions.replay.kind === 'recent',
+                  maxReplayBytes,
                 );
               }
               const goalBootstrap = replayGoalBootstrap(projection);
@@ -6684,7 +6968,7 @@ class QwenAgent implements Agent {
                   sessionId,
                   replayEnvelope,
                   rendered.updates,
-                  restoreOptions.replay.kind === 'recent',
+                  maxReplayBytes,
                 );
                 // What a full page cannot carry is the recovered Goal
                 // state, which the client must still get: it is sent as
@@ -6692,6 +6976,18 @@ class QwenAgent implements Agent {
                 // sends it. The publication key is primed either way, so
                 // the subscription does not publish the same state twice.
                 if (!appended) streamGoalUpdates = rendered.updates;
+              }
+              if (replayEnvelope) {
+                const staged = await buildLoadReplayMetaWithStaging(
+                  replayEnvelope,
+                  resolveTrustedSameHostStaging(
+                    this.isTrustedManagedParent(),
+                    this.clientCapabilities?._meta,
+                  ),
+                  debugLogger,
+                );
+                replayMeta = staged.meta;
+                stagedReplayFilePath = staged.stagedFilePath;
               }
             },
             beforeSessionPublish: () => {
@@ -6776,6 +7072,7 @@ class QwenAgent implements Agent {
         return this.cleanupAfterRequestFailure(
           error,
           async () => {
+            await cleanupStagedReplayFile(stagedReplayFilePath);
             if (
               this.sessions
                 .get(normalizeSessionIdForLookup(config.getSessionId()))
@@ -6892,10 +7189,10 @@ class QwenAgent implements Agent {
       );
     const liveSession = this.sessions.get(sessionId);
     if (liveSession) {
-      const settings = profiler.timeSync('settings_load', () =>
-        loadSettingsCached(params.cwd),
-      );
       const liveConfig = liveSession.getConfig();
+      const settings = profiler.timeSync('settings_load', () =>
+        loadSessionSettings(this.config.getTargetDir(), params.cwd),
+      );
       return profiler.time('live_restore', async () => {
         await this.assertLiveSessionScope(liveConfig, settings, params.cwd);
         return this.withLiveSessionRestore(
@@ -6928,11 +7225,15 @@ class QwenAgent implements Agent {
     try {
       // Same per-request settings discipline as `loadSession`.
       const settings = profiler.timeSync('settings_load', () =>
-        loadSettingsCached(params.cwd),
+        loadSessionSettings(this.config.getTargetDir(), params.cwd),
       );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
-          const sessionService = new SessionService(params.cwd);
+          const worktreeRoot = settings?.merged?.worktree?.root;
+          const sessionService =
+            worktreeRoot !== undefined
+              ? new SessionService(params.cwd, { worktreeRoot })
+              : new SessionService(params.cwd);
           return resolvePersistedSessionIdForRestore(sessionService, sessionId);
         }),
       );
@@ -6942,7 +7243,7 @@ class QwenAgent implements Agent {
       }
       sessionId = persistedSessionId;
       profiler.setSessionId(sessionId);
-      this.settings = settings;
+      this.adoptRequestSettings(settings, params.cwd);
 
       const configProviderRevision = this.modelProviderReloadRevision;
       const config = await profiler.time('config_setup', () =>
@@ -7082,11 +7383,29 @@ class QwenAgent implements Agent {
       const sessionPath = config
         .getSessionService()
         .getWorktreeSessionPath(config.getSessionId());
-      const restored = await restoreWorktreeContext(
-        sessionPath,
-        (error) => debugLogger.warn(`ACP worktree restore warning: ${error}`),
-        config.getSessionId(),
-      );
+      const worktreeRoot = config.getWorktreeRoot?.();
+      const onWarn = (error: unknown) => {
+        debugLogger.warn(`ACP worktree restore warning: ${error}`);
+        if (
+          error instanceof Error &&
+          error.name === 'WorktreeRestoreRefusedError'
+        ) {
+          process.stderr.write(`⚠ ${error.message}\n`);
+        }
+      };
+      const restored =
+        worktreeRoot !== undefined
+          ? await restoreWorktreeContext(
+              sessionPath,
+              onWarn,
+              config.getSessionId(),
+              worktreeRoot,
+            )
+          : await restoreWorktreeContext(
+              sessionPath,
+              onWarn,
+              config.getSessionId(),
+            );
       if (restored.contextMessage) {
         session.pendingWorktreeNotice = restored.contextMessage;
       }
@@ -7120,17 +7439,24 @@ class QwenAgent implements Agent {
     // a multi-workspace daemon it may hold another workspace's
     // advanced.runtimeOutputDir and this listing would scan the wrong runtime
     // root (returning an empty/foreign list for this cwd).
-    const result = await this.runWithPinnedRuntimeBaseDirForRequest(cwd, () => {
-      const sessionService = new SessionService(cwd);
-      return sessionService.listSessions({
-        cursor: numericCursor,
-        size,
-        excludeSourceTypes: [
-          AGENT_HOST_SESSION_SOURCE_TYPE,
-          AGENT_SESSION_SOURCE_TYPE,
-        ],
-      });
-    });
+    const result = await this.runWithPinnedRuntimeBaseDirForRequest(
+      cwd,
+      (requestSettings) => {
+        const worktreeRoot = requestSettings?.merged?.worktree?.root;
+        const sessionService =
+          worktreeRoot !== undefined
+            ? new SessionService(cwd, { worktreeRoot })
+            : new SessionService(cwd);
+        return sessionService.listSessions({
+          cursor: numericCursor,
+          size,
+          excludeSourceTypes: [
+            AGENT_HOST_SESSION_SOURCE_TYPE,
+            AGENT_SESSION_SOURCE_TYPE,
+          ],
+        });
+      },
+    );
 
     const sessions: SessionInfo[] = result.items.map((item) => ({
       _meta: {
@@ -7228,7 +7554,9 @@ class QwenAgent implements Agent {
             );
           }
           if (
-            params._meta?.[PERSIST_REASONING_SELECTION_META_KEY] !== undefined
+            params._meta?.[PERSIST_REASONING_SELECTION_META_KEY] !==
+              undefined ||
+            params._meta?.[SEED_REASONING_DEFAULT_META_KEY] !== undefined
           ) {
             throw RequestError.invalidParams(
               undefined,
@@ -7345,7 +7673,7 @@ class QwenAgent implements Agent {
             if (
               !confirmed ||
               (tierSelected &&
-                getGptReasoningOverrideState(generation, modelReasoning)
+                getGptReasoningOverrideState(generation, modelReasoning, config)
                   ?.blocksTierChange)
             ) {
               throw RequestError.invalidParams(
@@ -7361,9 +7689,14 @@ class QwenAgent implements Agent {
             session.setSessionReasoningSelection(
               persist ? undefined : selected,
             );
+            const persisted =
+              persist ||
+              (tierSelected &&
+                params._meta?.[SEED_REASONING_DEFAULT_META_KEY] === true &&
+                session.seedReasoningDefault(selected));
             return {
               configOptions,
-              ...(persist
+              ...(persisted
                 ? { _meta: { [REASONING_SELECTION_PERSISTED_META_KEY]: true } }
                 : {}),
             };
@@ -7414,6 +7747,12 @@ class QwenAgent implements Agent {
         ? { ...params._meta }
         : {};
     const suppliedContext = meta[INVOCATION_CONTEXT_META_KEY];
+    const skillLeaseKey =
+      this.privateParentState === 'trusted' &&
+      typeof meta[TURN_SKILL_LEASE_META_KEY] === 'string'
+        ? (meta[TURN_SKILL_LEASE_META_KEY] as string)
+        : undefined;
+    delete meta[TURN_SKILL_LEASE_META_KEY];
     const suppliedModelPrompt = meta[DAEMON_MODEL_PROMPT_META_KEY];
     const suppliedApprovalMode = meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY];
     const suppliedModeBeforeStart =
@@ -7423,6 +7762,8 @@ class QwenAgent implements Agent {
       this.privateParentState === 'trusted'
         ? meta[DAEMON_SUBMITTED_PROMPT_META_KEY]
         : meta[SUBMITTED_PROMPT_META_KEY];
+    const userPrompt = meta[DAEMON_USER_PROMPT_META_KEY];
+    const promptSource = meta[DAEMON_PROMPT_SOURCE_META_KEY];
     const suppliedChannelPrompt = meta[CHANNEL_PROMPT_META_KEY];
     const suppliedChannelOutputMode = meta[CHANNEL_OUTPUT_MODE_META_KEY];
     const suppliedChannelWorkflowOrigin =
@@ -7437,6 +7778,14 @@ class QwenAgent implements Agent {
     delete meta[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY];
     delete meta[SUBMITTED_PROMPT_META_KEY];
     delete meta[DAEMON_SUBMITTED_PROMPT_META_KEY];
+    delete meta[DAEMON_USER_PROMPT_META_KEY];
+    delete meta[DAEMON_PROMPT_SOURCE_META_KEY];
+    if (this.privateParentState === 'trusted' && userPrompt === false) {
+      meta[DAEMON_USER_PROMPT_META_KEY] = false;
+    }
+    if (this.privateParentState === 'trusted' && promptSource !== undefined) {
+      meta[DAEMON_PROMPT_SOURCE_META_KEY] = promptSource;
+    }
     if (typeof submittedPrompt === 'string' && suppliedChannelPrompt !== true) {
       meta[DAEMON_SUBMITTED_PROMPT_META_KEY] = submittedPrompt;
     }
@@ -7566,12 +7915,26 @@ class QwenAgent implements Agent {
     }
     calls.add(call);
     try {
-      return await session.prompt(
-        sanitizedParams,
-        invocationContext,
-        call.controller.signal,
-        modelPrompt,
-      );
+      const execute = () =>
+        session.prompt(
+          sanitizedParams,
+          invocationContext,
+          call.controller.signal,
+          modelPrompt,
+        );
+      if (!skillLeaseKey) return await execute();
+      const lease = this.turnSkillLeases.claim(sessionId, skillLeaseKey);
+      try {
+        return await runWithTurnSkillSnapshot(lease.snapshot, execute);
+      } finally {
+        this.turnSkillLeases.settle(
+          sessionId,
+          skillLeaseKey,
+          () =>
+            !hasTurnResourceWork(lease.snapshot) &&
+            session.collectActiveWorkHolds(true).length === 0,
+        );
+      }
     } finally {
       calls.delete(call);
       if (calls.size === 0) {
@@ -7597,7 +7960,7 @@ class QwenAgent implements Agent {
     await this.runInSessionContext(session, async () => {
       const abortReason = getPromptCancelAbortReason(params._meta);
       try {
-        await session.cancelPendingPrompt(abortReason);
+        await session.cancelPendingPrompt(abortReason, true);
       } catch (error) {
         if (!isNotCurrentlyGeneratingCancelError(error)) {
           throw error;
@@ -7614,7 +7977,7 @@ class QwenAgent implements Agent {
   }
 
   private loadPermissionSettings(cwd: string): LoadedSettings {
-    return this.adoptRequestSettings(this.loadRequestSettings(cwd), cwd);
+    return this.adoptRequestSettings(loadRequestSettings(cwd), cwd);
   }
 
   /**
@@ -7632,52 +7995,147 @@ class QwenAgent implements Agent {
     settings: LoadedSettings,
     settingsCwd: string,
   ): LoadedSettings {
-    if (
-      this.canonicalWorkspacePath(settingsCwd) ===
-      this.canonicalWorkspacePath(this.config.getTargetDir())
-    ) {
+    if (isSameWorkspaceRoot(this.config.getTargetDir(), settingsCwd)) {
       this.settings = settings;
     }
     return settings;
   }
 
-  /**
-   * Canonical spelling for workspace-coordinate comparisons. A session's
-   * admission root and a request's settings cwd can name the same directory
-   * through a symlink (`/tmp` vs `/private/tmp` on macOS) or a different case
-   * on a case-insensitive volume; a plain string compare then turns a
-   * workspace grant's *revocation* into a no-op on the live session while the
-   * caller is told it saved (fail-open). `realpathSync.native()` resolves
-   * both through the filesystem — including the on-disk casing on macOS and
-   * Windows — and deliberately does NOT fold case itself: on a case-sensitive
-   * volume `proj` and `PROJ` are genuinely different workspaces, and folding
-   * would silently authorise one under a rule written for the other.
-   */
-  private canonicalWorkspacePath(workspacePath: string): string {
-    const resolved = path.resolve(workspacePath);
-    try {
-      return realpathSync.native(resolved);
-    } catch {
-      // The path does not exist (yet); compare the resolved spelling.
-      return resolved;
+  private reloadWorkspaceModelPreferences(): {
+    sessionsRefreshed: string[];
+    sessionsSkipped: string[];
+  } {
+    const sessionsRefreshed: string[] = [];
+    const sessionsSkipped: string[] = [];
+    const workspaceModels = new Map<
+      string,
+      LoadedSettings['merged']['model']
+    >();
+    for (const [id, session] of this.sessions) {
+      const config = session.getConfig();
+      if (!config.usesWorkspaceModelPreferences?.()) continue;
+      const workspace = sessionWorkspaceRoot(config);
+      try {
+        if (!workspaceModels.has(workspace)) {
+          workspaceModels.set(
+            workspace,
+            loadRequestSettings(workspace).merged.model,
+          );
+        }
+        if (
+          session.reloadWorkspaceModelPreferences(
+            workspaceModels.get(workspace),
+          )
+        ) {
+          sessionsRefreshed.push(id);
+        } else {
+          sessionsSkipped.push(id);
+        }
+      } catch (error) {
+        debugLogger.warn(
+          `Model preferences reload failed for session ${id}: ${error}`,
+        );
+        sessionsSkipped.push(id);
+      }
     }
+    return { sessionsRefreshed, sessionsSkipped };
+  }
+
+  private readGeneratedUiSetting(config: Config): boolean {
+    return isGeneratedUiSettingEnabled(
+      this.readGeneratedUiSettingValue(
+        sessionWorkspaceRoot(config),
+        config.isTrustedFolder(),
+      ),
+    );
+  }
+
+  private readGeneratedUiSettingValue(
+    workspaceRoot: string,
+    workspaceTrusted: boolean,
+  ): unknown {
+    const { merged } = readSettingsSnapshot(workspaceRoot, {
+      environment: process.env,
+      workspaceTrusted,
+    });
+    return merged.experimental?.generatedUi;
   }
 
   /**
-   * Load settings for a single `qwen/settings/*` / `qwen/permissions/*`
-   * request. `skipLoadEnvironment` is set because a per-request read — and, for
-   * session-scoped calls, a foreign-workspace read — must not inject that
-   * workspace's `.env` into the daemon's process-wide `process.env`; env
-   * application stays with the daemon-global reload handlers that call
-   * `reloadEnvironment` deliberately. `consumeCorruptionEnvVars` is stated
-   * explicitly because passing an options object replaces `loadSettings`'s
-   * `= true` default.
+   * Applies each live session's `experimental.generatedUi` from the settings
+   * of its own workspace, busy sessions included: the bundled tool refuses
+   * calls once the status is disabled, so a running turn cannot show a card.
+   * A session whose status changes gets fresh tool declarations, skills and
+   * an MCP change notice.
    */
-  private loadRequestSettings(settingsCwd: string): LoadedSettings {
-    return loadSettings(settingsCwd, {
-      consumeCorruptionEnvVars: true,
-      skipLoadEnvironment: true,
+  private async reloadGeneratedUiSetting(): Promise<{
+    restartRequired: boolean;
+  }> {
+    this.generatedUiReloadRevision++;
+    let restartRequired = false;
+    for (const config of this.initializingConfigs) {
+      try {
+        if (
+          config.needsGeneratedUiRestart?.() &&
+          this.readGeneratedUiSetting(config)
+        ) {
+          restartRequired = true;
+          break;
+        }
+      } catch {
+        restartRequired = true;
+        break;
+      }
+    }
+    const sessions = [...this.sessions.entries()];
+    const results = await Promise.allSettled(
+      sessions.map(async ([id, session]) => {
+        const config = session.getConfig();
+        // Read and apply in one step, so overlapping reloads leave each
+        // session with the value the last one read.
+        const enabled = this.readGeneratedUiSetting(config);
+        const pending = this.generatedUiReloads.get(session);
+        if (pending?.enabled === enabled) return pending.completion;
+
+        const completion = (async () => {
+          const result = await config.applyGeneratedUiSetting(enabled);
+          if (result.changed) {
+            try {
+              await config.getLlmClient?.()?.setTools?.();
+              await session.refreshSkillsFromSettings({
+                reloadSettings: false,
+              });
+            } finally {
+              // The status changed even if a refresh failed.
+              await this.connection.extNotification(
+                'qwen/notify/session/mcp-changed',
+                { sessionId: id },
+              );
+            }
+          }
+          return result.restartRequired;
+        })();
+        this.generatedUiReloads.set(session, { enabled, completion });
+        try {
+          return await completion;
+        } finally {
+          if (this.generatedUiReloads.get(session)?.completion === completion) {
+            this.generatedUiReloads.delete(session);
+          }
+        }
+      }),
+    );
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        restartRequired ||= result.value;
+      } else {
+        restartRequired = true;
+        debugLogger.warn(
+          `Generated UI setting reload failed for session ${sessions[index]![0]}: ${result.reason}`,
+        );
+      }
     });
+    return { restartRequired };
   }
 
   /**
@@ -7739,7 +8197,7 @@ class QwenAgent implements Agent {
       // `skipArtifactMigration: true`, so it never replaces `storage`). The
       // live cwd would make all twelve handlers read/write a stray
       // `<subdir>/.qwen/settings.json` after a single cd.
-      return this.sessionWorkspaceRoot(session.getConfig());
+      return sessionWorkspaceRoot(session.getConfig());
     }
     return this.config.getTargetDir();
   }
@@ -7755,9 +8213,10 @@ class QwenAgent implements Agent {
     >;
     const mergedSettings = settings.merged as Record<string, unknown>;
 
+    let extensionManager: ExtensionManager;
     let extensions: ReturnType<ExtensionManager['getLoadedExtensions']> = [];
     try {
-      const extensionManager = new ExtensionManager({
+      extensionManager = new ExtensionManager({
         workspaceDir: cwd,
         isWorkspaceTrusted: settings.isTrusted,
         locale: getCurrentLanguage(),
@@ -7773,16 +8232,13 @@ class QwenAgent implements Agent {
 
     const extensionEntries = await Promise.all(
       extensions.map(async (extension) => {
-        const userEnv = await getScopedEnvContents(
-          extension.config,
-          extension.id,
-          ExtensionSettingScope.USER,
-        );
-        const workspaceEnv = await getScopedEnvContents(
-          extension.config,
-          extension.id,
-          ExtensionSettingScope.WORKSPACE,
-        );
+        const { config, id } = extension;
+        const pathOptions =
+          extensionManager.getExtensionSettingsPathOptions(extension);
+        const readEnv = (scope: ExtensionSettingScope) =>
+          getScopedEnvContents(config, id, scope, pathOptions);
+        const userEnv = await readEnv(ExtensionSettingScope.USER);
+        const workspaceEnv = await readEnv(ExtensionSettingScope.WORKSPACE);
         const settingDefs = extension.settings ?? [];
         return {
           id: extension.id,
@@ -7797,16 +8253,22 @@ class QwenAgent implements Agent {
           settings: settingDefs.map((setting) => {
             const userValue = userEnv[setting.envVar];
             const workspaceValue = workspaceEnv[setting.envVar];
+            const projectDefaults = pathOptions.projectDefaults;
+            const declaredValue =
+              !setting.sensitive &&
+              projectDefaults &&
+              Object.hasOwn(projectDefaults, setting.envVar)
+                ? projectDefaults[setting.envVar]
+                : undefined;
             const hasWorkspaceValue = workspaceValue !== undefined;
             const hasUserValue = userValue !== undefined;
-            const effectiveValue = hasWorkspaceValue
-              ? workspaceValue
-              : userValue;
-            const effectiveScope = hasWorkspaceValue
-              ? 'workspace'
-              : hasUserValue
-                ? 'user'
-                : undefined;
+            const effectiveValue = workspaceValue ?? declaredValue ?? userValue;
+            const effectiveScope =
+              hasWorkspaceValue || declaredValue !== undefined
+                ? 'workspace'
+                : hasUserValue
+                  ? 'user'
+                  : undefined;
             return {
               name: setting.name,
               description: setting.description,
@@ -7865,9 +8327,21 @@ class QwenAgent implements Agent {
         mergedMcpByName.set(entry.name, entry);
       }
     }
+    const userHooks = readHooks(
+      userSettings,
+      'user',
+      undefined,
+      settings.user.originalSettings?.hooks,
+    );
+    const workspaceHooks = readHooks(
+      workspaceSettings,
+      'workspace',
+      undefined,
+      settings.workspace.originalSettings?.hooks,
+    );
     const mergedHooks = [
-      ...readHooks(userSettings, 'user'),
-      ...(settings.isTrusted ? readHooks(workspaceSettings, 'workspace') : []),
+      ...userHooks,
+      ...(settings.isTrusted ? workspaceHooks : []),
     ];
 
     return {
@@ -7875,13 +8349,13 @@ class QwenAgent implements Agent {
         path: settings.user.path,
         values: readCoreSettingValues(userSettings),
         mcpServers: readMcpServers(userSettings, 'user'),
-        hooks: readHooks(userSettings, 'user'),
+        hooks: userHooks,
       },
       workspace: {
         path: settings.workspace.path,
         values: readCoreSettingValues(workspaceSettings),
         mcpServers: readMcpServers(workspaceSettings, 'workspace'),
-        hooks: readHooks(workspaceSettings, 'workspace'),
+        hooks: workspaceHooks,
       },
       merged: {
         values: readCoreSettingValues(mergedSettings),
@@ -7915,12 +8389,10 @@ class QwenAgent implements Agent {
           // stable workspace root; skip sessions in other workspaces so a
           // worktree's grant/deny doesn't fan out to every live session with
           // no record in their own settings files.
-          const sessionWorkspace = this.sessionWorkspaceRoot(
-            session.getConfig(),
-          );
+          const sessionWorkspace = sessionWorkspaceRoot(session.getConfig());
           if (
-            this.canonicalWorkspacePath(sessionWorkspace) !==
-            this.canonicalWorkspacePath(settingsCwd)
+            canonicalWorkspacePath(sessionWorkspace) !==
+            canonicalWorkspacePath(settingsCwd)
           ) {
             continue;
           }
@@ -7946,33 +8418,6 @@ class QwenAgent implements Agent {
           if (strict) throw error;
         }
       }
-    }
-  }
-
-  private workspaceCwd(config: Config): string {
-    return config.getTargetDir();
-  }
-
-  /**
-   * The stable workspace root a session was admitted under. Unlike
-   * `workspaceCwd` (the live `getTargetDir()`) and `Config.getProjectRoot()`
-   * (also live `targetDir`), this reads the admission-bound `storage`, which
-   * `relocateWorkingDirectory` leaves untouched when `session/cd` moves a
-   * session into a subdirectory (`skipArtifactMigration: true`). Keying the
-   * twelve `qwen/settings/*` / `qwen/permissions/*` handlers and the
-   * workspace-scoped permission fan-out on this root — rather than the live
-   * cwd — is what keeps a post-`cd` request from reading/writing a stray
-   * `<subdir>/.qwen/settings.json`.
-   */
-  private sessionWorkspaceRoot(config: Config): string {
-    return config.storage.getProjectRoot();
-  }
-
-  private safeWorkspaceCwd(config: Config): string {
-    try {
-      return this.workspaceCwd(config);
-    } catch {
-      return '';
     }
   }
 
@@ -8047,8 +8492,13 @@ class QwenAgent implements Agent {
     sessionSettings?: LoadedSettings,
   ): Promise<ServeWorkspaceMcpStatus> {
     try {
-      const workspaceCwd = this.workspaceCwd(config);
-      const settings = sessionSettings ?? loadSettings(config.getTargetDir());
+      const workspaceCwd = liveWorkspaceCwd(config);
+      const settings =
+        sessionSettings ??
+        loadFreshSettingsForWorkspace(
+          this.config.getTargetDir(),
+          config.getTargetDir(),
+        );
       const userServers = settings.user?.settings.mcpServers ?? {};
       const systemDefaultServers =
         settings.systemDefaults?.settings.mcpServers ?? {};
@@ -8182,7 +8632,9 @@ class QwenAgent implements Agent {
             };
             if (isGatedMcpScope(server.scope)) {
               const approvalState = approvals.getState(
-                config.getWorkingDir(),
+                scope === 'session'
+                  ? sessionWorkspaceRoot(config)
+                  : config.getWorkingDir(),
                 name,
                 server,
               );
@@ -8259,7 +8711,11 @@ class QwenAgent implements Agent {
               configOrigin === 'user_settings' ||
               configOrigin === 'workspace_settings';
             if (server && typeof server === 'object') {
-              const candidate = server as {
+              const candidate = getDisplayMcpServerConfig(
+                config,
+                name,
+                server,
+              ) as {
                 command?: unknown;
                 args?: unknown;
                 httpUrl?: unknown;
@@ -8354,7 +8810,7 @@ class QwenAgent implements Agent {
     } catch (error) {
       return {
         v: STATUS_SCHEMA_VERSION,
-        workspaceCwd: this.safeWorkspaceCwd(config),
+        workspaceCwd: safeWorkspaceCwd(config),
         initialized: true,
         servers: [],
         errors: [this.errorCell('mcp', error)],
@@ -8399,7 +8855,7 @@ class QwenAgent implements Agent {
     config: Config,
     serverName: string,
   ): ServeWorkspaceMcpToolsStatus {
-    const workspaceCwd = this.safeWorkspaceCwd(config);
+    const workspaceCwd = safeWorkspaceCwd(config);
     try {
       const servers = config.getMcpServers() ?? {};
       if (!Object.prototype.hasOwnProperty.call(servers, serverName)) {
@@ -8584,7 +9040,7 @@ class QwenAgent implements Agent {
     config: Config,
     serverName: string,
   ): ServeWorkspaceMcpResourcesStatus {
-    const workspaceCwd = this.safeWorkspaceCwd(config);
+    const workspaceCwd = safeWorkspaceCwd(config);
     try {
       const servers = config.getMcpServers() ?? {};
       if (!Object.prototype.hasOwnProperty.call(servers, serverName)) {
@@ -8761,7 +9217,7 @@ class QwenAgent implements Agent {
       // in preference to its own local enumeration.
       return {
         v: STATUS_SCHEMA_VERSION,
-        workspaceCwd: this.workspaceCwd(config),
+        workspaceCwd: liveWorkspaceCwd(config),
         initialized: false,
         skills: [],
       };
@@ -8774,7 +9230,7 @@ class QwenAgent implements Agent {
       if (skills === null) {
         return {
           v: STATUS_SCHEMA_VERSION,
-          workspaceCwd: this.workspaceCwd(config),
+          workspaceCwd: liveWorkspaceCwd(config),
           initialized: false,
           skills: [],
         };
@@ -8836,7 +9292,7 @@ class QwenAgent implements Agent {
       }
       return {
         v: STATUS_SCHEMA_VERSION,
-        workspaceCwd: this.workspaceCwd(config),
+        workspaceCwd: liveWorkspaceCwd(config),
         initialized: true,
         skills: Array.from(skillsByKey.values()).sort((a, b) =>
           a.name.localeCompare(b.name),
@@ -8845,7 +9301,7 @@ class QwenAgent implements Agent {
     } catch (error) {
       return {
         v: STATUS_SCHEMA_VERSION,
-        workspaceCwd: this.workspaceCwd(config),
+        workspaceCwd: liveWorkspaceCwd(config),
         initialized: false,
         skills: [],
         errors: [this.errorCell('skills', error)],
@@ -8866,7 +9322,7 @@ class QwenAgent implements Agent {
     return {
       v: STATUS_SCHEMA_VERSION,
       sessionId,
-      workspaceCwd: this.workspaceCwd(config),
+      workspaceCwd: liveWorkspaceCwd(config),
       skills,
       mcp,
     };
@@ -8874,10 +9330,21 @@ class QwenAgent implements Agent {
 
   private buildWorkspaceProvidersStatus(
     config: Config,
+    workspaceModelPreferences: boolean,
   ): ServeWorkspaceProvidersStatus {
     try {
-      const workspaceCwd = this.workspaceCwd(config);
+      const workspaceCwd = liveWorkspaceCwd(config);
+      // Sole caller passes the daemon-level config, so both coordinates would
+      // be the same directory: the guard could never take its foreign branch.
       const settings = loadSettingsCached(workspaceCwd);
+      const preferences =
+        workspaceModelPreferences &&
+        settings.isTrusted &&
+        this.isTrustedManagedParent() &&
+        !this.conversationsRuntimeProvenance &&
+        this.hostExecutionEngine !== 'managed'
+          ? settings.merged.model?.preferences
+          : undefined;
       const currentAuthType = config.getAuthType?.();
       const activeRuntimeSnapshot = config.getActiveRuntimeModelSnapshot?.();
       const currentModelId = activeRuntimeSnapshot
@@ -8898,7 +9365,14 @@ class QwenAgent implements Agent {
             : undefined,
         ]),
       );
-      const modelOptions = buildAcpModelOptions(models);
+      const allModelOptions = buildAcpModelOptions(models);
+      const discovered = config.getSubscriptionModelIds?.();
+      const modelOptions = allModelOptions.filter(
+        ({ model }) =>
+          model.authType !== AuthType.QWEN_SUBSCRIPTION ||
+          !discovered ||
+          discovered.includes(model.id),
+      );
       const reasoningSnapshot = captureReasoningSnapshot(
         models.map((model) => ({
           ...model,
@@ -8913,7 +9387,7 @@ class QwenAgent implements Agent {
       );
       const currentAcpModelId = hasCurrentModel
         ? getCurrentAcpModelId(
-            modelOptions,
+            allModelOptions,
             currentModelId,
             currentAuth,
             activeRuntimeSnapshot
@@ -8949,6 +9423,16 @@ class QwenAgent implements Agent {
           reasoningSnapshot,
           reasoningRouteBaseUrl: model.registryBaseUrl ?? null,
         };
+        const savedReasoning =
+          model.authType === AuthType.QWEN_SUBSCRIPTION && !model.visionOnly
+            ? preferences?.[
+                getModelPreferenceKey(
+                  authType,
+                  model.id,
+                  QWEN_SUBSCRIPTION_BASE_URL,
+                )
+              ]?.reasoning
+            : undefined;
         const configOptions = model.isRuntimeModel
           ? undefined
           : buildModelReasoningRoutePreview(
@@ -8956,6 +9440,8 @@ class QwenAgent implements Agent {
               resolveReasoningForModel(undefined, generation),
               settings.merged.model?.reasoningEffort,
               modelId.startsWith(ACP_ROUTE_ID_PREFIX),
+              savedReasoning,
+              model.thinkingStrength,
             );
         const providerModel: ServeWorkspaceProviderModel = {
           modelId,
@@ -9009,7 +9495,7 @@ class QwenAgent implements Agent {
     } catch (error) {
       return {
         v: STATUS_SCHEMA_VERSION,
-        workspaceCwd: this.safeWorkspaceCwd(config),
+        workspaceCwd: safeWorkspaceCwd(config),
         initialized: true,
         providers: [],
         errors: [this.errorCell('providers', error)],
@@ -9348,7 +9834,7 @@ class QwenAgent implements Agent {
   }
 
   private buildWorkspaceToolsStatus(config: Config): ServeWorkspaceToolsStatus {
-    const workspaceCwd = this.safeWorkspaceCwd(config);
+    const workspaceCwd = safeWorkspaceCwd(config);
     try {
       const registry = config.getToolRegistry();
       if (!registry) {
@@ -9454,7 +9940,7 @@ class QwenAgent implements Agent {
     return {
       v: STATUS_SCHEMA_VERSION,
       sessionId,
-      workspaceCwd: this.workspaceCwd(config),
+      workspaceCwd: liveWorkspaceCwd(config),
       canAcceptBackgroundNotifications:
         config.getChatRecordingService() !== undefined,
       recovery,
@@ -9517,8 +10003,8 @@ class QwenAgent implements Agent {
     return {
       v: STATUS_SCHEMA_VERSION,
       sessionId,
-      workspaceCwd: this.workspaceCwd(config),
-      workspaceRoot: this.sessionWorkspaceRoot(config),
+      workspaceCwd: liveWorkspaceCwd(config),
+      workspaceRoot: sessionWorkspaceRoot(config),
       usage: {
         modelName: usage.modelName,
         totalTokens: usage.totalTokens,
@@ -9591,15 +10077,39 @@ class QwenAgent implements Agent {
   private async buildSessionTasksStatus(
     sessionId: string,
     includeWorkflows = false,
+    includeWorkflowHistory = true,
   ): Promise<ServeSessionTasksStatus> {
     const session = this.sessionOrThrow(sessionId);
-    return buildSessionTasksStatus(
+    return buildSessionTasksStatusForAgent({
       sessionId,
-      session.getConfig(),
-      Date.now(),
-      includeWorkflows ? await session.refreshWorkflowHistory() : [],
-      { includeWorkflows },
-    );
+      config: session.getConfig(),
+      includeWorkflows,
+      includeWorkflowHistory,
+      recoverInterruptedWorkflows: () =>
+        this.recoverInterruptedWorkflows(session),
+      refreshWorkflowHistory: () => session.refreshWorkflowHistory(),
+      getUnpersistedWorkflowHistory: () =>
+        session.getUnpersistedWorkflowHistory(),
+      getDeletedWorkflowRunIds: () => session.getDeletedWorkflowRunIds(),
+    });
+  }
+
+  private async recoverInterruptedWorkflows(session: Session): Promise<void> {
+    if (this.workflowRecoveryCompleted.has(session)) return;
+    const config = session.getConfig();
+    const directory = config.storage.getWorkflowRunsDir();
+    const recovery =
+      this.workflowRecoveryInFlight.get(directory) ??
+      claimInterruptedWorkflowRuns(config).finally(() => {
+        this.workflowRecoveryInFlight.delete(directory);
+      });
+    this.workflowRecoveryInFlight.set(directory, recovery);
+    try {
+      await recovery;
+      this.workflowRecoveryCompleted.add(session);
+    } catch (error) {
+      debugLogger.debug(`Claiming interrupted workflow runs failed: ${error}`);
+    }
   }
 
   /**
@@ -9613,7 +10123,19 @@ class QwenAgent implements Agent {
     taskId: string,
   ): Promise<ServeSessionTaskRuntimeStatus> {
     const session = this.sessionOrThrow(sessionId);
-    const entry = session.getConfig().getBackgroundShellRegistry().get(taskId);
+    const config = session.getConfig();
+    const liveEntry = config.getBackgroundShellRegistry().get(taskId);
+    const evictedEntry = liveEntry
+      ? null
+      : readEvictedShellTaskFromDisk(
+          path.join(
+            config.storage.getProjectTempDir(),
+            'background-shells',
+            config.getSessionId(),
+          ),
+          taskId,
+        );
+    const entry = liveEntry ?? evictedEntry;
     if (!entry) {
       return {
         v: STATUS_SCHEMA_VERSION,
@@ -9624,8 +10146,12 @@ class QwenAgent implements Agent {
     }
 
     const runtime: ServeSessionShellTaskRuntime = {};
-    if (entry.status === 'running' && entry.pid !== undefined) {
-      const memoryBytes = await sampleProcessTreeRssBytes(entry.pid);
+    if (
+      liveEntry &&
+      liveEntry.status === 'running' &&
+      liveEntry.pid !== undefined
+    ) {
+      const memoryBytes = await sampleProcessTreeRssBytes(liveEntry.pid);
       if (memoryBytes !== undefined) runtime.memoryBytes = memoryBytes;
     }
 
@@ -9659,6 +10185,9 @@ class QwenAgent implements Agent {
       sessionId,
       taskId,
       runtime,
+      ...(evictedEntry
+        ? { task: serializeShellTask(evictedEntry, Date.now()) }
+        : {}),
     };
   }
 
@@ -9742,7 +10271,7 @@ class QwenAgent implements Agent {
     return {
       v: STATUS_SCHEMA_VERSION,
       sessionId,
-      workspaceCwd: this.workspaceCwd(config),
+      workspaceCwd: liveWorkspaceCwd(config),
       enabled: snapshot.enabled,
       configuredServers: snapshot.configuredServers,
       readyServers: snapshot.readyServers,
@@ -9838,6 +10367,7 @@ class QwenAgent implements Agent {
         success: t.success,
         fail: t.fail,
         durationMs: t.durationMs,
+        ...(t.timing ? { timing: { ...t.timing } } : {}),
         decisions: {
           accept: t.decisions.accept,
           reject: t.decisions.reject,
@@ -9870,7 +10400,7 @@ class QwenAgent implements Agent {
     return {
       v: STATUS_SCHEMA_VERSION,
       sessionId,
-      workspaceCwd: this.workspaceCwd(config),
+      workspaceCwd: liveWorkspaceCwd(config),
       sessionStartTimeMs: createdAt,
       durationMs: now - createdAt,
       promptCount: session.getTurnCount(),
@@ -9902,6 +10432,9 @@ class QwenAgent implements Agent {
         return {
           type: 'command',
           command: config.command,
+          ...(config.args !== undefined
+            ? { commandText: formatCommandHook(config) }
+            : {}),
           ...(config.name !== undefined ? { name: config.name } : {}),
           ...(config.description !== undefined
             ? { description: config.description }
@@ -9970,7 +10503,7 @@ class QwenAgent implements Agent {
 
   private buildWorkspaceHooksStatus(config: Config): ServeWorkspaceHooksStatus {
     try {
-      const workspaceCwd = this.workspaceCwd(config);
+      const workspaceCwd = liveWorkspaceCwd(config);
       const listing = buildHooksListing(config);
       // The workspace view lists the registry only; session hooks have their
       // own per-session status method. Entries a subagent attached while it
@@ -10014,7 +10547,7 @@ class QwenAgent implements Agent {
       }
       return {
         v: STATUS_SCHEMA_VERSION,
-        workspaceCwd: this.safeWorkspaceCwd(config),
+        workspaceCwd: safeWorkspaceCwd(config),
         initialized: false,
         disabled,
         hooks: [],
@@ -10071,7 +10604,7 @@ class QwenAgent implements Agent {
     const session = this.sessionOrThrow(sessionId);
     const config = session.getConfig();
     try {
-      const workspaceCwd = this.workspaceCwd(config);
+      const workspaceCwd = liveWorkspaceCwd(config);
       const disabled = config.getDisableAllHooks();
       const hookSystem = config.getHookSystem();
       if (!hookSystem) {
@@ -10118,7 +10651,7 @@ class QwenAgent implements Agent {
       return {
         v: STATUS_SCHEMA_VERSION,
         sessionId,
-        workspaceCwd: this.safeWorkspaceCwd(config),
+        workspaceCwd: safeWorkspaceCwd(config),
         disabled,
         hooks: [],
         errors: [this.errorCell('session_hooks', error)],
@@ -10130,7 +10663,7 @@ class QwenAgent implements Agent {
     config: Config,
   ): ServeWorkspaceExtensionsStatus {
     try {
-      const workspaceCwd = this.workspaceCwd(config);
+      const workspaceCwd = liveWorkspaceCwd(config);
       const extensions = config.getExtensions();
       const entries: ServeExtensionEntry[] = extensions.map(
         (ext): ServeExtensionEntry => {
@@ -10200,7 +10733,7 @@ class QwenAgent implements Agent {
     } catch (error) {
       return {
         v: STATUS_SCHEMA_VERSION,
-        workspaceCwd: this.safeWorkspaceCwd(config),
+        workspaceCwd: safeWorkspaceCwd(config),
         initialized: false,
         extensions: [],
         errors: [this.errorCell('extensions', error)],
@@ -10354,6 +10887,128 @@ class QwenAgent implements Agent {
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
     switch (method) {
+      case TURN_SKILL_LEASE_METHOD: {
+        const key = params['key'];
+        if (
+          this.privateParentState !== 'trusted' ||
+          typeof key !== 'string' ||
+          !UUID_V4_RE.test(key) ||
+          typeof sessionId !== 'string' ||
+          !sessionConfig
+        )
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid turn skill reservation',
+          );
+        if (params['action'] === 'release') {
+          await this.turnSkillLeases.releaseQueued(sessionId, key);
+        } else if (params['action'] === 'prepare') {
+          const session = this.sessions.get(sessionId)!;
+          if (!session.collectActiveWorkHolds().length)
+            await this.turnSkillLeases.collect(sessionId);
+          const expectedDigest = params['expectedDigest'];
+          if (
+            expectedDigest !== undefined &&
+            (typeof expectedDigest !== 'string' ||
+              !/^[a-f0-9]{64}$/.test(expectedDigest))
+          )
+            throw RequestError.invalidParams(
+              undefined,
+              'Invalid expected skill digest',
+            );
+          const expectedGeneration = params['expectedExtensionGeneration'];
+          if (
+            expectedGeneration !== undefined &&
+            (typeof expectedGeneration !== 'number' ||
+              !Number.isSafeInteger(expectedGeneration) ||
+              expectedGeneration < 0)
+          ) {
+            throw RequestError.invalidParams(
+              undefined,
+              'Invalid expected extension generation',
+            );
+          }
+          let unavailable = false;
+          let unsupportedComponent = false;
+          let sessionSkillEffectsCompatible: boolean | undefined;
+          try {
+            const digest = await this.turnSkillLeases.prepare(
+              sessionId,
+              key,
+              async () => {
+                let releaseExtensions: (() => Promise<void>) | undefined;
+                if (typeof expectedGeneration === 'number') {
+                  try {
+                    releaseExtensions = await sessionConfig
+                      .getExtensionManager()
+                      .acquireTurnExtensionLease(expectedGeneration);
+                  } catch (error) {
+                    unavailable = true;
+                    unsupportedComponent =
+                      error instanceof UnsupportedTurnExtensionComponentError;
+                    throw error;
+                  }
+                }
+                try {
+                  const manager = sessionConfig.getSkillManager();
+                  if (!manager) throw new Error('Skill manager unavailable');
+                  const skills = await manager.listSkills({ force: true });
+                  if (manager.hasDiscoveryReadErrors())
+                    throw new Error('Skill discovery incomplete');
+                  const enabled = skills.filter(
+                    (skill) =>
+                      skill.level !== 'bundled' &&
+                      sessionConfig.isSkillEnabled(skill),
+                  );
+                  const lease = await prepareTurnSkillSnapshot(enabled, {
+                    baseDirectory: sessionConfig.storage.getProjectTempDir(),
+                    skillManager: manager,
+                    expectedDigest,
+                  });
+                  // Check the material actually reserved by this admission. Trust
+                  // can change while a turn waits for permission.
+                  sessionSkillEffectsCompatible = lease.snapshot.skills.every(
+                    (skill) =>
+                      !skill.allowedTools?.length &&
+                      !Object.keys(skill.hooks ?? {}).length,
+                  );
+                  if (!releaseExtensions) return lease;
+                  const releaseStore = releaseExtensions;
+                  return {
+                    snapshot: lease.snapshot,
+                    dispose: async () => {
+                      try {
+                        await lease.dispose();
+                      } finally {
+                        await releaseStore();
+                      }
+                    },
+                  };
+                } catch (error) {
+                  await releaseExtensions?.();
+                  throw error;
+                }
+              },
+            );
+            return {
+              digest,
+              extensionGeneration: expectedGeneration,
+              sessionSkillEffectsCompatible,
+            };
+          } catch (error) {
+            if (unavailable)
+              return unsupportedComponent
+                ? { unsupportedExtensionComponent: true }
+                : {};
+            throw error;
+          }
+        } else
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid turn skill reservation action',
+          );
+        return {};
+      }
       case SERVE_STATUS_EXT_METHODS.channelPing: {
         const nonce = params['nonce'];
         if (
@@ -10524,7 +11179,7 @@ class QwenAgent implements Agent {
       }
       case 'qwen/settings/getMemory': {
         const settingsCwd = this.settingsCwdFor(requestedCwd, params);
-        const settings = this.loadRequestSettings(settingsCwd);
+        const settings = loadRequestSettings(settingsCwd);
         this.adoptRequestSettings(settings, settingsCwd);
         return {
           settings: normalizeQwenMemorySettings(settings.merged.memory),
@@ -10536,7 +11191,7 @@ class QwenAgent implements Agent {
         // other settings mutation handlers, instead of writing through the
         // possibly-stale cached `this.settings` and reading it back.
         const settingsCwd = this.settingsCwdFor(requestedCwd, params);
-        const settings = this.loadRequestSettings(settingsCwd);
+        const settings = loadRequestSettings(settingsCwd);
         for (const key of QWEN_MEMORY_SETTING_KEYS) {
           if (updates[key] === undefined) continue;
           if (typeof updates[key] !== 'boolean') {
@@ -10557,15 +11212,34 @@ class QwenAgent implements Agent {
       }
       case 'qwen/settings/getMemoryPaths': {
         const settingsCwd = this.settingsCwdFor(requestedCwd, params);
+        const sessionConfig =
+          !requestedCwd && typeof params['sessionId'] === 'string'
+            ? this.sessions.get(params['sessionId'])?.getConfig()
+            : undefined;
+        const memoryConfig =
+          sessionConfig ??
+          (this.isTrustedManagedParent() &&
+          process.env[QWEN_CODE_SERVE_ENV] === '1'
+            ? this.config
+            : undefined);
         const projectRoot =
+          !this.isTrustedManagedParent() &&
           typeof params['projectRoot'] === 'string'
             ? params['projectRoot']
             : settingsCwd;
         return {
-          paths: await resolveQwenMemoryPaths({
-            cwd: settingsCwd,
-            projectRoot,
-          }),
+          paths: await this.runWithPinnedRuntimeBaseDirForRequest(
+            settingsCwd,
+            () =>
+              resolveQwenMemoryPaths({
+                cwd: settingsCwd,
+                autoMemoryDir:
+                  memoryConfig?.getProjectAutoMemoryRoot?.() ??
+                  getAutoMemoryRoot(
+                    memoryConfig?.getProjectRoot() ?? projectRoot,
+                  ),
+              }),
+          ),
         };
       }
       case SERVE_STATUS_EXT_METHODS.workspaceMcp:
@@ -10612,6 +11286,7 @@ class QwenAgent implements Agent {
       case SERVE_STATUS_EXT_METHODS.workspaceProviders:
         return this.buildWorkspaceProvidersStatus(
           this.config,
+          params['workspaceModelPreferences'] === true,
         ) as unknown as Record<string, unknown>;
       case SERVE_STATUS_EXT_METHODS.workspacePreflight:
         return (await this.buildAcpPreflightCells(
@@ -10719,6 +11394,7 @@ class QwenAgent implements Agent {
           sessionId,
           params['includeWorkflows'] === true &&
             this.canUseWorkflowControls(session.getConfig()),
+          params['includeWorkflowHistory'] !== false,
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionTaskRuntime: {
@@ -10819,116 +11495,26 @@ class QwenAgent implements Agent {
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionTranscript: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        const rawCursor = params['cursor'];
-        if (rawCursor !== undefined && typeof rawCursor !== 'string') {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript cursor',
-          );
-        }
-        const rawAtRecordId = params['atRecordId'];
-        if (
-          rawAtRecordId !== undefined &&
-          (typeof rawAtRecordId !== 'string' || rawAtRecordId.length === 0)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript turn anchor',
-          );
-        }
-        const rawSnapshot = params['snapshot'];
-        if (
-          rawSnapshot !== undefined &&
-          (typeof rawSnapshot !== 'string' || rawSnapshot.length === 0)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript snapshot',
-          );
-        }
-        const rawBeforeRecordId = params['beforeRecordId'];
-        if (
-          rawBeforeRecordId !== undefined &&
-          (typeof rawBeforeRecordId !== 'string' ||
-            rawBeforeRecordId.length === 0)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript record boundary',
-          );
-        }
-        if (
-          rawCursor !== undefined &&
-          (rawBeforeRecordId !== undefined ||
-            rawAtRecordId !== undefined ||
-            rawSnapshot !== undefined)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Transcript cursor and record boundary are mutually exclusive',
-          );
-        }
-        const rawDirection = params['direction'];
-        if (rawDirection !== undefined && rawDirection !== 'backward') {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript direction',
-          );
-        }
-        if (rawCursor !== undefined && rawDirection !== undefined) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Transcript cursor and direction are mutually exclusive',
-          );
-        }
-        if (rawBeforeRecordId !== undefined && rawDirection !== undefined) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Transcript record boundary and direction are mutually exclusive',
-          );
-        }
-        if (
-          rawAtRecordId !== undefined &&
-          (rawBeforeRecordId !== undefined ||
-            rawDirection !== undefined ||
-            rawSnapshot === undefined)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Transcript turn anchor requires its snapshot and no other anchor',
-          );
-        }
-        if (
-          rawSnapshot !== undefined &&
-          rawAtRecordId === undefined &&
-          rawBeforeRecordId === undefined
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Transcript snapshot requires a record anchor',
-          );
-        }
-        const rawLimit = params['limit'];
-        if (
-          rawLimit !== undefined &&
-          (!Number.isSafeInteger(rawLimit) ||
-            (rawLimit as number) < 1 ||
-            (rawLimit as number) > SESSION_TRANSCRIPT_MAX_LIMIT)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript limit',
-          );
-        }
+        const {
+          sessionId,
+          cursor: rawCursor,
+          atRecordId: rawAtRecordId,
+          snapshot: rawSnapshot,
+          beforeRecordId: rawBeforeRecordId,
+          direction: rawDirection,
+          limit: rawLimit,
+          flushOnly: rawFlushOnly,
+        } = parseSessionTranscriptParams(params, SESSION_ID_RE);
 
         try {
+          if (rawFlushOnly) {
+            await this.sessions
+              .get(sessionId)
+              ?.getConfig()
+              .getChatRecordingService()
+              ?.flush();
+            return { v: 1, sessionId, events: [], hasMore: false };
+          }
           const readTranscriptPage = async (settings: LoadedSettings) => {
             if (rawDirection === 'backward') {
               await this.sessions
@@ -11029,6 +11615,15 @@ class QwenAgent implements Agent {
               sessionId,
               snapshotSize: error.snapshotSize,
               maxBytes: error.maxBytes,
+              ...(error.dimension !== 'snapshot'
+                ? { dimension: error.dimension }
+                : {}),
+              ...(error.measuredBytes !== undefined
+                ? { measuredBytes: error.measuredBytes }
+                : {}),
+              ...(error.retryable !== undefined
+                ? { retryable: error.retryable }
+                : {}),
             });
           }
           if (error instanceof SessionTranscriptPageTooLargeError) {
@@ -11149,6 +11744,15 @@ class QwenAgent implements Agent {
               sessionId,
               snapshotSize: error.snapshotSize,
               maxBytes: error.maxBytes,
+              ...(error.dimension !== 'snapshot'
+                ? { dimension: error.dimension }
+                : {}),
+              ...(error.measuredBytes !== undefined
+                ? { measuredBytes: error.measuredBytes }
+                : {}),
+              ...(error.retryable !== undefined
+                ? { retryable: error.retryable }
+                : {}),
             });
           }
           if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -11295,7 +11899,7 @@ class QwenAgent implements Agent {
             ...this.getActiveSessions().map((session) => session.getConfig()),
           ].filter(
             (config) =>
-              normalizeProjectRoot(this.sessionWorkspaceRoot(config)) ===
+              normalizeProjectRoot(sessionWorkspaceRoot(config)) ===
               decisionRoot,
           ),
         );
@@ -11898,7 +12502,10 @@ class QwenAgent implements Agent {
         // toggles applied since this ACP child booted. Reads need the
         // union (User + System + Workspace); writes target Workspace only.
         try {
-          const fresh = loadSettings(config.getTargetDir());
+          const fresh = loadFreshSettingsForWorkspace(
+            this.config.getTargetDir(),
+            config.getTargetDir(),
+          );
           const mergedDisabled = fresh.merged.tools?.disabled;
           // Detect and stderr-log malformed `tools.disabled` before
           // clearing so a misconfigured settings file is loud.
@@ -12095,7 +12702,10 @@ class QwenAgent implements Agent {
         }
 
         if (action === 'enable') {
-          const settings = loadSettings(config.getTargetDir());
+          const settings = loadFreshSettingsForWorkspace(
+            this.config.getTargetDir(),
+            config.getTargetDir(),
+          );
           let settingsChanged = false;
           for (const scope of [SettingScope.User, SettingScope.Workspace]) {
             const scopeSettings = settings.forScope(scope).settings;
@@ -12132,7 +12742,10 @@ class QwenAgent implements Agent {
         }
 
         if (action === 'disable') {
-          const settings = loadSettings(config.getTargetDir());
+          const settings = loadFreshSettingsForWorkspace(
+            this.config.getTargetDir(),
+            config.getTargetDir(),
+          );
           const userSettings = settings.forScope(SettingScope.User).settings;
           const workspaceSettings = settings.forScope(
             SettingScope.Workspace,
@@ -12309,6 +12922,7 @@ class QwenAgent implements Agent {
       case SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart: {
         const requestId = params['requestId'];
         const prompt = params['prompt'];
+        const options = parseWorkspaceGenerationOptions(params);
         if (typeof requestId !== 'string' || requestId.length === 0) {
           throw RequestError.invalidParams(
             undefined,
@@ -12319,7 +12933,8 @@ class QwenAgent implements Agent {
           typeof prompt !== 'string' ||
           !prompt.trim() ||
           Buffer.byteLength(prompt, 'utf8') > GENERATION_MAX_PROMPT_BYTES ||
-          params['purpose'] !== 'text'
+          params['purpose'] !== 'text' ||
+          !options
         ) {
           throw RequestError.invalidParams(
             undefined,
@@ -12351,6 +12966,7 @@ class QwenAgent implements Agent {
             prompt.trim(),
             signal,
             emit,
+            options,
           );
           return { requestId, ...result };
         } finally {
@@ -12557,7 +13173,10 @@ class QwenAgent implements Agent {
             (temporaryConfig = await this.newSessionConfig(
               targetCwd,
               [],
-              loadSettings(targetCwd),
+              loadFreshSettingsForWorkspace(
+                this.config.getTargetDir(),
+                targetCwd,
+              ),
               undefined,
               targetSessionId,
               true,
@@ -12660,7 +13279,11 @@ class QwenAgent implements Agent {
       }
       case SERVE_CONTROL_EXT_METHODS.sessionTitle: {
         const sessionId = params['sessionId'];
-        const displayName = params['displayName'];
+        const initial =
+          params['displayName'] === undefined &&
+          params['initialDisplayName'] !== undefined;
+        const displayName =
+          params[initial ? 'initialDisplayName' : 'displayName'];
         const titleSource = params['titleSource'];
         if (typeof sessionId !== 'string' || sessionId.length === 0) {
           throw RequestError.invalidParams(
@@ -12682,11 +13305,15 @@ class QwenAgent implements Agent {
         }
         const session = this.sessionOrThrow(sessionId);
         const source =
-          titleSource === 'auto' ? ('auto' as const) : ('manual' as const);
+          initial || titleSource === 'auto'
+            ? ('auto' as const)
+            : ('manual' as const);
         const recording = session.getConfig().getChatRecordingService();
         let ok = false;
         if (recording) {
-          ok = await recording.recordCustomTitle(displayName, source);
+          ok = initial
+            ? await recording.recordInitialTitle(displayName)
+            : await recording.recordCustomTitle(displayName, source);
         }
         return { sessionId, displayName, titleSource: source, persisted: ok };
       }
@@ -12874,6 +13501,8 @@ class QwenAgent implements Agent {
         );
         return { sessionId, persisted: transcript.length };
       }
+      case SERVE_CONTROL_EXT_METHODS.sessionModelUsage:
+        return handleSessionModelUsage(params, this.sessionOrThrow.bind(this));
       case SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification: {
         const sessionId = params['sessionId'];
         const displayText = params['displayText'];
@@ -13085,7 +13714,21 @@ class QwenAgent implements Agent {
             'Invalid session close cancellation reason',
           );
         }
+        const operationId = params['retirementOperationId'];
+        if (
+          operationId !== undefined &&
+          (typeof operationId !== 'string' ||
+            operationId.length !== 36 ||
+            params['requireFlush'] !== true ||
+            params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] !== true ||
+            cancelReason !== undefined)
+        )
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid strict retirement request',
+          );
         const outcome = await this.closeStoredSession(sessionId, {
+          retirement: operationId !== undefined,
           ...(cancelReason === 'user' ? { cancelReason } : {}),
           requireFlush: params['requireFlush'] === true,
           onlyIfUnheld: params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
@@ -13095,9 +13738,17 @@ class QwenAgent implements Agent {
         });
         // `holds` rides along only on a refusal, so the response every existing
         // caller already parses keeps its exact shape.
-        return outcome.closed
-          ? { sessionId, closed: true }
-          : { sessionId, closed: false, holds: outcome.holds };
+        return {
+          sessionId,
+          closed: outcome.closed,
+          ...(outcome.closed ? {} : { holds: outcome.holds }),
+          ...(outcome.retirementUnavailable
+            ? { retirementUnavailable: true }
+            : {}),
+          ...(operationId === undefined
+            ? {}
+            : { retirementOperationId: operationId }),
+        };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionCd: {
         const sessionId = params['sessionId'];
@@ -13316,6 +13967,10 @@ class QwenAgent implements Agent {
             );
           }
           const relativeTarget = path.relative(canonicalRoot, canonicalPath);
+          // The shared escape test keeps this gate consistent with the other
+          // containment sites. Conversation directories are system-named
+          // `conversation-<sha256 hex>`; the escape test also covers the generic
+          // managed-relocation branch, which admits any owner-only direct child.
           if (
             !isOwnerOnlyDirectory(targetBefore) ||
             !isOwnerOnlyDirectory(targetAfter) ||
@@ -13330,8 +13985,7 @@ class QwenAgent implements Agent {
                   conversationDirectoryExpectation.child,
                 ))) ||
             relativeTarget.length === 0 ||
-            relativeTarget.startsWith('..') ||
-            path.isAbsolute(relativeTarget) ||
+            !isContainedRelative(relativeTarget) ||
             relativeTarget.includes(path.sep)
           ) {
             if (conversationDirectoryExpectation !== undefined) {
@@ -13386,7 +14040,7 @@ class QwenAgent implements Agent {
           const contained = containmentRoots.some((root: unknown) => {
             if (typeof root !== 'string') return false;
             const rel = path.relative(root, canonicalPath);
-            return !rel.startsWith('..') && !path.isAbsolute(rel);
+            return isContainedRelative(rel);
           });
           if (!contained) {
             if (conversationDirectoryExpectation !== undefined) {
@@ -13941,7 +14595,7 @@ class QwenAgent implements Agent {
           ),
         ]);
         try {
-          const emit = async (event: GenerationEvent) => {
+          const emit = async (event: BtwGenerationEvent) => {
             await this.connection.extNotification(
               'qwen/notify/session/generation/event',
               { v: 1, sessionId, requestId, event },
@@ -14122,6 +14776,19 @@ class QwenAgent implements Agent {
 
         return { sessionId, description, launched: true };
       }
+      case SERVE_CONTROL_EXT_METHODS.sessionModRow: {
+        const sessionId = params['sessionId'];
+        if (typeof sessionId !== 'string' || sessionId.length === 0) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid or missing sessionId',
+          );
+        }
+        return await this.sessionOrThrow(sessionId).askModRow(
+          params['component'],
+          params['props'],
+        );
+      }
       case SERVE_CONTROL_EXT_METHODS.sessionShellHistory: {
         const sessionId = params['sessionId'];
         if (typeof sessionId !== 'string' || sessionId.length === 0) {
@@ -14167,16 +14834,30 @@ class QwenAgent implements Agent {
             'Invalid or missing taskId',
           );
         }
+        const source = params['source'];
+        if (source !== undefined && source !== 'cron' && source !== 'wakeup') {
+          throw RequestError.invalidParams(
+            undefined,
+            'source must be "cron" or "wakeup"',
+          );
+        }
         const taskKind = params['taskKind'];
         if (
           taskKind !== 'agent' &&
           taskKind !== 'shell' &&
           taskKind !== 'monitor' &&
-          taskKind !== 'workflow'
+          taskKind !== 'workflow' &&
+          taskKind !== 'cron'
         ) {
           throw RequestError.invalidParams(
             undefined,
-            'taskKind must be "agent", "shell", "monitor", or "workflow"',
+            'taskKind must be "agent", "shell", "monitor", "workflow", or "cron"',
+          );
+        }
+        if (taskKind !== 'cron' && source !== undefined) {
+          throw RequestError.invalidParams(
+            undefined,
+            'source is valid only for taskKind "cron"',
           );
         }
         debugLogger.info(
@@ -14282,6 +14963,55 @@ class QwenAgent implements Agent {
             );
             return { cancelled: true, status: task.status };
           }
+          case 'cron': {
+            if (!config.isCronEnabled?.()) {
+              return { cancelled: false, reason: 'disabled' };
+            }
+            const scheduler = config.getCronScheduler?.();
+            const candidates =
+              scheduler
+                ?.list?.()
+                .filter(
+                  (item) =>
+                    item.id === taskId &&
+                    (source === undefined ||
+                      (source === 'wakeup'
+                        ? item.cronExpr === '@wakeup'
+                        : item.cronExpr !== '@wakeup')),
+                ) ?? [];
+            const job =
+              candidates.find((item) => !item.durable) ??
+              candidates.find((item) => item.durable);
+            if (!job) {
+              debugLogger.info(
+                `sessionTaskCancel skipped sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} source=${source ?? 'legacy'} reason=not_found`,
+              );
+              return { cancelled: false, reason: 'not_found' };
+            }
+            if (job.durable) {
+              debugLogger.info(
+                `sessionTaskCancel skipped sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} source=${source ?? 'legacy'} reason=not_session_scoped`,
+              );
+              return { cancelled: false, reason: 'not_session_scoped' };
+            }
+            if (
+              source === undefined &&
+              candidates.filter((item) => !item.durable).length > 1
+            ) {
+              return { cancelled: false, reason: 'ambiguous' };
+            }
+            const deleted =
+              job.cronExpr === '@wakeup'
+                ? scheduler!.cancelWakeup(taskId)
+                : scheduler!.cancelSessionCron(taskId);
+            if (deleted && job.cronExpr === '@wakeup') {
+              this.activeWorkReporter?.notifyChanged();
+            }
+            debugLogger.info(
+              `sessionTaskCancel completed sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} deleted=${deleted}`,
+            );
+            return { cancelled: deleted };
+          }
           default: {
             const exhaustive: never = taskKind;
             throw new Error(`Unhandled task kind: ${exhaustive}`);
@@ -14344,6 +15074,8 @@ class QwenAgent implements Agent {
               ? getWorkflowTaskMutationKey(config, taskId, 'script')
               : getWorkflowTaskMutationKey(config, taskId);
         if (action === 'delete-history') {
+          // Recovery treats a held mutation lock as a live run.
+          await claimInterruptedWorkflowRun(config, taskId);
           const attempt = await tryWithWorkflowTaskMutation(
             mutationClaim,
             async () => {
@@ -14706,6 +15438,15 @@ class QwenAgent implements Agent {
                 sessionId,
                 snapshotSize: error.snapshotSize,
                 maxBytes: error.maxBytes,
+                ...(error.dimension !== 'snapshot'
+                  ? { dimension: error.dimension }
+                  : {}),
+                ...(error.measuredBytes !== undefined
+                  ? { measuredBytes: error.measuredBytes }
+                  : {}),
+                ...(error.retryable !== undefined
+                  ? { retryable: error.retryable }
+                  : {}),
               });
             }
             if (error instanceof SessionTranscriptPageTooLargeError) {
@@ -14723,6 +15464,54 @@ class QwenAgent implements Agent {
           cwd,
           readSettledTurnResult,
         );
+      }
+      case SERVE_CONTROL_EXT_METHODS.sessionFeedback: {
+        const sessionId = params['sessionId'];
+        if (typeof sessionId !== 'string' || sessionId.length === 0) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid or missing sessionId',
+          );
+        }
+        const promptId = params['promptId'];
+        if (typeof promptId !== 'string' || promptId.length === 0) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid or missing promptId',
+          );
+        }
+        const rating = params['rating'];
+        if (rating !== 'up' && rating !== 'down') {
+          throw RequestError.invalidParams(
+            undefined,
+            "`rating` must be 'up' or 'down'",
+          );
+        }
+        const session = this.sessionOrThrow(sessionId);
+        const config = session.getConfig();
+        const settings = loadSessionSettings(
+          this.config.getTargetDir(),
+          sessionWorkspaceRoot(config),
+        );
+        if (settings.merged.ui?.enableUserFeedback === false) {
+          return { recorded: false };
+        }
+        // Explicit enum mapping: the TUI dialog casts its option ordinals
+        // (GOOD:1, BAD:2, FINE:3) straight into this BAD=1/FINE=2/GOOD=3
+        // enum, rotating every rating. Never reuse that cast here.
+        const mappedRating =
+          rating === 'up' ? UserFeedbackRating.GOOD : UserFeedbackRating.BAD;
+        logUserFeedback(
+          config,
+          new UserFeedbackEvent(
+            config.getSessionId(),
+            mappedRating,
+            config.getModel(),
+            config.getApprovalMode(),
+            promptId,
+          ),
+        );
+        return { recorded: true };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionContinue: {
         const sessionId = params['sessionId'];
@@ -14946,8 +15735,12 @@ class QwenAgent implements Agent {
         // same-id copy under the wrong root.
         const success = await this.runWithPinnedRuntimeBaseDirForRequest(
           cwd,
-          async () => {
-            const sessionService = new SessionService(cwd);
+          async (requestSettings) => {
+            const worktreeRoot = requestSettings?.merged?.worktree?.root;
+            const sessionService =
+              worktreeRoot !== undefined
+                ? new SessionService(cwd, { worktreeRoot })
+                : new SessionService(cwd);
             return sessionService.removeSession(sessionId);
           },
         );
@@ -14996,8 +15789,12 @@ class QwenAgent implements Agent {
         // Per-request settings for the same reason as deleteSession above.
         const success = await this.runWithPinnedRuntimeBaseDirForRequest(
           cwd,
-          async () => {
-            const sessionService = new SessionService(cwd);
+          async (requestSettings) => {
+            const worktreeRoot = requestSettings?.merged?.worktree?.root;
+            const sessionService =
+              worktreeRoot !== undefined
+                ? new SessionService(cwd, { worktreeRoot })
+                : new SessionService(cwd);
             return sessionService.renameSession(sessionId, title);
           },
         );
@@ -15276,7 +16073,7 @@ class QwenAgent implements Agent {
           const config = liveSession.getConfig();
           await this.assertLiveSessionScope(
             config,
-            loadSettingsCached(cwd),
+            loadSessionSettings(this.config.getTargetDir(), cwd),
             cwd,
           );
           const recording = config.getChatRecordingService();
@@ -15289,8 +16086,12 @@ class QwenAgent implements Agent {
         } else {
           sessionData = await this.runWithPinnedRuntimeBaseDirForRequest(
             cwd,
-            async () => {
-              const sessionService = new SessionService(cwd);
+            async (requestSettings) => {
+              const worktreeRoot = requestSettings?.merged?.worktree?.root;
+              const sessionService =
+                worktreeRoot !== undefined
+                  ? new SessionService(cwd, { worktreeRoot })
+                  : new SessionService(cwd);
               return sessionService.loadSession(sessionId);
             },
           );
@@ -15529,7 +16330,7 @@ class QwenAgent implements Agent {
       }
       case 'qwen/settings/getCore': {
         const settingsCwd = this.settingsCwdFor(requestedCwd, params);
-        const settings = this.loadRequestSettings(settingsCwd);
+        const settings = loadRequestSettings(settingsCwd);
         this.adoptRequestSettings(settings, settingsCwd);
         return this.buildCoreSettings(settings, settingsCwd);
       }
@@ -15545,7 +16346,7 @@ class QwenAgent implements Agent {
           );
         }
         const settingsCwd = this.settingsCwdFor(requestedCwd, params);
-        const settings = this.loadRequestSettings(settingsCwd);
+        const settings = loadRequestSettings(settingsCwd);
         const settingKey = key as QwenCoreSettingKey;
         const normalizedValue = normalizeCoreSettingValue(
           settingKey,
@@ -15598,7 +16399,7 @@ class QwenAgent implements Agent {
         // here would be listed nowhere and applied never. Session-aware
         // resolution returns only once those routes share the coordinate.
         const settingsCwd = requestedCwd || this.config.getTargetDir();
-        const settings = this.loadRequestSettings(settingsCwd);
+        const settings = loadRequestSettings(settingsCwd);
         const settingScope = toSettingsScope(params['scope']);
         const scope =
           settingScope === SettingScope.Workspace ? 'workspace' : 'user';
@@ -15629,7 +16430,7 @@ class QwenAgent implements Agent {
         }
         // Workspace-global write, same contract as setMcpServer above.
         const settingsCwd = requestedCwd || this.config.getTargetDir();
-        const settings = this.loadRequestSettings(settingsCwd);
+        const settings = loadRequestSettings(settingsCwd);
         const settingScope = toSettingsScope(params['scope']);
         const scope =
           settingScope === SettingScope.Workspace ? 'workspace' : 'user';
@@ -15651,12 +16452,11 @@ class QwenAgent implements Agent {
         // bootstrap Config's live hook registry, so a session-scoped write
         // would diverge from what is reported and applied.
         const settingsCwd = requestedCwd || this.config.getTargetDir();
-        const settings = this.loadRequestSettings(settingsCwd);
+        const settings = loadRequestSettings(settingsCwd);
         const settingScope = toSettingsScope(params['scope']);
-        const scope =
-          settingScope === SettingScope.Workspace ? 'workspace' : 'user';
-        const existing = readScopeSettings(settings, scope);
-        const hooksRoot = { ...toRecord(existing['hooks']) };
+        const hooksRoot = {
+          ...toRecord(settings.forScope(settingScope).originalSettings.hooks),
+        };
         const eventHooks = Array.isArray(hooksRoot[event])
           ? [...(hooksRoot[event] as unknown[])]
           : [];
@@ -15688,8 +16488,8 @@ class QwenAgent implements Agent {
         }
         hooksRoot[event] = eventHooks;
         settings.setValue(settingScope, 'hooks', hooksRoot);
-        // `setValue` already persisted to disk and recomputed the in-memory
-        // merged view, so reloading from disk here is redundant I/O.
+        // The saved block is raw. Restore the resolved view before adopting it.
+        settings.reloadScopeFromDisk(settingScope);
         this.adoptRequestSettings(settings, settingsCwd);
         return this.buildCoreSettings(settings, settingsCwd);
       }
@@ -15708,12 +16508,11 @@ class QwenAgent implements Agent {
         }
         // Workspace-global write, same contract as setHook above.
         const settingsCwd = requestedCwd || this.config.getTargetDir();
-        const settings = this.loadRequestSettings(settingsCwd);
+        const settings = loadRequestSettings(settingsCwd);
         const settingScope = toSettingsScope(params['scope']);
-        const scope =
-          settingScope === SettingScope.Workspace ? 'workspace' : 'user';
-        const existing = readScopeSettings(settings, scope);
-        const hooksRoot = { ...toRecord(existing['hooks']) };
+        const hooksRoot = {
+          ...toRecord(settings.forScope(settingScope).originalSettings.hooks),
+        };
         const eventHooks = Array.isArray(hooksRoot[event])
           ? [...(hooksRoot[event] as unknown[])]
           : [];
@@ -15726,8 +16525,7 @@ class QwenAgent implements Agent {
         eventHooks.splice(index, 1);
         hooksRoot[event] = eventHooks;
         settings.setValue(settingScope, 'hooks', hooksRoot);
-        // `setValue` already persisted to disk and recomputed the in-memory
-        // merged view, so reloading from disk here is redundant I/O.
+        settings.reloadScopeFromDisk(settingScope);
         this.adoptRequestSettings(settings, settingsCwd);
         return this.buildCoreSettings(settings, settingsCwd);
       }
@@ -15750,11 +16548,10 @@ class QwenAgent implements Agent {
         // Workspace-global write: the workspaceExtensions status route
         // reports the bootstrap workspace, same contract as setMcpServer.
         const settingsCwd = requestedCwd || this.config.getTargetDir();
-        const settings = this.loadRequestSettings(settingsCwd);
+        const settings = loadRequestSettings(settingsCwd);
         const extensionManager = new ExtensionManager({
           workspaceDir: settingsCwd,
-          isWorkspaceTrusted:
-            isWorkspaceTrusted(settings.merged).isTrusted ?? true,
+          isWorkspaceTrusted: settings.isTrusted,
           locale: getCurrentLanguage(),
         });
         await extensionManager.refreshCache();
@@ -15768,12 +16565,22 @@ class QwenAgent implements Agent {
           toSettingsScope(params['scope']) === SettingScope.Workspace
             ? ExtensionSettingScope.WORKSPACE
             : ExtensionSettingScope.USER;
+        if (
+          extScope === ExtensionSettingScope.WORKSPACE &&
+          !settings.isTrusted
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Workspace is not trusted for workspace extension settings',
+          );
+        }
         await updateSetting(
           extension.config,
           extension.id,
           settingKey,
           async () => value,
           extScope,
+          extensionManager.getExtensionSettingsPathOptions(extension),
         );
         // Unlike the sibling core-setting handlers, this persists through
         // `updateSetting` (extension settings store), not `settings.setValue`,
@@ -15893,36 +16700,60 @@ class QwenAgent implements Agent {
           }
           return { configsRefreshed, configsFailed };
         }
-        let subscriptionModels: string[] | undefined;
-        if (
-          merged.security?.auth?.selectedType === AuthType.QWEN_SUBSCRIPTION ||
-          [
-            this.config,
-            ...this.initializingConfigs,
-            ...Array.from(this.sessions.values(), (session) =>
-              session.getConfig(),
-            ),
-          ].some(
-            (config) =>
-              config.getModelsConfig().getCurrentAuthType() ===
-              AuthType.QWEN_SUBSCRIPTION,
+        const subscriptionModels = merged.modelProviders?.[
+          AuthType.QWEN_SUBSCRIPTION
+        ]
+          ?.filter(
+            (model) =>
+              model.subscriptionChatModel !== false &&
+              !model.imageOnly &&
+              !model.voiceOnly &&
+              !model.fastOnly &&
+              !model.visionOnly &&
+              !model.realtimeOnly,
           )
-        ) {
-          try {
-            const catalog = await this.config.refreshSubscriptionModels();
-            subscriptionModels = catalog.models;
-          } catch {
-            debugLogger.debug(
-              'Subscription catalog refresh failed during provider reload',
-            );
-          }
-          if (reloadRevision !== this.modelProviderReloadRevision)
-            return { configsRefreshed: 0, configsFailed: 0 };
-        }
-        reloadEnvironment(merged, cwd);
+          .map((model) => model.id);
+        // `cwd` is request-supplied, so enforce the boundary here rather than
+        // trusting every reload route to pass a daemon-own cwd.
+        reloadWorkspaceEnvironment(this.config.getTargetDir(), cwd, merged);
         const providerProtocol = merged.providerProtocol ?? {};
         let configsRefreshed = 0;
         let configsFailed = 0;
+        let modelCatalogWarning: string | undefined;
+        let subscriptionCatalogAvailable = false;
+        const subscriptionSession = new QwenSubscriptionSession();
+        const refreshModels =
+          params['refreshModels'] === true && subscriptionSession.isSignedIn();
+        const subscriptionIdentity = subscriptionSession.getIdentity();
+        const canCopyCatalog = () =>
+          refreshModels &&
+          reloadRevision === this.modelProviderReloadRevision &&
+          subscriptionSession.getIdentity() === subscriptionIdentity;
+        if (refreshModels) {
+          try {
+            const catalog = await this.config.refreshSubscriptionModels();
+            subscriptionCatalogAvailable = true;
+            if (catalog.cached)
+              modelCatalogWarning = SUBSCRIPTION_MODELS_CACHED;
+          } catch {
+            modelCatalogWarning = SUBSCRIPTION_MODELS_UNAVAILABLE;
+            debugLogger.debug(
+              'Subscription catalog refresh failed during model selection',
+            );
+          }
+          if (
+            reloadRevision !== this.modelProviderReloadRevision ||
+            subscriptionSession.getIdentity() !== subscriptionIdentity
+          )
+            return { configsRefreshed: 0, configsFailed: 1 };
+        }
+
+        const updateSubscriptionCatalog = (config: Config) => {
+          if (!canCopyCatalog()) return;
+          if (!subscriptionCatalogAvailable)
+            config.invalidateSubscriptionModels();
+          else config.copySubscriptionModelsFrom(this.config);
+        };
 
         const reloadConfig = async (config: Config, id: string) => {
           if (reloadRevision !== this.modelProviderReloadRevision) return;
@@ -15931,6 +16762,7 @@ class QwenAgent implements Agent {
               merged.modelProviders,
               providerProtocol,
             );
+            if (config !== this.config) updateSubscriptionCatalog(config);
             await config.setImageModel(merged.imageModel);
             configsRefreshed += 1;
           } catch {
@@ -15969,6 +16801,7 @@ class QwenAgent implements Agent {
         for (const [id, session] of this.sessions) {
           try {
             await session.reloadModelProvidersFromDisk();
+            updateSubscriptionCatalog(session.getConfig());
             configsRefreshed += 1;
           } catch {
             configsFailed += 1;
@@ -15979,18 +16812,40 @@ class QwenAgent implements Agent {
         return {
           configsRefreshed,
           configsFailed,
+          ...(modelCatalogWarning ? { modelCatalogWarning } : {}),
         };
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceReload: {
+        if (params['modelPreferencesOnly'] === true) {
+          return this.reloadWorkspaceModelPreferences();
+        }
+        if (params['generatedUiOnly'] === true) {
+          return this.reloadGeneratedUiSetting();
+        }
         const oldMerged = structuredClone(this.settings.merged);
 
         this.settings.reloadScopeFromDisk(SettingScope.User);
         this.settings.reloadScopeFromDisk(SettingScope.Workspace);
         const newMerged = this.settings.merged;
 
-        const envResult = reloadEnvironment(newMerged, cwd);
+        const envResult = reloadWorkspaceEnvironment(
+          this.config.getTargetDir(),
+          cwd,
+          newMerged,
+        );
 
         const changed = diffSettingsKeys(oldMerged, newMerged);
+        if (
+          !isDeepStrictEqual(
+            oldMerged.model?.preferences,
+            newMerged.model?.preferences,
+          )
+        ) {
+          this.reloadWorkspaceModelPreferences();
+          const { preferences: _old, ...oldModel } = oldMerged.model ?? {};
+          const { preferences: _new, ...newModel } = newMerged.model ?? {};
+          if (isDeepStrictEqual(oldModel, newModel)) changed.delete('model');
+        }
         const envChanged =
           envResult.updatedKeys.length > 0 || envResult.removedKeys.length > 0;
         const providersChanged =
@@ -16127,15 +16982,14 @@ class QwenAgent implements Agent {
               );
             }
 
-            const newModelName = newMerged.model?.name;
-            if (
-              changed.has('model') &&
-              newModelName &&
-              newModelName !== config.getModel() &&
-              authType
-            ) {
+            const reloadSwitch = resolveHotReloadModelSwitch(
+              changed,
+              newMerged,
+              config,
+            );
+            if (reloadSwitch) {
               try {
-                await config.switchModel(authType, newModelName);
+                await applyHotReloadModelSwitch(config, reloadSwitch);
                 session.reloadReasoningSelection();
               } catch (err) {
                 debugLogger.warn(
@@ -16248,6 +17102,8 @@ class QwenAgent implements Agent {
             skipped.push(sessions[i]![0]);
           }
         }
+
+        await this.reloadGeneratedUiSetting();
 
         return {
           env: envResult,
@@ -16792,6 +17648,7 @@ class QwenAgent implements Agent {
     restoreOptions?: SelectiveSessionRestoreOptions,
     executionEngine?: SessionExecutionEngine,
     startupSubscriptionModel?: string,
+    initialWorkingDir?: string,
   ): Promise<Config> {
     // Transcript replay is the only recording-disabled Config and must remain
     // id-less; it borrows the validated target session context from extMethod.
@@ -16830,6 +17687,7 @@ class QwenAgent implements Agent {
             sessionIdGenerated,
             executionEngine,
             startupSubscriptionModel,
+            initialWorkingDir,
           );
         }),
       );
@@ -16871,12 +17729,21 @@ class QwenAgent implements Agent {
     sessionIdGenerated?: boolean,
     executionEngine?: SessionExecutionEngine,
     startupSubscriptionModel?: string,
+    initialWorkingDir?: string,
   ): Promise<Config> {
     const provisionalWorkspace = isReservedStandaloneSessionSourceType(
       sessionSource?.sourceType,
     );
     const agentHostReadOnly =
       sessionSource?.sourceType === AGENT_HOST_SESSION_SOURCE_TYPE;
+    const useModelPreferences =
+      this.isTrustedManagedParent() &&
+      !this.conversationsRuntimeProvenance &&
+      settings.isTrusted &&
+      !provisionalWorkspace &&
+      !agentHostReadOnly &&
+      executionEngine !== 'managed' &&
+      this.hostExecutionEngine !== 'managed';
     // ACP/IDE-injected servers are session-level: they must outrank a project
     // `.mcp.json` and stay un-gated. Collect them separately and pass them as
     // `sessionMcpServers` (top precedence tier) rather than merging into
@@ -16946,6 +17813,22 @@ class QwenAgent implements Agent {
           : {}),
       },
     };
+    const mcpAppHostSupported =
+      this.clientCapabilities?._meta?.['qwen.mcpAppHost'] === true;
+    const readGeneratedUiStartupSetting =
+      mcpAppHostSupported &&
+      this.isTrustedManagedParent() &&
+      chatRecording !== false &&
+      sessionSource?.sourceType !== 'channel'
+        ? (workspaceTrusted: boolean) => {
+            // Settings can change while the session waits for its extensions.
+            try {
+              return this.readGeneratedUiSettingValue(cwd, workspaceTrusted);
+            } catch {
+              return mergedSettings.experimental.generatedUi;
+            }
+          }
+        : undefined;
 
     const sessionArg =
       resume === true
@@ -17038,16 +17921,31 @@ class QwenAgent implements Agent {
       this.managedToolInvocationGuard ||
         restoreOptions ||
         provisionalWorkspace ||
+        initialWorkingDir ||
         agentHostReadOnly ||
         executionEngine ||
-        workflowAncestorTrustProvider
+        workflowAncestorTrustProvider ||
+        useModelPreferences ||
+        readGeneratedUiStartupSetting
         ? {
+            ...(readGeneratedUiStartupSetting
+              ? { readGeneratedUiStartupSetting }
+              : {}),
+            ...(useModelPreferences
+              ? {
+                  workspaceModelPreferences: true,
+                  modelPreferences: copyModelPreferences(
+                    settings.merged.model?.preferences,
+                  ),
+                }
+              : {}),
             ...(workflowAncestorTrustProvider
               ? { workflowAncestorTrustProvider }
               : {}),
             ...(provisionalWorkspace
               ? { provisionalWorkspace: true as const }
               : {}),
+            ...(initialWorkingDir ? { initialWorkingDir } : {}),
             ...(executionEngine ? { executionEngine } : {}),
             ...(agentHostReadOnly ? { agentHostReadOnly: true as const } : {}),
             // Only the Managed host accepts `managed`: its tools run in the
@@ -17067,13 +17965,16 @@ class QwenAgent implements Agent {
             ...(restoreOptions && sessionId
               ? {
                   sessionRestore: {
-                    projectionSource: (restoreSessionId) =>
-                      new SessionService(cwd, {
+                    projectionSource: (restoreSessionId) => {
+                      const worktreeRoot = settings?.merged?.worktree?.root;
+                      return new SessionService(cwd, {
                         runtimeBaseDir: Storage.getRuntimeBaseDir(),
+                        ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
                       }).readRestoreProjection(
                         restoreSessionId,
                         restoreOptions,
-                      ),
+                      );
+                    },
                   },
                 }
               : {}),
@@ -17085,7 +17986,18 @@ class QwenAgent implements Agent {
       agentHostReadOnly
         ? undefined
         : () => getProjectHooksForApproval(settings),
+      settings.user.path,
     );
+    if (
+      this.isTrustedManagedParent() &&
+      process.env[QWEN_CODE_SERVE_ENV] === '1' &&
+      !provisionalWorkspace &&
+      !agentHostReadOnly
+    ) {
+      config.bindProjectMemoryToWorkspace(
+        this.config.getProjectMemoryOwner().memoryBaseDir,
+      );
+    }
     workflowAncestorTrustSession.config = config;
     // /clear rotates the recording ID while the ACP transport keeps its ID.
     workflowAncestorTrustSession.sessionId = normalizeSessionIdForLookup(
@@ -17105,7 +18017,7 @@ class QwenAgent implements Agent {
     }
     // Only the daemon bridge, whose Web Shell renders MCP Apps, declares this;
     // TUI, headless, editor and channel clients never receive Generated UI.
-    if (this.clientCapabilities?._meta?.['qwen.mcpAppHost'] === true) {
+    if (mcpAppHostSupported) {
       config.setMcpAppHostSupported(true);
     }
     if (chatRecording !== false) {
@@ -17113,6 +18025,7 @@ class QwenAgent implements Agent {
     }
     try {
       this.assertManagedSessionAdmission(executionEngine);
+      initialCwd.assertConfigAllowed(config, initialWorkingDir);
       if (this.isTrustedManagedParent()) {
         // A child carrying the Conversations provenance marker writes through
         // the mandatory session writer lease and may reclaim a provably dead
@@ -17462,7 +18375,9 @@ class QwenAgent implements Agent {
     }
     const selection =
       sessionSelection ??
-      parseReasoningSelection(settings.merged.model?.reasoningEffort);
+      (config.hasWorkspaceModelReasoningPreference?.()
+        ? undefined
+        : parseReasoningSelection(settings.merged.model?.reasoningEffort));
     if (!selection || selection === REASONING_EFFORT_DEFAULT) {
       return;
     }
@@ -17650,14 +18565,22 @@ class QwenAgent implements Agent {
 
   private setupFileSystem(config: Config): void {
     if (!this.clientCapabilities?.fs) return;
-
+    const writeStaging = resolveTrustedSameHostStaging(
+      this.isTrustedManagedParent(),
+      this.clientCapabilities._meta,
+    );
     const acpFileSystemService = new AcpFileSystemService(
       this.connection,
       config.getSessionId(),
       this.clientCapabilities.fs,
       config.getFileSystemService(),
       {
-        localReadRoots: buildAcpLocalReadRoots(config),
+        localReadRoots: () =>
+          Storage.runWithResolvedRuntimeBaseDir(
+            config.getSessionRuntimeBaseDir(),
+            () => buildAcpLocalReadRoots(config),
+          ),
+        ...(writeStaging ? { writeStaging } : {}),
       },
     );
     config.setFileSystemService(acpFileSystemService);
@@ -17964,25 +18887,35 @@ class QwenAgent implements Agent {
     options.signal?.throwIfAborted();
     this.assertManagedSessionAdmission(this.hostExecutionEngine);
     this.assertHostedSessionIdAvailable(sessionId);
-    // A run the previous daemon process was running when it exited has no
-    // snapshot until something claims it; claimed here, it joins the history
-    // this session lists as a failed run.
-    try {
-      await claimInterruptedWorkflowRuns(config);
-    } catch (error) {
-      debugLogger.debug(`Claiming interrupted workflow runs failed: ${error}`);
-    }
-    const workflowHistory = await listWorkflowSnapshots(config);
-    const session = new Session(
+    const session: Session = new Session(
       sessionId,
       config,
       this.connection,
       settings,
       (operation) => this.runExclusiveHistoryMutation(sessionId, operation),
       () => this.activeWorkReporter?.notifyChanged(),
-      workflowHistory,
+      undefined,
       (runId) => this.isWorkflowRunLiveOutsideSession(sessionId, runId),
       (deliveries) => this.expireHostedPeerDeliveries(deliveries),
+      acpModRowSites(this.clientCapabilities),
+      process.env[QWEN_CODE_SERVE_ENV] === '1'
+        ? async (effort) => {
+            if (this.sessions.get(sessionId) !== session) {
+              throw RequestError.invalidParams(undefined, 'Session changed');
+            }
+            const { configOptions, _meta } = await this.setSessionConfigOption({
+              sessionId,
+              configId: 'reasoning_effort',
+              value: effort,
+              _meta: { [SEED_REASONING_DEFAULT_META_KEY]: true },
+            });
+            await session.sendUpdate({
+              sessionUpdate: 'config_option_update',
+              configOptions,
+              ...(_meta ? { _meta } : {}),
+            });
+          }
+        : undefined,
     );
     if (options.deferAutomaticWorkUntilCwdRestore) {
       session.deferAutomaticWorkUntilCwdRestore();
@@ -18020,7 +18953,11 @@ class QwenAgent implements Agent {
               SettingScope.Workspace,
             ]) !== false;
           if (settingsReloaded) {
-            reloadEnvironment(settings.merged, config.getTargetDir());
+            reloadWorkspaceEnvironment(
+              this.config.getTargetDir(),
+              config.getTargetDir(),
+              settings.merged,
+            );
           } else {
             debugLogger.warn(
               'Deferred session settings reload failed; keeping current environment',
@@ -18048,7 +18985,7 @@ class QwenAgent implements Agent {
           await replaySessionHistory();
           await options.beforeStartPostReplayServices?.(session);
           await config.getLlmClient().refreshStartupContextReminder();
-          session.installRewriter();
+          session.installMods();
           config.finalizeSessionRestore?.();
           startNonInteractiveOpenAILogHousekeeping(config, settings);
         },
@@ -18067,8 +19004,11 @@ class QwenAgent implements Agent {
       let forceAuthenticationRefresh =
         options.deferWorkspaceActivation !== true &&
         options.configProviderRevision !== this.modelProviderReloadRevision;
+      const generatedUiStartedEnabled =
+        config.getBundledGeneratedUiStatus?.().enabled === true;
       while (true) {
         const providerReloadRevision = this.modelProviderReloadRevision;
+        const generatedUiReloadRevision = this.generatedUiReloadRevision;
         const previousModelProviders = settings.merged.modelProviders;
         const previousProviderProtocol = settings.merged.providerProtocol;
         const settingsReloaded =
@@ -18092,9 +19032,10 @@ class QwenAgent implements Agent {
         );
         await config.setImageModel(settings.merged.imageModel);
         if (options.deferWorkspaceActivation !== true) {
-          const envReload = reloadEnvironment(
-            settings.merged,
+          const envReload = reloadWorkspaceEnvironment(
+            this.config.getTargetDir(),
             config.getTargetDir(),
+            settings.merged,
           );
           const providerSettingsChanged =
             !isDeepStrictEqual(
@@ -18114,8 +19055,30 @@ class QwenAgent implements Agent {
             await this.ensureAuthenticated(config, settings);
           }
         }
-        if (providerReloadRevision === this.modelProviderReloadRevision) break;
-        forceAuthenticationRefresh = true;
+        if (generatedUiStartedEnabled && settingsReloaded) {
+          const enabled = isGeneratedUiSettingEnabled(
+            settings.merged.experimental?.generatedUi,
+          );
+          if (config.getBundledGeneratedUiStatus().enabled !== enabled) {
+            // Publish without waiting for unrelated MCP servers to finish discovery.
+            const { changed } = await config.applyGeneratedUiSetting(enabled, {
+              deferMcpReconcile: true,
+            });
+            if (changed) await config.getLlmClient().setTools();
+            options.signal?.throwIfAborted();
+          }
+        }
+        if (providerReloadRevision !== this.modelProviderReloadRevision) {
+          forceAuthenticationRefresh = true;
+          continue;
+        }
+        // A concurrent reload cannot update this session until it is published.
+        if (
+          !generatedUiStartedEnabled ||
+          generatedUiReloadRevision === this.generatedUiReloadRevision
+        ) {
+          break;
+        }
       }
       options.beforeSessionPublish?.();
       options.primeSession?.(session);
@@ -18134,6 +19097,11 @@ class QwenAgent implements Agent {
         config.setSessionWorkflowEnabledProvider?.(
           () => this.sessionWorkflowEnabledOverride === true,
         );
+      }
+      if (config.usesWorkspaceModelPreferences?.()) {
+        const model = loadRequestSettings(sessionWorkspaceRoot(config)).merged
+          .model;
+        session.reloadWorkspaceModelPreferences(model);
       }
       this.assertHostedSessionIdAvailable(sessionId);
       this.sessions.set(sessionId, session);
@@ -18204,9 +19172,9 @@ class QwenAgent implements Agent {
         await options.beforeStartPostReplayServices?.(session);
       }
 
-      // Install rewriter AFTER history replay to avoid rewriting historical messages
+      // Install Mods AFTER history replay so they do not hear historical messages
       if (options.deferWorkspaceActivation !== true) {
-        session.installRewriter();
+        session.installMods();
       }
 
       if (options.deferWorkspaceActivation !== true) {
@@ -18438,7 +19406,7 @@ class QwenAgent implements Agent {
     if (!generation) {
       return baseOptions;
     }
-    const currentModelEffort = config.getReasoningEffort?.();
+    const currentModelEffort = getReasoningEffortForDisplay(config);
     const reasoningOverride = config.getReasoningEffortOverride?.();
     const reasoningOverrideValue = reasoningOverride
       ? generation[reasoningOverride.source]?.[reasoningOverride.field]
@@ -18474,6 +19442,7 @@ class QwenAgent implements Agent {
     const gptOverride = getGptReasoningOverrideState(
       generation,
       modelReasoning,
+      config,
     );
     if (
       modelReasoning?.profile &&
@@ -18487,6 +19456,7 @@ class QwenAgent implements Agent {
         ? getGptReasoningOverrideState(
             { ...generation, reasoning: undefined },
             modelReasoning,
+            config,
           )
         : gptOverride;
     const mandatoryUsesDefaultEffort =
@@ -18528,6 +19498,7 @@ class QwenAgent implements Agent {
             thinkingMandatory,
           },
           modelReasoning,
+          getThinkingStrengthForConfig(config),
         )
       : undefined) ?? {
       id: 'reasoning_effort',
@@ -18608,13 +19579,17 @@ class QwenAgent implements Agent {
 
   private buildSelectableModelOptions(config: Config) {
     const currentAuthType = config.getAuthType();
+    const discovered = config.getSubscriptionModelIds?.();
     return buildAcpModelOptions(
       config
         .getAllConfiguredModels()
         .filter(
           (model) =>
-            model.authType !== AuthType.QWEN_OAUTH ||
-            currentAuthType === AuthType.QWEN_OAUTH,
+            (model.authType !== AuthType.QWEN_OAUTH ||
+              currentAuthType === AuthType.QWEN_OAUTH) &&
+            (model.authType !== AuthType.QWEN_SUBSCRIPTION ||
+              !discovered ||
+              discovered.includes(model.id)),
         ),
     );
   }

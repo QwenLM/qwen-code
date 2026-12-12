@@ -7,20 +7,24 @@
 import { describe, expect, it } from 'vitest';
 import type {
   DaemonEvent,
+  DaemonSessionSupportedCommandsStatus,
   DaemonWorkspaceProvidersStatus,
   DaemonWorkspaceSkillsStatus,
 } from '@qwen-code/sdk/daemon';
+import { getCommandDisplayCategory } from '../../utils/commandDisplay.js';
 import {
   applyConfigOptions,
   applySessionConfigContext,
   getConfigOptionsUpdate,
   mapWorkflowMode,
   getPlanExecutionMode,
+  getReplayContextUsage,
   getReplayTokenCount,
   getReplayTokenUsage,
   mapProviderStatus,
   mapSessionContextModels,
   mapReasoningControls,
+  mapSupportedCommands,
   mapWorkspaceSkills,
   selectGoalState,
   selectGoalStateFromRead,
@@ -147,6 +151,74 @@ function applyEvent(
   });
   return next;
 }
+
+it.each(['snapshot', 'update'] as const)(
+  'uses command identity to group session Skills from a %s',
+  (delivery) => {
+    const status = {
+      v: 1,
+      sessionId: 'session-1',
+      availableCommands: [
+        {
+          name: 'project-skill',
+          input: null,
+          _meta: { source: 'skill-dir-command' },
+        },
+        {
+          name: 'extension:review',
+          input: null,
+          _meta: {
+            source: 'plugin-command',
+            isSkill: true,
+            altNames: ['extension-review'],
+          },
+        },
+        {
+          name: 'review',
+          input: null,
+          _meta: { source: 'skill-dir-command', isSkill: false },
+        },
+        {
+          name: 'extension:command',
+          input: null,
+          _meta: { source: 'plugin-command' },
+        },
+        { name: 'help', input: null, _meta: { source: 'builtin-command' } },
+      ],
+      availableSkills: ['project-skill', 'review', 'help', 'catalog-only'],
+    } satisfies DaemonSessionSupportedCommandsStatus;
+
+    const { commands } =
+      delivery === 'snapshot'
+        ? mapSupportedCommands(status)
+        : applyEvent(
+            { status: 'connected' },
+            availableCommandsEvent(
+              status.availableCommands,
+              status.availableSkills,
+            ),
+          );
+
+    expect(
+      commands?.map((command) => [
+        command.name,
+        getCommandDisplayCategory(command),
+        command.source,
+      ]),
+    ).toEqual([
+      ['project-skill', 'skill', 'skill-dir-command'],
+      ['extension:review', 'skill', 'plugin-command'],
+      ['review', 'custom', 'skill-dir-command'],
+      ['extension:command', 'custom', 'plugin-command'],
+      ['help', 'system', 'builtin-command'],
+      ['catalog-only', 'skill', undefined],
+    ]);
+    expect(
+      commands?.find((command) => command.name === 'extension:review')
+        ?.altNames,
+    ).toEqual(['extension-review']);
+  },
+);
 
 function usageEvent(
   id: number,
@@ -606,6 +678,93 @@ describe('getReplayTokenCount', () => {
   });
 });
 
+describe('usage_update context window mapping', () => {
+  const usageUpdateEvent = (
+    id: number,
+    fields: Record<string, unknown>,
+    meta?: Record<string, unknown>,
+  ): DaemonEvent =>
+    ({
+      id,
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'usage_update',
+          ...fields,
+          ...(meta ? { _meta: meta } : {}),
+        },
+      },
+    }) as unknown as DaemonEvent;
+
+  it('restores latest main-session used and size from replay usage_update and skips subagents', () => {
+    expect(
+      getReplayContextUsage([
+        usageUpdateEvent(1, { used: 12_906, size: 1_000_000 }),
+        usageUpdateEvent(2, { used: 12_932, size: 1_000_000 }),
+        usageUpdateEvent(
+          3,
+          { used: 500, size: 128_000 },
+          { parentToolCallId: 'sub-1' },
+        ),
+      ]),
+    ).toEqual({ tokenCount: 12_932, contextWindow: 1_000_000 });
+  });
+
+  it('restores context usage across turn_complete and partial replay updates', () => {
+    const usageUpdate = usageUpdateEvent(1, { used: 12_000, size: 64_000 });
+    const turnComplete = {
+      id: 2,
+      v: 1,
+      type: 'turn_complete',
+      promptId: 'turn_1',
+      data: {
+        stopReason: 'end_turn',
+        _meta: { usageUpdate: { used: 16_000, size: 80_000 } },
+      },
+    } as unknown as DaemonEvent;
+
+    expect(getReplayContextUsage([usageUpdate, turnComplete])).toEqual({
+      tokenCount: 16_000,
+      contextWindow: 80_000,
+    });
+    expect(
+      getReplayContextUsage([
+        usageUpdate,
+        turnComplete,
+        usageUpdateEvent(3, { used: 18_000 }),
+      ]),
+    ).toEqual({ tokenCount: 18_000, contextWindow: 80_000 });
+  });
+
+  it('updates connection tokenCount and contextWindow on live usage_update', () => {
+    const next = applyEvent(
+      { status: 'connected', workspaceCwd: '/workspace' },
+      usageUpdateEvent(10, { used: 12_932, size: 1_000_000 }),
+    );
+    expect(next.tokenCount).toBe(12_932);
+    expect(next.contextWindow).toBe(1_000_000);
+  });
+
+  it('updates connection tokenCount and contextWindow from turn_complete _meta.usageUpdate', () => {
+    const next = applyEvent(
+      { status: 'connected', workspaceCwd: '/workspace' },
+      {
+        id: 7,
+        v: 1,
+        type: 'turn_complete',
+        promptId: 'turn_1',
+        data: {
+          stopReason: 'end_turn',
+          _meta: { usageUpdate: { used: 15_400, size: 1_000_000 } },
+        },
+      } as unknown as DaemonEvent,
+    );
+    expect(next.tokenCount).toBe(15_400);
+    expect(next.contextWindow).toBe(1_000_000);
+  });
+});
+
 describe('mapWorkspaceSkills', () => {
   it('returns empty commands and skills for undefined status', () => {
     expect(mapWorkspaceSkills(undefined)).toEqual({ commands: [], skills: [] });
@@ -652,6 +811,7 @@ describe('mapWorkspaceSkills', () => {
       {
         name: 'review',
         description: 'Review a GitHub pull request',
+        displayCategory: 'skill',
         argumentHint: '<pr-number>',
         raw: {
           name: 'review',
@@ -663,6 +823,7 @@ describe('mapWorkspaceSkills', () => {
       {
         name: 'deep-research',
         description: '',
+        displayCategory: 'skill',
         raw: {
           name: 'deep-research',
           description: '',
@@ -1650,6 +1811,41 @@ describe('Plan connection state', () => {
     },
   );
 
+  it('ignores approval_mode_changed targeting another session', () => {
+    const current = {
+      status: 'connected' as const,
+      sessionId: 'sess-b',
+      currentMode: 'plan',
+      planExecutionMode: 'default',
+    };
+    const next = applyEvent(current, {
+      id: 1,
+      v: 1,
+      type: 'approval_mode_changed',
+      data: {
+        sessionId: 'sess-a',
+        previous: 'default',
+        next: 'yolo',
+        persisted: true,
+      },
+    });
+    expect(next).toBe(current);
+
+    const matching = applyEvent(current, {
+      id: 2,
+      v: 1,
+      type: 'approval_mode_changed',
+      data: {
+        sessionId: 'sess-b',
+        previous: 'plan',
+        next: 'auto-edit',
+        persisted: false,
+      },
+    });
+    expect(matching.currentMode).toBe('auto-edit');
+    expect(matching.planExecutionMode).toBeUndefined();
+  });
+
   it('reads execution permission only while the context is in Plan', () => {
     const context = {
       v: 1 as const,
@@ -1862,6 +2058,19 @@ describe('Workflow mode configuration', () => {
       } as DaemonEvent;
       expect(getConfigOptionsUpdate(event)).toEqual({
         configOptions: update.configOptions,
+      });
+      const persistedUpdate = {
+        ...update,
+        _meta: { 'qwenCode/reasoningSelectionPersisted': true },
+      };
+      expect(
+        getConfigOptionsUpdate({
+          ...event,
+          data: wrapped ? { update: persistedUpdate } : persistedUpdate,
+        } as DaemonEvent),
+      ).toEqual({
+        configOptions: update.configOptions,
+        reasoningPersisted: true,
       });
       expect(
         getConfigOptionsUpdate({

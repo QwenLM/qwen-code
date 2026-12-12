@@ -15,6 +15,7 @@ import {
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
+  DAEMON_USER_PROMPT_META_KEY,
   SUBMITTED_PROMPT_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
@@ -23,7 +24,7 @@ import {
   registerChannelWorkerPromptAuthorization,
   revokeChannelWorkerPromptAuthorization,
 } from '../channel-worker-prompt-authorization.js';
-import { CHANNEL_DELIVERY_IPC_TIMEOUT_MS } from '../../runtime/channel-delivery-ipc.js';
+import { CHANNEL_DELIVERY_IPC_TIMEOUT_MS } from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
 import { bindSessionPrsFromPromptCommand } from './session-pr-backfill.js';
@@ -131,6 +132,7 @@ describe('classifyPromptRequest', () => {
           [DAEMON_PROMPT_DISPLAY_TEXT_META_KEY]: 'shown',
           [SUBMITTED_PROMPT_META_KEY]: 'typed',
           [DAEMON_SUBMITTED_PROMPT_META_KEY]: 'typed',
+          [DAEMON_USER_PROMPT_META_KEY]: false,
           kept: 1,
         },
       },
@@ -296,6 +298,22 @@ describe('classifyPromptRequest', () => {
       expect(forwardedBody).toEqual({});
     },
   );
+
+  it('removes the history-recording opt-out from the forwarded request', () => {
+    const prompt = [{ type: 'text', text: 'machine command' }];
+    const body = { prompt, suppressInputHistory: true };
+    const { classification, forwardedBody } = classifyPromptRequest(
+      body,
+      runtime,
+    );
+
+    expect(classification).toEqual({
+      channelPrompt: false,
+      requestedChannelPrompt: false,
+    });
+    expect(forwardedBody).toEqual({ prompt });
+    expect(body).toHaveProperty('suppressInputHistory', true);
+  });
 
   it('drops a display text that is not a string, even from the worker', () => {
     registerChannelWorkerPromptAuthorization('worker-token', '/ws');

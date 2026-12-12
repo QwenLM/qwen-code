@@ -6,7 +6,8 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { gitEnv, NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core';
+import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 const execFileAsync = promisify(execFile);

@@ -10,15 +10,15 @@ import {
   createTranscriptMessageUpdate,
   createTranscriptUsageUpdate,
 } from '@qwen-code/acp-bridge/transcriptReplay';
-import {
-  apiActivityTracker,
-  projectGoalCard,
-  type GoalRecord,
-  type GoalSnapshotV2,
-  type GoalStateCause,
-  type ToolArtifact,
-  type VisionBridgeResult,
+import type {
+  GoalRecord,
+  GoalSnapshotV2,
+  GoalStateCause,
+  ToolArtifact,
+  VisionBridgeResult,
 } from '@qwen-code/qwen-code-core';
+import { apiActivityTracker } from '@qwen-code/qwen-code-core/telemetry/api-activity-tracker.js';
+import { projectGoalCard } from '@qwen-code/qwen-code-core/goals/goal-card.js';
 import { BaseEmitter } from './base-emitter.js';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { HistoryItemGoalStatus } from '../../../ui/types.js';
@@ -96,6 +96,19 @@ export class MessageEmitter extends BaseEmitter {
           reasons,
           stopHookCount,
         },
+      },
+    });
+  }
+
+  async emitStopHookNotice(stopReason: string): Promise<void> {
+    // ACP clients concatenate agent content into the model's answer.
+    await this.sendUpdate({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '' },
+      _meta: {
+        source: 'stop_hook_notice',
+        qwenDiscreteMessage: true,
+        stopReason,
       },
     });
   }

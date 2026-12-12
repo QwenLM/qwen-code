@@ -73,14 +73,15 @@ function renderDialogAtWidth(columns: number) {
     forScope: () => ({ settings: {} }),
   } as unknown as LoadedSettings;
 
+  const mainAreaWidth = Math.min(columns - 4, 100);
   const instance = inkRender(
     // Mirror the app shell: the dialog lives in a content area capped at 100
     // columns, so a wider terminal does not widen the painted row.
-    <Box marginX={2} width={Math.min(columns - 4, 100)}>
+    <Box marginX={2} width={mainAreaWidth}>
       <ConfigContext.Provider value={config}>
         <SettingsContext.Provider value={settings}>
           <KeypressProvider kittyProtocolEnabled={false}>
-            <PermissionsDialog onExit={() => {}} />
+            <PermissionsDialog onExit={() => {}} width={mainAreaWidth} />
           </KeypressProvider>
         </SettingsContext.Provider>
       </ConfigContext.Provider>

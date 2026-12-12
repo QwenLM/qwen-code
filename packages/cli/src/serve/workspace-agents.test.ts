@@ -31,7 +31,7 @@ import {
   createSingleWorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 type RecordedEvent = Omit<BridgeEvent, 'id' | 'v'>;
 

@@ -205,7 +205,6 @@ test('Settings adds a verified computer and returns to Connections @smoke', asyn
   );
 
   const sourceUrl = await gotoSourceShell(page);
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page
     .getByRole('button', { name: 'Settings', exact: true })
     .first()
@@ -237,7 +236,7 @@ test('Settings adds a verified computer and returns to Connections @smoke', asyn
       // Verification and return each reload the shell before the marker clears.
       { timeout: 30_000 },
     )
-    .toBe(new URL('/settings', sourceUrl).href);
+    .toBe(new URL('/settings?category=Connections', sourceUrl).href);
   await expect(
     page
       .getByRole('navigation', { name: 'Settings' })

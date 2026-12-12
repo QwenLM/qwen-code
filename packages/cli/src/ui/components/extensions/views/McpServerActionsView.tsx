@@ -8,20 +8,21 @@ import { useState, useCallback, useEffect } from 'react';
 import { Text } from 'ink';
 import { theme } from '../../../semantic-colors.js';
 import { t } from '../../../../i18n/index.js';
+import type { Config } from '@qwen-code/qwen-code-core';
 import {
-  type Config,
   getMCPServerStatus,
   removeMCPServerStatus,
   addMCPStatusChangeListener,
   removeMCPStatusChangeListener,
-  mcpServerRequiresOAuth,
   MCPServerStatus,
-  DiscoveredMCPTool,
-  MCPOAuthTokenStorage,
-  createDebugLogger,
-  matchesAnyServerPattern,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
+import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { loadSettings, SettingScope } from '../../../../config/settings.js';
+import { getDisplayMcpServerConfig } from '../../../../config/mcpServers.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
 import { ServerDetailStep } from '../../mcp/steps/ServerDetailStep.js';
 import { ToolListStep } from '../../mcp/steps/ToolListStep.js';
@@ -135,6 +136,11 @@ export const McpServerActionsView = ({
         status,
         source,
         config: serverConfig,
+        displayConfig: getDisplayMcpServerConfig(
+          config,
+          serverName,
+          serverConfig,
+        ),
         toolCount: serverTools.length,
         invalidToolCount: serverTools.filter((x) => !x.name || !x.description)
           .length,

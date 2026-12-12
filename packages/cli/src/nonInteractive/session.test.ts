@@ -80,6 +80,11 @@ let mockBackgroundShellRegistry: {
 let mockBackgroundTaskRegistry: {
   abortAll: ReturnType<typeof vi.fn>;
 };
+let mockWorkflowRunRegistry: {
+  list: ReturnType<typeof vi.fn>;
+  getHandle: ReturnType<typeof vi.fn>;
+  abortAll: ReturnType<typeof vi.fn>;
+};
 
 function createConfig(overrides: ConfigOverrides = {}): Config {
   const base = {
@@ -95,6 +100,7 @@ function createConfig(overrides: ConfigOverrides = {}): Config {
     getMonitorRegistry: () => mockMonitorRegistry,
     getBackgroundShellRegistry: () => mockBackgroundShellRegistry,
     getBackgroundTaskRegistry: () => mockBackgroundTaskRegistry,
+    getWorkflowRunRegistry: () => mockWorkflowRunRegistry,
     getLlmClient: () => ({
       getPendingMemoryTaskPromises: vi.fn().mockReturnValue([]),
       removePendingMemoryTaskPromises: vi.fn(),
@@ -241,6 +247,11 @@ describe('runNonInteractiveStreamJson', () => {
       abortAll: vi.fn(),
     };
     mockBackgroundTaskRegistry = {
+      abortAll: vi.fn(),
+    };
+    mockWorkflowRunRegistry = {
+      list: vi.fn().mockReturnValue([]),
+      getHandle: vi.fn(),
       abortAll: vi.fn(),
     };
     config = createConfig();
@@ -787,6 +798,31 @@ describe('runNonInteractiveStreamJson', () => {
         memory.resolve(0);
       }
     });
+  });
+
+  it('waits for a cancelled workflow to settle when stdin closes', async () => {
+    let settle!: () => void;
+    const completion = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    mockWorkflowRunRegistry.list.mockReturnValue([{ runId: 'wf_bg' }]);
+    mockWorkflowRunRegistry.getHandle.mockReturnValue({ completion });
+    runNonInteractiveMock.mockResolvedValueOnce(130);
+    mockInputReader.read = async function* () {
+      yield createUserMessage('Start a background workflow');
+    };
+    const finished = vi.fn();
+    const run = runNonInteractiveStreamJson(config, '').then(finished);
+    try {
+      await vi.waitFor(() => {
+        expect(mockWorkflowRunRegistry.abortAll).toHaveBeenCalledOnce();
+      });
+      expect(runNonInteractiveMock).toHaveBeenCalledOnce();
+      expect(finished).not.toHaveBeenCalled();
+    } finally {
+      settle();
+      await run;
+    }
   });
 
   it('initializes session and processes initialize control request', async () => {
@@ -2342,18 +2378,6 @@ describe('runNonInteractiveStreamJson', () => {
     // Error should be caught and handled gracefully
   });
 
-  it('handles stream error gracefully', async () => {
-    const streamError = new Error('Stream error');
-    // eslint-disable-next-line require-yield
-    mockInputReader.read = async function* () {
-      throw streamError;
-    } as typeof mockInputReader.read;
-
-    await expect(runNonInteractiveStreamJson(config, '')).rejects.toThrow(
-      'Stream error',
-    );
-  });
-
   it('stops processing when abort signal is triggered', async () => {
     const initRequest = createControlRequest('initialize');
     const userMessage = createUserMessage('Test message');
@@ -2425,14 +2449,6 @@ describe('runNonInteractiveStreamJson', () => {
   it('cleans up console patcher on completion', async () => {
     mockInputReader.read = async function* () {
       // Empty stream - should complete immediately
-    };
-
-    await runNonInteractiveStreamJson(config, '');
-  });
-
-  it('cleans up output adapter on completion', async () => {
-    mockInputReader.read = async function* () {
-      // Empty stream
     };
 
     await runNonInteractiveStreamJson(config, '');

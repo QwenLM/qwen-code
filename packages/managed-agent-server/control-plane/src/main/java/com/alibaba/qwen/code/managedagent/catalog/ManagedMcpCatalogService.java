@@ -45,6 +45,9 @@ public class ManagedMcpCatalogService {
             ObjectNode server = servers.addObject().put("server_id", record.get("serverId").textValue());
             server.set("server_revision", record.get("serverRevision"));
             server.set("catalog_revision", record.get("catalogRevision"));
+            if (catalog.path("description").isTextual() && !catalog.path("description").asText().isBlank()) {
+                server.put("description", catalog.path("description").asText());
+            }
             for (String kind : new String[] {"tools", "resources", "prompts"}) {
                 ArrayNode capabilities = server.putArray(kind);
                 for (JsonNode capability : catalog.path(kind)) {
