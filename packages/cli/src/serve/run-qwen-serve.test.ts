@@ -100,6 +100,8 @@ import * as dMetrics from '@qwen-code/qwen-code-core/telemetry/daemon-metrics.js
 import * as dTrace from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import * as loopLag from '@qwen-code/qwen-code-core/telemetry/event-loop-lag.js';
 import * as serverModule from './server.js';
+import * as daemonLoggerModule from './daemon-logger.js';
+import { expectWorkflowRuntimeLoggerPropagation } from './workflow-runtime-log.test-helpers.js';
 import * as sharedEnvKeysModule from '../config/shared-env-keys.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
@@ -7673,6 +7675,25 @@ describe('runQwenServe paired execution engines', () => {
       createBridge.mockRestore();
     }
   }
+
+  it.skipIf(process.platform === 'win32')(
+    'propagates the daemon logger to every runtime workflow-history reader',
+    async () => {
+      tmpDir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-workflow-runtime-log-')),
+      );
+      delete process.env['QWEN_RUNTIME_DIR'];
+      vi.stubEnv('QWEN_HOME', path.join(tmpDir, 'qwen-home'));
+      await expectWorkflowRuntimeLoggerPropagation({
+        tmpDir,
+        bootWorkspaceRuntimes,
+        canonicalizeWorkspace,
+        trustedFoldersRuntime,
+        qwenCore,
+        daemonLoggerModule,
+      });
+    },
+  );
 
   it('pairs the startup, added and scratch runtimes from their own factory and storage, changing nothing else', async () => {
     tmpDir = fs.realpathSync(

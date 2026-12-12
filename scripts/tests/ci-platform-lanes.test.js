@@ -513,9 +513,12 @@ it('pins the build-to-shard artifact handoff on both ends', () => {
   // The shards install with QWEN_SKIP_PREPARE and never build packages/*/dist
   // themselves, so the archive must define the tree with the same path list
   // `pack` uses — a local copy that drifts ships a tree nothing tested.
-  const archive = built.get('Archive the built tree').run;
-  expect(archive).toContain('node scripts/ci-build-cache.mjs paths');
-  expect(archive).not.toContain('git ls-files');
+  const archive = built.get('Archive the built tree');
+  expect(archive.env.PACK_OUTCOME).toBe(
+    `\${{ steps.${built.get('Pack the build cache').id}.outcome }}`,
+  );
+  expect(archive.run).toContain('node scripts/ci-build-cache.mjs paths');
+  expect(archive.run).not.toContain('git ls-files');
 
   // Four coupled literals tie the producer to the consumers. Renaming any one
   // fails both shards at unpack after a full build, on the required
