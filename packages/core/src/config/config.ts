@@ -8118,6 +8118,7 @@ export class Config {
       `${this.sessionId}.branch.json`,
       `${this.sessionId}.artifacts.json`,
       `${this.sessionId}.goal.json`,
+      `${this.sessionId}.attribution.json`,
     ].map((fileName) => ({
       from: path.join(oldChatsDir, fileName),
       to: path.join(newChatsDir, fileName),
@@ -8158,9 +8159,7 @@ export class Config {
       oldStorage,
       newStorage,
     )) {
-      if (!fs.existsSync(from)) {
-        continue;
-      }
+      if (!fs.existsSync(from)) continue;
       fs.mkdirSync(path.dirname(to), { recursive: true });
       try {
         this.moveFile(from, to);

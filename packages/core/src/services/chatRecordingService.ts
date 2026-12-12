@@ -82,6 +82,10 @@ import {
   writeSessionArtifactSummarySidecar,
 } from './session-artifact-summary-sidecar.js';
 import {
+  sessionAttributionSidecarPath,
+  writeFencedSessionAttributionSidecar,
+} from './session-attribution-sidecar.js';
+import {
   addPromptUuidToBloom,
   createPromptUuidBloom,
   decodePromptUuidBloom,
@@ -1427,14 +1431,7 @@ export class ChatRecordingService {
   /** Source writes whose durable result and cached value are unresolved. */
   private pendingSourceWrites = 0;
 
-  /**
-   * JSON-serialized form of the most recent attribution snapshot accepted for
-   * recording, used to deduplicate identical writes on every non-retry
-   * turn. Without this, sessions that touch many files would write a
-   * full duplicate of the entire snapshot to the JSONL on every turn,
-   * inflating the on-disk session and making `/resume` slower to
-   * hydrate.
-   */
+  /** JSON form of the last attribution snapshot accepted, for turn dedup. */
   private lastAttributionSnapshotJson: string | undefined;
   private cachedGitBranch:
     | { cwd: string; branch: string | undefined }
@@ -4712,7 +4709,7 @@ export class ChatRecordingService {
         'session_model',
         'session_approval_mode',
         'session_workflow_mode',
-        'attribution_snapshot',
+        ...(this.managedSink ? ['attribution_snapshot'] : []),
       ]);
       const metadata = new Map<string, ChatRecord>();
       for (const record of this.activeBranchRecords.slice(index + 1)) {
@@ -5066,11 +5063,8 @@ export class ChatRecordingService {
         0,
         targetTurnIndex,
       );
-      // The previous attribution snapshot now sits on the abandoned
-      // branch — clear the dedup key so the next snapshot lands on the
-      // active branch and `/resume` can find it. Without this, a
-      // post-rewind identical snapshot would be skipped and the rewound
-      // session would lose all attribution state on restore.
+      // Clear attribution dedup so managed sessions (or legacy sessions without
+      // a sidecar yet) write the post-rewind snapshot on the next turn.
       this.lastAttributionSnapshotJson = undefined;
       // A rewind can leave a deletion anchor off the active branch. A later
       // resume must still allocate new prompt IDs above the deleted turns.
@@ -5676,46 +5670,53 @@ export class ChatRecordingService {
     }
   }
 
-  /**
-   * Records an attribution state snapshot for session persistence.
-   * Called at the start of every non-retry turn so that a resumed session
-   * sees the most recent state including edits made during the prior turn.
-   *
-   * Deduplicates identical successive writes: if the snapshot's JSON
-   * form is byte-identical to the last one we wrote, skip the append.
-   * Without this, sessions that touch many files would write a full
-   * duplicate of the entire snapshot to the JSONL on every turn, even
-   * when nothing changed — inflating session size and slowing /resume.
-   *
-   * Set the dedup key optimistically so synchronous identical calls (common
-   * during a tool-driven turn) dedup correctly. A synchronous setup failure
-   * rolls the key back; an async write failure permanently degrades this
-   * recorder, so the current instance never retries it.
-   */
+  /** Persists the latest attribution snapshot to its sidecar (or managed sink). */
   recordAttributionSnapshot(snapshot: AttributionSnapshot): void {
     let json: string | undefined;
+    const clearDedup = (): void => {
+      if (json !== undefined && this.lastAttributionSnapshotJson === json)
+        this.lastAttributionSnapshotJson = undefined;
+    };
     try {
       this.cachedGitBranch = undefined;
+      if (this.writeFailure || !this.acceptingWrites || this.state !== 'active')
+        return;
       json = JSON.stringify(snapshot);
-      if (json === this.lastAttributionSnapshotJson) {
+      if (json === this.lastAttributionSnapshotJson) return;
+      if (this.managedSink) {
+        this.lastAttributionSnapshotJson = json;
+        this.appendRecord({
+          ...this.createBaseRecord('system'),
+          type: 'system',
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot },
+        });
         return;
       }
-      const record: ChatRecord = {
-        ...this.createBaseRecord('system'),
-        type: 'system',
-        subtype: 'attribution_snapshot',
-        systemPayload: { snapshot },
-      };
-
+      const lease = this.binding?.lease;
+      if (this.writerLeaseRequired && !lease) return;
+      const dir = lease?.transcriptPath
+        ? path.dirname(lease.transcriptPath)
+        : this.ensureChatsDir();
+      const sidecar = sessionAttributionSidecarPath(dir, this.getSessionId());
+      const gen = lease ? undefined : this.captureLegacyArchiveGeneration();
       this.lastAttributionSnapshotJson = json;
-      this.appendRecord(record);
+      this.operationTail = this.operationTail.then(async () => {
+        if (this.writeFailure) return clearDedup();
+        try {
+          await writeFencedSessionAttributionSidecar(
+            sidecar,
+            snapshot,
+            lease,
+            gen,
+          );
+        } catch (error) {
+          clearDedup();
+          debugLogger.error('Error saving attribution snapshot:', error);
+        }
+      });
     } catch (error) {
-      // Synchronous setup failures happen before an async write is queued and
-      // do not degrade the recorder, so roll back the optimistic dedup key to
-      // let the next identical snapshot retry.
-      if (json !== undefined && this.lastAttributionSnapshotJson === json) {
-        this.lastAttributionSnapshotJson = undefined;
-      }
+      clearDedup();
       debugLogger.error('Error saving attribution snapshot:', error);
     }
   }
