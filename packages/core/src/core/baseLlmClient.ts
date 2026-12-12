@@ -923,8 +923,10 @@ export class BaseLlmClient {
     const selector = this.resolveModelSelector(requested.model);
     const requestModel =
       selector?.modelId ?? this.config.getModel() ?? requested.model;
+    const mainModel = this.config.getModel() ?? requested.model;
     const mainGeneratorConfig = this.config.getContentGeneratorConfig();
     const mainAuthType = mainGeneratorConfig?.authType;
+    const mainBaseUrl = mainGeneratorConfig?.baseUrl;
     const mainRetryErrorCodes = mainGeneratorConfig?.retryErrorCodes;
     // An unresolvable selector falls back to the main generator only when
     // its endpoint pin does not point elsewhere; otherwise the shared
@@ -932,7 +934,7 @@ export class BaseLlmClient {
     if (
       (selector === undefined &&
         (requested.baseUrl === undefined ||
-          requested.baseUrl === mainGeneratorConfig?.baseUrl)) ||
+          requested.baseUrl === mainBaseUrl)) ||
       isMainRouteSelector(model, this.config)
     ) {
       // The default URL can be shared by an implicit row and an explicit one.
