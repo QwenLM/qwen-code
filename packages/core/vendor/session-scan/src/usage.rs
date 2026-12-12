@@ -2759,6 +2759,36 @@ enum DiscoveredChatsDir {
     NonUtf8,
 }
 
+// Each worker drains a shared atomic queue. On refusal the caller finishes the
+// unclaimed work alongside any started workers and stops launching outer workers
+// for this phase.
+fn run_usage_worker_pool_with<'env, F, S>(worker_count: usize, worker: F, mut spawn: S)
+where
+    F: FnOnce() + Copy + Send + 'env,
+    S: for<'scope> FnMut(
+        &'scope thread::Scope<'scope, 'env>,
+        F,
+    ) -> io::Result<thread::ScopedJoinHandle<'scope, ()>>,
+{
+    thread::scope(|scope| {
+        for _ in 0..worker_count {
+            if spawn(scope, worker).is_err() {
+                worker();
+                break;
+            }
+        }
+    });
+}
+
+fn run_usage_worker_pool<'env, F>(worker_count: usize, worker: F)
+where
+    F: FnOnce() + Copy + Send + 'env,
+{
+    run_usage_worker_pool_with(worker_count, worker, |scope, worker| {
+        thread::Builder::new().spawn_scoped(scope, worker)
+    });
+}
+
 fn cmd_summarize_usage_projects_dir(
     projects_dir: &str,
     since_ms: Option<f64>,
@@ -2803,108 +2833,104 @@ fn cmd_summarize_usage_projects_dir(
     let next_dir = AtomicUsize::new(0);
     let disc_workers = threads.max(1).min(dir_count.max(1));
 
-    thread::scope(|s| {
-        for _ in 0..disc_workers {
-            let proj_dirs_ref = &proj_dirs;
-            let dir_results_ref = &dir_results;
-            let next_dir_ref = &next_dir;
-            let selected_ref = &manifest.selected_sessions;
-            s.spawn(move || loop {
-                let d_idx = next_dir_ref.fetch_add(1, Ordering::Relaxed);
-                if d_idx >= dir_count {
-                    break;
-                }
-                let chats_dir = proj_dirs_ref[d_idx].join("chats");
-                let Some(chats_dir_str) = chats_dir.to_str() else {
-                    *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::NonUtf8);
-                    continue;
-                };
-                let read_res = match fs::read_dir(&chats_dir) {
-                    Ok(rd) => rd,
-                    Err(e) => {
-                        *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::Err {
-                            dir: chats_dir_str.to_string(),
-                            err: e.to_string(),
+    let proj_dirs_ref = &proj_dirs;
+    let dir_results_ref = &dir_results;
+    let next_dir_ref = &next_dir;
+    let selected_ref = &manifest.selected_sessions;
+    run_usage_worker_pool(disc_workers, move || loop {
+        let d_idx = next_dir_ref.fetch_add(1, Ordering::Relaxed);
+        if d_idx >= dir_count {
+            break;
+        }
+        let chats_dir = proj_dirs_ref[d_idx].join("chats");
+        let Some(chats_dir_str) = chats_dir.to_str() else {
+            *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::NonUtf8);
+            continue;
+        };
+        let read_res = match fs::read_dir(&chats_dir) {
+            Ok(rd) => rd,
+            Err(e) => {
+                *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::Err {
+                    dir: chats_dir_str.to_string(),
+                    err: e.to_string(),
+                });
+                continue;
+            }
+        };
+        let mut entries: Vec<DiscoveredRawEntry> = Vec::new();
+        let mut non_utf8 = false;
+        for ent_res in read_res {
+            let ent = match ent_res {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            let os_name = ent.file_name();
+            let Some(name) = os_name.to_str() else {
+                non_utf8 = true;
+                break;
+            };
+            if !name.ends_with(".jsonl") || name.ends_with(".ledger.jsonl") {
+                continue;
+            }
+            let file_session_id = &name[..name.len() - 6];
+            if !selected_ref.is_empty() && !selected_ref.contains(file_session_id) {
+                continue;
+            }
+            let file_path = chats_dir.join(name);
+            let Some(path_str) = file_path.to_str() else {
+                non_utf8 = true;
+                break;
+            };
+            let is_regular_entry = ent.file_type().map(|ft| ft.is_file()).unwrap_or(false);
+            match fs::metadata(&file_path) {
+                Ok(meta) => {
+                    if !meta.is_file() {
+                        entries.push(DiscoveredRawEntry::NonRegular {
+                            path: path_str.to_string(),
+                            is_regular_entry,
                         });
-                        continue;
-                    }
-                };
-                let mut entries: Vec<DiscoveredRawEntry> = Vec::new();
-                let mut non_utf8 = false;
-                for ent_res in read_res {
-                    let ent = match ent_res {
-                        Ok(e) => e,
-                        Err(_) => continue,
-                    };
-                    let os_name = ent.file_name();
-                    let Some(name) = os_name.to_str() else {
-                        non_utf8 = true;
-                        break;
-                    };
-                    if !name.ends_with(".jsonl") || name.ends_with(".ledger.jsonl") {
-                        continue;
-                    }
-                    let file_session_id = &name[..name.len() - 6];
-                    if !selected_ref.is_empty() && !selected_ref.contains(file_session_id) {
-                        continue;
-                    }
-                    let file_path = chats_dir.join(name);
-                    let Some(path_str) = file_path.to_str() else {
-                        non_utf8 = true;
-                        break;
-                    };
-                    let is_regular_entry = ent.file_type().map(|ft| ft.is_file()).unwrap_or(false);
-                    match fs::metadata(&file_path) {
-                        Ok(meta) => {
-                            if !meta.is_file() {
-                                entries.push(DiscoveredRawEntry::NonRegular {
-                                    path: path_str.to_string(),
-                                    is_regular_entry,
-                                });
-                            } else {
-                                let stamp = file_stamp(&meta);
-                                let mtime_ms = meta_mtime_ms(&meta, &stamp);
-                                entries.push(DiscoveredRawEntry::File {
-                                    session_id: file_session_id.to_string(),
-                                    meta: UsageFileMeta {
-                                        path: path_str.to_string(),
-                                        is_regular_entry,
-                                        size: stamp.size,
-                                        mtime_ms,
-                                        mtime_secs: stamp.mtime_secs,
-                                        mtime_nanos: stamp.mtime_nanos,
-                                    },
-                                });
-                            }
-                        }
-                        Err(e) => {
-                            entries.push(DiscoveredRawEntry::StatErr {
+                    } else {
+                        let stamp = file_stamp(&meta);
+                        let mtime_ms = meta_mtime_ms(&meta, &stamp);
+                        entries.push(DiscoveredRawEntry::File {
+                            session_id: file_session_id.to_string(),
+                            meta: UsageFileMeta {
                                 path: path_str.to_string(),
                                 is_regular_entry,
-                                err: e.to_string(),
-                            });
-                        }
+                                size: stamp.size,
+                                mtime_ms,
+                                mtime_secs: stamp.mtime_secs,
+                                mtime_nanos: stamp.mtime_nanos,
+                            },
+                        });
                     }
                 }
-                if non_utf8 {
-                    *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::NonUtf8);
-                } else {
-                    entries.sort_unstable_by(|a, b| {
-                        let pa = match a {
-                            DiscoveredRawEntry::File { meta, .. } => meta.path.as_str(),
-                            DiscoveredRawEntry::NonRegular { path, .. }
-                            | DiscoveredRawEntry::StatErr { path, .. } => path.as_str(),
-                        };
-                        let pb = match b {
-                            DiscoveredRawEntry::File { meta, .. } => meta.path.as_str(),
-                            DiscoveredRawEntry::NonRegular { path, .. }
-                            | DiscoveredRawEntry::StatErr { path, .. } => path.as_str(),
-                        };
-                        pa.cmp(pb)
+                Err(e) => {
+                    entries.push(DiscoveredRawEntry::StatErr {
+                        path: path_str.to_string(),
+                        is_regular_entry,
+                        err: e.to_string(),
                     });
-                    *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::Ok(entries));
                 }
+            }
+        }
+        if non_utf8 {
+            *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::NonUtf8);
+        } else {
+            entries.sort_unstable_by(|a, b| {
+                let pa = match a {
+                    DiscoveredRawEntry::File { meta, .. } => meta.path.as_str(),
+                    DiscoveredRawEntry::NonRegular { path, .. }
+                    | DiscoveredRawEntry::StatErr { path, .. } => path.as_str(),
+                };
+                let pb = match b {
+                    DiscoveredRawEntry::File { meta, .. } => meta.path.as_str(),
+                    DiscoveredRawEntry::NonRegular { path, .. }
+                    | DiscoveredRawEntry::StatErr { path, .. } => path.as_str(),
+                };
+                pa.cmp(pb)
             });
+            *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::Ok(entries));
         }
     });
 
@@ -3044,54 +3070,49 @@ fn cmd_summarize_usage_projects_dir(
     let partition_slots = &AtomicUsize::new(threads);
 
     if task_count > 0 {
-        thread::scope(|s| {
-            for _ in 0..scan_workers {
-                let tasks_ref = &scan_tasks;
-                let next_ref = &next_task;
-                let stop_ref = &stop;
-                let out_ref = &out;
-                let err_ref = &write_error;
-                let keep_ref = &manifest.keep_exec_id_sessions;
-                s.spawn(move || {
-                    let mut scratch = UsageWorkerScratch::new();
-                    loop {
-                        if stop_ref.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let ti = next_ref.fetch_add(1, Ordering::Relaxed);
-                        if ti >= task_count {
-                            break;
-                        }
-                        let task = &tasks_ref[ti];
-                        let res = scan_one_usage_file(
-                            task.idx,
-                            &task.meta.path,
-                            task.after_ms,
-                            omit_execution_ids,
-                            task.force_keep_exec_ids,
-                            Some(keep_ref),
-                            stop_ref,
-                            &mut scratch,
-                            readline_unicode_separators,
-                            partition_slots,
-                        );
-                        if stop_ref.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let mut guard = out_ref.lock().unwrap();
-                        if let Err(e) = emit_usage_file_result(&mut *guard, &res, Some(&task.meta))
-                        {
-                            stop_ref.store(true, Ordering::Relaxed);
-                            if e.kind() != io::ErrorKind::BrokenPipe {
-                                let mut eg = err_ref.lock().unwrap();
-                                if eg.is_none() {
-                                    *eg = Some(e);
-                                }
-                            }
-                            break;
+        let tasks_ref = &scan_tasks;
+        let next_ref = &next_task;
+        let stop_ref = &stop;
+        let out_ref = &out;
+        let err_ref = &write_error;
+        let keep_ref = &manifest.keep_exec_id_sessions;
+        run_usage_worker_pool(scan_workers, move || {
+            let mut scratch = UsageWorkerScratch::new();
+            loop {
+                if stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                let ti = next_ref.fetch_add(1, Ordering::Relaxed);
+                if ti >= task_count {
+                    break;
+                }
+                let task = &tasks_ref[ti];
+                let res = scan_one_usage_file(
+                    task.idx,
+                    &task.meta.path,
+                    task.after_ms,
+                    omit_execution_ids,
+                    task.force_keep_exec_ids,
+                    Some(keep_ref),
+                    stop_ref,
+                    &mut scratch,
+                    readline_unicode_separators,
+                    partition_slots,
+                );
+                if stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut guard = out_ref.lock().unwrap();
+                if let Err(e) = emit_usage_file_result(&mut *guard, &res, Some(&task.meta)) {
+                    stop_ref.store(true, Ordering::Relaxed);
+                    if e.kind() != io::ErrorKind::BrokenPipe {
+                        let mut eg = err_ref.lock().unwrap();
+                        if eg.is_none() {
+                            *eg = Some(e);
                         }
                     }
-                });
+                    break;
+                }
             }
         });
     }
@@ -3197,52 +3218,48 @@ pub(crate) fn cmd_summarize_usage(
     let worker_count = threads.max(1).min(total.max(1));
     let partition_slots = &AtomicUsize::new(threads);
 
-    thread::scope(|s| {
-        for _ in 0..worker_count {
-            let inputs_ref = &inputs;
-            let next_ref = &next_idx;
-            let stop_ref = &stop;
-            let out_ref = &out;
-            let err_ref = &write_error;
-            s.spawn(move || {
-                let mut scratch = UsageWorkerScratch::new();
-                loop {
-                    if stop_ref.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                    if idx >= total {
-                        break;
-                    }
-                    let (path_str, after_ms, force_keep_ids) = inputs_ref[idx];
-                    let res = scan_one_usage_file(
-                        idx,
-                        path_str,
-                        after_ms,
-                        omit_execution_ids,
-                        force_keep_ids,
-                        None,
-                        stop_ref,
-                        &mut scratch,
-                        readline_unicode_separators,
-                        partition_slots,
-                    );
-                    if stop_ref.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let mut guard = out_ref.lock().unwrap();
-                    if let Err(e) = emit_usage_file_result(&mut *guard, &res, None) {
-                        stop_ref.store(true, Ordering::Relaxed);
-                        if e.kind() != io::ErrorKind::BrokenPipe {
-                            let mut eg = err_ref.lock().unwrap();
-                            if eg.is_none() {
-                                *eg = Some(e);
-                            }
-                        }
-                        break;
+    let inputs_ref = &inputs;
+    let next_ref = &next_idx;
+    let stop_ref = &stop;
+    let out_ref = &out;
+    let err_ref = &write_error;
+    run_usage_worker_pool(worker_count, move || {
+        let mut scratch = UsageWorkerScratch::new();
+        loop {
+            if stop_ref.load(Ordering::Relaxed) {
+                break;
+            }
+            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+            if idx >= total {
+                break;
+            }
+            let (path_str, after_ms, force_keep_ids) = inputs_ref[idx];
+            let res = scan_one_usage_file(
+                idx,
+                path_str,
+                after_ms,
+                omit_execution_ids,
+                force_keep_ids,
+                None,
+                stop_ref,
+                &mut scratch,
+                readline_unicode_separators,
+                partition_slots,
+            );
+            if stop_ref.load(Ordering::Relaxed) {
+                break;
+            }
+            let mut guard = out_ref.lock().unwrap();
+            if let Err(e) = emit_usage_file_result(&mut *guard, &res, None) {
+                stop_ref.store(true, Ordering::Relaxed);
+                if e.kind() != io::ErrorKind::BrokenPipe {
+                    let mut eg = err_ref.lock().unwrap();
+                    if eg.is_none() {
+                        *eg = Some(e);
                     }
                 }
-            });
+                break;
+            }
         }
     });
 
@@ -4420,5 +4437,161 @@ mod tests {
         assert_eq!(slots.load(Ordering::Relaxed), 12);
         assert!(matches!(final_res, UsageFileResult::Empty { idx: 0 }));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn missing_partition_slot_falls_back_rather_than_merging_partial_counts() {
+        let part = |calls: f64| UsageFileResult::Ok {
+            idx: 0,
+            header: UsageHeader {
+                session_id: "sess-missing-slot".to_string(),
+                cwd: "/tmp/p".to_string(),
+                timestamp: Some("2026-12-01T10:00:00.000Z".to_string()),
+            },
+            end_timestamp: Some("2026-12-01T10:00:01.000Z".to_string()),
+            last_ts_fallback: None,
+            has_rows: true,
+            accum: FileUsageAccum {
+                tool_total_calls: calls,
+                ..FileUsageAccum::default()
+            },
+            omit_exec_ids: true,
+        };
+        let complete = merge_usage_partitions(0, vec![Some(part(1.0)), Some(part(2.0))], false);
+        let UsageFileResult::Ok { accum, .. } = complete else {
+            panic!("complete partitions must merge into one ok result");
+        };
+        assert_eq!(accum.tool_total_calls, 3.0);
+        for holes in [
+            vec![Some(part(1.0)), None],
+            vec![None, Some(part(2.0))],
+            vec![Some(part(1.0)), None, Some(part(2.0))],
+        ] {
+            assert!(
+                matches!(
+                    merge_usage_partitions(0, holes, false),
+                    UsageFileResult::Fallback { idx: 0 }
+                ),
+                "a partition that never ran must fall back, not merge partial counts"
+            );
+        }
+    }
+
+    #[test]
+    fn usage_worker_pool_drains_inline_on_total_and_partial_refusal() {
+        use std::time::{Duration, Instant};
+
+        let caller_tid = thread::current().id();
+
+        // 1. Total refusal: stops after the first error and drains everything inline.
+        let total_items = 16usize;
+        let next = AtomicUsize::new(0);
+        let hits: Vec<AtomicUsize> = (0..total_items).map(|_| AtomicUsize::new(0)).collect();
+        let caller_count = AtomicUsize::new(0);
+        let mut attempts = 0usize;
+        run_usage_worker_pool_with(
+            4,
+            || loop {
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                if idx >= total_items {
+                    break;
+                }
+                hits[idx].fetch_add(1, Ordering::Relaxed);
+                if thread::current().id() == caller_tid {
+                    caller_count.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            |_scope, _worker| {
+                attempts += 1;
+                Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "simulated total refusal",
+                ))
+            },
+        );
+        assert_eq!(attempts, 1);
+        assert_eq!(caller_count.load(Ordering::Relaxed), total_items);
+        assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 1));
+
+        // 2. Partial refusal: two real OS workers start and claim work, the third
+        // spawn is refused, the loop stops without a fourth attempt, and caller +
+        // live workers drain the shared queue with every index claimed exactly once.
+        let partial_items = 32usize;
+        let next_p = AtomicUsize::new(0);
+        let hits_p: Vec<AtomicUsize> = (0..partial_items).map(|_| AtomicUsize::new(0)).collect();
+        let caller_p = AtomicUsize::new(0);
+        let remote_p = AtomicUsize::new(0);
+        let caller_ran = AtomicBool::new(false);
+        let mut partial_attempts = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        run_usage_worker_pool_with(
+            4,
+            || loop {
+                let idx = next_p.fetch_add(1, Ordering::Relaxed);
+                if idx >= partial_items {
+                    break;
+                }
+                hits_p[idx].fetch_add(1, Ordering::Relaxed);
+                if thread::current().id() == caller_tid {
+                    caller_p.fetch_add(1, Ordering::Relaxed);
+                    caller_ran.store(true, Ordering::Release);
+                } else {
+                    remote_p.fetch_add(1, Ordering::Release);
+                    while !caller_ran.load(Ordering::Acquire) && Instant::now() < deadline {
+                        thread::yield_now();
+                    }
+                }
+            },
+            |scope, worker| {
+                partial_attempts += 1;
+                if partial_attempts <= 2 {
+                    thread::Builder::new().spawn_scoped(scope, worker)
+                } else {
+                    while remote_p.load(Ordering::Acquire) < 2 && Instant::now() < deadline {
+                        thread::yield_now();
+                    }
+                    Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "simulated partial refusal",
+                    ))
+                }
+            },
+        );
+        assert_eq!(partial_attempts, 3);
+        assert!(remote_p.load(Ordering::Relaxed) >= 2);
+        assert!(caller_p.load(Ordering::Relaxed) >= 1);
+        assert_eq!(
+            remote_p.load(Ordering::Relaxed) + caller_p.load(Ordering::Relaxed),
+            partial_items
+        );
+        assert!(hits_p.iter().all(|h| h.load(Ordering::Relaxed) == 1));
+
+        // 3. Unrestricted pool: launches every requested worker and drains once.
+        let normal_items = 12usize;
+        let next_n = AtomicUsize::new(0);
+        let hits_n: Vec<AtomicUsize> = (0..normal_items).map(|_| AtomicUsize::new(0)).collect();
+        let mut normal_attempts = 0usize;
+        let normal_caller_hits = AtomicUsize::new(0);
+        run_usage_worker_pool_with(
+            4,
+            || loop {
+                if thread::current().id() == caller_tid {
+                    normal_caller_hits.fetch_add(1, Ordering::Relaxed);
+                }
+                let idx = next_n.fetch_add(1, Ordering::Relaxed);
+                if idx >= normal_items {
+                    break;
+                }
+                hits_n[idx].fetch_add(1, Ordering::Relaxed);
+            },
+            |scope, worker| {
+                normal_attempts += 1;
+                thread::Builder::new().spawn_scoped(scope, worker)
+            },
+        );
+        assert_eq!(normal_attempts, 4);
+        assert_eq!(normal_caller_hits.load(Ordering::Relaxed), 0);
+        assert!(hits_n.iter().all(|h| h.load(Ordering::Relaxed) == 1));
     }
 }

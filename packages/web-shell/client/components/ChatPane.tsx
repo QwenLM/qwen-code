@@ -2364,7 +2364,7 @@ export function ChatPane({
   const paneLatestPr = useMemo(() => {
     const prs = sessionSummary?.prs;
     if (!prs || prs.length === 0) return undefined;
-    return openableSessionPrs([...prs].reverse())[0];
+    return openableSessionPrs(prs).at(-1);
   }, [sessionSummary?.prs]);
   const headerMeta =
     paneBranch || paneLatestPr ? (
