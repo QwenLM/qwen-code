@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SessionScannerUnavailableReason } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { MAX_REGISTERED_WORKSPACES } from './workspace-inputs.js';
 import type { ServeProtocolVersions } from './capabilities.js';
 import type { AcpHttpHandle, AcpHttpSnapshot } from './acp-http/index.js';
@@ -189,8 +190,33 @@ export interface DaemonStatusNativeScanner {
    */
   sessionScanShipped: boolean;
   expectedPackage?: string;
+  unavailableReason?: SessionScannerUnavailableReason;
   retired?: true;
   retiredReason?: string;
+}
+
+function formatNativeScannerUnavailableMessage(
+  health: DaemonStatusNativeScanner,
+): string {
+  const reason: SessionScannerUnavailableReason =
+    health.unavailableReason ??
+    (health.retired ? 'retired' : 'missing_package');
+  switch (reason) {
+    case 'env_override':
+      return 'Native session-scan helper override (QWEN_SESSION_SCAN_BIN) could not be resolved; falling back to JavaScript scanners.';
+    case 'retired':
+      return health.retiredReason
+        ? `Native session-scan helper was retired at runtime (${health.retiredReason}); falling back to JavaScript scanners.`
+        : 'Native session-scan helper was retired at runtime; falling back to JavaScript scanners.';
+    case 'missing_package':
+      return health.expectedPackage
+        ? `Native session-scan helper (${health.expectedPackage}) is unavailable; falling back to JavaScript scanners.`
+        : 'Native session-scan helper is unavailable; falling back to JavaScript scanners.';
+    default: {
+      const exhaustive: never = reason;
+      return `Native session-scan helper is unavailable (${String(exhaustive)}); falling back to JavaScript scanners.`;
+    }
+  }
 }
 
 export function summarizeNativeScannerHealth(
@@ -206,6 +232,9 @@ export function summarizeNativeScannerHealth(
     ...(health.expectedPackage
       ? { expectedPackage: health.expectedPackage }
       : {}),
+    ...(!health.available && !health.disabled && health.unavailableReason
+      ? { unavailableReason: health.unavailableReason }
+      : {}),
     ...(health.retired ? { retired: true } : {}),
     ...(health.retiredReason ? { retiredReason: health.retiredReason } : {}),
   };
@@ -215,9 +244,7 @@ export function summarizeNativeScannerHealth(
       issue: {
         code: 'native_scanner_unavailable',
         severity: 'warning',
-        message: health.expectedPackage
-          ? `Native session-scan helper (${health.expectedPackage}) is unavailable; falling back to JavaScript scanners.`
-          : 'Native session-scan helper is unavailable; falling back to JavaScript scanners.',
+        message: formatNativeScannerUnavailableMessage(nativeScanner),
       },
     };
   }
@@ -294,6 +321,7 @@ interface DaemonStatusLimits {
   channelIdleTimeoutMs: number;
   sessionIdleTimeoutMs: number;
   sessionPromptSettledCloseGraceMs: number;
+  maxSessionsPerChild?: number | null;
   acpConnectionCap: number | null;
   acpPreAttachMaxFramesPerStream: number | null;
   acpPreAttachMaxFramesPerConnection: number | null;
@@ -551,10 +579,12 @@ interface DaemonStatusRuntimeMemory {
    * process-tree observation — channel workers and the children's own MCP
    * descendants report nothing (see `children`).
    *
-   * Sampling is gated on an active SSE/WS watcher; with no client observing,
-   * `children.sampled` falls to 0 even though children are live. The drop is
-   * not instant: after the last watcher detaches, each reading persists until
-   * it ages out of the staleness window (~30s).
+   * Sampling is driven by an active SSE/WS watcher and, under sharding, by
+   * shard selection itself (a selection that finds no fresh reading fires a
+   * refresh that warms subsequent selections). With neither, `children.sampled`
+   * falls to 0 even though children are live. The drop is not instant: after
+   * the last driver stops, each reading persists until it ages out of the
+   * staleness window (~30s).
    */
   childRssCoverage: 'active_children';
   /**
@@ -1247,6 +1277,9 @@ export async function buildDaemonStatusResponse(
       sessionIdleTimeoutMs: bridgeSnapshot.limits.sessionIdleTimeoutMs,
       sessionPromptSettledCloseGraceMs:
         bridgeSnapshot.limits.sessionPromptSettledCloseGraceMs,
+      ...(bridgeSnapshot.limits.maxSessionsPerChild !== undefined
+        ? { maxSessionsPerChild: bridgeSnapshot.limits.maxSessionsPerChild }
+        : {}),
       acpConnectionCap: acpSnapshot?.connectionCap ?? null,
       acpPreAttachMaxFramesPerStream:
         acpSnapshot !== undefined ? ACP_PRE_ATTACH_MAX_FRAMES_PER_STREAM : null,
@@ -1450,9 +1483,22 @@ async function buildFullStatus(
       ),
     ]);
 
+  const managedRuntimes = input.workspaceRegistry?.listManaged?.();
+  const acpMounts = (acpSnapshot?.mounts ?? []).map((mount) => {
+    if (!managedRuntimes) return mount;
+    const runtime = mount.primary
+      ? managedRuntimes.find((r) => r.primary)
+      : managedRuntimes.find((r) => r.workspaceId === mount.workspaceId);
+    if (!runtime) return mount;
+    const activeAcpChildren =
+      runtime.bridge.liveChannelCount ??
+      (runtime.bridge.isChannelLive() ? 1 : 0);
+    return { ...mount, activeAcpChildren };
+  });
+
   return {
     sessions,
-    acpMounts: acpSnapshot?.mounts ?? [],
+    acpMounts,
     acpConnections: acpSnapshot?.connections ?? [],
     workspace: {
       mcp,

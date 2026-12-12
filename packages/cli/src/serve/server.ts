@@ -12,7 +12,6 @@ import type { Application } from 'express';
 import * as path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { setTimeout as delay } from 'node:timers/promises';
 import { TLSSocket } from 'node:tls';
 import type { DaemonStatusProvider } from '@qwen-code/acp-bridge';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
@@ -246,11 +245,6 @@ import {
   installHostedHarnessContractMiddleware,
 } from './hosted-harness-contract.js';
 import {
-  HostedHarnessHealthReporter,
-  resolveHostedHarnessHealthFile,
-} from './hosted-harness-health.js';
-import { createHostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
-import {
   hostedHarnessDrainTimeoutMs,
   hostedHarnessMaxSessions,
   hostedHarnessMaxTurns,
@@ -258,8 +252,8 @@ import {
 } from './hosted-harness-profile.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
 import {
+  attachHostedHarnessWorkPull,
   resolveHostedHarnessWorkUrl,
-  startHostedHarnessWorkPoll,
 } from './hosted-harness-work-poll.js';
 import { registerHostedSideQueryRoutes } from './hosted-side-query.js';
 import {
@@ -2844,61 +2838,20 @@ export function createServeApp(
     stopHostedPackagePreparation = preparation.close;
     registerHostedSideQueryRoutes(app, hostedHarness, ordinary);
     if (workUrl !== undefined && instanceId !== undefined) {
-      const host = formatHostForAuthority(opts.hostname);
-      const health = new HostedHarnessHealthReporter(
-        resolveHostedHarnessHealthFile(),
-        instanceId,
-        hostedHarness.bootId,
-        ordinary.instanceState,
-      );
-      const dispatch = createHostedHarnessLocalDispatch(app, {
-        token: opts.token!,
-        host: () => `${host}:${getPort()}`,
-      });
-      const stop = startHostedHarnessWorkPoll({
-        workUrl,
-        dispatch,
-        token: opts.token!,
-        contract: { ...hostedHarness, instanceId },
-        freeSlots: ordinary.freeClaimSlots,
-        preparationSlots: preparation.freeSlots,
-        turnSlots: ordinary.freeTurnSlots,
-        owns: ordinary.owns,
-        stopWriterRenewal: ordinary.stopWriterRenewal,
-        health,
-      });
-      stopHostedWorkPoll = stop;
-      let hostedHarnessDrain: Promise<void> | undefined;
-      drainHostedHarness = () => {
-        hostedHarnessDrain ??= (async () => {
-          ordinary.beginDrain();
-          health.record();
-          const deadline = Date.now() + hostedHarnessDrainTimeoutMs();
-          while (
-            (!ordinary.isDrained() ||
-              preparation.activeCount() > 0 ||
-              stop.inFlightCount() > 0) &&
-            Date.now() < deadline
-          ) {
-            await delay(Math.min(100, Math.max(1, deadline - Date.now())));
-          }
-          await preparation.close();
-          await stop();
-          (
-            app.locals as { stopHostedMountHandbacks?: () => void }
-          ).stopHostedMountHandbacks?.();
-        })();
-        return hostedHarnessDrain;
-      };
-      (
-        app.locals as {
-          drainHostedHarness?: () => Promise<void>;
-          stopHostedWorkPoll?: () => void;
-        }
-      ).drainHostedHarness = drainHostedHarness;
-      // A runtime app disposed without its app drain stops here.
-      (app.locals as { stopHostedWorkPoll?: () => void }).stopHostedWorkPoll =
-        () => void stop();
+      ({ stopHostedWorkPoll, drainHostedHarness } = attachHostedHarnessWorkPull(
+        {
+          app,
+          workUrl,
+          instanceId,
+          token: opts.token!,
+          host: formatHostForAuthority(opts.hostname),
+          getPort,
+          contract: hostedHarness,
+          drainTimeoutMs: hostedHarnessDrainTimeoutMs,
+          ordinary,
+          preparation,
+        },
+      ));
     }
     app.use((req, res, next) => {
       if (req.path === '/capabilities' || req.path === '/health') next();
@@ -3971,7 +3924,6 @@ export function createServeApp(
         sessionId,
       );
   }
-
   if (standaloneSessionService) {
     registerStandaloneSessionRoutes(app, {
       service: standaloneSessionService,

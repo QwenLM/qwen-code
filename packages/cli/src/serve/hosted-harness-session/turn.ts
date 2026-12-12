@@ -559,8 +559,12 @@ export async function executeHostedTurn(
       );
     }
   }
+  let approvalRecoveryDriverStart: number | undefined;
   if (resumeApproval) {
     const plan = resumeApproval.plan;
+    if (plan.stage !== 'approval') {
+      approvalRecoveryDriverStart = Date.now();
+    }
     if (plan.runtime?.provisionerKind) {
       if (
         !brokerOptions ||
@@ -674,6 +678,7 @@ export async function executeHostedTurn(
         if (parkRegistration)
           registerHostedActionPark(session.managed, undefined);
       }
+      approvalRecoveryDriverStart = Date.now();
       if (authority.action(actionId)?.state === 'requested')
         await endHostedAction(
           session.managed,
@@ -958,6 +963,13 @@ export async function executeHostedTurn(
             resumeApproval,
             resumeApproval.plan.approvalOrdinal + 1,
             abort.signal,
+            () => {
+              if (approvalRecoveryDriverStart !== undefined) {
+                session.onApprovalRecoveryStart?.(
+                  Math.max(0, Date.now() - approvalRecoveryDriverStart),
+                );
+              }
+            },
           );
           resumeFromToolResults = parts;
           onResumeReady?.();
