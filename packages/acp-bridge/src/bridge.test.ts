@@ -16558,7 +16558,12 @@ describe('createAcpSessionBridge', () => {
   it('retries a shutdown whose channel kill failed until the child exit is observed', async () => {
     const handle = makeChannel();
     const failure = new Error('raw exit was not confirmed');
-    const kill = vi.fn().mockRejectedValue(failure);
+    const retryFailure = new Error('raw exit was still not confirmed');
+    const kill = vi
+      .fn()
+      .mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce(retryFailure)
+      .mockRejectedValue(new Error('teardown ran after the exit was observed'));
     // Like the real one, this forced kill only signals; the exit arrives below.
     const killSync = vi.fn();
     handle.channel = {
@@ -16579,17 +16584,19 @@ describe('createAcpSessionBridge', () => {
     expect(second).toBe(first);
     await expect(first).rejects.toBe(failure);
     expect(killSync).toHaveBeenCalledOnce();
-    // A channel-only failure is not cached: the next shutdown retries the
-    // teardown, and callers joining it share that attempt.
+    // A channel-only failure is not cached: until the exit is observed, the
+    // next shutdown attempts the teardown again and reports its own failure.
     const retry = bridge.shutdown();
     expect(retry).not.toBe(first);
     expect(bridge.shutdown()).toBe(retry);
-    await expect(retry).rejects.toBe(failure);
+    await expect(retry).rejects.toBe(retryFailure);
     expect(kill).toHaveBeenCalledTimes(2);
     handle.crash({ exitCode: null, signalCode: 'SIGKILL' });
     await handle.channel.exited;
-    // With the exit observed there is nothing left to tear down.
+    // With the exit observed there is nothing left to tear down: the next
+    // shutdown resolves without running the teardown again.
     await expect(bridge.shutdown()).resolves.toBeUndefined();
+    expect(kill).toHaveBeenCalledTimes(2);
     await expect(bridge.closeSession(sessionId)).rejects.toBeInstanceOf(
       WorkspaceDrainingError,
     );
