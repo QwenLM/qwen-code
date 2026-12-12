@@ -18,6 +18,7 @@ import {
   verifyRestoredWorktreeSnapshot,
   type WorktreeSnapshotPaths,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import { WorktreeSnapshotPruneError } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import {
   inspectSessionRuntimeLiveness,
   readWorktreeSessionStrict,
@@ -43,8 +44,10 @@ import {
   preclassifyWorktreeCleanup,
   verifyWorktreeCleanupOwnership,
   acquireWorktreeCleanupLock,
+  logWorktreeCleanupPreserve,
   type WorktreeCleanupPlan,
 } from './worktree-orphan-cleanup.js';
+import { releaseDetachedSnapshotAnchorIfUnused } from './worktree-snapshot-anchor-cleanup.js';
 import {
   getActiveRetentionSchedulerCountForTesting,
   registerWorkspaceRetention,
@@ -75,6 +78,8 @@ import {
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
+  withWorkspaceSnapshotConsumers,
+  type SnapshotConsumerOperation,
 } from '../workspace-runtime-storage.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
@@ -708,6 +713,17 @@ async function discardPreservedAttemptSnapshot(
   }
   await fs.unlink(selected.metaPath);
   await fs.unlink(selected.snapshotPath);
+  await releaseDetachedSnapshotAnchorIfUnused({
+    service,
+    sessionId: plan.sessionId,
+    runtimeWorkspaceCwd: runtime.workspaceCwd,
+    withSnapshotConsumers: <T>(
+      repoDir: string,
+      operation: SnapshotConsumerOperation<T>,
+    ): Promise<T> =>
+      withWorkspaceSnapshotConsumers(registry, repoDir, operation),
+    logPreserve: logWorktreeCleanupPreserve,
+  });
 }
 
 async function persistRetainedAttemptBinding(
@@ -1371,6 +1387,14 @@ async function sweepWorktreeRetentionOnceInStorage(
           directories: scannedDirectories,
           referencedArchiveKeys,
           repoDir: scope.repoTop,
+          withSnapshotConsumers: scope.repoTop
+            ? (operation) =>
+                withWorkspaceSnapshotConsumers(
+                  registry,
+                  scope.repoTop!,
+                  operation,
+                )
+            : undefined,
         });
         report.prunedSnapshots = true;
         if (pruned.removedFiles > 0) {
@@ -1380,6 +1404,14 @@ async function sweepWorktreeRetentionOnceInStorage(
           );
         }
       } catch (error) {
+        if (error instanceof WorktreeSnapshotPruneError) {
+          snapshotPruneChanged = true;
+          const { removedGroups, removedFiles, freedBytes } =
+            error.partialReport;
+          writeStderrLine(
+            `qwen serve: worktree snapshot prune partial=true workspace=${safeLogValue(runtime.workspaceCwd)} removedGroups=${removedGroups} removedFiles=${removedFiles} freedBytes=${freedBytes}`,
+          );
+        }
         report.issues.push(
           `snapshot prune failed: ${error instanceof Error ? error.message : String(error)}`,
         );

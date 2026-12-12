@@ -300,9 +300,10 @@ snapshot formats:
    this new preservation check causes the previous real-ref failure instead
    of testing only a mock invocation.
 
-   The new post-cleanup scan prefilters entries by the exact session prefix and
-   performs directory and archive I/O asynchronously. Its clean-delete
-   regression observes no additional synchronous `readdirSync` after cleanup.
+   The new post-cleanup scan prefilters entries by the exact session prefix. Its
+   directory reads and legacy-archive lstat calls are asynchronous; per-candidate
+   membership stats stay synchronous and bounded by the filtered candidate count.
+   Its clean-delete regression observes no additional repository-root probes.
    The existing core sidecar deletion still performs its own synchronous
    directory reads; they are not silently claimed away, nor is a stale
    pre-capture cache used as proof that cleanup generated no new archive.
@@ -315,3 +316,161 @@ snapshot formats:
    The directory-read fault is explicitly injected at the asynchronous fs
    layer, not described as an operating-system permission failure. Platform
    execution is Linux only; the filesystem symlink test skips Windows.
+
+9. **Complete anchor lifecycle across deletion and pruning:** Follow-up
+   adversarial review confirmed that protecting only the formed cleanup-plan
+   branch was insufficient. All paths whose session-record removal is reported
+   as successful now use the same active/archive snapshot check before
+   releasing an anchor. That includes the sidecar-absent fast path and an
+   unavailable cleanup plan, not just a formed plan. This also closes the
+   previously disclosed consumerless-ref fast-path leak. The
+   fast and fallback paths also require an explicit runtime before deleting a
+   ref; they do not fall back to a service-derived repository root for
+   authorization. The formed-plan containment rule is unchanged.
+
+   Core owns the shared predicate for recognized numeric members and regular
+   legacy archives; pruning's deletion grammar remains numeric. Unknown regular
+   archives, including a damaged or metadata-free legacy artifact, are an
+   intentional fail-closed reason to preserve their ref, not a proof that they
+   are restorable or can be discarded safely. Metadata-only notes, directories
+   and symlinks alone still cannot pin an anchor. After removing eligible
+   numeric groups, pruning reads each configured directory once for the
+   post-deletion check, instead of once per removed session. A legacy pair that
+   survives alongside a pruned numeric sibling therefore keeps its base ref.
+   Non-ENOENT directory or member read failures reject pruning and surface
+   through the existing `snapshot prune failed` maintenance issue; neither an
+   initial scan nor the post-deletion scan treats those failures as empty
+   storage. The existing partial-unlink accounting is unchanged.
+
+   On the formed-plan path, anchor inspection and release are awaited inside
+   the existing worktree lock. A regression observes that an asynchronous scan
+   yields without first releasing that lock; removing the await must fail its
+   lock-lifetime assertion. On the preceding head, the expanded CLI and core
+   focused suites each reproduced three failures before this correction. The
+   CLI cases cover a legacy pair with no cleanup plan, an undeletable numeric
+   archive and sidecar-absent reclamation. Core cases use real detached
+   captures to prove that mixed-stem retention remains selectable and restores
+   after aggressive GC, while both post-deletion `readdir` and `lstat` failures
+   preserve the surviving legacy artifact and its ref. The CLI unknown-state
+   case creates a real directory-read failure by replacing a snapshot
+   directory with a regular file; it is not presented as a mocked permission
+   failure. Platform execution remains Linux-only.
+
+10. **Exact siblings and partial-prune consistency:** The legacy fallback
+    excludes every filename that parses as a numeric snapshot. A dotted
+    session prefix therefore cannot borrow another session's numeric archive:
+    `foo.bar.2.1` belongs to `foo.bar`, not `foo`, while the same file remains
+    recognized for its exact owner. Unrecognized nonnumeric regular archives
+    still follow the intentional fail-closed preservation policy.
+
+    A post-deletion scan failure now carries a partial report with the actual
+    unlinked groups, files and bytes, preserves the original cause and filesystem
+    error code, and is not reported as a fully successful prune. Retention
+    consumes that typed error by logging the actual counters, invalidating the
+    active/archived workspace session-list cache and notifying the bridge of a
+    catalog change. Earlier scan failures with no partial cleanup do not claim
+    those effects. A focused regression fires the read failure only after the
+    expired numeric pair has actually disappeared, then asserts the surviving
+    legacy files and ref, one issue, actual unlink accounting and the cache
+    notification. The sibling regression has both exact-owner and unrelated
+    prefix cases, preserving a legitimate legacy fallback case as its positive
+    control.
+
+    The four affected CLI suites pass **284/284** and the two complete core
+    snapshot suites pass **110/110** for this follow-up. The lock witness also
+    passes with the awaited form and rejects the await-removal mutant, with the
+    temporary source edit restored byte-for-byte.
+
+11. **Shared consumers, ordered ref operations and retry lifecycles:** Before
+    deleting an anchor, the coordinator checks the current workspace's own
+    active/archived chats, the same-repository locatable active/draining
+    workspaces, and the persisted snapshot-consumer directories left by removed
+    workspaces. The existing workspace-registration store, scoped to its daemon
+    primary owner, records only the Git common-dir key and active/archive
+    directory pair, not a live bridge or activation authority. Registry writes
+    and reader-side anchor operations are serialized per registry and common
+    dir. Reconciler initialization captures the store before a build or disposal
+    can discard the old runtime, and registers the then-current active and
+    archived consumer directories before applying the first snapshot. Thus a
+    blocked retry built with a different session runtime base directory still
+    preserves the old directory's recovery evidence. Primary replacements never
+    depend on the active primary getter, which transitioning or blocked state
+    may make unavailable. Legacy JSON or an
+    unknown configuration has no complete history proof and cannot authorize
+    removal; neither does missing resolver, blocked/transitioning runtime,
+    failed directory inspection, or unavailable registry/topology state.
+    - Capture, prune and archive moves form anchor check, write and deletion
+      operations on a common-dir-keyed in-process serial queue. Membership
+      changes first persist their consumer directories and then change live
+      state in the membership lane. An intent is pending until that whole
+      mutation finishes or fails, so an arriving registration is not hidden by
+      an earlier directory scan. A missing Git backend is unknown rather than
+      proof of a non-Git workspace and marks history incomplete. This remains
+      process-local coordination, not a cross-daemon filesystem lock.
+    - Before an otherwise authorized unanchor, save the existing Git object
+      name. If another membership intent arrives during the asynchronous
+      `update-ref -d`, restore that object before leaving the membership lane;
+      the subsequent registration can only proceed after old recovery evidence
+      is present again. No saved object name means no unfounded deletion.
+      Read/restore failures go to bounded preservation diagnostics or the typed
+      partial-prune error rather than being misreported as completed cleanup.
+    - A partially age-pruned group may still occupy size budget in the next
+      phase. Recompute its files and bytes from the members that actually
+      remain, count a group only at its first successful unlink, and carry
+      shared-directory discovery failures through the typed partial-prune
+      report. Repeated metadata growth or ephemeral `ENOENT` must not double-
+      count either real bytes or report counters. Shared-directory inspection
+      does not add another workspace's bytes to the local size budget.
+    - When removal fails but proves that the checkout remains intact, the
+      attempted snapshot pair is redundant. Both explicit-unlink successes
+      are required before releasing its newly created detached anchor through
+      the shared consumer check. Orphan rollback entry points forward their
+      selected runtime CWD rather than deriving authority from a service root
+      or an unverified sidecar coordinate.
+
+    Linked-workspace regression coverage places a valid legacy pair in another
+    registered runtime's archive directory. A local-only control loses its
+    ref; the registry-backed check keeps it, and the real detached base still
+    restores tracked edits, tracked deletion and untracked binary content
+    after aggressive Git GC. Core's legacy-prune/GC case likewise locates the
+    surviving pair only through `withSnapshotConsumers`. A registration begun
+    while Git deletion is pending restores the captured object before that
+    registration publishes, then also verifies actual post-GC recovery. Separately, failed-attempt
+    coverage verifies ref release with no survivor and ref preservation with
+    a legacy survivor. The two complete core snapshot suites pass **114/114**
+    for this increment. Unit fault injection is not presented as real OS
+    permission denial or multi-daemon synchronization; exact-head daemon
+    verification remains a separate execution requirement.
+
+12. **Recovery bookkeeping versus trust containment:** An inability to persist
+    initial consumer directories must not preserve an old trusted runtime after
+    a known trust decrease. Mark that registry's history unavailable in memory,
+    best-effort persist `complete:false`, and report the original error. Further
+    policy application may contain a trust decrease, but may not perform a trust
+    increase. A blocked retry or replacement activation still needs membership
+    history storage; a persistent write error leaves it blocked with no current
+    runtime rather than skipping registration or preserving the old authority.
+    If the latest policy revision changes before activation while the history is
+    unavailable, carry that revision forward but stop the replacement and leave
+    it blocked for a fresh plan. Do not rebuild the candidate under a new trusted
+    decision. A known history retains the existing retry-and-replan behavior.
+    There is no claim that an incomplete history becomes complete automatically.
+
+    After quarantine disposal, an adapter `completeDrain` failure is recorded
+    independently. It does not prevent the registry's `completeDrain` and removal
+    notification, and the aggregate quarantine result still reports the adapter
+    failure. A regression removes this catch and observes the registry callback
+    disappearing; the restored implementation completes both independent
+    responsibilities.
+
+    Additional review gaps have explicit negative controls. A captured
+    non-disposable empty directory that is removed, as well as a fresh empty
+    directory absent from capture, must fail delta verification; the initial
+    unchanged checkout uses its actual captured branch and verifies true. A
+    whole pair disappearing between scan and unlink contributes only capacity
+    credit, not reported unlinks or groups, while the later referenced pair
+    survives and the released detached ref is queried directly. The adapter
+    physically removes the pair before returning ENOENT, rather than leaving the
+    artifacts behind to trigger a misleading post-delete preservation check.
+    These tests are deterministic filesystem adapters, not claims of a real
+    cross-process race, cross-daemon synchronization, or OS permission denial.

@@ -354,6 +354,7 @@ import { isInternalWorkspaceRuntime } from './workspace-runtime-visibility.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
+  withWorkspaceSnapshotConsumers,
 } from './workspace-runtime-storage.js';
 import {
   isScratchRootCompatible,
@@ -1647,7 +1648,10 @@ export function createServeApp(
   if (!injectedWorkspaceRegistry && !deps.bridge) {
     defaultBridgeForAdmission = bridge;
   }
-  const archiveCoordinator = new SessionArchiveCoordinator();
+  const archiveCoordinator = new SessionArchiveCoordinator(
+    (repoDir, operation) =>
+      withWorkspaceSnapshotConsumers(workspaceRegistry, repoDir, operation),
+  );
   const conversationRuntimeActivity =
     deps.liveConversationWorkspace ||
     injectedWorkspaceRegistry?.listAll().some(isInternalWorkspaceRuntime)
@@ -1673,6 +1677,7 @@ export function createServeApp(
         service: createWorkspaceRuntimeSessionService(runtime),
         bridge: runtime.bridge,
         coordinator: archiveCoordinator,
+        runtimeWorkspaceCwd: runtime.workspaceCwd,
       }),
     );
 

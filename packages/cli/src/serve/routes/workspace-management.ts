@@ -49,6 +49,7 @@ import {
   type ManagedScratchRoot,
   type WorkspaceRuntimeProvenance,
 } from '../managed-scratch-workspace.js';
+import { withWorkspaceSnapshotConsumerMutation } from '../workspace-runtime-storage.js';
 import {
   NativeDirectoryPickerUnavailableError,
   pickNativeDirectory,
@@ -583,7 +584,12 @@ export function registerWorkspaceManagementRoutes(
         ) {
           throw new Error('Workspace registration limit reached');
         }
-        workspaceRegistry.add(runtime!);
+        await withWorkspaceSnapshotConsumerMutation(
+          workspaceRegistry,
+          runtime!,
+          undefined,
+          () => workspaceRegistry.add(runtime!),
+        );
         registered = true;
         try {
           await runtimeRemoval.runtimeAdded?.(runtime!);
@@ -669,13 +675,20 @@ export function registerWorkspaceManagementRoutes(
       }
       if (disposed) {
         try {
-          runtimeRemoval.completeDrain(runtime);
-        } catch (error) {
-          failures.push(error);
-        }
-        try {
-          workspaceRegistry.completeDrain(runtime);
-          deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
+          await withWorkspaceSnapshotConsumerMutation(
+            workspaceRegistry,
+            runtime,
+            undefined,
+            () => {
+              try {
+                runtimeRemoval.completeDrain(runtime);
+              } catch (error) {
+                failures.push(error);
+              }
+              workspaceRegistry.completeDrain(runtime);
+              deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
+            },
+          );
         } catch (error) {
           failures.push(error);
         }
@@ -799,7 +812,12 @@ export function registerWorkspaceManagementRoutes(
         sendSealed(res);
         return;
       }
-      workspaceRegistry.add(runtime);
+      await withWorkspaceSnapshotConsumerMutation(
+        workspaceRegistry,
+        runtime,
+        undefined,
+        () => workspaceRegistry.add(runtime!),
+      );
       registered = true;
       try {
         await runtimeRemoval.runtimeAdded?.(runtime);
@@ -1750,7 +1768,12 @@ export function registerWorkspaceManagementRoutes(
             if (validateWorkspaceRuntimeForPublication) {
               runtime = await validateWorkspaceRuntimeForPublication(runtime);
             }
-            workspaceRegistry.add(runtime);
+            await withWorkspaceSnapshotConsumerMutation(
+              workspaceRegistry,
+              runtime,
+              undefined,
+              () => workspaceRegistry.add(runtime!),
+            );
             try {
               await runtimeRemoval?.runtimeAdded?.(runtime);
             } catch (err) {
@@ -2152,17 +2175,24 @@ export function registerWorkspaceManagementRoutes(
           }
         }
         try {
-          runtimeRemoval.completeDrain(runtime);
-        } catch (err) {
-          logCleanupFailure(
-            `qwen serve: failed to complete workspace admission drain: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
+          await withWorkspaceSnapshotConsumerMutation(
+            workspaceRegistry,
+            runtime,
+            undefined,
+            () => {
+              try {
+                runtimeRemoval.completeDrain(runtime);
+              } catch (err) {
+                logCleanupFailure(
+                  `qwen serve: failed to complete workspace admission drain: ${
+                    err instanceof Error ? err.message : String(err)
+                  }`,
+                );
+              }
+              workspaceRegistry.completeDrain(runtime);
+              deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
+            },
           );
-        }
-        try {
-          workspaceRegistry.completeDrain(runtime);
-          deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
         } catch (err) {
           logCleanupFailure(
             `qwen serve: failed to complete workspace registry drain: ${

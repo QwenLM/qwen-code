@@ -254,4 +254,113 @@
    含 integration 的根类型检查均通过。
 8. **旧式归档保留、诊断与删除成本的边界：** 剪枝语法仍只识别数字 generation stem，但恢复选择器同时接受 `older` 这类合法的非数字 stem。删除会话锚点前，异步检查 active 与 archive 两个目录。保留由既有剪枝谓词识别的 regular 成员、不能被当成无意义 metadata 的实际 regular archive、以及未知快照状态对应的 ref。单独的误导性 notes JSON、快照形状目录或 symlink 不单独钉住 ref；仅有名字前缀相同并不构成可恢复性证明。未知目录状态现在通过既有 preserve 通道并明确以 snapshot anchor 为 subject，记录 session ID、经过现有长度限制的 directory 表示与错误；目录和错误分别有界，避免合并到单个通用 reason 后截掉实际错误。形成 cleanup plan 时若省略 runtime，也记录 runtime 不可用而保锚的决定。原 checkout 保留日志不变，也不扩大全局日志长度。一份删除前实际存在且可被选择的 legacy 快照对，在删除后仍可选择，并在激进 Git GC 后逐字恢复。移除新的保锚判断会让同一个真实 ref 断言重新失败，而非只观察 mock 调用。
 
-   新增 cleanup 后扫描先按 sessionId 精确前缀缩小候选，再异步读取目录和 archive。干净删除回归发现 cleanup 后新增的 `readdirSync` 调用为零。既有 core sidecar 删除路径自己的同步目录读取仍然存在，不能宣称一并消除；也不使用 cleanup 前的旧缓存证明 cleanup 未产生新的归档。普通 archive 归属和 symlink 拒绝均由独立的真实文件系统夹具验证。重点 CLI 套件通过 **189/189**，两个 core 快照套件通过 **106/106**；新增判断落地前，legacy 用例确实产生了真实 ref 缺失。保锚测试在删除前用真实 capture API 创建快照对，并在激进 GC 后验证 tracked 修改、tracked 删除和 untracked 二进制内容。目录读取失败是往异步 fs 边界注入的故障，不冒充操作系统权限故障实测。平台执行仅覆盖 Linux；文件系统 symlink 用例在 Windows 上跳过。
+   新增 cleanup 后扫描先按 sessionId 精确前缀缩小候选；目录枚举和 legacy archive 的 lstat 异步执行，每个候选的归属 stat 仍同步执行，但受过滤后的候选数量限制。干净删除回归断言不会新增仓库根探测。既有 core sidecar 删除路径自己的同步目录读取仍然存在，不能宣称一并消除；也不使用 cleanup 前的旧缓存证明 cleanup 未产生新的归档。普通 archive 归属和 symlink 拒绝均由独立的真实文件系统夹具验证。重点 CLI 套件通过 **189/189**，两个 core 快照套件通过 **106/106**；新增判断落地前，legacy 用例确实产生了真实 ref 缺失。保锚测试在删除前用真实 capture API 创建快照对，并在激进 GC 后验证 tracked 修改、tracked 删除和 untracked 二进制内容。目录读取失败是往异步 fs 边界注入的故障，不冒充操作系统权限故障实测。平台执行仅覆盖 Linux；文件系统 symlink 用例在 Windows 上跳过。
+
+9. **删除与剪枝的完整锚生命周期：** 后续对抗审查确认，只保护已经形成
+   cleanup-plan 的分支并不充分。每条成功删除会话记录的路径现在都统一检查
+   active/archive 的快照后再释放锚点，包括无 sidecar 的快路径和无法形成
+   cleanup plan 的回退路径；此前披露的快路径无消费者 ref 遗留也一并闭合。已形成
+   无 sidecar 与无 plan 路径也必须给出显式 runtime 才能删除 ref，不能回退到
+   service 推导的仓库根来取得授权。形成 plan 的既有 containment 规则不变。
+
+   共享谓词由 core 负责，识别既有数字成员和普通 legacy archive；prune 的
+   删除语法仍限于数字 stem。未知普通 archive，包括损坏或缺 metadata 的
+   legacy artifact，是刻意 fail-closed 的保锚理由，并不证明它可恢复，也不证明
+   可以安全丢弃它的基座。单独的误导性 notes metadata、目录和 symlink 仍不
+   钉住锚点。删除符合条件的数字快照组后，prune 的删除后检查对每个配置目录
+   读取一次，而非每个被删 session 一次。这样，与已剪枝数字快照并存的 legacy
+   快照对仍保留其基座 ref。目录或成员读取发生非 ENOENT 错误时，prune 拒绝
+   继续并经由既有 `snapshot prune failed` 维护问题上报；初次扫描和删除后扫描
+   都不能把这种错误当成空存储。既有部分 unlink 失败的记账逻辑保持不变。
+
+   形成 plan 的路径会在既有 worktree 锁内等待保锚检查与释放完成。回归用例
+   观察到异步扫描让出时清理锁仍未释放，去掉这个等待必须击中锁生命周期断言。
+   在前一个 head 上，扩充后的 CLI、core 定向套件各自先复现了三处失败，再完成
+   上述修正。CLI 覆盖无 cleanup plan 的 legacy 快照对、无法删除的数字 archive
+   以及无 sidecar 回收；core 使用真实 detached capture，证明混合 stem 保留后
+   仍可选择并在激进 GC 后恢复，而删除后的 `readdir`、`lstat` 两类失败均保留
+   幸存 legacy artifact 及其 ref。CLI 的未知目录状态通过用普通文件替换快照
+   目录制造真实读取失败，不把它表述成 mock 的权限错误。平台执行仍仅覆盖 Linux。
+
+10. **精确 sibling 归属与部分剪枝一致性：** legacy 兜底排除所有可解析为
+    数字快照的文件名。因此带点的 session 前缀不能借用另一个 session 的
+    numeric archive：`foo.bar.2.1` 属于 `foo.bar` 而非 `foo`，同时该文件对其
+    精确 owner 仍会被识别。无法解析的非数字普通 archive 继续遵循有意
+    fail-closed 的保锚策略。
+
+    删除后扫描失败现在携带实际 unlink 的组数、文件数与字节数，保留原始错误
+    原因和 errno，并报告实际部分剪枝的结果，而不冒充全量成功。retention 消费
+    这个类型化错误，记录真实计数，使 active/archived 的 workspace 会话目录
+    缓存失效，并通知 bridge 目录已变化。更早发生且没有部分清理的扫描失败不
+    冒充产生了这些效果。定向回归只有在过期数字快照对确实已消失后才触发读取
+    失败，再断言幸存 legacy 文件及 ref、单条 issue、真实 unlink 记账和缓存
+    通知。sibling 回归分别验证精确 owner 与无关前缀，并以合法 legacy 保锚作为
+    正对照。
+
+    本轮四个受影响 CLI 套件通过 **284/284**，两个完整 core 快照
+    套件通过 **110/110**。锁见证在保留等待时通过，去掉等待的变异被杀死，
+    临时修改的生产源码逐字还原。
+
+11. **共享消费者、顺序化 ref 操作与重试生命周期：** 撤除锚点前，coordinator
+    检查当前 workspace 的 active/archive chats、同一仓库可定位的
+    active/draining workspace，以及已移除 workspace 留下的持久化快照消费者
+    目录。沿用现有 workspace registration store，并按 daemon primary owner
+    隔离其作用域，只记录 Git common-dir key 和 active/archive 目录对，不保存
+    存活 bridge 或激活权限。注册写入与读取侧锚点操作按 registry/common-dir
+    串行协调。协调器在旧 runtime 被构建失败或释放之前捕获 store，并在首次
+    应用快照之前登记当时的 active/archive 消费者目录。这样即使重试换用了
+    不同的 session runtime base directory，旧目录中的恢复证据仍会被检查。
+    primary 替换不依赖 transitioning 或 blocked 状态下不可用的活动 getter。旧 JSON 或未知配置没有完整历史证明，
+    不能授权撤锚；resolver 缺失、blocked/transitioning、目录读取失败或无法确定
+    registry/拓扑状态同样必须保锚。
+    - capture、prune、archive move 的锚点检查、写入和删除按 common-dir key
+      进入同一个进程内串行队列。成员变更先持久化消费者目录，再改变活动状态。
+      intent 在整个 mutation 完成或失败前始终存在，因此已到达的注册不会被
+      较早的目录扫描遮住。Git 后端不可用是未知状态，而非确认非 Git，需标记
+      历史不完整。以上仍只是进程内协调，不冒充跨 daemon 文件锁。
+    - 在允许撤锚前保存 ref 当前的 object name。如果异步 `update-ref -d`
+      期间出现新的成员 intent，就在离开成员队列前把原对象写回；后续注册只有
+      在恢复证据再次存在后才开始。没有保存 object name 就没有无依据的删除。
+      读取或恢复失败进入有界的保锚诊断或类型化部分剪枝错误，不伪称回收完成。
+    - age 阶段只删除部分成员的 group，仍可能占用后续 size 阶段的预算。
+      按实际仍存活的成员重新计算文件和字节，只在首次真正 unlink 成功时
+      计数一次 group，并把共享目录发现失败纳入类型化的部分剪枝报告。
+      部分失败重试和临时 `ENOENT` 都不能使真实释放量或计数翻倍。共享目录
+      检查不把其他 workspace 的字节纳入本 workspace 的容量预算。
+    - 删除失败但已经证明 checkout 仍完整时，本次快照对是冗余的。只有两个
+      显式 unlink 都成功后，才通过共享消费者检查释放刚创建的 detached 锚点。
+      orphan 回滚入口传入所选 runtime 的 CWD，不从 service root 或未经核验
+      的 sidecar 坐标推导撤锚权限。
+
+    linked-workspace 回归把有效的 legacy 快照对放在另一注册 runtime 的归档
+    目录。只检查本地目录的对照会丢失 ref，而基于 registry 的检查保锚，并在
+    激进 Git GC 后逐字恢复 tracked 修改、tracked 删除和 untracked 二进制内容。
+    core 的 legacy-prune/GC 用例同样只通过 `withSnapshotConsumers` 才能定位幸存
+    快照对。注册在真实 Git 删除进行中到来时，先保存旧 object name，并在
+    注册开始前恢复它，再核查后续 GC 恢复。失败删除回归分别验证没有幸存者时释放 ref，以及 legacy 幸存者仍在
+    时保留 ref。本增量下两个完整 core 快照套件通过 **114/114**。单测故障注入
+    不冒充真实操作系统权限拒绝或跨 daemon 同步；绑定最终 head 的 daemon 验证
+    仍是独立的执行要求。
+
+12. **恢复记账与信任隔离分离：** 无法持久化初始消费者目录，不能在已经
+    确定降权时继续保留旧 trusted runtime。需在内存中将该 registry 的历史标为
+    不可用，尽力持久化 `complete:false` 并报告原始错误。后续策略应用允许执行
+    已确定的降权隔离，但不允许信任提升。blocked 重试和替换激活仍需要可用的
+    成员历史存储；持续写入失败应令其保持 blocked 且没有 current runtime，不能
+    绕过登记，也不能继续保留旧权限。历史不可用时，若激活前最新策略 revision
+    已变化，应携带新 revision 重新规划，但先中止本次 replacement 并保持 blocked，
+    不能按新决策继续构建 trusted candidate。历史已知时仍保留原重试和重规划行为。
+    不宣称不完整历史会自动变为完整。
+
+    quarantine 已经释放资源后，adapter 的 `completeDrain` 失败单独记录，不能
+    阻止 registry 的 `completeDrain` 和移除通知；汇总结果仍报告 adapter 失败。
+    回归先移除这个 catch，确认 registry 回调消失，再用修复后的实现验证两项
+    独立收尾均已完成。
+
+    两项评审覆盖缺口均有负向见证：capture 中的不可豁免空目录被删除，以及
+    capture 之外新增的空目录，都必须使 delta 验证失败；不变 checkout 使用 capture
+    中记录的真实分支，并要求正对照通过。整组快照在扫描与 unlink 之间消失时，
+    只计入容量抵扣，不计入实际 unlink 或已删除组数；后续被引用的快照对仍保留，
+    并直接查询确认 detached ref 已释放。测试适配器先真实删除文件，再返回 ENOENT，
+    不会让仍留在盘上的文件在删除后扫描中伪造保锚理由。这些是确定性的文件系统
+    故障适配，不冒充真实跨进程竞态、跨 daemon 同步或操作系统权限拒绝。

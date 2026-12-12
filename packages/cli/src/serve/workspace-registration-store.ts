@@ -38,12 +38,24 @@ const LOCK_OPTIONS: lockfile.LockOptions = {
   },
 };
 
+export interface SnapshotConsumerDirectory {
+  repoCommonDir: string;
+  activeDir: string;
+  archivedDir: string;
+}
+
+export interface SnapshotConsumerHistory {
+  complete: boolean;
+  directories: SnapshotConsumerDirectory[];
+}
+
 export interface WorkspaceRegistrationSnapshot {
   schemaVersion: 1;
   primaryWorkspace: string;
   workspaces: string[];
   displayNames?: Record<string, string>;
   workspaceOrder?: string[];
+  snapshotConsumerHistory?: SnapshotConsumerHistory;
 }
 
 export class WorkspaceDisplayNameValidationError extends Error {
@@ -217,6 +229,56 @@ function setSnapshotDisplayName(
   return true;
 }
 
+function parseSnapshotConsumerHistory(value: unknown): SnapshotConsumerHistory {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new WorkspaceRegistrationStoreError(
+      'Workspace snapshot consumer history must be an object',
+    );
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record['complete'] !== 'boolean' ||
+    !Array.isArray(record['directories'])
+  ) {
+    throw new WorkspaceRegistrationStoreError(
+      'Workspace snapshot consumer history has invalid fields',
+    );
+  }
+  const directories = record['directories'].map((entry, index) => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new WorkspaceRegistrationStoreError(
+        `Workspace snapshot consumer directory ${index} is invalid`,
+      );
+    }
+    const directory = entry as Record<string, unknown>;
+    const repoCommonDir = validateWorkspacePath(
+      directory['repoCommonDir'],
+      `snapshotConsumerHistory.directories[${index}].repoCommonDir`,
+    );
+    const activeDir = validateWorkspacePath(
+      directory['activeDir'],
+      `snapshotConsumerHistory.directories[${index}].activeDir`,
+    );
+    const archivedDir = validateWorkspacePath(
+      directory['archivedDir'],
+      `snapshotConsumerHistory.directories[${index}].archivedDir`,
+    );
+    if (
+      path.dirname(archivedDir) !== activeDir ||
+      path.basename(archivedDir) !== 'archive'
+    ) {
+      throw new WorkspaceRegistrationStoreError(
+        'Workspace snapshot consumer directories must be an active/archive pair',
+      );
+    }
+    return { repoCommonDir, activeDir, archivedDir };
+  });
+  return {
+    complete: record['complete'],
+    directories,
+  };
+}
+
 function parseSnapshot(
   raw: string,
   primaryWorkspace: string,
@@ -311,6 +373,13 @@ function parseSnapshot(
     ...(displayNames ? { displayNames } : {}),
     ...(record['workspaceOrder'] !== undefined
       ? { workspaceOrder: normalizeWorkspaceOrder(record['workspaceOrder']) }
+      : {}),
+    ...(record['snapshotConsumerHistory'] !== undefined
+      ? {
+          snapshotConsumerHistory: parseSnapshotConsumerHistory(
+            record['snapshotConsumerHistory'],
+          ),
+        }
       : {}),
   };
 }
@@ -521,6 +590,71 @@ export class WorkspaceRegistrationStore {
     return (await this.removeByIds([id])) > 0;
   }
 
+  async readSnapshotConsumerHistory(): Promise<SnapshotConsumerHistory> {
+    try {
+      await fs.lstat(this.filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { complete: true, directories: [] };
+      }
+      throw error;
+    }
+    return (
+      (await this.read()).snapshotConsumerHistory ?? {
+        complete: false,
+        directories: [],
+      }
+    );
+  }
+
+  async recordSnapshotConsumerDirectories(
+    repoCommonDir: string,
+    directories: readonly [activeDir: string, archivedDir: string],
+  ): Promise<void> {
+    await this.update((snapshot, { freshStore }) => {
+      const previous = snapshot.snapshotConsumerHistory;
+      const known = new Set(
+        (previous?.directories ?? []).map((entry) =>
+          JSON.stringify([
+            entry.repoCommonDir,
+            entry.activeDir,
+            entry.archivedDir,
+          ]),
+        ),
+      );
+      if (
+        known.has(
+          JSON.stringify([repoCommonDir, directories[0], directories[1]]),
+        )
+      ) {
+        return false;
+      }
+      snapshot.snapshotConsumerHistory = {
+        complete: previous?.complete ?? freshStore,
+        directories: [
+          ...(previous?.directories ?? []),
+          {
+            repoCommonDir,
+            activeDir: directories[0],
+            archivedDir: directories[1],
+          },
+        ],
+      };
+      return true;
+    });
+  }
+
+  async recordSnapshotConsumerHistoryUnavailable(): Promise<void> {
+    await this.update((snapshot) => {
+      if (snapshot.snapshotConsumerHistory?.complete === false) return false;
+      snapshot.snapshotConsumerHistory = {
+        complete: false,
+        directories: snapshot.snapshotConsumerHistory?.directories ?? [],
+      };
+      return true;
+    });
+  }
+
   async setDisplayNameByIds(
     ids: readonly string[],
     displayName?: string,
@@ -584,7 +718,10 @@ export class WorkspaceRegistrationStore {
   }
 
   private async update(
-    mutate: (snapshot: WorkspaceRegistrationSnapshot) => boolean,
+    mutate: (
+      snapshot: WorkspaceRegistrationSnapshot,
+      context: { freshStore: boolean },
+    ) => boolean,
   ): Promise<boolean> {
     const { atomicWriteFile } = await import(
       '@qwen-code/qwen-code-core/atomicFileWrite'
@@ -595,9 +732,22 @@ export class WorkspaceRegistrationStore {
       let changed = false;
       let workError: unknown;
       try {
+        let freshStore = false;
+        try {
+          await fs.lstat(this.filePath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          freshStore = true;
+        }
         const snapshot = await this.read();
+        if (freshStore && snapshot.snapshotConsumerHistory === undefined) {
+          snapshot.snapshotConsumerHistory = {
+            complete: true,
+            directories: [],
+          };
+        }
         lock.assertOwned();
-        changed = mutate(snapshot);
+        changed = mutate(snapshot, { freshStore });
         if (changed) {
           const serialized = `${JSON.stringify(snapshot, null, 2)}\n`;
           if (Buffer.byteLength(serialized, 'utf8') > MAX_STORE_BYTES) {

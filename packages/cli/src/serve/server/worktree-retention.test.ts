@@ -1725,50 +1725,79 @@ describe('worktree retention with real repositories', () => {
     },
   );
 
-  it('discards only a failed attempt snapshot after proving the checkout intact', async () => {
-    const target = makeRetentionRepo(root, 'primary');
-    configureRetention(target, 1);
-    const old = await makeRetainedSession(target, {
-      slug: 'retained-after-refusal',
-      dirty: true,
-      activity: '2026-01-01T00:00:00.000Z',
-    });
-    await makeRetainedSession(target, {
-      slug: 'newest',
-      activity: '2026-01-02T00:00:00.000Z',
-    });
-    const unrelated = path.join(
-      path.dirname(old.sidecarPath),
-      'unrelated.1.1.worktree-snapshot.tar.gz',
-    );
-    fs.writeFileSync(unrelated, 'unrelated-orphan');
-    const refusal = vi
-      .spyOn(GitWorktreeService.prototype, 'removeUserWorktree')
-      .mockResolvedValue({ success: false, error: 'injected refusal' });
+  it.each([false, true])(
+    'discards only a failed attempt snapshot after proving the checkout intact (keep legacy=%s)',
+    async (keepLegacy) => {
+      const target = makeRetentionRepo(root, 'primary');
+      configureRetention(target, 1);
+      const originalBase = git(target.repo, target.home, 'rev-parse', 'HEAD');
+      fs.writeFileSync(path.join(target.repo, 'orphaned-base.txt'), 'orphan\n');
+      git(target.repo, target.home, 'add', 'orphaned-base.txt');
+      git(target.repo, target.home, 'commit', '-qm', 'orphan', '--no-verify');
+      target.head = git(target.repo, target.home, 'rev-parse', 'HEAD');
+      const old = await makeRetainedSession(target, {
+        slug: 'retained-after-refusal',
+        dirty: true,
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      await makeRetainedSession(target, {
+        slug: 'newest',
+        activity: '2026-01-02T00:00:00.000Z',
+      });
+      const legacyPath = keepLegacy
+        ? path.join(
+            path.dirname(old.sidecarPath),
+            `${old.id}.older.worktree-snapshot.tar.gz`,
+          )
+        : undefined;
+      if (legacyPath) fs.writeFileSync(legacyPath, 'historical archive');
+      git(target.repo, target.home, 'reset', '--hard', originalBase);
+      expect(
+        fs.existsSync(path.join(target.repo, '.qwen', 'settings.json')),
+      ).toBe(true);
+      const unrelated = path.join(
+        path.dirname(old.sidecarPath),
+        'unrelated.1.1.worktree-snapshot.tar.gz',
+      );
+      fs.writeFileSync(unrelated, 'unrelated-orphan');
+      const refusal = vi
+        .spyOn(GitWorktreeService.prototype, 'removeUserWorktree')
+        .mockResolvedValue({ success: false, error: 'injected refusal' });
 
-    expect((await sweep(target)).removed).toEqual([]);
-    expect(fs.existsSync(old.worktreePath)).toBe(true);
-    expect(
-      fs
-        .readdirSync(path.dirname(old.sidecarPath))
-        .filter(
-          (entry) =>
-            entry.startsWith(`${old.id}.`) &&
-            entry.includes('.worktree-snapshot.'),
+      expect((await sweep(target)).removed).toEqual([]);
+      expect(fs.existsSync(old.worktreePath)).toBe(true);
+      expect(
+        fs
+          .readdirSync(path.dirname(old.sidecarPath))
+          .filter(
+            (entry) =>
+              entry.startsWith(`${old.id}.`) &&
+              entry.includes('.worktree-snapshot.'),
+          ),
+      ).toEqual(legacyPath ? [path.basename(legacyPath)] : []);
+      const ref = `refs/qwen-worktree-snapshots/${old.id}`;
+      expect(
+        git(
+          target.repo,
+          target.home,
+          'for-each-ref',
+          '--format=%(objectname)',
+          ref,
         ),
-    ).toEqual([]);
-    expect(fs.readFileSync(unrelated, 'utf8')).toBe('unrelated-orphan');
-    const binding = await readWorktreeSessionStrict(old.sidecarPath);
-    expect(binding.state).toBe('valid');
-    if (binding.state === 'valid') {
-      expect(binding.session.worktreeRemoved).toBeUndefined();
-    }
+      ).toBe(keepLegacy ? target.head : '');
+      expect(fs.readFileSync(unrelated, 'utf8')).toBe('unrelated-orphan');
+      const binding = await readWorktreeSessionStrict(old.sidecarPath);
+      expect(binding.state).toBe('valid');
+      if (binding.state === 'valid') {
+        expect(binding.session.worktreeRemoved).toBeUndefined();
+      }
 
-    refusal.mockRestore();
-    expect((await sweep(target)).removed).toEqual([old.id]);
-    await expectRetainedSnapshot(target, old);
-    expect(fs.readFileSync(unrelated, 'utf8')).toBe('unrelated-orphan');
-  });
+      refusal.mockRestore();
+      expect((await sweep(target)).removed).toEqual([old.id]);
+      await expectRetainedSnapshot(target, old);
+      expect(fs.readFileSync(unrelated, 'utf8')).toBe('unrelated-orphan');
+    },
+  );
 
   it('resolves equal recency by canonical checkout path', async () => {
     const target = makeRetentionRepo(root, 'primary');
