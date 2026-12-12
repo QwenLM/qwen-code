@@ -2998,6 +2998,9 @@ export default {
   'Tip: Run /usage to see your plan usage.':
     'نصيحة: شغّل ‎/usage لعرض استخدام خطتك.',
   'Copied to clipboard': 'تم النسخ إلى الحافظة',
+  'Jump to bottom (ctrl+End)': 'الانتقال إلى الأسفل (Ctrl+End)',
+  'Copied {{count}} chars': 'تم نسخ {{count}} من الأحرف',
+  'Copied 1 char': 'تم نسخ حرف واحد',
   'Copy failed': 'فشل النسخ',
   '(API error: {{error}})': '(خطأ في API: {{error}})',
   'API error': 'خطأ في API',

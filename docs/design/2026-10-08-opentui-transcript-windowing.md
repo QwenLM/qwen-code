@@ -66,15 +66,18 @@ and the shell's own scroll wiring did not change. Spacers keep the scroll
 geometry spanning the whole transcript, so the scrollbar thumb and the maximum
 scroll offset still describe the entire session.
 
-Drag-select is the exception, and only across a window boundary. Holding a drag
-near the scrollbox edge auto-scrolls; the window move that follows unmounts the
-renderable the live selection anchor holds, and `Renderable.destroy()` never
-clears the renderer's selection, so the anchor silently re-targets onto rows the
-drag never covered and stays wrong after mouse-up. Before this change no
-transcript item was ever unmounted by scrolling, so the anchor could not
-disappear mid-drag. The harm is a wrong painted selection that the next click
-clears, and nothing in this CLI reads the renderer's selection — copy-on-select
-is an ink-side path — so it is recorded in Follow-ups rather than guarded here.
+Drag-select across a window boundary is guarded. Holding a drag near the
+scrollbox edge auto-scrolls; the window move that follows must not unmount the
+renderable holding the live selection anchor, because `Renderable.destroy()`
+never clears the renderer's selection and the anchor would silently re-target
+onto rows the drag never covered. While `renderer.getSelection()?.isDragging`,
+the window is expanded to keep the anchor's item mounted, provided the result
+stays under `MAX_MOUNTED_ITEMS`; if it cannot fit, the window keeps its last
+mounted slice until the drag ends rather than unmounting the anchor. While
+frozen, the viewport can lag behind the auto-scroll until mouse-up; that is
+preferred over copying a re-targeted selection. OpenTUI copy-on-selection reads
+that selection, so this is now a correctness guard rather than a painted-only
+limitation.
 
 The window is computed during render, not in an effect: a streaming turn
 appends to `items` and re-renders, and computing in an effect would leave the
@@ -336,20 +339,6 @@ four styled captures carry three distinct digests, with `00-bottom` and
 
 ## Follow-ups
 
-- Drag-select across a window boundary is broken, as Decision 1 records: the
-  auto-scroll a held drag triggers moves the window, the move unmounts the
-  renderable the selection anchor holds, and `Renderable.destroy()` does not
-  clear the renderer's selection, so the anchor re-targets onto rows the drag
-  never covered. The fix is to make the hook selection-aware — suppress the
-  eviction, or clear the selection, while `renderer.getSelection()?.isDragging`
-  — and it is deferred because nothing in this CLI reads the renderer's
-  selection: copy-on-select is an ink-side path, and the wrong selection is
-  painted only, transient, and cleared by the next click. It becomes a
-  correctness bug the moment a copy-on-selection binding is wired to the
-  OpenTUI renderer. No jsdom test can reach it, so the acceptance leg is a real
-  machine: drag in the transcript, hold past the bottom edge until auto-scroll
-  has moved the window more than `OVERSCAN_ROWS`, release, and check the copied
-  text is the dragged range.
 - Decision 8 compensates for a bundle-level defect at the transcript item, and
   the same escalation is still live for every other subtree. `esbuild.config.js`
   defines `process.env.NODE_ENV` as `'production'`, so `react/jsx-dev-runtime`

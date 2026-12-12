@@ -3783,6 +3783,28 @@ describe('composer admission and attachment ownership', () => {
     expect(mocks.state.saveClipboardImage).not.toHaveBeenCalled();
   });
 
+  it('stays silent when the image backend is unavailable but text is readable', async () => {
+    const onNotice = vi.fn();
+    mocks.state.clipboardHasImage.mockImplementation(async (report) => {
+      report?.();
+      return false;
+    });
+    mocks.state.readClipboardText.mockResolvedValue('fallback text');
+    render(
+      <OpenTuiInputPrompt
+        onSubmit={() => true}
+        onNotice={onNotice}
+        userMessages={[]}
+      />,
+    );
+
+    await press('v', true);
+
+    expect(mocks.state.readClipboardText).toHaveBeenCalledOnce();
+    expect(currentEditor().plainText).toBe('fallback text');
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
   it('retains a rejected submit-on-accept completion and its attachment for retry', async () => {
     mocks.state.slashCommands = [
       {
@@ -3951,6 +3973,37 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
       );
     },
   );
+
+  it('pastes clipboard text through the mounted handle (shell right-click)', async () => {
+    mocks.state.clipboardHasImage.mockResolvedValue(false);
+    mocks.state.readClipboardText.mockResolvedValue('pasted via handle');
+    const composerHandle: OpenTuiComposerSlot = { current: null };
+    renderPrompt({ composerHandle });
+    await waitFor(() => expect(composerHandle.current).not.toBeNull());
+
+    act(() => composerHandle.current!.pasteClipboard!());
+
+    await waitFor(() =>
+      expect(currentEditor().plainText).toBe('pasted via handle'),
+    );
+    expect(mocks.state.readClipboardText).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles clipboard images before text through the mounted handle', async () => {
+    mocks.state.clipboardHasImage.mockResolvedValue(true);
+    mocks.state.readClipboardText.mockResolvedValue('should not paste');
+    const composerHandle: OpenTuiComposerSlot = { current: null };
+    renderPrompt({ composerHandle });
+    await waitFor(() => expect(composerHandle.current).not.toBeNull());
+
+    act(() => composerHandle.current!.pasteClipboard!());
+
+    await waitFor(() =>
+      expect(mocks.state.saveClipboardImage).toHaveBeenCalledOnce(),
+    );
+    expect(mocks.state.readClipboardText).not.toHaveBeenCalled();
+    expect(currentEditor().plainText).toBe('');
+  });
 
   it('puts a prompt handed back through the mounted handle ahead of the draft', async () => {
     const composerHandle: OpenTuiComposerSlot = { current: null };
