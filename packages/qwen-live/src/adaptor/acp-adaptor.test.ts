@@ -831,4 +831,82 @@ describe('AcpAdaptor real child lifecycle', () => {
     // The handshake timeout must not be the failure path.
     expect(Date.now() - started).toBeLessThan(5_000);
   });
+
+  it('kills a still-running child when initialize rejects with a protocol error', async () => {
+    const adaptor = new AcpAdaptor({
+      name: 'acp',
+      command: process.execPath,
+      args: [fixturePath],
+      defaultCwd: '/tmp',
+      logger,
+      env: { FAKE_ACP_MODE: 'reject-init' },
+    });
+    adaptors.push(adaptor);
+    const owned = adaptor as unknown as { child: ChildProcess | undefined };
+    let spawnedChild: ChildProcess | undefined;
+    const origSpawn = (
+      adaptor as unknown as {
+        spawnChild: (...args: unknown[]) => { child: ChildProcess };
+      }
+    ).spawnChild.bind(adaptor);
+    vi.spyOn(
+      adaptor as unknown as {
+        spawnChild: (...args: unknown[]) => { child: ChildProcess };
+      },
+      'spawnChild',
+    ).mockImplementation((...args) => {
+      const res = origSpawn(...args);
+      spawnedChild = res.child;
+      return res;
+    });
+
+    await expect(adaptor.preflight()).rejects.toThrow();
+    expect(owned.child).toBeUndefined();
+    expect(spawnedChild).toBeDefined();
+    await vi.waitFor(() => {
+      expect(
+        spawnedChild!.exitCode !== null || spawnedChild!.signalCode !== null,
+      ).toBe(true);
+    });
+  });
+
+  it('does not resurrect a closed adaptor when an in-flight handshake settles late', async () => {
+    let releaseInit!: () => void;
+    const initGate = new Promise<void>((resolve) => {
+      releaseInit = resolve;
+    });
+    const newSession = vi.fn().mockResolvedValue({ sessionId: 'late-session' });
+    const adaptor = new AcpAdaptor({
+      name: 'acp',
+      command: 'qwen',
+      defaultCwd: '/tmp',
+      logger,
+      connect: async () => ({
+        initialize: async () => {
+          await initGate;
+          return {
+            protocolVersion: 1,
+            agentCapabilities: { promptCapabilities: {} },
+            authMethods: [],
+          };
+        },
+        authenticate: async () => ({}),
+        newSession,
+        prompt: async () => ({ stopReason: 'end_turn' }),
+        cancel: async () => {},
+      }),
+    });
+    adaptors.push(adaptor);
+
+    const inflight = adaptor.preflight();
+    const closing = adaptor.close();
+    releaseInit();
+
+    await expect(inflight).rejects.toThrow("acp backend 'acp' is closed");
+    await closing;
+    await expect(adaptor.createSession({ cwd: '/tmp' })).rejects.toThrow(
+      "acp backend 'acp' is closed",
+    );
+    expect(newSession).not.toHaveBeenCalled();
+  });
 });
