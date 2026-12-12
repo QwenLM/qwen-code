@@ -453,10 +453,32 @@ describe('sidebar-core dependency boundary', () => {
     const scan = scanSourceFiles([MANAGED_ROW_CONSUMER], CLIENT_ROOT);
     expect(scan.specifierCount).toBeGreaterThan(5);
     expect(scan.violations).toEqual([
+      'components/managed/ManagedSessionNavigationRow.tsx => ./ManagedStandaloneSidebar',
       'components/managed/ManagedSessionNavigationRow.tsx => ./ManagedSessionWorktrees',
       'components/managed/ManagedSessionNavigationRow.tsx => ./managed-agent-provider',
     ]);
   });
+
+  it.each(['sidebar/WorkspaceSection', 'managed/ManagedWorkspaceNavigation'])(
+    '%s imports the shared workspace group',
+    (consumer) => {
+      const file = path.join(CLIENT_ROOT, 'components', `${consumer}.tsx`);
+      const imports = extractModuleSpecifiers(
+        file,
+        fs.readFileSync(file, 'utf8'),
+      );
+      expect(
+        imports.some(
+          ({ specifier }) =>
+            ts.resolveModuleName(specifier, file, COMPILER_OPTIONS, ts.sys)
+              .resolvedModule?.resolvedFileName ===
+            path
+              .join(SIDEBAR_CORE_DIR, 'WorkspaceGroup.tsx')
+              .replace(/\\/g, '/'),
+        ),
+      ).toBe(true);
+    },
+  );
 
   it('enforces zero daemon and Managed-backend imports across sidebar-core production files', () => {
     const scan = scanDirectory(SIDEBAR_CORE_DIR);

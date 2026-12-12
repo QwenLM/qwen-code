@@ -8838,7 +8838,7 @@ export function WebShellSidebar({
           )
         )
       }
-      primaryExtra={footerOptions?.render?.()}
+      primaryExtra={!railLayout && footerOptions?.render?.()}
       settingsVisible={settingsEntryEnabled}
       onSettingsClick={handleSettingsClick}
       themeControl={

@@ -102,12 +102,13 @@ export function ManagedStandaloneSidebar({
         className={
           mobileOpen ? shellStyles.mobileDrawerForced : shellStyles.mobileDrawer
         }
-        onKeyDown={(event) => {
+        onKeyDownCapture={(event) => {
           if (
             mobileOpen &&
             event.key === 'Escape' &&
             !event.defaultPrevented &&
             !event.nativeEvent.isComposing &&
+            event.nativeEvent.keyCode !== 229 &&
             event.currentTarget.contains(event.target as Node)
           ) {
             event.preventDefault();

@@ -48,6 +48,10 @@ it('isolates row gestures from the actions slot without swallowing its own handl
     expect(slotClick).toHaveBeenCalledOnce();
     expect(slotDoubleClick).toHaveBeenCalledOnce();
     expect(slotKeyDown).toHaveBeenCalledOnce();
+    button.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    expect(slotKeyDown).toHaveBeenCalledTimes(2);
     expect(rowClick).not.toHaveBeenCalled();
     expect(rowDoubleClick).not.toHaveBeenCalled();
     expect(rowKeyDown).not.toHaveBeenCalled();

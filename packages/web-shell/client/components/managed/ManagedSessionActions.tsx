@@ -77,7 +77,6 @@ export function ManagedSessionActions({
     ([key, value]) => key.startsWith('session') && value === true,
   );
   const sheet = useContext(ManagedSheetContext);
-  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   if (!actions.length && !onExport && !state && !onRename) return null;
   const disabled = Boolean(state?.canConfirm || state?.busy);
   const confirm =
@@ -128,30 +127,14 @@ export function ManagedSessionActions({
           onSelect: () => onExport(session.sessionId, format),
         });
     return (
-      <>
-        <SessionMenuTrigger
-          aria-label={`${t('managed.sessionActions')}: ${session.title}`}
-          title={t('sidebar.moreActions')}
-          aria-haspopup="dialog"
-          onClick={(event) => setTrigger(event.currentTarget)}
-        />
-        <SidebarActionSheet
-          open={Boolean(trigger)}
-          onOpenChange={(open) => {
-            if (!open) setTrigger(null);
-          }}
-          targetId={session.sessionId}
-          label={session.title || session.sessionId}
-          actions={items}
-          returnFocusEl={trigger}
-          details={
-            <>
-              {exporting && <p>{t('managed.exporting')}</p>}
-              {state && <p>{t(`managed.lifecycle.${state.status}`)}</p>}
-            </>
-          }
-        />
-      </>
+      <ManagedTouchActions
+        key={session.sessionId}
+        session={session}
+        items={items}
+      >
+        {exporting && <p>{t('managed.exporting')}</p>}
+        {state && <p>{t(`managed.lifecycle.${state.status}`)}</p>}
+      </ManagedTouchActions>
     );
   }
   return (
@@ -230,6 +213,40 @@ export function ManagedSessionActions({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function ManagedTouchActions({
+  session,
+  items,
+  children,
+}: {
+  session: ManagedAgentSessionSummary;
+  items: SidebarSheetAction[];
+  children: React.ReactNode;
+}) {
+  const { t } = useI18n();
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
+  return (
+    <>
+      <SessionMenuTrigger
+        aria-label={`${t('managed.sessionActions')}: ${session.title}`}
+        title={t('sidebar.moreActions')}
+        aria-haspopup="dialog"
+        onClick={(event) => setTrigger(event.currentTarget)}
+      />
+      <SidebarActionSheet
+        open={Boolean(trigger)}
+        onOpenChange={(open) => {
+          if (!open) setTrigger(null);
+        }}
+        targetId={session.sessionId}
+        label={session.title || session.sessionId}
+        actions={items}
+        returnFocusEl={trigger}
+        details={children}
+      />
+    </>
   );
 }
 

@@ -2,9 +2,8 @@
 
 [English](shared-sidebar-shell.md) | [简体中文](shared-sidebar-shell.zh-CN.md)
 
-状态：已在分支 `refactor/sidebar-core-shell-1228ca`（base `2b7e9e899d7`）本地
-实现；未提交、未推送、未建 PR。Daemon 侧接入已完成；Managed 独立入口的接入
-留待 S7 切片。
+状态：已集成。Daemon 使用共享外框和图标栏，Managed 独立网关使用普通外框。
+原切片基线为 `2b7e9e899d7`。
 
 ## 问题
 

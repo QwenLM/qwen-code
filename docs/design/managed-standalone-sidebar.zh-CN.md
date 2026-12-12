@@ -8,9 +8,9 @@
 
 ## 设计
 
-在网关子树内部标记入口，不改变宿主 API。在 `ManagedSessionsPage.tsx` 将既有导航内容交给 `ManagedStandaloneSidebar`，使用 `ManagedWorkspaceNavigation` 与共享会话行。复用 `SidebarShell`、`SidebarHeader`、折叠按钮和拖宽 hook。紧凑抽屉在选择、点击遮罩或按 Escape 时关闭，不取消回合、不抢嵌套弹窗事件。对话保持挂载。
+在网关子树内部标记入口，不改变宿主 API。在 `ManagedSessionsPage.tsx` 将既有导航内容交给 `ManagedStandaloneSidebar`，使用 `ManagedWorkspaceNavigation` 与共享会话行。复用 `SidebarShell`、`SidebarHeader`、折叠按钮和拖宽 hook。紧凑抽屉在选择、点击遮罩或按 Escape 时关闭，不取消回合、不抢嵌套弹窗事件。对话保持挂载。焦点在行菜单按钮上时 Escape 关闭抽屉，但输入法组合期间除外。退出触屏模式会卸载操作面板并清除触发按钮引用，回到窄屏后不会重开旧菜单。
 
-使用 `SearchDialogShell` 搜索标题。保留单一分页查询与归档切换：外部归档槽不接收 `titleQuery`，完整归档工具栏要求未支持的筛选。复用共享列表反馈。在 `ManagedSessionActions.tsx` 使用 `SidebarActionSheet` 承载触屏操作，沿用桌面权限和确认规则。
+触屏无法悬停查看详情，因此触屏会话行在标题下显示生命周期状态或运行阶段。使用 `SearchDialogShell` 搜索标题。保留单一分页查询与归档切换：外部归档槽不接收 `titleQuery`，完整归档工具栏要求未支持的筛选。复用共享列表反馈。在 `ManagedSessionActions.tsx` 使用 `SidebarActionSheet` 承载触屏操作，沿用桌面权限和确认规则。
 
 ## 验收
 

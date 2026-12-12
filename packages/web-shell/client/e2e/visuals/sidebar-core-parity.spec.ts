@@ -367,7 +367,22 @@ for (const theme of THEMES) {
           await idleRow.click();
           await expect(idleRow).toHaveAttribute('aria-current', 'page');
         } else {
-          // D3: the action-sheet form skips title measurement by design.
+          // D3: the action-sheet form skips title measurement even on focus.
+          await runningRow.focus();
+          await expect(runningRow).toBeFocused();
+          expect(
+            await runningTitle.evaluate(
+              (title) =>
+                title.firstElementChild!.scrollWidth - title.clientWidth,
+            ),
+          ).toBeGreaterThan(0);
+          expect(
+            await runningTitle.evaluate((title) =>
+              (title as HTMLElement).style.getPropertyValue(
+                '--session-title-scroll-distance',
+              ),
+            ),
+          ).toBe('');
           await expect(runningTitle).not.toHaveAttribute(
             'data-web-shell-title-overflow',
             '',
@@ -406,6 +421,17 @@ for (const theme of THEMES) {
         const rootClass = (await shellRoot.getAttribute('class')) ?? '';
         expect(rootClass.split(/\s+/).includes('dark')).toBe(theme === 'dark');
         const nav = page.locator('#host-nav-slot');
+        if (mobile) {
+          expect(await page.evaluate(() => window.innerWidth)).toBe(
+            viewport.width,
+          );
+          expect(
+            await page.evaluate(() => matchMedia('(max-width: 480px)').matches),
+          ).toBe(true);
+          expect(
+            await nav.evaluate((el) => parseFloat(getComputedStyle(el).width)),
+          ).toBeCloseTo(viewport.width * 0.85, 0);
+        }
         const runningRow = nav.locator(
           '[data-managed-session-id="parity-running"]',
         );

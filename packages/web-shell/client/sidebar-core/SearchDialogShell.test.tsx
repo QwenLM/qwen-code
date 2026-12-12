@@ -116,12 +116,15 @@ it('renders the status region between the header and the body', async () => {
 });
 
 it('closes through the close button and restores focus to the trigger', async () => {
-  const props = await renderShell();
+  const props = await renderShell({ onClose: vi.fn(() => root.render(null)) });
+  expect(document.activeElement).toBe(input());
   const close = portal.querySelector<HTMLButtonElement>(
     'button[aria-label="close"]',
   )!;
   await act(async () => close.click());
   expect(props.onClose).toHaveBeenCalledOnce();
+  expect(input()).toBeNull();
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
 });
 
 it('keeps a composing Escape from dismissing the dialog', async () => {

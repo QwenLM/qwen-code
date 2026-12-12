@@ -2,10 +2,9 @@
 
 [English](sidebar-core-parity-gates.md) | [简体中文](sidebar-core-parity-gates.zh-CN.md)
 
-状态：已实施（纯测试切片）。基线提交 `2b7e9e899d7`。该基线上
-`packages/web-shell/client/sidebar-core/` **尚无生产文件**——共享会话行切片
-（PR1）在另一工作树开发、尚未合入。因此本设计明确区分「当前已验证的内容」与
-「生产切片合入后自动生效的内容」。
+状态：已与共享侧栏集成。原始基线为 `2b7e9e899d7`。两端现在均渲染
+`packages/web-shell/client/sidebar-core/` 中的 `SessionRow` 和 `SessionTitle`；
+生产文件扫描为空时测试失败。
 
 ## 问题
 
@@ -78,11 +77,11 @@ Daemon 侧栏（`components/sidebar/WebShellSidebar.tsx`）与 Managed 会话导
   抽取 >10 个 specifier、零违规——真实共享代码上零误报），并在真实消费方上
   抓到真实违规：`WebShellSidebar.tsx`（daemon-react-sdk、
   `@qwen-code/sdk/daemon`、`daemon/availability-context.js` 及 Managed 类型
-  导入）与 `ManagedSessionNavigationRow.tsx`（它的两个 `components/managed`
+  导入）与 `ManagedSessionNavigationRow.tsx`（它的三个 `components/managed`
   导入，而共享侧栏 UI 边**不**被标记）。
 
-传递覆盖：`chat-core/boundary.test.ts` 现有的 managed-host BFS 会在切片把
-sidebar-core 接进 Managed 入口（PR4）后自动覆盖它。此处不重复实现 BFS。
+传递覆盖：`chat-core/boundary.test.ts` 现有的 managed-host BFS 已覆盖
+Managed 入口可达的 sidebar-core 导入。此处不重复实现 BFS。
 
 ### 2. 共享交互一致性门禁 — `client/sidebar-core/parity.test.tsx`
 
@@ -101,11 +100,9 @@ mocked-daemon 骨架，`currentSessionActive`）与真实
   运行时都显示共享 `sessionLoading` spinner。
 - 悬停打开共享 `SessionDetailsTooltip` 对话框，内容含行标题。
 
-作为显式集成前测试钉住的已记录差异（收敛它们的切片必须在同一改动中更新本
-文件）：
+集成测试区分宿主行为和共享无障碍规则：
 
-- **D1** 键盘：Managed 接受 Space；Daemon 行只处理 Enter。收敛归属：共享行
-  切片（PR1）。
+- **D1** 键盘：Managed 接受 Space；Daemon 行只处理 Enter。
 - **D2** 共享行集成后，两端桌面行均将 `aria-hidden="true"` 用于装饰性运行圆点，而非整个状态槽。
 
 jsdom 不做布局；此处刻意不断言像素几何。
@@ -166,12 +163,12 @@ vitest 文件中；浏览器腿由本切片本地实跑、并由 visuals 车道�
 ### 4. managed-host 零 daemon 门禁原样保留
 
 `chat-core/boundary.test.ts` 不被修改，并作为验证的一部分重跑。其 BFS 断言
-自 `managed-host.tsx` 零传递 daemon 值边、零未解析导入；PR4 把 sidebar-core
-接进 Managed 入口后，同一 BFS 无需任何改动即覆盖新子树。
+自 `managed-host.tsx` 零传递 daemon 值边、零未解析导入；同一 BFS 覆盖该入口
+可达的共享组件。
 
-## 待集成验收项
+## 集成验收标准
 
-为集成验收记录；因生产切片尚未合入，这些项在本基线上均无法验证：
+以下检查面向集成树，而非仅针对原始基线：
 
 1. **PR1（共享会话行）**：生产边界扫描必须自动生效（非空文件清单、抽取 >0
    个 specifier、零违规）；若 PR1 收敛 D1/D2，必须在同一改动中更新
@@ -181,8 +178,8 @@ vitest 文件中；浏览器腿由本切片本地实跑、并由 visuals 车道�
 3. **PR4（Managed 接入）**：sidebar-core 进入依赖图后
    `chat-core/boundary.test.ts` 的 managed-host BFS 必须保持绿；宿主槽位夹具
    必须仍渲染共享行（不得另写 Managed 分行）。
-4. **PR5（搜索/归档）**：这些表面成为共享后把一致性矩阵扩展到搜索/归档；
-   在此之前它们是 Daemon 专属，不在一致性范围内。
+4. **搜索/归档**：共享弹窗和列表反馈由组件测试覆盖。会话行矩阵不覆盖独立
+   网关的归档标题分页查询。
 5. **D3 收敛**（移动标题测量）是外框/共享行切片的产品决策；收敛前 spec 持续
    显式断言该差异。
 

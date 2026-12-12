@@ -14,14 +14,9 @@
  * - Managed: the real ManagedSessionNavigationRow (the row the standalone
  *   Managed nav renders in host-slot mode).
  *
- * At this base the shared surface is the WebShellSidebar.module.css row
- * vocabulary + SessionDetailsTooltip + sessionTitleScroll; sidebar-core
- * production files have not landed yet. This suite pins the shared contract
- * both consumers already honor, and pins the remaining divergences EXPLICITLY
- * as documented pre-integration differences (see
- * docs/design/sidebar-core-parity-gates.md). A slice that converges or changes
- * any of them must update this file in the same change — that is the
- * anti-divergence ratchet.
+ * Both hosts render SessionRow and SessionTitle. Exercise their actual
+ * adapters so changes to event handling or status slots cannot silently
+ * diverge (see docs/design/sidebar-core-parity-gates.md).
  *
  * Real-layout geometry (desktop/mobile viewports, light/dark themes) is
  * exercised by client/e2e/visuals/sidebar-core-parity.spec.ts; jsdom performs
@@ -380,11 +375,7 @@ describe('sidebar shared-row parity (real Daemon and Managed consumers)', () => 
   );
 });
 
-describe('documented pre-integration divergences (sidebar-core slices must converge or re-pin consciously)', () => {
-  // Divergence D1: keyboard activation. Managed accepts Space (button
-  // semantics); the Daemon row only handles Enter. Convergence belongs to the
-  // shared-row slice; until then both behaviors are pinned so neither side
-  // drifts silently.
+describe('keyboard and accessibility contracts of the shared row', () => {
   it('D1: Space activates the Managed row but not the Daemon row', async () => {
     const managed = rigs.find((rig) => rig.name === 'managed')!;
     const daemon = rigs.find((rig) => rig.name === 'daemon')!;

@@ -2,11 +2,9 @@
 
 [English](sidebar-core-parity-gates.md) | [简体中文](sidebar-core-parity-gates.zh-CN.md)
 
-Status: implemented (test-only slice). Base commit `2b7e9e899d7`. At this base
-`packages/web-shell/client/sidebar-core/` has **no production files yet** — the
-shared-row slice (PR1) is developed separately and has not landed. This design
-therefore distinguishes what is verified now from what arms itself when the
-production slices land.
+Status: integrated with the shared sidebar. The original baseline was
+`2b7e9e899d7`. Both hosts now render `SessionRow` and `SessionTitle` from
+`packages/web-shell/client/sidebar-core/`; an empty production scan fails.
 
 ## Problem
 
@@ -91,13 +89,13 @@ Discrimination proof, independent of the production state:
   violations — no false positives on real shared code), and flags real
   violations in the real consumers: `WebShellSidebar.tsx` (daemon-react-sdk,
   `@qwen-code/sdk/daemon`, `daemon/availability-context.js`, and the Managed
-  type import) and `ManagedSessionNavigationRow.tsx` (its two
+  type import) and `ManagedSessionNavigationRow.tsx` (its three
   `components/managed` imports, while the shared sidebar UI edges are **not**
   flagged).
 
 Transitive coverage: the existing managed-host BFS in
-`chat-core/boundary.test.ts` automatically covers sidebar-core once a slice
-wires it into the Managed entry (PR4). No duplicate BFS is added here.
+`chat-core/boundary.test.ts` covers sidebar-core imports reachable from the
+Managed entry. No duplicate BFS is added here.
 
 ### 2. Shared-interaction parity gate — `client/sidebar-core/parity.test.tsx`
 
@@ -119,11 +117,9 @@ side by side in jsdom. Shared contract pinned for both consumers:
 - Hover opens the shared `SessionDetailsTooltip` dialog containing the row
   title.
 
-Documented divergences pinned as explicit pre-integration tests (a slice that
-converges them must update this file in the same change):
+The integrated tests distinguish host behavior from shared accessibility rules:
 
 - **D1** keyboard: Managed accepts Space; the Daemon row handles Enter only.
-  Convergence owner: shared-row slice (PR1).
 - **D2** after shared-row integration, both desktop rows apply `aria-hidden="true"`
   to the decorative running dot, not the status slot.
 
@@ -199,13 +195,12 @@ claims are evidence, not a merge gate.
 
 `chat-core/boundary.test.ts` is untouched and re-run as part of verification.
 Its BFS asserts zero transitive daemon value edges and zero unresolved
-imports from `managed-host.tsx`; when PR4 wires sidebar-core into the Managed
-entry, the same BFS covers the new subtree without any change here.
+imports from `managed-host.tsx`; the same BFS covers the shared components
+reachable from that entry.
 
-## Pending-integration acceptance items
+## Integration acceptance criteria
 
-Recorded for the integration pass; none of these can be verified at this base
-because the production slices have not landed:
+Apply these checks to the integrated tree, not just the original baseline:
 
 1. **PR1 (shared session row)**: the production boundary scan must arm itself
    (non-empty file list, >0 extracted specifiers, zero violations); if PR1
@@ -217,9 +212,8 @@ because the production slices have not landed:
 3. **PR4 (Managed integration)**: `chat-core/boundary.test.ts` managed-host
    BFS must stay green with sidebar-core inside the graph; the host-slot
    fixture must still render the shared row (no Managed fork of the row).
-4. **PR5 (search/archive)**: extend the parity matrix to the search/archive
-   surfaces when they become shared; until then they are Daemon-only and out
-   of parity scope.
+4. **Search/archive**: the shared dialog and list feedback have component tests.
+   The row matrix does not cover the gateway's paginated archive title query.
 5. **D3 convergence** (mobile title measurement) is a product decision for
    the frame/shared-row slices; until converged, the spec keeps asserting the
    divergence explicitly.

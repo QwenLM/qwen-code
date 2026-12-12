@@ -8,9 +8,9 @@ Only `managedOnly` boot in `ManagedStandaloneApp.tsx` needs its own sidebar. The
 
 ## Design
 
-Mark the gateway subtree privately rather than changing the host API. In `ManagedSessionsPage.tsx`, give `ManagedStandaloneSidebar` the existing navigation content with `ManagedWorkspaceNavigation` and shared rows. Use `SidebarShell`, `SidebarHeader`, the collapse button and resize hook. A compact drawer must dismiss on selection, backdrop or Escape without cancelling a turn or swallowing nested dialogs. Keep the conversation mounted.
+Mark the gateway subtree privately rather than changing the host API. In `ManagedSessionsPage.tsx`, give `ManagedStandaloneSidebar` the existing navigation content with `ManagedWorkspaceNavigation` and shared rows. Use `SidebarShell`, `SidebarHeader`, the collapse button and resize hook. A compact drawer must dismiss on selection, backdrop or Escape without cancelling a turn or swallowing nested dialogs. Keep the conversation mounted. Escape from the row menu trigger closes the drawer, except during IME composition. Leaving touch mode unmounts the sheet and discards its trigger, so returning to a narrow layout cannot reopen stale actions.
 
-Use `SearchDialogShell` for title search. Retain the single paginated provider query and archive switch: the external archive slot lacks `titleQuery`, and the full archive toolbar requires unsupported filters. Reuse shared list feedback. In `ManagedSessionActions.tsx` drive touch actions with `SidebarActionSheet` under the same capability and confirmation rules as desktop.
+Touch rows display the lifecycle or phase below the title, since hover details are not available on touch screens. Use `SearchDialogShell` for title search. Retain the single paginated provider query and archive switch: the external archive slot lacks `titleQuery`, and the full archive toolbar requires unsupported filters. Reuse shared list feedback. In `ManagedSessionActions.tsx` drive touch actions with `SidebarActionSheet` under the same capability and confirmation rules as desktop.
 
 ## Acceptance
 

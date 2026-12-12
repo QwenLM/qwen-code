@@ -137,6 +137,9 @@ it('opens a compact drawer, isolates the conversation and returns focus on Escap
       'aside[data-compact][data-action-sheet] [aria-haspopup="dialog"]',
     ),
   ).not.toBeNull();
+  expect(
+    host.querySelector('aside [data-managed-session-id]')?.textContent,
+  ).toContain('Created');
   expect(trigger.parentElement?.inert).toBe(true);
   await act(async () => {
     document.activeElement?.dispatchEvent(
@@ -145,6 +148,75 @@ it('opens a compact drawer, isolates the conversation and returns focus on Escap
   });
   expect(trigger.parentElement?.inert).toBe(false);
   expect(document.activeElement).toBe(trigger);
+});
+
+it('dismisses the drawer from a focused row menu trigger, except during IME composition', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  await boot();
+  const trigger = host.querySelector<HTMLButtonElement>(
+    'button[aria-controls][aria-expanded="false"]',
+  )!;
+  await act(async () => trigger.click());
+  const more = host.querySelector<HTMLButtonElement>(
+    'aside [data-managed-session-id] button[aria-haspopup="dialog"]',
+  )!;
+  const escape = (init: KeyboardEventInit) =>
+    act(async () => {
+      more.focus();
+      more.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        }),
+      );
+    });
+  await escape({ isComposing: true });
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  await escape({ keyCode: 229 });
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  await escape({});
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(trigger);
+});
+
+it('does not reopen a dismissed touch sheet after a desktop round trip', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  await boot();
+  const show = () =>
+    act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          'button[aria-controls][aria-expanded="false"]',
+        )!
+        .click();
+    });
+  const resize = (width: number) =>
+    act(async () => {
+      vi.stubGlobal('innerWidth', width);
+      window.dispatchEvent(new Event('resize'));
+    });
+  const sheet = '[data-web-shell-session-action-sheet][data-state="open"]';
+  await show();
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>(
+        'aside [data-managed-session-id] button[aria-haspopup="dialog"]',
+      )!
+      .click(),
+  );
+  expect(host.querySelector(sheet)).not.toBeNull();
+  await resize(1280);
+  expect(host.querySelector(sheet)).toBeNull();
+  await resize(390);
+  await show();
+  expect(
+    host.querySelector(
+      'aside [data-managed-session-id] button[aria-haspopup="dialog"]',
+    ),
+  ).not.toBeNull();
+  expect(host.querySelector(sheet)).toBeNull();
 });
 
 it('leaves a directly embedded shell on its original inline navigation', async () => {

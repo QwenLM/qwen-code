@@ -2,9 +2,8 @@
 
 [English](shared-sidebar-shell.md) | [简体中文](shared-sidebar-shell.zh-CN.md)
 
-Status: implemented locally on branch `refactor/sidebar-core-shell-1228ca`
-(base `2b7e9e899d7`); not committed, not pushed, no PR. Daemon-side adoption is
-complete; Managed-only adoption is deferred to slice S7.
+Status: integrated. The Daemon uses the shared shell and rail; the standalone
+Managed gateway uses the plain shell. Original slice base: `2b7e9e899d7`.
 
 ## Problem
 

@@ -1,4 +1,5 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { useContext, type CSSProperties, type ReactNode } from 'react';
+import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 import { useI18n } from '../../i18n';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
@@ -25,6 +26,12 @@ export function ManagedSessionNavigationRow({
   actions?: ReactNode;
 }) {
   const { t } = useI18n();
+  const touch = useContext(ManagedSheetContext);
+  const statusLabel = t(
+    session.lifecycleStatus && session.lifecycleStatus !== 'active'
+      ? `managed.sessionState.${session.lifecycleStatus}`
+      : `managed.phase.${session.phase}`,
+  );
   const running = isManagedSessionRunning(session.phase);
   const label = session.title || session.sessionId;
   const folder = session.workspace
@@ -46,11 +53,7 @@ export function ManagedSessionNavigationRow({
         new Date(session.updatedAt || session.createdAt).toISOString(),
       )}
       completedUnread={false}
-      statusLabel={t(
-        session.lifecycleStatus && session.lifecycleStatus !== 'active'
-          ? `managed.sessionState.${session.lifecycleStatus}`
-          : `managed.phase.${session.phase}`,
-      )}
+      statusLabel={statusLabel}
       details={
         session.worktree && (
           <ManagedWorktreeStatus worktree={session.worktree} />
@@ -78,7 +81,7 @@ export function ManagedSessionNavigationRow({
           }
         }}
       >
-        <SessionTitle label={label} />
+        <SessionTitle label={label} snippet={touch ? statusLabel : undefined} />
         <div
           className={styles.sessionMetaSlot}
           style={

@@ -2,8 +2,7 @@
 
 [English](shared-sidebar-workspace-group.md)
 
-状态：已在 worktree `sidebar-core-workspace-1228ca`（base `2b7e9e899d7`）
-本地实现，未提交。验证结果记录在「验证」一节。
+状态：已集成。「验证」一节记录原切片在基线 `2b7e9e899d7` 上的验证结果。
 
 ## 问题
 

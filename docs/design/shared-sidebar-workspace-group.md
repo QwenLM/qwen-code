@@ -2,9 +2,7 @@
 
 [简体中文](shared-sidebar-workspace-group.zh-CN.md)
 
-Status: implemented locally in worktree `sidebar-core-workspace-1228ca`
-(base `2b7e9e899d7`); not committed. Verification results are recorded in the
-Validation section.
+Status: integrated. The Validation section records the original slice on `2b7e9e899d7`.
 
 ## Problem
 
