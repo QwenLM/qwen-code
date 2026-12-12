@@ -1032,5 +1032,42 @@ describe.skipIf(!resolveSessionScanner())(
         byteSize: 0,
       });
     });
+
+    it('clears the inactivity watchdog when spawn aborts the signal synchronously', async () => {
+      const sid = '11111111-1111-4111-8111-000000000014';
+      await writeTranscript(sid, [
+        line({
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId: sid,
+          timestamp: '2026-01-07T00:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'hello' }] },
+        }),
+      ]);
+      vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+      const controller = new AbortController();
+      setNativeTranscriptSelectSpawnForTest((() => {
+        const child = new EventEmitter() as EventEmitter & {
+          stdout: EventEmitter;
+          stderr: EventEmitter;
+          kill: () => boolean;
+        };
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.kill = () => true;
+        controller.abort(new Error('abort-during-spawn'));
+        return child;
+      }) as unknown as typeof import('node:child_process').spawn);
+      vi.useFakeTimers();
+      try {
+        await expect(
+          reader.readPage(sid, { limit: 5, signal: controller.signal }),
+        ).rejects.toThrow('abort-during-spawn');
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   },
 );

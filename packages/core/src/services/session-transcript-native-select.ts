@@ -731,6 +731,12 @@ async function spawnSelector<TOk>(
       killChild();
       fail(signal?.reason ?? new Error('Aborted'));
     };
+    // Declared before the abort branch below: a spawn implementation can abort
+    // the signal synchronously, and that path settles through `cleanup`.
+    const cleanup = (): void => {
+      watchdog.clear();
+      signal?.removeEventListener('abort', onAbort);
+    };
     if (signal) {
       if (signal.aborted) {
         onAbort();
@@ -738,11 +744,6 @@ async function spawnSelector<TOk>(
       }
       signal.addEventListener('abort', onAbort, { once: true });
     }
-
-    const cleanup = (): void => {
-      watchdog.clear();
-      signal?.removeEventListener('abort', onAbort);
-    };
 
     child.stdout?.on('data', (chunk: Buffer) => {
       watchdog.reset();

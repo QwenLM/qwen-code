@@ -32,3 +32,12 @@ Linux x64, Node 26.12.1, cold ABBA (two runs per arm, median milliseconds; maxim
 | 526.73 | backward 50 | 6637.7 → 1168.8   | 22512119 → 5245      | 54.5 → 6.4              |
 | 184.65 | recent 50   | 10259.1 → 2713.3  | 43954490 → 1037096   | 111.7 → 46.1            |
 | 184.65 | backward 50 | 7778.8 → 1127.7   | 43954490 → 6001      | 90.2 → 3.7              |
+
+Live `qwen serve` over loopback, isolated home and workspace, transcript copied in after the runtime became ready so the first read is cold. Both arms returned 200 with byte-identical replay events for the first page and the cursor page. A counting wrapper proved the native arm ran `select-transcript-page` while the kill-switch arm ran `prune-transcript`.
+
+| Corpus MiB | Cold page ms before → after | Cursor page ms before → after |
+| ---------- | --------------------------- | ----------------------------- |
+| 525.12     | 6638.9 → 572.7              | 160.4 → 1108.1                |
+| 181.22     | 4645.3 → 420.9              | 40.5 → 751.0                  |
+
+The cursor page is the cost of not retaining an index: the legacy arm reuses its warm index while the native arm rescans the prefix. Two pages still favour native overall; browsing many pages of one huge transcript can favour the legacy track. Sizes differ from the reader table because the fixture rewrites each record's workspace field.
