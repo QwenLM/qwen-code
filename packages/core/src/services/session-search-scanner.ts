@@ -1065,7 +1065,7 @@ export function resetSessionSearchTextBuildForTesting(): void {
 
 /**
  * Builds projections off the request path. A search never pays for extraction:
- * it answers from a current sidecar or from the legacy matcher. This detached,
+ * it answers from a current sidecar or from the legacy matcher. This background,
  * throttled, byte-bounded build is what warms the cache, so the first search on
  * a cold store costs exactly what it costs today.
  */
