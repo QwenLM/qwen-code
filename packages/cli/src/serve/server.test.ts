@@ -1097,6 +1097,7 @@ const EXPECTED_STAGE1_FEATURES = [
   // Baseline (always advertised) — presence means the `/voice/stream`
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
+  'session_search_stream',
 ] as const;
 
 // Issue #4175 PR 15. `require_auth` is registered but conditionally
@@ -1233,7 +1234,8 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_move_v1' &&
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
-      f !== 'realtime_voice_web',
+      f !== 'realtime_voice_web' &&
+      f !== 'session_search_stream',
   ),
   'workspace_settings',
   'workspace_model_preferences',
@@ -1338,6 +1340,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'realtime_voice',
   'realtime_voice_web',
   'web_terminal',
+  'session_search_stream',
 ] as const;
 
 interface FakeBridgeOpts {
@@ -16298,6 +16301,31 @@ describe('createServeApp', () => {
           .send({ cwd: '/work/a', ...body });
         expect(rejected.status).toBe(400);
         expect(rejected.body.code).toBe('invalid_startup_config');
+      }
+      expect(bridge.calls).toHaveLength(1);
+    });
+
+    it('forwards create-time planMode and rejects invalid combinations before spawning', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const ok = await request(app)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ cwd: '/work/a', approvalMode: 'yolo', planMode: true });
+      expect(ok.status).toBe(200);
+      expect(bridge.calls[0]?.planMode).toBe(true);
+      expect(bridge.calls[0]?.approvalMode).toBe('yolo');
+      for (const body of [
+        { planMode: true },
+        { planMode: true, approvalMode: 'plan' },
+        { planMode: true, approvalMode: 'yolo', sessionScope: 'single' },
+      ]) {
+        const bad = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ cwd: '/work/a', ...body });
+        expect(bad.status).toBe(400);
+        expect(bad.body.code).toBe('invalid_plan_mode');
       }
       expect(bridge.calls).toHaveLength(1);
     });

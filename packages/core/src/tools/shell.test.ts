@@ -381,6 +381,9 @@ describe('ShellTool', () => {
       getLlmClient: vi.fn(),
       getFileSystemService: vi.fn().mockReturnValue(mockFileSystemService),
       getFileHistoryService: vi.fn().mockReturnValue(mockFileHistoryService),
+      getCommitAttributionService: vi
+        .fn()
+        .mockReturnValue(new CommitAttributionService()),
       getFileReadCache: vi.fn().mockReturnValue(mockFileReadCache),
       getFileReadCacheDisabled: vi.fn().mockReturnValue(false),
       getModel: vi.fn().mockReturnValue('qwen3-coder-plus'),
@@ -453,9 +456,6 @@ describe('ShellTool', () => {
         }),
       };
     });
-
-    // Ensure attribution singleton is clean between tests
-    CommitAttributionService.resetInstance();
   });
 
   it('exposes the accepted timeout range in its schema', () => {
@@ -2607,7 +2607,7 @@ describe('ShellTool', () => {
       // Stub the attribution singleton so the commit has one AI-touched file
       // (the mocked `crypto` breaks the real recordEdit's hashing), then make
       // the note payload build throw so the catch branch warns.
-      const attributionService = CommitAttributionService.getInstance();
+      const attributionService = mockConfig.getCommitAttributionService();
       vi.spyOn(attributionService, 'hasAttributions').mockReturnValue(true);
       vi.spyOn(attributionService, 'matchCommittedFiles').mockReturnValue(
         new Set(['/test/dir/file.txt']),
@@ -2984,7 +2984,7 @@ describe('ShellTool', () => {
       it('logs non-fatal sed attribution and read-cache failures', async () => {
         mockFileSystemService.readTextFile.mockResolvedValue(sedFile());
         vi.spyOn(
-          CommitAttributionService.getInstance(),
+          mockConfig.getCommitAttributionService(),
           'recordEdit',
         ).mockImplementation(() => {
           throw new Error('attribution failed');
@@ -3012,7 +3012,7 @@ describe('ShellTool', () => {
       it('applies confirmed inline modifications to a simulated sed edit', async () => {
         mockFileSystemService.readTextFile.mockResolvedValue(sedFile());
         const recordEditSpy = vi.spyOn(
-          CommitAttributionService.getInstance(),
+          mockConfig.getCommitAttributionService(),
           'recordEdit',
         );
 
@@ -5737,7 +5737,7 @@ describe('ShellTool', () => {
       it('should escape generator names with shell metacharacters in double-quoted body', async () => {
         setCoAuthor('Bot $(rm -rf /) "danger" `eval`');
         // The generator name only reaches the attribution when shots > 0.
-        CommitAttributionService.getInstance().incrementPromptCount();
+        mockConfig.getCommitAttributionService().incrementPromptCount();
 
         const observedCmd = await runPr(
           'gh pr create --title "x" --body "Summary"',
@@ -5750,7 +5750,7 @@ describe('ShellTool', () => {
 
       it('should escape single-quoted body containing apostrophes in generator name', async () => {
         setCoAuthor("O'Brien-Bot");
-        CommitAttributionService.getInstance().incrementPromptCount();
+        mockConfig.getCommitAttributionService().incrementPromptCount();
 
         const observedCmd = await runPr(
           "gh pr create --title 'x' --body 'Summary'",

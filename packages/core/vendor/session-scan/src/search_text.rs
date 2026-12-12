@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use crate::json::trim_js_line_bytes;
 use crate::platform::{
@@ -30,11 +31,12 @@ use crate::search::{
     emit_search_file_result, enumerate_search_candidates, fold_search_record_text,
     line_has_complete_top_level_object, normalize_search_query, parse_search_record,
     scan_one_search_file, try_fast_skip_non_searchable, FileSearchResult, ParseSearchErr,
-    QueryPrefilter, SearchWorkerScratch, MAX_SEARCH_LINE_BYTES,
+    QueryPrefilter, SearchOutState, SearchWorkerScratch, MAX_SEARCH_LINE_BYTES,
 };
 #[cfg(unix)]
 use crate::search::{
-    probe_large_search_file, run_tail_chunk_task, LargeProbeOutcome, TailChunkTask,
+    probe_large_search_file, run_tail_chunk_task, tick_search_progress, LargeProbeOutcome,
+    TailChunkTask,
     SEARCH_PARALLEL_FILE_MIN_BYTES,
 };
 use crate::sha256::Sha256;
@@ -1031,8 +1033,12 @@ fn run_search_sessions_text(
     threads: usize,
     cache: &TextCacheOptions,
     emit: &(dyn Fn(usize, FileSearchResult) + Sync),
+    tick: &(dyn Fn() + Sync),
     stop: &AtomicBool,
 ) {
+    // The callback is only useful inside the unix chunk loop, so explicitly
+    // mark the parameter consumed rather than dropping it on other targets.
+    let _ = tick;
     let total = candidates.len();
     if total == 0 {
         return;
@@ -1258,6 +1264,11 @@ fn run_search_sessions_text(
                                 &mut scratch,
                             ) {
                                 emit(file_idx, res);
+                            } else {
+                                // Mirror search.rs: a multi-GB transcript
+                                // consuming tail chunks while every other
+                                // candidate completed still has to heartbeat.
+                                tick();
                             }
                         }
                     }
@@ -1298,17 +1309,20 @@ pub(crate) fn cmd_search_sessions_text(
         return write_empty_stream();
     }
 
-    let out_state = Mutex::new((
-        BufWriter::with_capacity(64 * 1024, io::stdout()),
-        0usize,
-        BTreeMap::<usize, FileSearchResult>::new(),
-    ));
+    let out_state = Mutex::new(SearchOutState {
+        out: BufWriter::with_capacity(64 * 1024, io::stdout()),
+        next_emit: 0,
+        pending: BTreeMap::new(),
+        scanned: 0,
+        total: candidates.len(),
+        last_progress: Instant::now(),
+    });
     {
         let mut guard = out_state.lock().unwrap();
         if let Err(e) = guard
-            .0
+            .out
             .write_all(b"{\"version\":1,\"type\":\"header\"}\n")
-            .and_then(|()| guard.0.flush())
+            .and_then(|()| guard.out.flush())
         {
             if e.kind() == io::ErrorKind::BrokenPipe {
                 return Ok(());
@@ -1327,14 +1341,18 @@ pub(crate) fn cmd_search_sessions_text(
         threads,
         &cache,
         &|idx, res| emit_search_file_result(&out_state, &stop, &write_error, idx, res),
+        &|| {
+            #[cfg(unix)]
+            tick_search_progress(&out_state, &stop, &write_error);
+        },
         &stop,
     );
 
     let mut guard = out_state.lock().unwrap();
     if let Err(e) = guard
-        .0
+        .out
         .write_all(b"{\"type\":\"done\"}\n")
-        .and_then(|()| guard.0.flush())
+        .and_then(|()| guard.out.flush())
     {
         if e.kind() != io::ErrorKind::BrokenPipe {
             return Err(e);
@@ -2175,6 +2193,7 @@ mod tests {
                     hits.lock().unwrap().push(session_id);
                 }
             },
+            &|| {},
             &stop,
         );
         assert_eq!(*hits.lock().unwrap(), vec![id]);
@@ -2235,6 +2254,7 @@ mod tests {
                     hits.lock().unwrap().push(session_id);
                 }
             },
+            &|| {},
             &stop,
         );
         assert_eq!(*hits.lock().unwrap(), vec![id]);
@@ -2291,6 +2311,7 @@ mod tests {
                         matched.lock().unwrap().push((idx, session_id));
                     }
                 },
+                &|| {},
                 &stop,
             );
             assert_eq!(
@@ -2318,6 +2339,7 @@ mod tests {
                     past_cutoff.lock().unwrap().push((idx, session_id));
                 }
             },
+            &|| {},
             &stop,
         );
         assert!(
@@ -2352,6 +2374,7 @@ mod tests {
                     matched.lock().unwrap().push((idx, session_id));
                 }
             },
+            &|| {},
             &stop,
         );
         assert_eq!(
