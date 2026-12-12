@@ -2251,4 +2251,62 @@ describe('maxSessions LRU idle session eviction', () => {
       await bridge.shutdown();
     }
   });
+
+  it('enumerates an explicit-id spawn reservation before it registers, so housekeeping can exclude its auxiliary dirs', async () => {
+    const spawnStarted = deferred<void>();
+    const spawnFinish = deferred<void>();
+    const handle = makeChannel({
+      newSessionImpl: async () => {
+        spawnStarted.resolve();
+        await spawnFinish.promise;
+        return { sessionId: 'explicit-spawn-pending' };
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 4,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const spawning = bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionId: 'explicit-spawn-pending',
+      });
+      await spawnStarted.promise;
+
+      // The reservation is recorded before doSpawn registers the entry, so
+      // this window is reachable only through inFlightSessionIdReservations —
+      // neither byId nor inFlightRestores contains the id yet.
+      expect(
+        bridge
+          .getDaemonStatusSnapshot()
+          .sessions.map((session) => session.sessionId),
+      ).not.toContain('explicit-spawn-pending');
+      expect(bridge.getLiveAndPendingSessionIds()).toContain(
+        'explicit-spawn-pending',
+      );
+      expect(
+        bridge.hasSessionOrPendingRegistration('explicit-spawn-pending'),
+      ).toBe(true);
+      // Parity: every enumerated id must also answer true from the lookup
+      // helper, so a future pending map added to only one of the two cannot
+      // silently shrink the housekeeping exclusion set.
+      for (const id of bridge.getLiveAndPendingSessionIds()) {
+        expect(bridge.hasSessionOrPendingRegistration(id)).toBe(true);
+      }
+
+      spawnFinish.resolve();
+      await spawning;
+      expect(bridge.getLiveAndPendingSessionIds()).toContain(
+        'explicit-spawn-pending',
+      );
+      for (const id of bridge.getLiveAndPendingSessionIds()) {
+        expect(bridge.hasSessionOrPendingRegistration(id)).toBe(true);
+      }
+    } finally {
+      spawnFinish.resolve();
+      await bridge.shutdown();
+    }
+  });
 });

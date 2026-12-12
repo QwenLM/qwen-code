@@ -356,7 +356,16 @@ export async function runDaemonHousekeepingPass(
       // shorter retention when this workspace's settings are unreadable.
       skippedSubagentProjectDirs.add(projectDir);
       subagentTargets.delete(projectDir);
-      const canonicalWsCwd = canonicalizePath(resolve(ws.workspaceCwd));
+      const resolvedWsCwd = resolve(ws.workspaceCwd);
+      let canonicalWsCwd = resolvedWsCwd;
+      try {
+        canonicalWsCwd = canonicalizePath(resolvedWsCwd);
+      } catch {
+        // Degrade like the sibling resolver instead of aborting every later
+        // workspace's sweep. Keep the resolved path so the shared-target skip
+        // keys below are still registered; the candidate loop's own try/catch
+        // handles an unresolvable log dir.
+      }
       const rawCustomOpenAIDir =
         ws.openAILoggingDir || globalSettings.merged.model?.openAILoggingDir;
       const knownCustomOpenAIDir =

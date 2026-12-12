@@ -81,12 +81,27 @@ describe('getCutoffDate', () => {
     expect(cutoff.getTime()).toBeLessThanOrEqual(after); // NOT in future
   });
 
-  it('clamps a NaN retention to the 1-hour floor rather than the schema default', () => {
+  it('falls a NaN retention back to the schema default, not the 1-hour floor', () => {
+    // A NaN retention is malformed input, not a request for minimum retention.
+    // The 1-hour floor would delete MORE than the configured default, so a
+    // destructive sweep must fail closed on it: keep the schema default window.
     const before = Date.now();
     const cutoff = getCutoffDate(Number.NaN);
     const after = Date.now();
-    expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - MS_PER_HOUR);
-    expect(cutoff.getTime()).toBeLessThanOrEqual(after - MS_PER_HOUR);
+    expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - 30 * MS_PER_DAY);
+    expect(cutoff.getTime()).toBeLessThanOrEqual(after - 30 * MS_PER_DAY);
+  });
+
+  it('falls a non-numeric retention back to the schema default', () => {
+    // Hand-edited settings JSON can carry a value that never went through the
+    // schema's `type: 'number'` / `minimum: 0` validation.
+    for (const garbage of ['abc', {}, null, undefined, true]) {
+      const before = Date.now();
+      const cutoff = getCutoffDate(garbage as unknown as number);
+      const after = Date.now();
+      expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - 30 * MS_PER_DAY);
+      expect(cutoff.getTime()).toBeLessThanOrEqual(after - 30 * MS_PER_DAY);
+    }
   });
 
   it('keeps oversized retention values within the valid Date range', () => {
@@ -116,6 +131,45 @@ describe('cleanupOldFileHistoryBackups', () => {
   it('returns zero result when root does not exist', async () => {
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
     expect(r).toEqual({ removed: 0, errors: 0, completed: true });
+  });
+
+  it('does not follow a symlink swapped in after the scan observed a real session dir', async () => {
+    const old = new Date(Date.now() - 60 * MS_PER_DAY);
+    mkSessionDir(fileHistoryRoot, 's1', old);
+    const outside = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-cleanup-outside-'),
+    );
+    const payload = path.join(outside, 'must-survive.jsonl');
+    fs.writeFileSync(payload, 'must-survive');
+
+    const victim = path.join(fileHistoryRoot, 's1');
+    const realStat = fsPromises.stat;
+    const spy = vi
+      .spyOn(fsPromises, 'stat')
+      .mockImplementation(async (target) => {
+        const s = await realStat(target);
+        if (String(target) === victim) {
+          // The age check has already read the real directory's mtime; swap the
+          // entry for a symlink to an unrelated tree before the destructive rm.
+          fs.rmSync(victim, { recursive: true, force: true });
+          fs.symlinkSync(outside, victim, 'dir');
+        }
+        return s;
+      });
+
+    try {
+      const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
+      expect(r.errors).toBe(0);
+      expect(r.removed).toBe(1);
+      // rm(recursive, force) unlinks the symlink itself; it never descends into
+      // the target, so the unrelated tree and its payload survive.
+      expect(fs.readFileSync(payload, 'utf8')).toBe('must-survive');
+      expect(fs.existsSync(outside)).toBe(true);
+      expect(fs.existsSync(victim)).toBe(false);
+    } finally {
+      spy.mockRestore();
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it('removes empty root after sweeping nothing', async () => {

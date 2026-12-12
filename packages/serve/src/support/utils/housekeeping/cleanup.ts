@@ -25,6 +25,9 @@ const debugLogger = createDebugLogger('HOUSEKEEPING');
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const MS_PER_HOUR = 60 * 60 * 1000;
+
+// Mirrors the `general.cleanupPeriodDays` settings schema default.
+const DEFAULT_CLEANUP_PERIOD_DAYS = 30;
 // Prevent oversized hand-edited settings from producing an Invalid Date.
 const MIN_DATE_MS = -8_640_000_000_000_000;
 // Stays well below typical fd ulimits (256 on macOS, 1024 on Linux) even
@@ -83,13 +86,17 @@ export interface OpenAILogCleanupResult extends CleanupResult {
 // session that wrote a snapshot in the last few minutes is always safe.
 //
 // Negative values would yield a future cutoff (Date.now() - negative =
-// future) and sweep ALL dirs, including the currently-active session.
-// The settings schema declares `type: 'number'` without a `minimum`, so
-// defend here: any non-positive input falls back to the same 1-hour
-// minimum-retention as the documented `0` value.
+// future) and sweep ALL dirs, including the currently-active session, so
+// they fall back to the same 1-hour minimum-retention as the documented `0`.
+// A value that is not a number at all (hand-edited settings JSON that never
+// went through the schema) must not shorten retention either: it falls back
+// to the schema default rather than to the 1-hour minimum.
 export function getCutoffDate(cleanupPeriodDays: number): Date {
-  const periodMs =
-    cleanupPeriodDays > 0 ? cleanupPeriodDays * MS_PER_DAY : MS_PER_HOUR;
+  const days =
+    typeof cleanupPeriodDays === 'number' && !Number.isNaN(cleanupPeriodDays)
+      ? cleanupPeriodDays
+      : DEFAULT_CLEANUP_PERIOD_DAYS;
+  const periodMs = days > 0 ? days * MS_PER_DAY : MS_PER_HOUR;
   return new Date(Math.max(Date.now() - periodMs, MIN_DATE_MS));
 }
 

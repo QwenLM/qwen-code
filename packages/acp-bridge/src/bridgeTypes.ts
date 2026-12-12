@@ -2858,9 +2858,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   hasSessionOrPendingRegistration(sessionId: string): boolean;
 
   /**
-   * Enumerates the same set `hasSessionOrPendingRegistration` answers for, so
-   * housekeeping can exclude a cold restore's auxiliary directories before the
-   * session registers in `byId`.
+   * Enumerates the same members `hasSessionOrPendingRegistration` answers for,
+   * so housekeeping can exclude a cold restore's auxiliary directories before
+   * the session registers in `byId`. Ids are returned exactly as registered;
+   * the lookup helper additionally folds case, so a caller comparing against
+   * on-disk names must use these raw ids rather than a normalized form.
    */
   getLiveAndPendingSessionIds(): string[];
 

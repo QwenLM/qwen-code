@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
 import * as housekeepingCleanup from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
+import * as housekeepingShared from '@qwen-code/serve/support/utils/housekeeping/shared.js';
 import * as housekeepingThrottle from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import {
   cleanupOldFileHistoryBackups,
@@ -1901,69 +1902,185 @@ describe('daemon-housekeeping', () => {
     },
   );
 
-  it('preserves the untrusted workspace confinement when trusted and untrusted workspaces collide on one OpenAI log dir', async () => {
-    const nestedUntrusted = fs.realpathSync(
-      fs.mkdtempSync(path.join(wsA, 'nested-untrusted-')),
-    );
-    const sharedLogDir = path.join(nestedUntrusted, 'logs', 'openai');
-    const outside = fs.realpathSync(
-      fs.mkdtempSync(path.join(tempRoot, 'outside-collision-')),
-    );
-    const outsideLog = path.join(
-      outside,
+  it.each([{ trustedFirst: true }, { trustedFirst: false }])(
+    'preserves the untrusted workspace confinement when trusted and untrusted workspaces collide on one OpenAI log dir (trustedFirst=$trustedFirst)',
+    async ({ trustedFirst }) => {
+      const nestedUntrusted = fs.realpathSync(
+        fs.mkdtempSync(path.join(wsA, 'nested-untrusted-')),
+      );
+      const sharedLogDir = path.join(nestedUntrusted, 'logs', 'openai');
+      const outside = fs.realpathSync(
+        fs.mkdtempSync(path.join(tempRoot, 'outside-collision-')),
+      );
+      const outsideLog = path.join(
+        outside,
+        'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+      );
+      seedFileWithAge(outsideLog, 45 * MS_PER_DAY, 'must-survive-collision');
+      fs.mkdirSync(path.join(nestedUntrusted, 'logs'), { recursive: true });
+
+      const originalCleanup = housekeepingCleanup.cleanupOldOpenAILogs;
+      const seenConfinedTo: Array<string | undefined> = [];
+      vi.spyOn(
+        housekeepingCleanup,
+        'cleanupOldOpenAILogs',
+      ).mockImplementationOnce(async (opts) => {
+        seenConfinedTo.push(opts.confinedToDir);
+        fs.symlinkSync(outside, sharedLogDir, 'dir');
+        return originalCleanup(opts);
+      });
+
+      await runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () =>
+            trustedFirst
+              ? [
+                  {
+                    workspaceCwd: wsA,
+                    trusted: true,
+                    sessionRuntimeBaseDir: fakeQwenDir,
+                  },
+                  {
+                    workspaceCwd: nestedUntrusted,
+                    trusted: false,
+                    sessionRuntimeBaseDir: fakeQwenDir,
+                  },
+                ]
+              : [
+                  {
+                    workspaceCwd: nestedUntrusted,
+                    trusted: false,
+                    sessionRuntimeBaseDir: fakeQwenDir,
+                  },
+                  {
+                    workspaceCwd: wsA,
+                    trusted: true,
+                    sessionRuntimeBaseDir: fakeQwenDir,
+                  },
+                ],
+          loadSettings: (cwd) =>
+            cwd === wsA
+              ? makeSettings({
+                  openAILoggingDir: sharedLogDir,
+                  openAILogRetentionDays: 30,
+                })
+              : makeSettings({ openAILogRetentionDays: 7, isTrusted: false }),
+        },
+        new AbortController().signal,
+      );
+
+      expect(seenConfinedTo).toEqual([nestedUntrusted]);
+      expect(fs.readFileSync(outsideLog, 'utf8')).toBe(
+        'must-survive-collision',
+      );
+    },
+  );
+
+  it('degrades an unresolvable workspace canonical path without aborting later workspaces', async () => {
+    // The global retention load keys off workspaces[0], so a readable anchor
+    // must come first: otherwise the pass exits at the global-settings gate and
+    // never reaches the canonical-path window this case is about.
+    const wsAnchor = path.join(tempRoot, 'canonical-anchor-ws');
+    const wsBad = path.join(tempRoot, 'canonical-throw-ws');
+    const wsGood = path.join(tempRoot, 'canonical-ok-ws');
+    for (const dir of [wsAnchor, wsBad, wsGood]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const staleGoodLog = path.join(
+      wsGood,
+      'logs',
+      'openai',
       'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
     );
-    seedFileWithAge(outsideLog, 45 * MS_PER_DAY, 'must-survive-collision');
-    fs.mkdirSync(path.join(nestedUntrusted, 'logs'), { recursive: true });
+    seedFileWithAge(staleGoodLog, 45 * MS_PER_DAY, 'stale-good');
 
-    const originalCleanup = housekeepingCleanup.cleanupOldOpenAILogs;
-    const seenConfinedTo: Array<string | undefined> = [];
-    vi.spyOn(
-      housekeepingCleanup,
-      'cleanupOldOpenAILogs',
-    ).mockImplementationOnce(async (opts) => {
-      seenConfinedTo.push(opts.confinedToDir);
-      fs.symlinkSync(outside, sharedLogDir, 'dir');
-      return originalCleanup(opts);
-    });
+    const realCanonicalize = housekeepingShared.canonicalizePath;
+    const spy = vi
+      .spyOn(housekeepingShared, 'canonicalizePath')
+      .mockImplementation((pathname: string) => {
+        if (pathname === path.resolve(wsBad)) {
+          throw new Error('canonical resolution refused');
+        }
+        return realCanonicalize(pathname);
+      });
 
-    await runDaemonHousekeepingPass(
-      {
-        getWorkspaces: () => [
-          {
-            workspaceCwd: wsA,
-            trusted: true,
-            sessionRuntimeBaseDir: fakeQwenDir,
+    try {
+      await runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () => [
+            {
+              workspaceCwd: wsAnchor,
+              trusted: true,
+              sessionRuntimeBaseDir: fakeQwenDir,
+            },
+            {
+              workspaceCwd: wsBad,
+              trusted: true,
+              sessionRuntimeBaseDir: fakeQwenDir,
+            },
+            {
+              workspaceCwd: wsGood,
+              trusted: true,
+              sessionRuntimeBaseDir: fakeQwenDir,
+            },
+          ],
+          loadSettings: (cwd) => {
+            if (cwd === wsBad) throw new Error('settings unreadable');
+            return makeSettings({ openAILogRetentionDays: 30 });
           },
-          {
-            workspaceCwd: nestedUntrusted,
-            trusted: false,
-            sessionRuntimeBaseDir: fakeQwenDir,
-          },
-        ],
-        loadSettings: (cwd) =>
-          cwd === wsA
-            ? makeSettings({
-                openAILoggingDir: sharedLogDir,
-                openAILogRetentionDays: 30,
-              })
-            : makeSettings({ openAILogRetentionDays: 7, isTrusted: false }),
-      },
-      new AbortController().signal,
-    );
+        },
+        new AbortController().signal,
+      );
 
-    expect(seenConfinedTo).toEqual([nestedUntrusted]);
-    expect(fs.readFileSync(outsideLog, 'utf8')).toBe('must-survive-collision');
+      // The unreadable workspace still fails closed for subagents, but its
+      // unresolvable canonical path must not abort the later sibling's sweep.
+      expect(fs.existsSync(staleGoodLog)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
-  it('sweeps stale fixed non-UUID debug logs and pins all direct-literal CLI stems', async () => {
-    const cliSrcRoot = path.resolve(__dirname, '..');
+  it('sweeps stale fixed non-UUID debug logs and pins every direct-literal stem across cli/core/serve/acp-bridge', async () => {
+    const repoRoot = path.resolve(__dirname, '..', '..', '..', '..');
+    // Discriminating fixture for the comment guard: a stem that exists ONLY in
+    // a comment must not be discovered, otherwise the housekeeping module's own
+    // header comments (which name every allowed stem) would satisfy the pin.
+    const commentOnlyDir = path.join(tempRoot, 'stem-comment-fixture');
+    fs.mkdirSync(commentOnlyDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(commentOnlyDir, 'commented-binding.ts'),
+      [
+        "// new Config({ sessionId: 'comment-only-stem' })",
+        "/* sessionIdContext.run('block-comment-only-stem') */",
+        " * sessionIdContext.run('jsdoc-only-stem')",
+        '',
+      ].join('\n'),
+    );
+    const scannedRoots = [
+      'packages/cli/src',
+      'packages/core/src',
+      'packages/serve/src',
+      'packages/acp-bridge/src',
+    ].map((rel) => path.join(repoRoot, rel));
+    scannedRoots.push(commentOnlyDir);
     const discoveredStems = new Set<string>();
+    // A commented-out binding must not satisfy the pin: the housekeeping
+    // module's own header comments name every stem it allows, so counting
+    // comment text would make this witness self-satisfying.
+    const isCommentedOut = (src: string, index: number): boolean => {
+      const lineStart = src.lastIndexOf('\n', index) + 1;
+      const prefix = src.slice(lineStart, index);
+      return /^\s*(\/\/|\*|\/\*)/.test(prefix) || prefix.includes('//');
+    };
     const walk = (dir: string): void => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-          if (entry.name === '__tests__' || entry.name === 'node_modules') {
+          if (
+            entry.name === '__tests__' ||
+            entry.name === 'node_modules' ||
+            entry.name === 'dist'
+          ) {
             continue;
           }
           walk(full);
@@ -1979,21 +2096,25 @@ describe('daemon-housekeeping', () => {
         for (const m of src.matchAll(
           /sessionIdContext\.run\(\s*['"]([a-zA-Z0-9_-]+)['"]/g,
         )) {
-          discoveredStems.add(m[1]!);
+          if (!isCommentedOut(src, m.index)) discoveredStems.add(m[1]!);
         }
         for (const m of src.matchAll(
           /new Config\(\{[^}]*?sessionId:\s*['"]([a-zA-Z0-9_-]+)['"]/g,
         )) {
-          discoveredStems.add(m[1]!);
+          if (!isCommentedOut(src, m.index)) discoveredStems.add(m[1]!);
         }
       }
     };
-    walk(cliSrcRoot);
+    for (const root of scannedRoots) walk(root);
 
     // Positive control: the scanner must actually find the direct-literal stems.
     expect(discoveredStems.has('workspace-mcp-discovery')).toBe(true);
     expect(discoveredStems.has('mcp-reconnect')).toBe(true);
     expect(discoveredStems.has('daemon-transcript-replay')).toBe(true);
+    // Negative control: comment-only bindings are not bindings.
+    expect(discoveredStems.has('comment-only-stem')).toBe(false);
+    expect(discoveredStems.has('block-comment-only-stem')).toBe(false);
+    expect(discoveredStems.has('jsdoc-only-stem')).toBe(false);
     // Also pin the indirect fallback stem bound via a local variable in acpAgent.ts.
     for (const stem of new Set([...discoveredStems, 'transcript-replay'])) {
       expect(
