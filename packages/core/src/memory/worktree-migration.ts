@@ -186,28 +186,33 @@ async function readSourceLibrary(
   base: string,
   primary: string,
   secondary: string | null,
+  projectLegacy: string | null,
   signal: AbortSignal,
   budget: { remaining: number },
-): Promise<LibraryTopic[]> {
+) {
   const seen = new Set<string>();
   const topics: LibraryTopic[] = [];
+  let legacyTopics: LibraryTopic[] | undefined;
   for (const directory of secondary ? [primary, secondary] : [primary]) {
     // A generated index is not a topic: the legacy root's `MEMORY.md` may list
     // a sibling project's memories, and `store.ts` never imports it.
-    for (const topic of await readLibrary(
+    const library = await readLibrary(
       base,
       directory,
       signal,
       budget,
       AUTO_MEMORY_INDEX_FILENAME,
-    )) {
+    );
+    // A sibling may shadow a legacy topic before the model sees it.
+    if (directory === projectLegacy) legacyTopics = library;
+    for (const topic of library) {
       const key = topic.filename.normalize('NFC').toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
       topics.push(topic);
     }
   }
-  return topics;
+  return { topics, legacyTopics };
 }
 
 export async function prepareWorktreeMemoryMigration(
@@ -300,31 +305,16 @@ export async function prepareWorktreeMemoryMigration(
   const realSibling = sibling
     ? resolveLibraryPath(base, realBase, sibling)
     : null;
+  const projectLegacy = getLegacyWorkspaceProjectMemoryRoot(owner.cwd, base);
   const sourceScanStartedAt = Date.now();
-  const sourceTopics = await readSourceLibrary(
+  const { topics: sourceTopics, legacyTopics } = await readSourceLibrary(
     realBase,
     realSource,
     realSibling,
+    projectLegacy ? realpathNearestExisting(projectLegacy) : null,
     signal,
     budget,
   );
-  const projectLegacy = getLegacyWorkspaceProjectMemoryRoot(owner.cwd, base);
-  const realProjectLegacy = projectLegacy
-    ? realpathNearestExisting(projectLegacy)
-    : null;
-  const reconcilesLegacy =
-    realProjectLegacy !== null &&
-    [realSource, ...(realSibling ? [realSibling] : [])].some(
-      (directory) => path.relative(directory, realProjectLegacy) === '',
-    );
-  const reconciledWatermarkMs = reconcilesLegacy
-    ? sourceTopics.reduce((maxMs, topic) => {
-        const topicMs = Number(
-          (BigInt(topic.version.mtimeNs) + 999_999n) / 1_000_000n,
-        );
-        return topicMs > maxMs ? topicMs : maxMs;
-      }, sourceScanStartedAt)
-    : sourceScanStartedAt;
   const targetTopics = await readLibrary(realBase, realTarget, signal, budget);
   const documents = (topics: LibraryTopic[]) =>
     topics.map(({ filename, content }) => ({ filename, content }));
@@ -363,9 +353,7 @@ export async function prepareWorktreeMemoryMigration(
     schema,
   });
 
-  const versions = new Map(
-    targetTopics.map(({ filename, version }) => [filename, version]),
-  );
+  const targets = new Map(targetTopics.map((topic) => [topic.filename, topic]));
   const proposed = new Set<string>();
   const changes = proposal.topics.map(({ filename, content, summary }) => {
     const key = filename.normalize('NFC').toLowerCase();
@@ -391,7 +379,7 @@ export async function prepareWorktreeMemoryMigration(
       filename,
       summary,
       path: path.join(target, filename),
-      expected: versions.get(filename) ?? null,
+      expected: targets.get(filename)?.version ?? null,
       content,
     };
   });
@@ -410,12 +398,30 @@ export async function prepareWorktreeMemoryMigration(
     }
     resolveLibraryPath(base, realBase, target);
   };
-  // Unresolved conflicts leave legacy topics unreconciled, so the divergence
-  // watermark must not advance past them.
+  // A conflict-free proposal can still silently omit a topic. Only advance
+  // the directory-wide watermark for identical or explicitly updated files.
+  const updated = new Set(
+    changes
+      .filter(
+        ({ filename, content }) => targets.get(filename)?.content !== content,
+      )
+      .map(({ filename }) => filename),
+  );
   const acknowledgeReconciled =
-    reconcilesLegacy && proposal.conflicts.length === 0
+    proposal.conflicts.length === 0 &&
+    legacyTopics?.every(
+      (topic) =>
+        targets.get(topic.filename)?.content === topic.content ||
+        (sourceTopics.includes(topic) && updated.has(topic.filename)),
+    )
       ? async () => {
           assertTarget();
+          const reconciledWatermarkMs = legacyTopics.reduce((maxMs, topic) => {
+            const topicMs = Number(
+              (BigInt(topic.version.mtimeNs) + 999_999n) / 1_000_000n,
+            );
+            return Math.max(maxMs, topicMs);
+          }, sourceScanStartedAt);
           await acknowledgeLegacyProjectMemoryReconciled(
             owner.cwd,
             owner,

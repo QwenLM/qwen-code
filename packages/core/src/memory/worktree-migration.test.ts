@@ -375,7 +375,25 @@ describe('worktree memory migration', () => {
       await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
     ).not.toBeNull();
 
-    // Reconciling the project's legacy directory advances the watermark and clears divergence.
+    // Neither an empty plan nor an unrelated write covers rollback.md.
+    generateJson.mockResolvedValueOnce({ topics: [], conflicts: [] });
+    const empty = await prepareWorktreeMemoryMigration(config, legacy, signal);
+    expect(empty.acknowledgeReconciled).toBeUndefined();
+    const partial = await prepareWorktreeMemoryMigration(
+      config,
+      legacy,
+      signal,
+    );
+    expect(partial.acknowledgeReconciled).toBeUndefined();
+    await partial.apply();
+    expect(
+      await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
+    ).not.toBeNull();
+
+    generateJson.mockResolvedValueOnce({
+      topics: [{ ...topic, filename: 'rollback.md', content: original }],
+      conflicts: [],
+    });
     const legacyPlan = await prepareWorktreeMemoryMigration(
       config,
       legacy,
@@ -383,9 +401,20 @@ describe('worktree memory migration', () => {
     );
     expect(legacyPlan.acknowledgeReconciled).toBeDefined();
     await legacyPlan.apply();
+    expect(await fs.readFile(path.join(target, 'rollback.md'), 'utf8')).toBe(
+      original,
+    );
     expect(
       await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
     ).toBeNull();
+
+    generateJson.mockResolvedValueOnce({ topics: [], conflicts: [] });
+    const identical = await prepareWorktreeMemoryMigration(
+      config,
+      legacy,
+      signal,
+    );
+    expect(identical.acknowledgeReconciled).toBeDefined();
   });
 
   it('keeps legacy divergence flagged when reconciliation leaves unresolved conflicts', async () => {
@@ -412,7 +441,7 @@ describe('worktree memory migration', () => {
     // reconciled the legacy directory, so applying it must not advance the
     // watermark and silence the divergence warning for the topics left behind.
     generateJson.mockResolvedValue({
-      topics: [topic],
+      topics: [{ ...topic, filename: 'rollback.md' }],
       conflicts: ['rollback.md differs in both directories'],
     });
     const conflictedPlan = await prepareWorktreeMemoryMigration(
