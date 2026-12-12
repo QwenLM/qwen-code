@@ -1,0 +1,396 @@
+// @vitest-environment jsdom
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import {
+  getFallbackUserTurnStartedAt,
+  useAppTranscriptSummary,
+  type AppTranscriptSummaryResult,
+} from './useAppTranscriptSummary';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const testStore = vi.hoisted(() => {
+  let blocks: readonly DaemonTranscriptBlock[] = [];
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => ({ blocks }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    setBlocks(nextBlocks: readonly DaemonTranscriptBlock[]) {
+      blocks = nextBlocks;
+      listeners.forEach((listener) => listener());
+    },
+  };
+});
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useTranscriptStore: () => testStore,
+}));
+
+const noopT = ((key: string) => key) as Parameters<
+  typeof useAppTranscriptSummary
+>[0]['t'];
+
+function userBlock(
+  id: string,
+  text: string,
+  extra?: Partial<Extract<DaemonTranscriptBlock, { kind: 'user' }>>,
+): DaemonTranscriptBlock {
+  return {
+    id,
+    kind: 'user',
+    text,
+    clientReceivedAt: 1000,
+    createdAt: 1000,
+    updatedAt: 1000,
+    ...extra,
+  };
+}
+
+function assistantBlock(
+  id: string,
+  text: string,
+  extra?: Partial<Extract<DaemonTranscriptBlock, { kind: 'assistant' }>>,
+): DaemonTranscriptBlock {
+  return {
+    id,
+    kind: 'assistant',
+    text,
+    clientReceivedAt: 1100,
+    createdAt: 1100,
+    updatedAt: 1100,
+    ...extra,
+  };
+}
+
+describe('useAppTranscriptSummary', () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  afterEach(() => {
+    act(() => {
+      root?.unmount();
+    });
+    container?.remove();
+    root = null;
+    container = null;
+    testStore.setBlocks([]);
+  });
+
+  function mountHarness(initialProps?: {
+    failedPromptMessageId?: string | null;
+    failedPromptRetryKey?: string;
+    failedPromptRetryMatches?: (
+      blocks: readonly DaemonTranscriptBlock[],
+    ) => boolean;
+  }) {
+    let renders = 0;
+    let latest: AppTranscriptSummaryResult | undefined;
+
+    function Harness(props: {
+      failedPromptMessageId: string | null;
+      failedPromptRetryKey: string;
+      failedPromptRetryMatches?: (
+        blocks: readonly DaemonTranscriptBlock[],
+      ) => boolean;
+    }) {
+      renders += 1;
+      latest = useAppTranscriptSummary({
+        t: noopT,
+        failedPromptMessageId: props.failedPromptMessageId,
+        failedPromptRetryKey: props.failedPromptRetryKey,
+        failedPromptRetryMatches: props.failedPromptRetryMatches,
+      });
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const renderProps = (override?: typeof initialProps) => {
+      act(() => {
+        root!.render(
+          <Harness
+            failedPromptMessageId={
+              override?.failedPromptMessageId ??
+              initialProps?.failedPromptMessageId ??
+              null
+            }
+            failedPromptRetryKey={
+              override?.failedPromptRetryKey ??
+              initialProps?.failedPromptRetryKey ??
+              ''
+            }
+            failedPromptRetryMatches={
+              override?.failedPromptRetryMatches ??
+              initialProps?.failedPromptRetryMatches
+            }
+          />,
+        );
+      });
+    };
+
+    renderProps();
+    return {
+      getRenders: () => renders,
+      getLatest: () => latest!,
+      rerender: renderProps,
+    };
+  }
+
+  it('causes zero re-renders for subsequent plain-text prompts, assistant streaming, and thought blocks', () => {
+    const h = mountHarness();
+    expect(h.getRenders()).toBe(1);
+    expect(h.getLatest().summary.hasVisibleMessages).toBe(false);
+
+    // First message flips empty -> non-empty (1 expected render).
+    act(() => {
+      testStore.setBlocks([userBlock('u1', 'first prompt')]);
+    });
+    expect(h.getRenders()).toBe(2);
+    expect(h.getLatest().summary.hasVisibleMessages).toBe(true);
+    const stableSummary = h.getLatest().summary;
+
+    // Subsequent plain-text user messages, thoughts, and streaming assistant
+    // chunks must NOT re-render the top-level consumer.
+    act(() => {
+      testStore.setBlocks([
+        userBlock('u1', 'first prompt'),
+        {
+          id: 'th1',
+          kind: 'thought',
+          text: 'thinking...',
+          clientReceivedAt: 1050,
+          createdAt: 1050,
+          updatedAt: 1050,
+        },
+        assistantBlock('a1', 'hello', { streaming: true }),
+      ]);
+    });
+    act(() => {
+      testStore.setBlocks([
+        userBlock('u1', 'first prompt'),
+        assistantBlock('a1', 'hello world', { streaming: false }),
+        userBlock('u2', 'second prompt'),
+      ]);
+    });
+    act(() => {
+      testStore.setBlocks([
+        userBlock('u1', 'first prompt'),
+        assistantBlock('a1', 'hello world', { streaming: false }),
+        userBlock('u2', 'second prompt'),
+        assistantBlock('a2', 'reply 2', { streaming: false }),
+        userBlock('u3', 'third prompt'),
+      ]);
+    });
+
+    expect(h.getRenders()).toBe(2);
+    expect(h.getLatest().summary).toBe(stableSummary);
+    expect(
+      h
+        .getLatest()
+        .getLatestMessages()
+        .map((m) => m.id),
+    ).toContain('u3');
+  });
+
+  it('re-renders on sparse events: pending permission, turn error, attachments, tool/todo transitions, and compression', () => {
+    testStore.setBlocks([userBlock('u1', 'start')]);
+    const h = mountHarness();
+    expect(h.getRenders()).toBe(1);
+
+    // 1. Pending permission arrives -> re-renders once.
+    const permBlock: DaemonTranscriptBlock = {
+      id: 'p1',
+      kind: 'permission',
+      requestId: 'req-1',
+      title: 'Run shell',
+      options: [{ optionId: 'allow', label: 'Allow', raw: {} }],
+      preview: { kind: 'text', text: 'ls' },
+      clientReceivedAt: 1200,
+      createdAt: 1200,
+      updatedAt: 1200,
+    };
+    act(() => {
+      testStore.setBlocks([userBlock('u1', 'start'), permBlock]);
+    });
+    expect(h.getRenders()).toBe(2);
+    expect(h.getLatest().summary.rawPendingApproval?.id).toBe('req-1');
+
+    // Unrelated text while permission is unchanged -> 0 re-renders.
+    act(() => {
+      testStore.setBlocks([
+        userBlock('u1', 'start'),
+        permBlock,
+        assistantBlock('a1', 'waiting'),
+      ]);
+    });
+    expect(h.getRenders()).toBe(2);
+
+    // Permission resolved -> re-renders back to null.
+    act(() => {
+      testStore.setBlocks([
+        userBlock('u1', 'start'),
+        { ...permBlock, resolved: 'allow' },
+        assistantBlock('a1', 'waiting'),
+      ]);
+    });
+    expect(h.getRenders()).toBe(3);
+    expect(h.getLatest().summary.rawPendingApproval).toBeNull();
+
+    // 2. Retryable turn error appears -> re-renders.
+    act(() => {
+      testStore.setBlocks([
+        userBlock('u1', 'start'),
+        {
+          id: 'err1',
+          kind: 'error',
+          text: 'Rate limited',
+          source: 'turn_error',
+          clientReceivedAt: 1300,
+          createdAt: 1300,
+          updatedAt: 1300,
+        },
+      ]);
+    });
+    expect(h.getRenders()).toBe(4);
+    expect(h.getLatest().summary.retryableTurnError?.id).toBe('err1');
+
+    // 3. Tool block appears -> updates toolActivityMessages & attachmentActivityKey.
+    const toolBlock: DaemonTranscriptBlock = {
+      id: 'tool1',
+      kind: 'tool',
+      toolCallId: 'call-1',
+      title: 'Write file',
+      status: 'completed',
+      toolName: 'write_file',
+      preview: { kind: 'text', text: 'done' },
+      clientReceivedAt: 1400,
+      createdAt: 1400,
+      updatedAt: 1400,
+    };
+    act(() => {
+      testStore.setBlocks([userBlock('u1', 'start'), toolBlock]);
+    });
+    expect(h.getRenders()).toBe(5);
+    expect(h.getLatest().summary.toolActivityMessages.length).toBeGreaterThan(
+      0,
+    );
+
+    // First user prompt after tool flips userAfterPlanOrTodo (so completed todos can clear).
+    act(() => {
+      testStore.setBlocks([
+        userBlock('u1', 'start'),
+        toolBlock,
+        userBlock('u2', 'next turn'),
+      ]);
+    });
+    expect(h.getRenders()).toBe(6);
+
+    // Further plain-text turns without new tools do NOT re-render.
+    act(() => {
+      testStore.setBlocks([
+        userBlock('u1', 'start'),
+        toolBlock,
+        userBlock('u2', 'next turn'),
+        assistantBlock('a2', 'ok'),
+        userBlock('u3', 'plain follow-up'),
+      ]);
+    });
+    expect(h.getRenders()).toBe(6);
+
+    // User prompt with attachment updates attachmentActivityKey -> re-renders.
+    act(() => {
+      testStore.setBlocks([
+        userBlock('u1', 'start'),
+        toolBlock,
+        userBlock('u2', 'next turn'),
+        userBlock('u4', 'with image', {
+          images: [
+            { data: 'data:image/png;base64,AA==', mimeType: 'image/png' },
+          ],
+        }),
+      ]);
+    });
+    expect(h.getRenders()).toBe(7);
+
+    // 4. Context compression done + post-compression usage update compressionReconcileBlocks.
+    const compressionBlock = assistantBlock('c1', 'compressed', {
+      meta: {
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount: 1000,
+          newTokenCount: 200,
+        },
+      } as Extract<DaemonTranscriptBlock, { kind: 'assistant' }>['meta'],
+    });
+    act(() => {
+      testStore.setBlocks([
+        userBlock('u1', 'start'),
+        toolBlock,
+        userBlock('u2', 'next turn'),
+        userBlock('u4', 'with image', {
+          images: [
+            { data: 'data:image/png;base64,AA==', mimeType: 'image/png' },
+          ],
+        }),
+        compressionBlock,
+      ]);
+    });
+    expect(h.getRenders()).toBe(8);
+    expect(
+      h.getLatest().summary.compressionReconcileBlocks.map((b) => b.id),
+    ).toEqual(['c1']);
+  });
+
+  it('tracks failedPrompt fields only when failedPromptMessageId is active and computes fallback turn timestamp', () => {
+    const blocks = [
+      userBlock('u1', 'first', { serverTimestamp: 5000 }),
+      userBlock('u2', 'subagent', {
+        parentToolCallId: 'call-1',
+        serverTimestamp: 9000,
+      }),
+    ];
+    expect(getFallbackUserTurnStartedAt(blocks)).toBe(5000);
+
+    testStore.setBlocks([userBlock('u1', 'failed prompt')]);
+    const h = mountHarness({ failedPromptMessageId: null });
+    expect(
+      h.getLatest().summary.latestUserBlockForFailedPrompt,
+    ).toBeUndefined();
+
+    h.rerender({ failedPromptMessageId: 'u1' });
+    expect(h.getLatest().summary.latestUserBlockForFailedPrompt?.id).toBe('u1');
+  });
+
+  it('treats a transcript whose only record is a filtered model-switch notice as empty', () => {
+    // The projection already drops status text starting with "Model switched: ",
+    // so this fixture must survive projection and be removed only by
+    // filterModelSwitchMessages (source-keyed) to pin that filter.
+    const modelSwitchNotice = {
+      id: 's1',
+      kind: 'status' as const,
+      text: 'Active model is now qwen3-coder',
+      source: 'model_switch_summary',
+      clientReceivedAt: 1000,
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+    testStore.setBlocks([modelSwitchNotice]);
+    const h = mountHarness();
+    expect(h.getLatest().summary.hasVisibleMessages).toBe(false);
+
+    // A real user turn flips it to non-empty exactly once.
+    act(() => {
+      testStore.setBlocks([modelSwitchNotice, userBlock('u1', 'hello')]);
+    });
+    expect(h.getLatest().summary.hasVisibleMessages).toBe(true);
+    expect(h.getRenders()).toBe(2);
+  });
+});

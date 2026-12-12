@@ -64,9 +64,30 @@ const INITIAL_FOLLOWUP_STATE: Readonly<FollowupState> = Object.freeze({
   shownAt: 0,
 });
 
+function hasSettledLiveTurnAnswer(
+  list: readonly DaemonMessage[],
+  promptId: string,
+): boolean {
+  for (let index = list.length - 1; index >= 0; index--) {
+    const message = list[index];
+    if (message.backgroundTurn) continue;
+    if (message.role === 'user') return false;
+    if (
+      message.role !== 'assistant' ||
+      message.parentToolCallId ||
+      message.agentMessage ||
+      message.source === 'slash_command'
+    )
+      continue;
+    return message.promptId === promptId && !message.isStreaming;
+  }
+  return false;
+}
+
 export interface UseDaemonFollowupSuggestionOptions {
   enabled?: boolean;
   messages?: readonly DaemonMessage[];
+  getMessages?: () => readonly DaemonMessage[];
   onAccept?: (suggestion: string) => void;
   onOutcome?: (params: {
     outcome: 'accepted' | 'ignored';
@@ -299,15 +320,17 @@ export interface UseDaemonFollowupSuggestionReturn {
 export function useDaemonFollowupSuggestion(
   opts: UseDaemonFollowupSuggestionOptions = {},
 ): UseDaemonFollowupSuggestionReturn {
-  const { enabled = true, messages, onAccept, onOutcome } = opts;
+  const { enabled = true, messages, getMessages, onAccept, onOutcome } = opts;
   const store = useDaemonTranscriptStore();
   const { sessionId, catchingUp, loadingTranscript } = useDaemonConnection();
   const [state, setState] = useState<FollowupState>(INITIAL_FOLLOWUP_STATE);
   const [liveTurn, setLiveTurn] = useState<DaemonPromptSettledEvent>();
   const liveTurnRef = useRef<DaemonPromptSettledEvent | undefined>(undefined);
   const firingRef = useRef(false);
+  const getMessagesRef = useRef(getMessages);
+  getMessagesRef.current = getMessages;
   useDaemonPromptSettled(
-    messages
+    messages || getMessages
       ? (event) => {
           if (event.replay || event.sessionId !== sessionId) return;
           const turn =
@@ -429,42 +452,61 @@ export function useDaemonFollowupSuggestion(
     lastPushedPromptIdRef.current = undefined;
   }, [controller, sessionId, store]);
 
+  const canEvaluateFollowup = Boolean(
+    enabled &&
+      rankedSuggestion?.suggestions?.length &&
+      liveTurn &&
+      liveTurn.sessionId === sessionId &&
+      !catchingUp &&
+      !loadingTranscript,
+  );
+
+  // When callers pass `getMessages` instead of reactive `messages`, subscribe
+  // only to a single boolean so unrelated transcript updates return `false === false`
+  // and trigger zero re-renders.
+  const subscribeStore = useCallback(
+    (listener: () => void) =>
+      typeof store.subscribe === 'function'
+        ? store.subscribe(listener)
+        : () => {},
+    [store],
+  );
+  const lazyLiveTurnReady = useSyncExternalStore(
+    subscribeStore,
+    () => {
+      if (
+        messages ||
+        !canEvaluateFollowup ||
+        !liveTurn ||
+        !getMessagesRef.current
+      ) {
+        return false;
+      }
+      return hasSettledLiveTurnAnswer(
+        getMessagesRef.current(),
+        liveTurn.promptId,
+      );
+    },
+    () => false,
+  );
+
   const followupSuggestions = useMemo(() => {
     const rawSuggestions = rankedSuggestion?.suggestions;
-    if (
-      !enabled ||
-      !rawSuggestions?.length ||
-      !liveTurn ||
-      liveTurn.sessionId !== sessionId ||
-      !messages ||
-      catchingUp ||
-      loadingTranscript
-    )
+    if (!canEvaluateFollowup || !rawSuggestions?.length || !liveTurn) {
       return EMPTY_FOLLOWUP_SUGGESTIONS;
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const message = messages[index];
-      if (message.backgroundTurn) continue;
-      if (message.role === 'user') return EMPTY_FOLLOWUP_SUGGESTIONS;
-      if (
-        message.role !== 'assistant' ||
-        message.parentToolCallId ||
-        message.agentMessage ||
-        message.source === 'slash_command'
-      )
-        continue;
-      if (message.promptId !== liveTurn.promptId || message.isStreaming)
-        return EMPTY_FOLLOWUP_SUGGESTIONS;
-      return normalizeFollowupSuggestions(rawSuggestions);
     }
-    return EMPTY_FOLLOWUP_SUGGESTIONS;
+    const ready = messages
+      ? hasSettledLiveTurnAnswer(messages, liveTurn.promptId)
+      : lazyLiveTurnReady;
+    return ready
+      ? normalizeFollowupSuggestions(rawSuggestions)
+      : EMPTY_FOLLOWUP_SUGGESTIONS;
   }, [
-    catchingUp,
-    enabled,
+    canEvaluateFollowup,
+    lazyLiveTurnReady,
     liveTurn,
-    loadingTranscript,
     messages,
     rankedSuggestion,
-    sessionId,
   ]);
 
   const onFireFollowup = useCallback(
