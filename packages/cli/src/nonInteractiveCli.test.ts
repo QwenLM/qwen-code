@@ -23,6 +23,7 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import type { CLIMessage, CLIUserMessage } from './nonInteractive/types.js';
 import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
+import { UnauthorizedError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   executeToolCall,
   isTelemetrySdkInitialized,
@@ -9761,43 +9762,69 @@ describe('runNonInteractive', () => {
     });
   });
 
+  function mockStopFailureHook() {
+    const fireStopFailureEvent = vi.fn().mockResolvedValue(undefined);
+    mockConfig.hasHooksForEvent = (name) => name === 'StopFailure';
+    (mockConfig.getHookSystem as Mock).mockReturnValue({
+      fireStopFailureEvent,
+    });
+    return fireStopFailureEvent;
+  }
+
+  it.each([false, true])(
+    'handles a thrown authentication error with StopFailure disabled=%s',
+    async (disabled) => {
+      setupMetricsMock();
+      const fireStopFailureEvent = mockStopFailureHook();
+      mockConfig.isEventBusAgentLoopEnabled = () => true;
+      mockConfig.getDisableAllHooks = () => disabled;
+      const failure = new UnauthorizedError('Token expired');
+      mockLlmClient.sendMessageStream.mockImplementation(() => {
+        throw failure;
+      });
+
+      await expect(
+        runNonInteractive(mockConfig, mockSettings, 'Test', 'auth-error'),
+      ).rejects.toBe(failure);
+      if (disabled) {
+        expect(fireStopFailureEvent).not.toHaveBeenCalled();
+      } else {
+        expect(fireStopFailureEvent).toHaveBeenCalledExactlyOnceWith(
+          'authentication_failed',
+          'Token expired',
+        );
+      }
+    },
+  );
+
   it('should handle API errors in text mode and exit with error code', async () => {
     (mockConfig.getOutputFormat as Mock).mockReturnValue(OutputFormat.TEXT);
     setupMetricsMock();
+    const fireStopFailureEvent = mockStopFailureHook();
+    fireStopFailureEvent.mockRejectedValue(new Error('hook failed'));
 
-    // Simulate an API error event (like 401 unauthorized)
-    const apiErrorEvent: ServerLlmStreamEvent = {
-      type: LlmEventType.Error,
-      value: {
-        error: {
-          message: '401 Incorrect API key provided',
-          status: 401,
-        },
-      },
-    };
-
+    const message = '401 Incorrect API key provided';
     mockLlmClient.sendMessageStream.mockReturnValue(
-      createStreamFromEvents([apiErrorEvent]),
+      createStreamFromEvents([
+        {
+          type: LlmEventType.Error,
+          value: { error: { message, status: 401 } },
+        },
+      ]),
     );
 
-    let thrownError: Error | null = null;
-    try {
-      await runNonInteractive(
+    await expect(
+      runNonInteractive(
         mockConfig,
         mockSettings,
         'Test input',
         'prompt-id-api-error',
-      );
-      // Should not reach here
-      expect.fail('Expected error to be thrown');
-    } catch (error) {
-      thrownError = error as Error;
-    }
-
-    // Should throw with the API error message
-    expect(thrownError).toBeTruthy();
-    expect(thrownError?.message).toContain('401');
-    expect(thrownError?.message).toContain('Incorrect API key provided');
+      ),
+    ).rejects.toThrow(message);
+    expect(fireStopFailureEvent).toHaveBeenCalledExactlyOnceWith(
+      'authentication_failed',
+      message,
+    );
 
     // Verify error was written to stderr
     expect(processStderrSpy).toHaveBeenCalled();
