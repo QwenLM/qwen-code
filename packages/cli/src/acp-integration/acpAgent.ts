@@ -142,7 +142,6 @@ import {
   type DeviceAuthorizationData,
   type DiscoveredMCPPrompt,
   type DiscoveredMCPResource,
-  type HookConfig,
   type McpBudgetEvent,
   type McpBudgetMode,
   type McpClientManager,
@@ -316,6 +315,9 @@ import {
   sessionWorkspaceRoot,
   workspaceCwd as liveWorkspaceCwd,
 } from './workspace-settings.js';
+import { loadedProjectHooksHash, reloadHooks } from './hooks-reload.js';
+import { serializeHookConfig } from './hooks-wire.js';
+import { computeHookKey } from '@qwen-code/serve/support/runtime/hooks-key.js';
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
@@ -535,7 +537,6 @@ import {
   type ServeWorkspaceToolsStatus,
   type ServeSessionContextUsageStatus,
   type ServeSessionStatsStatus,
-  type ServeHookConfig,
   type ServeHookEntry,
   type ServeHookSource,
   type ServeSessionHooksStatus,
@@ -639,7 +640,6 @@ import type { HistoryItemContextUsage } from '../ui/types.js';
 import { fireSessionDeleteHook } from '../hooks/session-delete-hook.js';
 import * as initialCwd from './initial-cwd.js';
 import {
-  formatCommandHook,
   isCommandHookArgs,
   isNonBlankHookCommand,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
@@ -10439,81 +10439,6 @@ class QwenAgent implements Agent {
     };
   }
 
-  private serializeHookConfig(config: HookConfig): ServeHookConfig {
-    switch (config.type) {
-      case 'command':
-        return {
-          type: 'command',
-          command: config.command,
-          ...(config.args !== undefined
-            ? { commandText: formatCommandHook(config) }
-            : {}),
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.env ? { env: config.env } : {}),
-          ...(config.async !== undefined ? { async: config.async } : {}),
-          ...(config.shell ? { shell: config.shell } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      case 'http':
-        return {
-          type: 'http',
-          url: config.url,
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.headers ? { headers: config.headers } : {}),
-          ...(config.allowedEnvVars
-            ? { allowedEnvVars: config.allowedEnvVars }
-            : {}),
-          ...(config.if !== undefined ? { if: config.if } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-          ...(config.once !== undefined ? { once: config.once } : {}),
-        };
-      case 'function':
-        return {
-          type: 'function',
-          ...(config.id !== undefined ? { id: config.id } : {}),
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.errorMessage !== undefined
-            ? { errorMessage: config.errorMessage }
-            : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      case 'prompt':
-        return {
-          type: 'prompt',
-          prompt: config.prompt,
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.model ? { model: config.model } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      default:
-        return { type: (config as { type: string }).type };
-    }
-  }
-
   private buildWorkspaceHooksStatus(config: Config): ServeWorkspaceHooksStatus {
     try {
       const workspaceCwd = liveWorkspaceCwd(config);
@@ -10530,7 +10455,8 @@ class QwenAgent implements Agent {
           (row): ServeHookEntry => ({
             kind: 'hook',
             eventName: row.eventName,
-            config: this.serializeHookConfig(row.config),
+            config: serializeHookConfig(row.config),
+            hookKey: computeHookKey(row.eventName, row.matcher, row.config),
             source: row.source as ServeHookSource,
             ...(row.matcher ? { matcher: row.matcher } : {}),
             ...(row.sequential !== undefined
@@ -10636,7 +10562,8 @@ class QwenAgent implements Agent {
         (entry): ServeHookEntry => ({
           kind: 'hook',
           eventName: entry.eventName,
-          config: this.serializeHookConfig(entry.config),
+          config: serializeHookConfig(entry.config),
+          hookKey: computeHookKey(entry.eventName, entry.matcher, entry.config),
           source: 'session',
           ...(entry.matcher ? { matcher: entry.matcher } : {}),
           ...(entry.sequential !== undefined
@@ -11920,17 +11847,11 @@ class QwenAgent implements Agent {
         // the one this child holds: the decision was made for hooks that are
         // no longer current, so the card stays up for the new block.
         for (const config of configs) {
-          const subject = config.getProjectHooksApprovalSubject();
-          if (decisionHash !== undefined) {
-            // A hash-bound decision applies only to a config holding the
-            // exact block it names; anything else stays pending for the
-            // block it actually has.
-            if (
-              subject === undefined ||
-              hashProjectHooks(subject) !== decisionHash
-            ) {
-              continue;
-            }
+          if (
+            decisionHash !== undefined &&
+            loadedProjectHooksHash(config) !== decisionHash
+          ) {
+            continue;
           }
           config.setProjectHooksPendingApproval(
             decision !== 'approve',
@@ -11943,6 +11864,8 @@ class QwenAgent implements Agent {
           unknown
         >;
       }
+      case SERVE_CONTROL_EXT_METHODS.workspaceHooksReload:
+        return reloadHooks(this.settings, this.config, this.sessions, cwd);
       case SERVE_STATUS_EXT_METHODS.sessionHooks: {
         const sessionId = params['sessionId'];
         if (typeof sessionId !== 'string' || sessionId.length === 0) {

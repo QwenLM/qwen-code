@@ -1,3 +1,4 @@
+import { WORKSPACE_HOOKS_MESSAGES_AR } from '../components/dialogs/workspace-hooks-messages.js';
 import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
@@ -200,6 +201,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.connection.unavailable': 'تعذر الوصول إلى الخدمة.',
   'localControl.connectionRetry': 'انقطع الاتصال. أعد المحاولة لتحديث رمز QR.',
   'daemon.connection.retry': 'إعادة محاولة الاتصال',
+  ...WORKSPACE_HOOKS_MESSAGES_AR,
+  'sidebar.overview.hooksBroken': (v) =>
+    `عدد الخطافات: ${v?.count ?? 0}، المعطوبة منها: ${v?.broken ?? 0}. افتح إدارة الخطافات لتعطيلها أو إصلاحها.`,
+  'hooks.source.user': 'المستخدم',
+  'hooks.source.project': 'المشروع',
+  'hooks.source.system': 'النظام',
+  'hooks.source.extensions': 'الإضافة',
+  'hooks.source.session': 'الجلسة',
+  'hooks.source.unknown': 'مصدر غير معروف',
   'hooksApproval.title': 'يرغب هذا المشروع في تشغيل خطافات (Hooks)',
   'hooksApproval.description':
     'تُشغّل الخطافات الموجودة في .qwen/settings.json الخاص بهذا المشروع أوامر على جهازك. وتبقى معطّلة حتى توافق على هذا التكوين بالضبط. أي تغيير في الخطافات أو ملف .env الخاص بالمشروع سيعيد طلب الموافقة.',

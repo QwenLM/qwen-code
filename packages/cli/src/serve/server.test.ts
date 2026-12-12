@@ -8226,6 +8226,21 @@ describe('createServeApp', () => {
       ).toBe(true);
     });
 
+    it.each([true, false])('hooks write gate: paired=%s', async (paired) => {
+      const bridge = fakeBridge();
+      const app = createServeApp(
+        { ...baseOpts, token: 'tkn', experimentalPairedEngines: paired },
+        undefined,
+        { bridge, persistSetting: vi.fn(), persistSettings: vi.fn() },
+      );
+      const res = await request(app)
+        .patch('/workspace/hooks/state')
+        .set('Authorization', 'Bearer tkn')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ scope: 'user', disableAllHooks: true });
+      expect(res.status).toBe(paired ? 404 : 200);
+    });
+
     it('returns workspace hooks status from the bridge', async () => {
       const hooks: ServeWorkspaceHooksStatus = {
         v: 1,
@@ -8260,7 +8275,21 @@ describe('createServeApp', () => {
         .set('Host', `127.0.0.1:${baseOpts.port}`);
 
       expect(res.status).toBe(200);
-      expect(res.body).toEqual(hooks);
+      // The serve layer enriches the bridge listing with the management
+      // contract fields (hookKey, health, persisted disable state).
+      expect(res.body).toEqual({
+        ...hooks,
+        hooks: [
+          {
+            ...hooks.hooks[0],
+            hookKey: 'v1:PreToolUse:Bash:680a506a7592e1fb',
+            health: { status: 'ok' },
+          },
+        ],
+        allHooksDisabled: false,
+        disabledHookKeys: [],
+        brokenCount: 0,
+      });
       expect(bridge.workspaceHooksCalls).toBe(1);
     });
 

@@ -55,6 +55,29 @@ describe('shard broadcast result merging', () => {
     expect(merged.sessionsRefreshed).toEqual(['a1', 'a2', 'b1', 'b2', 'b3']);
   });
 
+  it.each(['success', 'refused', 'rejected'])(
+    'requires every shard to acknowledge hooks reload: %s',
+    async (outcome) => {
+      const primary = makeTarget('primary', async () => ({}));
+      let calls = 0;
+      const sibling = makeTarget('sibling', async () => {
+        calls++;
+        if (outcome === 'rejected') throw new Error('closed');
+        return { reloaded: outcome === 'success' };
+      });
+      const merged = await fanOutWorkspaceCommandToShards(
+        makeContext([primary, sibling]),
+        primary,
+        { reloaded: true },
+        SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+        { cwd: '/ws' },
+        1000,
+      );
+      expect(calls).toBe(1);
+      expect(merged).toEqual({ reloaded: outcome === 'success' });
+    },
+  );
+
   it('counts a rejected sibling as a failure in the skills-refresh result', async () => {
     const primary = makeTarget('primary', async () => ({}));
     const sibling = makeTarget('sibling', async () => {

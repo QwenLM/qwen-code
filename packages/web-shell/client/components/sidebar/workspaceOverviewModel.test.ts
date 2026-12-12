@@ -17,6 +17,7 @@ import {
   isOverviewFacetKnown,
   isRuntimeDiscoveredFacet,
   mergeOverviewSnapshots,
+  overviewDetail,
   overviewFacetHasIssue,
   summarizeChannels,
   summarizeExtensions,
@@ -100,7 +101,13 @@ describe('summarizeHooks', () => {
         hooks: [{ name: 'a' }, { name: 'b' }] as never,
         events: { BeforeTool: {} } as never,
       }),
-    ).toEqual({ initialized: true, count: 2, disabled: true, untrusted: 0 });
+    ).toEqual({
+      initialized: true,
+      count: 2,
+      disabled: true,
+      untrusted: 0,
+      broken: 0,
+    });
   });
 
   it('counts trust-withheld hooks and flags the facet', () => {
@@ -121,6 +128,42 @@ describe('summarizeHooks', () => {
     const snapshot: WorkspaceOverviewSnapshot = { hooks, fetchedAt: 0 };
     expect(formatOverviewValue(snapshot, 'hooks')).toBe('4');
     expect(overviewFacetHasIssue(snapshot, 'hooks')).toBe(true);
+  });
+
+  it('counts broken hooks from the daemon count or per-hook health', () => {
+    const fromCount = summarizeHooks({
+      v: 1,
+      workspaceCwd: '/w',
+      initialized: true,
+      disabled: false,
+      brokenCount: 2,
+      hooks: [{ enabled: true }] as never,
+      events: {} as never,
+    });
+    expect(fromCount.broken).toBe(2);
+    const fromHealth = summarizeHooks({
+      v: 1,
+      workspaceCwd: '/w',
+      initialized: true,
+      disabled: false,
+      hooks: [
+        { enabled: true, health: { status: 'broken' } },
+        { enabled: true, health: { status: 'ok' } },
+        { enabled: true },
+      ] as never,
+      events: {} as never,
+    });
+    expect(fromHealth.broken).toBe(1);
+    const snapshot: WorkspaceOverviewSnapshot = {
+      hooks: fromHealth,
+      fetchedAt: 0,
+    };
+    expect(overviewFacetHasIssue(snapshot, 'hooks')).toBe(true);
+    const t = (key: string, vars?: Record<string, string | number>) =>
+      `${key}:${vars?.['broken'] ?? ''}`;
+    expect(overviewDetail(t as never, snapshot, 'hooks')).toBe(
+      'sidebar.overview.hooksBroken:1',
+    );
   });
 
   it('keeps an uninitialized runtime unknown', () => {

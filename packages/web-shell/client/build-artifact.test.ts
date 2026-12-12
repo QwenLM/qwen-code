@@ -935,6 +935,19 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(js).not.toMatch(/["'`]settings\./);
   });
 
+  it('keeps hooks-management copy in the interactive entry only', () => {
+    const transcript = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('workspaceHooks.deleteConfirm');
+    expect(interactive).toContain('Manage hooks');
+    expect(transcript).not.toContain('workspaceHooks.');
+    expect(transcript).not.toContain('hooks.manage');
+    expect(transcript).not.toContain('Manage hooks');
+  });
+
   it('keeps MCP App message review strings in the interactive entry only', () => {
     const js = readTranscriptBundle().replace(
       /^const __qwenWebShellCss=[^\n]*\n/,

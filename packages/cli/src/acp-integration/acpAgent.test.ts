@@ -13549,8 +13549,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             command: './guard.sh',
             commandText: './guard.sh ${HOOK_TOKEN} "check this"',
             timeout: 10,
-            env: { TOKEN: 'from-settings' },
+            // `env` is deliberately absent: resolved secrets stay off the wire.
           },
+          hookKey: 'v1:PreToolUse:run_shell_command:befe8aea78303b11',
           source: 'user',
           matcher: 'run_shell_command',
           sequential: true,
@@ -13563,9 +13564,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           config: {
             type: 'http',
             url: 'https://hooks.example.com/stop',
-            headers: { 'X-Team': 'core' },
+            // `headers` is deliberately absent: auth values stay off the wire.
             once: true,
           },
+          hookKey: 'v1:Stop:*:6d73f9365ff94c09',
           source: 'project',
           enabled: true,
         },
@@ -39690,6 +39692,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
 describe('QwenAgent projectHooksApprove control', () => {
   let capturedAgentFactory:
     | ((conn: { closed: Promise<void> }) => {
+        sessions: Map<string, { getConfig: () => Config }>;
         extMethod: (
           method: string,
           args: Record<string, unknown>,
@@ -39697,8 +39700,21 @@ describe('QwenAgent projectHooksApprove control', () => {
       })
     | undefined;
   const mockArgv = {} as CliArgs;
+  const hooks = {
+    SessionStart: [{ hooks: [{ type: 'command', command: './x.sh' }] }],
+  };
+  const startup = { hooks, env: { files: {}, settings: null } };
+  const env = { files: {}, settings: { CMD: 'new' } };
   const mockSettings = {
     merged: {},
+    workspace: {
+      path: '/work/repo/.qwen/settings.json',
+      originalSettings: { hooks, env: env.settings },
+    },
+    reloadScopesFromDiskAtomically: vi.fn().mockReturnValue(true),
+    getUserHooks: vi.fn(),
+    getSystemHooks: vi.fn(),
+    getProjectHooks: () => hooks,
   } as unknown as LoadedSettings;
 
   const makeConfig = (workspaceRoot: string) =>
@@ -39726,10 +39742,12 @@ describe('QwenAgent projectHooksApprove control', () => {
       storage: { getProjectRoot: () => workspaceRoot },
       getTargetDir: () => workspaceRoot,
       setProjectHooksPendingApproval: vi.fn(),
-      getProjectHooksApprovalSubject: () => undefined,
+      getProjectHooksApprovalSubject: () => startup,
       isExplicitlyTrustedFolder: vi.fn().mockReturnValue(false),
       getProjectHooks: vi.fn().mockReturnValue(undefined),
-      getHookSystem: () => ({ reload: vi.fn().mockResolvedValue(undefined) }),
+      setHooksFromSettings: vi.fn(),
+      isProjectHooksApprovalGated: () => true,
+      getHookSystem: vi.fn().mockReturnValue({ reload: vi.fn() }),
       getExecutionEnvironment: () => undefined,
       getToolRegistry: () => ({
         getMcpClientManager: () => undefined,
@@ -39753,24 +39771,62 @@ describe('QwenAgent projectHooksApprove control', () => {
     });
   });
 
+  let agentPromise: Promise<void>;
+  afterEach(async () => {
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  async function boot(bootstrap: Config) {
+    agentPromise = runAcpAgent(bootstrap, mockSettings, mockArgv);
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    return capturedAgentFactory!({ closed: mockConnectionState.promise });
+  }
+
+  it('reloads workspace hooks via ACP and accepts only the reloaded hash', async () => {
+    const { hashProjectHooks } = await import('../config/hook-approvals.js');
+    const cwd = '/work/repo';
+    const bootstrap = makeConfig(cwd);
+    const session = makeConfig(cwd);
+    const agent = await boot(bootstrap);
+    agent.sessions.set('live', { getConfig: () => session });
+    await expect(
+      agent.extMethod('qwen/control/workspace/hooks/reload', { cwd }),
+    ).resolves.toEqual({ reloaded: true });
+    const approve = (hash: string) =>
+      agent.extMethod(SERVE_CONTROL_EXT_METHODS.projectHooksApprove, {
+        cwd,
+        decision: 'approve',
+        hash,
+      });
+    await approve(hashProjectHooks(startup));
+    for (const config of [bootstrap, session]) {
+      const gate = config.setProjectHooksPendingApproval;
+      expect(gate).toHaveBeenLastCalledWith(true, false);
+      expect(config.setHooksFromSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ projectHooks: hooks }),
+      );
+      expect(config.getHookSystem()?.reload).toHaveBeenCalledOnce();
+    }
+    await approve(hashProjectHooks({ hooks, env }));
+    for (const config of [bootstrap, session]) {
+      const gate = config.setProjectHooksPendingApproval;
+      expect(gate).toHaveBeenLastCalledWith(false, false);
+      expect(config.getHookSystem()?.reload).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it('applies the decision only to configs bound to the requested workspace', async () => {
     const bootstrap = makeConfig('/work/repo');
-    const agentPromise = runAcpAgent(bootstrap, mockSettings, mockArgv);
-    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
-    const agent = capturedAgentFactory!({
-      closed: mockConnectionState.promise,
-    });
-    const internals = agent as unknown as {
-      sessions: Map<string, { getConfig: () => Config }>;
-    };
+    const agent = await boot(bootstrap);
     const sameWorkspace = makeConfig('/work/repo');
     // session/cd moved this one into a subdirectory of the same workspace.
     const movedWithin = makeConfig('/work/repo');
     (movedWithin.getTargetDir as () => string) = () => '/work/repo/sub';
     const otherWorkspace = makeConfig('/work/elsewhere');
-    internals.sessions.set('same', { getConfig: () => sameWorkspace });
-    internals.sessions.set('moved', { getConfig: () => movedWithin });
-    internals.sessions.set('other', { getConfig: () => otherWorkspace });
+    agent.sessions.set('same', { getConfig: () => sameWorkspace });
+    agent.sessions.set('moved', { getConfig: () => movedWithin });
+    agent.sessions.set('other', { getConfig: () => otherWorkspace });
 
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.projectHooksApprove, {
@@ -39806,18 +39862,11 @@ describe('QwenAgent projectHooksApprove control', () => {
         decision: 'maybe',
       }),
     ).rejects.toThrow('decision must be approve or reject');
-
-    mockConnectionState.resolve();
-    await agentPromise;
   });
 
   it('leaves the block pending when the decision hash names another block', async () => {
     const bootstrap = makeConfig('/work/repo');
-    const agentPromise = runAcpAgent(bootstrap, mockSettings, mockArgv);
-    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
-    const agent = capturedAgentFactory!({
-      closed: mockConnectionState.promise,
-    });
+    const agent = await boot(bootstrap);
 
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.projectHooksApprove, {
@@ -39835,32 +39884,14 @@ describe('QwenAgent projectHooksApprove control', () => {
         hash: 42,
       }),
     ).rejects.toThrow('hash must be the hash string');
-
-    mockConnectionState.resolve();
-    await agentPromise;
   });
 
   it('shows no approval prompt when explicit trust already runs the hooks', async () => {
-    const hooks = {
-      SessionStart: [{ hooks: [{ type: 'command', command: './x.sh' }] }],
-    };
-    const settings = {
-      merged: {},
-      getProjectHooks: () => hooks,
-      workspace: {
-        path: '/work/repo/.qwen/settings.json',
-        originalSettings: { hooks },
-      },
-    } as unknown as LoadedSettings;
     const bootstrap = makeConfig('/work/repo');
     (
       bootstrap.isExplicitlyTrustedFolder as ReturnType<typeof vi.fn>
     ).mockReturnValue(true);
-    const agentPromise = runAcpAgent(bootstrap, settings, mockArgv);
-    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
-    const agent = capturedAgentFactory!({
-      closed: mockConnectionState.promise,
-    });
+    const agent = await boot(bootstrap);
 
     const status = (await agent.extMethod(
       SERVE_STATUS_EXT_METHODS.workspaceHooks,
@@ -39868,9 +39899,6 @@ describe('QwenAgent projectHooksApprove control', () => {
     )) as Record<string, unknown>;
     expect(status['pendingApproval']).toBeUndefined();
     expect(status['pendingApprovalHooks']).toBeUndefined();
-
-    mockConnectionState.resolve();
-    await agentPromise;
   });
 });
 

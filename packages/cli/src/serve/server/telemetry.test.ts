@@ -1713,6 +1713,20 @@ describe('Hosted Harness telemetry routes', () => {
       'POST /internal/hosted-harness/v1/instance:drain',
       undefined,
     ],
+    [
+      'PATCH',
+      '/workspace/hooks/state',
+      'PATCH /workspace/hooks/state',
+      undefined,
+    ],
+    [
+      'PATCH',
+      '/workspaces/ws/hooks/state',
+      'PATCH /workspace/hooks/state',
+      undefined,
+    ],
+    ['DELETE', '/workspace/hooks', 'DELETE /workspace/hooks', undefined],
+    ['DELETE', '/workspaces/ws/hooks', 'DELETE /workspace/hooks', undefined],
     ['DELETE', '/workspace/settings', 'DELETE /workspace/settings', undefined],
     [
       'DELETE',

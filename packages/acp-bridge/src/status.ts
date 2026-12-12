@@ -248,6 +248,13 @@ export const SERVE_CONTROL_EXT_METHODS = {
    * `{ decision, reloaded }`.
    */
   projectHooksApprove: 'qwen/control/workspace/hooks/approve',
+  /**
+   * Re-read settings and reload the hook registry of every live config bound
+   * to the workspace root, after the daemon persisted a hooks management
+   * write (disable/enable/delete/disableAllHooks). Params: `{ cwd }`; result:
+   * `{ reloaded }`. Best-effort: a cold daemon simply skips the call.
+   */
+  workspaceHooksReload: 'qwen/control/workspace/hooks/reload',
   workspaceAgentGenerate: 'qwen/control/workspace/agents/generate',
   workspaceGenerationStart: 'qwen/control/workspace/generation/start',
   workspaceGenerationCancel: 'qwen/control/workspace/generation/cancel',
@@ -1636,7 +1643,7 @@ export interface ServeCommandHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
-  env?: Record<string, string>;
+  hasCustomPath?: boolean;
   async?: boolean;
   shell?: 'bash' | 'powershell';
   statusMessage?: string;
@@ -1648,7 +1655,6 @@ export interface ServeHttpHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
-  headers?: Record<string, string>;
   allowedEnvVars?: string[];
   if?: string;
   statusMessage?: string;
@@ -1697,6 +1703,21 @@ export type ServeHookSource =
   | 'extensions'
   | 'session';
 
+/**
+ * Read-only static health of a hook config, computed by the serve layer
+ * under the contract shared with the hooks-core PR (PR 1). Never executes
+ * the hook.
+ */
+export interface ServeHookHealthStatus {
+  status: 'ok' | 'warning' | 'broken';
+  code?:
+    | 'missing_executable'
+    | 'missing_script'
+    | 'platform_path_mismatch'
+    | 'legacy_ms_timeout';
+  message?: string;
+}
+
 export interface ServeHookEntry {
   kind: 'hook';
   eventName: string;
@@ -1709,6 +1730,12 @@ export interface ServeHookEntry {
   disabledReason?: string;
   hookId?: string;
   skillRoot?: string;
+  /** Stable management key (v1 contract shared with the hooks-core PR). */
+  hookKey?: string;
+  disabledScopes?: Array<'user' | 'workspace' | 'system' | 'systemDefaults'>;
+  ambiguous?: boolean;
+  /** Static health; absent when the serve layer could not compute it. */
+  health?: ServeHookHealthStatus;
 }
 
 export interface ServeWorkspaceHooksStatus {
@@ -1734,6 +1761,14 @@ export interface ServeWorkspaceHooksStatus {
    */
   pendingApprovalHash?: string;
   errors?: ServeStatusCell[];
+  /** Effective top-level `disableAllHooks` across settings scopes. */
+  allHooksDisabled?: boolean;
+  /** Scope supplying the effective boolean, including an explicit false. */
+  allHooksDisabledScope?: 'user' | 'workspace' | 'system' | 'systemDefaults';
+  /** Union of `hooks.disabled` keys across settings scopes (dedup, ordered). */
+  disabledHookKeys?: string[];
+  /** Entries whose static health is `broken`. */
+  brokenCount?: number;
 }
 
 export interface ServeSessionHooksStatus {

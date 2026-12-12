@@ -32,6 +32,7 @@ import { AskUserQuestion } from '../../components/messages/AskUserQuestion.js';
 import { SessionRecoveryBanner } from '../../components/SessionRecoveryBanner.js';
 import { useDaemonChatControllerFromState } from '../useDaemonChatController.js';
 import { ModRowAskerContext } from '../../components/messages/mod-rows.js';
+import { HookStatisticsContext } from '../../components/messages/hook-statistics-context.js';
 import type { McpAppDisplay } from '../../components/messages/McpApp.js';
 import {
   GeneratedUiInstanceStore,
@@ -760,6 +761,23 @@ describe('DaemonSessionProvider', () => {
     await flushPromises();
     expect(afterReopen).toHaveBeenCalledWith(row);
     expect(reopened.answer(row)).toEqual({ text: 'Rewritten' });
+  });
+
+  it('carries the workspace cwd on the hook statistics source', async () => {
+    sdkMocks.capabilities.mockResolvedValue({
+      workspaceCwd: '/mock-workspace',
+      features: [],
+    });
+    sdkMocks.sessions.push(createMockSession());
+    let current: ContextType<typeof HookStatisticsContext>;
+    function Harness() {
+      current = useContext(HookStatisticsContext);
+      return null;
+    }
+    await renderWithProvider(<Harness />, { autoConnect: true });
+    await flushPromises();
+    expect(current?.sessionId).toBe('session-1');
+    expect(current?.workspaceCwd).toBe('/mock-workspace');
   });
 
   it.each(['request', 'tool'] as const)(

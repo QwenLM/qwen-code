@@ -439,7 +439,9 @@ export function registerWorkspaceQualifiedStatusRoutes(
 
 export function registerWorkspaceDiagnosticStatusRoutes(
   app: Application,
-  deps: RegisterWorkspaceStatusRoutesDeps,
+  deps: RegisterWorkspaceStatusRoutesDeps & {
+    workspaceRegistry: WorkspaceRegistry;
+  },
 ): void {
   const { boundWorkspace, workspace, mutate, sendBridgeError } = deps;
   const buildWorkspaceCtx = createBuildWorkspaceCtx(boundWorkspace);
@@ -490,7 +492,10 @@ export function registerWorkspaceDiagnosticStatusRoutes(
         .status(200)
         .json(
           await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
-            workspace.getWorkspaceHooksStatus(ctx),
+            workspace.getWorkspaceHooksStatus(
+              ctx,
+              deps.workspaceRegistry.primary.env.effectiveEnv,
+            ),
           ),
         );
     } catch (err) {
@@ -591,7 +596,10 @@ export function registerWorkspaceQualifiedDiagnosticStatusRoutes(
             break;
           case 'getWorkspaceHooksStatus':
             result = await runInRuntimeGeneration(runtime, () =>
-              runtime.workspaceService.getWorkspaceHooksStatus(ctx),
+              runtime.workspaceService.getWorkspaceHooksStatus(
+                ctx,
+                runtime.env.effectiveEnv,
+              ),
             );
             break;
           default:

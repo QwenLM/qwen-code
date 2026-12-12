@@ -59,7 +59,7 @@ import {
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
-import { loadSettings } from '../../config/settings.js';
+import { loadSettings, readSettingsSnapshot } from '../../config/settings.js';
 import {
   getProjectHooksApprovalState,
   getProjectHooksForApprovalFromRawWorkspace,
@@ -94,6 +94,7 @@ import {
   installWorkspaceSkill,
   WorkspaceSkillManagementError,
 } from '../workspace-skill-management.js';
+import { enrichWorkspaceHooksStatus } from '../workspace-hooks-status.js';
 
 import {
   WorkspacePermissionRulesSessionRequiredError,
@@ -834,11 +835,24 @@ export function createDaemonWorkspaceService(
       } as ServeWorkspacePreflightStatus;
     },
 
-    async getWorkspaceHooksStatus(_ctx: WorkspaceRequestContext) {
-      const status = await queryWorkspaceStatus(
+    async getWorkspaceHooksStatus(_ctx, environment) {
+      let status = await queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceHooks,
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
       );
+      // Management enrichment (hookKey, health, persisted disable state) is
+      // best-effort: a settings read failure still answers the base status.
+      try {
+        const settings = environment
+          ? readSettingsSnapshot(boundWorkspace, {
+              environment,
+              workspaceTrusted: isWorkspaceTrusted(),
+            })
+          : loadBoundSettings(true);
+        status = enrichWorkspaceHooksStatus(status, settings);
+      } catch {
+        // keep the unenriched status
+      }
       // The approval prompt must appear on a cold daemon too: no live ACP
       // child means the idle placeholder, which knows nothing about the
       // workspace file. Read the same pending-decision truth locally.

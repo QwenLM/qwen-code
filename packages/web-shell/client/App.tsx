@@ -1,4 +1,5 @@
 import { randomUUID } from './utils/random-uuid.js';
+import { getArtifactPanelTabStops } from './app-tab-stops.js';
 import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
@@ -352,6 +353,7 @@ import {
 } from './components/dialogs/ModelDialog';
 import { ModelFallbacksDialog } from './components/dialogs/ModelFallbacksDialog';
 import { WorkspaceHooksDialog } from './components/dialogs/WorkspaceHooksDialog';
+import { registerHooksManageDialog } from './components/messages/hook-manage-dialog';
 import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
 import type {
   ManagedAgentProvider,
@@ -831,6 +833,11 @@ import {
 } from './WebShellContexts';
 import styles from './App.module.css';
 
+// The daemon app is the only entry that can open the hooks manage dialog;
+// registering it here keeps the shared message renderer free of the dialog's
+// daemon-SDK import graph.
+registerHooksManageDialog(WorkspaceHooksDialog);
+
 const DEFAULT_REVIEW_PANEL_WIDTH = 500;
 const MIN_ARTIFACT_PANEL_WIDTH = 320;
 const MIN_CHAT_PANE_WIDTH_WITH_ARTIFACT_PANEL = 500;
@@ -868,50 +875,6 @@ function hasOpenModalSurface(portalRoot: HTMLElement | null): boolean {
   );
 }
 
-// The docked fullscreen surface contains Tab itself instead of going through
-// Radix FocusScope: FocusScope registers every mounted scope in a
-// module-global stack and pauses the current head even with trapped={false},
-// so a docked panel mounting under an open DialogShell would pause the
-// modal's trap. The surface covers the viewport, so the keyboard is the only
-// escape route; wrap it at the tabbable edges like FocusScope's loop does.
-function getArtifactPanelTabStops(
-  container: HTMLElement | ShadowRoot,
-): HTMLElement[] {
-  const candidates: HTMLElement[] = [];
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_ELEMENT, {
-    acceptNode(node) {
-      const element = node as HTMLElement;
-      if (element.hidden) return NodeFilter.FILTER_SKIP;
-      if (element instanceof HTMLInputElement && element.type === 'hidden') {
-        return NodeFilter.FILTER_SKIP;
-      }
-      if (
-        (element instanceof HTMLButtonElement ||
-          element instanceof HTMLInputElement ||
-          element instanceof HTMLSelectElement ||
-          element instanceof HTMLTextAreaElement) &&
-        element.disabled
-      ) {
-        return NodeFilter.FILTER_SKIP;
-      }
-      return element.tabIndex >= 0 || element.shadowRoot
-        ? NodeFilter.FILTER_ACCEPT
-        : NodeFilter.FILTER_SKIP;
-    },
-  });
-  while (walker.nextNode()) {
-    const element = walker.currentNode as HTMLElement;
-    if (element.tabIndex >= 0) candidates.push(element);
-    if (element.shadowRoot) {
-      candidates.push(...getArtifactPanelTabStops(element.shadowRoot));
-    }
-  }
-  return candidates.filter((element) =>
-    typeof element.checkVisibility === 'function'
-      ? element.checkVisibility({ checkVisibilityCSS: true })
-      : true,
-  );
-}
 const DEFAULT_COMPOSER_TOOLBAR_ACTIONS = [
   'addMenu',
   'approvalMode',

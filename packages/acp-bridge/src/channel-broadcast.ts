@@ -51,6 +51,7 @@ const DIRECT_FANOUT_METHODS = new Set<string>([
   SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
   SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
   SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
+  SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
 ]);
 
 const PERMISSIONS_SET_RULES_METHOD = 'qwen/permissions/setRules';
@@ -288,6 +289,18 @@ export async function fanOutWorkspaceCommandToShards<
       );
     }
   });
+  if (method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload) {
+    return {
+      reloaded:
+        isObjectRecord(primaryResult) &&
+        primaryResult['reloaded'] === true &&
+        settled.every(
+          (outcome) =>
+            outcome.status === 'fulfilled' &&
+            outcome.value?.['reloaded'] === true,
+        ),
+    };
+  }
   return mergeWorkspaceCommandResult(primaryResult, settled);
 }
 

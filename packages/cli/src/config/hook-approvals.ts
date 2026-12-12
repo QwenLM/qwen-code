@@ -39,7 +39,7 @@ export type HookApprovalState = HookApprovalStatus | 'pending';
 /**
  * The user's persisted decision for the `hooks` block of a workspace
  * `.qwen/settings.json`. Like an MCP approval it is bound to the hash of the
- * exact configuration reviewed, and of the env sources the workspace controls:
+ * definitions reviewed (excluding `hooks.disabled`) and of the workspace env:
  * any change to either returns the block to `pending`.
  */
 export interface HookApprovalRecord {
@@ -187,9 +187,13 @@ function hashHookBlock(
   approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
   execForm: boolean,
 ): string {
+  // The decision covers all definitions, including currently disabled ones.
+  // Only the per-hook switch list is independent of that decision.
+  const hooks = { ...approval.hooks };
+  delete hooks['disabled'];
   const stable = JSON.stringify(
     {
-      hooks: approval.hooks,
+      hooks,
       env: approval.env,
       // Before exec form, a command hook with `args` was skipped and left out
       // of the approval prompt, or run through the shell. Binding exec form
