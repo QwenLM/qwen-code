@@ -112,6 +112,10 @@ export function removableDisabledHookEntries(
   return disabledHookEntries(hooks, target).filter(
     (entry) =>
       entry === target.key ||
-      !hooks.some((hook) => hook.name === entry && hook.key !== target.key),
+      !hooks.some(
+        (hook) =>
+          hook.key !== target.key &&
+          (hook.name === entry || hook.key === entry),
+      ),
   );
 }

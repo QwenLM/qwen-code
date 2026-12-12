@@ -135,16 +135,19 @@ export async function reloadHooksFromSettings(
     }
   } finally {
     // If lazy HookSystem initialization did not happen (policy-locked or
-    // initialization threw), restore approval state when the session previously
-    // had neither a subject nor a pending gate, so retries stay idempotent.
-    if (
-      !bareOrSafe &&
-      !hadHookSystem &&
-      !hadApprovalSubject &&
-      !wasPendingApproval &&
-      !config.getHookSystem()
-    ) {
-      config.setProjectHooksApproval?.(undefined, undefined);
+    // initialization threw), clear the provisionally loaded hook blocks before
+    // resetting approval state so `config.getProjectHooks()` can never expose
+    // unapproved or rejected repository hooks.
+    if (!bareOrSafe && !hadHookSystem && !config.getHookSystem()) {
+      config.setHooksFromSettings({
+        hooks: undefined,
+        systemHooks: undefined,
+        userHooks: undefined,
+        projectHooks: undefined,
+      });
+      if (!hadApprovalSubject && !wasPendingApproval) {
+        config.setProjectHooksApproval?.(undefined, undefined);
+      }
     }
   }
 

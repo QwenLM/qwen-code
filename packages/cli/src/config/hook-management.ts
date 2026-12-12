@@ -476,6 +476,31 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
   };
 }
 
+function sameResolvedInvocation(a: HookConfig, b: HookConfig): boolean {
+  if (a.type !== b.type) return false;
+  switch (a.type) {
+    case HookType.Command: {
+      const other = b as typeof a;
+      return (
+        a.command === other.command &&
+        JSON.stringify(a.args ?? null) === JSON.stringify(other.args ?? null)
+      );
+    }
+    case HookType.Http:
+      return a.url === (b as typeof a).url;
+    case HookType.Prompt:
+      return a.prompt === (b as typeof a).prompt;
+    case HookType.Function: {
+      const other = b as typeof a;
+      return (
+        (a.id ?? a.name ?? 'unknown') === (other.id ?? other.name ?? 'unknown')
+      );
+    }
+    default:
+      return false;
+  }
+}
+
 /** Match a settings-backed runtime row to its authoritative managed entry. */
 export function findManagedHookForRuntimeRow(
   hooks: readonly ManagedHook[],
@@ -512,7 +537,8 @@ export function findManagedHookForRuntimeRow(
           (candidate) =>
             candidate.source === row.source &&
             candidate.eventName === row.eventName &&
-            candidate.listingRegistryKey === listingKey,
+            candidate.listingRegistryKey === listingKey &&
+            sameResolvedInvocation(candidate.config, row.config),
         );
   const matches =
     byRegistry.length > 0
@@ -524,7 +550,8 @@ export function findManagedHookForRuntimeRow(
               candidate.source === row.source &&
               candidate.eventName === row.eventName &&
               (candidate.displayRegistryKey === displayRegistryKey ||
-                candidate.coercedRegistryKey === displayRegistryKey),
+                candidate.coercedRegistryKey === displayRegistryKey) &&
+              sameResolvedInvocation(candidate.config, row.config),
           );
   if (matches.length === 0) return undefined;
   return new Set(matches.map((candidate) => candidate.key)).size === 1
@@ -845,10 +872,12 @@ export function removeHookFromSettings(
     ...collectManagedHooks(settings).candidates,
     ...additionalTargets,
   ];
-  const orphaned = identities.filter((identity) =>
-    identity === hook.key
-      ? !remaining.some((candidate) => candidate.key === identity)
-      : !remaining.some((candidate) => candidate.name === identity),
+  const orphaned = identities.filter(
+    (identity) =>
+      !remaining.some(
+        (candidate) =>
+          candidate.key === identity || candidate.name === identity,
+      ),
   );
   const cleanupScopes =
     scope === SettingScope.Workspace && isWorkspaceEffective(settings)

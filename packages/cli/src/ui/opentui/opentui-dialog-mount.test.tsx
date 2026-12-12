@@ -571,9 +571,14 @@ describe('OpenTuiDialogMount routing', () => {
           'Second toggle saved',
         );
       });
+      const tokenBeforeFirstFinishes =
+        mocks.state.dialogProps['hooks']?.['refreshToken'];
       await act(async () => finishFirst?.());
       expect(mocks.state.dialogProps['hooks']?.['notice']).toBe(
         'Second toggle saved',
+      );
+      expect(mocks.state.dialogProps['hooks']?.['refreshToken']).toBe(
+        Number(tokenBeforeFirstFinishes) + 1,
       );
     } finally {
       vi.mocked(toggleHookFromDialog).mockRestore();

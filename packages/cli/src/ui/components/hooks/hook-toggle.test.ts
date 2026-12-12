@@ -521,4 +521,44 @@ describe('toggleHookFromDialog', () => {
     expect(second).toContain('"enabled": false');
     expect(second).not.toContain('Hook enabled');
   });
+
+  it('protects shared active-extension name aliases even when disableAllHooks removes HookSystem', async () => {
+    const userHook = commandHook('echo user-shared', {
+      name: 'shared-ext-name',
+    });
+    const userKey = computeHookKey(
+      userHook as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({
+      disableAllHooks: true,
+      hooks: {
+        ...hookBlock('PreToolUse', [userHook]),
+        disabled: [userKey, 'shared-ext-name'],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const pausedConfig = {
+      ...config(),
+      getHookSystem: () => undefined,
+      getExtensions: () => [
+        {
+          isActive: true,
+          hooks: hookBlock('Stop', [
+            commandHook('echo ext-shared', { name: 'shared-ext-name' }),
+          ]),
+        },
+      ],
+    } as unknown as Config;
+    await toggleHookFromDialog(pausedConfig, settings, {
+      key: userKey,
+      name: 'shared-ext-name',
+      source: HooksConfigSource.User,
+    });
+    expect(disabledOf(fixture.readUser())).toEqual(['shared-ext-name']);
+  });
 });

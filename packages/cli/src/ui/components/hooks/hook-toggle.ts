@@ -5,7 +5,10 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import { HooksConfigSource } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  HooksConfigSource,
+  type HookConfig,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { SettingScope } from '../../../config/settings.js';
 import type { LoadedSettings } from '../../../config/settings.js';
 import {
@@ -35,10 +38,39 @@ export function nonSettingsHookTargets(config: Config | undefined) {
     ? (hookSystem?.getSessionHooksManager?.()?.getAllSessionHooks(sessionId) ??
       [])
     : [];
-  return [...registryHooks, ...sessionHooks].map((hook) => ({
+  const targets = [...registryHooks, ...sessionHooks].map((hook) => ({
     key: computeHookKey(hook.config, hook.eventName, hook.matcher),
-    ...(typeof hook.config.name === 'string' ? { name: hook.config.name } : {}),
+    ...(typeof hook.config.name === 'string' && hook.config.name !== ''
+      ? { name: hook.config.name }
+      : {}),
   }));
+  // When disableAllHooks is true, HookSystem is absent even though active
+  // extensions still define hooks; enumerate them so shared-name aliases are
+  // not deleted while all hooks are paused.
+  if (!hookSystem) {
+    for (const extension of config?.getExtensions?.() ?? []) {
+      if (!extension.isActive || !extension.hooks) continue;
+      for (const [eventName, defs] of Object.entries(extension.hooks)) {
+        if (!Array.isArray(defs)) continue;
+        for (const def of defs) {
+          if (!def || typeof def !== 'object' || !Array.isArray(def.hooks)) {
+            continue;
+          }
+          for (const hookConfig of def.hooks) {
+            if (!hookConfig || typeof hookConfig !== 'object') continue;
+            const cfg = hookConfig as HookConfig;
+            targets.push({
+              key: computeHookKey(cfg, eventName, def.matcher),
+              ...(typeof cfg.name === 'string' && cfg.name !== ''
+                ? { name: cfg.name }
+                : {}),
+            });
+          }
+        }
+      }
+    }
+  }
+  return targets;
 }
 
 export interface DialogHookToggleTarget {

@@ -403,8 +403,8 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
       session: row.source === HooksConfigSource.Session,
       ...(configDisabled ? { configDisabled: true } : {}),
     });
-    if (generation !== hooksToggleGenerationRef.current) return;
     setHooksVersion((version) => version + 1);
+    if (generation !== hooksToggleGenerationRef.current) return;
     setHooksNotice(notice);
   };
   const dialogWidth = dialogAreaWidth(dimensions.width);

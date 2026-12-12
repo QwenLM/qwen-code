@@ -19,6 +19,7 @@ import {
   computeHookKey,
   dedupeEntries,
   disabledEntryUnion,
+  findManagedHookForRuntimeRow,
   hookKeyForRuntimeRow,
   removeDisabledEntries,
   removeDisabledEntriesFromSettings,
@@ -687,16 +688,13 @@ describe('hook management with real settings files', () => {
   });
 
   it('keeps distinct empty-matcher and omitted-matcher definitions without cross-binding on collision', () => {
+    const healthyRaw = commandHook('echo healthy', { name: 'shared' });
+    const brokenRaw = commandHook('/Deps/dev/missing-hook', { name: 'shared' });
     fixture.writeUser({
       hooks: {
         PreToolUse: [
-          {
-            matcher: '',
-            hooks: [commandHook('echo healthy', { name: 'shared' })],
-          },
-          {
-            hooks: [commandHook('/Deps/dev/missing-hook', { name: 'shared' })],
-          },
+          { matcher: '', hooks: [healthyRaw] },
+          { hooks: [brokenRaw] },
         ],
       },
     });
@@ -709,15 +707,25 @@ describe('hook management with real settings files', () => {
     expect(
       collected.hooks.filter((hook) => hook.health.status === 'broken'),
     ).toHaveLength(1);
-    expect(
+    const healthyKey = computeHookKey(
+      healthyRaw as unknown as HookConfig,
+      'PreToolUse',
+      '',
+    );
+    const brokenKey = computeHookKey(
+      brokenRaw as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    expect(healthyKey).not.toBe(brokenKey);
+    const keyForRow = (raw: unknown) =>
       hookKeyForRuntimeRow(collected.hooks, {
         source: HooksConfigSource.User,
         eventName: HookEventName.PreToolUse,
-        config: commandHook('/Deps/dev/missing-hook', {
-          name: 'shared',
-        }) as unknown as HookConfig,
-      }),
-    ).toBeUndefined();
+        config: raw as HookConfig,
+      });
+    expect(keyForRow(brokenRaw)).toBe(brokenKey);
+    expect(keyForRow(healthyRaw)).toBe(healthyKey);
   });
 
   it('keeps raw/resolved disabled index alignment when an earlier env placeholder expands to empty string', () => {
@@ -759,5 +767,76 @@ describe('hook management with real settings files', () => {
     removeHookFromSettings(settings, target);
     expect(fixture.readUser()['hooks']).toBeUndefined();
     expect(fixture.readWorkspace()).toEqual(wsBefore);
+  });
+
+  it('protects disabled entries when one hook name equals another hook key', () => {
+    const hookA = commandHook('echo user-guard');
+    const keyA = computeHookKey(
+      hookA as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    const hookB = commandHook('echo ws-decoy', { name: keyA });
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [hookA]),
+        disabled: [keyA],
+      },
+    });
+    fixture.writeWorkspace({
+      hooks: hookBlock('PreToolUse', [hookB]),
+    });
+    const settings = settingsOf(fixture);
+    const wsTarget = collectManagedHooks(settings).hooks.find(
+      (hook) => hook.scope === SettingScope.Workspace,
+    )!;
+    // Removing or toggling hookB (whose name === keyA) must not delete keyA from user hooks.disabled.
+    removeHookFromSettings(settings, wsTarget);
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual([keyA]);
+
+    // Reverse: removing hookA while hookB (name === keyA) remains must not delete keyA either.
+    fixture.writeWorkspace({
+      hooks: hookBlock('PreToolUse', [hookB]),
+    });
+    const reloaded = settingsOf(fixture);
+    const userTarget = collectManagedHooks(reloaded).hooks.find(
+      (hook) => hook.scope === SettingScope.User,
+    )!;
+    removeHookFromSettings(reloaded, userTarget);
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual([keyA]);
+  });
+
+  it('does not hijack a coerced non-string name row onto a different-command sibling sharing that string name', () => {
+    vi.stubEnv('R12_CMD_A', 'expanded-a');
+    vi.stubEnv('R12_CMD_B', 'expanded-b');
+    const hook1 = commandHook('echo ${R12_CMD_A}', { name: '123' });
+    const hook2 = commandHook('echo ${R12_CMD_B}', {
+      name: 123 as unknown as string,
+    });
+    const key2 = computeHookKey(
+      commandHook('echo ${R12_CMD_B}') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({ hooks: hookBlock('PreToolUse', [hook1, hook2]) });
+    const settings = loadSettings(fixture.workspace, {
+      workspaceTrusted: true,
+    });
+    const managed = collectManagedHooks(settings).hooks;
+    const matched = findManagedHookForRuntimeRow(managed, {
+      source: HooksConfigSource.User,
+      eventName: HookEventName.PreToolUse,
+      config: {
+        type: HookType.Command,
+        command: 'echo expanded-b',
+        name: '123',
+      },
+    });
+    expect(matched?.key).toBe(key2);
+    expect(matched?.name).toBeUndefined();
   });
 });

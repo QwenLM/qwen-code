@@ -823,6 +823,7 @@ describe('/hooks reload with real settings files', () => {
     await hooksCommand.action!(lockedCtx, 'enable --all');
     expect(lockedConfig.isProjectHooksPendingApproval()).toBe(false);
     expect(lockedConfig.getProjectHooksApprovalSubject()).toBeUndefined();
+    expect(lockedConfig.getProjectHooks()).toBeUndefined();
 
     vi.spyOn(lockedConfig, 'setDisableAllHooks').mockRejectedValueOnce(
       new Error('init failed'),
@@ -830,5 +831,36 @@ describe('/hooks reload with real settings files', () => {
     await hooksCommand.action!(lockedCtx, 'enable --all');
     expect(lockedConfig.isProjectHooksPendingApproval()).toBe(false);
     expect(lockedConfig.getProjectHooksApprovalSubject()).toBeUndefined();
+    expect(lockedConfig.getProjectHooks()).toBeUndefined();
+
+    // Transient init failure on an unlocked session must not leave unapproved
+    // projectHooks exposed to a later direct setDisableAllHooks(false) call.
+    const transientConfig = new Config({
+      sessionId: 'hooks-transient-init-fail',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: true,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+    });
+    await transientConfig.initialize();
+    const transientCtx = createMockCommandContext();
+    transientCtx.services.config = transientConfig;
+    transientCtx.services.settings = lockedSettings;
+    vi.spyOn(transientConfig, 'setDisableAllHooks').mockRejectedValueOnce(
+      new Error('transient init failure'),
+    );
+    await hooksCommand.action!(transientCtx, 'enable --all');
+    expect(transientConfig.getProjectHooks()).toBeUndefined();
+    await transientConfig.setDisableAllHooks(false);
+    expect(
+      transientConfig
+        .getHookSystem()
+        ?.getRegistry()
+        .getAllHooks()
+        .some((entry) => entry.source === 'project'),
+    ).toBe(false);
   });
 });
