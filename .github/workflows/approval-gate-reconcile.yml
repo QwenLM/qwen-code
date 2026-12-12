@@ -12,7 +12,8 @@ concurrency:
 
 jobs:
   discover:
-    if: 'github.repository == ''QwenLM/qwen-code'''
+    if: >-
+      github.repository == 'QwenLM/qwen-code'
     runs-on: '${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     permissions:
@@ -85,7 +86,8 @@ jobs:
 
   reconcile:
     needs: 'discover'
-    if: 'needs.discover.outputs.prs != ''[]'''
+    if: >-
+      needs.discover.outputs.prs != '[]'
     strategy:
       fail-fast: false
       matrix:
