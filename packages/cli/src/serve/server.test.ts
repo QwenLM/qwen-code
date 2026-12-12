@@ -17364,8 +17364,8 @@ describe('createServeApp', () => {
           lastUsedAt: 100,
         };
       });
-      // reserveFreshSession rejects before doSpawn/ensureChannel touches a
-      // channel, so no onFailedSpawnTeardown settlement is registered.
+      // assertFreshSessionAdmissionOpen rejects before doSpawn/ensureChannel
+      // touches a channel, so no onFailedSpawnTeardown settlement is registered.
       vi.spyOn(bridge, 'spawnOrAttach').mockRejectedValueOnce(
         new Error('fresh session admission closed'),
       );
