@@ -52,6 +52,7 @@ import type {
   TurnOutputKind,
   TurnOutputOpenRequest,
 } from './artifacts/TurnOutputs';
+import { TurnCallsProvider, type OpenTurnCalls } from '../turnCallsContext';
 import {
   SCHEDULED_TASK_SESSION_SOURCE_TYPE,
   SESSION_LIST_PAGE_SIZE,
@@ -177,6 +178,7 @@ export interface SplitViewProps {
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   onOpenGoals?: () => void;
   onRightPanelOpen?: (request: TurnOutputOpenRequest) => void;
+  onOpenTurnCalls?: OpenTurnCalls;
   onOpenMonitor?: (
     task: DaemonSessionMonitorTaskStatus,
     sessionId: string,
@@ -240,6 +242,7 @@ export function SplitView({
   mountUnavailableModelTooltip,
   onOpenGoals,
   onRightPanelOpen,
+  onOpenTurnCalls,
   onOpenMonitor,
   onPaneArtifactsChange,
   registerContextUsageControls,
@@ -1235,63 +1238,67 @@ export function SplitView({
                         onAssistantTurnSettled={onAssistantTurnSettled}
                       />
                     ) : null}
-                    <ChatPane
-                      sessionId={sessionId}
-                      showResponseTokensPerSecond={showResponseTokensPerSecond}
-                      title={titleById.get(sessionId)}
-                      sessionSummary={sessionById.get(sessionId)}
-                      showSessionDetails={showSessionDetails}
-                      isActive={activeId === sessionId}
-                      onApprovalChange={handleApprovalChange}
-                      onStatusChange={handlePaneStatusChange}
-                      onOpenInChat={
-                        onOpenSessionInChat
-                          ? () =>
-                              onOpenSessionInChat(
-                                sessionId,
-                                paneWorkspaceCwd ??
-                                  sessionById.get(sessionId)?.workspaceCwd,
-                              )
-                          : undefined
-                      }
-                      workspaceCwd={paneWorkspaceCwd}
-                      reportCatalogTurnCompletion={
-                        sessionId !== currentSessionId ||
-                        paneWorkspaceCwd !== connection.workspaceCwd
-                      }
-                      renderHeaderActions={renderPaneHeaderActions}
-                      hidden={isHidden}
-                      voiceUserRevision={voiceUserRevision}
-                      voiceWorkspaceRevisions={voiceWorkspaceRevisions}
-                      voiceWorkspaces={voiceWorkspaces}
-                      onClose={() => removePane(sessionId)}
-                      onToggleMaximize={
-                        canMaximize
-                          ? () => toggleMaximize(sessionId)
-                          : undefined
-                      }
-                      isMaximized={isMaximized}
-                      onError={onError}
-                      onImageIngestionNotice={onImageIngestionNotice}
-                      onSlashCommand={onSlashCommand}
-                      modelManagement={modelManagement}
-                      unavailableModels={unavailableModels}
-                      mountUnavailableModelTooltip={
-                        mountUnavailableModelTooltip
-                      }
-                      onOpenGoals={onOpenGoals}
-                      onRightPanelOpen={onRightPanelOpen}
-                      onOpenMonitor={onOpenMonitor}
-                      onPaneArtifactsChange={onPaneArtifactsChange}
-                      registerContextUsageControls={
-                        registerContextUsageControls
-                      }
-                      onBeforeContextCompress={onBeforeContextCompress}
-                      onOpenContextUsage={onOpenContextUsage}
-                      messageTurnOutputs={messageTurnOutputs}
-                      sessionWorkflowEnabled={sessionWorkflowEnabled}
-                      planControlVisible={planControlVisible}
-                    />
+                    <TurnCallsProvider onOpen={onOpenTurnCalls}>
+                      <ChatPane
+                        sessionId={sessionId}
+                        showResponseTokensPerSecond={
+                          showResponseTokensPerSecond
+                        }
+                        title={titleById.get(sessionId)}
+                        sessionSummary={sessionById.get(sessionId)}
+                        showSessionDetails={showSessionDetails}
+                        isActive={activeId === sessionId}
+                        onApprovalChange={handleApprovalChange}
+                        onStatusChange={handlePaneStatusChange}
+                        onOpenInChat={
+                          onOpenSessionInChat
+                            ? () =>
+                                onOpenSessionInChat(
+                                  sessionId,
+                                  paneWorkspaceCwd ??
+                                    sessionById.get(sessionId)?.workspaceCwd,
+                                )
+                            : undefined
+                        }
+                        workspaceCwd={paneWorkspaceCwd}
+                        reportCatalogTurnCompletion={
+                          sessionId !== currentSessionId ||
+                          paneWorkspaceCwd !== connection.workspaceCwd
+                        }
+                        renderHeaderActions={renderPaneHeaderActions}
+                        hidden={isHidden}
+                        voiceUserRevision={voiceUserRevision}
+                        voiceWorkspaceRevisions={voiceWorkspaceRevisions}
+                        voiceWorkspaces={voiceWorkspaces}
+                        onClose={() => removePane(sessionId)}
+                        onToggleMaximize={
+                          canMaximize
+                            ? () => toggleMaximize(sessionId)
+                            : undefined
+                        }
+                        isMaximized={isMaximized}
+                        onError={onError}
+                        onImageIngestionNotice={onImageIngestionNotice}
+                        onSlashCommand={onSlashCommand}
+                        modelManagement={modelManagement}
+                        unavailableModels={unavailableModels}
+                        mountUnavailableModelTooltip={
+                          mountUnavailableModelTooltip
+                        }
+                        onOpenGoals={onOpenGoals}
+                        onRightPanelOpen={onRightPanelOpen}
+                        onOpenMonitor={onOpenMonitor}
+                        onPaneArtifactsChange={onPaneArtifactsChange}
+                        registerContextUsageControls={
+                          registerContextUsageControls
+                        }
+                        onBeforeContextCompress={onBeforeContextCompress}
+                        onOpenContextUsage={onOpenContextUsage}
+                        messageTurnOutputs={messageTurnOutputs}
+                        sessionWorkflowEnabled={sessionWorkflowEnabled}
+                        planControlVisible={planControlVisible}
+                      />
+                    </TurnCallsProvider>
                   </DaemonSessionProvider>
                 </ErrorBoundary>
               </div>

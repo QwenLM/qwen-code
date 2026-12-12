@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DaemonHttpError,
   isSessionLevelNotFound,
+  type DaemonCapabilities,
   type DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
+import { resolveArtifactWorkspaceOwner } from './artifact-workspace-target';
 import {
   artifactDisplayName,
   artifactKindLabel,
@@ -26,6 +28,7 @@ import {
   normalizePath,
   readDaemonHttpErrorInfo,
   readWorkspaceFileAsBlob,
+  resolveWorkspaceCwdForPath,
 } from './artifactUtils';
 
 describe('artifactUtils', () => {
@@ -328,6 +331,346 @@ describe('artifactUtils', () => {
       '/workspace/app/src/main.ts',
     );
     expect(normalizePath('../outside/file.ts')).toBe('../outside/file.ts');
+  });
+
+  it('resolves an absolute path to its longest-prefix workspace', () => {
+    const workspaces = [
+      { cwd: '/home/user/work' },
+      { cwd: '/home/user/work/nested' },
+    ];
+    // The file lives in the nested workspace even though the caller (the
+    // currently active session) is in the outer one.
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/user/work/nested/docs/runbooks/agent-briefs.md',
+        '/home/user/work',
+        workspaces,
+      ),
+    ).toBe('/home/user/work/nested');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/user/work/docs/runbooks/agent-briefs.md',
+        '/home/user/work/nested',
+        workspaces,
+      ),
+    ).toBe('/home/user/work');
+  });
+
+  it('keeps the caller workspace for relative paths and unmatched absolutes', () => {
+    const workspaces = [{ cwd: '/home/user/work' }];
+    expect(
+      resolveWorkspaceCwdForPath(
+        'docs/runbooks/agent-briefs.md',
+        '/home/user/work',
+        workspaces,
+      ),
+    ).toBe('/home/user/work');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/elsewhere/file.md',
+        '/home/user/work',
+        workspaces,
+      ),
+    ).toBe('/home/user/work');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/user/work/file.md',
+        undefined,
+        workspaces,
+      ),
+    ).toBe('/home/user/work');
+  });
+
+  it('matches absolute paths on segment boundaries only and preserves registered spelling', () => {
+    const workspaces = [{ cwd: '/home/user/work' }, { cwd: '/tmp' }];
+    // /home/user/workbench is not inside /home/user/work.
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/user/workbench/file.md',
+        '/tmp',
+        workspaces,
+      ),
+    ).toBe('/tmp');
+    const windowsCapabilities: DaemonCapabilities = {
+      v: 1,
+      mode: 'native',
+      workspaceCwd: 'C:\\Work',
+      features: [],
+      modelServices: [],
+      workspaces: [
+        {
+          id: 'ws-win',
+          cwd: 'C:\\Work',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'ws-other',
+          cwd: 'C:\\other',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    };
+    const resolvedWindows = resolveWorkspaceCwdForPath(
+      'C:\\work\\docs\\file.md',
+      'C:\\other',
+      windowsCapabilities.workspaces,
+    );
+    expect(resolvedWindows).toBe('C:\\Work');
+    expect(
+      resolveArtifactWorkspaceOwner(windowsCapabilities, resolvedWindows),
+    ).toEqual({
+      cwd: 'C:\\Work',
+      id: 'ws-win',
+      primary: true,
+    });
+  });
+
+  it('skips untrusted workspaces when resolving an absolute path', () => {
+    const workspaces = [
+      { cwd: '/proj', trusted: true },
+      { cwd: '/proj/vendor', trusted: false },
+      { cwd: '/other', trusted: true },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath('/proj/vendor/lib.ts', '/other', workspaces),
+    ).toBe('/proj');
+  });
+
+  it('keeps SSH and local path namespaces separated', () => {
+    const workspaces = [
+      {
+        cwd: '/shadow',
+        trusted: true,
+        ssh: { host: 'host-a', directory: '/home/me' },
+      },
+      { cwd: '/home/me/repo', trusted: true },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/me/repo/note.md',
+        '/shadow',
+        workspaces,
+      ),
+    ).toBe('/shadow');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/me/repo/note.md',
+        '/home/me/repo',
+        workspaces,
+      ),
+    ).toBe('/home/me/repo');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/shadow/note.md',
+        '/home/me/repo',
+        workspaces,
+      ),
+    ).toBe('/home/me/repo');
+  });
+
+  it('partitions SSH workspaces by exact host and port and preserves unknown preferred cwds', () => {
+    const workspaces = [
+      {
+        cwd: '/shadow-a',
+        trusted: true,
+        ssh: { host: 'host-a', directory: '/home/me/proj' },
+      },
+      {
+        cwd: '/shadow-b',
+        trusted: true,
+        ssh: { host: 'host-b', directory: '/home/me/proj/sub' },
+      },
+      {
+        cwd: '/shadow-a-port22',
+        trusted: true,
+        ssh: { host: 'host-a', port: 22, directory: '/home/me/proj/sub' },
+      },
+    ];
+    // Different host with a longer remote prefix must not claim host-a's path.
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/me/proj/sub/notes.md',
+        '/shadow-a',
+        workspaces,
+      ),
+    ).toBe('/shadow-a');
+    // Same host and same port nested directory still wins.
+    expect(
+      resolveWorkspaceCwdForPath('/home/me/proj/sub/notes.md', '/shadow-a', [
+        ...workspaces,
+        {
+          cwd: '/shadow-c',
+          trusted: true,
+          ssh: { host: 'host-a', directory: '/home/me/proj/sub' },
+        },
+      ]),
+    ).toBe('/shadow-c');
+    // Unregistered preferred cwd has an unknown namespace and must not fall back to local.
+    expect(
+      resolveWorkspaceCwdForPath('/home/me/repo/note.md', '/shadow-stale', [
+        {
+          cwd: '/shadow',
+          trusted: true,
+          ssh: { host: 'host-a', directory: '/home/me/repo' },
+        },
+        { cwd: '/home/me/repo', trusted: true },
+      ]),
+    ).toBe('/shadow-stale');
+  });
+
+  it('breaks equal-length SSH directory ties in favour of preferredCwd without overriding a longer prefix', () => {
+    const workspaces = [
+      {
+        cwd: '/shadow-a',
+        trusted: true,
+        ssh: { host: 'host-a', directory: '/home/me/repo' },
+      },
+      {
+        cwd: '/shadow-b',
+        trusted: true,
+        ssh: { host: 'host-a', directory: '/home/me/repo' },
+      },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/me/repo/docs/note.md',
+        '/shadow-b',
+        workspaces,
+      ),
+    ).toBe('/shadow-b');
+
+    const withNested = [
+      ...workspaces,
+      {
+        cwd: '/shadow-nested',
+        trusted: true,
+        ssh: { host: 'host-a', directory: '/home/me/repo/nested' },
+      },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/me/repo/nested/file.md',
+        '/shadow-b',
+        withNested,
+      ),
+    ).toBe('/shadow-nested');
+  });
+
+  it('resolves workspaces rooted at POSIX root or Windows drive roots', () => {
+    const posixWorkspaces = [
+      { cwd: '/', trusted: true },
+      { cwd: '/srv/proj', trusted: true },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath('/etc/hosts', '/srv/proj', posixWorkspaces),
+    ).toBe('/');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/srv/proj/a.ts',
+        '/srv/proj',
+        posixWorkspaces,
+      ),
+    ).toBe('/srv/proj');
+
+    const windowsWorkspaces = [
+      { cwd: 'C:\\', trusted: true },
+      { cwd: 'D:\\', trusted: true },
+      { cwd: 'C:\\Work', trusted: true },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath('C:/tmp/x', 'D:\\', windowsWorkspaces),
+    ).toBe('C:\\');
+    expect(
+      resolveWorkspaceCwdForPath('D:/tmp/x', 'C:\\', windowsWorkspaces),
+    ).toBe('D:\\');
+    expect(
+      resolveWorkspaceCwdForPath('C:/Work/a.ts', 'D:\\', windowsWorkspaces),
+    ).toBe('C:\\Work');
+  });
+
+  it('resolves UNC paths case-insensitively while preserving registered spelling and flavour boundaries', () => {
+    const uncCapabilities: DaemonCapabilities = {
+      v: 1,
+      mode: 'native',
+      workspaceCwd: 'C:\\Work',
+      features: [],
+      modelServices: [],
+      workspaces: [
+        {
+          id: 'ws-win',
+          cwd: 'C:\\Work',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'ws-unc',
+          cwd: '\\\\build-server\\share',
+          primary: false,
+          trusted: true,
+        },
+        {
+          id: 'ws-unc-nested',
+          cwd: '\\\\build-server\\share\\nested',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    };
+
+    const resolvedUnc = resolveWorkspaceCwdForPath(
+      '\\\\BUILD-SERVER\\Share\\out.txt',
+      'C:\\Work',
+      uncCapabilities.workspaces,
+    );
+    expect(resolvedUnc).toBe('\\\\build-server\\share');
+    expect(resolveArtifactWorkspaceOwner(uncCapabilities, resolvedUnc)).toEqual(
+      {
+        cwd: '\\\\build-server\\share',
+        id: 'ws-unc',
+        primary: false,
+      },
+    );
+
+    expect(
+      resolveWorkspaceCwdForPath(
+        '\\\\BUILD-SERVER\\Share\\Nested\\report.md',
+        'C:\\Work',
+        uncCapabilities.workspaces,
+      ),
+    ).toBe('\\\\build-server\\share\\nested');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '\\\\BUILD-SERVER\\Share\\..\\..\\out.txt',
+        'C:\\Work',
+        uncCapabilities.workspaces,
+      ),
+    ).toBe('\\\\build-server\\share');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '\\\\BUILD-SERVER\\Share2\\out.txt',
+        'C:\\Work',
+        uncCapabilities.workspaces,
+      ),
+    ).toBe('C:\\Work');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '\\\\BUILD-SERVER\\Share\\out.txt',
+        'C:\\Work',
+        [
+          { cwd: 'C:\\Work', trusted: true },
+          { cwd: '/', trusted: true },
+          { cwd: '/build-server/share', trusted: true },
+        ],
+      ),
+    ).toBe('C:\\Work');
+    expect(
+      resolveWorkspaceCwdForPath('/home/user/Work/file.md', '/tmp', [
+        { cwd: '/home/user/work', trusted: true },
+        { cwd: '/tmp', trusted: true },
+      ]),
+    ).toBe('/tmp');
   });
 
   it('prefers the artifact type from metadata', () => {

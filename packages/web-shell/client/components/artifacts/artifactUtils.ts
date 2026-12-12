@@ -433,6 +433,141 @@ export function isSamePath(
   return Boolean(normalizedLeft) && normalizedLeft === normalizedRight;
 }
 
+export interface FileWorkspaceEntry {
+  cwd: string;
+  trusted?: boolean;
+  ssh?: { host: string; port?: number; directory: string };
+}
+
+type AbsolutePathFlavour = 'posix' | 'win32-drive' | 'win32-unc';
+
+interface NormalizedAbsolutePath {
+  flavour: AbsolutePathFlavour;
+  key: string;
+}
+
+function resolveAbsoluteSegments(segments: readonly string[]): string[] {
+  const parts: string[] = [];
+  for (const part of segments) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return parts;
+}
+
+// Detect path flavour from the raw string before normalization so UNC paths
+// keep their \\host\share root and compare case-insensitively like drive paths,
+// while POSIX paths remain case-sensitive and cannot cross-match Win32 paths.
+function normalizeAbsolutePath(
+  value: string | undefined,
+): NormalizedAbsolutePath | undefined {
+  if (!value) return undefined;
+  if (value.startsWith('\\\\')) {
+    const match = /^\\\\([^\\/]+)[\\/]+([^\\/]+)(?:[\\/]([\s\S]*))?$/.exec(
+      value,
+    );
+    if (!match) return undefined;
+    const [, host, share, rest = ''] = match;
+    if (host === '.' || host === '..' || share === '.' || share === '..') {
+      return undefined;
+    }
+    const parts = resolveAbsoluteSegments(rest.split(/[\\/]/));
+    const suffix = parts.length > 0 ? `/${parts.join('/')}` : '';
+    return {
+      flavour: 'win32-unc',
+      key: `//${host}/${share}${suffix}`.toLowerCase(),
+    };
+  }
+  const driveMatch = /^([A-Za-z]):[\\/]([\s\S]*)$/.exec(value);
+  if (driveMatch) {
+    const [, drive, rest] = driveMatch;
+    const parts = resolveAbsoluteSegments(rest.split(/[\\/]/));
+    return {
+      flavour: 'win32-drive',
+      key: `${drive}:/${parts.join('/')}`.toLowerCase(),
+    };
+  }
+  if (value.startsWith('/')) {
+    const parts = resolveAbsoluteSegments(value.slice(1).split('/'));
+    return {
+      flavour: 'posix',
+      key: `/${parts.join('/')}`,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Resolve which registered workspace owns a file path.
+ *
+ * Absolute paths name their workspace: the longest segment-aware cwd prefix
+ * among the registered workspaces wins, so a link opened from another
+ * session's message still lands in the workspace the file lives in instead of
+ * being stat'd inside the currently active session's workspace. Relative
+ * paths carry no workspace of their own and keep the caller's workspace.
+ */
+export function resolveWorkspaceCwdForPath(
+  path: string,
+  preferredCwd: string | undefined,
+  workspaces: readonly FileWorkspaceEntry[] | undefined,
+): string | undefined {
+  const target = normalizeAbsolutePath(path);
+  if (!target) return preferredCwd;
+  const preferredEntry =
+    preferredCwd !== undefined
+      ? workspaces?.find((entry) => entry.cwd === preferredCwd)
+      : undefined;
+  // If the caller's cwd is absent from the advertised workspaces, its
+  // namespace (local vs SSH host) is unknown; keep it rather than letting an
+  // unrelated workspace claim the path.
+  if (preferredCwd !== undefined && !preferredEntry) {
+    return preferredCwd;
+  }
+  const preferredSsh = preferredEntry?.ssh;
+  if (
+    preferredCwd === undefined &&
+    workspaces?.some((entry) => Boolean(entry.ssh))
+  ) {
+    return undefined;
+  }
+  let bestCwd: string | undefined;
+  let bestLength = -1;
+  for (const entry of workspaces ?? []) {
+    if (entry.trusted === false) continue;
+    if (preferredSsh) {
+      if (
+        !entry.ssh ||
+        entry.ssh.host !== preferredSsh.host ||
+        entry.ssh.port !== preferredSsh.port
+      ) {
+        continue;
+      }
+    } else if (entry.ssh) {
+      continue;
+    }
+    const candidate = normalizeAbsolutePath(
+      preferredSsh ? entry.ssh?.directory : entry.cwd,
+    );
+    if (!candidate || candidate.flavour !== target.flavour) continue;
+    const prefix = candidate.key.endsWith('/')
+      ? candidate.key
+      : `${candidate.key}/`;
+    if (
+      (target.key === candidate.key || target.key.startsWith(prefix)) &&
+      (candidate.key.length > bestLength ||
+        (candidate.key.length === bestLength && entry === preferredEntry))
+    ) {
+      bestCwd = entry.cwd;
+      bestLength = candidate.key.length;
+    }
+  }
+  return bestCwd ?? preferredCwd;
+}
+
 const ARTIFACT_PREVIEW_CSP =
   "default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data:;";
 

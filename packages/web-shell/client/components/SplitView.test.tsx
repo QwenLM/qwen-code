@@ -11,6 +11,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../i18n';
+import { useOpenTurnCalls } from '../turnCallsContext';
 import { MAX_SPLIT_PANES } from '../utils/splitUrl';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -244,6 +245,7 @@ function setOtherWorkspace(partial: Partial<typeof otherWorkspaceState>): void {
 vi.mock('./ChatPane', () => ({
   ChatPane: (props: any) => {
     const sessionId = React.useContext(PaneSessionContext);
+    const openTurnCalls = useOpenTurnCalls();
     const pending = !!sessionId && waitingSessions.has(sessionId);
     const { onApprovalChange, onStatusChange } = props;
     React.useEffect(() => {
@@ -310,6 +312,19 @@ vi.mock('./ChatPane', () => ({
               workspaceCwd: props.workspaceCwd,
             })}
           </span>
+        )}
+        {openTurnCalls && (
+          <button
+            data-testid="pane-open-turn-calls"
+            onClick={() =>
+              openTurnCalls('turn-1', 'rec-1', undefined, 'Prompt', {
+                sessionId,
+                workspaceCwd: props.workspaceCwd,
+              })
+            }
+          >
+            turn-calls
+          </button>
         )}
         {props.onOpenGoals && (
           <button data-testid="pane-open-goals" onClick={props.onOpenGoals}>
@@ -2558,5 +2573,44 @@ describe('SplitView', () => {
       expect(panes()).toHaveLength(1);
       expect(workspaceOfX1()).toBe('/wsB');
     });
+  });
+
+  it('provides TurnCallsProvider with onOpenTurnCalls to every pane', async () => {
+    const onOpenTurnCalls = vi.fn();
+    render({ sessionIds: ['s1', 's2'], onOpenTurnCalls });
+    await flushAsync();
+
+    const s1Button = container!.querySelector<HTMLButtonElement>(
+      '[data-session="s1"] [data-testid="pane-open-turn-calls"]',
+    );
+    const s2Button = container!.querySelector<HTMLButtonElement>(
+      '[data-session="s2"] [data-testid="pane-open-turn-calls"]',
+    );
+    expect(s1Button).not.toBeNull();
+    expect(s2Button).not.toBeNull();
+
+    act(() => s1Button?.click());
+    act(() => s2Button?.click());
+    expect(onOpenTurnCalls).toHaveBeenNthCalledWith(
+      1,
+      'turn-1',
+      'rec-1',
+      undefined,
+      'Prompt',
+      { sessionId: 's1', workspaceCwd: '/w' },
+    );
+    expect(onOpenTurnCalls).toHaveBeenNthCalledWith(
+      2,
+      'turn-1',
+      'rec-1',
+      undefined,
+      'Prompt',
+      { sessionId: 's2', workspaceCwd: '/w' },
+    );
+
+    rerender({ sessionIds: ['s1', 's2'], onOpenTurnCalls: undefined });
+    expect(
+      container!.querySelector('[data-testid="pane-open-turn-calls"]'),
+    ).toBeNull();
   });
 });

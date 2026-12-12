@@ -111,6 +111,7 @@ import {
   useWorkspaceActions,
   useWorkspaceEventSignals,
   type DaemonContextMemoryDetail,
+  type DaemonFileStat,
   type DaemonSessionActions,
   type DaemonSessionNotice,
   type DaemonSessionOwnerSnapshot,
@@ -200,7 +201,7 @@ import {
 import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
-import { TurnCallsProvider } from './turnCallsContext';
+import { TurnCallsProvider, type TurnCallsOrigin } from './turnCallsContext';
 import {
   useModelConfigurations,
   useImageModelConfigurations,
@@ -455,6 +456,7 @@ import {
 import {
   artifactDisplayName,
   resolvePendingArtifactJumpOpen,
+  resolveWorkspaceCwdForPath,
   runArtifactLibrarySessionJump,
   type PendingArtifactJumpOpenRequest,
 } from './components/artifacts/artifactUtils';
@@ -2620,6 +2622,12 @@ function parsePersistedArtifactPanelTab(
         ...common,
         id: 'turn_calls',
         kind: 'turn_calls',
+        ...(typeof tab['sessionId'] === 'string'
+          ? { sessionId: tab['sessionId'] }
+          : {}),
+        ...(typeof tab['workspaceCwd'] === 'string'
+          ? { workspaceCwd: tab['workspaceCwd'] }
+          : {}),
         turnId: tab['turnId'],
         recordId: tab['recordId'] as string | undefined,
         promptId: tab['promptId'] as string | undefined,
@@ -2833,6 +2841,8 @@ function serializeArtifactPanelTabs(
             id: tab.id,
             title,
             kind: tab.kind,
+            ...(tab.sessionId ? { sessionId: tab.sessionId } : {}),
+            ...(tab.workspaceCwd ? { workspaceCwd: tab.workspaceCwd } : {}),
             turnId: tab.turnId,
             recordId: tab.recordId,
             promptId: tab.promptId,
@@ -4901,9 +4911,11 @@ export function App({
   const artifactWorkspaceCwdRef = useRef(artifactWorkspaceCwd);
   const artifactWorkspaceActionsRef = useRef(artifactWorkspaceActions);
   const workspaceCapabilitiesRef = useRef(workspace.capabilities);
+  const workspaceClientRef = useRef(workspace.client);
   artifactWorkspaceCwdRef.current = artifactWorkspaceCwd;
   artifactWorkspaceActionsRef.current = artifactWorkspaceActions;
   workspaceCapabilitiesRef.current = workspace.capabilities;
+  workspaceClientRef.current = workspace.client;
   const workspaceCapabilitiesReady =
     workspace.capabilities !== undefined && workspace.status !== 'error';
   const standaloneSessionsSupported =
@@ -6117,7 +6129,13 @@ export function App({
     if (artifactPanelRestoredSessionKeyRef.current !== logicalSessionKey)
       return;
     const tab = artifactPanelTabs.find((item) => item.kind === 'turn_calls');
-    if (!tab || tab.kind !== 'turn_calls' || tab.recordId) return;
+    if (
+      !tab ||
+      tab.kind !== 'turn_calls' ||
+      tab.recordId ||
+      (tab.sessionId && tab.sessionId !== connection.sessionId)
+    )
+      return;
     const recordId = blocks.find(
       (block) =>
         block.kind === 'user' &&
@@ -6129,7 +6147,7 @@ export function App({
     setArtifactPanelTabs((tabs) =>
       tabs.map((item) => (item === tab ? { ...tab, recordId } : item)),
     );
-  }, [artifactPanelTabs, blocks, logicalSessionKey]);
+  }, [artifactPanelTabs, blocks, connection.sessionId, logicalSessionKey]);
   useLayoutEffect(() => {
     if (
       !panelStateKey ||
@@ -7444,6 +7462,35 @@ export function App({
       sourcePreview = false,
       silentUnavailable = false,
     ) => {
+      // An absolute path names its own workspace (see openFilePreview): the
+      // pre-check stat and the file tab must both use the workspace the file
+      // actually lives in, not the currently active session's workspace.
+      const resolvedWorkspaceCwd = file.workspacePath
+        ? resolveWorkspaceCwdForPath(
+            file.workspacePath,
+            workspaceCwd,
+            workspaceCapabilitiesRef.current?.workspaces,
+          )
+        : workspaceCwd;
+      const resolvedStatActions = (() => {
+        if (resolvedWorkspaceCwd === artifactWorkspaceCwdRef.current) {
+          return artifactWorkspaceActionsRef.current;
+        }
+        const owner = resolveArtifactWorkspaceOwner(
+          workspaceCapabilitiesRef.current,
+          resolvedWorkspaceCwd,
+        );
+        if (!owner || !resolvedWorkspaceCwd) return undefined;
+        const client = workspaceClientRef.current;
+        return {
+          stat: (filePath: string) =>
+            (owner.primary
+              ? client.fileStat(filePath)
+              : client
+                  .workspaceByCwd(resolvedWorkspaceCwd)
+                  .fileStat(filePath)) as Promise<DaemonFileStat>,
+        };
+      })();
       if (
         onWorkspaceFileOpen &&
         file.workspacePath &&
@@ -7453,10 +7500,8 @@ export function App({
         // The host opens the path blindly; stat-guard it like the in-app
         // preview (#10585 R3-14).
         statWorkspaceFile({
-          statActions: artifactWorkspaceActionsRef.current,
+          statActions: resolvedStatActions,
           workspacePath: file.workspacePath,
-          workspaceCwd,
-          artifactWorkspaceCwd: artifactWorkspaceCwdRef.current,
           captureOwner: () => sessionOwnerGuard.capture(),
           silentUnavailable,
           onOpen: onWorkspaceFileOpen,
@@ -7469,7 +7514,7 @@ export function App({
         const workspacePath = resolvedFile.workspacePath ?? resolvedFile.name;
         const workspaceId = resolveArtifactWorkspaceOwner(
           workspaceCapabilitiesRef.current,
-          workspaceCwd,
+          resolvedWorkspaceCwd,
         )?.id;
         const previewOnly =
           resolvedFile.text !== undefined ||
@@ -7478,7 +7523,7 @@ export function App({
         const tab: ArtifactPanelTab = {
           id: previewOnly
             ? `${sourcePreview ? 'source-attachment' : 'attachment'}:${sourceSessionId ?? ''}:${resolvedFile.attachmentId ?? workspacePath}`
-            : `file:${workspaceCwd ?? ''}:${workspacePath}`,
+            : `file:${resolvedWorkspaceCwd ?? ''}:${workspacePath}`,
           kind: 'file',
           title: resolvedFile.name,
           workspacePath,
@@ -7495,7 +7540,9 @@ export function App({
           ...(sourceSessionId ? { sourceSessionId } : {}),
           ...(previewOnly ? { previewOnly: true } : {}),
           ...(sourcePreview ? { sourcePreview: true } : {}),
-          ...(workspaceCwd ? { workspaceCwd } : {}),
+          ...(resolvedWorkspaceCwd
+            ? { workspaceCwd: resolvedWorkspaceCwd }
+            : {}),
           ...(workspaceId ? { workspaceId } : {}),
         };
         setArtifactPanelTabs((tabs) =>
@@ -7548,10 +7595,8 @@ export function App({
         file.data === undefined
       ) {
         statWorkspaceFile({
-          statActions: artifactWorkspaceActionsRef.current,
+          statActions: resolvedStatActions,
           workspacePath: file.workspacePath,
-          workspaceCwd,
-          artifactWorkspaceCwd: artifactWorkspaceCwdRef.current,
           captureOwner: () => sessionOwnerGuard.capture(),
           silentUnavailable,
           onOpen: () => open(file),
@@ -8500,8 +8545,27 @@ export function App({
           (persisted?.tabs ?? []).map(
             async (tab): Promise<ArtifactPanelTab | undefined> => {
               switch (tab.kind) {
-                case 'turn_calls':
-                  return { ...tab, sessionId: connection.sessionId };
+                case 'turn_calls': {
+                  const targetWorkspaceCwd =
+                    tab.workspaceCwd ?? connection.workspaceCwd;
+                  const registeredWorkspaces =
+                    workspace.capabilities?.workspaces;
+                  const workspaceAvailable =
+                    !targetWorkspaceCwd ||
+                    targetWorkspaceCwd === connection.workspaceCwd ||
+                    (registeredWorkspaces
+                      ? registeredWorkspaces.some(
+                          (entry) => entry.cwd === targetWorkspaceCwd,
+                        )
+                      : workspace.capabilities?.workspaceCwd ===
+                        targetWorkspaceCwd);
+                  if (!workspaceAvailable) return undefined;
+                  return {
+                    ...tab,
+                    sessionId: tab.sessionId ?? connection.sessionId,
+                    workspaceCwd: targetWorkspaceCwd,
+                  };
+                }
                 case 'review': {
                   const reviewSessionId =
                     tab.sourceSessionId ?? connection.sessionId;
@@ -9137,17 +9201,28 @@ export function App({
       recordId?: string,
       promptId?: string,
       promptLabel?: string,
+      origin?: TurnCallsOrigin,
     ) => {
       if (!artifactPanelOpenRef.current) {
         preserveEnvironmentPanelOnArtifactOpenRef.current = true;
       }
-      const user = store
-        .getSnapshot()
-        .blocks.find((block) => block.kind === 'user' && block.id === turnId);
+      const targetSessionId = origin?.sessionId ?? connection.sessionId;
+      const user =
+        targetSessionId === connection.sessionId
+          ? store
+              .getSnapshot()
+              .blocks.find(
+                (block) => block.kind === 'user' && block.id === turnId,
+              )
+          : undefined;
       const tab: ArtifactPanelTab = {
         id: 'turn_calls',
         kind: 'turn_calls',
-        sessionId: connection.sessionId,
+        // The turn belongs to the session whose view opened it, not
+        // necessarily the app-level current session (split view, or a stale
+        // current after switching workspaces). The panel resolves the
+        // turn's file links in this workspace.
+        sessionId: targetSessionId,
         title: t('turnCalls.title'),
         turnId,
         recordId: recordId ?? user?.sourceRecordIds?.[0],
@@ -9157,6 +9232,9 @@ export function App({
           (user?.kind === 'user'
             ? user.text.replace(/\s+/g, ' ').trim().slice(0, 160)
             : undefined),
+        ...(origin?.workspaceCwd || connection.workspaceCwd
+          ? { workspaceCwd: origin?.workspaceCwd || connection.workspaceCwd }
+          : {}),
       };
       // One panel follows the turn the reader asked about, so opening another
       // turn's list retargets the existing tab instead of stacking tabs.
@@ -9170,7 +9248,13 @@ export function App({
       );
       setArtifactPanelOpen(true);
     },
-    [getDefaultReviewPanelWidth, t, store, connection.sessionId],
+    [
+      getDefaultReviewPanelWidth,
+      t,
+      store,
+      connection.sessionId,
+      connection.workspaceCwd,
+    ],
   );
   const handleTurnOutputOpen = useCallback(
     (request: TurnOutputOpenRequest) => {
@@ -9400,13 +9484,29 @@ export function App({
         typeof change === 'string'
           ? undefined
           : getFileChangePreviewContent(change);
+      // An absolute path names its own workspace: resolve it against the
+      // registered workspaces instead of trusting the caller's workspace, so
+      // a link from another session's message opens in the workspace the file
+      // actually lives in. Relative paths keep the caller's workspace.
+      const resolvedWorkspaceCwd = resolveWorkspaceCwdForPath(
+        path,
+        previewWorkspaceCwd,
+        workspaceCapabilitiesRef.current?.workspaces,
+      );
+      const resolvedWorkspaceId =
+        resolvedWorkspaceCwd === previewWorkspaceCwd
+          ? previewWorkspaceId
+          : resolveArtifactWorkspaceOwner(
+              workspaceCapabilitiesRef.current,
+              resolvedWorkspaceCwd,
+            )?.id;
       const tab: ArtifactPanelTab = {
-        id: `file:${previewWorkspaceCwd ?? ''}:${path}`,
+        id: `file:${resolvedWorkspaceCwd ?? ''}:${path}`,
         kind: 'file',
-        title: displayPath(path, previewWorkspaceCwd),
+        title: displayPath(path, resolvedWorkspaceCwd),
         workspacePath: path,
-        ...(previewWorkspaceCwd ? { workspaceCwd: previewWorkspaceCwd } : {}),
-        ...(previewWorkspaceId ? { workspaceId: previewWorkspaceId } : {}),
+        ...(resolvedWorkspaceCwd ? { workspaceCwd: resolvedWorkspaceCwd } : {}),
+        ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
         ...(previewContent !== undefined ? { previewContent } : {}),
       };
       setArtifactPanelTabs((tabs) =>
@@ -29648,6 +29748,9 @@ export function App({
                         onSlashCommand={onSlashCommand}
                         onOpenGoals={openGoals}
                         onRightPanelOpen={handleTurnOutputOpen}
+                        onOpenTurnCalls={
+                          showToolCalls ? openTurnCalls : undefined
+                        }
                         onOpenMonitor={openMonitorPanel}
                         onPaneArtifactsChange={handlePaneArtifactsChange}
                         registerContextUsageControls={registerContextUsageControls}

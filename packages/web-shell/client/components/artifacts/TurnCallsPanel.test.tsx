@@ -22,6 +22,7 @@ const {
   navigation,
   navigationStore,
   prompt,
+  workspaceTargetCwds,
 } = vi.hoisted(() => ({
   transcript: { blocks: [] as unknown[] },
   connection: {
@@ -37,6 +38,7 @@ const {
   loadCalls: vi.fn(),
   fileActions: { stat: vi.fn() },
   prompt: { status: 'idle' },
+  workspaceTargetCwds: [] as (string | undefined)[],
   navigationStore: {
     refreshHead: vi.fn(),
     loadOrdinal: vi.fn(),
@@ -108,7 +110,14 @@ vi.mock('../../utils/workspace-context.js', () => ({
 }));
 
 vi.mock('./artifact-workspace-target.js', () => ({
-  useArtifactWorkspaceTargetFromRuntime: () => ({ actions: fileActions }),
+  useArtifactWorkspaceTargetFromRuntime: (
+    _workspace: unknown,
+    _actions: unknown,
+    cwd: string | undefined,
+  ) => {
+    workspaceTargetCwds.push(cwd);
+    return { actions: fileActions };
+  },
 }));
 
 vi.mock('./useArtifactWorkspaceTarget', () => ({
@@ -131,6 +140,8 @@ beforeEach(() => {
   navigation.indexPages.clear();
   navigation.locations.clear();
   connection.workspaceCwd = '/workspace';
+  workspaceTargetCwds.length = 0;
+  fileActions.stat.mockReset();
   const loadIndex = async (start?: number) => {
     try {
       const page = await client.getSessionTurnIndexPage(connection.sessionId, {
@@ -1324,6 +1335,58 @@ it('opens read and write files independently of row expansion', async () => {
   expect(container?.querySelector('[aria-expanded="true"]')).toBeNull();
 });
 
+it('resolves file links in the turn owner workspace, not the current session', async () => {
+  // Regression for #18198: the tab lists a turn from session A (workspace
+  // /workspace-a) but the app-level connection still reports the previous
+  // workspace (/workspace-b) after switching workspaces. File links in the
+  // turn must be stat'd and opened in /workspace-a; resolving them in
+  // /workspace-b fails with ENOENT.
+  connection.sessionId = 'session-a';
+  connection.workspaceCwd = '/workspace-b';
+  fileActions.stat.mockResolvedValue({ type: 'file' });
+  transcript.blocks = [
+    userBlock('u1', 1),
+    toolBlock({
+      id: 'read',
+      toolCallId: 'read',
+      toolName: 'read_file',
+      title: 'ReadFile: docs/runbooks/agent-briefs.md',
+      rawInput: {
+        file_path: 'docs/runbooks/agent-briefs.md',
+        description: 'Read the runbook',
+      },
+    }),
+  ];
+  const onOpenFile = vi.fn();
+  await act(async () => {
+    render(
+      <TurnCallsPanel
+        turnId="u1"
+        ownerSessionId="session-a"
+        workspaceCwd="/workspace-a"
+        onOpenFile={onOpenFile}
+      />,
+    );
+  });
+  await act(async () => {});
+  expect(client.workspaceByCwd).toHaveBeenCalledWith('/workspace-a');
+  expect(client.workspaceByCwd).not.toHaveBeenCalledWith('/workspace-b');
+  expect(workspaceTargetCwds).toContain('/workspace-a');
+  expect(workspaceTargetCwds).not.toContain('/workspace-b');
+  const buttons = [...(container?.querySelectorAll('button') ?? [])].filter(
+    (button) => button.getAttribute('aria-label') === 'View file',
+  );
+  expect(buttons).toHaveLength(1);
+  await act(async () => buttons[0]?.click());
+  expect(onOpenFile).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: 'attachment',
+      workspaceCwd: '/workspace-a',
+      workspacePath: 'docs/runbooks/agent-briefs.md',
+    }),
+  );
+});
+
 it('opens agent details with the owning session and full tool result', () => {
   connection.sessionId = 'owner-session';
   const onOpenAgent = vi.fn();
@@ -1760,6 +1823,7 @@ it('puts prompt selection before the count without All and loads only the select
     'record-2',
     'prompt-2',
     'Second prompt',
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
   expect(client.getSessionToolCalls.mock.calls).toEqual([
     ['session', 'record-1'],
@@ -1777,6 +1841,7 @@ it('puts prompt selection before the count without All and loads only the select
     undefined,
     'prompt-live',
     'Running prompt',
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
   expect(client.getSessionToolCalls).toHaveBeenCalledTimes(2);
   expect(client.getSessionTranscriptPage).not.toHaveBeenCalled();
@@ -2378,6 +2443,7 @@ it('adopts the sender prompt identity and retains live calls until one settled h
     undefined,
     'sender-prompt',
     undefined,
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
   expect(container!.textContent).toContain('Live sender call');
   expect(client.getSessionToolCalls).not.toHaveBeenCalled();
@@ -2435,6 +2501,7 @@ it('adopts the settled sender record identity from its live navigation location'
     'sender-record',
     undefined,
     undefined,
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
 });
 
@@ -2475,6 +2542,43 @@ it.each([false, true])(
     expect(onSelectPrompt).not.toHaveBeenCalled();
   },
 );
+
+it('loads and renders saved tool calls for a foreign owner session', async () => {
+  connection.sessionId = 'session-b';
+  connection.workspaceCwd = '/workspace-b';
+  transcript.blocks = [
+    userBlock('u-b', 1),
+    toolBlock({
+      id: 'live-b',
+      toolCallId: 'live-b',
+      toolName: 'read_file',
+      rawInput: { file_path: 'session-b-only.ts' },
+    }),
+  ];
+  client.getSessionToolCalls.mockResolvedValue(
+    recordedCalls('record-a', 'Foreign session call'),
+  );
+  await act(async () =>
+    render(
+      <TurnCallsPanel
+        turnId="u-a"
+        ownerSessionId="session-a"
+        workspaceCwd="/workspace-a"
+        recordId="record-a"
+        promptLabel="Session A prompt"
+      />,
+    ),
+  );
+  expect(client.workspaceByCwd).toHaveBeenCalledWith('/workspace-a');
+  expect(client.getSessionToolCalls).toHaveBeenCalledWith(
+    'session-a',
+    'record-a',
+  );
+  expect(container?.textContent).toContain('Foreign session call');
+  expect(container?.textContent).toContain('Session A prompt');
+  expect(container?.textContent).not.toContain('session-b-only.ts');
+  expect(container?.querySelector('[aria-label="Prompt"]')).toBeNull();
+});
 
 it('clears an in-flight loading flag when the workspace client disappears', async () => {
   connection.sessionId = 'session';
@@ -2554,4 +2658,104 @@ it('resolves a prompt-only history identity using the shared turn-index page siz
     'session',
     'wanted-record',
   );
+});
+
+it('pages turn-index lookups and loads tool calls against the foreign owner session', async () => {
+  connection.sessionId = 'session-b';
+  transcript.blocks = [];
+  const size = WEB_SHELL_TURN_INDEX_PAGE_SIZE;
+  client.getSessionTurnIndexPage
+    .mockResolvedValueOnce({
+      snapshot: 'snapshot-a',
+      start: size,
+      totalTurns: size * 2,
+      turns: [
+        {
+          ordinal: size,
+          turnId: 'later-record',
+          promptId: 'later-prompt',
+          kind: 'prompt',
+          label: 'Later',
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      snapshot: 'snapshot-a',
+      start: 0,
+      totalTurns: size * 2,
+      turns: [
+        {
+          ordinal: 0,
+          turnId: 'record-a',
+          promptId: 'prompt-a',
+          kind: 'prompt',
+          label: 'Owner prompt',
+        },
+      ],
+    });
+  client.getSessionToolCalls.mockResolvedValue(
+    recordedCalls('record-a', 'Foreign prompt calls'),
+  );
+  await act(async () =>
+    render(
+      <TurnCallsPanel
+        turnId="unresolved"
+        ownerSessionId="session-a"
+        promptId="prompt-a"
+      />,
+    ),
+  );
+  expect(client.getSessionTurnIndexPage.mock.calls).toEqual([
+    ['session-a', { limit: size }],
+    ['session-a', { snapshot: 'snapshot-a', start: 0, limit: size }],
+  ]);
+  expect(client.getSessionToolCalls).toHaveBeenCalledWith(
+    'session-a',
+    'record-a',
+  );
+  expect(container?.textContent).toContain('Foreign prompt calls');
+});
+
+it('renders a foreign-owner turn from promptId alone without showing an unresolved alert', async () => {
+  connection.sessionId = 'session-b';
+  connection.workspaceCwd = '/workspace-b';
+  transcript.blocks = [];
+  client.getSessionTurnIndexPage.mockResolvedValueOnce({
+    snapshot: 'snapshot-live',
+    start: 0,
+    totalTurns: 1,
+    turns: [
+      {
+        ordinal: 0,
+        turnId: 'record-live',
+        promptId: 'prompt-live',
+        kind: 'prompt',
+        label: 'Live foreign prompt',
+      },
+    ],
+  });
+  client.getSessionToolCalls.mockResolvedValue(
+    recordedCalls('record-live', 'A forwarded call'),
+  );
+  await act(async () =>
+    render(
+      <TurnCallsPanel
+        turnId="live"
+        ownerSessionId="session-a"
+        workspaceCwd="/workspace-a"
+        promptId="prompt-live"
+      />,
+    ),
+  );
+  expect(client.workspaceByCwd).toHaveBeenCalledWith('/workspace-a');
+  expect(client.getSessionTurnIndexPage).toHaveBeenCalledWith('session-a', {
+    limit: WEB_SHELL_TURN_INDEX_PAGE_SIZE,
+  });
+  expect(client.getSessionToolCalls).toHaveBeenCalledWith(
+    'session-a',
+    'record-live',
+  );
+  expect(container?.querySelector('[role="alert"]')).toBeNull();
+  expect(container?.textContent).not.toContain('Could not locate this prompt');
+  expect(container?.textContent).toContain('A forwarded call');
 });
