@@ -3799,7 +3799,13 @@ function ManagedSessionsContent({
           (provider.toolResults || provider.diagnostics) && (
             <ManagedRightPanel
               key={sessionId}
-              reader={provider.toolResults}
+              reader={
+                summary
+                  ? summary.capabilities.artifacts
+                    ? provider.toolResults
+                    : undefined
+                  : provider.toolResults
+              }
               provider={provider}
               capabilities={summary?.capabilities}
               running={Boolean(active)}

@@ -8916,4 +8916,57 @@ describe('ManagedSessionsPage', () => {
     ).toBe(false);
     resolveCreate({ sessionId: 'created', turnId: 't-late' });
   });
+
+  it('offers only usage in the right panel for diagnostics-only sessions even when the provider has toolResults', async () => {
+    provider = {
+      ...provider,
+      toolResults: {
+        canDownload: false,
+        getResult: vi.fn(),
+        listArtifacts: vi.fn().mockResolvedValue({
+          data: [],
+          hasMore: false,
+          nextCursor: null,
+        }),
+        getArtifact: vi.fn(),
+        readRange: vi.fn(),
+        downloadArtifact: vi.fn(),
+      },
+      diagnostics: {
+        getContextUsage: vi.fn().mockResolvedValue(diagnosticContext),
+        getStatistics: vi.fn().mockResolvedValue(diagnosticStats),
+        getResources: vi.fn().mockResolvedValue(diagnosticResources),
+        listAgentTrace: vi.fn().mockResolvedValue(diagnosticTrace),
+      },
+    } as ManagedAgentProvider;
+    mocks.client.getSession.mockResolvedValue(
+      summary('s0', {
+        capabilities: {
+          canSend: true,
+          canCancel: false,
+          diagnostics: true,
+          artifacts: false,
+        },
+      }),
+    );
+    await render('s0', 'en', provider, null, true, { hostSessionOnly: true });
+    const toggle = [...container.querySelectorAll('button')].find(
+      (node) => node.getAttribute('aria-label') === 'Toggle right panel',
+    );
+    expect(toggle).toBeTruthy();
+    await act(async () => {
+      toggle!.click();
+      await flush();
+    });
+    const actions = document.querySelector(
+      '[data-testid="right-panel-empty-actions"]',
+    );
+    expect(actions).not.toBeNull();
+    const labels = [...actions!.querySelectorAll('button')].map(
+      (node) => node.textContent,
+    );
+    expect(labels.some((text) => text?.includes('Usage & Time'))).toBe(true);
+    expect(labels.some((text) => text?.includes('Outputs'))).toBe(false);
+    expect(document.querySelectorAll('[role="tab"]').length).toBe(0);
+  });
 });
