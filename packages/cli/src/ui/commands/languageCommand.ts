@@ -29,7 +29,7 @@ import {
   resolveOutputLanguageOrPreserveAuto,
   writeOutputLanguageAndRegisterPath,
 } from '../../i18n/languageUtils.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('LANGUAGE_COMMAND');
 

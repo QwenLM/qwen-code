@@ -19,8 +19,11 @@ import {
   statSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { sanitizeFilenameComponent, Storage } from '@qwen-code/qwen-code-core';
-import { getProjectHash } from '@qwen-code/qwen-code-core/utils/paths.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  getProjectHash,
+  sanitizeFilenameComponent,
+} from '@qwen-code/qwen-code-core/utils/paths.js';
 import { safeTarget } from '../../../utils/paths.js';
 import { gitRaw } from './git.js';
 import { inertText } from './inert-text.js';

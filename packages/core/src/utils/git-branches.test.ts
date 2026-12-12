@@ -2449,14 +2449,26 @@ describe('gitCheckout with a dirty working tree', () => {
         },
       ]);
 
-      const failure = await checkoutFails(
+      // Advance the deadline only after the real child is alive. The
+      // checkout, process-group kill and reaping checks still use real I/O.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const pending = checkoutFails(
         dir,
         'master',
         { force: true },
         'checkout_failed',
         env,
       );
-
+      try {
+        await vi.waitFor(
+          () => expect(fs.readFileSync(pidfile, 'utf8')).toMatch(/^\d+/),
+          { timeout: 10_000 },
+        );
+      } finally {
+        vi.advanceTimersByTime(30_000);
+        vi.useRealTimers();
+      }
+      const failure = await pending;
       expect(failure.message).toContain('cannot discard and switch');
       expect(read(dir, 'a.txt')).toBe('hook-edit\n');
       expect(read(dir, 'new.txt')).toBe('untracked\n');
