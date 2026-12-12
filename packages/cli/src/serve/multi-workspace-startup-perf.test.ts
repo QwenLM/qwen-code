@@ -285,6 +285,16 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     const ws = path.join(tmpRoot, 'ws-recovery');
     fs.mkdirSync(ws, { recursive: true });
 
+    const createTracker = recoveryTracker.createBranchWorktreeRecoveryTracker;
+    const factory = vi
+      .spyOn(recoveryTracker, 'createBranchWorktreeRecoveryTracker')
+      .mockImplementation((options) => {
+        const tracker = createTracker(options);
+        vi.spyOn(tracker, 'schedule');
+        vi.spyOn(tracker, 'drainWorkspace');
+        vi.spyOn(tracker, 'drainAll');
+        return tracker;
+      });
     const recoveryEntered = createDeferred<void>();
     const recoveryRelease = createDeferred<void>();
     let recoveryFinished = false;
@@ -326,12 +336,25 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
       await recoveryEntered.promise;
       expect(recoveryFinished).toBe(false);
 
-      // Closing the daemon drains in-flight recovery once released and trips assertGenerationOpen.
+      const tracker = factory.mock.results[0]!.value;
+      const scheduled = vi.mocked(tracker.schedule).mock.calls[0]![0];
+      // Ignore the pre-build cleanup; only observe the shutdown sequence.
+      vi.mocked(tracker.drainAll).mockClear();
       let closeResolved = false;
       const closePromise = handle.close().then(() => {
         closeResolved = true;
       });
-      await new Promise((r) => setTimeout(r, 30));
+      // The final drainAll can otherwise mask a missing per-generation drain.
+      await vi.waitFor(() =>
+        expect(tracker.drainWorkspace).toHaveBeenCalledWith(
+          ws,
+          scheduled.generationGuard,
+        ),
+      );
+      expect(vi.mocked(tracker.drainWorkspace).mock.calls[0]![1]).toBe(
+        scheduled.generationGuard,
+      );
+      expect(tracker.drainAll).not.toHaveBeenCalled();
       expect(closeResolved).toBe(false);
 
       recoveryRelease.resolve();

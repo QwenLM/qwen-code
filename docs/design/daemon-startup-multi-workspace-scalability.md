@@ -59,8 +59,8 @@ with `N`:
   direct scheduler / `startWorktreeRetention` calls and manual triggers) while
   keeping worktree retention sweep logic untouched. This is a **backoff, not a
   per-workspace stagger**: every startup registration is given the same delay
-  at boot, so they become eligible together and one shared timer sweeps them in
-  a single cycle at t+30s. The per-registration deadline exists to isolate
+  relative to its own registration. A shared timer tracks the next deadline;
+  workspaces need not become eligible in the same cycle. The per-registration deadline exists to isolate
   _dynamic_ additions (delay 0) from the boot window, not to spread the boot
   workspaces apart.
 - Move `recoverBranchWorktreePreparations` off the synchronous `buildRuntime()`
@@ -404,9 +404,10 @@ reapers `23 → 0`, `.gitignore` reads before the first FS request `24 → 0`, a
 retention sweeps `1 → 0` and `git` spawns `24 → 1` **in the measured 5s
 window**. The 30s figure is the configured backoff
 (`DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS`), witnessed separately by the
-bundle probe below, which holds two startup repos untouched across it — not
-by these 5s counters. These hold
-across deployments and grow linearly with `N`.
+bundle probe below, not by these 5s counters. From scheduler registration
+log to first candidate log, the two startup repositories took 30.042 s and
+33.134 s, versus 77 ms for the dynamic addition. These are observations of
+this fixture, not guaranteed completion times.
 
 **What is NOT O(1).** The home `.env` fallback is re-read live on every reused
 `loadSettings()` load, so its reads still scale: 42 at N=1 versus 176 at N=23
@@ -482,10 +483,10 @@ before the matrix was re-run:
   participant that goes idle **without** any notify call now pins the tick.
 
 **Follow-up round (restore decision ordering + the two review deferral lists).**
-The matrix was re-run on the merged tree and extended to **22 mutants: 21
-killed, 1 documented survivor**. The seven anchors carried from the previous
-round still kill. The fifteen added cover: the restore busy read hoisted above
-the recovery barrier, lazy wrappers returning the inner result, the reaper tick
+The follow-up matrix caught **22/22 mutants** across the initial run and
+focused reruns. Seven cases came from the previous round. The fifteen added
+cover: draining recovery before reading restore busy state, lazy wrappers
+returning the inner result, the reaper tick
 continuing past a throwing participant, unregister keeping the shared timer
 alive for a survivor, `stop()` resyncing the backoff timer, the backoff
 callback's trailing re-arm, occupancy querying the runtime's own workspace,
@@ -495,12 +496,10 @@ daemon-status call site staying lazy, the hosted profile skipping local
 recovery, the primary barrier assignment, and reuse re-applying theme
 normalization.
 
-The survivor is the per-generation drain on the runtime-disposal path. It is
-reachable only through primary trust reconfiguration or shutdown; shutdown
-draining is already pinned by the close arm, and a trust-reconfiguration fixture
-holding a recovery gate is a substantial new harness. The tracker's
-generation-scoped drain is unit-witnessed, so the gap is recorded rather than
-closed silently.
+The fifteenth case removes the per-generation drain during disposal. The
+final global drain masked this omission in the original shutdown test. The
+test now holds recovery open and checks that disposal drains the scheduled
+workspace with the identical generation guard before global shutdown cleanup.
 
 One added mutant initially survived for an instrument reason rather than a
 coverage reason: the barrier-wiring arm asserted "not settled after 50 ms", and
