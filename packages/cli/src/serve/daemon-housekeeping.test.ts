@@ -1008,6 +1008,15 @@ describe('daemon-housekeeping', () => {
         controller.abort();
         return original(opts);
       });
+    // Each cleaner also self-aborts, so survival alone would not pin the
+    // pass-level skips: assert the later sweeps are never invoked at all.
+    const debugSpy = vi.spyOn(housekeepingCleanup, 'cleanupOldDebugLogs');
+    const subagentSpy = vi.spyOn(
+      housekeepingCleanup,
+      'cleanupOldSubagentTranscripts',
+    );
+    let debugCalls = -1;
+    let subagentCalls = -1;
     try {
       await runDaemonHousekeepingPass(
         {
@@ -1022,10 +1031,17 @@ describe('daemon-housekeeping', () => {
         },
         controller.signal,
       );
+      // Capture before mockRestore(), which clears the call history.
+      debugCalls = debugSpy.mock.calls.length;
+      subagentCalls = subagentSpy.mock.calls.length;
     } finally {
       spy.mockRestore();
+      debugSpy.mockRestore();
+      subagentSpy.mockRestore();
     }
 
+    expect(debugCalls).toBe(0);
+    expect(subagentCalls).toBe(0);
     expect(fs.existsSync(oldHistory)).toBe(true);
     expect(fs.existsSync(staleDebug)).toBe(true);
     expect(fs.existsSync(staleSubagent)).toBe(true);

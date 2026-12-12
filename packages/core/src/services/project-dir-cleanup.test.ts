@@ -876,7 +876,9 @@ describe('cleanupEmptyProjectDirs', () => {
 
     const result = await cleanupEmptyProjectDirs({
       projectsDir,
-      cutoffDate: oldDate,
+      // Newer than the tree's mtime: an equal cutoff makes inspect return
+      // 'skip', which would hide the post-inspect guard entirely.
+      cutoffDate: new Date(oldDate.getTime() + MS_PER_HOUR),
       signal: abort.signal,
     });
 
