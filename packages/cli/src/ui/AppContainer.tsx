@@ -3474,7 +3474,8 @@ export const AppContainer = (props: AppContainerProps) => {
       if (
         worktreeNotice &&
         !shellModeActive &&
-        !isSlashCommand(submittedValue)
+        !isSlashCommand(userPromptText) &&
+        !isBtwCommand(userPromptText)
       ) {
         pendingWorktreeNoticeRef.current = null;
         submittedValue =

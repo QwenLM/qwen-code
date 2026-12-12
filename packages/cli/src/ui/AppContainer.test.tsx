@@ -3680,6 +3680,29 @@ describe('AppContainer State Management', () => {
       );
     });
 
+    it('keeps the worktree reminder off a responding ?btw submission', async () => {
+      const notice = 'Active worktree: "wt-1" at /tmp/wt-1.';
+      vi.spyOn(
+        mockConfig,
+        'consumePendingStartupWorktreeNotice',
+      ).mockReturnValue(notice);
+      const { submitQuery, addMessage } = renderRespondingInput([]);
+      await flushConfigInitialization();
+
+      capturedUIActions.handleFinalSubmit('?btw side question', {
+        submittedPrompt: '?btw side question',
+      });
+      expect(submitQuery.mock.calls[0]?.[0]).toBe('?btw side question');
+      expect(addMessage).not.toHaveBeenCalled();
+
+      capturedUIActions.handleFinalSubmit('continue', {
+        submittedPrompt: 'continue',
+      });
+      expect(addMessage.mock.calls[0]?.[0]).toBe(
+        `<system-reminder>\n${notice}\n</system-reminder>\n\ncontinue`,
+      );
+    });
+
     it('runs opted-in slash commands outside the active turn while responding', () => {
       const { handleSlashCommand, submitQuery, addMessage } =
         renderRespondingInput([
