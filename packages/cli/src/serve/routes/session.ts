@@ -3913,8 +3913,8 @@ export function registerSessionRoutes(
     } catch (err) {
       // Retire the speculative preheat whenever the request failed without
       // consuming a channel: before dispatch, and also when `spawnOrAttach`
-      // rejected at pre-dispatch admission (`reserveFreshSession`) so no
-      // teardown settlement was registered.
+      // rejected at pre-dispatch admission (`assertFreshSessionAdmissionOpen`)
+      // so no teardown settlement was registered.
       if (
         !spawnAttempted ||
         (!spawnCompleted && failedSpawnTeardowns.length === 0)

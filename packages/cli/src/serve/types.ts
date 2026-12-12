@@ -61,6 +61,8 @@ export interface ServeOptions {
   port: number;
   /** Launcher-owned Conversations working root, fixed until daemon restart. */
   conversationsDir?: string;
+  /** Runtime OpenAI API log directory forwarded to lifecycle housekeeping. */
+  openaiLoggingDir?: string;
   /** Deployment boundary for provider selection and exposed surfaces. */
   profile?: ServeProfile;
   /**

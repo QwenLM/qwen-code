@@ -44,7 +44,12 @@ export interface PromptSettledCloseController<
     lastDetached: boolean,
   ): Promise<void>;
   reclaimForPressure(): Promise<boolean>;
-  reclaimForCapacity(): Promise<boolean>;
+  reclaimForCapacity(
+    excludeSessionId?: string,
+    shouldStop?: () => boolean,
+    additionalCanClose?: (entry: TEntry) => boolean,
+    beforeFirstClose?: () => void,
+  ): Promise<boolean>;
 }
 
 export function createPromptSettledCloseController<
@@ -228,12 +233,20 @@ export function createPromptSettledCloseController<
       closeEntry: (entry) => closeForTrigger(entry, 'memory_pressure'),
     });
 
-  const reclaimForCapacity = (): Promise<boolean> =>
+  const reclaimForCapacity = (
+    excludeSessionId?: string,
+    shouldStop?: () => boolean,
+    additionalCanClose?: (entry: TEntry) => boolean,
+    beforeFirstClose?: () => void,
+  ): Promise<boolean> =>
     reclaimDetachedRetainedSessions({
+      ...(excludeSessionId ? { excludeSessionId } : {}),
       entries: getEntries(),
-      shouldStop: () => getActiveSlots() < maxSessions,
-      canClose: isAutoCloseCandidate,
+      shouldStop: shouldStop ?? (() => getActiveSlots() < maxSessions),
+      canClose: (entry) =>
+        isAutoCloseCandidate(entry) && (additionalCanClose?.(entry) ?? true),
       closeEntry: (entry) => closeForTrigger(entry, 'session_limit'),
+      ...(beforeFirstClose ? { beforeFirstClose } : {}),
     });
 
   return {
@@ -267,11 +280,16 @@ export async function reclaimDetachedRetainedSessions<
   },
 >(opts: {
   entries: Iterable<TEntry>;
+  excludeSessionId?: string;
   shouldStop?: () => boolean;
   canClose: (entry: TEntry) => boolean;
   closeEntry: (entry: TEntry) => Promise<void>;
+  /** Runs once, immediately before the first destructive close. */
+  beforeFirstClose?: () => void;
 }): Promise<boolean> {
-  const ordered = orderDetachedRetainedSessions(opts.entries);
+  const ordered = orderDetachedRetainedSessions(opts.entries).filter(
+    (entry) => entry.sessionId !== opts.excludeSessionId,
+  );
   if (ordered.length === 0) return false;
   let attempted = false;
   for (const entry of ordered) {
@@ -283,7 +301,10 @@ export async function reclaimDetachedRetainedSessions<
     ) {
       continue;
     }
-    attempted = true;
+    if (!attempted) {
+      opts.beforeFirstClose?.();
+      attempted = true;
+    }
     await opts.closeEntry(entry);
   }
   return attempted;
