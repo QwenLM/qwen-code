@@ -9,12 +9,12 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type {
-  Config,
+import {
   FileReadCache,
   SendMessageType,
   ToolNames,
   ToolRegistry,
+  type Config,
   type LlmClient,
   type ToolCallRequestInfo,
 } from '@qwen-code/qwen-code-core';
