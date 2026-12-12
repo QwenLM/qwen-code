@@ -22,6 +22,7 @@ import path from 'node:path';
 import supertest from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
+import * as approvalContinuation from './hosted-approval-continuation.js';
 import { createHostedHarnessContract } from './hosted-harness-contract.js';
 import { createHostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
 import {
@@ -62,6 +63,7 @@ describe('Action parking observability (#20037)', () => {
     extraServers.clear();
     state.wakeDispatch = false;
     state.actionParking = false;
+    state.actionParkIdleMs = undefined;
     state.approvalSelections.clear();
   });
 
@@ -366,5 +368,225 @@ describe('Action parking observability (#20037)', () => {
     expect(trailing?.report.approvalRecoveryStartSamplesMs).toEqual([71]);
     trailing!.ack();
     expect(metrics.peekReport()).toBeUndefined();
+  });
+
+  it('parks an eligible approval wait at actionParkIdleMs while keeping ordinary idle at idleSuspendMs', async () => {
+    state.wakeDispatch = true;
+    state.actionParking = true;
+    state.actionParkIdleMs = 150;
+    state.wakeStamps.length = 0;
+    state.approvalSelections.set(SESSION_ID, { mode: 'default', revision: 0 });
+    mockApprovalTurn();
+
+    const server = await app(true, undefined, true, { idleSuspendMs: 60_000 });
+    const created = await headers(supertest(server).post('/session'))
+      .send({
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-files/1',
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        approvalMode: 'default',
+        approvalTimeoutMs: 60_000,
+      })
+      .expect(200);
+    const clientId = created.body.clientId as string;
+
+    // Quiet Session without a waiting Turn keeps the long Phase 1 idle period.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect((await statusOf(server, clientId)).status).toBe(200);
+    expect(statsOf(server).cleanSuspensions).toBe(0);
+
+    // Entering an eligible approval wait arms the shorter actionParkIdleMs delay.
+    const prompt = [{ type: 'text', text: 'write notes' }];
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', clientId)
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      })
+      .expect(202);
+
+    await vi.waitFor(
+      async () => {
+        expect((await statusOf(server, clientId)).status).toBe(404);
+      },
+      { timeout: 3000 },
+    );
+    expect(statsOf(server).cleanSuspensions).toBe(1);
+    expect(state.wakeStamps).toHaveLength(1);
+    expect(state.wakeStamps[0]).toMatchObject({
+      parkedTurn: { promptId: PROMPT_ID },
+    });
+  });
+
+  it('restores ordinary idleSuspendMs when an approval resolves before actionParkIdleMs', async () => {
+    state.wakeDispatch = true;
+    state.actionParking = true;
+    state.actionParkIdleMs = 600;
+    state.approvalSelections.set(SESSION_ID, { mode: 'default', revision: 0 });
+    mockApprovalTurn();
+
+    const server = await app(true, undefined, true, { idleSuspendMs: 60_000 });
+    const created = await headers(supertest(server).post('/session'))
+      .send({
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-files/1',
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        approvalMode: 'default',
+        approvalTimeoutMs: 60_000,
+      })
+      .expect(200);
+    const clientId = created.body.clientId as string;
+    const prompt = [{ type: 'text', text: 'write notes' }];
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', clientId)
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      })
+      .expect(202);
+
+    let actionId: string | undefined;
+    await vi.waitFor(
+      async () => {
+        const journal = await LocalJsonlManagedSessionJournalStore.read({
+          transcriptPath: path.join(state.root, `${SESSION_ID}.jsonl`),
+          runtimeBaseDir: state.root,
+          sessionKey: {
+            tenantId: 'tenant',
+            workspaceId: 'workspace',
+            sessionId: SESSION_ID,
+          },
+        });
+        actionId = journal.events.findLast(
+          (event) =>
+            event.kind === 'action.changed' &&
+            event.payload['state'] === 'requested',
+        )?.payload['requestId'] as string | undefined;
+        expect(actionId).toBeTruthy();
+      },
+      { timeout: 3000 },
+    );
+
+    await headers(
+      supertest(server).post(
+        `/session/${SESSION_ID}/actions/${encodeURIComponent(actionId!)}/resolve`,
+      ),
+    )
+      .set('X-Qwen-Client-Id', clientId)
+      .send({
+        optionId: 'allow',
+        inputRevision: 1,
+        policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
+      })
+      .expect(200);
+
+    await vi.waitFor(
+      () => {
+        expect(HostedWorkspaceBroker.prototype.execute).toHaveBeenCalledTimes(
+          1,
+        );
+      },
+      { timeout: 3000 },
+    );
+
+    // Wait past actionParkIdleMs (+10% jitter): the ordinary 60s idle timer must stay in effect.
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect((await statusOf(server, clientId)).status).toBe(200);
+    expect(statsOf(server).cleanSuspensions).toBe(0);
+  });
+
+  it('records an unparkable wait refusal once at actionParkIdleMs and relaxes back to idleSuspendMs without churn', async () => {
+    state.wakeDispatch = true;
+    state.actionParking = true;
+    state.actionParkIdleMs = 120;
+    state.approvalSelections.set(SESSION_ID, { mode: 'default', revision: 0 });
+    mockApprovalTurn();
+    const continuationSpy = vi
+      .spyOn(approvalContinuation, 'findHostedApprovalContinuation')
+      .mockResolvedValue(undefined);
+
+    try {
+      const server = await app(true, undefined, true, {
+        idleSuspendMs: 60_000,
+      });
+      const created = await headers(supertest(server).post('/session'))
+        .send({
+          managedSessionStore: store(),
+          toolProfile: 'hosted-workspace-files/1',
+          sessionId: SESSION_ID,
+          sessionScope: 'thread',
+          approvalMode: 'default',
+          approvalTimeoutMs: 60_000,
+        })
+        .expect(200);
+      const clientId = created.body.clientId as string;
+      const prompt = [{ type: 'text', text: 'write notes' }];
+      await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+        .set('X-Qwen-Client-Id', clientId)
+        .send({
+          prompt,
+          promptId: PROMPT_ID,
+          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+        })
+        .expect(202);
+
+      await vi.waitFor(
+        () => {
+          expect(statsOf(server).parkRefusals.no_continuation).toBe(1);
+          expect(statsOf(server).revertedAttempts).toBe(1);
+        },
+        { timeout: 3000 },
+      );
+
+      // Waiting several actionParkIdleMs intervals must not spin additional attempts.
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      expect(statsOf(server).revertedAttempts).toBe(1);
+      expect(statsOf(server).cleanSuspensions).toBe(0);
+      expect((await statusOf(server, clientId)).status).toBe(200);
+    } finally {
+      continuationSpy.mockRestore();
+    }
+  });
+
+  it('clamps to idleSuspendMs when it is already shorter than actionParkIdleMs', async () => {
+    state.wakeDispatch = true;
+    state.actionParking = true;
+    state.actionParkIdleMs = 60_000;
+    state.approvalSelections.set(SESSION_ID, { mode: 'default', revision: 0 });
+    mockApprovalTurn();
+
+    const server = await app(true, undefined, true, { idleSuspendMs: 150 });
+    const created = await headers(supertest(server).post('/session'))
+      .send({
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-files/1',
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        approvalMode: 'default',
+        approvalTimeoutMs: 60_000,
+      })
+      .expect(200);
+    const clientId = created.body.clientId as string;
+    const prompt = [{ type: 'text', text: 'write notes' }];
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', clientId)
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      })
+      .expect(202);
+
+    await vi.waitFor(
+      async () => {
+        expect((await statusOf(server, clientId)).status).toBe(404);
+      },
+      { timeout: 3000 },
+    );
+    expect(statsOf(server).cleanSuspensions).toBe(1);
   });
 });

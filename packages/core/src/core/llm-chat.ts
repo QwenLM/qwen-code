@@ -3032,8 +3032,8 @@ export class LlmChat {
     return this.lastPromptTokenCount;
   }
 
-  /** Reads the active route's prompt count without mutating chat or telemetry state. */
-  peekLastPromptTokenCount(): number {
+  /** Reads the active (or last-requested) route's prompt count without mutating chat or telemetry state. */
+  peekLastPromptTokenCount(useLastRoute = false): number {
     if (
       (this.lastPromptTokenCount === 0 &&
         this.tokenCountsByRouteKey.size === 0) ||
@@ -3043,6 +3043,7 @@ export class LlmChat {
     ) {
       return 0;
     }
+    if (useLastRoute) return this.lastPromptTokenCount;
     const routeKey = this.currentRouteKey();
     return routeKey === this.tokenCountsRouteKey
       ? this.lastPromptTokenCount

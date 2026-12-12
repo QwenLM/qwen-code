@@ -395,7 +395,7 @@ const SETTINGS_SCHEMA = {
         label: 'Max Sessions',
         category: 'Advanced',
         requiresRestart: true,
-        default: 32,
+        default: 128,
         minimum: 0,
         description:
           'Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.',
