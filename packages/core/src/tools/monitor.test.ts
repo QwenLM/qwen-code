@@ -101,17 +101,20 @@ function stripLeadingEnvAssignments(command: string): string {
   }
 }
 
+const mockGetShellConfiguration = vi.hoisted(() =>
+  vi.fn<() => import('../utils/shell-utils.js').ShellConfiguration>(() => ({
+    executable: '/bin/bash',
+    argsPrefix: ['-c'],
+    shell: 'bash',
+  })),
+);
 vi.mock('../utils/shell-utils.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../utils/shell-utils.js')>();
 
   return {
     ...actual,
-    getShellConfiguration: () => ({
-      executable: '/bin/bash',
-      argsPrefix: ['-c'],
-      shell: 'bash',
-    }),
+    getShellConfiguration: mockGetShellConfiguration,
     getCommandRoot: (cmd: string) =>
       stripLeadingEnvAssignments(cmd).split(/\s+/)[0],
     splitCommands: (cmd: string) =>
@@ -752,6 +755,52 @@ describe('MonitorTool', () => {
       }
     };
 
+    it.each([
+      { platform: 'win32' as const, detached: false, windowsHide: true },
+      { platform: 'linux' as const, detached: true, windowsHide: false },
+      { platform: 'darwin' as const, detached: true, windowsHide: false },
+    ])('uses the expected spawn options on $platform', async (options) => {
+      const platformSpy = vi
+        .spyOn(process, 'platform', 'get')
+        .mockReturnValue(options.platform);
+      try {
+        await run('tail -f log');
+        expect(mockSpawn).toHaveBeenCalledOnce();
+        const spawnOptions = mockSpawn.mock.calls[0][2];
+        expect(spawnOptions.detached).toBe(options.detached);
+        expect(spawnOptions.windowsHide).toBe(options.windowsHide);
+      } finally {
+        settle(0);
+        platformSpy.mockRestore();
+      }
+    });
+
+    it.each([
+      { shell: 'cmd' as const, verbatim: true },
+      { shell: 'powershell' as const, verbatim: false },
+      { shell: 'bash' as const, verbatim: false },
+    ])('uses the expected argument escaping for $shell', async (options) => {
+      const platformSpy = vi
+        .spyOn(process, 'platform', 'get')
+        .mockReturnValue('win32');
+      mockGetShellConfiguration.mockReturnValue({
+        executable: options.shell,
+        argsPrefix: [],
+        shell: options.shell,
+      });
+      try {
+        await run('node probe.cjs "two words"');
+        expect(mockSpawn).toHaveBeenCalledOnce();
+        expect(mockSpawn.mock.calls[0][2].windowsVerbatimArguments).toBe(
+          options.verbatim,
+        );
+      } finally {
+        settle(0);
+        mockGetShellConfiguration.mockReset();
+        platformSpy.mockRestore();
+      }
+    });
+
     it('spawns a process and returns monitor ID', async () => {
       const result = await runWithCodeModeFields(() =>
         run('tail -f /var/log/app.log', {
@@ -765,7 +814,7 @@ describe('MonitorTool', () => {
         ['-c', 'tail -f /var/log/app.log'],
         expect.objectContaining({
           cwd: '/test/dir',
-          detached: true,
+          detached: process.platform !== 'win32',
         }),
       );
       expect(result.llmContent).toContain('Monitor started');
@@ -948,7 +997,7 @@ describe('MonitorTool', () => {
         ['-c', spawned],
         expect.objectContaining({
           cwd: '/test/dir',
-          detached: true,
+          detached: process.platform !== 'win32',
         }),
       );
       expect(monitorRegistry.getRunning()[0]?.command).toBe(spawned);
