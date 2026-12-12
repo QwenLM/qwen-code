@@ -222,3 +222,43 @@ Web Shell 的 generated-UI owner 改为比较 SDK 公共字段 `version`、`enab
 验证包括全仓 typecheck、完整 OXLint/ESLint、文件行数棘轮、61 项 Live/懒路由测试、7 项真实 hosted wiring 测试、58 项 bundle checker 测试、3 项 SDK 边界测试，以及三份 Web Shell 完整套件共 944 项（使用 Node 26 隔离 localStorage 与单 fork）。合并上游后的 core hook 增量另有 140 项通过，ACP bridge 增量有 1,174 项通过、1 项跳过。真实 bundle 验证另覆盖 5 次冷 daemon/ACP 启动、24 条低频路由、冷 Voice WebSocket 早期错误、Web Shell 与 sandbox CSP、hosted 缺 boot-ID 的 400 与有效 boot-ID 的 200，且这 8 个 daemon 都在 SIGTERM 后以 code 0 退出。浏览器技能详情 E2E 在原超时与无重试下 2/2 通过。最后一次生产修复之后，无方向审计与对抗审计均没有支持 findings，随后又通过了一轮独立无方向审计。
 
 广范围 serve 扫描不冒充全绿：Node 26 默认并发下，第一次运行覆盖 580 个文件、22,785 条测试，其中 14 个文件的 33 条失败、22,685 条通过、67 条跳过。随后在 Node 22、最多 4 个 fork 下重跑这 14 个文件，得到 1,085 条通过、3 个文件中 7 条失败；这 3 个文件又在宿主机隔离环境中以原单测超时完整通过 122 项。所有失败原文均留档，未通过放宽超时或重试掩盖。容器入口实测 `pid=1, pgid=1`；其 Managed 进程组限制与宿主机通过的覆盖结果清晰区分。未验证真实远端模型、音频上游、hosted work-poll 或订阅控制面；macOS 与 Windows 仍未做本地验证。
+
+## 后续 merge-base A/B 与最终加固（2026-12-12，`d5f4526e63c2`）
+
+这是新的实测快照，不改写上文的历史结果。基线是合并提交 `8bb1ca0fa989` 中精确的 `origin/main` parent；被测代码提交为 `fa9a5130c014404c20a1ad880728fff480ddb5af`，包含随后说明的加固修复。两臂均用 Node `26.12.1` 和 `DEV=true npm run bundle` 构建，再在同一 `node:22-bookworm`（Node `22.23.5`）容器中运行计时。源码根和所有包级依赖目录均只读。base bundle 哈希为 `965c603725dc9e9d4ba1f782e281aac95ee1af05ec5740060f02655ac59aa2eb`；当前为 `0b16e1957d7e2377134e8f5b01d7f7381abb8ed2e9733d3de9db901e7864f00d`。
+
+两臂在计时前都通过了启动闭包检查。类型检查只是独立的正确性门禁，不用来证明某个模块必定被懒执行，也不代替静态闭包测量。字节仍逐 chunk 取 `metafile.outputs[entry].bytes`，排除动态与外部 import；预监听闭包由 root、异步 `fast-path-core` 和同进程预监听 `forked-process` 三个独立解析的根组成，不能用嵌套子集合冒充完整闭包。
+
+| 静态面           |                         Base `d5f...` |        代码 head `fa9a...` |                                            差值 |
+| ---------------- | ------------------------------------: | -------------------------: | ----------------------------------------------: |
+| 监听前           | 4,263,673 B / 130 chunks / 648 inputs |    1,957,198 B / 108 / 357 |                         −2,306,475 B（−54.10%） |
+| `run-qwen-serve` |               4,245,844 B / 128 / 646 |    1,939,369 B / 106 / 355 |                         −2,306,475 B（−54.32%） |
+| `core-runtime`   |            11,279,806 B / 209 / 1,584 |        374,771 B / 28 / 99 |                        −10,905,035 B（−96.68%） |
+| `server`         |            23,151,865 B / 425 / 3,049 | 11,448,899 B / 381 / 1,538 |                        −11,702,966 B（−50.55%） |
+| 批量 ACP agent   |            14,927,436 B / 337 / 2,150 | 14,945,972 B / 421 / 2,154 | **+18,536 B（+0.12%；+84 chunks、+4 sources）** |
+
+启动计时执行 6 轮交错 AB/BA。每轮都有隔离 home/workspace，并运行 `serve --port 0`；只有实际状态响应出现 `channelLive: true` 才认定 ready。12 次 `SIGTERM` 退出码全部为 0。容器 namespace 和唯一临时目录防止把另一轮遗留的端口或进程当作本层就绪证据。
+
+| 中位数                                    |                      Base |                  当前代码 |                     差值 |
+| ----------------------------------------- | ------------------------: | ------------------------: | -----------------------: |
+| `processToListenMs`                       |  725.5 ms（范围 701–884） |         578 ms（515–636） | **−147.5 ms（−20.33%）** |
+| `runQwenServeToListenMs`（入口 → listen） |       141.5 ms（135–150） |       190.5 ms（166–251） |    **+49 ms（+34.63%）** |
+| Docker spawn → listen                     | 1,160.5 ms（1,077–7,181） |   1,130.5 ms（962–1,343） |         −30 ms（−2.59%） |
+| listen → 真实 ACP ready                   | 4,624.5 ms（4,427–4,696） | 4,207.5 ms（3,928–4,747） |    **−417 ms（−9.02%）** |
+| Docker spawn → 真实 ACP ready             |  5,746 ms（5,566–11,877） | 5,323.5 ms（5,132–5,810） |  **−422.5 ms（−7.35%）** |
+
+入口就绪回退仍然是显式限定的取舍，不能写成 uniform win：`runQwenServe` 的构造工作向后移动，ACP 底层 chunks 也更多。当前 base 已包含评审期间落入的兄弟改动，因此合并后全部增量不可简单归因于「只改 import」。首轮冷 base 的 spawn/ACP 尖峰样本原样保留，两臂范围同时披露，不删掉不利样本制造速度优势。
+
+### 最终冲突收口与审计证据
+
+合入 `d5f...` 在 ACP dispatch、standalone session 创建和 sub-session 创建上产生了真实的导入冲突。最终同时保留上游的异步 transcript-tail 预加载与本 PR 的规则：daemon 启动时的 core value import 必须来自定义它的叶子模块；纯类型 barrel import 仍只做编译期擦除处理。
+
+两个新叶子只做保真抽取以满足已有棘轮。session displayName/控制字符校验沿用原来的常量、条件顺序和 `InvalidSessionMetadataError` 形态。Workspace agents 的 promise 仍**按 dispatcher 实例**隔离，保留同步 import/create 异常捕获、manager 复用及失败清空重试，核心实现移入 `workspace-agents-lazy.ts`。重型 agent 模块仅通过 `import('./workspace-agents.js')` 触达；`typeof import(...)` 只是编译期类型查询。提交前，agents 的失败重试套件抓到了抽取后相对路径错误，修正路径后该套件 5/5 通过，包括拒绝后的真实第二次加载尝试，没有弱化断言。
+
+`session-control-plane.ts` 现为 **18,359/18,383**，`acp-http/dispatch.ts` 为 **6,741/6,755**；没有提高上限，也没有删除对抗用例。此前四个「变异存活」点现已落实永久见证：预加载 hosted 挂载时 `/not-registered` 仍返回 `404 / Not Found`；成功附着的 Voice handler 若没有自己的 error listener，wrapper 吸收器保留到 close；Memory Import 在 `stop()` 结束后返回 503；直接挂载时若 stop signal 已中止，不枚举 workspace runtime。四个精确变异均 `KILLED`，每次临时变异后用 SHA-256 验证生产源码已恢复。完整 build、全体 workspace/integration typecheck、启动闭包、serve 边界和两处生产棘轮均通过。官方 diff-scoped 测试体积 evaluator 经本地离线 merge-base oracle 求值为 **red 0 / yellow 0 / green 48**；这不是对远端 CI 分类结果的冒名声明。
+
+关键行为复跑包括 Realtime/懒路由/Hosted/memory/session-refresh **313/313**、daemon 启动与 HTTP **2213/2213**、standalone/create-sub/transcript-tail/queued prompt **287/287**、metrics/agent/lazy/memory **81/81**、Memory Import 服务层 **54/54**、SDK daemon 覆盖面 **657/657**，最终 ACP bridge 全套件 **1167/1167**。Web Shell 首轮有一条 5 秒超时；随后原 `DaemonSessionProvider.test.tsx` 完整复跑 **566/566**，相同场景单独复跑也通过，未修改任何超时。
+
+最终 harness 在 `env -i` 隔离环境中驱动真实 `fa9a...` bundle，结果为 `REAL_BUNDLE_VERIFICATION_OK`：5 次 daemon/ACP 冷启动；25 条低频处理器真实回答且没有 Express 默认 404；冷 Voice 业务错误加 1 MiB 1009 与畸形 RSV1 后健康端点仍为 200；Web Shell/sandbox CSP；Hosted 400 → 409 → 200 `ACCEPTING`；Realtime 用量 `[11,20,40]`、预期 ignore reason、零协议错误；**8/8** SIGTERM 均 code 0。直接执行真实产物的 `workspace-agents-lazy.js` 也返回真实 manager、投影函数和相同的复用 runtime。宿主 Node `26.12.1` 冷启动中位数为 649 ms/195 ms，与上述 Docker A/B 口径独立，不能互相替代。
+
+本机额外整仓 scripts 扫描**并非全绿**：6,237 通过、13 个文件中 35 失败、22 跳过。明确原因包括宿主 Python 3.6 不支持 `subprocess(text=)` 和 VM 专用 workload；不能笼统称噪声。原始环境敏感的 release/build-cache/serve-ab 用例，已用只读源码、Node 22 和正确隔离的 Git 环境复跑，目标失败场景均通过，含 current/base 的 serve-ab 对照。该 runner 汇总为 **218/219**，剩一项因刻意未挂 `.git` 而缺少 `ls-tree` 的元数据前提；该项已在普通宿主运行中通过。上述环境检查均不覆盖外部模型服务、远端 Hosted 控制面，也不覆盖 Windows/macOS 原生运行。
