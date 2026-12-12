@@ -6082,7 +6082,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     // Refuse to attribute when a single shell command produced more
     // than one commit (e.g. `git commit -m a && git commit -m b`).
-    // Our singleton has no way to partition the per-file AI
+    // The attribution tracker has no way to partition the per-file AI
     // contribution across the individual commits, so attaching the
     // combined note to HEAD would mis-attribute earlier commits'
     // changes to the last one. Snapshot prompt counters and bail.

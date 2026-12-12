@@ -218,7 +218,7 @@ describe('CommitAttributionService session isolation', () => {
     ).toBeDefined();
   });
 
-  it('shares parent attribution across deriveConfig, tracks startNewSession resets, and supports explicit override', () => {
+  it('shares parent attribution across deriveConfig and tracks startNewSession resets', () => {
     const parent = makeConfig('parent-session', dirA);
     const child = deriveConfig(parent, {});
     const subFile = path.join(dirA, 'subagent.ts');
@@ -239,24 +239,6 @@ describe('CommitAttributionService session isolation', () => {
     expect(
       childAfterReset.getCommitAttributionService().getFileAttribution(subFile),
     ).toBeUndefined();
-
-    const isolatedService = new CommitAttributionService();
-    const isolatedChild = deriveConfig(parent, {
-      getCommitAttributionService: () => isolatedService,
-    });
-    const isolatedFile = path.join(dirA, 'isolated.ts');
-    isolatedChild
-      .getCommitAttributionService()
-      .recordEdit(isolatedFile, null, 'isolated');
-    expect(
-      parent.getCommitAttributionService().getFileAttribution(isolatedFile),
-    ).toBeUndefined();
-    expect(isolatedService.getFileAttribution(isolatedFile)).toBeDefined();
-
-    const protoOnly = Object.create(Config.prototype) as Config;
-    const lazyService = protoOnly.getCommitAttributionService();
-    expect(lazyService).toBeInstanceOf(CommitAttributionService);
-    expect(protoOnly.getCommitAttributionService()).toBe(lazyService);
   });
 
   it('isolates git commit attribution notes and post-commit cleanup across concurrent sessions', async () => {

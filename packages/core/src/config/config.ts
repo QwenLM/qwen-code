@@ -2468,7 +2468,6 @@ export type DerivedConfigOverrides = Partial<
     | 'isOmniEnabled'
     | 'getFileReadCache'
     | 'getFileHistoryService'
-    | 'getCommitAttributionService'
     | 'getToolRegistry'
     | 'getPermissionManager'
     | 'getApprovalMode'
@@ -11998,7 +11997,7 @@ export class Config {
   }
 
   getCommitAttributionService(): CommitAttributionService {
-    return (this.commitAttributionService ??= new CommitAttributionService());
+    return this.commitAttributionService;
   }
 
   getProxy(): string | undefined {
