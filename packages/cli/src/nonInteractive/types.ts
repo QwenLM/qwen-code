@@ -161,6 +161,7 @@ export interface CLISystemMessage {
 
 export interface CLIResultMessageSuccess {
   type: 'result';
+  terminal_reason?: string;
   subtype: 'success';
   uuid: string;
   session_id: string;
@@ -177,6 +178,7 @@ export interface CLIResultMessageSuccess {
 
 export interface CLIResultMessageError {
   type: 'result';
+  terminal_reason?: string;
   subtype: 'error_max_turns' | 'error_during_execution';
   uuid: string;
   session_id: string;

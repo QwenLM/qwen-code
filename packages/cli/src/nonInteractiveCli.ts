@@ -16,6 +16,8 @@ import {
   type AgentLoopToolExecutor,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import type { SendMessageOptions } from '@qwen-code/qwen-code-core/core/client.js';
+import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js';
+import { isContextLengthExceededError } from '@qwen-code/qwen-code-core/utils/contextLengthError.js';
 import type { CompletedToolCall } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { WorkflowRunHandle } from '@qwen-code/qwen-code-core/agents/runtime/workflow-runner.js';
 
@@ -87,7 +89,12 @@ import {
   getActiveInteractionSpan,
   buildGoalContinuationParts,
 } from '@qwen-code/qwen-code-core';
-import type { Content, Part, PartListUnion } from '@google/genai';
+import {
+  FinishReason,
+  type Content,
+  type Part,
+  type PartListUnion,
+} from '@google/genai';
 import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
 import type { JsonOutputAdapterInterface } from './nonInteractive/io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
@@ -600,6 +607,7 @@ export async function runNonInteractive(
       ).finally(() => clearTimeout(oneShotMemoryWindowTimer));
     };
     let resultEmitted = false;
+    let modelErrorReason: 'prompt_too_long' | 'api_error' | undefined;
     const emitResult = async (
       result: Parameters<JsonOutputAdapterInterface['emitResult']>[0],
     ): Promise<void> => {
@@ -1888,6 +1896,7 @@ export async function runNonInteractive(
       let plainTextPreview = '';
       const PLAIN_TEXT_PREVIEW_LIMIT = 200;
       let loopDetected = false;
+      let terminalReason: string | undefined;
       let loopDetectedMessage = formatLoopDetectedMessage(undefined);
 
       // Shared terminal block for the structured-output success
@@ -1959,6 +1968,7 @@ export async function runNonInteractive(
           usage,
           stats,
           structuredResult: structuredSubmission,
+          terminalReason: 'completed',
         });
         return 0;
       };
@@ -1999,6 +2009,7 @@ export async function runNonInteractive(
           apiDurationMs: totalApiDurationMs,
           numTurns: turnCount,
           errorMessage: loopDetectedMessage,
+          terminalReason: 'loop_detected',
           usage,
           stats,
         });
@@ -2303,6 +2314,12 @@ export async function runNonInteractive(
                 loopDetected = true;
               }
               if (event.type === LlmEventType.Error) {
+                modelErrorReason = isContextLengthExceededError(
+                  getStructuredErrorCause(event.value.error) ??
+                    event.value.error,
+                )
+                  ? 'prompt_too_long'
+                  : 'api_error';
                 const errorText = parseAndFormatApiError(
                   event.value.error,
                   config.getContentGeneratorConfig()?.authType,
@@ -2603,6 +2620,7 @@ export async function runNonInteractive(
           isFirstTurn = false;
           shouldFinalizeTurn = true;
         } else {
+          let finishReason: FinishReason | undefined;
           const result = await runOnSharedLoop(
             {
               parts: currentMessages[0]?.parts || [],
@@ -2631,10 +2649,28 @@ export async function runNonInteractive(
                 isFirstTurn = false;
                 isFirstGoalSegment = false;
               },
-              onEvent: (event) => modTurn?.saw(event),
+              onEvent: (event) => {
+                if (event.type === LlmEventType.Finished) {
+                  finishReason = event.value.reason;
+                } else if (
+                  event.type === LlmEventType.Retry ||
+                  event.type === LlmEventType.ModelFallback
+                ) {
+                  finishReason = undefined;
+                }
+                modTurn?.saw(event);
+              },
               tracksPreview: true,
             },
           );
+          terminalReason =
+            result.reason !== 'completed'
+              ? result.reason
+              : finishReason === FinishReason.SAFETY
+                ? 'model_refusal'
+                : finishReason === FinishReason.MAX_TOKENS
+                  ? 'max_tokens'
+                  : 'completed';
           switch (result.reason) {
             case 'surface_ended':
               // Awaited, so the run's finally closes the Mods after it.
@@ -3184,6 +3220,7 @@ export async function runNonInteractive(
             });
             await emitResult({
               isError: true,
+              terminalReason: 'structured_output_missing',
               durationMs: Date.now() - startTime,
               apiDurationMs: totalApiDurationMs,
               numTurns: turnCount,
@@ -3196,6 +3233,7 @@ export async function runNonInteractive(
 
           await emitResult({
             isError: false,
+            terminalReason,
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
@@ -3301,6 +3339,11 @@ export async function runNonInteractive(
           // and continue to the exit handler.
           await emitResult({
             isError: true,
+            terminalReason: budgetExceeded
+              ? 'budget_exceeded'
+              : abortController.signal.aborted
+                ? 'cancelled'
+                : (modelErrorReason ?? 'execution_error'),
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,

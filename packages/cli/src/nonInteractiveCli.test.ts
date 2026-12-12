@@ -61,7 +61,7 @@ import {
   LlmClient,
 } from '@qwen-code/qwen-code-core';
 import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
-import type { Content, Part } from '@google/genai';
+import { FinishReason, type Content, type Part } from '@google/genai';
 import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { LoopEventBus } from '@qwen-code/qwen-code-core/event-bus/bus.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
@@ -2756,62 +2756,66 @@ describe('runNonInteractive', () => {
     });
   });
 
-  it('ends the turn on a tool hook stop and keeps the results in history', async () => {
-    useSharedLoopWithModToolHooks();
-    setupMetricsMock();
-    const parts = [
-      {
-        functionResponse: {
-          id: 'hook-stop-call',
-          name: 'read_file',
-          response: { output: 'read' },
-        },
-      },
-    ];
-    mockCoreExecuteToolCall.mockResolvedValue({
-      callId: 'hook-stop-call',
-      responseParts: parts,
-      resultDisplay: 'read',
-      error: undefined,
-      errorType: undefined,
-      hookStopReason: 'budget spent',
-    });
-    mockLlmClient.sendMessageStream.mockImplementation(() =>
-      createStreamFromEvents([
-        {
-          type: LlmEventType.ToolCallRequest,
-          value: {
-            callId: 'hook-stop-call',
-            name: 'read_file',
-            args: {},
-            isClientInitiated: false,
-            prompt_id: 'hook-stop',
+  it.each([OutputFormat.TEXT, OutputFormat.JSON])(
+    'ends the turn on a tool hook stop and keeps the results in history (%s)',
+    async (format) => {
+      useSharedLoopWithModToolHooks();
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
+      setupMetricsMock();
+      const id = 'hook-stop-call';
+      const name = 'read_file';
+      const response = { output: 'read' };
+      const parts = [{ functionResponse: { id, name, response } }];
+      mockCoreExecuteToolCall.mockResolvedValue({
+        callId: id,
+        responseParts: parts,
+        resultDisplay: 'read',
+        error: undefined,
+        errorType: undefined,
+        hookStopReason: 'budget spent',
+      });
+      mockLlmClient.sendMessageStream.mockImplementation(() =>
+        createStreamFromEvents([
+          {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: id,
+              name,
+              args: {},
+              isClientInitiated: false,
+              prompt_id: 'hook-stop',
+            },
           },
-        },
-      ]),
-    );
+        ]),
+      );
 
-    const exitCode = await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'read it',
-      'hook-stop',
-    );
+      const exitCode = await runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'read it',
+        'hook-stop',
+      );
 
-    expect(exitCode).toBe(0);
-    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
-    expect(mockLlmClient.addHistory).toHaveBeenCalledWith({
-      role: 'user',
-      parts: [
-        expect.objectContaining({
-          functionResponse: expect.objectContaining({ id: 'hook-stop-call' }),
-        }),
-      ],
-    });
-    expect(processStderrSpy).toHaveBeenCalledWith(
-      'A hook stopped the turn: budget spent\n',
-    );
-  });
+      expect(exitCode).toBe(0);
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
+      expect(mockLlmClient.addHistory).toHaveBeenCalledWith({
+        role: 'user',
+        parts,
+      });
+      if (format === OutputFormat.TEXT) {
+        expect(processStderrSpy).toHaveBeenCalledWith(
+          'A hook stopped the turn: budget spent\n',
+        );
+      } else {
+        expect(
+          JSON.parse(String(processStdoutSpy.mock.calls.at(-1)?.[0])).at(-1),
+        ).toMatchObject({
+          terminal_reason: 'hook_stopped',
+          is_error: false,
+        });
+      }
+    },
+  );
 
   it('streams Goal state changes that happen while a headless turn settles', async () => {
     useSharedLoopWithModToolHooks();
@@ -9807,46 +9811,67 @@ describe('runNonInteractive', () => {
     expect(errorOutput).toContain('Incorrect API key provided');
   });
 
-  it('fails stream-json runs when the model stream emits an API error', async () => {
-    (mockConfig.getOutputFormat as Mock).mockReturnValue(
-      OutputFormat.STREAM_JSON,
-    );
-    setupMetricsMock();
-    const apiErrorEvent: ServerLlmStreamEvent = {
-      type: LlmEventType.Error,
-      value: {
-        error: {
-          message: '429 Too Many Requests',
-          status: 429,
-        },
-      },
-    };
-    mockLlmClient.sendMessageStream.mockReturnValue(
-      createStreamFromEvents([apiErrorEvent]),
-    );
+  it.each([
+    [FinishReason.STOP, 'completed'],
+    [FinishReason.SAFETY, 'model_refusal'],
+  ] as const)(
+    'reports a %s finish in JSON results',
+    async (reason, expected) => {
+      setupMetricsMock();
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
+      mockLlmClient.sendMessageStream.mockReturnValue(
+        createStreamFromEvents([
+          {
+            type: LlmEventType.Finished,
+            value: { reason, usageMetadata: undefined },
+          },
+        ]),
+      );
+      await runNonInteractive(mockConfig, mockSettings, 'Test', 'finish');
+      expect(
+        JSON.parse(String(processStdoutSpy.mock.calls.at(-1)?.[0])).at(-1),
+      ).toMatchObject({
+        terminal_reason: expected,
+        is_error: false,
+      });
+    },
+  );
 
-    await expect(
-      runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'Test input',
-        'prompt-id-stream-api-error',
-      ),
-    ).rejects.toBeInstanceOf(AlreadyReportedError);
+  it.each([
+    [429, '429 Too Many Requests', 'api_error'],
+    [400, 'maximum context length exceeded', 'prompt_too_long'],
+  ] as const)(
+    'fails stream-json runs when the model stream emits an API error (%s)',
+    async (status, message, expected) => {
+      (mockConfig.getOutputFormat as Mock).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      setupMetricsMock();
+      mockLlmClient.sendMessageStream.mockReturnValue(
+        createStreamFromEvents([
+          { type: LlmEventType.Error, value: { error: { message, status } } },
+        ]),
+      );
 
-    const messages = processStdoutSpy.mock.calls
-      .map((call) => String(call[0]).trim())
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { [key: string]: unknown });
-    const results = messages.filter((message) => message['type'] === 'result');
+      await expect(
+        runNonInteractive(mockConfig, mockSettings, 'Test input', 'api-error'),
+      ).rejects.toBeInstanceOf(AlreadyReportedError);
 
-    expect(results).toHaveLength(1);
-    expect(results[0]).toMatchObject({
-      subtype: 'error_during_execution',
-      is_error: true,
-      error: { message: expect.stringContaining('429 Too Many Requests') },
-    });
-  });
+      const results = processStdoutSpy.mock.calls
+        .map((call) => String(call[0]).trim())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { [key: string]: unknown })
+        .filter((message) => message['type'] === 'result');
+
+      expect(results).toHaveLength(1);
+      expect(results[0]).toMatchObject({
+        subtype: 'error_during_execution',
+        is_error: true,
+        terminal_reason: expected,
+        error: { message: expect.stringContaining(message) },
+      });
+    },
+  );
 
   it('does not double-wrap or double-format an API error in non-interactive mode', async () => {
     // Regression test for the bug where a 4xx error event flowed through
