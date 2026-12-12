@@ -299,6 +299,7 @@ describe('createManagedTrajectoryTranscriptClient', () => {
   it.each([
     ['invalid_message_cursor', 'invalid_transcript_cursor'],
     ['cursor_expired', 'invalid_transcript_cursor'],
+    ['message_projection_changed', 'invalid_transcript_cursor'],
     ['message_projection_pending', 'transcript_projection_pending'],
   ])('maps %s onto the window failure code %s', async (code, expected) => {
     const failure = Object.assign(new Error('read failed'), { code });
@@ -553,6 +554,83 @@ describe('tool timing join', () => {
     const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
     const tool = trajectory.rows.find((row) => row.kind === 'tool');
     expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(7);
+  });
+
+  it('stops walking once every call is covered even if more pages exist', async () => {
+    const listActivity = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolsPage([measured('call-other', '5')], {
+          hasMore: true,
+          nextCursor: 'page-2',
+        }),
+      )
+      .mockResolvedValueOnce(
+        toolsPage([measured('call-1', '7')], {
+          hasMore: true,
+          nextCursor: 'page-3',
+        }),
+      );
+    const page = await readPageWithTimings(listActivity);
+    expect(listActivity).toHaveBeenCalledTimes(2);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(7);
+  });
+
+  it('places each timing frame right after its own tool when a page carries four', async () => {
+    const events: ManagedAgentSessionEvent[] = [];
+    const items = [];
+    for (let k = 0; k < 4; k += 1) {
+      const callId = `call-${k}`;
+      events.push(
+        event(10 + k * 3, 'tool_requested', {
+          toolCallId: callId,
+          toolName: 'read_file',
+          status: 'pending',
+        }),
+        event(11 + k * 3, 'tool_started', {
+          toolCallId: callId,
+          toolName: 'read_file',
+          status: 'in_progress',
+        }),
+        event(12 + k * 3, 'tool_completed', {
+          toolCallId: callId,
+          toolName: 'read_file',
+          status: 'completed',
+        }),
+      );
+      items.push(measured(callId, String((k + 1) * 10)));
+    }
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+        listActivity: vi.fn(async () => toolsPage(items)),
+      }),
+      REQUEST,
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const entries = projectTrajectoryWindow(page.events);
+    expect(entries).toHaveLength(8);
+    for (let k = 0; k < 4; k += 1) {
+      const blockEntry = entries[k * 2]!;
+      const timingEntry = entries[k * 2 + 1]!;
+      expect(blockEntry.kind).toBe('block');
+      expect(
+        blockEntry.kind === 'block' &&
+          blockEntry.block.kind === 'tool' &&
+          blockEntry.block.toolCallId,
+      ).toBe(`call-${k}`);
+      expect(timingEntry.kind).toBe('timing');
+      expect(timingEntry.kind === 'timing' && timingEntry.timing.callId).toBe(
+        `call-${k}`,
+      );
+      expect(
+        timingEntry.kind === 'timing' && timingEntry.timing.durationMs,
+      ).toBe((k + 1) * 10);
+    }
   });
 
   it('stops at the page budget even when calls remain uncovered', async () => {

@@ -298,14 +298,17 @@ describe('managed trajectory real link', () => {
           res.end(JSON.stringify(payload));
         };
         if (url === `${PREFIX}/transcript/query`) {
+          // The real route's @Valid @Min(1) @Max(100) rejects out-of-range
+          // limits before the service sees them (ApiExceptionHandler →
+          // 400 invalid_request); mirror that, not the internal check.
           if (
             typeof parsed.limit === 'number' &&
             (parsed.limit < 1 || parsed.limit > 100)
           ) {
             json(400, {
               error: {
-                code: 'invalid_limit',
-                message: 'Limit must be between 1 and 100.',
+                code: 'invalid_request',
+                message: 'The request body is invalid.',
               },
             });
             return;
@@ -456,7 +459,7 @@ describe('managed trajectory real link', () => {
   it('keeps reads legal under the server page cap', async () => {
     await expect(
       provider().getTranscript(SESS, { ...REQUEST, limit: 250 }),
-    ).rejects.toMatchObject({ code: 'invalid_limit' });
+    ).rejects.toMatchObject({ code: 'invalid_request' });
   }, 5_000);
 
   it('settles live tool overlays from one activity read through the real store', async () => {

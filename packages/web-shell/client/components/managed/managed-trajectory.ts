@@ -428,7 +428,11 @@ async function readManagedTrajectoryPage(
  */
 function transcriptReadError(error: unknown): unknown {
   const code = isRecord(error) ? error['code'] : undefined;
-  if (code === 'invalid_message_cursor' || code === 'cursor_expired') {
+  if (
+    code === 'invalid_message_cursor' ||
+    code === 'cursor_expired' ||
+    code === 'message_projection_changed'
+  ) {
     return Object.assign(new Error('Managed transcript cursor expired.'), {
       body: { code: 'invalid_transcript_cursor' },
     });
