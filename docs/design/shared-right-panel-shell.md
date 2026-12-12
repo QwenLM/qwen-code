@@ -295,3 +295,13 @@ change):
   Daemon (initiative follow-up, not S1).
 - S6 may retire the dialog once the tab reaches parity; the unused
   `ManagedToolResultPanel` export is left for that slice to decide.
+- Integration follow-up (after S6 lands, per the S1→S6 merge batch order):
+  replace `ManagedToolResultsTab`'s reader orchestration with S6's embeddable
+  `ManagedToolResultContent` (same props, `onClose` omitted so the shell's tab
+  close is the only close affordance), deleting the duplicated
+  list/selection/paging/refresh logic. Until S6 merges, S1 keeps its own tab
+  body so this PR does not depend on an unmerged slice. Verified against S6
+  head `889b096b7f8`: the content component keeps the refresh row, the summary,
+  and the `data-managed-output-bytes` anchor the E2E asserts; S1's existing
+  imports (`ManagedArtifactContent`, `ManagedToolResultSummary`) remain valid
+  there.
