@@ -73,6 +73,18 @@ const criticalMount: DaemonDiskSpaceMountSnapshot = {
   critExitInodes: null,
 };
 
+// Warning-level reading on the same mount: inside [critExit, warnEnter), which
+// is what the producer emits alongside a `daemon_disk_low` row.
+const lowMount: DaemonDiskSpaceMountSnapshot = {
+  ...criticalMount,
+  level: 'warning',
+  reason: 'bytes',
+  freeBytes: 2.1 * GIB,
+  freeRatio: (2.1 * GIB) / (200 * GIB),
+};
+
+const LOW_DISK_ISSUE_MESSAGE = 'Disk space low on /home/dev (2.1 GB free).';
+
 // Post-recovery reading above warnExitBytes (6 GiB) on the same 200 GiB mount,
 // matching what the real disk-space monitor emits once free space recovers.
 const healthyMount: DaemonDiskSpaceMountSnapshot = {
@@ -163,6 +175,33 @@ function fullWithCriticalDisk(generatedAt: string) {
         level: 'critical',
         sampledAtMs: Date.parse('2026-12-11T08:00:00.000Z'),
         mounts: [criticalMount],
+      },
+    },
+  };
+}
+
+// A full report whose warning row and warning snapshot come from one reading,
+// so the pair is one the producer can actually emit.
+function fullWithLowDisk(generatedAt: string) {
+  return {
+    ...baseReport,
+    detail: 'full',
+    generatedAt,
+    status: 'warning',
+    issues: [
+      {
+        code: 'daemon_disk_low',
+        severity: 'warning',
+        message: LOW_DISK_ISSUE_MESSAGE,
+      },
+    ],
+    runtime: {
+      ...baseReport.runtime,
+      diskSpace: {
+        enabled: true,
+        level: 'warning',
+        sampledAtMs: Date.parse('2026-12-11T08:00:00.000Z'),
+        mounts: [lowMount],
       },
     },
   };
@@ -286,7 +325,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     expect(badge()).toBe('Error');
   });
 
-  it('still clears a stale disk row when disk monitoring is disabled', async () => {
+  it('still clears a stale disk row when the daemon reports no disk monitor', async () => {
     const writeText = vi.fn(async () => undefined);
     const originalClipboard = navigator.clipboard;
     Object.defineProperty(navigator, 'clipboard', {
@@ -299,13 +338,18 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
         loading: false,
         error: undefined,
       };
+      // A daemon without a disk monitor omits `runtime.diskSpace` entirely; a
+      // live monitor always reports `enabled: true`. This is the shape the
+      // producer actually emits, so treating "absent" as retain would red here.
+      const runtimeWithoutDisk = { ...baseReport.runtime };
+      delete runtimeWithoutDisk.diskSpace;
+      expect('diskSpace' in runtimeWithoutDisk).toBe(false);
       summaryState = {
-        report: summaryWithDisk('2026-12-11T08:04:00.000Z', {
-          enabled: false,
-          level: 'ok',
-          sampledAtMs: 0,
-          mounts: [],
-        }),
+        report: {
+          ...baseReport,
+          generatedAt: '2026-12-11T08:04:00.000Z',
+          runtime: runtimeWithoutDisk,
+        },
         loading: false,
         error: undefined,
       };
@@ -555,21 +599,10 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
       container = null;
       writeText.mockClear();
 
-      const oldWarnMessage = 'Disk space low on /home/dev (2.1 GB free).';
       const partialCritMessage =
         'Disk space critically low on /home/dev (420 MB free).';
       fullState = {
-        report: {
-          ...fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
-          status: 'warning',
-          issues: [
-            {
-              code: 'daemon_disk_low',
-              severity: 'warning',
-              message: oldWarnMessage,
-            },
-          ],
-        },
+        report: fullWithLowDisk('2026-12-11T08:00:00.000Z'),
         loading: false,
         error: undefined,
       };
@@ -602,7 +635,153 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
       });
       const partialCopied = (writeText.mock.calls[0] as unknown as [string])[0];
       expect(partialCopied).toContain(partialCritMessage);
-      expect(partialCopied).not.toContain(oldWarnMessage);
+      expect(partialCopied).not.toContain(LOW_DISK_ISSUE_MESSAGE);
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it('keeps a cached critical row when an incomplete tick only resolves a warning', () => {
+    // The first tick read /tmp (warning) but never re-read the critical device.
+    // Which mount happened to be read first must not downgrade the alert.
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryWithDisk('2026-12-11T08:01:00.000Z', {
+          enabled: true,
+          level: 'warning',
+          sampledAtMs: 0,
+          mounts: [lowMount],
+        }),
+        status: 'warning',
+        issues: [
+          {
+            code: 'daemon_disk_low',
+            severity: 'warning',
+            message: LOW_DISK_ISSUE_MESSAGE,
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).toContain(DISK_ISSUE_MESSAGE);
+    expect(badge()).toBe('Error');
+  });
+
+  it('does not duplicate a cached non-disk row that the fresher summary re-derives', () => {
+    // Only disk rows survive an unsampled disk snapshot; every other
+    // summary-rederived row must still be replaced, not kept alongside its
+    // fresher counterpart.
+    const stalePermissions = {
+      code: 'pending_permissions',
+      severity: 'warning',
+      message: '9 permission requests waiting',
+    };
+    const freshPermissions = {
+      code: 'pending_permissions',
+      severity: 'warning',
+      message: '1 permission request waiting',
+    };
+    fullState = {
+      report: {
+        ...fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+        issues: [criticalDiskIssue, stalePermissions],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryWithDisk('2026-12-11T08:01:00.000Z', {
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          mounts: [],
+        }),
+        issues: [freshPermissions],
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    const text = container!.textContent ?? '';
+    expect(text).toContain(DISK_ISSUE_MESSAGE);
+    expect(text).toContain(freshPermissions.message);
+    expect(text).not.toContain(stalePermissions.message);
+  });
+
+  it('drops a resolved overload row from the export when load admission is disabled', async () => {
+    const writeText = vi.fn(async () => undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      fullState = {
+        report: {
+          ...fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+          issues: [criticalDiskIssue, overloadIssue],
+        },
+        loading: false,
+        error: undefined,
+      };
+      summaryState = {
+        report: {
+          ...summaryWithDisk('2026-12-11T08:01:00.000Z', {
+            enabled: true,
+            level: 'ok',
+            sampledAtMs: 0,
+            mounts: [],
+          }),
+          runtime: {
+            ...baseReport.runtime,
+            diskSpace: {
+              enabled: true,
+              level: 'ok',
+              sampledAtMs: 0,
+              mounts: [],
+            },
+            // Opted out: sampledAtMs stays 0 forever, yet this IS recovery
+            // evidence for the retained overload row.
+            loadAdmission: {
+              enabled: false,
+              overloaded: false,
+              reason: null,
+              loadRatio: 0,
+              eventLoopLagP99Ms: 0,
+              sampledAtMs: 0,
+            },
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+
+      mountDialog();
+      await act(async () => {
+        container!
+          .querySelector<HTMLButtonElement>('[data-daemon-copy-diagnostics]')!
+          .click();
+        await Promise.resolve();
+      });
+      const copied = (writeText.mock.calls[0] as unknown as [string])[0];
+      expect(copied).not.toContain(OVERLOAD_ISSUE_MESSAGE);
+      // The unsampled disk row is still retained by the same export gate.
+      expect(copied).toContain(DISK_ISSUE_MESSAGE);
     } finally {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,

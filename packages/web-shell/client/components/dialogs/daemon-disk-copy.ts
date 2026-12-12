@@ -64,10 +64,11 @@ function ltr(value: string): string {
 }
 
 export function formatDiskBytes(bytes: number): string {
-  // One compact alert formatter shared by the sidebar strip, diagnostic card,
-  // Runtime disk row, and copied text (1 decimal GB, rounded MB). Its precision
-  // intentionally differs from DaemonStatusDialog's chart-oriented
-  // `formatBytes` (2 decimal GB, 1 decimal MB) used for memory figures.
+  // Compact alert formatter for the sidebar strip, diagnostic card, Runtime disk
+  // row, and the card's copied text (1 decimal GB, rounded MB). Two surfaces
+  // deliberately do NOT use it: the memory chart's `formatBytes`
+  // (daemon-status-format.ts) and the toolbar diagnostics export
+  // (daemon-status-export.ts), which prints IEC binary units for every figure.
   const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
   if (safe >= 1024 ** 4) return `${(safe / 1024 ** 4).toFixed(1)} TB`;
   if (safe >= 1024 ** 3) return `${(safe / 1024 ** 3).toFixed(1)} GB`;
@@ -505,29 +506,44 @@ export function formatDiskDiagnosticsText(
     snapshot.sampledAtMs,
     ...snapshot.mounts.map((m) => m.sampledAtMs ?? 0),
   );
+  // The attempt clock advances even when every probe fails, so a tick that
+  // carried every device cannot paste as a freshly sampled one.
+  const tickAtMs = snapshot.tickSampledAtMs ?? newestReading;
   const sampledAtLine =
-    snapshot.sampledAtMs > 0 && newestReading > snapshot.sampledAtMs
-      ? `Sampled at: ${new Date(newestReading).toISOString()} (last complete: ${new Date(snapshot.sampledAtMs).toISOString()})`
-      : snapshot.sampledAtMs > 0
-        ? `Sampled at: ${new Date(snapshot.sampledAtMs).toISOString()}`
-        : newestReading > 0
-          ? `Sampled at: ${new Date(newestReading).toISOString()} (partial sample)`
-          : 'Sampled at: pending';
+    newestReading === 0
+      ? 'Sampled at: pending'
+      : tickAtMs > newestReading
+        ? `Sampled at: ${new Date(newestReading).toISOString()} (no reading since; last attempt ${new Date(tickAtMs).toISOString()})`
+        : snapshot.sampledAtMs > 0 && newestReading > snapshot.sampledAtMs
+          ? `Sampled at: ${new Date(newestReading).toISOString()} (last complete: ${new Date(snapshot.sampledAtMs).toISOString()})`
+          : snapshot.sampledAtMs > 0
+            ? `Sampled at: ${new Date(newestReading).toISOString()}`
+            : `Sampled at: ${new Date(newestReading).toISOString()} (partial sample)`;
   const lines = [
     `Daemon disk space diagnostics (${snapshot.level})`,
     sampledAtLine,
   ];
   for (const mount of snapshot.mounts) {
     const bytesLine = `${formatDiskBytes(mount.freeBytes)} / ${formatDiskBytes(mount.totalBytes)} (${formatPercent(mount.freeRatio)})`;
+    // Inode figures older than this row's own byte figures: the bytes were
+    // re-read while the inode counts were carried.
+    const inodeAge =
+      mount.inodesSampledAtMs !== undefined &&
+      mount.sampledAtMs !== undefined &&
+      mount.inodesSampledAtMs < mount.sampledAtMs
+        ? ` [inodes last read: ${new Date(mount.inodesSampledAtMs).toISOString()}]`
+        : '';
     const inodeLine =
       mount.freeInodes !== null &&
       mount.totalInodes !== null &&
       mount.freeInodeRatio !== null
-        ? `, inodes ${mount.freeInodes} / ${mount.totalInodes} (${formatPercent(mount.freeInodeRatio)})`
+        ? `, inodes ${mount.freeInodes} / ${mount.totalInodes} (${formatPercent(mount.freeInodeRatio)})${inodeAge}`
         : '';
     const roles = mount.roles.join(', ');
+    // Compare against the attempt clock, not the newest reading: on a tick that
+    // carried every device all stamps equal the sentinel, yet nothing is fresh.
     const readingAge =
-      mount.sampledAtMs !== undefined && mount.sampledAtMs < newestReading
+      mount.sampledAtMs !== undefined && mount.sampledAtMs < tickAtMs
         ? ` [last real reading: ${new Date(mount.sampledAtMs).toISOString()}]`
         : '';
     lines.push(

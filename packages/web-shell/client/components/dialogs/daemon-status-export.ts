@@ -630,8 +630,21 @@ export function formatDaemonDiagnosticsSummary({
       // lands; that is not a measured host with no mounts.
       lines.push('  Level: not yet sampled');
     } else {
+      // Same freshness evidence the disk card prints: a tick that carried every
+      // device must not export as a freshly sampled one.
+      const newestReading = Math.max(
+        diskSpace.sampledAtMs,
+        ...diskSpace.mounts.map((m) => m.sampledAtMs ?? 0),
+      );
+      const tickAtMs = diskSpace.tickSampledAtMs ?? newestReading;
       const partialSuffix =
-        diskSpace.sampledAtMs === 0 ? ' (partial sample)' : '';
+        tickAtMs > newestReading
+          ? ` (no reading since ${new Date(newestReading).toISOString()}; last attempt ${new Date(tickAtMs).toISOString()})`
+          : diskSpace.sampledAtMs === 0
+            ? ' (partial sample)'
+            : diskSpace.sampledAtMs < newestReading
+              ? ` (last complete ${new Date(diskSpace.sampledAtMs).toISOString()})`
+              : '';
       lines.push(
         `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}${partialSuffix}`,
       );
@@ -642,14 +655,24 @@ export function formatDaemonDiagnosticsSummary({
             : 'n/a';
         // A mount flagged `inodes` / `both` trips on inode exhaustion, so the
         // byte figures alone do not explain the warning.
+        const inodeAge =
+          mount.inodesSampledAtMs !== undefined &&
+          mount.sampledAtMs !== undefined &&
+          mount.inodesSampledAtMs < mount.sampledAtMs
+            ? ` [inodes last read ${new Date(mount.inodesSampledAtMs).toISOString()}]`
+            : '';
         const inodeText =
           mount.freeInodes !== null &&
           mount.totalInodes !== null &&
           mount.freeInodeRatio !== null
-            ? `, inodes=${mount.freeInodes}/${mount.totalInodes} (${(mount.freeInodeRatio * 100).toFixed(1)}%)`
+            ? `, inodes=${mount.freeInodes}/${mount.totalInodes} (${(mount.freeInodeRatio * 100).toFixed(1)}%)${inodeAge}`
+            : '';
+        const carriedAge =
+          mount.sampledAtMs !== undefined && mount.sampledAtMs < tickAtMs
+            ? ` [last real reading ${new Date(mount.sampledAtMs).toISOString()}]`
             : '';
         lines.push(
-          `  - ${redactDiagnosticText(mount.probePath)} [${mount.level}]: free=${freeText}${inodeText}${mount.reason ? ` (${mount.reason})` : ''}`,
+          `  - ${redactDiagnosticText(mount.probePath)} [${mount.level}]${carriedAge}: free=${freeText}${inodeText}${mount.reason ? ` (${mount.reason})` : ''}`,
         );
       }
     }
