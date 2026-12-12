@@ -507,6 +507,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/title/suggest',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/title/suggest',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/mod-row',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/mod-row',
@@ -1105,6 +1111,15 @@ function computeDaemonTelemetryRoute(
     return {
       route: 'GET /workspaces/:workspace/session/:id/transcript',
       sessionId: decodePathSegment(workspaceTranscript[1]),
+    };
+  }
+  const workspaceTitleSuggest = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/title\/suggest$/,
+  );
+  if (workspaceTitleSuggest?.[1] && method === 'POST') {
+    return {
+      route: 'POST /workspaces/:workspace/session/:id/title/suggest',
+      sessionId: decodePathSegment(workspaceTitleSuggest[1]),
     };
   }
   const workspaceTurnIndex = path.match(
