@@ -258,17 +258,18 @@ def summarize(event, days, rules, get):
                     incomplete += 1
                 else:
                     seconds = max(elapsed(run["created_at"], latest[key]["completed_at"]) for key in REQUIRED)
-                    if integration == {"success"}:
+                    units_ran = all(
+                        step_results(latest[name]).get("Run tests and generate reports") == "success"
+                        for name in SHARDS
+                    )
+                    if integration == {"success"} and units_ran:
                         gate.append(seconds)
                         gate_days.add(day)
                     elif integration == {"skipped"}:
                         skipped += 1
                         # Only an isolated workspace runs Build but skips the
                         # CLI bundle check. A green unit job can also be a no-op.
-                        if steps.get("Check serve fast-path bundle closure") == "skipped" and all(
-                            step_results(latest[name]).get("Run tests and generate reports") == "success"
-                            for name in SHARDS
-                        ):
+                        if units_ran and steps.get("Check serve fast-path bundle closure") == "skipped":
                             scoped.append(seconds)
                     else:
                         incomplete += 1

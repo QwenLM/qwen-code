@@ -77,7 +77,7 @@ def cache_note(text):
 hit = cache_note('core=1 cli=0 web-shell=1')
 for invalid in ([], [hit, hit], [cache_note('')], [cache_note('core=1 cli=2 web-shell=1')], [cache_note(hit['message'] + ' extra')]):
     assert m['workspace_cache']({'check_run_url': 'checks/3'}, lambda _: invalid) is None
-def get(path):
+def get(path, skip_unit=False):
     if path == 'rules/branches/main':
         return []
     if 'workflows/' in path:
@@ -112,7 +112,8 @@ def get(path):
             if scoped:
                 job['steps'].append(dict(name='Check serve fast-path bundle closure', conclusion='skipped'))
         if name in m['SHARDS']:
-            job['steps'] = [dict(name='Run tests and generate reports', conclusion='success')]
+            skipped = skip_unit and name == sorted(m['SHARDS'])[1]
+            job['steps'] = [dict(name='Run tests and generate reports', conclusion='skipped' if skipped else 'success')]
         if name in m['NO_AK']:
             job['steps'] = [dict(name='Run required no-AK integration gate',
                                  conclusion='skipped' if scoped or '/runs/2/' in path else 'success')]
@@ -133,11 +134,16 @@ def get(path):
         jobs.append(job)
     return dict(total_count=len(jobs), jobs=jobs)
 m['report'](date(2026,12,10), get)
+print('## Skipped unit step')
+m['summarize']('pull_request', ['2026-12-09'], set(), lambda path: get(path, skip_unit=True))
 `,
       ],
       { cwd: root, encoding: 'utf8' },
     );
-    const [pr, push] = output.split('## push');
+    const [report, skipped] = output.split('## Skipped unit step');
+    expect(skipped).not.toContain('Full PR required CI');
+    expect(skipped).toContain('Incomplete or failed gate samples: 2');
+    const [pr, push] = report.split('## push');
     expect(pr).toContain('15-minute target missed');
     expect(pr).toContain('1 / 15.00 / 15.00');
     expect(pr).toContain('Excluded 2 due to');
