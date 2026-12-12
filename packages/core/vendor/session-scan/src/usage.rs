@@ -4440,6 +4440,45 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn missing_partition_slot_falls_back_rather_than_merging_partial_counts() {
+        let part = |calls: f64| UsageFileResult::Ok {
+            idx: 0,
+            header: UsageHeader {
+                session_id: "sess-missing-slot".to_string(),
+                cwd: "/tmp/p".to_string(),
+                timestamp: Some("2026-12-01T10:00:00.000Z".to_string()),
+            },
+            end_timestamp: Some("2026-12-01T10:00:01.000Z".to_string()),
+            last_ts_fallback: None,
+            has_rows: true,
+            accum: FileUsageAccum {
+                tool_total_calls: calls,
+                ..FileUsageAccum::default()
+            },
+            omit_exec_ids: true,
+        };
+        let complete = merge_usage_partitions(0, vec![Some(part(1.0)), Some(part(2.0))], false);
+        let UsageFileResult::Ok { accum, .. } = complete else {
+            panic!("complete partitions must merge into one ok result");
+        };
+        assert_eq!(accum.tool_total_calls, 3.0);
+        for holes in [
+            vec![Some(part(1.0)), None],
+            vec![None, Some(part(2.0))],
+            vec![Some(part(1.0)), None, Some(part(2.0))],
+        ] {
+            assert!(
+                matches!(
+                    merge_usage_partitions(0, holes, false),
+                    UsageFileResult::Fallback { idx: 0 }
+                ),
+                "a partition that never ran must fall back, not merge partial counts"
+            );
+        }
+    }
+
+    #[test]
     fn usage_worker_pool_drains_inline_on_total_and_partial_refusal() {
         use std::time::{Duration, Instant};
 

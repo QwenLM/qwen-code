@@ -404,17 +404,32 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
   it.skipIf(!prlimitBin)(
     'completes all three native usage queues when worker creation is refused',
     () => {
-      const ids = ['one', 'three', 'two'];
+      const ids = ['one', 'three', 'two', 'big'];
+      const bigRows = 3;
       const paths = ids.map((id, i) => {
         const dir = path.join(qwenDir, 'projects', id, 'chats');
         fs.mkdirSync(dir, { recursive: true });
         const file = path.join(dir, `${id}.jsonl`);
-        const lines = Array.from({ length: i + 1 }, (_, n) =>
+        const rows = id === 'big' ? bigRows : i + 1;
+        const lines = Array.from({ length: rows }, (_, n) =>
           apiLine(id, '/repo', `2026-12-01T10:00:0${n}.000Z`, id),
         );
+        if (id === 'big') {
+          // Cross USAGE_SINGLE_FILE_MT_MIN_BYTES so the per-file partition pool
+          // is refused as well, not just the three outer queues.
+          const filler = JSON.stringify({
+            sessionId: id,
+            cwd: '/repo',
+            timestamp: '2026-12-01T10:00:09.000Z',
+            type: 'user',
+            text: 'x'.repeat(700_000),
+          });
+          for (let n = 0; n < 25; n += 1) lines.push(filler);
+        }
         fs.writeFileSync(file, `${lines.join('\n')}\n`);
         return file;
       });
+      expect(fs.statSync(paths[3]!).size).toBeGreaterThan(16 * 1024 * 1024);
       const parseNormalized = (stdout: string) => {
         const frames = stdout
           .trim()
@@ -424,6 +439,7 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
               JSON.parse(line) as {
                 type: string;
                 idx?: number;
+                sessionId?: string;
                 models?: Array<[string, number[]]>;
               },
           );
@@ -463,30 +479,32 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
             ? { type: 'done', discovered: ids.length }
             : { type: 'done' },
         );
-        expect(actual.files).toMatchObject(
-          ids.map((sessionId, idx) => ({
-            type: 'file',
-            idx,
-            sessionId,
-            status: 'ok',
-            hasEvents: true,
-            models: [
-              [
-                sessionId,
+        expect(
+          actual.files
+            .map((file) => file.idx)
+            .sort((a, b) => Number(a) - Number(b)),
+        ).toEqual(ids.map((_, idx) => idx));
+        // Discovery order is directory order, not the manifest order.
+        const bySession = [...actual.files].sort((a, b) =>
+          String(a.sessionId).localeCompare(String(b.sessionId)),
+        );
+        expect(bySession).toMatchObject(
+          [...ids].sort().map((sessionId) => {
+            const rows =
+              sessionId === 'big' ? bigRows : ids.indexOf(sessionId) + 1;
+            return {
+              type: 'file',
+              sessionId,
+              status: 'ok',
+              hasEvents: true,
+              models: [
                 [
-                  idx + 1,
-                  0,
-                  10 * (idx + 1),
-                  5 * (idx + 1),
-                  0,
-                  0,
-                  15 * (idx + 1),
-                  10 * (idx + 1),
-                  0,
+                  sessionId,
+                  [rows, 0, 10 * rows, 5 * rows, 0, 0, 15 * rows, 10 * rows, 0],
                 ],
               ],
-            ],
-          })),
+            };
+          }),
         );
       }
     },
