@@ -17,16 +17,11 @@ import { setLanguageAsync, t } from '../i18n/index.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as childProcess from 'node:child_process';
-import { isGitRepository } from '@qwen-code/qwen-code-core';
+import { isGitRepository } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    isGitRepository: vi.fn(),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/gitUtils.js', () => ({
+  isGitRepository: vi.fn(),
+}));
 
 vi.mock('fs', async (importOriginal) => {
   const actualFs = await importOriginal<typeof fs>();
