@@ -1,7 +1,15 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import io.micrometer.core.instrument.Clock;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.ipc.http.HttpUrlConnectionSender;
 import io.micrometer.observation.ObservationPredicate;
+import io.micrometer.registry.otlp.OtlpConfig;
+import io.micrometer.registry.otlp.OtlpHttpMetricsSender;
+import io.micrometer.registry.otlp.OtlpMeterRegistry;
+import io.micrometer.registry.otlp.OtlpMetricsSender;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
@@ -41,11 +49,12 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Built-in optional OpenTelemetry tracing auto-configuration (Phase 1: traces only).
+ * Built-in optional OpenTelemetry tracing and OTLP metrics auto-configuration.
  *
- * <p>Disabled by default ({@code qwen.managed-agent.telemetry.enabled=false}). When disabled or when
- * optional OTel/Micrometer tracing JARs are absent on an embedding host, falls back to
- * {@link ManagedTracer#NOOP} with zero overhead.
+ * <p>Disabled by default ({@code qwen.managed-agent.telemetry.enabled=false},
+ * {@code qwen.managed-agent.telemetry.metrics-export-enabled=false}). When disabled or when
+ * optional OTel/Micrometer JARs are absent on an embedding host, falls back to
+ * {@link ManagedTracer#NOOP} and {@link ManagedMetrics#NOOP} with zero exported signals.
  */
 @Configuration(proxyBeanMethods = false)
 public class ManagedTelemetryConfiguration {
@@ -62,6 +71,12 @@ public class ManagedTelemetryConfiguration {
         return ManagedTracer.NOOP;
     }
 
+    @Bean
+    @ConditionalOnMissingBean(ManagedMetrics.class)
+    public ManagedMetrics noopManagedMetrics() {
+        return ManagedMetrics.NOOP;
+    }
+
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass(name = {
         "io.opentelemetry.api.OpenTelemetry",
@@ -74,29 +89,8 @@ public class ManagedTelemetryConfiguration {
         @Bean
         @ConditionalOnMissingBean(Resource.class)
         Resource managedOtelResource(ManagedAgentProperties properties, Environment environment) {
-            ManagedAgentProperties.Telemetry telemetry = properties.getTelemetry();
-            Map<String, String> merged = new LinkedHashMap<>();
-            parseKeyValueList(environment.getProperty("OTEL_RESOURCE_ATTRIBUTES"), merged);
-            if (telemetry.getResourceAttributes() != null) {
-                telemetry.getResourceAttributes().forEach((key, value) -> {
-                    if (StringUtils.isNotBlank(key) && value != null) {
-                        merged.put(key.trim(), value);
-                    }
-                });
-            }
-            String serviceName = StringUtils.isNotBlank(telemetry.getServiceName())
-                    ? telemetry.getServiceName().trim() : "qwen-managed-agent-server";
-            AttributesBuilder builder = Attributes.builder()
-                    .put(SERVICE_NAME_KEY, serviceName);
-            String version = ManagedTelemetryConfiguration.class.getPackage().getImplementationVersion();
-            if (StringUtils.isNotBlank(version)) {
-                builder.put(SERVICE_VERSION_KEY, version);
-            }
-            merged.forEach((key, value) -> {
-                if (!RESERVED_RESOURCE_KEYS.contains(key) && !SERVICE_NAME_KEY.equals(key)) {
-                    builder.put(key, value);
-                }
-            });
+            AttributesBuilder builder = Attributes.builder();
+            resolveResourceAttributes(properties.getTelemetry(), environment).forEach(builder::put);
             return Resource.getDefault().merge(Resource.create(builder.build()));
         }
 
@@ -120,16 +114,8 @@ public class ManagedTelemetryConfiguration {
             if (StringUtils.isBlank(endpoint)) {
                 return SpanExporter.composite();
             }
-            Map<String, String> headers = new LinkedHashMap<>();
-            parseKeyValueList(environment.getProperty("OTEL_EXPORTER_OTLP_HEADERS"), headers);
-            parseKeyValueList(environment.getProperty("OTEL_EXPORTER_OTLP_TRACES_HEADERS"), headers);
-            if (telemetry.getOtlpHeaders() != null) {
-                telemetry.getOtlpHeaders().forEach((key, value) -> {
-                    if (StringUtils.isNotBlank(key) && value != null) {
-                        headers.put(key.trim(), value);
-                    }
-                });
-            }
+            Map<String, String> headers = resolveOtlpHeaders(
+                    telemetry, environment, "OTEL_EXPORTER_OTLP_TRACES_HEADERS");
             if ("grpc".equals(protocol)) {
                 var builder = OtlpGrpcSpanExporter.builder()
                         .setEndpoint(endpoint)
@@ -187,6 +173,95 @@ public class ManagedTelemetryConfiguration {
 
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass(name = {
+        "io.micrometer.registry.otlp.OtlpMeterRegistry",
+        "io.micrometer.registry.otlp.OtlpConfig"
+    })
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.telemetry",
+            name = "metrics-export-enabled", havingValue = "true")
+    static class OtelMetrics {
+        @Bean
+        @ConditionalOnMissingBean(OtlpConfig.class)
+        OtlpConfig managedOtlpMetricsConfig(ManagedAgentProperties properties, Environment environment) {
+            return buildOtlpMetricsConfig(properties, environment);
+        }
+
+        @Bean(destroyMethod = "close")
+        @ConditionalOnMissingBean(OtlpMeterRegistry.class)
+        OtlpMeterRegistry managedOtlpMeterRegistry(
+                OtlpConfig config,
+                ObjectProvider<Clock> clockProvider,
+                ObjectProvider<OtlpMetricsSender> senderProvider) {
+            Clock clock = clockProvider.getIfAvailable(() -> Clock.SYSTEM);
+            OtlpMetricsSender sender = senderProvider.getIfAvailable(() -> new OtlpHttpMetricsSender(
+                    new HttpUrlConnectionSender(config.connectTimeout(), config.readTimeout())));
+            return OtlpMeterRegistry.builder(config)
+                    .clock(clock)
+                    .metricsSender(sender)
+                    .build();
+        }
+
+        static OtlpConfig buildOtlpMetricsConfig(
+                ManagedAgentProperties properties, Environment environment) {
+            ManagedAgentProperties.Telemetry telemetry = properties.getTelemetry();
+            String endpoint = resolveMetricsEndpoint(telemetry);
+            boolean exportActive = StringUtils.isNotBlank(endpoint);
+            String resolvedUrl = exportActive ? endpoint : OtlpConfig.DEFAULT.url();
+            Map<String, String> headers = Map.copyOf(resolveOtlpHeaders(
+                    telemetry, environment, "OTEL_EXPORTER_OTLP_METRICS_HEADERS"));
+            Map<String, String> resourceAttributes = Map.copyOf(
+                    resolveResourceAttributes(telemetry, environment));
+            return new OtlpConfig() {
+                @Override
+                public String get(String key) {
+                    return null;
+                }
+
+                @Override
+                public boolean enabled() {
+                    return exportActive;
+                }
+
+                @Override
+                public String url() {
+                    return resolvedUrl;
+                }
+
+                @Override
+                public Map<String, String> headers() {
+                    return headers;
+                }
+
+                @Override
+                public Map<String, String> resourceAttributes() {
+                    return resourceAttributes;
+                }
+
+                @Override
+                public Duration connectTimeout() {
+                    return EXPORTER_TIMEOUT;
+                }
+
+                @Override
+                public Duration readTimeout() {
+                    return EXPORTER_TIMEOUT;
+                }
+            };
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.MeterRegistry")
+    static class MicrometerMetrics {
+        @Bean
+        @ConditionalOnMissingBean(ManagedMetrics.class)
+        ManagedMetrics managedMetrics(ObjectProvider<MeterRegistry> registryProvider) {
+            MeterRegistry registry = registryProvider.getIfAvailable();
+            return registry == null ? ManagedMetrics.NOOP : new MicrometerManagedMetrics(registry);
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = {
         "io.micrometer.observation.ObservationPredicate",
         "org.springframework.http.server.observation.ServerRequestObservationContext"
     })
@@ -216,6 +291,48 @@ public class ManagedTelemetryConfiguration {
                 || path.endsWith("/heartbeat");
     }
 
+    static Map<String, String> resolveResourceAttributes(
+            ManagedAgentProperties.Telemetry telemetry, Environment environment) {
+        Map<String, String> merged = new LinkedHashMap<>();
+        parseKeyValueList(environment.getProperty("OTEL_RESOURCE_ATTRIBUTES"), merged);
+        if (telemetry.getResourceAttributes() != null) {
+            telemetry.getResourceAttributes().forEach((key, value) -> {
+                if (StringUtils.isNotBlank(key) && value != null) {
+                    merged.put(key.trim(), value);
+                }
+            });
+        }
+        Map<String, String> attributes = new LinkedHashMap<>();
+        String serviceName = StringUtils.isNotBlank(telemetry.getServiceName())
+                ? telemetry.getServiceName().trim() : "qwen-managed-agent-server";
+        attributes.put(SERVICE_NAME_KEY, serviceName);
+        String version = ManagedTelemetryConfiguration.class.getPackage().getImplementationVersion();
+        if (StringUtils.isNotBlank(version)) {
+            attributes.put(SERVICE_VERSION_KEY, version);
+        }
+        merged.forEach((key, value) -> {
+            if (!RESERVED_RESOURCE_KEYS.contains(key) && !SERVICE_NAME_KEY.equals(key)) {
+                attributes.put(key, value);
+            }
+        });
+        return attributes;
+    }
+
+    static Map<String, String> resolveOtlpHeaders(
+            ManagedAgentProperties.Telemetry telemetry, Environment environment, String signalHeadersEnv) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        parseKeyValueList(environment.getProperty("OTEL_EXPORTER_OTLP_HEADERS"), headers);
+        parseKeyValueList(environment.getProperty(signalHeadersEnv), headers);
+        if (telemetry.getOtlpHeaders() != null) {
+            telemetry.getOtlpHeaders().forEach((key, value) -> {
+                if (StringUtils.isNotBlank(key) && value != null) {
+                    headers.put(key.trim(), value);
+                }
+            });
+        }
+        return headers;
+    }
+
     static String resolveTracesEndpoint(ManagedAgentProperties.Telemetry telemetry, String protocol) {
         if (StringUtils.isNotBlank(telemetry.getOtlpTracesEndpoint())) {
             return telemetry.getOtlpTracesEndpoint().trim();
@@ -227,10 +344,26 @@ public class ManagedTelemetryConfiguration {
         if ("grpc".equals(protocol)) {
             return base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
         }
+        return resolveHttpSignalEndpoint(base, "/v1/traces", "/api/otlp/traces");
+    }
+
+    static String resolveMetricsEndpoint(ManagedAgentProperties.Telemetry telemetry) {
+        if (StringUtils.isNotBlank(telemetry.getOtlpMetricsEndpoint())) {
+            return telemetry.getOtlpMetricsEndpoint().trim();
+        }
+        if (StringUtils.isBlank(telemetry.getOtlpEndpoint())) {
+            return "";
+        }
+        return resolveHttpSignalEndpoint(
+                telemetry.getOtlpEndpoint().trim(), "/v1/metrics", "/api/otlp/metrics");
+    }
+
+    private static String resolveHttpSignalEndpoint(
+            String base, String signalPath, String altSignalPath) {
         URI uri = URI.create(base);
         String rawPath = uri.getRawPath();
         String lowerPath = rawPath == null ? "" : StringUtils.removeEnd(rawPath.toLowerCase(Locale.ROOT), "/");
-        if (lowerPath.endsWith("/v1/traces") || lowerPath.endsWith("/api/otlp/traces")) {
+        if (lowerPath.endsWith(signalPath) || lowerPath.endsWith(altSignalPath)) {
             return base;
         }
         int suffixIndex = base.length();
@@ -244,7 +377,8 @@ public class ManagedTelemetryConfiguration {
         }
         String beforeSuffix = base.substring(0, suffixIndex);
         String suffix = base.substring(suffixIndex);
-        String withPath = beforeSuffix.endsWith("/") ? beforeSuffix + "v1/traces" : beforeSuffix + "/v1/traces";
+        String relativePath = signalPath.substring(1);
+        String withPath = beforeSuffix.endsWith("/") ? beforeSuffix + relativePath : beforeSuffix + signalPath;
         return withPath + suffix;
     }
 

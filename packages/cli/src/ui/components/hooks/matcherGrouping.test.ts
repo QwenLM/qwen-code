@@ -9,7 +9,7 @@ import {
   HookEventName,
   HooksConfigSource,
   HookType,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { HookEventDisplayInfo } from './types.js';
 import {
   addConfigToMatcherGroup,

@@ -150,9 +150,11 @@ describe('SettingsSchema', () => {
     });
 
     it('should declare a hooks setting for every hook event', () => {
+      // `disabled` is the only non-event key: the persistent per-hook
+      // disable list consumed by the registry and the hooks listing.
       expect(
         Object.keys(getSettingsSchema().hooks.properties ?? {}).sort(),
-      ).toEqual([...Object.values(HookEventName)].sort());
+      ).toEqual([...Object.values(HookEventName), 'disabled'].sort());
     });
 
     it('should concatenate every hook event across settings scopes', () => {
@@ -171,6 +173,26 @@ describe('SettingsSchema', () => {
           eventNames.map((eventName) => [eventName, MergeStrategy.CONCAT]),
         ),
       );
+    });
+
+    it('should declare the persistent disable list as a UNION-merged array', () => {
+      expect(getSettingsSchema().hooks.properties.disabled).toMatchObject({
+        type: 'array',
+        mergeStrategy: MergeStrategy.UNION,
+        requiresRestart: false,
+      });
+    });
+
+    it('should declare the per-hook enabled switch', () => {
+      const hookProperties =
+        getSettingsSchema().hooks.properties.PreToolUse.items.properties?.[
+          'hooks'
+        ]?.items?.properties;
+      expect(hookProperties?.['enabled']).toMatchObject({ type: 'boolean' });
+    });
+
+    it('should allow toggling disableAllHooks without a restart', () => {
+      expect(getSettingsSchema().disableAllHooks.requiresRestart).toBe(false);
     });
 
     it('should contain all expected top-level settings', () => {

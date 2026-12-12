@@ -34,6 +34,11 @@ import type {
   GoalStateCause,
   GoalStatus,
 } from '../goals/goal-protocol.js';
+import {
+  sanitizeModelFailureReason,
+  type ModelFailureReason,
+} from './constants.js';
+import { classifyModelFailureReason } from './model-failure-reason.js';
 
 export interface BaseTelemetryEvent {
   'event.name': string;
@@ -357,6 +362,8 @@ export class ApiErrorEvent implements BaseTelemetryEvent {
   error_type?: string;
   // HTTP status code from the API response (e.g. 429, 500)
   status_code?: number | string;
+  // Documented, display-safe failure reason code (survives default redaction)
+  failure_reason?: ModelFailureReason;
   /**
    * Name of the subagent that issued this request, or undefined when the
    * request originates from the main conversation.
@@ -373,6 +380,7 @@ export class ApiErrorEvent implements BaseTelemetryEvent {
     errorMessage: string;
     errorType?: string;
     statusCode?: number | string;
+    failureReason?: ModelFailureReason;
     subagentName?: string;
   }) {
     this['event.name'] = 'api_error';
@@ -386,6 +394,9 @@ export class ApiErrorEvent implements BaseTelemetryEvent {
     this.error_message = opts.errorMessage;
     this.error_type = opts.errorType;
     this.status_code = opts.statusCode;
+    if (opts.failureReason !== undefined) {
+      this.failure_reason = sanitizeModelFailureReason(opts.failureReason);
+    }
     this.subagent_name = opts.subagentName;
   }
 }
@@ -845,6 +856,7 @@ export class ApiRetryEvent implements BaseTelemetryEvent {
   error_type?: string;
   error_message: string;
   status_code?: number | string;
+  failure_reason: ModelFailureReason;
   retry_delay_ms: number;
   /**
    * Reports the backoff delay following this failed attempt (NOT the attempt's
@@ -883,6 +895,15 @@ export class ApiRetryEvent implements BaseTelemetryEvent {
     this.error_type =
       opts.error instanceof Error ? opts.error.constructor.name : undefined;
     this.status_code = opts.statusCode;
+    const numericStatus =
+      typeof opts.statusCode === 'number'
+        ? opts.statusCode
+        : typeof opts.statusCode === 'string' && /^\d{3}$/.test(opts.statusCode)
+          ? Number(opts.statusCode)
+          : undefined;
+    this.failure_reason = classifyModelFailureReason(opts.error, {
+      statusCode: numericStatus,
+    });
     this.retry_delay_ms = opts.retryDelayMs;
     this.duration_ms = opts.retryDelayMs;
     this.subagent_name = opts.subagentName;

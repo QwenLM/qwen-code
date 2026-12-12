@@ -50,7 +50,9 @@ import {
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
 import { sshWorkspaceLabel, workspaceLabel } from '../../utils/workspace';
+import { sessionSortStamp, type SessionSort } from './SessionSortMenu';
 import { SessionGroupSection } from './SessionGroupSection';
+import { SessionList } from './SessionList';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
 import {
   mergeSessionContentHits,
@@ -168,7 +170,7 @@ interface WorkspaceSectionProps {
   sessionCatalogRequestsEnabled?: boolean;
   sessionGroupCatalog?: DaemonSessionGroupCatalog;
   sessionLiveStateEnabled?: boolean;
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionSort;
   sourceType?: string;
   channelGroupingEnabled?: boolean;
   ungroupedLabel: string;
@@ -967,9 +969,7 @@ export function WorkspaceSection({
     const accessibleLabel = session.displayName?.trim()
       ? `${label}. ${trustToOpenLabel}`
       : `${label} (${session.sessionId.slice(0, 8)}). ${trustToOpenLabel}`;
-    const stamp =
-      (sortBy === 'recencyAt' ? session.recencyAt : session.updatedAt) ||
-      session.createdAt;
+    const stamp = sessionSortStamp(session, sortBy);
     const row = (
       <div
         key={session.sessionId}
@@ -1427,7 +1427,12 @@ export function WorkspaceSection({
       {renderSessions &&
         (expanded || Boolean(searchQuery.trim())) &&
         !disabled && (
-          <div
+          <SessionList
+            scope={
+              searchActive || temporarilyCollapsed
+                ? null
+                : `${sourceType}:${sortBy}`
+            }
             className={styles.sessions}
             style={temporarilyCollapsed ? { display: 'none' } : undefined}
           >
@@ -1678,7 +1683,7 @@ export function WorkspaceSection({
                 )}
               </>
             )}
-          </div>
+          </SessionList>
         )}
     </div>
   );

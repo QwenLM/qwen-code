@@ -129,6 +129,12 @@ class ManagedActivityDiagnosticsTest {
         // reuses that row, or the row the commit inserted, without a read.
         assertThat(jdbc.queries).filteredOn(sql -> sql.matches(".* FROM ma_resource WHERE tenant_id = \\? AND"
                 + " session_id = \\? AND resource_id = \\?( FOR UPDATE)?")).hasSize(stored ? 2 : 0);
+        assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("INSERT INTO ma_resource_ref")
+                && sql.contains("'JOURNAL'")).singleElement();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource_ref WHERE owner_kind = 'JOURNAL'"
+                + " AND session_id = ? AND journal_revision = (SELECT MAX(journal_revision) FROM ma_resource_ref"
+                + " WHERE owner_kind = 'JOURNAL' AND session_id = ?)", Integer.class, SESSION, SESSION))
+                .isEqualTo(results.resources().size());
     }
 
     @Test
@@ -482,6 +488,12 @@ class ManagedActivityDiagnosticsTest {
         public <T> T query(String sql, PreparedStatementSetter setter, ResultSetExtractor<T> extractor) {
             queries.add(sql);
             return super.query(sql, setter, extractor);
+        }
+
+        @Override
+        public int update(String sql, Object... arguments) {
+            queries.add(sql);
+            return super.update(sql, arguments);
         }
     }
 

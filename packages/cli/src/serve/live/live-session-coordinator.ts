@@ -43,16 +43,20 @@ import type {
   LiveSessionLocator,
 } from './types.js';
 import { buildRealtimeStartupContext } from './realtime-startup-context.js';
+import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type { LiveProviderCredential } from './provider-credentials.js';
 import {
   isCompatibleLiveSessionSource,
   LIVE_SESSION_SOURCE_PREFIX,
-} from '../../runtime/live-session-source.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { getErrorMessage } from '../../utils/errors.js';
 
-export { LIVE_SESSION_SOURCE_PREFIX } from '../../runtime/live-session-source.js';
+export { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/live-session-source.js';
 
 const MAX_COORDINATOR_REQUEST_CHARS = 32_000;
 const MAX_COORDINATOR_RESULT_CHARS = 48_000;
@@ -1816,6 +1820,13 @@ export class LiveSessionCoordinator {
     const runtime = context.runtime;
     if (!runtime) throw new Error('Conversation workspace is unavailable.');
     const bridge = runtime.bridge;
+    const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+      bridge,
+      locator.sessionId,
+    );
+    if (!this.isActive(context) || context.stopping) {
+      throw new DOMException('Live call ended.', 'AbortError');
+    }
     const promptId = randomUUID();
     const lastEventId = bridge.getSessionLastEventId(locator.sessionId);
     const turnAbort = new AbortController();
@@ -1895,22 +1906,28 @@ export class LiveSessionCoordinator {
     })();
     try {
       try {
-        const turn = bridge.sendPrompt(
+        const turn = withPrimedTranscriptTailUuid(
+          bridge,
           locator.sessionId,
-          {
-            sessionId: locator.sessionId,
-            prompt: [{ type: 'text', text: prompt }],
-          },
-          signal,
-          {
-            promptId,
-            modelPrompt,
-            deadlineMs: this.turnTimeoutMs,
-            onPromptAdmitted: () => {
-              context.coordinatorPromptAdmitted = true;
-              onPromptAdmitted?.();
-            },
-          },
+          primedTailUuid,
+          () =>
+            bridge.sendPrompt(
+              locator.sessionId,
+              {
+                sessionId: locator.sessionId,
+                prompt: [{ type: 'text', text: prompt }],
+              },
+              signal,
+              {
+                promptId,
+                modelPrompt,
+                deadlineMs: this.turnTimeoutMs,
+                onPromptAdmitted: () => {
+                  context.coordinatorPromptAdmitted = true;
+                  onPromptAdmitted?.();
+                },
+              },
+            ),
         );
         await turn;
         await collect;
