@@ -10,6 +10,14 @@ Add a collapsible Recent sessions section after Project and before Archived in t
 
 Merge top-level, unarchived ordinary sessions from trusted, visible workspaces on the current daemon with no-workspace sessions when supported. Exclude channel, Live and child sessions. Show the five newest sessions initially and expand to at most twenty. Exclude pinned sessions, including immediately after pinning. The header has a hover/focus New task action that invokes the same cwd-less creation flow as the top navigation button, expands Recent sessions, and selects the new session here once it receives an ID. Cancellation or failure clears that pending selection. Sort by the selected session ordering: `recencyAt` when the daemon supports `session_recency_sort`, otherwise activity (`updatedAt`, bounded below by `createdAt`). Explicit question-time and update-time orderings remain available. Show source information in the standard session details hover card. Preserve the collapse preference.
 
+In this example from the original design, Project is collapsed and Recent sessions remains expanded.
+
+![Five recent sessions listed between Project and Archived, with a New task button beside the section heading](images/sidebar-recent-sessions.png)
+
+Hover over a different session to check its workspace path without switching chats.
+
+![The details card shows the workspace path for the hovered row while the active session stays highlighted](images/sidebar-recent-sessions-details.png)
+
 ## Implementation
 
 Reuse workspace-qualified and standalone list APIs, independently of project expansion. When a multi-workspace daemon advertises `session_catalog_batch`, batch trusted workspace page reads into `POST /sessions/catalog` (chunked at 20 workspaces per call, continuing per-workspace `nextCursor` only for workspaces that still need more unexcluded sessions) and fall back cleanly to per-workspace `GET /workspace/:id/sessions` on older daemons, 404/unsupported errors, or per-member 413 payload caps. Use organized/all workspace pages when organization is supported so pinned metadata is available; skip pinned rows and continue each source until twenty eligible sessions or exhaustion, then merge and deduplicate by workspace scope and session ID. Route clicks through the existing workspace and standalone open callbacks. Require workspace-qualified REST capability. Limit aggregation to the focused daemon, respecting workspace locks; remote host fan-out is out of scope.
