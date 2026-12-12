@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+
+import { act, StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { SessionGroupSection } from './SessionGroupSection';
+import { SessionList, sessionMoves } from './SessionList';
+import styles from './WebShellSidebar.module.css';
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+it('compares ranks only among surviving rows and skips zero displacement', () => {
+  const [a, b, c] = Array.from({ length: 3 }, () =>
+    document.createElement('div'),
+  );
+  const before = new Map([
+    [a, 0],
+    [b, 34],
+  ]);
+  const inserted = new Map([
+    [c, 0],
+    [a, 34],
+    [b, 68],
+  ]);
+  expect(sessionMoves(new Map(), before)).toEqual([]);
+  expect(sessionMoves(before, inserted)).toEqual([]);
+  expect(sessionMoves(inserted, before)).toEqual([]);
+  expect(
+    sessionMoves(
+      before,
+      new Map([
+        [b, 34],
+        [a, 68],
+      ]),
+    ),
+  ).toEqual([{ row: a, delta: -68, promoted: false }]);
+  expect(
+    sessionMoves(
+      inserted,
+      new Map([
+        [b, 0],
+        [a, 34],
+      ]),
+    ),
+  ).toEqual([{ row: b, delta: 68, promoted: true }]);
+});
+
+const animate = vi.fn(() => ({ cancel: vi.fn() }));
+let unmount: () => void;
+function setup(group = false, gap = 34) {
+  const host = document.createElement('div');
+  const root = createRoot(host.attachShadow({ mode: 'open' }));
+  unmount = () => act(() => root.unmount());
+  let origin = 120;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      const index = this.classList.contains(styles.sessionRow)
+        ? Array.from(this.parentElement!.children).indexOf(this)
+        : 0;
+      return new DOMRect(0, origin + index * gap, 240, gap);
+    },
+  );
+  return (order: string, scope: string | null = 'recent', expanded = true) => {
+    origin -= 80;
+    const rows = [...order].map((id) => (
+      <div
+        key={id}
+        className={styles.sessionRow}
+        data-session-tree-depth={id === 'x' ? 1 : 0}
+      >
+        {id}
+      </div>
+    ));
+    act(() =>
+      root.render(
+        <StrictMode>
+          <I18nProvider language="en">
+            <SessionList scope={scope}>
+              {group ? (
+                <SessionGroupSection
+                  id="group"
+                  label="Group"
+                  count={rows.length}
+                  expanded={expanded}
+                  onToggle={() => {}}
+                >
+                  {rows}
+                </SessionGroupSection>
+              ) : (
+                rows
+              )}
+            </SessionList>
+          </I18nProvider>
+        </StrictMode>,
+      ),
+    );
+  };
+}
+
+const original = Object.getOwnPropertyDescriptor(
+  HTMLElement.prototype,
+  'animate',
+);
+afterEach(() => {
+  unmount?.();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  animate.mockClear();
+  if (original)
+    Object.defineProperty(HTMLElement.prototype, 'animate', original);
+  else Reflect.deleteProperty(HTMLElement.prototype, 'animate');
+});
+
+it.each([false, true])(
+  'animates once per reorder, cancels on replacement and unmount (group=%s)',
+  (group) => {
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+      configurable: true,
+      value: animate,
+    });
+    const render = setup(group);
+    render('');
+    render('abc');
+    expect(animate).not.toHaveBeenCalled();
+    render('cab');
+    expect(animate).toHaveBeenCalledTimes(4);
+    expect(animate).toHaveBeenNthCalledWith(
+      1,
+      [{ transform: 'translateY(68px)' }, { transform: 'none' }],
+      expect.objectContaining({ duration: 200 }),
+    );
+    expect(animate).toHaveBeenNthCalledWith(
+      2,
+      [
+        expect.objectContaining({
+          boxShadow: expect.stringContaining('--primary'),
+        }),
+        { boxShadow: 'none' },
+      ],
+      expect.objectContaining({ duration: 700 }),
+    );
+    expect(animate).toHaveBeenNthCalledWith(
+      3,
+      [{ transform: 'translateY(-34px)' }, { transform: 'none' }],
+      expect.objectContaining({ duration: 200 }),
+    );
+    render('cab');
+    expect(animate.mock.results[0].value.cancel).not.toHaveBeenCalled();
+    render('abc');
+    expect(animate).toHaveBeenCalledTimes(8);
+    for (const result of animate.mock.results.slice(0, 4))
+      expect(result.value.cancel).toHaveBeenCalledOnce();
+    unmount();
+    for (const result of animate.mock.results)
+      expect(result.value.cancel).toHaveBeenCalledOnce();
+  },
+);
+
+it('resets nested lists on filter, sort, collapse, tree and preview changes', () => {
+  Object.defineProperty(HTMLElement.prototype, 'animate', {
+    configurable: true,
+    value: animate,
+  });
+  const render = setup(true);
+  render('ab');
+  render('axb');
+  render('abcde');
+  render('edcba', 'updated');
+  render('abc', null);
+  render('bac', null);
+  render('abc');
+  render('abc', 'recent', false);
+  render('bac');
+  expect(animate).not.toHaveBeenCalled();
+  render('abc');
+  expect(animate).toHaveBeenCalledTimes(3);
+});
+
+it('limits long moves to the promotion cue', () => {
+  Object.defineProperty(HTMLElement.prototype, 'animate', {
+    configurable: true,
+    value: animate,
+  });
+  const render = setup(false, 500);
+  render('ab');
+  render('ba');
+  expect(animate).toHaveBeenCalledExactlyOnceWith(
+    expect.any(Array),
+    expect.objectContaining({ duration: 700 }),
+  );
+});
+
+it('skips unsupported animation and cancels when motion is reduced', () => {
+  Reflect.deleteProperty(HTMLElement.prototype, 'animate');
+  const render = setup();
+  render('ab');
+  render('ba');
+  Object.defineProperty(HTMLElement.prototype, 'animate', {
+    configurable: true,
+    value: animate,
+  });
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => media),
+  );
+  render('ab', 'updated');
+  render('ba', 'updated');
+  expect(animate).toHaveBeenCalledTimes(3);
+  media.matches = true;
+  media.dispatchEvent(new Event('change'));
+  render('ab', 'updated');
+  render('ba', 'updated');
+  expect(animate).toHaveBeenCalledTimes(3);
+  for (const result of animate.mock.results)
+    expect(result.value.cancel).toHaveBeenCalledOnce();
+});

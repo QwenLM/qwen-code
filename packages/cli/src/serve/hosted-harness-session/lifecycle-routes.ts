@@ -31,6 +31,7 @@ import {
   HostedCompressionRefusal,
   HostedContextCompression,
 } from '../hosted-context-compression.js';
+import { clearHostedEphemeralDeltas } from '../hosted-ephemeral-deltas.js';
 import {
   assertHostedFileHistoryCapacity,
   commitHostedFileHistory,
@@ -68,7 +69,6 @@ import {
   HOSTED_WORKSPACE_FILE_PROFILE,
   hostedRuntimeSessionId,
   isRetryableWorkspaceAcquisition,
-  touchesWorkspaceContext,
 } from '../hosted-workspace-tool-turn.js';
 import {
   type HostedRuntimeOwnership,
@@ -104,6 +104,7 @@ export function compressionFor(
           session.managed.resources,
         ),
         session.skills?.instructions(),
+        session.userInstructions,
         session.workspaceContext,
       ]
         .filter(Boolean)
@@ -722,10 +723,6 @@ export function registerHostedFileAndTitleRoutes({
         action: 'rewind',
         promptId,
       });
-      // The rewind already changed the files: a restored instruction file
-      // makes the cached context stale (#13564).
-      if (touchesWorkspaceContext(result.filesChanged))
-        session.workspaceContext = undefined;
       if (result.filesFailed.length)
         throw new Error('Hosted file undo only partially completed.');
       const undo = {
@@ -1153,6 +1150,7 @@ export function registerHostedCloseRoutes({
       // usable for a retry.
       if (closeSettled || session.managed.authority.writerSealed) {
         for (const stop of session.streams) stop();
+        clearHostedEphemeralDeltas(session);
         sessions.delete(req.params['id']);
         dropSuspension(req.params['id']);
       }

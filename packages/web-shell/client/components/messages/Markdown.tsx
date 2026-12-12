@@ -44,7 +44,7 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
 import { FootnoteSection, FootnoteSup } from './FootnoteCard';
 import { rehypeFootnoteCards } from './rehype-footnote-cards';
-import { openSessionLink } from './session-link';
+import { isSessionHref, useSessionLinkOpener } from './session-link';
 import {
   DEFAULT_WEB_SHELL_MARKDOWN_CHART,
   WebShellMarkdownChartProvider,
@@ -916,21 +916,17 @@ function MarkdownPre({ children }: { children?: ReactNode }) {
   return <>{children}</>;
 }
 
-/** `qwen-session://<id>` links are intercepted and dispatched as a DOM event
- * (`qwen:open-session`) so the app shell can navigate to the session without
- * the markdown renderer needing to know about session management. */
-const QWEN_SESSION_SCHEME = /^qwen-session:\/\//i;
-
 /**
  * react-markdown sanitizes every href through `defaultUrlTransform`, which
  * allows only `http(s)`, `irc(s)`, `mailto` and `xmpp` and rewrites everything
- * else to `''`. Without this, `qwen-session://<id>` never reaches
- * {@link MarkdownLink} with its scheme intact, the interception below is dead
- * code, and the link renders as an inert anchor.
+ * else to `''`. Without this, `qwen-session://<id>` and
+ * `qwen-remote-session://` links never reach {@link MarkdownLink} with their
+ * scheme intact, the interception below is dead code, and the link renders as
+ * an inert anchor.
  *
- * Letting the scheme through is safe: `MarkdownLink` never puts it in the DOM.
- * It renders `href="#"` and dispatches the id as an event, so nothing navigates
- * to a `qwen-session:` URL — and an unknown scheme is inert in a browser anyway.
+ * Letting the schemes through is safe: `MarkdownLink` never puts them in the
+ * DOM. It renders `href="#"` and opens the session through the app shell, so
+ * nothing navigates to such a URL — and an unknown scheme is inert anyway.
  * Every other href keeps the default sanitizer.
  */
 export function markdownUrlTransform(
@@ -940,7 +936,7 @@ export function markdownUrlTransform(
   if (documentMode && SAFE_DOCUMENT_IMAGE_DATA_URI.test(url.trim())) {
     return url;
   }
-  return QWEN_SESSION_SCHEME.test(url.trim()) ? url : defaultUrlTransform(url);
+  return isSessionHref(url) ? url : defaultUrlTransform(url);
 }
 
 function MarkdownLink({
@@ -953,6 +949,7 @@ function MarkdownLink({
 }: ComponentProps<'a'> & ExtraProps) {
   const renderMode = useTranscriptRenderMode();
   const openExternalLink = useExternalLinkOpener();
+  const openSessionHref = useSessionLinkOpener();
   const footnote =
     node?.properties.dataFootnoteRef !== undefined ||
     node?.properties.dataFootnoteBackref !== undefined;
@@ -987,11 +984,11 @@ function MarkdownLink({
       </a>
     );
   }
-  if (href && QWEN_SESSION_SCHEME.test(href.trim())) {
+  // Session links open through the app shell, never as a URL.
+  if (href && isSessionHref(href)) {
     if (renderMode !== 'interactive') {
       return <span className={styles.link}>{children}</span>;
     }
-    const target = href.trim().replace(QWEN_SESSION_SCHEME, '');
     return (
       <a
         href="#"
@@ -1000,7 +997,7 @@ function MarkdownLink({
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          openSessionLink(target);
+          openSessionHref(href);
         }}
       >
         {children}

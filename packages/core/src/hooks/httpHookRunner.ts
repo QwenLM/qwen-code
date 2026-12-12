@@ -12,7 +12,7 @@ import { isBlockedAddress, isMetadataAddress } from './ssrfGuard.js';
 import { lookup as dnsLookup } from 'dns';
 import { HookAbortError, HookTimeoutError } from './hook-errors.js';
 import { DEFAULT_HTTP_HOOK_TIMEOUT_SECONDS } from './hook-timeout.js';
-import { isBlockingHookOutput, withOnFailure } from './types.js';
+import { isBlockingHookOutput, withIf, withOnFailure } from './types.js';
 import type {
   HttpHookConfig,
   HookInput,
@@ -526,7 +526,10 @@ export class HttpHookRunner {
   }
 
   private onceKey(config: HttpHookConfig, eventName: HookEventName): string {
-    return withOnFailure(config, `${config.url}:${eventName}`, eventName);
+    return withIf(
+      config,
+      withOnFailure(config, `${config.url}:${eventName}`, eventName),
+    );
   }
 
   /**

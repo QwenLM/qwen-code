@@ -5106,7 +5106,8 @@ class HarnessCoordinatorTest {
                         && events.get(0).sourceId() == 4L));
         order.verify(store).retractHarnessTurnOutput(eq(tenantId),
                 eq(sessionId), eq(turnId), anyString(), eq("epoch-new"),
-                eq(3L), eq(5L));
+                eq(3L), eq(5L), isNull(), isNull(), isNull(),
+                eq("message-1"));
         order.verify(store).recordHarnessEvents(eq(tenantId), eq(sessionId),
                 eq(turnId), anyString(), eq("epoch-new"),
                 argThat(events -> events.size() == 1
@@ -5186,7 +5187,7 @@ class HarnessCoordinatorTest {
 
         verify(store, never()).retractHarnessTurnOutput(anyString(),
                 anyString(), anyString(), anyString(), anyString(), anyLong(),
-                anyLong());
+                anyLong(), any(), any(), any(), any());
         verify(store, never()).recordHarnessEvents(anyString(), anyString(),
                 anyString(), anyString(), anyString(),
                 argThat(events -> events.stream().anyMatch(

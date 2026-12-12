@@ -1,0 +1,907 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  getCronFilePath,
+  type DurableCronTask,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import * as snapshotService from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import {
+  readWorktreeSessionStrict,
+  writeWorktreeSession,
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import {
+  createWorkspaceGenerationGuard,
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import { SessionArchiveCoordinator } from './session-archive.js';
+import {
+  startWorktreeRetention,
+  sweepWorktreeRetentionOnce,
+} from './worktree-retention.js';
+import {
+  configureRetention,
+  makeRetainedSession,
+  makeRetentionRepo,
+  type RetentionTestRuntime,
+} from '../../test-utils/worktree-session-retention-fixtures.js';
+
+function makeMonorepoSubdirWorkspace(
+  base: RetentionTestRuntime,
+  root: string,
+  subdirName: string,
+  options: {
+    primary?: boolean;
+    trusted?: boolean;
+    limit?: unknown;
+    runtimeBaseDir?: string;
+  } = {},
+): RetentionTestRuntime {
+  const subdir = path.join(base.repo, 'packages', subdirName);
+  fs.mkdirSync(subdir, { recursive: true });
+  const home = path.join(root, `home-${subdirName}`);
+  const runtimeBaseDir =
+    options.runtimeBaseDir ?? path.join(root, `storage-${subdirName}`);
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(runtimeBaseDir, { recursive: true });
+  const runtime = {
+    workspaceId: `ws-${subdirName}`,
+    workspaceCwd: subdir,
+    primary: options.primary ?? false,
+    trusted: options.trusted ?? true,
+    removable: true,
+    sessionRuntimeBaseDir: runtimeBaseDir,
+    generationGuard: createWorkspaceGenerationGuard(),
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: {
+        PATH: process.env['PATH'],
+        HOME: home,
+        QWEN_HOME: path.join(home, '.qwen'),
+        QWEN_RUNTIME_DIR: runtimeBaseDir,
+        LC_ALL: 'C.UTF-8',
+      },
+    },
+    bridge: {
+      getSessionSummary: () => {
+        const error = new Error('Offline retained session');
+        Object.assign(error, {
+          name: 'SessionNotFoundError',
+          code: 'session_not_found',
+        });
+        throw error;
+      },
+    } as unknown as AcpSessionBridge,
+  } as unknown as WorkspaceRuntime;
+
+  const target: RetentionTestRuntime = {
+    runtime,
+    repo: subdir,
+    head: base.head,
+    service: new SessionService(subdir, { runtimeBaseDir }),
+    git: new GitWorktreeService(subdir),
+    home,
+  };
+  if (options.limit !== undefined) {
+    configureRetention(target, options.limit);
+  }
+  return target;
+}
+
+async function writeScheduledTaskFile(
+  target: RetentionTestRuntime,
+  tasks: readonly DurableCronTask[],
+): Promise<void> {
+  await runWithWorkspaceRuntimeStorage(target.runtime, () => {
+    const filePath = getCronFilePath(target.repo);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(tasks));
+  });
+}
+
+function persistentTask(sessionId: string): DurableCronTask {
+  return {
+    id: `shared-root-cron-${sessionId}`,
+    cron: '0 0 * * *',
+    prompt: 'shared-root fixture; do not execute',
+    recurring: true,
+    createdAt: 0,
+    lastFiredAt: null,
+    enabled: true,
+    sessionMode: 'persistent',
+    sessionId,
+  };
+}
+
+describe('worktree retention coordinated multi-workspace shared repository', () => {
+  let root: string;
+  let coordinator: SessionArchiveCoordinator;
+
+  beforeEach(() => {
+    root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-wt-shared-root-')),
+    );
+    coordinator = new SessionArchiveCoordinator();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('coordinates serial sweeping across two active trusted monorepo subdirectory workspaces sharing one default worktree root', async () => {
+    const base = makeRetentionRepo(root, 'monorepo');
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+      limit: 1,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+      limit: 1,
+    });
+
+    const oldA = await makeRetainedSession(appA, {
+      slug: 'app-a-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const newA = await makeRetainedSession(appA, {
+      slug: 'app-a-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const oldB = await makeRetainedSession(appB, {
+      slug: 'app-b-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const newB = await makeRetainedSession(appB, {
+      slug: 'app-b-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+
+    // Uncoordinated direct single-runtime call stays conservative.
+    const uncoordinated = await runWithWorkspaceRuntimeStorage(
+      appA.runtime,
+      () => sweepWorktreeRetentionOnce(appA.runtime, registry, coordinator),
+    );
+    expect(uncoordinated.removed).toEqual([]);
+    expect(uncoordinated.skipped).toContain('management root is shared');
+
+    // Once both workspaces register with the shared scheduler, both sweep
+    // cleanly in serial order without stalling the repository.
+    const cA = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    const cB = startWorktreeRetention(
+      appB.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(fs.existsSync(oldA.worktreePath)).toBe(false);
+          expect(fs.existsSync(oldB.worktreePath)).toBe(false);
+        },
+        { timeout: 15_000 },
+      );
+      expect(fs.existsSync(newA.worktreePath)).toBe(true);
+      expect(fs.existsSync(newB.worktreePath)).toBe(true);
+
+      for (const evicted of [oldA, oldB]) {
+        const read = await readWorktreeSessionStrict(evicted.sidecarPath);
+        expect(read.state).toBe('valid');
+        if (read.state === 'valid') {
+          expect(read.session.worktreeRemoved?.archiveKey).toBeDefined();
+        }
+      }
+    } finally {
+      await Promise.all([cA.stop(), cB.stop()]);
+    }
+  });
+
+  it('keeps refusing when only one of two shared-root workspaces is registered with the scheduler', async () => {
+    const base = makeRetentionRepo(root, 'monorepo-partial');
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+      limit: 1,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+      limit: 1,
+    });
+
+    const oldA = await makeRetainedSession(appA, {
+      slug: 'app-a-old',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(appA, {
+      slug: 'app-a-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    const cA = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    try {
+      await vi.waitFor(() => expect(cA.activeWork).toBe(false), {
+        timeout: 15_000,
+      });
+      expect(fs.existsSync(oldA.worktreePath)).toBe(true);
+    } finally {
+      await cA.stop();
+    }
+  });
+
+  it('refuses coordinated sweeping when any sibling sharing the root has maxRetained=0, is untrusted, or has malformed settings', async () => {
+    for (const mode of ['limit-zero', 'untrusted', 'malformed'] as const) {
+      const subRoot = path.join(root, mode);
+      fs.mkdirSync(subRoot, { recursive: true });
+      const base = makeRetentionRepo(subRoot, `repo-${mode}`);
+      const appA = makeMonorepoSubdirWorkspace(base, subRoot, 'app-a', {
+        primary: true,
+        limit: 1,
+      });
+      const appB = makeMonorepoSubdirWorkspace(base, subRoot, 'app-b', {
+        primary: false,
+        trusted: mode !== 'untrusted',
+        limit: mode === 'limit-zero' ? 0 : mode === 'malformed' ? 'raw' : 1,
+      });
+
+      const oldA = await makeRetainedSession(appA, {
+        slug: `old-${mode}`,
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      await makeRetainedSession(appA, {
+        slug: `new-${mode}`,
+        activity: '2026-01-02T00:00:00.000Z',
+      });
+
+      const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+      const cA = startWorktreeRetention(
+        appA.runtime,
+        registry,
+        coordinator,
+        60 * 60 * 1000,
+      );
+      const cB =
+        mode === 'untrusted'
+          ? undefined
+          : startWorktreeRetention(
+              appB.runtime,
+              registry,
+              coordinator,
+              60 * 60 * 1000,
+            );
+      try {
+        await vi.waitFor(
+          () => {
+            expect(cA.activeWork).toBe(false);
+            if (cB) expect(cB.activeWork).toBe(false);
+          },
+          { timeout: 15_000 },
+        );
+        expect(fs.existsSync(oldA.worktreePath)).toBe(true);
+      } finally {
+        await Promise.all([cA.stop(), cB?.stop()]);
+      }
+    }
+  });
+
+  it.each(['draining', 'transitioning', 'blocked'] as const)(
+    'refuses coordinated sweeping while a sibling workspace is %s',
+    async (siblingState) => {
+      const base = makeRetentionRepo(root, `state-${siblingState}`);
+      const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+        primary: true,
+        limit: 1,
+      });
+      const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+        primary: false,
+        limit: 1,
+      });
+
+      const oldA = await makeRetainedSession(appA, {
+        slug: `old-${siblingState}`,
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      await makeRetainedSession(appA, {
+        slug: `new-${siblingState}`,
+        activity: '2026-01-02T00:00:00.000Z',
+      });
+
+      const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+      const entryB = registry.getManagedEntryByWorkspaceId(
+        appB.runtime.workspaceId,
+      )!;
+      if (siblingState === 'draining') {
+        expect(registry.beginDrain(appB.runtime)).toBe(true);
+      } else if (siblingState === 'transitioning') {
+        expect(registry.beginReplacement(entryB, 'rev-2')).toBe(true);
+      } else {
+        expect(registry.beginReplacement(entryB, 'rev-2')).toBe(true);
+        registry.blockReplacement(entryB, 'injected blocked state');
+      }
+
+      const cA = startWorktreeRetention(
+        appA.runtime,
+        registry,
+        coordinator,
+        60 * 60 * 1000,
+      );
+      const cB = startWorktreeRetention(
+        appB.runtime,
+        registry,
+        coordinator,
+        60 * 60 * 1000,
+      );
+      try {
+        await vi.waitFor(
+          () => {
+            expect(cA.activeWork).toBe(false);
+            expect(cB.activeWork).toBe(false);
+          },
+          { timeout: 15_000 },
+        );
+        expect(fs.existsSync(oldA.worktreePath)).toBe(true);
+      } finally {
+        await Promise.all([cA.stop(), cB.stop()]);
+      }
+    },
+  );
+
+  it('refuses coordinated sweeping when two workspaces in the same repo share a chats storage directory via symlink', async () => {
+    const base = makeRetentionRepo(root, 'shared-chats');
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+      limit: 1,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+      limit: 1,
+    });
+
+    const oldA = await makeRetainedSession(appA, {
+      slug: 'old-shared-chats',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(appA, {
+      slug: 'new-shared-chats',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    // Symlink appB's chats directory to appA's chats directory.
+    const chatsA = path.dirname(oldA.sidecarPath);
+    const chatsB = path.dirname(
+      appB.service.getWorktreeSessionPathForArchiveState('', 'active'),
+    );
+    fs.mkdirSync(path.dirname(chatsB), { recursive: true });
+    fs.symlinkSync(chatsA, chatsB);
+
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    const cA = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    const cB = startWorktreeRetention(
+      appB.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(cA.activeWork).toBe(false);
+          expect(cB.activeWork).toBe(false);
+        },
+        { timeout: 15_000 },
+      );
+      expect(fs.existsSync(oldA.worktreePath)).toBe(true);
+    } finally {
+      await Promise.all([cA.stop(), cB.stop()]);
+    }
+  });
+
+  it('preserves a checkout when a sibling workspace has a competing sidecar, cross-workspace tombstone, or corrupt sidecar', async () => {
+    const base = makeRetentionRepo(root, 'cross-sidecar');
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+      limit: 1,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+      limit: 1,
+    });
+
+    const contested = await makeRetainedSession(appA, {
+      slug: 'contested-checkout',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const tombstoneContested = await makeRetainedSession(appA, {
+      slug: 'tombstone-contested',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const cleanEvictable = await makeRetainedSession(appA, {
+      slug: 'uncontested-evict',
+      activity: '2026-01-03T00:00:00.000Z',
+    });
+    const newestKept = await makeRetainedSession(appA, {
+      slug: 'newest-kept',
+      activity: '2026-01-04T00:00:00.000Z',
+    });
+
+    // Sibling appB claims contested checkout in active dir and writes a
+    // cross-workspace tombstone naming tombstoneContested in archived dir.
+    const siblingActivePath =
+      appB.service.getWorktreeSessionPathForArchiveState(
+        'sibling-claim-1',
+        'active',
+      );
+    await writeWorktreeSession(siblingActivePath, {
+      ...contested.sidecar,
+      workspaceCwd: appB.repo,
+    });
+    const siblingTombstonePath =
+      appB.service.getWorktreeSessionPathForArchiveState(
+        'sibling-tombstone-1',
+        'archived',
+      );
+    await writeWorktreeSession(siblingTombstonePath, {
+      ...tombstoneContested.sidecar,
+      workspaceCwd: appB.repo,
+      supersededBy: tombstoneContested.id,
+    });
+
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    const cA = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    const cB = startWorktreeRetention(
+      appB.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(fs.existsSync(cleanEvictable.worktreePath)).toBe(false);
+        },
+        { timeout: 15_000 },
+      );
+      expect(fs.existsSync(contested.worktreePath)).toBe(true);
+      expect(fs.existsSync(tombstoneContested.worktreePath)).toBe(true);
+      expect(fs.existsSync(newestKept.worktreePath)).toBe(true);
+    } finally {
+      await Promise.all([cA.stop(), cB.stop()]);
+    }
+
+    // Corrupt sibling sidecar fails closed for all remaining candidates.
+    const corruptControl = await makeRetainedSession(appA, {
+      slug: 'corrupt-sibling-control',
+      activity: '2026-01-05T00:00:00.000Z',
+    });
+    const corruptPath = appB.service.getWorktreeSessionPathForArchiveState(
+      'corrupt-sibling',
+      'active',
+    );
+    fs.mkdirSync(path.dirname(corruptPath), { recursive: true });
+    fs.writeFileSync(corruptPath, '{bad-json');
+
+    const cA2 = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    const cB2 = startWorktreeRetention(
+      appB.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(cA2.activeWork).toBe(false);
+          expect(cB2.activeWork).toBe(false);
+        },
+        { timeout: 15_000 },
+      );
+      expect(fs.existsSync(newestKept.worktreePath)).toBe(true);
+      expect(fs.existsSync(corruptControl.worktreePath)).toBe(true);
+    } finally {
+      await Promise.all([cA2.stop(), cB2.stop()]);
+    }
+  });
+
+  it('protects sessions that are live, pinned, or cron-bound in a sibling workspace', async () => {
+    const base = makeRetentionRepo(root, 'cross-protection');
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+      limit: 1,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+      limit: 1,
+    });
+
+    const liveInB = await makeRetainedSession(appA, {
+      slug: 'live-in-b',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const pinnedInB = await makeRetainedSession(appA, {
+      slug: 'pinned-in-b',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const cronInB = await makeRetainedSession(appA, {
+      slug: 'cron-in-b',
+      activity: '2026-01-03T00:00:00.000Z',
+    });
+    const evictable = await makeRetainedSession(appA, {
+      slug: 'evictable-control',
+      activity: '2026-01-04T00:00:00.000Z',
+    });
+    const newest = await makeRetainedSession(appA, {
+      slug: 'newest-control',
+      activity: '2026-01-05T00:00:00.000Z',
+    });
+
+    Object.assign(appB.runtime.bridge, {
+      getSessionSummary: (id: string) => {
+        if (id === liveInB.id) return { hasActivePrompt: true };
+        const error = new Error('Offline retained session');
+        Object.assign(error, {
+          name: 'SessionNotFoundError',
+          code: 'session_not_found',
+        });
+        throw error;
+      },
+    });
+    await runWithWorkspaceRuntimeStorage(appB.runtime, async () => {
+      await new SessionOrganizationService(appB.repo).updateSessionOrganization(
+        pinnedInB.id,
+        { isPinned: true },
+      );
+    });
+    await writeScheduledTaskFile(appB, [persistentTask(cronInB.id)]);
+
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    const cA = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    const cB = startWorktreeRetention(
+      appB.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(fs.existsSync(evictable.worktreePath)).toBe(false);
+        },
+        { timeout: 15_000 },
+      );
+      expect(fs.existsSync(liveInB.worktreePath)).toBe(true);
+      expect(fs.existsSync(pinnedInB.worktreePath)).toBe(true);
+      expect(fs.existsSync(cronInB.worktreePath)).toBe(true);
+      expect(fs.existsSync(newest.worktreePath)).toBe(true);
+    } finally {
+      await Promise.all([cA.stop(), cB.stop()]);
+    }
+  });
+
+  it('aborts physical removal and discards attempt snapshot when a sibling controller stops during capture', async () => {
+    const base = makeRetentionRepo(root, 'mid-capture-stop');
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+      limit: 1,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+      limit: 1,
+    });
+
+    const oldA = await makeRetainedSession(appA, {
+      slug: 'old-mid-capture',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(appA, {
+      slug: 'new-mid-capture',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    const realCapture = snapshotService.captureWorktreeSnapshot;
+    const siblingStop: { run?: () => Promise<void> } = {};
+    let injected = false;
+    vi.spyOn(snapshotService, 'captureWorktreeSnapshot').mockImplementation(
+      async (...args) => {
+        const result = await realCapture(...args);
+        if (!injected && siblingStop.run) {
+          injected = true;
+          await siblingStop.run();
+        }
+        return result;
+      },
+    );
+
+    const cA = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    const cB = startWorktreeRetention(
+      appB.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    siblingStop.run = () => cB.stop();
+    try {
+      await vi.waitFor(
+        () => {
+          expect(injected).toBe(true);
+          expect(cA.activeWork).toBe(false);
+        },
+        { timeout: 15_000 },
+      );
+      expect(fs.existsSync(oldA.worktreePath)).toBe(true);
+      const after = await readWorktreeSessionStrict(oldA.sidecarPath);
+      expect(after.state).toBe('valid');
+      if (after.state === 'valid') {
+        expect(after.session.worktreeRemoved).toBeUndefined();
+      }
+      const leftoverSnapshots = fs
+        .readdirSync(path.dirname(oldA.sidecarPath))
+        .filter((name) => name.includes('.worktree-snapshot.'));
+      expect(leftoverSnapshots).toEqual([]);
+    } finally {
+      await Promise.all([cA.stop(), cB.stop()]);
+    }
+  });
+
+  it('aborts physical removal when a sibling writes a competing sidecar or a new sibling joins the repo during capture', async () => {
+    for (const mode of [
+      'late-competing-sidecar',
+      'late-new-sibling',
+    ] as const) {
+      const subRoot = path.join(root, mode);
+      fs.mkdirSync(subRoot, { recursive: true });
+      const base = makeRetentionRepo(subRoot, `repo-${mode}`);
+      const appA = makeMonorepoSubdirWorkspace(base, subRoot, 'app-a', {
+        primary: true,
+        limit: 1,
+      });
+      const appB = makeMonorepoSubdirWorkspace(base, subRoot, 'app-b', {
+        primary: false,
+        limit: 1,
+      });
+      const appC =
+        mode === 'late-new-sibling'
+          ? makeMonorepoSubdirWorkspace(base, subRoot, 'app-c', {
+              primary: false,
+              limit: 1,
+            })
+          : undefined;
+
+      const oldA = await makeRetainedSession(appA, {
+        slug: `old-${mode}`,
+        dirty: true,
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      await makeRetainedSession(appA, {
+        slug: `new-${mode}`,
+        activity: '2026-01-02T00:00:00.000Z',
+      });
+
+      const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+      const realCapture = snapshotService.captureWorktreeSnapshot;
+      let injected = false;
+      const captureSpy = vi
+        .spyOn(snapshotService, 'captureWorktreeSnapshot')
+        .mockImplementation(async (...args) => {
+          const result = await realCapture(...args);
+          if (!injected) {
+            injected = true;
+            if (mode === 'late-competing-sidecar') {
+              const competingPath =
+                appB.service.getWorktreeSessionPathForArchiveState(
+                  'late-sibling-claim',
+                  'active',
+                );
+              await writeWorktreeSession(competingPath, {
+                ...oldA.sidecar,
+                workspaceCwd: appB.repo,
+              });
+            } else if (appC) {
+              registry.add(appC.runtime);
+            }
+          }
+          return result;
+        });
+
+      const cA = startWorktreeRetention(
+        appA.runtime,
+        registry,
+        coordinator,
+        60 * 60 * 1000,
+      );
+      const cB = startWorktreeRetention(
+        appB.runtime,
+        registry,
+        coordinator,
+        60 * 60 * 1000,
+      );
+      try {
+        await vi.waitFor(
+          () => {
+            expect(injected).toBe(true);
+            expect(cA.activeWork).toBe(false);
+            expect(cB.activeWork).toBe(false);
+          },
+          { timeout: 15_000 },
+        );
+        expect(fs.existsSync(oldA.worktreePath)).toBe(true);
+        const after = await readWorktreeSessionStrict(oldA.sidecarPath);
+        expect(after.state).toBe('valid');
+        if (after.state === 'valid') {
+          expect(after.session.worktreeRemoved).toBeUndefined();
+        }
+        const leftoverSnapshots = fs
+          .readdirSync(path.dirname(oldA.sidecarPath))
+          .filter((name) => name.includes('.worktree-snapshot.'));
+        if (mode === 'late-competing-sidecar') {
+          // Contested cross-workspace ownership keeps the attempt snapshot
+          // fail-closed rather than unlinking under disputed ownership.
+          expect(leftoverSnapshots).toHaveLength(2);
+        } else {
+          // Uncontested checkout ownership discards the redundant attempt pair.
+          expect(leftoverSnapshots).toEqual([]);
+        }
+      } finally {
+        captureSpy.mockRestore();
+        await Promise.all([cA.stop(), cB.stop()]);
+      }
+    }
+  });
+
+  it('enforces independent positive per-workspace limits and protects checkouts containing a registered workspace', async () => {
+    const base = makeRetentionRepo(root, 'monorepo-diff-limits');
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+      limit: 1,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+      limit: 2,
+    });
+
+    const nestedHost = await makeRetainedSession(appA, {
+      slug: 'nested-ws-host',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const oldA = await makeRetainedSession(appA, {
+      slug: 'app-a-evict',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const keepA = await makeRetainedSession(appA, {
+      slug: 'app-a-keep',
+      activity: '2026-01-03T00:00:00.000Z',
+    });
+
+    const oldB = await makeRetainedSession(appB, {
+      slug: 'app-b-evict',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const keepB1 = await makeRetainedSession(appB, {
+      slug: 'app-b-keep-1',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const keepB2 = await makeRetainedSession(appB, {
+      slug: 'app-b-keep-2',
+      activity: '2026-01-03T00:00:00.000Z',
+    });
+
+    // Register a workspace nested inside nestedHost's checkout (distinct git
+    // repoTop is the linked worktree itself, while still nested inside the
+    // checkout path).
+    const nestedWorkspaceDir = path.join(nestedHost.worktreePath, 'nested-pkg');
+    fs.mkdirSync(nestedWorkspaceDir, { recursive: true });
+    const nestedHome = path.join(root, 'home-nested-pkg');
+    const nestedStorage = path.join(root, 'storage-nested-pkg');
+    fs.mkdirSync(nestedHome, { recursive: true });
+    fs.mkdirSync(nestedStorage, { recursive: true });
+    const nestedRuntime = {
+      ...appB.runtime,
+      workspaceId: 'ws-nested-pkg',
+      workspaceCwd: nestedWorkspaceDir,
+      primary: false,
+      trusted: true,
+      sessionRuntimeBaseDir: nestedStorage,
+      generationGuard: createWorkspaceGenerationGuard(),
+      env: {
+        mode: 'parent-process' as const,
+        overlayKeys: [],
+        effectiveEnv: {
+          PATH: process.env['PATH'],
+          HOME: nestedHome,
+          QWEN_HOME: path.join(nestedHome, '.qwen'),
+          QWEN_RUNTIME_DIR: nestedStorage,
+          LC_ALL: 'C.UTF-8',
+        },
+      },
+    } as unknown as WorkspaceRuntime;
+
+    const registry = createWorkspaceRegistry([
+      appA.runtime,
+      appB.runtime,
+      nestedRuntime,
+    ]);
+    const cA = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    const cB = startWorktreeRetention(
+      appB.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(fs.existsSync(oldA.worktreePath)).toBe(false);
+          expect(fs.existsSync(oldB.worktreePath)).toBe(false);
+          expect(cA.activeWork).toBe(false);
+          expect(cB.activeWork).toBe(false);
+        },
+        { timeout: 15_000 },
+      );
+      expect(fs.existsSync(nestedHost.worktreePath)).toBe(true);
+      expect(fs.existsSync(keepA.worktreePath)).toBe(true);
+      expect(fs.existsSync(keepB1.worktreePath)).toBe(true);
+      expect(fs.existsSync(keepB2.worktreePath)).toBe(true);
+    } finally {
+      await Promise.all([cA.stop(), cB.stop()]);
+    }
+  });
+});

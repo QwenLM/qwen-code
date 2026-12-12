@@ -56,7 +56,7 @@ vi.mock('../utils/apiPreconnect.js', () => ({
   preconnectApi: (...args: unknown[]) => mockPreconnectApi(...args),
 }));
 
-vi.mock('../utils/startupProfiler.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/startupProfiler.js', () => ({
   recordStartupEvent: (...args: unknown[]) => mockRecordStartupEvent(...args),
 }));
 

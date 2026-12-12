@@ -223,6 +223,39 @@ stream-json`。显式环境携带只读 `GH_TOKEN`、`BOT_LOGIN`、draft 目录�
   可遍历（mktemp 的 700 会让包装器悄悄从它的 PATH 里消失），工具链步骤与
   兄弟 lane 一样安装 `util-linux` 提供 `runuser`。
 
+### D. Agent 设置与 denylist 边界
+
+agent 在 `--approval-mode yolo` 下运行，因此除命中 `permissions.deny` 外所有权限
+都会自动批准；命中 denylist 的调用在进入审批模式之前即由调度器报错拦截。
+`tools.core` 进一步过滤注册的工具集合（fail-safe：未列入列表的 `web_fetch`、
+`web_search`、`save_memory` 等不会加载）。不配置 `sandbox` 键，因为 job 本身
+就运行在容器内。
+
+命令 denylist 在 `yolo` 下**不是**安全边界，这里也不把它当作安全边界。它是针对
+常见误操作（agent 因提示词暗示而跑 `npm test`、`npx` 或构建）与低门槛注入的纵深
+防御，并不能挡住蓄意提示注入（`$(...)` 命令替换无法可靠地按 denylist 匹配，
+执行还可藏在 `sed s///e`、环境变量解释器等路径中）。反引号与 `<(` 仍在 denylist
+中被硬拦截。
+
+真正的控制按强度排序：
+
+1. 绝不执行 PR 代码（skill Rules；agent 只通过 API 与基线检出读取 PR）。
+2. 凭据隔离：agent 的 `GH_TOKEN` 是 job 级只读 `GITHUB_TOKEN`；所有写入都以草稿
+   形式交由持有 PAT 的 `publish-triage` 执行；真实模型 key 位于运行步骤启动的
+   loopback 代理之后。
+3. job 容器叠加每轮工作区净化（`Clean stale agent state` 与属主恢复）限制在可
+   复用机群上的持久化面。
+
+被诱导的 agent 仍可在 triage 既定能力范围内起草恶意内容（错误评审、误导性评论）；
+这一暴露面属于产品固有面并由人工把关。publisher 校验的是结构形状，而非语义。
+
+denylist 作为减速带支撑 skill 的「不执行 PR 代码」规则：拦截解释器/构建工具、
+shell、exec 包装器（包括容器内与 `apt`/`apt-get` 同列的 `qwen-apt-retry` 及
+`/usr/local/bin/qwen-apt-retry` 包装器）、网络二进制、路径执行，以及会执行配置
+命令或物化 PR 代码的 `git`/`gh` 子命令。前缀匹配按词边界生效（`"npm"` 拦截
+`npm test`，不拦截 `npmx`）。拦截 `node` 在结构上防止 agent 在 CI 模式下自行
+调用 publisher。
+
 ## 关键设计决策
 
 | 决策                                                   | 理由                                                                                                      |

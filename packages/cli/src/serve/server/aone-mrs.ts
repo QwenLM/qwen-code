@@ -30,12 +30,12 @@ import {
 import {
   isAoneCanonicalHost,
   parseRemoteUrl,
-} from '../../commands/review/lib/remote-match.js';
+} from '@qwen-code/serve/support/commands/review/lib/remote-match.js';
 import {
   A1_MIN_VERSION,
   a1VersionAtLeast,
   parseA1Version,
-} from '../../commands/review/lib/platform/aone-client.js';
+} from '@qwen-code/serve/support/commands/review/lib/platform/aone-client.js';
 
 const execFileAsync = promisify(execFile);
 

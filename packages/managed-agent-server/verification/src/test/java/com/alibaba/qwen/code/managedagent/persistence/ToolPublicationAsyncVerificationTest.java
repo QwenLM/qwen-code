@@ -741,10 +741,12 @@ public class ToolPublicationAsyncVerificationTest {
     @Test
     void configuredVerifierWakesOnCommitAndScansAcceptedWorkAfterReplacement() {
         try (var verifier = new ToolPublicationVerifier(data, 2)) {
+            assertThat(data.hasActiveVerifier()).isTrue();
             publish("wake", 0, "first");
-            await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
-                    assertThat(status("wake").path("state").asText()).isEqualTo("SUCCEEDED"));
+            JsonNode awaited = data.awaitVerification(key, "pub-1", PUBLICATION_TOKEN, "wake", 5_000);
+            assertThat(awaited.path("state").asText()).isEqualTo("SUCCEEDED");
         }
+        assertThat(data.hasActiveVerifier()).isFalse();
         publish("restart", 1, "second");
         data = replacement();
         try (var verifier = new ToolPublicationVerifier(data, 2)) {

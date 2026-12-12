@@ -327,9 +327,11 @@ export function renderAvailableSkillsBlock(
     .sort(compareSkillEntries)
     .map((entry) => {
       if (entry.level !== undefined) {
+        const levelSuffix =
+          entry.level === 'bundled' ? '' : ` (${entry.level})`;
         const descText = `${escapeXml(entry.description)}${
           entry.whenToUse ? ` — ${escapeXml(entry.whenToUse)}` : ''
-        } (${entry.level})`;
+        }${levelSuffix}`;
         return `<skill>
 <name>
 ${escapeXml(entry.name)}

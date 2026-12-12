@@ -65,7 +65,7 @@ class ExternalWorkspaceOwnershipTest {
         registrations.registerExternalStorage("tenant", "register", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 7),
                 new ExternalStorageRegistration.StorageAlias("workspace", "/aliases/workspace", "/remote/workspace")));
-        new ExternalWorkspaceMaterializationStore(jdbc, manager).materialize("tenant", "workspace", "Name", "actor", "materialize");
+        new ExternalWorkspaceMaterializationStore(jdbc, manager).materialize("tenant", "workspace", "Name", "actor", "materialize", null);
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                 + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
                 + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key)"
@@ -81,8 +81,12 @@ class ExternalWorkspaceOwnershipTest {
 
     /** The attested binding and its first READY Runtime Session, for either isolation class. */
     private void prepareBinding(String isolationClass, String isolationKey, String runtimeSessionId) throws Exception {
+        prepareBinding(isolationClass, isolationKey, runtimeSessionId, WorkspaceExecutionProfile.CAPABILITY_DIGEST);
+    }
+
+    private void prepareBinding(String isolationClass, String isolationKey, String runtimeSessionId, String digest) throws Exception {
         var scope = new RuntimeScope("tenant", "workspace", "1", "/remote/workspace",
-                WorkspaceExecutionProfile.CAPABILITY_DIGEST, isolationClass);
+                digest, isolationClass);
         var request = new RuntimeProvisionRequest(scope, isolationKey, ExternalWorkspaceProvisioner.KIND, "workspace");
         var created = bindings.findOrCreate(request);
         created = bindings.claimOperation(created.getBindingId(), "provisioner", Duration.ofMinutes(1));
@@ -120,6 +124,32 @@ class ExternalWorkspaceOwnershipTest {
                 "bootstrap", binding.getRequest().getScope()), binding.getBindingId(), binding.getGeneration(),
                 RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
         return sessions.compareAndSet(member, member.withState(RuntimeSessionRecord.State.READY, Instant.now()));
+    }
+
+    @Test
+    void failedUnclaimedUserShellAcquisitionReleasesWithoutDiscardingClaimedSessions() throws Exception {
+        jdbc.update("UPDATE ma_session SET tool_profile = 'hosted-workspace-external-shell/1'");
+        prepareBinding("session", "harness", "shell-owner", WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST);
+        ownership.claim(context, session, binding, bindings);
+        var denied = sessions.findOrCreate(new RuntimeSessionRecord(
+                new RuntimeSession("harness", "terminal-denied", "terminal", binding.getRequest().getScope()),
+                binding.getBindingId(), binding.getGeneration(), RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
+        assertThatThrownBy(() -> ownership.claim(context, denied, binding, bindings))
+                .isInstanceOf(RuntimeBrokerException.class);
+        assertThat(bindings.beginSessionRelease(sessions, executions, denied).getState())
+                .isEqualTo(RuntimeSessionRecord.State.RELEASED);
+        assertThat(ownership.isHeld(context, session, binding, bindings)).isTrue();
+        ownership.release(context, session, binding, bindings);
+        assertThatThrownBy(() -> ownership.claim(context, denied, binding, bindings))
+                .isInstanceOf(RuntimeBrokerException.class);
+
+        var claimed = sessions.findOrCreate(new RuntimeSessionRecord(
+                new RuntimeSession("harness", "terminal-claimed", "terminal", binding.getRequest().getScope()),
+                binding.getBindingId(), binding.getGeneration(), RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
+        ownership.claim(context, claimed, binding, bindings);
+        assertThat(bindings.beginSessionRelease(sessions, executions, claimed).getState())
+                .isEqualTo(RuntimeSessionRecord.State.RELEASING);
+        assertThat(ownership.isHeld(context, claimed, binding, bindings)).isTrue();
     }
 
     @Test

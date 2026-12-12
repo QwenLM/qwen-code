@@ -7,6 +7,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.daemon.HostedHarnessCapabilities;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
@@ -477,8 +478,10 @@ class HarnessPoolConnectorTest {
         var httpLeaf = leaf();
         var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
         when(builder.build()).thenReturn(channelClient);
+        var recorder = new SpanRecorder();
         try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
                 var pool = pool(placements, httpLeaf)) {
+            pool.configureTracer(recorder.tracer);
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
             HarnessClaimWait.awaiting(() -> {
                 pool.recoverForWake("tenant", "fresh");
@@ -486,6 +489,10 @@ class HarnessPoolConnectorTest {
             });
             verify(httpLeaf).recoverForWake("tenant", "fresh");
         }
+        assertThat(recorder.spans("managed_agent.turn.claim_wait")).hasSize(1);
+        var claimSpan = recorder.spans("managed_agent.turn.claim_wait").getFirst();
+        assertThat(SpanRecorder.attribute(claimSpan, "managed_agent.harness.instance_id")).isEqualTo("b");
+        assertThat(SpanRecorder.attribute(claimSpan, "managed_agent.harness_instance_id")).isNull();
     }
 
     @Test

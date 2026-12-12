@@ -99,10 +99,19 @@ final class RuntimeExecutionDispatcher {
         this.scheduler = scheduler;
         this.renewalScheduler = renewalScheduler;
         this.closed = closed;
+        // The renewal pool also offloads the shared-dispatch occupant
+        // reconcile: it is a separate multi-thread executor, so a blocking
+        // repository read there never occupies the single-threaded
+        // coordination scheduler that must run the deadline watchdog.
         this.sharedDispatchWait = new SharedDispatchWait(bindingRegistry,
-                bindingRepository, executionRepository, scheduler,
-                this::dispatchClaimed, brokerOwnerId, dispatchLeaseDuration,
-                v3ResultWindow, clock, closed);
+                executionState, bindingRepository, executionRepository, scheduler,
+                renewalScheduler, this::dispatchClaimed, brokerOwnerId,
+                dispatchLeaseDuration, v3ResultWindow, clock, closed);
+    }
+
+    void setSharedSlotOccupantReconciler(
+            SharedDispatchWait.OccupantReconciler reconciler) {
+        sharedDispatchWait.setOccupantReconciler(reconciler);
     }
 
     boolean isInvoking(String executionCallId) {
