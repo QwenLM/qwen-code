@@ -111,6 +111,16 @@ const MODEL: TimelineModel = {
   droppedRows: 0,
 };
 
+it('shows the subagent lane only when the model plots one', () => {
+  const container = render({
+    model: { ...MODEL, spans: MODEL.spans.slice(0, 2) },
+  });
+  expect(container.textContent).not.toContain('Subagent requests');
+  rerender({ model: MODEL });
+  expect(container.textContent).toContain('Subagent requests');
+  expect(container.querySelector('[data-lane="2"]')).not.toBeNull();
+});
+
 /** Where the clock-mode fixture starts, as a local wall-clock moment. */
 const ORIGIN = new Date(2026, 8, 24, 14, 5, 6).getTime();
 

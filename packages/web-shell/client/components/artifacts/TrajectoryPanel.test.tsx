@@ -5,266 +5,36 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  afterAll,
-  afterEach,
-  onTestFinished,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest';
+import { onTestFinished, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { TrajectoryPanel } from './TrajectoryPanel';
 import { createTrajectoryPageLoader } from '../../trajectory/transcriptPageLoader';
 import { TrajectoryLiveContext } from '../../trajectory/trajectory-live-context';
-import {
-  createTrajectoryLiveStore,
-  type TrajectoryLiveStore,
-} from '../../trajectory/trajectory-live-store';
+import { createTrajectoryLiveStore } from '../../trajectory/trajectory-live-store';
 import styles from './TrajectoryPanel.module.css';
 import type {
   TrajectoryPageLoader,
   TrajectoryPageResult,
 } from '../../trajectory/useTrajectoryWindow';
-import transcriptPage from '../../trajectory/__fixtures__/transcript-page.json' with { type: 'json' };
-
-(
-  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
-).IS_REACT_ACT_ENVIRONMENT = true;
-
-/** One page of a real `qwen serve` session; see the projection tests. */
-const REAL_EVENTS = transcriptPage.events as unknown as DaemonEvent[];
-
-const mounted: Array<{ root: Root; container: HTMLElement }> = [];
-
-// The virtualizer sizes its viewport from `offsetHeight`, which jsdom reports
-// as zero for every element. Without a stubbed box it would mount no rows and
-// every assertion about the table would pass vacuously.
-const VIEWPORT_HEIGHT = 900;
-const BOX_PROPS = ['offsetHeight', 'offsetWidth'] as const;
-const originalBoxes = new Map<string, PropertyDescriptor | undefined>();
-// jsdom performs no layout, so its own `scrollTop` is pinned at 0 and an
-// offset the panel puts back would be unobservable. Backing it with real
-// storage is what lets the restore be asserted at all.
-const scrollTops = new WeakMap<HTMLElement, number>();
-let originalScrollTop: PropertyDescriptor | undefined;
-// Same reason as `scrollTop`: jsdom reports zero content height, which would
-// make "opened at the bottom" and "never scrolled" the same observation.
-const SCROLL_HEIGHT = 4000;
-let originalScrollHeight: PropertyDescriptor | undefined;
-
-beforeAll(() => {
-  originalScrollTop = Object.getOwnPropertyDescriptor(
-    HTMLElement.prototype,
-    'scrollTop',
-  );
-  Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
-    configurable: true,
-    get(this: HTMLElement) {
-      return scrollTops.get(this) ?? 0;
-    },
-    set(this: HTMLElement, value: number) {
-      scrollTops.set(this, value);
-    },
-  });
-  originalScrollHeight = Object.getOwnPropertyDescriptor(
-    HTMLElement.prototype,
-    'scrollHeight',
-  );
-  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-    configurable: true,
-    get: () => SCROLL_HEIGHT,
-  });
-  for (const prop of BOX_PROPS) {
-    originalBoxes.set(
-      prop,
-      Object.getOwnPropertyDescriptor(HTMLElement.prototype, prop),
-    );
-    Object.defineProperty(HTMLElement.prototype, prop, {
-      configurable: true,
-      get: () => (prop === 'offsetHeight' ? VIEWPORT_HEIGHT : 600),
-    });
-  }
-});
-
-afterAll(() => {
-  if (originalScrollTop) {
-    Object.defineProperty(
-      HTMLElement.prototype,
-      'scrollTop',
-      originalScrollTop,
-    );
-  } else {
-    delete (HTMLElement.prototype as unknown as Record<string, unknown>)[
-      'scrollTop'
-    ];
-  }
-  if (originalScrollHeight) {
-    Object.defineProperty(
-      HTMLElement.prototype,
-      'scrollHeight',
-      originalScrollHeight,
-    );
-  } else {
-    delete (HTMLElement.prototype as unknown as Record<string, unknown>)[
-      'scrollHeight'
-    ];
-  }
-  for (const [prop, descriptor] of originalBoxes) {
-    if (descriptor) {
-      Object.defineProperty(HTMLElement.prototype, prop, descriptor);
-    } else {
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>)[
-        prop
-      ];
-    }
-  }
-});
-
-afterEach(() => {
-  for (const { root, container } of mounted) {
-    act(() => root.unmount());
-    container.remove();
-  }
-  mounted.length = 0;
-  vi.clearAllMocks();
-});
-
-async function render(
-  loadPage: TrajectoryPageLoader | undefined,
-  liveStore: TrajectoryLiveStore | null = null,
-  historyGapRevision = 0,
-  shadow = false,
-): Promise<HTMLElement> {
-  const container = document.createElement('div');
-  const host = shadow ? document.createElement('div') : container;
-  document.body.appendChild(host);
-  if (shadow) host.attachShadow({ mode: 'open' }).append(container);
-  const root = createRoot(container);
-  mounted.push({ root, container: host });
-  await act(async () => {
-    root.render(
-      <I18nProvider language="en">
-        <TrajectoryLiveContext.Provider value={liveStore}>
-          <TrajectoryPanel
-            loadPage={loadPage}
-            historyGapRevision={historyGapRevision}
-          />
-        </TrajectoryLiveContext.Provider>
-      </I18nProvider>,
-    );
-  });
-  return container;
-}
-
-function page(
-  events: readonly DaemonEvent[],
-  extra: Partial<TrajectoryPageResult> = {},
-): TrajectoryPageResult {
-  return { events, hasMore: false, ...extra };
-}
-
-function userText(text: string, recordId: string): DaemonEvent {
-  return {
-    v: 1,
-    type: 'session_update',
-    data: {
-      sessionUpdate: 'user_message_chunk',
-      content: { type: 'text', text },
-      _meta: {
-        qwenTranscript: {
-          sourceRecordIds: [recordId],
-          segmentId: `${recordId}:0`,
-        },
-        'qwen.session.recordId': recordId,
-      },
-    },
-  } as unknown as DaemonEvent;
-}
-
-function toolCall(
-  callId: string,
-  toolName: string,
-  title: string,
-  recordId: string,
-): DaemonEvent {
-  return {
-    v: 1,
-    type: 'session_update',
-    data: {
-      sessionUpdate: 'tool_call',
-      toolCallId: callId,
-      title,
-      status: 'completed',
-      rawInput: { path: 'note.txt' },
-      _meta: {
-        qwenTranscript: { sourceRecordIds: [recordId] },
-        'qwen.session.recordId': recordId,
-        qwenToolName: toolName,
-      },
-    },
-  } as unknown as DaemonEvent;
-}
-
-function timingFrame(
-  timing: Record<string, unknown>,
-  recordId?: string,
-): DaemonEvent {
-  return {
-    v: 1,
-    type: 'session_update',
-    data: {
-      sessionUpdate: 'agent_message_chunk',
-      content: { type: 'text', text: '' },
-      _meta: { timing, 'qwen.session.recordId': recordId },
-    },
-  } as unknown as DaemonEvent;
-}
-
-const text = (element: Element | null) => element?.textContent ?? '';
-const rowsOf = (container: HTMLElement) =>
-  Array.from(container.querySelectorAll('[role="row"]'));
-/** The selected row's cell; a click on it opens its details. */
-const selectedRow = (container: HTMLElement) =>
-  container.querySelector<HTMLElement>(
-    '[role="gridcell"][data-selected="true"]',
-  )!;
-/** A button by its text or accessible name, popovers included. */
-function findButton(container: HTMLElement, name: string) {
-  const match = (root: ParentNode) =>
-    Array.from(root.querySelectorAll('button')).find(
-      (element) =>
-        element.textContent === name ||
-        element.getAttribute('aria-label') === name,
-    );
-  const found = match(container) ?? match(document.body);
-  // With only a query applied, clearing the search clears every filter; the
-  // full Clear filters lives in the Filter popover.
-  if (!found && name === 'Clear filters')
-    return findButton(container, 'Clear search');
-  return found!;
-}
-const openWarnings = async (container: HTMLElement) =>
-  act(async () =>
-    container
-      .querySelector<HTMLButtonElement>('[data-testid="trajectory-warnings"]')!
-      .click(),
-  );
-const openAbout = async (container: HTMLElement) =>
-  act(async () =>
-    container
-      .querySelector<HTMLButtonElement>('[data-testid="trajectory-about"]')!
-      .click(),
-  );
-const metricsOf = (container: HTMLElement) =>
-  Array.from(
-    container.querySelectorAll('[data-testid="trajectory-row-metrics"]'),
-  ).map((node) => node.textContent ?? '');
+import {
+  findButton,
+  metricsOf,
+  mounted,
+  SCROLL_HEIGHT,
+  openAbout,
+  openWarnings,
+  page,
+  REAL_EVENTS,
+  render,
+  rowsOf,
+  selectedRow,
+  text,
+  timingFrame,
+  toolCall,
+  userText,
+} from './trajectory-panel-test-helpers';
 
 describe('execution following', () => {
   const followStatus = (container: HTMLElement) =>
@@ -1488,7 +1258,7 @@ describe('TrajectoryPanel', () => {
     expect(body).toContain('First token');
   });
 
-  it('shows a dash where no duration was recorded', async () => {
+  it('keeps the prompt and tool title once without untimed placeholders', async () => {
     const container = await render(async () =>
       page([
         userText('go', 'rec-1'),
@@ -1498,7 +1268,18 @@ describe('TrajectoryPanel', () => {
 
     // An in-flight call, or a session older than timing frames, has no
     // duration to show — and none is invented from arrival times.
-    expect(metricsOf(container)).toContain('—');
+    expect(metricsOf(container)).toEqual(['', '']);
+    const turn = container.querySelector('[data-testid="trajectory-turn"]')!;
+    expect(turn.textContent).not.toContain('go');
+    expect(
+      text(container.querySelector('[data-testid="trajectory-row-user"]')),
+    ).toContain('go');
+    expect(
+      text(container.querySelector('[data-testid="trajectory-row-tool"]')),
+    ).toBe('ReadFile: note.txt');
+    expect(turn.textContent).not.toContain('—');
+    await act(async () => turn.querySelector('button')!.click());
+    expect(turn.textContent).toContain('go');
     expect(container.textContent).not.toContain('0ms');
     expect(container.textContent).not.toContain('NaN');
   });
@@ -1541,7 +1322,7 @@ describe('TrajectoryPanel', () => {
     ).toContain('Recorded durations have no start time');
     expect(
       text(container.querySelector('[data-testid="trajectory-metrics"]')),
-    ).toMatch(/^—elapsed/);
+    ).toMatch(/^Loaded window —elapsed/);
     await openAbout(container);
     expect(document.body.textContent).toContain('1 without start');
   });
@@ -2763,7 +2544,13 @@ describe('collapsible trajectory', () => {
       )
         .find((row) => row.textContent?.includes('Inspect a file'))!
         .querySelector<HTMLButtonElement>('button')!;
-    await act(async () => turnButton().click());
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="trajectory-turn"] button',
+        )!
+        .click(),
+    );
     expect(turnButton().getAttribute('aria-expanded')).toBe('false');
     older = true;
     await act(async () =>

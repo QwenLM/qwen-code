@@ -1,0 +1,223 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { I18nProvider } from '../../i18n';
+import { TrajectoryPanel } from './TrajectoryPanel';
+import { createTrajectoryPageLoader } from '../../trajectory/transcriptPageLoader';
+import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
+import { mounted, page, text, toolCall } from './trajectory-panel-test-helpers';
+
+async function mountPanel(
+  loadPage: TrajectoryNavigation['loader'],
+  navigation?: Omit<TrajectoryNavigation, 'loader'>,
+) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <TrajectoryPanel
+          loadPage={loadPage}
+          {...(navigation
+            ? { navigation: { ...navigation, loader: loadPage } }
+            : {})}
+        />
+      </I18nProvider>,
+    ),
+  );
+  return container;
+}
+
+describe('chat jump landing', () => {
+  it('keeps the target for the retry when the first read failed', async () => {
+    let attempt = 0;
+    const loadPage = async () => {
+      attempt++;
+      if (attempt === 1)
+        return page([], { partial: true, replayError: 'truncated frame' });
+      return page([toolCall('call_1', 'read_file', 'Read note', 'r1')]);
+    };
+    const consume = vi.fn();
+    const container = await mountPanel(loadPage, {
+      sessionId: 's',
+      target: { callId: 'call_1' },
+      consume,
+      locate: () => true,
+    });
+    // Nothing to search yet: spending the jump here would leave the retry
+    // with no target and the reader with no selection.
+    expect(consume).not.toHaveBeenCalled();
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (node) => node.textContent === 'Try again',
+    )!;
+    await act(async () => retry.click());
+    expect(consume).toHaveBeenCalledTimes(1);
+    const selected = container.querySelector('[data-selected="true"]')!;
+    expect(text(selected)).toContain('Read note');
+  });
+
+  it('still locates over rows retained after a failed refresh', async () => {
+    let fail = false;
+    const loadPage = async () => {
+      if (fail) throw new Error('offline');
+      return page([toolCall('call_1', 'read_file', 'Read note', 'r1')]);
+    };
+    const consume = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const draw = (target?: { callId: string }) =>
+      act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <TrajectoryPanel
+              loadPage={loadPage}
+              navigation={{
+                sessionId: 's',
+                loader: loadPage,
+                ...(target ? { target } : {}),
+                consume,
+                locate: () => true,
+              }}
+            />
+          </I18nProvider>,
+        ),
+      );
+    await draw();
+    fail = true;
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Refresh"]')!
+        .click(),
+    );
+    expect(container.querySelector('[data-row-key]')).not.toBeNull();
+    // The records are still on screen, so a jump must still land on them.
+    await draw({ callId: 'call_1' });
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(text(container.querySelector('[data-selected="true"]'))).toContain(
+      'Read note',
+    );
+  });
+
+  it('clears the execution selection when the target matches nothing', async () => {
+    const loadPage = async () =>
+      page([toolCall('call_1', 'read_file', 'Read note', 'r1')]);
+    const container = await mountPanel(loadPage, {
+      sessionId: 's',
+      target: { callId: 'absent' },
+      consume: () => {},
+      locate: () => true,
+    });
+    expect(container.textContent).toContain('No unique match');
+    expect(container.querySelector('[data-selected="true"]')).toBeNull();
+    // The table must stay operable: a stale selection would keep it inert.
+    const grid = container.querySelector('[data-testid="trajectory-rows"]')!;
+    expect(grid.getAttribute('aria-disabled')).not.toBe('true');
+    expect(grid.querySelectorAll('[role="row"]').length).toBeGreaterThan(0);
+  });
+});
+
+describe('row token metrics', () => {
+  it('does not report an unfilled output as a measured zero', async () => {
+    const events = [
+      {
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '' },
+          _meta: {
+            timing: {
+              kind: 'request',
+              durationMs: 50,
+              startedAt: 1,
+              model: 'm',
+              status: 'ok',
+            },
+            'qwen.session.recordId': 'request-1',
+          },
+        },
+      },
+      {
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '' },
+          _meta: {
+            usage: { inputTokens: 1000, outputTokens: 0 },
+            usageMissing: ['output'],
+            'qwen.session.recordId': 'usage-1',
+          },
+        },
+      },
+    ];
+    const container = await mountPanel(async () => page(events as never));
+    expect(
+      container.querySelector(
+        '[data-testid="trajectory-row-request"] [data-testid="trajectory-row-metrics"]',
+      )?.textContent,
+    ).toContain('1.0k → —');
+  });
+});
+
+describe('collapsed detail sections', () => {
+  it('offers copy for a collapsed input and copies exactly what it shows', async () => {
+    const written: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (value: string) => void written.push(value) },
+    });
+    const long = 'x'.repeat(6000);
+    const edit = {
+      v: 1,
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'edit_1',
+        title: 'Edit: note.txt',
+        status: 'completed',
+        rawInput: { file_path: 'note.txt', new_string: long },
+        _meta: {
+          toolName: 'edit',
+          qwenTranscript: { sourceRecordIds: ['e1'] },
+          'qwen.session.recordId': 'e1',
+        },
+      },
+    };
+    const container = await mountPanel(async () => page([edit as never]));
+    await act(async () =>
+      container.querySelector<HTMLElement>('[data-row-key]')!.click(),
+    );
+    const detail = container.querySelector(
+      '[data-testid="trajectory-detail"]',
+    )!;
+    // Raw JSON is collapsed by construction, so it exercises the branch that
+    // used to render a summary with no copy action at all.
+    for (const key of ['input', 'raw']) {
+      const section = detail.querySelector(`[data-section="${key}"]`)!;
+      const copy = Array.from(section.querySelectorAll('button')).find((node) =>
+        /Copy/.test(node.getAttribute('aria-label') ?? ''),
+      );
+      expect(copy).toBeDefined();
+      await act(async () => copy!.click());
+      const shown = section.querySelector('pre')?.textContent ?? '';
+      expect(shown.length).toBeGreaterThan(0);
+      expect(written.at(-1)).toBe(shown);
+    }
+    const input = detail.querySelector('[data-section="input"]')!;
+    expect(input.querySelector('pre')!.textContent!.length).toBeLessThan(
+      long.length,
+    );
+  });
+});

@@ -112,7 +112,7 @@ describe('TrajectoryWaterfallCell', () => {
   });
   it('shows no invented bar for missing timing', () => {
     const container = draw({ total: 1000 });
-    expect(container.textContent).toBe('—');
+    expect(container.textContent).toBe('');
     expect(bar(container)).toBeNull();
   });
 });

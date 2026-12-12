@@ -104,6 +104,7 @@ import {
   type ToolHeaderKind,
   useWebShellCustomization,
 } from '../../customization';
+import { TrajectoryLink } from '../../trajectory/TrajectoryLink';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './tools/ToolChrome.module.css';
 import {
@@ -124,6 +125,8 @@ import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
+  /** Persisted records of the owning message; disambiguates repeated call ids. */
+  sourceRecordIds?: readonly string[];
   compactSummary?: boolean;
   /**
    * Thinking aggregated with the tools in this summary (compact mode), in
@@ -600,6 +603,7 @@ function TodoToolBody({
 
 interface ToolLineProps {
   tool: ACPToolCall;
+  sourceRecordIds?: readonly string[];
   approval?: PermissionRequest | null;
   workspaceCwd?: string;
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
@@ -1359,6 +1363,7 @@ function renderWithSessionLinks(
 
 export const ToolLine = memo(function ToolLine({
   tool,
+  sourceRecordIds,
   approval,
   workspaceCwd,
   onTurnOutputOpen,
@@ -1771,6 +1776,12 @@ export const ToolLine = memo(function ToolLine({
 
   return (
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
+      {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
+        <TrajectoryLink
+          target={{ callId: tool.callId, records: sourceRecordIds }}
+          className={styles.trajectoryLink}
+        />
+      )}
       {hideHeader && isRunningTool && elapsed && (
         <div className={styles.lineMain}>
           <ToolHeaderExtra
@@ -2166,6 +2177,7 @@ const ThoughtLine = memo(function ThoughtLine({
 
 export const ToolGroup = memo(function ToolGroup({
   tools,
+  sourceRecordIds,
   compactSummary = false,
   thoughts,
   pendingApproval,
@@ -2341,6 +2353,12 @@ export const ToolGroup = memo(function ToolGroup({
         ));
     return (
       <div className={isLocateFlashing ? flashStyles.flash : undefined}>
+        {singleTool && !compactToolLines && !documentMode && (
+          <TrajectoryLink
+            target={{ callId: singleTool.callId, records: sourceRecordIds }}
+            className={styles.trajectoryLink}
+          />
+        )}
         <button
           ref={setRevealTarget}
           type="button"
@@ -2471,6 +2489,7 @@ export const ToolGroup = memo(function ToolGroup({
                       <ToolLine
                         key={`tool:${tool.callId}`}
                         tool={tool}
+                        sourceRecordIds={sourceRecordIds}
                         approval={pendingApproval}
                         workspaceCwd={workspaceCwd}
                         onTurnOutputOpen={onTurnOutputOpen}
@@ -2507,6 +2526,7 @@ export const ToolGroup = memo(function ToolGroup({
         <ToolLine
           key={tool.callId}
           tool={tool}
+          sourceRecordIds={sourceRecordIds}
           approval={pendingApproval}
           workspaceCwd={workspaceCwd}
           onTurnOutputOpen={onTurnOutputOpen}

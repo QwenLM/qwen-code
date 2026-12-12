@@ -116,8 +116,25 @@ export function projectTrajectoryWindow(
           uiEvent.parentToolCallId === undefined
         ) {
           flush();
+          // Replay zero-fills an unreported side to satisfy ACP's numeric
+          // fields, so the marker — not the number — carries "not reported".
+          const meta = update?.['_meta'];
+          const raw = isRecord(meta) ? meta['usage'] : undefined;
+          const marked = isRecord(meta) ? meta['usageMissing'] : undefined;
+          const entry: TrajectoryEntry = {
+            kind: 'usage',
+            usage: uiEvent.usage,
+          };
+          const absent = (side: 'input' | 'output', field: string) =>
+            (Array.isArray(marked) && marked.includes(side)) ||
+            (isRecord(raw) && !Number.isFinite(raw[field]));
+          const noInput = absent('input', 'inputTokens');
+          const noOutput = absent('output', 'outputTokens');
+          if (noInput && noOutput) entry.missingUsage = 'both';
+          else if (noInput) entry.missingUsage = 'input';
+          else if (noOutput) entry.missingUsage = 'output';
           meters.push({
-            entry: { kind: 'usage', usage: uiEvent.usage },
+            entry,
             afterBlockCount: state.blocks.length,
           });
         }

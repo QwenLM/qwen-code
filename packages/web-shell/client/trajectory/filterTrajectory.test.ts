@@ -81,6 +81,35 @@ function matches(rows: TrajectoryRow[], over: Partial<TrajectoryFilter> = {}) {
   });
 }
 
+it('intersects measured slow calls with other facets without sorting', () => {
+  const rows: TrajectoryRow[] = [
+    text('u', 'slow'),
+    tool('missing'),
+    { ...tool('5'), timing: { durationMs: 5000 } },
+    { ...tool('30'), timing: { durationMs: 30000 } },
+    ...[2000, 2001, 12000].map((ttftMs) => ({
+      key: String(ttftMs),
+      kind: 'request' as const,
+      turnIndex: 1,
+      depth: 0,
+      status: 'ok' as const,
+      timing: { durationMs: 10000, ttftMs },
+    })),
+  ];
+  expect(matches(rows, { slow: 5 })).toEqual([
+    '5',
+    '30',
+    '2000',
+    '2001',
+    '12000',
+  ]);
+  expect(matches(rows, { slow: 10 })).toEqual(['30', '2000', '2001', '12000']);
+  expect(matches(rows, { slow: 10, query: 'read_file' })).toEqual(['30']);
+  expect(matches(rows, { slow: 30 })).toEqual(['30']);
+  expect(matches(rows, { slow: 'ttft' })).toEqual(['2001']);
+  expect(matches(rows, { slow: 'ttft', type: 'tool' })).toEqual([]);
+});
+
 const fixture: TrajectoryRow[] = [
   text('U1', '检查配置'),
   {

@@ -243,6 +243,24 @@
   line-height: 1.5;
 }
 
+.trajectoryLink {
+  float: inline-end;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.trajectoryLink:hover {
+  color: var(--foreground);
+}
+
+.trajectoryLink + .chatSummary {
+  width: calc(100% - 22px);
+}
+
 .chatSummary {
   width: 100%;
   margin: 0;

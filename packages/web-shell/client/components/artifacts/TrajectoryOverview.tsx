@@ -376,6 +376,10 @@ export function TrajectoryOverview({
   );
 
   const hasModel = model !== undefined;
+  const hasSubagents = useMemo(
+    () => model?.spans.some((span) => span.lane === 2),
+    [model],
+  );
   useEffect(() => {
     const plot = plotRef.current;
     if (!plot) return;
@@ -585,6 +589,7 @@ export function TrajectoryOverview({
     <div
       className={styles.overview}
       data-testid="trajectory-overview"
+      data-lanes={hasSubagents ? 3 : 2}
       {...(model
         ? {
             // A group rather than an image: the zoom buttons live inside it,
@@ -622,7 +627,9 @@ export function TrajectoryOverview({
           <div className={styles.labels} aria-hidden="true">
             <span>{t('trajectory.overview.lane.requests')}</span>
             <span>{t('trajectory.overview.lane.tools')}</span>
-            <span>{t('trajectory.overview.lane.subagents')}</span>
+            {hasSubagents && (
+              <span>{t('trajectory.overview.lane.subagents')}</span>
+            )}
           </div>
           <div
             ref={plotRef}
@@ -774,7 +781,7 @@ export function TrajectoryOverview({
                   zoomBy(1 / notch, centre, 0.5);
                 }}
               >
-                <ZoomInIcon size={10} strokeWidth={1.8} aria-hidden="true" />
+                <ZoomInIcon size={15} strokeWidth={1.8} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -787,7 +794,7 @@ export function TrajectoryOverview({
                   zoomBy(notch, centre, 0.5);
                 }}
               >
-                <ZoomOutIcon size={10} strokeWidth={1.8} aria-hidden="true" />
+                <ZoomOutIcon size={15} strokeWidth={1.8} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -800,7 +807,7 @@ export function TrajectoryOverview({
                   if (zoomed) applyViewport(undefined);
                 }}
               >
-                <Maximize2Icon size={10} strokeWidth={1.8} aria-hidden="true" />
+                <Maximize2Icon size={15} strokeWidth={1.8} aria-hidden="true" />
               </button>
             </div>
           </div>

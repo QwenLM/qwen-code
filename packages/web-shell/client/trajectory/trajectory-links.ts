@@ -1,0 +1,133 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  DaemonMessage,
+  DaemonMessageToolCall,
+} from '../adapters/messageTypes';
+import type { TrajectoryRow, TrajectoryToolRow } from './types';
+import type { TrajectoryPageLoader } from './useTrajectoryWindow';
+
+export type ChatTarget =
+  | { callId: string; records?: readonly string[] }
+  | { records: readonly string[] };
+
+export interface TrajectoryNavigation {
+  sessionId: string;
+  loader: TrajectoryPageLoader;
+  target?: ChatTarget;
+  consume: () => void;
+  locate: (row: TrajectoryRow) => boolean | Promise<boolean>;
+}
+
+function intersects(
+  ids: readonly string[] | undefined,
+  records: readonly string[],
+) {
+  return ids?.some((id) => id.trim() && records.includes(id));
+}
+
+/**
+ * A call id is only unique within the window that produced it: two loaded
+ * windows can each carry one `call_1`. When both sides know their persisted
+ * records, differing records mean different occurrences, not a match. A side
+ * with no records (older transcripts) falls back to the id alone.
+ */
+function sameOccurrence(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+) {
+  if (!left?.length || !right?.length) return true;
+  return intersects(left, right);
+}
+
+export function trajectoryTarget(
+  rows: readonly TrajectoryRow[],
+  target: ChatTarget,
+) {
+  const matches = rows.filter((row) =>
+    'callId' in target
+      ? row.kind === 'tool' &&
+        target.callId.trim() &&
+        row.block.toolCallId === target.callId &&
+        sameOccurrence(row.block.sourceRecordIds, target.records)
+      : row.kind === 'message' &&
+        !row.thought &&
+        intersects(row.block.sourceRecordIds, target.records),
+  );
+  return matches.length === 1 ? matches[0]?.key : undefined;
+}
+
+export function chatTarget(
+  messages: readonly DaemonMessage[],
+  row: TrajectoryRow,
+) {
+  if (row.kind === 'tool') {
+    const callId = row.block.toolCallId;
+    if (!callId?.trim()) return;
+    const matches: string[] = [];
+    function visit(tool: DaemonMessageToolCall, id: string) {
+      if (tool.callId === callId) matches.push(id);
+      tool.subTools?.forEach((child) => visit(child, id));
+    }
+    for (const message of messages) {
+      if (
+        message.role === 'tool_group' &&
+        sameOccurrence(message.sourceRecordIds, row.block.sourceRecordIds)
+      )
+        message.tools.forEach((tool) => visit(tool, message.id));
+    }
+    return matches.length === 1 ? { id: matches[0]!, callId } : undefined;
+  }
+  if (row.kind !== 'user' && row.kind !== 'message') return;
+  const role =
+    row.kind === 'user' ? 'user' : row.thought ? 'thinking' : 'assistant';
+  const matches = messages.filter(
+    (message) =>
+      message.role === role &&
+      intersects(message.sourceRecordIds, row.block.sourceRecordIds ?? []),
+  );
+  return matches.length === 1
+    ? { id: matches[0]!.id, callId: undefined }
+    : undefined;
+}
+
+export function parallelGroup(
+  rows: readonly TrajectoryRow[],
+  selected: TrajectoryToolRow,
+) {
+  const spans = rows
+    .flatMap((row) => {
+      if (
+        row.kind !== 'tool' ||
+        row.turnIndex !== selected.turnIndex ||
+        row.block.parentToolCallId !== selected.block.parentToolCallId ||
+        row.depth !== selected.depth
+      )
+        return [];
+      const start = row.timing?.startedAt;
+      if (start === undefined || !Number.isFinite(start) || !row.timing)
+        return [];
+      const end = start + row.timing.durationMs;
+      return Number.isFinite(end) && end > start ? [{ row, start, end }] : [];
+    })
+    .sort((a, b) => a.start - b.start);
+  let members: TrajectoryToolRow[] = [];
+  let start = 0;
+  let end = -Infinity;
+  for (const span of spans) {
+    if (span.start >= end) {
+      if (members.includes(selected)) break;
+      members = [];
+      start = span.start;
+    }
+    members.push(span.row);
+    end = Math.max(end, span.end);
+  }
+  return members.length > 1 && members.includes(selected)
+    ? { members, durationMs: end - start }
+    : undefined;
+}

@@ -29,7 +29,16 @@ const SUMMARY: TrajectorySummary = {
   plottedCount: 37,
   missingStartCount: 0,
   missingTimingCount: 0,
-  tokens: { input: 412_000, output: 6_800 },
+  tokens: {
+    input: 412_000,
+    output: 6_800,
+    reports: 18,
+    inputReports: 18,
+    outputReports: 18,
+    complete: 18,
+  },
+  longest: [],
+  mostTokens: [],
 };
 
 type Props = ComponentProps<typeof TrajectorySummaryBar>;
@@ -47,6 +56,7 @@ async function mount(
   });
   const props: Props = {
     summary: SUMMARY,
+    onLocate: vi.fn(),
     pill: 'live',
     onPill: vi.fn(),
     warnings: [],
@@ -93,6 +103,39 @@ it('leads with elapsed and active time, label first in Chinese', async () => {
   expect(byTestId('trajectory-metrics')?.textContent).toContain(
     '总历时23m 38s',
   );
+});
+
+it('does not present unreported input or output as zero', async () => {
+  await mount({
+    summary: {
+      ...SUMMARY,
+      tokens: {
+        ...SUMMARY.tokens!,
+        input: 0,
+        output: 75,
+        reports: 1,
+        inputReports: 0,
+        outputReports: 1,
+        complete: 0,
+      },
+    },
+  });
+  expect(byTestId('trajectory-metrics')?.textContent).toContain('— → 75');
+  expect(byTestId('trajectory-metrics')?.textContent).not.toContain('0 → 75');
+  mounts.splice(0).forEach((unmount) => unmount());
+  await mount({
+    summary: {
+      ...SUMMARY,
+      tokens: {
+        ...SUMMARY.tokens!,
+        reports: 1,
+        inputReports: 0,
+        outputReports: 0,
+        complete: 0,
+      },
+    },
+  });
+  expect(byTestId('trajectory-metrics')?.textContent).not.toContain('0 → 0');
 });
 
 it('shows failures as a toggle for the failed filter', async () => {

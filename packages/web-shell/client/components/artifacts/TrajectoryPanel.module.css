@@ -109,6 +109,7 @@
 }
 
 .virtualBody {
+  container: trajectory-list / inline-size;
   position: relative;
   width: 100%;
 }
@@ -191,7 +192,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--traj-text-secondary);
   text-transform: none;
 }
@@ -211,15 +212,18 @@
 }
 
 .rowMetrics {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10px;
+  flex: none;
+  font-size: 11px;
+  line-height: 15px;
   color: var(--traj-text-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  text-align: right;
 }
 
-.rowMetrics {
-  min-width: 0;
+.rowMetrics > span {
+  display: block;
+  max-width: 40cqi;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -268,25 +272,30 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--traj-text-secondary);
-  font-size: 10px;
+  font-size: 11px;
+}
+.record .parentNotice,
+.record .foldCount {
+  flex-shrink: 1;
+  min-width: 0;
 }
 .record[data-grouped='true'] {
   padding-inline-start: 18px;
 }
-.rowMetrics {
-  max-width: 35%;
-}
 .waterfallSlot {
   display: none;
 }
-@container trajectory (min-width: 760px) {
+@container trajectory-list (min-width: 760px) {
   .waterfallSlot {
     display: flex;
     flex: 0 0 36%;
     height: 34px;
   }
   .rowMetrics {
-    flex: 0 0 110px;
+    flex: 0 0 170px;
+  }
+  .rowMetrics > span {
+    max-width: 170px;
   }
   .record[data-grouped='true'],
   .record[data-depth='1'] {
@@ -300,7 +309,7 @@
     display: none;
   }
 }
-@container trajectory (max-width: 479px) {
+@container trajectory-list (max-width: 479px) {
   .turnSummary {
     display: none;
   }

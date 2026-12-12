@@ -396,6 +396,11 @@ import {
 import { SessionOverviewPanel } from './components/SessionOverviewPanel';
 import { RestartRecoveryPanel } from './components/RestartRecoveryPanel';
 import { createTrajectoryPageLoader } from './trajectory/transcriptPageLoader';
+import { OpenTrajectory } from './trajectory/TrajectoryLink';
+import {
+  trajectoryTabId,
+  useTrajectoryNavigation,
+} from './trajectory/trajectory-navigation';
 import { WorkspacesOverviewPanel } from './components/workspaces/WorkspacesOverviewPanel';
 import { WorkspaceLocation } from './components/workspaces/WorkspaceLocation';
 import {
@@ -2129,7 +2134,7 @@ const DRAFT_PANEL_KEY_PREFIX = 'draft\0';
  * rather than stacking a second. Shared with the entry, which hides itself
  * once this session's tab is open.
  */
-const trajectoryTabId = (sessionId: string) => `trajectory:${sessionId}`;
+// Shared trajectory tab state is built by useTrajectoryNavigation below.
 const DEFAULT_ENVIRONMENT_PANEL_ITEMS: readonly WebShellEnvironmentPanelItem[] =
   [
     'environment',
@@ -26989,9 +26994,35 @@ export function App({
   });
   primaryContextControlsRef.current = primaryContextControls;
 
+  const trajectorySession =
+    trajectoryAvailable && !managedMode && !activePanel && mainView === 'chat'
+      ? connection.sessionId
+      : undefined;
+  const chatLoader = trajectorySession
+    ? createTrajectoryPageLoader(
+        workspace.client,
+        trajectorySession,
+        sessionContextKey(connection.sessionContext),
+      )
+    : undefined;
+  const currentSessionId = useCallback(() => currentSessionIdRef.current, []);
+  const { trajectoryNavigation, openFromChat } = useTrajectoryNavigation({
+    sessionId: trajectorySession ?? undefined,
+    loader: chatLoader,
+    open: artifactPanelOpen,
+    activeTabId: activeArtifactPanelTabId ?? undefined,
+    currentSessionId,
+    messages: () => messagesRef.current,
+    transcript: () => messageListRef.current,
+    floating: useFloatingArtifactPanel,
+    onClosePanel: closeArtifactPanel,
+    onRestoreLayout: () => setArtifactPanelFullscreen(false),
+    onOpenTrajectory: openTrajectoryPanel,
+  });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
+    trajectoryNavigation,
     onSelectTurnCallsPrompt: openTurnCalls,
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
@@ -30068,7 +30099,9 @@ export function App({
                               <TurnCallsProvider
                                 onOpen={showToolCalls ? openTurnCalls : undefined}
                               >
-                                {messageListContent}
+                                <OpenTrajectory.Provider value={trajectorySession ? openFromChat : undefined}>
+                                  {messageListContent}
+                                </OpenTrajectory.Provider>
                               </TurnCallsProvider>
                             );
                             const messageListWithWorkflowDetails = (

@@ -11,6 +11,47 @@ type WindowMessage =
   | ((vars?: Record<string, string | number>) => string);
 
 export const TRAJECTORY_WINDOW_MESSAGES_EN: Record<string, WindowMessage> = {
+  'trajectory.empty': 'No records in this session yet.',
+  'trajectory.noTiming':
+    'No request or tool durations are recorded for these records.',
+  'trajectory.loadingPages': (v) =>
+    `Loading records… (${v?.pages ?? 0} ${Number(v?.pages) === 1 ? 'page' : 'pages'} so far)`,
+  'trajectory.olderFailed': (v) =>
+    `Earlier records could not be read: ${v?.message ?? ''}`,
+  'trajectory.olderPartial':
+    'Earlier records could only be read in part, so they are left out.',
+  'trajectory.loadFailed': (v) =>
+    `Could not read the transcript: ${v?.message ?? ''}`,
+  'trajectory.partial':
+    'Part of this transcript could not be read, so some records are missing.',
+  'trajectory.trend.time': 'Duration',
+  'trajectory.trend.tokens': 'Tokens',
+  'trajectory.trend.context': 'Context',
+  'trajectory.trend.tokensSource':
+    'Loaded main requests · usage: input + output tokens',
+  'trajectory.trend.contextSource':
+    'Loaded main requests · input tokens, not occupancy · ↓ compression (~ estimate)',
+  'trajectory.trend.missing': 'Not recorded',
+  'trajectory.trend.compression': 'Compression',
+  'trajectory.trend.insights': 'Insights',
+  'trajectory.trend.scope': 'Loaded main session · rule matches only',
+  'trajectory.trend.first': 'First token ≥ 5 s',
+  'trajectory.trend.growth': 'Input tokens ≥ 2× (+1000 or more)',
+  'trajectory.trend.read': 'Same read path',
+  'trajectory.trend.failure': 'Same command failed',
+  'trajectory.summary.scope': 'Loaded window',
+  'trajectory.summary.coverage':
+    'Timed intervals only. Overlaps count once per category; do not add categories.',
+  'trajectory.summary.usage': (v) =>
+    `Main requests reporting tokens: ${v?.count}`,
+  'trajectory.summary.partialUsage': (v) =>
+    `Reported input: ${v?.input} · output: ${v?.output} · both: ${v?.complete}. Each total sums only its reporting requests; the token ranking uses the ${v?.complete} reporting both.`,
+  'trajectory.summary.io': 'Input / output / cached input',
+  'trajectory.summary.longest': 'Longest calls',
+  'trajectory.summary.mostTokens': 'Most tokens · input + output',
+  'trajectory.filter.slow': 'Slow calls',
+  'trajectory.filter.noLimit': 'No threshold',
+  'trajectory.filter.firstToken': 'First token > 2 s',
   'trajectory.summary.elapsed': 'elapsed',
   'trajectory.summary.active': 'active',
   'trajectory.summary.model': 'model',
@@ -58,6 +99,15 @@ export const TRAJECTORY_WINDOW_MESSAGES_EN: Record<string, WindowMessage> = {
   'trajectory.detail.back': 'Back to records',
   'trajectory.detail.previous': 'Previous record',
   'trajectory.detail.next': 'Next record',
+  'trajectory.link.open': 'Show in trajectory',
+  'trajectory.link.chat': 'Show in chat',
+  'trajectory.link.missing':
+    'No unique match in the loaded history of the current session.',
+  'trajectory.detail.raw': 'Raw JSON',
+  'trajectory.detail.path': 'Path',
+  'trajectory.detail.pattern': 'Search pattern',
+  'trajectory.detail.parallel': 'Parallel tools',
+  'trajectory.detail.wall': 'Group wall time',
   'trajectory.detail.notRecorded': 'Not recorded',
   'trajectory.detail.generating': (v) => `${v?.duration ?? ''} generating`,
   'trajectory.detail.tokens': 'Tokens',
@@ -77,6 +127,39 @@ export const TRAJECTORY_WINDOW_MESSAGES_EN: Record<string, WindowMessage> = {
 };
 
 export const TRAJECTORY_WINDOW_MESSAGES_ZH: Record<string, WindowMessage> = {
+  'trajectory.empty': '这个会话还没有记录。',
+  'trajectory.noTiming': '这些记录没有请求或工具的耗时数据。',
+  'trajectory.loadingPages': (v) => `正在读取记录…（已 ${v?.pages ?? 0} 页）`,
+  'trajectory.olderFailed': (v) => `更早的记录没有读到：${v?.message ?? ''}`,
+  'trajectory.olderPartial': '更早的记录只读到一部分，所以没有显示。',
+  'trajectory.loadFailed': (v) => `读取会话记录失败：${v?.message ?? ''}`,
+  'trajectory.partial': '这份会话记录有一部分读不出来，缺少了一些记录。',
+  'trajectory.trend.time': '耗时',
+  'trajectory.trend.tokens': 'Token 趋势',
+  'trajectory.trend.context': '上下文趋势',
+  'trajectory.trend.tokensSource': '已加载主请求 · 用量：输入 + 输出 Token',
+  'trajectory.trend.contextSource':
+    '已加载主请求 · 输入 Token，非实际占用 · ↓ 压缩（~ 估算）',
+  'trajectory.trend.missing': '未记录',
+  'trajectory.trend.compression': '压缩',
+  'trajectory.trend.insights': '执行洞察',
+  'trajectory.trend.scope': '已加载主会话 · 仅展示规则匹配项',
+  'trajectory.trend.first': '首 Token ≥ 5 秒',
+  'trajectory.trend.growth': '输入 Token ≥ 2 倍（增加 ≥ 1000）',
+  'trajectory.trend.read': '读取相同路径',
+  'trajectory.trend.failure': '相同命令失败',
+  'trajectory.summary.scope': '已加载窗口',
+  'trajectory.summary.coverage':
+    '仅统计起止时间已知的区间。每类内重叠只计一次，类别间不可相加。',
+  'trajectory.summary.usage': (v) => `上报 Token 的主会话请求：${v?.count}`,
+  'trajectory.summary.partialUsage': (v) =>
+    `上报输入：${v?.input} · 输出：${v?.output} · 两者都有：${v?.complete}。每项总计只累加上报该项的请求；Token 排行只取两者都上报的 ${v?.complete} 次。`,
+  'trajectory.summary.io': '输入 / 输出 / 其中缓存输入',
+  'trajectory.summary.longest': '耗时排行',
+  'trajectory.summary.mostTokens': 'Token 排行 · 输入 + 输出',
+  'trajectory.filter.slow': '慢调用',
+  'trajectory.filter.noLimit': '不限耗时',
+  'trajectory.filter.firstToken': '首 Token > 2 秒',
   'trajectory.summary.elapsed': '总历时',
   'trajectory.summary.active': '活跃',
   'trajectory.summary.model': '模型',
@@ -118,6 +201,14 @@ export const TRAJECTORY_WINDOW_MESSAGES_ZH: Record<string, WindowMessage> = {
   'trajectory.detail.back': '返回记录列表',
   'trajectory.detail.previous': '上一条记录',
   'trajectory.detail.next': '下一条记录',
+  'trajectory.link.open': '在轨迹中定位',
+  'trajectory.link.chat': '在聊天中定位',
+  'trajectory.link.missing': '在当前会话已加载的历史中无法唯一定位。',
+  'trajectory.detail.raw': '原始 JSON',
+  'trajectory.detail.path': '路径',
+  'trajectory.detail.pattern': '搜索模式',
+  'trajectory.detail.parallel': '并行工具',
+  'trajectory.detail.wall': '并行组墙钟时长',
   'trajectory.detail.notRecorded': '未记录',
   'trajectory.detail.generating': (v) => `生成 ${v?.duration ?? ''}`,
   'trajectory.detail.tokens': 'token',
@@ -137,6 +228,47 @@ export const TRAJECTORY_WINDOW_MESSAGES_ZH: Record<string, WindowMessage> = {
 };
 
 export const TRAJECTORY_WINDOW_MESSAGES_RU: Record<string, WindowMessage> = {
+  'trajectory.empty': 'В этой сессии пока нет записей.',
+  'trajectory.noTiming':
+    'Для этих записей нет длительностей запросов или инструментов.',
+  'trajectory.loadingPages': (v) =>
+    `Загрузка записей… (${v?.pages ?? 0} ${ruPlural(v?.pages, 'страница', 'страницы', 'страниц')} пока)`,
+  'trajectory.olderFailed': (v) =>
+    `Более ранние записи не удалось прочитать: ${v?.message ?? ''}`,
+  'trajectory.olderPartial':
+    'Более ранние записи удалось прочитать лишь частично, поэтому они не показаны.',
+  'trajectory.loadFailed': (v) =>
+    `Не удалось прочитать журнал: ${v?.message ?? ''}`,
+  'trajectory.partial':
+    'Часть журнала не удалось прочитать, поэтому некоторые записи отсутствуют.',
+  'trajectory.trend.time': 'Время',
+  'trajectory.trend.tokens': 'Токены',
+  'trajectory.trend.context': 'Контекст',
+  'trajectory.trend.tokensSource':
+    'Загруженные основные запросы · входные + выходные токены',
+  'trajectory.trend.contextSource':
+    'Основные запросы в окне · входные токены, не заполнение · ↓ сжатие (~ оценка)',
+  'trajectory.trend.missing': 'Нет данных',
+  'trajectory.trend.compression': 'Сжатие',
+  'trajectory.trend.insights': 'Факты',
+  'trajectory.trend.scope': 'Основная сессия в окне · совпадения по правилам',
+  'trajectory.trend.first': 'Первый токен ≥ 5 с',
+  'trajectory.trend.growth': 'Входные токены ≥ 2× (прирост ≥ 1000)',
+  'trajectory.trend.read': 'Чтение по тому же пути',
+  'trajectory.trend.failure': 'Сбой той же команды',
+  'trajectory.summary.scope': 'Загружено',
+  'trajectory.summary.coverage':
+    'Только известные интервалы. Пересечения внутри категории учтены один раз. Не складывайте категории.',
+  'trajectory.summary.usage': (v) =>
+    `Запросы основной сессии с данными о токенах: ${v?.count}`,
+  'trajectory.summary.partialUsage': (v) =>
+    `Сообщено ввода: ${v?.input} · вывода: ${v?.output} · обоих: ${v?.complete}. Каждая сумма учитывает только сообщившие запросы; рейтинг токенов берёт ${v?.complete} с обоими.`,
+  'trajectory.summary.io': 'Ввод / вывод / из них ввод из кэша',
+  'trajectory.summary.longest': 'Самые долгие вызовы',
+  'trajectory.summary.mostTokens': 'Больше всего токенов · ввод + вывод',
+  'trajectory.filter.slow': 'Медленные вызовы',
+  'trajectory.filter.noLimit': 'Без порога',
+  'trajectory.filter.firstToken': 'Первый токен > 2 с',
   'trajectory.summary.elapsed': 'прошло',
   'trajectory.summary.active': 'активно',
   'trajectory.summary.model': 'модель',
@@ -188,6 +320,15 @@ export const TRAJECTORY_WINDOW_MESSAGES_RU: Record<string, WindowMessage> = {
   'trajectory.detail.back': 'Назад к записям',
   'trajectory.detail.previous': 'Предыдущая запись',
   'trajectory.detail.next': 'Следующая запись',
+  'trajectory.link.open': 'Показать в траектории',
+  'trajectory.link.chat': 'Показать в чате',
+  'trajectory.link.missing':
+    'Нет однозначного совпадения в загруженной истории текущего сеанса.',
+  'trajectory.detail.raw': 'Исходный JSON',
+  'trajectory.detail.path': 'Путь',
+  'trajectory.detail.pattern': 'Шаблон поиска',
+  'trajectory.detail.parallel': 'Параллельные инструменты',
+  'trajectory.detail.wall': 'Время группы по часам',
   'trajectory.detail.notRecorded': 'Не записано',
   'trajectory.detail.generating': (v) => `${v?.duration ?? ''} генерации`,
   'trajectory.detail.tokens': 'Токены',

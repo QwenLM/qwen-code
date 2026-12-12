@@ -5,6 +5,7 @@
  */
 
 import {
+  ChevronDownIcon,
   CircleXIcon,
   ClockIcon,
   InfoIcon,
@@ -13,6 +14,7 @@ import {
   RefreshCwIcon,
   TriangleAlertIcon,
 } from 'lucide-react';
+import { useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { formatDuration } from '../messages/StatsMessage';
 import type { TrajectorySummary } from '../../trajectory/summarizeTrajectory';
@@ -39,13 +41,9 @@ export interface TrajectoryAboutInfo {
   executionsOutside: number;
 }
 
-/**
- * One line above the strip: what the loaded records add up to, whether the
- * panel is following the session, and anything that needs attention. Every
- * caveat about scope lives behind the About button rather than on screen.
- */
 export function TrajectorySummaryBar({
   summary,
+  onLocate,
   pill,
   onPill,
   warnings,
@@ -59,6 +57,7 @@ export function TrajectorySummaryBar({
   about,
 }: {
   summary?: TrajectorySummary;
+  onLocate: (key: string) => void;
   pill: TrajectoryPillState;
   onPill: () => void;
   warnings: readonly TrajectoryWarning[];
@@ -73,6 +72,8 @@ export function TrajectorySummaryBar({
   about: TrajectoryAboutInfo;
 }) {
   const { t, language } = useI18n();
+  const [open, setOpen] = useState(false);
+  const locating = useRef(false);
   const labelFirst = language.startsWith('zh');
   const failures = summary ? summary.requestFailures + summary.toolFailures : 0;
   // A read that just failed leaves the records as they were, so the chip alone
@@ -109,49 +110,144 @@ export function TrajectorySummaryBar({
 
   return (
     <div className={styles.bar}>
-      <div
-        className={styles.stats}
-        data-testid="trajectory-metrics"
-        title={t('trajectory.about')}
-      >
-        <span className={styles.stat}>
-          {stat(
-            t('trajectory.summary.elapsed'),
-            duration(summary?.elapsedMs),
-            true,
-          )}
-        </span>
-        <span className={styles.stat}>
-          {stat(t('trajectory.summary.active'), duration(summary?.activeMs))}
-        </span>
-        <span className={`${styles.stat} ${styles.wide}`}>
-          {stat(
-            t('trajectory.summary.model'),
-            duration(summary?.mainRequestMs),
-          )}
-        </span>
-        <span
-          className={`${styles.stat} ${styles.wide}`}
-          data-testid="trajectory-totals"
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className={styles.stats}
+            data-testid="trajectory-metrics"
+          >
+            <span className={styles.stat}>
+              {t('trajectory.summary.scope')}{' '}
+              <ChevronDownIcon size={13} aria-hidden="true" />
+            </span>
+            <span className={`${styles.stat} ${styles.elapsed}`}>
+              {stat(
+                t('trajectory.summary.elapsed'),
+                duration(summary?.elapsedMs),
+                true,
+              )}
+            </span>
+            <span className={styles.stat}>
+              {stat(
+                t('trajectory.summary.active'),
+                duration(summary?.activeMs),
+              )}
+            </span>
+            <span className={`${styles.stat} ${styles.wide}`}>
+              {stat(
+                t('trajectory.summary.model'),
+                duration(summary?.mainRequestMs),
+              )}
+            </span>
+            <span className={styles.stat} data-testid="trajectory-totals">
+              <span className={styles.value}>
+                {t('trajectory.summary.requests', {
+                  count: summary?.requestCount ?? 0,
+                })}
+              </span>
+              <span className={styles.value}>
+                {t('trajectory.summary.tools', {
+                  count: summary?.toolCount ?? 0,
+                })}
+              </span>
+            </span>
+            {summary?.tokens &&
+              (summary.tokens.inputReports > 0 ||
+                summary.tokens.outputReports > 0) && (
+                <span className={`${styles.stat} ${styles.wide}`}>
+                  {stat(
+                    t('trajectory.summary.tokens'),
+                    `${summary.tokens.inputReports > 0 ? compactTokens(summary.tokens.input) : '—'} → ${summary.tokens.outputReports > 0 ? compactTokens(summary.tokens.output) : '—'}`,
+                  )}
+                </span>
+              )}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          className={styles.popover}
+          data-testid="trajectory-statistics"
+          onCloseAutoFocus={(event) => {
+            if (locating.current) event.preventDefault();
+            locating.current = false;
+          }}
         >
-          <span className={styles.value}>
-            {t('trajectory.summary.requests', {
-              count: summary?.requestCount ?? 0,
+          <strong>
+            {t('trajectory.about.scope', {
+              pages: about.pages,
+              turns: summary?.turnCount ?? 0,
             })}
-          </span>
-          <span className={styles.value}>
-            {t('trajectory.summary.tools', { count: summary?.toolCount ?? 0 })}
-          </span>
-        </span>
-        {summary?.tokens && (
-          <span className={`${styles.stat} ${styles.wide}`}>
-            {stat(
-              t('trajectory.summary.tokens'),
-              `${compactTokens(summary.tokens.input)} → ${compactTokens(summary.tokens.output)}`,
-            )}
-          </span>
-        )}
-      </div>
+          </strong>
+          <p>
+            {t('trajectory.summary.elapsed')}: {duration(summary?.elapsedMs)} ·{' '}
+            {t('trajectory.summary.active')}: {duration(summary?.activeMs)}
+          </p>
+          {summary && (
+            <>
+              <p>
+                {t('trajectory.summary.requests', {
+                  count: summary.requestCount,
+                })}
+                : {duration(summary.requestActiveMs)} ·{' '}
+                {t('trajectory.summary.tools', { count: summary.toolCount })}:{' '}
+                {duration(summary.toolActiveMs)}
+              </p>
+              <p>{t('trajectory.summary.coverage')}</p>
+              <p>
+                {t('trajectory.summary.usage', {
+                  count: summary.tokens?.reports ?? 0,
+                })}
+                <br />
+                {t('trajectory.summary.io')}:{' '}
+                {summary.tokens
+                  ? `${summary.tokens.inputReports > 0 ? summary.tokens.input : '—'} / ${summary.tokens.outputReports > 0 ? summary.tokens.output : '—'} / ${summary.tokens.cached ?? '—'}`
+                  : '—'}
+                {summary.tokens &&
+                  (summary.tokens.inputReports !== summary.tokens.reports ||
+                    summary.tokens.outputReports !==
+                      summary.tokens.reports) && (
+                    <>
+                      <br />
+                      {t('trajectory.summary.partialUsage', {
+                        input: summary.tokens.inputReports,
+                        output: summary.tokens.outputReports,
+                        complete: summary.tokens.complete,
+                      })}
+                    </>
+                  )}
+              </p>
+              {(['longest', 'mostTokens'] as const).map(
+                (metric) =>
+                  summary[metric].length > 0 && (
+                    <div key={metric} className={styles.about}>
+                      <strong>{t(`trajectory.summary.${metric}`)}</strong>
+                      {summary[metric].map((call) => (
+                        <button
+                          key={call.key}
+                          type="button"
+                          className={styles.rank}
+                          onClick={() => {
+                            locating.current = true;
+                            setOpen(false);
+                            onLocate(call.key);
+                          }}
+                        >
+                          <span>{call.label}</span>
+                          <strong>
+                            {metric === 'longest'
+                              ? duration(call.value)
+                              : call.value}
+                          </strong>
+                        </button>
+                      ))}
+                    </div>
+                  ),
+              )}
+            </>
+          )}
+        </PopoverContent>
+      </Popover>
       <div className={styles.actions}>
         {failureAlert && (
           <div

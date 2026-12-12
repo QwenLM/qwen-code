@@ -42,6 +42,7 @@ import type {
   QwenAgentMessageMeta,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonMessageAuthor } from '../../adapters/messageTypes';
+import { TrajectoryLink } from '../../trajectory/TrajectoryLink';
 import { AuthorAvatar } from './AuthorAvatar';
 import { SquadTag } from './squad-tag';
 import { AgentMessageDetails, isBlankAgentText } from './agent-message-details';
@@ -59,6 +60,7 @@ import { HookStatistics } from './HookStatistics';
 import type { HookStatisticsTurn } from './hook-statistics-context';
 
 export interface AssistantMessageProps {
+  sourceRecordIds?: readonly string[];
   hookTurn?: HookStatisticsTurn;
   content: string;
   author?: DaemonMessageAuthor;
@@ -85,6 +87,7 @@ export interface AssistantMessageProps {
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
+  sourceRecordIds,
   hookTurn,
   content,
   author,
@@ -349,6 +352,12 @@ export const AssistantMessage = memo(function AssistantMessage({
                   </TooltipContent>
                 </Tooltip>
               </>
+            )}
+            {showFooterActions && (sourceRecordIds?.length ?? 0) > 0 && (
+              <TrajectoryLink
+                target={{ records: sourceRecordIds ?? [] }}
+                className={styles.copyButton}
+              />
             )}
             {showFooterActions && showBranchAction && onBranchSession && (
               <Tooltip>
