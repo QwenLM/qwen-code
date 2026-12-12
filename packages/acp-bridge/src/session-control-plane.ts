@@ -15408,17 +15408,22 @@ export function createSessionControlPlane(
       );
     },
 
-    async getWorkspaceHooksStatus() {
+    async getWorkspaceHooksStatus(options?: { includeHealth?: boolean }) {
       return requestWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceHooks,
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
+        options,
       );
     },
 
-    async getSessionHooksStatus(sessionId) {
+    async getSessionHooksStatus(
+      sessionId,
+      options?: { includeHealth?: boolean },
+    ) {
       return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionHooks,
+        options,
       );
     },
 
