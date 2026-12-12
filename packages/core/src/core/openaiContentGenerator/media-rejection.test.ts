@@ -1,0 +1,513 @@
+/**
+ * @license
+ * Copyright 2026 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { Content, Part } from '@google/genai';
+import sharp from 'sharp';
+import { describe, expect, it } from 'vitest';
+import {
+  formatMediaRejectionReason,
+  parseImageDimensions,
+  selectRejectedMediaParts,
+} from './media-rejection.js';
+
+async function makeImagePart(
+  width: number,
+  height: number,
+  format: 'jpeg' | 'png' | 'webp' | 'gif',
+  displayName: string,
+): Promise<Part> {
+  const bytes = await sharp({
+    create: { width, height, channels: 3, background: '#336699' },
+  })
+    [format]()
+    .toBuffer();
+  return {
+    inlineData: {
+      mimeType: `image/${format}`,
+      data: bytes.toString('base64'),
+      displayName,
+    },
+  };
+}
+
+describe('parseImageDimensions', () => {
+  it.each(['gif', 'png', 'jpeg', 'webp'] as const)(
+    'reads width and height from %s bytes',
+    async (format) => {
+      const bytes = await sharp({
+        create: { width: 320, height: 180, channels: 3, background: '#112233' },
+      })
+        [format]()
+        .toBuffer();
+      expect(parseImageDimensions(bytes)).toEqual({ width: 320, height: 180 });
+    },
+  );
+
+  it('reads dimensions from a 4618x3268 GIF header', async () => {
+    const bytes = await sharp({
+      create: { width: 4618, height: 3268, channels: 3, background: '#112233' },
+    })
+      .gif()
+      .toBuffer();
+    expect(parseImageDimensions(bytes)).toEqual({ width: 4618, height: 3268 });
+  });
+
+  it('returns null for truncated or non-image buffers', () => {
+    expect(parseImageDimensions(Buffer.from('not an image'))).toBeNull();
+    expect(parseImageDimensions(Buffer.alloc(0))).toBeNull();
+    expect(parseImageDimensions(Buffer.from('GIF89a'))).toBeNull();
+  });
+});
+
+describe('formatMediaRejectionReason', () => {
+  it('strips a redundant leading 400 prefix and collapses whitespace', () => {
+    const err = new Error(
+      '400 image is 4618x3268;\n  the limit before resizing is 14745600 pixels',
+    );
+    expect(formatMediaRejectionReason(err)).toBe(
+      'image is 4618x3268; the limit before resizing is 14745600 pixels',
+    );
+  });
+
+  it('redacts proxy credentials embedded in the error message or nested provider error', () => {
+    const err = new Error(
+      '400 proxy http://alice:super-secret@proxy.local:8080 rejected image',
+    );
+    expect(formatMediaRejectionReason(err)).not.toContain('super-secret');
+
+    const nestedErr = Object.assign(new Error('400 Bad Request'), {
+      error: {
+        message: 'upstream http://bob:nested-secret@proxy.local:8080 failed',
+      },
+    });
+    const formattedNested = formatMediaRejectionReason(nestedErr);
+    expect(formattedNested).not.toContain('nested-secret');
+    expect(formattedNested).toContain('<redacted>@proxy.local:8080');
+  });
+
+  it('bounds overly long error messages', () => {
+    const err = new Error(`400 ${'x'.repeat(1000)}`);
+    const formatted = formatMediaRejectionReason(err);
+    expect(formatted.length).toBeLessThanOrEqual(400);
+    expect(formatted.endsWith('...')).toBe(true);
+  });
+
+  it('redacts a credential an upstream gateway echoes back in its 400 body', () => {
+    const err = Object.assign(
+      new Error(
+        '400 image is 4618x3268 (Authorization: Bearer sk-live-SECRETVALUE123456)',
+      ),
+      { status: 400 },
+    );
+    const formatted = formatMediaRejectionReason(err);
+    expect(formatted).not.toContain('SECRETVALUE123456');
+    expect(formatted).toContain('Authorization: <redacted>');
+    expect(formatted).toContain('image is 4618x3268');
+
+    const bare = formatMediaRejectionReason(
+      new Error('400 rejected key sk-live-SECRETVALUE123456'),
+    );
+    expect(bare).not.toContain('SECRETVALUE123456');
+  });
+
+  it('redacts a credential echoed as a JSON header dump or a bare bearer token', () => {
+    const jsonAuth = formatMediaRejectionReason(
+      new Error('400 bad image {"Authorization":"Bearer TEST_MARKER"}'),
+    );
+    expect(jsonAuth).not.toContain('TEST_MARKER');
+    expect(jsonAuth).toContain('{"Authorization":"<redacted>"}');
+
+    const jsonApiKey = formatMediaRejectionReason(
+      new Error('400 bad image {"x-api-key":"TEST_MARKER"}'),
+    );
+    expect(jsonApiKey).not.toContain('TEST_MARKER');
+    expect(jsonApiKey).toContain('{"x-api-key":"<redacted>"}');
+
+    // A token with no `sk-` prefix to key on, and no header name in front of it.
+    const bareBearer = formatMediaRejectionReason(
+      new Error(
+        '400 rejected Bearer eyJhbGciOiJIUzI1NiJ9.SECRETPAYLOAD.signature',
+      ),
+    );
+    expect(bareBearer).not.toContain('SECRETPAYLOAD');
+    expect(bareBearer).toContain('Bearer <redacted>');
+
+    // Surfacing the real reason is the point of this path, so prose that only
+    // names the scheme must survive.
+    expect(
+      formatMediaRejectionReason(
+        new Error('400 use Bearer authentication for this endpoint'),
+      ),
+    ).toBe('use Bearer authentication for this endpoint');
+  });
+});
+
+describe('selectRejectedMediaParts', () => {
+  it('selects only the oversized GIF when a multi-image turn hits a pixel-limit 400', async () => {
+    const jpeg1 = await makeImagePart(1512, 794, 'jpeg', 'IMG_1170.jpg');
+    const jpeg2 = await makeImagePart(1307, 924, 'jpeg', 'g1kphss6k.jpg');
+    const oversizedGif = await makeImagePart(
+      4618,
+      3268,
+      'gif',
+      'HY3020e-1.gif',
+    );
+
+    const contents: Content[] = [
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'read_file',
+              response: { output: 'ok' },
+              parts: [jpeg1],
+            },
+          },
+          {
+            functionResponse: {
+              id: 'call-2',
+              name: 'read_file',
+              response: { output: 'ok' },
+              parts: [jpeg2],
+            },
+          },
+          {
+            functionResponse: {
+              id: 'call-3',
+              name: 'read_file',
+              response: { output: 'ok' },
+              parts: [oversizedGif],
+            },
+          },
+        ],
+      },
+    ];
+
+    const error = Object.assign(
+      new Error(
+        '400 image is 4618x3268; the limit before resizing is 14745600 pixels',
+      ),
+      { status: 400 },
+    );
+
+    const selected = selectRejectedMediaParts(contents, { image: true }, error);
+    expect(selected).toBeDefined();
+    expect(selected!.size).toBe(1);
+    expect(selected!.has(oversizedGif)).toBe(true);
+    expect(selected!.has(jpeg1)).toBe(false);
+    expect(selected!.has(jpeg2)).toBe(false);
+  });
+
+  it('selects oversized images by pixel limit even when WxH is absent', async () => {
+    const small = await makeImagePart(800, 600, 'jpeg', 'small.jpg');
+    const huge = await makeImagePart(4000, 4000, 'gif', 'huge.gif');
+    const contents: Content[] = [{ role: 'user', parts: [small, huge] }];
+    const error = new Error('400 image exceeds limit of 14,745,600 pixels');
+
+    const selected = selectRejectedMediaParts(contents, { image: true }, error);
+    expect(selected).toBeDefined();
+    expect(selected!.size).toBe(1);
+    expect(selected!.has(huge)).toBe(true);
+  });
+
+  it('selects parts matching an explicit MIME type or filename in the 400 message', async () => {
+    const jpeg = await makeImagePart(100, 100, 'jpeg', 'ok.jpg');
+    const gif = await makeImagePart(100, 100, 'gif', 'anim.gif');
+    const contents: Content[] = [{ role: 'user', parts: [jpeg, gif] }];
+
+    const byMime = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 unsupported media type: image/gif'),
+    );
+    expect(byMime?.has(gif)).toBe(true);
+    expect(byMime?.has(jpeg)).toBe(false);
+
+    const byName = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 failed to decode anim.gif'),
+    );
+    expect(byName?.has(gif)).toBe(true);
+    expect(byName?.has(jpeg)).toBe(false);
+  });
+
+  it('treats max WxH dimension limits (including <=) as upper bounds instead of matching valid images at the limit', async () => {
+    const atLimit = await makeImagePart(2048, 2048, 'jpeg', 'at-limit.jpg');
+    const overLimit = await makeImagePart(3000, 2000, 'gif', 'over-limit.gif');
+    const contents: Content[] = [{ role: 'user', parts: [atLimit, overLimit] }];
+
+    for (const msg of [
+      '400 image dimensions exceed maximum 2048x2048',
+      '400 image must be <= 2048x2048',
+      '400 image must be <=2048x2048',
+    ]) {
+      const selected = selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error(msg),
+      );
+      expect(selected?.size).toBe(1);
+      expect(selected?.has(overLimit)).toBe(true);
+      expect(selected?.has(atLimit)).toBe(false);
+    }
+  });
+
+  it('keeps valid same-format images when the 400 names a MIME type only to describe the oversized one', async () => {
+    const jpeg1 = await makeImagePart(1512, 794, 'jpeg', 'IMG_1170.jpg');
+    const jpeg2 = await makeImagePart(1307, 924, 'jpeg', 'g1kphss6k.jpg');
+    const oversizedJpeg = await makeImagePart(4618, 3268, 'jpeg', 'big.jpg');
+    const contents: Content[] = [
+      { role: 'user', parts: [jpeg1, jpeg2, oversizedJpeg] },
+    ];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error(
+        '400 image/jpeg image is 4618x3268; the limit before resizing is 14745600 pixels',
+      ),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(oversizedJpeg)).toBe(true);
+    expect(selected?.has(jpeg1)).toBe(false);
+    expect(selected?.has(jpeg2)).toBe(false);
+  });
+
+  it('keeps valid same-format images when a per-file error is worded as a rejection of the format', async () => {
+    const small = await makeImagePart(100, 100, 'png', 'small.png');
+    const wide = await makeImagePart(3000, 100, 'png', 'wide.png');
+    const contents: Content[] = [{ role: 'user', parts: [small, wide] }];
+
+    // A rejection cue in front of the MIME must not condemn the whole format
+    // while the clause is still measuring or decoding one image.
+    for (const msg of [
+      '400 image/png dimensions 3000x100 exceed maximum width 2048 pixels',
+      '400 Invalid image/png dimensions 3000x100 exceed maximum width 2048 pixels',
+      '400 image/png invalid dimensions 3000x100 exceed maximum width 2048 pixels',
+      '400 invalid image/png 3000x100',
+      '400 invalid image/png, failed to decode wide.png',
+    ]) {
+      const selected = selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error(msg),
+      );
+      expect(selected?.size, msg).toBe(1);
+      expect(selected?.has(wide), msg).toBe(true);
+      expect(selected?.has(small), msg).toBe(false);
+    }
+  });
+
+  it('still refuses a whole format when the same clause states a policy limit', async () => {
+    const gif = await makeImagePart(100, 100, 'gif', 'anim.gif');
+    const jpeg = await makeImagePart(100, 100, 'jpeg', 'photo.jpg');
+    const png = await makeImagePart(100, 100, 'png', 'shot.png');
+    const contents: Content[] = [{ role: 'user', parts: [gif, jpeg, png] }];
+
+    // A stated limit is policy rather than a measurement of one file, so it
+    // must not cancel the format refusal sitting beside it.
+    for (const [msg, expected] of [
+      ['400 unsupported image/gif, max 40000 pixels', gif],
+      ['400 unsupported image/gif, max width 40000', gif],
+      ['400 image/gif is not supported, use image/jpeg, max 40000 pixels', gif],
+      ['400 invalid image/png, exceeds 40000 pixels', png],
+    ] as const) {
+      const selected = selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error(msg),
+      );
+      expect(selected?.size, msg).toBe(1);
+      expect(selected?.has(expected), msg).toBe(true);
+    }
+  });
+
+  it('keeps the axis of a single-axis pixel limit instead of comparing the longest edge', async () => {
+    const portrait = await makeImagePart(1000, 3000, 'jpeg', 'portrait.jpg');
+    const landscape = await makeImagePart(3000, 1000, 'jpeg', 'landscape.jpg');
+    const contents: Content[] = [
+      { role: 'user', parts: [portrait, landscape] },
+    ];
+
+    const byWidth = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 image exceeds maximum width 2048 pixels'),
+    );
+    expect(byWidth?.size).toBe(1);
+    expect(byWidth?.has(landscape)).toBe(true);
+    expect(byWidth?.has(portrait)).toBe(false);
+
+    const byHeight = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 image exceeds maximum height 2048 pixels'),
+    );
+    expect(byHeight?.size).toBe(1);
+    expect(byHeight?.has(portrait)).toBe(true);
+    expect(byHeight?.has(landscape)).toBe(false);
+  });
+
+  it('tries a small bare pixel cap as area only when no edge exceeds it', async () => {
+    const small = await makeImagePart(100, 100, 'png', 'small.png');
+    const large = await makeImagePart(300, 300, 'png', 'large.png');
+    const select = (limit: string) =>
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [small, large] }],
+        { image: true },
+        new Error(`400 image exceeds maximum ${limit} pixels`),
+      );
+    expect(select('40000')).toEqual(new Set([large]));
+    expect(select('width 40000')).toBeUndefined();
+    expect(select('total 40000')).toEqual(new Set([large]));
+  });
+
+  it('compares single-edge pixel limits against width/height rather than total pixel area', async () => {
+    const icon = await makeImagePart(64, 64, 'png', 'icon.png');
+    const screenshot = await makeImagePart(1512, 794, 'jpeg', 'screen.jpg');
+    const wide = await makeImagePart(9000, 500, 'gif', 'wide.gif');
+    const contents: Content[] = [
+      { role: 'user', parts: [icon, screenshot, wide] },
+    ];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 image dimensions exceed max allowed size: 8000 pixels'),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(wide)).toBe(true);
+    expect(selected?.has(screenshot)).toBe(false);
+    expect(selected?.has(icon)).toBe(false);
+    expect(
+      selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error('400 image exceeds maximum 8000 pixels'),
+      ),
+    ).toEqual(new Set([wide]));
+  });
+
+  it('distinguishes rejected MIME types from allow-listed MIME types in 400 errors', async () => {
+    const jpeg = await makeImagePart(100, 100, 'jpeg', 'a.jpg');
+    const png = await makeImagePart(100, 100, 'png', 'b.png');
+    const gif = await makeImagePart(100, 100, 'gif', 'c.gif');
+    const contents: Content[] = [{ role: 'user', parts: [jpeg, png, gif] }];
+
+    for (const msg of [
+      '400 Unsupported media type image/gif; convert to image/jpeg',
+      '400 Unsupported image/gif. Supported: image/jpeg, image/png, image/webp',
+      '400 Unsupported image/gif (supported: image/jpeg, image/png)',
+      '400 Unsupported media type: image/gif (only image/jpeg is supported)',
+      '400 image/gif is not supported: only image/jpeg is supported',
+      '400 Unsupported image format; only image/jpeg and image/png are supported',
+    ]) {
+      const selected = selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error(msg),
+      );
+      expect(selected?.size).toBe(1);
+      expect(selected?.has(gif)).toBe(true);
+      expect(selected?.has(jpeg)).toBe(false);
+      expect(selected?.has(png)).toBe(false);
+    }
+  });
+
+  it('keeps the mirror-sized sibling when a width-only limit pins the reported orientation', async () => {
+    const portrait = await makeImagePart(1000, 3000, 'jpeg', 'portrait.jpg');
+    const landscape = await makeImagePart(3000, 1000, 'jpeg', 'landscape.jpg');
+    const contents: Content[] = [
+      { role: 'user', parts: [portrait, landscape] },
+    ];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 image is 3000x1000; maximum width 2048 pixels'),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(landscape)).toBe(true);
+    expect(selected?.has(portrait)).toBe(false);
+  });
+
+  it('still matches a transposed WxH report when the provider pins no axis', async () => {
+    const jpeg = await makeImagePart(1512, 794, 'jpeg', 'ok.jpg');
+    const oversized = await makeImagePart(4618, 3268, 'gif', 'big.gif');
+    const contents: Content[] = [{ role: 'user', parts: [jpeg, oversized] }];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 image is 3268x4618'),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(oversized)).toBe(true);
+    expect(selected?.has(jpeg)).toBe(false);
+  });
+
+  it('attributes dimensions stated beside a named file to that file, not a same-sized sibling', async () => {
+    const bad = await makeImagePart(800, 600, 'jpeg', 'bad.jpg');
+    const good = await makeImagePart(800, 600, 'jpeg', 'good.jpg');
+    const contents: Content[] = [{ role: 'user', parts: [bad, good] }];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 failed to decode bad.jpg (800x600)'),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(bad)).toBe(true);
+    expect(selected?.has(good)).toBe(false);
+  });
+
+  it('matches a filename containing regex metacharacters', async () => {
+    const target = await makeImagePart(100, 100, 'jpeg', 'IMG(1).jpg');
+    const other = await makeImagePart(100, 100, 'jpeg', 'IMG_2.jpg');
+    const contents: Content[] = [{ role: 'user', parts: [target, other] }];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 failed to decode IMG(1).jpg'),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(target)).toBe(true);
+    expect(selected?.has(other)).toBe(false);
+  });
+
+  it('returns undefined for whole-route errors, single-media requests, or all-matching requests', async () => {
+    const jpeg1 = await makeImagePart(200, 200, 'jpeg', 'a.jpg');
+    const jpeg2 = await makeImagePart(200, 200, 'jpeg', 'b.jpg');
+
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [jpeg1, jpeg2] }],
+        { image: true },
+        new Error('400 用户没有正确设置模型参数'),
+      ),
+    ).toBeUndefined();
+
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [jpeg1] }],
+        { image: true },
+        new Error('400 image is 200x200'),
+      ),
+    ).toBeUndefined();
+
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [jpeg1, jpeg2] }],
+        { image: true },
+        new Error('400 image is 200x200'),
+      ),
+    ).toBeUndefined();
+  });
+});

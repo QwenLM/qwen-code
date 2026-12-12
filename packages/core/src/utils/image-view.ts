@@ -109,7 +109,7 @@ export function orientedSize(metadata: OrientableMetadata): ImageSize {
     : { width, height };
 }
 
-function fitsVisualBudget({ width, height }: ImageSize): boolean {
+export function fitsVisualBudget({ width, height }: ImageSize): boolean {
   return (
     width <= IMAGE_VIEW_MAX_EDGE &&
     height <= IMAGE_VIEW_MAX_EDGE &&
@@ -119,7 +119,7 @@ function fitsVisualBudget({ width, height }: ImageSize): boolean {
   );
 }
 
-function boundedSize(
+export function boundedSize(
   width: number,
   height: number,
   maxUpscale: number,

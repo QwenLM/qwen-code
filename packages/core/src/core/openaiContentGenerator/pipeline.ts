@@ -91,6 +91,10 @@ import {
   resolveReasoningDeclaration,
   resolveReasoningForModel,
 } from '../reasoning-overrides.js';
+import {
+  formatMediaRejectionReason,
+  selectRejectedMediaParts,
+} from './media-rejection.js';
 
 const debugLogger = createDebugLogger('OPENAI_PIPELINE');
 
@@ -2484,26 +2488,81 @@ export class ContentGenerationPipeline {
       if (retry?.singleAttempt) {
         return await this.handleError(error, context, request);
       }
-      // A 400 on a request that actually carries inline media can be the
-      // route rejecting the media shape (inline data-URL image, the
-      // re-encoded JPEG, its size) rather than anything a retry of the
-      // identical history can fix. Retry once with all input modalities
-      // disabled so the converter reuses its existing
-      // unsupportedModalityPlaceholder path — the same in-band degradation
-      // as an explicit modality-off config (QwenLM/qwen-code#10693). If the
-      // degraded retry also fails, media was not the blocker and the error
-      // surfaces as before.
+      // A 400 on a request that actually carries inline media can be either a
+      // single offending file (oversized image, unsupported MIME) or the whole
+      // route rejecting media as a class (QwenLM/qwen-code#10693, #20115).
+      // When the 400 error implicates a strict subset of media parts, degrade
+      // only those parts first so valid images stay intact; if that retry still
+      // 400s with remaining media, fall back once to degrading all media. In
+      // both cases carry the provider's actual 400 reason into the placeholder
+      // instead of claiming the model does not support that modality.
       if (
         request.config?.abortSignal?.aborted !== true &&
         getErrorStatus(error) === 400 &&
         wireRequestHasMediaContent(wireRequest)
       ) {
+        const rejectionReason = formatMediaRejectionReason(error);
+        const targetedParts = selectRejectedMediaParts(
+          request.contents,
+          context.modalities,
+          error,
+        );
+        if (targetedParts) {
+          debugLogger.warn(
+            'Media-bearing request rejected with 400; retrying once with only the rejected media degraded to placeholders',
+            {
+              model,
+              originalError: rejectionReason,
+              degradedCount: targetedParts.size,
+            },
+          );
+          try {
+            return await executeAttempt({
+              ...context,
+              mediaRejection: {
+                reason: rejectionReason,
+                degradedParts: targetedParts,
+              },
+            });
+          } catch (targetedRetryError) {
+            await this.invalidateOmniOssCacheOnError(
+              openaiRequest,
+              targetedRetryError,
+            );
+            if (
+              !request.config?.abortSignal?.aborted &&
+              getErrorStatus(targetedRetryError) === 400 &&
+              wireRequestHasMediaContent(
+                openaiRequest as Record<string, unknown> | undefined,
+              )
+            ) {
+              const fallbackReason =
+                formatMediaRejectionReason(targetedRetryError);
+              debugLogger.warn(
+                'Targeted media-degradation retry still rejected with 400; retrying once with all media degraded to placeholders',
+                { model, originalError: fallbackReason },
+              );
+              try {
+                return await executeAttempt({
+                  ...context,
+                  mediaRejection: { reason: fallbackReason },
+                });
+              } catch (fallbackError) {
+                return await this.handleError(fallbackError, context, request);
+              }
+            }
+            return await this.handleError(targetedRetryError, context, request);
+          }
+        }
         debugLogger.warn(
           'Media-bearing request rejected with 400; retrying once with media degraded to placeholders',
-          { model, originalError: getErrorMessage(error) },
+          { model, originalError: rejectionReason },
         );
         try {
-          return await executeAttempt({ ...context, modalities: {} });
+          return await executeAttempt({
+            ...context,
+            mediaRejection: { reason: rejectionReason },
+          });
         } catch (retryError) {
           return await this.handleError(retryError, context, request);
         }
