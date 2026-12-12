@@ -38,6 +38,16 @@ function normalizeAllowances(
 
 const allowedProcessEnvAccesses = normalizeAllowances([
   [
+    'packages/cli/src/serve/hooks-management-contract.ts',
+    {
+      reason:
+        'The read-only hooks health probe resolves a bare executable name through the daemon host PATH to report a missing command. It never spawns the hook and reads no other environment key.',
+      accesses: {
+        'key:PATH': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/memory-import.ts',
     {
       reason:

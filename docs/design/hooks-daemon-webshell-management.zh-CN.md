@@ -302,6 +302,9 @@ case 委托）对绑定到该工作区根的每个活 config（bootstrap + 活�
   若改由会话 provider 注入弹窗，则凡是能到达 provider 的图都会把它拉进来，
   包括 integration typecheck 程序——其 `nodenext` 解析会拒绝共享 `ui/*`
   原语的无扩展名导入。
+  _第 5 轮取代：_ 构建期 stub 只清理产物、不清理源码图，而
+  `chat-core/boundary.test.ts` 走的正是源码图；改为直接去掉静态导入，
+  stub 随之撤回。
 - **交互-only 文案包。** `workspaceHooks.*` 与两个管理入口 `hooks.*` 键移入
   `client/components/dialogs/workspace-hooks-messages.ts` 并配转录 stub，
   沿用 daemon-status 文案包的范式。管理文案（含其中的 `settings.json`
@@ -403,12 +406,32 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   列表都经 `@qwen-code/serve/support/runtime/hooks-key.js` 导入，#8084 方向
   规则允许该包说明符。旧 CLI 路径直接删除而非留 shim，因为已无导入方。
   `check:serve-boundary` 通过：63 条导入对 63 条清单。
+- **源码级 managed-host 边界。** lint 门转绿后，本 head 首次真正跑到单测分片，
+  暴露两处 PR 自身的红。`chat-core/boundary.test.ts` 从 `managed-host.tsx`
+  走**源码**导入图，仍看到
+  `WorkspaceHooksDialog.tsx => @qwen-code/web-shell/daemon-react-sdk`——因为
+  第 2 轮的 stub 只在构建期生效。因此 `HookStatistics` 彻底不再导入弹窗：
+  由一个不含 daemon 依赖的注册表
+  （`components/messages/hook-manage-dialog.ts`）持有组件，daemon app 入口
+  （`App.tsx`，本就导入弹窗，且不在 managed-host 与 integration 两个图内）
+  负责注册，管理入口仅在已注册时渲染。构建期 stub 及其 vite 接线作为冗余撤回。
+  注册表镜像弹窗 props 而非派生——type-only 导入同样会重新进入 integration
+  typecheck 程序——改由弹窗自己的套件里一条用例钉住可赋值性。
+- **process.env 守卫。** 健康探针经宿主 `PATH` 解析裸可执行名；该访问按守卫
+  要求登记进 `allowedProcessEnvAccesses` 并附理由。
 - **验证。** cli hooks 电池六文件 70/70（含新增 wire 边界套件）；workspace
-  hooks 列表期望通过；cli typecheck 0 错误；改动文件 Prettier 与 ESLint 干净。
-  变异：重新加回 `env` 打红两条 wire 用例、加回 `headers` 打红一条，源码逐
-  字节还原。本机 `acpAgent.test.ts` 为 952/1030，78 条失败全部带
+  hooks 列表期望通过；`process-env-guard` 3/3；managed-host 源码边界守卫加
+  统计与弹窗套件 30/30；App、build-artifact 与整个 messages 目录 77 文件
+  2498/2498；全仓 typecheck（含 integration 项目）0 错误；撤掉构建期 stub 后
+  managed-host 产物仍 0/8 daemon 标记；棘轮与 Prettier/ESLint 干净。
+  变异：重新加回 `env` 打红两条 wire 用例、加回 `headers` 打红一条、还原弹窗
+  静态导入打红 managed-host 边界守卫、删掉 `PATH` 登记打红 env 守卫；每次源码
+  均逐字节还原。本机 `acpAgent.test.ts` 为 952/1030，78 条失败全部带
   MCP/managed-parent 家族的继承签名 `getProjectMemoryOwner is not a function`
   ——即第 4 轮在纯 main 对照臂复现的同一签名，与本次两字段省略无关。
+  shard 2/2 其余红均属继承：#16771 带来的 4 条 acp-bridge shutdown 用例
+  （对齐修复 #20065 未合）与 broker 首选端口用例（#20051 未合）；本 PR
+  两个子系统都未触及。
 
 ## 修订（评审第 5 轮，接管 idle 并行 WIP）
 

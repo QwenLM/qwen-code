@@ -17,7 +17,7 @@ import type {
 import { useI18n } from '../../i18n';
 import { useTrajectoryLiveSnapshot } from '../../trajectory/trajectory-live-context';
 import { DialogShell } from '../dialogs/DialogShell';
-import { WorkspaceHooksDialog } from '../dialogs/WorkspaceHooksDialog';
+import { getHooksManageDialog } from './hook-manage-dialog';
 import { Button } from '../ui/button';
 import {
   Collapsible,
@@ -315,6 +315,11 @@ function HookStatisticsDialog({
   const [manageFocus, setManageFocus] = useState<
     { name?: string; eventName?: string } | undefined
   >(undefined);
+  const ManageDialog = getHooksManageDialog();
+  const manage =
+    ManageDialog && source.workspaceCwd
+      ? { Dialog: ManageDialog, workspaceCwd: source.workspaceCwd }
+      : undefined;
   const generation = useRef(0);
   useEffect(() => {
     const current = ++generation.current;
@@ -394,7 +399,7 @@ function HookStatisticsDialog({
                 key={entry.event.executionId}
                 entry={entry}
                 onManage={
-                  source.workspaceCwd
+                  manage
                     ? (focus) => {
                         setManageFocus(focus);
                         setManageOpen(true);
@@ -415,7 +420,7 @@ function HookStatisticsDialog({
               </Button>
             )}
           </div>
-          {source.workspaceCwd && (
+          {manage && (
             <Button
               variant="outline"
               size="sm"
@@ -430,14 +435,14 @@ function HookStatisticsDialog({
           )}
         </div>
       </DialogShell>
-      {manageOpen && source.workspaceCwd && (
+      {manageOpen && manage && (
         <DialogShell
           title={t('workspaceHooks.title')}
           size="md"
           onClose={() => setManageOpen(false)}
         >
-          <WorkspaceHooksDialog
-            workspaceCwd={source.workspaceCwd}
+          <manage.Dialog
+            workspaceCwd={manage.workspaceCwd}
             focusHook={manageFocus}
           />
         </DialogShell>

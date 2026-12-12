@@ -345,6 +345,7 @@ import {
 } from './components/dialogs/ModelDialog';
 import { ModelFallbacksDialog } from './components/dialogs/ModelFallbacksDialog';
 import { WorkspaceHooksDialog } from './components/dialogs/WorkspaceHooksDialog';
+import { registerHooksManageDialog } from './components/messages/hook-manage-dialog';
 import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
 import type {
   ManagedAgentProvider,
@@ -823,6 +824,11 @@ import {
   TodoContextsProvider,
 } from './WebShellContexts';
 import styles from './App.module.css';
+
+// The daemon app is the only entry that can open the hooks manage dialog;
+// registering it here keeps the shared message renderer free of the dialog's
+// daemon-SDK import graph.
+registerHooksManageDialog(WorkspaceHooksDialog);
 
 const DEFAULT_REVIEW_PANEL_WIDTH = 500;
 const MIN_ARTIFACT_PANEL_WIDTH = 320;

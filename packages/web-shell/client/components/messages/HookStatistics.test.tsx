@@ -17,6 +17,8 @@ import {
   type HookStatisticsTurn,
 } from './hook-statistics-context';
 import { HookStatistics } from './HookStatistics';
+import { WorkspaceHooksDialog } from '../dialogs/WorkspaceHooksDialog';
+import { registerHooksManageDialog } from './hook-manage-dialog';
 import { TrajectoryLiveContext } from '../../trajectory/trajectory-live-context';
 import {
   createTrajectoryLiveStore,
@@ -41,6 +43,9 @@ vi.mock('../../daemon-react-sdk', () => {
     useWorkspaceEventSignals: () => undefined,
   };
 });
+
+// The daemon app entry registers the dialog; the renderer only reads it.
+registerHooksManageDialog(WorkspaceHooksDialog);
 
 let root: Root;
 let container: HTMLDivElement;
@@ -452,4 +457,26 @@ it('offers a guided disable entry on a failed execution row', async () => {
     expect(focused).not.toBeNull();
     expect(focused?.textContent).toContain('echo managed');
   });
+});
+
+it('renders no manage entry when no dialog is registered', async () => {
+  registerHooksManageDialog(undefined);
+  try {
+    const read = vi.fn<HookStatisticsSource['readPage']>(async () =>
+      failedPage(),
+    );
+    await render(source(read));
+    await click('Hook statistics');
+    const outer = portal.querySelector('[role="dialog"]')!;
+    expect(outer.textContent).not.toContain('Manage hooks');
+    const trigger = outer.querySelector('[data-slot="collapsible-trigger"]')!;
+    await act(async () => {
+      (trigger as HTMLElement).click();
+    });
+    expect(outer.textContent).not.toContain('Disable this hook');
+    expect(portal.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(manageMocks.workspaceHooks).not.toHaveBeenCalled();
+  } finally {
+    registerHooksManageDialog(WorkspaceHooksDialog);
+  }
 });

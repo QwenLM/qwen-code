@@ -5,10 +5,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, type ComponentType } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import type { HookManageDialogProps } from '../messages/hook-manage-dialog';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -473,5 +474,22 @@ describe('WorkspaceHooksDialog management', () => {
       });
     });
     expect(updateWorkspaceHooksState).not.toHaveBeenCalled();
+  });
+});
+
+describe('hooks manage registry contract', () => {
+  // The registry mirrors these props instead of deriving them: a type-only
+  // import of this dialog from the shared renderer would pull the dialog into
+  // the integration typecheck program. Pin the mirror here, where the dialog
+  // is already imported.
+  it('is assignable to the registered manage-dialog component type', async () => {
+    const { registerHooksManageDialog, getHooksManageDialog } = await import(
+      '../messages/hook-manage-dialog'
+    );
+    const dialog: ComponentType<HookManageDialogProps> = WorkspaceHooksDialog;
+    registerHooksManageDialog(dialog);
+    expect(getHooksManageDialog()).toBe(WorkspaceHooksDialog);
+    registerHooksManageDialog(undefined);
+    expect(getHooksManageDialog()).toBeUndefined();
   });
 });

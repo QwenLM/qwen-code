@@ -350,6 +350,9 @@ Changes made in response to the triage review and the sandboxed verification at
   would pull it into every graph that reaches the provider, including the
   integration typecheck program, whose `nodenext` resolution rejects the
   extensionless imports of the shared `ui/*` primitives.
+  _Superseded in round 5:_ a build-time stub cleans the bundle but not the
+  source graph, which `chat-core/boundary.test.ts` walks; the static import is
+  removed instead and the stub withdrawn.
 - **Interactive-only catalog pack.** The `workspaceHooks.*` keys and the two
   manage-entry `hooks.*` keys move to
   `client/components/dialogs/workspace-hooks-messages.ts` with a transcript
@@ -483,15 +486,41 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   rule permits. The old CLI path is removed rather than kept as a shim, since
   no importer remains. `check:serve-boundary` passes with 63 imports against 63
   allowlist entries.
+- **Source-level managed-host boundary.** Once the lint gate was green the
+  unit shards ran for the first time at this head and exposed two PR-caused
+  failures. `chat-core/boundary.test.ts` walks the _source_ import graph from
+  `managed-host.tsx` and still saw
+  `WorkspaceHooksDialog.tsx => @qwen-code/web-shell/daemon-react-sdk`, because
+  the round-2 stub only applied at build time. `HookStatistics` therefore no
+  longer imports the dialog at all: a daemon-free registry
+  (`components/messages/hook-manage-dialog.ts`) holds the component, the daemon
+  app entry (`App.tsx`, which already imports the dialog and sits outside both
+  the managed-host and the integration graphs) registers it, and the manage
+  entry renders only when a dialog is registered. The build-time stub and its
+  vite wiring are withdrawn as redundant. The registry mirrors the dialog's
+  props rather than deriving them — a type-only import would re-enter the
+  integration typecheck program — and a test in the dialog's own suite pins
+  the assignability.
+- **process.env guard.** The health probe resolves a bare executable name
+  through the host `PATH`; that access is now registered in
+  `allowedProcessEnvAccesses` with its reason, as the guard requires.
 - **Verification.** cli hooks battery 70/70 across six files including the new
-  wire-boundary suite; the workspace hooks listing expectation passes; cli
-  typecheck 0 errors; Prettier and ESLint clean on the changed files.
+  wire-boundary suite; the workspace hooks listing expectation passes;
+  `process-env-guard` 3/3; the managed-host source boundary guard plus the
+  statistics and dialog suites 30/30; App, build-artifact and the whole
+  messages directory 2498/2498 across 77 files; full typecheck including the
+  integration project 0 errors; managed-host bundle 0/8 daemon markers with
+  the build-time stub removed; ratchet and Prettier/ESLint clean.
   Mutations: re-adding `env` reds two wire cases, re-adding `headers` reds one,
-  and the source restores byte-identical. Locally `acpAgent.test.ts` is
+  restoring the static dialog import reds the managed-host boundary guard, and
+  dropping the `PATH` allowance reds the env guard; every source restores
+  byte-identical. Locally `acpAgent.test.ts` is
   952/1030 with all 78 failures carrying the inherited
   `getProjectMemoryOwner is not a function` signature in the MCP/managed-parent
   family — the signature round 4 reproduced on a pure-main base arm, unrelated
-  to this two-field omission.
+  to this two-field omission. The remaining shard-2/2 reds are inherited: four
+  acp-bridge shutdown cases from #16771 (alignment fix #20065 open) and the
+  broker preferred-port case (#20051 open); this PR touches neither subsystem.
 
 ## Revision (review round 5, takeover of an idle parallel WIP)
 
