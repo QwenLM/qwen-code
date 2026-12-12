@@ -400,9 +400,14 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
       !fs.existsSync('/usr/bin/prlimit'),
   )('completes both native queues without permission to create workers', () => {
     const timestamp = '2026-12-01T10:00:00.000Z';
-    const paths = ['one', 'two', 'three'].map((id) =>
-      transcript(id, [apiLine(id, '/repo', timestamp)]),
-    );
+    const ids = ['one', 'three', 'two'];
+    const paths = ids.map((id) => {
+      const dir = path.join(qwenDir, 'projects', id, 'chats');
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `${id}.jsonl`);
+      fs.writeFileSync(file, `${apiLine(id, '/repo', timestamp, id)}\n`);
+      return file;
+    });
     for (const mode of [
       ['--files-stdin'],
       ['--projects-dir', path.join(qwenDir, 'projects')],
@@ -425,12 +430,23 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line) as { type: string; idx?: number });
-      expect(frames.at(-1)?.type).toBe('done');
+      expect(frames[0].type).toBe('header');
+      expect(frames.at(-1)).toMatchObject(
+        mode[0] === '--projects-dir'
+          ? { type: 'done', discovered: ids.length }
+          : { type: 'done' },
+      );
       const files = frames
-        .filter((frame) => frame.type === 'file')
+        .slice(1, -1)
         .sort((a, b) => Number(a.idx) - Number(b.idx));
       expect(files).toMatchObject(
-        paths.map((_, idx) => ({ idx, status: 'ok', hasEvents: true })),
+        ids.map((sessionId, idx) => ({
+          type: 'file',
+          idx,
+          sessionId,
+          status: 'ok',
+          hasEvents: true,
+        })),
       );
     }
   });
