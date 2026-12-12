@@ -938,14 +938,14 @@ describe('event-adapter (ServerGeminiStreamEvent -> neutral)', () => {
           progress: 5,
           total: 10,
         }),
-      ).toBe('◌ [5/10] Progress: 5');
+      ).toBe('◌ 50%');
       expect(
         renderResultDisplay({
           type: 'mcp_tool_progress',
           progress: 2,
           message: 'working',
         }),
-      ).toBe('◌ [2] working');
+      ).toBe('◌ working');
     });
 
     it('renders structured shell results as their display text', () => {

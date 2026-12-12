@@ -25,6 +25,7 @@ import {
   formatAdvisorDisplay,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { GoalSnapshotLike } from '../utils/goal-card-view.js';
+import { formatMcpProgressLabel } from '../utils/format-mcp-progress.js';
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import { t } from '../../i18n/index.js';
 import type {
@@ -371,12 +372,11 @@ export function renderResultDisplay(display: unknown): string {
       return '';
     }
     if (o['type'] === 'mcp_tool_progress') {
-      const msg =
-        typeof o['message'] === 'string'
-          ? o['message']
-          : `Progress: ${o['progress']}`;
-      const totalStr = o['total'] != null ? `/${o['total']}` : '';
-      return `◌ [${o['progress']}${totalStr}] ${msg}`;
+      return `◌ ${formatMcpProgressLabel({
+        progress: typeof o['progress'] === 'number' ? o['progress'] : 0,
+        total: typeof o['total'] === 'number' ? o['total'] : undefined,
+        message: typeof o['message'] === 'string' ? o['message'] : undefined,
+      })}`;
     }
     // mcp_app renders only its fallbackText in ink — the embedded HTML must
     // never reach output, including the (currently unreachable) case where
