@@ -28,6 +28,7 @@ import { ChatPane } from '../ChatPane';
 import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
 import { useSessionCatalogController } from '../../session-catalog/session-catalog-hooks';
+import { titleFromPrompt } from '../../utils/sessionTitleFromPrompt';
 
 interface SideTaskPanelProps {
   tabId: string;
@@ -293,7 +294,20 @@ function SideTaskSession({
   }, [connection.displayName, onTitleChange, tabId]);
   const nameFromFirstPrompt = useCallback(
     (text: string) => {
-      const nextTitle = Array.from(text.trim()).slice(0, 200).join('');
+      // One sanitized value feeds both the tab title and the daemon rename;
+      // the raw prompt may carry line breaks or control characters that the
+      // daemon rejects, which would leave tab and sidebar diverging. C1
+      // controls (U+0080–U+009F) fold to spaces: the daemon title route
+      // accepts them, so declining the whole title would leave the tab
+      // unnamed where the pre-PR code persisted a name.
+      const nextTitle = titleFromPrompt(text, {
+        minTitleLength: 1,
+        maxTitleLength: 200,
+        allowMultiLine: true,
+        truncate: true,
+        stripQuoteFences: true,
+        foldC1Controls: true,
+      });
       if (!nextTitle) return;
       onTitleChange(tabId, nextTitle);
       void (async () => {
@@ -304,15 +318,22 @@ function SideTaskSession({
           attempt++
         ) {
           try {
-            await actions.renameSession(nextTitle);
+            const result = await actions.renameSession(nextTitle);
+            // The daemon clamps displayName and reports the stored value;
+            // propagate that, not the requested one, so the tab, the local
+            // catalog, and the daemon stay in sync.
+            const storedTitle =
+              typeof result?.displayName === 'string' && result.displayName
+                ? result.displayName
+                : nextTitle;
             if (connection.sessionId && catalogOwnerCwd) {
               sessionCatalogController.renamed(
                 catalogOwnerCwd,
                 connection.sessionId,
-                nextTitle,
+                storedTitle,
               );
             }
-            onTitleChange(tabId, nextTitle, true);
+            onTitleChange(tabId, storedTitle, true);
             return;
           } catch (error) {
             lastError = error;
