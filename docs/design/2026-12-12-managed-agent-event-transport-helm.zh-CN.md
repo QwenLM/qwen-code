@@ -63,7 +63,7 @@
 
 ## 5. 约束、风险与运维说明
 
-- **RocketMQ 元数据预创建**：外部 broker 必须是 RocketMQ 5.5.0+ 且开启 `enableLmq=true` 和 RocksDB 存储，运维需在启用前预先创建 LITE 父主题与三个 LITE 消费组（`capability-probe`、`wake-bootstrap`、`owner`）。若可达的 broker 缺少这些资源，服务端 Pod 启动仍会快速失败。
+- **RocketMQ 元数据预创建**：外部 broker 必须是 RocketMQ 5.5.0+ 且开启 `enableLmq=true`、`enableMultiDispatch=true` 和 RocksDB 存储，运维需在启用前预先创建 LITE 父主题与三个 LITE 消费组（`capability-probe`、`wake-bootstrap`、`owner`）。若可达的 broker 缺少这些资源，服务端 Pod 启动仍会快速失败。
 - **ACL 密钥轮换**：修改 `eventTransport.existingSecret` 中的 `access-key` 或 `secret-key` 后，需要滚动重启 `deployment/<release>`（`kubectl rollout restart`），因为通过 `secretKeyRef` 注入的环境变量只在容器启动时读取。
 - **纯 Pull 模式下的 `OwnerSubscriptions` 范围**：在纯 Pull 多副本拓扑中，每个服务端 Pod 仅订阅本地 `HarnessPoolConnector.attachedSessions()` 中跟踪的 Session。服务端 Pod 重启后，尚未附着到该 Pod 的 Session 会安全回退到 SQL 物化路径，直至后续请求触发附着。
 - **测试不内置 RocketMQ**：本地 Helm 测试校验渲染清单、容器/密钥隔离、fail-closed 报错以及针对受控 Kubernetes API peer 的 `--dry-run=server` Secret `lookup`；真实多副本集群 + 真实 RocketMQ 5.5+ 实测仍是独立集群验收门槛（操作步骤见 `deploy/kubernetes/README.zh-CN.md`）。

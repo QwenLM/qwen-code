@@ -668,6 +668,26 @@ public final class RocketMqEventClients {
             consumer.subscribeLite(cfg.wakeBootstrapLiteTopic());
         } catch (ClientException | RuntimeException failure) {
             closeQuietly(consumer, failure);
+            if (hasCause(failure, InternalErrorException.class, ProxyTimeoutException.class)) {
+                throw new IllegalStateException("the event-transport broker"
+                        + " could not subscribe wake bootstrap group " + cfg.wakeBootstrapGroup()
+                        + " to " + cfg.wakeBootstrapLiteTopic() + " on topic " + cfg.topic()
+                        + ": check the broker's disk space, message store and HA"
+                        + " state, and the proxy-to-broker path, not the group's LITE binding",
+                        failure);
+            }
+            if (hasCause(failure, TooManyRequestsException.class,
+                    LiteTopicQuotaExceededException.class,
+                    LiteSubscriptionQuotaExceededException.class,
+                    UnauthorizedException.class,
+                    ForbiddenException.class)) {
+                throw new IllegalStateException("the event-transport wake"
+                        + " bootstrap group " + cfg.wakeBootstrapGroup()
+                        + " was refused on " + cfg.wakeBootstrapLiteTopic()
+                        + " on topic " + cfg.topic()
+                        + ": check the broker's ACL credentials, quota and flow"
+                        + " control, not the group's LITE binding", failure);
+            }
             if (isUnreachable(failure)) {
                 throw brokerUnreachable(cfg, "wake bootstrap subscription", failure);
             }

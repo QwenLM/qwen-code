@@ -346,8 +346,8 @@
       "zh": "可选的 RocketMQ ACL access key，须与 `qwen.managed-agent.event-transport.secret-key` 成对配置。两者同时设置时以静态会话凭据认证 gRPC 请求，同时留空时不启用客户端认证；只设置其中一项会在启动时失败。"
     },
     "qwen.managed-agent.event-transport.capability-probe-group": {
-      "en": "The RocketMQ consumer group the startup LiteTopic capability probe subscribes in. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`; startup fails when the probe cannot subscribe.",
-      "zh": "启动时 LiteTopic 能力探测所使用的 RocketMQ 消费组。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；探测无法订阅时启动失败。"
+      "en": "The RocketMQ consumer group the startup LiteTopic capability probe subscribes in. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`; startup fails when a reachable broker refuses the subscription, whereas an unreachable broker starts degraded and reconnects in the background.",
+      "zh": "启动时 LiteTopic 能力探测所使用的 RocketMQ 消费组。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；可达的 broker 拒绝订阅时启动失败，broker 不可达时软降级启动并在后台重连。"
     },
     "qwen.managed-agent.event-transport.enabled": {
       "en": "Whether committed Session journal records and public events are also published to a RocketMQ LiteTopic broker, whose consumers carry wakes and materialization notices between nodes. Needs RocketMQ 5.5.0 or later with `enableLmq` and a pre-created LITE topic and groups; startup fails when a reachable broker refuses them, whereas an unreachable broker starts degraded and reconnects in the background.",
@@ -382,8 +382,8 @@
       "zh": "父级 RocketMQ 主题，每个 Session 的 LiteTopic 与唤醒引导 LiteTopic 都位于其下。`qwen.managed-agent.event-transport.enabled` 为 true 时必填。需预先创建为 LITE 主题（`message.type=LITE`）；该主题拒收 LiteTopic 消息时启动失败。"
     },
     "qwen.managed-agent.event-transport.wake-bootstrap-group": {
-      "en": "The RocketMQ consumer group, shared by every node, that consumes `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic`, one member at a time. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`; startup fails when it cannot subscribe.",
-      "zh": "所有节点共用的 RocketMQ 消费组，用于消费 `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic`，同一时刻由一个成员接收。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；无法订阅时启动失败。"
+      "en": "The RocketMQ consumer group, shared by every node, that consumes `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic`, one member at a time. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`; startup fails when a reachable broker refuses the subscription, whereas an unreachable broker starts degraded and reconnects in the background.",
+      "zh": "所有节点共用的 RocketMQ 消费组，用于消费 `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic`，同一时刻由一个成员接收。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；可达的 broker 拒绝订阅时启动失败，broker 不可达时软降级启动并在后台重连。"
     },
     "qwen.managed-agent.event-transport.wake-bootstrap-lite-topic": {
       "en": "The LiteTopic under `qwen.managed-agent.event-transport.topic` that every `wake.requested` envelope is also sent to, so any node can learn of a wake that no node owns yet. Choose a name that cannot equal a Session id (a UUID).",

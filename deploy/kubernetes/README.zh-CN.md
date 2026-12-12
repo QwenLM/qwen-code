@@ -299,7 +299,8 @@ Workspace 和完成审批。使用外部 TLS ingress 时，在 `web.allowOrigins
 ## 启用外部 RocketMQ EventTransport（可选）
 
 在多副本控制面部署（`server.replicas > 1`）中，可以按需将服务端 Pod 接入外部
-RocketMQ 5.5.0+（开启 `enableLmq=true` 且使用 RocksDB 消息存储）以启用 LiteTopic
+RocketMQ 5.5.0+（开启 `enableLmq=true`、`enableMultiDispatch=true` 且使用
+RocksDB 消息存储）以启用 LiteTopic
 EventTransport。EventTransport 用于加速跨副本的冷 Session 唤醒（`wake.requested`）
 与消息物化通知（`public_event`）；MySQL 仍是每次提交的持久化真相源，跨副本 SSE
 流式推送仍由共享 SQL 尾部轮询（`EventTailPoller`）提供。chart 仅连接外部 broker，
@@ -347,11 +348,12 @@ eventTransport:
   namespace: ''
   # 默认启用 TLS；仅在受信内网连接明文 proxy 时设为 false。
   sslEnabled: true
-  # 可选的已有 Secret，需包含 access-key 与 secret-key。
-  existingSecret: rocketmq-acl
+  # 可选的已有 Secret，需包含 access-key 与 secret-key（仅在创建 Secret 后取消注释）。
+  # existingSecret: rocketmq-acl
 ```
 
-连接集群渲染时，Helm 会校验 `eventTransport.existingSecret` 中同时包含 `access-key`
+仅在已创建该 Secret 后设置 `eventTransport.existingSecret`，代理无需 ACL 时请省略，
+后续若将 `eventTransport.enabled` 改回 `false` 时请同时移除。连接集群渲染时，Helm 会校验 `eventTransport.existingSecret` 中同时包含 `access-key`
 与 `secret-key`；离线 `helm template` 无法检查外部 Secret，Kubernetes 仍会在启动
 `server` 容器前要求这两个键均存在。
 

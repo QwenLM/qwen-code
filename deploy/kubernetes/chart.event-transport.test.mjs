@@ -190,6 +190,11 @@ test('multi-replica render with optional EventTransport injects server-only env 
   assert(notes.includes('qwen-events-prod'));
   assert(notes.includes('TLS: disabled'));
   assert(notes.includes('rmq-acl-secret'));
+  assert(
+    notes.includes(
+      'could not inspect external EventTransport Secret rmq-acl-secret',
+    ),
+  );
   assert(notes.includes('excluded from Kubernetes readiness probes'));
   assert(
     notes.includes('kubectl -n test-space rollout restart deployment/fixture'),

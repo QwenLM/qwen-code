@@ -17,15 +17,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import {
-  chart,
-  env,
-  execute,
-  find,
-  helm,
-  inputs,
-  render,
-} from './chart-test-helpers.mjs';
+import { env, find, inputs, render } from './chart-test-helpers.mjs';
 
 test('renders separated server and pull-only Harness Deployments over internal HTTPS', async () => {
   const objects = await render();

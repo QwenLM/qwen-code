@@ -352,7 +352,8 @@ does not create an ingress.
 
 For multi-replica control-plane deployments (`server.replicas > 1`), you can
 optionally connect server Pods to an external RocketMQ 5.5.0+ broker with
-LiteTopic support (`enableLmq=true` and RocksDB message store). EventTransport
+LiteTopic support (`enableLmq=true`, `enableMultiDispatch=true`, and the RocksDB
+message store). EventTransport
 accelerates cross-replica cold Session wakes (`wake.requested`) and message
 materialization notices (`public_event`). MySQL remains the durable source of
 truth for every commit, and cross-replica SSE streaming continues to use SQL
@@ -404,11 +405,13 @@ eventTransport:
   namespace: ''
   # TLS is enabled by default; set false only for plaintext internal proxies on trusted networks.
   sslEnabled: true
-  # Optional existing Secret with access-key and secret-key.
-  existingSecret: rocketmq-acl
+  # Optional existing Secret with access-key and secret-key (uncomment only after creating it).
+  # existingSecret: rocketmq-acl
 ```
 
-When connected to the cluster, Helm checks that `eventTransport.existingSecret`
+Set `eventTransport.existingSecret` only after creating that Secret, omit it
+when the proxy does not require ACL, and remove it if you later set
+`eventTransport.enabled: false`. When connected to the cluster, Helm checks that `eventTransport.existingSecret`
 contains both `access-key` and `secret-key`; offline `helm template` cannot
 inspect external Secrets, and Kubernetes still requires both keys before
 starting the `server` container.
