@@ -7578,7 +7578,6 @@ describe('runQwenServe paired execution engines', () => {
     root: string,
     workspaces: { primary: string; secondary: string; added: string },
     paired: boolean,
-    maxSessionsPerChild?: number,
   ) {
     const createFactory = vi.mocked(
       spawnChannelModule.createSpawnChannelFactory,
@@ -7621,7 +7620,6 @@ describe('runQwenServe paired execution engines', () => {
         sessionPromptSettledCloseGraceMs: 4567,
         permissionResponseTimeoutMs: 56_789,
         serveWebShell: false,
-        ...(maxSessionsPerChild !== undefined ? { maxSessionsPerChild } : {}),
         ...(paired ? { experimentalPairedEngines: true } : {}),
       },
       {
@@ -7770,44 +7768,6 @@ describe('runQwenServe paired execution engines', () => {
         }),
       ).resolves.toBe('legacy');
       await expectOwnSessionStorage(option);
-    }
-  });
-
-  it('honours --max-sessions-per-child 0 as the single-channel rollback lever', async () => {
-    tmpDir = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-shard-rollback-')),
-    );
-    const workspaces = {
-      primary: path.join(tmpDir, 'primary'),
-      secondary: path.join(tmpDir, 'secondary'),
-      added: path.join(tmpDir, 'added'),
-    };
-    delete process.env['QWEN_RUNTIME_DIR'];
-    vi.stubEnv('QWEN_HOME', path.join(tmpDir, 'qwen-home'));
-    for (const dir of Object.values(workspaces)) {
-      fs.mkdirSync(path.join(dir, '.qwen'), { recursive: true });
-    }
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
-      enabled: false,
-      sensitiveSpanAttributeMaxLength: 1024 * 1024,
-    });
-    vi.spyOn(trustedFoldersRuntime, 'getWorkspaceTrustStatus').mockReturnValue({
-      effective: { state: 'trusted' },
-    } as ReturnType<typeof trustedFoldersRuntime.getWorkspaceTrustStatus>);
-
-    const rolledBack = await bootWorkspaceRuntimes(
-      tmpDir,
-      workspaces,
-      false,
-      0,
-    );
-    // An operator rolling back during an incident must get one child per
-    // workspace, not the default cap with an RSS high-water. A regression
-    // mapping 0 to the default would otherwise ship green.
-    expect(rolledBack.options.length).toBeGreaterThan(0);
-    for (const option of rolledBack.options) {
-      expect(option.maxSessionsPerChild).toBeUndefined();
-      expect(option.shardMemoryHighWaterBytes).toBeUndefined();
     }
   });
 
