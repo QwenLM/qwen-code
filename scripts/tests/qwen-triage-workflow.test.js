@@ -1132,6 +1132,41 @@ describe('qwen-triage tmux workflow', () => {
     ).toBeLessThan(workflow.indexOf("- name: 'Checkout PR merge ref'"));
   });
 
+  it('treats the moved ANSI escaper and voice modules as tmux TUI surfaces', () => {
+    const resolveStep = stepIn('tmux-testing', 'Resolve PR and check state');
+    const pattern = resolveStep.match(/grep -qE '([^']+)'/)?.[1];
+    expect(pattern).toBeTruthy();
+
+    const matches = (files) => {
+      const script =
+        "if printf '%s\\n' \"$FILES\" | grep -qE '" +
+        pattern +
+        "'; then echo run; else echo na; fi";
+      const out = execFileSync('bash', ['-c', script], {
+        env: { PATH: process.env.PATH, FILES: files.join('\n') },
+        encoding: 'utf8',
+      });
+      return out.trim() === 'run';
+    };
+
+    // The moved escaper still drives the real-user tmux lane.
+    expect(
+      matches(['packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts']),
+    ).toBe(true);
+    // So do the moved voice modules.
+    for (const file of [
+      'packages/serve/src/support/ui/voice/voice-stream-session.ts',
+      'packages/serve/src/support/ui/voice/qwen-asr-realtime-session.ts',
+      'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
+    ]) {
+      expect(matches([file])).toBe(true);
+    }
+    // The old CLI path still matches.
+    expect(matches(['packages/cli/src/ui/utils/textUtils.ts'])).toBe(true);
+    // A CI-only change does not.
+    expect(matches(['.github/workflows/qwen-triage.yml'])).toBe(false);
+  });
+
   it('escapes injected model names and fails loudly when the signature literal is gone', () => {
     const injectStep = step('Inject model name into triage signature');
     const body = injectStep.match(/run: \|-\n([\s\S]*)$/)?.[1];
@@ -16443,7 +16478,7 @@ describe('qwen-triage verify Java toolchain', () => {
       /elif timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_WEBKIT_CLI" install webkit/,
     );
     expect(tools).toContain(
-      'timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip',
+      'timeout -k 30 300 qwen-apt-retry apt-get install -y --no-install-recommends util-linux zip',
     );
     expect(tools).toContain(
       "timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'",

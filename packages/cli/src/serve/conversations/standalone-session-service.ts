@@ -25,6 +25,7 @@ import type {
   BridgeRestoreSessionRequest,
   BridgeSession,
   BridgeSessionSummary,
+  BridgeSessionTitleSuggestionResult,
   BridgeStandaloneRestoreSessionRequest,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
@@ -34,6 +35,7 @@ import {
 } from '@qwen-code/acp-bridge/status';
 import {
   isScheduledTaskRunSource,
+  isWorkspaceSubSessionSourceType,
   STANDALONE_SESSION_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
 import {
@@ -80,6 +82,7 @@ import {
   type SessionExportResult,
 } from '../server/session-export.js';
 import { listWorkspaceSessionsForResponse } from '../server/session-list.js';
+import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import {
   createWorkspaceRuntimeSessionService,
@@ -267,7 +270,7 @@ export type StandaloneSessionLookup =
   | StandaloneSessionCreating;
 
 export interface ListStandaloneSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -530,6 +533,7 @@ function mergeLiveStandaloneSummary(
       ? { displayName: live.displayName }
       : {}),
     updatedAt: laterTimestamp(live.updatedAt, persisted.updatedAt),
+    recencyAt: laterActivityTimestamp(live.recencyAt, persisted.recencyAt),
     clientCount: live.clientCount,
     hasActivePrompt: live.hasActivePrompt,
     ...(live.activeWorkState !== undefined
@@ -924,6 +928,57 @@ export class StandaloneSessionService {
           return { sessionId, displayName };
         },
       );
+    });
+  }
+
+  async suggestTitle(
+    rawSessionId: string,
+    clientId?: string,
+    signal?: AbortSignal,
+  ): Promise<BridgeSessionTitleSuggestionResult> {
+    const { sessionId } = parseRequiredSessionId(rawSessionId);
+    const runtime = await this.options.ensureRuntime();
+    return this.options.runRuntimeActivity(runtime, async () => {
+      this.options.assertRuntimeCurrent(runtime);
+      await this.options.workspace.assertExactRoot(runtime.workspaceCwd);
+      await this.reconcilePendingDeletions(runtime);
+      return this.options.lifecycle.runSharedMany([sessionId], async () => {
+        const durable = await this.requireTopLevelStoredStandalone(
+          runtime,
+          sessionId,
+        );
+        if (await this.options.deletionJournal.hasRecord(sessionId)) {
+          throw serviceError('standalone_session_conflict', sessionId, true);
+        }
+        let live: BridgeSessionSummary | undefined;
+        try {
+          live = runtime.bridge.getSessionSummary(sessionId);
+        } catch (error) {
+          if (!(error instanceof SessionNotFoundError)) throw error;
+        }
+        if (live) {
+          this.assertMatchingLiveStandalone(live, durable, sessionId);
+        }
+        if (!runtime.bridge.suggestSessionTitle) {
+          throw serviceError(
+            'standalone_session_operation_failed',
+            sessionId,
+            false,
+            new Error(
+              'Session title suggestion is not supported by this runtime',
+            ),
+          );
+        }
+        return await runtime.bridge.suggestSessionTitle(
+          sessionId,
+          {
+            archiveState: durable.location,
+            storageSessionId: durable.storageSessionId,
+            ...(signal ? { signal } : {}),
+          },
+          clientId !== undefined ? { clientId } : undefined,
+        );
+      });
     });
   }
 
@@ -2334,7 +2389,8 @@ export class StandaloneSessionService {
               requiredPersistence === 'legacy' &&
               existing.sourceId === undefined &&
               (existing.sourceType === undefined ||
-                existing.sourceType === 'default') &&
+                existing.sourceType === 'default' ||
+                isWorkspaceSubSessionSourceType(existing.sourceType)) &&
               normalizeSessionIdForLookup(existing.parentSessionId ?? '') ===
                 normalizeSessionIdForLookup(
                   durable.source.metadata.parentSessionId ?? '',
@@ -3415,7 +3471,12 @@ export class StandaloneSessionService {
       } catch {
         prs = null;
       }
-      return { item, location, source, prs };
+      const recencyAt = await service
+        .getSessionRecencyAt(storageSessionId, location, {
+          allowSidecarWrite: runtime.trusted !== false,
+        })
+        .catch(() => undefined);
+      return { item, location, source, prs, recencyAt };
     });
     if (!durable) {
       throw serviceError('standalone_session_not_found', sessionId);
@@ -3430,6 +3491,7 @@ export class StandaloneSessionService {
       durable.location === 'archived',
       durable.source,
     );
+    summary.recencyAt = durable.recencyAt ?? summary.createdAt;
     return durable.prs
       ? {
           ...summary,

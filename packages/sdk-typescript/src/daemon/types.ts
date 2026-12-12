@@ -24,9 +24,17 @@ import type {
   DaemonExtensionUpdateState,
   DaemonExtensionDetails,
 } from './extension-status-types.js';
+import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
+import type {
+  DaemonStatusChannelSnapshot,
+  DaemonStatusReportIssue,
+} from './status-report-types.js';
+export type { DaemonStatusReportIssue } from './status-report-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
+import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
+import type { DaemonSessionPrInfo } from './session-pr-types.js';
 
 export type {
   DaemonPendingInteraction,
@@ -35,6 +43,21 @@ export type {
   DaemonPendingUserQuestion,
   DaemonPendingUserQuestionInteraction,
 } from './pending-interaction-types.js';
+export type {
+  DaemonSessionArtifactInput,
+  DaemonSessionArtifactListFilter,
+  DaemonSessionArtifactTurnAction,
+  DaemonSessionArtifactTurnAttribution,
+  KnownDaemonSessionArtifactTurnAction,
+} from './session-artifacts.js';
+export type {
+  DaemonSessionIssueInfo,
+  DaemonSessionPrActivity,
+  DaemonSessionPrCommentActivity,
+  DaemonSessionPrInfo,
+  DaemonSessionPrMergeStateStatus,
+  DaemonSessionPrReviewDecision,
+} from './session-pr-types.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -937,15 +960,6 @@ export type DaemonLogIssue =
   | 'write_failed'
   | 'lease_compromised';
 
-/** One triage finding surfaced by the daemon status rollup. */
-export interface DaemonStatusReportIssue {
-  code: string;
-  severity: 'warning' | 'error';
-  message: string;
-  /** Status section the issue was derived from (e.g. `workspace.mcp`). */
-  section?: string;
-}
-
 /**
  * One independently-degraded workspace diagnostics section in a
  * `detail=full` status report (`full.workspace.<name>`). `data` is the raw
@@ -1134,6 +1148,11 @@ export interface DaemonStatusReport {
     maxChannelControlWorkspaces?: number;
     maxSessions: number | null;
     maxTotalSessions: number | null;
+    /**
+     * Per-ACP-child session cap for single-factory sharding; `null` when
+     * sharding is disabled (the single-channel rollback lever).
+     */
+    maxSessionsPerChild?: number | null;
     maxPendingPromptsPerSession: number | null;
     listenerMaxConnections: number | null;
     /**
@@ -1157,9 +1176,12 @@ export interface DaemonStatusReport {
     channelIdleTimeoutMs: number;
     sessionIdleTimeoutMs: number;
     /**
-     * Grace period after a prompt settles before an otherwise-idle session may
-     * be auto-closed, in ms. `0` means the feature is disabled and the session
-     * closes immediately. Additive — older daemons omit this field.
+     * Grace period after a prompt settles or the last registered client
+     * detaches before an otherwise-idle session may be auto-closed, in ms. `0`
+     * means immediate close. Detached retention may still be released early by
+     * hard/critical memory pressure, `maxSessions` admission eviction, worktree
+     * reset, condemned-channel drain, or explicit teardown. Additive — older
+     * daemons omit this field.
      */
     sessionPromptSettledCloseGraceMs?: number;
     acpConnectionCap: number | null;
@@ -1274,7 +1296,8 @@ export interface DaemonStatusReport {
         sampleIntervalMs: number;
       };
     };
-    channel: { live: boolean };
+    diskSpace?: DaemonDiskSpaceSnapshot;
+    channel: DaemonStatusChannelSnapshot;
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
     // widened to string to avoid coupling the wire type to the daemon's unions.
     channelWorker: DaemonChannelWorkerSnapshot;
@@ -1501,6 +1524,8 @@ export interface DaemonStatusReport {
     acpMounts?: Array<{
       workspaceId: string | null;
       primary: boolean;
+      /** Additive: live ACP children backing this mount under sharding. */
+      activeAcpChildren?: number;
       connectionCount: number;
       wsStreams: number;
       preAttachGuardFailures: number;
@@ -1586,71 +1611,6 @@ export interface DaemonBranchInfo {
    * carry the start commit durably on `worktree.baseCommit` instead.
    */
   baseCommit?: string;
-}
-
-export interface DaemonSessionPrCommentActivity {
-  id: string;
-  createdAt: string;
-  author?: string;
-}
-
-export type DaemonSessionPrReviewDecision =
-  | 'approved'
-  | 'changes_requested'
-  | 'review_required';
-
-export type DaemonSessionPrMergeStateStatus =
-  | 'behind'
-  | 'blocked'
-  | 'clean'
-  | 'dirty'
-  | 'draft'
-  | 'has_hooks'
-  | 'unknown'
-  | 'unstable';
-
-export interface DaemonSessionPrActivity {
-  observedAt: string;
-  commentsObservedAt?: string;
-  headSha?: string;
-  isDraft?: boolean;
-  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
-  mergeStateStatus?: DaemonSessionPrMergeStateStatus;
-  checks?: 'none' | 'passing' | 'failing' | 'pending';
-  failingChecks?: string[];
-  failingChecksTotal?: number;
-  reviewDecision?: DaemonSessionPrReviewDecision;
-  latestComment?: DaemonSessionPrCommentActivity;
-  unresolvedReviewThreads?: number;
-  unresolvedReviewThreadsTruncated?: true;
-}
-
-/** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */
-export interface DaemonSessionPrInfo {
-  number: number;
-  url: string;
-  /** Snapshot of the PR's state at last bind/refresh; optional. */
-  state?: 'open' | 'merged' | 'closed';
-  /** Daemon-derived activity; absent until a full GitHub view succeeds. */
-  activity?: DaemonSessionPrActivity;
-  /**
-   * Binding provenance: `create`/`worktree` are the session's own delivery
-   * units; `review` is a PR merely mentioned in a review/verify command and is
-   * not this session's work. Absent on bindings persisted before provenance.
-   */
-  source?: 'create' | 'worktree' | 'review';
-  /**
-   * Issues the PR closes (its GitHub closing references), derived by the
-   * daemon's refresh sweep; absent until the first sweep after binding.
-   */
-  issues?: DaemonSessionIssueInfo[];
-}
-
-export interface DaemonSessionIssueInfo {
-  number: number;
-  url: string;
-  /** Snapshot of the issue's state at last refresh; optional. */
-  state?: 'open' | 'completed' | 'not_planned';
 }
 
 export interface DaemonBackgroundTurn {
@@ -1951,6 +1911,8 @@ export interface DaemonSessionSummary {
   /** Recorded ISO time of the latest real user input on the active main branch.
    * Absent when unavailable; never substitute createdAt or updatedAt. */
   lastUserPromptAt?: string;
+  /** Persisted start time of the latest logical turn, independent of maintenance writes. */
+  recencyAt?: string;
   displayName?: string;
   titleSource?: 'manual' | 'auto';
   /** Id of the session that spawned this one (via `create_sub_session`), or
@@ -2216,8 +2178,8 @@ export type DaemonSessionGroupFilter =
   | (string & {});
 
 export interface DaemonSessionListPageOptions {
-  /** Descending order; question sort requires session_last_user_prompt_sort. Unknown times sort last. */
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  /** Descending order. Recency sort requires session_recency_sort; question sort requires session_last_user_prompt_sort. */
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;
@@ -2332,6 +2294,8 @@ export interface DaemonSessionLiveState {
    * treat it as recency for ordering only.
    */
   updatedAt?: string;
+  /** Persisted logical turn start used for recent-session ordering. */
+  recencyAt?: string;
 }
 
 export interface DaemonWorkspaceSessionLiveState {
@@ -2578,21 +2542,6 @@ export type KnownDaemonSessionArtifactPersistenceWarning =
 export type DaemonSessionArtifactPersistenceWarning =
   OpenStringUnion<KnownDaemonSessionArtifactPersistenceWarning>;
 
-export interface DaemonSessionArtifactInput {
-  kind?: KnownDaemonSessionArtifactKind;
-  storage?: Exclude<KnownDaemonSessionArtifactStorage, 'published'>;
-  title: string;
-  description?: string;
-  workspacePath?: string;
-  managedId?: string;
-  url?: string;
-  mimeType?: string;
-  sizeBytes?: number;
-  metadata?: Record<string, string | number | boolean | null>;
-  retention?: KnownDaemonSessionArtifactRetention;
-  clientRetained?: boolean;
-}
-
 export interface DaemonSessionArtifact {
   id: string;
   kind: DaemonSessionArtifactKind;
@@ -2614,6 +2563,9 @@ export interface DaemonSessionArtifact {
   clientRetained: boolean;
   createdAt: string;
   updatedAt: string;
+  turnId?: string;
+  revision?: number;
+  turnAttributions?: DaemonSessionArtifactTurnAttribution[];
   toolCallId?: string;
   toolName?: string;
   hookEventName?: string;
@@ -4855,45 +4807,12 @@ export interface DaemonSkillMutationResult {
   activationWarning?: string;
 }
 
-export interface DaemonSettingDescriptor {
-  key: string;
-  type: string;
-  label: string;
-  category: string;
-  description?: string;
-  requiresRestart: boolean;
-  default: unknown;
-  /**
-   * The value a host writes when it toggles a boolean that has no stored
-   * value and no schema default, mirroring `unsetToggleValue` in the CLI
-   * settings dialogs. Absent when the schema does not declare one.
-   */
-  unsetToggleValue?: boolean;
-  options?: ReadonlyArray<{ value: string | number; label: string }>;
-  values: {
-    effective: unknown;
-    user?: unknown;
-    workspace?: unknown;
-  };
-}
-
-export interface DaemonWorkspaceSettingsStatus {
-  v: 1;
-  warnings?: Array<{
-    type: 'corrupted';
-    recovered: boolean;
-  }>;
-  settings: DaemonSettingDescriptor[];
-}
-
-export interface DaemonSettingUpdateResult {
-  key: string;
-  scope: 'workspace' | 'user';
-  value: unknown;
-  requiresRestart: boolean;
-  /** This Generated UI workspace write checked all local workspace runtimes. */
-  restartCheckCoversAllWorkspaces?: boolean;
-}
+export type {
+  DaemonSettingDescriptor,
+  DaemonWorkspaceSettingsStatus,
+  DaemonWorkspaceSettingWriteOptions,
+  DaemonSettingUpdateResult,
+} from './settings-types.js';
 
 export interface DaemonModelConfiguration {
   key: string;
@@ -6662,7 +6581,13 @@ export interface ExtensionArchiveInstallRequest {
 
 export type ExtensionInitialActivation =
   | { scope: 'user' }
-  | { scope: 'workspace'; workspaceId: string };
+  | { scope: 'workspace'; workspaceId: string; versioned?: false }
+  | {
+      scope: 'workspace';
+      workspaceId: string;
+      versioned: true;
+      declarationOwned?: boolean;
+    };
 
 export interface ExtensionManagementInstallRequest
   extends ExtensionInstallRequest {
@@ -6713,6 +6638,8 @@ export interface WorkspaceExtensionProjection {
   trusted: boolean;
   desiredGeneration: number;
   appliedGeneration: number;
+  desiredManifestRevision: string | null;
+  appliedManifestRevision: string | null;
   extensions: WorkspaceExtensionProjectionEntry[];
 }
 
@@ -6766,6 +6693,9 @@ export interface ExtensionOperationResult {
   source?: string;
   name?: string;
   version?: string;
+  extensionId?: string;
+  versionKey?: string;
+  versionSlot?: string;
   credentialPersistence?: 'stored' | 'one_time';
   credentialStorage?: 'keychain' | 'encrypted_file';
   refreshed?: number;

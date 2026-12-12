@@ -461,7 +461,7 @@ Example:
 
 ## Troubleshooting
 
-- **Server shows “Disconnected” in `qwen mcp list`**: verify the URL/command is correct, then increase `timeout`.
+- **Server shows “Disconnected” in `qwen mcp list`**: verify the URL or command. The standalone probe has a fixed 10-second connection deadline, regardless of `timeout` or `discoveryTimeoutMs`. If the server takes longer to start, preinstall its dependencies or check its status with `/mcp` in a running session. If session discovery also times out, increase [`discoveryTimeoutMs`](#per-server-discoverytimeoutms).
 - **Stdio server fails to start**: use an absolute `command` path, and double-check `cwd`/`env`.
 - **Environment variables in JSON don’t resolve**: ensure they exist in the environment where Qwen Code runs (shell vs GUI app environments can differ).
 

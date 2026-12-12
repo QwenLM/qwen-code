@@ -917,6 +917,7 @@ export async function resolveUsePersistedForSessionList(params: {
   const hasPersistedFilter =
     options.view === 'organized' ||
     options.sortBy === 'lastUserPromptAt' ||
+    options.sortBy === 'recencyAt' ||
     options.archiveState === 'archived' ||
     options.parentSessionId !== undefined ||
     options.sourceType !== undefined;
@@ -966,6 +967,7 @@ export async function sendSessionListWithEtag(
   if (res.destroyed) return;
   if (fastCheck.etag !== undefined) {
     res.setHeader('ETag', fastCheck.etag);
+    res.setHeader('Cache-Control', 'private, no-cache');
     res.status(304).end();
     return;
   }
@@ -1036,6 +1038,7 @@ export async function sendSessionListWithEtag(
   if (res.destroyed) return;
 
   res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', 'private, no-cache');
   if (matchesIfNoneMatch(ifNoneMatch, etag)) {
     res.status(304).end();
     return;

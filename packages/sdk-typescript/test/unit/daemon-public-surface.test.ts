@@ -131,6 +131,9 @@ import type {
   DaemonSessionTurnIndexPageOptions,
   DaemonWorkspaceSessionLiveState,
   DaemonSessionRecapResult,
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionReason,
+  DaemonSessionTitleSuggestionResult,
   DaemonModRow,
   DaemonModRowAnswer,
   DaemonModLogEvent,
@@ -154,10 +157,15 @@ import type {
   DaemonLogMode,
   DaemonStatusReport,
   DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
   DaemonStatusReportSection,
   DaemonStatusReportSession,
+  DaemonDiskSpaceLevel,
+  DaemonDiskSpaceMountSnapshot,
+  DaemonDiskSpaceSnapshot,
+  DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
   DaemonStreamLifecycleEvent,
@@ -356,6 +364,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expect(Public.STANDALONE_SESSION_OPTIONS_CAPABILITY).toBe(
       'standalone_session_options_v1',
     );
+    expect(Public.SESSION_PR_REFRESH_CAPABILITY).toBe('session_pr_refresh');
     expect(typeof Public.isStandaloneSessionNotFoundError).toBe('function');
     expect(typeof Public.isStandaloneCreationOutcomeUnknown).toBe('function');
     expect(typeof Public.DaemonStandaloneProtocolError).toBe('function');
@@ -528,6 +537,9 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     // assertion a future barrel reshuffle could silently drop the
     // result type SDK consumers need to type `client.recapSession`.
     expectTypeOf<DaemonSessionRecapResult>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionResult>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionReason>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionOptions>().not.toBeNever();
     expectTypeOf<DaemonModRow>().not.toBeNever();
     expectTypeOf<DaemonModRowAnswer>().not.toBeNever();
     expectTypeOf<DaemonModLogEvent>().not.toBeNever();
@@ -620,6 +632,9 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     // `GET /daemon/status` report surface (PR 5174 client coverage): the
     // envelope plus the sub-shapes UI dashboards need to type against.
     expectTypeOf<DaemonStatusReport>().not.toBeNever();
+    expectTypeOf<DaemonStatusRequestOptions>().toEqualTypeOf<{
+      includeMetrics?: boolean;
+    }>();
     expectTypeOf<DaemonLogMode>().not.toBeNever();
     expectTypeOf<DaemonLogHealth>().not.toBeNever();
     expectTypeOf<DaemonLogIssue>().not.toBeNever();
@@ -815,6 +830,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       isWaitingForUserQuestion: boolean;
       hasTurnError?: boolean;
       updatedAt?: string;
+      recencyAt?: string;
     }>();
     expectTypeOf<DaemonWorkspaceSessionLiveState>().toEqualTypeOf<{
       v: 1;
@@ -1134,6 +1150,18 @@ it('mirrors runtime.loadAdmission and runtime.metrics.slowRoutes as additive opt
   >();
 });
 
+it('mirrors runtime.diskSpace as an additive optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['diskSpace']>().toEqualTypeOf<
+    DaemonDiskSpaceSnapshot | undefined
+  >();
+  expectTypeOf<
+    DaemonDiskSpaceSnapshot['level']
+  >().toEqualTypeOf<DaemonDiskSpaceLevel>();
+  expectTypeOf<DaemonDiskSpaceSnapshot['mounts']>().toEqualTypeOf<
+    readonly DaemonDiskSpaceMountSnapshot[]
+  >();
+});
+
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {
   expectTypeOf<DaemonStatusReport['runtime']['nativeScanner']>().toEqualTypeOf<
     | {
@@ -1141,11 +1169,20 @@ it('mirrors runtime.nativeScanner as an additive path-free optional member', () 
         disabled: boolean;
         sessionScanShipped: boolean;
         expectedPackage?: string;
+        unavailableReason?: 'missing_package' | 'env_override' | 'retired';
         retired?: true;
         retiredReason?: string;
       }
     | undefined
   >();
+});
+
+it('mirrors runtime.channel quarantine fields as additive optional members', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['channel']>().toEqualTypeOf<{
+    live: boolean;
+    quarantinedCount?: number;
+    quarantined?: DaemonStatusQuarantinedChannel[];
+  }>();
 });
 
 it('exposes DaemonCapabilities.policy as an optional mediation policy namespace', () => {

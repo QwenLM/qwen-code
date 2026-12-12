@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
@@ -54,6 +55,7 @@ class ManagedSessionStoreControllerTest {
             assertThat(advertised.backgroundActionParking()).isTrue();
             assertThat(advertised.wakeActionParking()).isTrue();
             assertThat(advertised.suspensionPlacementRelease()).isTrue();
+            assertThat(advertised.ephemeralTextDeltas()).isTrue();
         }
         ReflectionTestUtils.setField(controller, "wakeDispatch", false);
         assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders())
@@ -64,6 +66,7 @@ class ManagedSessionStoreControllerTest {
         assertThat(grant.backgroundActionParking()).isFalse();
         assertThat(grant.wakeActionParking()).isFalse();
         assertThat(grant.suspensionPlacementRelease()).isFalse();
+        assertThat(grant.ephemeralTextDeltas()).isFalse();
     }
 
     @Test
@@ -124,5 +127,26 @@ class ManagedSessionStoreControllerTest {
 
         assertThat(actual).isSameAs(ref);
         verify(store, times(2)).publishToolResult(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void authorizeOrdinaryRoutesNullKindToLockFreeReadOnlyAndKeepsExplicitKindsLocked() {
+        var tenant = new TenantContext("tenant", "actor");
+        var plain = new AuthorizeLifecycleRequest("workspace", "writer", 1, null);
+        var legacyClose = new AuthorizeLifecycleRequest("workspace", "writer", 1, "legacy-close");
+        var configuration = new AuthorizeLifecycleRequest("workspace", "writer", 1,
+                "configuration:11111111-2222-4333-8444-555555555555");
+
+        assertThat(controller.authorizeOrdinary(tenant, "session", "token", plain))
+                .containsEntry("authorized", true);
+        verify(store).authorizeOrdinaryReadOnly("tenant", "session", "token", plain);
+
+        assertThat(controller.authorizeOrdinary(tenant, "session", "token", legacyClose))
+                .containsEntry("authorized", true);
+        verify(store).authorizeOrdinary("tenant", "session", "token", legacyClose);
+
+        assertThat(controller.authorizeOrdinary(tenant, "session", "token", configuration))
+                .containsEntry("authorized", true);
+        verify(store).authorizeOrdinary("tenant", "session", "token", configuration);
     }
 }

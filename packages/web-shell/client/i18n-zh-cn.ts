@@ -26,6 +26,8 @@ import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
+import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -1220,6 +1222,10 @@ export const ZH: Messages = {
   'approval.goal.failed': '提交失败，请重试。',
   'approval.execQuestion': (v) => `允许执行：'${v?.tool ?? ''}'？`,
   'approval.changeQuestion': '是否继续？',
+  'approval.localOnly.hint':
+    '这台 daemon 只接受它本机的审批，在这里做的选择可能会被拒绝。',
+  'approval.localOnly.refused':
+    '这台 daemon 只接受它本机的审批。请到那台机器上批准这次请求；在这里只能拒绝。',
   'approval.launchAgentQuestion': '启动这个 agent？',
   'approval.explain': '解释',
   'approval.explanation': '命令解释',
@@ -1487,6 +1493,7 @@ export const ZH: Messages = {
   'session.unarchive': '取消归档',
   'session.unarchiveFailed': '取消归档失败。',
   'session.workspaceActionUnavailable': '该操作仅适用于项目会话。',
+  'session.backendActionUnavailable': '当前会话后端不支持此操作。',
   'common.save': '保存',
   'common.navigate': '↑↓ 导航',
   'common.next': '下一步',
@@ -1787,7 +1794,7 @@ export const ZH: Messages = {
   'daemon.runtime.channelDown': '离线',
   'daemon.runtime.startingUp': '运行时启动中...',
   'daemon.runtime.startFailed': '运行时启动失败',
-  'daemon.runtime.channelWorker': '通道 Worker',
+  'daemon.runtime.channelWorker': '消息通道 Worker',
   'daemon.runtime.channelWorkerRestarts': 'Worker 重启次数',
   'daemon.runtime.memory': '内存 (RSS / 堆)',
   'daemon.transport.title': '传输',
@@ -1868,6 +1875,12 @@ export const ZH: Messages = {
   'daemon.charts.tokensIn': '输入',
   'daemon.charts.tokensOut': '输出',
   'daemon.charts.peak': '峰值',
+  'daemon.charts.syncBarLabel': '联动时间线',
+  'daemon.charts.syncLive': '实时',
+  'daemon.charts.syncComparing': '对比时刻',
+  'daemon.charts.syncPinned': '已锁定',
+  'daemon.charts.syncHint': '悬停或轻点任意图表以对齐全部时间线',
+  'daemon.charts.syncClear': '清除',
   'daemon.charts.concurrency.help':
     '每次采样的实时负载:正在执行的 prompt、排队中(已接受未派发)、活跃会话数。排队数超过执行数即出现背压。',
   'daemon.charts.requests.help':
@@ -2027,9 +2040,16 @@ export const ZH: Messages = {
   'editor.connectionDisconnected': '连接已中断，请在恢复后重试。',
   'editor.sessionLoading': '会话正在加载，请稍后再发送。',
   'editor.processing': '处理中。新消息会进入队列。',
-  'editor.searchHint': 'ctrl+r 下一条 · tab 采纳 · enter 发送 · esc 取消',
+  'editor.searchHint': '↑/↓ 选择 · tab 填入 · enter 发送 · esc 取消',
   'editor.searchLabel': '历史搜索：',
   'editor.searchPlaceholder': '输入以搜索…',
+  'editor.historySection.pinned': '置顶',
+  'editor.historySection.frequent': '常用',
+  'editor.historySection.recent': '最近',
+  'editor.historyPin': '置顶',
+  'editor.historyUnpin': '取消置顶',
+  'editor.historySend': '立即发送',
+  'editor.historyDelete': '从历史中移除',
   'editor.newSessionSuggestionTitle': '这条消息看起来像新话题',
   'editor.newSessionSuggestionStart': '在新会话发送',
   'editor.btwSuggestionTitle': '这条消息看起来像顺带一问',
@@ -2813,6 +2833,9 @@ export const ZH: Messages = {
   'sidebar.showAllSessions': '展开显示',
   'sidebar.showMoreSessions': (v) => `再显示 ${v?.['count'] ?? 0} 个`,
   'sidebar.subSessions': (v) => `${v?.['count'] ?? 0} 个子会话`,
+  'sidebar.parentSession': '父会话',
+  'sidebar.parentSessionNamed': (v) => `父会话：${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': '出错',
   'sidebar.collapseProject': '收起工作区',
   'sidebar.expandProject': '展开工作区',
   'sidebar.search': '搜索会话',
@@ -2848,6 +2871,11 @@ export const ZH: Messages = {
   'sidebar.unarchiveFailed': '恢复会话失败',
   'sidebar.loadFailed': '会话加载失败，点击重试。',
   'sidebar.renameFailed': '重命名会话失败',
+  'sidebar.renameAiSuggest': 'AI 生成标题',
+  'sidebar.renameAiSuggesting': '正在生成标题…',
+  'sidebar.renameAiSuggestEmpty': '对话内容不足，无法生成标题',
+  'sidebar.renameAiSuggestTooLarge': '对话内容过大，无法生成标题',
+  'sidebar.renameAiSuggestFailed': '生成标题失败',
   'sidebar.deleteFailed': '删除会话失败',
   'sidebar.newSessionFailed': '创建新会话失败',
   'sidebar.switchFailed': '切换会话失败',
@@ -4361,6 +4389,7 @@ export const ZH: Messages = {
   'status.mode': '审批模式',
   'chat.scrollToBottom': '回到底部',
   'chatHeader.toggleEnvironment': '切换环境信息',
+  'chatHeader.backToParentSession': (v) => `返回父会话：${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': '切换右侧扩展区',
   'chatHeader.openArtifacts': (v) => `产物（${v?.count ?? 0}）`,
   'chatHeader.openScheduledTasks': (v) => `定时任务（${v?.count ?? 0}）`,
@@ -4779,6 +4808,16 @@ export const ZH: Messages = {
   'splitView.noOtherSessions': '没有其他会话',
   'splitView.empty': '分屏中还没有会话，添加一个开始。',
   'splitView.composerPlaceholder': '给这个会话发消息…',
+  'splitView.openInChat': '在单会话中打开',
+  'splitView.paneReconnect': '重新连接',
+  'splitView.paneReconnecting': '正在重连…',
+  'splitView.paneStatusRunning': '运行中',
+  'splitView.paneStatusApproval': '等待输入',
+  'splitView.paneStatusError': '连接异常',
+  'splitView.paneTabs': '分屏窗格标签',
+  'splitView.pickerSearchPlaceholder': '搜索会话…',
+  'splitView.pickerSearchLabel': '筛选要添加的会话',
+  'splitView.pickerNoMatches': '没有匹配的会话',
   'channels.title': '频道',
   'channels.description': '让 Qwen Code 在团队日常使用的平台中收发消息。',
   'channels.summary': (v) =>
@@ -5384,4 +5423,6 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
+  ...DAEMON_STATUS_MESSAGES_ZH,
 };

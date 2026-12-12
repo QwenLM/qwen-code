@@ -2,7 +2,7 @@
 
 [English](session-export-native-projection.md) | [简体中文](session-export-native-projection.zh-CN.md)
 
-**Status:** Implemented (2026-12-09, tracking [#19607](https://github.com/QwenLM/qwen-code/issues/19607))
+**Status:** Merged (2026-12-09 via [#19624](https://github.com/QwenLM/qwen-code/pull/19624), closing [#19607](https://github.com/QwenLM/qwen-code/issues/19607))
 
 ## Problem Statement
 
@@ -39,7 +39,7 @@ Empirical profiling on real production transcripts (baseline `origin/main` `cd3c
 
 ### 1. Native Two-Pass Streaming Projection (`qwen-session-scan project-export`)
 
-Added subcommand `project-export` to `packages/core/vendor/session-scan/src/qwen-session-scan.rs`:
+Added subcommand `project-export` to `packages/core/vendor/session-scan/src/export.rs`:
 
 - **Safe Open & Pre-Check:** Opens the transcript via `open_regular_nofollow`, records pre-read `(len, mtime, dev, ino)`, verifies optional `--expected-size` / `--expected-dev` / `--expected-ino` (`changed`) and `--max-bytes` (`too_large`).
 - **Pass 1 (Streaming Index, ~20–30 MiB RSS):** Reads the file in 256 KiB chunks with zero raw-payload retention. Strictly validates UTF-8 and RFC 8259 top-level object syntax via `p_parse_object_members_with_stack`. Extracts only lightweight metadata (`offset`, `len`, `uuid`, `parentUuid`, `is_droppable_internal_system`) and resolves the active branch using the exact `selectTranscriptLeaf` + `walkTranscriptUuidChain` rules (`NON_CONVERSATION_RECORD_SUBTYPES` excluded from leaf/chain).
@@ -85,6 +85,6 @@ Parity verified across all 8 combinations (269.3 MiB and 447.6 MiB × `html`/`md
 
 ## Constraints, Risks & Follow-Up
 
-- **Cross-platform vendored binaries:** All four vendored helpers (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) are built from the same `qwen-session-scan.rs` source SHA-256 and verified by `verify-session-scan-helper.yml`, with Windows compilation verified via `rustc --target x86_64-pc-windows-msvc --emit=metadata`.
-- **Subtype table synchronization:** `qwen-session-scan.rs` mirrors `KNOWN_RECORD_SUBTYPES`, `NON_CONVERSATION_RECORD_SUBTYPES`, and `ARTIFACT_RECORD_SUBTYPES`. Unknown future subtypes fail closed to the JS oracle (never silently dropped), and `session-export-scanner.test.ts` imports those authoritative sets directly so any drift fails unit tests immediately.
-- **Follow-up:** Moving `qwen-session-scan` to multi-module Cargo layout / persistent native worker is tracked separately in `#19608`.
+- **Cross-platform vendored binaries:** All four vendored helpers (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) are built from the same Cargo source-tree SHA-256 (`Cargo.toml`, `Cargo.lock`, `src/**/*.rs`) and verified by `verify-session-scan-helper.yml`, with Windows compilation verified via a cross-target `cargo check`. That lane asserts the embedded digest on every target and compares committed-vs-rebuilt output for every subcommand the helper exposes — including `scan-catalog`, `scan-project-ids`, `prune-transcript`, `scan-pr-commands` and `project-export` — so the export projection itself is compared on all four targets (riscv64 under qemu-user) rather than only digest-pinned.
+- **Subtype table synchronization:** `src/export.rs` mirrors `KNOWN_RECORD_SUBTYPES`, `NON_CONVERSATION_RECORD_SUBTYPES`, and `ARTIFACT_RECORD_SUBTYPES`. Unknown future subtypes fail closed to the JS oracle (never silently dropped), and `session-export-scanner.test.ts` imports those authoritative sets directly so any drift fails unit tests immediately.
+- **Follow-up:** The multi-module Cargo layout has landed (`#19611`); a persistent native worker remains tracked in `#19608`.

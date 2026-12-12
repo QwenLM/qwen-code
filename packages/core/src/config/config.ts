@@ -176,10 +176,9 @@ import type {
 } from '../lsp/types.js';
 import type { InstructionLoadReason } from '../hooks/types.js';
 import {
-  LEGACY_LOOP_REMOVED,
-  resolveAgentLoopSwitch,
-  UNIFIED_SURFACE_DEFAULTS,
-  EVENT_BUS_SURFACE_DEFAULTS,
+  resolveUnifiedAgentLoop,
+  resolveEventBusAgentLoop,
+  resolveStreamingToolDispatch,
   type AgentLoopSurface,
   type AgentLoopPath,
 } from './agent-loop-rollout.js';
@@ -365,6 +364,7 @@ import {
   unregisterSessionProjectDir,
 } from '../utils/sessionIdContext.js';
 import { Storage } from './storage.js';
+import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -1434,6 +1434,8 @@ export interface ConfigParameters {
   unifiedAgentLoopEnabled?: boolean;
   /** Experimental: run the shared agent loop on the event bus. */
   eventBusAgentLoopEnabled?: boolean;
+  /** Experimental: dispatch eligible read-only tools before the model stream ends. */
+  streamingToolDispatch?: boolean;
   /** Experimental: track model health across requests for the fallback chain. */
   modelAvailabilityTracking?: boolean;
   /**
@@ -3190,6 +3192,7 @@ export class Config {
   private readonly agentTeamEnabled: boolean = false;
   private readonly unifiedAgentLoopEnabled: boolean | undefined;
   private readonly eventBusAgentLoopEnabled: boolean | undefined;
+  private readonly streamingToolDispatch: boolean | undefined;
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
   private readonly agentCollaborationEnabled: boolean = false;
@@ -3687,6 +3690,7 @@ export class Config {
     // from "explicitly off" and block a later per-surface default flip.
     this.unifiedAgentLoopEnabled = params.unifiedAgentLoopEnabled;
     this.eventBusAgentLoopEnabled = params.eventBusAgentLoopEnabled;
+    this.streamingToolDispatch = params.streamingToolDispatch;
     this.modelAvailabilityTracking = params.modelAvailabilityTracking ?? false;
     this.agentCollaborationEnabled = params.agentCollaborationEnabled ?? false;
     this.artifactEnabled = params.artifactEnabled ?? true;
@@ -8448,6 +8452,7 @@ export class Config {
     return [
       `${this.sessionId}.jsonl`,
       `${this.sessionId}.prompt-time.json`,
+      `${this.sessionId}${SESSION_RECENCY_SUFFIX}`,
       `${this.sessionId}.runtime.json`,
       `${this.sessionId}.worktree.json`,
       `${this.sessionId}.pr.json`,
@@ -11397,24 +11402,15 @@ export class Config {
   }
 
   isUnifiedAgentLoopEnabled(surface: AgentLoopSurface): boolean {
-    if (LEGACY_LOOP_REMOVED.has(surface)) return true;
-    return resolveAgentLoopSwitch({
-      env: process.env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'],
-      setting: this.unifiedAgentLoopEnabled,
-      surface,
-      surfaceDefault: UNIFIED_SURFACE_DEFAULTS[surface],
-      variable: 'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-    });
+    return resolveUnifiedAgentLoop(this.unifiedAgentLoopEnabled, surface);
   }
 
   isEventBusAgentLoopEnabled(surface: AgentLoopSurface): boolean {
-    return resolveAgentLoopSwitch({
-      env: process.env['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'],
-      setting: this.eventBusAgentLoopEnabled,
-      surface,
-      surfaceDefault: EVENT_BUS_SURFACE_DEFAULTS[surface],
-      variable: 'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
-    });
+    return resolveEventBusAgentLoop(this.eventBusAgentLoopEnabled, surface);
+  }
+
+  isStreamingToolDispatchEnabled(): boolean {
+    return resolveStreamingToolDispatch(this.streamingToolDispatch);
   }
 
   /** Whether the caller needs tool settlement before it reuses the agent or workspace. */

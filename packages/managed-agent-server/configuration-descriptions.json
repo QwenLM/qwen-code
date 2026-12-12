@@ -350,8 +350,8 @@
       "zh": "是否将已提交的 Session 日志记录和公开事件同时发布到 RocketMQ LiteTopic broker，由其消费者在节点间传递唤醒与物化通知。需要 RocketMQ 5.5.0 及以上版本并开启 `enableLmq`，且须预先创建 LITE 主题和消费组；broker 无法提供时启动失败。"
     },
     "qwen.managed-agent.event-transport.endpoints": {
-      "en": "The RocketMQ proxy gRPC endpoint the event transport connects to, as `host:port` (for example `host:8081`). Required when `qwen.managed-agent.event-transport.enabled` is true; startup fails when the broker is unreachable or is not a gRPC (RocketMQ 5) proxy.",
-      "zh": "事件传输连接的 RocketMQ proxy gRPC 端点，格式为 `host:port`（例如 `host:8081`）。`qwen.managed-agent.event-transport.enabled` 为 true 时必填；broker 不可达或不是 gRPC（RocketMQ 5）proxy 时启动失败。"
+      "en": "The RocketMQ proxy gRPC endpoint the event transport connects to, as `host:port` (for example `host:8081`). Required when `qwen.managed-agent.event-transport.enabled` is true; if the broker is unreachable at startup the node starts degraded and reconnects in the background after re-running capability probes, whereas a reachable broker that refuses LiteTopics or is not a compatible gRPC (RocketMQ 5) proxy fails startup fast.",
+      "zh": "事件传输连接的 RocketMQ proxy gRPC 端点，格式为 `host:port`（例如 `host:8081`）。`qwen.managed-agent.event-transport.enabled` 为 true 时必填；启动时若 broker 不可达，节点会软降级启动并在后台重跑能力探针后自动重连，而可达但拒绝 LiteTopic 或非兼容 gRPC（RocketMQ 5）proxy 的 broker 仍会启动快速失败。"
     },
     "qwen.managed-agent.event-transport.owner-group": {
       "en": "The RocketMQ consumer group, shared by every node, in which each node subscribes to the LiteTopics of the Sessions it holds, so a Session's notices reach its owner. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`.",
@@ -384,6 +384,10 @@
     "qwen.managed-agent.events.batch-max-events": {
       "en": "How many streamed text deltas one event batch may collect before it is written early; the queue between the Harness stream reader and the writer also holds twice this many, at least 128. Startup refuses a zero or negative value.",
       "zh": "单个事件批次在提前写入前可累积的流式文本增量条数；读取 Harness 流的队列容量也取该值的两倍，最少 128。零或负值启动时拒绝。"
+    },
+    "qwen.managed-agent.events.delta-materialize-delay": {
+      "en": "How long the background message materializer waits before folding continuing text or reasoning deltas of an already-open assistant content part into the message view; `0s` disables pacing. First deltas of a new part, non-delta events, and terminal Turn events still materialize immediately on the next `qwen.managed-agent.events.materialize-interval` tick. Startup refuses a negative value. A plain number is seconds.",
+      "zh": "后台消息物化任务将已打开 assistant 内容片段的续写文本或推理增量归并进消息视图前的等待时长；设为 `0s` 可关闭降频。新内容片段的首条增量、非增量事件以及 Turn 终态事件仍会在下一个 `qwen.managed-agent.events.materialize-interval` 周期立即物化。负值启动时拒绝。不带单位的数字按秒计。"
     },
     "qwen.managed-agent.events.heartbeat-interval": {
       "en": "How often an idle Session event stream (SSE) sends a `keepalive` comment. A plain number is seconds.",
@@ -1018,6 +1022,10 @@
     "qwen.managed-agent.runtime-broker.web-terminal": {
       "en": "Whether newly resolved ordinary local Workspace bindings select the terminal-capable measured profile (managed-workspace-execution/2 plus web-terminal/1), whose worker serves the interactive user-terminal upgrade route. Defaults to false and requires tool-measurements. The capability digest is a frozen binding input: deploy matching control-plane, Harness and Runtime artifacts together before enabling. SSH, extension and external-scratch placements keep their existing profiles. See the [Managed Web Terminal design](../design/2026-11-10-managed-web-terminal.md).",
       "zh": "是否让新解析的普通本地 Workspace binding 选择带终端能力的测量 profile（managed-workspace-execution/2 加 web-terminal/1），其 worker 提供交互式用户终端 upgrade 路由。默认 false，且要求开启 tool-measurements。capability digest 是冻结的 binding 输入：启用前先协同部署配套的控制平面、Harness 与 Runtime 制品。SSH、extension 与 external-scratch 放置保留现有 profile。参见 [Managed Web 终端设计](../design/2026-11-10-managed-web-terminal.zh-CN.md)。"
+    },
+    "qwen.managed-agent.runtime-broker.external-user-shell": {
+      "en": "Whether external Shell workers (hosted-workspace-external-shell/1 and developer-capability hosted-workspace-shell/1) admit direct user-initiated `!cmd` shell commands. Defaults to false. Kept distinct from `qwen.managed-agent.runtime-broker.web-terminal` so external hosts opt in without exposing interactive WebSocket PTYs; the two switches stay independent. See the [Managed session user shell design](../design/2026-12-08-managed-user-shell.md).",
+      "zh": "外部 Shell Worker（hosted-workspace-external-shell/1 与 developer-capability hosted-workspace-shell/1）是否接受用户直接发起的 `!cmd` shell 命令。默认 false。与 `qwen.managed-agent.runtime-broker.web-terminal` 分开，使外部宿主在显式开启的同时不暴露交互式 WebSocket PTY；两个开关彼此独立。参见 [Managed 会话用户 Shell 设计](../design/2026-12-08-managed-user-shell.zh-CN.md)。"
     }
   }
 }

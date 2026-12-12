@@ -1069,9 +1069,12 @@ export class McpClientManager {
 
   /**
    * Single source of truth for the effective server map: the configured
-   * servers plus the `mcpServerCommand`-derived `mcp` server, each stamped
-   * with the session target dir as its cwd. Every discovery entry point
-   * resolves servers through here so the recipe cannot diverge.
+   * servers plus the `mcpServerCommand`-derived `mcp` server. Implicit stdio
+   * servers (no `cwd` of their own) are stamped with the session target dir;
+   * servers that already set `cwd` keep it — the bundled Generated UI server
+   * pins its assets dir to share one pool entry across worktree sessions.
+   * Every discovery entry point resolves servers through here so the recipe
+   * cannot diverge.
    */
   private getEffectiveMcpServers(): Record<string, MCPServerConfig> {
     return populateMcpServerCommand(

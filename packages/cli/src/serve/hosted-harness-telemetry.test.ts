@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -82,7 +82,10 @@ vi.mock('@qwen-code/qwen-code-core/telemetry/session-tracing.js', () => ({
 }));
 
 import type { HostedMemorySession } from './hosted-memory-session.js';
+import { hostedActionParkRegistration } from './hosted-action-parking.js';
+import { HostedSkillCatalog } from './hosted-skill-catalog.js';
 import {
+  HOSTED_TOOL_APPROVAL_POLICY,
   HostedApprovalWaiters,
   readHostedActionOptions,
   resolveHostedAction,
@@ -93,7 +96,10 @@ import { HostedToolSpanTracker } from './hosted-workspace-tool-tracing.js';
 import { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
-import { createHttpManagedSessionStores } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import {
+  createHttpManagedSessionStores,
+  ManagedSessionStoreHttpError,
+} from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
@@ -603,7 +609,7 @@ describe('Hosted Harness internal trace propagation', () => {
     ).toHaveBeenCalledTimes(1);
     expect(sessionTracingSpies.endToolBlockedOnUserSpan).toHaveBeenCalledWith(
       expect.anything(),
-      { decision: 'proceed_once', source: 'system' },
+      { decision: 'proceed_once', source: 'user' },
     );
     expect(sessionTracingSpies.startToolExecutionSpan).toHaveBeenCalledWith({
       toolName: 'ask_user_question',
@@ -816,6 +822,817 @@ describe('Hosted Harness internal trace propagation', () => {
       expect(endedSpan.attributes['gen_ai.tool.call.result']).toBeUndefined();
     } finally {
       sdkInit.mockRestore();
+    }
+  });
+
+  async function createHostedTurnFixture(
+    promptId: string,
+    profile: 'hosted-workspace-files/1' | 'hosted-workspace-shell/1',
+    options?: {
+      approvalMode?: 'default' | 'auto-edit' | 'yolo';
+      readSettings?: () => Promise<{
+        mode: 'default' | 'auto-edit' | 'yolo';
+        timeoutMs: number;
+      }>;
+      publication?: ConstructorParameters<typeof HostedWorkspaceToolTurn>[6];
+      skills?: HostedSkillCatalog;
+      extensionConfig?: {
+        revision: number;
+        packages: Array<{
+          pin: {
+            extensionId: string;
+            packageRevision: number;
+            packageDigest: string;
+          };
+          assetRoot: string;
+        }>;
+      };
+    },
+  ) {
+    const root = await mkdtemp(path.join(tmpdir(), 'hosted-otel-fixture-'));
+    const sessionKey = {
+      tenantId: 'tenant-1',
+      workspaceId: 'ws-1',
+      sessionId: randomUUID(),
+    };
+    const resources = LocalManagedSessionResourceStore.create({
+      runtimeBaseDir: root,
+      sessionKey,
+    });
+    const definitionRef = await resources.publish(
+      'managed-definition',
+      Buffer.from(
+        JSON.stringify({
+          engine: 'managed',
+          toolProfile: profile,
+        }),
+      ),
+    );
+    const rootSnapshotRef = await resources.publish(
+      'managed-root',
+      Buffer.from('{}'),
+    );
+    const session = await openManagedSession({
+      runtimeBaseDir: root,
+      cwd: root,
+      transcriptPath: path.join(root, 'transcript.jsonl'),
+      sessionId: sessionKey.sessionId,
+      sessionKey,
+      version: 'test',
+      workerId: 'worker-1',
+      activationLeaseDurationMs: 120_000,
+      create: { definitionRef, rootSnapshotRef, createdBy: 'test' },
+    });
+    const content = Buffer.from(
+      JSON.stringify([{ type: 'text', text: 'Run hosted tool' }]),
+    );
+    const approvalMode = options?.approvalMode ?? 'default';
+    await session.authority.submitInput(
+      {
+        operation: 'submitInput',
+        commandId: promptId,
+        sessionKey,
+        contentDigest: createHash('sha256').update(content).digest('hex'),
+      },
+      {
+        inputId: promptId,
+        turnId: promptId,
+        source: 'hosted-harness',
+        contentRef: await resources.publish('managed-input', content),
+        admissionRef: await resources.publish(
+          'managed-admission',
+          Buffer.from(
+            JSON.stringify({
+              promptId,
+              approvalSelection: { mode: approvalMode, revision: 1 },
+            }),
+          ),
+        ),
+        deadline: null,
+        wakeReason: 'input',
+      },
+    );
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'resolveCapabilities',
+    ).mockResolvedValue();
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'capabilityDigest',
+      'get',
+    ).mockReturnValue(WORKSPACE_CAPABILITY_DIGEST);
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockImplementation(
+      async function (this: HostedWorkspaceBroker) {
+        this.runtime = {
+          bindingId: 'binding-1',
+          generation: '1',
+          workspaceGeneration: '1',
+        };
+      },
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockResolvedValue();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'releaseMount',
+    ).mockResolvedValue();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'fileHistory').mockResolvedValue({
+      ownerSessionId: sessionKey.sessionId,
+      snapshots: [],
+      files: {},
+    });
+
+    const harness = createManagedHarnessHandle(session);
+    await harness.ensureRunnable();
+    const waiters = new HostedApprovalWaiters();
+    let parentUuid: string | null = null;
+    const commit: ConstructorParameters<
+      typeof HostedWorkspaceToolTurn
+    >[4] = async (type, messageParts, model, identity) => {
+      const uuid = identity?.uuid ?? randomUUID();
+      await session.sink.write({
+        uuid,
+        parentUuid,
+        sessionId: sessionKey.sessionId,
+        timestamp: identity?.timestamp ?? new Date().toISOString(),
+        type,
+        cwd: root,
+        version: 'test',
+        daemonPromptId: promptId,
+        model,
+        message: {
+          role: type === 'assistant' ? 'model' : 'user',
+          parts: messageParts,
+        },
+      });
+      parentUuid = uuid;
+      return uuid;
+    };
+
+    const turn = new HostedWorkspaceToolTurn(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      session,
+      harness,
+      promptId,
+      commit,
+      () => true,
+      options?.publication,
+      undefined,
+      {
+        settings: { mode: approvalMode, timeoutMs: 60_000 },
+        waiters,
+        ...(options?.readSettings
+          ? { readSettings: options.readSettings }
+          : {}),
+      },
+      {
+        profile,
+        ...(options?.skills ? { skills: options.skills } : {}),
+        ...(options?.extensionConfig
+          ? { extensionConfig: options.extensionConfig }
+          : {}),
+      },
+    );
+    const controller = new AbortController();
+    const executions: Array<Promise<Part[]>> = [];
+    const execute = (
+      calls: Parameters<typeof turn.execute>[0],
+      parts: Part[],
+      model: string,
+    ): Promise<Part[]> => {
+      const running = turn.execute(calls, parts, model, controller.signal);
+      void running.catch(() => undefined);
+      executions.push(running);
+      return running;
+    };
+    const dispose = async (): Promise<void> => {
+      controller.abort();
+      await Promise.allSettled(executions);
+      try {
+        await turn.close();
+      } finally {
+        try {
+          await session.close();
+        } finally {
+          await rm(root, { recursive: true, force: true });
+        }
+      }
+    };
+    return { root, session, harness, waiters, turn, execute, dispose };
+  }
+
+  it('drains a pending approval before removing its resource store', async () => {
+    const fixture = await createHostedTurnFixture(
+      'prompt-cleanup',
+      'hosted-workspace-files/1',
+    );
+    let settled = false;
+    const close = fixture.session.close.bind(fixture.session);
+    const closeSession = vi
+      .spyOn(fixture.session, 'close')
+      .mockImplementation(async () => {
+        expect(settled).toBe(true);
+        await access(fixture.root);
+        await close();
+      });
+    try {
+      const call = {
+        name: 'write_file',
+        callId: 'call-cleanup',
+        args: { file_path: 'cleanup.txt', content: 'pending' },
+        isClientInitiated: false,
+        prompt_id: 'prompt-cleanup',
+      };
+      const running = fixture.execute(
+        [call],
+        [
+          {
+            functionCall: { id: call.callId, name: call.name, args: call.args },
+          },
+        ],
+        'test-model',
+      );
+      void running.finally(() => (settled = true)).catch(() => undefined);
+      await vi.waitFor(
+        async () => {
+          const auth =
+            await fixture.session.authority.harnessRunAuthorization();
+          expect(auth).toMatchObject({
+            status: 'runnable',
+            checkpoint: { continuation: { phase: 'await_action' } },
+          });
+        },
+        { timeout: 10_000 },
+      );
+    } finally {
+      await fixture.dispose();
+    }
+    expect(closeSession).toHaveBeenCalledOnce();
+    await expect(access(fixture.root)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('ends tool.blocked_on_user with source:user before post-decision work and records auto_approved for live-poll approvals', async () => {
+    // 1. Human allow ends blocked_on_user with source:'user' BEFORE resolveDurableWait runs.
+    const allowFixture = await createHostedTurnFixture(
+      'prompt-r2-9-allow',
+      'hosted-workspace-files/1',
+    );
+    try {
+      const events: string[] = [];
+      sessionTracingSpies.endToolBlockedOnUserSpan.mockImplementation(() => {
+        events.push('blocked_span_ended');
+      });
+      const origResolve = allowFixture.harness.resolveDurableWait.bind(
+        allowFixture.harness,
+      );
+      vi.spyOn(allowFixture.harness, 'resolveDurableWait').mockImplementation(
+        async () => {
+          events.push('resolve_durable_wait_started');
+          return await origResolve();
+        },
+      );
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare').mockResolvedValue(
+        'exec-allow-1',
+      );
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockResolvedValue({
+        executionStatus: 'success',
+        responseParts: [{ text: 'written' }],
+      });
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'acknowledge',
+      ).mockResolvedValue();
+
+      const call = {
+        name: 'write_file',
+        callId: 'call-r2-9-allow',
+        args: { file_path: 'a.txt', content: 'ok' },
+        isClientInitiated: false,
+        prompt_id: 'prompt-r2-9-allow',
+      };
+      const running = allowFixture.execute(
+        [call],
+        [
+          {
+            functionCall: { id: call.callId, name: call.name, args: call.args },
+          },
+        ],
+        'test-model',
+      );
+      let actionId = '';
+      await vi.waitFor(
+        async () => {
+          const auth =
+            await allowFixture.session.authority.harnessRunAuthorization();
+          expect(auth).toMatchObject({
+            status: 'runnable',
+            checkpoint: { continuation: { phase: 'await_action' } },
+          });
+          if (auth.status === 'runnable')
+            actionId = auth.checkpoint.approval!.requestId;
+        },
+        { timeout: 10_000 },
+      );
+      const resolved = await resolveHostedAction(
+        allowFixture.session,
+        allowFixture.waiters,
+        actionId,
+        {
+          optionId: 'allow',
+          inputRevision: 1,
+          policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
+        },
+      );
+      expect(resolved.status).toBe(200);
+      await running;
+      expect(sessionTracingSpies.endToolBlockedOnUserSpan).toHaveBeenCalledWith(
+        expect.anything(),
+        { decision: 'proceed_once', source: 'user' },
+      );
+      expect(events).toEqual([
+        'blocked_span_ended',
+        'resolve_durable_wait_started',
+      ]);
+      await allowFixture.turn.finish();
+    } finally {
+      await allowFixture.dispose();
+      sessionTracingSpies.endToolBlockedOnUserSpan.mockReset();
+    }
+
+    vi.clearAllMocks();
+
+    // 2. Human deny records decision:'cancel' and source:'user'.
+    const denyFixture = await createHostedTurnFixture(
+      'prompt-r2-9-deny',
+      'hosted-workspace-files/1',
+    );
+    try {
+      const call = {
+        name: 'write_file',
+        callId: 'call-r2-9-deny',
+        args: { file_path: 'b.txt', content: 'no' },
+        isClientInitiated: false,
+        prompt_id: 'prompt-r2-9-deny',
+      };
+      const running = denyFixture.execute(
+        [call],
+        [
+          {
+            functionCall: { id: call.callId, name: call.name, args: call.args },
+          },
+        ],
+        'test-model',
+      );
+      let actionId = '';
+      await vi.waitFor(
+        async () => {
+          const auth =
+            await denyFixture.session.authority.harnessRunAuthorization();
+          expect(auth).toMatchObject({
+            status: 'runnable',
+            checkpoint: { continuation: { phase: 'await_action' } },
+          });
+          if (auth.status === 'runnable')
+            actionId = auth.checkpoint.approval!.requestId;
+        },
+        { timeout: 10_000 },
+      );
+      await resolveHostedAction(
+        denyFixture.session,
+        denyFixture.waiters,
+        actionId,
+        {
+          optionId: 'deny',
+          inputRevision: 1,
+          policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
+        },
+      );
+      await running;
+      expect(sessionTracingSpies.endToolBlockedOnUserSpan).toHaveBeenCalledWith(
+        expect.anything(),
+        { decision: 'cancel', source: 'user' },
+      );
+      await denyFixture.turn.finish();
+    } finally {
+      await denyFixture.dispose();
+    }
+
+    vi.clearAllMocks();
+
+    // 3. Live-approval policy poll auto-approves with decision:'auto_approved', source:'auto'.
+    let currentMode: 'default' | 'yolo' = 'default';
+    const autoFixture = await createHostedTurnFixture(
+      'prompt-r2-9-auto',
+      'hosted-workspace-files/1',
+      {
+        readSettings: async () => ({ mode: currentMode, timeoutMs: 60_000 }),
+      },
+    );
+    try {
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare').mockResolvedValue(
+        'exec-auto-1',
+      );
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockResolvedValue({
+        executionStatus: 'success',
+        responseParts: [{ text: 'auto-written' }],
+      });
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'acknowledge',
+      ).mockResolvedValue();
+
+      const call = {
+        name: 'write_file',
+        callId: 'call-r2-9-auto',
+        args: { file_path: 'c.txt', content: 'auto' },
+        isClientInitiated: false,
+        prompt_id: 'prompt-r2-9-auto',
+      };
+      const running = autoFixture.execute(
+        [call],
+        [
+          {
+            functionCall: { id: call.callId, name: call.name, args: call.args },
+          },
+        ],
+        'test-model',
+      );
+      await vi.waitFor(
+        async () => {
+          const auth =
+            await autoFixture.session.authority.harnessRunAuthorization();
+          expect(auth).toMatchObject({
+            status: 'runnable',
+            checkpoint: { continuation: { phase: 'await_action' } },
+          });
+        },
+        { timeout: 10_000 },
+      );
+      currentMode = 'yolo';
+      await running;
+      expect(sessionTracingSpies.endToolBlockedOnUserSpan).toHaveBeenCalledWith(
+        expect.anything(),
+        { decision: 'auto_approved', source: 'auto' },
+      );
+      await autoFixture.turn.finish();
+    } finally {
+      await autoFixture.dispose();
+    }
+  });
+
+  it('closes approval-created tool spans with refusal reasons instead of generic tool_error when an unstarted batch is limit-refused', async () => {
+    const publication: ConstructorParameters<
+      typeof HostedWorkspaceToolTurn
+    >[6] = {
+      owner: {
+        owner: async () => ({
+          writerId: 'writer-1',
+          writerGeneration: 1,
+        }),
+        request: async () => {
+          throw new ManagedSessionStoreHttpError(
+            409,
+            'managed_tool_publication_retention_exhausted',
+            'Retained output quota is full for this Session.',
+          );
+        },
+        rememberAdmission: () => undefined,
+      },
+      captureBytes: 1024 * 1024,
+    };
+    const fixture = await createHostedTurnFixture(
+      'prompt-r2-5',
+      'hosted-workspace-shell/1',
+      { publication },
+    );
+    try {
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare').mockResolvedValue(
+        'exec-unstarted-1',
+      );
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'prepareV3').mockResolvedValue({
+        executionCallId: 'exec-unstarted-1',
+        runtimeBindingId: 'binding-1',
+        bindingGeneration: '1',
+      });
+      const cancelSpy = vi
+        .spyOn(HostedWorkspaceBroker.prototype, 'cancel')
+        .mockResolvedValue();
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockImplementation(
+        async (id: string) =>
+          cancelSpy.mock.calls.some(([cancelledId]) => cancelledId === id)
+            ? {
+                executionCallId: id,
+                state: 'settled',
+                executionStatus: 'not_started',
+              }
+            : {
+                executionCallId: id,
+                state: 'prepared',
+              },
+      );
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockResolvedValue({
+        executionStatus: 'not_started',
+        responseParts: [],
+      });
+
+      const shellCall = {
+        name: 'run_shell_command',
+        callId: 'call-r2-5-shell',
+        args: { command: 'echo hi' },
+        isClientInitiated: false,
+        prompt_id: 'prompt-r2-5',
+      };
+      const deniedWrite = {
+        name: 'write_file',
+        callId: 'call-r2-5-write',
+        args: { file_path: 'denied.txt', content: 'nope' },
+        isClientInitiated: false,
+        prompt_id: 'prompt-r2-5',
+      };
+      const running = fixture.execute(
+        [shellCall, deniedWrite],
+        [
+          {
+            functionCall: {
+              id: shellCall.callId,
+              name: shellCall.name,
+              args: shellCall.args,
+            },
+          },
+          {
+            functionCall: {
+              id: deniedWrite.callId,
+              name: deniedWrite.name,
+              args: deniedWrite.args,
+            },
+          },
+        ],
+        'test-model',
+      );
+
+      // Approve the shell call, then deny the write_file call so both open approval tool spans
+      // and write_file carries a per-call refusal while shell hits the publication limit refusal.
+      let firstActionId = '';
+      await vi.waitFor(async () => {
+        const auth = await fixture.session.authority.harnessRunAuthorization();
+        expect(auth).toMatchObject({
+          status: 'runnable',
+          checkpoint: { continuation: { phase: 'await_action' } },
+        });
+        if (auth.status === 'runnable')
+          firstActionId = auth.checkpoint.approval!.requestId;
+      });
+      await resolveHostedAction(
+        fixture.session,
+        fixture.waiters,
+        firstActionId,
+        {
+          optionId: 'allow',
+          inputRevision: 1,
+          policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
+        },
+      );
+
+      let secondActionId = '';
+      await vi.waitFor(async () => {
+        const auth = await fixture.session.authority.harnessRunAuthorization();
+        expect(auth).toMatchObject({
+          status: 'runnable',
+          checkpoint: { continuation: { phase: 'await_action' } },
+        });
+        if (auth.status === 'runnable') {
+          const candidate = auth.checkpoint.approval!.requestId;
+          expect(candidate).not.toBe(firstActionId);
+          secondActionId = candidate;
+        }
+      });
+      await resolveHostedAction(
+        fixture.session,
+        fixture.waiters,
+        secondActionId,
+        {
+          optionId: 'deny',
+          inputRevision: 1,
+          policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
+        },
+      );
+
+      const responses = await running;
+      expect(responses).toHaveLength(2);
+      expect(sessionTracingSpies.endToolSpan).toHaveBeenCalledTimes(2);
+      const endMetadatas = sessionTracingSpies.endToolSpan.mock.calls.map(
+        (call) =>
+          call[1] as { success?: boolean; cancelled?: boolean; error?: string },
+      );
+      // Shell call received the unstarted limit-refusal reason (not missing/generic tool_error).
+      expect(endMetadatas[0]).toMatchObject({
+        success: false,
+        cancelled: false,
+        error: expect.stringContaining(
+          'This call was not started: Retained output quota is full',
+        ),
+      });
+      // Denied write_file kept its per-call refusal text over the batch limit reason.
+      expect(endMetadatas[1]).toMatchObject({
+        success: false,
+        cancelled: false,
+        error: expect.stringMatching(/denied|refused/i),
+      });
+      expect(endMetadatas[1]?.error).not.toContain('This call was not started');
+
+      await fixture.turn.finish();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('wraps extension-command approval waits in tool.blocked_on_user for allow and park without orphan tool spans', async () => {
+    const skills = new HostedSkillCatalog(
+      [],
+      [
+        {
+          name: 'demo:cmd',
+          description: 'Run shell preprocessing',
+          prompt: '!{echo hello}',
+          extensionId: 'sample',
+          modelInvocable: true,
+        },
+      ],
+    );
+    const extensionConfig = {
+      revision: 1,
+      packages: [
+        {
+          pin: {
+            extensionId: 'sample',
+            packageRevision: 1,
+            packageDigest: 'a'.repeat(64),
+          },
+          assetRoot: 'extension://sample/',
+        },
+      ],
+    };
+
+    const publication: ConstructorParameters<
+      typeof HostedWorkspaceToolTurn
+    >[6] = {
+      owner: {
+        owner: vi.fn(),
+        request: vi.fn(),
+        rememberAdmission: vi.fn(),
+      } as never,
+      captureBytes: 1024 * 1024,
+    };
+
+    // 1. Human approval on extension command preprocessing step.
+    const allowFixture = await createHostedTurnFixture(
+      'prompt-r2-11-allow',
+      'hosted-workspace-shell/1',
+      { skills, extensionConfig, publication },
+    );
+    try {
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'extensionCommand',
+      ).mockResolvedValue({
+        state: 'settled',
+        result: {
+          executionStatus: 'success',
+          responseParts: [{ text: 'hello' }],
+        },
+      });
+      const events: string[] = [];
+      sessionTracingSpies.endToolBlockedOnUserSpan.mockImplementation(() => {
+        events.push('blocked_ended');
+      });
+      const origResolve = allowFixture.harness.resolveDurableWait.bind(
+        allowFixture.harness,
+      );
+      vi.spyOn(allowFixture.harness, 'resolveDurableWait').mockImplementation(
+        async () => {
+          events.push('resolve_wait');
+          return await origResolve();
+        },
+      );
+
+      const call = {
+        name: 'skill',
+        callId: 'call-ext-cmd-1',
+        args: { skill: 'demo:cmd', args: '' },
+        isClientInitiated: false,
+        prompt_id: 'prompt-r2-11-allow',
+      };
+      const running = allowFixture.execute(
+        [call],
+        [
+          {
+            functionCall: { id: call.callId, name: call.name, args: call.args },
+          },
+        ],
+        'test-model',
+      );
+      let actionId = '';
+      await vi.waitFor(async () => {
+        const auth =
+          await allowFixture.session.authority.harnessRunAuthorization();
+        expect(auth).toMatchObject({
+          status: 'runnable',
+          checkpoint: { continuation: { phase: 'await_action' } },
+        });
+        if (auth.status === 'runnable')
+          actionId = auth.checkpoint.approval!.requestId;
+      });
+      expect(actionId).toMatch(/^command_approval_/u);
+      await resolveHostedAction(
+        allowFixture.session,
+        allowFixture.waiters,
+        actionId,
+        {
+          optionId: 'allow',
+          inputRevision: 1,
+          policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
+        },
+      );
+      const responses = await running;
+      expect(responses).toHaveLength(1);
+      // Only the outer skill tool span was opened (no orphan step span).
+      expect(sessionTracingSpies.startToolSpan).toHaveBeenCalledTimes(1);
+      expect(sessionTracingSpies.startToolSpan).toHaveBeenCalledWith(
+        'skill',
+        { 'tool.call_id': 'call-ext-cmd-1' },
+        undefined,
+        'prompt-r2-11-allow',
+      );
+      expect(
+        sessionTracingSpies.startToolBlockedOnUserSpan,
+      ).toHaveBeenCalledWith(expect.anything(), {
+        tool_name: 'run_shell_command',
+        call_id: 'call-ext-cmd-1',
+      });
+      expect(sessionTracingSpies.endToolBlockedOnUserSpan).toHaveBeenCalledWith(
+        expect.anything(),
+        { decision: 'proceed_once', source: 'user' },
+      );
+      expect(events).toEqual(['blocked_ended', 'resolve_wait']);
+      await allowFixture.turn.finish();
+    } finally {
+      await allowFixture.dispose();
+      sessionTracingSpies.endToolBlockedOnUserSpan.mockReset();
+    }
+
+    vi.clearAllMocks();
+
+    // 2. Parking during extension command approval closes tool.blocked_on_user with decision:'parked'.
+    const parkFixture = await createHostedTurnFixture(
+      'prompt-r2-11-park',
+      'hosted-workspace-shell/1',
+      { skills, extensionConfig, publication },
+    );
+    try {
+      const call = {
+        name: 'skill',
+        callId: 'call-ext-cmd-park',
+        args: { skill: 'demo:cmd', args: '' },
+        isClientInitiated: false,
+        prompt_id: 'prompt-r2-11-park',
+      };
+      void parkFixture.execute(
+        [call],
+        [
+          {
+            functionCall: {
+              id: call.callId,
+              name: call.name,
+              args: call.args,
+            },
+          },
+        ],
+        'test-model',
+      );
+
+      await vi.waitFor(async () => {
+        const auth =
+          await parkFixture.session.authority.harnessRunAuthorization();
+        expect(auth).toMatchObject({
+          status: 'runnable',
+          checkpoint: { continuation: { phase: 'await_action' } },
+        });
+      });
+      const park = hostedActionParkRegistration(parkFixture.session);
+      expect(park).toBeDefined();
+      expect(park!.freeze()).toBe(true);
+      expect(sessionTracingSpies.endToolBlockedOnUserSpan).toHaveBeenCalledWith(
+        expect.anything(),
+        { decision: 'parked', source: 'system' },
+      );
+      expect(sessionTracingSpies.endToolSpan).toHaveBeenCalledWith(
+        expect.anything(),
+        undefined,
+      );
+    } finally {
+      await parkFixture.dispose();
     }
   });
 });

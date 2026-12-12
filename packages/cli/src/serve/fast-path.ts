@@ -22,13 +22,16 @@ import type { ServeOptions } from './types.js';
 import { getHeadlessYoloSafetyWarning } from '@qwen-code/serve/support/utils/headlessSafetyWarnings.js';
 
 type McpBudgetMode = NonNullable<ServeOptions['mcpBudgetMode']>;
+type ServeFastPathOptions = Omit<ServeOptions, 'workspace'> & {
+  workspace?: string | string[];
+};
 
 interface ParsedServeFastPath {
   kind: 'serve';
   open: boolean;
   openWithAuth: boolean;
   httpBridge: boolean;
-  options: ServeOptions;
+  options: ServeFastPathOptions;
 }
 
 interface FallbackFastPath {
@@ -46,6 +49,7 @@ const NUMBER_OPTIONS = new Map<
 >([
   ['port', 'port'],
   ['maxSessions', 'max-sessions'],
+  ['maxSessionsPerChild', 'max-sessions-per-child'],
   ['maxTotalSessions', 'max-total-sessions'],
   ['maxPendingPromptsPerSession', 'max-pending-prompts-per-session'],
   ['maxConnections', 'max-connections'],
@@ -74,10 +78,9 @@ const NUMBER_OPTIONS = new Map<
 
 const NUMBER_OPTION_BY_FLAG = invertOptionMap(NUMBER_OPTIONS);
 
-const STRING_OPTION_BY_FLAG = new Map<string, keyof ServeOptions>([
+const STRING_OPTION_BY_FLAG = new Map<string, keyof ServeFastPathOptions>([
   ['hostname', 'hostname'],
   ['token', 'token'],
-  ['workspace', 'workspace'],
   ['conversations-dir', 'conversationsDir'],
   ['memory-project-scope', 'memoryProjectScope'],
   ['tls-cert', 'tlsCert'],
@@ -156,14 +159,16 @@ function writeStderrLine(line: string): void {
 }
 
 function setServeOption(
-  options: ServeOptions,
-  key: keyof ServeOptions,
+  options: ServeFastPathOptions,
+  key: keyof ServeFastPathOptions,
   value: unknown,
 ): void {
   (options as unknown as Record<string, unknown>)[key] = value;
 }
 
-function getRateLimitValidationError(options: ServeOptions): string | null {
+function getRateLimitValidationError(
+  options: ServeFastPathOptions,
+): string | null {
   for (const [name, value] of [
     ['--rate-limit-prompt', options.rateLimitPrompt],
     ['--rate-limit-mutation', options.rateLimitMutation],
@@ -289,7 +294,7 @@ export async function waitForServeRuntimeOrExit(
 }
 
 function applyRateLimitEnvDefaults(
-  options: ServeOptions,
+  options: ServeFastPathOptions,
   env: NodeJS.ProcessEnv,
 ): void {
   if (
@@ -314,7 +319,9 @@ function applyRateLimitEnvDefaults(
   }
 }
 
-function discardRateLimitTuningWhenDisabled(options: ServeOptions): void {
+function discardRateLimitTuningWhenDisabled(
+  options: ServeFastPathOptions,
+): void {
   if (options.rateLimit === true) return;
   delete options.rateLimitPrompt;
   delete options.rateLimitMutation;
@@ -322,8 +329,14 @@ function discardRateLimitTuningWhenDisabled(options: ServeOptions): void {
   delete options.rateLimitWindowMs;
 }
 
+function primaryWorkspaceArg(
+  workspace: string | string[] | undefined,
+): string | undefined {
+  return Array.isArray(workspace) ? workspace[0] : workspace;
+}
+
 export async function bootstrapServeFastPathEnvironment(
-  workspace: string | undefined,
+  workspace: string | string[] | undefined,
 ): Promise<ServeFastPathSettings | undefined> {
   const {
     loadServeFastPathEnvironment,
@@ -331,7 +344,7 @@ export async function bootstrapServeFastPathEnvironment(
     preResolveServeFastPathHomeEnvOverrides,
   } = await import('./fast-path-settings.js');
   preResolveServeFastPathHomeEnvOverrides();
-  const workspaceDir = workspace ?? process.cwd();
+  const workspaceDir = primaryWorkspaceArg(workspace) ?? process.cwd();
   const settings = loadServeFastPathSettings(workspaceDir);
   loadServeFastPathEnvironment(settings, workspaceDir);
   return settings;
@@ -349,7 +362,7 @@ export function parseServeFastPathArgs(
 
   // Keep this lightweight mirror in sync with commands/serve.ts; unsupported
   // flags intentionally fall back to the full yargs parser.
-  const options: ServeOptions = {
+  const options: ServeFastPathOptions = {
     hostname: '127.0.0.1',
     mode: 'http-bridge',
     port: 4170,
@@ -414,13 +427,27 @@ export function parseServeFastPathArgs(
       continue;
     }
 
+    if (flag === 'workspace') {
+      const read = readOptionValue(argv, i, inlineValue);
+      if (!read || read.value.trim() === '') return { kind: 'fallback' };
+      i = read.nextIndex;
+      if (options.workspace === undefined) {
+        options.workspace = read.value;
+      } else if (Array.isArray(options.workspace)) {
+        options.workspace = [...options.workspace, read.value];
+      } else {
+        options.workspace = [options.workspace, read.value];
+      }
+      continue;
+    }
+
     const stringTarget = STRING_OPTION_BY_FLAG.get(flag);
     if (stringTarget) {
       const read = readOptionValue(argv, i, inlineValue);
       if (!read) return { kind: 'fallback' };
       i = read.nextIndex;
       if (
-        (stringTarget === 'workspace' || stringTarget === 'conversationsDir') &&
+        stringTarget === 'conversationsDir' &&
         (options[stringTarget] !== undefined || read.value === '')
       ) {
         return { kind: 'fallback' };

@@ -80,13 +80,6 @@ public interface ManagedTracer {
         return Runnable::run;
     }
 
-    default Executor wrap(Executor executor) {
-        if (executor == null || !isEnabled()) {
-            return executor;
-        }
-        return command -> executor.execute(wrap(command));
-    }
-
     default ExecutorService wrap(ExecutorService executor) {
         if (executor == null || !isEnabled()) {
             return executor;
@@ -114,6 +107,18 @@ public interface ManagedTracer {
 
         /** Starts the span without activating a thread-local scope, for async completion chains. */
         SpanHandle startDetached();
+
+        /** Runs the work in the span. A failure is recorded by type only: its message may quote a payload. */
+        default <T> T call(Function<SpanHandle, T> work) {
+            try (SpanScope span = start()) {
+                try {
+                    return work.apply(span);
+                } catch (RuntimeException | Error failure) {
+                    span.setError(failure.getClass().getSimpleName(), null);
+                    throw failure;
+                }
+            }
+        }
     }
 
     interface Scope extends AutoCloseable {
@@ -131,8 +136,6 @@ public interface ManagedTracer {
         SpanHandle recordError(Throwable error);
 
         SpanHandle setError(String errorType, String message);
-
-        SpanHandle setOk();
 
         Optional<TraceContext> traceContext();
 
@@ -171,11 +174,6 @@ public interface ManagedTracer {
 
             @Override
             public SpanHandle setError(String errorType, String message) {
-                return this;
-            }
-
-            @Override
-            public SpanHandle setOk() {
                 return this;
             }
 

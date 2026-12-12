@@ -389,24 +389,160 @@ export function isValidPrefixChunkDigest(
   return digest.fullChunkHashes.length === expectedFullBytes;
 }
 
-export function computePrefixChunkRoot(
+export function computePrefixChunkRootFromTailDigest(
   chunkSize: number,
   totalLength: number,
   fullChunkHashes: Buffer,
-  tailMidstate: Sha256Midstate,
+  tailDigest: Buffer | undefined,
 ): string {
   const hash = crypto.createHash('sha256');
   if (fullChunkHashes.length > 0) {
     hash.update(fullChunkHashes);
   }
-  if (tailMidstate.totalLength > 0) {
-    hash.update(Sha256Incremental.fromMidstate(tailMidstate).digestBytes());
+  if (tailDigest && tailDigest.length > 0) {
+    hash.update(tailDigest);
   }
   const meta = Buffer.allocUnsafe(16);
   meta.writeBigUInt64LE(BigInt(chunkSize), 0);
   meta.writeBigUInt64LE(BigInt(totalLength), 8);
   hash.update(meta);
   return hash.digest('hex');
+}
+
+export function computePrefixChunkRoot(
+  chunkSize: number,
+  totalLength: number,
+  fullChunkHashes: Buffer,
+  tailMidstate: Sha256Midstate,
+): string {
+  return computePrefixChunkRootFromTailDigest(
+    chunkSize,
+    totalLength,
+    fullChunkHashes,
+    tailMidstate.totalLength > 0
+      ? Sha256Incremental.fromMidstate(tailMidstate).digestBytes()
+      : undefined,
+  );
+}
+
+/**
+ * OpenSSL-backed streaming chunked SHA-256 hasher for paths that produce
+ * `SerializedPrefixChunkDigest` snapshots (such as live prompt-time recording
+ * or full JS scans) without running pure-JS SHA-256 on bulk data.
+ */
+export class OpenSslPrefixChunkHasher {
+  readonly chunkSize: number;
+  private totalLen: number;
+  private readonly fullChunks: Buffer[];
+  private current: crypto.Hash;
+  private currentBytes: number;
+
+  private constructor(
+    chunkSize: number,
+    totalLength: number,
+    fullChunkHashes: Buffer,
+    current: crypto.Hash,
+    currentBytes: number,
+  ) {
+    this.chunkSize = chunkSize;
+    this.totalLen = totalLength;
+    this.fullChunks =
+      fullChunkHashes.length > 0 ? [Buffer.from(fullChunkHashes)] : [];
+    this.current = current;
+    this.currentBytes = currentBytes;
+  }
+
+  static create(chunkSize = PREFIX_CHUNK_SIZE): OpenSslPrefixChunkHasher {
+    return new OpenSslPrefixChunkHasher(
+      chunkSize,
+      0,
+      Buffer.alloc(0),
+      crypto.createHash('sha256'),
+      0,
+    );
+  }
+
+  static fromFullChunkHashes(
+    fullChunkHashes: Buffer,
+    tailChunkBytes: Buffer,
+    chunkSize = PREFIX_CHUNK_SIZE,
+  ): OpenSslPrefixChunkHasher | undefined {
+    if (
+      !Number.isSafeInteger(chunkSize) ||
+      chunkSize < 64 ||
+      chunkSize % 64 !== 0 ||
+      chunkSize > 64 * 1024 * 1024 ||
+      fullChunkHashes.length % 32 !== 0 ||
+      tailChunkBytes.length >= chunkSize
+    ) {
+      return undefined;
+    }
+    const current = crypto.createHash('sha256');
+    if (tailChunkBytes.length > 0) {
+      current.update(tailChunkBytes);
+    }
+    const totalLength =
+      (fullChunkHashes.length / 32) * chunkSize + tailChunkBytes.length;
+    return new OpenSslPrefixChunkHasher(
+      chunkSize,
+      totalLength,
+      fullChunkHashes,
+      current,
+      tailChunkBytes.length,
+    );
+  }
+
+  get totalLength(): number {
+    return this.totalLen;
+  }
+
+  update(data: Uint8Array): void {
+    let offset = 0;
+    while (offset < data.length) {
+      const need = this.chunkSize - this.currentBytes;
+      const take = Math.min(need, data.length - offset);
+      this.current.update(data.subarray(offset, offset + take));
+      offset += take;
+      this.currentBytes += take;
+      this.totalLen += take;
+      if (this.currentBytes === this.chunkSize) {
+        this.fullChunks.push(this.current.digest());
+        this.current = crypto.createHash('sha256');
+        this.currentBytes = 0;
+      }
+    }
+  }
+
+  toDigest(): PrefixChunkDigest | undefined {
+    if (this.totalLen <= 0) return undefined;
+    const fullChunkHashes =
+      this.fullChunks.length === 0
+        ? Buffer.alloc(0)
+        : this.fullChunks.length === 1
+          ? this.fullChunks[0]!
+          : Buffer.concat(this.fullChunks);
+    const tailDigest =
+      this.currentBytes > 0 ? this.current.copy().digest() : undefined;
+    const chunkRoot = computePrefixChunkRootFromTailDigest(
+      this.chunkSize,
+      this.totalLen,
+      fullChunkHashes,
+      tailDigest,
+    );
+    return {
+      chunkSize: this.chunkSize,
+      totalLength: this.totalLen,
+      fullChunkHashes,
+      chunkRoot,
+    };
+  }
+
+  toSerializedDigest(): SerializedPrefixChunkDigest | undefined {
+    const digest = this.toDigest();
+    return digest
+      ? encodeSerializedPrefixChunkDigest(digest, this.totalLen)
+      : undefined;
+  }
 }
 
 export class PrefixChunkAccumulator {
@@ -764,7 +900,7 @@ export async function verifyByteIsNewline(
 // Empty ranges (endExclusive === startOffset) are treated as a zero-byte no-op
 // without opening the path (true unless requireTrailingNewline is set), matching
 // updateHashFromRange's contract; non-empty ranges enforce openRegularTranscriptFile.
-async function readRegularFileRange(params: {
+export async function readRegularFileRange(params: {
   filePath: string;
   startOffset: number;
   endExclusive: number;
@@ -952,6 +1088,76 @@ export async function reconstructPrefixChunkStateFromDigest(
   };
 }
 
+export async function reconstructOpenSslChunkHasherFromDigest(
+  filePath: string,
+  digest: PrefixChunkDigest,
+  signal?: AbortSignal,
+  requireTrailingNewline = true,
+): Promise<OpenSslPrefixChunkHasher | undefined> {
+  signal?.throwIfAborted();
+  if (!isValidPrefixChunkDigest(digest, digest.totalLength)) {
+    return undefined;
+  }
+  const fullChunkEnd = (digest.fullChunkHashes.length / 32) * digest.chunkSize;
+  const tailLength = digest.totalLength - fullChunkEnd;
+  if (tailLength < 0 || tailLength >= digest.chunkSize) {
+    return undefined;
+  }
+  let tailBuf: Buffer = Buffer.alloc(0);
+  let lastByte = -1;
+  if (tailLength === 0) {
+    if (requireTrailingNewline) {
+      const complete = await readRegularFileRange({
+        filePath,
+        startOffset: digest.totalLength - 1,
+        endExclusive: digest.totalLength,
+        onChunk: (buffer) => {
+          if (buffer.length > 0) {
+            lastByte = buffer[buffer.length - 1]!;
+          }
+        },
+        signal,
+      });
+      if (!complete || lastByte !== 0x0a) {
+        return undefined;
+      }
+    }
+  } else {
+    const chunks: Buffer[] = [];
+    let readBytes = 0;
+    const complete = await readRegularFileRange({
+      filePath,
+      startOffset: fullChunkEnd,
+      endExclusive: digest.totalLength,
+      onChunk: (buffer) => {
+        if (buffer.length > 0) {
+          lastByte = buffer[buffer.length - 1]!;
+          chunks.push(Buffer.from(buffer));
+          readBytes += buffer.length;
+        }
+      },
+      signal,
+    });
+    if (
+      !complete ||
+      readBytes !== tailLength ||
+      (requireTrailingNewline && lastByte !== 0x0a)
+    ) {
+      return undefined;
+    }
+    tailBuf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
+  }
+  const hasher = OpenSslPrefixChunkHasher.fromFullChunkHashes(
+    digest.fullChunkHashes,
+    tailBuf,
+    digest.chunkSize,
+  );
+  if (!hasher || hasher.toDigest()?.chunkRoot !== digest.chunkRoot) {
+    return undefined;
+  }
+  return hasher;
+}
+
 export async function verifyPrefixChunkRoot(
   filePath: string,
   prefixSize: number,
@@ -1074,6 +1280,8 @@ export async function verifyIncrementalBasePrefix(params: {
   chunkState?: PrefixChunkState;
   chunkDigest?: PrefixChunkDigest;
   preferMidstate?: boolean;
+  allowRust?: boolean;
+  rustMinBytes?: number;
   signal?: AbortSignal;
   afterChunk?: (bytes: number, signal?: AbortSignal) => Promise<void>;
 }): Promise<VerifiedIncrementalPrefix | undefined> {
@@ -1085,6 +1293,8 @@ export async function verifyIncrementalBasePrefix(params: {
     chunkState,
     chunkDigest,
     preferMidstate,
+    allowRust = true,
+    rustMinBytes,
     signal,
     afterChunk,
   } = params;
@@ -1101,8 +1311,8 @@ export async function verifyIncrementalBasePrefix(params: {
   }
 
   const canUseRust =
-    !isRustTranscriptIndexDisabled() && hasPruneTranscriptHelper();
-  const minBytes = getRustTranscriptIndexMinBytes();
+    allowRust && !isRustTranscriptIndexDisabled() && hasPruneTranscriptHelper();
+  const minBytes = rustMinBytes ?? getRustTranscriptIndexMinBytes();
 
   // Fast path 1: warm in-memory linearMidstate + chunkState.
   if (
@@ -1176,7 +1386,12 @@ export async function verifyIncrementalBasePrefix(params: {
       signal,
       afterChunk,
     );
-    if (!verifiedChunkState) {
+    if (
+      !verifiedChunkState ||
+      !verifiedChunkState.fullChunkHashes.equals(
+        effectiveChunkDigest.fullChunkHashes,
+      )
+    ) {
       return undefined;
     }
     return { kind: 'chunk_only', chunkState: verifiedChunkState };
@@ -1341,17 +1556,21 @@ export async function tryRunRustTranscriptIndexPass(params: {
   snapshotSize: number;
   maxLineBytes: number;
   verifiedBase?: VerifiedIncrementalPrefix;
+  chunkOnly?: boolean;
+  compactTurnProjection?: boolean;
   verifySnapshotStable: () => Promise<boolean>;
   signal?: AbortSignal;
   afterUnit: (bytes: number, signal?: AbortSignal) => Promise<void>;
   onLine: (text: string, offset: number, length: number) => void;
+  onRecord?: (value: unknown, offset: number, length: number) => boolean | void;
 }): Promise<RustTranscriptIndexPassResult | undefined> {
   const expectedDeltaBytes = params.snapshotSize - params.scanStartOffset;
   if (
     expectedDeltaBytes <= 0 ||
     expectedDeltaBytes < getRustTranscriptIndexMinBytes() ||
     isRustTranscriptIndexDisabled() ||
-    !hasPruneTranscriptHelper()
+    !hasPruneTranscriptHelper() ||
+    (params.compactTurnProjection && !params.onRecord)
   ) {
     return undefined;
   }
@@ -1374,6 +1593,7 @@ export async function tryRunRustTranscriptIndexPass(params: {
       ? params.verifiedBase.chunkState
       : undefined;
   const chunkSize = baseChunk ? baseChunk.chunkSize : PREFIX_CHUNK_SIZE;
+  const linearBase = params.chunkOnly ? undefined : baseMid;
   const rustMeta = await forEachPrunedTranscriptLine(
     params.filePath,
     {
@@ -1381,14 +1601,16 @@ export async function tryRunRustTranscriptIndexPass(params: {
       endOffset: params.snapshotSize,
       maxLineBytes: params.maxLineBytes,
       emitHash: true,
+      chunkOnly: params.chunkOnly,
+      compactTurnProjection: params.compactTurnProjection,
       chunkSize,
-      ...(baseMid
+      ...(linearBase
         ? {
             initialLinearMidstate: serializeSha256Midstate(
-              baseMid.linearMidstate,
+              linearBase.linearMidstate,
             ),
             initialTailMidstate: serializeSha256Midstate(
-              baseMid.chunkState.tailMidstate,
+              linearBase.chunkState.tailMidstate,
             ),
           }
         : baseChunk
@@ -1401,8 +1623,48 @@ export async function tryRunRustTranscriptIndexPass(params: {
       signal: params.signal,
     },
     async (text, offset, length) => {
-      params.onLine(text.trim(), offset, length);
-      await params.afterUnit(length, params.signal);
+      if (!params.compactTurnProjection) {
+        params.onLine(text.trim(), offset, length);
+        await params.afterUnit(length, params.signal);
+        return;
+      }
+      if (offset !== 0 || length !== 0) {
+        throw new Error('invalid compact-turn batch frame');
+      }
+      let batch: unknown;
+      try {
+        batch = JSON.parse(text);
+      } catch {
+        throw new Error('invalid compact-turn batch JSON');
+      }
+      if (!Array.isArray(batch) || batch.length === 0) {
+        throw new Error('invalid compact-turn batch');
+      }
+      let batchBytes = 0;
+      for (const entry of batch) {
+        if (!Array.isArray(entry) || entry.length !== 3) {
+          throw new Error('invalid compact-turn batch entry');
+        }
+        const [entryOffset, entryLength, value] = entry;
+        if (
+          typeof entryOffset !== 'number' ||
+          !Number.isSafeInteger(entryOffset) ||
+          entryOffset < params.scanStartOffset ||
+          typeof entryLength !== 'number' ||
+          !Number.isSafeInteger(entryLength) ||
+          entryLength < 0 ||
+          entryOffset + entryLength > params.snapshotSize ||
+          (value !== null &&
+            (typeof value !== 'object' || Array.isArray(value)))
+        ) {
+          throw new Error('invalid compact-turn batch entry');
+        }
+        if (params.onRecord!(value, entryOffset, entryLength) === false) {
+          return;
+        }
+        batchBytes += entryLength;
+      }
+      await params.afterUnit(batchBytes, params.signal);
     },
   );
   if (!rustMeta || rustMeta.bytesRead !== expectedDeltaBytes) {
@@ -1450,7 +1712,7 @@ export async function tryRunRustTranscriptIndexPass(params: {
     baseChunk,
     params.snapshotSize,
   );
-  if (params.verifiedBase?.kind === 'chunk_only') {
+  if (params.chunkOnly || params.verifiedBase?.kind === 'chunk_only') {
     if (!chunkState) {
       debugLogger.debug(
         `rust transcript index chunk_only hash metadata rejected file=${params.filePath} snapshotSize=${params.snapshotSize}`,
@@ -1468,6 +1730,12 @@ export async function tryRunRustTranscriptIndexPass(params: {
     };
   }
 
+  if (
+    typeof rustHash.linearMidstate !== 'string' ||
+    typeof rustHash.sha256 !== 'string'
+  ) {
+    return undefined;
+  }
   const linearMidstate = parseSha256Midstate(rustHash.linearMidstate);
   if (
     !linearMidstate ||
@@ -1515,6 +1783,109 @@ export function encodeSerializedPrefixChunkDigest(
   };
 }
 
+export function decodeSerializedPrefixChunkDigest(
+  serialized: SerializedPrefixChunkDigest,
+  expectedLength: number,
+): PrefixChunkDigest | undefined {
+  const fullChunkHashes =
+    serialized.fullChunkHashes.length === 0
+      ? Buffer.alloc(0)
+      : Buffer.from(serialized.fullChunkHashes, 'base64');
+  if (fullChunkHashes.toString('base64') !== serialized.fullChunkHashes) {
+    return undefined;
+  }
+  const chunkDigest: PrefixChunkDigest = {
+    chunkSize: serialized.chunkSize,
+    totalLength: expectedLength,
+    fullChunkHashes,
+    chunkRoot: serialized.chunkRoot,
+  };
+  return isValidPrefixChunkDigest(chunkDigest, expectedLength)
+    ? chunkDigest
+    : undefined;
+}
+
+export async function verifyAndSeedOpenSslChunkHasherAsync(params: {
+  filePath: string;
+  prefixSize: number;
+  serialized: SerializedPrefixChunkDigest;
+  allowRust?: boolean;
+  rustMinBytes?: number;
+  requireTrailingNewline?: boolean;
+  signal?: AbortSignal;
+  afterChunk?: (bytes: number, signal?: AbortSignal) => Promise<void>;
+}): Promise<OpenSslPrefixChunkHasher | undefined> {
+  const {
+    filePath,
+    prefixSize,
+    serialized,
+    allowRust = true,
+    rustMinBytes,
+    requireTrailingNewline = true,
+    signal,
+    afterChunk,
+  } = params;
+  signal?.throwIfAborted();
+  const digest = decodeSerializedPrefixChunkDigest(serialized, prefixSize);
+  if (!digest) return undefined;
+
+  const canUseRust =
+    allowRust && !isRustTranscriptIndexDisabled() && hasPruneTranscriptHelper();
+  const minBytes = rustMinBytes ?? getRustTranscriptIndexMinBytes();
+  if (canUseRust && prefixSize >= minBytes) {
+    const rustVerify = await verifyTranscriptPrefixWithRust(filePath, {
+      prefixSize,
+      chunkSize: digest.chunkSize,
+      expectedChunkRoot: digest.chunkRoot,
+      requireTrailingNewline,
+      signal,
+    });
+    if (rustVerify) {
+      if (!rustVerify.matched) {
+        return undefined;
+      }
+      return reconstructOpenSslChunkHasherFromDigest(
+        filePath,
+        digest,
+        signal,
+        requireTrailingNewline,
+      );
+    }
+  }
+
+  const hasher = OpenSslPrefixChunkHasher.create(digest.chunkSize);
+  let lastByte = -1;
+  const complete = await readRegularFileRange({
+    filePath,
+    startOffset: 0,
+    endExclusive: prefixSize,
+    onChunk: (buffer) => {
+      if (buffer.length > 0) {
+        lastByte = buffer[buffer.length - 1]!;
+        hasher.update(buffer);
+      }
+    },
+    signal,
+    afterChunk,
+  });
+  if (
+    !complete ||
+    hasher.totalLength !== prefixSize ||
+    (requireTrailingNewline && lastByte !== 0x0a)
+  ) {
+    return undefined;
+  }
+  const computed = hasher.toDigest();
+  if (
+    !computed ||
+    computed.chunkRoot !== digest.chunkRoot ||
+    !computed.fullChunkHashes.equals(digest.fullChunkHashes)
+  ) {
+    return undefined;
+  }
+  return hasher;
+}
+
 export async function verifyAndExtendSerializedChunkDigest(params: {
   filePath: string;
   baseSize: number;
@@ -1536,20 +1907,8 @@ export async function verifyAndExtendSerializedChunkDigest(params: {
   if (snapshotSize <= baseSize) {
     return undefined;
   }
-  const fullChunkHashes =
-    serialized.fullChunkHashes.length === 0
-      ? Buffer.alloc(0)
-      : Buffer.from(serialized.fullChunkHashes, 'base64');
-  if (fullChunkHashes.toString('base64') !== serialized.fullChunkHashes) {
-    return undefined;
-  }
-  const chunkDigest: PrefixChunkDigest = {
-    chunkSize: serialized.chunkSize,
-    totalLength: baseSize,
-    fullChunkHashes,
-    chunkRoot: serialized.chunkRoot,
-  };
-  if (!isValidPrefixChunkDigest(chunkDigest, baseSize)) {
+  const chunkDigest = decodeSerializedPrefixChunkDigest(serialized, baseSize);
+  if (!chunkDigest) {
     return undefined;
   }
   const verified = await verifyIncrementalBasePrefix({

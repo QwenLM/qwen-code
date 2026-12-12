@@ -15,7 +15,7 @@ import {
   type Locator,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -980,6 +980,8 @@ test('submits welcome and follow-up prompts on the first tap above a software ke
   expect(welcomeSendEvents[0]?.top).toBe(welcomeSendEvents[1]?.top);
 
   await expect(page).toHaveURL(new RegExp(`/session/${scenario.sessionId}`));
+  await expect(page.locator(COMPOSER_TEXTAREA)).not.toBeFocused();
+  await expect(page.locator('[data-test-software-keyboard]')).toHaveCount(0);
   await daemon.sse.waitForConnection(scenario.sessionId);
   await expect(
     page.locator('[data-web-shell-composer-submit]'),
@@ -1021,6 +1023,8 @@ test('submits welcome and follow-up prompts on the first tap above a software ke
     'click',
   ]);
   expect(followUpSendEvents[0]?.top).toBe(followUpSendEvents[1]?.top);
+  await expect(followUp).not.toBeFocused();
+  await expect(page.locator('[data-test-software-keyboard]')).toHaveCount(0);
 });
 
 test('keeps the custom-footer mobile welcome group inside the pane above a software keyboard @smoke', async ({
@@ -3313,6 +3317,371 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
   } finally {
     await desktopContext.close();
   }
+});
+
+test('shows approval mode and model labels on a dedicated row in narrow new-session viewports without affecting existing sessions @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: () => new Promise(() => undefined),
+      },
+    });
+  });
+
+  const reasoningConfigOption = {
+    id: 'reasoning_effort',
+    name: 'Reasoning effort',
+    type: 'select',
+    currentValue: 'default',
+    options: [
+      { value: 'none', name: 'Off' },
+      { value: 'default', name: 'Default' },
+      { value: 'high', name: 'High' },
+    ],
+    _meta: { 'qwenCode/reasoning': { defaultEffort: 'high' } },
+  };
+  const longModelId = 'qwen3.5-max-preview-thinking-2026-05-01';
+  const scenario = createWebShellDaemonScenario({
+    currentMode: 'yolo',
+    currentModel: 'qwen3.5-plus',
+    capabilities: {
+      features: ['voice_transcribe', 'workspace_voice'],
+    },
+    voice: { enabled: true },
+  });
+  scenario.providers.providers[0]!.models = [
+    {
+      modelId: 'qwen3.5-plus',
+      baseModelId: 'qwen3.5-plus',
+      name: 'qwen3.5-plus',
+      isCurrent: true,
+      isRuntime: true,
+      configOptions: [reasoningConfigOption],
+    },
+    {
+      modelId: longModelId,
+      baseModelId: longModelId,
+      name: longModelId,
+      isCurrent: false,
+      isRuntime: true,
+      configOptions: [reasoningConfigOption],
+    },
+  ];
+  scenario.state.models = {
+    currentModelId: 'qwen3.5-plus',
+    availableModels: [
+      {
+        modelId: 'qwen3.5-plus',
+        baseModelId: 'qwen3.5-plus',
+        name: 'qwen3.5-plus',
+      },
+      {
+        modelId: longModelId,
+        baseModelId: longModelId,
+        name: longModelId,
+      },
+    ],
+  };
+
+  const daemon = await installScenario(page, scenario, testInfo);
+  await page.goto('/?language=zh-CN');
+
+  const controlsRow = page.locator('[data-web-shell-mobile-controls-row]');
+  const modeButton = controlsRow.locator('[data-web-shell-mode-button]');
+  const modelButton = controlsRow.locator('[data-web-shell-model-button]');
+  const addButton = page.getByTestId('composer-add-menu-trigger');
+  const sendButton = page.locator('[data-web-shell-composer-submit]');
+
+  await expect(controlsRow).toBeVisible();
+  await expect(page.locator('[data-web-shell-mode-button]')).toHaveCount(1);
+  await expect(page.locator('[data-web-shell-model-button]')).toHaveCount(1);
+  await expect(modeButton).toContainText('完全访问权限');
+  await expect(modelButton).toContainText('qwen3.5-plus · 高');
+
+  // The relocated approval-mode trigger must still be live, not just painted.
+  // Opening/counting/Escape would stay green even if an engine-specific
+  // pointer/blur dismissal swallowed the row tap, so complete a real selection
+  // and assert the trigger label actually flips.
+  // Focus the editor first: a touch press that blurs it collapses the keyboard
+  // placeholder and shifts the row out from under the finger, so mouseup lands
+  // on the toolbar and the click never reaches the trigger.
+  await page.locator('[data-web-shell-composer] textarea').focus();
+  await modeButton.tap();
+  const modePopover = page.locator('[data-web-shell-mode-popover]');
+  await expect(modePopover).toBeVisible();
+  await expect
+    .poll(() => modePopover.locator('button').count())
+    .toBeGreaterThan(1);
+  const labelBefore = (await modeButton.innerText()).trim();
+  await modePopover
+    .locator('button')
+    .filter({ hasNotText: '完全访问权限' })
+    .first()
+    .tap();
+  await expect(modePopover).toHaveCount(0);
+  await expect(modeButton).not.toContainText('完全访问权限');
+  expect((await modeButton.innerText()).trim()).not.toBe(labelBefore);
+  // Restore the fixture's mode so the geometry and screenshot cells below keep
+  // measuring the same shape.
+  await modeButton.tap();
+  await expect(modePopover).toBeVisible();
+  await modePopover
+    .locator('button')
+    .filter({ hasText: '完全访问权限' })
+    .first()
+    .tap();
+  await expect(modePopover).toHaveCount(0);
+  await expect(modeButton).toContainText('完全访问权限');
+  // The trigger must still reopen after a selection while the editor holds
+  // focus — the row-specific dead-control shape found on a live daemon.
+  await page.locator('[data-web-shell-composer] textarea').focus();
+  await modeButton.tap();
+  await expect(modePopover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(modePopover).toHaveCount(0);
+
+  const measureGeometry = async () => {
+    const [rowBox, modeBox, modelBox, addBox, sendBox] = await Promise.all([
+      controlsRow.boundingBox(),
+      modeButton.boundingBox(),
+      modelButton.boundingBox(),
+      addButton.boundingBox(),
+      sendButton.boundingBox(),
+    ]);
+    const textMetrics = await controlsRow.evaluate((row) => {
+      const modeText = row.querySelector<HTMLElement>(
+        '[data-web-shell-mode-button] span:nth-of-type(2)',
+      );
+      const modelText = row.querySelector<HTMLElement>(
+        '[data-web-shell-model-button] span:nth-of-type(2)',
+      );
+      const metric = (el: HTMLElement | null) =>
+        el
+          ? {
+              width: el.getBoundingClientRect().width,
+              clientWidth: el.clientWidth,
+              scrollWidth: el.scrollWidth,
+              display: getComputedStyle(el).display,
+              textOverflow: getComputedStyle(el).textOverflow,
+            }
+          : null;
+      return {
+        rowClientWidth: row.clientWidth,
+        rowScrollWidth: row.scrollWidth,
+        pageScrollWidth: document.documentElement.scrollWidth,
+        modeText: metric(modeText),
+        modelText: metric(modelText),
+      };
+    });
+    return { rowBox, modeBox, modelBox, addBox, sendBox, textMetrics };
+  };
+
+  const initial = await measureGeometry();
+  expect(initial.modeBox!.height).toBeGreaterThanOrEqual(44);
+  expect(initial.modelBox!.height).toBeGreaterThanOrEqual(44);
+  expect(
+    Math.abs(initial.modeBox!.y - initial.modelBox!.y),
+  ).toBeLessThanOrEqual(1);
+  // Controls row sits cleanly above the primary action row (+ / Voice / Send).
+  expect(initial.rowBox!.y + initial.rowBox!.height).toBeLessThanOrEqual(
+    initial.sendBox!.y + 1,
+  );
+  expect(initial.rowBox!.y + initial.rowBox!.height).toBeLessThanOrEqual(
+    initial.addBox!.y + 1,
+  );
+  expect(initial.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(initial.textMetrics.modelText!.width).toBeGreaterThan(0);
+  expect(initial.textMetrics.modeText!.display).toBe('block');
+  expect(initial.textMetrics.modelText!.display).toBe('block');
+  expect(initial.textMetrics.rowScrollWidth).toBeLessThanOrEqual(
+    initial.textMetrics.rowClientWidth + 1,
+  );
+  expect(initial.textMetrics.pageScrollWidth).toBeLessThanOrEqual(390);
+
+  const initialShot = testInfo.outputPath(
+    'mobile-new-session-controls-row-390-zh.png',
+  );
+  await page.screenshot({ path: initialShot });
+  await testInfo.attach('mobile-new-session-controls-row-390-zh', {
+    path: initialShot,
+    contentType: 'image/png',
+  });
+
+  // Switch to an ultra-long model name: approval mode stays intact while the
+  // model label ellipsizes cleanly on the same single row.
+  await modelButton.tap();
+  const sheet = page.locator('[data-web-shell-model-sheet]');
+  await expect(sheet).toBeVisible();
+  const submenu = sheet.locator('[data-web-shell-model-submenu-trigger]');
+  if (await submenu.count()) await submenu.tap();
+  await sheet.locator(`[data-model-id="${longModelId}"]`).tap();
+  const doneButton = sheet.locator('[data-web-shell-model-sheet-done]');
+  if (await doneButton.isVisible()) await doneButton.tap();
+  await expect(sheet).toHaveCount(0);
+  await expect(modelButton).toContainText(longModelId);
+
+  const withLongModel = await measureGeometry();
+  expect(
+    Math.abs(withLongModel.modeBox!.y - withLongModel.modelBox!.y),
+  ).toBeLessThanOrEqual(1);
+  expect(withLongModel.textMetrics.modeText!.scrollWidth).toBeLessThanOrEqual(
+    withLongModel.textMetrics.modeText!.clientWidth + 1,
+  );
+  expect(withLongModel.textMetrics.modelText!.textOverflow).toBe('ellipsis');
+  expect(withLongModel.textMetrics.modelText!.scrollWidth).toBeGreaterThan(
+    withLongModel.textMetrics.modelText!.clientWidth,
+  );
+  expect(withLongModel.textMetrics.rowScrollWidth).toBeLessThanOrEqual(
+    withLongModel.textMetrics.rowClientWidth + 1,
+  );
+  expect(withLongModel.textMetrics.pageScrollWidth).toBeLessThanOrEqual(390);
+
+  const longShot = testInfo.outputPath(
+    'mobile-new-session-controls-row-390-long.png',
+  );
+  await page.screenshot({ path: longShot });
+  await testInfo.attach('mobile-new-session-controls-row-390-long', {
+    path: longShot,
+    contentType: 'image/png',
+  });
+
+  // Narrowest iPhone SE width (375px) still keeps both controls legible on one
+  // row with no horizontal page overflow.
+  await page.setViewportSize({ width: 375, height: 667 });
+  const se = await measureGeometry();
+  expect(Math.abs(se.modeBox!.y - se.modelBox!.y)).toBeLessThanOrEqual(1);
+  expect(se.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(se.textMetrics.modelText!.width).toBeGreaterThan(0);
+  expect(se.textMetrics.pageScrollWidth).toBeLessThanOrEqual(375);
+
+  // Rotating across the 420px boundary collapses/restores the dedicated row
+  // while preserving focus on the active mode or model trigger (and textarea).
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  await modeButton.focus();
+  await expect(modeButton).toBeFocused();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-mode-button]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-mode-button]')).toBeFocused();
+  await expect(page.locator('[data-web-shell-model-button]')).toBeVisible();
+  // Label rendering in the wide tier stays space-dependent (the pre-existing
+  // measurement/hysteresis path): measured at 844x390 the toolbar legitimately
+  // collapses to compact triggers, so only presence and focus are pinned here.
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  await expect(modeButton).toBeFocused();
+
+  await modelButton.focus();
+  await expect(modelButton).toBeFocused();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-model-button]')).toBeFocused();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  const textarea = page.locator('[data-web-shell-composer] textarea');
+  await textarea.focus();
+  await expect(textarea).toBeFocused();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  await expect(textarea).toBeFocused();
+
+  // Blurring a focused trigger to body before rotating must NOT steal focus
+  // back to the trigger on the subsequent tier change.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  await modeButton.focus();
+  await expect(modeButton).toBeFocused();
+  await modeButton.blur();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  // Assert where focus actually landed: `not.toBeFocused()` alone would also
+  // pass if the restore had stolen focus onto the model trigger.
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.tagName))
+    .toBe('BODY');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+
+  // Existing session view must keep its single-row toolbar unchanged.
+  await gotoSession(page, scenario, daemon);
+  await expect(controlsRow).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-mode-button]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-model-button]')).toBeVisible();
+});
+
+test('keeps the new-session controls row at its 44px touch floor with a tall draft and attachments @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  const scenario = createWebShellDaemonScenario({
+    currentMode: 'yolo',
+    currentModel: 'qwen3.5-plus',
+  });
+  await installMockDaemon(page, scenario);
+  // The layout harness seeds 18 attachment tags, which is what binds the 96px
+  // strip cap this row's vertical budget depends on.
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&customFooter=true',
+  );
+  const controlsRow = page.locator('[data-web-shell-mobile-controls-row]');
+  await expect(controlsRow).toBeVisible();
+  const strip = page.locator('[data-web-shell-composer-attachments]');
+  await expect(strip).toBeVisible();
+  await expect
+    .poll(() => strip.locator('[data-web-shell-composer-tag]').count())
+    .toBeGreaterThan(0);
+  await page
+    .locator('[data-web-shell-composer] textarea')
+    .fill('draft line\n'.repeat(40));
+  // The row's vertical budget depends on this cap; the strip is floored at
+  // 56px, so assert the range rather than one exact height.
+  const stripBox = await strip.boundingBox();
+  expect(stripBox!.height).toBeGreaterThanOrEqual(56);
+  expect(stripBox!.height).toBeLessThanOrEqual(96);
+
+  const geometry = await controlsRow.evaluate((row) => {
+    const rowRect = row.getBoundingClientRect();
+    const triggers = Array.from(
+      row.querySelectorAll<HTMLElement>(
+        '[data-web-shell-mode-button], [data-web-shell-model-button]',
+      ),
+    );
+    return {
+      rowHeight: rowRect.height,
+      pageScrollWidth: document.documentElement.scrollWidth,
+      rowScrollWidth: row.scrollWidth,
+      rowClientWidth: row.clientWidth,
+      triggers: triggers.map((trigger) => {
+        const rect = trigger.getBoundingClientRect();
+        return {
+          height: rect.height,
+          clipped:
+            rect.top < rowRect.top - 0.5 ||
+            rect.bottom > rowRect.bottom + 0.5 ||
+            rect.left < rowRect.left - 0.5 ||
+            rect.right > rowRect.right + 0.5,
+        };
+      }),
+    };
+  });
+  expect(geometry.triggers.length).toBe(2);
+  expect(geometry.rowHeight).toBeGreaterThanOrEqual(44);
+  expect(geometry.rowScrollWidth).toBeLessThanOrEqual(
+    geometry.rowClientWidth + 1,
+  );
+  for (const trigger of geometry.triggers) {
+    expect(trigger.height).toBeGreaterThanOrEqual(44);
+    expect(trigger.clipped).toBe(false);
+  }
+  expect(geometry.pageScrollWidth).toBeLessThanOrEqual(375);
 });
 
 async function installFakeAudioCapture(page: Page): Promise<void> {
