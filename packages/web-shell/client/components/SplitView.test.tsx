@@ -111,31 +111,20 @@ let primaryPageMeta: {
   stale?: boolean;
   error?: unknown;
 } = {};
-// Scheduled-task catalog page, kept separate from `sessionsState` because
-// SplitView reads it as its own source-scoped query.
-let taskSessionsState: any[];
-// The effective source scopes SplitView asked the catalog for, using the real
-// hook's mapping (an omitted `sourceType` means `default`; `null` means an
-// unfiltered read). Recorded per hook so a test can prove the picker never
-// trades its source scope for one unfiltered page.
-let scopedSourceRequests: Set<string | null>;
-let fanOutSourceRequests: Set<string | null>;
-
-function effectiveSourceScope(sourceType: string | null | undefined) {
-  return sourceType === null ? null : (sourceType ?? 'default');
-}
 
 vi.mock('../hooks/useScopedSessions', () => ({
   useScopedSessions: (
     workspaceCwd: string | undefined,
     options?: { sourceType?: string | null },
   ) => {
-    const sourceScope = effectiveSourceScope(options?.sourceType);
-    scopedSourceRequests.add(sourceScope);
-    const isTaskQuery = sourceScope === 'scheduled_task';
+    // SplitView mounts this twice: the default catalog and a separate
+    // scheduled_task page. The task page stays empty here so it can't mask a
+    // removal the primary page reports; the source scopes themselves are pinned
+    // in SplitView.catalog-scope.test.tsx.
+    const isTaskQuery = options?.sourceType === 'scheduled_task';
     const [settled, setSettled] = React.useState(false);
     const [sessions, setSessions] = React.useState<any[]>(() =>
-      isTaskQuery ? taskSessionsState : workspaceCwd ? [] : sessionsState,
+      isTaskQuery || workspaceCwd ? [] : sessionsState,
     );
     React.useEffect(() => {
       // Mirror the catalog store: the page (and thus `data`) exists only once
@@ -162,7 +151,7 @@ vi.mock('../hooks/useScopedSessions', () => ({
     const reload = React.useCallback(async () => {
       reloadMock();
       const next = isTaskQuery
-        ? taskSessionsState
+        ? []
         : workspaceCwd
           ? (otherWorkspaceSessions[workspaceCwd] ?? [])
           : sessionsState;
@@ -209,13 +198,11 @@ vi.mock('../hooks/useOtherWorkspaceSessions', () => ({
     _shouldPollWorkspace?: (workspaceCwd: string) => boolean,
     sourceType?: string | null,
   ) => {
-    const sourceScope = effectiveSourceScope(sourceType);
-    fanOutSourceRequests.add(sourceScope);
+    // Mounted twice: the default fan-out and a scheduled_task one. Only the
+    // default instance drives `setOtherWorkspace` and reports sessions here.
+    const isTaskFanOut = sourceType === 'scheduled_task';
     const [, force] = React.useReducer((n: number) => n + 1, 0);
-    // SplitView mounts the fan-out twice (default catalog, scheduled_task
-    // catalog). Only the default instance drives `setOtherWorkspace`, so a
-    // test's push reaches the list the existing cases assert on.
-    if (sourceScope !== 'scheduled_task') forceOtherWorkspace = force;
+    if (!isTaskFanOut) forceOtherWorkspace = force;
     const reload = React.useCallback(async () => {
       reloadOtherMock();
     }, []);
@@ -223,13 +210,13 @@ vi.mock('../hooks/useOtherWorkspaceSessions', () => ({
     // memoized list; replacing it (setOtherWorkspace) yields a new identity.
     const sessions = React.useMemo(
       () =>
-        enabled && sourceScope !== 'scheduled_task'
+        enabled && !isTaskFanOut
           ? Object.values(otherWorkspaceState.sessions).flat()
           : [],
       // eslint-disable-next-line react-hooks/exhaustive-deps -- module test state: replacing `sessions` is the change signal
-      [enabled, otherWorkspaceState.sessions, sourceScope],
+      [enabled, otherWorkspaceState.sessions, isTaskFanOut],
     );
-    if (!enabled || sourceScope === 'scheduled_task') {
+    if (!enabled || isTaskFanOut) {
       // A disabled fan-out certifies nothing about the other workspaces.
       return {
         sessions,
@@ -380,9 +367,6 @@ beforeEach(() => {
   };
   terminalArchived = new Set();
   primaryPageMeta = {};
-  taskSessionsState = [];
-  scopedSourceRequests = new Set();
-  fanOutSourceRequests = new Set();
   workspaceClient = {
     // A workspace session id is not a standalone session: the prune probe
     // gets a not-found and the pane is pruned (override per test otherwise).
@@ -1427,34 +1411,8 @@ describe('SplitView', () => {
     act(() =>
       addButton.dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
-    // One reload per source-scoped page: the default catalog and the
-    // scheduled_task catalog the picker merges into it.
+    // Once per source-scoped page: the default catalog and the task catalog.
     expect(reloadMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('reads the scheduled-task catalog as its own source-scoped page', () => {
-    taskSessionsState = [
-      {
-        sessionId: 't1',
-        workspaceCwd: '/w',
-        displayName: 'Bound task',
-        sourceType: 'scheduled_task',
-      },
-    ];
-    render({ sessionIds: ['s1'] });
-    openPicker();
-    // The daemon clamps every list to 100 rows, so one unfiltered page lets
-    // newer excluded rows (channel, side-task) hide the eligible sessions
-    // behind them. Both the primary catalog and the other-workspace fan-out
-    // must therefore stay source-scoped: `null` here is the regression.
-    expect(scopedSourceRequests).toEqual(
-      new Set(['default', 'scheduled_task']),
-    );
-    expect(fanOutSourceRequests).toEqual(
-      new Set(['default', 'scheduled_task']),
-    );
-    // And the separate task page still reaches the picker.
-    expect(pickerOptions()).toContain('Bound task');
   });
 
   it('renders the refreshed session list on reopen — not the entry snapshot', () => {
