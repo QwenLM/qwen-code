@@ -2556,13 +2556,11 @@ export class BridgeClient implements Client {
     const daemon = params['daemon'];
     if (
       daemon !== undefined &&
-      (!isDaemonLinkName(daemon) ||
-        workspace === undefined ||
-        params['sessionId'] !== undefined)
+      (!isDaemonLinkName(daemon) || workspace === undefined)
     ) {
       throw RequestError.invalidParams(
         undefined,
-        '`daemon` must be a link name, requires `workspace`, and cannot be combined with `sessionId`',
+        '`daemon` must be a link name and requires `workspace`',
       );
     }
     if (
