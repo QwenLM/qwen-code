@@ -395,7 +395,7 @@ describe.skipIf(!hasLocalScanner)(
     it('keeps annotated heads within the per-entry budget native and falls back only past it', async () => {
       const chatsDir = service.getChatsDirForArchiveState('active');
       fs.mkdirSync(chatsDir, { recursive: true });
-      const annotations = [null];
+      const annotations = [reference('x', 0, { id: 'budget-label' })];
       const annotationBytes = Buffer.byteLength(JSON.stringify(annotations));
       const atBudgetBytes = 64 * 1024;
       const atBudgetId = '66666666-1111-4111-8111-111111111111';
@@ -440,6 +440,7 @@ describe.skipIf(!hasLocalScanner)(
       );
       expect(nativeByName.get(`${atBudgetId}.jsonl`)).toMatchObject({
         status: 'ok',
+        promptInputAnnotations: annotations,
       });
       expect(nativeByName.get(`${overBudgetId}.jsonl`)).toMatchObject({
         status: 'fallback',
@@ -453,7 +454,7 @@ describe.skipIf(!hasLocalScanner)(
       expect(js.items.map((item) => item.prompt)).toEqual(
         rust.items.map((item) => item.prompt),
       );
-      expect(rust.items[0]?.prompt).toBe(`${'x'.repeat(200)}...`);
+      expect(rust.items[0]?.prompt).toMatch(/^budget-labelx*\.\.\.$/);
     });
 
     it.each([

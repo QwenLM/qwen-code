@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use crate::json::{trim_ascii, write_json_str, write_opt_json_str, JsonParser};
@@ -23,42 +22,45 @@ const PROMPT_CODE_POINT_CAP: usize = 201;
 const MAX_ANNOTATED_PROMPT_BYTES: usize = LITE_READ_BUF_SIZE;
 const MAX_TOTAL_ANNOTATED_BYTES: usize = 16 * 1024 * 1024;
 
-struct AnnotatedCarriageBudget {
+struct CarriageBudget {
     limit: usize,
-    reserved: AtomicUsize,
+    used: usize,
 }
 
-impl Default for AnnotatedCarriageBudget {
+impl Default for CarriageBudget {
     fn default() -> Self {
         Self::with_limit(MAX_TOTAL_ANNOTATED_BYTES)
     }
 }
 
-impl AnnotatedCarriageBudget {
+impl CarriageBudget {
     fn with_limit(limit: usize) -> Self {
-        Self {
-            limit,
-            reserved: AtomicUsize::new(0),
-        }
+        Self { limit, used: 0 }
     }
 
-    fn reserve(&self, bytes: usize) -> bool {
-        let mut used = self.reserved.load(Ordering::Relaxed);
-        loop {
-            let Some(total) = used.checked_add(bytes).filter(|total| *total <= self.limit) else {
-                return false;
-            };
-            match self.reserved.compare_exchange_weak(
-                used,
-                total,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return true,
-                Err(current) => used = current,
-            }
-        }
+    fn reserve(&mut self, bytes: usize) -> bool {
+        let Some(total) = self
+            .used
+            .checked_add(bytes)
+            .filter(|total| *total <= self.limit)
+        else {
+            return false;
+        };
+        self.used = total;
+        true
     }
+}
+
+/// Mirrors the escaping table in `write_json_str`, excluding surrounding quotes.
+/// `promptInputAnnotations` is emitted verbatim so its raw length is already exact.
+fn json_escaped_len(s: &str) -> usize {
+    s.bytes()
+        .map(|byte| match byte {
+            b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        })
+        .sum()
 }
 
 // ---------- Transcript record parsing ----------
@@ -848,7 +850,7 @@ fn extract_first_prompt(records: &[ParsedRecord]) -> Result<(Option<String>, Opt
                         // One oversized annotated head must not push the whole directory
                         // past the TypeScript scanner's aggregate stdout maxBuffer, which
                         // would demote every entry to the JavaScript reader.
-                        if dt.len() + annotations.len() > MAX_ANNOTATED_PROMPT_BYTES {
+                        if json_escaped_len(dt) + annotations.len() > MAX_ANNOTATED_PROMPT_BYTES {
                             return Err(());
                         }
                         // A whitespace-only annotated prompt can project to "" in
@@ -954,7 +956,6 @@ fn scan_one_catalog_entry(
     mtime_ms: f64,
     title_sidecars: &HashSet<String>,
     recency_sidecars: &HashSet<String>,
-    carriage_budget: &AnnotatedCarriageBudget,
     buf: &mut Vec<u8>,
 ) -> CatalogEntry {
     let file_path = chats_dir.join(&name);
@@ -1208,14 +1209,6 @@ fn scan_one_catalog_entry(
             (None, None)
         };
 
-    // The budget is shared across worker threads so neither the helper's retained raw
-    // carriage nor the serialized catalog can grow with directory size.
-    if let (Some(text), Some(annotations)) = (&prompt_text, &prompt_input_annotations) {
-        if !carriage_budget.reserve(text.len() + annotations.len()) {
-            return CatalogEntry::status_only(name, mtime_ms, "fallback");
-        }
-    }
-
     CatalogEntry {
         name,
         mtime_ms,
@@ -1237,13 +1230,21 @@ fn scan_one_catalog_entry(
     }
 }
 
+fn charge_carriage_budget(entry: &mut CatalogEntry, budget: &mut CarriageBudget) {
+    if let (Some(text), Some(annotations)) = (&entry.prompt_text, &entry.prompt_input_annotations) {
+        let bytes = json_escaped_len(text) + annotations.len();
+        if !budget.reserve(bytes) {
+            *entry = CatalogEntry::status_only(entry.name.clone(), entry.mtime_ms, "fallback");
+        }
+    }
+}
+
 fn scan_catalog_entries(
     chats_dir: &Path,
     candidates: Vec<(String, f64)>,
     threads: usize,
     title_sidecars: &HashSet<String>,
     recency_sidecars: &HashSet<String>,
-    carriage_budget: &AnnotatedCarriageBudget,
 ) -> Vec<CatalogEntry> {
     let total = candidates.len();
     let worker_count = threads.max(1).min(total.max(1));
@@ -1256,7 +1257,6 @@ fn scan_catalog_entries(
             let dir_ref = chats_dir;
             let sidecars_ref = title_sidecars;
             let recency_ref = recency_sidecars;
-            let carriage_ref = carriage_budget;
             handles.push(s.spawn(move || {
                 let mut local = Vec::with_capacity(chunk.len());
                 let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE * 2);
@@ -1267,7 +1267,6 @@ fn scan_catalog_entries(
                         *mtime_ms,
                         sidecars_ref,
                         recency_ref,
-                        carriage_ref,
                         &mut buf,
                     ));
                 }
@@ -1280,6 +1279,34 @@ fn scan_catalog_entries(
             }
         }
     });
+    entries
+}
+
+fn scan_catalog_ordered(
+    chats_dir: &Path,
+    candidates: Vec<(String, f64)>,
+    threads: usize,
+    title_sidecars: &HashSet<String>,
+    recency_sidecars: &HashSet<String>,
+    carriage_budget: &mut CarriageBudget,
+) -> Vec<CatalogEntry> {
+    let total = candidates.len();
+    let worker_count = threads.max(1).min(total.max(1));
+    let chunk_size = (total + worker_count - 1) / worker_count;
+    let mut entries = Vec::with_capacity(total);
+    for chunk in candidates.chunks(chunk_size.max(1)) {
+        let mut chunk_entries = scan_catalog_entries(
+            chats_dir,
+            chunk.to_vec(),
+            threads,
+            title_sidecars,
+            recency_sidecars,
+        );
+        for entry in &mut chunk_entries {
+            charge_carriage_budget(entry, carriage_budget);
+        }
+        entries.extend(chunk_entries);
+    }
     entries
 }
 
@@ -1354,13 +1381,13 @@ pub(crate) fn cmd_scan_catalog(
         candidates.truncate(max_files);
     }
 
-    let entries = scan_catalog_entries(
+    let entries = scan_catalog_ordered(
         &chats_dir,
         candidates,
         threads,
         &title_sidecars,
         &recency_sidecars,
-        &AnnotatedCarriageBudget::default(),
+        &mut CarriageBudget::default(),
     );
 
     let stdout = io::stdout();
@@ -1696,15 +1723,7 @@ mod tests {
         .unwrap();
         let titles = HashSet::new();
         let recencies = HashSet::from([format!("{session_id}.recency.json")]);
-        let entry = scan_one_catalog_entry(
-            &dir.0,
-            name,
-            1.0,
-            &titles,
-            &recencies,
-            &AnnotatedCarriageBudget::default(),
-            &mut Vec::new(),
-        );
+        let entry = scan_one_catalog_entry(&dir.0, name, 1.0, &titles, &recencies, &mut Vec::new());
         assert_eq!(entry.status, "ok");
         assert_eq!(entry.prompt_text.as_deref(), Some("raw prompt"));
         assert_eq!(
@@ -1783,25 +1802,36 @@ mod tests {
             )
         };
         let records = vec![parse_record_line(line(&at_budget).as_bytes()).unwrap()];
-        assert_eq!(
-            extract_first_prompt(&records).unwrap().0.as_deref(),
-            Some(at_budget.as_str())
-        );
+        let (text, raw_annotations) = extract_first_prompt(&records).unwrap();
+        assert_eq!(text.as_deref(), Some(at_budget.as_str()));
+        assert_eq!(raw_annotations, Some(annotations.as_bytes().to_vec()));
         let over_budget = format!("{at_budget}a");
         let records = vec![parse_record_line(line(&over_budget).as_bytes()).unwrap()];
         assert!(extract_first_prompt(&records).is_err());
     }
 
     #[test]
+    fn annotated_prompt_budget_charges_json_escape_expansion() {
+        let dense = "\\u0001".repeat(MAX_ANNOTATED_PROMPT_BYTES / 6);
+        let line = format!(
+            r#"{{"type":"user","systemPayload":{{"displayText":"{dense}","inputAnnotations":[null]}}}}"#,
+        );
+        assert!(MAX_ANNOTATED_PROMPT_BYTES / 6 + 6 <= MAX_ANNOTATED_PROMPT_BYTES);
+        assert!(6 * (MAX_ANNOTATED_PROMPT_BYTES / 6) + 6 > MAX_ANNOTATED_PROMPT_BYTES);
+        let records = vec![parse_record_line(line.as_bytes()).unwrap()];
+        assert!(extract_first_prompt(&records).is_err());
+    }
+
+    #[test]
     fn annotated_carriage_budget_is_shared_across_reservations() {
-        let budget = AnnotatedCarriageBudget::default();
+        let mut budget = CarriageBudget::default();
         assert!(budget.reserve(MAX_TOTAL_ANNOTATED_BYTES / 2));
         assert!(budget.reserve(MAX_TOTAL_ANNOTATED_BYTES / 2));
         assert!(!budget.reserve(1));
     }
 
     #[test]
-    fn carriage_budget_is_shared_across_catalog_workers() {
+    fn carriage_budget_is_deterministic_across_workers_and_runs() {
         let dir = TestDir::new("carriage-workers");
         let entry_bytes = 1006;
         let mut candidates = Vec::new();
@@ -1815,25 +1845,43 @@ mod tests {
             fs::write(dir.join(&name), line).unwrap();
             candidates.push((name, idx as f64));
         }
+        let expected: Vec<String> = candidates
+            .iter()
+            .take(3)
+            .map(|(name, _)| name.clone())
+            .collect();
         let titles = HashSet::new();
         let recencies = HashSet::new();
-        let entries = scan_catalog_entries(
-            &dir.0,
-            candidates.clone(),
-            2,
-            &titles,
-            &recencies,
-            &AnnotatedCarriageBudget::with_limit(entry_bytes * 3),
-        );
-        assert_eq!(entries.iter().filter(|e| e.status == "ok").count(), 3);
-        assert_eq!(entries.iter().filter(|e| e.status == "fallback").count(), 1);
-        let entries = scan_catalog_entries(
+        for threads in [1, 4, 4, 1] {
+            let entries = scan_catalog_ordered(
+                &dir.0,
+                candidates.clone(),
+                threads,
+                &titles,
+                &recencies,
+                &mut CarriageBudget::with_limit(entry_bytes * 3),
+            );
+            let names: Vec<String> = entries
+                .iter()
+                .filter(|entry| entry.status == "ok")
+                .map(|entry| entry.name.clone())
+                .collect();
+            assert_eq!(names, expected);
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|entry| entry.status == "fallback")
+                    .count(),
+                1
+            );
+        }
+        let entries = scan_catalog_ordered(
             &dir.0,
             candidates,
             2,
             &titles,
             &recencies,
-            &AnnotatedCarriageBudget::default(),
+            &mut CarriageBudget::default(),
         );
         assert_eq!(entries.iter().filter(|e| e.status == "ok").count(), 4);
     }
@@ -1849,28 +1897,22 @@ mod tests {
         fs::write(dir.join(&name), line).unwrap();
         let titles = HashSet::new();
         let recencies = HashSet::new();
-        let fresh = AnnotatedCarriageBudget::default();
-        let entry = scan_one_catalog_entry(
+        let mut fresh = CarriageBudget::default();
+        let mut entry = scan_one_catalog_entry(
             &dir.0,
             name.clone(),
             1.0,
             &titles,
             &recencies,
-            &fresh,
             &mut Vec::new(),
         );
+        charge_carriage_budget(&mut entry, &mut fresh);
         assert_eq!(entry.status, "ok");
-        let exhausted = AnnotatedCarriageBudget::default();
+        let mut exhausted = CarriageBudget::default();
         assert!(exhausted.reserve(MAX_TOTAL_ANNOTATED_BYTES));
-        let entry = scan_one_catalog_entry(
-            &dir.0,
-            name,
-            1.0,
-            &titles,
-            &recencies,
-            &exhausted,
-            &mut Vec::new(),
-        );
+        let mut entry =
+            scan_one_catalog_entry(&dir.0, name, 1.0, &titles, &recencies, &mut Vec::new());
+        charge_carriage_budget(&mut entry, &mut exhausted);
         assert_eq!(entry.status, "fallback");
     }
 
