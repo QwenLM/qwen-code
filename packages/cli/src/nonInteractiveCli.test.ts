@@ -577,6 +577,13 @@ describe('runNonInteractive', () => {
     expect(result).toMatchObject({ terminal_reason: reason, is_error: false });
   }
 
+  function finishedEvent(reason: FinishReason): ServerLlmStreamEvent {
+    return {
+      type: LlmEventType.Finished,
+      value: { reason, usageMetadata: undefined },
+    };
+  }
+
   async function* createStreamFromEvents(
     events: ServerLlmStreamEvent[],
   ): AsyncGenerator<ServerLlmStreamEvent> {
@@ -1089,22 +1096,19 @@ describe('runNonInteractive', () => {
   );
 
   it.each([
-    [OutputFormat.JSON, false],
-    [OutputFormat.JSON, true],
-    [OutputFormat.STREAM_JSON, false],
-    [OutputFormat.STREAM_JSON, true],
+    [OutputFormat.JSON, false, 'completed'],
+    [OutputFormat.JSON, true, 'model_refusal'],
+    [OutputFormat.STREAM_JSON, false, 'completed'],
+    [OutputFormat.STREAM_JSON, true, 'model_refusal'],
   ] as const)(
     'preserves delivered text across a continuation Retry in %s (drain=%s)',
-    async (format, drain) => {
+    async (format, drain, terminalReason) => {
       vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
       if (format === OutputFormat.STREAM_JSON) {
         vi.mocked(mockConfig.getIncludePartialMessages).mockReturnValue(true);
       }
       setupMetricsMock();
-      const finished: ServerLlmStreamEvent = {
-        type: LlmEventType.Finished,
-        value: { reason: FinishReason.MAX_TOKENS, usageMetadata: undefined },
-      };
+      const finished = finishedEvent(FinishReason.MAX_TOKENS);
       if (drain) {
         mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
           cb?.(
@@ -1122,22 +1126,15 @@ describe('runNonInteractive', () => {
           createStreamFromEvents([finished]),
         );
       }
-      const delivered: ServerLlmStreamEvent[] = [
-        { type: LlmEventType.Content, value: 'prefix ' },
-        finished,
-        { type: LlmEventType.Retry, isContinuation: true },
-        { type: LlmEventType.Content, value: 'suffix' },
-      ];
-      // The drained round supplies the delivered text, so its own finish
-      // reason must reach the result, not the foreground round's MAX_TOKENS.
-      if (drain) {
-        delivered.push({
-          type: LlmEventType.Finished,
-          value: { reason: FinishReason.SAFETY, usageMetadata: undefined },
-        });
-      }
+      // The drained round owns the delivered text, so its finish reason wins.
       mockLlmClient.sendMessageStream.mockReturnValueOnce(
-        createStreamFromEvents(delivered),
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'prefix ' },
+          finished,
+          { type: LlmEventType.Retry, isContinuation: true },
+          { type: LlmEventType.Content, value: 'suffix' },
+          ...(drain ? [finishedEvent(FinishReason.SAFETY)] : []),
+        ]),
       );
 
       await expect(
@@ -1156,9 +1153,7 @@ describe('runNonInteractive', () => {
               .split('\n')
               .map((line) => JSON.parse(line));
       expect(JSON.stringify(messages)).toContain('prefix suffix');
-      expect(messages.at(-1).terminal_reason).toBe(
-        drain ? 'model_refusal' : 'completed',
-      );
+      expect(messages.at(-1).terminal_reason).toBe(terminalReason);
       if (format === OutputFormat.STREAM_JSON) {
         const assistantMessages = messages.filter(
           (message: { type?: string; message?: { content?: unknown[] } }) =>
@@ -1354,10 +1349,7 @@ describe('runNonInteractive', () => {
           fallbackIndex: 0,
         },
         { type: LlmEventType.Content, value: 'abandoned fallback-a' },
-        {
-          type: LlmEventType.Finished,
-          value: { reason: FinishReason.SAFETY, usageMetadata: undefined },
-        },
+        finishedEvent(FinishReason.SAFETY),
         {
           type: LlmEventType.ModelFallback,
           fromModel: 'fallback-a',
@@ -9868,10 +9860,7 @@ describe('runNonInteractive', () => {
       mockLlmClient.sendMessageStream.mockReturnValue(
         createStreamFromEvents([
           { type: LlmEventType.Content, value: 'partial answer' },
-          {
-            type: LlmEventType.Finished,
-            value: { reason, usageMetadata: undefined },
-          },
+          finishedEvent(reason),
         ]),
       );
       await runNonInteractive(mockConfig, mockSettings, 'Test', 'finish');
