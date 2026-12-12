@@ -9,6 +9,20 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
+  'sessionWatch.short.watching': 'Watch',
+  'sessionWatch.short.fixing': 'Fix',
+  'sessionWatch.short.retrying': 'Retry',
+  'sessionWatch.short.overdue': 'Late',
+  'sessionWatch.short.pending': 'Wait',
+  'sessionWatch.short.unknown': 'N/A',
+  'sessionWatch.watching': 'Watching',
+  'sessionWatch.fixing': 'Fixing',
+  'sessionWatch.retrying': 'Retry due',
+  'sessionWatch.needsHuman': (v) => `Human ${v?.['count'] ?? 0}`,
+  'sessionWatch.overdue': 'Overdue',
+  'sessionWatch.pending': 'First check',
+  'sessionWatch.unknown': 'Watch ?',
+  'sessionWatch.unavailable': 'Watch refresh failed; status may be stale',
   'sidebar.sessionPrStateDraft': 'Draft',
   'sidebar.sessionPrConflict': 'Merge conflict',
   'sidebar.sessionPrCiFailed': 'CI failing',
@@ -56,6 +70,20 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
 };
 
 export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'sessionWatch.short.watching': '监视',
+  'sessionWatch.short.fixing': '修复',
+  'sessionWatch.short.retrying': '重试',
+  'sessionWatch.short.overdue': '超期',
+  'sessionWatch.short.pending': '待查',
+  'sessionWatch.short.unknown': '未知',
+  'sessionWatch.watching': '监视中',
+  'sessionWatch.fixing': '修复中',
+  'sessionWatch.retrying': '待重试',
+  'sessionWatch.needsHuman': (v) => `人工 ${v?.['count'] ?? 0}`,
+  'sessionWatch.overdue': '超期未查',
+  'sessionWatch.pending': '待首查',
+  'sessionWatch.unknown': '监视未知',
+  'sessionWatch.unavailable': '监视状态刷新失败，数据可能已过期',
   'sidebar.sessionPrStateDraft': '草稿',
   'sidebar.sessionPrConflict': '存在冲突',
   'sidebar.sessionPrCiFailed': 'CI 失败',
@@ -98,6 +126,21 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
+  'sessionWatch.short.watching': 'Слеж.',
+  'sessionWatch.short.fixing': 'Испр.',
+  'sessionWatch.short.retrying': 'Ещё',
+  'sessionWatch.short.overdue': 'Позд.',
+  'sessionWatch.short.pending': 'Ждём',
+  'sessionWatch.short.unknown': 'Н/Д',
+  'sessionWatch.watching': 'Слежение',
+  'sessionWatch.fixing': 'Исправл.',
+  'sessionWatch.retrying': 'Повтор',
+  'sessionWatch.needsHuman': (v) => `Вам: ${v?.['count'] ?? 0}`,
+  'sessionWatch.overdue': 'Задержка',
+  'sessionWatch.pending': 'Ожидание',
+  'sessionWatch.unknown': 'Нет данных',
+  'sessionWatch.unavailable':
+    'Ошибка обновления наблюдения, данные могут устареть',
   'sidebar.sessionPrStateDraft': 'Черновик',
   'sidebar.sessionPrConflict': 'Конфликт слияния',
   'sidebar.sessionPrCiFailed': 'Ошибка CI',

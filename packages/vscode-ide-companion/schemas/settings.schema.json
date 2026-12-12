@@ -32,7 +32,7 @@
         "maxSessions": {
           "description": "Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.",
           "type": "integer",
-          "default": 32,
+          "default": 128,
           "minimum": 0
         },
         "maxConcurrentSubSessionsPerCaller": {
@@ -2147,7 +2147,7 @@
       }
     },
     "disableAllHooks": {
-      "description": "Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled).",
+      "description": "Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled). Changes take effect in running sessions without a restart; bare mode, safe mode and policy-locked sessions always keep hooks off.",
       "type": "boolean",
       "default": false
     },
@@ -2166,6 +2166,13 @@
       "description": "Hook event configurations for extending CLI behavior at various lifecycle points.",
       "type": "object",
       "properties": {
+        "disabled": {
+          "description": "Hooks to keep configured but switched off. Each entry matches either a stable hook key (v1:<Event>:<matcher>:<hash>, shown by hook listings) or a hook's non-empty \"name\". UNION-merged across settings scopes — a lower scope cannot re-enable a hook a higher scope disabled. Applies on the next hooks reload or session start.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "UserPromptSubmit": {
           "description": "Hooks that execute before agent processing. Can modify prompts or inject context.",
           "type": "array",
@@ -2241,6 +2248,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
@@ -2373,6 +2383,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2503,6 +2516,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
@@ -2635,6 +2651,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2765,6 +2784,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
@@ -2897,6 +2919,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3027,6 +3052,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
@@ -3159,6 +3187,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3289,6 +3320,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
@@ -3421,6 +3455,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3551,6 +3588,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
@@ -3683,6 +3723,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3813,6 +3856,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
@@ -3945,6 +3991,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4075,6 +4124,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
@@ -4207,6 +4259,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4337,6 +4392,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
@@ -4469,6 +4527,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4599,6 +4660,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
@@ -4731,6 +4795,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4861,6 +4928,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
@@ -4993,6 +5063,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -5123,6 +5196,9 @@
                     "description": {
                       "description": "An optional description of what the hook does.",
                       "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
                     },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",

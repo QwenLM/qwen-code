@@ -8,6 +8,8 @@ import { describe, it, expect, expectTypeOf } from 'vitest';
 import type {
   DaemonContinueSessionResult,
   DaemonSessionPrActivity,
+  DaemonSessionPrInfo,
+  DaemonSessionPrRole,
 } from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
@@ -115,6 +117,7 @@ import type {
   DaemonSessionCatalogWorkspace,
   DaemonSessionCatalogRequest,
   DaemonSessionCatalogPage,
+  DaemonSessionCatalogNotModified,
   DaemonSessionCatalogError,
   DaemonSessionCatalogResult,
   DaemonSessionLiveState,
@@ -157,6 +160,7 @@ import type {
   DaemonLogMode,
   DaemonStatusReport,
   DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
   DaemonStatusReportSection,
@@ -223,6 +227,9 @@ import type {
 } from '../../src/daemon/index.js';
 
 it('exports hook page contracts from the root and daemon entry points', () => {
+  expectTypeOf<DaemonPublic.DaemonHookEntry['health']>().toEqualTypeOf<
+    DaemonPublic.DaemonHookHealthStatus | undefined
+  >();
   expectTypeOf<
     Public.DaemonSessionTurnIndexEntry['historyPromptId']
   >().toEqualTypeOf<string | undefined>();
@@ -631,6 +638,9 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     // `GET /daemon/status` report surface (PR 5174 client coverage): the
     // envelope plus the sub-shapes UI dashboards need to type against.
     expectTypeOf<DaemonStatusReport>().not.toBeNever();
+    expectTypeOf<DaemonStatusRequestOptions>().toEqualTypeOf<{
+      includeMetrics?: boolean;
+    }>();
     expectTypeOf<DaemonLogMode>().not.toBeNever();
     expectTypeOf<DaemonLogHealth>().not.toBeNever();
     expectTypeOf<DaemonLogIssue>().not.toBeNever();
@@ -733,6 +743,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonSessionCatalogWorkspace>().toEqualTypeOf<{
       workspace: string;
       cursor?: string;
+      etag?: string;
     }>();
     expectTypeOf<DaemonSessionCatalogRequest>().toEqualTypeOf<{
       workspaces: 'all' | DaemonSessionCatalogWorkspace[];
@@ -751,6 +762,16 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       workspaceId: string;
       cwd: string;
       groups?: Public.DaemonSessionGroupCatalog;
+      etag?: string;
+    }>();
+    expectTypeOf<DaemonSessionCatalogNotModified>().toEqualTypeOf<{
+      workspace: string;
+      workspaceId: string;
+      cwd: string;
+      ok: true;
+      status: 304;
+      notModified: true;
+      etag: string;
     }>();
     expectTypeOf<DaemonSessionCatalogError>().toEqualTypeOf<{
       workspace: string;
@@ -759,7 +780,11 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       error: { code: string; message: string; status: number };
     }>();
     expectTypeOf<DaemonSessionCatalogResult>().toEqualTypeOf<{
-      workspaces: Array<DaemonSessionCatalogPage | DaemonSessionCatalogError>;
+      workspaces: Array<
+        | DaemonSessionCatalogPage
+        | DaemonSessionCatalogNotModified
+        | DaemonSessionCatalogError
+      >;
     }>();
     expectTypeOf<DaemonClient['listSessionsCatalog']>().toEqualTypeOf<
       (
@@ -1156,6 +1181,9 @@ it('mirrors runtime.diskSpace as an additive optional member', () => {
   expectTypeOf<DaemonDiskSpaceSnapshot['mounts']>().toEqualTypeOf<
     readonly DaemonDiskSpaceMountSnapshot[]
   >();
+  expectTypeOf<DaemonDiskSpaceMountSnapshot['sampledAtMs']>().toEqualTypeOf<
+    number | undefined
+  >();
 });
 
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {
@@ -1206,4 +1234,7 @@ it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal 
     unresolvedReviewThreadsTruncated: false,
   };
   expect(rejectedFalse.observedAt).toBe('2026-12-09T00:00:00Z');
+  expectTypeOf<DaemonSessionPrInfo['role']>().toEqualTypeOf<
+    DaemonSessionPrRole | undefined
+  >();
 });

@@ -23,7 +23,6 @@ import {
   type SessionAgentNativeBinding,
 } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import {
-  buildHooksListing,
   type ContentGeneratorConfig,
   APPROVAL_MODE_INFO,
   APPROVAL_MODES,
@@ -142,7 +141,6 @@ import {
   type DeviceAuthorizationData,
   type DiscoveredMCPPrompt,
   type DiscoveredMCPResource,
-  type HookConfig,
   type McpBudgetEvent,
   type McpBudgetMode,
   type McpClientManager,
@@ -254,7 +252,7 @@ import {
   DAEMON_ACP_NDJSON_LIMITS,
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
-import { createAcpOutput } from './acp-output.js';
+import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
   CHANNEL_PROMPT_META_KEY,
@@ -334,7 +332,16 @@ import {
   assembleMcpServers,
   getDisplayMcpServerConfig,
 } from '../config/mcpServers.js';
-import { recomputeMcpGating } from '../config/hot-reload.js';
+import { applyHooksReload, recomputeMcpGating } from '../config/hot-reload.js';
+import {
+  applyHooksReloadToConfigs,
+  startAcpHooksSettingsWatcher,
+} from './hooks-settings-reload.js';
+import {
+  buildSessionHooksStatus,
+  buildWorkspaceHooksStatus,
+  serializeHookConfig,
+} from './session-hooks-status.js';
 import {
   REDACTED_MCP_SECRET,
   redactMcpServerSecrets,
@@ -380,6 +387,10 @@ import {
   inactiveExtensionSkillRefs,
   isInactiveExtensionSkill,
 } from './extension-skills.js';
+import {
+  applyWorkspaceRuntimeChange as applyRuntimeChange,
+  refreshWorkspaceRuntimeContext,
+} from './workspace-runtime-change.js';
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
@@ -531,9 +542,6 @@ import {
   type ServeWorkspaceToolsStatus,
   type ServeSessionContextUsageStatus,
   type ServeSessionStatsStatus,
-  type ServeHookConfig,
-  type ServeHookEntry,
-  type ServeHookSource,
   type ServeSessionHooksStatus,
   type ServeWorkspaceHooksStatus,
   type ServeExtensionEntry,
@@ -635,7 +643,6 @@ import type { HistoryItemContextUsage } from '../ui/types.js';
 import { fireSessionDeleteHook } from '../hooks/session-delete-hook.js';
 import * as initialCwd from './initial-cwd.js';
 import {
-  formatCommandHook,
   isCommandHookArgs,
   isNonBlankHookCommand,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
@@ -3279,6 +3286,7 @@ export async function runAcpAgent(
     managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'];
     externalToolGuardRequired?: boolean;
     externalToolGuardProviderAttached?: boolean;
+    settingsWatcher?: import('../config/settingsWatcher.js').SettingsWatcher;
   },
 ) {
   if (config.getShellExecutionSandbox?.()) {
@@ -3356,16 +3364,8 @@ export async function runAcpAgent(
   } finally {
     endAcpBootstrapConfigProfiling();
   }
-  // The ACP path exits llm.tsx before its startup-warning printing runs,
-  // so config warnings (including initialize-time ones like the WebSearch
-  // enablement notice) would otherwise vanish. stderr lands in the client's
-  // logs without interfering with the ACP protocol on stdout.
-  // Defensive `typeof` for tests that stub Config without getWarnings.
-  const startupWarnings =
-    typeof config.getWarnings === 'function' ? config.getWarnings() : [];
-  for (const warning of startupWarnings) {
-    process.stderr.write(`${warning}\n`);
-  }
+  // Surface initialize-time config warnings to stderr (stdout carries ACP frames).
+  emitAcpConfigWarnings(config);
   const eventLoopMonitor = startEventLoopLagMonitor({
     suspendThresholdMs: ACP_EVENT_LOOP_STALL_RESTART_MS,
     onNewMaxStall: (maxMs) => {
@@ -3485,6 +3485,16 @@ export async function runAcpAgent(
     eventLoopMonitor.dispose();
     throw err;
   }
+
+  const stopHooksSettingsWatcher = startAcpHooksSettingsWatcher(
+    settings,
+    () =>
+      agentInstance
+        ? agentInstance.applyHooksReloadToKnownConfigs(true)
+        : Promise.resolve(),
+    options?.settingsWatcher,
+  );
+  registerCleanup(stopHooksSettingsWatcher);
 
   // Both the SIGTERM handler and the IDE-initiated close path need
   // to drain the MCP pool before runExitCleanup. Single helper
@@ -3618,6 +3628,7 @@ export async function runAcpAgent(
       );
     }
     const terminal = agent.beginManagedShutdown();
+    stopHooksSettingsWatcher();
     managedShutdownPromise = (async () => {
       const failures: unknown[] = [];
       try {
@@ -3692,6 +3703,7 @@ export async function runAcpAgent(
         exitCode = 1;
         debugLogger.error('[ACP] Managed shutdown error:', err);
       } finally {
+        stopHooksSettingsWatcher();
         eventLoopMonitor.dispose();
       }
       try {
@@ -3773,6 +3785,7 @@ export async function runAcpAgent(
     }
     process.off('SIGTERM', shutdownHandler);
     process.off('SIGINT', shutdownHandler);
+    stopHooksSettingsWatcher();
     eventLoopMonitor.dispose();
   }
   if (shutdownFailures.length === 1) throw shutdownFailures[0];
@@ -4140,6 +4153,7 @@ async function assertManagedConversationDirectoryIdentity(
 
 class QwenAgent implements Agent {
   private readonly workspaceSettings: LoadedSettings;
+  private emittedConfigWarnings?: Set<string>;
   private readonly turnSkillLeases = new TurnSkillLeases();
   private sessions: Map<string, Session> = new Map();
   /**
@@ -4220,6 +4234,7 @@ class QwenAgent implements Agent {
   >();
   private readonly pendingConfigCleanup = new Map<string, Set<Config>>();
   private readonly initializingConfigs = new Set<Config>();
+  private readonly initializingHookConfigs = new Set<Config>();
   private sessionWorkflowEnabledOverride: boolean | undefined;
   /**
    * The last file-derived approval mode each live session actually
@@ -4425,6 +4440,23 @@ class QwenAgent implements Agent {
     }
   }
 
+  applyHooksReloadToKnownConfigs(
+    reloadPrimaryFromDisk = false,
+  ): Promise<Set<Config>> {
+    const primarySettings = reloadPrimaryFromDisk
+      ? loadRequestSettings(sessionWorkspaceRoot(this.config))
+      : this.settings;
+    return applyHooksReloadToConfigs(
+      this.config,
+      primarySettings,
+      [
+        ...this.initializingHookConfigs,
+        ...[...this.sessions.values()].map((session) => session.getConfig()),
+      ],
+      (config) => loadRequestSettings(sessionWorkspaceRoot(config)),
+    );
+  }
+
   beginManagedShutdown(): {
     configs: Config[];
     writerShutdown: Promise<void>;
@@ -4533,6 +4565,7 @@ class QwenAgent implements Agent {
       if (result.status === 'rejected') failures.push(result.reason);
     }
     this.initializingConfigs.clear();
+    this.initializingHookConfigs.clear();
     this.pendingConfigCleanup.clear();
     this.disposeTranscriptReplayConfigs();
     if (failures.length > 0) {
@@ -5117,12 +5150,14 @@ class QwenAgent implements Agent {
       await shutdownSessionConfig(config);
     } catch (error) {
       this.initializingConfigs.delete(config);
+      this.initializingHookConfigs.delete(config);
       const pending = this.pendingConfigCleanup.get(cleanupKey) ?? new Set();
       pending.add(config);
       this.pendingConfigCleanup.set(cleanupKey, pending);
       throw mapSessionWriterRequestError(error);
     }
     this.initializingConfigs.delete(config);
+    this.initializingHookConfigs.delete(config);
     const pending = this.pendingConfigCleanup.get(cleanupKey);
     pending?.delete(config);
     if (pending?.size === 0) {
@@ -10435,118 +10470,16 @@ class QwenAgent implements Agent {
     };
   }
 
-  private serializeHookConfig(config: HookConfig): ServeHookConfig {
-    switch (config.type) {
-      case 'command':
-        return {
-          type: 'command',
-          command: config.command,
-          ...(config.args !== undefined
-            ? { commandText: formatCommandHook(config) }
-            : {}),
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.env ? { env: config.env } : {}),
-          ...(config.async !== undefined ? { async: config.async } : {}),
-          ...(config.shell ? { shell: config.shell } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      case 'http':
-        return {
-          type: 'http',
-          url: config.url,
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.headers ? { headers: config.headers } : {}),
-          ...(config.allowedEnvVars
-            ? { allowedEnvVars: config.allowedEnvVars }
-            : {}),
-          ...(config.if !== undefined ? { if: config.if } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-          ...(config.once !== undefined ? { once: config.once } : {}),
-        };
-      case 'function':
-        return {
-          type: 'function',
-          ...(config.id !== undefined ? { id: config.id } : {}),
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.errorMessage !== undefined
-            ? { errorMessage: config.errorMessage }
-            : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      case 'prompt':
-        return {
-          type: 'prompt',
-          prompt: config.prompt,
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.model ? { model: config.model } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      default:
-        return { type: (config as { type: string }).type };
-    }
-  }
-
-  private buildWorkspaceHooksStatus(config: Config): ServeWorkspaceHooksStatus {
+  private buildWorkspaceHooksStatus(
+    config: Config,
+    includeHealth = false,
+  ): ServeWorkspaceHooksStatus {
     try {
-      const workspaceCwd = liveWorkspaceCwd(config);
-      const listing = buildHooksListing(config);
-      // The workspace view lists the registry only; session hooks have their
-      // own per-session status method. Entries a subagent attached while it
-      // runs sit in the registry too, but they are not workspace
-      // configuration.
-      const hooks: ServeHookEntry[] = listing.rows
-        .filter(
-          (row) => row.origin === 'registry' && row.agentScope === undefined,
-        )
-        .map(
-          (row): ServeHookEntry => ({
-            kind: 'hook',
-            eventName: row.eventName,
-            config: this.serializeHookConfig(row.config),
-            source: row.source as ServeHookSource,
-            ...(row.matcher ? { matcher: row.matcher } : {}),
-            ...(row.sequential !== undefined
-              ? { sequential: row.sequential }
-              : {}),
-            enabled: row.enabled,
-            ...(row.disabledReason
-              ? { disabledReason: row.disabledReason }
-              : {}),
-          }),
-        );
-      return {
-        v: STATUS_SCHEMA_VERSION,
-        workspaceCwd,
-        initialized: true,
-        disabled: listing.allDisabled,
-        hooks,
-        events: IDLE_HOOK_EVENTS,
-        ...this.projectHooksApprovalCell(),
-      };
+      return buildWorkspaceHooksStatus(
+        config,
+        includeHealth,
+        this.projectHooksApprovalCell(),
+      );
     } catch (error) {
       let disabled = false;
       try {
@@ -10609,47 +10542,19 @@ class QwenAgent implements Agent {
     }
   }
 
-  private buildSessionHooksStatus(sessionId: string): ServeSessionHooksStatus {
+  private buildSessionHooksStatus(
+    sessionId: string,
+    includeHealth = false,
+  ): ServeSessionHooksStatus {
     const session = this.sessionOrThrow(sessionId);
     const config = session.getConfig();
     try {
-      const workspaceCwd = liveWorkspaceCwd(config);
-      const disabled = config.getDisableAllHooks();
-      const hookSystem = config.getHookSystem();
-      if (!hookSystem) {
-        return {
-          v: STATUS_SCHEMA_VERSION,
-          sessionId,
-          workspaceCwd,
-          disabled,
-          hooks: [],
-        };
-      }
-      const sessionHooks = hookSystem
-        .getSessionHooksManager()
-        .getAllSessionHooks(sessionId);
-      const hooks: ServeHookEntry[] = sessionHooks.map(
-        (entry): ServeHookEntry => ({
-          kind: 'hook',
-          eventName: entry.eventName,
-          config: this.serializeHookConfig(entry.config),
-          source: 'session',
-          ...(entry.matcher ? { matcher: entry.matcher } : {}),
-          ...(entry.sequential !== undefined
-            ? { sequential: entry.sequential }
-            : {}),
-          enabled: true,
-          hookId: entry.hookId,
-          ...(entry.skillRoot ? { skillRoot: entry.skillRoot } : {}),
-        }),
-      );
-      return {
-        v: STATUS_SCHEMA_VERSION,
+      return buildSessionHooksStatus(
+        config,
         sessionId,
-        workspaceCwd,
-        disabled,
-        hooks,
-      };
+        serializeHookConfig,
+        includeHealth,
+      );
     } catch (error) {
       let disabled = false;
       try {
@@ -11868,10 +11773,10 @@ class QwenAgent implements Agent {
         return { snapshots: results } as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.workspaceHooks:
-        return this.buildWorkspaceHooksStatus(this.config) as unknown as Record<
-          string,
-          unknown
-        >;
+        return this.buildWorkspaceHooksStatus(
+          this.config,
+          params['includeHealth'] === true,
+        ) as unknown as Record<string, unknown>;
       case SERVE_CONTROL_EXT_METHODS.projectHooksApprove: {
         // Dedicated approval route, NOT session/request_permission: permission
         // requests are auto-answered by automation clients, a trust decision
@@ -11905,6 +11810,7 @@ class QwenAgent implements Agent {
         const configs = new Set(
           [
             this.config,
+            ...this.initializingHookConfigs,
             ...this.getActiveSessions().map((session) => session.getConfig()),
           ].filter(
             (config) =>
@@ -11932,6 +11838,7 @@ class QwenAgent implements Agent {
             decision !== 'approve',
             decision === 'reject',
           );
+          await config.waitForHookSystemInitialization?.();
           await config.getHookSystem()?.reload();
         }
         return { decision, reloaded: true } as unknown as Record<
@@ -11947,10 +11854,10 @@ class QwenAgent implements Agent {
             'Invalid or missing sessionId',
           );
         }
-        return this.buildSessionHooksStatus(sessionId) as unknown as Record<
-          string,
-          unknown
-        >;
+        return this.buildSessionHooksStatus(
+          sessionId,
+          params['includeHealth'] === true,
+        ) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.workspaceExtensions:
         return this.buildWorkspaceExtensionsStatus(
@@ -12093,9 +12000,14 @@ class QwenAgent implements Agent {
               return { ...result, v: 1, revision, acknowledged: true };
             }
             default:
-              throw RequestError.invalidParams(
-                undefined,
-                `Unknown workspace change kind: ${String(kind)}`,
+              return await applyRuntimeChange(
+                params,
+                this.getActiveSessions(),
+                {
+                  trustedParent: this.privateParentState === 'trusted',
+                  getLiveMcpConfigs: this.getLiveMcpConfigs.bind(this),
+                  workspaceConfig: this.config,
+                },
               );
           }
           return { v: 1, revision, acknowledged: true };
@@ -16897,10 +16809,15 @@ class QwenAgent implements Agent {
         const sessions = [...this.sessions.entries()];
         const refreshed: string[] = [];
         const skipped: string[] = [];
+        const hookFailures = await this.applyHooksReloadToKnownConfigs();
 
         const results = await Promise.allSettled(
           sessions.map(async ([id, session]) => {
             const config = session.getConfig();
+            if (hookFailures.has(config)) {
+              skipped.push(id);
+              return;
+            }
             // Workflow admission and controls follow the live flag even
             // while a turn or a detached workflow is running.
             const workflowsWereEnabled = config.isWorkflowsEnabled();
@@ -17484,29 +17401,7 @@ class QwenAgent implements Agent {
           } else if (!workspaceContext.removeDirectory(canonicalPath)) {
             continue;
           }
-          try {
-            if (config.shouldLoadMemoryFromIncludeDirectories()) {
-              await config.refreshHierarchicalMemory();
-            }
-          } catch (error) {
-            warnings.push(
-              `Memory refresh failed: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            );
-          }
-          try {
-            const llmClient = config.getLlmClient();
-            if (llmClient) {
-              await llmClient.addDirectoryContext();
-            }
-          } catch (error) {
-            warnings.push(
-              `Model context refresh failed: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            );
-          }
+          warnings.push(...(await refreshWorkspaceRuntimeContext(config)));
         }
 
         return {
@@ -17543,6 +17438,7 @@ class QwenAgent implements Agent {
   }
 
   private disposeTranscriptReplayConfig(config: Config): void {
+    this.initializingHookConfigs.delete(config);
     try {
       void Promise.resolve(config.getToolRegistry()?.stop()).catch((err) => {
         debugLogger.debug(
@@ -17980,11 +17876,6 @@ class QwenAgent implements Agent {
           }
         : undefined,
       agentHostReadOnly ? undefined : buildEnabledSkillNamesProvider(settings),
-      // Live per-request settings, for the same reason as the skill provider
-      // above: the YOLO-exit re-gate reads the block the session holds now.
-      agentHostReadOnly
-        ? undefined
-        : () => getProjectHooksForApproval(settings),
       settings.user.path,
     );
     if (
@@ -18019,6 +17910,7 @@ class QwenAgent implements Agent {
     if (mcpAppHostSupported) {
       config.setMcpAppHostSupported(true);
     }
+    this.initializingHookConfigs.add(config);
     if (chatRecording !== false) {
       this.initializingConfigs.add(config);
     }
@@ -18167,6 +18059,11 @@ class QwenAgent implements Agent {
           ? undefined
           : this.buildClientMcpSender(wiredSessionId),
       });
+      this.emittedConfigWarnings = emitAcpConfigWarnings(
+        config,
+        this.emittedConfigWarnings,
+        this.config,
+      );
       // initialize() creates the definition manager. Resolve the identity
       // afterwards, but before publishing or prompting this session.
       if (sessionSource?.sourceType === AGENT_SESSION_SOURCE_TYPE) {
@@ -19079,6 +18976,10 @@ class QwenAgent implements Agent {
           break;
         }
       }
+      await applyHooksReload(
+        config,
+        loadRequestSettings(sessionWorkspaceRoot(config)),
+      );
       options.beforeSessionPublish?.();
       options.primeSession?.(session);
       if (options.deferWorkspaceActivation !== true) {
@@ -19121,6 +19022,7 @@ class QwenAgent implements Agent {
       // learns about this Session from a report rather than inferring it.
       this.activeWorkReporter?.notifyChanged();
       this.initializingConfigs.delete(config);
+      this.initializingHookConfigs.delete(config);
       if (options.enableLiveScreenContext) {
         await session.enableLiveScreenContext();
       }
