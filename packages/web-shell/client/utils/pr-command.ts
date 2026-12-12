@@ -226,11 +226,10 @@ export async function executeDirectPrCommand(
   const status = await client
     .sessionStatus(sessionId, clientId)
     .catch(() => undefined);
-  if (status?.prsUnreadable) {
-    return {
-      message: `${t('prCommand.readFailed')}\n${t('prCommand.usage')}`,
-    };
-  }
+  // Explicit `/pr <number | url>` proceeds even when `status?.prsUnreadable`
+  // is set, matching CLI `/pr` and `BindSessionPrDialog` so a corrupt sidecar
+  // can be recovered instead of deadlocking. Real non-ENOENT I/O errors still
+  // fail inside `upsertSessionPr` on the metadata PATCH route.
   const beforePrs = status?.prs;
   const effectiveWorktreePath = worktreePath ?? status?.worktree?.path;
 

@@ -110,8 +110,9 @@ export interface ReadManyFilesResult {
   error?: string;
 }
 
-const DEFAULT_OUTPUT_HEADER = '\n--- Content from referenced files ---';
-const DEFAULT_OUTPUT_TERMINATOR = '\n--- End of content ---';
+export const REFERENCED_FILES_HEADER =
+  '\n--- Content from referenced files ---';
+export const REFERENCED_FILES_TERMINATOR = '\n--- End of content ---';
 
 /**
  * Upper bound on the size of a file we will snapshot-copy for a validated
@@ -277,8 +278,8 @@ export async function readManyFiles(
   }
 
   if (contentParts.length > 0) {
-    contentParts.unshift({ text: DEFAULT_OUTPUT_HEADER });
-    contentParts.push({ text: DEFAULT_OUTPUT_TERMINATOR });
+    contentParts.unshift({ text: REFERENCED_FILES_HEADER });
+    contentParts.push({ text: REFERENCED_FILES_TERMINATOR });
   } else {
     contentParts.push({
       text: 'No files matching the criteria were found or all were skipped.',

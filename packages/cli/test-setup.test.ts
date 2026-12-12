@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { getUserSettingsDir } from './src/config/settings.js';
+import { getLowlightInstance } from './src/ui/utils/lowlightLoader.js';
 import { pinQwenHome, reapStaleQwenHomePins } from './test-setup.js';
 
 // Witness for the QWEN_HOME pin in test-setup.ts: the suite must never
@@ -58,5 +59,18 @@ describe('reapStaleQwenHomePins', () => {
       fs.rmSync(stale, { recursive: true, force: true });
       fs.rmSync(fresh, { recursive: true, force: true });
     }
+  });
+});
+
+describe('test-setup lazy overhead guards', () => {
+  it('does not eagerly prime lowlight for non-UI .ts test files', () => {
+    expect(getLowlightInstance()).toBeNull();
+  });
+
+  it('assigns a lazy per-case QWEN_AUTOFIX_ANCHOR_DIR under QWEN_HOME without pre-creating it', () => {
+    const anchorDir = process.env['QWEN_AUTOFIX_ANCHOR_DIR'];
+    expect(anchorDir).toBeDefined();
+    expect(anchorDir!.startsWith(process.env['QWEN_HOME']!)).toBe(true);
+    expect(fs.existsSync(anchorDir!)).toBe(false);
   });
 });

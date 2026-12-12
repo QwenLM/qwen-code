@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelDeliveryRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelStoreSupport;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.dao.DuplicateKeyException;
@@ -38,6 +39,7 @@ public final class JdbcChannelDeliveryRepository
                     row.getInt("segment_count"));
 
     private final JdbcTemplate jdbc;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public JdbcChannelDeliveryRepository(JdbcTemplate jdbc) {
         if (jdbc == null) {
@@ -46,21 +48,29 @@ public final class JdbcChannelDeliveryRepository
         this.jdbc = jdbc;
     }
 
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value;
+    }
+
     @Override
     public ChannelDelivery findOrCreate(ChannelDelivery candidate) {
         requireCandidate(candidate);
+        var trace = tracer.currentContext().orElse(null);
         try {
             long now = databaseNow();
             jdbc.update("INSERT INTO ma_delivery (delivery_kind, source_scope_id,"
                             + " tenant_id, channel_id, delivery_id, segment_id, segment_ordinal,"
                             + " segment_count, transport_state, reception_state, consumption_state,"
-                            + " provider_receipt_json, payload_json, gmt_create, gmt_modified)"
+                            + " provider_receipt_json, payload_json, gmt_create, gmt_modified,"
+                            + " traceparent, tracestate)"
                             + " VALUES ('CHANNEL', ?, ?, ?, ?, ?, ?, ?, ?, 'NOT_APPLICABLE',"
-                            + " 'NOT_APPLICABLE', ?, '{\"schemaVersion\":1}', ?, ?)",
+                            + " 'NOT_APPLICABLE', ?, '{\"schemaVersion\":1}', ?, ?, ?, ?)",
                     candidate.channelInstanceId(),
                     candidate.tenantId(), candidate.channelInstanceId(), candidate.deliveryId(),
                     candidate.segmentId(), candidate.ordinal(), candidate.segmentCount(),
-                    candidate.state(), receiptJson(candidate.providerReceipt()), now, now);
+                    candidate.state(), receiptJson(candidate.providerReceipt()), now, now,
+                    trace == null ? null : trace.traceparent(),
+                    trace == null ? null : trace.tracestate());
         } catch (DuplicateKeyException duplicate) {
             // A retried create of one delivery: keep the first row.
         }

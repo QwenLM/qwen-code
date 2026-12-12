@@ -8,7 +8,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import type { Config } from '@qwen-code/qwen-code-core';
+import {
+  getProjectKey,
+  sanitizeCwd,
+  type Config,
+} from '@qwen-code/qwen-code-core';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
   startBackgroundHousekeeping,
@@ -19,6 +23,7 @@ import {
   _runPassForTesting,
   _FILE_HISTORY_MARKER_FOR_TESTING,
   _getDebugLogsMarkerPathForTesting,
+  _getEmptyProjectsMarkerPathForTesting,
   _getSubagentMarkerPathForTesting,
   _getOpenAILogsMarkerPathForTesting,
 } from './scheduler.js';
@@ -32,6 +37,7 @@ const MS_PER_HOUR = 60 * 60 * 1000;
 const MS_PER_DAY = 24 * MS_PER_HOUR;
 const FILE_HISTORY_DIR = 'file-history';
 const DEBUG_DIR = 'debug';
+const PROJECTS_DIR = 'projects';
 const DEBUG_UUID_CURRENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const DEBUG_UUID_STALE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const DEBUG_UUID_RECENT = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -503,12 +509,20 @@ describe('_runHousekeepingForTesting (openai-logs cleanup)', () => {
 
   it('uses catch-up delay when the OpenAI marker is missing', async () => {
     fs.writeFileSync(path.join(qwenHome, _FILE_HISTORY_MARKER_FOR_TESTING), '');
-    // Fresh debug marker so only the missing OpenAI marker forces catch-up —
-    // without it this test passes regardless of what the OpenAI marker does.
+    // Fresh debug and empty-projects markers so only the missing OpenAI marker
+    // forces catch-up — without them this test passes regardless of what the
+    // OpenAI marker does.
     fs.writeFileSync(
       _getDebugLogsMarkerPathForTesting(
         qwenHome,
         path.join(qwenHome, DEBUG_DIR),
+      ),
+      '',
+    );
+    fs.writeFileSync(
+      _getEmptyProjectsMarkerPathForTesting(
+        qwenHome,
+        path.join(qwenHome, PROJECTS_DIR),
       ),
       '',
     );
@@ -530,6 +544,13 @@ describe('_runHousekeepingForTesting (openai-logs cleanup)', () => {
       ),
       '',
     );
+    fs.writeFileSync(
+      _getEmptyProjectsMarkerPathForTesting(
+        qwenHome,
+        path.join(qwenHome, PROJECTS_DIR),
+      ),
+      '',
+    );
     fs.writeFileSync(_getOpenAILogsMarkerPathForTesting(qwenHome, logDir), '');
 
     await expect(
@@ -547,11 +568,19 @@ describe('_runHousekeepingForTesting (openai-logs cleanup)', () => {
     );
     const openaiMarker = _getOpenAILogsMarkerPathForTesting(qwenHome, logDir);
     fs.writeFileSync(fileHistoryMarker, '');
-    // Fresh debug marker so only the stale OpenAI marker forces catch-up.
+    // Fresh debug and empty-projects markers so only the stale OpenAI marker
+    // forces catch-up.
     fs.writeFileSync(
       _getDebugLogsMarkerPathForTesting(
         qwenHome,
         path.join(qwenHome, DEBUG_DIR),
+      ),
+      '',
+    );
+    fs.writeFileSync(
+      _getEmptyProjectsMarkerPathForTesting(
+        qwenHome,
+        path.join(qwenHome, PROJECTS_DIR),
       ),
       '',
     );
@@ -695,23 +724,227 @@ describe('_runHousekeepingForTesting (debug-logs cleanup)', () => {
   });
 
   it('uses catch-up delay when the debug-logs marker is missing', async () => {
-    // file-history marker fresh so only the debug marker forces catch-up.
+    // file-history and empty-projects markers fresh so only the debug marker
+    // forces catch-up.
     fs.writeFileSync(path.join(qwenHome, _FILE_HISTORY_MARKER_FOR_TESTING), '');
+    fs.writeFileSync(
+      _getEmptyProjectsMarkerPathForTesting(
+        qwenHome,
+        path.join(qwenHome, PROJECTS_DIR),
+      ),
+      '',
+    );
 
     await expect(
       _getFirstPassDelayForTesting(makeConfig('s'), makeSettings(30)),
     ).resolves.toBe(60 * 1000);
   });
 
-  it('uses the normal delay when both markers are fresh', async () => {
+  it('uses the normal delay when all markers are fresh', async () => {
     fs.writeFileSync(path.join(qwenHome, _FILE_HISTORY_MARKER_FOR_TESTING), '');
     fs.writeFileSync(
       _getDebugLogsMarkerPathForTesting(qwenHome, debugRoot),
       '',
     );
+    fs.writeFileSync(
+      _getEmptyProjectsMarkerPathForTesting(
+        qwenHome,
+        path.join(qwenHome, PROJECTS_DIR),
+      ),
+      '',
+    );
 
     await expect(
       _getFirstPassDelayForTesting(makeConfig('s'), makeSettings(30)),
+    ).resolves.toBe(10 * 60 * 1000);
+  });
+});
+
+describe('_runHousekeepingForTesting (empty-projects cleanup)', () => {
+  let qwenHome: string;
+  let projectsRoot: string;
+
+  beforeEach(() => {
+    qwenHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-scheduler-test-'));
+    projectsRoot = path.join(qwenHome, PROJECTS_DIR);
+    fs.mkdirSync(projectsRoot, { recursive: true });
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    vi.stubEnv('QWEN_RUNTIME_DIR', qwenHome);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(qwenHome, { recursive: true, force: true });
+  });
+
+  function mkEmptyProject(name: string, mtime: Date, subDir = 'chats'): string {
+    const dir = path.join(projectsRoot, name);
+    const sub = path.join(dir, subDir);
+    fs.mkdirSync(sub, { recursive: true });
+    fs.utimesSync(sub, mtime, mtime);
+    fs.utimesSync(dir, mtime, mtime);
+    return dir;
+  }
+
+  it('reclaims old empty project dirs while protecting non-empty, recent, and current project dirs', async () => {
+    const old = new Date(Date.now() - 3 * MS_PER_DAY);
+    const recent = new Date(Date.now() - 2 * MS_PER_HOUR);
+
+    const staleEmpty = mkEmptyProject('-tmp-stale-empty', old);
+    const freshEmpty = mkEmptyProject('-tmp-fresh-empty', recent);
+    const currentProjectDir = mkEmptyProject('-home-user-current', old);
+
+    const nonEmpty = mkEmptyProject('-tmp-has-session', old);
+    fs.writeFileSync(path.join(nonEmpty, 'chats', 's1.jsonl'), '{}');
+    fs.utimesSync(path.join(nonEmpty, 'chats'), old, old);
+    fs.utimesSync(nonEmpty, old, old);
+
+    await _runHousekeepingForTesting(
+      makeConfig('current', currentProjectDir),
+      makeSettings(30),
+    );
+
+    expect(fs.existsSync(staleEmpty)).toBe(false);
+    expect(fs.existsSync(freshEmpty)).toBe(true);
+    expect(fs.existsSync(currentProjectDir)).toBe(true);
+    expect(fs.existsSync(nonEmpty)).toBe(true);
+    expect(
+      fs.existsSync(
+        _getEmptyProjectsMarkerPathForTesting(qwenHome, projectsRoot),
+      ),
+    ).toBe(true);
+  });
+
+  it('honors cleanupPeriodDays = 0 with a 1-hour floor for empty project dirs', async () => {
+    const tooFresh = mkEmptyProject(
+      '-tmp-30m',
+      new Date(Date.now() - 30 * 60 * 1000),
+    );
+    const pastFloor = mkEmptyProject(
+      '-tmp-2h',
+      new Date(Date.now() - 2 * MS_PER_HOUR),
+    );
+
+    await _runHousekeepingForTesting(makeConfig('current'), makeSettings(0));
+
+    expect(fs.existsSync(tooFresh)).toBe(true);
+    expect(fs.existsSync(pastFloor)).toBe(false);
+  });
+
+  it('throttles empty-projects cleanup independently per runtime directory', async () => {
+    const old = new Date(Date.now() - 3 * MS_PER_DAY);
+    const runtimeA = path.join(qwenHome, 'runtime-a');
+    const runtimeB = path.join(qwenHome, 'runtime-b');
+
+    vi.stubEnv('QWEN_RUNTIME_DIR', runtimeA);
+    projectsRoot = path.join(runtimeA, PROJECTS_DIR);
+    const first = mkEmptyProject('-tmp-a', old);
+    await _runHousekeepingForTesting(makeConfig('current'), makeSettings(30));
+
+    // Second pass in runtimeA is throttled by the per-projectsDir marker.
+    const secondInA = mkEmptyProject('-tmp-a2', old);
+    await _runHousekeepingForTesting(makeConfig('current'), makeSettings(30));
+
+    vi.stubEnv('QWEN_RUNTIME_DIR', runtimeB);
+    projectsRoot = path.join(runtimeB, PROJECTS_DIR);
+    const inB = mkEmptyProject('-tmp-b', old);
+    await _runHousekeepingForTesting(makeConfig('current'), makeSettings(30));
+
+    expect(fs.existsSync(first)).toBe(false);
+    expect(fs.existsSync(secondInA)).toBe(true);
+    expect(fs.existsSync(inB)).toBe(false);
+  });
+
+  it('uses catch-up delay when the empty-projects marker is missing', async () => {
+    fs.writeFileSync(path.join(qwenHome, _FILE_HISTORY_MARKER_FOR_TESTING), '');
+    fs.writeFileSync(
+      _getDebugLogsMarkerPathForTesting(
+        qwenHome,
+        path.join(qwenHome, DEBUG_DIR),
+      ),
+      '',
+    );
+
+    await expect(
+      _getFirstPassDelayForTesting(makeConfig('s'), makeSettings(30)),
+    ).resolves.toBe(60 * 1000);
+  });
+
+  it('protects both sanitizeCwd and getProjectKey directories derived from config.getProjectRoot()', async () => {
+    const old = new Date(Date.now() - 3 * MS_PER_DAY);
+    const activeWorkspace = path.join(qwenHome, 'active-workspace');
+    fs.mkdirSync(activeWorkspace, { recursive: true });
+
+    const sanitizedDir = mkEmptyProject(sanitizeCwd(activeWorkspace), old);
+    const memoryKeyDir = mkEmptyProject(
+      getProjectKey(activeWorkspace),
+      old,
+      'memory',
+    );
+    const unrelatedDir = mkEmptyProject('-tmp-unrelated-empty', old);
+
+    const config = {
+      getSessionId: () => 'current',
+      getProjectRoot: () => activeWorkspace,
+    } as unknown as Config;
+
+    await _runHousekeepingForTesting(config, makeSettings(30));
+
+    expect(fs.existsSync(sanitizedDir)).toBe(true);
+    expect(fs.existsSync(memoryKeyDir)).toBe(true);
+    expect(fs.existsSync(unrelatedDir)).toBe(false);
+  });
+
+  it('skips writing the throttle marker when empty-projects cleanup fails at the root level', async () => {
+    // Replace projectsRoot with a regular file so opendir fails with ENOTDIR
+    // and cleanupEmptyProjectDirs returns completed=false.
+    fs.rmSync(projectsRoot, { recursive: true, force: true });
+    fs.writeFileSync(projectsRoot, 'not-a-dir');
+
+    await _runHousekeepingForTesting(makeConfig('current'), makeSettings(30));
+
+    expect(
+      fs.existsSync(
+        _getEmptyProjectsMarkerPathForTesting(qwenHome, projectsRoot),
+      ),
+    ).toBe(false);
+  });
+
+  it('still writes the throttle marker and uses normal delay after a per-entry EACCES error', async () => {
+    const old = new Date(Date.now() - 3 * MS_PER_DAY);
+    const unreadable = mkEmptyProject('-tmp-eacces-entry', old);
+    const unreadableChats = path.join(unreadable, 'chats');
+
+    const realReaddir = fs.promises.readdir.bind(fs.promises);
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockImplementation(((
+      target: fs.PathLike,
+      options?: unknown,
+    ) => {
+      if (String(target) === unreadableChats) {
+        const err = new Error('permission denied') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        return Promise.reject(err);
+      }
+      return realReaddir(target, options as never);
+    }) as typeof fs.promises.readdir);
+
+    try {
+      await _runHousekeepingForTesting(makeConfig('current'), makeSettings(30));
+    } finally {
+      readdirSpy.mockRestore();
+    }
+
+    expect(fs.existsSync(unreadableChats)).toBe(true);
+    expect(
+      fs.existsSync(
+        _getEmptyProjectsMarkerPathForTesting(qwenHome, projectsRoot),
+      ),
+    ).toBe(true);
+
+    // With all markers written, next startup uses the normal 10-minute delay
+    // instead of permanently falling back to 60s catch-up.
+    await expect(
+      _getFirstPassDelayForTesting(makeConfig('current'), makeSettings(30)),
     ).resolves.toBe(10 * 60 * 1000);
   });
 });

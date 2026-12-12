@@ -39,15 +39,19 @@ import { listWorkspaceSessionsForResponse } from '../server/session-list.js';
 import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
+import {
   isCompatibleLiveSessionSource,
   readLoadableLiveConversationMetadata,
-} from '../../runtime/live-session-source.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
   ConversationRuntimeOwnershipError,
   conversationRuntimeUnavailableError,
 } from '../conversations/conversation-runtime-errors.js';
 import { DaemonDrainingError } from '../server/session-archive.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import {
   StandaloneSessionServiceError,
   type StandaloneSessionService,
@@ -1101,18 +1105,28 @@ export class LiveTaskService {
     prompt: string,
     onAdmitted?: () => void,
   ): Promise<void> {
-    let admitted = false;
-    const turn = bridge.sendPrompt(
+    const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+      bridge,
       sessionId,
-      { sessionId, prompt: [{ type: 'text', text: prompt }] },
-      undefined,
-      {
-        promptId: randomUUID(),
-        onPromptAdmitted: () => {
-          admitted = true;
-          onAdmitted?.();
-        },
-      },
+    );
+    let admitted = false;
+    const turn = withPrimedTranscriptTailUuid(
+      bridge,
+      sessionId,
+      primedTailUuid,
+      () =>
+        bridge.sendPrompt(
+          sessionId,
+          { sessionId, prompt: [{ type: 'text', text: prompt }] },
+          undefined,
+          {
+            promptId: randomUUID(),
+            onPromptAdmitted: () => {
+              admitted = true;
+              onAdmitted?.();
+            },
+          },
+        ),
     );
     void turn.catch(() => undefined);
     if (!admitted) await turn.then(() => undefined);

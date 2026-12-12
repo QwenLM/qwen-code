@@ -104,6 +104,9 @@ beforeEach(() => {
     loading: false,
     failed: false,
     retry: vi.fn(),
+    progress: undefined,
+    stopped: false,
+    stop: vi.fn(),
   };
   vi.mocked(useSessionSearch).mockImplementation(() => search);
   props = {
@@ -376,4 +379,129 @@ it('forwards queries to custom content without taking over its selection', async
   expect(input().hasAttribute('aria-activedescendant')).toBe(false);
   await key('Enter');
   expect(props.onSelect).not.toHaveBeenCalled();
+});
+
+it('keeps the progress row visible after hits arrive and offers Stop', async () => {
+  search = {
+    ...search,
+    loading: true,
+    progress: {
+      stage: 'content',
+      completedWorkspaces: 1,
+      totalWorkspaces: 3,
+      activeWorkspace: '/b',
+      scannedFiles: 40,
+      totalFiles: 200,
+      timedOutWorkspaces: [],
+      truncatedWorkspaces: [],
+    },
+  };
+  vi.mocked(useSessionSearch).mockImplementation(() => search);
+  await render({ client: fakeClient });
+  const status = portal.querySelector(
+    '[role="region"][aria-label="Searching conversations"]',
+  )!;
+  expect(status.textContent).toContain('Searching conversations');
+  expect(status.textContent).toContain('1/3 workspaces');
+  expect(status.textContent).toContain('Beta');
+  expect(status.textContent).toContain('40/200 files');
+  // Hits are already on screen; the row must not disappear with the spinner.
+  expect(portal.querySelectorAll('[role="option"]').length).toBeGreaterThan(0);
+  const stop = [...status.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Stop',
+  )!;
+  await act(async () => stop.click());
+  expect(search.stop).toHaveBeenCalledOnce();
+});
+
+it('shows a partial-result notice with retry when a workspace timed out, and hides the 200-file notice when uncapped', async () => {
+  search = {
+    ...search,
+    progress: {
+      stage: 'content',
+      completedWorkspaces: 2,
+      totalWorkspaces: 2,
+      timedOutWorkspaces: ['/b'],
+      truncatedWorkspaces: [],
+    },
+  };
+  vi.mocked(useSessionSearch).mockImplementation(() => search);
+  await render({ client: fakeClient });
+  await type('needle');
+  expect(portal.textContent).toContain(
+    'Some workspaces timed out, so their results are partial.',
+  );
+  expect(portal.textContent).not.toContain(
+    'Only the 200 most recent sessions per workspace are searched.',
+  );
+});
+
+it('shows the 200-file cap notice only when at least one workspace was truncated', async () => {
+  const progress = {
+    stage: 'content' as const,
+    completedWorkspaces: 2,
+    totalWorkspaces: 2,
+    timedOutWorkspaces: [],
+    truncatedWorkspaces: ['/a'],
+  };
+  search = { ...search, progress };
+  vi.mocked(useSessionSearch).mockImplementation(() => search);
+  await render({ client: fakeClient });
+  await type('needle');
+  expect(portal.textContent).toContain(
+    'Only the 200 most recent sessions per workspace are searched.',
+  );
+
+  // Same query, cap no longer reported: the notice must key on the truncation
+  // list alone, not on the query being non-empty.
+  search = { ...search, progress: { ...progress, truncatedWorkspaces: [] } };
+  vi.mocked(useSessionSearch).mockImplementation(() => search);
+  await render({ client: fakeClient });
+  await type('needle');
+  expect(portal.textContent).not.toContain(
+    'Only the 200 most recent sessions per workspace are searched.',
+  );
+});
+
+it('switches the workspace scope and forwards it to the hook', async () => {
+  await render({ client: fakeClient });
+  const group = portal.querySelector('[role="group"]')!;
+  const buttons = [...group.querySelectorAll('button')];
+  expect(buttons.map((button) => button.textContent)).toEqual([
+    'All workspaces',
+    'Current workspace',
+  ]);
+  expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
+  await act(async () => buttons[1]!.click());
+  expect(buttons[1]!.getAttribute('aria-pressed')).toBe('true');
+  expect(vi.mocked(useSessionSearch).mock.lastCall?.[0].scope).toBe('current');
+});
+
+it('resolves the streaming capability from capabilityFeatures and respects an explicit override', async () => {
+  await render({
+    client: fakeClient,
+    capabilityFeatures: ['session_search_stream'],
+  });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(true);
+
+  await render({ client: fakeClient, capabilityFeatures: ['session_archive'] });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(false);
+
+  await render({ client: fakeClient });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(false);
+
+  await render({
+    client: fakeClient,
+    capabilityFeatures: ['session_search_stream'],
+    streamingSupported: false,
+  });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(false);
 });

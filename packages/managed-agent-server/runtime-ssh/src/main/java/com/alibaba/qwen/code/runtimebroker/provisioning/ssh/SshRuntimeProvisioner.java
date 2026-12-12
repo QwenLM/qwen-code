@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.ssh;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -56,6 +57,7 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
     private final ExecutorService executor = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(64), Thread.ofPlatform().daemon().name("runtime-ssh-provisioner-", 0).factory());
     private final ConcurrentMap<List<Object>, Owned> owned = new ConcurrentHashMap<>();
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private volatile boolean closed;
     private String managedExtensionCacheDirectory;
     private String managedExtensionCgroupRoot;
@@ -77,6 +79,13 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
         this.managedExtensionCgroupRoot = cgroupRoot;
         transport.withManagedExtensionCacheDirectory(directory, cgroupRoot);
         return this;
+    }
+
+    @Override
+    public void configureTracer(ManagedTracer value) {
+        ManagedTracer resolved = value == null ? ManagedTracer.NOOP : value;
+        this.tracer = resolved;
+        this.transport.withTracer(resolved);
     }
 
     @Override
@@ -269,7 +278,7 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
 
     private <T> CompletionStage<T> submit(Supplier<T> operation) {
         try {
-            return CompletableFuture.supplyAsync(operation, executor);
+            return CompletableFuture.supplyAsync(tracer.wrap(operation), executor);
         } catch (RejectedExecutionException full) {
             return CompletableFuture.failedFuture(new RuntimeBrokerException(503, "ssh_runtime_busy",
                     "SSH Runtime control capacity is unavailable.", true));

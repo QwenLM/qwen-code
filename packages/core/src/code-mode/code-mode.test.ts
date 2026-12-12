@@ -1267,6 +1267,120 @@ describe('isolated code mode host', () => {
     }
   });
 
+  describe('REPL redeclaration hints', () => {
+    const hint =
+      'Top-level bindings persist across cells. Assign to an initialized let, wrap temporary declarations in { ... }, or submit .reset as the entire cell to clear bindings. Use var from the start for declarations you may retry.';
+
+    it.each(['const reused = 1', 'let reused = 1', 'class reused {}'])(
+      'suggests recovery when repeating %s across cells',
+      async (source) => {
+        const session = new CodeModeSession();
+        try {
+          await run('const kept = 42', { session });
+          await run(source, { session });
+          await expect(run(source, { session })).rejects.toThrow(
+            `redeclaration of 'reused'\n\n${hint}`,
+          );
+          expect((await run('text(kept)', { session })).output).toBe('42');
+        } finally {
+          session.dispose();
+        }
+      },
+    );
+
+    it.each(['text', 'tools', 'undefined'])(
+      'suggests renaming a declaration that conflicts with reserved global %s',
+      async (name) => {
+        const session = new CodeModeSession();
+        try {
+          const result = run(`let ${name} = 1`, { session });
+          await expect(result).rejects.toThrow(
+            `redeclaration of '${name}'\n\n'${name}' is reserved by the REPL. Choose a different name.`,
+          );
+          await expect(result).rejects.not.toThrow(hint);
+        } finally {
+          session.dispose();
+        }
+      },
+    );
+
+    it('allows assignment, block scoping, and retry of an initial var declaration', async () => {
+      const session = new CodeModeSession();
+      try {
+        await run('let reused = 1', { session });
+        await expect(run('var reused = 2', { session })).rejects.toThrow(hint);
+        expect(
+          (
+            await run(
+              'reused = 2; { const reused = 3; text(reused); } text(reused)',
+              { session },
+            )
+          ).output,
+        ).toBe('3\n2');
+        await expect(
+          run("var retryable = await Promise.reject(Error('load failed'))", {
+            session,
+          }),
+        ).rejects.toThrow('load failed');
+        expect(
+          (await run('var retryable = 4; text(retryable)', { session })).output,
+        ).toBe('4');
+      } finally {
+        session.dispose();
+      }
+    });
+
+    it('suggests recovery after a failed top-level let initializer', async () => {
+      const session = new CodeModeSession();
+      try {
+        await run('const kept = 42', { session });
+        await expect(
+          run("let failed = await Promise.reject(Error('load failed'))", {
+            session,
+          }),
+        ).rejects.toThrow('load failed');
+        await expect(run('let failed = 1', { session })).rejects.toThrow(
+          `redeclaration of 'failed'\n\n${hint}`,
+        );
+        expect((await run('text(kept)', { session })).output).toBe('42');
+        expect((await run('.reset', { session })).output).toBe(
+          'Code Mode runtime reset.',
+        );
+        expect(
+          (await run('let failed = 1; text(failed)', { session })).output,
+        ).toBe('1');
+      } finally {
+        session.dispose();
+      }
+    });
+
+    it.each([
+      ['let broken = ;', 'unexpected token'],
+      ['text(missingName)', "'missingName' is not defined"],
+      ['text(null.property)', "cannot read property 'property' of null"],
+      ['let duplicate; let duplicate;', 'invalid redefinition'],
+      [
+        `throw new SyntaxError("redeclaration of 'reused'")`,
+        "redeclaration of 'reused'",
+      ],
+    ])('omits the hint for the REPL cell %s', async (source, reason) => {
+      const session = new CodeModeSession();
+      try {
+        const result = run(source, { session });
+        await expect(result).rejects.toThrow(reason);
+        await expect(result).rejects.not.toThrow(hint);
+      } finally {
+        session.dispose();
+      }
+    });
+
+    it('omits the hint for duplicate declarations in fresh Code Mode', async () => {
+      const result = run('let duplicate; let duplicate;');
+      await expect(result).rejects.toThrow('invalid redefinition');
+      await expect(result).rejects.not.toThrow(hint);
+    });
+  });
+
   it('lists only live top-level names after compaction, including partially initialized cells', async () => {
     const session = new CodeModeSession();
     try {
