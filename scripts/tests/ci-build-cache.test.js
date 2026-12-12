@@ -532,6 +532,29 @@ describe('ci-build-cache CLI', () => {
     }
   });
 
+  it('rebuilds the companion on a full cache restore after mixed test and source edits', () => {
+    const fixture = makeFixture(['vscode-ide-companion', 'other', 'unchanged']);
+    const { repo, run } = fixture;
+    const cache = join(repo, '.cache');
+    try {
+      const test = 'packages/vscode-ide-companion/src/index.test.ts';
+      writeFileSync(join(repo, test), '// original');
+      execFileSync('git', ['add', test], { cwd: repo });
+      run('pack', cache);
+
+      const source = 'packages/other/src/index.ts';
+      writeFileSync(join(repo, test), '// changed test');
+      writeFileSync(join(repo, source), '// changed source');
+      execFileSync('git', ['add', test, source], { cwd: repo });
+      const { calls } = run('build', cache);
+      expect(calls).toContain('--filter {./packages/vscode-ide-companion}');
+      expect(calls).toContain('--filter {./packages/other}');
+      expect(calls).not.toContain('--filter {./packages/unchanged}');
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   it('keeps exact workspace hits independent from the fallback tree', () => {
     const fixture = makeFixture(['core', 'cli', 'web-shell', 'other']);
     const { repo, env, run } = fixture;

@@ -109,7 +109,13 @@ export function hashWorkspaces(workspaces, files, includeTests = false) {
   // Longest directory first, so a nested workspace claims its own files.
   const byDir = [...workspaces].sort((a, b) => b.dir.length - a.dir.length);
   for (const { path, blob } of files) {
-    if (!includeTests && isTestFile(path)) continue;
+    // The companion build typechecks and lints tests even in full CI.
+    if (
+      !includeTests &&
+      isTestFile(path) &&
+      !path.startsWith('packages/vscode-ide-companion/')
+    )
+      continue;
     const owner = byDir.find((w) => path.startsWith(`${w.dir}/`));
     if (owner) own.get(owner.name).update(`${path}\0${blob}\n`);
   }
