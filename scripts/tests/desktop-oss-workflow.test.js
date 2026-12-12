@@ -454,6 +454,7 @@ describe('Desktop OSS mirror workflow', () => {
     expect(prepare).toContain("IS_DRAFT: '${{ inputs.draft }}'");
     expect(prepare).toContain("IS_DRY_RUN: '${{ inputs.dry_run }}'");
     expect(prepare).toContain("IS_PRERELEASE: '${{ inputs.prerelease }}'");
+    expect(prepare).toContain('Use verify_only for a verification version');
     expect(prepare).toContain(
       'Published stable Desktop versions must use X.Y.Z',
     );

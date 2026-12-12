@@ -23,6 +23,7 @@
 // `package-scripts.test.js` ("mirrors the npm workspace boundaries in
 // pnpm-workspace.yaml"), so these tests read `package.json` only.
 
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -358,6 +359,44 @@ describe('desktop rpm clean-container installation', () => {
       previous = index;
     }
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects invalid signed RPM inputs before DNF can install',
+    () => {
+      const probe = `
+        set -eu
+        fixture="$(mktemp -d)"
+        trap 'rm -rf "$fixture"' EXIT
+        export TMPDIR="$fixture"
+        for file in "$@"; do touch "$fixture/$file"; done
+        rpmkeys() { [[ "$*" != *--checksig* ]] || return "$SIGNATURE_STATUS"; }
+        dnf() { echo "dnf $*"; exit 0; }
+        set -- "$fixture" fedora44 true
+        ${script}
+      `;
+      const key = 'RPM-GPG-KEY-Qwen-Code';
+      const rpm = 'desktop.rpm';
+      const run = (files, signature = 0) =>
+        spawnSync('bash', ['-c', probe, '--', ...files], {
+          encoding: 'utf8',
+          env: { SIGNATURE_STATUS: String(signature) },
+        });
+      const signed = run([key, rpm]);
+      expect(signed.status).toBe(0);
+      expect(signed.stdout).toContain(
+        '--setopt=localpkg_gpgcheck=1 ./desktop.rpm',
+      );
+      for (const result of [
+        run([key, rpm], 1),
+        run([rpm]),
+        run([key]),
+        run([key, rpm, 'other.rpm']),
+      ]) {
+        expect(result.status).toBe(1);
+        expect(result.stdout).not.toContain('dnf ');
+      }
+    },
+  );
 
   it('runs the same clean images locally in signed verification without downloading installers', () => {
     const verifyStep = release.jobs.build.steps.find(
