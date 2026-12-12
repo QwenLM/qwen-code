@@ -78,6 +78,7 @@ fn main() {
     let mut has_max_index_bytes = false;
     let mut query_stdin = false;
     let mut files_stdin = false;
+    let mut readline_unicode_separators = false;
     let mut since_date = String::new();
     let mut emit_hash = false;
     let mut chunk_only = false;
@@ -135,6 +136,9 @@ fn main() {
                 "--manifest-stdin" if subcmd == "summarize-usage" => {
                     manifest_stdin = true;
                 }
+                "--readline-unicode-separators" if subcmd == "summarize-usage" => {
+                    readline_unicode_separators = true;
+                }
                 "--threads" => {
                     i += 1;
                     if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
@@ -156,6 +160,7 @@ fn main() {
                 since_ms,
                 omit_execution_ids,
                 manifest_stdin,
+                readline_unicode_separators,
             )
         } else {
             cmd_scan_pr_commands(threads, files_stdin)

@@ -4712,7 +4712,7 @@ export function useQueuedPrompts({
     sessionActions,
   ]);
 
-  const sendingNowIdsRef = useRef(new Set<number>());
+  const sendingSessions = useRef(new Set<string | undefined>());
   const sendQueuedPromptNow = useCallback(
     async (id: number) => {
       const target = queuedPromptsRef.current.find(
@@ -4723,11 +4723,11 @@ export function useQueuedPrompts({
       if (
         target?.midTurnState !== 'queued' ||
         !target.midTurnMessageId ||
-        sendingNowIdsRef.current.has(id)
+        sendingSessions.current.has(target.sessionId)
       ) {
         return;
       }
-      sendingNowIdsRef.current.add(id);
+      sendingSessions.current.add(target.sessionId);
       try {
         const result = await sessionActions.sendMidTurnMessagesNow({
           sessionId: target.sessionId,
@@ -4740,7 +4740,7 @@ export function useQueuedPrompts({
       } catch (error) {
         reportError(error, t('queue.sendNowFailed'));
       } finally {
-        sendingNowIdsRef.current.delete(id);
+        sendingSessions.current.delete(target.sessionId);
       }
     },
     [canQueryMidTurn, reconcileMidTurnMessages, reportError, sessionActions, t],
