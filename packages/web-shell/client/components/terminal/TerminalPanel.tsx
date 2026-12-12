@@ -5,8 +5,6 @@
  */
 
 import { useEffect, useRef } from 'react';
-import type { Terminal } from '@xterm/xterm';
-import type { FitAddon } from '@xterm/addon-fit';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useTheme } from '../../themeContext';
 import { getDaemonToken } from '../../config/daemon';
@@ -20,8 +18,8 @@ import {
   RECONNECT_MAX_MS,
   WS_AUTH_SUBPROTOCOL,
   WS_BEARER_SUBPROTOCOL_PREFIX,
-  xtermTheme,
 } from './terminal-protocol';
+import { TerminalSurface } from './terminal-surface';
 import { useTerminalRuntime } from './use-terminal-runtime';
 
 interface TerminalPanelProps {
@@ -138,8 +136,7 @@ export function TerminalPanel({
   const availability = useDaemonAvailabilityController();
   const runtime = useTerminalRuntime(enabled);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  const surfaceRef = useRef<TerminalSurface | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -147,8 +144,7 @@ export function TerminalPanel({
   // Follow web-shell theme switches without rebuilding the terminal or
   // dropping the WebSocket connection.
   useEffect(() => {
-    const term = termRef.current;
-    if (term) term.options.theme = xtermTheme(theme);
+    surfaceRef.current?.setTheme(theme);
   }, [theme]);
 
   useEffect(() => {
@@ -162,50 +158,47 @@ export function TerminalPanel({
         }
       };
     }
-    if (!containerRef.current) return;
-    const { Terminal, FitAddon } = runtime;
+    const container = containerRef.current;
+    if (!container) return;
 
-    function createTerminal(handlesPrimaryDa = false) {
-      const term = new Terminal({
-        allowProposedApi: true,
-        cursorBlink: true,
-        fontSize: 13,
-        fontFamily: 'Menlo, Monaco, "Courier New", monospace',
-        theme: termRef.current?.options.theme ?? xtermTheme(theme),
-      });
-      const fit = new FitAddon();
-      const host = document.createElement('div');
-      host.style.height = '100%';
-      term.loadAddon(fit);
-      term.parser.registerCsiHandler({ final: 'c' }, () => handlesPrimaryDa);
-      term.open(host);
-      return { term, fit, host };
-    }
+    let disposed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let reconnectDelay = RECONNECT_INITIAL_MS;
+    let releaseRequested = false;
+    let releaseFallbackStarted = false;
 
-    let { term, fit, host } = createTerminal();
-    containerRef.current.replaceChildren(host);
-    termRef.current = term;
-    fitRef.current = fit;
+    const surface = new TerminalSurface({
+      runtime,
+      container,
+      theme,
+      translate: () => t,
+      getSocket: () => wsRef.current,
+      sendInput: (data) => {
+        const ws = wsRef.current;
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(new TextEncoder().encode(data));
+        }
+      },
+      isActive: () => activeRef.current,
+      onProtocolMismatch: () => {
+        // The mismatch branch already released this PTY; keep release()
+        // from opening a second, release-only socket.
+        releaseRequested = true;
+      },
+    });
+    surfaceRef.current = surface;
 
-    const sendCurrentResize = () => {
-      const ws = wsRef.current;
-      if (ws?.readyState !== WebSocket.OPEN) return;
-      ws.send(
-        CONTROL_FRAME_PREFIX +
-          JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }),
-      );
-    };
-
+    const initialTerm = surface.terminal;
     requestAnimationFrame(() => {
       try {
-        fit.fit();
-        sendCurrentResize();
+        surface.fit();
+        surface.sendResize();
       } catch {
         requestAnimationFrame(() => {
-          if (termRef.current !== term) return;
+          if (surface.terminal !== initialTerm) return;
           try {
-            fit.fit();
-            sendCurrentResize();
+            surface.fit();
+            surface.sendResize();
           } catch {
             // The panel may have been removed before the retry.
           }
@@ -215,147 +208,20 @@ export function TerminalPanel({
 
     const protocols = wsProtocols();
 
-    let disposed = false;
-    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-    let reconnectDelay = RECONNECT_INITIAL_MS;
-    let lostNoticeWritten = false;
-    let resizeTimeout: ReturnType<typeof setTimeout> | undefined;
-    let releaseRequested = false;
-    let releaseFallbackStarted = false;
-    let ended = false;
-    let awaitingSnapshot = true;
-    let snapshot: { replay: boolean; handlesPrimaryDa: boolean } | undefined;
-    let restoring: ReturnType<typeof createTerminal> | undefined;
-
     function startReleaseFallback() {
       if (releaseFallbackStarted) return;
       releaseFallbackStarted = true;
       releaseTerminal(baseUrl, terminalId, cwd, availability, protocols);
     }
 
-    function sendInput(data: string) {
-      if (!activeRef.current) return;
-      const ws = wsRef.current;
-      if (ws?.readyState === WebSocket.OPEN) {
-        ws.send(new TextEncoder().encode(data));
-      }
-    }
-    let disposable = term.onData(sendInput);
-
-    function restoreSnapshot(text: string, ws: WebSocket) {
-      const next = createTerminal(snapshot!.handlesPrimaryDa);
-      const replay = snapshot!.replay;
-      snapshot = undefined;
-      awaitingSnapshot = false;
-      restoring = next;
-      next.term.resize(term.cols, term.rows);
-      // A new PTY's buffered output has never been answered. Reconnect history has.
-      const liveInput = replay ? undefined : next.term.onData(sendInput);
-      next.term.write(text, () => {
-        if (disposed || wsRef.current !== ws || restoring !== next) {
-          liveInput?.dispose();
-          return;
-        }
-        const previous = term;
-        next.term.options.theme = term.options.theme;
-        disposable.dispose();
-        ({ term, fit, host } = next);
-        termRef.current = term;
-        fitRef.current = fit;
-        disposable = liveInput ?? term.onData(sendInput);
-        restoring = undefined;
-        containerRef.current!.replaceChildren(host);
-        previous.dispose();
-        fit.fit();
-        sendCurrentResize();
-        if (activeRef.current) term.focus();
-      });
-    }
-
-    function handleControl(raw: string): boolean {
-      try {
-        const ctrl = JSON.parse(raw.slice(CONTROL_FRAME_PREFIX.length)) as {
-          type?: unknown;
-          exitCode?: unknown;
-          message?: unknown;
-          replay?: unknown;
-          handlesPrimaryDa?: unknown;
-        };
-        if (
-          ctrl.type === 'snapshot' &&
-          awaitingSnapshot &&
-          !snapshot &&
-          typeof ctrl.replay === 'boolean' &&
-          typeof ctrl.handlesPrimaryDa === 'boolean'
-        ) {
-          snapshot = {
-            replay: ctrl.replay,
-            handlesPrimaryDa: ctrl.handlesPrimaryDa,
-          };
-          return true;
-        } else if (ctrl.type === 'exit') {
-          ended = true;
-          const exitCode =
-            typeof ctrl.exitCode === 'number' ? String(ctrl.exitCode) : '?';
-          (restoring?.term ?? term).writeln(
-            `\r\n\x1b[33m[${t('terminal.notice.exited', { exitCode })}]\x1b[0m`,
-          );
-          return true;
-        } else if (ctrl.type === 'error') {
-          const message =
-            typeof ctrl.message === 'string'
-              ? ctrl.message
-              : t('terminal.notice.unknownError');
-          (restoring?.term ?? term).writeln(
-            `\r\n\x1b[31m[${t('terminal.notice.error', { message })}]\x1b[0m`,
-          );
-          return true;
-        }
-      } catch {
-        // Preserve malformed NUL-prefixed PTY output below.
-      }
-      return false;
-    }
-
-    function writeMessage(text: string) {
-      if (!text.startsWith(CONTROL_FRAME_PREFIX) || !handleControl(text)) {
-        term.write(text);
-      }
-    }
-
-    function handleMessage(event: MessageEvent, ws: WebSocket) {
-      if (disposed || wsRef.current !== ws) return;
-      if (typeof event.data === 'string') {
-        writeMessage(event.data);
-      } else {
-        const text = new TextDecoder().decode(event.data as ArrayBuffer);
-        if (snapshot) {
-          restoreSnapshot(text, ws);
-        } else if (awaitingSnapshot) {
-          ended = true;
-          releaseRequested = true;
-          ws.send(CONTROL_FRAME_PREFIX + JSON.stringify({ type: 'release' }));
-          term.writeln(`\r\n${t('terminal.notice.protocolMismatch')}`);
-          ws.close(4002, 'Terminal protocol mismatch');
-        } else {
-          (restoring?.term ?? term).write(text);
-        }
-      }
-    }
-
     const resumeController = new AbortController();
     let waitingForDaemon = false;
-    function writeReconnectNotice() {
-      if (lostNoticeWritten) return;
-      term.writeln(`\r\n\x1b[33m[${t('terminal.notice.reconnecting')}]\x1b[0m`);
-      lostNoticeWritten = true;
-    }
     function connect() {
       if (disposed) return;
       if (availability && availability.getSnapshot() !== 'available') {
         if (waitingForDaemon) return;
         waitingForDaemon = true;
-        writeReconnectNotice();
+        surface.writeReconnectNotice();
         void availability
           .waitUntilAvailable(resumeController.signal)
           .then(() => {
@@ -382,23 +248,12 @@ export function TerminalPanel({
           ws.close();
           return;
         }
-        awaitingSnapshot = true;
-        snapshot = undefined;
+        surface.armSnapshot();
         reconnectDelay = RECONNECT_INITIAL_MS;
-        lostNoticeWritten = false;
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(
-            CONTROL_FRAME_PREFIX +
-              JSON.stringify({
-                type: 'resize',
-                cols: term.cols,
-                rows: term.rows,
-              }),
-          );
-        }
+        surface.sendResize();
       };
 
-      ws.onmessage = (event) => handleMessage(event, ws);
+      ws.onmessage = (event) => surface.handleMessage(event, ws);
 
       ws.onerror = () => {
         // Errors surface through close; reconnect is handled there.
@@ -411,10 +266,9 @@ export function TerminalPanel({
           return;
         }
         if (disposed) return;
-        if (ended || NON_RETRYABLE_CLOSE_CODES.has(event.code)) return;
-        restoring?.term.dispose();
-        restoring = undefined;
-        writeReconnectNotice();
+        if (surface.ended || NON_RETRYABLE_CLOSE_CODES.has(event.code)) return;
+        surface.abortRestore();
+        surface.writeReconnectNotice();
         if (availability) await availability.check();
         if (disposed || releaseRequested) return;
         reconnectTimer = setTimeout(connect, reconnectDelay);
@@ -441,22 +295,7 @@ export function TerminalPanel({
     };
     releaseCallbacks.set(terminalId, release);
 
-    // Resize observer → send new size
-    const resizeObserver = new ResizeObserver(() => {
-      if (!fitRef.current || !termRef.current) return;
-      clearTimeout(resizeTimeout);
-      resizeTimeout = setTimeout(() => {
-        try {
-          fitRef.current?.fit();
-          sendCurrentResize();
-        } catch {
-          // Fit can throw if the terminal was disposed.
-        }
-      }, 100);
-    });
-    resizeObserver.observe(containerRef.current);
-
-    if (activeRef.current) term.focus();
+    if (activeRef.current) surface.focus();
 
     return () => {
       disposed = true;
@@ -467,47 +306,32 @@ export function TerminalPanel({
       }
       if (reconnectTimer) clearTimeout(reconnectTimer);
       cancelAnimationFrame(connectFrame);
-      clearTimeout(resizeTimeout);
-      resizeObserver.disconnect();
-      disposable.dispose();
-      restoring?.term.dispose();
+      surface.dispose();
       if (
         !releaseRequested ||
         wsRef.current?.readyState !== WebSocket.CONNECTING
       ) {
         wsRef.current?.close();
       }
-      term.dispose();
-      termRef.current = null;
-      fitRef.current = null;
+      surfaceRef.current = null;
       wsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, runtime, availability]);
 
   useEffect(() => {
-    const term = termRef.current;
+    const surface = surfaceRef.current;
     if (active) {
       try {
-        fitRef.current?.fit();
-        if (term) term.refresh(0, term.rows - 1);
-        const ws = wsRef.current;
-        if (term && ws?.readyState === WebSocket.OPEN) {
-          ws.send(
-            CONTROL_FRAME_PREFIX +
-              JSON.stringify({
-                type: 'resize',
-                cols: term.cols,
-                rows: term.rows,
-              }),
-          );
-        }
+        surface?.fit();
+        surface?.refresh();
+        surface?.sendResize();
       } catch {
         // The panel may be changing visibility while it unmounts.
       }
-      term?.focus();
+      surface?.focus();
     } else {
-      term?.blur();
+      surface?.blur();
     }
   }, [active]);
 

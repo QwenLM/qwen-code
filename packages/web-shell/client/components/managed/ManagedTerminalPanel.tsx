@@ -5,8 +5,6 @@
  */
 
 import { useEffect, useRef } from 'react';
-import type { Terminal } from '@xterm/xterm';
-import type { FitAddon } from '@xterm/addon-fit';
 import { useTheme } from '../../themeContext';
 import { useI18n } from '../../i18n';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
@@ -15,8 +13,8 @@ import {
   NON_RETRYABLE_CLOSE_CODES,
   RECONNECT_INITIAL_MS,
   RECONNECT_MAX_MS,
-  xtermTheme,
 } from '../terminal/terminal-protocol';
+import { TerminalSurface } from '../terminal/terminal-surface';
 import { useTerminalRuntime } from '../terminal/use-terminal-runtime';
 import { managedTerminalProtocols } from './managed-terminal-protocol';
 import type { ManagedAgentTerminalProvider } from './managed-agent-provider';
@@ -71,86 +69,48 @@ function ManagedTerminalSurface({
   const tRef = useRef(t);
   tRef.current = t;
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  const surfaceRef = useRef<TerminalSurface | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
-    const term = termRef.current;
-    if (term) term.options.theme = xtermTheme(theme);
+    surfaceRef.current?.setTheme(theme);
   }, [theme]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container || !runtime || runtime === 'failed') return;
-    const { Terminal, FitAddon } = runtime;
-
-    function createTerminal(handlesPrimaryDa = false) {
-      const term = new Terminal({
-        allowProposedApi: true,
-        cursorBlink: true,
-        fontSize: 13,
-        fontFamily: 'Menlo, Monaco, "Courier New", monospace',
-        theme: termRef.current?.options.theme ?? xtermTheme(theme),
-      });
-      const fit = new FitAddon();
-      const host = document.createElement('div');
-      host.style.height = '100%';
-      term.loadAddon(fit);
-      term.parser.registerCsiHandler({ final: 'c' }, () => handlesPrimaryDa);
-      term.open(host);
-      return { term, fit, host };
-    }
-
-    let { term, fit, host } = createTerminal();
-    container.replaceChildren(host);
-    termRef.current = term;
-    fitRef.current = fit;
-
-    const sendCurrentResize = () => {
-      const ws = wsRef.current;
-      if (ws?.readyState !== WebSocket.OPEN) return;
-      ws.send(
-        CONTROL_FRAME_PREFIX +
-          JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }),
-      );
-    };
 
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let reconnectDelay = RECONNECT_INITIAL_MS;
-    let resizeTimeout: ReturnType<typeof setTimeout> | undefined;
-    let ended = false;
-    let noticeWritten = false;
-    let awaitingSnapshot = true;
-    let snapshot: { replay: boolean; handlesPrimaryDa: boolean } | undefined;
-    let restoring: ReturnType<typeof createTerminal> | undefined;
     let ticketRequest: AbortController | undefined;
     let releaseRequested = false;
     let releaseDelivered = false;
     let releaseFallbackStarted = false;
     let connectStarted = false;
 
-    function writeNotice(message: string, color: '31' | '33') {
-      term.writeln(`\r\n\x1b[${color}m[${message}]\x1b[0m`);
-    }
-
-    function writeReconnectNotice() {
-      if (noticeWritten) return;
-      writeNotice(tRef.current('terminal.notice.reconnecting'), '33');
-      noticeWritten = true;
-    }
-
-    function writeLostNotice() {
-      // The lost notice is the terminal state: it must replace a stale
-      // "reconnecting" notice, not be swallowed by the shared latch. It goes
-      // to the restoring terminal when one is pending so the post-replay
-      // swap keeps it on screen instead of leaving it on the disposed one.
-      (restoring?.term ?? term).writeln(
-        `\r\n\x1b[31m[${tRef.current('terminal.notice.lost')}]\x1b[0m`,
-      );
-      noticeWritten = true;
-    }
+    const surface = new TerminalSurface({
+      runtime,
+      container,
+      theme,
+      translate: () => tRef.current,
+      getSocket: () => wsRef.current,
+      sendInput: (data) => {
+        const ws = wsRef.current;
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(new TextEncoder().encode(data));
+        }
+      },
+      allowRestoreAfterClose: true,
+      onSnapshot: () => {
+        // A delivered snapshot proves the worker is responsive; only now
+        // reset the backoff. Resetting on mere socket open would let a peer
+        // that accepts and immediately closes reconnect at the initial
+        // interval forever.
+        reconnectDelay = RECONNECT_INITIAL_MS;
+      },
+    });
+    surfaceRef.current = surface;
 
     // The worker releases a PTY only on an explicit release frame (the
     // release=1 upgrade is not forwarded by the relay), so when the live
@@ -197,7 +157,7 @@ function ManagedTerminalSurface({
     }
 
     function scheduleReconnect() {
-      if (disposed || ended) return;
+      if (disposed || surface.ended) return;
       reconnectTimer = setTimeout(() => {
         reconnectTimer = undefined;
         void connect();
@@ -205,131 +165,8 @@ function ManagedTerminalSurface({
       reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
     }
 
-    function sendInput(data: string) {
-      const ws = wsRef.current;
-      if (ws?.readyState === WebSocket.OPEN) {
-        ws.send(new TextEncoder().encode(data));
-      }
-    }
-    let disposable = term.onData(sendInput);
-
-    function restoreSnapshot(text: string, ws: WebSocket) {
-      const next = createTerminal(snapshot!.handlesPrimaryDa);
-      const replay = snapshot!.replay;
-      snapshot = undefined;
-      awaitingSnapshot = false;
-      restoring = next;
-      next.term.resize(term.cols, term.rows);
-      // A new PTY's buffered output has never been answered. Reconnect history has.
-      const liveInput = replay ? undefined : next.term.onData(sendInput);
-      next.term.write(text, () => {
-        // A null socket means no successor replaced this one: the close that
-        // produced it may be the worker's normal post-replay close (snapshot
-        // → replay → exit → 4000), whose replayed screen and exit notice must
-        // still reach the container. Only a different live socket rejects.
-        if (
-          disposed ||
-          (wsRef.current !== null && wsRef.current !== ws) ||
-          restoring !== next
-        ) {
-          liveInput?.dispose();
-          return;
-        }
-        const previous = term;
-        next.term.options.theme = term.options.theme;
-        disposable.dispose();
-        ({ term, fit, host } = next);
-        termRef.current = term;
-        fitRef.current = fit;
-        disposable = liveInput ?? term.onData(sendInput);
-        restoring = undefined;
-        containerRef.current!.replaceChildren(host);
-        previous.dispose();
-        fit.fit();
-        sendCurrentResize();
-        term.focus();
-      });
-    }
-
-    function handleControl(raw: string): boolean {
-      try {
-        const ctrl = JSON.parse(raw.slice(CONTROL_FRAME_PREFIX.length)) as {
-          type?: unknown;
-          exitCode?: unknown;
-          message?: unknown;
-          replay?: unknown;
-          handlesPrimaryDa?: unknown;
-        };
-        if (
-          ctrl.type === 'snapshot' &&
-          awaitingSnapshot &&
-          !snapshot &&
-          typeof ctrl.replay === 'boolean' &&
-          typeof ctrl.handlesPrimaryDa === 'boolean'
-        ) {
-          snapshot = {
-            replay: ctrl.replay,
-            handlesPrimaryDa: ctrl.handlesPrimaryDa,
-          };
-          // A delivered snapshot proves the worker is responsive; only now
-          // reset the backoff. Resetting on mere socket open would let a peer
-          // that accepts and immediately closes reconnect at the initial
-          // interval forever.
-          reconnectDelay = RECONNECT_INITIAL_MS;
-          return true;
-        } else if (ctrl.type === 'exit') {
-          ended = true;
-          const exitCode =
-            typeof ctrl.exitCode === 'number' ? String(ctrl.exitCode) : '?';
-          (restoring?.term ?? term).writeln(
-            `\r\n\x1b[33m[${tRef.current('terminal.notice.exited', { exitCode })}]\x1b[0m`,
-          );
-          return true;
-        } else if (ctrl.type === 'error') {
-          const message =
-            typeof ctrl.message === 'string'
-              ? ctrl.message
-              : tRef.current('terminal.notice.unknownError');
-          (restoring?.term ?? term).writeln(
-            `\r\n\x1b[31m[${tRef.current('terminal.notice.error', { message })}]\x1b[0m`,
-          );
-          return true;
-        }
-      } catch {
-        // Preserve malformed NUL-prefixed PTY output below.
-      }
-      return false;
-    }
-
-    function writeMessage(text: string) {
-      if (!text.startsWith(CONTROL_FRAME_PREFIX) || !handleControl(text)) {
-        term.write(text);
-      }
-    }
-
-    function handleMessage(event: MessageEvent, ws: WebSocket) {
-      if (disposed || wsRef.current !== ws) return;
-      if (typeof event.data === 'string') {
-        writeMessage(event.data);
-      } else {
-        const text = new TextDecoder().decode(event.data as ArrayBuffer);
-        if (snapshot) {
-          restoreSnapshot(text, ws);
-        } else if (awaitingSnapshot) {
-          ended = true;
-          ws.send(CONTROL_FRAME_PREFIX + JSON.stringify({ type: 'release' }));
-          term.writeln(
-            `\r\n${tRef.current('terminal.notice.protocolMismatch')}`,
-          );
-          ws.close(4002, 'Terminal protocol mismatch');
-        } else {
-          (restoring?.term ?? term).write(text);
-        }
-      }
-    }
-
     async function connect() {
-      if (disposed || ended) return;
+      if (disposed || surface.ended) return;
       connectStarted = true;
       const ticketRequestController = new AbortController();
       ticketRequest = ticketRequestController;
@@ -347,11 +184,11 @@ function ManagedTerminalSurface({
         if (disposed || ticketRequestController.signal.aborted) return;
         ticketRequest = undefined;
         if (admissionRefused(error)) {
-          ended = true;
-          writeLostNotice();
+          surface.ended = true;
+          surface.writeLostNotice();
           return;
         }
-        writeReconnectNotice();
+        surface.writeReconnectNotice();
         scheduleReconnect();
         return;
       }
@@ -378,21 +215,12 @@ function ManagedTerminalSurface({
           ws.close();
           return;
         }
-        awaitingSnapshot = true;
-        snapshot = undefined;
-        noticeWritten = false;
-        ws.send(
-          CONTROL_FRAME_PREFIX +
-            JSON.stringify({
-              type: 'resize',
-              cols: term.cols,
-              rows: term.rows,
-            }),
-        );
-        term.focus();
+        surface.armSnapshot();
+        surface.sendResize();
+        surface.focus();
       };
 
-      ws.onmessage = (event) => handleMessage(event, ws);
+      ws.onmessage = (event) => surface.handleMessage(event, ws);
 
       ws.onerror = () => {
         // Errors surface through close; reconnect is handled there.
@@ -415,60 +243,44 @@ function ManagedTerminalSurface({
           return;
         }
         if (disposed || wsRef.current !== null) return;
-        if (ended) return;
-        restoring?.term.dispose();
-        restoring = undefined;
+        if (surface.ended) return;
+        surface.abortRestore();
         if (event.code === 4002) {
-          ended = true;
-          writeNotice(tRef.current('terminal.notice.protocolMismatch'), '31');
+          surface.ended = true;
+          surface.writeNotice(
+            tRef.current('terminal.notice.protocolMismatch'),
+            '31',
+          );
           return;
         }
         if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
-          ended = true;
-          writeLostNotice();
+          surface.ended = true;
+          surface.writeLostNotice();
           return;
         }
-        writeReconnectNotice();
+        surface.writeReconnectNotice();
         scheduleReconnect();
       };
     }
 
     const connectFrame = requestAnimationFrame(() => {
       try {
-        fit.fit();
-        sendCurrentResize();
+        surface.fit();
+        surface.sendResize();
       } catch {
         // The dialog may close before the panel has a measurable size.
       }
       void connect();
     });
 
-    const resizeObserver = new ResizeObserver(() => {
-      if (!fitRef.current || !termRef.current) return;
-      clearTimeout(resizeTimeout);
-      resizeTimeout = setTimeout(() => {
-        try {
-          fitRef.current?.fit();
-          sendCurrentResize();
-        } catch {
-          // Fit can throw if the terminal was disposed.
-        }
-      }, 100);
-    });
-    resizeObserver.observe(container);
-
     return () => {
       disposed = true;
       ticketRequest?.abort();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       cancelAnimationFrame(connectFrame);
-      clearTimeout(resizeTimeout);
-      resizeObserver.disconnect();
-      disposable.dispose();
-      restoring?.term.dispose();
-      releaseRequested = !ended;
+      releaseRequested = !surface.ended;
       const ws = wsRef.current;
-      if (ended) {
+      if (surface.ended) {
         // The PTY already exited; there is nothing to release. A release
         // connection would re-create a fresh PTY under the reused terminal
         // id only to kill it again.
@@ -490,9 +302,8 @@ function ManagedTerminalSurface({
       }
       // A CONNECTING socket is deliberately left open: closing it would
       // abort the handshake, and its onopen delivers the release instead.
-      term.dispose();
-      termRef.current = null;
-      fitRef.current = null;
+      surface.dispose();
+      surfaceRef.current = null;
       wsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

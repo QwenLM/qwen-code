@@ -739,6 +739,32 @@ describe('TerminalPanel', () => {
     expect(ws.send).not.toHaveBeenCalled();
   });
 
+  it('does not release or close the PTY when its tab loses focus', async () => {
+    const ws = await render();
+    act(() => ws.open());
+
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          active={false}
+        />,
+      );
+    });
+    act(() => {
+      root.render(
+        <TerminalPanel terminalId="terminal:one" cwd="/workspace" active />,
+      );
+    });
+
+    // Losing focus is a visibility change, not a close: the live socket must
+    // survive the round-trip without a release frame or a reconnect.
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(ws.send).not.toHaveBeenCalledWith('\x00{"type":"release"}');
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
   it('passes a visible selection background to xterm in the light theme', async () => {
     // xterm falls back to white rgba(255,255,255,0.3) for an unset
     // selectionBackground, which blends into the white terminal background

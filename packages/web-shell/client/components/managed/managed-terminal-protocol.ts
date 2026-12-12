@@ -4,18 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export const MANAGED_TERMINAL_SUBPROTOCOL = 'qwen-ws';
-export const MANAGED_TERMINAL_BEARER_PREFIX = 'qwen-bearer.';
+import {
+  WS_AUTH_SUBPROTOCOL,
+  WS_BEARER_SUBPROTOCOL_PREFIX,
+} from '../terminal/terminal-protocol';
 
 /**
  * The ticket is already base64url. The Managed relay consumes it verbatim,
  * unlike the daemon terminal whose token is base64url-encoded here.
  */
 export function managedTerminalProtocols(ticket: string): string[] {
-  return [
-    MANAGED_TERMINAL_SUBPROTOCOL,
-    `${MANAGED_TERMINAL_BEARER_PREFIX}${ticket}`,
-  ];
+  return [WS_AUTH_SUBPROTOCOL, `${WS_BEARER_SUBPROTOCOL_PREFIX}${ticket}`];
 }
 
 let nextTerminalId = 0;
