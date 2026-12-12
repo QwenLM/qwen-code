@@ -1727,12 +1727,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.title': 'Context Usage',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': 'Used',
-  'contextUsage.accessibleUsage': (v) =>
-    `${v?.used} of ${v?.total} tokens used`,
   'contextUsage.viewDetails': 'View details',
-  'contextUsage.compactionSettings': 'Compaction settings',
-  'contextUsage.viewInConversation':
-    'Click to view the breakdown in the conversation.',
   'daemon.title': 'Daemon Status',
   'daemon.connection.title': 'Connections',
   'daemon.connection.target': 'Current target',

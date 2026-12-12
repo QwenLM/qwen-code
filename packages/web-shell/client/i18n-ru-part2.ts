@@ -672,12 +672,7 @@ export const RU_PART2: Record<
   'contextUsage.title': 'Использование контекста',
   'contextUsage.tokens': 'токены',
   'contextUsage.used': 'Использовано',
-  'contextUsage.accessibleUsage': (v) =>
-    `Использовано ${v?.used} из ${v?.total} ${ruPlural(v?.total, 'токена', 'токенов', 'токенов')}`,
   'contextUsage.viewDetails': 'Подробности',
-  'contextUsage.compactionSettings': 'Настройки сжатия',
-  'contextUsage.viewInConversation':
-    'Нажмите, чтобы открыть разбивку в разговоре.',
   'daemon.title': 'Статус daemon',
   'daemon.connection.title': 'Подключения',
   'daemon.connection.target': 'Текущая цель',

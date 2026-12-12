@@ -11,6 +11,11 @@ type TokenUsageMessage =
   | ((vars?: Record<string, string | number>) => string);
 
 export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) =>
+    `${v?.used} of ${v?.total} tokens used`,
+  'contextUsage.compactionSettings': 'Compaction settings',
+  'contextUsage.viewInConversation':
+    'Click to view the breakdown in the conversation.',
   'tokenUsage.total': 'Total tokens',
   'tokenUsage.avgLatency': 'Avg latency',
   'tokenUsage.firstToken': 'First token',
@@ -113,6 +118,9 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
+  'contextUsage.compactionSettings': '压缩设置',
+  'contextUsage.viewInConversation': '点击在对话中查看上下文组成。',
   'tokenUsage.total': '总 Token',
   'tokenUsage.avgLatency': '平均延迟',
   'tokenUsage.firstToken': '首 token',
@@ -209,6 +217,11 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) =>
+    `Использовано ${v?.used} из ${v?.total} ${ruPlural(v?.total, 'токена', 'токенов', 'токенов')}`,
+  'contextUsage.compactionSettings': 'Настройки сжатия',
+  'contextUsage.viewInConversation':
+    'Нажмите, чтобы открыть разбивку в разговоре.',
   'tokenUsage.total': 'Всего токенов',
   'tokenUsage.avgLatency': 'Средняя задержка',
   'tokenUsage.firstToken': 'Первый токен',
@@ -311,6 +324,10 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) =>
+    `تم استخدام ${v?.['used'] ?? 0} من أصل ${v?.['total'] ?? 0} رمز`,
+  'contextUsage.compactionSettings': 'إعدادات الضغط',
+  'contextUsage.viewInConversation': 'انقر لعرض التفصيل في المحادثة.',
   'tokenUsage.total': 'إجمالي الرموز',
   'tokenUsage.avgLatency': 'متوسط الكمون',
   'tokenUsage.firstToken': 'أول رمز',
