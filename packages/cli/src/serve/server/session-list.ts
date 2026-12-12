@@ -940,22 +940,27 @@ async function enrichPrSidecars(
   }
 }
 
-function toSummary(item: {
-  sessionId: string;
-  cwd: string;
-  startTime: string;
-  mtime: number;
-  prompt: string;
-  customTitle?: string;
-  titleSource?: 'manual' | 'auto';
-  parentSessionId?: string;
-  sourceType?: string;
-  sourceId?: string;
-  isArchived?: boolean;
-}): BridgeSessionSummary {
+function toSummary(
+  item: {
+    sessionId: string;
+    startTime: string;
+    mtime: number;
+    prompt: string;
+    customTitle?: string;
+    titleSource?: 'manual' | 'auto';
+    parentSessionId?: string;
+    sourceType?: string;
+    sourceId?: string;
+    isArchived?: boolean;
+  },
+  workspaceCwd: string,
+): BridgeSessionSummary {
   return {
     sessionId: item.sessionId,
-    workspaceCwd: item.cwd,
+    // Report the owning registered workspace rather than the transcript's
+    // recorded `cwd`: worktree sessions record their checkout path, which is
+    // not a registered workspace and is rejected by session load/restore.
+    workspaceCwd,
     createdAt: item.startTime,
     updatedAt: new Date(item.mtime).toISOString(),
     displayName: item.customTitle || item.prompt,
@@ -1495,6 +1500,7 @@ function compareStorageMeta(
 
 async function refreshPersistedCatalogFiles(
   sessionService: SessionService,
+  workspaceCwd: string,
   archiveState: SessionArchiveState,
   filenames: ReadonlySet<string>,
   current: PersistedSessionListSnapshot,
@@ -1568,7 +1574,7 @@ async function refreshPersistedCatalogFiles(
           updates.set(fileId, null);
         } else {
           updates.set(fileId, {
-            summary: toSummary(item),
+            summary: toSummary(item, workspaceCwd),
             meta: {
               mtimeMs: item.mtime,
               fileName: path.basename(item.filePath),
@@ -1667,6 +1673,7 @@ async function refreshPersistedCatalogFiles(
 
 async function loadAllPersistedSummaries(
   sessionService: SessionService,
+  workspaceCwd: string,
   archiveState: SessionArchiveState,
   signal: AbortSignal,
 ): Promise<PersistedSessionListSnapshot> {
@@ -1700,7 +1707,7 @@ async function loadAllPersistedSummaries(
     }
     const remaining = MAX_ORGANIZED_SESSIONS - sessions.length;
     for (const item of page.items.slice(0, remaining)) {
-      const summary = toSummary(item);
+      const summary = toSummary(item, workspaceCwd);
       sessions.push(summary);
       storageMetaById.set(summary.sessionId, {
         mtimeMs: item.mtime,
@@ -1760,7 +1767,12 @@ async function listAllPersistedSummaries(
   const lookup = await persistedSessionListCache.lookup(
     scope,
     (loadSignal) =>
-      loadAllPersistedSummaries(sessionService, archiveState, loadSignal),
+      loadAllPersistedSummaries(
+        sessionService,
+        workspaceCwd,
+        archiveState,
+        loadSignal,
+      ),
     {
       signal,
       watchDir: sessionService.getChatsDirForArchiveState(archiveState),
@@ -1768,6 +1780,7 @@ async function listAllPersistedSummaries(
       refreshFiles: (filenames, current, refreshSignal) =>
         refreshPersistedCatalogFiles(
           sessionService,
+          workspaceCwd,
           archiveState,
           filenames,
           current,
@@ -3104,7 +3117,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
   const bySessionId = new Map<string, BridgeSessionSummary>();
 
   for (const item of persisted.items) {
-    bySessionId.set(item.sessionId, toSummary(item));
+    bySessionId.set(item.sessionId, toSummary(item, workspaceCwd));
   }
 
   await enrichPersistedSummariesSidecars(
@@ -3286,7 +3299,7 @@ export async function searchWorkspaceSessionsForResponse(
         bySessionId.set(
           hit.sessionId,
           applyOrganization(
-            toSummary(item),
+            toSummary(item, workspaceCwd),
             organizationSnapshot.sessions.get(hit.sessionId),
           ),
         );
