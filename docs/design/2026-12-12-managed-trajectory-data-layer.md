@@ -83,7 +83,17 @@ as "not recorded", never as zero or fabricated rows.
   infrastructure, out of S2 scope, reported to the coordinator.
 - **No model-round granularity in live events.** Managed live events describe
   turns and tool calls, not individual model requests; the adapter therefore
-  emits no `executionLifecycle` (request) frames.
+  emits no `executionLifecycle` (request) frames. Consumers must not
+  synthesize request rows by time-joining statistics `recent` samples onto
+  transcript events: samples carry no turn identity, and such joins
+  misattribute measurements across concurrent rounds (main/hook/compression
+  and subagent requests interleave).
+- **Tool duration is executor-measured only.** The wall-clock span between
+  the recorded `tool_started`/`tool_completed` event timestamps is not a
+  measurement — it includes admission and queueing wait — and must not be
+  presented as execution duration. The history client and live settlement
+  carry `measurements.executionDurationMs` from the activity projection
+  instead; where no measurement exists the timing stays absent.
 - **Tool execution start is not recorded.** `requestedAt` is admission time,
   not execution start; historical tool timing frames omit `startedAt`. Live
   ended frames combine the observed `tool_started` timestamp with the

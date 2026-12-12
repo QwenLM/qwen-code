@@ -74,7 +74,14 @@ S2 不碰 UI 文件（`App.tsx`、`ArtifactPanel.tsx`、`ManagedSessionsPage.tsx
   `turnId`）。完整对齐需要改摄入保留策略，或为 `model.attempt` 用量资源新增
   日志读取 API——属于新基础设施，超出 S2 范围，已上报协调者。
 - **实时事件没有模型轮粒度。** Managed 实时事件描述的是轮次与工具调用，不是
-  单次模型请求；因此适配器不发 `executionLifecycle`（请求）帧。
+  单次模型请求；因此适配器不发 `executionLifecycle`（请求）帧。消费方不得
+  把统计 `recent` 样本按时间 join 到转录事件来合成请求行：样本不带轮次身份，
+  这种 join 会在并发轮次（main/hook/compression 与子代理请求交错）之间错误
+  归因测量。
+- **工具时长只认执行器实测。** 记录的 `tool_started`/`tool_completed` 事件
+  时间戳之间的墙钟差不是测量——它包含准入与排队等待——不得当作执行时长
+  展示。历史 client 与实时落定携带的是活动投影的
+  `measurements.executionDurationMs`；没有测量时计时保持缺失。
 - **工具执行起点没有记录。** `requestedAt` 是准入时刻而非执行起点；历史工具
   计时帧省略 `startedAt`。实时 ended 帧只在「观测到的 `tool_started` 时间戳 +
   执行器实测时长」两者齐备时才组合发出。
