@@ -318,12 +318,13 @@ export const RU_PART2: Record<
     'Здесь можно отправлять сообщения и открывать сеансы только в текущем рабочем пространстве.',
   'send.remoteSessionUnavailable': (v) =>
     `Этот подсеанс выполняется на связанном демоне «${v?.['name'] ?? ''}». Подключите этот браузер к этому демону, чтобы открыть его.`,
-  'send.missingMessage':
-    'Добавьте сообщение после параметров: /send [--workspace <имя>] [--session-id <id>] <сообщение>',
+  'send.daemonUnavailable':
+    'Чтобы использовать /send --daemon, обновите Web Shell, SDK и демон отправителя.',
+  'send.missingMessage': 'Добавьте сообщение после параметров /send.',
   'send.missingValue': (v) => `Для ${v?.option ?? ''} нужно значение`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} указан дважды`,
-  'send.option.workspace':
-    'Рабочее пространство для отправки (по умолчанию текущее)',
+  'send.option.daemon': 'Имя связанного демона (требуется --workspace)',
+  'send.option.workspace': 'Рабочее пространство для отправки',
   'send.option.sessionId': 'Сеанс для отправки (по умолчанию новый)',
   'at.category.mcpResources': 'Ресурсы MCP',
   'at.category.mcpResources.description': 'Ссылаться на ресурсы сервера MCP',

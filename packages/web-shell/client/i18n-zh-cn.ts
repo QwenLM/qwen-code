@@ -1393,11 +1393,13 @@ export const ZH: Messages = {
   'send.workspaceLocked': '此视图只能向当前工作区发送消息并打开其中的会话。',
   'send.remoteSessionUnavailable': (v) =>
     `这个子会话运行在关联的 daemon「${v?.['name'] ?? ''}」上。请先把这个浏览器连接到该 daemon，再打开它。`,
-  'send.missingMessage':
-    '请在选项后写上消息：/send [--workspace <名称>] [--session-id <id>] <消息>',
+  'send.daemonUnavailable':
+    '请先升级 Web Shell、SDK 和发起端 daemon，再使用 /send --daemon。',
+  'send.missingMessage': '请在 /send 选项后写上消息。',
   'send.missingValue': (v) => `${v?.option ?? ''} 缺少值`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} 重复了`,
-  'send.option.workspace': '发送到哪个 workspace（默认当前）',
+  'send.option.daemon': '已关联的 daemon 名称（需指定 --workspace）',
+  'send.option.workspace': '目标工作区',
   'send.option.sessionId': '发送到哪个会话（默认新建）',
   'at.category.mcpResources': 'MCP 资源',
   'at.category.mcpResources.description': '引用 MCP server 资源',

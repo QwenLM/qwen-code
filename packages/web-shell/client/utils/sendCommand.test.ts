@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseSendCommand } from './sendCommand';
+import { getSendWorkspace, parseSendCommand } from './sendCommand';
 
 describe('parseSendCommand', () => {
   it('takes everything after the options as the message', () => {
@@ -34,9 +34,44 @@ describe('parseSendCommand', () => {
   });
 
   it('treats options after the message as message text', () => {
-    expect(parseSendCommand('fix --workspace flag parsing')).toEqual({
+    expect(parseSendCommand('fix --workspace and --daemon parsing')).toEqual({
       ok: true,
-      message: 'fix --workspace flag parsing',
+      message: 'fix --workspace and --daemon parsing',
+    });
+  });
+
+  it('reads a linked target without treating it as a local workspace', () => {
+    const args = '--workspace "/work/my repo" --daemon=peer --session-id=x1 go';
+    expect(parseSendCommand(args)).toEqual({
+      ok: true,
+      daemon: 'peer',
+      workspace: '/work/my repo',
+      sessionId: 'x1',
+      message: 'go',
+    });
+    expect(getSendWorkspace(args)).toBeNull();
+    expect(getSendWorkspace('--workspace a --daemon ')).toBeNull();
+  });
+
+  it.each([
+    ['--daemon peer go', '--workspace'],
+    ['--daemon peer --workspace --session-id id go', '--workspace'],
+    ['--daemon --workspace a go', '--daemon'],
+    ['--daemon="" --workspace a go', '--daemon'],
+    ['--session-id --daemon peer --workspace a go', '--session-id'],
+  ])('rejects a missing value in %s', (args, option) => {
+    expect(parseSendCommand(args)).toEqual({
+      ok: false,
+      error: 'missing-value',
+      option,
+    });
+  });
+
+  it('rejects two daemon options', () => {
+    expect(parseSendCommand('--daemon a --daemon b --workspace x go')).toEqual({
+      ok: false,
+      error: 'duplicate-option',
+      option: '--daemon',
     });
   });
 

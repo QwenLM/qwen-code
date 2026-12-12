@@ -2,7 +2,7 @@ import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { workspaceLabel } from './workspace';
 
 /**
- * `/send [--workspace <name|path|id>] [--session-id <id>] <message>`.
+ * `/send [[--daemon <link>] --workspace <name|path|id>] [--session-id <id>] <message>`.
  *
  * Options come first; everything after them is the message, newlines
  * included. A value may be quoted ("…" or '…') when it holds spaces, and
@@ -10,15 +10,34 @@ import { workspaceLabel } from './workspace';
  * session; without `--workspace` it goes to the current workspace.
  */
 export type SendCommandParse =
-  | { ok: true; workspace?: string; sessionId?: string; message: string }
+  | {
+      ok: true;
+      daemon?: string;
+      workspace?: string;
+      sessionId?: string;
+      message: string;
+    }
   | {
       ok: false;
       error: 'missing-message' | 'missing-value' | 'duplicate-option';
       option?: string;
     };
 
-export const SEND_COMMAND_OPTIONS = ['--workspace', '--session-id'] as const;
+export const SEND_COMMAND_OPTIONS = [
+  '--workspace',
+  '--session-id',
+  '--daemon',
+] as const;
 type SendOption = (typeof SEND_COMMAND_OPTIONS)[number];
+
+function optionAt(args: string, pos: number) {
+  return SEND_COMMAND_OPTIONS.find(
+    (name) =>
+      args.startsWith(name, pos) &&
+      (pos + name.length === args.length ||
+        /[\s=]/.test(args[pos + name.length]!)),
+  );
+}
 
 function readValue(
   text: string,
@@ -43,12 +62,7 @@ function readSendOptions(args: string): {
   let pos = 0;
   for (;;) {
     while (pos < args.length && /\s/.test(args[pos]!)) pos += 1;
-    const option = SEND_COMMAND_OPTIONS.find(
-      (name) =>
-        args.startsWith(name, pos) &&
-        (pos + name.length === args.length ||
-          /[\s=]/.test(args[pos + name.length]!)),
-    );
+    const option = optionAt(args, pos);
     if (!option) break;
     if (values[option] !== undefined) {
       return {
@@ -64,7 +78,7 @@ function readSendOptions(args: string): {
       while (pos < args.length && /[^\S\n]/.test(args[pos]!)) pos += 1;
     }
     const read = readValue(args, pos);
-    if (!read || !read.value.trim()) {
+    if (!read || !read.value.trim() || optionAt(args, pos)) {
       return {
         values,
         pos,
@@ -77,17 +91,24 @@ function readSendOptions(args: string): {
   return { values, pos };
 }
 
-export function getSendWorkspace(args: string): string | undefined {
-  return readSendOptions(args).values['--workspace'];
+/** A linked send has no local workspace to complete, even for the same path. */
+export function getSendWorkspace(args: string): string | undefined | null {
+  const { values, error } = readSendOptions(args);
+  if (values['--daemon'] || error?.option === '--daemon') return null;
+  return values['--workspace'];
 }
 
 export function parseSendCommand(args: string): SendCommandParse {
   const { values, pos, error } = readSendOptions(args);
   if (error) return error;
+  if (values['--daemon'] && !values['--workspace']) {
+    return { ok: false, error: 'missing-value', option: '--workspace' };
+  }
   const message = args.slice(pos).trim();
   if (!message) return { ok: false, error: 'missing-message' };
   return {
     ok: true,
+    ...(values['--daemon'] ? { daemon: values['--daemon'] } : {}),
     ...(values['--workspace'] ? { workspace: values['--workspace'] } : {}),
     ...(values['--session-id'] ? { sessionId: values['--session-id'] } : {}),
     message,

@@ -219,6 +219,25 @@ describe('resolving a workspace on a linked daemon', () => {
 });
 
 describe('following a launch on a linked daemon', () => {
+  it('refuses a new session accepted in a different workspace without retrying', async () => {
+    const link = await serve((_req, res) => {
+      res.end(
+        sse('accepted', {
+          ...BINDING,
+          workspaceId: 'other',
+          sessionId: 'child',
+        }),
+      );
+    });
+    const { events, error } = await launch(link);
+    expect(events).toEqual([]);
+    expect(error).toMatchObject({
+      code: 'invalid_response',
+      mayHaveStarted: true,
+    });
+    expect(link.requests).toHaveLength(1);
+  });
+
   it.each([
     { sessionId: randomUUID() },
     { sessionId: undefined },

@@ -14,6 +14,7 @@ export interface SendCompletionChoice {
 }
 
 export interface SendCompletionSources {
+  allowDaemon?: boolean;
   /** `--workspace` choices; `value` is what the command resolves to `cwd`. */
   workspaces: ReadonlyArray<SendCompletionChoice & { cwd: string }>;
   /** The workspace `/send` targets without `--workspace`. */
@@ -74,6 +75,8 @@ export function createSendArgumentCompleter(
     }
 
     let choices: readonly SendCompletionChoice[] | undefined;
+    if (pending && (pending === '--daemon' || used.has('--daemon')))
+      return null;
     if (pending === '--workspace') {
       choices = sources.workspaces;
     } else if (pending === '--session-id') {
@@ -85,13 +88,14 @@ export function createSendArgumentCompleter(
       choices = sources.sessionsFor(cwd);
     } else {
       if (typed && !typed.startsWith('-')) return null;
-      choices = SEND_COMMAND_OPTIONS.filter((option) => !used.has(option)).map(
-        (option) => ({
-          value: option,
-          label: option,
-          detail: sources.optionDetail(option),
-        }),
-      );
+      choices = SEND_COMMAND_OPTIONS.filter(
+        (option) =>
+          !used.has(option) && (option !== '--daemon' || sources.allowDaemon),
+      ).map((option) => ({
+        value: option,
+        label: option,
+        detail: sources.optionDetail(option),
+      }));
     }
     if (!choices) return null;
 

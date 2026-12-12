@@ -1900,7 +1900,9 @@ export interface DaemonForkSessionResult {
  */
 export interface SendToSubSessionRequest {
   prompt: string;
-  /** Registered workspace path or id; absent means the session's own. */
+  /** Configured link name on the caller's daemon. Requires `workspace`. */
+  daemon?: string;
+  /** Workspace path or id on the target daemon. Defaults to the caller's only for local sends. */
   workspace?: string;
   /** Any other active session, to send to instead of starting one. */
   targetSessionId?: string;
@@ -1910,8 +1912,12 @@ export interface DaemonSubSessionSendResult {
   sessionId: string;
   /** Set when the target runs in another workspace. */
   workspaceCwd?: string;
-  /** The completion's task id, set for a follow-up. */
+  /** The completion's task id, set for a follow-up or linked launch. */
   taskId?: string;
+  /** Linked targets are identified on that daemon, even when paths match. */
+  daemonLink?: string;
+  workspaceId?: string;
+  workspaceGeneration?: string;
 }
 
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */

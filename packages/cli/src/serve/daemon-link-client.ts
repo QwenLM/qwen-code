@@ -281,6 +281,28 @@ export async function resolveLinkedWorkspace(
   };
 }
 
+function matchesLaunch(
+  request: LinkedLaunchRequest,
+  event: LinkedLaunchEvent | undefined,
+): boolean {
+  if (
+    event?.type !== 'accepted' ||
+    event.workspaceId !== request.workspaceId ||
+    event.workspaceCwd !== request.workspaceCwd ||
+    event.workspaceGeneration !== request.workspaceGeneration
+  )
+    return false;
+  if (request.sessionId === undefined) return true;
+  const sessionId = normalizeSessionIdForLookup(request.sessionId);
+  const prefix = `${sessionId}:`;
+  return (
+    event.sessionId === sessionId &&
+    event.taskId?.startsWith(prefix) === true &&
+    parseCallerSuppliedSessionId(event.taskId.slice(prefix.length)).kind ===
+      'valid'
+  );
+}
+
 function parseEvent(
   link: DaemonLink,
   name: string,
@@ -471,33 +493,19 @@ export async function streamLinkedLaunch(
           if (field === 'event') name = value;
           else if (field === 'data') data.push(value);
         }
-        const followUpId = name === 'accepted' ? request.sessionId : undefined;
-        if (data.length === 0 && followUpId === undefined) continue;
+        if (data.length === 0 && name !== 'accepted') continue;
         const event = parseEvent(link, name, data.join('\n'));
         if (event instanceof DaemonLinkError) {
           await reader.cancel().catch(() => undefined);
           throw event;
         }
-        if (followUpId !== undefined) {
-          const sessionId = normalizeSessionIdForLookup(followUpId);
-          const prefix = `${sessionId}:`;
-          if (
-            event?.type !== 'accepted' ||
-            event.sessionId !== sessionId ||
-            event.workspaceId !== request.workspaceId ||
-            event.workspaceCwd !== request.workspaceCwd ||
-            event.workspaceGeneration !== request.workspaceGeneration ||
-            !event.taskId?.startsWith(prefix) ||
-            parseCallerSuppliedSessionId(event.taskId.slice(prefix.length))
-              .kind !== 'valid'
-          ) {
-            await reader.cancel().catch(() => undefined);
-            throw new DaemonLinkError(
-              `Daemon "${link.name}" sent an invalid follow-up receipt.`,
-              'invalid_response',
-              true,
-            );
-          }
+        if (name === 'accepted' && !matchesLaunch(request, event)) {
+          await reader.cancel().catch(() => undefined);
+          throw new DaemonLinkError(
+            `Daemon "${link.name}" sent an invalid launch receipt.`,
+            'invalid_response',
+            true,
+          );
         }
         if (!event) continue;
         onEvent(event);

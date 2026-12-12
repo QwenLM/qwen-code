@@ -927,6 +927,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_source_metadata',
   'session_side_task',
   'session_sub_session_send',
+  'session_sub_session_send_daemon',
   'session_prompt',
   'session_references',
   'session_turn_status',
@@ -36496,6 +36497,18 @@ describe('createServeApp', () => {
 
     it.each([
       [{}, 'invalid_sub_session_prompt'],
+      [{ prompt: 'p', daemon: null }, 'invalid_sub_session_daemon'],
+      [{ prompt: 'p', daemon: 'bad link' }, 'invalid_sub_session_daemon'],
+      [{ prompt: 'p', daemon: 'devbox' }, 'invalid_sub_session_workspace'],
+      [
+        {
+          prompt: 'p',
+          daemon: 'devbox',
+          workspace: 'repo',
+          targetSessionId: 'bad',
+        },
+        'invalid_sub_session_target',
+      ],
       [{ prompt: '   ' }, 'invalid_sub_session_prompt'],
       [{ prompt: 'p', workspace: 'a\nb' }, 'invalid_sub_session_workspace'],
       [{ prompt: 'p', workspace: 7 }, 'invalid_sub_session_workspace'],

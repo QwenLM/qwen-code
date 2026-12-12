@@ -52,6 +52,14 @@ describe('send argument completion', () => {
     ]);
   });
 
+  it('never offers local workspaces or sessions for a linked send', () => {
+    expect(complete('/send --daemon peer --workspace ')).toBeNull();
+    expect(complete('/send --daemon peer --session-id ')).toBeNull();
+    expect(
+      complete('/send --workspace web --daemon peer --session-id '),
+    ).toBeNull();
+  });
+
   it("offers the chosen workspace's sessions, or the current one's", () => {
     expect(applies('/send --workspace Backend --session-id ')).toEqual([
       '/send --workspace Backend --session-id kid-1 ',

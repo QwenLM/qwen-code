@@ -10,6 +10,7 @@ import { SessionService } from '@qwen-code/qwen-code-core/services/sessionServic
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { makeFakeBridge } from './__tests__/create-sub-session-fakes.js';
 import { createSubSessionLauncher } from './create-sub-session.js';
+import * as linkClient from './daemon-link-client.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
 
 describe('linked follow-up ownership', () => {
@@ -19,6 +20,111 @@ describe('linked follow-up ownership', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('keeps a person’s send on the caller while using ordinary delegation on the target', async () => {
+    const fake = makeFakeBridge({
+      approvalModes: { caller: 'default' },
+      restoredCallerParents: { caller: 'parent' },
+    });
+    const link = {
+      name: 'devbox',
+      url: 'https://devbox.example',
+      secret: 'test',
+      createdAt: '',
+    };
+    const binding = {
+      workspaceId: 'b',
+      workspaceGeneration: 'gen-b',
+      workspaceCwd,
+    };
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: workspaceCwd,
+      isTrusted: () => true,
+      readDaemonLinks: () => [link],
+    });
+    const sessionId = randomUUID();
+    const taskId = `${sessionId}:${randomUUID()}`;
+    const info = {
+      callerSessionId: 'caller',
+      prompt: 'please <check>',
+      daemon: link.name,
+      workspace: 'b',
+      sessionId,
+    };
+    const resolve = vi
+      .spyOn(linkClient, 'resolveLinkedWorkspace')
+      .mockResolvedValue(binding);
+    const stream = vi
+      .spyOn(linkClient, 'streamLinkedLaunch')
+      .mockImplementation(async (_link, _request, emit) => {
+        emit({ type: 'accepted', ...binding, sessionId, taskId });
+        emit({ type: 'waiting', waitingForInput: true });
+        expect(launcher.listOutgoing('caller')).toMatchObject([
+          {
+            id: taskId,
+            daemonLink: link.name,
+            ...binding,
+            byPerson: true,
+            waitingForInput: true,
+          },
+        ]);
+        emit({
+          type: 'completion',
+          notification: {
+            status: 'completed',
+            modelText:
+              '<task-notification><result>done</result></task-notification>',
+          },
+        });
+        emit({ type: 'settled', status: 'completed' });
+      });
+    await expect(
+      launcher.launch({
+        ...info,
+        completion: 'sent',
+        workspaceGeneration: 'gen-b',
+      }),
+    ).rejects.toThrow('nesting');
+    expect(resolve).not.toHaveBeenCalled();
+    await expect(launcher.launchForPerson(info)).resolves.toEqual({
+      ...binding,
+      daemonLink: link.name,
+      sessionId,
+      taskId,
+    });
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(stream.mock.calls[0]?.[1]).toEqual({
+      ...binding,
+      prompt: info.prompt,
+      callerSessionId: 'caller',
+      callerWorkspaceCwd: workspaceCwd,
+      completion: 'sent',
+      sessionId,
+      approvalMode: 'default',
+    });
+    expect(fake.externalRecords).toMatchObject([
+      {
+        request: {
+          recordKey: `send:${taskId}`,
+          modelText: expect.stringContaining('daemon="devbox"'),
+          payload: { sentTo: { sessionId, title: 'devbox · please <check>' } },
+        },
+      },
+    ]);
+    await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
+    const { notification } = fake.notifications[0]!;
+    expect(notification.taskId).toBe(taskId);
+    expect(notification.displayText).toContain('qwen-remote-session://devbox/');
+    expect(notification.modelText).toContain(
+      '<message>please &lt;check&gt;</message>',
+    );
+    expect(notification.modelText).toContain('<result>done</result>');
+    expect(notification).not.toHaveProperty('fromSession');
+    expect(launcher.listOutgoing('caller')).toMatchObject([
+      { status: 'completed', waitingForInput: false },
+    ]);
   });
 
   it.each([
