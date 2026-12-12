@@ -7,6 +7,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import * as path from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { comparableBridgeOptions } from '@qwen-code/serve/support/test-utils/bridge-options.js';
 import {
@@ -1066,5 +1068,80 @@ describe('createServeApp load admission with injected workspace registry', () =>
     const { getServeAppLifecycle } = await import('./serve-app-lifecycle.js');
     await getServeAppLifecycle(app).close();
     expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('never refuses POST /session because the disk monitor reports critical', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440042';
+    const bridge = makeBridge();
+    const spawnOrAttach = vi.mocked(bridge.spawnOrAttach);
+    const workspace = mkdtempSync(path.join(tmpdir(), 'qwen-disk-admission-'));
+    spawnOrAttach.mockResolvedValue({
+      sessionId,
+      workspaceCwd: workspace,
+      attached: false,
+    });
+    // Shared by both assertions, so the premise cannot silently go missing:
+    // this snapshot must be visible on /daemon/status before the POST matters.
+    const diskSnapshot = {
+      enabled: true,
+      level: 'critical' as const,
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [],
+    };
+    let closeApp: (() => Promise<void>) | undefined;
+    try {
+      const { createServeApp } = await import('./server.js');
+      const app = createServeApp(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          workspace,
+        } as Parameters<typeof createServeApp>[0],
+        () => 0,
+        {
+          bridge,
+          getDiskSpaceSnapshot: () => diskSnapshot,
+          // Enabled, not overloaded: admission's load check executes for real.
+          getLoadAdmissionSnapshot: () => ({
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.2,
+            eventLoopLagP99Ms: 12,
+            sampledAtMs: 1_700_000_000_000,
+          }),
+        },
+      );
+      const { getServeAppLifecycle } = await import('./serve-app-lifecycle.js');
+      const lifecycle = getServeAppLifecycle(app);
+      closeApp = () => lifecycle.close();
+
+      const status = await request(app)
+        .get('/daemon/status?detail=summary')
+        .set('Host', '127.0.0.1:0');
+      expect(status.body.runtime.diskSpace.level).toBe('critical');
+      expect(status.body.runtime.loadAdmission.enabled).toBe(true);
+      expect(status.body.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'daemon_disk_critical' }),
+        ]),
+      );
+
+      const created = await request(app)
+        .post('/session')
+        .set('Host', '127.0.0.1:0')
+        .send({});
+      // The critical snapshot reaches the status monitor, but admission is a
+      // separate load-only concern: disk pressure must stay advisory at the
+      // producer too, not only in the sidebar's enabled New Session button.
+      expect(created.body.code).not.toBe('system_overloaded');
+      expect(created.body.code).not.toBe('daemon_disk_critical');
+      expect(created.status).toBe(200);
+      expect(created.body.sessionId).toBe(sessionId);
+      expect(spawnOrAttach).toHaveBeenCalledTimes(1);
+    } finally {
+      await closeApp?.();
+      rmSync(workspace, { recursive: true, force: true });
+    }
   });
 });

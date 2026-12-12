@@ -24,7 +24,7 @@ import {
   useVimModeState,
 } from '../contexts/VimModeContext.js';
 import type { OpenTuiComposerHandle } from './input-submission.js';
-import type { VoiceStreamCallbacks } from '../voice/voice-stream-session.js';
+import type { VoiceStreamCallbacks } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 
 const mocks = vi.hoisted(() => {
   const handlers = new Set<(key: KeyEvent) => void>();
@@ -213,14 +213,17 @@ vi.mock('../utils/clipboardUtils.js', () => ({
     throw new Error('Unexpected clipboard write');
   },
 }));
-vi.mock('../voice/voice-stream-session.js', () => ({
+vi.mock('@qwen-code/serve/support/ui/voice/voice-stream-session.js', () => ({
   openVoiceStream: () => {
     throw new Error('Unexpected streaming transport in batch voice test');
   },
 }));
-vi.mock('../voice/qwen-asr-realtime-session.js', () => ({
-  openQwenAsrRealtimeStream: mocks.stream,
-}));
+vi.mock(
+  '@qwen-code/serve/support/ui/voice/qwen-asr-realtime-session.js',
+  () => ({
+    openQwenAsrRealtimeStream: mocks.stream,
+  }),
+);
 vi.mock('../hooks/useShellHistory.js', () => {
   const history: string[] = [];
   return {

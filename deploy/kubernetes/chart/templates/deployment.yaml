@@ -1,5 +1,6 @@
 {{- $internalTlsEnabled := include "managed-agent.internalTlsEnabled" . -}}
 {{- $internalOrigin := include "managed-agent.internalOrigin" . -}}
+{{- $eventTransportEnabled := include "managed-agent.eventTransportEnabled" . -}}
 {{- $secret := include "managed-agent.secret" . -}}
 {{- $rawReplicas := .Values.server.replicas -}}
 {{- if not (or (kindIs "int" $rawReplicas) (kindIs "int64" $rawReplicas) (kindIs "float64" $rawReplicas)) -}}
@@ -127,6 +128,41 @@ spec:
               value: 'true'
             - name: QWEN_MANAGED_AGENT_WAKE_DISPATCH_ENABLED
               value: 'true'
+            {{- if $eventTransportEnabled }}
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_ENABLED
+              value: 'true'
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_ENDPOINTS
+              value: {{ default "" .Values.eventTransport.endpoints | toString | trim | quote }}
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_TOPIC
+              value: {{ default "" .Values.eventTransport.topic | toString | trim | quote }}
+            {{- $eventTransportNamespace := default "" .Values.eventTransport.namespace | toString | trim }}
+            {{- if $eventTransportNamespace }}
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_NAMESPACE
+              value: {{ $eventTransportNamespace | quote }}
+            {{- end }}
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_SSL_ENABLED
+              value: {{ .Values.eventTransport.sslEnabled | quote }}
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_CAPABILITY_PROBE_GROUP
+              value: {{ default "" .Values.eventTransport.capabilityProbeGroup | toString | trim | quote }}
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_LITE_TOPIC
+              value: {{ default "" .Values.eventTransport.wakeBootstrapLiteTopic | toString | trim | quote }}
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_GROUP
+              value: {{ default "" .Values.eventTransport.wakeBootstrapGroup | toString | trim | quote }}
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_OWNER_GROUP
+              value: {{ default "" .Values.eventTransport.ownerGroup | toString | trim | quote }}
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_OWNER_RECONCILE_INTERVAL
+              value: {{ default "" .Values.eventTransport.ownerReconcileInterval | toString | trim | quote }}
+            {{- $eventTransportSecret := default "" .Values.eventTransport.existingSecret | toString | trim }}
+            {{- if $eventTransportSecret }}
+            {{- range $env, $key := dict "QWEN_MANAGED_AGENT_EVENT_TRANSPORT_ACCESS_KEY" "access-key" "QWEN_MANAGED_AGENT_EVENT_TRANSPORT_SECRET_KEY" "secret-key" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $eventTransportSecret | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             - name: QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED
               value: {{ .Values.runtime.enabled | quote }}
             - name: QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED

@@ -21,6 +21,13 @@ export const RU_PART4: Record<
   'sidebar.loadFailed':
     'Не удалось загрузить сессии. Нажмите, чтобы повторить.',
   'sidebar.renameFailed': 'Не удалось переименовать сессию',
+  'sidebar.renameAiSuggest': 'Сгенерировать название с ИИ',
+  'sidebar.renameAiSuggesting': 'Генерация названия…',
+  'sidebar.renameAiSuggestEmpty':
+    'Недостаточно сообщений для генерации названия',
+  'sidebar.renameAiSuggestTooLarge':
+    'История слишком велика для генерации названия',
+  'sidebar.renameAiSuggestFailed': 'Не удалось сгенерировать название',
   'sidebar.deleteFailed': 'Не удалось удалить сессию',
   'sidebar.newSessionFailed': 'Не удалось создать новую сессию',
   'sidebar.switchFailed': 'Не удалось переключить сессию',
@@ -146,6 +153,9 @@ export const RU_PART4: Record<
   'queue.insertTip': 'Вставить в текущий ход',
   'queue.insertCommandDisabled': 'Команды нельзя вставить в середине хода',
   'queue.sendNow': 'Отправить сейчас',
+  'queue.sendAll': 'Отправить все',
+  'queue.thisTurn': 'Этот ход',
+  'queue.midTurnCount': (v) => `В очереди на этот ход: ${v?.count}`,
   'queue.sendNowTip':
     'Отправить сообщения из очереди сейчас. Текущий ответ или вызов инструмента может прерваться. Команды оболочки с поддержкой фонового режима продолжат работу в фоне.',
   'queue.sendNowFailed': 'Не удалось немедленно отправить сообщения из очереди',

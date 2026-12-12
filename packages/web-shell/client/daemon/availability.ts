@@ -281,6 +281,12 @@ export class DaemonAvailability implements ServiceAvailabilityController {
           throw error;
         }
       },
+      ...(transport.setMultiplexEnabled
+        ? {
+            setMultiplexEnabled: (enabled: boolean) =>
+              transport.setMultiplexEnabled?.(enabled),
+          }
+        : {}),
       dispose: () => transport.dispose(),
     };
   }

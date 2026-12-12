@@ -5,9 +5,12 @@
  */
 
 import {
+  finalizeSessionRecencyFallback,
   initializeSessionRecency,
   readSessionRecency,
+  readSessionRecencyOutcomeAsync,
   sessionRecencyPath,
+  type SessionRecencyReadOptions,
 } from './session-recency.js';
 
 import {
@@ -24,12 +27,14 @@ import {
 } from './session-scanner.js';
 import {
   searchSessionContentInDir,
-  type SessionContentSearchHit,
   type SessionContentSearchOptions,
+  type SessionContentSearchResult,
 } from './session-search-scanner.js';
 export type {
   SessionContentSearchHit,
   SessionContentSearchOptions,
+  SessionContentSearchProgress,
+  SessionContentSearchResult,
 } from './session-search-scanner.js';
 import {
   ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
@@ -2917,7 +2922,7 @@ export class SessionService {
   async searchSessionContent(
     query: string,
     options: SessionContentSearchOptions = {},
-  ): Promise<SessionContentSearchHit[]> {
+  ): Promise<SessionContentSearchResult> {
     return searchSessionContentInDir({
       chatsDir: this.getChatsDirForState('active'),
       query,
@@ -3739,34 +3744,30 @@ export class SessionService {
 
   async getSessionRecencyAt(
     sessionId: string,
-    archiveState: SessionArchiveState = 'active',
-    options: { signal?: AbortSignal; allowSidecarWrite?: boolean } = {},
+    state: SessionArchiveState = 'active',
+    options: SessionRecencyReadOptions = {},
   ): Promise<string | undefined> {
-    options.signal?.throwIfAborted();
+    const { signal, allowSidecarWrite } = options;
+    signal?.throwIfAborted();
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
-    const existing = this.readSessionRecencyAt(sessionId, archiveState);
-    if (existing !== undefined) return existing;
-    const item = await this.getSessionListItem(sessionId, archiveState);
-    options.signal?.throwIfAborted();
+    const file = sessionRecencyPath(this.getChatsDirForState(state), sessionId);
+    const lookup = await readSessionRecencyOutcomeAsync(file, options);
+    if (lookup.kind === 'valid') {
+      options.onSidecarRead?.();
+      return lookup.value;
+    }
+    const item = await this.getSessionListItem(sessionId, state);
+    signal?.throwIfAborted();
     if (!item) return undefined;
-    const prompt = await this.getLastUserPromptAt(
-      sessionId,
-      archiveState,
+    const opts = { signal, allowSidecarWrite };
+    const prompt = await this.getLastUserPromptAt(sessionId, state, opts);
+    signal?.throwIfAborted();
+    return finalizeSessionRecencyFallback(
+      lookup,
+      item.startTime,
+      prompt,
       options,
-    );
-    options.signal?.throwIfAborted();
-    const created = Date.parse(item.startTime);
-    const lastPrompt = Date.parse(prompt ?? '');
-    const time = Math.max(
-      Number.isFinite(created) ? created : 0,
-      Number.isFinite(lastPrompt) ? lastPrompt : 0,
-    );
-    if (time <= 0) return undefined;
-    const fallback = new Date(time).toISOString();
-    if (options.allowSidecarWrite === false) return fallback;
-    return (
-      this.initializeSessionRecencyAt(sessionId, fallback, archiveState) ??
-      fallback
+      (fallback) => this.initializeSessionRecencyAt(sessionId, fallback, state),
     );
   }
 
@@ -4743,7 +4744,7 @@ export class SessionService {
   private async loadSessionFromState(
     sessionId: string,
     state: SessionArchiveState,
-    { throwOnNonEnoentError }: SessionLoadOptions,
+    { throwOnNonEnoentError, maxBytes }: SessionLoadOptions,
     stats?: fs.Stats,
   ): Promise<ResumedSessionData | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
@@ -4755,7 +4756,7 @@ export class SessionService {
 
     const { records, sourceReadComplete } = await readSessionRestoreTranscript(
       filePath,
-      { throwOnNonEnoentError },
+      { throwOnNonEnoentError, maxBytes },
     );
     if (records.length === 0) {
       return;

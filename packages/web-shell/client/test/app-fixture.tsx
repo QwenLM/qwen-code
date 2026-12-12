@@ -61,7 +61,10 @@ import type { offlineDaemon } from '../daemon/availability.test-fixtures.js';
 import { WebShellNavigationBoundary } from '../navigation';
 
 import type { ManagedAgentProvider } from '../components/managed/managed-agent-provider';
-import type { WorkspaceSelectorOption } from '../components/WorkspaceSelector';
+import type {
+  WorkspaceSelectorMenuItems,
+  WorkspaceSelectorOption,
+} from '../components/WorkspaceSelector';
 import type { ComposerIntegrations } from '../components/composer/composer-integrations';
 
 import type { DaemonStatusCardRenderers } from '../components/messages/daemon-status-cards-context';
@@ -95,6 +98,7 @@ vi.mock('../hooks/useApprovalModes', async () => {
 });
 
 const editorAddTags = vi.hoisted(() => vi.fn());
+const editorCarryDraft = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock('../components/managed/ManagedSessionsPage', async () => {
   const React = await import('react');
@@ -349,7 +353,7 @@ function activeGoalSnapshot(
 type ChatEditorTestProps = {
   slashArgumentCompleter?: import('../completions/slashCompletion').SlashArgumentCompleter;
   btwEnabled?: boolean;
-  contextChipPlacement?: 'toolbar' | 'below' | 'header';
+  contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;
   liveVoicePortalContainer?: HTMLElement | null;
   collapsedVoice?: import('../components/composer/CollapsedComposerBar').CollapsedComposerVoiceBridge;
@@ -431,7 +435,7 @@ type ChatEditorTestProps = {
   workspaceFeaturesEnabled?: boolean;
   attachmentsEnabled?: boolean;
   selectedWorkspaceCwd?: string;
-  workspaceMenuItems?: React.ReactNode;
+  workspaceMenuItems?: WorkspaceSelectorMenuItems;
   onSelectWorkspace?: (cwd: string | undefined) => void;
   standaloneTargetSupported?: boolean;
   selectedStandaloneTarget?: boolean;
@@ -446,6 +450,27 @@ type ChatEditorTestProps = {
     name?: string;
     slug?: string;
   }) => void;
+  activeContextMenu?: 'workspace' | 'git' | 'branch' | null;
+  onActiveContextMenuChange?: (
+    next:
+      | ('workspace' | 'git' | 'branch' | null)
+      | ((
+          current: 'workspace' | 'git' | 'branch' | null,
+        ) => 'workspace' | 'git' | 'branch' | null),
+  ) => void;
+  gitModeDraft?: {
+    selectedMode: 'current' | 'branch' | 'worktree';
+    branchName: string;
+  };
+  onGitModeDraftChange?: (
+    update: (current: {
+      selectedMode: 'current' | 'branch' | 'worktree';
+      branchName: string;
+    }) => {
+      selectedMode: 'current' | 'branch' | 'worktree';
+      branchName: string;
+    },
+  ) => void;
   gitBranch?: string;
   gitStatus?: DaemonWorkspaceGitStatus;
   gitWorktree?: boolean;
@@ -464,6 +489,7 @@ type ChatEditorTestProps = {
 
 type MockComposerHandle = {
   clear: () => void;
+  carryDraftToWorkspace: (nextScopeKey: string | undefined) => Promise<void>;
   addTags: (tags: unknown, options?: unknown) => void;
   hasAttachments: () => boolean;
   hasInput: () => boolean;
@@ -1739,21 +1765,34 @@ const overloadPauseStub = vi.hoisted(() => ({
     | import('../daemon/index.js').DaemonDiskSpaceSnapshot
     | undefined,
   refusalMessage: undefined as string | undefined,
+  healthStatus: undefined as 'ok' | 'warning' | 'error' | undefined,
+  issueCount: 0,
+  lastSuspended: undefined as boolean | undefined,
+  suspendedHistory: [] as Array<boolean | undefined>,
+  syncSummary: vi.fn(),
 }));
 
 vi.mock('../daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
   OVERLOAD_REFUSAL_TTL_MS: 15_000,
   useDaemonOverloadPause: (options?: {
+    enabled?: boolean;
+    suspended?: boolean;
     refusal?: { message: string; expiresAt: number } | null;
   }) => {
+    overloadPauseStub.lastSuspended = options?.suspended;
+    overloadPauseStub.suspendedHistory.push(options?.suspended);
+    const enabled = options?.enabled !== false;
     const refusal = options?.refusal ?? null;
     const reactiveActive = refusal !== null && Date.now() < refusal.expiresAt;
     return {
-      paused: overloadPauseStub.paused || reactiveActive,
-      pollOverloaded: overloadPauseStub.pollOverloaded,
-      loadAdmission: overloadPauseStub.loadAdmission,
-      diskSpace: overloadPauseStub.diskSpace,
+      paused: (enabled && overloadPauseStub.paused) || reactiveActive,
+      pollOverloaded: enabled && overloadPauseStub.pollOverloaded,
+      loadAdmission: enabled ? overloadPauseStub.loadAdmission : undefined,
+      diskSpace: enabled ? overloadPauseStub.diskSpace : undefined,
       refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
+      healthStatus: enabled ? overloadPauseStub.healthStatus : undefined,
+      issueCount: enabled ? overloadPauseStub.issueCount : 0,
+      syncSummary: overloadPauseStub.syncSummary,
     };
   },
 }));
@@ -1803,6 +1842,7 @@ vi.mock('../components/ChatEditor', async () => {
               ),
             hasInput: () => testState.prompt.trim().length > 0,
             addTags: editorAddTags,
+            carryDraftToWorkspace: editorCarryDraft,
             insertText: editorInsertText,
             selectFollowupChip: (text, commitAccepted) => {
               latestPropsRef.current.onSubmit(
@@ -2296,6 +2336,8 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onInspectOverload?: () => void;
       diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
       onInspectDiskSpace?: () => void;
+      daemonHealthStatus?: 'ok' | 'warning' | 'error';
+      daemonIssueCount?: number;
       onOpenScheduledTasks?: () => void;
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
@@ -2619,6 +2661,8 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           'button',
           {
             'data-testid': 'open-daemon-status',
+            'data-daemon-health': props.daemonHealthStatus ?? '',
+            'data-daemon-issue-count': String(props.daemonIssueCount ?? 0),
             type: 'button',
             onClick: props.onOpenDaemonStatus,
           },
@@ -2942,17 +2986,55 @@ vi.doMock('../components/dialogs/DaemonStatusDialog', async () => {
       tabRequestKey?: number;
       overloadHint?: string;
       overloadHintSource?: 'poll' | 'refusal';
+      onSummarySync?: (update: unknown) => void;
+      onPollingActiveChange?: (active: boolean) => void;
       onOpenDaemonSettings?: () => void;
     }) => {
       testState.latestDaemonStatusOnOpenDaemonSettings =
         props.onOpenDaemonSettings;
-      return React.createElement('div', {
-        'data-testid': 'daemon-status-dialog',
-        'data-initial-tab': props.initialTab ?? '',
-        'data-tab-request-key': String(props.tabRequestKey ?? 0),
-        'data-overload-hint': props.overloadHint ?? '',
-        'data-overload-hint-source': props.overloadHintSource ?? '',
-      });
+      const cbRef = React.useRef(props.onPollingActiveChange);
+      cbRef.current = props.onPollingActiveChange;
+      React.useEffect(() => {
+        cbRef.current?.(true);
+        return () => {
+          cbRef.current?.(false);
+        };
+      }, []);
+      return React.createElement(
+        'div',
+        {
+          'data-testid': 'daemon-status-dialog',
+          'data-initial-tab': props.initialTab ?? '',
+          'data-tab-request-key': String(props.tabRequestKey ?? 0),
+          'data-overload-hint': props.overloadHint ?? '',
+          'data-overload-hint-source': props.overloadHintSource ?? '',
+          'data-has-summary-sync': String(
+            typeof props.onSummarySync === 'function',
+          ),
+          'data-summary-sync-wired': String(
+            props.onSummarySync === overloadPauseStub.syncSummary,
+          ),
+        },
+        React.createElement('button', {
+          'data-testid': 'mock-dialog-sync-summary',
+          type: 'button',
+          onClick: () =>
+            props.onSummarySync?.({
+              report: { status: 'error', issues: [] },
+              error: undefined,
+            }),
+        }),
+        React.createElement('button', {
+          'data-testid': 'mock-dialog-pause-poll',
+          type: 'button',
+          onClick: () => props.onPollingActiveChange?.(false),
+        }),
+        React.createElement('button', {
+          'data-testid': 'mock-dialog-resume-poll',
+          type: 'button',
+          onClick: () => props.onPollingActiveChange?.(true),
+        }),
+      );
     },
     DaemonConnectionsSettings: (props?: {
       onOpenDaemonSettings?: () => void;
@@ -4392,6 +4474,11 @@ beforeEach(() => {
   overloadPauseStub.loadAdmission = undefined;
   overloadPauseStub.diskSpace = undefined;
   overloadPauseStub.refusalMessage = undefined;
+  overloadPauseStub.healthStatus = undefined;
+  overloadPauseStub.issueCount = 0;
+  overloadPauseStub.lastSuspended = undefined;
+  overloadPauseStub.suspendedHistory = [];
+  overloadPauseStub.syncSummary.mockReset();
   testState.latestPrWatchesProps = null;
   testState.latestGoalsProps = null;
   testState.latestArtifactLibraryProps = null;
@@ -4744,6 +4831,7 @@ export {
   messageListScrollToMessage,
   approvalModesProbe,
   editorAddTags,
+  editorCarryDraft,
   mcpAppMessageHost,
   activeGoalSnapshot,
   voiceSetting,

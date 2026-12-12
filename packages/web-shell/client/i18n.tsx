@@ -21,6 +21,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
@@ -2355,6 +2356,28 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.gate.hint':
     'Runs from the project directory before each scheduled fire, outside the model. Exit 0 with output wakes the session with that output attached as data; exit 0 with nothing on stdout skips the fire with no turn; a non-zero exit reports only its stderr, and only when the gate starts failing. It runs unattended only where the session would run the same command without asking — a saved Monitor(…) or Bash(…) rule, a read-only command, or an auto or yolo session; otherwise every fire is blocked.',
   'scheduledTasks.gate.cardPrefix': 'Gate:',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'watchManagement.all': 'All',
+        'watchManagement.attention': 'Needs attention',
+        'watchManagement.fixing': 'Fixing',
+        'watchManagement.normal': 'Watching',
+        'watchManagement.ended': 'Finished',
+        'watchManagement.search': 'Search #number, repository or session title',
+        'watchManagement.noResults': 'No matching watches',
+        'watchManagement.here': 'This session',
+        'watchManagement.other': 'Another session',
+        'watchManagement.interval': (v) => `Every ${v?.minutes} min`,
+        'watchManagement.inPlace': 'In place',
+        'watchManagement.worktree': 'Separate worktree',
+        'watchManagement.reply': 'Reply',
+        'watchManagement.resolve': 'Resolve threads',
+        'watchManagement.on': 'On',
+        'watchManagement.off': 'Off',
+        'watchManagement.passing': 'CI passing',
+        'watchManagement.none': 'No checks',
+      } satisfies Messages)),
   'autofixPrWatches.title': 'PR watches',
   'autofixPrWatches.description':
     'The /autofix-pr watches of your workspaces: what each round did, and what waits for you.',
@@ -2953,6 +2976,20 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Try a different title or a phrase from a conversation.',
   'sidebar.searchRecentEmpty': 'Your recent sessions will appear here.',
   'sidebar.searchPartialFailure': 'Some sessions could not be searched.',
+  'sidebar.searchStageMetadata': 'Matching titles, branches and PRs',
+  'sidebar.searchStageContent': 'Searching conversations',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} workspaces`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} files`,
+  'sidebar.searchStop': 'Stop',
+  'sidebar.searchStopped': 'Search stopped.',
+  'sidebar.searchTimedOut':
+    'Some workspaces timed out, so their results are partial.',
+  'sidebar.searchTruncated':
+    'Only the 200 most recent sessions per workspace are searched.',
+  'sidebar.searchScopeAll': 'All workspaces',
+  'sidebar.searchScopeCurrent': 'Current workspace',
   'sidebar.searchNavigate': 'Navigate',
   'sidebar.searchOpen': 'Open',
   'sidebar.rename': 'Rename',
@@ -2979,6 +3016,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.unarchiveFailed': 'Failed to restore session',
   'sidebar.loadFailed': 'Failed to load sessions. Click to retry.',
   'sidebar.renameFailed': 'Failed to rename session',
+  'sidebar.renameAiSuggest': 'Generate title with AI',
+  'sidebar.renameAiSuggesting': 'Generating title…',
+  'sidebar.renameAiSuggestEmpty': 'Not enough conversation to generate a title',
+  'sidebar.renameAiSuggestTooLarge':
+    'Conversation is too large to generate a title',
+  'sidebar.renameAiSuggestFailed': 'Failed to generate title',
   'sidebar.deleteFailed': 'Failed to delete session',
   'sidebar.newSessionFailed': 'Failed to create a new session',
   'sidebar.switchFailed': 'Failed to switch session',
@@ -3108,6 +3151,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.insertTip': 'Insert into the current turn',
   'queue.insertCommandDisabled': 'Commands cannot be inserted mid-turn',
   'queue.sendNow': 'Send now',
+  'queue.sendAll': 'Send all now',
+  'queue.thisTurn': 'This turn',
+  'queue.midTurnCount': (v) => `${v?.count} queued for this turn`,
   'queue.sendNowTip':
     'Send queued messages now. May interrupt the current response or tools. Eligible shell commands continue in the background.',
   'queue.sendNowFailed': 'Failed to send queued messages now',
@@ -5740,6 +5786,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
+  ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
 };
 

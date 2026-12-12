@@ -8,6 +8,7 @@ import {
   LayersIcon,
   PackageIcon,
   PanelRightIcon,
+  SquarePenIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useSharedNow } from '../hooks/useSharedNow';
@@ -72,6 +73,8 @@ export function buildArtifactsHeaderEntry(options: {
 
 interface ChatContextHeaderProps {
   content: ReactNode;
+  /** Optional status content placed beside the title on wide layouts. */
+  secondaryContent?: ReactNode;
   /** Parent session breadcrumb for derived child sessions; hidden when omitted. */
   parentSession?: ChatContextHeaderParentSession;
   /** Names where the chat runs, beside the actions; hidden when omitted. */
@@ -122,12 +125,15 @@ interface ChatContextHeaderProps {
   scheduledTaskNextRunAt?: number | null;
   /** Opens the environment panel's scheduled-tasks section; hidden when omitted. */
   onOpenScheduledTasks?: () => void;
+  /** Starts a new session directly from the header (mobile session view). */
+  onNewSession?: () => void;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
 }
 
 export function ChatContextHeader({
   content,
+  secondaryContent,
   parentSession,
   location,
   workspaceName,
@@ -150,6 +156,7 @@ export function ChatContextHeader({
   scheduledTaskActiveCount,
   scheduledTaskNextRunAt,
   onOpenScheduledTasks,
+  onNewSession,
   renderLeadingAction,
 }: ChatContextHeaderProps) {
   const { t } = useI18n();
@@ -217,61 +224,70 @@ export function ChatContextHeader({
           </Tooltip>
         </TooltipProvider>
       )}
-      <div className={styles.content}>
-        {parentSession && content ? (
-          <div className={styles.titleLine}>
-            {parentSession.onOpen ? (
-              <button
-                type="button"
-                className={styles.parentBreadcrumb}
-                data-testid="chat-header-parent-session"
-                aria-label={
-                  parentSession.hasResolvedName === false
-                    ? t('sidebar.parentSession')
-                    : t('chatHeader.backToParentSession', {
-                        name: parentSession.label,
-                      })
-                }
-                title={
-                  parentSession.hasResolvedName === false
-                    ? t('sidebar.parentSession')
-                    : t('chatHeader.backToParentSession', {
-                        name: parentSession.label,
-                      })
-                }
-                onClick={parentSession.onOpen}
-              >
-                <CornerUpLeftIcon
-                  className="rtl:-scale-x-100"
-                  aria-hidden="true"
-                />
-                <span className={styles.parentBreadcrumbLabel}>
-                  {parentSession.label}
+      <div
+        className={`${styles.content}${
+          secondaryContent ? ` ${styles.contentWithSecondary}` : ''
+        }`}
+      >
+        <div className={styles.primaryContent}>
+          {parentSession && content ? (
+            <div className={styles.titleLine}>
+              {parentSession.onOpen ? (
+                <button
+                  type="button"
+                  className={styles.parentBreadcrumb}
+                  data-testid="chat-header-parent-session"
+                  aria-label={
+                    parentSession.hasResolvedName === false
+                      ? t('sidebar.parentSession')
+                      : t('chatHeader.backToParentSession', {
+                          name: parentSession.label,
+                        })
+                  }
+                  title={
+                    parentSession.hasResolvedName === false
+                      ? t('sidebar.parentSession')
+                      : t('chatHeader.backToParentSession', {
+                          name: parentSession.label,
+                        })
+                  }
+                  onClick={parentSession.onOpen}
+                >
+                  <CornerUpLeftIcon
+                    className="rtl:-scale-x-100"
+                    aria-hidden="true"
+                  />
+                  <span className={styles.parentBreadcrumbLabel}>
+                    {parentSession.label}
+                  </span>
+                </button>
+              ) : (
+                <span
+                  className={styles.parentBreadcrumbReadOnly}
+                  data-testid="chat-header-parent-session-readonly"
+                  title={parentSession.label}
+                >
+                  <CornerUpLeftIcon
+                    className="rtl:-scale-x-100"
+                    aria-hidden="true"
+                  />
+                  <span className={styles.parentBreadcrumbLabel}>
+                    {parentSession.label}
+                  </span>
                 </span>
-              </button>
-            ) : (
-              <span
-                className={styles.parentBreadcrumbReadOnly}
-                data-testid="chat-header-parent-session-readonly"
-                title={parentSession.label}
-              >
-                <CornerUpLeftIcon
-                  className="rtl:-scale-x-100"
-                  aria-hidden="true"
-                />
-                <span className={styles.parentBreadcrumbLabel}>
-                  {parentSession.label}
-                </span>
+              )}
+              <span className={styles.breadcrumbSeparator} aria-hidden="true">
+                /
               </span>
-            )}
-            <span className={styles.breadcrumbSeparator} aria-hidden="true">
-              /
-            </span>
-            <span className={styles.titleText}>{content}</span>
-          </div>
-        ) : (
-          content
-        )}
+              <span className={styles.titleText}>{content}</span>
+            </div>
+          ) : (
+            content
+          )}
+        </div>
+        {secondaryContent ? (
+          <div className={styles.secondaryContent}>{secondaryContent}</div>
+        ) : null}
       </div>
       {location && (
         <div className="me-2 flex min-w-0 max-w-[40%] shrink items-center">
@@ -280,6 +296,18 @@ export function ChatContextHeader({
       )}
       <div className={styles.actions}>
         {renderLeadingAction?.(styles.action)}
+        {onNewSession && (
+          <button
+            type="button"
+            className={styles.action}
+            data-testid="chat-header-new-session"
+            aria-label={t('sidebar.newChat')}
+            title={t('sidebar.newChat')}
+            onClick={onNewSession}
+          >
+            <SquarePenIcon />
+          </button>
+        )}
         {environmentAvailable && (
           <button
             type="button"

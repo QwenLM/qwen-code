@@ -2243,10 +2243,15 @@ describe('Session', () => {
           execution_status: 'not_started',
         }),
       );
-      expect(endToolSpanSpy).toHaveBeenCalledWith(expect.anything(), {
-        success: false,
-        cancelled: true,
-      });
+      expect(endToolSpanSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          success: false,
+          cancelled: true,
+          approvalOutcome: 'aborted',
+          approvalSource: 'system',
+        }),
+      );
       expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
         result.parts,
         expect.objectContaining({
@@ -2427,10 +2432,15 @@ describe('Session', () => {
           cancelled: true,
         }),
       );
-      expect(endToolSpanSpy).toHaveBeenCalledWith(expect.anything(), {
-        success: false,
-        cancelled: true,
-      });
+      expect(endToolSpanSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          success: false,
+          cancelled: true,
+          approvalOutcome: 'auto_approved',
+          approvalSource: 'policy',
+        }),
+      );
       expect(logToolCallSpy).toHaveBeenCalledWith(
         mockConfig,
         expect.objectContaining({
