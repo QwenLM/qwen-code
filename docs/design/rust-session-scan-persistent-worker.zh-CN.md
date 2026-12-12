@@ -165,10 +165,10 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 
 ### 自动化测试覆盖
 
-- **Rust 单元测试（`cargo test --release --frozen`）**：覆盖协议帧解析、`ready`/`ping`/`shutdown`、非法与超长请求恢复、多字节 UTF-8 跨写入切分安全、`> 256 KiB` 自动分片升级、预取消 sink 终结帧、公平 `ThreadBudget` 借还与全部 7 个 op 对 one-shot 的逐字节 parity。
+- **Rust 单元测试（`cargo test --release --frozen`）**：覆盖协议帧解析、`ready`/`ping`/`shutdown`、非法与超长请求恢复、多字节 UTF-8 跨写入切分安全、`> 256 KiB` 自动分片升级、预取消 sink 终结帧、公平 `ThreadBudget` 借还、意外 EOF 取消，以及单线程夹具下全部 7 个 op 对 one-shot 的逐字节 parity。
 - **跨目标类型检查**：`cargo check --target x86_64-pc-windows-msvc`（开启 `-D warnings`）。
 - **CI 一致性电池**：`.github/scripts/verify-session-scan-helper-parity.cjs` 验证提交件与重建件在 `worker` 握手、`ping`/`pong`、`scan-catalog` 逐字节输出以及 `shutdown_ack` 上完全一致。
-- **TypeScript 真实子进程集成测试（`session-scanner-worker.test.ts`、`session-scanner-worker.adversarial.test.ts`）**：覆盖乱序多路复用、并发上限、`AbortSignal` 取消传播、在途崩溃自动回退 one-shot、连续崩溃指数退避与恢复、卡死 `ping` 探测强杀、旧版 exit-2 与永久 exit-126/127 识别、握手超时回退、超长请求发帧前拦截、`id: 0` 协议错误快速失败、`chunk` 后接 `ok` 畸形帧拒绝、孤立 UTF-16 代理对旁路、流式部分崩溃 `onResult` 不重复回放、空闲自动回收与懒重启、父进程 `SIGKILL` 触发 `stdin EOF` 零孤儿退出、5 分钟空闲超时下 CLI `.unref()` 零挂起退出、顶层 `await shutdownSessionScannerWorkers()` 正常结算、禁用环境变量兼容以及全部 7 个 op 100% 输出 parity。
+- **TypeScript 真实子进程集成测试（`session-scanner-worker.test.ts`、`session-scanner-worker.adversarial.test.ts`）**：覆盖乱序多路复用、并发上限、`AbortSignal` 取消传播、在途崩溃自动回退 one-shot、连续崩溃指数退避与恢复、卡死 `ping` 探测强杀、旧版 exit-2 与永久 exit-126/127 识别、握手超时回退、超长请求发帧前拦截、`id: 0` 协议错误快速失败、`chunk` 后接 `ok` 畸形帧拒绝、孤立 UTF-16 代理对旁路、prompt-time 与 artifact 两条路径的流式部分崩溃 `onResult` 不重复回放、`handshake_timeout` 确切归类、空闲自动回收与懒重启、父进程 `SIGKILL` 触发 `stdin EOF` 零孤儿退出、5 分钟空闲超时下 CLI `.unref()` 零挂起退出、顶层 `await shutdownSessionScannerWorkers()` 正常结算、禁用环境变量兼容以及全部 7 个 op 的输出 parity（确定性 op 逐字节一致，多目标流式 op 逐记录一致——见「输出 parity 范围」）。
 
 ### 真实 Daemon 集成验证
 

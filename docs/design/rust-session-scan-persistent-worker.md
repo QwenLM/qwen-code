@@ -295,8 +295,9 @@ read-side state into native memory without changing the transport layer:
 - **Rust unit tests (`cargo test --release --frozen`)**: protocol framing,
   `ready`/`ping`/`shutdown`, invalid/oversized request recovery, UTF-8
   multi-byte split safety, `> 256 KiB` auto-chunk upgrade, pre-cancelled sink,
-  fair `ThreadBudget` allocation/restoration, and byte-for-byte parity against
-  one-shot for all 7 worker ops.
+  fair `ThreadBudget` allocation/restoration, unexpected-EOF cancellation, and
+  byte-for-byte parity against one-shot for all 7 worker ops on single-threaded
+  fixtures.
 - **Cross-target check**: `cargo check --target x86_64-pc-windows-msvc` under
   `-D warnings`.
 - **CI parity battery**: `.github/scripts/verify-session-scan-helper-parity.cjs`
@@ -309,11 +310,13 @@ read-side state into native memory without changing the transport layer:
   kill, legacy exit-2 and permanent exit-126/127 detection, handshake timeout
   fallback, oversized request pre-send fallback, `id: 0` protocol error
   fail-fast, malformed `chunk`-then-`ok` rejection, lone UTF-16 surrogate
-  bypass, mid-batch streaming `onResult` replay without duplicates, idle
-  auto-reap & lazy respawn, parent `SIGKILL` stdin-EOF zero-orphan exit, CLI
+  bypass, mid-batch streaming `onResult` replay without duplicates for both the
+  prompt-time and artifact paths, the exact `handshake_timeout` classification,
+  idle auto-reap & lazy respawn, parent `SIGKILL` stdin-EOF zero-orphan exit, CLI
   `.unref()` non-hanging exit with a 5-minute idle timeout, top-level
   `await shutdownSessionScannerWorkers()` settlement, disable env vars, and
-  100% output parity across all 7 ops.
+  output parity across all 7 ops (byte-identical for the deterministic ops,
+  per-record for the multi-target streaming ops — see "Output parity scope").
 
 ### Real-Daemon Integration Verification
 
