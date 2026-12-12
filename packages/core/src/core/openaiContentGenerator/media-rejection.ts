@@ -27,6 +27,11 @@ import {
 const MAX_REJECTION_REASON_LENGTH = 400;
 // A small unqualified cap can describe either an edge or the total area.
 const MAX_SINGLE_EDGE_PIXEL_LIMIT = 65_536;
+// A clause that goes on to measure an image is reporting that image, not
+// refusing the whole format. Clauses are split on `.`, so a filename never
+// survives intact here — only measurements do.
+const PER_FILE_ERROR_CUE =
+  /\b(?:dimensions?|resolution|pixels?|px|width|height|bytes?|decode\w*|corrupt\w*|damaged|truncated)\b|\b\d{1,6}\s*[x×]\s*\d{1,6}\b/i;
 
 export interface ImageDimensions {
   width: number;
@@ -144,12 +149,23 @@ function parseBase64ImageDimensions(data: string): ImageDimensions | null {
  * context and the persisted transcript.
  */
 function redactEchoedCredentials(message: string): string {
-  return message
-    .replace(
-      /\b(authorization|proxy-authorization|x-api-key|api[-_]?key)\s*[:=]\s*(?:[a-z][\w.+-]*\s+)?[^\s,;)]+/gi,
-      '$1: <redacted>',
-    )
-    .replace(/\bsk-[a-z0-9_-]{16,}\b/gi, '<redacted>');
+  return (
+    message
+      // A gateway may echo headers as a JSON dump, so quoting is allowed on both
+      // the key and the value and a quoted value stops at its closing quote.
+      .replace(
+        /\b(authorization|proxy-authorization|x-api-key|api[-_]?key)(["']?\s*[:=]\s*["']?)(?:[a-z][\w.+-]*\s+)?[^"',;)\s]+/gi,
+        '$1$2<redacted>',
+      )
+      // A bare `Bearer` still carries a secret with no `sk-` prefix to key on;
+      // requiring a digit or a dot keeps ordinary prose ("Bearer authentication")
+      // readable.
+      .replace(
+        /\b(bearer)\s+(?=[\w.~+/=-]*[0-9.])[\w.~+/=-]{16,}/gi,
+        '$1 <redacted>',
+      )
+      .replace(/\bsk-[a-z0-9_-]{16,}\b/gi, '<redacted>')
+  );
 }
 
 /**
@@ -392,6 +408,7 @@ export function selectRejectedMediaParts(
         /^\s*(?:is\s+)?(?:not\s+supported|unsupported|not\s+allowed|invalid)\b/i.test(
           after,
         );
+      const isPerFileError = PER_FILE_ERROR_CUE.test(after);
       let lastNegIdx = -1;
       for (const neg of before.matchAll(
         /\b(?:unsupported|invalid|not\s+supported|not\s+allowed|disallowed|rejected)\b/gi,
@@ -425,7 +442,7 @@ export function selectRejectedMediaParts(
           }
           allowed.add(normalized);
         }
-      } else if (isNegativeAfter || lastNegIdx >= 0) {
+      } else if (!isPerFileError && (isNegativeAfter || lastNegIdx >= 0)) {
         // Only an explicit rejection cue condemns a whole format; a MIME named
         // just to describe the offending image ("image/jpeg image is
         // 4618x3268") must not also reject every valid attachment of it.

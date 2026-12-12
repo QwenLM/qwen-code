@@ -112,6 +112,37 @@ describe('formatMediaRejectionReason', () => {
     );
     expect(bare).not.toContain('SECRETVALUE123456');
   });
+
+  it('redacts a credential echoed as a JSON header dump or a bare bearer token', () => {
+    const jsonAuth = formatMediaRejectionReason(
+      new Error('400 bad image {"Authorization":"Bearer TEST_MARKER"}'),
+    );
+    expect(jsonAuth).not.toContain('TEST_MARKER');
+    expect(jsonAuth).toContain('{"Authorization":"<redacted>"}');
+
+    const jsonApiKey = formatMediaRejectionReason(
+      new Error('400 bad image {"x-api-key":"TEST_MARKER"}'),
+    );
+    expect(jsonApiKey).not.toContain('TEST_MARKER');
+    expect(jsonApiKey).toContain('{"x-api-key":"<redacted>"}');
+
+    // A token with no `sk-` prefix to key on, and no header name in front of it.
+    const bareBearer = formatMediaRejectionReason(
+      new Error(
+        '400 rejected Bearer eyJhbGciOiJIUzI1NiJ9.SECRETPAYLOAD.signature',
+      ),
+    );
+    expect(bareBearer).not.toContain('SECRETPAYLOAD');
+    expect(bareBearer).toContain('Bearer <redacted>');
+
+    // Surfacing the real reason is the point of this path, so prose that only
+    // names the scheme must survive.
+    expect(
+      formatMediaRejectionReason(
+        new Error('400 use Bearer authentication for this endpoint'),
+      ),
+    ).toBe('use Bearer authentication for this endpoint');
+  });
 });
 
 describe('selectRejectedMediaParts', () => {
@@ -246,6 +277,31 @@ describe('selectRejectedMediaParts', () => {
     expect(selected?.has(oversizedJpeg)).toBe(true);
     expect(selected?.has(jpeg1)).toBe(false);
     expect(selected?.has(jpeg2)).toBe(false);
+  });
+
+  it('keeps valid same-format images when a per-file error is worded as a rejection of the format', async () => {
+    const small = await makeImagePart(100, 100, 'png', 'small.png');
+    const wide = await makeImagePart(3000, 100, 'png', 'wide.png');
+    const contents: Content[] = [{ role: 'user', parts: [small, wide] }];
+
+    // A rejection cue in front of the MIME must not condemn the whole format
+    // while the clause is still measuring or decoding one image.
+    for (const msg of [
+      '400 image/png dimensions 3000x100 exceed maximum width 2048 pixels',
+      '400 Invalid image/png dimensions 3000x100 exceed maximum width 2048 pixels',
+      '400 image/png invalid dimensions 3000x100 exceed maximum width 2048 pixels',
+      '400 invalid image/png 3000x100',
+      '400 invalid image/png, failed to decode wide.png',
+    ]) {
+      const selected = selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error(msg),
+      );
+      expect(selected?.size, msg).toBe(1);
+      expect(selected?.has(wide), msg).toBe(true);
+      expect(selected?.has(small), msg).toBe(false);
+    }
   });
 
   it('keeps the axis of a single-axis pixel limit instead of comparing the longest edge', async () => {
