@@ -1,0 +1,123 @@
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  type HTMLAttributes,
+} from 'react';
+import styles from './WebShellSidebar.module.css';
+import workspaceStyles from './WorkspaceSection.module.css';
+
+const ListScope = createContext<string | null>('');
+
+type Positions = Map<HTMLElement, number>;
+
+export function sessionMoves(before: Positions, after: Positions) {
+  const ranks = new Map<HTMLElement, number>();
+  for (const row of before.keys()) {
+    if (after.has(row)) ranks.set(row, ranks.size);
+  }
+  const moves = [];
+  let index = 0;
+  for (const [row, top] of after) {
+    const rank = ranks.get(row);
+    if (rank === undefined) continue;
+    const change = rank - index;
+    const delta = before.get(row)! - top;
+    if (change && Math.abs(delta) >= 1) {
+      const promoted = delta > 0 && (index === 0 || change > 1);
+      moves.push({ row, delta, promoted });
+    }
+    index++;
+  }
+  return moves;
+}
+
+export function SessionList({
+  scope,
+  ...props
+}: HTMLAttributes<HTMLDivElement> & { scope?: string | null }) {
+  const parent = useContext(ListScope);
+  const key = scope === undefined ? parent : scope;
+  const ref = useRef<HTMLDivElement>(null);
+  const previous = useRef<Positions>(new Map());
+  const animations = useRef<Animation[]>([]);
+  const preference = useRef<MediaQueryList | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    if (key === null || typeof ref.current?.animate !== 'function') return;
+    const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    preference.current = motion;
+    const reset = () => {
+      animations.current.forEach((animation) => animation.cancel());
+      animations.current = [];
+      previous.current.clear();
+    };
+    motion?.addEventListener?.('change', reset);
+    return () => {
+      motion?.removeEventListener?.('change', reset);
+      reset();
+    };
+  }, [key]);
+
+  useLayoutEffect(() => {
+    const list = ref.current;
+    if (
+      !list ||
+      key === null ||
+      typeof list.animate !== 'function' ||
+      preference.current?.matches
+    )
+      return;
+    const rows = Array.from(list.children).filter(
+      (node): node is HTMLElement =>
+        node.classList.contains(styles.sessionRow) ||
+        node.classList.contains(workspaceStyles.sessionItemReadOnly),
+    );
+    const before = previous.current;
+    const order = before.keys();
+    if (
+      before.size === rows.length &&
+      rows.every((row) => order.next().value === row)
+    )
+      return;
+
+    animations.current.forEach((animation) => animation.cancel());
+    animations.current = [];
+    const origin = list.getBoundingClientRect().top;
+    const after: Positions = new Map();
+    for (const row of rows)
+      after.set(row, row.getBoundingClientRect().top - origin);
+    previous.current = after;
+    for (const { row, delta, promoted } of sessionMoves(before, after)) {
+      if (Math.abs(delta) <= 320) {
+        animations.current.push(
+          row.animate(
+            [{ transform: `translateY(${delta}px)` }, { transform: 'none' }],
+            { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+          ),
+        );
+      }
+      if (promoted && !Number(row.dataset.sessionTreeDepth)) {
+        animations.current.push(
+          row.animate(
+            [
+              {
+                boxShadow:
+                  'inset 0 0 0 1px color-mix(in srgb, var(--primary) 30%, transparent)',
+              },
+              { boxShadow: 'none' },
+            ],
+            { duration: 700, easing: 'ease-out' },
+          ),
+        );
+      }
+    }
+  });
+
+  return (
+    <ListScope.Provider value={key}>
+      <div ref={ref} {...props} />
+    </ListScope.Provider>
+  );
+}

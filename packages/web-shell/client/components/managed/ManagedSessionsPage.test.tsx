@@ -8889,4 +8889,31 @@ describe('ManagedSessionsPage', () => {
     ).toBeNull();
     expect(mocks.editorProps?.onOpenContextUsage).toBeUndefined();
   });
+
+  it('shows an optimistic bubble before createSession resolves and clears it on session switch', async () => {
+    let resolveCreate!: (v: { sessionId: string; turnId: string }) => void;
+    mocks.client.createSession.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolveCreate = r;
+        }),
+    );
+    await render(undefined);
+    await act(async () => {
+      mocks.editorProps?.onSubmit('managed welcome hello');
+    });
+    expect(
+      mocks.messageListProps?.messages.some(
+        (m) => m.role === 'user' && m.content === 'managed welcome hello',
+      ),
+    ).toBe(true);
+    await render('s1');
+    await render(undefined);
+    expect(
+      mocks.messageListProps?.messages.some(
+        (m) => m.role === 'user' && m.content === 'managed welcome hello',
+      ),
+    ).toBe(false);
+    resolveCreate({ sessionId: 'created', turnId: 't-late' });
+  });
 });

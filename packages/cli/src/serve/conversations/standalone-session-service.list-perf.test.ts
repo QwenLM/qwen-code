@@ -70,6 +70,7 @@ function createHarness(pageItems = [summary()]) {
   let live: readonly BridgeSessionSummary[] = [];
   let journalIds: string[] = [];
   let revision = { active: 1, archived: 2 };
+  let sidecarRevision = { active: 1, archived: 1 };
   const bridge = {
     listWorkspaceSessions: vi.fn(() => live),
     markSessionCatalogChanged: vi.fn(),
@@ -91,7 +92,7 @@ function createHarness(pageItems = [summary()]) {
       .archiveState;
     return {
       contentVersion: revision[archiveState],
-      sidecarVersion: 1,
+      sidecarVersion: sidecarRevision[archiveState],
       hasHealthyWatcher: true,
       recordedAt: Date.now(),
     };
@@ -118,7 +119,7 @@ function createHarness(pageItems = [summary()]) {
       }
       observers.onCatalogVersionsObserved({
         contentVersion: revision[options.archiveState ?? 'active'],
-        sidecarVersion: 1,
+        sidecarVersion: sidecarRevision[options.archiveState ?? 'active'],
       });
       return { sessions: page };
     },
@@ -140,10 +141,16 @@ function createHarness(pageItems = [summary()]) {
     return readVersions(scope);
   });
   const deletionJournal = {
-    listSessionIds: vi.fn(async () => journalIds),
+    listSessionIds: vi.fn(async (limit = 32) =>
+      [...journalIds].sort().slice(0, Math.max(0, limit)),
+    ),
     hasRecord: vi.fn(async (id: string) => journalIds.includes(id)),
   };
+  const daemonLog = {
+    warn: vi.fn(),
+  };
   const options: StandaloneSessionServiceOptions = {
+    daemonLog,
     ensureRuntime: vi.fn(async () => runtime),
     assertRuntimeCurrent: vi.fn(),
     quarantineRuntime: vi.fn(),
@@ -171,6 +178,7 @@ function createHarness(pageItems = [summary()]) {
     bridge,
     revision,
     deletionJournal,
+    daemonLog,
     setPage: (items: BridgeSessionSummary[]) => {
       page = items;
     },
@@ -182,6 +190,9 @@ function createHarness(pageItems = [summary()]) {
     },
     setRevision: (active: number, archived: number) => {
       revision = { active, archived };
+    },
+    setSidecarRevision: (active: number, archived: number) => {
+      sidecarRevision = { active, archived };
     },
   };
 }
@@ -363,18 +374,29 @@ describe('standalone list performance', () => {
   });
 
   it('does not arm an active response without its live observation', async () => {
-    const harness = createHarness([]);
-    const list = listPage.getMockImplementation()!;
-    listPage.mockImplementation(async (...args: unknown[]) =>
-      list(args[0], args[1], args[2], {
-        ...(args[3] as object),
-        onLiveSessionsObserved: undefined,
-      }),
-    );
-    const first = await harness.service.listConditional({}, 'W/"miss"');
-    expect(
-      (await harness.service.listConditional({}, first.etag)).result,
-    ).toBeDefined();
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      const list = listPage.getMockImplementation()!;
+      listPage.mockImplementation(async (...args: unknown[]) =>
+        list(args[0], args[1], args[2], {
+          ...(args[3] as object),
+          onLiveSessionsObserved: undefined,
+        }),
+      );
+      versions.mockClear();
+      freshVersions.mockClear();
+      listPage.mockClear();
+      const first = await harness.service.listConditional({}, 'W/"miss"');
+      expect(versions).not.toHaveBeenCalled();
+      expect(freshVersions).not.toHaveBeenCalled();
+      expect(listPage).toHaveBeenCalledTimes(1);
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeDefined();
+    } finally {
+      await removeFixture(fixture);
+    }
   });
 
   it('primes an absent reverse archive snapshot before issuing a fast 304', async () => {
@@ -628,12 +650,211 @@ describe('standalone list performance', () => {
       harness.deletionJournal.listSessionIds.mockRejectedValue(
         new Error('journal unreadable'),
       );
+      let now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
       const degraded = await harness.service.listConditional({}, armed.etag);
       expect(degraded.result?.sessions).toHaveLength(1);
       const again = await harness.service.listConditional({}, degraded.etag);
       expect(again.result?.sessions).toHaveLength(1);
+      expect(harness.daemonLog.warn).toHaveBeenCalledTimes(1);
+      expect(harness.daemonLog.warn).toHaveBeenCalledWith(
+        expect.stringContaining('journal degraded'),
+        expect.objectContaining({
+          route: 'GET /standalone/sessions',
+          stage: 'journal',
+          workspace: workspaceCwd,
+          error: 'journal unreadable',
+        }),
+      );
+
+      now += 59_999;
+      expect(
+        (await harness.service.listConditional({}, degraded.etag)).result
+          ?.sessions,
+      ).toHaveLength(1);
+      expect(harness.daemonLog.warn).toHaveBeenCalledTimes(1);
+
+      now += 1;
+      const afterInterval = await harness.service.listConditional(
+        {},
+        degraded.etag,
+      );
+      expect(afterInterval.result?.sessions).toHaveLength(1);
+      expect(harness.daemonLog.warn).toHaveBeenCalledTimes(2);
     } finally {
       await removeFixture(fixture);
+    }
+  });
+
+  it('logs rate-limited warnings on conditional check and record failures without masking aborts', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      const armed = await harness.service.listConditional({}, 'W/"miss"');
+      expect(
+        (await harness.service.listConditional({}, armed.etag)).result,
+      ).toBeUndefined();
+
+      let now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+      const originalFreshVersions = freshVersions.getMockImplementation()!;
+      freshVersions.mockRejectedValueOnce(new Error('fresh versions boom'));
+      const checkDegraded = await harness.service.listConditional(
+        {},
+        armed.etag,
+      );
+      expect(checkDegraded.result?.sessions).toHaveLength(1);
+      expect(harness.daemonLog.warn).toHaveBeenCalledTimes(1);
+      expect(harness.daemonLog.warn).toHaveBeenLastCalledWith(
+        expect.stringContaining('check degraded'),
+        expect.objectContaining({
+          route: 'GET /standalone/sessions',
+          stage: 'check',
+          error: 'fresh versions boom',
+        }),
+      );
+
+      // Live summary fetch errors inside checkConditionalList also surface through the check degradation log.
+      now += 60_000;
+      (
+        harness.bridge.listWorkspaceSessions as ReturnType<typeof vi.fn>
+      ).mockImplementationOnce(() => {
+        throw new Error('live snapshot boom');
+      });
+      const liveDegraded = await harness.service.listConditional(
+        {},
+        checkDegraded.etag,
+      );
+      expect(liveDegraded.result?.sessions).toHaveLength(1);
+      expect(harness.daemonLog.warn).toHaveBeenCalledTimes(2);
+      expect(harness.daemonLog.warn).toHaveBeenLastCalledWith(
+        expect.stringContaining('check degraded'),
+        expect.objectContaining({
+          route: 'GET /standalone/sessions',
+          stage: 'check',
+          error: 'live snapshot boom',
+        }),
+      );
+
+      // Record-path errors log under the record stage and fall back without arming.
+      const originalVersions = versions.getMockImplementation()!;
+      versions.mockImplementationOnce(() => {
+        throw new Error('record versions boom');
+      });
+      const recordDegraded = await harness.service.listConditional(
+        { cursor: 'record-boom' },
+        'W/"miss"',
+      );
+      expect(recordDegraded.result?.sessions).toHaveLength(1);
+      expect(harness.daemonLog.warn).toHaveBeenCalledTimes(3);
+      expect(harness.daemonLog.warn).toHaveBeenLastCalledWith(
+        expect.stringContaining('record degraded'),
+        expect.objectContaining({
+          route: 'GET /standalone/sessions',
+          stage: 'record',
+          error: 'record versions boom',
+        }),
+      );
+      versions.mockImplementation(originalVersions);
+      freshVersions.mockImplementation(originalFreshVersions);
+      expect(
+        (
+          await harness.service.listConditional(
+            { cursor: 'record-boom' },
+            recordDegraded.etag,
+          )
+        ).result?.sessions,
+      ).toHaveLength(1);
+
+      // Aborted conditional checks and records rethrow without emitting degradation warnings.
+      // Advance past the throttle window so an erroneous pre-abort warning would not be silenced.
+      now += 60_000;
+      harness.daemonLog.warn.mockClear();
+      const checkController = new AbortController();
+      freshVersions.mockImplementationOnce(async () => {
+        checkController.abort(new DOMException('Check aborted', 'AbortError'));
+        throw new Error('aborted during check');
+      });
+      await expect(
+        harness.service.listConditional(
+          { signal: checkController.signal },
+          liveDegraded.etag,
+        ),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(harness.daemonLog.warn).not.toHaveBeenCalled();
+
+      const recordController = new AbortController();
+      versions.mockImplementationOnce(() => {
+        recordController.abort(
+          new DOMException('Record aborted', 'AbortError'),
+        );
+        throw new Error('aborted during record');
+      });
+      await expect(
+        harness.service.listConditional(
+          { cursor: 'record-abort', signal: recordController.signal },
+          'W/"miss"',
+        ),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(harness.daemonLog.warn).not.toHaveBeenCalled();
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('does not rescan chats directories per candidate when the page-level directory snapshot is unavailable', async () => {
+    const directory = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'standalone-list-perf-nosnap-'),
+    );
+    const activeDirectory = path.join(directory, 'chats');
+    const archivedDirectory = path.join(activeDirectory, 'archive');
+    observedArchiveDirectory = archivedDirectory;
+    const ids = Array.from(
+      { length: 3 },
+      (_, index) =>
+        `bbbbbbbb-bbbb-4bbb-8bbb-${String(index).padStart(12, '0')}`,
+    );
+    try {
+      await fs.mkdir(activeDirectory, { recursive: true });
+      for (const id of ids) {
+        await fs.writeFile(path.join(activeDirectory, `${id}.jsonl`), '{}\n');
+      }
+      vi.spyOn(
+        SessionService.prototype,
+        'getChatsDirForArchiveState',
+      ).mockImplementation((state) =>
+        state === 'active' ? activeDirectory : archivedDirectory,
+      );
+      const lookup = vi
+        .spyOn(SessionService.prototype, 'findSessionIdIgnoringCase')
+        .mockImplementation(async (candidate) => candidate);
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionLocation',
+      ).mockResolvedValue('active');
+      vi.spyOn(
+        SessionService.prototype,
+        'readCreationMetadataIfReadable',
+      ).mockResolvedValue({ sourceType: 'standalone' });
+
+      const harness = createHarness(ids.map((id) => summary(id)));
+      expect((await harness.service.list()).sessions).toHaveLength(ids.length);
+      expect(lookup).toHaveBeenCalledTimes(ids.length);
+
+      const readdirSpy = vi
+        .spyOn(fs, 'readdir')
+        .mockRejectedValue(
+          Object.assign(new Error('permission denied'), { code: 'EACCES' }),
+        );
+      lookup.mockClear();
+      expect((await harness.service.list()).sessions).toHaveLength(ids.length);
+      // Only the page-level snapshot probe runs; no per-candidate directory rescans.
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+      // Cached durable entries fail closed and re-validate when no snapshot is available.
+      expect(lookup).toHaveBeenCalledTimes(ids.length);
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -807,6 +1028,17 @@ describe('standalone list performance', () => {
       harness.setRevision(2, 2);
       const changed = await harness.service.listConditional({}, first.etag);
       expect(changed.result).toBeDefined();
+
+      // A sidecar-only revision bump (contentVersion unchanged) must also invalidate.
+      expect(
+        (await harness.service.listConditional({}, changed.etag)).result,
+      ).toBeUndefined();
+      harness.setSidecarRevision(2, 1);
+      const sidecarChanged = await harness.service.listConditional(
+        {},
+        changed.etag,
+      );
+      expect(sidecarChanged.result).toBeDefined();
     } finally {
       await removeFixture(fixture);
     }
@@ -874,6 +1106,7 @@ describe('standalone list performance', () => {
       Array.from({ length: 101 }, (_, index) => `deletion-${index}`),
     );
     const unguarded = await harness.service.listConditional({}, 'W/"miss"');
+    expect(harness.deletionJournal.listSessionIds).toHaveBeenCalledWith(101);
     expect(
       (await harness.service.listConditional({}, unguarded.etag)).result,
     ).toBeDefined();
@@ -939,22 +1172,41 @@ describe('standalone list performance', () => {
         (await harness.service.listConditional({}, stable.etag)).result,
       ).toBeUndefined();
 
-      // Drift during per-candidate validation flips fenced true -> false before arming.
+      // Transient drift (true -> false during validation, then restored to true)
+      // isolates the arm-time drift refusal from check-time fingerprint mismatch.
       harness.deletionJournal.hasRecord.mockImplementationOnce(async () => {
         fenced = false;
         return false;
       });
-      const drifted = await harness.service.listConditional(
-        { cursor: 'drift-cursor' },
+      const transientDrifted = await harness.service.listConditional(
+        { cursor: 'drift-restored' },
         'W/"miss"',
       );
       expect(fenced).toBe(false);
-      expect(drifted.result?.sessions).toHaveLength(1);
-      const afterDrift = await harness.service.listConditional(
-        { cursor: 'drift-cursor' },
-        drifted.etag,
+      expect(transientDrifted.result?.sessions).toHaveLength(1);
+      fenced = true;
+      const afterRestore = await harness.service.listConditional(
+        { cursor: 'drift-restored' },
+        transientDrifted.etag,
       );
-      expect(afterDrift.result).toBeDefined();
+      expect(afterRestore.result?.sessions).toHaveLength(1);
+
+      // Persistent drift (true -> false remaining false) also refuses to serve 304.
+      harness.deletionJournal.hasRecord.mockImplementationOnce(async () => {
+        fenced = false;
+        return false;
+      });
+      const persistedDrifted = await harness.service.listConditional(
+        { cursor: 'drift-persisted' },
+        'W/"miss"',
+      );
+      expect(fenced).toBe(false);
+      expect(persistedDrifted.result?.sessions).toHaveLength(1);
+      const afterDrift = await harness.service.listConditional(
+        { cursor: 'drift-persisted' },
+        persistedDrifted.etag,
+      );
+      expect(afterDrift.result?.sessions).toHaveLength(1);
     } finally {
       await removeFixture(fixture);
     }
@@ -1201,24 +1453,29 @@ describe('standalone list performance', () => {
     },
   );
 
-  it('does not arm when the cached persisted versions disagree with the observed catalog versions', async () => {
-    const fixture = await createFileFixture();
-    try {
-      const harness = createHarness();
-      versions.mockImplementation(() => ({
-        contentVersion: 999,
-        sidecarVersion: 1,
-        hasHealthyWatcher: true,
-        recordedAt: Date.now(),
-      }));
-      const first = await harness.service.listConditional({}, 'W/"miss"');
-      expect(
-        (await harness.service.listConditional({}, first.etag)).result,
-      ).toBeDefined();
-    } finally {
-      await removeFixture(fixture);
-    }
-  });
+  it.each([
+    ['contentVersion', { contentVersion: 999, sidecarVersion: 1 }],
+    ['sidecarVersion', { contentVersion: 1, sidecarVersion: 2 }],
+  ] as const)(
+    'does not arm when the cached persisted %s disagrees with the observed catalog version',
+    async (_field, cachedVersion) => {
+      const fixture = await createFileFixture();
+      try {
+        const harness = createHarness();
+        versions.mockImplementation(() => ({
+          ...cachedVersion,
+          hasHealthyWatcher: true,
+          recordedAt: Date.now(),
+        }));
+        const first = await harness.service.listConditional({}, 'W/"miss"');
+        expect(
+          (await harness.service.listConditional({}, first.etag)).result,
+        ).toBeDefined();
+      } finally {
+        await removeFixture(fixture);
+      }
+    },
+  );
 
   it('invalidates on a reverse-scope revision change when the archive directory already exists', async () => {
     const fixture = await createFileFixture();
@@ -1232,6 +1489,16 @@ describe('standalone list performance', () => {
       harness.setRevision(1, 3);
       const changed = await harness.service.listConditional({}, first.etag);
       expect(changed.result).toBeDefined();
+
+      expect(
+        (await harness.service.listConditional({}, changed.etag)).result,
+      ).toBeUndefined();
+      harness.setSidecarRevision(1, 2);
+      const sidecarChanged = await harness.service.listConditional(
+        {},
+        changed.etag,
+      );
+      expect(sidecarChanged.result).toBeDefined();
     } finally {
       await removeFixture(fixture);
     }

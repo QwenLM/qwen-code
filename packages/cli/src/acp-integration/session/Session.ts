@@ -622,6 +622,7 @@ import {
 import { SubAgentTracker } from './SubAgentTracker.js';
 import {
   deferredToolUpdateContext,
+  resetAcpToolRetryCounts,
   runAcpToolBatch,
   startAcpSharedLoopRound,
   type AcpToolBatchHost,
@@ -4187,6 +4188,9 @@ export class Session implements SessionContext {
         }
         return {
           sessionId: resp['sessionId'],
+          ...(typeof resp['worktreePath'] === 'string'
+            ? { worktreePath: resp['worktreePath'] }
+            : {}),
           ...(typeof resp['workspaceCwd'] === 'string'
             ? { workspaceCwd: resp['workspaceCwd'] }
             : {}),
@@ -5585,10 +5589,9 @@ export class Session implements SessionContext {
     if (!recorder) this.mods?.rewindLiveTranslationRows(promptId);
     chat.stripThoughtsFromHistory();
     this.clearActiveTodoPlanRevision();
-    // Rewinding discards the timeline the active-todo reminder described:
-    // clear the chain head so the next turn starts fresh instead of
-    // continuing work that was rewound away.
+    // The todo chain head and retry counts belong to the rewound-away turns.
     this.activeTodoWorkChainPromptId = undefined;
+    resetAcpToolRetryCounts(this);
     const preserveQueuedPromptPriority = this.todoStopGuardQueuedPromptPriority;
     const shouldDrainAutomaticQueues =
       (this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
@@ -5708,6 +5711,7 @@ export class Session implements SessionContext {
     const prelude = current.slice(0, getStartupContextLength(current));
     const llmClient = this.config.getLlmClient()!;
     llmClient.setHistory([...prelude, ...restored.apiHistory]);
+    resetAcpToolRetryCounts(this);
     llmClient.getChat().setCompletedToolCallIds(restored.completedToolCallIds);
     const fileHistory = this.config.getFileHistoryService();
     fileHistory.restoreFromSnapshots(
@@ -5779,6 +5783,7 @@ export class Session implements SessionContext {
       );
     }
     this.config.getLlmClient()!.setHistory(restored);
+    resetAcpToolRetryCounts(this);
     this.clearActiveTodoPlanRevision();
     // Restoring history discards the timeline the active-todo reminder
     // described: clear the chain head so the next turn starts fresh instead

@@ -25,6 +25,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
+import { SessionList } from './SessionList';
 import styles from './WebShellSidebar.module.css';
 
 const GROUP_MENU_PORTAL_STYLE: CSSProperties = {
@@ -250,7 +251,7 @@ export function SessionGroupSection({
         )}
       </div>
       {expanded && (
-        <div className={styles.sessionGroupList}>
+        <SessionList className={styles.sessionGroupList}>
           {renderChildren
             ? renderChildren(previewLimited ? visibleCount : total)
             : previewLimited
@@ -272,7 +273,7 @@ export function SessionGroupSection({
               })}
             </button>
           )}
-        </div>
+        </SessionList>
       )}
     </section>
   );

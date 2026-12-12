@@ -897,25 +897,43 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar session split action', () => {
-  it('offers a dropdown-only action that adds the selected session', async () => {
-    active.sessions.push({
-      sessionId: 'target',
-      workspaceCwd: '/tmp/project',
-      displayName: 'Target session',
-    });
-    const onAddSessionToSplitView = vi.fn();
-    const onLoadSession = vi.fn();
-    renderSidebar({
-      canOpenSplitView: true,
-      onAddSessionToSplitView,
-      onLoadSession,
-      sessionActions: { items: ['split'] },
-    });
-    await ensureWorkspaceExpanded('project');
-    await selectSessionMenuItem('Target session', 'Add to Split View');
-    expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith('target');
-    expect(onLoadSession).not.toHaveBeenCalled();
-  });
+  // A bound task row is only reachable with source metadata off: the sidebar's
+  // own catalog read is the `default` source, which excludes scheduled_task.
+  it.each([
+    { sourceType: 'default', stripSourceMetadata: false },
+    { sourceType: 'scheduled_task', stripSourceMetadata: true },
+  ])(
+    'offers a dropdown-only action for a $sourceType session',
+    async ({ sourceType, stripSourceMetadata }) => {
+      if (stripSourceMetadata) {
+        connection.capabilities = {
+          ...capabilities,
+          features: capabilities.features.filter(
+            (feature) => feature !== 'session_source_metadata',
+          ),
+        };
+        workspace.capabilities = connection.capabilities;
+      }
+      active.sessions.push({
+        sessionId: 'target',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Target session',
+        sourceType,
+      });
+      const onAddSessionToSplitView = vi.fn();
+      const onLoadSession = vi.fn();
+      renderSidebar({
+        canOpenSplitView: true,
+        onAddSessionToSplitView,
+        onLoadSession,
+        sessionActions: { items: ['split'] },
+      });
+      await ensureWorkspaceExpanded('project');
+      await selectSessionMenuItem('Target session', 'Add to Split View');
+      expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith('target');
+      expect(onLoadSession).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { label: 'small screens', canOpenSplitView: false },

@@ -918,9 +918,9 @@ describe('bounded project batches', () => {
           {
             path: 'MEMORY.md',
             content: Array.from(
-              { length: 16 },
+              { length: 4 },
               (_, i) =>
-                `# Source ${i}\ncwd: /synthetic/${i % 2 ? 'alpha' : 'beta'}\nIndependent durable fact ${i}.`,
+                `# Source ${i}\ncwd: /synthetic/${i % 2 ? 'two' : 'one'}\nIndependent durable fact ${i}.`,
             ).join('\n\n'),
           },
         ],
@@ -929,14 +929,10 @@ describe('bounded project batches', () => {
         a.id.localeCompare(b.id),
       );
       const groups = sorted.map((item) => item.groupId);
-      expect(
-        groups.some(
-          (group, i) =>
-            i > 1 &&
-            group !== groups[i - 1] &&
-            groups.slice(0, i - 1).includes(group),
-        ),
-      ).toBe(true);
+      // Two writes per project are enough to expose a stale baseline.
+      const [a, b] = groups;
+      expect(a).not.toBe(b);
+      expect(groups).toEqual([a, b, a, b]);
       const propose = vi.fn(async (input: MemoryImportModelInput) => ({
         items: input.sources.map(({ id }) => ({
           id,
@@ -958,7 +954,7 @@ describe('bounded project batches', () => {
       const task = await svc.submit(input, selections(input), 'interleaved');
       const result = await svc.idle(task.id);
       expect(result.items.map((item) => item.status)).toEqual(
-        Array(16).fill('added'),
+        Array(4).fill('added'),
       );
       expect(propose).toHaveBeenCalledTimes(2);
     }));

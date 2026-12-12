@@ -288,6 +288,35 @@ describe('fix-start and fix-end', () => {
       events: [{ kind: 'fixStarted' }, { kind: 'lostSnapshot' }],
       lastFix: { kind: 'lostSnapshot' },
     });
+    // An intervening event (e.g. gate recording `abandoned`) must not let a
+    // subsequent `fix-end` for the same attempt duplicate `lostSnapshot` or
+    // overwrite the newer `lastFix`.
+    const afterLost = readState(paths.statePath)!;
+    const abandonedAt = '2026-12-12T02:03:04.000Z';
+    writeState(paths.statePath, {
+      ...afterLost,
+      activity: {
+        events: [
+          ...(afterLost.activity?.events ?? []),
+          { kind: 'abandoned', at: abandonedAt },
+        ],
+        lastFix: { kind: 'abandoned', at: abandonedAt },
+      },
+    });
+    expect(
+      runFixEnd({ pr: 7, attempt: ATTEMPT, outcome: 'completed' }),
+    ).toEqual({
+      attempt: ATTEMPT,
+      lostSnapshot: true,
+    });
+    expect(readState(paths.statePath)?.activity).toMatchObject({
+      events: [
+        { kind: 'fixStarted' },
+        { kind: 'lostSnapshot' },
+        { kind: 'abandoned', at: abandonedAt },
+      ],
+      lastFix: { kind: 'abandoned', at: abandonedAt },
+    });
     // Abandoned, it needs none.
     expect(runFixEnd({ pr: 7, attempt: ATTEMPT, abandon: true }).attempt).toBe(
       ATTEMPT,
@@ -296,10 +325,41 @@ describe('fix-start and fix-end', () => {
       events: [
         { kind: 'fixStarted' },
         { kind: 'lostSnapshot' },
+        { kind: 'abandoned', at: abandonedAt },
         { kind: 'unclaimed' },
       ],
       lastFix: { kind: 'unclaimed' },
     });
+    expect(
+      readState(paths.statePath)?.reportedLostSnapshotAttempt,
+    ).toBeUndefined();
+
+    // A later attempt that also loses its snapshot still records once, and a
+    // malformed cursor on disk is ignored without invalidating the watch.
+    writeFileSync(
+      paths.statePath,
+      JSON.stringify({
+        ...readState(paths.statePath)!,
+        reportedLostSnapshotAttempt: 'not-a-valid-attempt',
+      }),
+    );
+    expect(
+      readState(paths.statePath)?.reportedLostSnapshotAttempt,
+    ).toBeUndefined();
+    writeFileSync(paths.snapshotPath, JSON.stringify(ROUND));
+    const nextAttempt = 'fedcba987654';
+    runFixStart({ pr: 7, attempt: nextAttempt });
+    rmSync(paths.snapshotPath);
+    expect(runFixEnd({ pr: 7, attempt: nextAttempt })).toEqual({
+      attempt: nextAttempt,
+      lostSnapshot: true,
+    });
+    expect(readState(paths.statePath)?.activity?.lastFix?.kind).toBe(
+      'lostSnapshot',
+    );
+    expect(readState(paths.statePath)?.reportedLostSnapshotAttempt).toBe(
+      nextAttempt,
+    );
   });
 
   it('forwards --outcome through the fix-end CLI handler', async () => {

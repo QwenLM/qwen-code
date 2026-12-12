@@ -7,6 +7,7 @@ import {
 } from 'react';
 import type { WebShellWorkspaceDirectoryPicker } from '../../customization';
 import { useI18n } from '../../i18n';
+import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { DialogShell } from './DialogShell';
 import { Button } from '../ui/button';
@@ -167,6 +168,12 @@ export function AddWorkspaceDialog({
   gitClone,
 }: AddWorkspaceDialogProps) {
   const { t } = useI18n();
+  const coarsePointer = isCoarsePointerDevice();
+  const touchInputClass = coarsePointer
+    ? 'h-11 min-h-11 md:text-base'
+    : undefined;
+  const touchButtonClass = coarsePointer ? 'h-11' : undefined;
+  const touchIconButtonClass = coarsePointer ? 'size-11' : undefined;
   const [path, setPath] = useState(initialPath);
   const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -1148,6 +1155,7 @@ export function AddWorkspaceDialog({
                         ref={inputRef}
                         id="add-workspace-path"
                         type="text"
+                        className={touchInputClass}
                         placeholder={pathPlaceholder}
                         value={path}
                         onChange={(e) => {
@@ -1197,6 +1205,7 @@ export function AddWorkspaceDialog({
                             type="button"
                             size="icon"
                             variant="outline"
+                            className={touchIconButtonClass}
                             title={t('workspaceHost.parent')}
                             aria-label={t('workspaceHost.parent')}
                             disabled={submitting || browsing}
@@ -1226,6 +1235,7 @@ export function AddWorkspaceDialog({
                           ref={browseButtonRef}
                           type="button"
                           variant="outline"
+                          className={touchButtonClass}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => void pickDirectory()}
                           disabled={submitting || browsing}
@@ -1334,6 +1344,7 @@ export function AddWorkspaceDialog({
                     <Input
                       id="add-workspace-git-url"
                       type="text"
+                      className={touchInputClass}
                       placeholder={t('sidebar.gitCloneUrlPlaceholder')}
                       value={gitUrl}
                       onChange={(event) => {
@@ -1365,6 +1376,7 @@ export function AddWorkspaceDialog({
                         <Input
                           id="add-workspace-git-target"
                           type="text"
+                          className={touchInputClass}
                           placeholder={t('sidebar.gitCloneTargetPlaceholder')}
                           value={gitTarget}
                           onChange={(event) => {
@@ -1451,6 +1463,7 @@ export function AddWorkspaceDialog({
                           ref={browseButtonRef}
                           type="button"
                           variant="outline"
+                          className={touchButtonClass}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => void pickDirectory()}
                           disabled={
@@ -1486,6 +1499,7 @@ export function AddWorkspaceDialog({
                   <Input
                     id="add-workspace-display-name"
                     type="text"
+                    className={touchInputClass}
                     value={displayName}
                     placeholder={
                       source === 'git'

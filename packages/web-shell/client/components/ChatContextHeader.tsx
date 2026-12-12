@@ -8,6 +8,7 @@ import {
   LayersIcon,
   PackageIcon,
   PanelRightIcon,
+  SquarePenIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useSharedNow } from '../hooks/useSharedNow';
@@ -124,6 +125,8 @@ interface ChatContextHeaderProps {
   scheduledTaskNextRunAt?: number | null;
   /** Opens the environment panel's scheduled-tasks section; hidden when omitted. */
   onOpenScheduledTasks?: () => void;
+  /** Starts a new session directly from the header (mobile session view). */
+  onNewSession?: () => void;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
 }
@@ -153,6 +156,7 @@ export function ChatContextHeader({
   scheduledTaskActiveCount,
   scheduledTaskNextRunAt,
   onOpenScheduledTasks,
+  onNewSession,
   renderLeadingAction,
 }: ChatContextHeaderProps) {
   const { t } = useI18n();
@@ -292,6 +296,18 @@ export function ChatContextHeader({
       )}
       <div className={styles.actions}>
         {renderLeadingAction?.(styles.action)}
+        {onNewSession && (
+          <button
+            type="button"
+            className={styles.action}
+            data-testid="chat-header-new-session"
+            aria-label={t('sidebar.newChat')}
+            title={t('sidebar.newChat')}
+            onClick={onNewSession}
+          >
+            <SquarePenIcon />
+          </button>
+        )}
         {environmentAvailable && (
           <button
             type="button"

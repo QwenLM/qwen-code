@@ -44,11 +44,13 @@ import {
   readWorkspaceExpanded,
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
+import { SessionList } from './SessionList';
 import sidebarStyles from './WebShellSidebar.module.css';
 import workspaceStyles from './WorkspaceSection.module.css';
+import type { SessionSort } from './SessionSortMenu';
 
 interface StandaloneRecentsProps {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionSort;
   clientSort?: ArchivedSessionSort;
   archiveState: DaemonSessionArchiveState;
   currentSessionId?: string;
@@ -178,6 +180,7 @@ export function StandaloneRecents({
   const [visibleCount, setVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
+  const [loadedSort, setLoadedSort] = useState(sortBy);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<{ cursor?: string }>();
@@ -228,6 +231,7 @@ export function StandaloneRecents({
           loaded = appendUnique(loaded, withoutChildren(page.sessions));
         }
         loadedRef.current = true;
+        setLoadedSort(sortBy);
         setSessions(loaded);
         setCursor(page.nextCursor);
         setLoadError(undefined);
@@ -708,7 +712,12 @@ export function StandaloneRecents({
           </div>
         )}
         {(expanded || Boolean(query)) && (
-          <div
+          <SessionList
+            scope={
+              archiveState === 'active' && !query && loadedSort === sortBy
+                ? sortBy
+                : null
+            }
             className={
               archiveState === 'active'
                 ? sidebarStyles.pinnedSessionList
@@ -762,7 +771,7 @@ export function StandaloneRecents({
                 {t('sidebar.showAllSessions')}
               </Button>
             )}
-          </div>
+          </SessionList>
         )}
       </section>
       {renameCandidate && (

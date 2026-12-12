@@ -2868,6 +2868,18 @@ export const ZH: Messages = {
   'sidebar.searchEmptyHint': '试试其他标题或会话中的文字。',
   'sidebar.searchRecentEmpty': '最近的会话会显示在这里。',
   'sidebar.searchPartialFailure': '部分会话暂时无法搜索。',
+  'sidebar.searchStageMetadata': '正在匹配标题、分支与 PR',
+  'sidebar.searchStageContent': '正在搜索会话内容',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} 个工作区`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} 个文件`,
+  'sidebar.searchStop': '停止',
+  'sidebar.searchStopped': '搜索已停止。',
+  'sidebar.searchTimedOut': '部分工作区搜索超时，结果不完整。',
+  'sidebar.searchTruncated': '每个工作区仅搜索最近 200 个会话。',
+  'sidebar.searchScopeAll': '全部工作区',
+  'sidebar.searchScopeCurrent': '当前工作区',
   'sidebar.searchNavigate': '选择',
   'sidebar.searchOpen': '打开',
   'sidebar.rename': '重命名',
